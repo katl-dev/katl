@@ -25,7 +25,8 @@ bytes, in parallel with fast checks and VM regression. A following bundle job
 combines the two flavours with `katl-release-artifacts combine`, as the release
 workflow does. Production VM then installs each flavour's assembled bytes, reboots,
 upgrades from the previous stable release, and rolls back through `TestReleaseLifecycle`
-with no test agent, as the release does. A second job in the same workflow
+with no test agent, as the release does. On the installed candidate it merges each
+release extension from the same bytes and loads every module it ships. A second job in the same workflow
 upgrades each flavour directly from the release pinned in
 `scripts/production-nonreader-baseline.txt`, which predates boot-move records,
 through `TestReleaseNonReaderUpgrade` and

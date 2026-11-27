@@ -46,7 +46,11 @@ jobs:
     runs-on: ubuntu-24.04
     # Every step has a budget, so go test's -timeout 12m fires inside its
     # 14-minute step and before this timeout whenever setup stays within
+<<<<<<< HEAD
     # budget.
+=======
+    # budget: the steps sum to 91 minutes.
+>>>>>>> 4d70bb28 (release: load release extension modules before qualifying a candidate)
     timeout-minutes: 95
     env:
       KATL_FLAVOUR: ${{ inputs.flavour }}
@@ -58,6 +62,7 @@ jobs:
       KATL_VMTEST_GO: ${{ github.workspace }}/.github/scripts/hosted-vmtest-go
       KATL_VMTEST_RELEASE_DIR: ${{ github.workspace }}/dist
       KATL_VMTEST_PREVIOUS_RELEASE_DIR: ${{ github.workspace }}/previous
+      KATL_VMTEST_RELEASE_EXTENSIONS_DIR: ${{ github.workspace }}/_build/release-extensions
       KATL_VMTEST_RUN_DIR: ${{ github.workspace }}/_build/production-vmtest
     defaults:
       run:
@@ -93,6 +98,17 @@ jobs:
           scripts/katl-release checksums dist
           scripts/katl-release checksums previous
           printf 'Upgrade source: %s\n' "$PREVIOUS_TAG" >> "$GITHUB_STEP_SUMMARY"
+      # Composing needs mount privileges, which the VM test sandbox withholds.
+      # It uses the release build's own extension verification.
+      - name: Compose the candidate's release extensions for its runtime
+        timeout-minutes: 10
+        run: |
+          prefix=katlos
+          if [[ "$KATL_FLAVOUR" == lts ]]; then prefix=katlos-lts; fi
+          images=(dist/"$prefix"-install-*.squashfs)
+          mkdir -p "$KATL_VMTEST_RELEASE_EXTENSIONS_DIR"
+          go run ./cmd/katl-mkosi-artifacts compose-release-extensions \
+            "${images[@]}" "$KATL_VMTEST_RELEASE_EXTENSIONS_DIR/$KATL_FLAVOUR"
       - name: Qualify production installation, reboot, upgrade, and rollback
         timeout-minutes: 14
         run: |
