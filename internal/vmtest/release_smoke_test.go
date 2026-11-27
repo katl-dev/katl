@@ -244,11 +244,15 @@ func runReleaseJourney(t *testing.T, name, source string, bin Katlctl, journey f
 
 func runReleaseLifecycle(t *testing.T, source, candidate, extensionsDir string, upgrade bool) {
 	t.Helper()
+	image, metadata := releaseImage(t, source, katlosimage.RoleInstall, "install")
 	var extensions releaseExtensions
 	if !upgrade {
-		extensions = readReleaseExtensions(t, filepath.Join(extensionsDir, first(os.Getenv("KATL_FLAVOUR"), "standard")))
+		composed := filepath.Join(extensionsDir, first(os.Getenv("KATL_FLAVOUR"), "standard"))
+		var err error
+		if extensions, err = readReleaseExtensions(composed); err != nil {
+			t.Fatalf("compose the candidate's release extensions first with `go run ./cmd/katl-mkosi-artifacts compose-release-extensions %s %s` (see docs/development/releases.md): %v", image, composed, err)
+		}
 	}
-	_, metadata := releaseImage(t, source, katlosimage.RoleInstall, "install")
 	target, targetMetadata := releaseImage(t, candidate, katlosimage.RoleUpgrade, "upgrade")
 	name := "release-install"
 	if upgrade {
