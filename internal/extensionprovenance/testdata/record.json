@@ -1,0 +1,33 @@
+{
+  "repository": "ghcr.io/example/extensions/tailscale",
+  "ociManifestDigest": "sha256:05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f",
+  "policyDigest": "sha256:e5dd28ba516cba0a480810d6fdd34832c3733dde65294668e009ba964976c2b4",
+  "verdict": "verified",
+  "writer": {
+    "role": "workstation",
+    "katlVersion": "2026.11.9"
+  },
+  "attestationsListed": true,
+  "identities": [
+    {
+      "evidenceDigest": "sha256:87215176ad91a98772c3ebad874602f1fabc9c819caa691c926fa14bab42924e",
+      "certificateIdentity": "https://github.com/katl-dev/katl/.github/workflows/extension-build.yml@899531e0f885501b5b8520a9bd95bc83345eaa5b",
+      "issuer": "https://token.actions.githubusercontent.com",
+      "sourceRepository": "https://github.com/example/extensions",
+      "sourceCommit": "828d338a9b04221c9cbe286f50cd389f68de4ecf",
+      "sourceRef": "refs/tags/tailscale-1.80.0",
+      "workflowRef": "https://github.com/katl-dev/katl/.github/workflows/extension-build.yml@899531e0f885501b5b8520a9bd95bc83345eaa5b",
+      "workflowRevision": "899531e0f885501b5b8520a9bd95bc83345eaa5b",
+      "workflowTag": "extension-workflow/v2026.11.9"
+    }
+  ],
+  "evidence": [
+    {
+      "digest": "sha256:87215176ad91a98772c3ebad874602f1fabc9c819caa691c926fa14bab42924e",
+      "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+      "class": "valid",
+      "data": "eyJidW5kbGUiOiJleGFtcGxlIn0="
+    }
+  ],
+  "reason": "The extension build attestation verified."
+}

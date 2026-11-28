@@ -1,0 +1,38 @@
+{
+  "source": {
+    "repository": "https://github.com/example/extensions",
+    "commit": "828d338a9b04221c9cbe286f50cd389f68de4ecf",
+    "ref": "refs/tags/tailscale-1.80.0"
+  },
+  "workflow": {
+    "ref": "https://github.com/katl-dev/katl/.github/workflows/extension-build.yml@899531e0f885501b5b8520a9bd95bc83345eaa5b",
+    "revision": "899531e0f885501b5b8520a9bd95bc83345eaa5b"
+  },
+  "sdk": {
+    "image": "ghcr.io/katl-dev/extension-sdk",
+    "digest": "sha256:a9d0df1873a041a6e38e2c461ffc6b53d216fd7cfab9bece3e9b5bc5c69b4203"
+  },
+  "abi": "katl-extension-1",
+  "targets": [
+    {
+      "id": "katlos-2026.11.9-standard",
+      "architecture": "x86-64",
+      "factsDigest": "sha256:0694aacb66d62e742a92e8d5f1e82bd9d2a8ca1be88744201fbe63d0f5007502",
+      "tiers": [
+        {
+          "name": "static",
+          "required": true,
+          "result": "passed"
+        },
+        {
+          "name": "guest",
+          "required": false,
+          "result": "not-run"
+        }
+      ]
+    }
+  ],
+  "report": {
+    "digest": "sha256:845e91831319e89c4d656bdb80c278ac09a7230d61e5dfd2e1b1fbb436ac8917"
+  }
+}
