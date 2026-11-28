@@ -205,8 +205,12 @@ func TestRebootNotRequestedWhenBootPartitionStaysMounted(t *testing.T) {
 	}
 	// Swallowing the failure would leave the operator waiting on a node that
 	// never reboots.
-	if err == nil || !strings.Contains(err.Error(), "unmount /mnt/target/efi before reboot: target is busy") || !strings.Contains(err.Error(), "rerun katlctl install apply") {
+	const nextStep = "Check what holds the mount open, then boot the installer again and rerun katlctl install apply"
+	if err == nil || !strings.Contains(err.Error(), nextStep) || !strings.Contains(err.Error(), "unmount /mnt/target/efi before reboot: target is busy") {
 		t.Fatalf("Run() error = %v, want actionable unmount failure", err)
+	}
+	if strings.Index(err.Error(), nextStep) > strings.Index(err.Error(), "target is busy") {
+		t.Fatalf("Run() error = %v, want the next step before the command output", err)
 	}
 	if got := store.Statuses[len(store.Statuses)-1]; got.State != installstatus.StateFailedAfterMutation {
 		t.Fatalf("final status = %#v, want failed after mutation", got)

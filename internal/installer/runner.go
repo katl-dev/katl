@@ -1197,7 +1197,7 @@ func (rebootStep) Run(ctx context.Context, install *Context) error {
 	if install.DiskLayout != nil {
 		for _, path := range disk.BootMountPaths(*install.DiskLayout, install.TargetRoot) {
 			if err := install.Commands.Run(ctx, "umount", path); err != nil {
-				return fmt.Errorf("unmount %s before reboot: %w; the node was not rebooted. Check what holds the mount open, then rerun katlctl install apply", path, err)
+				return fmt.Errorf("the node was not rebooted. Check what holds the mount open, then boot the installer again and rerun katlctl install apply; unmount %s before reboot: %w", path, err)
 			}
 		}
 	}
