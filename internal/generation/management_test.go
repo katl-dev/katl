@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/katl-dev/katl/internal/efiboot"
 )
 
 func TestSelectionBoots(t *testing.T) {
@@ -449,11 +447,6 @@ func TestFailTrialWithoutTrialWritesNothing(t *testing.T) {
 				efi.entries.OneShot = "katl-old.conf"
 			}
 			kept := keepsBootState(t, root, efi)
-			reads := 0
-			m.readEFI = func(root string) (efiboot.Entries, error) {
-				reads++
-				return efi.read(root)
-			}
 
 			result, err := m.FailTrial("health failed")
 			if err != nil {
@@ -465,9 +458,6 @@ func TestFailTrialWithoutTrialWritesNothing(t *testing.T) {
 				t.Fatalf("boot health = %#v, want a known-good report with default %s and next boot %s", result, tc.wantDefault, tc.wantNext)
 			}
 			kept()
-			if reads != 1 {
-				t.Fatalf("EFI reads = %d, want one observation for the next-boot report", reads)
-			}
 		})
 	}
 }

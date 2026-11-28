@@ -346,9 +346,12 @@ Promotion publishes the candidate as the default without granting a reboot.
 A health failure or deadline on a boot bound to the authority ends a confirmed
 trial of candidate `C`. `FailTrial` is the owner's only entry point for this
 failure. After reconciliation, a boot with no bound trial returns a report-only
-result. For the report, one EFI read distinguishes a spent manual selection
-from one queued for another boot of the running generation. Successful boot
-confirmation or activation on a later boot retires a spent manual target.
+result. With no trial pending, the failure report, status, and reboot admission
+use the same EFI-based selection rule. When the recorded target is the running
+generation and the EFI one-shot is absent, the persistent default is next.
+Status uses the recorded selection if EFI is unreadable. Reboot admission
+requires readable EFI. Successful boot confirmation or activation on a later
+boot retires a spent manual target.
 For a bound trial, `FailTrial` derives the operation ID by prefixing the
 authority's trial ID with `fail-`, so repeat triggers can finish the same move
 without spending another reboot. When reconciliation finds a published

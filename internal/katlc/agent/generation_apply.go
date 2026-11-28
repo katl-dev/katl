@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/katl/internal/flavour"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/efiboot"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/configapply"
@@ -1138,7 +1139,7 @@ func (s *Server) validateCandidateGenerationAvailable(generationID string) error
 }
 
 func currentGenerationID(root string) (string, error) {
-	targets, err := readNodeBootTargets(root)
+	targets, err := readNodeBootTargets(root, efiboot.Reader{})
 	if err != nil {
 		return "", err
 	}
@@ -1148,10 +1149,10 @@ func currentGenerationID(root string) (string, error) {
 	return targets.Current, nil
 }
 
-func readNodeBootTargets(root string) (generation.BootTargets, error) {
+func readNodeBootTargets(root string, efi efiboot.Reader) (generation.BootTargets, error) {
 	return generation.ReadBootTargets(root, func(selection generation.BootSelectionRecord) string {
 		return currentGenerationFromSelection(root, selection)
-	})
+	}, efi)
 }
 
 func currentGenerationFromSelection(root string, selection generation.BootSelectionRecord) string {

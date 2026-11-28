@@ -19,13 +19,14 @@ type ManagedGeneration struct {
 	replaced          bool
 }
 
-// Inspect lists recorded state and checks artifact presence without reading root images.
+// Inspect lists the effective boot selection and checks artifact presence
+// without reading root images.
 func (m *BootMover) Inspect() ([]ManagedGeneration, BootSelectionRecord, error) {
 	var items []ManagedGeneration
 	var selection BootSelectionRecord
-	err := m.Read(func(published BootSelectionRecord) error {
+	err := m.readWithAuthority(func(published BootSelectionRecord, running string, authority *bootMoveIntent) error {
+		selection, _ = observeEffectiveBootSelection(m.root, published, running, authority, m.readEFI)
 		var err error
-		selection = published
 		items, err = inspect(m.root, selection, false)
 		return err
 	})

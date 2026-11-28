@@ -326,19 +326,11 @@ func (m *BootMover) failTrialLocked(running, reason string) (trialFailure, error
 		return trialFailure{result: reconciled}, nil
 	}
 	if !m.boundTrial(authority, running) {
-		failure := trialFailure{reportOnly: true}
-		if authority == nil && !selection.PendingHealthValidation && selection.TargetBootGenerationID == running {
-			// Both manual modes arm LoaderEntryOneShot. Its presence means
-			// the running generation is still selected for another boot.
-			efi, err := m.readEFI(m.root)
-			if err != nil {
-				return trialFailure{}, fmt.Errorf("check EFI one-shot boot selection: %w", err)
-			}
-			if efi.OneShot == "" {
-				failure.reportNextBoot = selection.withoutManualTarget().NextBootGenerationID()
-			}
+		effective, err := observeEffectiveBootSelection(m.root, selection, running, authority, m.readEFI)
+		if err != nil {
+			return trialFailure{}, fmt.Errorf("check EFI one-shot boot selection: %w", err)
 		}
-		return failure, nil
+		return trialFailure{reportOnly: true, reportNextBoot: effective.NextBootGenerationID()}, nil
 	}
 
 	operationID := "fail-" + *authority.Reboot.TrialID
@@ -1796,14 +1788,27 @@ func (m *BootMover) Prune(policy Retention, now time.Time) ([]string, error) {
 // outstanding move that cannot complete is an error, so a caller never
 // interprets a partly projected selection.
 func (m *BootMover) Read(read func(BootSelectionRecord) error) error {
-	return m.readWithAuthority(func(selection BootSelectionRecord, _ *bootMoveIntent) error {
+	return m.readWithAuthority(func(selection BootSelectionRecord, _ string, _ *bootMoveIntent) error {
 		return read(selection)
 	})
 }
 
-// readWithAuthority is Read that also passes the trial authority, which alone
-// decides whether a trial is pending.
-func (m *BootMover) readWithAuthority(read func(BootSelectionRecord, *bootMoveIntent) error) error {
+// CheckNextBoot gives reboot admission the effective selection and EFI entries
+// from the same observation under the boot-state lock. An EFI read error
+// leaves the selection as recorded and is passed to the check.
+func (m *BootMover) CheckNextBoot(efi efiboot.Reader, check func(BootSelectionRecord, efiboot.Entries, error) error) error {
+	return m.readWithAuthority(func(selection BootSelectionRecord, running string, authority *bootMoveIntent) error {
+		entries, efiErr := efi.Read(m.root)
+		if efiErr == nil {
+			selection = effectiveBootSelection(selection, running, authority, entries)
+		}
+		return check(selection, entries, efiErr)
+	})
+}
+
+// readWithAuthority is Read that also passes the running generation and the
+// trial authority, which alone decides whether a trial is pending.
+func (m *BootMover) readWithAuthority(read func(BootSelectionRecord, string, *bootMoveIntent) error) error {
 	return withBootStateLock(m.root, func() error {
 		_, authority, err := m.reconcileLocked(reconcileFull)
 		if err != nil {
@@ -1817,7 +1822,7 @@ func (m *BootMover) readWithAuthority(read func(BootSelectionRecord, *bootMoveIn
 		if err != nil {
 			return err
 		}
-		return read(selection, authority)
+		return read(selection, running, authority)
 	})
 }
 
