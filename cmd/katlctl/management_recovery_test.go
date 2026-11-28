@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/katl/internal/nodeidentity"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/proto"
 )
 
 // recoveryNode is an installed mTLS node whose management server restarts
@@ -78,23 +79,29 @@ func (n *recoveryNode) start(t *testing.T) {
 	if address == "" {
 		address = "127.0.0.1:0"
 	}
-	n.listener, err = net.Listen("tcp", address)
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}
-	n.endpoint = n.listener.Addr().String()
-	n.server = grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig)))
+
+	// Each server reports the trust of its own listener, even as RPCs from
+	// the previous listener finish during a restart.
+	status := proto.Clone(n.status).(*agentapi.NodeStatus)
 	if n.reportTrust {
-		n.status.Management = &agentapi.ManagementStatus{
+		status.Management = &agentapi.ManagementStatus{
 			Authentication: "mtls", Authority: authorities[0],
 			ServedClientTrust: &agentapi.ManagementClientTrust{Authorities: authorities},
 		}
 		if n.extraAuthority != "" {
-			n.status.Management.ServedClientTrust.Authorities = append(authorities, n.extraAuthority)
+			status.Management.ServedClientTrust.Authorities = append(authorities, n.extraAuthority)
 		}
 	}
-	agentapi.RegisterKatlcAgentServer(n.server, &clusterApplyIdentityServer{client: &fakeKatlcAgentClient{nodeStatus: n.status}})
-	go func() { _ = n.server.Serve(n.listener) }()
+
+	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig)))
+	agentapi.RegisterKatlcAgentServer(server, &clusterApplyIdentityServer{client: &fakeKatlcAgentClient{nodeStatus: status}})
+	n.server, n.listener = server, listener
+	n.endpoint = listener.Addr().String()
+	go server.Serve(listener)
 }
 
 // installRecoverySSH routes the SSH-backed node commands to the node each
