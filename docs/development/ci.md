@@ -219,6 +219,15 @@ artifact's ID with `--id`; the artifact must carry the expected name and
 belong to the given run. An ID that does not exist, has expired or names
 another artifact fails once, without retrying.
 
+Each artifact archive has its own retry sequence. An archive transfer aborts
+after `KATL_DOWNLOAD_STALL_SECONDS` seconds without byte growth (default 60),
+and the attempt log records the artifact name, ID, expected size, and bytes
+transferred. `KATL_DOWNLOAD_BUDGET_SECONDS` bounds selection, transfer, backoff,
+and extraction across all artifacts in one call (default 1170 seconds), with
+up to five additional seconds to kill an unresponsive command. A caller that
+downloads release assets uses `KATL_DOWNLOAD_ATTEMPT_SECONDS` (default 360)
+as its per-attempt limit.
+
 ## Job budgets
 
 `TestWorkflowBudgets` requires each job's timeout to exceed the sum of its

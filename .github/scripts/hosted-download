@@ -17,10 +17,10 @@
 # places them. DEST may already exist: a completed download is merged into
 # it, and the owner fails rather than replace a path that is already there.
 #
-# scripts/retry bounds each attempt, which selects and downloads everything
-# the call asks for, and allows five seconds by default before SIGKILL. The
-# default backoff starts at 1/24 of the attempt limit. The three-attempt step
-# budgets are 20 minutes for 360-second attempts, 10 for 180 and 5 for 60.
+# Artifact calls share KATL_DOWNLOAD_BUDGET_SECONDS (default 1170) across
+# selection and all archive retries. KATL_DOWNLOAD_STALL_SECONDS (default
+# 60) bounds an idle transfer or a metadata attempt. Release asset downloads
+# use KATL_DOWNLOAD_ATTEMPT_SECONDS (default 360) per attempt.
 # An ID that does not exist, has expired or names another artifact fails
 # once, without retrying.
 set -euo pipefail
@@ -45,58 +45,63 @@ if [[ "${1:-}" == --attempt ]]; then
     exec "$@" --dir "$staging"
 fi
 
-# One attempt of an artifact download: --attempt-artifacts STAGING PERMANENT
-# REPO RUN_ID (id ID NAME | name NAME | pattern PATTERN). A failure that a
-# retry cannot change is written to PERMANENT and the attempt succeeds, so
-# the parent fails once instead of retrying.
-if [[ "${1:-}" == --attempt-artifacts ]]; then
-    staging=$2 permanent=$3 repo=$4 run_id=$5 selector=$6 subject=$7
+# A permanent API failure is written to scratch so the retry owner stops
+# and the caller reports the error.
+if [[ "${1:-}" == --select-artifacts || "${1:-}" == --fetch-artifact ]]; then
+    operation=$1 scratch=$2 repo=$3
+    shift 3
     # Bash runs this trap only after the running command exits, so the
     # attempt outlives a gh that ignores SIGTERM and timeout's SIGKILL still
     # reaches both; exiting at once would orphan gh past the attempt limit.
     trap 'exit 143' TERM
-    rm -rf -- "$staging" "$permanent" "$staging.err" "$staging.status" "$staging.zip"
-    mkdir -- "$staging"
 
     permanently() {
-        printf '%s\n' "$*" > "$permanent"
+        printf '%s\n' "$*" > "$scratch/permanent"
         exit 0
     }
     # gh api reports the HTTP status as "(HTTP 404)" on stderr.
     api() {
         local status=0
-        gh api "$@" 2> "$staging.err" || status=$?
+        gh api "$@" 2> "$scratch/api.err" || status=$?
         if ((status != 0)); then
-            cat -- "$staging.err" >&2
-            grep -Eo 'HTTP [0-9]{3}' "$staging.err" | tail -n 1 > "$staging.status" || true
+            cat -- "$scratch/api.err" >&2
+            grep -Eo 'HTTP [0-9]{3}' "$scratch/api.err" | tail -n 1 > "$scratch/api.status" || true
         fi
         return "$status"
     }
-    fetch() {
-        local id=$1 into=$2 status=0
-        api "repos/$repo/actions/artifacts/$id/zip" > "$staging.zip" || status=$?
+    if [[ "$operation" == --fetch-artifact ]]; then
+        id=$1 status=0
+        into=$scratch/extracted
+        zip=$scratch/transfer.zip
+        rm -rf -- "$into"
+        api "repos/$repo/actions/artifacts/$id/zip" > "$zip" || status=$?
         if ((status != 0)); then
-            case "$(cat -- "$staging.status" 2> /dev/null)" in
+            case "$(cat -- "$scratch/api.status" 2> /dev/null)" in
                 'HTTP 404' | 'HTTP 410') permanently "artifact $id is missing or has expired" ;;
             esac
             exit "$status"
         fi
+        # Extraction stays within the overall budget and a corrupt archive
+        # can still be retried after the stall monitor stops.
+        mv -- "$zip" "$zip.complete"
         mkdir -p -- "$into"
-        unzip -q -d "$into" "$staging.zip"
-        rm -f -- "$staging.zip"
-    }
+        unzip -q -d "$into" "$zip.complete"
+        exit 0
+    fi
 
+    run_id=$1 selector=$2 subject=$3
+    exec > "$scratch/selection"
     if [[ "$selector" == id ]]; then
-        id=$subject name=$8 status=0
+        id=$subject name=$4 status=0
         metadata="$(api "repos/$repo/actions/artifacts/$id")" || status=$?
         if ((status != 0)); then
-            [[ "$(cat -- "$staging.status" 2> /dev/null)" != 'HTTP 404' ]] || permanently "artifact $id does not exist"
+            [[ "$(cat -- "$scratch/api.status" 2> /dev/null)" != 'HTTP 404' ]] || permanently "artifact $id does not exist"
             exit "$status"
         fi
         found="$(jq -r '"\(.name) from run \(.workflow_run.id)"' <<< "$metadata")"
         [[ "$found" == "$name from run $run_id" ]] || permanently "the ID names $found"
         [[ "$(jq -r '.expired' <<< "$metadata")" != true ]] || permanently "artifact $id has expired"
-        fetch "$id" "$staging"
+        jq -r '[.name, .id, (.size_in_bytes // "unknown")] | @tsv' <<< "$metadata"
         exit 0
     fi
 
@@ -106,17 +111,17 @@ if [[ "${1:-}" == --attempt-artifacts ]]; then
     # selection runs before the loop so that its own failure is reported as
     # such rather than as a run with no matching artifact.
     listing="$(api --paginate "repos/$repo/actions/runs/$run_id/artifacts?per_page=100")"
-    selection="$(jq -rs '.[].artifacts[] | select(.expired | not) | [.name, .created_at, .id] | @tsv' <<< "$listing" |
+    selection="$(jq -rs '.[].artifacts[] | select(.expired | not) | [.name, .created_at, .id, (.size_in_bytes // "unknown")] | @tsv' <<< "$listing" |
         LC_ALL=C sort -t $'\t' -k1,1 -k2,2r -k3,3nr | LC_ALL=C sort -t $'\t' -k1,1 -u -s)" || {
         echo "could not select artifacts from the listing of run $run_id" >&2
         exit 1
     }
     chosen=()
     if [[ -n "$selection" ]]; then
-        while IFS=$'\t' read -r name _ id; do
+        while IFS=$'\t' read -r name _ id size; do
             # shellcheck disable=SC2053 # A pattern matches as a glob.
             if [[ "$selector" == name && "$name" == "$subject" || "$selector" == pattern && "$name" == $subject ]]; then
-                chosen+=("$id" "$name")
+                chosen+=("$name"$'\t'"$id"$'\t'"$size")
             fi
         done <<< "$selection"
     fi
@@ -124,13 +129,7 @@ if [[ "${1:-}" == --attempt-artifacts ]]; then
         echo "run $run_id has no unexpired artifact matching $subject" >&2
         exit 1
     fi
-    if [[ "$selector" == name ]]; then
-        fetch "${chosen[0]}" "$staging"
-    else
-        for ((i = 0; i < ${#chosen[@]}; i += 2)); do
-            fetch "${chosen[i]}" "$staging/${chosen[i + 1]}"
-        done
-    fi
+    printf '%s\n' "${chosen[@]}"
     exit 0
 fi
 
@@ -173,11 +172,6 @@ case "$kind" in
     *) usage ;;
 esac
 
-attempt_seconds=${KATL_DOWNLOAD_ATTEMPT_SECONDS:-360}
-backoff=${KATL_DOWNLOAD_BACKOFF_SECONDS:-0}
-if [[ -z "${KATL_DOWNLOAD_BACKOFF_SECONDS:-}" && "$attempt_seconds" =~ ^[0-9]+$ ]]; then
-    backoff=$((10#$attempt_seconds / 24))
-fi
 repo=${GITHUB_REPOSITORY:?}
 command -v gh >/dev/null || fail 'gh is not installed on this runner'
 
@@ -210,23 +204,59 @@ deliver() {
 
 scratch=$(mktemp -d "$dest.attempt-XXXXXX")
 trap 'rm -rf -- "$scratch"' EXIT
+retry="$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/retry"
+retry_options=(
+    --attempts "${KATL_DOWNLOAD_ATTEMPTS:-3}"
+    --kill-after "${KATL_DOWNLOAD_KILL_AFTER_SECONDS:-5}"
+    --title Download
+)
 if [[ "$kind" == release ]]; then
-    attempt=("${BASH_SOURCE[0]}" --attempt "$scratch/download" gh release download "$subject" --repo "$repo" "${select[@]}")
+    attempt_seconds=${KATL_DOWNLOAD_ATTEMPT_SECONDS:-360}
 else
     for tool in jq unzip; do
         command -v "$tool" >/dev/null || fail "$tool is not installed on this runner"
     done
-    attempt=("${BASH_SOURCE[0]}" --attempt-artifacts "$scratch/download" "$scratch/permanent" "$repo" "$run_id" "${select[@]}")
+    attempt_seconds=${KATL_DOWNLOAD_STALL_SECONDS:-60}
+    budget_seconds=${KATL_DOWNLOAD_BUDGET_SECONDS:-1170}
+    if [[ ! "$budget_seconds" =~ ^[0-9]+$ ]] || ((10#$budget_seconds < 1)); then
+        fail 'KATL_DOWNLOAD_BUDGET_SECONDS must be a positive integer'
+    fi
+    retry_options+=(--deadline "$((EPOCHSECONDS + 10#$budget_seconds))")
 fi
+backoff=${KATL_DOWNLOAD_BACKOFF_SECONDS:-0}
+if [[ -z "${KATL_DOWNLOAD_BACKOFF_SECONDS:-}" && "$attempt_seconds" =~ ^[0-9]+$ ]]; then
+    backoff=$((10#$attempt_seconds / 24))
+fi
+retry_options+=(--backoff "$backoff")
 
-"$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/retry" \
-    --attempts "${KATL_DOWNLOAD_ATTEMPTS:-3}" \
-    --timeout "$attempt_seconds" \
-    --kill-after "${KATL_DOWNLOAD_KILL_AFTER_SECONDS:-5}" \
-    --backoff "$backoff" \
-    --title 'Download' --what "hosted-download: $what" \
-    -- "${attempt[@]}"
-if [[ -e "$scratch/permanent" ]]; then
-    fail "$(cat -- "$scratch/permanent")"
+if [[ "$kind" == release ]]; then
+    "$retry" "${retry_options[@]}" --timeout "$attempt_seconds" --what "hosted-download: $what" -- \
+        "${BASH_SOURCE[0]}" --attempt "$scratch/download" gh release download "$subject" --repo "$repo" "${select[@]}"
+else
+    "$retry" "${retry_options[@]}" --timeout "$attempt_seconds" --what "hosted-download: select $what" -- \
+        "${BASH_SOURCE[0]}" --select-artifacts "$scratch" "$repo" "$run_id" "${select[@]}"
+    if [[ -e "$scratch/permanent" ]]; then
+        fail "$(cat -- "$scratch/permanent")"
+    fi
+
+    # Bind the selection once and stage every archive before delivery.
+    while IFS=$'\t' read -r name id size; do
+        "$retry" "${retry_options[@]}" --timeout "$budget_seconds" \
+            --stall-timeout "$attempt_seconds" --stall-file "$scratch/transfer.zip" \
+            --what "hosted-download: artifact $name (ID $id, size $size bytes) from run $run_id" \
+            --hint 'rerun the job, and check https://www.githubstatus.com if downloads keep failing' -- \
+            "${BASH_SOURCE[0]}" --fetch-artifact "$scratch" "$repo" "$id" </dev/null
+        if [[ -e "$scratch/permanent" ]]; then
+            fail "$(cat -- "$scratch/permanent")"
+        fi
+        into=$scratch/download
+        if [[ "$kind" == artifacts ]]; then
+            [[ "$name" != . && "$name" != .. && "$name" != */* ]] || fail "invalid artifact name $name"
+            mkdir -p -- "$into"
+            into+=/"$name"
+        fi
+        mv -T -- "$scratch/extracted" "$into"
+        rm -f -- "$scratch/transfer.zip.complete"
+    done < "$scratch/selection"
 fi
 deliver "$scratch/download"

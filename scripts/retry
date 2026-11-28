@@ -4,6 +4,7 @@
 # docs/development/ci.md.
 #
 #   retry --attempts N --backoff SECONDS --timeout SECONDS [--kill-after SECONDS]
+#         [--deadline UNIX_SECONDS] [--stall-timeout SECONDS --stall-file FILE]
 #         --title TITLE --what WHAT [--hint HINT] -- COMMAND [ARG...]
 #
 # Every attempt runs COMMAND under a limit of --timeout seconds, killing it
@@ -14,20 +15,60 @@
 # annotations titled TITLE in GitHub Actions. It exits 0 when an attempt
 # succeeds, 1 when the last attempt fails, and 2 on a usage error such as a
 # malformed limit, which it reports before the first attempt.
+# --deadline caps attempts and backoff at a shared deadline. With a stall
+# timeout, the command writes FILE and renames it to FILE.complete to stop
+# monitoring. FILE and its companion paths belong to this retry sequence.
 set -euo pipefail
 
+if [[ "${1:-}" == --watch-file ]]; then
+    file=$2 stall_seconds=$3 timeout_pid=$PPID
+    shift 3
+    (
+        previous=0 idle=0 timer=
+        trap 'if [[ -n "$timer" ]]; then kill "$timer" 2>/dev/null || true; fi; exit 0' TERM
+        while [[ ! -e "$file.complete" ]]; do
+            sleep 1 &
+            timer=$!
+            wait "$timer"
+            timer=
+            bytes=$(stat -c %s -- "$file" 2>/dev/null) || bytes=0
+            if ((bytes > previous)); then
+                previous=$bytes idle=0
+            else
+                idle=$((idle + 1))
+            fi
+            if ((idle >= stall_seconds)) && [[ ! -e "$file.complete" ]]; then
+                touch -- "$file.stalled"
+                # Let GNU timeout signal the whole attempt and enforce its
+                # kill-after period, including for commands ignoring SIGTERM.
+                kill -TERM "$timeout_pid"
+                break
+            fi
+        done
+    ) &
+    watcher=$!
+    trap 'kill "$watcher" 2>/dev/null || true; wait "$watcher" 2>/dev/null || true' EXIT
+    trap 'exit 143' TERM
+    "$@"
+    exit
+fi
+
 usage() {
-    echo "usage: retry --attempts N --backoff SECONDS --timeout SECONDS [--kill-after SECONDS] --title TITLE --what WHAT [--hint HINT] -- COMMAND [ARG...]" >&2
+    echo "usage: retry --attempts N --backoff SECONDS --timeout SECONDS [--kill-after SECONDS] [--deadline UNIX_SECONDS] [--stall-timeout SECONDS --stall-file FILE] --title TITLE --what WHAT [--hint HINT] -- COMMAND [ARG...]" >&2
     exit 2
 }
 
 attempts="" backoff="" attempt_seconds="" kill_after=30 title="" what="" hint=""
+deadline="" stall_seconds="" stall_file=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --attempts) [[ $# -ge 2 ]] || usage; attempts="$2"; shift 2 ;;
         --backoff) [[ $# -ge 2 ]] || usage; backoff="$2"; shift 2 ;;
         --timeout) [[ $# -ge 2 ]] || usage; attempt_seconds="$2"; shift 2 ;;
         --kill-after) [[ $# -ge 2 ]] || usage; kill_after="$2"; shift 2 ;;
+        --deadline) [[ $# -ge 2 && -n "$2" ]] || usage; deadline="$2"; shift 2 ;;
+        --stall-timeout) [[ $# -ge 2 && -n "$2" ]] || usage; stall_seconds="$2"; shift 2 ;;
+        --stall-file) [[ $# -ge 2 && -n "$2" ]] || usage; stall_file="$2"; shift 2 ;;
         --title) [[ $# -ge 2 ]] || usage; title="$2"; shift 2 ;;
         --what) [[ $# -ge 2 ]] || usage; what="$2"; shift 2 ;;
         --hint) [[ $# -ge 2 ]] || usage; hint="$2"; shift 2 ;;
@@ -61,21 +102,51 @@ number --attempts "$attempts" 1
 number --backoff "$backoff" 0
 number --timeout "$attempt_seconds" 1
 number --kill-after "$kill_after" 1
+if [[ -n "$deadline" ]]; then
+    number --deadline "$deadline" 1
+    deadline=$((10#$deadline))
+fi
+if [[ -n "$stall_file" || -n "$stall_seconds" ]]; then
+    [[ -n "$stall_file" && -n "$stall_seconds" ]] || usage
+    number --stall-timeout "$stall_seconds" 1
+    stall_seconds=$((10#$stall_seconds))
+    set -- "${BASH_SOURCE[0]}" --watch-file "$stall_file" "$stall_seconds" "$@"
+fi
 attempts=$((10#$attempts)) backoff=$((10#$backoff))
 attempt_seconds=$((10#$attempt_seconds)) kill_after=$((10#$kill_after))
 
 for ((attempt = 1; ; attempt++)); do
-    echo "$what, attempt $attempt/$attempts (limit ${attempt_seconds}s)" >&2
+    limit=$attempt_seconds
+    if [[ -n "$deadline" ]]; then
+        remaining=$((deadline - EPOCHSECONDS))
+        if ((remaining <= 0)); then
+            annotate error "$what: overall time budget exhausted; giving up${hint:+; $hint}"
+            exit 1
+        fi
+        ((remaining >= limit)) || limit=$remaining
+    fi
+    if [[ -n "$stall_file" ]]; then
+        rm -f -- "$stall_file" "$stall_file.complete" "$stall_file.stalled"
+    fi
+    echo "$what, attempt $attempt/$attempts (limit ${limit}s${stall_seconds:+, stall window ${stall_seconds}s})" >&2
     started=$SECONDS
     status=0
-    timeout --kill-after="${kill_after}s" "${attempt_seconds}s" "$@" || status=$?
+    timeout --kill-after="${kill_after}s" "${limit}s" "$@" || status=$?
+    if [[ -n "$stall_file" ]]; then
+        archive=$stall_file
+        [[ ! -e "$stall_file.complete" ]] || archive=$stall_file.complete
+        bytes=$(stat -c %s -- "$archive" 2>/dev/null) || bytes=0
+        echo "$what, attempt $attempt/$attempts: $bytes bytes transferred" >&2
+    fi
     if [[ $status == 0 ]]; then
         echo "$what finished in $((SECONDS - started))s" >&2
         exit 0
     fi
 
-    if [[ $status == 124 || $status == 137 ]]; then
-        reason="timed out after ${attempt_seconds}s"
+    if [[ -n "$stall_file" && -e "$stall_file.stalled" ]]; then
+        reason="stalled for ${stall_seconds}s"
+    elif [[ $status == 124 || $status == 137 ]]; then
+        reason="timed out after ${limit}s"
     else
         reason="exited $status after $((SECONDS - started))s"
     fi
@@ -84,6 +155,10 @@ for ((attempt = 1; ; attempt++)); do
         exit 1
     fi
     delay=$((backoff + RANDOM % (backoff > 0 ? backoff : 1)))
+    if [[ -n "$deadline" ]] && ((EPOCHSECONDS + delay >= deadline)); then
+        annotate error "$what: attempt $attempt/$attempts $reason; overall time budget exhausted; giving up${hint:+; $hint}"
+        exit 1
+    fi
     annotate warning "$what: attempt $attempt/$attempts $reason; retrying in ${delay}s"
     sleep "$delay"
     backoff=$((backoff * 2))

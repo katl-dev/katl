@@ -253,7 +253,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 60
+          KATL_DOWNLOAD_BUDGET_SECONDS: 270
           QUALIFIED: katl-qualified-*-${{ github.sha }}
         run: .github/scripts/hosted-download artifacts "$QUALIFIED" evidence
       - timeout-minutes: 2

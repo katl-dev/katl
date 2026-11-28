@@ -236,7 +236,7 @@ jobs:
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 180
+          KATL_DOWNLOAD_BUDGET_SECONDS: 570
           RUNTIME_INPUTS: katl-runtime-${{ inputs.flavour }}-${{ github.sha }}
         run: .github/scripts/hosted-download artifact "$RUNTIME_INPUTS" _build/mkosi
       - name: Install module inspection tools
@@ -288,7 +288,7 @@ jobs:
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 180
+          KATL_DOWNLOAD_BUDGET_SECONDS: 570
           RUNTIME_INPUTS: katl-runtime-${{ inputs.flavour }}-${{ github.sha }}
         run: .github/scripts/hosted-download artifact "$RUNTIME_INPUTS" _build/mkosi
 
@@ -300,7 +300,7 @@ jobs:
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 180
+          KATL_DOWNLOAD_BUDGET_SECONDS: 570
           EXTENSIONS: katl-extension-${{ inputs.flavour }}-*-${{ github.sha }}
         run: |
           .github/scripts/hosted-download artifacts "$EXTENSIONS" _build/import/release-extensions
@@ -348,7 +348,7 @@ jobs:
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 180
+          KATL_DOWNLOAD_BUDGET_SECONDS: 570
           INSTALLER: katl-installer-${{ inputs.flavour }}-${{ github.sha }}
         run: .github/scripts/hosted-download artifact "$INSTALLER" _build/mkosi
 
