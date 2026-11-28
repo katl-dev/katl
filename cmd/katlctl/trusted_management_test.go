@@ -19,7 +19,9 @@ import (
 	"github.com/katl-dev/katl/internal/katlctl/workstation"
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
 	"gopkg.in/yaml.v3"
 )
 
@@ -231,12 +233,52 @@ type managementJourneyServer struct {
 	clusterApplyIdentityServer
 }
 
+func TestNodeLogsWithoutCurrentGeneration(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("KATLCTL_CONFIG", filepath.Join(dir, "context.yaml"))
+	config := writeTrustedNetworkConfig(t, dir, true)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &fakeKatlcAgentClient{nodeStatus: &agentapi.NodeStatus{
+		InventoryNodeName: "cp-1",
+		EnrollmentId:      "install-1",
+		MachineId:         "machine-1",
+		BootHealthState:   bootHealthFailed,
+	}}
+	server := grpc.NewServer()
+	agentapi.RegisterKatlcAgentServer(server, &managementJourneyServer{clusterApplyIdentityServer{client: client}})
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { server.Stop(); _ = listener.Close() })
+
+	var logs bytes.Buffer
+	args := []string{"node", "logs", "cp-1", "--config", config, "--endpoint", listener.Addr().String(), "--unit", "katl-generation-activate", "--timeout", "5s"}
+	if err := run(context.Background(), args, &logs, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if want := "could not read boot selection\n"; logs.String() != want {
+		t.Fatalf("logs = %q, want %q", logs.String(), want)
+	}
+}
+
 func (*managementJourneyServer) GetKubeconfig(context.Context, *agentapi.GetKubeconfigRequest) (*agentapi.KubeconfigResponse, error) {
 	return &agentapi.KubeconfigResponse{Kubeconfig: []byte("clusters: [{cluster: {certificate-authority-data: Q0E=}}]\nusers: [{user: {client-certificate-data: Q0VSVA==, client-key-data: S0VZ}}]\n")}, nil
 }
 
 func (*managementJourneyServer) ReadJournal(request *agentapi.JournalRequest, stream grpc.ServerStreamingServer[agentapi.JournalEntry]) error {
-	return stream.Send(&agentapi.JournalEntry{Line: "kubelet ready"})
+	units := request.GetUnits()
+	if len(units) != 1 {
+		return status.Errorf(codes.InvalidArgument, "expected one unit, got %v", units)
+	}
+	switch units[0] {
+	case "kubelet":
+		return stream.Send(&agentapi.JournalEntry{Line: "kubelet ready"})
+	case "katl-generation-activate":
+		return stream.Send(&agentapi.JournalEntry{Line: "could not read boot selection"})
+	default:
+		return status.Errorf(codes.InvalidArgument, "unexpected unit %q", units[0])
+	}
 }
 
 func (*managementJourneyServer) GetEtcdStatus(context.Context, *agentapi.GetEtcdStatusRequest) (*agentapi.EtcdStatus, error) {

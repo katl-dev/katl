@@ -43,7 +43,7 @@ func newNodeLogsCommand(ctx context.Context, stdout io.Writer) *cobra.Command {
 				return err
 			}
 			if target.nodeName != "" {
-				if err := bindManagementStatus(&target, observed); err != nil {
+				if _, err := verifyManagementIdentity(target, observed); err != nil {
 					return err
 				}
 			}

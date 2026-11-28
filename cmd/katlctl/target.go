@@ -283,18 +283,26 @@ func requireEnrolledTarget(target managementTarget) error {
 	return nil
 }
 
-func bindManagementStatus(target *managementTarget, status *agentapi.NodeStatus) error {
-	if err := requireEnrolledTarget(*target); err != nil {
-		return err
+func verifyManagementIdentity(target managementTarget, status *agentapi.NodeStatus) (transport.NodeIdentity, error) {
+	if err := requireEnrolledTarget(target); err != nil {
+		return transport.NodeIdentity{}, err
 	}
 	observed, err := transport.ObserveNode(target.nodeName, status)
 	if err != nil {
-		return err
+		return transport.NodeIdentity{}, err
 	}
 	if target.observed != nil {
 		if err := target.observed.Verify(status); err != nil {
-			return err
+			return transport.NodeIdentity{}, err
 		}
+	}
+	return observed, nil
+}
+
+func bindManagementStatus(target *managementTarget, status *agentapi.NodeStatus) error {
+	observed, err := verifyManagementIdentity(*target, status)
+	if err != nil {
+		return err
 	}
 	if strings.TrimSpace(status.GetCurrentGenerationId()) == "" {
 		return fmt.Errorf("node %q did not report its current generation", target.nodeName)
