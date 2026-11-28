@@ -54,7 +54,7 @@ func VerifyLocal(ctx context.Context, layoutDir, ref, repository string, target 
 	// The manifest and selection checks above bind every advertised descriptor.
 	// Stream each blob so large unused extensions do not exhaust agent memory.
 	for _, layer := range fetched.Manifest.Layers {
-		if _, err := payloadbundle.CopyContent(ctx, store, layer, io.Discard); err != nil {
+		if err := payloadbundle.CopyContent(ctx, store, layer, func() (io.Writer, error) { return io.Discard, nil }); err != nil {
 			return fmt.Errorf("verify OCI layer %s: %w", layer.Digest, err)
 		}
 	}

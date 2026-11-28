@@ -14,7 +14,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
 
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 
@@ -116,33 +118,41 @@ func TestFetchAndStageOCI(t *testing.T) {
 }
 
 func TestFetchAndStageOCIStreamsSysextPayload(t *testing.T) {
-	fixture := writeFixture(t, "v1.36.0", strings.Repeat("k", 4<<20))
-	repository := &trackingOCIRepository{
-		ociRepository: writeOCIRepository(t, fixture, nil),
-		payloadDigest: fixture.indexEntry.SysextPayloadDigest,
-	}
-	parsedRef, err := parseRef(fixture.ref())
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := Request{
-		Source:           "https://ghcr.io/v2/katl-dev/kubernetes",
-		Ref:              fixture.ref(),
-		CacheDir:         t.TempDir(),
-		RuntimeInterface: "katl-runtime-1",
-		Architecture:     "x86_64",
-	}
+	synctest.Test(t, func(t *testing.T) {
+		payload := strings.Repeat("k", 4<<20)
+		fixture := writeFixture(t, "v1.36.0", payload)
+		repository := &trackingOCIRepository{
+			Target:        writeOCIRepository(t, fixture, nil),
+			payloadDigest: fixture.indexEntry.SysextPayloadDigest,
+		}
+		parsedRef, err := parseRef(fixture.ref())
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := Request{
+			Source:           "https://ghcr.io/v2/katl-dev/kubernetes",
+			Ref:              fixture.ref(),
+			CacheDir:         t.TempDir(),
+			RuntimeInterface: "katl-runtime-1",
+			Architecture:     "x86_64",
+		}
 
-	tag := registryTagPrefix + strings.TrimPrefix(parsedRef.BundleDigest, "sha256:")
-	if _, err := fetchAndStageOCI(context.Background(), request, parsedRef, repository, tag, parsedRef.BundleDigest, ""); err != nil {
-		t.Fatalf("fetchAndStageOCI() error = %v", err)
-	}
-	if repository.payloadBytes != 4<<20 {
-		t.Fatalf("payload bytes read = %d, want %d", repository.payloadBytes, 4<<20)
-	}
-	if repository.maxPayloadRead > 64<<10 {
-		t.Fatalf("maximum payload read buffer = %d, want streaming-sized reads", repository.maxPayloadRead)
-	}
+		tag := registryTagPrefix + strings.TrimPrefix(parsedRef.BundleDigest, "sha256:")
+		staged, err := fetchAndStageOCI(t.Context(), request, parsedRef, repository, tag, parsedRef.BundleDigest, "")
+		if err != nil {
+			t.Fatalf("fetchAndStageOCI() error = %v", err)
+		}
+		onDisk, err := os.ReadFile(staged.SysextPath)
+		if err != nil || string(onDisk) != payload {
+			t.Fatalf("staged payload has %d bytes, want %d verified bytes: %v", len(onDisk), len(payload), err)
+		}
+		if repository.payloadFetches != 2 || repository.interruptedBytes == 0 || repository.payloadBytes != len(payload)+repository.interruptedBytes {
+			t.Fatalf("read %d bytes over %d fetches with %d bytes interrupted, want one fresh transfer after the reset", repository.payloadBytes, repository.payloadFetches, repository.interruptedBytes)
+		}
+		if repository.maxPayloadRead > 64<<10 {
+			t.Fatalf("maximum payload read buffer = %d, want streaming-sized reads", repository.maxPayloadRead)
+		}
+	})
 }
 
 func TestFetchAndStageOCIImageReference(t *testing.T) {
@@ -433,17 +443,20 @@ type fixture struct {
 }
 
 type trackingOCIRepository struct {
-	ociRepository
-	payloadDigest  string
-	payloadBytes   int
-	maxPayloadRead int
+	payloadbundle.Target
+	payloadDigest    string
+	payloadBytes     int
+	maxPayloadRead   int
+	payloadFetches   int
+	interruptedBytes int
 }
 
 func (r *trackingOCIRepository) Fetch(ctx context.Context, descriptor ocispec.Descriptor) (io.ReadCloser, error) {
-	reader, err := r.ociRepository.Fetch(ctx, descriptor)
+	reader, err := r.Target.Fetch(ctx, descriptor)
 	if err != nil || descriptor.Digest.String() != r.payloadDigest {
 		return reader, err
 	}
+	r.payloadFetches++
 	return &trackingReadCloser{ReadCloser: reader, repository: r}, nil
 }
 
@@ -458,6 +471,10 @@ func (r *trackingReadCloser) Read(p []byte) (int, error) {
 	}
 	n, err := r.ReadCloser.Read(p)
 	r.repository.payloadBytes += n
+	if r.repository.payloadFetches == 1 {
+		r.repository.interruptedBytes = n
+		return n, syscall.ECONNRESET
+	}
 	return n, err
 }
 
