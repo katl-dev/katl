@@ -220,7 +220,17 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 	if err != nil {
 		fatalf("read worker-1 boot ID before join: %v", err)
 	}
-	stdout, stderr, err = runProofKatlctl(ctx, katlctl, dir, "join", "node", "join", "worker-1", "--config", clusterConfig, "-o", "json")
+	// katlctl refuses, before any change, a coordinator whose control plane is
+	// still settling after its reboot, and does not wait for it (#1223). Repeat
+	// only that refusal; power is still cut as soon as the join succeeds.
+	joinDeadline := time.Now().Add(3 * time.Minute)
+	for {
+		stdout, stderr, err = runProofKatlctl(ctx, katlctl, dir, "join", "node", "join", "worker-1", "--config", clusterConfig, "-o", "json")
+		if err == nil || !strings.Contains(string(stderr), "no ready control plane can coordinate the join") || time.Now().After(joinDeadline) {
+			break
+		}
+		time.Sleep(10 * time.Second)
+	}
 	cycled, cycleErr = workerNode.PowerCycle(ctx)
 	if err != nil {
 		fatalf("katlctl node join worker-1: %v\nstderr:\n%s", err, stderr)
