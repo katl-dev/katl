@@ -277,6 +277,10 @@ func TestAgentDefaultAllowlistSupportsBootstrapReadiness(t *testing.T) {
 		"/etc/machine-id",
 		"/etc/kubernetes/admin.conf",
 		"/etc/kubernetes/kubelet.conf",
+		"/etc/kubernetes/manifests/etcd.yaml",
+		"/etc/kubernetes/manifests/kube-apiserver.yaml",
+		"/etc/kubernetes/manifests/kube-controller-manager.yaml",
+		"/etc/kubernetes/manifests/kube-scheduler.yaml",
 		"/var/lib/katl/boot/selection.json",
 		"/var/lib/katl/identity/machine-id",
 		"/var/lib/katl/install/status.json",
@@ -285,6 +289,15 @@ func TestAgentDefaultAllowlistSupportsBootstrapReadiness(t *testing.T) {
 	} {
 		if !pathAllowed(path, defaultAgentFilePaths()) {
 			t.Fatalf("%s is not allowlisted", path)
+		}
+	}
+}
+
+func TestAgentPowerCutCommands(t *testing.T) {
+	server := NewAgentServer("test")
+	for _, command := range []string{"stat", "sync"} {
+		if !commandAllowed(command, server.AllowedCommands) {
+			t.Errorf("%s is not allowlisted", command)
 		}
 	}
 }
