@@ -26,7 +26,6 @@ import (
 	"github.com/katl-dev/katl/internal/installer/sysextcatalog"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"oras.land/oras-go/v2/registry/remote"
-	"oras.land/oras-go/v2/registry/remote/auth"
 )
 
 const (
@@ -286,13 +285,9 @@ func registryRepository(source string, client *http.Client) (*remote.Repository,
 	if !strings.HasPrefix(parsed.EscapedPath(), "/v2/") || repositoryName == "" || strings.Contains(repositoryName, "%") {
 		return nil, false, nil
 	}
-	repository, err := remote.NewRepository(parsed.Host + "/" + repositoryName)
+	repository, err := payloadbundle.NewRepository(parsed.Host+"/"+repositoryName, client, false)
 	if err != nil {
 		return nil, false, fmt.Errorf("%w: invalid OCI registry source %s: %v", ErrInvalidBundle, inventory.Redact(source), err)
-	}
-	repository.Client = &auth.Client{
-		Client: client,
-		Cache:  auth.NewCache(),
 	}
 	return repository, true, nil
 }

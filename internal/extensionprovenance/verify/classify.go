@@ -1,4 +1,4 @@
-// Package verify classifies extension provenance from locally supplied evidence.
+// Package verify collects and classifies extension provenance on the workstation.
 package verify
 
 import (
@@ -113,6 +113,9 @@ func Classify(trust TrustRoot, request Request, attestation Attestation) Result 
 	tag, ok := extensionprovenance.MatchSigner(cert.Issuer, cert.SubjectAlternativeName, cert.BuildSignerURI, cert.RunnerEnvironment, releasedTags)
 	if !ok {
 		return Result{Class: extensionprovenance.OutOfScope, Reason: "signer is not the Katl extension workflow at a released ref"}
+	}
+	if !trust.Current {
+		return Result{Class: extensionprovenance.Indeterminate, Reason: "Sigstore trust root is stale"}
 	}
 
 	subjects := verified.Statement.GetSubject()

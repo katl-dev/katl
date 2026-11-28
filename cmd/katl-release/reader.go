@@ -21,13 +21,12 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/releaserecord"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
 	"github.com/katl-dev/katl/internal/retry"
 	"github.com/katl-dev/katl/internal/runstatus"
-	"oras.land/oras-go/v2/registry/remote"
-	"oras.land/oras-go/v2/registry/remote/auth"
 	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
@@ -776,15 +775,14 @@ func (r *reader) extensionRepositories(ctx context.Context, commit string) ([]st
 // needs no GitHub token. A repository the registry does not know, or one it
 // refuses an anonymous pull token for, has published nothing.
 func (r *reader) releaseTags(ctx context.Context, name string, belongs func(tag string) bool) ([]string, error) {
-	repository, err := remote.NewRepository(name)
-	if err != nil {
-		return nil, fmt.Errorf("open extension repository %s: %w", name, err)
-	}
 	client := r.registry
 	if client == nil {
 		client = &http.Client{Timeout: time.Minute}
 	}
-	repository.Client = &auth.Client{Client: client, Cache: auth.NewCache()}
+	repository, err := payloadbundle.NewRepository(name, client, false)
+	if err != nil {
+		return nil, err
+	}
 
 	var references []string
 	err = r.retry(ctx, func(ctx context.Context) error {

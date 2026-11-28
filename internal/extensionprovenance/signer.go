@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	OIDCIssuer        = "https://token.actions.githubusercontent.com"
-	RunnerEnvironment = "github-hosted"
-	WorkflowTagPrefix = "extension-workflow/"
+	OIDCIssuer         = "https://token.actions.githubusercontent.com"
+	RunnerEnvironment  = "github-hosted"
+	WorkflowRepository = "katl-dev/katl"
+	WorkflowTagPrefix  = "extension-workflow/"
 	// SignerSANPattern selects candidates. MatchSigner applies the release rule.
-	SignerSANPattern = `^https://github\.com/katl-dev/katl/\.github/workflows/extension-build\.yml@(refs/tags/` + WorkflowTagPrefix + `v[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?|[0-9a-fA-F]{40})$`
+	SignerSANPattern = `^https://github\.com/` + WorkflowRepository + `/\.github/workflows/extension-build\.yml@(refs/tags/` + WorkflowTagPrefix + `v[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)(-rc\.(0|[1-9][0-9]*))?|[0-9a-fA-F]{40})$`
 )
 
 var signerSAN = regexp.MustCompile(SignerSANPattern)

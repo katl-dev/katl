@@ -100,6 +100,15 @@ func ConfigPath() (string, error) {
 	return path, err
 }
 
+// CacheDir returns the per-user katlctl cache directory.
+func CacheDir() (string, error) {
+	dir, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("locate katlctl cache directory: %w", err)
+	}
+	return filepath.Join(dir, "katl"), nil
+}
+
 func ResolvePath(getenv func(string) string, userConfigDir func() (string, error)) (string, error) {
 	if path := strings.TrimSpace(getenv("KATLCTL_CONFIG")); path != "" {
 		return filepath.Clean(path), nil

@@ -16,8 +16,6 @@ import (
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/sysextcatalog"
 	"oras.land/oras-go/v2/errdef"
-	"oras.land/oras-go/v2/registry/remote"
-	"oras.land/oras-go/v2/registry/remote/auth"
 )
 
 const Repository = "ghcr.io/katl-dev/kubernetes"
@@ -55,11 +53,10 @@ func ResolveAvailable(ctx context.Context, request Request) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	repository, err := remote.NewRepository(Repository)
+	repository, err := payloadbundle.NewRepository(Repository, &http.Client{Timeout: 30 * time.Second}, false)
 	if err != nil {
 		return Entry{}, err
 	}
-	repository.Client = &auth.Client{Client: &http.Client{Timeout: 30 * time.Second}, Cache: auth.NewCache()}
 	entry, err := ResolveTarget(ctx, repository, Repository, request.KubernetesVersion, request)
 	if errors.Is(err, errdef.ErrNotFound) {
 		entry, err = ResolveTarget(ctx, repository, Repository, tag, request)
@@ -73,11 +70,10 @@ func ResolveAvailable(ctx context.Context, request Request) (Entry, error) {
 // ResolveImage resolves a user-selected reference once and validates its
 // metadata before the immutable digest is carried into an operation.
 func ResolveImage(ctx context.Context, ref reference.Named, request Request) (Entry, error) {
-	repository, err := remote.NewRepository(ref.Name())
+	repository, err := payloadbundle.NewRepository(ref.Name(), &http.Client{Timeout: 30 * time.Second}, false)
 	if err != nil {
 		return Entry{}, err
 	}
-	repository.Client = &auth.Client{Client: &http.Client{Timeout: 30 * time.Second}, Cache: auth.NewCache()}
 	identifier := ""
 	if tagged, ok := ref.(reference.Tagged); ok {
 		identifier = tagged.Tag()
