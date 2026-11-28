@@ -159,6 +159,7 @@
           skopeo
           sops
           squashfsTools
+          systemd
           systemdUkify
           unzip
           util-linux
