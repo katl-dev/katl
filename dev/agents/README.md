@@ -21,7 +21,7 @@ matching [agent definitions](../../.claude/agents/).
 | Tier | Model | Work |
 | --- | --- | --- |
 | Coordinate | Claude Opus | Orchestration, release ownership, scope and approval decisions |
-| Implement | Codex `gpt-6.2-sol` through [`scripts/codex-role`](../../scripts/README.md#codex-role), medium effort, high for multi-file or subtle work; Claude Opus at low effort when Codex is not available | Delivery, fix rounds and debugging |
+| Implement | Claude Opus, low effort, medium for multi-file or subtle work; Codex `gpt-6.2-sol` through [`scripts/codex-role`](../../scripts/README.md#codex-role) when a brief asks for it | Delivery, fix rounds and debugging |
 | Design and review | Claude Fable, medium effort | Design-heavy briefs, brief reviews, contract reviews and independent code review |
 | Mechanical | Claude Sonnet | Rebases, gates, watching, journeys, planning and washup evidence |
 
@@ -59,7 +59,7 @@ grown large.
 
 ## Codex jobs
 
-The implement tier runs through `scripts/codex-role`. Use `scripts/codex-role`
+Codex jobs run through `scripts/codex-role` when a brief asks for Codex. Use `scripts/codex-role`
 from the task worktree; the repository's Claude permissions deny direct Codex
 launches. See the [launcher reference](../../scripts/README.md#codex-role) for
 job arguments, report recovery, and
