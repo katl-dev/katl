@@ -33,12 +33,12 @@ const (
 	actionRecord  actionKind = "record"
 	actionReport  actionKind = "report"
 	actionLabel   actionKind = "label"
-	actionUnlabel actionKind = "unlabel"
+
 	actionRebase  actionKind = "rebase"
 	actionEnqueue actionKind = "enqueue"
 )
 
-var actionOrder = []actionKind{actionDequeue, actionDisable, actionExplain, actionRecord, actionReport, actionLabel, actionUnlabel, actionRebase, actionEnqueue}
+var actionOrder = []actionKind{actionDequeue, actionDisable, actionExplain, actionRecord, actionReport, actionLabel, actionRebase, actionEnqueue}
 
 type action struct {
 	Kind   actionKind
@@ -52,7 +52,8 @@ type action struct {
 	Detail   string
 	Parent   int
 	Upstream string
-	Label    string
+	// Labels is the label change a label action makes.
+	Labels labelEdit
 	// Checks names the failing optional checks a report lists.
 	Checks []string
 	// Files lists the conflicted paths a rebase is expected to hit.
@@ -135,7 +136,7 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		}
 	}
 	w.Queue = slices.DeleteFunc(slices.Clone(w.Queue), func(q queuedPR) bool { return unmergeable[q.Number] })
-	d.Actions = append(d.Actions, stackLabels(w, w.Stacks)...)
+	w.markStackWaits()
 
 	var cands []candidate
 	var restacking []heldPR
@@ -163,7 +164,7 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 			switch {
 			case !canRebase:
 				reason = "rebase manually because the merged parents have independent histories"
-			case pr.NeedsLabel:
+			case pr.RebaseConflicted:
 				reason = "resolve the rebase conflict and push"
 			default:
 				d.Actions = append(d.Actions, action{Kind: actionRebase, Number: pr.Number, Head: pr.Head, Branch: pr.HeadRef, Upstream: ancestor.head,
@@ -172,15 +173,7 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 			restacking = append(restacking, heldPR{Number: pr.Number, Reason: reason})
 			continue
 		}
-		if pr.NeedsLabel {
-			sim, err := simulate(ctx, objects, w.Base, nil, queuedPR{Number: pr.Number, Head: pr.Head})
-			if err != nil {
-				return d, err
-			}
-			if sim.clean() {
-				d.Actions = append(d.Actions, action{Kind: actionUnlabel, Number: pr.Number, Label: needsRebaseLabel, Detail: "now merges cleanly over " + w.Branch})
-			}
-		}
+
 		cands = append(cands, pr.candidate)
 	}
 
@@ -189,14 +182,16 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		return d, err
 	}
 	d.Plan.Held = append(d.Plan.Held, restacking...)
+	conflicts := map[int]bool{}
 	for _, h := range d.Plan.Held {
 		pr := byNumber[h.Number]
+		conflicts[h.Number] = h.Conflict
 		if pr.AutoMerge && !h.Advisory && !h.Rebase {
 			d.Actions = append(d.Actions, action{Kind: actionDisable, Number: pr.Number, Detail: "held, so auto-merge must not queue it: " + h.Reason})
 		}
-		// A label means an earlier rebase conflicted and a person must
-		// resolve it.
-		if h.Rebase && !pr.NeedsLabel {
+		// A recorded conflict means an earlier rebase of this head failed and
+		// a person must resolve it.
+		if h.Rebase && !pr.RebaseConflicted {
 			d.Actions = append(d.Actions, action{Kind: actionRebase, Number: pr.Number, Head: pr.Head, Branch: pr.HeadRef, Files: h.Files,
 				Detail: "conflicts with " + w.Branch})
 		}
@@ -206,6 +201,8 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 			d.Actions = append(d.Actions, action{Kind: actionEnqueue, Number: n, Head: byNumber[n].Head})
 		}
 	}
+
+	d.Actions = append(d.Actions, labelEdits(w, conflicts)...)
 
 	slices.SortStableFunc(d.Actions, func(a, b action) int {
 		return slices.Index(actionOrder, a.Kind) - slices.Index(actionOrder, b.Kind)
@@ -290,9 +287,18 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 	case actionDisable:
 		return fx.DisableAutoMerge(ctx, a.Number)
 	case actionLabel:
-		return fx.AddLabel(ctx, a.Number, a.Label)
-	case actionUnlabel:
-		return fx.RemoveLabel(ctx, a.Number, a.Label)
+		// The new label goes first so that a failure between the two leaves the
+		// pull request labelled, not bare.
+		if a.Labels.Add != "" {
+			if err := fx.AddLabel(ctx, a.Number, a.Labels.Add); err != nil {
+				return err
+			}
+		}
+		var errs []error
+		for _, l := range a.Labels.Remove {
+			errs = append(errs, fx.RemoveLabel(ctx, a.Number, l))
+		}
+		return errors.Join(errs...)
 	case actionExplain:
 		report, err := fx.Why(ctx, a.Number)
 		if err != nil {
@@ -323,10 +329,7 @@ func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error
 		return fx.Comment(ctx, a.Number, "Rebased onto the base branch by katl-queue; the head is now `"+short(res.Head)+"`.")
 	}
 
-	fmt.Fprintf(out, "  rebase conflicts in %s; labelling %s and stopping\n", strings.Join(res.Conflicts, ", "), needsRebaseLabel)
-	if err := fx.AddLabel(ctx, a.Number, needsRebaseLabel); err != nil {
-		return err
-	}
+	fmt.Fprintf(out, "  rebase conflicts in %s; leaving it to its author\n", strings.Join(res.Conflicts, ", "))
 	marks, err := fx.Markers(ctx, a.Number)
 	if err != nil {
 		return err
@@ -339,7 +342,7 @@ func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error
 	for _, path := range res.Conflicts {
 		body += "- `" + path + "`\n"
 	}
-	body += "\nResolve the conflict and push; katl-queue removes `" + needsRebaseLabel + "` once the pull request merges cleanly."
+	body += "\nResolve the conflict and push. katl-queue labels the pull request `" + blockedConflict + "` until it merges cleanly."
 	return fx.Comment(ctx, a.Number, body)
 }
 
@@ -532,19 +535,38 @@ func gitOutput(ctx context.Context, dir string, env []string, args ...string) st
 	return string(out)
 }
 
-// autopilotPass reads the world, decides, and applies the decision unless
-// dryRun is set.
-func autopilotPass(ctx context.Context, g *gh, milestone string, dryRun bool, out io.Writer) error {
+// readDecision reads the world and decides one autopilot pass from it.
+func readDecision(ctx context.Context, g *gh, milestone string) (world, decision, error) {
 	w, err := g.world(ctx, milestone)
 	if err != nil {
-		return err
+		return w, decision{}, err
 	}
 	objects, err := g.stackWorld(ctx, &w)
 	if err != nil {
-		return err
+		return w, decision{}, err
 	}
 	defer objects.Close()
 	d, err := decide(ctx, objects, w)
+	return w, d, err
+}
+
+// perform reports the actions as would-be changes on a dry run, and applies
+// them otherwise.
+func perform(ctx context.Context, g *gh, w world, actions []action, dryRun bool, out io.Writer) error {
+	if dryRun {
+		for _, a := range actions {
+			fmt.Fprintf(out, "would %s\n", a)
+		}
+		fmt.Fprintln(out, "dry run: pass --apply to do this")
+		return nil
+	}
+	return apply(ctx, ghEffects{g: g, base: w.Base, baseBranch: w.Branch, local: ".", out: out}, actions, out)
+}
+
+// autopilotPass reads the world, decides, and applies the decision unless
+// dryRun is set.
+func autopilotPass(ctx context.Context, g *gh, milestone string, dryRun bool, out io.Writer) error {
+	w, d, err := readDecision(ctx, g, milestone)
 	if err != nil {
 		return err
 	}
@@ -553,14 +575,24 @@ func autopilotPass(ctx context.Context, g *gh, milestone string, dryRun bool, ou
 		fmt.Fprintln(out, "nothing to do")
 		return nil
 	}
-	if dryRun {
-		for _, a := range d.Actions {
-			fmt.Fprintf(out, "would %s\n", a)
-		}
-		fmt.Fprintln(out, "dry run: pass --apply to do this")
-		return nil
+	return perform(ctx, g, w, d.Actions, dryRun, out)
+}
+
+// labelsPass makes the blocked/* labels match the state of each pull request,
+// and does nothing else an autopilot pass would.
+func labelsPass(ctx context.Context, g *gh, milestone string, dryRun bool, out io.Writer) error {
+	w, d, err := readDecision(ctx, g, milestone)
+	if err != nil {
+		return err
 	}
-	return apply(ctx, ghEffects{g: g, base: w.Base, baseBranch: w.Branch, local: ".", out: out}, d.Actions, out)
+	actions := slices.DeleteFunc(d.Actions, func(a action) bool { return a.Kind != actionLabel })
+	if len(actions) == 0 {
+		fmt.Fprintln(out, "labels are current")
+	} else if err := perform(ctx, g, w, actions, dryRun, out); err != nil {
+		return err
+	}
+	reportLegacy(w, actions, !dryRun, out)
+	return nil
 }
 
 // autopilot repeats passes until interrupted, or runs one when once is set.

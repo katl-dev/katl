@@ -60,6 +60,9 @@ Commands:
   autopilot [--milestone M] [--apply] [--once] [--interval D]
                     rebase held PRs, enqueue what merges cleanly, dequeue
                     unmergeable entries and explain ejections
+  labels [--milestone M] [--apply]
+                    set each open PR's blocked/<reason> label from its state and
+                    remove stale ones; autopilot --apply does the same
   prune-runs [--apply]
                     cancel CI runs of merge groups the queue no longer holds
   ci-cost [--since DATE] [--workflow NAME] [--limit N] [--json]
@@ -73,7 +76,18 @@ Commands:
   issue             check and file issues through scripts/katl-issue
 
 plan and autopilot only report unless given --apply, which needs --milestone.
-prune-runs only reports unless given --apply.
+labels and prune-runs only report unless given --apply.
+
+A PR in the merge queue or on auto-merge has no blocked/* label. Any other open
+PR has at most one, the first that applies:
+  blocked/dependency  it waits for a stack parent, or its Hold: line reads "after #N"
+  blocked/maintainer  its Hold: line names a maintainer
+  blocked/fix-round   a review of its head requests changes
+  blocked/conflict    it conflicts with main or a queued PR
+  blocked/review      a review is requested, or its paths require one that is
+                      not recorded for its head
+A Hold: line that names neither gives no label. blocked/gate and
+blocked/maintainer set by hand stay while no reason is derived.
 cache exits 1 when usage that remains exceeds a family budget or the alert
 threshold.
 
@@ -206,6 +220,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		flags.BoolVar(&next, "next", false, "list issues that can be started")
 	case "prune-runs":
 		flags.BoolVar(&applyChanges, "apply", false, "cancel the runs instead of reporting them")
+	case "labels":
+		flags.StringVar(&milestone, "milestone", "", "limit to this milestone")
+		flags.BoolVar(&applyChanges, "apply", false, "change the labels instead of reporting the changes")
 	case "autopilot":
 		flags.StringVar(&milestone, "milestone", "", "limit to this milestone")
 		flags.BoolVar(&applyChanges, "apply", false, "make the changes instead of reporting them")
@@ -234,6 +251,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "prune-runs":
 		if len(numbers) > 0 {
 			return errors.New("prune-runs takes no arguments")
+		}
+	case "labels":
+		if len(numbers) > 0 {
+			return errors.New("labels takes no arguments")
 		}
 	case "plan", "autopilot":
 		if len(numbers) > 0 {
@@ -309,6 +330,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return nextCommand(ctx, g, milestone, stdout)
 		}
 		return planCommand(ctx, g, milestone, applyChanges, stdout)
+	case "labels":
+		return labelsPass(ctx, g, milestone, !applyChanges, stdout)
 	case "prune-runs":
 		return pruneRuns(ctx, g, time.Now(), applyChanges, stdout)
 	default:
@@ -380,7 +403,10 @@ func status(ctx context.Context, g *gh, out io.Writer) error {
 		return err
 	}
 	reportStacks(out, snap, graph)
-	return apply(ctx, ghEffects{g: g}, stackLabels(worldFrom(snap, ""), graph), out)
+	w := worldFrom(snap, "")
+	w.Stacks = graph
+	w.markStackWaits()
+	return apply(ctx, ghEffects{g: g}, dependencyEdits(w), out)
 }
 
 func since(t, now time.Time) string {

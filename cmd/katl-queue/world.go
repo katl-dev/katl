@@ -11,20 +11,21 @@ import (
 
 	"github.com/katl-dev/katl/internal/queueadmission"
 	"github.com/katl-dev/katl/internal/queuemarker"
+	"github.com/katl-dev/katl/internal/reviewrecord"
 )
 
 // openPR is an open pull request as the planner and autopilot see it.
 type openPR struct {
 	candidate
-	ID         string
-	Title      string
-	HeadRef    string
-	BaseRef    string
-	Milestone  string
-	Draft      bool
-	Fork       bool
-	InQueue    bool
-	NeedsLabel bool // carries the needs-rebase label
+	ID        string
+	Title     string
+	HeadRef   string
+	BaseRef   string
+	Milestone string
+	Draft     bool
+	Fork      bool
+	InQueue   bool
+	Author    queueadmission.Author
 	// Removal is the latest removal from the merge queue, if any.
 	Removal *removalEvent
 	// RemovalHead is the head katl-queue recorded when it first observed
@@ -39,6 +40,22 @@ type openPR struct {
 	// DequeueMarked is set when katl-queue recorded that it dequeued this
 	// head itself.
 	DequeueMarked bool
+	// RebaseConflicted is set when katl-queue recorded that rebasing this
+	// head onto the base branch conflicts, so only a person can resolve it.
+	RebaseConflicted bool
+	// StackWait is set when it waits for a stack parent to merge or to queue
+	// ahead of it.
+	StackWait bool
+	// ReviewRequested is set when GitHub has a review request open.
+	ReviewRequested bool
+	// ChangesRequested is set when a review of the current head requests
+	// changes, as a review record or a GitHub review.
+	ChangesRequested bool
+	// ReviewApproved is set when a review record approves the current head.
+	ReviewApproved bool
+	// ReviewOwed is set when the changed paths require a review that has not
+	// been recorded.
+	ReviewOwed bool
 }
 
 // queueEntryState is a merge-queue entry and its queue-assigned state.
@@ -62,8 +79,6 @@ type world struct {
 	Stacks         stacks
 	StackApprovals map[int]bool
 }
-
-const needsRebaseLabel = "needs-rebase"
 
 // eligible reports whether katl-queue may manage the pull request. Release
 // branches and pull requests targeting them are never touched, and forks
@@ -146,6 +161,10 @@ func (pr *openPR) settle(marks []queuemarker.Marker) {
 			if m.Value == pr.Head {
 				pr.DequeueMarked = true
 			}
+		case "needs-rebase":
+			if m.Value == pr.Head {
+				pr.RebaseConflicted = true
+			}
 		case "optional":
 			if m.Value == pr.Head {
 				pr.OptionalReported = true
@@ -157,6 +176,20 @@ func (pr *openPR) settle(marks []queuemarker.Marker) {
 	pr.Ejected = kind == removalEjected && held
 	pr.Dequeued = kind == removalDequeued && held
 	pr.SelfDequeued = kind == removalSelf && held
+}
+
+// readReview records what the review records in the comments say about the
+// current head. A record counts only for the head it names: a push makes it
+// stale, and the pull request owes a review again.
+func (pr *openPR) readReview(comments []reviewrecord.Comment) error {
+	rec, match, err := reviewrecord.Select(comments, pr.Head, "", nil)
+	if err != nil {
+		return err
+	}
+	review := queueadmission.Review{Match: match, Verdict: rec.Verdict}
+	pr.ReviewApproved = review.Approves()
+	pr.ChangesRequested = pr.ChangesRequested || review.RequestsChanges()
+	return nil
 }
 
 // unrecorded reports whether the latest removal is one katl-queue holds the
@@ -188,6 +221,11 @@ func worldFrom(snap queueSnapshot, milestone string) world {
 			},
 			ID: n.ID, Title: n.Title, HeadRef: n.HeadRefName, BaseRef: n.BaseRefName,
 			Draft: n.IsDraft, Fork: n.IsCrossRepository, InQueue: obs.InQueue,
+			ReviewRequested:  n.ReviewRequests.TotalCount > 0,
+			ChangesRequested: n.ReviewDecision == "CHANGES_REQUESTED",
+		}
+		if n.Author != nil {
+			pr.Author = queueadmission.Author{Login: n.Author.Login, Bot: n.Author.Typename == "Bot"}
 		}
 		if n.Milestone != nil {
 			pr.Milestone = n.Milestone.Title
@@ -198,7 +236,7 @@ func worldFrom(snap queueSnapshot, milestone string) world {
 		for _, l := range n.Labels.Nodes {
 			pr.Labels = append(pr.Labels, l.Name)
 		}
-		pr.NeedsLabel = slices.Contains(pr.Labels, needsRebaseLabel)
+
 		if obs.Removal != nil && !obs.Removal.mergeRecord() {
 			pr.Removal = obs.Removal
 			for _, p := range n.Pushes.Nodes {
@@ -241,20 +279,38 @@ func (g *gh) world(ctx context.Context, milestone string) (world, error) {
 		}
 		pr.ChecksFailed = len(checks[pr.Number].Required) > 0
 		pr.OptionalFailed = checks[pr.Number].Optional
-		if pr.Removal == nil && len(pr.OptionalFailed) == 0 {
-			continue
-		}
-		marks, err := g.markers(ctx, pr.Number)
-		if err != nil {
+		if err := g.readComments(ctx, pr); err != nil {
 			return w, err
 		}
-		pr.settle(marks)
 	}
 
 	if err := g.loadDependencies(ctx, &w); err != nil {
 		return w, err
 	}
 	return w, nil
+}
+
+// readComments reads what the conversation records about a pull request: the
+// markers katl-queue left, and the review of its head. The paths it changes
+// are read only when they decide whether a review is owed.
+func (g *gh) readComments(ctx context.Context, pr *openPR) error {
+	comments, err := g.comments(ctx, pr.Number)
+	if err != nil {
+		return err
+	}
+	pr.settle(viewerMarkers(comments, g.viewer))
+	if err := pr.readReview(comments); err != nil {
+		return err
+	}
+	if pr.ReviewApproved || pr.ChangesRequested || pr.AutoMerge || pr.Hold != "" {
+		return nil
+	}
+	paths, err := g.changedPaths(ctx, pr.Number)
+	if err != nil {
+		return err
+	}
+	pr.ReviewOwed = queueadmission.ReviewRequired(pr.Author, pr.HeadRef, paths)
+	return nil
 }
 
 // loadDependencies adds the native blocked-by dependencies of each eligible
@@ -410,4 +466,13 @@ func (g *gh) milestoneIssues(ctx context.Context, milestone string) ([]issueInfo
 	slices.Sort(blockers)
 	refs, err := g.references(ctx, slices.Compact(blockers))
 	return issues, refs, err
+}
+
+// markStackWaits sets StackWait on the pull requests that wait for a stack
+// parent in the current queue order.
+func (w world) markStackWaits() {
+	for i := range w.PRs {
+		n := w.PRs[i].Number
+		w.PRs[i].StackWait = stackWait(w.Stacks[n], w.Queue, n, nil).Blocker != 0
+	}
 }

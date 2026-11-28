@@ -128,8 +128,21 @@ func (e *evaluation) inQueue() (queued, known bool) {
 func (e *evaluation) automation() bool {
 	author, okA := e.pull.Author.get()
 	paths, okP := e.pull.Paths.get()
-	return okA && okP && author.Bot && author.Login == automationLogin && paths.Complete &&
-		automationPaths(e.pull.HeadRef, paths.Files)
+	return okA && okP && isAutomation(author, e.pull.HeadRef, paths)
+}
+
+// isAutomation reports whether the automation App opened a pull request on an
+// automation branch that changes only what that branch family may change.
+func isAutomation(author Author, headRef string, paths ChangedPaths) bool {
+	return author.Bot && author.Login == automationLogin && paths.Complete &&
+		automationPaths(headRef, paths.Files)
+}
+
+// ReviewRequired reports whether a pull request needs an approved review
+// record before it is admitted: its paths require one, and it is not an
+// automation pull request.
+func ReviewRequired(author Author, headRef string, paths ChangedPaths) bool {
+	return !isAutomation(author, headRef, paths) && paths.ReviewRequired()
 }
 
 func (e *evaluation) draft() {
@@ -270,7 +283,7 @@ func (e *evaluation) dependencies() {
 func (e *evaluation) review(automation bool) {
 	rec, okReview := e.pull.Review.get()
 	decision, _ := e.pull.ReviewDecision.get()
-	if okReview && (rec.Match == reviewrecord.Direct || rec.Match == reviewrecord.EquivalentPatch) && rec.Verdict == reviewrecord.ChangesRequested {
+	if okReview && rec.RequestsChanges() {
 		e.add(newReason(codeChangesRequested, "the review record for this head requests changes"))
 	} else if decision == "CHANGES_REQUESTED" {
 		e.add(newReason(codeChangesRequested, "a GitHub review requests changes"))

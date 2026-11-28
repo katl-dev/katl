@@ -223,10 +223,34 @@ than the default branch, and PRs with a `release/*` head or base.
 Autopilot attempts a rebase when a PR would otherwise be ready but conflicts
 with the base. It pushes a clean result over HTTPS using
 `--force-with-lease` and GitHub CLI credentials. A conflicting rebase gets a
-`needs-rebase` label and a comment with the paths. Resolve those conflicts
-and push. If the push lease fails, review the new head before making another
-pass. Autopilot reports optional failures once per head and leaves
-auto-merge unchanged for the optional-failure hold.
+comment with the paths, and autopilot does not rebase that head again. Resolve
+those conflicts and push. If the push lease fails, review the new head before
+making another pass. Autopilot reports optional failures once per head and leaves
+auto-merge unchanged for the optional-failure hold. It also sets each PR's
+`blocked/*` label, as `labels` describes.
+
+### `labels`
+
+Run `katl-queue labels` to report the `blocked/<reason>` label each open PR
+should carry, and add `--apply` to change the labels; `--milestone` limits the
+PRs. `autopilot --apply` makes the same changes. A PR in the merge queue or on
+auto-merge carries none. Any other PR carries at most one, the first that
+applies:
+
+| Label | State it is derived from |
+| --- | --- |
+| `blocked/dependency` | it waits for a stack parent, or the `Hold:` line reads `after #N` |
+| `blocked/maintainer` | the `Hold:` line names a maintainer |
+| `blocked/fix-round` | a review record for the head, or a GitHub review, requests changes |
+| `blocked/conflict` | the PR conflicts with the base branch or a queued PR |
+| `blocked/review` | a review is requested, or the changed paths require a review record that the head lacks |
+
+A `Hold:` line that names neither a dependency nor a maintainer gives no label.
+`blocked/gate` cannot be derived, and `blocked/maintainer` only from a hold, so
+the command leaves either one that a person set while no reason is derived. It
+removes every other stale `blocked/*` label and the retired `needs-rebase`
+label, adding `blocked/conflict` where the PR still conflicts. When no open PR
+carries `needs-rebase`, the command says the label is ready to delete.
 
 After a squash merge, autopilot rebases an unqueued child onto the new
 `origin/main` using the parent's original head as the cutoff. It pushes only

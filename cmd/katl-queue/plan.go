@@ -64,6 +64,9 @@ type heldPR struct {
 	Files   []string
 	// Rebase is set when only a rebase onto the base branch can unblock it.
 	Rebase bool
+	// Conflict is set when it conflicts with the base branch or a queued
+	// pull request.
+	Conflict bool
 	// Advisory is set when GitHub would still queue the pull request, so
 	// auto-merge stays enabled.
 	Advisory bool
@@ -292,9 +295,9 @@ func planQueue(ctx context.Context, objects *scratchObjects, in planInput) (plan
 			p.Enqueue = append(p.Enqueue, c.Number)
 			chosen = append(chosen, queuedPR{Number: c.Number, Head: c.Head, Parents: parentNumbers(stack.open)})
 		case sim.ConflictWith == 0:
-			hold(heldPR{Reason: "conflicts with the base branch; rebase it", Files: sim.Conflicts, Rebase: true})
+			hold(heldPR{Reason: "conflicts with the base branch; rebase it", Files: sim.Conflicts, Rebase: true, Conflict: true})
 		default:
-			hold(heldPR{Blocker: sim.ConflictWith, Reason: fmt.Sprintf("conflicts with #%d; held behind it", sim.ConflictWith), Files: sim.Conflicts})
+			hold(heldPR{Blocker: sim.ConflictWith, Reason: fmt.Sprintf("conflicts with #%d; held behind it", sim.ConflictWith), Files: sim.Conflicts, Conflict: true})
 		}
 	}
 	return p, nil

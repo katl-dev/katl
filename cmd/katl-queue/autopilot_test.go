@@ -122,8 +122,8 @@ func TestDecide(t *testing.T) {
 			queued(21),
 			f.clean(1, "b", nil),
 			f.stale(2, nil),
-			f.stale(3, func(p *openPR) { p.NeedsLabel = true }),
-			f.clean(4, "b2", func(p *openPR) { p.NeedsLabel = true }),
+			f.stale(3, func(p *openPR) { p.RebaseConflicted = true }),
+			f.clean(4, "b2", func(p *openPR) { p.RebaseConflicted = true }),
 			f.clean(5, "b3", removedWith(checksRemoval, unrecorded)),
 			f.clean(6, "b4", removedWith(checksRemoval, recordedAtHead)),
 			f.clean(7, "b5", func(p *openPR) { p.BaseRef = "release/1.0" }),
@@ -142,7 +142,9 @@ func TestDecide(t *testing.T) {
 	want := []string{
 		"dequeue #20", // the queue marked it unmergeable
 		"explain #5",  // removal not yet reported
-		"unlabel #4",  // needs-rebase, now clean
+		"label #2",    // conflicts with main
+		"label #3",    // its rebase conflicted
+		"label #13",   // conflicts with the queued #21
 		"rebase #2",   // conflicts with main
 		"enqueue #1",
 		"enqueue #4",
@@ -194,7 +196,7 @@ func TestDecideRebasesOnlyWhatItWouldEnqueue(t *testing.T) {
 	// #1 would be enqueued once it merges over main. The others are held for
 	// a reason a rebase does not change, and pushing to them would only
 	// disturb their author.
-	if want := []string{"explain #3", "rebase #1"}; !slices.Equal(actionSummary(got), want) {
+	if want := []string{"explain #3", "label #1", "rebase #1"}; !slices.Equal(actionSummary(got), want) {
 		t.Errorf("actions = %v, want %v", actionSummary(got), want)
 	}
 }
@@ -403,6 +405,7 @@ func TestApply(t *testing.T) {
 		{Kind: actionExplain, Number: 5, RemovalID: "r-5", Head: "h5"},
 		{Kind: actionRecord, Number: 8, RemovalID: "r-8", Head: "h8"},
 		{Kind: actionReport, Number: 9, Head: "h9", Checks: []string{"lint", "docs"}},
+		{Kind: actionLabel, Number: 10, Labels: labelEdit{Add: blockedConflict, Remove: []string{legacyConflictLabel}}},
 		{Kind: actionRebase, Number: 2, Branch: "clean", Head: "old"},
 		{Kind: actionRebase, Number: 3, Branch: "conflicting", Head: "c0ffee"},
 		{Kind: actionEnqueue, Number: 4},
@@ -443,10 +446,12 @@ func TestApply(t *testing.T) {
 		"comment 5 <!-- katl-queue:removal r-5@h5 --> | ``` | #5 removed | ```",
 		"comment 8 <!-- katl-queue:removal r-8@h8 -->",
 		"comment 9 <!-- katl-queue:optional h9 -->",
+		"label 10 blocked/conflict",
+		"unlabel 10 needs-rebase",
 		"rebase clean",
 		"comment 2 Rebased",
 		"rebase conflicting",
-		"label 3 needs-rebase",
+
 		"comment 3 <!-- katl-queue:needs-rebase c0ffee -->",
 		"enqueue 4",
 		"enqueue 1",
@@ -472,13 +477,15 @@ func TestApplyConflictComment(t *testing.T) {
 		return n
 	}
 
-	t.Run("label failed", func(t *testing.T) {
-		fx := &recorder{rebase: result, failLabel: true}
+	t.Run("conflict leaves the labels to the derivation", func(t *testing.T) {
+		fx := &recorder{rebase: result}
 
 		err := apply(context.Background(), fx, []action{conflicting}, &strings.Builder{})
 
-		if err == nil || commentsOn(fx) != 0 {
-			t.Errorf("err = %v, calls = %v; a comment promising the label's removal needs the label", err, fx.calls)
+		for _, call := range fx.calls {
+			if strings.HasPrefix(call, "label ") || strings.HasPrefix(call, "unlabel ") {
+				t.Errorf("err = %v, call = %q; the label follows from the state, not from the rebase", err, call)
+			}
 		}
 	})
 
@@ -637,4 +644,18 @@ func TestRebaser(t *testing.T) {
 			t.Errorf("remote branch = %s, want the author's %s", got, newer)
 		}
 	})
+}
+
+func TestApplyLabelAddFailure(t *testing.T) {
+	edit := action{Kind: actionLabel, Number: 3, Labels: labelEdit{Add: blockedReview, Remove: []string{blockedConflict}}}
+	fx := &recorder{failLabel: true}
+
+	err := apply(context.Background(), fx, []action{edit}, &strings.Builder{})
+
+	if err == nil {
+		t.Error("apply = nil, want the failed label reported")
+	}
+	if want := []string{"label 3 blocked/review"}; !slices.Equal(fx.calls, want) {
+		t.Errorf("calls = %v, want %v; the old label stays until the new one is on", fx.calls, want)
+	}
 }

@@ -14,8 +14,6 @@ import (
 	"github.com/katl-dev/katl/internal/reviewrecord"
 )
 
-const blockedDependencyLabel = "blocked/dependency"
-
 type stackParent struct {
 	number int
 	head   string
@@ -230,8 +228,7 @@ func (g *gh) stackApprovals(ctx context.Context, objects *scratchObjects, snap q
 			if err != nil {
 				return nil, fmt.Errorf("read approval for parent #%d: %w", p.number, err)
 			}
-			approved[p.number] = record.Verdict == reviewrecord.Approved &&
-				(match == reviewrecord.Direct || match == reviewrecord.EquivalentPatch)
+			approved[p.number] = queueadmission.Review{Match: match, Verdict: record.Verdict}.Approves()
 		}
 	}
 	return approved, nil
@@ -313,26 +310,6 @@ func reportStacks(out io.Writer, snap queueSnapshot, graph stacks) {
 		}
 		fmt.Fprintln(out)
 	}
-}
-
-func stackLabels(w world, graph stacks) []action {
-	var actions []action
-	for _, pr := range w.PRs {
-		if !w.eligible(pr) {
-			continue
-		}
-		wait := stackWait(graph[pr.Number], w.Queue, pr.Number, nil)
-		want := wait.Blocker != 0 && !pr.InQueue
-		have := slices.Contains(pr.Labels, blockedDependencyLabel)
-		switch {
-		case want && !have:
-			actions = append(actions, action{Kind: actionLabel, Number: pr.Number, Label: blockedDependencyLabel, Detail: wait.Reason})
-		case !want && have && !strings.HasPrefix(pr.Hold, "after #") &&
-			(pr.InQueue || pr.AutoMerge || len(graph[pr.Number].open)+len(graph[pr.Number].merged) > 0):
-			actions = append(actions, action{Kind: actionUnlabel, Number: pr.Number, Label: blockedDependencyLabel})
-		}
-	}
-	return actions
 }
 
 // mergedStackBase selects the closest merged ancestor when its cutoff
