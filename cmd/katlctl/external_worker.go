@@ -2,14 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 
 	"github.com/katl-dev/katl/internal/bootstrap/cluster"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
-	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 )
 
@@ -19,36 +17,18 @@ func runExternalNodeJoin(ctx context.Context, opts nodeJoinOptions, inv inventor
 	if opts.coordinator != "" {
 		return fmt.Errorf("--coordinator is not used for an external control plane; provide --bootstrap-kubeconfig")
 	}
-	status, current, err := readJoinNode(ctx, opts.configPath, target)
-	if err != nil {
-		return err
-	}
-	if err := validateClusterNodeLifecycle(target, status); err != nil {
-		return err
-	}
-	if reported, err := inventory.DecodeHostPort(status.GetKubernetes().GetExternalEndpoint()); err != nil || !reported.Equal(inv.ControlPlaneEndpoint) {
-		return fmt.Errorf("node %s is not provisioned for external endpoint %s; inspect its installed configuration before joining", target.Name, inv.ControlPlaneEndpoint)
-	}
-	pending, err := unfinishedNodeJoin(ctx, opts.configPath, target, current)
+	plan, err := planNodeJoin(ctx, opts, target, inv.ControlPlaneEndpoint, stderr)
 	if err != nil {
 		return err
 	}
 	result := "unchanged"
-	if isClusterJoinCandidate(current.GetGenerationId()) && status.GetKubernetes().GetState() == "ready" && (current.GetCommitState() != generation.CommitStateCommitted || current.GetHealthState() != generation.HealthStateHealthy) {
-		if err := finishNodeJoin(ctx, opts.configPath, target, stderr); err != nil {
+	switch plan.action {
+	case joinFinish:
+		if err := finishNodeJoin(ctx, opts.configPath, target, plan.enrollment != nil, plan.enrollment.GetOperationId(), stderr); err != nil {
 			return err
 		}
 		result = "joined"
-	} else if status.GetKubernetes().GetState() == "not-configured" || pending != nil {
-		if pending == nil && !isClusterJoinCandidate(current.GetGenerationId()) && (current.GetCommitState() != generation.CommitStateCommitted || current.GetHealthState() != generation.HealthStateHealthy) {
-			return fmt.Errorf("node %s must have a healthy committed generation before joining; inspect 'katlctl node status %s --config %s'", target.Name, target.Name, opts.configPath)
-		}
-		if opts.bootstrapKubeconfig == "" && pending == nil {
-			return fmt.Errorf("external worker join requires --bootstrap-kubeconfig FILE containing a CA-pinned, restricted bootstrap token; do not use an administrator kubeconfig")
-		}
-		if next := status.GetBootTargetGenerationId(); next != "" && next != status.GetCurrentGenerationId() && next != pending.GetCandidateGenerationId() {
-			return fmt.Errorf("node %s has configuration staged for next boot; reboot it before joining", target.Name)
-		}
+	case joinSubmit:
 		var bootstrap []byte
 		if opts.bootstrapKubeconfig != "" {
 			bootstrap, err = os.ReadFile(opts.bootstrapKubeconfig)
@@ -87,26 +67,14 @@ func runExternalNodeJoin(ctx context.Context, opts nodeJoinOptions, inv inventor
 			}
 		}
 		_, _ = fmt.Fprintf(stderr, "node join node=%s control-plane=external status=started\nWaiting for kubelet certificate approval; inspect 'kubectl get csr' on the external cluster if this step remains pending.\n", target.Name)
-		if _, err := runAgentExternalWorkerJoin(ctx, cluster.Request{Inventory: inv, ClusterName: configuration.ClusterName}, target.Name, bootstrap, deps); err != nil {
+		joined, err := runAgentExternalWorkerJoin(ctx, cluster.Request{Inventory: inv, ClusterName: configuration.ClusterName}, target.Name, bootstrap, deps)
+		if err != nil {
 			return fmt.Errorf("join %s: %w; inspect 'katlctl node status %s --config %s' and 'kubectl get csr', then retry the same join", target.Name, err, target.Name, opts.configPath)
 		}
-		if err := finishNodeJoin(ctx, opts.configPath, target, stderr); err != nil {
+		if err := finishNodeJoin(ctx, opts.configPath, target, plan.enrollment != nil, joinOperationID(joined, target.Name), stderr); err != nil {
 			return err
 		}
 		result = "joined"
-	} else if err := validateJoinedNode(opts.configPath, target, status, current); err != nil {
-		return err
 	}
-	if opts.output == "json" {
-		return json.NewEncoder(stdout).Encode(struct {
-			Node   string `json:"node"`
-			Result string `json:"result"`
-		}{target.Name, result})
-	}
-	if result == "unchanged" {
-		_, err = fmt.Fprintf(stdout, "%s is already joined\n", target.Name)
-	} else {
-		_, err = fmt.Fprintf(stdout, "%s joined Kubernetes\n", target.Name)
-	}
-	return err
+	return writeNodeJoinResult(stdout, opts.output, target.Name, result, plan.enrollment.GetState() == "none" && result == "unchanged")
 }

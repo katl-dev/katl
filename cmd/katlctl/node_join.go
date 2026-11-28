@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
+	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/spf13/cobra"
 )
@@ -97,31 +98,18 @@ func runNodeJoin(ctx context.Context, opts nodeJoinOptions, stdout, stderr io.Wr
 	if opts.coordinator == target.Name {
 		return fmt.Errorf("node %s cannot coordinate its own join; choose an existing control plane", target.Name)
 	}
-	status, current, err := readJoinNode(ctx, opts.configPath, target)
-	if err != nil {
-		return err
-	}
-	if err := validateClusterNodeLifecycle(target, status); err != nil {
-		return err
-	}
-	pending, err := unfinishedNodeJoin(ctx, opts.configPath, target, current)
+	plan, err := planNodeJoin(ctx, opts, target, inventory.HostPort{}, stderr)
 	if err != nil {
 		return err
 	}
 	result := "unchanged"
-	switch {
-	case isClusterJoinCandidate(current.GetGenerationId()) && (current.GetCommitState() != generation.CommitStateCommitted || current.GetHealthState() != generation.HealthStateHealthy):
-		if err := finishNodeJoin(ctx, opts.configPath, target, stderr); err != nil {
+	switch plan.action {
+	case joinFinish:
+		if err := finishNodeJoin(ctx, opts.configPath, target, plan.enrollment != nil, plan.enrollment.GetOperationId(), stderr); err != nil {
 			return err
 		}
 		result = "joined"
-	case status.GetKubernetes().GetState() == "not-configured" || pending != nil:
-		if pending == nil && (current.GetCommitState() != generation.CommitStateCommitted || current.GetHealthState() != generation.HealthStateHealthy) {
-			return fmt.Errorf("node %s must have a healthy committed generation before joining; inspect 'katlctl node status %s --config %s'", target.Name, target.Name, opts.configPath)
-		}
-		if next := status.GetBootTargetGenerationId(); next != "" && next != status.GetCurrentGenerationId() && next != pending.GetCandidateGenerationId() {
-			return fmt.Errorf("node %s has configuration staged for next boot; reboot it before joining", target.Name)
-		}
+	case joinSubmit:
 		coordinator, err := joinCoordinator(ctx, opts, inv, stderr)
 		if err != nil {
 			return err
@@ -159,33 +147,182 @@ func runNodeJoin(ctx context.Context, opts nodeJoinOptions, stdout, stderr io.Wr
 			}
 		}
 		_, _ = fmt.Fprintf(stderr, "node join node=%s coordinator=%s status=started\n", target.Name, coordinator.Name)
-		if _, err := runAgentNodeJoin(ctx, cluster.Request{Inventory: inv, ClusterName: configuration.ClusterName, InitNode: coordinator.Name}, target.Name, deps); err != nil {
+		joined, err := runAgentNodeJoin(ctx, cluster.Request{Inventory: inv, ClusterName: configuration.ClusterName, InitNode: coordinator.Name}, target.Name, deps)
+		if err != nil {
 			return fmt.Errorf("join %s: %w; inspect 'katlctl node status %s --config %s' and retry node join", target.Name, err, target.Name, opts.configPath)
 		}
-		if err := finishNodeJoin(ctx, opts.configPath, target, stderr); err != nil {
+		if err := finishNodeJoin(ctx, opts.configPath, target, plan.enrollment != nil, joinOperationID(joined, target.Name), stderr); err != nil {
 			return err
 		}
 		result = "joined"
-	default:
-		if err := validateJoinedNode(opts.configPath, target, status, current); err != nil {
-			return err
+	}
+	return writeNodeJoinResult(stdout, opts.output, target.Name, result, plan.enrollment.GetState() == "none" && result == "unchanged")
+}
+
+func joinOperationID(result cluster.Result, node string) string {
+	for _, phase := range result.Phases {
+		if phase.Node == node && phase.OperationID != "" {
+			return phase.OperationID
 		}
 	}
-	if opts.output == "json" {
-		return json.NewEncoder(stdout).Encode(struct {
-			Node   string `json:"node"`
-			Result string `json:"result"`
-		}{target.Name, result})
+	return ""
+}
+
+func writeNodeJoinResult(stdout io.Writer, output, node, result string, healthOnly bool) error {
+	if output == "json" {
+		report := struct {
+			Node     string `json:"node"`
+			Result   string `json:"result"`
+			Verified string `json:"verified,omitempty"`
+		}{Node: node, Result: result}
+		if healthOnly {
+			report.Verified = "health-only"
+		}
+		return json.NewEncoder(stdout).Encode(report)
 	}
-	if result == "unchanged" {
-		_, err = fmt.Fprintf(stdout, "%s is already joined\n", target.Name)
-	} else {
-		_, err = fmt.Fprintf(stdout, "%s joined Kubernetes\n", target.Name)
+	if result == "joined" {
+		_, err := fmt.Fprintf(stdout, "%s joined Kubernetes\n", node)
+		return err
+	}
+	_, err := fmt.Fprintf(stdout, "%s is already joined\n", node)
+	if err == nil && healthOnly {
+		_, err = fmt.Fprintln(stdout, "no join record was found on this installation; confirmed from Kubernetes health only")
 	}
 	return err
 }
 
-func unfinishedNodeJoin(ctx context.Context, configPath string, node inventory.Node, current *agentapi.Generation) (*agentapi.OperationStatus, error) {
+type nodeJoinAction int
+
+const (
+	joinUnchanged nodeJoinAction = iota
+	joinFinish
+	joinSubmit
+)
+
+type nodeJoinPlan struct {
+	action     nodeJoinAction
+	enrollment *agentapi.Enrollment
+}
+
+func planNodeJoin(ctx context.Context, opts nodeJoinOptions, node inventory.Node, externalEndpoint inventory.HostPort, progress io.Writer) (nodeJoinPlan, error) {
+	external := !externalEndpoint.IsZero()
+	var observed joinNodeState
+	waited := false
+	for {
+		var err error
+		observed, err = readJoinNode(ctx, opts.configPath, node)
+		if err != nil {
+			return nodeJoinPlan{}, err
+		}
+		if waited && observed.enrollment == nil {
+			return nodeJoinPlan{}, fmt.Errorf("node %s stopped reporting join enrollment; inspect 'katlctl node status %s --config %s' before retrying", node.Name, node.Name, opts.configPath)
+		}
+		if observed.enrollment.GetState() != "in-progress" {
+			break
+		}
+		if err := waitForNodeJoin(ctx, opts.configPath, node, observed.enrollment.GetOperationId(), progress); err != nil {
+			return nodeJoinPlan{}, err
+		}
+		waited = true
+	}
+
+	status, current, enrollment := observed.status, observed.current, observed.enrollment
+	// An active join can still be writing the files that Kubernetes status
+	// uses to infer node role. Validate the observed role once it settles.
+	if err := validateClusterNodeLifecycle(node, status); err != nil {
+		return nodeJoinPlan{}, err
+	}
+	if external {
+		if reported, err := inventory.DecodeHostPort(status.GetKubernetes().GetExternalEndpoint()); err != nil || !reported.Equal(externalEndpoint) {
+			return nodeJoinPlan{}, fmt.Errorf("node %s is not provisioned for external endpoint %s; inspect its installed configuration before joining", node.Name, externalEndpoint)
+		}
+	}
+
+	plan := nodeJoinPlan{enrollment: enrollment}
+	configured := status.GetKubernetes().GetState() != "not-configured"
+	healthy := current.GetCommitState() == generation.CommitStateCommitted && current.GetHealthState() == generation.HealthStateHealthy
+	legacyCandidate := enrollment == nil && isClusterJoinCandidate(current.GetGenerationId())
+	var pendingCandidate string
+	pending := false
+	if enrollment == nil {
+		legacyPending, err := legacyPendingNodeJoin(ctx, opts.configPath, node, current)
+		if err != nil {
+			return nodeJoinPlan{}, err
+		}
+		if legacyCandidate && !healthy && (!external || status.GetKubernetes().GetState() == "ready") {
+			plan.action = joinFinish
+			return plan, nil
+		}
+		pending = legacyPending != nil
+		pendingCandidate = legacyPending.GetCandidateGenerationId()
+		if !configured || pending {
+			plan.action = joinSubmit
+		}
+	} else {
+		switch enrollment.GetState() {
+		case "enrolled":
+			if enrollment.GetOperationId() == "" {
+				return nodeJoinPlan{}, fmt.Errorf("node %s reported enrollment without a join receipt ID", node.Name)
+			}
+			if !healthy && current.GetGenerationId() == enrollment.GetCandidateGenerationId() && isClusterJoinCandidate(current.GetGenerationId()) {
+				plan.action = joinFinish
+				return plan, nil
+			}
+		case "resumable":
+			plan.action, pending = joinSubmit, true
+			pendingCandidate = enrollment.GetCandidateGenerationId()
+		case "interrupted":
+			plan.action = joinSubmit
+		case "none":
+			if !configured {
+				plan.action = joinSubmit
+			}
+		default:
+			return nodeJoinPlan{}, fmt.Errorf("node %s reported unknown join enrollment state %q", node.Name, enrollment.GetState())
+		}
+	}
+
+	if plan.action == joinUnchanged {
+		return plan, validateJoinedNode(opts.configPath, node, status, current)
+	}
+	if !pending && !healthy && !(external && legacyCandidate) {
+		return nodeJoinPlan{}, fmt.Errorf("node %s must have a healthy committed generation before joining; inspect 'katlctl node status %s --config %s'", node.Name, node.Name, opts.configPath)
+	}
+	if external && opts.bootstrapKubeconfig == "" && !pending && enrollment.GetState() != "interrupted" {
+		return nodeJoinPlan{}, fmt.Errorf("external worker join requires --bootstrap-kubeconfig FILE containing a CA-pinned, restricted bootstrap token; do not use an administrator kubeconfig")
+	}
+	if next := status.GetBootTargetGenerationId(); next != "" && next != status.GetCurrentGenerationId() && next != pendingCandidate {
+		return nodeJoinPlan{}, fmt.Errorf("node %s has configuration staged for next boot; reboot it before joining", node.Name)
+	}
+	return plan, nil
+}
+
+func waitForNodeJoin(ctx context.Context, configPath string, node inventory.Node, operationID string, progress io.Writer) error {
+	if operationID == "" {
+		return fmt.Errorf("node %s reported a join in progress without an operation ID", node.Name)
+	}
+	ctx, err := managementContextForNode(ctx, configPath, node.Name)
+	if err != nil {
+		return err
+	}
+	conn, err := dialKatlcAgent(ctx, node.ManagementEndpoint().String())
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	request := &agentapi.GetOperationRequest{OperationId: operationID}
+	current, err := conn.Client.GetOperation(ctx, request)
+	if err != nil {
+		return fmt.Errorf("read %s join operation %s: %w", node.Name, operationID, err)
+	}
+	_, _ = fmt.Fprintf(progress, "node join node=%s operation=%s status=waiting\n", node.Name, operationID)
+	_, err = followOperation(ctx, conn.Client, request, current, progress)
+	return err
+}
+
+// Older agents only expose their join receipts through ListOperations.
+func legacyPendingNodeJoin(ctx context.Context, configPath string, node inventory.Node, current *agentapi.Generation) (*agentapi.OperationStatus, error) {
 	ctx, err := managementContextForNode(ctx, configPath, node.Name)
 	if err != nil {
 		return nil, err
@@ -209,7 +346,7 @@ func unfinishedNodeJoin(ctx context.Context, configPath string, node inventory.N
 		if op.GetOperationKind() != kind || (op.GetPreviousGenerationId() != current.GetGenerationId() && op.GetCandidateGenerationId() != current.GetGenerationId()) {
 			continue
 		}
-		if op.GetTerminal() && op.GetResult() == "succeeded" {
+		if op.GetTerminal() && op.GetResult() == operation.ResultSucceeded {
 			return nil, nil
 		}
 		if !op.GetTerminal() || op.GetRecoveryRequired() {
@@ -229,24 +366,30 @@ func validateJoinedNode(configPath string, node inventory.Node, status *agentapi
 	return nil
 }
 
-func readJoinNode(ctx context.Context, configPath string, node inventory.Node) (*agentapi.NodeStatus, *agentapi.Generation, error) {
+type joinNodeState struct {
+	status     *agentapi.NodeStatus
+	current    *agentapi.Generation
+	enrollment *agentapi.Enrollment
+}
+
+func readJoinNode(ctx context.Context, configPath string, node inventory.Node) (joinNodeState, error) {
 	ctx, err := managementContextForNode(ctx, configPath, node.Name)
 	if err != nil {
-		return nil, nil, err
+		return joinNodeState{}, err
 	}
 	conn, err := dialKatlcAgent(ctx, node.ManagementEndpoint().String())
 	if err != nil {
-		return nil, nil, fmt.Errorf("connect %s: %w", node.Name, err)
+		return joinNodeState{}, fmt.Errorf("connect %s: %w", node.Name, err)
 	}
 	defer conn.Close()
 	status, current, _, err := readHostState(ctx, conn.Client, node.Name)
 	if err != nil {
-		return nil, nil, err
+		return joinNodeState{}, err
 	}
 	if err := verifyPlannedStatus(managementTarget{nodeName: node.Name, endpoint: node.ManagementEndpoint(), enrollmentID: node.EnrollmentID, machineID: node.MachineID}, status); err != nil {
-		return nil, nil, err
+		return joinNodeState{}, err
 	}
-	return status, current, nil
+	return joinNodeState{status: status, current: current, enrollment: status.GetKubernetes().GetEnrollment()}, nil
 }
 
 func joinCoordinator(ctx context.Context, opts nodeJoinOptions, inv inventory.Inventory, stderr io.Writer) (inventory.Node, error) {
@@ -270,11 +413,12 @@ func joinCoordinator(ctx context.Context, opts nodeJoinOptions, inv inventory.In
 			return inventory.Node{}, fmt.Errorf("coordinator %s disappeared from --config; restore the complete ClusterConfig and retry", node.Name)
 		}
 		node = refreshed.Nodes[index]
-		status, current, err := readJoinNode(ctx, opts.configPath, node)
+		nodeState, err := readJoinNode(ctx, opts.configPath, node)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", node.Name, err))
 			continue
 		}
+		status, current := nodeState.status, nodeState.current
 		if err := validateClusterNodeLifecycle(node, status); err != nil {
 			failures = append(failures, err.Error())
 			continue
@@ -288,10 +432,16 @@ func joinCoordinator(ctx context.Context, opts nodeJoinOptions, inv inventory.In
 	return inventory.Node{}, fmt.Errorf("no ready control plane can coordinate the join; use --coordinator to select a healthy existing control plane, or 'katlctl cluster bootstrap' for a new cluster: %s", strings.Join(failures, "; "))
 }
 
-func finishNodeJoin(ctx context.Context, configPath string, node inventory.Node, progress io.Writer) error {
-	status, current, err := readJoinNode(ctx, configPath, node)
+func finishNodeJoin(ctx context.Context, configPath string, node inventory.Node, requireReceipt bool, operationID string, progress io.Writer) error {
+	observed, err := readJoinNode(ctx, configPath, node)
 	if err != nil {
 		return err
+	}
+	status, current, enrollment := observed.status, observed.current, observed.enrollment
+	if requireReceipt || enrollment != nil {
+		if operationID == "" || enrollment.GetState() != "enrolled" || enrollment.GetOperationId() != operationID {
+			return fmt.Errorf("node %s did not report a succeeded join receipt for operation %q; inspect 'katlctl node status %s --config %s' before retrying", node.Name, operationID, node.Name, configPath)
+		}
 	}
 	ctx, err = managementContextForNode(ctx, configPath, node.Name)
 	if err != nil {
@@ -299,6 +449,9 @@ func finishNodeJoin(ctx context.Context, configPath string, node inventory.Node,
 	}
 	endpoint := node.ManagementEndpoint().String()
 	requirement := nodeRecoveryRequirement{KubernetesConfigured: true}
+	if enrollment != nil {
+		requirement.NodeReady = status.GetKubernetes().GetExternalEndpoint() != ""
+	}
 	if current.GetCommitState() == generation.CommitStateCommitted && current.GetHealthState() == generation.HealthStateHealthy {
 		conn, _, err := waitNodeKubernetesRecovery(ctx, node.Name, endpoint, requirement, "node join node="+node.Name, progress)
 		if err != nil {
@@ -306,7 +459,8 @@ func finishNodeJoin(ctx context.Context, configPath string, node inventory.Node,
 		}
 		return conn.Close()
 	}
-	if !isClusterJoinCandidate(current.GetGenerationId()) || current.GetHealthState() == generation.HealthStateUnhealthy {
+	if !isClusterJoinCandidate(current.GetGenerationId()) || current.GetHealthState() == generation.HealthStateUnhealthy ||
+		(enrollment != nil && current.GetGenerationId() != enrollment.GetCandidateGenerationId()) {
 		return fmt.Errorf("node %s did not reach a healthy joined generation; inspect 'katlctl node status %s --config %s' before retrying", node.Name, node.Name, configPath)
 	}
 	previousStart := status.GetAgentStartId()

@@ -35,7 +35,7 @@ func bootstrapInvocationComplete(record operation.OperationRecord) bool {
 		return false
 	}
 	return slices.Contains(record.CompletedPhases, record.ExecutorPlan.Phase) &&
-		(record.OperationKind == "bootstrap-init" || bootstrapJoinOperation(record.OperationKind))
+		bootstrapOperation(record.OperationKind)
 }
 
 func (s *Server) acceptBootstrapContinuation(req *agentapi.SubmitOperationRequest, digest, id string, now time.Time) (operation.OperationRecord, *agentapi.OperationAccepted, error) {

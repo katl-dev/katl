@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,42 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
+
+func TestBootstrapRejectsEmptyTerminalResult(t *testing.T) {
+	for _, kind := range []string{"bootstrap-init", "bootstrap-join-worker"} {
+		t.Run(kind, func(t *testing.T) {
+			const operationID = "accepted-operation"
+			client := &fakeAgentClient{
+				status: readyAgentStatusWithKinds("machine-cp-1", kind),
+				accepted: &agentapi.OperationAccepted{
+					OperationId: operationID, InitialStatus: &agentapi.OperationStatus{OperationId: operationID},
+				},
+				events: []*agentapi.OperationEvent{{
+					JournalSeq: 1, Terminal: true,
+					Status: &agentapi.OperationStatus{OperationId: operationID, Terminal: true},
+				}},
+				getStatus: &agentapi.OperationStatus{AdminKubeconfig: adminKubeconfig()},
+			}
+			var err error
+			if kind == "bootstrap-init" {
+				connector := newFakeAgentConnector(map[string]*fakeAgentClient{"cp-1": client})
+				request := Request{Inventory: validSingleNodeInventory(t), KubeconfigOut: filepath.Join(t.TempDir(), "admin.conf")}
+				_, err = RunAgentBootstrap(t.Context(), request, AgentBootstrapDependencies{Connector: connector})
+			} else {
+				inv := validInventory(t)
+				inv.ExternalControlPlane, inv.Nodes = true, inv.Nodes[1:]
+				connector := newFakeAgentConnector(map[string]*fakeAgentClient{"worker-1": client})
+				_, err = RunAgentExternalWorkerJoin(t.Context(), Request{Inventory: inv}, "worker-1", nil, AgentBootstrapDependencies{Connector: connector})
+			}
+			if err == nil || !strings.Contains(err.Error(), "operation "+operationID+" finished without a result") {
+				t.Fatalf("terminal result error = %v", err)
+			}
+			if len(client.submitRequests) != 1 {
+				t.Fatalf("submitted %d operations, want one", len(client.submitRequests))
+			}
+		})
+	}
+}
 
 type listeningAgent struct {
 	agentapi.UnimplementedKatlcAgentServer

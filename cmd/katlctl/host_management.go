@@ -128,15 +128,24 @@ type volumeStatusReport struct {
 }
 
 type kubernetesStatusReport struct {
-	ExternalEndpoint            string                   `json:"externalEndpoint,omitempty"`
-	State                       string                   `json:"state"`
-	Role                        string                   `json:"role"`
-	NodeName                    string                   `json:"nodeName"`
-	KubeletActive               bool                     `json:"kubeletActive"`
-	NodeReady                   bool                     `json:"nodeReady"`
-	ControlPlaneComponentsReady bool                     `json:"controlPlaneComponentsReady,omitempty"`
-	FailureReason               string                   `json:"failureReason,omitempty"`
-	CertificateExpiry           *certificateExpiryReport `json:"certificateExpiry,omitempty"`
+	ExternalEndpoint            string                      `json:"externalEndpoint,omitempty"`
+	State                       string                      `json:"state"`
+	Role                        string                      `json:"role"`
+	NodeName                    string                      `json:"nodeName"`
+	KubeletActive               bool                        `json:"kubeletActive"`
+	NodeReady                   bool                        `json:"nodeReady"`
+	ControlPlaneComponentsReady bool                        `json:"controlPlaneComponentsReady,omitempty"`
+	FailureReason               string                      `json:"failureReason,omitempty"`
+	CertificateExpiry           *certificateExpiryReport    `json:"certificateExpiry,omitempty"`
+	Enrollment                  *kubernetesEnrollmentReport `json:"enrollment,omitempty"`
+}
+
+type kubernetesEnrollmentReport struct {
+	State                 string `json:"state"`
+	OperationID           string `json:"operationId,omitempty"`
+	OperationKind         string `json:"operationKind,omitempty"`
+	Role                  string `json:"role,omitempty"`
+	CandidateGenerationID string `json:"candidateGenerationId,omitempty"`
 }
 
 type controlPlaneEndpointReport struct {
@@ -615,7 +624,7 @@ func newKubernetesStatusReport(status *agentapi.KubernetesStatus) *kubernetesSta
 	if status == nil {
 		return nil
 	}
-	return &kubernetesStatusReport{
+	report := &kubernetesStatusReport{
 		ExternalEndpoint:            status.GetExternalEndpoint(),
 		State:                       status.GetState(),
 		Role:                        status.GetRole(),
@@ -626,6 +635,14 @@ func newKubernetesStatusReport(status *agentapi.KubernetesStatus) *kubernetesSta
 		FailureReason:               status.GetFailureReason(),
 		CertificateExpiry:           newCertificateExpiryReport(status.GetCertificateExpiry()),
 	}
+	if enrollment := status.Enrollment; enrollment != nil {
+		report.Enrollment = &kubernetesEnrollmentReport{
+			State: enrollment.GetState(), OperationID: enrollment.GetOperationId(),
+			OperationKind: enrollment.GetOperationKind(), Role: enrollment.GetRole(),
+			CandidateGenerationID: enrollment.GetCandidateGenerationId(),
+		}
+	}
+	return report
 }
 
 func newControlPlaneEndpointReport(status *agentapi.ControlPlaneEndpointStatus) *controlPlaneEndpointReport {
