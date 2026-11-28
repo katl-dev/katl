@@ -12,7 +12,7 @@ import (
 )
 
 func TestCollectEtcdStatusReportsMemberIdentityAndHealth(t *testing.T) {
-	report, err := collectEtcdStatus(context.Background(), fakeEtcdRunner(false))
+	report, err := collectEtcdStatus(context.Background(), fakeEtcdRunner(false), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,6 +24,50 @@ func TestCollectEtcdStatusReportsMemberIdentityAndHealth(t *testing.T) {
 	}
 	if report.GetMembers()[2].GetName() != "cp-3" || report.GetMembers()[2].GetId() != "3" || !report.GetMembers()[2].GetHealthy() {
 		t.Fatalf("cp-3 = %+v", report.GetMembers()[2])
+	}
+	wantSizes := map[string][3]uint64{
+		"1": {8192, 4096, 1048576},
+		"2": {16384, 12288, 2097152},
+		"3": {32768, 20480, 4194304},
+	}
+	for _, member := range report.GetMembers() {
+		sizes := [3]uint64{member.GetDbSizeBytes(), member.GetDbSizeInUseBytes(), member.GetDbSizeQuotaBytes()}
+		if sizes != wantSizes[member.GetId()] {
+			t.Errorf("%s sizes = %v, want %v", member.GetName(), sizes, wantSizes[member.GetId()])
+		}
+	}
+}
+
+func TestCollectEtcdStatusKeepsReportWhenMemberStatusFails(t *testing.T) {
+	healthy := fakeEtcdRunner(false)
+	run := func(ctx context.Context, argv []string, started func(int)) ToolResult {
+		joined := strings.Join(argv, " ")
+		switch {
+		case strings.Contains(joined, "10.0.0.2:2379") && strings.Contains(joined, "endpoint health"):
+			return ToolResult{Stdout: []byte(`[{"health":false,"error":"member unhealthy"}]`)}
+		case strings.Contains(joined, "10.0.0.2:2379") && strings.Contains(joined, "endpoint status"):
+			return ToolResult{ExitStatus: 1, Stderr: []byte("status unavailable")}
+		default:
+			return healthy(ctx, argv, started)
+		}
+	}
+
+	report, err := collectEtcdStatus(context.Background(), run, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.GetMembers()) != 3 || report.GetHealthyMembers() != 2 {
+		t.Fatalf("status = %+v", report)
+	}
+	member := findEtcdMember(report, "2")
+	if member == nil || member.GetDbSizeBytes() != 0 || member.GetDbSizeInUseBytes() != 0 || member.GetDbSizeQuotaBytes() != 0 {
+		t.Fatalf("cp-2 = %+v, want no sizes", member)
+	}
+	if detail := member.GetHealthError(); !strings.Contains(detail, "member unhealthy") || !strings.Contains(detail, "status unavailable") {
+		t.Fatalf("cp-2 health error = %q, want both errors", detail)
+	}
+	if member := findEtcdMember(report, "3"); member.GetDbSizeBytes() != 32768 {
+		t.Fatalf("cp-3 = %+v, want database size 32768", member)
 	}
 }
 
@@ -154,7 +198,16 @@ func fakeEtcdRunnerWithLeader(removed bool, leader string) ToolRunner {
 		case joined == "crictl ps --name etcd --state Running --quiet":
 			return ToolResult{Stdout: []byte("etcd-container\n")}
 		case strings.Contains(joined, "endpoint status"):
-			return ToolResult{Stdout: []byte(fmt.Sprintf(`[{"Endpoint":"https://127.0.0.1:2379","Status":{"header":{"cluster_id":100,"member_id":1},"leader":%s}}]`, leader))}
+			switch argv[4] {
+			case "--endpoints=https://127.0.0.1:2379", "--endpoints=https://10.0.0.1:2379":
+				return ToolResult{Stdout: []byte(fmt.Sprintf(`[{"Status":{"header":{"cluster_id":100,"member_id":1},"leader":%s,"dbSize":8192,"dbSizeInUse":4096,"dbSizeQuota":1048576}}]`, leader))}
+			case "--endpoints=https://10.0.0.2:2379":
+				return ToolResult{Stdout: []byte(fmt.Sprintf(`[{"Status":{"header":{"cluster_id":100,"member_id":2},"leader":%s,"dbSize":16384,"dbSizeInUse":12288,"dbSizeQuota":2097152}}]`, leader))}
+			case "--endpoints=https://10.0.0.3:2379":
+				return ToolResult{Stdout: []byte(fmt.Sprintf(`[{"Status":{"header":{"cluster_id":100,"member_id":3},"leader":%s,"dbSize":32768,"dbSizeInUse":20480,"dbSizeQuota":4194304}}]`, leader))}
+			default:
+				return ToolResult{Err: fmt.Errorf("unexpected status endpoint: %s", argv[4]), ExitStatus: 1}
+			}
 		case strings.Contains(joined, "member list"):
 			members := `{"members":[{"ID":1,"name":"cp-1","peerURLs":["https://10.0.0.1:2380"],"clientURLs":["https://10.0.0.1:2379"]},{"ID":2,"name":"cp-2","peerURLs":["https://10.0.0.2:2380"],"clientURLs":["https://10.0.0.2:2379"]}`
 			if !removed {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/spf13/cobra"
@@ -47,7 +48,7 @@ func newEtcdCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Comman
 	statusOpts := etcdOptions{output: "text"}
 	members := &cobra.Command{
 		Use:   "members",
-		Short: "Show stacked etcd members and endpoint health",
+		Short: "Show stacked etcd members, endpoint health, and database sizes",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			return runEtcdMembers(ctx, statusOpts, stdout, stderr)
@@ -362,7 +363,7 @@ func printEtcdStatus(w io.Writer, coordinator string, status *agentapi.EtcdStatu
 	}
 	fmt.Fprintf(w, "etcd cluster=%s coordinator=%s healthy=%d/%d quorum=%d\n", status.GetClusterId(), coordinator, status.GetHealthyMembers(), len(status.GetMembers()), status.GetQuorum())
 	table := newTable(w)
-	table.row("NODE", "MEMBER", "PEER", "HEALTH", "LEADER", "SERVER", "CLUSTER", "STORAGE", "APPLIED")
+	table.row("NODE", "MEMBER", "PEER", "HEALTH", "LEADER", "DB SIZE", "IN USE", "SERVER", "CLUSTER", "STORAGE", "APPLIED")
 	for _, member := range status.GetMembers() {
 		health := "unhealthy"
 		if member.GetHealthy() {
@@ -381,7 +382,14 @@ func printEtcdStatus(w io.Writer, coordinator string, status *agentapi.EtcdStatu
 				applied = fmt.Sprint(observed.GetAppliedIndex())
 			}
 		}
-		table.row(member.GetName(), member.GetId(), peer, health, fmt.Sprintf("%t", member.GetLeader()), serverVersion, clusterVersion, storageVersion, applied)
+		dbSize, inUse := "-", "-"
+		if size := member.GetDbSizeBytes(); size != 0 {
+			dbSize = discovery.FormatSize(size)
+		}
+		if size := member.GetDbSizeInUseBytes(); size != 0 {
+			inUse = discovery.FormatSize(size)
+		}
+		table.row(member.GetName(), member.GetId(), peer, health, fmt.Sprintf("%t", member.GetLeader()), dbSize, inUse, serverVersion, clusterVersion, storageVersion, applied)
 	}
 	if err := table.flush(); err != nil {
 		return err

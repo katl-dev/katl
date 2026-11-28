@@ -305,6 +305,9 @@ message EtcdMember {
   bool healthy = 5;
   bool leader = 6;
   string health_error = 7;
+  uint64 db_size_bytes = 8;
+  uint64 db_size_in_use_bytes = 9;
+  uint64 db_size_quota_bytes = 10;
 }
 
 message EtcdMemberRemoveOperationRequest {

@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -34,7 +33,7 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 	ctx := stream.Context()
 	run := s.etcdRunner()
 
-	report, err := collectEtcdStatus(ctx, run)
+	report, err := collectEtcdStatus(ctx, run, false)
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "inspect local stacked etcd: %v", err)
 	}
@@ -48,10 +47,14 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 	if err != nil {
 		return status.Error(codes.FailedPrecondition, err.Error())
 	}
-	databaseSize, err := localEtcdDatabaseSize(ctx, run, containerID)
+	endpointStatus, err := readEtcdEndpointStatus(ctx, run, containerID, "https://127.0.0.1:2379")
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "read local etcd database size: %v", err)
 	}
+	if endpointStatus.DBSize == nil {
+		return status.Error(codes.FailedPrecondition, "read local etcd database size: decode local endpoint status")
+	}
+	databaseSize := uint64(*endpointStatus.DBSize)
 	if databaseSize > maxEtcdSnapshotSize {
 		return status.Errorf(codes.ResourceExhausted, "etcd database is %d bytes, above the %d byte snapshot limit; compact and defragment etcd first", databaseSize, maxEtcdSnapshotSize)
 	}
@@ -130,20 +133,4 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 			return status.Errorf(codes.Internal, "read etcd snapshot: %v", err)
 		}
 	}
-}
-
-func localEtcdDatabaseSize(ctx context.Context, run ToolRunner, containerID string) (uint64, error) {
-	result, err := runEtcdctl(ctx, run, containerID, "https://127.0.0.1:2379", "endpoint", "status", "--write-out=json")
-	if err != nil {
-		return 0, err
-	}
-	var statuses []struct {
-		Status struct {
-			DBSize *int64 `json:"dbSize"`
-		} `json:"Status"`
-	}
-	if err := json.Unmarshal(result.Stdout, &statuses); err != nil || len(statuses) != 1 || statuses[0].Status.DBSize == nil || *statuses[0].Status.DBSize < 0 {
-		return 0, errors.New("decode local endpoint status")
-	}
-	return uint64(*statuses[0].Status.DBSize), nil
 }

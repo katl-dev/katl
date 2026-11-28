@@ -241,6 +241,11 @@ Each control plane holds its own admin credentials, so retrieval skips a node
 whose credentials have expired and reports the renewal guidance if no node has
 valid ones. It warns when the credentials it writes expire within 30 days.
 
+`cluster etcd members` shows allocated database space in **DB SIZE** and space
+currently in use in **IN USE**. Compare these columns for each member to
+estimate how much space defragmentation could reclaim. A dash marks an
+unreported size.
+
 `cluster etcd snapshot` likewise tries configured control planes, or uses
 `--node`, and downloads a verified snapshot to a new `--output` file with mode
 0600; see [Back up etcd](../operations/back-up-etcd.md).

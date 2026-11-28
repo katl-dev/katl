@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -33,13 +34,13 @@ func (s *snapshotStream) Send(chunk *agentapi.EtcdSnapshotChunk) error {
 // snapshotEtcdRunner extends the healthy three-member fake with a local
 // database size, a snapshot save that writes contents beneath root, and
 // etcdutl status. It records whether a snapshot was saved.
-func snapshotEtcdRunner(root string, contents []byte, localHealthy bool, saved *bool) ToolRunner {
+func snapshotEtcdRunner(root string, contents []byte, databaseSize uint64, localHealthy bool, saved *bool) ToolRunner {
 	members := fakeEtcdRunner(false)
 	return func(ctx context.Context, argv []string, progress func(int)) ToolResult {
 		joined := strings.Join(argv, " ")
 		switch {
 		case strings.Contains(joined, "127.0.0.1:2379") && strings.HasSuffix(joined, "endpoint status --write-out=json"):
-			return ToolResult{Stdout: []byte(`[{"Endpoint":"https://127.0.0.1:2379","Status":{"header":{"cluster_id":100,"member_id":1},"leader":1,"dbSize":4096}}]`)}
+			return ToolResult{Stdout: []byte(fmt.Sprintf(`[{"Endpoint":"https://127.0.0.1:2379","Status":{"header":{"cluster_id":100,"member_id":1},"leader":1,"dbSize":%d}}]`, databaseSize))}
 		case strings.Contains(joined, "10.0.0.1:2379") && strings.Contains(joined, "endpoint health") && !localHealthy:
 			return ToolResult{Stdout: []byte(`[{"health":false,"error":"stopped"}]`)}
 		case strings.Contains(joined, "snapshot save "):
@@ -89,7 +90,7 @@ func TestSaveEtcdSnapshot(t *testing.T) {
 	sum := sha256.Sum256(contents)
 	contents = append(contents, sum[:]...)
 	var saved bool
-	server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, contents, true, &saved), AvailableStorage: func(string) (uint64, error) { return 1 << 40, nil }}
+	server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, contents, 4096, true, &saved), AvailableStorage: func(string) (uint64, error) { return 1 << 40, nil }}
 
 	stream := &snapshotStream{}
 	if err := server.SaveEtcdSnapshot(&agentapi.SaveEtcdSnapshotRequest{}, stream); err != nil {
@@ -126,14 +127,17 @@ func TestSaveEtcdSnapshotRefuses(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		contents     []byte
+		databaseSize uint64
 		localHealthy bool
 		available    uint64
 		code         codes.Code
+		message      string
 		wantSaved    bool
 	}{
-		{name: "unhealthy local member", contents: valid, available: 1 << 40, code: codes.FailedPrecondition},
-		{name: "insufficient storage", contents: valid, localHealthy: true, available: 4096, code: codes.ResourceExhausted},
-		{name: "corrupt snapshot", contents: corrupt, localHealthy: true, available: 1 << 40, code: codes.DataLoss, wantSaved: true},
+		{name: "unhealthy local member", contents: valid, databaseSize: 4096, available: 1 << 40, code: codes.FailedPrecondition},
+		{name: "insufficient storage", contents: valid, databaseSize: 4096, localHealthy: true, available: 4096, code: codes.ResourceExhausted},
+		{name: "database above 8 GiB", contents: valid, databaseSize: 8589934593, localHealthy: true, available: 1 << 40, code: codes.ResourceExhausted, message: "above the 8589934592 byte snapshot limit"},
+		{name: "corrupt snapshot", contents: corrupt, databaseSize: 4096, localHealthy: true, available: 1 << 40, code: codes.DataLoss, wantSaved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -141,13 +145,16 @@ func TestSaveEtcdSnapshotRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 			var saved bool
-			server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, tc.contents, tc.localHealthy, &saved), AvailableStorage: func(string) (uint64, error) { return tc.available, nil }}
+			server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, tc.contents, tc.databaseSize, tc.localHealthy, &saved), AvailableStorage: func(string) (uint64, error) { return tc.available, nil }}
 
 			stream := &snapshotStream{}
 			err := server.SaveEtcdSnapshot(&agentapi.SaveEtcdSnapshotRequest{}, stream)
 
 			if status.Code(err) != tc.code {
 				t.Fatalf("SaveEtcdSnapshot() error = %v, want code %s", err, tc.code)
+			}
+			if tc.message != "" && !strings.Contains(status.Convert(err).Message(), tc.message) {
+				t.Fatalf("SaveEtcdSnapshot() error = %v, want %q", err, tc.message)
 			}
 			if saved != tc.wantSaved {
 				t.Fatalf("snapshot saved = %t, want %t", saved, tc.wantSaved)

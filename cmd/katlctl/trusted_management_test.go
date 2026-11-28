@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -210,6 +211,37 @@ func TestManagementJourney(t *testing.T) {
 			if !strings.Contains(members.String(), "etcd cluster=123") {
 				t.Fatalf("etcd membership: %s", members.String())
 			}
+			text := strings.Join(strings.Fields(members.String()), " ")
+			for _, want := range []string{
+				"LEADER DB SIZE IN USE SERVER",
+				"cp-1 1 https://10.0.0.1:2380 healthy true 2.0MiB 1.0MiB",
+				"cp-2 2 https://10.0.0.2:2380 unhealthy false - -",
+			} {
+				if !strings.Contains(text, want) {
+					t.Errorf("etcd membership text lacks %q:\n%s", want, &members)
+				}
+			}
+
+			members.Reset()
+			if err := run(ctx, []string{"cluster", "etcd", "members", "--config", config, "--output", "json"}, &members, io.Discard); err != nil {
+				t.Fatalf("etcd inspection as JSON: %v", err)
+			}
+			var report struct {
+				Etcd struct {
+					Members []struct {
+						ID    string `json:"id"`
+						Size  uint64 `json:"db_size_bytes"`
+						InUse uint64 `json:"db_size_in_use_bytes"`
+						Quota uint64 `json:"db_size_quota_bytes"`
+					} `json:"members"`
+				} `json:"etcd"`
+			}
+			if err := json.Unmarshal(members.Bytes(), &report); err != nil {
+				t.Fatalf("decode etcd membership: %v", err)
+			}
+			if got := report.Etcd.Members; len(got) != 2 || got[0].ID != "1" || got[0].Size != 2097152 || got[0].InUse != 1048576 || got[0].Quota != 2147483648 {
+				t.Fatalf("etcd membership JSON: %s", &members)
+			}
 			fake.nodeStatus.MachineId = "machine-2"
 			fake.nodeStatus.EnrollmentId = "install-2"
 			if err := run(ctx, []string{"cluster", "wipe", "--config", config, "--all", "--plan"}, io.Discard, io.Discard); err != nil {
@@ -240,7 +272,10 @@ func (*managementJourneyServer) ReadJournal(request *agentapi.JournalRequest, st
 }
 
 func (*managementJourneyServer) GetEtcdStatus(context.Context, *agentapi.GetEtcdStatusRequest) (*agentapi.EtcdStatus, error) {
-	return &agentapi.EtcdStatus{ClusterId: "123", Members: []*agentapi.EtcdMember{{Id: "1", Name: "cp-1"}}}, nil
+	return &agentapi.EtcdStatus{ClusterId: "123", HealthyMembers: 1, Quorum: 2, LeaderId: "1", Members: []*agentapi.EtcdMember{
+		{Id: "1", Name: "cp-1", PeerUrls: []string{"https://10.0.0.1:2380"}, Healthy: true, Leader: true, DbSizeBytes: 2097152, DbSizeInUseBytes: 1048576, DbSizeQuotaBytes: 2147483648},
+		{Id: "2", Name: "cp-2", PeerUrls: []string{"https://10.0.0.2:2380"}},
+	}}, nil
 }
 
 // listenerConnector reaches every node at the test listener's address.
