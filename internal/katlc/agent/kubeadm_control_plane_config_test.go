@@ -144,6 +144,16 @@ func TestAcceptSharedKubeletBase(t *testing.T) {
 }
 
 func TestExecuteKubeadmControlPlaneConfigRunsBoundedPhases(t *testing.T) {
+	t.Run("manifest-rollout", func(t *testing.T) {
+		testControlPlaneConfigRollout(t, false)
+	})
+	t.Run("upload-only", func(t *testing.T) {
+		testControlPlaneConfigRollout(t, true)
+	})
+}
+
+func testControlPlaneConfigRollout(t *testing.T, uploadOnly bool) {
+	t.Helper()
 	root := t.TempDir()
 	writeKubeletStartup(t, root)
 	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
@@ -174,6 +184,10 @@ func TestExecuteKubeadmControlPlaneConfigRunsBoundedPhases(t *testing.T) {
 	}
 	replacement := readControlPlaneTestManifest(t, root, "kube-apiserver.yaml")
 	replacement = strings.Replace(replacement, "    - --secure-port=6443", "    - --secure-port=6443\n    - --audit-log-maxage=7", 1)
+	if uploadOnly {
+		// The manifests already match the desired config, but the ConfigMap is stale.
+		writeKubernetesStatusFile(t, root, "etc/kubernetes/manifests/kube-apiserver.yaml", replacement)
+	}
 	applied := false
 	var commands [][]string
 	executor := NewExecutor(root, store, "agent-start")
@@ -211,11 +225,17 @@ func TestExecuteKubeadmControlPlaneConfigRunsBoundedPhases(t *testing.T) {
 	want := [][]string{
 		{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "-n", "kube-system", "get", "configmap", "kubeadm-config", "-o", "jsonpath={.data.ClusterConfiguration}"},
 		{"/usr/bin/env", "KUBEADM_INIT_DRYRUN_DIR=<preview>", "/usr/bin/kubeadm", "init", "phase", "control-plane", "all", "--config", "/var/lib/katl/operations/cp-config-1/effective-kubeadm.yaml", "--dry-run"},
-		{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "get", "node", "cp-1", "-o", "jsonpath={.spec.unschedulable}"},
-		{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "cordon", "cp-1"},
-		{"/usr/bin/kubeadm", "init", "phase", "control-plane", "apiserver", "--config", "/var/lib/katl/operations/cp-config-1/effective-kubeadm.yaml"},
-		{"/usr/bin/kubeadm", "init", "phase", "upload-config", "kubeadm", "--config", "/var/lib/katl/operations/cp-config-1/effective-kubeadm.yaml"},
-		{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "uncordon", "cp-1"},
+	}
+	if !uploadOnly {
+		want = append(want,
+			[]string{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "get", "node", "cp-1", "-o", "jsonpath={.spec.unschedulable}"},
+			[]string{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "cordon", "cp-1"},
+			[]string{"/usr/bin/kubeadm", "init", "phase", "control-plane", "apiserver", "--config", "/var/lib/katl/operations/cp-config-1/effective-kubeadm.yaml"},
+		)
+	}
+	want = append(want, []string{"/usr/bin/kubeadm", "init", "phase", "upload-config", "kubeadm", "--config", "/var/lib/katl/operations/cp-config-1/effective-kubeadm.yaml"})
+	if !uploadOnly {
+		want = append(want, []string{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "uncordon", "cp-1"})
 	}
 	if !reflect.DeepEqual(commands, want) {
 		t.Fatalf("commands = %#v, want %#v", commands, want)
@@ -226,6 +246,12 @@ func TestExecuteKubeadmControlPlaneConfigRunsBoundedPhases(t *testing.T) {
 	}
 	if completed.KubeadmControlPlaneConfig.ExpectedLiveConfigSHA256 == "" || len(completed.KubeadmControlPlaneConfig.SupportedFieldDelta) != 1 {
 		t.Fatalf("operation did not persist internally observed state: %#v", completed.KubeadmControlPlaneConfig)
+	}
+	if uploadOnly {
+		config := completed.KubeadmControlPlaneConfig
+		if !config.ConfigUploadRan || len(config.BeforeManifestSHA256) == 0 || !maps.Equal(config.BeforeManifestSHA256, config.AfterManifestSHA256) {
+			t.Fatalf("operation did not record the upload and matching manifest digests: %#v", config)
+		}
 	}
 	effective, err := os.ReadFile(filepath.Join(store.Root, record.OperationID, "effective-kubeadm.yaml"))
 	if err != nil || !strings.Contains(string(effective), "controlPlaneEndpoint: api.katl.test:6443") {

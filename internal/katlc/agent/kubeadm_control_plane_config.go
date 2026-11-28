@@ -332,6 +332,9 @@ func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record 
 	if _, err := e.update(record.OperationID, "preflight-complete", "preflight-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmControlPlaneConfig = request
 		current.Phase = "preflight-complete"
+		if len(changed) == 0 {
+			current.CompletePhase("preflight-complete")
+		}
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {

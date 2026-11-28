@@ -77,22 +77,24 @@ unrelated data volumes.
 - The barrier reports an error its own `syncfs` call returns. It does not
   detect a device write error the kernel reported earlier to another file
   descriptor.
-- A power loss during an operation can leave partial Kubernetes state. A
-  joined node whose Kubernetes files are missing or empty reports `damaged`
-  with its next step in `katlctl node status`.
+- A power loss during an operation can leave partial Kubernetes state.
+  [#1124](https://github.com/katl-dev/katl/issues/1124) tracks the planned
+  `damaged` status and recovery guidance in `katlctl node status` for joined
+  nodes with missing or empty Kubernetes files.
 - The barrier flushes all dirty data on the state partition, including
   workload data, so it can take seconds on a busy node.
 
 ## Implementation decisions
 
-- Seven updates record output evidence, and each completes the phase it
-  already names: `manifest-backup-complete`,
+- Updates that record output evidence complete the phase that produced it.
+  In a kubeadm configuration rollout, these include `preflight-complete`
+  for the matching manifest digests in an upload-only rollout,
+  `manifest-backup-complete`,
   `control-plane-manifests-complete`, `kubelet-config-backup-complete` and
-  `kubelet-config-complete` in a kubeadm configuration rollout, and
+  `kubelet-config-complete`. Kubernetes upgrades complete
   `snapshot-captured`, `etcd-snapshot-verified` and
-  `etcd-preparation-referenced` in a Kubernetes upgrade. The last copies
-  evidence that a succeeded preparation already claimed; it follows the same
-  rule rather than an exemption.
+  `etcd-preparation-referenced` when they record snapshot evidence. The same
+  rule applies when copying evidence from a successful preparation.
 - `recordedFields` in `internal/installer/operation` classifies every record
   field whose name names a digest, snapshot or backup as output evidence,
   input identity, or a diagnostic attachment, which no later step trusts and
