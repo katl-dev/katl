@@ -670,6 +670,10 @@ advertised.
 
 ## Katl-Provided Extension Producer
 
+This section records the retired in-tree userspace producer. Katl no longer
+builds or publishes BIRD. Published BIRD tags remain available unchanged.
+See [the BIRD retirement decision](adr-020-external-extension-abi.md#the-in-tree-bird-extension).
+
 Definitions for extensions published by the Katl project live in this
 repository under:
 
@@ -900,9 +904,6 @@ rejection of loose file, local bundle and catalog source shapes
 OCI resolution to exact embedded content
 shared Kubernetes/system-extension manifest and descriptor verification
 sysext and confext compatibility validation
-in-tree extension recipe and producer input validation
-official OCI namespace, immutable tag and post-publication digest verification
-non-publishing pull-request workflow behavior
 operator configuration override of bundled confext content
 protected Katl path rejection without application-specific inspection
 deterministic non-Katl confext collision reporting
@@ -918,9 +919,7 @@ target-runtime incompatibility during host upgrade
 The VM journey must use public `katlctl` interfaces to:
 
 ```text
-build the in-tree generic BIRD definition through the shared producer entrypoint
-publish the fixture in the common OCI bundle envelope
-select the bundle only through its OCI reference
+select a digest-pinned published BIRD bundle through its OCI reference
 install three routed control-plane nodes with per-node /31 links
 configure distinct bird0 router-identity /32 addresses
 select the BIRD extension, native /etc/bird.conf and bird.service drop-in
