@@ -20,13 +20,15 @@ func TestParentsReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	var issues struct {
-		Repository struct{ Issues issueConnection[trackerIssue] }
+		Repository struct {
+			Issues githubConnection[trackerIssue]
+		}
 	}
 	if err := decodeGraphQL(responses["issues"], &issues); err != nil {
 		t.Fatal(err)
 	}
 	var parents struct {
-		Repository map[string]struct{ SubIssues issueConnection[subIssue] }
+		Repository map[string]struct{ SubIssues githubConnection[subIssue] }
 	}
 	if err := decodeGraphQL(responses["subIssues"], &parents); err != nil {
 		t.Fatal(err)

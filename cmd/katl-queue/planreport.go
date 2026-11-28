@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 )
 
@@ -32,22 +31,18 @@ func planCommand(ctx context.Context, g *gh, milestone string, apply bool, out i
 	if err != nil {
 		return err
 	}
-	objects, err := newScratchObjects(".", os.Environ())
+	objects, err := g.stackWorld(ctx, &w)
 	if err != nil {
 		return err
 	}
 	defer objects.Close()
-	objects.config = httpsCredential
-	if err := objects.fetch(ctx, g.remoteURL(), worldOids(w)...); err != nil {
-		return err
-	}
-
 	cands := candidates(w)
-	p, err := planFor(ctx, objects, w, cands)
+	d, err := decide(ctx, objects, w)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "%s at %s, %d queued, %d candidates\n", w.Branch, short(w.Base), len(w.Queue), len(cands))
+	p := d.Plan
 	reportHeld(out, p)
 	if len(p.Enqueue) == 0 {
 		fmt.Fprintln(out, "nothing to enqueue")

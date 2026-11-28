@@ -40,14 +40,18 @@ and [job recovery](../../../scripts/README.md#find-and-recover-a-job).
 
 ## Parallel delivery
 
-Keep every unblocked item in scope moving at once. When an item has no
-unmerged dependency, start it in its own worktree and job; never queue it
-behind unrelated work. Prepare a dependent item up to the merge, then
-rebase it when its predecessor lands, because a rebase is cheaper than the
-wait. Run local gates for one PR while another PR's checks or queue run
-proceeds. Serialise only what shares a constrained resource, such as local
-VM gates that the host guard limits, and record the reason in the local
-state.
+Keep every item in scope moving as soon as its starting revision is
+available. Create a child branch from the parent branch tip in its own
+worktree and open the child PR against `main`. Use `katl-queue enqueue`
+after each open parent is queued ahead and each risky parent has a
+recorded approval. Check the stack in `katl-queue status` and use
+`katl-queue watch` to follow removals and merges. An ejected parent takes
+its queued descendants out of the queue. Applied autopilot rebases
+unqueued children after their parent merges when the remaining stack
+allows it. Run local gates for one PR while another PR's checks or queue
+run proceeds. Serialise work that shares a constrained resource, such as
+local VM gates that the host guard limits, and record the reason in the
+local state.
 
 Each cycle, list every open item in scope with its owner, its state
 (running, waiting on a named dependency, or not started) and an ETA to

@@ -48,10 +48,12 @@ type candidate struct {
 type externalRef = queueadmission.Ref
 
 type planInput struct {
-	Base       string
-	Queue      []queuedPR
-	Candidates []candidate
-	Refs       map[int]externalRef
+	Base           string
+	Queue          []queuedPR
+	Candidates     []candidate
+	Refs           map[int]externalRef
+	Stacks         stacks
+	StackApprovals map[int]bool
 }
 
 type heldPR struct {
@@ -100,9 +102,9 @@ func declaredDeps(body string) []int {
 	return queueadmission.DeclaredDeps(body)
 }
 
-// waits is a candidate's resolved ordering constraints. A dependency counts as
-// satisfied once it has merged, so a candidate never joins the queue in the
-// same pass as something it depends on.
+// waits is a candidate's resolved ordering constraints. A declared
+// dependency waits for a merge, unless it resolves to a stack parent
+// already in the queue. Stack admission checks that parent's position.
 type waits struct {
 	// on lists candidates that must merge first.
 	on []int
@@ -125,6 +127,7 @@ func resolveDeps(in planInput) map[int]waits {
 	resolved := map[int]waits{}
 	for number, deps := range queueadmission.ResolveDeps(nodes, queue, in.Refs) {
 		var w waits
+		parents := parentNumbers(in.Stacks[number].open)
 		unmet := func(blocker int, format string, args ...any) {
 			if w.problem == "" {
 				w.problem, w.blocker = fmt.Sprintf(format, args...), blocker
@@ -135,7 +138,9 @@ func resolveDeps(in planInput) map[int]waits {
 			case queueadmission.DepPulls:
 				w.on = append(w.on, d.On...)
 			case queueadmission.DepQueued:
-				unmet(d.On[0], "waits for #%d, which is queued and has not merged", d.On[0])
+				if !slices.Contains(parents, d.On[0]) {
+					unmet(d.On[0], "waits for #%d, which is queued and has not merged", d.On[0])
+				}
 			case queueadmission.DepUnknown, queueadmission.DepNotFound:
 				unmet(d.Number, "depends on #%d, which was not found", d.Number)
 			case queueadmission.DepSatisfied:
@@ -247,7 +252,7 @@ func planQueue(ctx context.Context, objects *scratchObjects, in planInput) (plan
 			continue
 		}
 		if c.SelfDequeued {
-			hold(heldPR{Reason: "was dequeued by katl-queue as unmergeable; katl-queue leaves it out until a new head is pushed"})
+			hold(heldPR{Reason: "was dequeued by katl-queue; autopilot leaves it out until a new head is pushed"})
 			continue
 		}
 		if c.ChecksFailed {
@@ -271,14 +276,21 @@ func planQueue(ctx context.Context, objects *scratchObjects, in planInput) (plan
 			continue
 		}
 
-		sim, err := simulate(ctx, objects, in.Base, chosen, queuedPR{Number: c.Number, Head: c.Head})
+		stack := in.Stacks[c.Number]
+		if wait := stackWait(stack, in.Queue, c.Number, in.StackApprovals); wait.Blocker != 0 {
+			hold(wait)
+			continue
+		}
+		sim, err := simulate(ctx, objects, in.Base, chosen, queuedPR{Number: c.Number, Head: c.Head, Parents: parentNumbers(stack.open)})
 		if err != nil {
 			return p, err
 		}
 		switch {
+		case sim.MissingParent != 0:
+			hold(heldPR{Blocker: sim.MissingParent, Reason: fmt.Sprintf("waits for parent #%d to merge or queue ahead without conflicts", sim.MissingParent)})
 		case sim.clean():
 			p.Enqueue = append(p.Enqueue, c.Number)
-			chosen = append(chosen, queuedPR{Number: c.Number, Head: c.Head})
+			chosen = append(chosen, queuedPR{Number: c.Number, Head: c.Head, Parents: parentNumbers(stack.open)})
 		case sim.ConflictWith == 0:
 			hold(heldPR{Reason: "conflicts with the base branch; rebase it", Files: sim.Conflicts, Rebase: true})
 		default:

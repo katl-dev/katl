@@ -69,7 +69,7 @@ func TestPendingConflicts(t *testing.T) {
 	}
 
 	t.Run("waiting", func(t *testing.T) {
-		got, err := pendingConflicts(context.Background(), fixtureObjects(t, repo), snap, candidate)
+		got, err := pendingConflicts(context.Background(), fixtureObjects(t, repo), snap, candidate, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +87,7 @@ func TestPendingConflicts(t *testing.T) {
 	t.Run("candidate already queued", func(t *testing.T) {
 		snap := snap
 		snap.Entries = append(slices.Clone(snap.Entries), fixtureEntry(2, candidate, "MERGEABLE"))
-		got, err := pendingConflicts(context.Background(), fixtureObjects(t, repo), snap, candidate)
+		got, err := pendingConflicts(context.Background(), fixtureObjects(t, repo), snap, candidate, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +185,7 @@ func TestExplainUnmergeable(t *testing.T) {
 				snap.Entries = append(snap.Entries, fixtureEntry(i+1, pr, "MERGEABLE"))
 			}
 			var out bytes.Buffer
-			if err := explainUnmergeable(context.Background(), fixtureObjects(t, repo), snap, tt.number, &out); err != nil {
+			if err := explainUnmergeable(context.Background(), fixtureObjects(t, repo), snap, nil, tt.number, &out); err != nil {
 				t.Fatal(err)
 			}
 			if !strings.HasSuffix(out.String(), tt.want) {
@@ -196,7 +196,7 @@ func TestExplainUnmergeable(t *testing.T) {
 
 	t.Run("not queued", func(t *testing.T) {
 		snap := queueSnapshot{Branch: "main", BaseOid: base, Entries: []queueEntry{fixtureEntry(1, first, "MERGEABLE")}}
-		if err := explainUnmergeable(context.Background(), fixtureObjects(t, repo), snap, 3, &bytes.Buffer{}); err == nil {
+		if err := explainUnmergeable(context.Background(), fixtureObjects(t, repo), snap, nil, 3, &bytes.Buffer{}); err == nil {
 			t.Error("explainUnmergeable() of a PR outside the queue succeeded, want an error")
 		}
 	})

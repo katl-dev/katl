@@ -295,7 +295,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "status":
 		return status(ctx, g, stdout)
 	case "check":
-		_, pending, err := check(ctx, g, numbers[0], stdout)
+		_, pending, err := check(ctx, g, numbers[0], true, stdout)
 		if err == nil && len(pending) > 0 {
 			return errConflict
 		}
@@ -367,7 +367,20 @@ func status(ctx context.Context, g *gh, out io.Writer) error {
 		}
 		w.Flush()
 	}
-	return nil
+	if len(snap.PRs) == 0 {
+		return nil
+	}
+	objects, err := g.queueObjects(ctx, snap, snap.stackHeads()...)
+	if err != nil {
+		return err
+	}
+	defer objects.Close()
+	graph, err := deriveStacks(ctx, objects, snap, nil)
+	if err != nil {
+		return err
+	}
+	reportStacks(out, snap, graph)
+	return apply(ctx, ghEffects{g: g}, stackLabels(worldFrom(snap, ""), graph), out)
 }
 
 func since(t, now time.Time) string {
@@ -383,40 +396,58 @@ func since(t, now time.Time) string {
 // pull request waiting to join it, and reports the outcome. It returns
 // errConflict, after reporting it, when the pull request conflicts with the
 // base or the queue, and otherwise the conflicts with waiting pull requests.
-func check(ctx context.Context, g *gh, number int, out io.Writer) (queueSnapshot, []pendingConflict, error) {
+func check(ctx context.Context, g *gh, number int, comparePending bool, out io.Writer) (prResponse, []pendingConflict, error) {
 	snap, err := g.snapshot(ctx)
 	if err != nil {
-		return snap, nil, err
+		return prResponse{}, nil, err
 	}
 	pr, err := g.pullRequest(ctx, number)
 	if err != nil {
-		return snap, nil, err
+		return pr, nil, err
 	}
 	if pr.Merged || pr.State != "OPEN" {
-		return snap, nil, fmt.Errorf("#%d is %s", number, strings.ToLower(pr.State))
+		return pr, nil, fmt.Errorf("#%d is %s", number, strings.ToLower(pr.State))
 	}
-
-	objects, err := g.queueObjects(ctx, snap, pr.HeadRefOid)
+	if !slices.ContainsFunc(snap.PRs, func(p prResponse) bool { return p.Number == number && p.HeadRefOid == pr.HeadRefOid }) {
+		return pr, nil, fmt.Errorf("#%d changed while reading the queue; try again", number)
+	}
+	objects, err := g.queueObjects(ctx, snap, snap.stackHeads()...)
 	if err != nil {
-		return snap, nil, err
+		return pr, nil, err
 	}
 	defer objects.Close()
-	candidate := queuedPR{Number: number, Head: pr.HeadRefOid}
-	sim, err := simulate(ctx, objects, snap.BaseOid, queueOf(snap), candidate)
+	graph, err := deriveStacks(ctx, objects, snap, nil)
 	if err != nil {
-		return snap, nil, err
+		return pr, nil, err
+	}
+	approved, err := g.stackApprovals(ctx, objects, snap, graph, []int{number})
+	if err != nil {
+		return pr, nil, err
+	}
+	queue := stackQueue(queueOf(snap), graph)
+	if wait := stackWait(graph[number], queue, number, approved); wait.Blocker != 0 {
+		fmt.Fprintf(out, "#%d %s\n", number, wait.Reason)
+		return pr, nil, errConflict
+	}
+	candidate := queuedPR{Number: number, Head: pr.HeadRefOid, Parents: parentNumbers(graph[number].open)}
+	sim, err := simulate(ctx, objects, snap.BaseOid, queue, candidate)
+	if err != nil {
+		return pr, nil, err
 	}
 	reportSimulation(out, snap, number, pr.HeadRefOid, sim)
 	if !sim.clean() {
-		return snap, nil, errConflict
+		return pr, nil, errConflict
+	}
+	if !comparePending {
+		return pr, nil, nil
 	}
 
-	pending, err := pendingConflicts(ctx, objects, snap, candidate)
+	pending, err := pendingConflicts(ctx, objects, snap, candidate, graph)
 	if err != nil {
-		return snap, nil, err
+		return pr, nil, err
 	}
 	reportPendingConflicts(out, number, pending)
-	return snap, pending, nil
+	return pr, pending, nil
 }
 
 func reportSimulation(out io.Writer, snap queueSnapshot, number int, head string, sim simulation) {
@@ -426,10 +457,13 @@ func reportSimulation(out io.Writer, snap queueSnapshot, number int, head string
 	}
 	fmt.Fprintf(out, "simulated #%d (%s) over %s\n", number, short(head), over)
 	for _, n := range sim.Evicted {
-		fmt.Fprintf(out, "note: #%d conflicts with an entry ahead of it; the queue will remove it, so it was left out\n", n)
+		fmt.Fprintf(out, "note: #%d cannot build over the queue ahead of it, so it was left out\n", n)
 	}
 
 	switch {
+	case sim.MissingParent != 0:
+		fmt.Fprintf(out, "#%d waits for parent #%d to merge or queue ahead without conflicts\n", number, sim.MissingParent)
+		return
 	case sim.clean():
 		fmt.Fprintf(out, "#%d merges cleanly\n", number)
 		return
@@ -450,24 +484,31 @@ func reportSimulation(out io.Writer, snap queueSnapshot, number int, head string
 }
 
 func enqueue(ctx context.Context, g *gh, number int, allowPending bool, out io.Writer) error {
-	snap, pending, err := check(ctx, g, number, out)
+	return enqueueAtHead(ctx, g, number, "", allowPending, out)
+}
+
+func enqueueAtHead(ctx context.Context, g *gh, number int, head string, allowPending bool, out io.Writer) error {
+	pr, pending, err := check(ctx, g, number, head == "", out)
 	if errors.Is(err, errConflict) {
 		fmt.Fprintf(out, "refusing to enqueue #%d\n", number)
 	}
 	if err != nil {
 		return err
 	}
-	for _, e := range snap.Entries {
-		if e.PullRequest.Number == number {
-			fmt.Fprintf(out, "#%d is already queued at position %d (%s)\n", number, e.Position, e.State)
-			return nil
+	if head != "" && pr.HeadRefOid != head {
+		return fmt.Errorf("#%d changed before enqueue; run the plan again", number)
+	}
+	if e := pr.MergeQueueEntry; e != nil {
+		fmt.Fprintf(out, "#%d is already queued at position %d (%s)\n", number, e.Position, e.State)
+		return nil
+	}
+	if head == "" {
+		if err := admitPending(out, number, pending, allowPending); err != nil {
+			return err
 		}
 	}
-	if err := admitPending(out, number, pending, allowPending); err != nil {
-		return err
-	}
 
-	if err := g.enableAutoMerge(ctx, number); err != nil {
+	if err := g.enableAutoMerge(ctx, number, pr.HeadRefOid); err != nil {
 		return err
 	}
 
@@ -528,7 +569,18 @@ func watch(ctx context.Context, g *gh, numbers []int, interval time.Duration, ou
 		}
 		return strings.Split(strings.TrimSuffix(report.String(), "\n"), "\n"), nil
 	}
-	return follow(ctx, numbers, g.pullRequests, explain, interval, out, errOut)
+	watched := slices.Clone(numbers)
+	poll := func(ctx context.Context, active []int) (map[int]prResponse, error) {
+		prs, err := g.pullRequests(ctx, active)
+		if err != nil {
+			return nil, err
+		}
+		if err := g.watchStacks(ctx, watched, prs, out); err != nil {
+			return nil, err
+		}
+		return prs, nil
+	}
+	return follow(ctx, numbers, poll, explain, interval, out, errOut)
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {

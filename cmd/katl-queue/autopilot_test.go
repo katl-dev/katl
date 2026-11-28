@@ -355,7 +355,7 @@ func (r *recorder) record(format string, args ...any) {
 	r.calls = append(r.calls, fmt.Sprintf(format, args...))
 }
 
-func (r *recorder) Enqueue(_ context.Context, n int) error {
+func (r *recorder) Enqueue(_ context.Context, n int, _ string) error {
 	r.record("enqueue %d", n)
 	if n == r.failEnqueueOf {
 		return errors.New("boom")
@@ -391,7 +391,7 @@ func (r *recorder) Markers(_ context.Context, n int) ([]queuemarker.Marker, erro
 func (r *recorder) Why(_ context.Context, n int) (string, error) {
 	return fmt.Sprintf("#%d removed", n), nil
 }
-func (r *recorder) Rebase(_ context.Context, branch, head string) (rebaseResult, error) {
+func (r *recorder) Rebase(_ context.Context, _ int, branch, head, upstream string) (rebaseResult, error) {
 	r.record("rebase %s", branch)
 	return r.rebase[branch], nil
 }
@@ -580,7 +580,7 @@ func TestRebaser(t *testing.T) {
 		return string(out)
 	}
 	rebase := func(branch, head string) (rebaseResult, error) {
-		return rebaser{local: f.repo.dir, remote: remote, env: env}.rebase(context.Background(), branch, head, moved)
+		return rebaser{local: f.repo.dir, remote: remote, env: env}.rebase(context.Background(), branch, head, moved, "")
 	}
 
 	t.Run("clean", func(t *testing.T) {

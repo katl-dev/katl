@@ -280,25 +280,7 @@ func (e *evaluation) review(automation bool) {
 	if automation || !okReview || !okPaths {
 		return
 	}
-	var classified, why []string
-	for _, f := range paths.Files {
-		reasons := classify(f, classReviewRequired)
-		if len(reasons) == 0 {
-			continue
-		}
-		classified = append(classified, f)
-		for _, r := range reasons {
-			if !slices.Contains(why, r) {
-				why = append(why, r)
-			}
-		}
-	}
-	switch {
-	case !paths.Complete:
-		why = append(why, "the changed-file list is incomplete")
-	case len(paths.Files) == 0:
-		why = append(why, "the changed-file list is empty")
-	}
+	classified, why := paths.reviewRequired()
 	if len(why) == 0 {
 		return
 	}

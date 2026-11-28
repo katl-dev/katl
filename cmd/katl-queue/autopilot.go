@@ -32,12 +32,13 @@ const (
 	actionExplain actionKind = "explain"
 	actionRecord  actionKind = "record"
 	actionReport  actionKind = "report"
+	actionLabel   actionKind = "label"
 	actionUnlabel actionKind = "unlabel"
 	actionRebase  actionKind = "rebase"
 	actionEnqueue actionKind = "enqueue"
 )
 
-var actionOrder = []actionKind{actionDequeue, actionDisable, actionExplain, actionRecord, actionReport, actionUnlabel, actionRebase, actionEnqueue}
+var actionOrder = []actionKind{actionDequeue, actionDisable, actionExplain, actionRecord, actionReport, actionLabel, actionUnlabel, actionRebase, actionEnqueue}
 
 type action struct {
 	Kind   actionKind
@@ -46,9 +47,12 @@ type action struct {
 	ID string
 	// Head and Branch identify what a rebase starts from, and the head a
 	// record or report is about.
-	Head   string
-	Branch string
-	Detail string
+	Head     string
+	Branch   string
+	Detail   string
+	Parent   int
+	Upstream string
+	Label    string
 	// Checks names the failing optional checks a report lists.
 	Checks []string
 	// Files lists the conflicted paths a rebase is expected to hit.
@@ -84,15 +88,14 @@ func planFor(ctx context.Context, objects *scratchObjects, w world, cands []cand
 	for n, ref := range w.Refs {
 		refs[n] = ref
 	}
-	return planQueue(ctx, objects, planInput{Base: w.Base, Queue: w.Queue, Candidates: cands, Refs: refs})
+	return planQueue(ctx, objects, planInput{Base: w.Base, Queue: stackQueue(w.Queue, w.Stacks), Candidates: cands, Refs: refs, Stacks: w.Stacks, StackApprovals: w.StackApprovals})
 }
 
 // decide derives one autopilot pass from the world. It performs no side
 // effects, so a dry run is the same decision without applying it.
 //
-// A pull request is rebased only when the plan would otherwise enqueue it:
-// one that is held for failed checks, an ejection, unmet dependencies or a
-// cycle is left for its author.
+// Stack rebases follow a parent's merge. Conflict rebases apply to pull
+// requests the plan would otherwise enqueue.
 func decide(ctx context.Context, objects *scratchObjects, w world) (decision, error) {
 	var d decision
 
@@ -102,15 +105,40 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 	}
 
 	unmergeable := map[int]bool{}
+	var removals []action
 	for _, e := range w.Entries {
 		if pr, ok := byNumber[e.Number]; e.State == "UNMERGEABLE" && ok && w.eligible(pr) {
 			unmergeable[e.Number] = true
-			d.Actions = append(d.Actions, action{Kind: actionDequeue, Number: e.Number, ID: e.ID, Head: pr.Head, Detail: "the queue marked the entry unmergeable"})
+			removals = append(removals, action{Kind: actionDequeue, Number: e.Number, ID: e.ID, Head: pr.Head, Detail: "the queue marked the entry unmergeable"})
+		}
+	}
+	d.Actions = stackDequeues(w.Snapshot, w.Stacks, unmergeable, func(n int) bool {
+		pr, ok := byNumber[n]
+		if ok && w.eligible(pr) {
+			return true
+		}
+		// Removing a parent in scope also requires removing its queued
+		// descendants, even when they belong to another milestone.
+		return slices.ContainsFunc(w.Stacks[n].open, func(p stackParent) bool { return unmergeable[p.number] })
+	})
+	for _, removal := range d.Actions {
+		unmergeable[removal.Number] = true
+		if slices.ContainsFunc(w.Snapshot.PRs, func(pr prResponse) bool {
+			return pr.Number == removal.Number && pr.AutoMergeRequest != nil
+		}) {
+			d.Actions = append(d.Actions, actionDisableForDequeue(removal))
+		}
+	}
+	for _, removal := range removals {
+		if !slices.ContainsFunc(d.Actions, func(a action) bool { return a.Kind == actionDequeue && a.Number == removal.Number }) {
+			d.Actions = append(d.Actions, removal)
 		}
 	}
 	w.Queue = slices.DeleteFunc(slices.Clone(w.Queue), func(q queuedPR) bool { return unmergeable[q.Number] })
+	d.Actions = append(d.Actions, stackLabels(w, w.Stacks)...)
 
 	var cands []candidate
+	var restacking []heldPR
 	for _, pr := range w.PRs {
 		if !w.eligible(pr) || pr.InQueue {
 			continue
@@ -126,13 +154,31 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		if len(pr.OptionalFailed) > 0 && !pr.OptionalReported {
 			d.Actions = append(d.Actions, action{Kind: actionReport, Number: pr.Number, Head: pr.Head, Checks: pr.OptionalFailed, Detail: "optional checks failed: " + strings.Join(pr.OptionalFailed, ", ")})
 		}
+		ancestor, canRebase, err := mergedStackBase(ctx, objects, w.Stacks[pr.Number])
+		if err != nil {
+			return d, err
+		}
+		if ancestor.number != 0 {
+			reason := fmt.Sprintf("rebase after parent #%d merged", ancestor.number)
+			switch {
+			case !canRebase:
+				reason = "rebase manually because the merged parents have independent histories"
+			case pr.NeedsLabel:
+				reason = "resolve the rebase conflict and push"
+			default:
+				d.Actions = append(d.Actions, action{Kind: actionRebase, Number: pr.Number, Head: pr.Head, Branch: pr.HeadRef, Upstream: ancestor.head,
+					Detail: reason})
+			}
+			restacking = append(restacking, heldPR{Number: pr.Number, Reason: reason})
+			continue
+		}
 		if pr.NeedsLabel {
 			sim, err := simulate(ctx, objects, w.Base, nil, queuedPR{Number: pr.Number, Head: pr.Head})
 			if err != nil {
 				return d, err
 			}
 			if sim.clean() {
-				d.Actions = append(d.Actions, action{Kind: actionUnlabel, Number: pr.Number, Detail: "now merges cleanly over " + w.Branch})
+				d.Actions = append(d.Actions, action{Kind: actionUnlabel, Number: pr.Number, Label: needsRebaseLabel, Detail: "now merges cleanly over " + w.Branch})
 			}
 		}
 		cands = append(cands, pr.candidate)
@@ -142,6 +188,7 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 	if d.Plan, err = planFor(ctx, objects, w, cands); err != nil {
 		return d, err
 	}
+	d.Plan.Held = append(d.Plan.Held, restacking...)
 	for _, h := range d.Plan.Held {
 		pr := byNumber[h.Number]
 		if pr.AutoMerge && !h.Advisory && !h.Rebase {
@@ -156,7 +203,7 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 	}
 	for _, n := range d.Plan.Enqueue {
 		if !slices.ContainsFunc(cands, func(c candidate) bool { return c.Number == n && c.AutoMerge }) {
-			d.Actions = append(d.Actions, action{Kind: actionEnqueue, Number: n})
+			d.Actions = append(d.Actions, action{Kind: actionEnqueue, Number: n, Head: byNumber[n].Head})
 		}
 	}
 
@@ -184,7 +231,7 @@ type rebaseResult struct {
 // effects is every change autopilot makes outside the process. It exists so
 // that tests can substitute the GitHub and git side effects.
 type effects interface {
-	Enqueue(ctx context.Context, number int) error
+	Enqueue(ctx context.Context, number int, head string) error
 	// Dequeue removes the pull request with the given GraphQL ID from the
 	// merge queue.
 	Dequeue(ctx context.Context, id string) error
@@ -199,18 +246,26 @@ type effects interface {
 	// Rebase rebases head onto the base branch and pushes the result with
 	// a lease on head. It reports the conflicted paths instead of pushing
 	// when the rebase does not apply cleanly.
-	Rebase(ctx context.Context, branch, head string) (rebaseResult, error)
+	Rebase(ctx context.Context, number int, branch, head, upstream string) (rebaseResult, error)
 }
 
 // apply performs the actions in order. A failure on one pull request does
 // not stop the others.
 func apply(ctx context.Context, fx effects, actions []action, out io.Writer) error {
 	var errs []error
+	var failedDescendant int
 	for _, a := range actions {
+		if a.Kind == actionDequeue && failedDescendant != 0 {
+			fmt.Fprintf(out, "skipping %s after descendant #%d could not be dequeued\n", a, failedDescendant)
+			continue
+		}
 		fmt.Fprintln(out, a)
 		if err := applyOne(ctx, fx, a, out); err != nil {
 			fmt.Fprintf(out, "  failed: %v\n", err)
 			errs = append(errs, fmt.Errorf("#%d: %w", a.Number, err))
+			if a.Kind == actionDequeue && a.Parent != 0 {
+				failedDescendant = a.Number
+			}
 		}
 	}
 	return errors.Join(errs...)
@@ -219,19 +274,25 @@ func apply(ctx context.Context, fx effects, actions []action, out io.Writer) err
 func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 	switch a.Kind {
 	case actionEnqueue:
-		return fx.Enqueue(ctx, a.Number)
+		return fx.Enqueue(ctx, a.Number, a.Head)
 	case actionDequeue:
 		// GitHub records the dequeue as a manual removal by this login,
 		// the same as a hand dequeue; the marker is what tells them apart,
 		// so it goes first.
-		if err := fx.Comment(ctx, a.Number, dequeueMarker(a.Head).String()+"\nDequeued by katl-queue because the queue marked the entry unmergeable. It stays out of the queue until a new head is pushed."); err != nil {
+		message := "Dequeued by katl-queue because the queue marked the entry unmergeable. It stays out of the queue until a new head is pushed."
+		if a.Parent != 0 {
+			message = fmt.Sprintf("Dequeued by katl-queue because parent #%d is leaving or no longer queued ahead. Run katl-queue enqueue after the parent is queued again or has merged.", a.Parent)
+		}
+		if err := fx.Comment(ctx, a.Number, dequeueMarker(a.Head).String()+"\n"+message); err != nil {
 			return err
 		}
 		return fx.Dequeue(ctx, a.ID)
 	case actionDisable:
 		return fx.DisableAutoMerge(ctx, a.Number)
+	case actionLabel:
+		return fx.AddLabel(ctx, a.Number, a.Label)
 	case actionUnlabel:
-		return fx.RemoveLabel(ctx, a.Number, needsRebaseLabel)
+		return fx.RemoveLabel(ctx, a.Number, a.Label)
 	case actionExplain:
 		report, err := fx.Why(ctx, a.Number)
 		if err != nil {
@@ -253,7 +314,7 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 }
 
 func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error {
-	res, err := fx.Rebase(ctx, a.Branch, a.Head)
+	res, err := fx.Rebase(ctx, a.Number, a.Branch, a.Head, a.Upstream)
 	if err != nil {
 		return err
 	}
@@ -284,22 +345,21 @@ func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error
 
 // ghEffects applies actions to GitHub through the CLI and pushes over HTTPS.
 type ghEffects struct {
-	g     *gh
-	base  string
-	local string
-	out   io.Writer
+	g          *gh
+	base       string
+	baseBranch string
+	local      string
+	out        io.Writer
 }
 
 func (e ghEffects) repoArgs() []string { return []string{"--repo", e.g.repo()} }
 
 // Enqueue enables auto-merge and waits for the entry to appear: GitHub queues
 // asynchronously, so enabling the next before then would reorder the queue.
-func (e ghEffects) Enqueue(ctx context.Context, number int) error {
-	if err := e.g.enableAutoMerge(ctx, number); err != nil {
-		return err
-	}
-	waitQueued(ctx, e.g, number, e.out)
-	return nil
+func (e ghEffects) Enqueue(ctx context.Context, number int, head string) error {
+	// Recheck against the actual queue at apply time. An earlier action or
+	// another operator may have changed which parents are ahead.
+	return enqueueAtHead(ctx, e.g, number, head, false, e.out)
 }
 
 func (e ghEffects) Dequeue(ctx context.Context, id string) error {
@@ -336,17 +396,28 @@ func (e ghEffects) Why(ctx context.Context, number int) (string, error) {
 	return out.String(), err
 }
 
-func (e ghEffects) Rebase(ctx context.Context, branch, head string) (rebaseResult, error) {
-	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ()}.rebase(ctx, branch, head, e.base)
+func (e ghEffects) Rebase(ctx context.Context, number int, branch, head, upstream string) (rebaseResult, error) {
+	if upstream != "" {
+		pr, err := e.g.pullRequest(ctx, number)
+		if err != nil {
+			return rebaseResult{}, err
+		}
+		if pr.State != "OPEN" || pr.IsInMergeQueue || pr.MergeQueueEntry != nil || pr.AutoMergeRequest != nil || pr.HeadRefOid != head ||
+			pr.IsDraft || pr.IsCrossRepository || pr.BaseRefName != e.baseBranch || pr.HeadRefName != branch {
+			return rebaseResult{}, fmt.Errorf("#%d changed before rebase; rerun autopilot", number)
+		}
+	}
+	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ(), baseBranch: e.baseBranch}.rebase(ctx, branch, head, e.base, upstream)
 }
 
 // rebaser rebases a pull request branch in a throwaway repository, so the
 // operator's checkout, branches and index are never touched.
 type rebaser struct {
-	local  string // repository whose objects are borrowed to avoid refetching
-	remote string
-	auth   []string
-	env    []string // the environment to derive git's from
+	local      string // repository whose objects are borrowed to avoid refetching
+	remote     string
+	auth       []string
+	env        []string // the environment to derive git's from
+	baseBranch string
 }
 
 // gitEnvKeep names the variables git and the GitHub CLI credential helper
@@ -382,7 +453,7 @@ func rebaseEnv(environ []string, name, email string) []string {
 	)
 }
 
-func (r rebaser) rebase(ctx context.Context, branch, head, base string) (rebaseResult, error) {
+func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string) (rebaseResult, error) {
 	dir, err := os.MkdirTemp("", "katl-queue-rebase-")
 	if err != nil {
 		return rebaseResult{}, err
@@ -425,7 +496,16 @@ func (r rebaser) rebase(ctx context.Context, branch, head, base string) (rebaseR
 	if _, err := git("checkout", "--quiet", "--detach", head); err != nil {
 		return rebaseResult{}, err
 	}
-	if _, err := git("rebase", base); err != nil {
+	rebase := []string{"rebase", base}
+	if upstream != "" {
+		// Bind origin/main to the exact main tip used by the decision.
+		onto := "refs/remotes/origin/" + r.baseBranch
+		if _, err := git("update-ref", onto, base); err != nil {
+			return rebaseResult{}, err
+		}
+		rebase = []string{"rebase", "--onto", "origin/" + r.baseBranch, upstream}
+	}
+	if _, err := git(rebase...); err != nil {
 		unmerged, _ := git("diff", "--name-only", "--diff-filter=U")
 		git("rebase", "--abort")
 		if conflicts := strings.Fields(unmerged); len(conflicts) > 0 {
@@ -459,16 +539,11 @@ func autopilotPass(ctx context.Context, g *gh, milestone string, dryRun bool, ou
 	if err != nil {
 		return err
 	}
-	objects, err := newScratchObjects(".", os.Environ())
+	objects, err := g.stackWorld(ctx, &w)
 	if err != nil {
 		return err
 	}
 	defer objects.Close()
-	objects.config = httpsCredential
-	if err := objects.fetch(ctx, g.remoteURL(), worldOids(w)...); err != nil {
-		return err
-	}
-
 	d, err := decide(ctx, objects, w)
 	if err != nil {
 		return err
@@ -485,19 +560,7 @@ func autopilotPass(ctx context.Context, g *gh, milestone string, dryRun bool, ou
 		fmt.Fprintln(out, "dry run: pass --apply to do this")
 		return nil
 	}
-	return apply(ctx, ghEffects{g: g, base: w.Base, local: ".", out: out}, d.Actions, out)
-}
-
-func worldOids(w world) []string {
-	oids := []string{w.Base}
-	for _, q := range w.Queue {
-		oids = append(oids, q.Head)
-	}
-	for _, pr := range w.PRs {
-		oids = append(oids, pr.Head)
-	}
-	slices.Sort(oids)
-	return slices.Compact(oids)
+	return apply(ctx, ghEffects{g: g, base: w.Base, baseBranch: w.Branch, local: ".", out: out}, d.Actions, out)
 }
 
 // autopilot repeats passes until interrupted, or runs one when once is set.

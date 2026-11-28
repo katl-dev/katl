@@ -121,11 +121,11 @@ as one scoped item. When starting an orchestrator, use the
 
 The orchestrator gives each agent one task with a self-contained brief, a
 worktree, the exact revision or starting state, and relevant GitHub links.
-Scope each delivery task to one PR and its focused gates. Start from a merged
-base where possible. Start independent work while the queue runs, and prepare
-dependent work up to the point where it needs the merge. Check the report and
-GitHub state before ending the agent's task. Use a fresh brief and agent for
-follow-up work.
+Scope each delivery task to one PR and its focused gates. Start independent
+work from the merged base while the queue runs. For dependent work, use
+the parent branch as the starting revision and target `main` in the
+child PR. Check the report and GitHub state before ending the agent's task.
+Use a fresh brief and agent for follow-up work.
 
 - **Delivery** returns the scoped work in its worktree with proposed PR text
   when ready or blocked. Identify outstanding review, gates, journeys, and

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -25,18 +26,26 @@ type scratchObjects struct {
 }
 
 func newScratchObjects(repo string, env []string) (*scratchObjects, error) {
+	dir, err := os.MkdirTemp("", "katl-queue-objects-")
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command("git", "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	cmd.Dir = repo
 	cmd.Env = env
 	out, err := cmd.Output()
+	alternates := strings.TrimSpace(string(out))
 	if err != nil {
-		return nil, fmt.Errorf("locate repository objects: %w", err)
-	}
-	objects := strings.TrimSpace(string(out))
-
-	dir, err := os.MkdirTemp("", "katl-queue-objects-")
-	if err != nil {
-		return nil, err
+		// Packaged read commands also work outside a checkout.
+		cmd := exec.Command("git", "init", "--quiet", "--bare", dir)
+		env = gitEnvFrom(env)
+		cmd.Env = env
+		if out, err := cmd.CombinedOutput(); err != nil {
+			os.RemoveAll(dir)
+			return nil, fmt.Errorf("initialize temporary repository: %w: %s", err, out)
+		}
+		repo = dir
+		return &scratchObjects{repo: repo, dir: dir, env: env}, nil
 	}
 	return &scratchObjects{
 		repo: repo,
@@ -44,7 +53,7 @@ func newScratchObjects(repo string, env []string) (*scratchObjects, error) {
 		env: append(
 			append([]string(nil), env...),
 			"GIT_OBJECT_DIRECTORY="+dir,
-			"GIT_ALTERNATE_OBJECT_DIRECTORIES="+objects,
+			"GIT_ALTERNATE_OBJECT_DIRECTORIES="+alternates,
 			"GIT_AUTHOR_NAME=katl-queue",
 			"GIT_AUTHOR_EMAIL=katl-queue@invalid",
 			"GIT_COMMITTER_NAME=katl-queue",
@@ -81,6 +90,15 @@ func (s *scratchObjects) fetch(ctx context.Context, remote string, oids ...strin
 	args := append([]string{"fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote}, oids...)
 	_, err := s.git(ctx, args...)
 	return err
+}
+
+func (s *scratchObjects) isAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
+	_, err := s.git(ctx, "merge-base", "--is-ancestor", ancestor, descendant)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // merge merges two commits and returns the merged tree, or the conflicted
@@ -124,7 +142,9 @@ type queuedPR struct {
 	Number int
 	Head   string
 	// Closes lists the issues the pull request closes.
-	Closes []int
+	Closes       []int
+	Parents      []int
+	StackBlocked bool
 }
 
 type simulation struct {
@@ -136,11 +156,12 @@ type simulation struct {
 	Evicted []int
 	// ConflictWith is the queued pull request whose addition first makes
 	// the candidate conflict, or 0 when it conflicts with the base itself.
-	ConflictWith int
-	Conflicts    []string
+	ConflictWith  int
+	Conflicts     []string
+	MissingParent int
 }
 
-func (s simulation) clean() bool { return len(s.Conflicts) == 0 }
+func (s simulation) clean() bool { return len(s.Conflicts) == 0 && s.MissingParent == 0 }
 
 // simulate merges candidate onto base plus the queue, in queue order, the way
 // the merge queue would build its merge group. A candidate already in the
@@ -158,6 +179,10 @@ func simulate(ctx context.Context, objects *scratchObjects, base string, queue [
 	// states[i] is base with the first i applied entries merged.
 	states := []string{base}
 	for _, pr := range queue {
+		if pr.StackBlocked || slices.ContainsFunc(pr.Parents, func(n int) bool { return !slices.Contains(sim.Applied, n) }) {
+			sim.Evicted = append(sim.Evicted, pr.Number)
+			continue
+		}
 		tip := states[len(states)-1]
 		tree, conflicts, err := objects.merge(ctx, tip, pr.Head)
 		if err != nil {
@@ -175,8 +200,17 @@ func simulate(ctx context.Context, objects *scratchObjects, base string, queue [
 		sim.Applied = append(sim.Applied, pr.Number)
 	}
 
-	for i, state := range states {
-		_, conflicts, err := objects.merge(ctx, state, candidate.Head)
+	start := 0
+	for _, parent := range candidate.Parents {
+		i := slices.Index(sim.Applied, parent)
+		if i < 0 {
+			sim.MissingParent = parent
+			return sim, nil
+		}
+		start = max(start, i+1)
+	}
+	for i := start; i < len(states); i++ {
+		_, conflicts, err := objects.merge(ctx, states[i], candidate.Head)
 		if err != nil {
 			return sim, err
 		}
