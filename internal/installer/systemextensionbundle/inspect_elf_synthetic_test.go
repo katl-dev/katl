@@ -20,6 +20,10 @@ type syntheticSharedObject struct {
 	symbols []syntheticSymbol
 	// relocations is the size in bytes of an empty DT_RELA table.
 	relocations int
+	// sectionNames is appended to the section name table, and each of extraSections
+	// adds an empty section whose name starts at that offset in the table.
+	sectionNames  []byte
+	extraSections []uint32
 }
 
 type syntheticSymbol struct {
@@ -27,6 +31,10 @@ type syntheticSymbol struct {
 	info  byte
 	index uint16
 }
+
+// syntheticShstrtab is the section name table of a syntheticSharedObject before
+// its sectionNames.
+const syntheticShstrtab = "\x00.dynsym\x00.dynstr\x00.dynamic\x00.shstrtab\x00"
 
 const (
 	originOffset = 1 // Offset of "$ORIGIN" in a syntheticSharedObject string table.
@@ -47,10 +55,8 @@ func newStrtab(names ...string) ([]byte, []uint32) {
 }
 
 func (o syntheticSharedObject) build() []byte {
-	const (
-		headerSize, programSize, sectionSize = 64, 56, 64
-		sectionCount                         = 5
-	)
+	const headerSize, programSize, sectionSize = 64, 56, 64
+	sectionCount := 5 + len(o.extraSections)
 	align := func(n int) int { return (n + 7) &^ 7 }
 	dynsymOffset := headerSize + 2*programSize
 	dynsymSize := elf.Sym64Size * (1 + len(o.symbols))
@@ -73,7 +79,7 @@ func (o syntheticSharedObject) build() []byte {
 	}
 	entries = append(entries, [2]uint64{uint64(elf.DT_NULL), 0})
 	dynamicSize := 16 * len(entries)
-	shstrtab := []byte("\x00.dynsym\x00.dynstr\x00.dynamic\x00.shstrtab\x00")
+	shstrtab := append([]byte(syntheticShstrtab), o.sectionNames...)
 	shstrtabOffset := dynamicOffset + dynamicSize
 	sectionsOffset := align(shstrtabOffset + len(shstrtab))
 	size := sectionsOffset + sectionCount*sectionSize
@@ -90,7 +96,7 @@ func (o syntheticSharedObject) build() []byte {
 	le.PutUint16(data[54:], programSize)
 	le.PutUint16(data[56:], 2)
 	le.PutUint16(data[58:], sectionSize)
-	le.PutUint16(data[60:], sectionCount)
+	le.PutUint16(data[60:], uint16(sectionCount))
 	le.PutUint16(data[62:], 4)
 
 	program := func(at int, kind elf.ProgType, offset, filesz, alignment int) {
@@ -138,6 +144,9 @@ func (o syntheticSharedObject) build() []byte {
 	section(2, 9, elf.SHT_STRTAB, elf.SHF_ALLOC, dynstrOffset, len(o.strtab), 0, 0, 0)
 	section(3, 17, elf.SHT_DYNAMIC, elf.SHF_ALLOC|elf.SHF_WRITE, dynamicOffset, dynamicSize, 2, 0, 16)
 	section(4, 26, elf.SHT_STRTAB, 0, shstrtabOffset, len(shstrtab), 0, 0, 0)
+	for i, name := range o.extraSections {
+		section(5+i, name, elf.SHT_PROGBITS, 0, 0, 0, 0, 0, 0)
+	}
 	return data
 }
 
@@ -199,6 +208,117 @@ func TestInspectELFOverlappingNamesAreBounded(t *testing.T) {
 	err := inspectSynthetic(t, map[string][]byte{"lib.so": object.build()})
 
 	expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "budget exhausted")
+}
+
+// totalAlloc reports the bytes that run allocates.
+func totalAlloc(run func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	run()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// elf.NewFile copies a section's name once for each header that names it, so
+// headers that share one long name multiply it. The inspector refuses an object
+// whose names total more than a limit before elf.NewFile runs, and accepts one
+// within it.
+func TestInspectELFSectionNamesAreBounded(t *testing.T) {
+	longName := append(bytes.Repeat([]byte("A"), 256<<10), 0)
+	table, _ := newStrtab()
+	for _, test := range []struct {
+		name     string
+		headers  int
+		patch    func(data []byte)
+		want     []string
+		maxAlloc uint64
+	}{
+		{
+			name:     "headers sharing a long name",
+			headers:  4000,
+			want:     []string{`ELF section headers at "/usr/lib/demo/lib/lib.so"`, "invalid ELF section headers"},
+			maxAlloc: 16 << 20,
+		},
+		{
+			name:     "names within the limit",
+			headers:  60,
+			maxAlloc: 40 << 20,
+		},
+		{
+			name:    "extended header count beyond the limit",
+			headers: 1,
+			patch: func(data []byte) {
+				// A table of 0xff00 or more headers records its count in
+				// the size of header zero.
+				sections := binary.LittleEndian.Uint64(data[40:])
+				binary.LittleEndian.PutUint16(data[60:], 0)
+				binary.LittleEndian.PutUint64(data[sections+32:], 1<<40)
+			},
+			want:     []string{`ELF section headers at "/usr/lib/demo/lib/lib.so"`, "invalid ELF section headers"},
+			maxAlloc: 16 << 20,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			object := syntheticSharedObject{strtab: table, sectionNames: longName}
+			for range test.headers {
+				object.extraSections = append(object.extraSections, uint32(len(syntheticShstrtab)))
+			}
+			data := object.build()
+			if test.patch != nil {
+				test.patch(data)
+			}
+			if len(data) >= 1<<20 {
+				t.Fatalf("fixture is %d bytes, want under 1 MiB", len(data))
+			}
+
+			var err error
+			allocated := totalAlloc(func() { err = inspectSynthetic(t, map[string][]byte{"lib.so": data}) })
+
+			t.Logf("allocated %d bytes inspecting a %d byte object", allocated, len(data))
+			if len(test.want) == 0 {
+				if err != nil {
+					t.Fatalf("Inspect refused section names within the limit: %v", err)
+				}
+			} else {
+				expectInspection(t, err, test.want...)
+			}
+			if allocated > test.maxAlloc {
+				t.Errorf("inspecting a %d byte object allocated %d bytes, want at most %d", len(data), allocated, test.maxAlloc)
+			}
+		})
+	}
+}
+
+// Every unresolved symbol is a failure, so the errors for one object are
+// capped, like the other symbol errors.
+func TestInspectELFUnresolvedSymbolErrorsAreBounded(t *testing.T) {
+	const symbols = 30_000
+	names := make([]string, symbols)
+	for i := range names {
+		names[i] = fmt.Sprintf("not_in_glibc_%08d", i)
+	}
+	table, offsets := newStrtab(append([]string{"libc.so.6"}, names...)...)
+	object := syntheticSharedObject{strtab: table, needed: offsets[:1]}
+	for _, offset := range offsets[1:] {
+		object.symbols = append(object.symbols, syntheticSymbol{name: offset, info: globalFunc, index: 0})
+	}
+
+	libraries := map[string][]byte{"lib.so": object.build()}
+
+	var err error
+	allocated := totalAlloc(func() { err = inspectSynthetic(t, libraries) })
+
+	expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "not_in_glibc_00000000", fmt.Sprintf("and %d more", symbols-maxSymbolFailures))
+	if lines := strings.Count(err.Error(), "\n") + 1; lines > maxSymbolFailures+1 {
+		t.Errorf("%d unresolved symbols produced %d error lines, want at most %d", symbols, lines, maxSymbolFailures+1)
+	}
+	t.Logf("allocated %d bytes for %d unresolved symbols", allocated, symbols)
+	// The fixture and the symbol tables cost about 14 MiB; a message for each
+	// symbol costs about as much again.
+	const bound = 24 << 20
+	if allocated > bound {
+		t.Errorf("%d unresolved symbols allocated %d bytes, want at most %d", symbols, allocated, bound)
+	}
 }
 
 // Tables are bounded by the size of their object, not by a fixed limit, so
