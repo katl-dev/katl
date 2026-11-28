@@ -26,7 +26,7 @@ var etcdctlTLSArgs = []string{
 }
 
 func (s *Server) GetEtcdStatus(ctx context.Context, _ *agentapi.GetEtcdStatusRequest) (*agentapi.EtcdStatus, error) {
-	report, err := collectEtcdStatus(ctx, s.etcdRunner())
+	report, err := collectEtcdStatus(ctx, s.etcdRunner(), true)
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "inspect local stacked etcd: %v", err)
 	}
@@ -46,7 +46,7 @@ func (s *Server) etcdRunner() ToolRunner {
 	return runChildProcess
 }
 
-func collectEtcdStatus(ctx context.Context, run ToolRunner) (*agentapi.EtcdStatus, error) {
+func collectEtcdStatus(ctx context.Context, run ToolRunner, includeSizes bool) (*agentapi.EtcdStatus, error) {
 	if run == nil {
 		return nil, errors.New("etcd command runner is required")
 	}
@@ -55,33 +55,9 @@ func collectEtcdStatus(ctx context.Context, run ToolRunner) (*agentapi.EtcdStatu
 		return nil, err
 	}
 
-	localStatus, err := runEtcdctl(ctx, run, containerID, "https://127.0.0.1:2379", "endpoint", "status", "--write-out=json")
+	localStatus, err := readEtcdEndpointStatus(ctx, run, containerID, "https://127.0.0.1:2379")
 	if err != nil {
 		return nil, fmt.Errorf("read local endpoint status: %w", err)
-	}
-	var statuses []struct {
-		Status struct {
-			Header struct {
-				ClusterID json.RawMessage `json:"cluster_id"`
-				MemberID  json.RawMessage `json:"member_id"`
-			} `json:"header"`
-			Leader json.RawMessage `json:"leader"`
-		} `json:"Status"`
-	}
-	if err := json.Unmarshal(localStatus.Stdout, &statuses); err != nil || len(statuses) != 1 {
-		return nil, errors.New("decode local endpoint status")
-	}
-	clusterID, err := etcdID(statuses[0].Status.Header.ClusterID)
-	if err != nil {
-		return nil, fmt.Errorf("decode etcd cluster id: %w", err)
-	}
-	localMemberID, err := etcdID(statuses[0].Status.Header.MemberID)
-	if err != nil {
-		return nil, fmt.Errorf("decode local etcd member id: %w", err)
-	}
-	leaderID, err := etcdID(statuses[0].Status.Leader)
-	if err != nil {
-		return nil, fmt.Errorf("decode etcd leader id: %w", err)
 	}
 
 	memberList, err := runEtcdctl(ctx, run, containerID, "https://127.0.0.1:2379", "member", "list", "--write-out=json")
@@ -103,9 +79,9 @@ func collectEtcdStatus(ctx context.Context, run ToolRunner) (*agentapi.EtcdStatu
 		return nil, errors.New("etcd member list is empty")
 	}
 	report := &agentapi.EtcdStatus{
-		ClusterId:     clusterID,
-		LocalMemberId: localMemberID,
-		LeaderId:      leaderID,
+		ClusterId:     localStatus.ClusterID,
+		LocalMemberId: localStatus.MemberID,
+		LeaderId:      localStatus.Leader,
 		Quorum:        uint32(len(rawMembers.Members)/2 + 1),
 	}
 	for _, raw := range rawMembers.Members {
@@ -118,7 +94,7 @@ func collectEtcdStatus(ctx context.Context, run ToolRunner) (*agentapi.EtcdStatu
 			Name:       strings.TrimSpace(raw.Name),
 			PeerUrls:   append([]string(nil), raw.PeerURLs...),
 			ClientUrls: append([]string(nil), raw.ClientURLs...),
-			Leader:     id == leaderID,
+			Leader:     id == localStatus.Leader,
 		}
 		if len(member.ClientUrls) == 0 {
 			member.HealthError = "member has no client URL"
@@ -138,6 +114,28 @@ func collectEtcdStatus(ctx context.Context, run ToolRunner) (*agentapi.EtcdStatu
 					member.HealthError = inventory.Redact(entries[0].Error)
 				}
 			}
+
+			if includeSizes {
+				endpointStatus, err := readEtcdEndpointStatus(ctx, run, containerID, member.ClientUrls[0])
+				if err == nil && (endpointStatus.ClusterID != localStatus.ClusterID || endpointStatus.MemberID != id) {
+					err = fmt.Errorf("unexpected cluster %s or member %s", endpointStatus.ClusterID, endpointStatus.MemberID)
+				}
+				if err != nil {
+					if member.HealthError != "" {
+						member.HealthError += "; "
+					}
+					member.HealthError += "read endpoint status: " + inventory.Redact(err.Error())
+				} else {
+					if endpointStatus.DBSize != nil {
+						member.DbSizeBytes = uint64(*endpointStatus.DBSize)
+					}
+					member.DbSizeInUseBytes = endpointStatus.DBSizeInUse
+					// Etcd allows a negative quota to disable quota enforcement.
+					if endpointStatus.DBSizeQuota > 0 {
+						member.DbSizeQuotaBytes = uint64(endpointStatus.DBSizeQuota)
+					}
+				}
+			}
 		}
 		if member.Healthy {
 			report.HealthyMembers++
@@ -145,6 +143,64 @@ func collectEtcdStatus(ctx context.Context, run ToolRunner) (*agentapi.EtcdStatu
 		report.Members = append(report.Members, member)
 	}
 	return report, nil
+}
+
+type etcdEndpointStatus struct {
+	ClusterID   string
+	MemberID    string
+	Revision    int64
+	Leader      string
+	DBSize      *int64
+	DBSizeInUse uint64
+	DBSizeQuota int64
+	Errors      []string
+}
+
+func readEtcdEndpointStatus(ctx context.Context, run ToolRunner, containerID, endpoint string) (etcdEndpointStatus, error) {
+	result, err := runEtcdctl(ctx, run, containerID, endpoint, "endpoint", "status", "--write-out=json")
+	if err != nil {
+		return etcdEndpointStatus{}, err
+	}
+	var entries []struct {
+		Status struct {
+			Header struct {
+				ClusterID json.RawMessage `json:"cluster_id"`
+				MemberID  json.RawMessage `json:"member_id"`
+				Revision  int64           `json:"revision"`
+			} `json:"header"`
+			Leader      json.RawMessage `json:"leader"`
+			DBSize      *int64          `json:"dbSize"`
+			DBSizeInUse uint64          `json:"dbSizeInUse"`
+			DBSizeQuota int64           `json:"dbSizeQuota"`
+			Errors      []string        `json:"errors"`
+		} `json:"Status"`
+	}
+	if err := json.Unmarshal(result.Stdout, &entries); err != nil {
+		return etcdEndpointStatus{}, fmt.Errorf("decode endpoint status: %w", err)
+	}
+	if len(entries) != 1 {
+		return etcdEndpointStatus{}, fmt.Errorf("decode endpoint status: expected one entry, got %d", len(entries))
+	}
+	raw := entries[0].Status
+	clusterID, err := etcdID(raw.Header.ClusterID)
+	if err != nil {
+		return etcdEndpointStatus{}, fmt.Errorf("decode etcd cluster id: %w", err)
+	}
+	memberID, err := etcdID(raw.Header.MemberID)
+	if err != nil {
+		return etcdEndpointStatus{}, fmt.Errorf("decode etcd member id: %w", err)
+	}
+	leader, err := etcdID(raw.Leader)
+	if err != nil {
+		return etcdEndpointStatus{}, fmt.Errorf("decode etcd leader id: %w", err)
+	}
+	if raw.DBSize != nil && *raw.DBSize < 0 {
+		return etcdEndpointStatus{}, errors.New("decode endpoint status: negative database size")
+	}
+	return etcdEndpointStatus{
+		ClusterID: clusterID, MemberID: memberID, Revision: raw.Header.Revision, Leader: leader,
+		DBSize: raw.DBSize, DBSizeInUse: raw.DBSizeInUse, DBSizeQuota: raw.DBSizeQuota, Errors: raw.Errors,
+	}, nil
 }
 
 func runningEtcdContainer(ctx context.Context, run ToolRunner) (string, error) {
@@ -221,7 +277,7 @@ func (e *Executor) executeEtcdMemberRemove(ctx context.Context, record operation
 		_, markErr := e.failRecordPhase(record.OperationID, "etcd-member-remove-invalid", "etcd-member-remove-invalid", "preflight-etcd-member-remove", "resubmit a valid etcd member removal", err)
 		return errors.Join(err, markErr)
 	}
-	report, err := collectEtcdStatus(ctx, e.toolRunner())
+	report, err := collectEtcdStatus(ctx, e.toolRunner(), false)
 	if err != nil {
 		_, markErr := e.failRecordPhase(record.OperationID, "etcd-member-remove-preflight-failed", "etcd-member-remove-preflight", "preflight-etcd-member-remove", "restore etcd health before removing a member", err)
 		return errors.Join(err, markErr)
@@ -271,7 +327,7 @@ func (e *Executor) executeEtcdMemberRemove(ctx context.Context, record operation
 		_, markErr := e.failRecordPhase(record.OperationID, "etcd-member-remove-failed", "etcd-member-remove", "remove-etcd-member", "inspect current membership before deciding whether removal must be retried", err)
 		return errors.Join(err, markErr)
 	}
-	post, err := collectEtcdStatus(ctx, e.toolRunner())
+	post, err := collectEtcdStatus(ctx, e.toolRunner(), false)
 	if err != nil {
 		_, markErr := e.failRecordPhase(record.OperationID, "etcd-member-remove-postflight-failed", "etcd-member-remove-postflight", "verify-etcd-member-remove", "inspect etcd membership from a healthy control plane", err)
 		return errors.Join(err, markErr)

@@ -2376,16 +2376,19 @@ func (x *EtcdStatus) GetObservationError() string {
 }
 
 type EtcdMember struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	PeerUrls      []string               `protobuf:"bytes,3,rep,name=peer_urls,json=peerUrls,proto3" json:"peer_urls,omitempty"`
-	ClientUrls    []string               `protobuf:"bytes,4,rep,name=client_urls,json=clientUrls,proto3" json:"client_urls,omitempty"`
-	Healthy       bool                   `protobuf:"varint,5,opt,name=healthy,proto3" json:"healthy,omitempty"`
-	Leader        bool                   `protobuf:"varint,6,opt,name=leader,proto3" json:"leader,omitempty"`
-	HealthError   string                 `protobuf:"bytes,7,opt,name=health_error,json=healthError,proto3" json:"health_error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Name             string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	PeerUrls         []string               `protobuf:"bytes,3,rep,name=peer_urls,json=peerUrls,proto3" json:"peer_urls,omitempty"`
+	ClientUrls       []string               `protobuf:"bytes,4,rep,name=client_urls,json=clientUrls,proto3" json:"client_urls,omitempty"`
+	Healthy          bool                   `protobuf:"varint,5,opt,name=healthy,proto3" json:"healthy,omitempty"`
+	Leader           bool                   `protobuf:"varint,6,opt,name=leader,proto3" json:"leader,omitempty"`
+	HealthError      string                 `protobuf:"bytes,7,opt,name=health_error,json=healthError,proto3" json:"health_error,omitempty"`
+	DbSizeBytes      uint64                 `protobuf:"varint,8,opt,name=db_size_bytes,json=dbSizeBytes,proto3" json:"db_size_bytes,omitempty"`
+	DbSizeInUseBytes uint64                 `protobuf:"varint,9,opt,name=db_size_in_use_bytes,json=dbSizeInUseBytes,proto3" json:"db_size_in_use_bytes,omitempty"`
+	DbSizeQuotaBytes uint64                 `protobuf:"varint,10,opt,name=db_size_quota_bytes,json=dbSizeQuotaBytes,proto3" json:"db_size_quota_bytes,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *EtcdMember) Reset() {
@@ -2465,6 +2468,27 @@ func (x *EtcdMember) GetHealthError() string {
 		return x.HealthError
 	}
 	return ""
+}
+
+func (x *EtcdMember) GetDbSizeBytes() uint64 {
+	if x != nil {
+		return x.DbSizeBytes
+	}
+	return 0
+}
+
+func (x *EtcdMember) GetDbSizeInUseBytes() uint64 {
+	if x != nil {
+		return x.DbSizeInUseBytes
+	}
+	return 0
+}
+
+func (x *EtcdMember) GetDbSizeQuotaBytes() uint64 {
+	if x != nil {
+		return x.DbSizeQuotaBytes
+	}
+	return 0
 }
 
 type EtcdMemberRemoveOperationRequest struct {
@@ -7473,7 +7497,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x06quorum\x18\x05 \x01(\rR\x06quorum\x12'\n" +
 	"\x0fhealthy_members\x18\x06 \x01(\rR\x0ehealthyMembers\x12@\n" +
 	"\vobservation\x18\a \x01(\v2\x1e.katl.agent.v1.EtcdObservationR\vobservation\x12+\n" +
-	"\x11observation_error\x18\b \x01(\tR\x10observationError\"\xc3\x01\n" +
+	"\x11observation_error\x18\b \x01(\tR\x10observationError\"\xc6\x02\n" +
 	"\n" +
 	"EtcdMember\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
@@ -7483,7 +7507,11 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"clientUrls\x12\x18\n" +
 	"\ahealthy\x18\x05 \x01(\bR\ahealthy\x12\x16\n" +
 	"\x06leader\x18\x06 \x01(\bR\x06leader\x12!\n" +
-	"\fhealth_error\x18\a \x01(\tR\vhealthError\"\x82\x02\n" +
+	"\fhealth_error\x18\a \x01(\tR\vhealthError\x12\"\n" +
+	"\rdb_size_bytes\x18\b \x01(\x04R\vdbSizeBytes\x12.\n" +
+	"\x14db_size_in_use_bytes\x18\t \x01(\x04R\x10dbSizeInUseBytes\x12-\n" +
+	"\x13db_size_quota_bytes\x18\n" +
+	" \x01(\x04R\x10dbSizeQuotaBytes\"\x82\x02\n" +
 	" EtcdMemberRemoveOperationRequest\x12(\n" +
 	"\x10target_node_name\x18\x01 \x01(\tR\x0etargetNodeName\x12(\n" +
 	"\x10target_member_id\x18\x02 \x01(\tR\x0etargetMemberId\x12&\n" +
