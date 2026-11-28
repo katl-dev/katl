@@ -339,26 +339,41 @@ func TestNodeWipeEndpointIsChecked(t *testing.T) {
 }
 
 // TestLastControlPlaneWipeRefusal reports the last control plane directly and
-// names a remedy that the cluster accepts.
+// names a remedy that the cluster accepts, including when cluster.yaml already
+// names the control plane's new address.
 func TestLastControlPlaneWipeRefusal(t *testing.T) {
-	world := newMoveWorld(t, []moveNode{{name: "cp-1", controlPlane: true, old: "10.0.0.11"}, {name: "worker-1", old: "10.0.0.31"}}, false)
-	var stdout bytes.Buffer
-	err := run(t.Context(), []string{"node", "wipe", "cp-1", "--config", world.configPath, "--kubeconfig", "kubeconfig", "--plan"}, &stdout, io.Discard)
-	var refusal *refusalError
-	if !errors.As(err, &refusal) {
-		t.Fatalf("error = %v, want the last-control-plane refusal", err)
-	}
-	if strings.Contains(err.Error(), "preflight") {
-		t.Errorf("error = %v, reports a later etcd preflight", err)
-	}
-	for _, argv := range refusal.remedy.commands() {
-		if argv[0] == "cluster" && argv[1] == "wipe" {
-			run0(t, argv, world)
-		} else {
-			resolves(t, argv)
-		}
-	}
-	if !wipeSubmitted(world.agent("10.0.0.11")) || !wipeSubmitted(world.agent("10.0.0.31")) {
-		t.Error("the remedy did not reset every node")
+	for name, cp1 := range map[string]moveNode{
+		"address unchanged":         {name: "cp-1", controlPlane: true, old: "10.0.0.11"},
+		"cluster.yaml names new IP": {name: "cp-1", controlPlane: true, old: "10.0.0.11", moved: "10.0.0.21"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			world := newMoveWorld(t, []moveNode{cp1, {name: "worker-1", old: "10.0.0.31"}}, false)
+			args := []string{"node", "wipe", "cp-1", "--config", world.configPath, "--kubeconfig", "kubeconfig", "--plan"}
+			if cp1.moved != "" {
+				args = append(args, "--endpoint", cp1.old)
+			}
+			err := run(t.Context(), args, io.Discard, io.Discard)
+			var refusal *refusalError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("error = %v, want the last-control-plane refusal", err)
+			}
+			if strings.Contains(err.Error(), "preflight") {
+				t.Errorf("error = %v, reports a later etcd preflight", err)
+			}
+
+			for _, step := range refusal.remedy.steps {
+				switch {
+				case step.edit != nil:
+					world.setAddress(t, step.edit.node, step.edit.address.Host.String())
+				case step.argv[0] == "cluster" && step.argv[1] == "wipe":
+					run0(t, step.argv, world)
+				default:
+					resolves(t, step.argv)
+				}
+			}
+			if !wipeSubmitted(world.agent("10.0.0.11")) || !wipeSubmitted(world.agent("10.0.0.31")) {
+				t.Error("the remedy did not reset every node")
+			}
+		})
 	}
 }

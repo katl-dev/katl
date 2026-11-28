@@ -1201,7 +1201,7 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 		}
 		endpoints = map[string]inventory.HostPort{opts.selectedNodes.values[0]: current}
 	}
-	refreshed, _, err := refreshConfiguredManagementAt(ctx, opts.configPath, opts.workstationConfig, opts.contextName, endpoints, stderr, opts.selectedNodes.values...)
+	refreshed, checked, err := refreshConfiguredManagementAt(ctx, opts.configPath, opts.workstationConfig, opts.contextName, endpoints, stderr, opts.selectedNodes.values...)
 	if err != nil {
 		return err
 	}
@@ -1238,7 +1238,11 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 		}
 		coordinator, selectErr := selectEtcdCoordinator(fullInventory, "", target.Name)
 		if errors.Is(selectErr, errNoSurvivingControlPlane) {
-			refusal := lastControlPlaneRefusal(target.Name, opts.configPath, clusterShapeOf(fullInventory))
+			var moved *addressMove
+			if m, ok := checked[target.Name].move(); ok {
+				moved = m.addressMove()
+			}
+			refusal := lastControlPlaneRefusal(target.Name, opts.configPath, clusterShapeOf(fullInventory), moved)
 			report.EtcdCleanup = "refused"
 			report.Nodes = append(report.Nodes, wipeClusterNodeResult{Node: target.Name, Result: "refused"})
 			report.Refusals = append(report.Refusals, inventory.Redact(refusal.Error()))

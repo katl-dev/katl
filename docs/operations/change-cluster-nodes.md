@@ -262,7 +262,9 @@ first checks that the node answers as itself at the address passed with
 `management.address`, so a mistyped address is never treated as a move and a
 different port on the same host is not one. After the node answers, Katl
 refuses the move for a control plane, and for a worker whose
-`nodes[].kubernetes.address` fixes kubelet's node IP. For those nodes, [wipe the node](#wipe-one-node),
+`nodes[].kubernetes.address` fixes kubelet's node IP. For a control plane, including
+the only one, see [Replace a control plane at a new address](#replace-a-control-plane-at-a-new-address);
+the single-node commands below do not apply to it. For a pinned worker, [wipe the node](#wipe-one-node),
 reinstall it with the new addresses, and join it. When `cluster.yaml` already names the new address, pass the address the node answers at now to the wipe with `--endpoint`:
 
 ```sh

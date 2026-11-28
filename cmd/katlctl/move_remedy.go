@@ -181,6 +181,10 @@ type addressMove struct {
 	from, to inventory.HostPort
 }
 
+func (m move) addressMove() *addressMove {
+	return &addressMove{node: m.from.candidate.node, from: m.from.candidate.endpoint, to: m.to}
+}
+
 // endpointNote warns that the cluster's API endpoint follows a control plane's
 // address when spec.controlPlaneEndpoint is unset.
 func endpointNote(node string, shape clusterShape, moveTo inventory.HostPort) string {
@@ -200,7 +204,7 @@ func (m move) remedy(ctx moveContext) remedy {
 	var r remedy
 	switch {
 	case m.from.candidate.role == inventory.RoleControlPlane && len(ctx.shape.controlPlanes) <= 1:
-		r = replaceCluster(ctx.configPath, ctx.shape, &addressMove{node: node, from: answersAt, to: m.to})
+		r = replaceCluster(ctx.configPath, ctx.shape, m.addressMove())
 	default:
 		r = replaceNode(node, ctx.configPath, answersAt)
 	}
@@ -237,9 +241,10 @@ func (m move) refuseControlPlaneMove(ctx moveContext) error {
 
 // lastControlPlaneRefusal is the refusal to wipe the only control plane. Its
 // remedy discards the whole cluster, because no other control plane can
-// coordinate etcd removal or accept a join.
-func lastControlPlaneRefusal(node, configPath string, shape clusterShape) error {
-	r := replaceCluster(configPath, shape, nil)
+// coordinate etcd removal or accept a join. moved is not nil when cluster.yaml
+// already places the node at another address.
+func lastControlPlaneRefusal(node, configPath string, shape clusterShape, moved *addressMove) error {
+	r := replaceCluster(configPath, shape, moved)
 	return &refusalError{
 		remedy: r,
 		message: fmt.Sprintf("%s is the last control plane: wiping it alone would discard the cluster, and node join needs another ready control plane; to discard the cluster instead, %s",
