@@ -1,0 +1,388 @@
+package extensionimage
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"io/fs"
+	"strings"
+	"testing"
+)
+
+func open(image []byte, limits Limits) (*Image, error) {
+	return Open(bytes.NewReader(image), int64(len(image)), limits)
+}
+
+func TestEntries(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		tree    []node
+	}{
+		{"e0demo", sysextTree},
+		{"e0demo-conf", confextTree},
+		{"noinline", sysextTree},
+		{"xattr", withXattr(sysextTree)},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			image := fixture(t, tc.fixture)
+			img, err := open(image, DefaultLimits)
+			if err != nil {
+				t.Fatalf("Open() = %v", err)
+			}
+
+			entries, err := img.Entries()
+			if err != nil {
+				t.Fatalf("Entries() = %v", err)
+			}
+
+			// The oracle is the source tree the fixture was built from.
+			want := map[string]node{"/": dir("")}
+			for _, n := range tc.tree {
+				want["/"+n.path] = n
+			}
+			if len(entries) != len(want) {
+				t.Fatalf("Entries() returned %d entries, want %d: %v", len(entries), len(want), paths(entries))
+			}
+			for _, e := range entries {
+				n, ok := want[e.Path]
+				if !ok {
+					t.Errorf("unexpected entry %s", e.Path)
+					continue
+				}
+				checkEntry(t, img, e, n)
+			}
+		})
+	}
+}
+
+func paths(entries []Entry) []string {
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.Path)
+	}
+	return out
+}
+
+func checkEntry(t *testing.T, img *Image, e Entry, n node) {
+	t.Helper()
+	if e.UID != 0 || e.GID != 0 {
+		t.Errorf("%s: owner %d:%d, want 0:0", e.Path, e.UID, e.GID)
+	}
+	switch {
+	case n.mode.IsDir():
+		if e.Type != TypeDirectory || e.Mode != 0o755 {
+			t.Errorf("%s: %s %v, want directory 0755", e.Path, e.Type, e.Mode)
+		}
+	case n.mode&fs.ModeSymlink != 0:
+		if e.Type != TypeSymlink || e.Link != n.link {
+			t.Errorf("%s: %s -> %q, want symlink -> %q", e.Path, e.Type, e.Link, n.link)
+		}
+	default:
+		if e.Type != TypeRegular || e.Mode != n.mode.Perm() || e.Size != uint64(len(n.content)) {
+			t.Errorf("%s: %s %v %d bytes, want regular %v %d bytes", e.Path, e.Type, e.Mode, e.Size, n.mode.Perm(), len(n.content))
+		}
+		r, err := img.Open(e)
+		if err != nil {
+			t.Fatalf("Open(%s) = %v", e.Path, err)
+		}
+		got, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatalf("read %s: %v", e.Path, err)
+		}
+		if string(got) != n.content {
+			t.Errorf("%s: contents differ from the source tree (%d bytes, want %d)", e.Path, len(got), len(n.content))
+		}
+		wantXattrs := ""
+		if n.xattr != "" {
+			wantXattrs = n.xattr
+		}
+		if strings.Join(e.Xattrs, ",") != wantXattrs {
+			t.Errorf("%s: xattrs %v, want %q", e.Path, e.Xattrs, wantXattrs)
+		}
+	}
+}
+
+func TestOpenRejectsFeature(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		feature string
+	}{
+		{"lz4", "lz4_0padding"},
+		{"zstd", "compr_cfgs/big_pcluster"},
+		{"ztailpacking", "ztailpacking"},
+		{"fragments", "fragments/dedupe"},
+		{"dedupe", "lz4_0padding"},
+		{"metabox", "metabox"},
+		{"chunked", "chunked_file"},
+		{"blobdev", "device_table/compr_head2"},
+		{"48bit", "48bit"},
+		{"dot-omitted", "48bit"},
+		{"xattr-prefix", "xattr_prefixes"},
+		{"xattr-digest", "xattr_prefixes"},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			_, err := open(fixture(t, tc.fixture), DefaultLimits)
+
+			var feature *FeatureError
+			if !errors.As(err, &feature) || !strings.Contains(feature.Feature, tc.feature) {
+				t.Fatalf("Open() = %v, want a FeatureError naming %s", err, tc.feature)
+			}
+		})
+	}
+}
+
+func TestOpenRejectsLayout(t *testing.T) {
+	t.Run("block size", func(t *testing.T) {
+		_, err := open(fixture(t, "blocksize-1024"), DefaultLimits)
+		if err == nil || !strings.Contains(err.Error(), "block size 1024") {
+			t.Fatalf("Open() = %v, want block size 1024 rejected", err)
+		}
+	})
+
+	t.Run("partitioned", func(t *testing.T) {
+		image := make([]byte, 1<<20)
+		copy(image[512:], "EFI PART")
+		image = append(image, fixture(t, "e0demo")...)
+
+		_, err := open(image, DefaultLimits)
+		if err == nil || !strings.Contains(err.Error(), "GPT partition table") {
+			t.Fatalf("Open() = %v, want a partitioned image rejected", err)
+		}
+	})
+}
+
+// Per-inode encodings outside the profile are rejected even when the
+// superblock flags were cleared to hide them.
+func TestEntriesRejectsInodeFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		path    string
+		format  uint64
+		feature string
+	}{
+		{"compressed", "/usr/share/e0demo/numbers.txt", layoutCompressedFull << 1, "compressed data layout"},
+		{"compact compressed", "/usr/share/e0demo/numbers.txt", layoutCompressedCompact << 1, "compressed data layout"},
+		{"chunk-based", "/usr/share/e0demo/numbers.txt", layoutChunkBased << 1, "chunk-based data layout"},
+		{"dot-omitted", "/usr/share/e0demo", formatNlink1OrDotOmitted | layoutFlatInline<<1, "dot-omitted"},
+		{"nlink_1", "/usr/bin/e0demo", formatNlink1OrDotOmitted | layoutFlatInline<<1, "nlink_1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image := fixture(t, "e0demo")
+			l := locate(t, image)
+			patchUint(t, image, l.inodeOffset(t, tc.path), 2, tc.format)
+			resealSuperblock(image)
+
+			img, err := open(image, DefaultLimits)
+			if err != nil {
+				t.Fatalf("Open() = %v", err)
+			}
+			_, err = img.Entries()
+
+			var feature *FeatureError
+			if !errors.As(err, &feature) || feature.Feature != tc.feature || feature.Path != tc.path {
+				t.Fatalf("Entries() = %v, want FeatureError %s at %s", err, tc.feature, tc.path)
+			}
+		})
+	}
+}
+
+func TestEntriesSymlinkLoops(t *testing.T) {
+	img, err := open(fixture(t, "loops"), DefaultLimits)
+	if err != nil {
+		t.Fatalf("Open() = %v", err)
+	}
+
+	entries, err := img.Entries()
+	if err != nil {
+		t.Fatalf("Entries() = %v", err)
+	}
+
+	got := map[string]string{}
+	for _, e := range entries {
+		if e.Type == TypeSymlink {
+			got[e.Path] = e.Link
+		}
+	}
+	for p, target := range map[string]string{
+		"/usr/lib/e0demo/a":    "b",
+		"/usr/lib/e0demo/b":    "a",
+		"/usr/lib/e0demo/self": "self",
+		"/usr/lib/e0demo/up":   "../../../../../..",
+	} {
+		if got[p] != target {
+			t.Errorf("%s -> %q, want %q", p, got[p], target)
+		}
+	}
+}
+
+func TestHostile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		fixture string
+		limits  Limits
+		// patch changes the image; l locates structures in the original.
+		patch func(t *testing.T, image []byte, l located)
+		// unsealed leaves the superblock checksum, which covers the first
+		// block, as the patch left it.
+		unsealed bool
+		wantErr  func(error) bool
+	}{
+		{
+			name: "directory cycle", fixture: "e0demo",
+			patch: func(t *testing.T, image []byte, l located) {
+				// /usr/lib/e0demo's entry for itself in /usr/lib now names /usr.
+				off := l.direntOffset(t, image, "/usr/lib", "e0demo")
+				patchUint(t, image, off, 8, l.entries["/usr"].nid)
+			},
+			wantErr: isCorrupt("already reachable"),
+		},
+		{
+			name: "directory names its root", fixture: "deep",
+			patch: func(t *testing.T, image []byte, l located) {
+				off := l.direntOffset(t, image, "/d/d/d", "d")
+				patchUint(t, image, off, 8, l.entries["/"].nid)
+			},
+			wantErr: isCorrupt("already reachable"),
+		},
+		{
+			name: "duplicate names", fixture: "many",
+			patch: func(t *testing.T, image []byte, l located) {
+				off := l.direntOffset(t, image, "/usr/share", "f0001")
+				nameOff := uint64(image[off+8]) | uint64(image[off+9])<<8
+				dirBase := off - (off % blockSize)
+				image[dirBase+nameOff+4] = '0'
+			},
+			wantErr: isCorrupt("strictly increasing"),
+		},
+		{
+			name: "superblock inode count", fixture: "e0demo",
+			patch: func(t *testing.T, image []byte, l located) {
+				patchUint(t, image, superblockOffset+16, 8, 1<<40)
+				resealSuperblock(image)
+			},
+			wantErr: isLimit("inode count"),
+		},
+		{
+			name: "understated inode count", fixture: "many",
+			limits: Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1 << 30, MaxDepth: 8},
+			patch: func(t *testing.T, image []byte, l located) {
+				patchUint(t, image, superblockOffset+16, 8, 1)
+				resealSuperblock(image)
+			},
+			wantErr: isLimit("inode count"),
+		},
+		{
+			name: "oversized inode", fixture: "e0demo",
+			patch: func(t *testing.T, image []byte, l located) {
+				patchUint(t, image, l.inodeOffset(t, "/usr/share/e0demo/numbers.txt")+8, 4, 0xffffffff)
+			},
+			wantErr: isCorrupt("exceeds"),
+		},
+		{
+			name: "data outside the image", fixture: "e0demo",
+			patch: func(t *testing.T, image []byte, l located) {
+				patchUint(t, image, l.inodeOffset(t, "/usr/share/e0demo/numbers.txt")+16, 4, 0xfffffff0)
+			},
+			wantErr: isCorrupt("outside"),
+		},
+		{
+			name: "expanded size", fixture: "e0demo",
+			limits:  Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1000, MaxDepth: 8},
+			wantErr: isLimit("expanded size"),
+		},
+		{
+			name: "depth", fixture: "deep",
+			limits:  Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1 << 30, MaxDepth: 5},
+			wantErr: isLimit("directory depth"),
+		},
+		{
+			name: "superblock checksum", fixture: "e0demo",
+			patch: func(t *testing.T, image []byte, l located) {
+				image[superblockOffset+64] ^= 0xff
+			},
+			unsealed: true,
+			wantErr:  isCorrupt("checksum"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image := fixture(t, tc.fixture)
+			if tc.patch != nil {
+				tc.patch(t, image, locate(t, bytes.Clone(image)))
+				if !tc.unsealed {
+					resealSuperblock(image)
+				}
+			}
+			limits := tc.limits
+			if limits == (Limits{}) {
+				limits = DefaultLimits
+			}
+
+			err := inventory(image, limits)
+
+			if !tc.wantErr(err) {
+				t.Fatalf("inventory = %v", err)
+			}
+		})
+	}
+}
+
+func TestTruncated(t *testing.T) {
+	full := fixture(t, "e0demo")
+	for _, size := range []int{len(full) - blockSize, blockSize + 1, 2000, 1100} {
+		err := inventory(full[:size], DefaultLimits)
+		if err == nil {
+			t.Errorf("inventory of %d of %d bytes succeeded", size, len(full))
+		}
+	}
+}
+
+func inventory(image []byte, limits Limits) error {
+	img, err := open(image, limits)
+	if err != nil {
+		return err
+	}
+	entries, err := img.Entries()
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Type != TypeRegular {
+			continue
+		}
+		r, err := img.Open(e)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(io.Discard, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isCorrupt(substr string) func(error) bool {
+	return func(err error) bool {
+		return errors.Is(err, ErrCorrupt) && strings.Contains(err.Error(), substr)
+	}
+}
+
+func isLimit(name string) func(error) bool {
+	return func(err error) bool {
+		var limit *LimitError
+		return errors.As(err, &limit) && limit.Limit == name
+	}
+}
+
+func FuzzInventory(f *testing.F) {
+	for _, name := range []string{"e0demo", "e0demo-conf", "loops", "many"} {
+		f.Add(fixture(f, name))
+	}
+	f.Fuzz(func(t *testing.T, image []byte) {
+		// Resealing lets mutations of the first block reach the inode and
+		// directory parsers instead of stopping at the checksum.
+		if len(image) >= blockSize {
+			resealSuperblock(image)
+		}
+		_ = inventory(image, Limits{MaxImageBytes: 1 << 24, MaxInodes: 1 << 12, MaxExpandedBytes: 1 << 24, MaxDepth: 32})
+	})
+}
