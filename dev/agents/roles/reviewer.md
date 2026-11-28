@@ -17,7 +17,10 @@ the PR with its head SHA and base revision. Include the issue, acceptance
 criteria, any operator workflow, the risk or question to review, and
 available gate evidence.
 
-**Findings.** Report findings within the PR's scope as changes to make in the
-PR. For a finding outside that scope, name the existing issue it belongs to,
-or propose a new issue with acceptance criteria and a priority under the
-[issue intake rules](../README.md#issue-intake).
+**Findings.** Report blockers as changes to make in the PR: defects in the
+change's correctness, recovery, security or single ownership, or a missing
+step of its operator workflow. Report every other finding as a follow-up:
+name the existing issue it belongs to, or propose a new issue with acceptance
+criteria and a priority under the
+[issue intake rules](../README.md#issue-intake). A follow-up does not block
+approval.

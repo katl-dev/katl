@@ -38,11 +38,20 @@ matching [agent definitions](../../.claude/agents/).
 | [Journey](roles/journey.md) | Mechanical, low effort |
 | [Washup](roles/washup.md) | Mechanical |
 
-Commission one independent code review per change, from the design and
-review tier, and record edge-case findings under the
-[issue intake rules](#issue-intake). The same review gates auto-merge for
-risky boot, disk, update, security or trust changes; do not add a second
-review from another model.
+Commission an independent code review, from the design and review tier, only
+for a risky change as AGENTS.md defines it; that review gates auto-merge. Do
+not add a second review from another model. A brief that defines a contract or
+state machine gets one brief review before implementation, and no code review
+unless the change is risky.
+
+Reviews report blockers for the PR to fix. Record other findings under the
+[issue intake rules](#issue-intake) as follow-ups, without a fix round.
+
+When an approved PR gets a new head, an identical patch (`git patch-id
+--stable`) needs no review. Otherwise a mechanical-tier check compares the new
+head with the findings and the approved head, and decides whether the approval
+still holds. Ask the design and review tier again only when the new head adds
+behavior beyond the findings.
 
 Send fix rounds on one PR to the same implementer job or session while its
 context is modest. Start a fresh agent for a new PR, or when the context has

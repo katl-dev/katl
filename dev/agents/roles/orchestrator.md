@@ -17,8 +17,8 @@ work from the local checkpoint and derive scope and dependencies from GitHub.
 Carry forward the coordinator's constraints and any explicit queue authority.
 
 **Review.** For a brief that defines a contract or state machine, commission
-a brief review before implementation, then a code review. Follow the
-[model and effort ladder](../README.md#model-and-effort) for both reviews.
+a brief review before implementation. Commission a code review only for a
+risky change. Follow the [review rules](../README.md#model-and-effort).
 Review mechanical work directly. Include the single-ownership check from
 AGENTS.md in design and review briefs. Reconcile all reports against GitHub
 before acting on them. Route review, journey and delivery
