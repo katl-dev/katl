@@ -61,7 +61,8 @@ links_to() {
 }
 
 check_kernel_support() {
-    local module_index versions version builtin module_count firmware_index firmware_count module_root
+    local module_root="$1"
+    local module_index versions version builtin module_count firmware_index firmware_count
     module_index="$(unsquashfs -ll "$artifact" usr/lib/modules)" || fail "inspect /usr/lib/modules failed"
     versions="$(
         sed -n 's#.*squashfs-root/usr/lib/modules/\([^/[:space:]]*\).*#\1#p' <<<"$module_index" |
@@ -107,9 +108,6 @@ check_kernel_support() {
         require_module "$name"
     done
 
-    module_root="$work/runtime-modules"
-    unsquashfs -no-progress -d "$module_root" "$artifact" usr/lib/modules >/dev/null ||
-        fail "extract runtime kernel modules failed"
     for name in i915 xe amdgpu; do
         modinfo -b "$module_root/usr" -k "$version" "$name" >/dev/null ||
             fail "runtime artifact-local modinfo failed for $name"
@@ -349,7 +347,15 @@ has_path /etc/sysconfig/nftables.conf
 misses_path /etc/systemd/system/multi-user.target.wants/nftables.service
 misses_path /usr/lib/systemd/system/multi-user.target.wants/nftables.service
 links_to /etc/cni/net.d /var/lib/katl/kubernetes/cni/net.d
-check_kernel_support
+
+# Keep the root's symlinks and their targets together for the ELF check.
+runtime_root="$work/root"
+unsquashfs -no-progress -no-xattrs -d "$runtime_root" "$artifact" >/dev/null ||
+    fail "extract runtime root failed"
+GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
+    go run "$repo_root/cmd/katl-mkosi-artifacts" verify-glibc-baseline "$runtime_root"
+
+check_kernel_support "$runtime_root"
 require_firmware_family intel-ucode "Intel CPU microcode"
 require_firmware_family amd-ucode "AMD CPU microcode"
 require_firmware_family i915 "Intel i915 GPU firmware"

@@ -168,6 +168,8 @@ func run(args []string, stdout, stderr io.Writer, environ []string) error {
 		return runVerifyUKIInitrd(args, stdout, stderr, cfg)
 	case "verify-firmware-packages":
 		return runVerifyFirmwarePackages(args, stdout, stderr, cfg)
+	case "measure-glibc-baseline", "verify-glibc-baseline":
+		return runGlibcBaseline(command, args, stdout)
 	case "verify-module-firmware":
 		return runVerifyModuleFirmware(args, stdout, stderr, cfg)
 	case "write-endpoint-advertiser-sysext":
@@ -212,6 +214,8 @@ const usage = `Usage: katl-mkosi-artifacts [write [INDEX]]
        katl-mkosi-artifacts verify-initrd --input PATH
        katl-mkosi-artifacts verify-uki-initrd --uki PATH [--initrd PATH]
        katl-mkosi-artifacts verify-firmware-packages --kind installer|runtime --inventory PATH
+       katl-mkosi-artifacts measure-glibc-baseline ROOT
+       katl-mkosi-artifacts verify-glibc-baseline ROOT
        katl-mkosi-artifacts verify-module-firmware --root PATH
        katl-mkosi-artifacts write-endpoint-advertiser-sysext --artifact PATH --log PATH --runtime-artifact PATH --runtime-metadata PATH
        katl-mkosi-artifacts write-katlos-index --output PATH --runtime-root PATH --runtime-root-metadata PATH --runtime-uki PATH --runtime-uki-metadata PATH
