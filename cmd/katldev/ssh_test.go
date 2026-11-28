@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/vmtest"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 func TestSSHAddress(t *testing.T) {
@@ -89,10 +90,7 @@ func TestWorldSSHKeyIsStable(t *testing.T) {
 // TestSSHArgsIgnoreCurrentUserSSHSetup asks ssh itself for the configuration it
 // would use while an agent is available.
 func TestSSHArgsIgnoreCurrentUserSSHSetup(t *testing.T) {
-	ssh, err := exec.LookPath("ssh")
-	if err != nil {
-		t.Skip("ssh is not installed")
-	}
+	ssh := workstationtest.Tool(t, "ssh")
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("SSH_AUTH_SOCK", "/operator/agent.sock")
 	key := filepath.Join(t.TempDir(), "world_key")
