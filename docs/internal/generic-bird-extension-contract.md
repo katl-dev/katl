@@ -8,9 +8,9 @@ required for an opaque user-owned BIRD sysext and native configuration selected
 through the ADR-012 `systemExtensions` contract.
 
 The generic BIRD extension is a reusable Katl node application sysext that
-provides a routing daemon capability to higher-level Katl apps. It builds on
-`docs/internal/node-app-sysext-contract.md` and
-`docs/internal/node-extension-bundle-format.md`.
+provides a routing daemon capability to higher-level Katl apps. This design
+builds on the [node app sysext contract](node-app-sysext-contract.md) and the
+[retired node extension bundle format](node-extension-bundle-format.md).
 
 Generic BIRD is not part of the KatlOS base runtime. Selecting it does not by
 itself configure or advertise a Kubernetes API VIP. The productized BGP API VIP

@@ -71,6 +71,8 @@ func TestDriverDigestCandidate(t *testing.T) {
 		{"driver activation", testActivation, "package generation\nconst activation = \"refresh systemd-sysext\"\n", both},
 		{"extension activation unit", "internal/systemdunit/units/katl-system-extensions-activate.service", "[Service]\nExecStart=/usr/bin/false\n", both},
 		{"candidate sysext staging", testRuntimeApply, "package configapply\nconst sysextDir = \"wrong-extensions\"\n", both},
+		{"system extension bundle", systemExtensionBundleInput, "package systemextensionbundle\n", both},
+		{"retired bundle prototype", "internal/installer/nodeextensionbundle/fixture.go", "package nodeextensionbundle\n", nil},
 		{"installer kernel modules", testInstaller, "[Content]\nKernelModules=\n        /drivers/block/\n", both},
 		{"DRBD guest helper", testGuestHelper, "package vmtest\nconst readFile = \"new helper\"\n", both},
 		{"hermetic runner", "scripts/hermetic", "#!/bin/sh\nexec bwrap -- \"$@\"\n", both},

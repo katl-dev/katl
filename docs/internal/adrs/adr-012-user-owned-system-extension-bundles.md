@@ -844,17 +844,12 @@ generic diagnostic attachment contract is accepted.
 
 ## Relationship To Earlier Extension Contracts
 
-This ADR amends the user-provided extension sections of:
-
-```text
-docs/internal/node-app-sysext-contract.md
-docs/internal/node-extension-bundle-format.md
-```
-
-Katl-supported node applications may continue to use those richer
-application-specific contracts. User-owned `systemExtensions` do not need
-Katl capability names, config schema IDs, app-specific operation kinds,
-Katl-scoped status schemas or Katl application support.
+This ADR replaces the user-provided extension sections of the
+[node app sysext contract](../node-app-sysext-contract.md) and the
+[retired node extension bundle format](../node-extension-bundle-format.md).
+User-owned `systemExtensions` do not need Katl capability names, config
+schema IDs, app-specific operation kinds, Katl-scoped status schemas or Katl
+application support.
 
 Their delivery envelope nevertheless converges with Kubernetes payload
 delivery: the same OCI config-object pattern, descriptor schema, digest

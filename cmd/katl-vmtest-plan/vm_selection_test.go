@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	configFixture   = "internal/vmtest/testdata/config-apply/live-udev.yaml"
-	workloadFixture = "internal/vmtest/scenarios/testdata/bootstrap/cross-node-workload.yaml"
+	configFixture              = "internal/vmtest/testdata/config-apply/live-udev.yaml"
+	workloadFixture            = "internal/vmtest/scenarios/testdata/bootstrap/cross-node-workload.yaml"
+	systemExtensionBundleInput = "internal/installer/systemextensionbundle/bundle.go"
 )
 
 func noSharedInputs() (vmInputs, error) { return vmInputs{}, nil }
@@ -84,6 +85,7 @@ func TestVMPlanModes(t *testing.T) {
 	}{
 		{"labelled main PR", "affected", configFixture, both, []string{"config"}, configTests, false},
 		{"labelled main PR cluster fixture", "affected", workloadFixture, both, []string{"two-node", "worker-join", "readdress"}, clusterTests, false},
+		{"labelled main PR system extension bundle", "affected", systemExtensionBundleInput, both, allNames(), fullMatrixTests(), false},
 		{"release PR", "full", configFixture, both, allNames(), fullMatrixTests(), false},
 		{"merge group", "merge-group", configFixture, both, allNames(), fullMatrixTests(), true},
 		{"merge group docs", "merge-group", "extensions/bird/README.md", nil, nil, nil, false},

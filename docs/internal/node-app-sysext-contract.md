@@ -325,8 +325,10 @@ This contract does not make BIRD, API VIP advertisement, CNI installation,
 storage add-ons, GPU enablement, ingress, or arbitrary routing behavior part of
 the KatlOS base runtime.
 
-The reusable node extension bundle OCI/static manifest is defined in
-`docs/internal/node-extension-bundle-format.md`.
+This app-specific design used the
+[retired node extension bundle format](node-extension-bundle-format.md).
+KatlOS system extension bundles follow
+[ADR-012](adrs/adr-012-user-owned-system-extension-bundles.md).
 
 This contract does not define the BIRD app, the BGP API VIP app, their typed
 input schemas, or their operation records. Those remain app-specific follow-up
