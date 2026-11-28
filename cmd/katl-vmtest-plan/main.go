@@ -42,7 +42,7 @@ var groups = []group{
 	{"worker-join", "./internal/vmtest/scenarios", "TestExternalWorkerJoin", "cluster", 215},
 	{"readdress", "./internal/vmtest/scenarios", "TestWorkerReaddress", "readdress", 710},
 	{"three-node-install", "./internal/vmtest/scenarios", "TestThreeNodeGeneration0InstallSmoke", "cluster", 270},
-	{"install", "./internal/vmtest", "TestFirstInstallTargetDiskBootSmoke|TestFirstInstallTargetDiskLocalHandoffSmoke", "lifecycle", 75},
+	{"install", "./internal/vmtest", "TestFirstInstallTargetDiskBootSmoke|TestFirstInstallTargetDiskLocalHandoffSmoke|TestFirstInstallLinkWait", "lifecycle", 325},
 	{"config", "./internal/vmtest", "TestInstalledRuntimeRequiredLinkHealth|TestInstalledRuntimeConfigApplyModesSmoke|TestInstalledRuntimeServiceSecuritySmoke|TestInstalledRuntimeCarrierRecovery|TestInstalledRuntimeLinkRecovery", "config", 660},
 	{"update", "./internal/vmtest", "TestInstalledRuntimeSysupdateRootUKITransfer", "lifecycle", 330},
 	{"management", "./internal/vmtest", "TestInstalledRuntimeManagementRotationSmoke|TestManagementIdentityRecovery", "lifecycle", 140},

@@ -261,7 +261,13 @@ done`)
 		"/usr/lib/systemd/systemd-networkd-wait-online", "--interface="+link+":routable", "--timeout=60")
 	guestCommand(t, ctx, guest, "expire-ready-retry", "systemctl", "start", "--no-block", DeadlineExpiryUnit(instance))
 	wait = awaitJournal("wait-confirmed", "katl-boot-link-wait.service", "result=success", 1, time.Minute)
-	if got := strings.Count(wait, "generation="+current+" result=success promoted=true"); got != 1 {
+	confirms := 0
+	for _, line := range strings.Split(wait, "\n") {
+		if strings.Contains(line, "generation="+current+" result=success ") && strings.Contains(line, " promoted=true") {
+			confirms++
+		}
+	}
+	if got := confirms; got != 1 {
 		t.Fatalf("link wait confirmed %d times, want once:\n%s", got, wait)
 	}
 	if got := show("complete-after", "katl-boot-complete.target", "ActiveState"); got["ActiveState"] != "active" {

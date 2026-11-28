@@ -138,6 +138,7 @@ func fullMatrixTests() map[string][]string {
 		"./internal/vmtest": {
 			"TestFirstInstallTargetDiskBootSmoke",
 			"TestFirstInstallTargetDiskLocalHandoffSmoke",
+			"TestFirstInstallLinkWait",
 			"TestInstalledRuntimeRequiredLinkHealth",
 			"TestInstalledRuntimeConfigApplyModesSmoke",
 			"TestInstalledRuntimeServiceSecuritySmoke",
