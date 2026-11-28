@@ -46,7 +46,8 @@ Make a change durable with a PR that edits `policy.toml` and raises its
 | [Orchestrator](roles/orchestrator.md) | `orchestrator` |
 | [Release](roles/release.md) | `coordinator` |
 | [Planner](roles/planner.md) | `mechanical` |
-| [Delivery](roles/delivery.md) | `implement` |
+| [Engineer](roles/engineer.md) | `implement` |
+| [Delivery](roles/delivery.md), the Codex implementer prompt used only when a brief asks for Codex | Codex `delivery` |
 | [Reviewer](roles/reviewer.md) | `design-review` |
 | [Debugger](roles/debugger.md) | `implement` |
 | [Rebase](roles/rebase.md) | `mechanical` |
@@ -147,6 +148,12 @@ The coordinator routes related delivery follow-ups to the active orchestrator
 as one scoped item. When starting an orchestrator, use the
 [Orchestrator brief template](briefs/orchestrator.md).
 
+The orchestrator hands each Engineer one issue, or one stack segment of
+consecutive stacked issues, and runs at most three Engineers at once. It does
+not commit, push or enqueue for them. It reviews their reports, decides scope
+and sequencing, and commissions the reviews and re-checks an Engineer asks
+for.
+
 The orchestrator gives each agent one task with a self-contained brief, a
 worktree, the exact revision or starting state, and relevant GitHub links.
 Scope each delivery task to one PR and its focused gates. Start independent
@@ -155,9 +162,13 @@ the parent branch as the starting revision and target `main` in the
 child PR. Check the report and GitHub state before ending the agent's task.
 Use a fresh brief and agent for follow-up work.
 
-- **Delivery** returns the scoped work in its worktree with proposed PR text
-  when ready or blocked. Identify outstanding review, gates, journeys, and
-  proposed sub-issues. The orchestrator reviews, commits, and publishes.
+- **Engineer** owns its issue or stack segment from brief to merge: it
+  commits, pushes its own PR branch, opens the PR, follows the queue and
+  commissions the journey. It reports to the orchestrator at merge and on the
+  [escalation triggers](roles/engineer.md#escalation).
+- **Delivery** is the Codex implementer prompt. A Codex job returns the scoped
+  work in its worktree with proposed PR text to the Engineer that launched it,
+  who reviews, commits and publishes.
 - **Reviewer** reports to the orchestrator when ready or blocked. Give a
   verdict for the reviewed brief or revision when available. The orchestrator
   routes fixes and obtains approval for the updated change.
@@ -275,7 +286,12 @@ Include the affected revision, evidence, and next action when a gate or a
 permission blocks progress. The coordinator relays release events to the
 maintainer.
 
-- **Delivery** leads with the outcome, a defect's root cause, and any gap.
+- **Engineer** reports to its lead in under 15 lines, outcome first: `merged
+  SHA`, `escalation TRIGGER` or `blocked REASON`. Then give the PR link, final
+  head, review and journey links, the policy version, and a defect's root
+  cause.
+- **Delivery**, as a Codex job, leads with the outcome, a defect's root cause,
+  and any gap.
   Give the worktree and base revision, any existing PR link, the design and
   single owner, material alternatives considered, tests and the incorrect
   behavior each distinguishes, the `go test` exit status, the applicable VM
