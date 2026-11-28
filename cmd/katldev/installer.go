@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -675,6 +676,9 @@ func (manager installerManager) report(ctx context.Context, world katldevWorld, 
 		}
 	}
 	fmt.Fprintln(manager.stdout)
+	if slices.ContainsFunc(observations, nodeObservation.waiting) {
+		fmt.Fprintln(manager.stdout, "After installing all nodes, run katldev world bootstrap.")
+	}
 	manager.printFooter()
 	return nil
 }
@@ -766,25 +770,29 @@ func (manager installerManager) ensureClusterConfig(ctx context.Context, observa
 		return "not created: no VM is waiting for configuration", nil
 	}
 
-	args := []string{"run", "./cmd/katlctl", "config", "init", configPath}
+	args := []string{"config", "init", configPath}
 	for _, endpoint := range waiting {
 		args = append(args, "--installer", endpoint)
 	}
 	if force {
 		args = append(args, "--force")
 	}
-	run := manager.run
-	if run == nil {
-		run = runBuildCommand
-	}
-	env := []string{"KATLCTL_CONFIG=" + manager.katlctlConfigPath()}
-	if err := run(ctx, manager.repoRoot, "go", args, env, manager.stdout, manager.stderr); err != nil {
+	if err := manager.runKatlctl(ctx, manager.stdout, args...); err != nil {
 		return "", fmt.Errorf("generate ClusterConfig for waiting installers: %w", err)
 	}
 	if _, err := os.Stat(configPath); err != nil {
 		return "", fmt.Errorf("katlctl did not create ClusterConfig %s: %w", configPath, err)
 	}
 	return "created", nil
+}
+
+func (manager installerManager) runKatlctl(ctx context.Context, stdout io.Writer, args ...string) error {
+	run := manager.run
+	if run == nil {
+		run = runBuildCommand
+	}
+	env := []string{"KATLCTL_CONFIG=" + manager.katlctlConfigPath()}
+	return run(ctx, manager.repoRoot, "go", append([]string{"run", "./cmd/katlctl"}, args...), env, stdout, manager.stderr)
 }
 
 var errNodeUnlisted = errors.New("no node uses this address and the katldev target disk")
