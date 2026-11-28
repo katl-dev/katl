@@ -252,7 +252,7 @@ func (c *checker) etcKubernetesProjected(ctx context.Context, node inventory.Pla
 		return false, nil
 	}
 	source := strings.TrimSpace(result.Stdout)
-	if !projectedKubernetesSourceMatches(source, ProjectedKubernetesSource) {
+	if !ProjectedKubernetesSourceMatches(source, ProjectedKubernetesSource) {
 		c.diagnostics = append(c.diagnostics, inventory.Diagnostic{
 			Field:   "etc-kubernetes",
 			Message: fmt.Sprintf("/etc/kubernetes is backed by %q, want %q", inventory.Redact(source), ProjectedKubernetesSource),
@@ -262,7 +262,9 @@ func (c *checker) etcKubernetesProjected(ctx context.Context, node inventory.Pla
 	return true, nil
 }
 
-func projectedKubernetesSourceMatches(source string, projected string) bool {
+// ProjectedKubernetesSourceMatches reports whether findmnt's SOURCE for /etc/kubernetes
+// names projected, either directly or as a bind of its state-partition path.
+func ProjectedKubernetesSourceMatches(source string, projected string) bool {
 	source = strings.TrimSpace(source)
 	projected = strings.TrimSpace(projected)
 	if source == projected {

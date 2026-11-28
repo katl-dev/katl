@@ -192,9 +192,13 @@ func (e *Executor) executeHostUpgradeHandoff(
 	if err := release(); err != nil {
 		return fail("arm-trial-boot", err)
 	}
-	_, err = e.Store.Update(record.OperationID, "host-upgrade-handoff-staged", "arm-trial-boot", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err = e.update(record.OperationID, "host-upgrade-handoff-staged", "arm-trial-boot", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.PreviousGenerationID = previous.GenerationID
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "accepted", "verify-katlos-image", "stage-sysupdate-components", "write-candidate-generation", "arm-trial-boot")
+		current.CompletePhase("accepted")
+		current.CompletePhase("verify-katlos-image")
+		current.CompletePhase("stage-sysupdate-components")
+		current.CompletePhase("write-candidate-generation")
+		current.CompletePhase("arm-trial-boot")
 		current.Phase = "arm-trial-boot"
 		current.ExternalMutationStarted = true
 		current.MutationScopes = appendMissing(current.MutationScopes, "runtime-root", "runtime-uki", "boot-selection", "generation-state")

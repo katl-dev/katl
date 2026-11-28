@@ -68,7 +68,7 @@ func (e *Executor) executeDestructiveReset(ctx context.Context, record operation
 	}
 
 	startedAt := e.clock()
-	record, err := e.Store.Update(record.OperationID, "destructive-reset-start", "destructive-reset", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	record, err := e.update(record.OperationID, "destructive-reset-start", "destructive-reset", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "destructive-reset"
 		record.ExternalMutationStarted = true
 		record.MutationScopes = appendMissing(record.MutationScopes, destructiveResetMutationScopes...)
@@ -93,9 +93,13 @@ func (e *Executor) executeDestructiveReset(ctx context.Context, record operation
 	}
 
 	completedAt := e.clock()
-	_, err = e.Store.Update(record.OperationID, "destructive-reset-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err = e.update(record.OperationID, "destructive-reset-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = operation.HostBookkeepingCompletionPhase
-		record.CompletedPhases = appendMissing(record.CompletedPhases, "accepted", "preflight-destructive-reset", "destructive-reset", "schedule-poweroff", operation.HostBookkeepingCompletionPhase)
+		record.CompletePhase("accepted")
+		record.CompletePhase("preflight-destructive-reset")
+		record.CompletePhase("destructive-reset")
+		record.CompletePhase("schedule-poweroff")
+		record.CompletePhase(operation.HostBookkeepingCompletionPhase)
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.MutatingToolRan = true
 		record.MutatingToolInvocations = appendMissing(record.MutatingToolInvocations, "katlc destructive-reset", "systemd-run katl-destructive-reset-poweroff")

@@ -184,6 +184,43 @@ func crashEachStep(t *testing.T, seed func(*crashFS), operation func() error, ch
 	}
 }
 
+// crashEachStepOnDisk is crashEachStep for callers that read their own writes
+// back with the os package. Each run builds a fresh fixture on disk with
+// setup, which returns the operation; the model mirrors every write to that
+// fixture and decides what survives. It models the state partition, so it
+// runs the journaled model only.
+func crashEachStepOnDisk(t *testing.T, setup func(t *testing.T) func() error, seed func(*crashFS), check func(t *testing.T, fs *crashFS, returned bool)) {
+	t.Helper()
+	for step := 1; ; step++ {
+		operation := setup(t)
+		fs := newCrashFS(journaled, step)
+		fs.disk = true
+		seed(fs)
+		previous := fsys
+		fsys = fs
+		err := operation()
+		fsys = previous
+
+		completed := !fs.crashed
+		if completed && err != nil {
+			t.Fatalf("step %d: operation failed without a crash: %v", step, err)
+		}
+		if !completed && !errors.Is(err, errPowerLoss) {
+			t.Fatalf("step %d: operation error = %v, want power loss", step, err)
+		}
+		fs.powerLoss()
+		t.Run(fmt.Sprintf("crash at step %d", step), func(t *testing.T) {
+			check(t, fs, completed)
+		})
+		if completed {
+			if step < 3 {
+				t.Fatalf("operation finished after %d steps; the crash model is not exercised", step)
+			}
+			return
+		}
+	}
+}
+
 func assertOnlyHiddenTemporaries(t *testing.T, fs *crashFS, dir string, name string) {
 	t.Helper()
 	for _, entry := range fs.list(dir) {
@@ -229,6 +266,14 @@ type crashFS struct {
 	crashed bool
 	temps   int
 	dirs    map[string]*crashDir
+	// mounts are filesystem roots. A path belongs to the longest root that
+	// contains it, or to the root filesystem.
+	mounts []string
+	// disk mirrors every namespace and content change to the real
+	// filesystem, so callers that read with the os package see their writes.
+	// Files that exist only on disk are durable.
+	disk bool
+	open []*os.File
 }
 
 type crashDir struct {
@@ -315,6 +360,10 @@ func (fs *crashFS) seed(path string, data []byte) {
 }
 
 func (fs *crashFS) powerLoss() {
+	for _, open := range fs.open {
+		_ = open.Close()
+	}
+	fs.open = nil
 	var lost []string
 	for path, dir := range fs.dirs {
 		for name, inode := range dir.names {
@@ -382,9 +431,14 @@ func (fs *crashFS) list(path string) []string {
 	return names
 }
 
-func (fs *crashFS) MkdirAll(path string, _ os.FileMode) error {
+func (fs *crashFS) MkdirAll(path string, perm os.FileMode) error {
 	if err := fs.step(); err != nil {
 		return err
+	}
+	if fs.disk {
+		if err := os.MkdirAll(path, perm); err != nil {
+			return err
+		}
 	}
 	fs.dir(path)
 	return nil
@@ -398,38 +452,95 @@ func (fs *crashFS) create(path string) *crashFile {
 	return &crashFile{fs: fs, inode: inode}
 }
 
+// adopt brings a regular file that exists only on disk into the model as
+// durable, so a later change to it is modelled from its fixture state.
+func (fs *crashFS) adopt(path string) {
+	if !fs.disk {
+		return
+	}
+	if _, ok := fs.dir(filepath.Dir(path)).names[filepath.Base(path)]; ok {
+		return
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	fs.seed(path, data)
+}
+
 func (fs *crashFS) CreateTemp(dir, pattern string) (file, error) {
 	if err := fs.step(); err != nil {
 		return nil, err
+	}
+	if fs.disk {
+		real, err := os.CreateTemp(dir, pattern)
+		if err != nil {
+			return nil, err
+		}
+		fs.open = append(fs.open, real)
+		created := fs.create(real.Name())
+		created.real = real
+		return created, nil
 	}
 	fs.temps++
 	return fs.create(filepath.Join(dir, fmt.Sprintf("%s%d", pattern, fs.temps))), nil
 }
 
-func (fs *crashFS) OpenFile(name string, flag int, _ os.FileMode) (file, error) {
+func (fs *crashFS) OpenFile(name string, flag int, perm os.FileMode) (file, error) {
 	if err := fs.step(); err != nil {
 		return nil, err
+	}
+	var real *os.File
+	if fs.disk {
+		fs.adopt(name)
+		var err error
+		if real, err = os.OpenFile(name, flag, perm); err != nil {
+			return nil, err
+		}
+		fs.open = append(fs.open, real)
 	}
 	existing, ok := fs.dir(filepath.Dir(name)).names[filepath.Base(name)]
 	switch {
 	case ok && flag&os.O_EXCL != 0:
 		return nil, os.ErrExist
 	case ok && flag&os.O_CREATE == 0:
-		return &crashFile{fs: fs, inode: existing}, nil
+		return &crashFile{fs: fs, inode: existing, real: real}, nil
 	case !ok && flag&os.O_CREATE == 0:
+		if real != nil {
+			// A directory or special file on disk: nothing to model.
+			return &crashFile{fs: fs, inode: &crashInode{path: name}, real: real}, nil
+		}
 		return nil, os.ErrNotExist
 	}
-	return fs.create(name), nil
+	created := fs.create(name)
+	created.real = real
+	return created, nil
 }
 
 func (fs *crashFS) Rename(oldpath, newpath string) error {
 	if err := fs.step(); err != nil {
 		return err
 	}
+	if fs.disk {
+		fs.adopt(oldpath)
+		fs.adopt(newpath)
+		if err := os.Rename(oldpath, newpath); err != nil {
+			return err
+		}
+	}
+	fs.rename(oldpath, newpath)
+	return nil
+}
+
+func (fs *crashFS) rename(oldpath, newpath string) {
 	from := fs.dir(filepath.Dir(oldpath))
 	inode, ok := from.names[filepath.Base(oldpath)]
 	if !ok {
-		return os.ErrNotExist
+		return
 	}
 	to := fs.dir(filepath.Dir(newpath))
 	delete(from.names, filepath.Base(oldpath))
@@ -439,15 +550,23 @@ func (fs *crashFS) Rename(oldpath, newpath string) error {
 		to.slots[filepath.Base(newpath)] = crashSlot{}
 	}
 	inode.path = newpath
-	return nil
 }
 
 func (fs *crashFS) Remove(name string) error {
 	if err := fs.step(); err != nil {
 		return err
 	}
+	if fs.disk {
+		fs.adopt(name)
+		if err := os.Remove(name); err != nil {
+			return err
+		}
+	}
 	dir := fs.dir(filepath.Dir(name))
 	if _, ok := dir.names[filepath.Base(name)]; !ok {
+		if fs.disk {
+			return nil
+		}
 		return os.ErrNotExist
 	}
 	delete(dir.names, filepath.Base(name))
@@ -465,9 +584,47 @@ func (fs *crashFS) SyncDir(path string) error {
 	return nil
 }
 
+// SyncFilesystem models syncfs(2): every write, rename and removal already
+// issued to the filesystem holding path becomes durable, and nothing on any
+// other filesystem does.
+func (fs *crashFS) SyncFilesystem(path string) error {
+	if err := fs.step(); err != nil {
+		return err
+	}
+	target := fs.filesystemOf(path)
+	for dirPath, dir := range fs.dirs {
+		if fs.filesystemOf(dirPath) != target {
+			continue
+		}
+		for name, inode := range dir.names {
+			if inode.dir {
+				continue
+			}
+			inode.durable = bytes.Clone(inode.data)
+			dir.slots[name] = crashSlot{inode: inode, size: len(inode.data)}
+		}
+		dir.durable = maps.Clone(dir.names)
+		dir.durableSlots = maps.Clone(dir.slots)
+	}
+	return nil
+}
+
+func (fs *crashFS) filesystemOf(path string) string {
+	owner := ""
+	for _, mount := range fs.mounts {
+		if (path == mount || strings.HasPrefix(path, mount+"/")) && len(mount) > len(owner) {
+			owner = mount
+		}
+	}
+	return owner
+}
+
 // WalkDir visits root and everything below it in lexical order. Reading the
 // namespace changes nothing durable, so it is not a crash step.
 func (fs *crashFS) WalkDir(root string, fn iofs.WalkDirFunc) error {
+	if fs.disk {
+		return filepath.WalkDir(root, fn)
+	}
 	if _, ok := fs.dirs[root]; !ok {
 		return fn(root, nil, os.ErrNotExist)
 	}
@@ -526,6 +683,8 @@ func (e crashEntry) Info() (iofs.FileInfo, error) { return nil, iofs.ErrInvalid 
 type crashFile struct {
 	fs    *crashFS
 	inode *crashInode
+	// real is the open file on disk in disk mode.
+	real *os.File
 }
 
 func (f *crashFile) Name() string { return f.inode.path }
@@ -534,11 +693,24 @@ func (f *crashFile) Write(data []byte) (int, error) {
 	if err := f.fs.step(); err != nil {
 		return 0, err
 	}
+	if f.real != nil {
+		if _, err := f.real.Write(data); err != nil {
+			return 0, err
+		}
+	}
 	f.inode.data = append(f.inode.data, data...)
 	return len(data), nil
 }
 
-func (f *crashFile) Chmod(os.FileMode) error { return f.fs.step() }
+func (f *crashFile) Chmod(mode os.FileMode) error {
+	if err := f.fs.step(); err != nil {
+		return err
+	}
+	if f.real != nil {
+		return f.real.Chmod(mode)
+	}
+	return nil
+}
 
 // Sync makes the content durable and, on vfat, writes the file's metadata
 // into the slot at its current name.
@@ -554,7 +726,15 @@ func (f *crashFile) Sync() error {
 	return nil
 }
 
-func (f *crashFile) Close() error { return f.fs.step() }
+func (f *crashFile) Close() error {
+	if err := f.fs.step(); err != nil {
+		return err
+	}
+	if f.real != nil {
+		return f.real.Close()
+	}
+	return nil
+}
 
 func TestSyncTreeAcceptsGenerationContent(t *testing.T) {
 	root := t.TempDir()

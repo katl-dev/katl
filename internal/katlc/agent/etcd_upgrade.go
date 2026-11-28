@@ -265,7 +265,7 @@ func (e *Executor) checkUpgradeEtcd(ctx context.Context, record operation.Operat
 		err = errors.New("target etcd container image and restart have not been observed")
 	}
 
-	_, storeErr := e.Store.Update(record.OperationID, "etcd-observed", "etcd-observed", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, storeErr := e.update(record.OperationID, "etcd-observed", "etcd-observed", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		if returning {
 			current.KubeadmUpgradeEvidence.Etcd.After = observed
 		} else {

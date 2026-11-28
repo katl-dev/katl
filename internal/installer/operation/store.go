@@ -447,7 +447,7 @@ func (s Store) Create(record OperationRecord, eventID string, now time.Time) (Op
 			Record:     record,
 			CreatedAt:  now.UTC(),
 		}
-		if err := s.writeEventAndSnapshot(dir, event); err != nil {
+		if err := s.publish(dir, nil, event); err != nil {
 			return OperationRecord{}, err
 		}
 		return record, nil
@@ -587,7 +587,7 @@ func (s Store) Update(operationID string, eventID string, eventType string, muta
 			Record:     next,
 			CreatedAt:  next.UpdatedAt.UTC(),
 		}
-		if err := s.writeEventAndSnapshot(dir, event); err != nil {
+		if err := s.publish(dir, &previous, event); err != nil {
 			return OperationRecord{}, err
 		}
 		return next, nil
@@ -742,6 +742,65 @@ func (s Store) EventsAfter(operationID string, afterSeq int) ([]JournalEvent, er
 		}
 	}
 	return out, nil
+}
+
+// ErrStateNotDurable reports that the barrier failed, so the claim was not written.
+var ErrStateNotDurable = errors.New("node state could not be made durable")
+
+// StateNotDurableError is the error publish returns when the barrier fails.
+// Phase is the first phase the refused update would have completed, or empty
+// when the claim was a success without a new phase.
+type StateNotDurableError struct {
+	Phase string
+	Err   error
+}
+
+func (e *StateNotDurableError) Error() string {
+	return fmt.Sprintf("%v: %v", ErrStateNotDurable, e.Err)
+}
+
+func (e *StateNotDurableError) Unwrap() []error { return []error{ErrStateNotDurable, e.Err} }
+
+// publish is the one path that writes a journal event. previous is nil for
+// Create. A claim is published only after everything written to the state
+// filesystem, including by kubeadm, kubelet and etcdctl, is durable; the
+// operation directory lives on that filesystem and exists under the lock.
+func (s Store) publish(dir string, previous *OperationRecord, event JournalEvent) error {
+	if publishesClaim(previous, event.Record) {
+		if err := persistedrecord.SyncFilesystem(dir); err != nil {
+			return &StateNotDurableError{Phase: firstNewPhase(previous, event.Record), Err: err}
+		}
+	}
+	return s.writeEventAndSnapshot(dir, event)
+}
+
+// publishesClaim reports whether next claims something about node state
+// that previous did not: a newly completed phase or a success. Creating a
+// record is a claim only when it succeeds outright or carries completed
+// phases beyond acceptance, as a continuation does. A failure never is.
+func publishesClaim(previous *OperationRecord, next OperationRecord) bool {
+	if next.Terminal && next.Result != ResultSucceeded {
+		return false
+	}
+	if previous == nil {
+		return next.Terminal || slices.ContainsFunc(next.CompletedPhases, func(phase string) bool { return phase != "accepted" })
+	}
+	if next.Terminal && !previous.Terminal {
+		return true
+	}
+	return len(next.CompletedPhases) > len(previous.CompletedPhases)
+}
+
+func firstNewPhase(previous *OperationRecord, next OperationRecord) string {
+	for _, phase := range next.CompletedPhases {
+		if previous == nil || !slices.Contains(previous.CompletedPhases, phase) {
+			if previous == nil && phase == "accepted" {
+				continue
+			}
+			return phase
+		}
+	}
+	return ""
 }
 
 func (s Store) writeEventAndSnapshot(dir string, event JournalEvent) error {
@@ -1049,6 +1108,13 @@ func ValidateTransition(previous OperationRecord, next OperationRecord) error {
 	}
 	if !hasPrefix(next.CompletedPhases, previous.CompletedPhases) {
 		return fmt.Errorf("operation completedPhases must be append-only")
+	}
+	completesPhase := len(next.CompletedPhases) > len(previous.CompletedPhases)
+	if completesPhase && next.Terminal && next.Result != ResultSucceeded {
+		return fmt.Errorf("a failed operation cannot complete a phase; record the completion before the failure")
+	}
+	if !completesPhase && outputEvidenceChanged(previous, next) {
+		return fmt.Errorf("operation output evidence changes only with a completed phase; record it with CompletePhase")
 	}
 	if previous.ExternalMutationStarted && !next.ExternalMutationStarted {
 		return fmt.Errorf("operation externalMutationStarted cannot be cleared")

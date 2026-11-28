@@ -148,9 +148,10 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 	if result := e.toolRunner()(ctx, []string{"systemctl", "daemon-reload"}, nil); result.Err != nil || result.ExitStatus != 0 {
 		return e.failKubeadmUpgrade(record, "staged", fmt.Errorf("load target kubelet activation gate: %s", toolFailure(result)), false)
 	}
-	record, err = e.Store.Update(record.OperationID, "kubeadm-upgrade-staged", "staged", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	record, err = e.update(record.OperationID, "kubeadm-upgrade-staged", "staged", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "staged"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "accepted", "staged")
+		current.CompletePhase("accepted")
+		current.CompletePhase("staged")
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.PreviousGenerationID = currentID
 		current.CandidateGenerationID = request.CandidateGenerationID
@@ -182,9 +183,10 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 		if err := e.runKubeadmUpgradeCommand(ctx, record, "kubeadm-plan-running", argv, false); err != nil {
 			return err
 		}
-		if _, err := e.Store.Update(record.OperationID, "kubeadm-plan-complete", "kubeadm-plan-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+		if _, err := e.update(record.OperationID, "kubeadm-plan-complete", "kubeadm-plan-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 			current.Phase = "kubeadm-plan-complete"
-			current.CompletedPhases = appendMissing(current.CompletedPhases, "kubeadm-plan-running", "kubeadm-plan-complete")
+			current.CompletePhase("kubeadm-plan-running")
+			current.CompletePhase("kubeadm-plan-complete")
 			current.PhaseIndex = len(current.CompletedPhases)
 			current.UpdatedAt = e.clock()
 			return current, nil
@@ -257,7 +259,7 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 		}
 	}
 
-	if _, err := e.Store.Update(record.OperationID, "stop-source-kubelet", "kubelet-stop-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "stop-source-kubelet", "kubelet-stop-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "kubelet-stop-running"
 		current.ActivationState = operation.ActivationStateActivating
 		current.KubeadmUpgradeEvidence.KubeletGateState = "released"
@@ -286,9 +288,9 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 		return e.failKubeadmUpgrade(record, "kubelet-stop-running", fmt.Errorf("stop source kubelet: %s", toolFailure(result)), true)
 	}
 	kubeletAPIHandoffActive = false
-	if _, err := e.Store.Update(record.OperationID, "refresh-kubernetes-sysext", "sysext-refresh-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "refresh-kubernetes-sysext", "sysext-refresh-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "sysext-refresh-running"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "kubelet-stop-running")
+		current.CompletePhase("kubelet-stop-running")
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.UpdatedAt = e.clock()
 		return current, nil
@@ -298,9 +300,9 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 	if err := e.activateKubernetesCandidate(ctx, candidateRef); err != nil {
 		return e.failKubeadmUpgrade(record, "sysext-refresh-running", err, true)
 	}
-	if _, err := e.Store.Update(record.OperationID, "restart-target-kubelet", "kubelet-restart-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "restart-target-kubelet", "kubelet-restart-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "kubelet-restart-running"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "sysext-refresh-running")
+		current.CompletePhase("sysext-refresh-running")
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.UpdatedAt = e.clock()
 		return current, nil
@@ -393,7 +395,7 @@ func (e kubeAPIServerEndpoint) URL() string {
 }
 
 func (e *Executor) drainKubeAPIServerConnections(ctx context.Context, record operation.OperationRecord) (kubeAPIServerDrain, error) {
-	if _, err := e.Store.Update(record.OperationID, "apiserver-drain-start", "apiserver-drain-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "apiserver-drain-start", "apiserver-drain-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "apiserver-drain-running"
 		current.UpdatedAt = e.clock()
 		current.NextAction = "inspect API endpoints before restarting stacked etcd"
@@ -702,9 +704,10 @@ func kubeconfigMappingValue(node *yaml.Node, key string) *yaml.Node {
 }
 
 func (e *Executor) completeKubeAPIServerDrain(record operation.OperationRecord, nextAction, alternateEndpoint string) error {
-	_, err := e.Store.Update(record.OperationID, "apiserver-drain-complete", "apiserver-drain-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err := e.update(record.OperationID, "apiserver-drain-complete", "apiserver-drain-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "apiserver-drain-complete"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "apiserver-drain-running", "apiserver-drain-complete")
+		current.CompletePhase("apiserver-drain-running")
+		current.CompletePhase("apiserver-drain-complete")
 		current.PhaseIndex = len(current.CompletedPhases)
 		if current.KubeadmUpgradeEvidence != nil {
 			current.KubeadmUpgradeEvidence.AlternateAPIEndpoint = alternateEndpoint
@@ -727,7 +730,7 @@ func (e *Executor) resolveKubernetesUpgradePayload(ctx context.Context, record o
 	if strings.TrimSpace(request.KubernetesBundleSource) == "" || strings.TrimSpace(request.KubernetesBundleRef) == "" {
 		return record, fmt.Errorf("Kubernetes bundle reference is missing")
 	}
-	record, err := e.Store.Update(record.OperationID, "kubernetes-upgrade-target-resolving", "target-resolving", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	record, err := e.update(record.OperationID, "kubernetes-upgrade-target-resolving", "target-resolving", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "target-resolving"
 		current.UpdatedAt = e.clock()
 		current.NextAction = "download and verify the target Kubernetes bundle"
@@ -761,13 +764,14 @@ func (e *Executor) resolveKubernetesUpgradePayload(ctx context.Context, record o
 	if err != nil {
 		return record, fmt.Errorf("stat fetched Kubernetes sysext: %w", err)
 	}
-	return e.Store.Update(record.OperationID, "kubernetes-upgrade-target-resolved", "target-resolved", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	return e.update(record.OperationID, "kubernetes-upgrade-target-resolved", "target-resolved", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubernetesSysextUpdate.TargetSysextPath = logicalPath
 		current.KubernetesSysextUpdate.TargetSysextSHA256 = strings.TrimPrefix(staged.SysextPayloadDigest, "sha256:")
 		current.KubernetesSysextUpdate.TargetSysextSize = uint64(info.Size())
 		current.KubernetesSysextUpdate.BundleManifestDigest = staged.BundleManifestDigest
 		current.Phase = "target-resolved"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "accepted", "target-resolved")
+		current.CompletePhase("accepted")
+		current.CompletePhase("target-resolved")
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.UpdatedAt = e.clock()
 		current.NextAction = "capture pre-upgrade etcd evidence when required"
@@ -809,13 +813,14 @@ func (e *Executor) prepareKubeadmUpgradeSnapshot(ctx context.Context, record ope
 		if err != nil {
 			return record, err
 		}
-		record, err = e.Store.Update(record.OperationID, "snapshot-captured", "snapshot-captured", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+		record, err = e.update(record.OperationID, "snapshot-captured", "snapshot-captured", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 			update := current.KubernetesSysextUpdate
 			update.SnapshotRef = "pre-" + record.OperationID
 			update.SnapshotDigest = digest
 			update.SnapshotStorageLocation = location
 			update.SnapshotCreatedAt = e.clock().Format(time.RFC3339)
 			update.SnapshotOperatorIdentity = inventory.Redact(current.Actor)
+			current.CompletePhase("snapshot-captured")
 			if before := current.KubeadmUpgradeEvidence.Etcd.Before; before != nil {
 				update.CapturedMemberListDigest = snapshotMembershipDigest(before)
 				for _, member := range before.Members {
@@ -858,7 +863,7 @@ func (e *Executor) runKubeadmUpgradeCommand(ctx context.Context, record operatio
 			scopes = append(scopes, "stacked-etcd")
 		}
 		marker := operation.PreExecMutationMarker{MarkerID: invocationID, InvocationID: invocationID, Phase: phase, Tool: "kubeadm", ArgvDigest: digestArgv(argv), ExpectedMutationScopes: scopes, MarkedAt: started}
-		if _, err := e.Store.Update(record.OperationID, invocationID+"-start", "pre-exec-mutation", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+		if _, err := e.update(record.OperationID, invocationID+"-start", "pre-exec-mutation", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 			current.Phase = phase
 			current.ExternalMutationStarted = true
 			current.PreExecMutationMarkers = append(current.PreExecMutationMarkers, marker)
@@ -869,7 +874,7 @@ func (e *Executor) runKubeadmUpgradeCommand(ctx context.Context, record operatio
 		}); err != nil {
 			return err
 		}
-	} else if _, err := e.Store.Update(record.OperationID, invocationID+"-start", phase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	} else if _, err := e.update(record.OperationID, invocationID+"-start", phase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = phase
 		current.Invocations = append(current.Invocations, operation.InvocationRecord{InvocationID: invocationID, AgentStartID: e.AgentStartID, ExecutorAttemptID: e.AgentStartID, ChildProcess: redactArgv(argv), BootID: currentBootID(), StartedAt: started, Result: "started"})
 		current.UpdatedAt = started
@@ -895,13 +900,13 @@ func (e *Executor) runKubeadmUpgradeCommand(ctx context.Context, record operatio
 	if artifactErr != nil {
 		return e.failKubeadmCommand(record, phase, fmt.Errorf("record redacted kubeadm diagnostics: %w", artifactErr), mutating)
 	}
-	_, err := e.Store.Update(record.OperationID, invocationID+"-complete", phase+"-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err := e.update(record.OperationID, invocationID+"-complete", phase+"-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		completeInvocation(current.Invocations, invocationID, completed, operation.ResultSucceeded, result)
 		if mutating {
 			current.MutatingToolRan = true
 			current.MutatingToolInvocations = appendMissing(current.MutatingToolInvocations, inventory.Redact(strings.Join(argv, " ")))
 		}
-		current.CompletedPhases = appendMissing(current.CompletedPhases, phase)
+		current.CompletePhase(phase)
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.UpdatedAt = completed
 		return current, nil
@@ -1113,7 +1118,7 @@ func (e *Executor) recordHealthyKubeadmUpgrade(operationID string, now time.Time
 			log.Printf("prune pre-upgrade etcd snapshots: %v", err)
 		}
 	}
-	_, err = e.Store.Update(operationID, "kubeadm-upgrade-healthy", "healthy", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err = e.update(operationID, "kubeadm-upgrade-healthy", "healthy", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		if pruneSnapshots {
 			if current.KubeadmUpgradeEvidence.Etcd == nil {
 				current.KubeadmUpgradeEvidence.Etcd = &operation.EtcdUpgradeEvidence{}
@@ -1121,7 +1126,11 @@ func (e *Executor) recordHealthyKubeadmUpgrade(operationID string, now time.Time
 			current.KubeadmUpgradeEvidence.Etcd.RetainedSnapshots = retained
 		}
 		current.Phase = "healthy"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "kubelet-stop-running", "sysext-refresh-running", "kubelet-restart-running", "health-check-running", "healthy")
+		current.CompletePhase("kubelet-stop-running")
+		current.CompletePhase("sysext-refresh-running")
+		current.CompletePhase("kubelet-restart-running")
+		current.CompletePhase("health-check-running")
+		current.CompletePhase("healthy")
 		current.KubeadmUpgradeEvidence.KubeletGateState = "target-observed"
 		current.PostKubeadmHealthState = operation.PostKubeadmHealthPassed
 		current.NextAction = "continue the serialized online rollout; the active generation is the persistent boot default"
@@ -1165,7 +1174,7 @@ func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase st
 		abandonErr = abandonCandidateGeneration(e.Root, record.CandidateGenerationID, record.OperationID, "Kubernetes upgrade failed before kubeadm mutation", now)
 	}
 	cause = errors.Join(cause, abandonErr)
-	_, err := e.Store.Update(record.OperationID, "kubeadm-upgrade-failed-"+strings.ReplaceAll(phase, "-", "_"), "kubeadm-upgrade-failed", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err := e.update(record.OperationID, "kubeadm-upgrade-failed-"+strings.ReplaceAll(phase, "-", "_"), "kubeadm-upgrade-failed", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = phase
 		current.Terminal = true
 		current.CompletedAt = &now

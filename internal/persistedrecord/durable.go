@@ -196,6 +196,7 @@ type fileSystem interface {
 	Rename(oldpath, newpath string) error
 	Remove(name string) error
 	SyncDir(path string) error
+	SyncFilesystem(path string) error
 	WalkDir(root string, fn fs.WalkDirFunc) error
 }
 

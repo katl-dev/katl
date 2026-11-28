@@ -98,7 +98,7 @@ func (e *Executor) prepareExternalWorker(record operation.OperationRecord) error
 	}
 	// Persist the mutation boundary before installing bootstrap credentials or
 	// starting kubelet. A partial enrollment must never be treated as a clean join.
-	_, err = e.Store.Update(record.OperationID, "external-worker-mutation", "external-worker-mutation", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err = e.update(record.OperationID, "external-worker-mutation", "external-worker-mutation", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.ExternalMutationStarted = true
 		current.MutationScopes = appendMissing(current.MutationScopes, "etc-kubernetes", "kubelet-state", "cluster-objects")
 		current.Phase = "start-external-kubelet"
@@ -130,7 +130,7 @@ func (e *Executor) prepareExternalWorker(record operation.OperationRecord) error
 }
 
 func (e *Executor) waitExternalWorkerCertificate(ctx context.Context, record operation.OperationRecord) error {
-	if _, err := e.Store.Update(record.OperationID, "external-worker-certificate-wait", "external-worker-certificate-wait", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "external-worker-certificate-wait", "external-worker-certificate-wait", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "post-kubeadm-health"
 		current.NextAction = "wait for the external cluster to approve the kubelet client certificate; inspect kubectl get csr"
 		current.UpdatedAt = e.clock()

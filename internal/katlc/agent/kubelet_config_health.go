@@ -127,7 +127,7 @@ func (e *Executor) captureKubeletHealth(ctx context.Context, record operation.Op
 	}
 	// The requirement can tighten to Ready, but interrupted retries cannot
 	// manufacture a new CNI exception after external mutation has started.
-	updated, err := e.Store.Update(record.OperationID, "configuration-health-requirement", "configuration-health-requirement", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	updated, err := e.update(record.OperationID, "configuration-health-requirement", "configuration-health-requirement", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		if current.KubeadmControlPlaneConfig.ReadinessRequirement != string(kubeletHealthReady) {
 			current.KubeadmControlPlaneConfig.ReadinessRequirement = required
 		}
@@ -211,7 +211,7 @@ func (e *Executor) runKubeletConfigHealth(ctx context.Context, record operation.
 			if record.KubeadmControlPlaneConfig.ReadinessRequirement != string(kubeletHealthReady) {
 				// A later health check or interrupted retry must not reopen the CNI
 				// exception after this operation has observed a Ready node.
-				_, err := e.Store.Update(record.OperationID, "configuration-health-ready", "configuration-health-ready", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+				_, err := e.update(record.OperationID, "configuration-health-ready", "configuration-health-ready", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 					current.KubeadmControlPlaneConfig.ReadinessRequirement = string(kubeletHealthReady)
 					current.UpdatedAt = e.clock()
 					return current, nil

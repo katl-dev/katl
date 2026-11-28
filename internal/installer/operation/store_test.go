@@ -977,6 +977,7 @@ func TestStorePersistsControlPlaneConfigEvidenceWithoutMutatingRequest(t *testin
 	updated, err := store.Update(created.OperationID, "preflight-complete", "preflight-complete", func(record OperationRecord) (OperationRecord, error) {
 		record.KubeadmControlPlaneConfig.OriginalNodeUnschedulable = true
 		record.KubeadmControlPlaneConfig.BeforeManifestSHA256 = map[string]string{"kube-apiserver.yaml": strings.Repeat("f", 64)}
+		record.CompletePhase("manifest-backup-complete")
 		return record, nil
 	})
 	if err != nil {
