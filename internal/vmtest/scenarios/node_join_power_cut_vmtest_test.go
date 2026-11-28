@@ -220,8 +220,9 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 	if err != nil {
 		fatalf("read worker-1 boot ID before join: %v", err)
 	}
-	// katlctl refuses, before any change, a coordinator whose control plane is
-	// still settling after its reboot, and does not wait for it (#1223). Repeat
+	// TODO(#1223): remove this retry once node join waits for a settling
+	// coordinator. katlctl refuses, before any change, a coordinator whose control plane is
+	// still settling after its reboot, and does not wait for it. Repeat
 	// only that refusal; power is still cut as soon as the join succeeds.
 	joinDeadline := time.Now().Add(3 * time.Minute)
 	for {
