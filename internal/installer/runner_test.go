@@ -143,6 +143,76 @@ func TestRebootPersistsStatusBeforeRequest(t *testing.T) {
 	}
 }
 
+func bootLayout() *disk.DiskLayoutPlan {
+	return &disk.DiskLayoutPlan{Partitions: []disk.PartitionPlan{
+		{Name: "esp", Filesystem: "vfat", MountPath: "/efi"},
+		{Name: "xbootldr", Filesystem: "vfat", MountPath: "/boot"},
+		{Name: "root-a", MountPath: "/"},
+		{Name: "state", Filesystem: "ext4", MountPath: "/var"},
+	}}
+}
+
+func callIndex(calls []CommandCall, name string, args ...string) int {
+	for i, call := range calls {
+		if call.Name == name && reflect.DeepEqual(call.Args, args) {
+			return i
+		}
+	}
+	return -1
+}
+
+func TestRebootDetachesBootPartitionsBeforeRequest(t *testing.T) {
+	store := &MemoryStateStore{}
+	commands := &rebootCommandRunner{store: store}
+	install := &Context{Commands: commands, Store: store, TargetRoot: "/mnt/target", DiskLayout: bootLayout()}
+
+	if err := (rebootStep{}).Run(context.Background(), install); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	request := -1
+	for i, call := range commands.calls {
+		if call.Name == "systemd-run" {
+			request = i
+		}
+	}
+	if request < 0 {
+		t.Fatalf("reboot was not requested: %#v", commands.calls)
+	}
+	// A reboot requested before the detach lets the timer fire with the ESP
+	// still mounted, which is the state this step exists to prevent.
+	for _, path := range []string{"/mnt/target/efi", "/mnt/target/boot"} {
+		if i := callIndex(commands.calls, "umount", path); i < 0 || i > request {
+			t.Fatalf("umount %s at call %d, reboot request at %d: %#v", path, i, request, commands.calls)
+		}
+	}
+	// The state volume holds the persisted install status and must stay mounted.
+	if i := callIndex(commands.calls, "umount", "/mnt/target/var"); i >= 0 {
+		t.Fatalf("unmounted the state volume: %#v", commands.calls)
+	}
+}
+
+func TestRebootNotRequestedWhenBootPartitionStaysMounted(t *testing.T) {
+	store := &MemoryStateStore{}
+	commands := &rebootCommandRunner{store: store, umountErr: errors.New("target is busy")}
+	install := &Context{Commands: commands, Store: store, TargetRoot: "/mnt/target", DiskLayout: bootLayout(), Completed: []StepID{PrepareDisk}}
+
+	err := NewRunner(Plan{rebootStep{}}, install).Run(context.Background())
+
+	// Requesting the reboot anyway would restart with a dirty ESP.
+	if i := callIndex(commands.calls, "systemd-run", "--unit=katl-installer-reboot", "--on-active=2s", "systemctl", "--no-block", "reboot"); i >= 0 {
+		t.Fatalf("reboot requested after failed unmount: %#v", commands.calls)
+	}
+	// Swallowing the failure would leave the operator waiting on a node that
+	// never reboots.
+	if err == nil || !strings.Contains(err.Error(), "unmount /mnt/target/efi before reboot: target is busy") || !strings.Contains(err.Error(), "rerun katlctl install apply") {
+		t.Fatalf("Run() error = %v, want actionable unmount failure", err)
+	}
+	if got := store.Statuses[len(store.Statuses)-1]; got.State != installstatus.StateFailedAfterMutation {
+		t.Fatalf("final status = %#v, want failed after mutation", got)
+	}
+}
+
 func TestRebootRequestFailureIsRecorded(t *testing.T) {
 	store := &MemoryStateStore{}
 	commands := &rebootCommandRunner{store: store, rebootErr: errors.New("reboot transaction rejected")}
@@ -2039,12 +2109,16 @@ type rebootCommandRunner struct {
 	statusAtReboot string
 	statusAtSync   string
 	rebootErr      error
+	umountErr      error
 }
 
 func (r *rebootCommandRunner) Run(_ context.Context, name string, args ...string) error {
 	r.calls = append(r.calls, CommandCall{Name: name, Args: append([]string(nil), args...)})
 	if len(r.store.Statuses) > 0 && name == "sync" {
 		r.statusAtSync = r.store.Statuses[len(r.store.Statuses)-1].State
+	}
+	if name == "umount" {
+		return r.umountErr
 	}
 	if name != "systemd-run" {
 		return nil

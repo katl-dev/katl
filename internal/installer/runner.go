@@ -1191,6 +1191,16 @@ func (rebootStep) Run(ctx context.Context, install *Context) error {
 	if err := recordStep(ctx, install, Reboot); err != nil {
 		return fmt.Errorf("persist reboot status: %w", err)
 	}
+	// The vfat boot partitions have no journal, so firmware reads whatever is
+	// on disk at the reset. Unmounting flushes them and leaves nothing that can
+	// write to them afterwards; the reboot is not requested if one stays mounted.
+	if install.DiskLayout != nil {
+		for _, path := range disk.BootMountPaths(*install.DiskLayout, install.TargetRoot) {
+			if err := install.Commands.Run(ctx, "umount", path); err != nil {
+				return fmt.Errorf("unmount %s before reboot: %w; the node was not rebooted. Check what holds the mount open, then rerun katlctl install apply", path, err)
+			}
+		}
+	}
 	if err := install.Commands.Run(ctx, "sync"); err != nil {
 		return fmt.Errorf("sync install state: %w", err)
 	}
