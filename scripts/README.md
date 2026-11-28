@@ -15,10 +15,10 @@ scripts/codex-role <delivery|reviewer|debugger|rebase> [--effort LEVEL] [--log P
 
 | Role | Model | Default effort | Codex sandbox |
 | --- | --- | --- | --- |
-| `delivery` | `gpt-6.2-sol` | low | workspace-write |
-| `reviewer` | `gpt-6.2-astra` | low | read-only |
-| `debugger` | `gpt-6.2-astra` | medium | read-only |
-| `rebase` | `gpt-6.1-terra` | low | workspace-write |
+| `delivery` | `gpt-6.2-sol` | medium | workspace-write |
+| `reviewer` | `gpt-6.2-astra` | medium | read-only |
+| `debugger` | `gpt-6.2-astra` | high | read-only |
+| `rebase` | `gpt-6.1-terra` | medium | workspace-write |
 
 Choose a task name of up to 255 bytes including the
 `katl-codex-ROLE-` prefix and `.service` suffix. The task name itself
@@ -29,7 +29,7 @@ blocks a second launch. Wait for it or choose a different task name.
 
 ```sh
 scripts/codex-role delivery issue-791 @brief.md
-scripts/codex-role reviewer --ro-bind /tmp/review-evidence.txt \
+scripts/codex-role reviewer --effort high --ro-bind /tmp/review-evidence.txt \
   review-791 @review.md
 ```
 

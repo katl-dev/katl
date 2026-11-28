@@ -7,10 +7,10 @@ usage() {
 }
 
 case "${1-}" in
-    delivery) model=gpt-6.2-sol effort=low sandbox=workspace-write ;;
-    reviewer) model=gpt-6.2-astra effort=low sandbox=read-only ;;
-    debugger) model=gpt-6.2-astra effort=medium sandbox=read-only ;;
-    rebase) model=gpt-6.1-terra effort=low sandbox=workspace-write ;;
+    delivery) model=gpt-6.2-sol effort=medium sandbox=workspace-write ;;
+    reviewer) model=gpt-6.2-astra effort=medium sandbox=read-only ;;
+    debugger) model=gpt-6.2-astra effort=high sandbox=read-only ;;
+    rebase) model=gpt-6.1-terra effort=medium sandbox=workspace-write ;;
     *) usage ;;
 esac
 role="$1"
