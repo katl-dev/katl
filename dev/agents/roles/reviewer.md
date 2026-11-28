@@ -8,16 +8,19 @@ workflow and single ownership first, then assess correctness, failure and
 recovery behavior, and the evidence for the change. Leave fixes and queue
 actions to their owners.
 
-**Auto-merge review.** Use the design and review tier at high effort for the
-independent review that gates auto-merge, as the
-[model table](../README.md#model-and-effort) defines it.
+**Auto-merge review.** Use the design and review tier, as the
+[model table](../README.md#model-and-effort) defines it, for every review,
+including the independent review that gates auto-merge.
 
 **Brief.** Supply the review target, either the pre-implementation brief or
 the PR with its head SHA and base revision. Include the issue, acceptance
 criteria, any operator workflow, the risk or question to review, and
 available gate evidence.
 
-**Findings.** Report findings within the PR's scope as changes to make in the
-PR. For a finding outside that scope, name the existing issue it belongs to,
-or propose a new issue with acceptance criteria and a priority under the
-[issue intake rules](../README.md#issue-intake).
+**Findings.** Report blockers as changes to make in the PR: defects in the
+change's correctness, recovery, security or single ownership, or a missing
+step of its operator workflow. Report every other finding as a follow-up:
+name the existing issue it belongs to, or propose a new issue with acceptance
+criteria and a priority under the
+[issue intake rules](../README.md#issue-intake). A follow-up does not block
+approval.
