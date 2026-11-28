@@ -116,7 +116,7 @@ type Server struct {
 	OperationID              func(string, time.Time) (string, error)
 	AvailableStorage         availableStorageFunc
 	submitMu                 sync.Mutex
-	etcdSnapshotMu           sync.Mutex
+	etcdMaintenanceMu        sync.Mutex
 	// management owns which credentials this process's listener serves.
 	management managementListener
 	// managementTrialPoll bounds how long a served trial's deadline can pass

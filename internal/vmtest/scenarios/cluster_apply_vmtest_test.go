@@ -22,14 +22,13 @@ import (
 
 // Exercise a Kubernetes edit on the already configured host. Success must
 // include the dependent kubelet rollout through the ordinary ClusterConfig CLI.
-func runPublicClusterApply(t *testing.T, ctx context.Context, smoke threeControlPlaneSmokeRun, result vmtest.Result, nodes []vmtest.RunningInstalledRuntimeNode, addresses map[string]string, kubeconfig string, bundle threeControlPlaneKubernetesPayloadBundle) error {
+func runPublicClusterApply(t *testing.T, ctx context.Context, smoke threeControlPlaneSmokeRun, configPath string, nodes []vmtest.RunningInstalledRuntimeNode, addresses map[string]string, kubeconfig string, bundle threeControlPlaneKubernetesPayloadBundle) error {
 	t.Helper()
-	dir := filepath.Join(result.RunDir, "public-cluster-apply")
+	dir := filepath.Dir(configPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	sourcePath := filepath.Join(dir, "cluster.yaml")
-	configPath := filepath.Join(dir, "cluster.katlcfg")
 	// Edit the installed source so omission cannot reset host or kernel intent.
 	producer := filepath.Dir(smoke.Inputs.WorldProvenance.FixtureProducerScenarios["cp-1"])
 	original, err := os.ReadFile(filepath.Join(producer, "inputs", "config-bundle-source", "cp-1", "cluster.yaml"))

@@ -468,8 +468,10 @@ func runThreeControlPlaneStackedEtcdSmoke(t *testing.T, smoke threeControlPlaneS
 			t.Fatalf("local control-plane health: %v", err)
 		}
 	}
+	var publicConfigPath string
 	if !smoke.WorkloadProof && !smoke.ReplacementProof && !smoke.KubernetesUpgrade {
-		if err := runPublicClusterApply(t, ctx, smoke, result, nodes, addresses, kubeconfigPath, kubernetesBundle); err != nil {
+		publicConfigPath = filepath.Join(result.RunDir, "public-cluster-apply", "cluster.katlcfg")
+		if err := runPublicClusterApply(t, ctx, smoke, publicConfigPath, nodes, addresses, kubeconfigPath, kubernetesBundle); err != nil {
 			collectKubectlDiagnostics(kubeconfigPath, result.RunDir)
 			collectTwoNodeDiagnostics("", nodes...)
 			finishTwoNodeResult(t, runner, scenario, result, vmtest.StatusFailed, err.Error())
@@ -503,6 +505,14 @@ func runThreeControlPlaneStackedEtcdSmoke(t *testing.T, smoke threeControlPlaneS
 	}
 	if err := writeThreeControlPlaneEtcdReport(etcdReportPath, etcdReport); err != nil {
 		t.Fatalf("write etcd report: %v", err)
+	}
+	if publicConfigPath != "" {
+		if err := runEtcdDefragProof(ctx, katlctl, result.RunDir, publicConfigPath, kubeconfigPath, nodes, etcdReport.StaticPods); err != nil {
+			collectKubectlDiagnostics(kubeconfigPath, result.RunDir)
+			collectTwoNodeDiagnostics("", nodes...)
+			finishTwoNodeResult(t, runner, scenario, result, vmtest.StatusFailed, err.Error())
+			t.Fatalf("public etcd defragmentation: %v", err)
+		}
 	}
 	if smoke.EtcdUpgradeFailure {
 		if err := runEtcdUpgradeFailureProof(t, ctx, result, nodes, addresses, canonicalEndpoint, kubeconfigPath); err != nil {

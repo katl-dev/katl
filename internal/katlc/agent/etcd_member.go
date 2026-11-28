@@ -19,6 +19,9 @@ import (
 
 const OperationKindEtcdMemberRemove = "etcd-member-remove"
 
+// LocalEtcdEndpoint is the loopback client endpoint of stacked etcd.
+const LocalEtcdEndpoint = "https://127.0.0.1:2379"
+
 var etcdctlTLSArgs = []string{
 	"--cacert=/etc/kubernetes/pki/etcd/ca.crt",
 	"--cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt",
@@ -54,13 +57,16 @@ func collectEtcdStatus(ctx context.Context, run ToolRunner, includeSizes bool) (
 	if err != nil {
 		return nil, err
 	}
+	return collectEtcdContainerStatus(ctx, run, containerID, includeSizes)
+}
 
-	localStatus, err := readEtcdEndpointStatus(ctx, run, containerID, "https://127.0.0.1:2379")
+func collectEtcdContainerStatus(ctx context.Context, run ToolRunner, containerID string, includeSizes bool) (*agentapi.EtcdStatus, error) {
+	localStatus, err := readEtcdEndpointStatus(ctx, run, containerID, LocalEtcdEndpoint)
 	if err != nil {
 		return nil, fmt.Errorf("read local endpoint status: %w", err)
 	}
 
-	memberList, err := runEtcdctl(ctx, run, containerID, "https://127.0.0.1:2379", "member", "list", "--write-out=json")
+	memberList, err := RunEtcdctl(ctx, run, containerID, LocalEtcdEndpoint, "member", "list", "--write-out=json")
 	if err != nil {
 		return nil, fmt.Errorf("list etcd members: %w", err)
 	}
@@ -70,6 +76,7 @@ func collectEtcdStatus(ctx context.Context, run ToolRunner, includeSizes bool) (
 			Name       string          `json:"name"`
 			PeerURLs   []string        `json:"peerURLs"`
 			ClientURLs []string        `json:"clientURLs"`
+			IsLearner  bool            `json:"isLearner"`
 		} `json:"members"`
 	}
 	if err := json.Unmarshal(memberList.Stdout, &rawMembers); err != nil {
@@ -95,31 +102,29 @@ func collectEtcdStatus(ctx context.Context, run ToolRunner, includeSizes bool) (
 			PeerUrls:   append([]string(nil), raw.PeerURLs...),
 			ClientUrls: append([]string(nil), raw.ClientURLs...),
 			Leader:     id == localStatus.Leader,
+			Learner:    raw.IsLearner,
 		}
 		if len(member.ClientUrls) == 0 {
 			member.HealthError = "member has no client URL"
 		} else {
-			health, healthErr := runEtcdctl(ctx, run, containerID, member.ClientUrls[0], "endpoint", "health", "--write-out=json")
-			if healthErr != nil {
+			health, healthErr := RunEtcdctl(ctx, run, containerID, member.ClientUrls[0], "endpoint", "health", "--write-out=json")
+			var entries []struct {
+				Health bool   `json:"health"`
+				Error  string `json:"error"`
+			}
+			decodeErr := json.Unmarshal(health.Stdout, &entries)
+			switch {
+			case decodeErr == nil && len(entries) == 1 && (healthErr == nil || entries[0].Error != ""):
+				member.Healthy = entries[0].Health && healthErr == nil
+				member.HealthError = inventory.Redact(entries[0].Error)
+			case healthErr != nil:
 				member.HealthError = inventory.Redact(healthErr.Error())
-			} else {
-				var entries []struct {
-					Health bool   `json:"health"`
-					Error  string `json:"error"`
-				}
-				if err := json.Unmarshal(health.Stdout, &entries); err != nil || len(entries) != 1 {
-					member.HealthError = "invalid endpoint health response"
-				} else {
-					member.Healthy = entries[0].Health
-					member.HealthError = inventory.Redact(entries[0].Error)
-				}
+			default:
+				member.HealthError = "invalid endpoint health response"
 			}
 
 			if includeSizes {
-				endpointStatus, err := readEtcdEndpointStatus(ctx, run, containerID, member.ClientUrls[0])
-				if err == nil && (endpointStatus.ClusterID != localStatus.ClusterID || endpointStatus.MemberID != id) {
-					err = fmt.Errorf("unexpected cluster %s or member %s", endpointStatus.ClusterID, endpointStatus.MemberID)
-				}
+				endpointStatus, err := readEtcdMemberStatus(ctx, run, containerID, report.ClusterId, member)
 				if err != nil {
 					if member.HealthError != "" {
 						member.HealthError += "; "
@@ -156,8 +161,16 @@ type etcdEndpointStatus struct {
 	Errors      []string
 }
 
+func readEtcdMemberStatus(ctx context.Context, run ToolRunner, containerID, clusterID string, member *agentapi.EtcdMember) (etcdEndpointStatus, error) {
+	report, err := readEtcdEndpointStatus(ctx, run, containerID, member.GetClientUrls()[0])
+	if err == nil && (report.ClusterID != clusterID || report.MemberID != member.GetId()) {
+		err = fmt.Errorf("unexpected cluster %s or member %s", report.ClusterID, report.MemberID)
+	}
+	return report, err
+}
+
 func readEtcdEndpointStatus(ctx context.Context, run ToolRunner, containerID, endpoint string) (etcdEndpointStatus, error) {
-	result, err := runEtcdctl(ctx, run, containerID, endpoint, "endpoint", "status", "--write-out=json")
+	result, err := RunEtcdctl(ctx, run, containerID, endpoint, "endpoint", "status", "--write-out=json")
 	if err != nil {
 		return etcdEndpointStatus{}, err
 	}
@@ -215,7 +228,8 @@ func runningEtcdContainer(ctx context.Context, run ToolRunner) (string, error) {
 	return fields[0], nil
 }
 
-func runEtcdctl(ctx context.Context, run ToolRunner, containerID, endpoint string, argv ...string) (ToolResult, error) {
+// RunEtcdctl runs etcdctl inside the bound etcd container with its client credentials.
+func RunEtcdctl(ctx context.Context, run ToolRunner, containerID, endpoint string, argv ...string) (ToolResult, error) {
 	command := []string{"crictl", "exec", containerID, "etcdctl", "--endpoints=" + endpoint}
 	command = append(command, etcdctlTLSArgs...)
 	command = append(command, argv...)
@@ -318,12 +332,12 @@ func (e *Executor) executeEtcdMemberRemove(ctx context.Context, record operation
 			_, markErr := e.failRecordPhase(record.OperationID, "etcd-leader-transfer-failed", "etcd-member-remove", "remove-etcd-member", "restore etcd health before retrying member removal", err)
 			return errors.Join(err, markErr)
 		}
-		if _, err := runEtcdctl(ctx, e.toolRunner(), containerID, leaderEndpoint, "move-leader", report.GetLocalMemberId()); err != nil {
+		if _, err := RunEtcdctl(ctx, e.toolRunner(), containerID, leaderEndpoint, "move-leader", report.GetLocalMemberId()); err != nil {
 			_, markErr := e.failRecordPhase(record.OperationID, "etcd-leader-transfer-failed", "etcd-member-remove", "remove-etcd-member", "restore etcd health before retrying member removal", fmt.Errorf("move leadership to coordinator: %w", err))
 			return errors.Join(err, markErr)
 		}
 	}
-	if _, err := runEtcdctl(ctx, e.toolRunner(), containerID, "https://127.0.0.1:2379", "member", "remove", request.TargetMemberID); err != nil {
+	if _, err := RunEtcdctl(ctx, e.toolRunner(), containerID, LocalEtcdEndpoint, "member", "remove", request.TargetMemberID); err != nil {
 		_, markErr := e.failRecordPhase(record.OperationID, "etcd-member-remove-failed", "etcd-member-remove", "remove-etcd-member", "inspect current membership before deciding whether removal must be retried", err)
 		return errors.Join(err, markErr)
 	}
