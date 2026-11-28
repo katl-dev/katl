@@ -235,8 +235,13 @@ The recovery network has these limits:
   `katlc-agent` requires both. Otherwise use the console.
 - SSH key login is not restored, because the authorized keys come from the
   generation that failed to activate. Use `katlctl` or the console.
-- A trial that was armed when activation failed is recovered by the 10-minute
-  boot deadline, not by the activation failure itself.
+- A failed activation does not start `katl-boot-deadman.timer`, because
+  activation arms it only after it succeeds. `katl-boot-health.service` fails by
+  dependency and its `OnFailure=` starts `katl-boot-recovery.service`, which
+  asks the boot-state owner to fail the trial. The owner fails it only when a
+  trial authority bound to this boot can be read, and otherwise reports the
+  failure and changes nothing. How a trial whose candidate failed activation
+  resolves is tracked in #1258.
 
 The recovery network does not make the boot healthy: health for that boot stays
 `failed`, and a later successful activation removes the recovery files without
