@@ -92,7 +92,7 @@ func parseSourcePattern(pattern string) (string, bool, error) {
 		return "", false, fmt.Errorf("invalid wildcard")
 	}
 	if subtree && !strings.Contains(repository, "/") {
-		return "", false, fmt.Errorf("a wildcard requires a repository path after the registry host")
+		return "", false, fmt.Errorf("%q matches a whole registry; name a repository subtree instead, such as %s/team/*", pattern, repository)
 	}
 	return repository, subtree, nil
 }

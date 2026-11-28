@@ -71,7 +71,7 @@ func TestInvalidPolicy(t *testing.T) {
 		{"bad GitHub source", Policy{Sources: []Source{{"ghcr.io/acme/driver", "acme"}}}, "sources[0].github"},
 		{"empty repository", Policy{Sources: []Source{{"/*", "acme/driver"}}}, "sources[0].repository"},
 		{"tagged repository", Policy{Sources: []Source{{"ghcr.io/acme/driver:latest", "acme/driver"}}}, "sources[0].repository"},
-		{"registry-wide wildcard", Policy{Sources: []Source{{"registry.example.com/*", "acme/driver"}}}, "requires a repository path"},
+		{"registry-wide wildcard", Policy{Sources: []Source{{"registry.example.com/*", "acme/driver"}}}, "name a repository subtree instead, such as registry.example.com/team/*"},
 		{"unterminated wildcard", Policy{Sources: []Source{{"ghcr.io/acme/*/driver", "acme/driver"}}}, "sources[0].repository"},
 		{"noncanonical repository", Policy{Sources: []Source{{"acme/driver", "acme/driver"}}}, "sources[0].repository"},
 		{"trailing whitespace", Policy{Sources: []Source{{"ghcr.io/acme/driver ", "acme/driver"}}}, "sources[0].repository"},
