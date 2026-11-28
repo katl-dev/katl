@@ -22,7 +22,7 @@ import (
 )
 
 func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
-	base, _ := retainedExtensionBase(t, systemextensionbundle.SysextRole)
+	base, _ := explicitExtensionBase(t)
 	base.Executor = &Executor{Runner: &fakeCommandRunner{}, Activator: &fakeActivator{}, Now: fixedNow}
 	selection := base.CurrentManifest.Node.SystemExtensions[0]
 	record := extensionAdmission(t, selection)
@@ -32,7 +32,7 @@ func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
 		Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), MediaType: "application/json",
 		Class: extensionprovenance.Indeterminate, Data: data,
 	}}
-	selections := []systemextensionbundle.Selection{{Release: selection.Release}}
+	selections := []systemextensionbundle.Selection{{Bundle: selection.Bundle}}
 	desired := base.CurrentManifest
 	desired.Node.SystemExtensions = nil
 	document, err := RenderNodeConfigurationChange(RenderNodeRequest{
@@ -83,19 +83,24 @@ func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
 
 func TestPrepareRejectsUnboundExtensionAdmissions(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*extensionprovenance.Record)
-		want   string
+		name    string
+		change  func(*extensionprovenance.Record)
+		want    string
+		release bool
 	}{
-		{"repository", func(r *extensionprovenance.Record) { r.Repository = "mirror.example/driver" }, "matches no selected extension"},
-		{"manifest digest", func(r *extensionprovenance.Record) { r.OCIManifestDigest = r.PolicyDigest }, "matches no selected extension"},
-		{"policy digest", func(r *extensionprovenance.Record) { r.PolicyDigest = r.OCIManifestDigest }, "matches no selected extension"},
+		{"repository", func(r *extensionprovenance.Record) { r.Repository = "mirror.example/driver" }, "matches no selected extension", false},
+		{"manifest digest", func(r *extensionprovenance.Record) { r.OCIManifestDigest = r.PolicyDigest }, "matches no selected extension", false},
+		{"policy digest", func(r *extensionprovenance.Record) { r.PolicyDigest = r.OCIManifestDigest }, "matches no selected extension", false},
 		{"inherited", func(r *extensionprovenance.Record) {
 			r.Verdict, r.Writer.Role = extensionprovenance.Inherited, extensionprovenance.Node
-		}, "workstation-written"},
+		}, "workstation-written", false},
+		{"release-owned", func(*extensionprovenance.Record) {}, "release-owned selection", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			base, installed := retainedExtensionBase(t, systemextensionbundle.SysextRole)
+			base, installed := explicitExtensionBase(t)
+			if tc.release {
+				base, installed = retainedExtensionBase(t, systemextensionbundle.SysextRole)
+			}
 			record := extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])
 			tc.change(&record)
 			document, err := RenderNodeConfigurationChange(RenderNodeRequest{
@@ -120,6 +125,17 @@ func TestPrepareRejectsUnboundExtensionAdmissions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// explicitExtensionBase installs the retained extension as an explicit pinned
+// bundle, the kind of selection that takes an admission record.
+func explicitExtensionBase(t *testing.T) (TrustedBundleRequest, string) {
+	t.Helper()
+	base, path := retainedExtensionBase(t, systemextensionbundle.SysextRole)
+	selection := &base.CurrentManifest.Node.SystemExtensions[0]
+	selection.Bundle = selection.ResolvedBundle
+	selection.Release, selection.ReleaseTarget = "", nil
+	return base, path
 }
 
 func extensionAdmission(t *testing.T, selection manifest.SystemExtension) extensionprovenance.Record {

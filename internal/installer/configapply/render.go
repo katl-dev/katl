@@ -161,7 +161,9 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 			},
 		},
 	}
-	if !request.KubeadmOnly {
+	// Released agents decode requests strictly, so a request carries the
+	// policy and admissions only when the configuration uses them.
+	if !request.KubeadmOnly && !node.SystemExtensionPolicy.IsZero() {
 		document.Spec.SystemExtensionPolicy = &node.SystemExtensionPolicy
 	}
 	data, err := yaml.Marshal(document)

@@ -1,6 +1,7 @@
 package configapply
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
 	"slices"
@@ -8,10 +9,12 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"gopkg.in/yaml.v3"
 )
 
@@ -342,5 +345,61 @@ func TestRenderedNodeConfigurationClearsDesiredDomains(t *testing.T) {
 		if !domains[domain] {
 			t.Fatalf("changed domains = %#v, missing %s", domains, domain)
 		}
+	}
+}
+
+// releasedNodeConfigurationChange is the request schema of agents released
+// before system extension policy and admissions, which decode strictly.
+type releasedNodeConfigurationChange struct {
+	APIVersion string                          `yaml:"apiVersion"`
+	Kind       string                          `yaml:"kind"`
+	Metadata   nodeConfigurationChangeMetadata `yaml:"metadata"`
+	Apply      Apply                           `yaml:"apply"`
+	Spec       struct {
+		SystemExtensionSelections *[]systemextensionbundle.Selection  `yaml:"systemExtensionSelections,omitempty"`
+		ClusterDefaults           nodeConfigurationOverlay            `yaml:"clusterDefaults,omitempty"`
+		SystemRoleOverrides       map[string]nodeConfigurationOverlay `yaml:"systemRoleOverrides,omitempty"`
+		NodeOverrides             map[string]nodeConfigurationOverlay `yaml:"nodeOverrides,omitempty"`
+		KubeadmConfigs            map[string]inlineKubeadmConfig      `yaml:"kubeadmConfigs,omitempty"`
+		SystemExtensionPayloads   []SystemExtensionPayload            `yaml:"systemExtensionPayloads,omitempty"`
+	} `yaml:"spec"`
+}
+
+func TestRenderedRequestReadableByReleasedAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		policy     extensionprovenance.Policy
+		admissions []extensionprovenance.Record
+		readable   bool
+	}{
+		{name: "absent", readable: true},
+		{name: "explicit defaults", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Report, Sources: []extensionprovenance.Source{}}, admissions: []extensionprovenance.Record{}, readable: true},
+		{name: "required", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Required}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			desired := manifest.Manifest{Node: manifest.NodeConfig{
+				Identity:              manifest.NodeIdentity{Hostname: "cp-1"},
+				SystemRole:            "control-plane",
+				SystemExtensionPolicy: tc.policy,
+			}}
+			data, err := RenderNodeConfigurationChange(RenderNodeRequest{
+				NodeName: "cp-1", Manifest: desired, SourceID: "lab", DesiredVersion: "2",
+				SystemExtensionAdmissions: tc.admissions,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var released releasedNodeConfigurationChange
+			decoder := yaml.NewDecoder(bytes.NewReader(data))
+			decoder.KnownFields(true)
+			err = decoder.Decode(&released)
+			if tc.readable && err != nil {
+				t.Fatalf("released agent refuses request: %v\n%s", err, data)
+			}
+			if !tc.readable && (err == nil || !strings.Contains(err.Error(), "systemExtensionPolicy")) {
+				t.Fatalf("released agent decode error = %v, want refusal of systemExtensionPolicy\n%s", err, data)
+			}
+		})
 	}
 }

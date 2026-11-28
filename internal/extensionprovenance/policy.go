@@ -65,6 +65,13 @@ const githubRepositoryPrefix = "https://github.com/"
 
 var githubRepository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
 
+// IsZero reports whether p is the effective default policy, report with no
+// source overrides. Documents omit such a policy, so configuration that does
+// not use the field stays readable by releases that predate it.
+func (p Policy) IsZero() bool {
+	return (p.Provenance == "" || p.Provenance == Report) && len(p.Sources) == 0
+}
+
 // Validate checks the provenance mode and each source pattern using the
 // caller's canonical OCI repository validator.
 func (p Policy) Validate(validateRepository func(string) error) error {
