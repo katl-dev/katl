@@ -230,8 +230,8 @@ func snapshotUpgradeSource(source, target string, handoff generation.UpgradeHand
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	for _, name := range []string{"etc/kubernetes/admin.conf", "etc/kubernetes/manifests/kube-apiserver.yaml", "etc/kubernetes/kubelet.conf", "var/lib/kubelet/config.yaml", "var/lib/etcd/member"} {
-		from := filepath.Join(runtimeRoot(source), name)
+	for _, evidence := range priorBootstrapEvidence {
+		from := filepath.Join(runtimeRoot(source), evidence.path)
 		info, err := os.Stat(from)
 		if os.IsNotExist(err) {
 			continue
@@ -239,7 +239,8 @@ func snapshotUpgradeSource(source, target string, handoff generation.UpgradeHand
 		if err != nil {
 			return err
 		}
-		to := filepath.Join(target, name)
+		// The target needs the evidence of prior bootstrap without its contents.
+		to := filepath.Join(target, evidence.path)
 		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 			return err
 		}
