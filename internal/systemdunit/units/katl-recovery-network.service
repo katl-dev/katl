@@ -1,0 +1,23 @@
+[Unit]
+Description=Configure the Katl recovery network
+Documentation=man:systemd.network(5)
+DefaultDependencies=no
+# Every generation merges at least one .network unit, so an empty directory
+# means no generation configuration is in effect, whatever the cause. Boot
+# health still fails through the extension units it requires.
+ConditionDirectoryNotEmpty=!/etc/systemd/network
+After=var.mount katl-generation-activate.service systemd-confext.service
+Before=systemd-networkd.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardOutput=journal+console
+SyslogIdentifier=katl-recovery-network
+TimeoutStartSec=90s
+ExecStart=/usr/lib/katl/runtime/katl-generation-activate --root=/ --recovery-network
+
+[Install]
+WantedBy=systemd-networkd.service

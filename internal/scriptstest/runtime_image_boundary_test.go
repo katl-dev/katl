@@ -198,6 +198,7 @@ func TestRuntimeBuildExcludesVMTestSupportByDefault(t *testing.T) {
 		"katl-deadline-management-carrier@.timer":    "OnActiveSec=20s\n",
 		"katl-boot-deadman.timer":                    "OnBootSec=10min\n",
 		"katl-link-recovery.service":                 "agent recover-links",
+		"katl-recovery-network.service":              "katl-generation-activate --root=/ --recovery-network",
 	} {
 		data, err := os.ReadFile(filepath.Join(production, "usr", "lib", "systemd", "system", unit))
 		if err != nil || !strings.Contains(string(data), expected) {

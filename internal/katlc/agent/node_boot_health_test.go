@@ -606,3 +606,105 @@ func TestNodeStatusReportsUnreadableLinkRecoveryRecord(t *testing.T) {
 		}
 	}
 }
+
+const activationFailed = "\n\nId=katl-generation-activate.service\nLoadState=loaded\nActiveState=failed\nJob=\n"
+
+func writeRecoveryNetworkState(t *testing.T, root, state string) {
+	t.Helper()
+	path := filepath.Join(root, "run/katl/recovery-network/state.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(state), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNodeStatusNamesFailedActivation(t *testing.T) {
+	const activationText = "katl-boot-health.service did not run in this boot. Generation activation failed (katl-generation-activate.service), so the selected generation's extensions and configuration are not active. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. Fix the cause, for example with 'katlctl cluster apply', then run 'katlctl node reboot <node>'"
+	const generationRecovery = "The node is on its recovery network: the network configuration of generation generation-0, applied without the rest of the generation"
+	for _, tc := range []struct {
+		name, unit, recovery string
+		want                 []string
+	}{
+		{name: "skipped", unit: healthDependencyFailed + activationFailed, want: []string{activationText}},
+		{name: "failed", unit: healthFailed + activationFailed, want: []string{"Generation activation failed (katl-generation-activate.service)", "katlctl node logs <node> --unit katl-generation-activate", "katlctl node reboot <node>"}},
+		{
+			name: "recovery network", unit: healthDependencyFailed + activationFailed,
+			recovery: `{"source":"generation","generationID":"generation-0","files":["10-lan.network"]}`,
+			want:     []string{activationText + ". " + generationRecovery},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := knownGoodNode(t, tc.unit)
+			if tc.recovery != "" {
+				writeRecoveryNetworkState(t, server.Root, tc.recovery)
+			}
+
+			report, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.GetBootHealthState() != boothealth.Failed {
+				t.Fatalf("boot health = %q (%s), want %q", report.GetBootHealthState(), report.GetBootHealthDiagnostic(), boothealth.Failed)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(report.GetBootHealthDiagnostic(), want) {
+					t.Fatalf("boot health diagnostic = %q, want it to contain %q", report.GetBootHealthDiagnostic(), want)
+				}
+			}
+			if strings.Contains(report.GetBootHealthDiagnostic(), "systemctl --failed") {
+				t.Fatalf("boot health diagnostic = %q, want activation guidance instead of the generic dependency hint", report.GetBootHealthDiagnostic())
+			}
+		})
+	}
+}
+
+// The recovery network keeps management reachable, but it is not the
+// generation's configuration, so it must never read as healthy.
+func TestNodeStatusRecoveryNetworkIsUnhealthy(t *testing.T) {
+	server, _ := knownGoodNode(t, healthSucceeded)
+	writeRecoveryNetworkState(t, server.Root, `{"source":"default","generationID":"generation-0","reason":"verify confext \"base\": SHA-256 mismatch","files":["10-lan.network"]}`)
+
+	report, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.GetBootHealthState() != boothealth.Unhealthy {
+		t.Fatalf("boot health = %q (%s), want %q", report.GetBootHealthState(), report.GetBootHealthDiagnostic(), boothealth.Unhealthy)
+	}
+	const want = `The node is on its recovery network: DHCP on physical Ethernet links, because the network configuration of generation generation-0 could not be verified (verify confext "base": SHA-256 mismatch). If the node normally uses a static address, read its current address from the node console and pass it with --endpoint`
+	if report.GetBootHealthDiagnostic() != want {
+		t.Fatalf("boot health diagnostic = %q, want %q", report.GetBootHealthDiagnostic(), want)
+	}
+}
+
+// After a failed activation the selection record may be undecodable and no
+// confext is merged. Management must still start and answer status so the
+// node can be repaired through katlctl.
+func TestNodeStatusAnswersAfterFailedActivation(t *testing.T) {
+	server, _ := knownGoodNode(t, healthDependencyFailed+activationFailed)
+	if err := os.WriteFile(filepath.Join(server.Root, "var/lib/katl/boot/selection.json"), []byte(`{"truncated":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(server.Root, "etc/systemd/network")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("fixture has merged network configuration: %v", err)
+	}
+
+	if _, err := AuditStartup(server.Store, timeNow()); err != nil {
+		t.Fatalf("startup audit: %v", err)
+	}
+	executor := NewExecutor(server.Root, server.Store, server.AgentStartID)
+	if _, err := executor.recoverLivePromotions(t.Context(), "boot-1"); err != nil {
+		t.Fatalf("startup recovery: %v", err)
+	}
+
+	report, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+	if err != nil {
+		t.Fatalf("GetNodeStatus() error = %v", err)
+	}
+	if report.GetBootHealthState() != boothealth.Failed || report.GetSelectedGenerationId() != "generation-0" ||
+		!strings.Contains(report.GetBootHealthDiagnostic(), "katl-generation-activate.service") {
+		t.Fatalf("boot health = %q for %q (%s), want failed activation of generation-0", report.GetBootHealthState(), report.GetSelectedGenerationId(), report.GetBootHealthDiagnostic())
+	}
+}

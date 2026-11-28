@@ -38,9 +38,11 @@ mkdir -p "$build/decoy" "$cache" "$sync"
 printf '{' >"$build/decoy/published-first-install-runtime-fixture.json"
 printf '%s\n' "$KATL_FLAVOUR" >"$build/owner"
 printf '%s\n' "$KATL_FLAVOUR" >"$cache/owner"
-touch "$sync/$KATL_FLAVOUR.$pattern"
+# A group pattern can exceed the 255-byte file-name limit.
+key="$(printf '%s' "$pattern" | cksum | cut -d" " -f1)"
+touch "$sync/$KATL_FLAVOUR.$key"
 for ((attempt=0; attempt<400; attempt++)); do
-    if [[ -f "$sync/standard.$pattern" && -f "$sync/lts.$pattern" ]]; then break; fi
+    if [[ -f "$sync/standard.$key" && -f "$sync/lts.$key" ]]; then break; fi
     sleep 0.05
 done
 [[ "$(<"$build/owner")" == "$KATL_FLAVOUR" && "$(<"$cache/owner")" == "$KATL_FLAVOUR" ]]
@@ -145,7 +147,7 @@ func TestAffectedGate(t *testing.T) {
 	const wantGroups = "./internal/vmtest/scenarios\t^(TestWorkerReaddress)$\n" +
 		"./internal/vmtest/scenarios\t^(TestInstalledRuntimeTwoNodeOperationBackedBootstrapSmoke)$\n" +
 		"./internal/vmtest/scenarios\t^(TestExternalWorkerJoin)$\n" +
-		"./internal/vmtest\t^(TestInstalledRuntimeRequiredLinkHealth|TestInstalledRuntimeConfigApplyModesSmoke|TestInstalledRuntimeServiceSecuritySmoke|TestInstalledRuntimeCarrierRecovery|TestInstalledRuntimeLinkRecovery)$\n"
+		"./internal/vmtest\t^(TestInstalledRuntimeRequiredLinkHealth|TestInstalledRuntimeConfigApplyModesSmoke|TestInstalledRuntimeServiceSecuritySmoke|TestInstalledRuntimeCarrierRecovery|TestInstalledRuntimeLinkRecovery|TestInstalledRuntimeActivationFailureKeepsManagement)$\n"
 	for _, kernel := range []string{"standard", "lts"} {
 		build, _, err := gateDirs(kernel)
 		if err != nil {

@@ -567,7 +567,7 @@ func writeStateVerifyFixture(t *testing.T, root string) {
 	}
 	// These services run under the shipped sandbox, so verify them with the
 	// drop-ins the image installs.
-	for _, unit := range []string{"katl-volumes-activate.service", "katl-link-recovery.service"} {
+	for _, unit := range []string{"katl-volumes-activate.service", "katl-link-recovery.service", "katl-recovery-network.service"} {
 		dropIns := filepath.Join(repoRoot(t), "mkosi.profiles/runtime/mkosi.extra/usr/lib/systemd/system", unit+".d")
 		entries, err := os.ReadDir(dropIns)
 		if err != nil {
@@ -607,6 +607,7 @@ func stateVerifyUnits() []string {
 		"/etc/systemd/system/katl-deadline-management-link@verify.timer",
 		"/etc/systemd/system/katl-deadline-management-link-retry@verify.timer",
 		"/etc/systemd/system/katl-link-recovery.service",
+		"/etc/systemd/system/katl-recovery-network.service",
 		"/etc/systemd/system/katl-configured-units-check.service",
 		"/etc/systemd/system/katl-volumes-activate.service",
 		"/etc/systemd/system/katl-kubeadm-ready.target",

@@ -70,7 +70,7 @@ func TestVMPlanModes(t *testing.T) {
 	t.Setenv("GITHUB_EVENT_NAME", "push")
 	t.Setenv("GITHUB_REF", "refs/heads/release/test")
 	configTests := map[string][]string{
-		"./internal/vmtest": {"TestInstalledRuntimeRequiredLinkHealth", "TestInstalledRuntimeConfigApplyModesSmoke", "TestInstalledRuntimeServiceSecuritySmoke", "TestInstalledRuntimeCarrierRecovery", "TestInstalledRuntimeLinkRecovery"},
+		"./internal/vmtest": {"TestInstalledRuntimeRequiredLinkHealth", "TestInstalledRuntimeConfigApplyModesSmoke", "TestInstalledRuntimeServiceSecuritySmoke", "TestInstalledRuntimeCarrierRecovery", "TestInstalledRuntimeLinkRecovery", "TestInstalledRuntimeActivationFailureKeepsManagement"},
 	}
 	clusterTests := map[string][]string{
 		"./internal/vmtest/scenarios": {"TestInstalledRuntimeTwoNodeOperationBackedBootstrapSmoke", "TestExternalWorkerJoin", "TestWorkerReaddress"},

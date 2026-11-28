@@ -299,6 +299,11 @@ To make a host bridge, bond, VLAN, or tunnel part of the node's own network,
 declare its native networkd units; the operator units then replace the fallback
 and own that topology explicitly.
 
+If generation activation fails, `/etc/systemd/network` stays empty and Katl
+writes a recovery network to `/run/systemd/network` instead: the generation's
+own verified networkd files, or the DHCP fallback when they cannot be verified.
+See [Generation activation failed](../operations/troubleshoot.md#generation-activation-failed).
+
 Boot health requires every managed link with `RequiredForOnline` enabled to
 have carrier, report online in networkd, and meet the address requirement for
 its configured minimum. At least one required link must be routable. In the

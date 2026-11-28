@@ -6,6 +6,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -137,4 +138,40 @@ func parseUnit(data string) (map[string][]string, error) {
 		}
 	}
 	return values, nil
+}
+
+// The recovery network runs only when no generation networkd configuration is
+// in effect, and must never become a dependency of the chains whose failure it
+// papers over.
+func TestRecoveryNetworkUnitOrdering(t *testing.T) {
+	data, err := systemdunit.RuntimeUnits.ReadFile("units/katl-recovery-network.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := parseUnit(string(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := values["Unit.ConditionDirectoryNotEmpty"]; len(got) != 1 || got[0] != "!/etc/systemd/network" {
+		t.Errorf("ConditionDirectoryNotEmpty = %q, want !/etc/systemd/network", got)
+	}
+	words := func(key string) []string {
+		var all []string
+		for _, value := range values[key] {
+			all = append(all, strings.Fields(value)...)
+		}
+		return all
+	}
+	if got := words("Unit.After"); !slices.Contains(got, "systemd-confext.service") {
+		t.Errorf("After = %q, want systemd-confext.service", got)
+	}
+	if got := words("Unit.Before"); !slices.Contains(got, "systemd-networkd.service") {
+		t.Errorf("Before = %q, want systemd-networkd.service", got)
+	}
+	for _, key := range []string{"Unit.Requires", "Unit.Requisite", "Unit.BindsTo", "Unit.PartOf", "Unit.Wants"} {
+		if got := values[key]; len(got) != 0 {
+			t.Errorf("%s = %q, want no dependency", key, got)
+		}
+	}
 }

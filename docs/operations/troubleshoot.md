@@ -10,6 +10,7 @@ whether it changed the node. Check the operation state before you retry.
 | Installer never becomes ready | installer console; `katlos-install.service` journal |
 | Configuration bundle rejected | `katlctl config bundle` output; selected node; validation error |
 | Installed node does not complete boot | boot console; boot-health and management services |
+| Status reports `failed` and names `katl-generation-activate.service` | [Generation activation failed](#generation-activation-failed) |
 | Agent cannot be reached | saved context or mTLS management secrets; expected node name; `katlc-agent.service`; network path to TCP 9443 |
 | Bootstrap or join fails | `katlctl` phase output; node operation record; kubelet/containerd/kubeadm journals |
 | Config apply stalls or rolls back | `katlctl node status` and `katlctl operations list`; generation and operation records |
@@ -29,8 +30,11 @@ katlctl operations status --config ./cluster.yaml --node cp-1 --watch
 ```
 
 Use `--follow` to stream new journal entries and Ctrl+C to stop. JSON logs use
-one native journal object per line. SSH and console access remain available
-when the agent or network is unavailable.
+one native journal object per line. Console access remains available when the
+agent or network is unavailable, and SSH works while the selected generation is
+active. After a failed generation activation, SSH key login is unavailable
+because the authorized keys come from that generation; see
+[Generation activation failed](#generation-activation-failed).
 
 On an attached VGA or ipKVM console, `tty1` is the KatlOS status dashboard and
 includes current network addresses plus a live journal tail. Use
@@ -87,6 +91,8 @@ generation, and a generation booted from the boot menu or by manual selection.
 link, `katl-boot-deadman.timer` is inactive, and `katl-boot-recovery.service`
 is failed with a journal line naming the running generation, the default, the
 next boot, and what to do next. Fix the cause, then run `katlctl node reboot`.
+When the failure is generation activation, the node stays reachable; see
+[Generation activation failed](#generation-activation-failed).
 
 A boot outside a trial whose only problem is a required management link that
 is not online waits for the link instead of failing. The console and journal
@@ -181,6 +187,62 @@ Do not override verification. Correct the address or use `katlctl context rebind
 --node NODE --endpoint ADDRESS`, which verifies both TLS and enrollment before
 saving it. Do not solve reachability by exposing port `9443` to an untrusted
 network or disabling TLS verification.
+
+## Generation activation failed
+
+If `katlctl node status` reports health `failed` with a diagnostic that names
+`katl-generation-activate.service`, the selected generation's extensions and
+configuration are not active. Katl keeps the node reachable by writing a
+[recovery network](../internal/boot-health-semantics.md#recovery-network) before
+networkd starts, so `katlctl` reaches the node at its usual address when that
+address comes from DHCP or from the generation's own verified network files.
+
+1. Read the status. The diagnostic ends with a description of the recovery
+   network in use:
+
+   ```sh
+   katlctl node status cp-1 --config ./cluster.yaml
+   ```
+
+2. Read why activation failed:
+
+   ```sh
+   katlctl node logs cp-1 --config ./cluster.yaml --unit katl-generation-activate
+   ```
+
+3. List the boot targets before choosing a repair:
+
+   ```sh
+   katlctl node generations list cp-1 --config ./cluster.yaml
+   ```
+
+4. Repair the cause, for example with `katlctl cluster apply` or by restoring a
+   damaged record from a known-good copy. Then reboot the node, which runs
+   activation again and removes the recovery network:
+
+   ```sh
+   katlctl node reboot cp-1 --config ./cluster.yaml
+   ```
+
+If the status says the node is on DHCP because the generation's network
+configuration could not be verified, and the node normally uses a static
+address, read its current address from the node console and pass it with
+`--endpoint ADDRESS` to each `katlctl node` command.
+
+The recovery network has these limits:
+
+- The node is reachable only if `/var` and `/efi` mount, because
+  `katlc-agent` requires both. Otherwise use the console.
+- SSH key login is not restored, because the authorized keys come from the
+  generation that failed to activate. Use `katlctl` or the console.
+- A trial that was armed when activation failed is recovered by the 10-minute
+  boot deadline, not by the activation failure itself.
+
+The recovery network does not make the boot healthy: health for that boot stays
+`failed`, and a later successful activation removes the recovery files without
+reloading networkd. Reboot to return to the generation's own configuration.
+A `.link` file applies only to interfaces that appear after the recovery files
+are written.
 
 ## Required link reconfigured
 

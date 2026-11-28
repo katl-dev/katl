@@ -446,7 +446,9 @@ spec:
 ```
 
 Any operator `.network` unit replaces Katl's generated DHCP fallback. Inspect
-the network after applying. See the reference for
+the network after applying. If activation fails on a later boot, the node
+stays reachable on a recovery network; see
+[Generation activation failed](troubleshoot.md#generation-activation-failed). See the reference for
 [file sets](../reference/cluster-config.md#file-sets),
 [directory sets](../reference/cluster-config.md#directory-sets),
 [networkd files and boot health](../reference/cluster-config.md#networkd-files),

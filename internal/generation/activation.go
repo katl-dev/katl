@@ -223,12 +223,8 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 		if err != nil {
 			return ActivationPlan{}, err
 		}
-		got, err := DigestDirectory(path)
-		if err != nil {
-			return ActivationPlan{}, fmt.Errorf("digest confext %q: %w", ref.Name, err)
-		}
-		if got != ref.SHA256 {
-			return ActivationPlan{}, fmt.Errorf("verify confext %q: SHA-256 mismatch", ref.Name)
+		if err := verifyConfextDigest(path, ref); err != nil {
+			return ActivationPlan{}, err
 		}
 	}
 	if err := resetActivationDirs(root); err != nil {
@@ -250,6 +246,49 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 		}
 	}
 	return plan, nil
+}
+
+func verifyConfextDigest(path string, ref GeneratedConfext) error {
+	got, err := DigestDirectory(path)
+	if err != nil {
+		return fmt.Errorf("digest confext %q: %w", ref.Name, err)
+	}
+	if got != ref.SHA256 {
+		return fmt.Errorf("verify confext %q: SHA-256 mismatch", ref.Name)
+	}
+	return nil
+}
+
+// VerifiedConfextRoots returns the directories of generation id's generated
+// confexts after the digest check that activation applies, without activating
+// anything.
+func VerifiedConfextRoots(root, id string) ([]string, error) {
+	path, err := MetadataPath(root, id)
+	if err != nil {
+		return nil, err
+	}
+	record, err := ReadRecord(path)
+	if err != nil {
+		return nil, err
+	}
+	if record.GenerationID != id {
+		return nil, fmt.Errorf("metadata generation %q does not match selected generation %q", record.GenerationID, id)
+	}
+	if _, err := PlanActivation(record); err != nil {
+		return nil, err
+	}
+	roots := make([]string, 0, len(record.Confexts))
+	for _, ref := range record.Confexts {
+		dir, err := rootedPath(root, ref.Path)
+		if err != nil {
+			return nil, err
+		}
+		if err := verifyConfextDigest(dir, ref); err != nil {
+			return nil, err
+		}
+		roots = append(roots, dir)
+	}
+	return roots, nil
 }
 
 func rejectKubernetesSysextChange(root string, record Record) error {
