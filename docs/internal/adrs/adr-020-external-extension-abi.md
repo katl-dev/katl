@@ -1,0 +1,1177 @@
+# ADR-020: External extension ABI, compatibility and admission
+
+Status: accepted.
+
+Date: 2026-11-28.
+
+This ADR specifies interfaces and behavior to implement, including the
+`katl.system-extension.v3` bundle kind, the `systemExtensionPolicy` field and
+the `katlctl system-extension` author commands. Acceptance does not establish
+their availability. A release provides the ABI only when its target facts
+advertise it, under the conditions in
+[Advertising the ABI](#advertising-the-abi).
+
+It amends [ADR-012](adr-012-user-owned-system-extension-bundles.md) and
+[ADR-015](adr-015-release-owned-kernel-extensions-and-external-userspace-builds.md);
+[Amendments](#amendments) lists what changes in each.
+
+## Decision
+
+KatlOS defines one contract for userspace system extensions built outside the
+Katl repository: extension ABI `katl-extension-1`. The contract is closed. An
+extension image may contain only paths that belong to a named path class,
+every dependency on the runtime is a typed requirement, and a node rejects a
+bundle whose requirements it cannot evaluate or its target does not provide.
+
+The ABI is carried by Katl metadata. The native systemd token
+`SYSEXT_LEVEL=katl-runtime-1` does not change. It is the native merge token of
+the glibc x86-64 runtime family and carries no other promise.
+
+One pure decision determines whether a candidate set of extensions is
+admissible on a target runtime. Its inputs are facts and inventories shipped
+with the target image, the effective operator configuration, and requirements
+verified once from each bundle and persisted with the generation. Install,
+every configuration apply, both host upgrade paths and status call the same
+decision.
+
+Build provenance is admitted once, on the workstation. `katlctl` verifies the
+evidence and produces an admission record bound to the selected repository,
+the bundle, the policy and the verdict. The node enforces the record and
+verifies no signatures.
+
+Bundles built before this contract are legacy. Each release states, in its
+own target facts, whether it accepts them. The first release that advertises
+`katl-extension-1` accepts them and warns; the second release series after it
+refuses new legacy selections. Katl stops building its in-tree userspace
+extension, BIRD, and does not migrate it.
+
+Kernel-module extensions remain release-owned in this repository, as ADR-015
+decided.
+
+## Context
+
+ADR-012 made user-owned system extensions opaque generation inputs, and
+ADR-015 moved userspace builds out of the repository behind a shared builder.
+Neither defined what the runtime promises an extension.
+`SYSEXT_LEVEL=katl-runtime-1` has no stated content. The base distribution
+changed underneath it once without the token changing, while the in-tree BIRD
+extension links libraries from the host.
+
+Extension compatibility is also enforced unevenly. A userspace bundle's
+manifest is checked when it is fetched, but its image is not inspected, a
+pinned selection that is reused is not checked again, and a host upgrade
+keeps an explicit bundle after comparing only its architecture and token.
+systemd continues past an image it considers incompatible, so a selected
+extension can be absent after boot while status reports it active.
+
+A host declares exactly one `SYSEXT_LEVEL`. The Kubernetes sysext, the
+endpoint-advertiser sysext and the kernel extensions match on it, and a host
+upgrade refuses a target that declares a different one. Changing the token to
+introduce a contract would therefore need a transition through the boot,
+update and rollback paths for every node.
+
+## The ABI
+
+### Baselines
+
+| Baseline | Contract |
+| --- | --- |
+| Identity | `ID=katlos`, matched exactly. `ID=_any` and an `ID_LIKE` match are not accepted. Nothing about the distribution the runtime is assembled from is part of the contract |
+| Architecture and CPU | `x86-64` at the psABI baseline, x86-64-v1. Newer instructions are allowed only behind run-time detection. Another architecture is a separate row with its own baseline |
+| Interpreter | A dynamic executable's `PT_INTERP` is `/lib64/ld-linux-x86-64.so.2` |
+| libc | The glibc baseline manifest, below |
+| Other host libraries | None. Every other soname is bundled by the extension or absent |
+
+The CPU baseline is checked where it can be. An object that carries an
+x86 ISA-level property note above the baseline is rejected. An object
+without the note is covered by its author's guarantee, not by inspection, and
+the author documentation says so.
+
+### glibc baseline manifest
+
+The libc contract is a manifest, per architecture, with one entry for each
+public symbol an extension may bind to: the SONAME that exports it, the
+symbol name, its version, whether it is a function or a data object, and for
+a data object its size. The manifest also names the interpreter. Symbols
+versioned `GLIBC_PRIVATE` are excluded and may not be used.
+
+The manifest is measured from the runtime roots of the first release that
+advertises the ABI, for every kernel flavour that release ships, reviewed,
+and committed as an immutable artifact. Its contents, not a digest of them,
+are distributed in the SDK and compiled into every inspector.
+
+- An extension may bind only to entries in the manifest. There is no opt-in
+  for a newer symbol.
+- A later release may advertise the ABI only if its roots export every entry
+  in the manifest. A release check compares the root with the manifest entry
+  by entry, so a root that keeps a version label but drops a symbol fails,
+  and a root that only adds symbols passes.
+- An extension that needs a symbol added after the baseline waits for a later
+  ABI version.
+
+### Library closure
+
+Bundled libraries live flat in `/usr/lib/<id>/lib`. Every dynamic executable
+and every bundled shared object carries a `RUNPATH` to that directory
+relative to `$ORIGIN`, because `RUNPATH` applies only to the object that
+carries it. A static executable carries none. `DT_RPATH` is rejected. A
+bundled shared object may not use a SONAME that the baseline manifest names.
+
+Inspection resolves each object's dependencies transitively as the dynamic
+loader would, through its `RUNPATH` and then the baseline objects, without
+executing anything. A dependency that resolves nowhere, or to a host soname
+outside the baseline, makes the image invalid, as does an undefined symbol
+bound to the baseline that the manifest does not list. Libraries an extension
+loads with `dlopen` are declared as plugins and inspected the same way.
+
+A bundle carries an inventory of its bundled libraries by package, version
+and digest. A fix to a bundled library reaches nodes only through a new
+immutable revision of the extension, and the extension's publisher owns that
+rebuild.
+
+### Extension ids
+
+`<id>` names an extension. It consists of lowercase letters, digits and
+hyphens, and begins with a letter. The sysext image is named `<id>` and the
+confext image `<id>-conf`.
+
+An id is invalid when:
+
+- it begins with `katl` or `zzzz`, or ends with `-conf`;
+- it is in the ABI's reserved-name list, which contains the first path
+  component of every integration path, provided or deferred, such as
+  `containerd`, `systemd`, `udev`, `dbus-1`, `cni`, `cdi`, `firmware`,
+  `sysctl.d`, `modules-load.d` and `extension-release.d`;
+- the target's base path inventory contains `/etc/<id>`, `/usr/lib/<id>`,
+  `/usr/share/<id>` or `/opt/<id>`.
+
+The third rule is evaluated against each target, so an id that a later
+release's base comes to use is rejected on that release, at plan, with the
+conflicting path named.
+
+### Layout
+
+An image may contain only paths in these classes. Each path is validated in
+its own image class: a sysext carries paths under `/usr` and `/opt`, a
+confext paths under `/etc`.
+
+| Class | Paths | In the first ABI version |
+| --- | --- | --- |
+| `core` | sysext: `/usr/bin/*`, `/usr/lib/<id>/**`, `/usr/share/<id>/**`, `/usr/share/licenses/<id>/**`, `/opt/<id>/**`, and the image's own release record. confext: `/etc/<id>/**` and the image's own release record | Provided |
+| `systemd.units` | Unit files under `/usr/lib/systemd/system` and drop-ins for the extension's own units | Provided |
+| `containerd.runtime` | `/etc/containerd/conf.d/50-<id>.toml` | Provided |
+| `cni.plugin` | `/usr/libexec/cni/*` | Provided |
+| `dbus.system` | D-Bus system policy and activation files | Not provided |
+| `udev.rules` | `/usr/lib/udev/rules.d/*` | Not provided |
+| `firmware` | `/usr/lib/firmware/**` | Not provided |
+| `sysctl`, `modules-load` | Fragment files | Not provided |
+| `cdi` | CDI specification files | Not provided |
+
+Classes are disjoint. A path is classified by the integration class that
+matches it before `core` is considered, and the reserved-name rule keeps a
+private prefix from covering an integration path. A path with hook semantics
+always passes its scoped validator; it can never be admitted as private
+content.
+
+A class that is not provided is a requirement no target satisfies, so an
+image that uses it is rejected. A later release provides a class by adding it
+to its target facts once the behavior is established: a boot observation for
+`dbus.system` and `udev.rules`, the existing activation owner taking the
+files as input for `sysctl` and `modules-load`, and a decision under
+[ADR-013](adr-013-firmware-and-cpu-microcode-support.md) for `firmware`.
+
+No ABI version allows `/usr/lib/modules`, `/usr/lib/katl`,
+`/usr/lib/os-release`, another image's release record,
+`/usr/lib/sysusers.d`, `/usr/lib/tmpfiles.d`, or a protected `/etc` path. The
+existing protection of `/etc/extension-release.d` gains one exception: a
+confext's own release record, as a regular file.
+
+Entry types are restricted. An image contains directories, regular files and
+symbolic links. A symbolic link is allowed only inside the extension's
+private prefix, must be relative, and must resolve inside that prefix.
+Devices, sockets, FIFOs, set-user-ID and set-group-ID modes, overlay
+whiteouts, and overlay extended attributes in either the `trusted.` or the
+`user.` namespace are rejected.
+
+### Path conflicts
+
+Conflicts are evaluated over canonical, typed paths: each path is resolved
+through the target root's own directory symbolic links, and every entry has a
+type.
+
+- Two owners that provide the same leaf conflict.
+- A non-directory at a path that is an ancestor of another owner's path
+  conflicts. So does a directory where another owner provides a file.
+- Two owners that both provide the same directory do not conflict.
+- A path the target's base provides conflicts with any extension that
+  provides it, by the same rules.
+
+Three exceptions are deliberate.
+
+- An operator file that replaces a path from a bundled confext is allowed
+  and shown in the plan, as ADR-012 defines.
+- Katl's own images are checked as owners, so an extension cannot shadow
+  them, but their content is not subject to the layout rules.
+- The kernel module owner authorizes replacements. For a candidate that
+  includes a release-owned kernel extension, that owner already composes the
+  module dependency indexes that overlay the base's and validates each
+  declared replacement of a base module. It supplies the decision with the
+  set of paths it authorized and the image that provides each. Such a path
+  is not a conflict between that image and the base. Any other provider of
+  the same path conflicts. The decision does not compute or validate module
+  content; the kernel module owner remains the only one that does.
+
+### Images and release records
+
+A v3 bundle has exactly one sysext image and at most one confext image.
+Legacy bundles keep ADR-012's cardinality.
+
+Each image is an EROFS file system in a restricted profile: a bare file
+system with no partition table, 4096-byte blocks, one device, and
+uncompressed flat data, with no chunk-based files, external or shared blobs,
+fragments, long extended-attribute prefixes, metabox or 48-bit layout.
+
+The superblock is constrained as follows.
+
+| Field | Rule |
+| --- | --- |
+| Placement | The EROFS superblock at byte 1024 of the file. A partition table is rejected |
+| Block size | 4096 bytes |
+| Compatible flags | Only `sb_csum`, `mtime` and `xattr_filter`. Any other bit is rejected by name |
+| Incompatible flags | None. Any bit is rejected by name, or by value when unknown |
+| Zero fields | Extension slots, available compression algorithms, extra devices, directory block bits, extended-attribute prefix count and the packed inode |
+| Checksum | Verified when `sb_csum` is set |
+| Size | The block count fits the file and the image-size limit; the inode count fits the inode limit |
+
+Some encodings carry no superblock flag, so an inspector also requires:
+
+- an inode's format to set only its version and a flat data layout, plain or
+  inline. Compressed and chunk-based inodes, and the bit that marks a
+  directory without `.` or a file with one link, are rejected by name even
+  when the superblock flags are clear;
+- every extent to lie inside the file system, and an inline tail inside its
+  inode's metadata block;
+- directory entries to be unique and in strictly increasing byte order
+  across the whole directory, `.` to name the directory and `..` its parent,
+  and each entry's type to equal its inode's type. The kernel finds names by
+  binary search, so an unsorted or duplicated listing would let an inspector
+  and the kernel see different trees;
+- each directory to be reached once. A second path to a directory is
+  corrupt, which also excludes cycles;
+- extended-attribute names to use a standard prefix;
+- a symbolic link's target to be 1 to 4095 bytes with no NUL.
+
+Image size, inode count, expanded size and directory depth are bounded.
+
+The builder produces the profile with
+
+```sh
+SOURCE_DATE_EPOCH=$EPOCH mkfs.erofs --quiet -b4096 -T"$EPOCH" --all-time \
+  -Uclear --all-root IMAGE SOURCE_DIR
+```
+
+from a source tree without host extended attributes, and with no other
+feature option. The block size is stated because the tool otherwise uses the
+build host's page size.
+
+The profile was confirmed with one set of producer fixtures: unprivileged
+inspection on Linux, and the native sysext and confext merge on the standard
+(7.3) and LTS (6.18) kernels of KatlOS 2026.11.8 with systemd 262. One
+conformance check is open: the same fixtures have been compiled for macOS
+but not run there. It is owned by the image reader's delivery, whose
+acceptance requires it:
+
+```sh
+nix shell nixpkgs#go nixpkgs#erofs-utils -c go test -count=1 ./internal/extensionimage
+```
+
+run on a Mac, and again with `KATL_EXTENSIONIMAGE_FIXTURES` pointing at the
+fixtures built on Linux so that the same bytes are read.
+
+```text
+# sysext <id>.raw: /usr/lib/extension-release.d/extension-release.<id>
+ID=katlos
+SYSEXT_LEVEL=katl-runtime-1
+SYSEXT_SCOPE=system
+ARCHITECTURE=x86-64
+KATL_EXTENSION_ABI=katl-extension-1
+
+# confext <id>-conf.raw: /etc/extension-release.d/extension-release.<id>-conf
+ID=katlos
+CONFEXT_LEVEL=1
+CONFEXT_SCOPE=system
+ARCHITECTURE=x86-64
+KATL_EXTENSION_ABI=katl-extension-1
+```
+
+The two images have distinct file names, so the bundle's unique-file-name
+rule and the generation's payload identity, which is the repository and file
+name, apply unchanged.
+
+### Confext ordering
+
+systemd layers confext images in the order of its own version comparison of
+their names, in which a name that begins with a digit sorts after one that
+begins with a letter. The operator's configuration is in Katl's generated
+layer, `zzzz-katl-node`, and must be the top layer.
+
+The id rule gives that order by construction. An id begins with a letter and
+not with `zzzz`, so its first alphabetic run compares below `zzzz`, and
+`<id>-conf` orders before the generated layer under systemd's comparison.
+The order is not left to the rule alone:
+
+- The id grammar applies to v3 bundles only. A legacy confext keeps the
+  requirement it always had, that it orders before the generated layer, but
+  the order is evaluated with systemd's comparison instead of byte-wise
+  string comparison. A legacy name that systemd orders before the generated
+  layer, such as `zzzz-a`, stays admissible. One that systemd orders after
+  it, such as `9tools`, is rejected, where byte-wise comparison admitted it.
+- A conformance test compares a corpus of valid names with the generated
+  layer's name using systemd's own comparison.
+- A VM test merges a bundled confext and an operator file that set different
+  contents for one path and reads the effective file.
+
+Both records are compared with the bundle manifest at admission. systemd
+ignores `KATL_EXTENSION_ABI`.
+
+### Users, state, configuration and units
+
+- **Users.** `DynamicUser=`, and membership of the base groups that the
+  target facts list. Static users and groups are not part of the contract.
+- **State.** `StateDirectory=`, `CacheDirectory=`, `LogsDirectory=` and
+  `RuntimeDirectory=`. State under `/var/lib` survives reboot, host upgrade
+  and generation rollback, and is never rolled back. Directory names are
+  derived into claims, and the names the target facts reserve for the base
+  are rejected.
+- **Configuration.** Fixed configuration ships in the confext under
+  `/etc/<id>/`. Configuration files from the selection entry may write under
+  `/etc/<id>/` and layer above the confext, as ADR-012 defines.
+- **Units.** Unit names do not begin with `katl` and are not protected base
+  units. Directives that cannot work on an immutable `/etc` are rejected.
+- **Health.** A unit that the selection marks `requiredForBootHealth` gates
+  promotion of the generation. The bundle carries no activation defaults.
+
+Because state is not rolled back, a newer extension version that migrates
+its state can leave an older version unable to read it. A plan flags a
+version decrease. Recovery is the extension's to document; Katl restores the
+recorded payload and configuration and nothing else.
+
+### Activation ordering
+
+An extension payload change takes effect on the next boot. The sysext and
+confext of a bundle activate and roll back in one generation.
+
+Both images are merged before `sysinit.target`, and therefore before
+containerd, networkd, sshd, the management agent and the kubelet. Nothing
+that runs before the merge is part of the contract. That excludes the initrd,
+local file system mounts, udev coldplug, and the early sysctl, module-load
+and sysusers passes. No reload or restart hook is added to a base service.
+
+### Integration hooks
+
+A path class that lets an extension add to a Katl-owned configuration has a
+scoped validator for the file's bytes, and the extension's claim is derived
+from the validated bytes.
+
+The first ABI version has one hook. A `containerd.runtime` file must declare
+the target's containerd configuration version and may contain only
+`runtimes.<name>` tables and their options. Each handler name becomes a
+`containerd.runtime/<name>` claim.
+
+containerd reads its imports in file-name order and merges them field by
+field: when two files set fields of the same handler table, every field
+survives and a later file wins only for a field both set. There is no
+winning file. Ownership is therefore per handler table:
+
+1. Among the base configuration and all extension-authored files, exactly
+   one may define a given `runtimes.<name>` table. A handler name that the
+   target facts reserve for the base is rejected, and so is a handler that
+   two extensions define.
+2. The extension-only restrictions apply to extension-authored files. An
+   operator-supplied overlay may set any field containerd accepts, including
+   fields of an extension's handler.
+3. For each extension handler, the plan reports the effective merged table:
+   each field's value and the file it comes from, computed in file-name
+   order from the base, the extension's file and the operator's overlays.
+   An operator field that an extension's file overrides, because the
+   operator's file sorts before `50-<id>.toml`, is shown as overridden.
+4. Path precedence is applied before the merge. An operator file at the same
+   path as an extension's file replaces it, so only the operator's file
+   contributes for that path.
+
+The extension's validated handler fields are persisted with the generation,
+so a plan that fetches nothing reports the same merge from retained inputs.
+
+The merged result is validated against containerd itself. A test dumps the
+effective configuration with the runtime's own containerd and compares it
+with what a no-fetch plan reports, for an operator file that overrides one
+field of an extension's handler and for an operator file that replaces the
+extension's file at the same path.
+
+The base configuration file is not edited and nothing renders containerd
+configuration on the node.
+
+Sysctl settings, module loading, kernel arguments, network files and kubelet
+configuration remain with their existing owners in host configuration. An
+extension documents the entries it needs.
+
+### Target facts
+
+Target facts describe what a runtime provides. They ship in the image and in
+its upgrade metadata, in three parts with different sources.
+
+| Part | Contents | Source |
+| --- | --- | --- |
+| Measured properties | Architecture; interface values; base groups; the kernel flavour with its module inventory, distinguishing built-in from loadable, and its configuration; the base path inventory with entry types | Generated by reading the built root. A release check fails when a value disagrees with the root |
+| Policy | Reserved ids, reserved handler names, reserved state-directory names; the legacy acceptance rule | Declared by the release |
+| Capabilities | The ABI versions and path classes the release advertises | Declared, and permitted only under [Advertising the ABI](#advertising-the-abi) and the per-class conditions above |
+
+Inventories ship as contents. Where a digest of an inventory is recorded, it
+binds the contents and is never a substitute for them: membership of a
+module, a configuration option or a path is answered from the contents.
+
+### Interfaces
+
+An interface is a named measured property with one value per target and a
+fixed comparison.
+
+| Interface | Comparison | A requirement states |
+| --- | --- | --- |
+| `systemd` | Floor | A minimum version |
+| `containerd.config` | Exact | The configuration versions it accepts |
+| `containerd.shim` | Exact | The shim API versions it accepts |
+
+- Adding a path class or an interface does not change the ABI version.
+- Removing one, or changing a baseline, is a new ABI version. A release may
+  advertise more than one ABI version.
+- `SYSEXT_LEVEL` changes only if the runtime's libc family or architecture
+  changes.
+
+A change to the containerd configuration version or shim API therefore
+changes one interface value and affects only bundles that require it.
+
+### Kernel boundary
+
+A userspace extension contains nothing under `/usr/lib/modules` and builds
+against no kernel input. It may require:
+
+- a module that KatlOS ships, evaluated against the target's module
+  inventory for the node's kernel flavour;
+- a kernel configuration option, evaluated against the target's retained
+  configuration ([ADR-017](adr-017-retained-kernel-inputs.md));
+- a release-owned kernel extension, evaluated as presence of that repository
+  in the same candidate selection.
+
+These establish that the target ships something. They do not establish that
+hardware is present, that a loadable module is not blocked by host
+configuration, or that a driver and a userspace version are compatible.
+
+## Bundle contract
+
+Bundles for this ABI use the `SystemExtensionBundle` envelope with artifact
+kind `katl.system-extension.v3`.
+
+1. A v3 manifest is decoded strictly. An unknown field rejects the bundle.
+   An `annotations` map holds non-semantic additions; readers ignore it and
+   it never carries a constraint.
+2. `requires` is a list of typed entries, and contains exactly one `abi`
+   entry.
+3. Each requirement kind has a fixed set of comparisons:
+
+   | Kind | Comparison | Operand |
+   | --- | --- | --- |
+   | `abi` | equals | An ABI version |
+   | `path-class` | provided | A class name |
+   | `interface` | the comparison fixed for that interface | A minimum, or a list of accepted values |
+   | `kernel-module` | present | A module name |
+   | `kernel-config` | equals | An option and its value |
+   | `extension` | selected | A release-owned repository |
+
+4. A reader rejects a bundle that contains a kind it does not know, a
+   comparison that is not the one fixed for the kind, a missing or malformed
+   operand, or a kind it recognizes but has no evaluator for. A release that
+   can decode `kernel-module` but cannot yet evaluate it rejects the bundle.
+5. A requirement on an ABI version, path class or interface that the target
+   facts do not list is unsatisfied.
+6. `claims` is a list of typed entries under the same rules.
+7. The requirements that follow from the image, including its path classes,
+   interpreter and baseline symbols, are recomputed by inspection. A manifest
+   that understates them is rejected.
+8. Kinds do not mix. `katl.system-extension.v2` remains the release-owned
+   kernel contract and carries no v3 requirements. A v3 bundle carries no
+   kernel contract. `katl.system-extension.v1` is the legacy userspace
+   contract, and none of the layout, closure or image-profile rules above
+   apply to it.
+
+## Compatibility decision
+
+### Persisted inputs
+
+When a bundle is first admitted to a node, the node inspects its images and
+records, for the generation and in the install handoff:
+
+- the artifact kind;
+- the verified requirement and claim lists;
+- both release records;
+- the typed path inventory and the summary of its ELF objects;
+- for each hooked file, its path, its digest and its validated contents: for
+  a containerd runtime file, every handler table with its fields and values;
+- the admission record.
+
+The record is bound to the OCI manifest digest, the bundle manifest digest
+and the payload digests together. Declared requirements are a property of
+the manifest, so two manifests that share payload bytes have separate
+records, and a record is reused only for the same manifest.
+
+These records are stored as a versioned attachment to the generation. The
+generation core that an older release reads to select and roll back its own
+boot keeps its meaning, as ADR-016 requires.
+
+The attachment states its format, and the format says what a generation is
+expected to hold:
+
+| Format | Written by | Holds |
+| --- | --- | --- |
+| None | A release that predates the attachment | Nothing |
+| 1 | A release that persists records but has no workstation admission | Kinds, requirements, claims, release records, inventories, hooked-file contents |
+| 2 | A release that advertises the ABI | Everything in format 1, and an admission record for every explicit selection |
+
+Format 2 begins with the first release that advertises the ABI, which is
+also the first whose legacy rule is `accept-and-warn`. A release that
+contains the admission and enforcement code but does not yet advertise the
+ABI writes format 1. No release therefore expects admissions before the rule
+that permits `inherited` exists.
+
+The format a generation must have is derived from who wrote it, recorded
+outside the attachment. The generation's runtime version cannot serve: the
+installer can write the first generation for a separately selected runtime
+image, and a source agent writes the candidate for the `host-upgrade` and
+`host-upgrade-v2` operations, so an older program can legitimately write a
+generation for a newer runtime.
+
+The persisted-record envelope of the generation spec already has a
+`writtenBy` field naming the Katl version of the program that wrote the
+record. It is part of the generation core that ADR-016 keeps readable, it is
+outside the strictly decoded spec payload, so setting it does not change what
+an older release reads, and it is in the spec file, so removing the
+attachment leaves it in place.
+
+From the first release that writes attachments, the one function that
+encodes a generation spec sets `writtenBy` to the version of the running
+program. Every writer goes through it:
+
+| Writer | Program whose version is recorded |
+| --- | --- |
+| Installation, including an explicitly selected runtime image | The installer |
+| Configuration apply, bootstrap preparation, Kubernetes upgrade | The running agent |
+| `host-upgrade` and `host-upgrade-v2` | The source agent, which writes the candidate |
+| Host upgrade through the ADR-016 handoff | The target's preparation program. The source publishes its output by rename without decoding or re-encoding it |
+
+Rollback selects an existing generation, and recovery and repair update only
+the status record, so none of them writes a spec or changes the field.
+
+| `writtenBy` on the spec | Expected attachment |
+| --- | --- |
+| Absent | None. The writer predates attachments |
+| From the first release that writes attachments, before the first advertising release | Format 1 |
+| From the first advertising release | Format 2 |
+
+A generation whose attachment is missing, or is of a lower format than its
+writer requires, is damaged. It is refused before staging and is never
+completed or inherited. The same holds for a format 2 generation with an
+explicit selection that lacks an admission record. A generation written by
+an older program for a newer runtime is not damaged: its writer's format is
+what is expected of it.
+
+Two rules follow for an older writer and a newer runtime:
+
+- A v3 bundle is admitted only by a program that writes format 2. An older
+  installer or source agent that is asked to create a generation for an
+  advertising runtime with a v3 bundle selected refuses, and says to install
+  with that release's installer or to upgrade through the handoff.
+- A generation an older writer created is completed later, not in place.
+  Its spec is immutable. When the running release next writes a generation,
+  it completes the retained selections for that candidate, under
+  [Retained selections without a record](#retained-selections-without-a-record),
+  and the candidate carries the running program's `writtenBy`. Until then,
+  status derives what it reports from the retained bytes without persisting
+  it.
+
+### Classifying retained selections
+
+A release that writes this attachment always records the artifact kind.
+
+- A selection with a recorded kind is classified by it. A v3 selection whose
+  attachment is absent, incomplete or does not match its digests is damaged
+  and is rejected; it is never treated as legacy.
+- A selection in a generation whose spec has no `writtenBy` has no recorded
+  kind. Its kind follows from the invariant those releases
+  enforced: a selection with a kernel contract is v2, and one without is v1.
+- A generation whose own integrity check fails is damaged, not legacy.
+
+### Retained selections without a record
+
+A generation whose writer predates attachments carries selections that have
+payload bytes and digests but no record and no admission. One from a format
+1 writer carries records and no admission. The program that writes the next
+generation completes whatever the source format does not hold, from the
+retained bytes, for the candidate generation only. In a host upgrade through
+the handoff that program is the target's preparation program; after a
+`host-upgrade` or `host-upgrade-v2` operation, or an installation by an
+older installer, it is the running agent at its next apply or upgrade:
+
+- the kind, by the rule above;
+- the release records and the typed path inventory, by inspecting the
+  retained images. For a legacy image this uses the reader described under
+  [Inventories for images outside the v3 profile](#inventories-for-images-outside-the-v3-profile);
+- an admission record with the verdict `inherited`, described under
+  [Inherited selections](#inherited-selections).
+
+A retained image that cannot be inspected stops the upgrade before staging
+and names the selection.
+
+### The decision
+
+The decision takes:
+
+- the complete candidate selection: every image the generation would
+  activate, in both image classes, including Katl's own sysexts and its
+  generated configuration layer, each with its record;
+- the target facts and the inventory contents they bind;
+- the effective operator configuration for the candidate: the paths the
+  operator's files provide and the claims derived from them.
+
+It returns admission or the reasons for rejection. It evaluates requirements
+against facts, typed path conflicts across all owners with the base, the
+extension layers and the operator layer in that precedence, and claims
+against each other and against the reserved names.
+
+| Operation | Target facts | Selection inputs |
+| --- | --- | --- |
+| Install | The install image's | Freshly verified |
+| Apply that selects a new bundle | The node's current runtime's | Freshly verified |
+| Apply that fetches nothing | The node's current runtime's | Persisted |
+| Host upgrade | The upgrade image's, evaluated by the target's preparation program under [ADR-016](adr-016-opaque-host-upgrade-handoff.md) | Persisted for retained explicit bundles; fresh for release-relative selections |
+| Combined host upgrade and configuration apply | The upgrade image's | The selection that would result, persisted and fresh as it requires |
+| Status | The booted runtime's | The booted generation's, compared with the observed merge |
+| Rollback | None | The recorded generation is restored without evaluation |
+
+A rejection happens before anything is staged, or before the inactive slot
+is changed during an upgrade. It names the extension, the requirement and
+both values. Katl never drops or substitutes an extension to make an
+operation succeed.
+
+### Inventories for images outside the v3 profile
+
+The decision needs a typed path inventory for every owner.
+
+- Katl's own sysexts ship their inventories, produced when they are built.
+- The generated configuration layer's inventory comes from its generator.
+- A legacy bundle's image is not in the v3 profile; published BIRD images are
+  EROFS inside a partitioned image. While a release accepts legacy bundles,
+  the node inventories such an image with the same userspace reader as a v3
+  image, applied to the one root partition that the existing partition
+  locator in `internal/sysextimage` selects. There is one reader and no
+  mount. The layout and entry-type rules are not applied to a legacy image,
+  which may carry the overlay attributes that Katl's own image builder
+  writes. A legacy image whose partition table or root file system the
+  reader rejects cannot be inventoried, cannot be selected together with a
+  v3 bundle, and the plan says so. This path ends with legacy acceptance.
+
+  Of the published BIRD tags, only `v3.4.0-katl.9` has been checked: its
+  root file system meets the profile's superblock rule, and the reader's
+  inventory of it equals the inventory of the mounted image entry for
+  entry. Whether other published tags do is not established.
+
+### Observation after the merge
+
+After both merges and before any service consumes the generation, Katl
+compares what is mounted with what the generation selected.
+
+- Membership comes from systemd's own report of the images merged into each
+  hierarchy, separately for the sysext and confext classes. It does not come
+  from Katl's activation links.
+- The observed set must equal the selected set. A selected image that is
+  missing and an image that is present but not selected are both failures.
+- For each merged image, the release record in the merged tree must equal
+  the record the generation holds for it. For a v3 image that is the record
+  above; for a legacy, release-owned or Katl-generated image it is the record
+  stored when the image was admitted or built.
+- Each merged image must be the generation's payload: its activation source
+  is the file whose digest activation verified, and no other source directory
+  contributes an image.
+
+A failure names the image, its class and the reason. The step is required by
+containerd and by the units a generation enables, so a failure stops
+consumers from starting as well as failing boot health. Status reports an
+extension active only when every image of its bundle passed.
+
+### Acquisition
+
+A read-only plan bounds its work on unvetted bytes. Katl fetches the OCI
+manifest and configuration object under size limits, validates the custom
+manifest, enforces layer count and aggregate size from the descriptors,
+checks admission, and only then streams the layers. Inspection of a v3 image
+reads names, links, modes and ELF headers under limits on image size, inode
+count, expanded size and directory depth, and reads each directory once. The
+numeric values of these limits are not set here; the image reader's delivery
+sets them. It executes no payload code and needs no mount, on a
+workstation or a node.
+
+Path conflicts with the base use the target's path inventory, so a node with
+extensions already merged and an upgrade whose target is not booted are
+evaluated in the same way.
+
+## Build and provenance
+
+The builder, the bundle producer, the validator and the reusable build
+workflow live in this repository. The builder is distributed as an SDK image
+that the release workflow builds and attests. The reusable workflow is
+released under its own tags. `katlctl system-extension` author commands and
+the workflow start the SDK and contain no build logic.
+
+Katl-published userspace extensions live in one `katl-dev/extensions`
+repository and use the same workflow as any other repository. A template
+repository gives users a workspace, an example recipe and the caller
+workflow.
+
+### Author contract
+
+- A workspace has one lock that records every external input by digest: the
+  SDK image, the facts and inventories of each test target, and each source.
+- One invocation builds and checks a recipe from the lock, locally and in the
+  workflow.
+- With the inputs present, that invocation succeeds with external networking
+  denied. With an input missing, it fails and names what to fetch.
+- The result states the target, the architecture and the tiers that ran. A
+  tier that could not run is reported as not run, never as passed.
+
+### What the workflow certifies
+
+The workflow certifies only steps Katl controls:
+
+1. It resolves the workspace's SDK version to a digest and verifies that
+   image against Katl's release workflow identity before running it.
+2. Recipe code runs without credentials, in a build sandbox without network
+   access.
+3. A separate job that runs no recipe code validates the bundle and records
+   the evidence.
+4. A fresh job recomputes the digest of the bytes it publishes, refuses
+   unless the evidence names that digest and every tier the recipe requires
+   has passed, and attests the OCI manifest digest.
+
+The attestation binds the source repository, commit and ref, the workflow
+revision, the SDK digest, the ABI version, each test target, the tiers that
+ran with their results, and the digest of the test report. Publication runs
+only from the repository's default branch or a tag. A published tag is
+immutable: a rerun that finds the same digest without an attestation
+completes the attestation, and one that would publish a different digest
+under an existing tag is refused.
+
+### Test tiers
+
+The default build and check are unprivileged and execute no payload code. An
+extension's units, commands and self-test run only in a disposable guest with
+no host credentials, container socket, writable checkout or route off the
+host.
+
+Until a guest runner exists, the workflow publishes only recipes that
+require no guest tier, and the attestation records static checks only. Katl
+may still qualify an extension it publishes: the first, gVisor, is published
+as a static-only recipe, and its sandbox proof runs in Katl's own VM tests
+against the published digest, with a pod on the default runtime as the
+control. That proof is the platform's requirement of its pilot. The gVisor
+extension's own acceptance, including its failure and lifecycle coverage, is
+defined by its design and is not settled here.
+
+## Admission
+
+`katlctl` is the one verifier and the one admission point. When it resolves
+an explicit bundle reference, it:
+
+1. resolves the reference to an OCI manifest digest;
+2. collects the attestations of that digest and classifies each one:
+
+   | Class | An attestation that |
+   | --- | --- |
+   | Out of scope | Does not have Katl's predicate type, or has it and is cryptographically valid but signed by an identity other than the Katl extension workflow at a released ref. Anyone can sign a statement of any type as themselves; it is evidence of nothing here |
+   | Valid | Has Katl's predicate type, verifies, is signed by the Katl extension workflow at a released ref, and attests a source repository allowed for the selected OCI repository. For `ghcr.io/OWNER/REPO/...` the default expected source is `github.com/OWNER/REPO` |
+   | Failed | Has Katl's predicate type and is proven not to hold: its signature, certificate chain or transparency-log proof fails, or it is signed by the Katl workflow for a source that is not allowed |
+   | Indeterminate | Has Katl's predicate type and cannot be evaluated, because the available trust root cannot establish validity |
+
+3. reaches exactly one verdict, by the first row that applies. A proven
+   failure takes precedence over uncertainty, so an indeterminate attestation
+   never masks a failed one:
+
+   | Verdict | Condition |
+   | --- | --- |
+   | `verified` | At least one attestation is valid |
+   | `invalid` | At least one attestation failed |
+   | `unavailable` | The attestations could not be fetched, or at least one is indeterminate |
+   | `unsigned` | Every attestation is out of scope, or there are none |
+
+4. writes an admission record.
+
+A bundle whose only attestation carries Katl's predicate type under an
+unrelated signer is therefore `unsigned`. A valid attestation admits
+regardless of what else is attached.
+
+### The admission record
+
+The record binds, together:
+
+- the canonical selected OCI repository;
+- the OCI manifest digest;
+- the digest of the canonical effective extension policy;
+- the verdict, which is one of the four above or `inherited`;
+- the verified identities, and the evidence itself.
+
+It travels with the request over the authenticated management channel and
+inside compiled install material, and the node persists it with the
+generation. A record is valid for a selection only when all of the first
+three match that selection. The same manifest selected from another
+repository needs its own record, because the allowed source depends on the
+repository.
+
+A workstation that did not perform the original admission can read the
+records and their evidence back from the node over the authenticated channel
+and re-verify them.
+
+Verification uses the trust root embedded in `katlctl`, refreshed when the
+workstation is online. Validity is established at signing time from the
+transparency log, so evidence remains verifiable after its certificate
+expires. A root too old to establish validity yields `unavailable`, not
+`invalid`.
+
+### Inherited selections
+
+A selection that a node carried before admission records existed has never
+been admitted. The node gives it a record with the verdict `inherited` when
+all of these hold:
+
+- the selection is in a generation whose writer expects no attachment or
+  format 1, and whose attachment matches that expectation, so it was never
+  expected to hold an admission;
+- its kind is legacy;
+- its repository and digests are unchanged in the candidate;
+- the target's legacy rule is `accept-and-warn`;
+- the effective policy reports.
+
+`inherited` states that the selection predates admission. It is not a claim
+about who built the bundle, and the plan shows it as such. It is written by
+the node, during a host upgrade or the first apply on the new release, and
+needs no workstation.
+
+Under `provenance: required`, `inherited` is refused like every verdict
+other than `verified`. An operator who wants that policy admits the existing
+pin from the workstation: `katlctl` reads the pinned digest from the node,
+admits it, and sends the record with the apply or the combined upgrade that
+introduces the policy.
+
+### Policy
+
+The default policy reports. A plan states the verdict for each bundle, and
+the verdicts are shown distinctly. `invalid` is refused under every policy.
+
+A stricter policy is optional:
+
+```yaml
+spec:
+  systemExtensionPolicy:
+    provenance: required
+    sources:
+      - repository: ghcr.io/example/extensions/*
+        github: example/extensions
+```
+
+Under `provenance: required`, the node refuses any selection, new or
+retained, on apply, on install from compiled material and on host upgrade,
+unless it has a record for that selection whose verdict is `verified`.
+`unsigned` and `unavailable` are refused. Tightening the policy changes the
+policy digest, so every selection must be admitted again at the next apply,
+which `katlctl` can do from the retained evidence without a registry.
+
+Release-owned extensions are exempt only when the selection's repository and
+digest are the ones the target release manifest binds. Katl-published
+userspace extensions receive no trust that another repository does not.
+
+### Operations without a workstation admission
+
+A host upgrade does not admit anything.
+
+- For an unchanged explicit selection, the upgrade reuses the recorded pin
+  and its admission record. It does not resolve the tag again.
+- For an unchanged selection in a source generation that was never expected
+  to hold admissions, the upgrade writes an `inherited` record under the
+  conditions above. A source generation that already holds an admission for
+  the selection has it reused instead.
+- If the upgrade would need a digest that has no valid record, or under a
+  required policy the record is missing or bound to a different policy, the
+  upgrade stops before staging and names the workstation command that admits
+  the selection.
+- Background acquisition never advances a tag and never selects a boot.
+
+Rollback to an admitted generation uses its recorded admission and contacts
+nothing.
+
+## Legacy transition
+
+A bundle of kind `katl.system-extension.v1` is a legacy userspace bundle.
+
+### The acceptance rule
+
+Each release's target facts state its rule for legacy userspace bundles:
+`accept-and-warn`, with the release series that will refuse them, or
+`refuse`. The rule is the target's, so install, plan, the target's upgrade
+preparation and status all read the same value, and two releases that
+advertise the same ABI and token are distinguishable by it.
+
+| Release | Rule | Behavior |
+| --- | --- | --- |
+| Before the first release that advertises `katl-extension-1` | None | Legacy only. An agent rejects a v3 bundle by kind |
+| The first release that advertises it, and the series after | `accept-and-warn` | Admits v3 and legacy bundles. Every plan and status that includes a legacy bundle names the series that will refuse it |
+| The second series after the first | `refuse` | Refuses a legacy userspace bundle in any selection it is asked to create |
+
+A release with the `refuse` rule must not ship before a BIRD extension built
+for `katl-extension-1` is published from `katl-dev/extensions`, and its
+release checklist records that extension's digest. That extension is a new
+recipe, not a migration of the in-tree definition.
+
+### What refusal covers
+
+Refusal applies to selections a release creates: install, apply, and the
+candidate of a host upgrade. A combined upgrade is judged on the selection
+that would result, so one that replaces a legacy extension is admitted.
+
+Refusal does not apply to rollback. A release with the `refuse` rule still
+restores a retained generation that holds a legacy bundle, with its recorded
+payload, configuration and admission, without a registry.
+
+An upgrade to a refusing release with a legacy extension selected fails
+preflight and names each legacy entry. The operator replaces or removes the
+extension beforehand with an ordinary apply, or stages the change with the
+upgrade through `katlctl node upgrade --apply-config`. Because the OCI
+repository identifies a selection entry, a replacement changes every entry
+keyed to the old repository, including per-node overrides and entries with
+`state: absent`. A node that would select both the old and the new extension
+is rejected as a path conflict.
+
+### The in-tree BIRD extension
+
+Katl stops building and publishing BIRD from this repository once the tests
+that depend on it use a published bundle, and before the first release that
+advertises the ABI. Tags already published under
+`ghcr.io/katl-dev/katl/extensions/bird` remain available and unchanged.
+
+Continued operation of a published BIRD tag on a release with the
+`accept-and-warn` rule is claimed only for digests that the release
+qualifies: its library dependencies are checked against that release's root.
+The release notes name the digests that passed and make the claim for no
+others. A release announces the ABI in its notes only when its target facts
+advertise it; the removal of the in-tree BIRD build is announced as that and
+nothing more.
+
+### Required journeys
+
+Before a release with the `refuse` rule ships, these are exercised through
+the public interface, with frozen source agents where ADR-016 requires them:
+
+- upgrade from the last legacy-only release to the first advertising
+  release with BIRD selected. This one is exercised before the first
+  advertising release ships, with the default policy, once for each source
+  format that has shipped: a frozen source agent that writes no attachment,
+  and one that writes format 1 if any release did. In each, the upgrade
+  succeeds, the candidate holds completed records and an `inherited`
+  admission for the unchanged pin, the plan warns, and routing and API
+  reachability hold after the reboot;
+- upgrade from the first advertising release to the next series with BIRD
+  selected, in which the source's admission record is reused and none is
+  inherited;
+- a format 2 source generation with an explicit selection whose admission
+  record is missing, which is refused;
+- a generation whose writer requires an attachment and whose attachment has
+  been removed entirely, which is refused before staging, beside a genuine
+  generation with no `writtenBy`, which is completed and inherited;
+- with an unchanged BIRD pin, across a format boundary: an installation by
+  an older installer of a newer runtime image, and a `host-upgrade-v2`
+  operation in which the source agent writes the candidate. In both, the
+  generation boots, is not treated as damaged, and is completed and
+  inherited at the next apply;
+- a v3 bundle selected through either of those older writers, which is
+  refused;
+- repeat apply on an `accept-and-warn` release, which warns and changes
+  nothing;
+- a fresh legacy selection on a refusing release, which is refused;
+- a direct upgrade from the first advertising release to the refusing
+  release with BIRD selected, which fails preflight;
+- the same upgrade combined with a replacement by the new BIRD, which is
+  admitted;
+- from that combined upgrade, a failed trial and a manual rollback to the
+  generation holding the legacy BIRD, offline, followed by a reboot, a check
+  of route advertisement and Kubernetes API reachability made independently
+  of Katl's status, and a roll forward.
+
+## Advertising the ABI
+
+A release's target facts may list `katl-extension-1` only when that release
+contains all of:
+
+- the v3 reader with its rejection rules, the image reader and inspection;
+- the decision at install, at apply including an apply that fetches nothing,
+  and at both host upgrade paths;
+- the observation after the merge, gating consumers and status;
+- each path class it lists, with its validator where it has one;
+- the legacy acceptance rule and its warnings, and completion of retained
+  selections without a record;
+- the frozen glibc baseline manifest, measured from that release;
+- admission on the workstation and enforcement of the admission record on
+  the node, with a required policy refusing an unadmitted selection through
+  compiled install and through host upgrade on the release candidate;
+- no in-tree producer of a legacy userspace extension: the BIRD definition
+  and its publication workflow are removed.
+
+Until a release advertises the ABI, every v3 bundle is rejected on it because
+its `abi` requirement is unsatisfied. Decoding a v3 manifest is not provision
+of the ABI.
+
+## Amendments
+
+### ADR-012
+
+- The `SystemExtensionBundle` family gains `katl.system-extension.v3`, with
+  the strict decoding and typed requirements above. The mechanical v1
+  manifest becomes the legacy contract and keeps its own rules.
+- Sysext and confext contents are constrained to path classes for v3
+  bundles, and a v3 bundle has exactly one sysext and at most one confext.
+  The general `/usr` and `/opt` allowance and ADR-012's cardinality apply
+  only to legacy bundles.
+- A path conflict between two selected extensions is rejected, for sysext
+  and for bundled confext content. ADR-012's rule that a collision between
+  bundled confexts is reported with its winner applies only between legacy
+  bundles. An operator file that replaces a bundled confext path is still
+  allowed and shown.
+- The protection of `/etc/extension-release.d` excepts a confext's own
+  release record.
+- Signature and provenance verification is defined by
+  [Admission](#admission). It remains optional policy.
+- Resolution of an explicit bundle reference and its admission happen on the
+  workstation, as ADR-012 first specified.
+- The Katl-provided extension producer under `extensions/<name>/`, already
+  superseded by ADR-015, ends with the removal of the in-tree BIRD
+  definition.
+
+### ADR-015
+
+- The build tool, recipe schema and reusable workflow live in
+  `katl-dev/katl`. No `katl-dev/katlext` repository is created.
+  `katl-dev/extensions` and a template repository remain.
+- BIRD does not move to `katl-dev/extensions` as the first consumer. The
+  in-tree definition is removed, and a BIRD extension for the new ABI is a
+  separate recipe. The first Katl-published external extension is gVisor.
+- `katlc` no longer resolves an explicit bundle tag during operation
+  preparation. The workstation resolves and admits it; the node fetches by
+  digest, inspects, and makes the compatibility decision. Release-relative
+  resolution on the node is unchanged. A host upgrade reuses the recorded
+  pin of an explicit selection and never advances its tag.
+- A normal host upgrade preserves an explicit bundle only when the
+  compatibility decision admits it against the target's facts, evaluated
+  from the persisted requirements, and the target's legacy rule allows it.
+
+## Alternatives considered
+
+### Change the native token to introduce the ABI
+
+A new `SYSEXT_LEVEL` would let systemd refuse a legacy image. It would also
+need a bridge release whose agent permits the transition, a Kubernetes
+payload rebuilt on the new token for every supported version and swapped in
+the same reboot, a rollback contract across the change, and an atomic
+replacement of any legacy extension. systemd's match is weak evidence in any
+case, because it skips a mismatched image silently. Katl's admission and its
+observation after the merge are authoritative with or without a new token.
+
+### Bind extensions to `VERSION_ID`
+
+This suits artifacts rebuilt for every release, which is how kernel-bound
+extensions behave. A user's repository would have to rebuild on every KatlOS
+release.
+
+### Allow host libraries, or only static binaries
+
+Linking host libraries makes the ABI as wide as the base distribution and
+binds an extension to one release's package set. Requiring static binaries
+excludes software that uses name-service lookups or plugins.
+
+### Typed integration fields rendered by the builder
+
+Typed recipe fields for containerd handlers, sysctl settings, module loading
+and D-Bus names would add owners beside the existing ones without
+guaranteeing their effect: a sysctl key has two spellings and file precedence
+decides its value, and the boot owner does not act on a bundled fragment.
+Native files with a scoped validator keep one owner and derive the claim
+from the bytes that have the effect.
+
+### Verify signatures on the node
+
+The workstation already sets the node's configuration, including the trust
+policy. A node-side verifier would defend against the party that can turn
+the policy off, and would add a trust root and its rotation to the runtime.
+
+### Require provenance by default
+
+Every locally built bundle would need an exception, which makes verification
+routine operator ceremony.
+
+### A separate build-tool repository
+
+The tool must use the bundle producer, the validator and the compatibility
+decision. A second Go module cannot import them and would implement them
+again.
+
+### One image name for both classes
+
+The sysext and confext are merged from different directories, so systemd
+would accept the same name for both. The bundle envelope requires unique
+file names and a generation identifies a payload by repository and file
+name. A distinct confext name keeps both rules and needs no change to the
+envelope, the handoff or activation.
+
+## Consequences
+
+Extension authors get a stated contract and a builder that enforces it.
+Operators see an incompatibility in a plan, before a node changes, on every
+path including a host upgrade that fetches nothing.
+
+The first ABI version is narrow. Software that needs D-Bus policy, udev
+rules, firmware or bundled sysctl settings cannot be built for it until the
+corresponding path class is provided.
+
+Bundled libraries are not updated by a KatlOS upgrade. Extension publishers
+own those rebuilds, and persistent state is not rolled back with an
+extension's version.
+
+Clusters that select the in-tree BIRD extension must replace it before
+upgrading to a refusing release. Clusters that route the Kubernetes API VIP
+through it depend on a replacement being available, which is why that release
+waits for one.
+
+An unattended host upgrade can stop before staging when a selection needs
+admission. That is deliberate: the node cannot admit, and silently keeping or
+advancing a selection would bypass the policy.
+
+Target facts and their inventories, the persisted records, the v3 reader's
+rejection rules, the admission record and the observation after the merge
+become correctness-critical interfaces. `katlctl` takes a Sigstore
+verification dependency; the node agent does not.
+
+## Follow-up
+
+- Run the image reader's conformance fixtures on macOS, and set the numeric
+  inspection limits, with the image reader's delivery.
+- Measure, review and freeze the glibc baseline manifest from the first
+  release that will advertise the ABI.
+- Decide the guest runner after a time-boxed experiment on booting a KatlOS
+  guest from a hosted runner and a workstation without external networking.
+- Decide under ADR-013 whether an extension may deliver firmware, once probe
+  timing against the merge has been measured.
+- Track applying a bundle from a private registry as separate work. Public
+  registries are the supported path for the first release.
