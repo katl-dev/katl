@@ -86,10 +86,10 @@ func writeCurrentBoot(root string, boot currentBoot) error {
 }
 
 // observedBoot applies the booted-generation rules to the published selection
-// for a boot with no trial authority. It changes only the booted fields, the
-// active generation and bootedOneShot; firstActivation marks the first
-// activation of this boot, which replaces the active generation a previous
-// boot left. Later runs preserve this boot's live promotion.
+// for a boot with no trial authority. First activation replaces the active
+// generation a previous boot left and retires a spent manual target for a
+// different generation. Later runs preserve this boot's live promotion and
+// any manual selection queued on this boot.
 func observedBoot(selection BootSelectionRecord, spec GenerationSpec, generationID, commandLine string, knownGood, firstActivation bool) (BootSelectionRecord, error) {
 	if err := validatePendingBootTarget(selection, generationID); err != nil {
 		return BootSelectionRecord{}, err
@@ -101,8 +101,19 @@ func observedBoot(selection BootSelectionRecord, spec GenerationSpec, generation
 	if firstActivation {
 		observed.ActiveGenerationID = generationID
 		observed.BootedOneShot = false
+		// systemd-boot consumes the EFI one-shot before choosing an entry.
+		// Keep a matching target for health confirmation of this boot.
+		if !observed.PendingHealthValidation && observed.TargetBootGenerationID != "" && observed.TargetBootGenerationID != generationID {
+			observed = observed.withoutManualTarget()
+		}
 	}
 	return observed, nil
+}
+
+func (selection BootSelectionRecord) withoutManualTarget() BootSelectionRecord {
+	selection.TargetBootGenerationID, selection.TargetBootEntry = "", ""
+	selection.OneShot = false
+	return selection
 }
 
 // LivePromotionRequest promotes a candidate whose complete runtime payload was

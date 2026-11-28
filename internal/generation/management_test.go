@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/katl-dev/katl/internal/efiboot"
 )
 
 func TestSelectionBoots(t *testing.T) {
@@ -414,43 +416,57 @@ func TestReplaceStagedSlot(t *testing.T) {
 	}
 }
 
-func TestFailedBootConsumesManualSelection(t *testing.T) {
-	for _, oneShot := range []bool{true, false} {
-		t.Run(map[bool]string{true: "one-shot", false: "persistent"}[oneShot], func(t *testing.T) {
+func TestFailTrialWithoutTrialWritesNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		oneShot     bool
+		armed       bool
+		wantDefault string
+		wantNext    string
+	}{
+		{name: "persistent consumed", wantDefault: "old", wantNext: "old"},
+		{name: "persistent armed", armed: true, wantDefault: "old", wantNext: "old"},
+		{name: "one-shot consumed", oneShot: true, wantDefault: "current", wantNext: "current"},
+		{name: "one-shot armed", oneShot: true, armed: true, wantDefault: "current", wantNext: "old"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			root, now := managementFixture(t)
 			managedFixture(t, root, "old", "root-a", "1", now.Add(-time.Hour))
 			m, efi := moverOn(t, root, "current")
-			if err := m.Select(t.Context(), SelectRequest{GenerationID: "old", OneShot: oneShot}); err != nil {
+			if err := m.Select(t.Context(), SelectRequest{GenerationID: "old", OneShot: tc.oneShot}); err != nil {
 				t.Fatal(err)
-			}
-			wantDefault := "old"
-			if oneShot {
-				wantDefault = "current"
 			}
 			running := restart(t, root, efi)
 			if running != "old" {
 				t.Fatalf("firmware boots %q, want the selected generation", running)
 			}
-			efi.written = false
+			m = newMover(root, efi, "boot-2", running)
+			if _, _, err := m.Activate(running); err != nil {
+				t.Fatal(err)
+			}
+			if tc.armed {
+				// Firmware has an entry for another boot of the running generation.
+				efi.entries.OneShot = "katl-old.conf"
+			}
+			kept := keepsBootState(t, root, efi)
+			reads := 0
+			m.readEFI = func(root string) (efiboot.Entries, error) {
+				reads++
+				return efi.read(root)
+			}
 
-			result, err := newMover(root, efi, "boot-2", running).FailTrial("health failed")
+			result, err := m.FailTrial("health failed")
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			if !result.ReportOnly || result.Failed || result.RebootRequested || result.RecoveryRequired || result.DefaultGeneration != wantDefault {
-				t.Fatalf("boot health = %#v, want known-good and default %s without reboot", result, wantDefault)
+			if !result.ReportOnly || !result.KnownGood || result.Failed || result.RebootRequested || result.RecoveryRequired ||
+				result.GenerationID != running || result.DefaultGeneration != tc.wantDefault || result.NextBootGeneration != tc.wantNext {
+				t.Fatalf("boot health = %#v, want a known-good report with default %s and next boot %s", result, tc.wantDefault, tc.wantNext)
 			}
-			if status := statusOf(t, root, "old"); !IsKnownGood(status) {
-				t.Fatalf("selected generation lost its known-good status: %#v", status)
-			}
-			selection := selectionOf(t, root)
-			if selection.DefaultGenerationID != wantDefault || selection.DefaultBootEntry != "loader/entries/"+efi.entries.Default ||
-				selection.TargetBootGenerationID != "" || selection.TargetBootEntry != "" || selection.OneShot {
-				t.Fatalf("boot selection = %+v, want default %s and no target", selection, wantDefault)
-			}
-			if efi.written {
-				t.Fatal("a report-only failure wrote firmware variables")
+			kept()
+			if reads != 1 {
+				t.Fatalf("EFI reads = %d, want one observation for the next-boot report", reads)
 			}
 		})
 	}

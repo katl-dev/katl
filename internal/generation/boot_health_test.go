@@ -630,8 +630,8 @@ func TestFailTrialReportsOnFirstBoot(t *testing.T) {
 	kept()
 }
 
-func TestFailTrialConsumesManualSelection(t *testing.T) {
-	for _, next := range []string{"reboot", "health retry"} {
+func TestConsumedSelectionRetiredByOwner(t *testing.T) {
+	for _, next := range []string{"next activation", "confirmation"} {
 		t.Run(next, func(t *testing.T) {
 			root := t.TempDir()
 			now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
@@ -656,47 +656,40 @@ func TestFailTrialConsumesManualSelection(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			result, err := m.FailTrial("health failed")
-			if err != nil {
-				t.Fatal(err)
+			if selection := selectionOf(t, root); selection.TargetBootGenerationID != "gen1" {
+				t.Fatalf("first activation of the selected generation retired the target: %#v", selection)
 			}
 
-			if !result.ReportOnly || result.RebootRequested || result.NextBootGeneration != "gen2" {
-				t.Fatalf("failed one-shot = %#v, want a report with next boot gen2", result)
-			}
-			selection := selectionOf(t, root)
-			if selection.OneShot || selection.TargetBootGenerationID != "" || selection.TargetBootEntry != "" || selection.DefaultGenerationID != "gen2" {
-				t.Fatalf("consumed selection remains: %#v", selection)
-			}
-			if status := statusOf(t, root, "gen1"); !IsKnownGood(status) {
-				t.Fatalf("one-shot generation lost known-good status: %#v", status)
-			}
-
-			if next == "reboot" {
-				restart(t, root, efi)
-				if _, _, err := newMover(root, efi, "boot-3", "gen2").Activate("gen2"); err != nil {
+			efi.written = false
+			if next == "next activation" {
+				running = restart(t, root, efi)
+				if running != "gen2" {
+					t.Fatalf("firmware boots %q after the one-shot, want gen2", running)
+				}
+				if _, _, err := newMover(root, efi, "boot-3", running).Activate(running); err != nil {
 					t.Fatalf("activate default after one-shot: %v", err)
 				}
-				selection = selectionOf(t, root)
-				if selection.BootedGenerationID != "gen2" || selection.ActiveGenerationID != "gen2" {
-					t.Fatalf("default boot did not become active: %#v", selection)
+				selection := selectionOf(t, root)
+				if selection.BootedGenerationID != "gen2" || selection.ActiveGenerationID != "gen2" || selection.OneShot {
+					t.Fatalf("default boot did not become active after the one-shot: %#v", selection)
 				}
-				return
+			} else {
+				// Health retries keep the one-shot boot temporary.
+				for range 2 {
+					result, err := m.ConfirmBoot("health passed")
+					if err != nil || result.Promoted || result.DefaultGeneration != "gen2" {
+						t.Fatalf("health confirmation = %#v, %v, want gen1 to stay temporary", result, err)
+					}
+				}
 			}
 
-			// Health retries keep the one-shot boot temporary.
-			efi.written = false
-			for range 2 {
-				result, err := m.ConfirmBoot("retry")
-				if err != nil || result.Promoted || result.DefaultGeneration != "gen2" {
-					t.Fatalf("health retry = %#v, %v, want gen1 to stay temporary", result, err)
-				}
-				if got := selectionOf(t, root); got.DefaultGenerationID != "gen2" || got.DefaultBootEntry != "loader/entries/katl-gen2.conf" {
-					t.Fatalf("health retry changed the boot default: %#v", got)
-				}
+			selection := selectionOf(t, root)
+			if selection.TargetBootGenerationID != "" || selection.TargetBootEntry != "" ||
+				selection.DefaultGenerationID != "gen2" || selection.DefaultBootEntry != "loader/entries/katl-gen2.conf" {
+				t.Fatalf("selection after %s = %#v, want gen2 as default and no target", next, selection)
 			}
 			if efi.written {
-				t.Fatal("health retry wrote firmware variables")
+				t.Fatalf("%s wrote firmware variables", next)
 			}
 		})
 	}

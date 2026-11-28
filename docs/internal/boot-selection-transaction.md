@@ -273,12 +273,13 @@ generation. `katl-boot-health.service`, or `katl-boot-recovery.service` when
 health fails, reconciles unrestricted before its own decision, so the move
 completes in the same boot. Until then every move and managed reboot refuses
 with the reconcile error. When no intent remains, activation also observes the
-boot with the same rules the reader-only runtime applies, publishing only the
-booted fields, the active generation, and the booted one-shot. Observation
-publishes through the same owner, in the same write form, and runs even when
-reconciliation failed. With an intent
-present it writes nothing to `selection.json`, and the move that resolves the
-intent publishes the booted fields instead.
+boot, publishing the booted fields, the active generation, and the booted
+one-shot. The first activation of a boot into a different generation retires
+a recorded manual target because systemd-boot consumes the EFI one-shot when
+it reads it. Observation publishes through the same owner, in a write form
+the reader-only runtime accepts, and runs even when reconciliation failed.
+With an intent present it writes nothing to `selection.json`, and the move
+that resolves the intent publishes the booted fields instead.
 
 Only `FailTrial` may cross the reboot spend. Reconciliation from every other
 entry point stops before the spend when it meets an unspent, eligible,
@@ -344,14 +345,16 @@ Promotion publishes the candidate as the default without granting a reboot.
 
 A health failure or deadline on a boot bound to the authority ends a confirmed
 trial of candidate `C`. `FailTrial` is the owner's only entry point for this
-failure. On a boot with no bound trial it returns a report-only result and
-writes nothing, except that a consumed manual selection is cleared by a move
-with no status changes. It derives the operation ID by prefixing the authority's trial ID
-with `fail-`, so repeat triggers can finish the same move without spending
-another reboot. When reconciliation finds a published authority on a later
-boot of a different recorded generation `R`, it resolves the trial as
-unconfirmed under the operation ID `unconfirmed-<trialID>`. It records the
-reboot as spent without requesting one.
+failure. After reconciliation, a boot with no bound trial returns a report-only
+result. For the report, one EFI read distinguishes a spent manual selection
+from one queued for another boot of the running generation. Successful boot
+confirmation or activation on a later boot retires a spent manual target.
+For a bound trial, `FailTrial` derives the operation ID by prefixing the
+authority's trial ID with `fail-`, so repeat triggers can finish the same move
+without spending another reboot. When reconciliation finds a published
+authority on a later boot of a different recorded generation `R`, it resolves
+the trial as unconfirmed under the operation ID `unconfirmed-<trialID>`. It
+records the reboot as spent without requesting one.
 
 Both paths check each distinct fallback candidate at most once in this order:
 

@@ -416,22 +416,26 @@ boot health fails. Every other failed boot reports health and changes nothing:
 the generation status, the persistent default, the next boot, the EFI
 variables, and the boot ID stay as they were, and no automatic reboot follows.
 This includes a known-good generation booted from the boot menu or by manual
-selection, a reboot of the default, and the boot of a manual selection that
-fails. Katl clears a matching, consumed manual selection, whether one-shot or
-persistent. A selection queued for a future boot remains in effect.
+selection and a reboot of the default. A manual selection queues an EFI
+one-shot in both modes. The failure report accounts for whether firmware has
+consumed it. Successful boot confirmation clears the matching target record,
+and the first activation of a boot into a different generation retires a
+spent manual target. A selection queued for a future boot remains in effect.
 
 `katl-boot-recovery.service` reports the running generation, the persistent
 default and the generation selected for the next boot, and the next action. It
 exits unsuccessfully so systemd leaves the node running. `katl-boot-deadman.timer`
 is not running on such a boot. When management is reachable, use
 `katlctl node status <node>` to see the failed boot and
-`katlctl node generations list <node>` to check the next boot. On the node, use
-`systemctl --failed` to investigate. If remote management is unreachable,
-use the console or out-of-band access. Fix the cause, for example by applying
+`katlctl node generations list <node>` to inspect the recorded selection. On
+the node, use `systemctl --failed` to investigate. If remote management is
+unreachable, use the console or out-of-band access. Fix the cause, for example by applying
 corrected configuration with `katlctl cluster apply --config cluster.yaml --node <node>`,
-then run `katlctl node reboot <node>`. Use `systemctl reboot` from the console
-if management is still unreachable. A repair that stages a new generation
-selects it for the next boot.
+then run `katlctl node reboot <node>`. If the recovery report and the generation
+list name different next boots, use `katlctl node generations select <generation> <node>`
+to select the generation you want before rebooting. Use `systemctl reboot`
+from the console if management is still unreachable. A repair that stages a
+new generation selects it for the next boot.
 
 ## Failed-trial recovery
 

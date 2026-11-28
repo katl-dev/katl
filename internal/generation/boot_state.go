@@ -69,13 +69,12 @@ type legacyBootState struct {
 	selection         BootSelectionRecord
 	generations       map[string]bootGenerationState
 	trialGenerationID string
-	// An EFI read error is indeterminate. Legacy activation uses the kernel's
-	// identity and keeps working even when it cannot observe EFI.
-	efi    efiboot.Entries
-	efiErr error
+	efi               efiboot.Entries
+	efiErr            error
 }
 
-// readLegacyBootState imports the selected generations and raw EFI variables.
+// readLegacyBootState imports the selected generations and observes EFI only
+// when a legacy trial needs an authority.
 // The caller holds the boot-state lock across the entire observation.
 func readLegacyBootState(root, runningID string, readEFI func(string) (efiboot.Entries, error)) (*legacyBootState, error) {
 	selection, err := ReadBootSelection(root)
@@ -107,7 +106,9 @@ func readLegacyBootState(root, runningID string, readEFI func(string) (efiboot.E
 	state.trialGenerationID = legacyTrialID(selection, func(id string) string {
 		return state.generations[id].spec.PreviousGenerationID
 	})
-	state.efi, state.efiErr = readEFI(root)
+	if state.trialGenerationID != "" {
+		state.efi, state.efiErr = readEFI(root)
+	}
 	return state, nil
 }
 
