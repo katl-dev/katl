@@ -14,13 +14,15 @@ import (
 	digest "github.com/opencontainers/go-digest"
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras-go/v2/registry/remote"
 )
 
 func TestFetchRejectsBundleLimitsBeforeRequestingLayers(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		oversize     func(*ocispec.Manifest)
-		wantError    string
+		limit        string
+		declared     func(int) string
 		wantRequests []string
 	}{
 		{
@@ -28,7 +30,8 @@ func TestFetchRejectsBundleLimitsBeforeRequestingLayers(t *testing.T) {
 			oversize: func(manifest *ocispec.Manifest) {
 				manifest.Annotations = map[string]string{"padding": strings.Repeat("a", maxManifestBytes)}
 			},
-			wantError:    "OCI manifest size",
+			limit:        "manifest size in bytes",
+			declared:     func(manifestSize int) string { return fmt.Sprint(manifestSize) },
 			wantRequests: []string{"HEAD tag"},
 		},
 		{
@@ -36,7 +39,8 @@ func TestFetchRejectsBundleLimitsBeforeRequestingLayers(t *testing.T) {
 			oversize: func(manifest *ocispec.Manifest) {
 				manifest.Config.Size = maxConfigBytes + 1
 			},
-			wantError:    "OCI config size",
+			limit:        "configuration size in bytes",
+			declared:     func(int) string { return "262145" },
 			wantRequests: []string{"HEAD tag", "GET manifest"},
 		},
 		{
@@ -44,7 +48,8 @@ func TestFetchRejectsBundleLimitsBeforeRequestingLayers(t *testing.T) {
 			oversize: func(manifest *ocispec.Manifest) {
 				manifest.Layers = slices.Repeat(manifest.Layers, maxLayers+1)
 			},
-			wantError:    "layers, limit",
+			limit:        "layer count",
+			declared:     func(int) string { return "17" },
 			wantRequests: []string{"HEAD tag", "GET manifest"},
 		},
 		{
@@ -55,7 +60,10 @@ func TestFetchRejectsBundleLimitsBeforeRequestingLayers(t *testing.T) {
 				manifest.Layers[1].Size = 600 << 20
 				manifest.Layers[1].Digest = digest.FromString("second layer")
 			},
-			wantError:    "OCI bundle size exceeds",
+			limit: "aggregate size in bytes",
+			declared: func(manifestSize int) string {
+				return fmt.Sprint(1200<<20 + len(fetchRegistryConfig) + manifestSize)
+			},
 			wantRequests: []string{"HEAD tag", "GET manifest"},
 		},
 		{
@@ -66,7 +74,10 @@ func TestFetchRejectsBundleLimitsBeforeRequestingLayers(t *testing.T) {
 				layer.Digest = digest.FromString("second layer")
 				manifest.Layers = append(manifest.Layers, layer)
 			},
-			wantError:    "OCI bundle size exceeds",
+			limit: "aggregate size in bytes",
+			declared: func(manifestSize int) string {
+				return fmt.Sprint(uint64(math.MaxInt64) + uint64(manifestSize+len(fetchRegistryConfig)+len("payload")))
+			},
 			wantRequests: []string{"HEAD tag", "GET manifest"},
 		},
 	} {
@@ -75,11 +86,96 @@ func TestFetchRejectsBundleLimitsBeforeRequestingLayers(t *testing.T) {
 			test.oversize(&registry.manifest)
 
 			_, err := registry.fetch(t)
-			if err == nil || !strings.Contains(err.Error(), test.wantError) {
-				t.Fatalf("Fetch() error = %v, want %q", err, test.wantError)
+			if err == nil {
+				t.Fatal("Fetch() accepted an oversized bundle")
+			}
+			limits := map[string]int{
+				"manifest size in bytes": 64 << 10, "configuration size in bytes": 256 << 10,
+				"layer count": 16, "aggregate size in bytes": 1 << 30,
+			}
+			want := []string{fetchRegistryRef, "exceeds what Katl accepts", "Rebuild it smaller or split it", fmt.Sprintf("%s: declared %s, limit %d", test.limit, test.declared(len(registry.manifestBytes(t))), limits[test.limit])}
+			for _, part := range want {
+				if !strings.Contains(err.Error(), part) {
+					t.Errorf("Fetch() error = %v, want %q", err, part)
+				}
 			}
 			if !slices.Equal(registry.requests, test.wantRequests) {
 				t.Errorf("requests = %v, want %v", registry.requests, test.wantRequests)
+			}
+		})
+	}
+}
+
+func TestFetchManifestAcceptsBundleLimits(t *testing.T) {
+	const shippedPayload = 614 << 20
+	for _, test := range []struct {
+		name  string
+		setup func(*testing.T, *fetchRegistry)
+	}{
+		{
+			name: "64 KiB manifest",
+			setup: func(t *testing.T, registry *fetchRegistry) {
+				registry.manifest.Annotations = map[string]string{"padding": ""}
+				registry.manifest.Annotations["padding"] = strings.Repeat("a", 64<<10-len(registry.manifestBytes(t)))
+			},
+		},
+		{
+			name: "256 KiB configuration",
+			setup: func(_ *testing.T, registry *fetchRegistry) {
+				registry.config += strings.Repeat(" ", 256<<10-len(registry.config))
+				registry.manifest.Config.Size = int64(len(registry.config))
+				registry.manifest.Config.Digest = digest.FromString(registry.config)
+			},
+		},
+		{
+			name: "16 layers",
+			setup: func(_ *testing.T, registry *fetchRegistry) {
+				registry.setLayerCount(16)
+			},
+		},
+		{
+			name: "1 GiB aggregate",
+			setup: func(t *testing.T, registry *fetchRegistry) {
+				// Both sizes have ten digits, so adjusting the declared layer
+				// size leaves the encoded manifest length unchanged.
+				registry.manifest.Layers[0].Size = 1 << 30
+				registry.manifest.Layers[0].Size -= int64(len(registry.manifestBytes(t)) + len(registry.config))
+				if total := registry.manifest.Layers[0].Size + int64(len(registry.manifestBytes(t))+len(registry.config)); total != 1<<30 {
+					t.Fatalf("fixture declares %d bytes, want exactly 1 GiB", total)
+				}
+			},
+		},
+		{
+			name: "shipped four-layer NVIDIA envelope",
+			setup: func(_ *testing.T, registry *fetchRegistry) {
+				registry.setLayerCount(4)
+				for i := range registry.manifest.Layers {
+					registry.manifest.Layers[i].Size = 2 << 10
+				}
+				registry.manifest.Layers[0].Size = shippedPayload
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry := newFetchRegistry()
+			test.setup(t, &registry)
+			ref, err := ParseReference(fetchRegistryRef)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repository, err := remote.NewRepository(ref.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			repository.Client = registry.client(t)
+
+			_, err = FetchTargetManifest(t.Context(), repository, Tag(ref), ref, registry.manifest.ArtifactType, registry.manifest.Config.MediaType)
+			if err != nil {
+				t.Fatalf("FetchTargetManifest() error = %v", err)
+			}
+			want := []string{"HEAD tag", "GET manifest", "GET config"}
+			if !slices.Equal(registry.requests, want) {
+				t.Errorf("requests = %v, want %v", registry.requests, want)
 			}
 		})
 	}
@@ -151,12 +247,16 @@ func TestFetchDoesNotRetryPermanentRegistryFailure(t *testing.T) {
 
 type fetchRegistry struct {
 	manifest ocispec.Manifest
+	config   string
 	layer    string
 	failures map[string]int
 	requests []string
 }
 
-const fetchRegistryConfig = `{"name":"test"}`
+const (
+	fetchRegistryConfig = `{"name":"test"}`
+	fetchRegistryRef    = "registry.example.test/katl/test:test"
+)
 
 func newFetchRegistry() fetchRegistry {
 	return fetchRegistry{
@@ -175,20 +275,33 @@ func newFetchRegistry() fetchRegistry {
 				Size:      7,
 			}},
 		},
-		layer: "payload",
+		config: fetchRegistryConfig,
+		layer:  "payload",
 	}
 }
 
-func (registry *fetchRegistry) fetch(t *testing.T) (Fetched, error) {
+func (registry *fetchRegistry) setLayerCount(count int) {
+	registry.manifest.Layers = slices.Repeat(registry.manifest.Layers, count)
+	for i := 1; i < count; i++ {
+		registry.manifest.Layers[i].Digest = digest.FromString(fmt.Sprintf("layer %d", i))
+	}
+}
+
+func (registry *fetchRegistry) manifestBytes(t *testing.T) []byte {
 	t.Helper()
 	manifest, err := json.Marshal(registry.manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return manifest
+}
+
+func (registry *fetchRegistry) client(t *testing.T) *http.Client {
+	t.Helper()
+	manifest := registry.manifestBytes(t)
 	manifestPin := digest.FromBytes(manifest).String()
 	configPin := registry.manifest.Config.Digest.String()
 	layerPin := registry.manifest.Layers[0].Digest.String()
-	const repository = "registry.example.test/katl/test"
 	const base = "/v2/katl/test/"
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name, body := "", ""
@@ -202,7 +315,7 @@ func (registry *fetchRegistry) fetch(t *testing.T) (Fetched, error) {
 			name, body = "manifest", string(manifest)
 			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
 		case base + "blobs/" + configPin:
-			name, body = "config", fetchRegistryConfig
+			name, body = "config", registry.config
 		case base + "blobs/" + layerPin:
 			// Omit Content-Length so the reader must enforce the size in-stream.
 			name, body = "layer", registry.layer
@@ -220,10 +333,15 @@ func (registry *fetchRegistry) fetch(t *testing.T) (Fetched, error) {
 		}
 		_, _ = io.WriteString(w, body)
 	})
+	return &http.Client{Transport: registryTransport{handler}}
+}
+
+func (registry *fetchRegistry) fetch(t *testing.T) (Fetched, error) {
+	t.Helper()
 	return Fetch(t.Context(), FetchRequest{
-		Reference:       repository + ":test",
+		Reference:       fetchRegistryRef,
 		ArtifactType:    registry.manifest.ArtifactType,
 		ConfigMediaType: registry.manifest.Config.MediaType,
-		Client:          &http.Client{Transport: registryTransport{handler}},
+		Client:          registry.client(t),
 	})
 }

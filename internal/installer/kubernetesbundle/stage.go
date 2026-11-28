@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/distribution/reference"
 
@@ -141,9 +140,6 @@ func FetchAndStage(ctx context.Context, request Request) (Staged, error) {
 		return Staged{}, err
 	}
 	client := request.Client
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Minute}
-	}
 	if image, err := ParseImageReference(request.Ref); err == nil {
 		if strings.TrimRight(strings.TrimSpace(request.Source), "/") != payloadbundle.Source(image) {
 			return Staged{}, fmt.Errorf("%w: image reference repository does not match source", ErrInvalidBundle)
@@ -183,6 +179,9 @@ func FetchAndStage(ctx context.Context, request Request) (Staged, error) {
 		return fetchAndStageOCI(ctx, request, ref, repository, tag, ref.BundleDigest, "")
 	}
 
+	if client == nil {
+		client = &http.Client{Timeout: payloadbundle.MetadataReadTimeout}
+	}
 	indexURL := source + "/index.json"
 	indexBytes, err := fetch(ctx, client, indexURL)
 	if err != nil {

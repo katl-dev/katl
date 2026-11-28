@@ -25,7 +25,7 @@ func newHTTPLayout(base string, client *http.Client) (*httpLayout, error) {
 		return nil, fmt.Errorf("invalid HTTP OCI layout URL")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: bundleReadTimeout}
+		client = http.DefaultClient
 	}
 	return &httpLayout{
 		base:   location,

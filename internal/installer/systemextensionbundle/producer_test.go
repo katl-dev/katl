@@ -1,12 +1,42 @@
 package systemextensionbundle
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestPublishRejectsBundleOverSharedLayerLimit(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "katl-bird.raw")
+	if err := os.WriteFile(path, []byte("bird sysext"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	build := BuildRequest{
+		Name: "bird", ArtifactVersion: "v1", PayloadVersion: "v1", Architecture: "x86_64",
+		SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+		CreatedAt:                  time.Date(2026, 7, 25, 12, 0, 0, 0, time.UTC),
+		Payloads:                   []Input{{Path: path, Role: SysextRole}},
+	}
+	for i := range 64 {
+		name := fmt.Sprintf("metadata-%d.json", i)
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(fmt.Sprint(i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		build.Metadata = append(build.Metadata, Input{Path: path, Role: "metadata", MediaType: "application/json"})
+	}
+
+	const ref = "registry.example.test/katl/bird:test"
+	_, _, err := Publish(t.Context(), PublishRequest{Reference: ref, Build: build})
+	want := "OCI bundle " + ref + " exceeds what Katl accepts (layer count: declared 65, limit 16). Rebuild it smaller or split it into multiple bundles"
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("Publish() error = %v, want %q", err, want)
+	}
+}
 
 func TestBuildUsesCommonDescriptorsAndCanonicalIdentity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "katl-bird.raw")

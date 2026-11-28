@@ -23,16 +23,14 @@ const (
 	APIVersion = "payload.katl.dev/v1alpha1"
 	Kind       = "SystemExtensionBundle"
 
-	ArtifactKind        = "katl.system-extension.v1"
-	KernelArtifactKind  = "katl.system-extension.v2"
-	ArtifactType        = "application/vnd.katl.system-extension.bundle.v1"
-	ConfigMediaType     = "application/vnd.katl.system-extension.bundle.v1+json"
-	SysextMediaType     = "application/vnd.katl.sysext.raw.v1"
-	ConfextMediaType    = "application/vnd.katl.confext.raw.v1"
-	SysextRole          = "systemd-sysext"
-	ConfextRole         = "systemd-confext"
-	maxPayloadSize      = int64(1 << 30)
-	maxBundleLayerCount = 64
+	ArtifactKind       = "katl.system-extension.v1"
+	KernelArtifactKind = "katl.system-extension.v2"
+	ArtifactType       = "application/vnd.katl.system-extension.bundle.v1"
+	ConfigMediaType    = "application/vnd.katl.system-extension.bundle.v1+json"
+	SysextMediaType    = "application/vnd.katl.sysext.raw.v1"
+	ConfextMediaType   = "application/vnd.katl.confext.raw.v1"
+	SysextRole         = "systemd-sysext"
+	ConfextRole        = "systemd-confext"
 )
 
 var ErrInvalidBundle = errors.New("invalid system extension bundle")
@@ -185,7 +183,7 @@ func validateBundle(bundle Bundle, ociManifest ocispec.Manifest, request Resolve
 		return fmt.Errorf("%w: runtime interface %q is unsupported", ErrInvalidBundle, request.RuntimeInterface)
 	}
 	all := append(append([]Descriptor(nil), bundle.Payloads...), bundle.Metadata...)
-	if len(all) == 0 || len(all) > maxBundleLayerCount || len(ociManifest.Layers) != len(all) {
+	if len(all) == 0 || len(ociManifest.Layers) != len(all) {
 		return fmt.Errorf("%w: OCI manifest has %d layers, custom manifest declares %d", ErrInvalidBundle, len(ociManifest.Layers), len(all))
 	}
 	if err := payloadbundle.VerifyDescriptors(ociManifest, all); err != nil {
@@ -233,7 +231,7 @@ func validateDescriptor(descriptor Descriptor) error {
 	if strings.TrimSpace(descriptor.Role) == "" || strings.TrimSpace(descriptor.MediaType) == "" {
 		return fmt.Errorf("%w: descriptor role and mediaType are required", ErrInvalidBundle)
 	}
-	if !validDigest(descriptor.Digest) || descriptor.SizeBytes <= 0 || descriptor.SizeBytes > maxPayloadSize {
+	if !validDigest(descriptor.Digest) || descriptor.SizeBytes <= 0 {
 		return fmt.Errorf("%w: descriptor %q has invalid digest or size", ErrInvalidBundle, descriptor.Role)
 	}
 	name := strings.TrimSpace(descriptor.FileName)
