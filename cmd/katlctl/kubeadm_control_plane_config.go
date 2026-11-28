@@ -122,7 +122,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 	}
 	var endpoints map[string]inventory.HostPort
 	if strings.TrimSpace(opts.endpoint) != "" {
-		current, err := clusterApplyEndpoint(opts)
+		current, err := nodeEndpointFlag(opts.configPath, opts.endpoint, opts.selectedNodes)
 		if err != nil {
 			return err
 		}
@@ -583,7 +583,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	if change := opts.addressChange; change != nil {
 		// Kubeadm keeps a pinned kubelet node IP in kubelet flags written at join.
 		if pinned := strings.TrimSpace(loaded.Nodes[change.Node].Manifest.Node.Kubernetes.Address); pinned != "" {
-			return activatedClusterConfig{}, fmt.Errorf("refusing to move worker %s from %s to %s: nodes[].kubernetes.address pins its kubelet node IP to %s, and cluster apply cannot change it; restore management.address to %s, or plan 'katlctl node wipe %s --config %s --plan', reinstall it with the new addresses, and join it with 'katlctl node join %s --config %s'; no node was changed", change.Node, change.Current, change.Desired, pinned, change.Current, change.Node, opts.configPath, change.Node, opts.configPath)
+			return activatedClusterConfig{}, change.move.refuse(refusePinnedKubelet, moveContext{configPath: opts.configPath, shape: clusterShapeOf(loaded.Inventory), pinned: pinned})
 		}
 	}
 	for index := range nodes {
@@ -1014,24 +1014,28 @@ type clusterApplyAddressChange struct {
 	Desired string `json:"desired"`
 
 	desiredEndpoint inventory.HostPort
+	// move is the verified move the change stages, for the refusals that need it.
+	move move
 }
 
-// clusterApplyEndpoint validates --endpoint for one selected node and returns
-// the endpoint to check it at.
-func clusterApplyEndpoint(opts kubeadmControlPlaneConfigOptions) (inventory.HostPort, error) {
-	if strings.TrimSpace(opts.configPath) == "" {
+// nodeEndpointFlag validates an --endpoint that names where one selected node
+// answers now, and returns the endpoint to check it at. Every command that
+// accepts the flag for a node whose management.address may already name a new
+// address resolves it here.
+func nodeEndpointFlag(configPath, endpoint string, selectedNodes []string) (inventory.HostPort, error) {
+	if strings.TrimSpace(configPath) == "" {
 		return inventory.HostPort{}, fmt.Errorf("--endpoint requires --config")
 	}
-	selected := slices.Compact(slices.Sorted(slices.Values(opts.selectedNodes)))
+	selected := slices.Compact(slices.Sorted(slices.Values(selectedNodes)))
 	if len(selected) != 1 {
 		return inventory.HostPort{}, fmt.Errorf("--endpoint names one node's current address; select that node with exactly one --node NAME")
 	}
 	name := selected[0]
-	current, err := parseEndpointFlag(opts.endpoint)
+	current, err := parseEndpointFlag(endpoint)
 	if err != nil {
 		return inventory.HostPort{}, err
 	}
-	inv, err := readManagementInventory(opts.configPath)
+	inv, err := readManagementInventory(configPath)
 	if err != nil {
 		return inventory.HostPort{}, err
 	}
@@ -1040,7 +1044,7 @@ func clusterApplyEndpoint(opts kubeadmControlPlaneConfigOptions) (inventory.Host
 		return inventory.HostPort{}, fmt.Errorf("node %q is not in the config; use a node name from the complete ClusterConfig", name)
 	}
 	if inv.Nodes[index].ManagementEndpoint().IsZero() {
-		return inventory.HostPort{}, fmt.Errorf("node %s has no management.address in %s; set it to the node's new address", name, opts.configPath)
+		return inventory.HostPort{}, fmt.Errorf("node %s has no management.address in %s; set it to the node's new address", name, configPath)
 	}
 	return current, nil
 }
@@ -1050,9 +1054,22 @@ func clusterApplyEndpoint(opts kubeadmControlPlaneConfigOptions) (inventory.Host
 func clusterApplyMove(m move, opts kubeadmControlPlaneConfigOptions) (*clusterApplyAddressChange, error) {
 	switch {
 	case m.from.candidate.role == inventory.RoleControlPlane:
-		return nil, m.refuse(refuseControlPlane, opts.configPath)
+		ctx, err := clusterApplyMoveContext(opts.configPath)
+		if err != nil {
+			return nil, err
+		}
+		return nil, m.refuse(refuseControlPlane, ctx)
 	case opts.mode == generation.ApplyModeLive:
-		return nil, m.refuse(refuseLiveMove, opts.configPath)
+		return nil, m.refuse(refuseLiveMove, moveContext{})
 	}
-	return &clusterApplyAddressChange{Node: m.from.candidate.node, Current: m.from.candidate.endpoint.Host.String(), Desired: m.to.Host.String(), desiredEndpoint: m.to}, nil
+	return &clusterApplyAddressChange{Node: m.from.candidate.node, Current: m.from.candidate.endpoint.Host.String(), Desired: m.to.Host.String(), desiredEndpoint: m.to, move: m}, nil
+}
+
+// clusterApplyMoveContext reads the topology a move refusal's remedy depends on.
+func clusterApplyMoveContext(configPath string) (moveContext, error) {
+	inv, err := readManagementInventory(configPath)
+	if err != nil {
+		return moveContext{}, err
+	}
+	return moveContext{configPath: configPath, shape: clusterShapeOf(inv)}, nil
 }

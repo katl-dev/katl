@@ -2072,14 +2072,14 @@ func TestWipeNodeRefusesControlPlaneWithoutSurvivingCoordinator(t *testing.T) {
 		"--kubeconfig", "admin.conf",
 		"--client-request-id", "wipe-node-req",
 	}, &stdout, &stderr)
-	if err == nil || !strings.Contains(err.Error(), "no surviving control-plane") {
-		t.Fatalf("run() error = %v, want surviving coordinator refusal", err)
+	if err == nil || !strings.Contains(err.Error(), "last control plane") {
+		t.Fatalf("run() error = %v, want last control plane refusal", err)
 	}
 	var report wipeNodeReport
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatalf("decode report: %v\n%s", err, stdout.String())
 	}
-	if report.EtcdCleanup != "refused" || len(report.Refusals) != 1 {
+	if report.EtcdCleanup != "refused" || len(report.Refusals) != 1 || strings.Contains(err.Error(), "etcd cleanup preflight") {
 		t.Fatalf("report = %#v", report)
 	}
 	if len(kubectl.calls) != 0 {

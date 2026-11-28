@@ -412,7 +412,7 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 		"control plane answers on another host": {
 			args:     []string{"--node", "cp-1", "--endpoint", "192.0.2.99"},
 			routes:   map[string]string{"192.0.2.99:9443": "cp-1"},
-			want:     []string{"refusing to move control-plane node cp-1 from 192.0.2.99 to 192.0.2.11: cp-1 answers at 192.0.2.99", "plan 'katlctl node wipe cp-1"},
+			want:     []string{"refusing to move control-plane node cp-1 from 192.0.2.99 to 192.0.2.11: cp-1 answers at 192.0.2.99", "katlctl cluster wipe --config CONFIG --all"},
 			onlyRead: "192.0.2.99:9443",
 		},
 		"another node answers": {

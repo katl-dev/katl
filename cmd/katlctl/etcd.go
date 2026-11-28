@@ -255,7 +255,7 @@ func selectEtcdCoordinator(inv inventory.Inventory, requested, excluded string) 
 		return inventory.PlannedNode{}, fmt.Errorf("coordinator %q is not a surviving control-plane node", requested)
 	}
 	if len(candidates) == 0 {
-		return inventory.PlannedNode{}, fmt.Errorf("no surviving control-plane node can coordinate etcd maintenance")
+		return inventory.PlannedNode{}, errNoSurvivingControlPlane
 	}
 	return candidates[0], nil
 }

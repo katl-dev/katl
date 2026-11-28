@@ -1128,6 +1128,7 @@ type wipeNodeOptions struct {
 	workstationConfig string
 	contextName       string
 	kubeconfigPath    string
+	endpoint          string
 	clientRequestID   string
 	planOnly          bool
 	noWait            bool
@@ -1162,6 +1163,7 @@ func newWipeNodeCommand(ctx context.Context, stdout, stderr io.Writer, commandNa
 	cmd.Flags().StringVar(&opts.contextName, "context", "", "katlctl context name")
 	cmd.Flags().StringVar(&opts.kubeconfigPath, "kubeconfig", "", "path to operator kubeconfig")
 	cmd.Flags().StringVar(&nodeName, "node", "", "node name (alternative to NODE)")
+	cmd.Flags().StringVar(&opts.endpoint, "endpoint", "", "address where the node answers now, when cluster.yaml already moves it to a new management.address (requires --config)")
 	cmd.Flags().StringVar(&opts.clientRequestID, "client-request-id", "", "optional idempotency key for advanced retry control")
 	cmd.Flags().Lookup("client-request-id").Hidden = true
 	cmd.Flags().BoolVar(&opts.planOnly, "plan", false, "print the destructive wipe plan without accepting node-local operation")
@@ -1191,7 +1193,15 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 		return fmt.Errorf("--timeout must not exceed 25m")
 	}
 
-	refreshed, err := refreshConfiguredManagement(ctx, opts.configPath, opts.workstationConfig, opts.contextName, stderr, opts.selectedNodes.values...)
+	var endpoints map[string]inventory.HostPort
+	if strings.TrimSpace(opts.endpoint) != "" {
+		current, err := nodeEndpointFlag(opts.configPath, opts.endpoint, opts.selectedNodes.values)
+		if err != nil {
+			return err
+		}
+		endpoints = map[string]inventory.HostPort{opts.selectedNodes.values[0]: current}
+	}
+	refreshed, _, err := refreshConfiguredManagementAt(ctx, opts.configPath, opts.workstationConfig, opts.contextName, endpoints, stderr, opts.selectedNodes.values...)
 	if err != nil {
 		return err
 	}
@@ -1226,13 +1236,27 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 		if inventoryErr != nil {
 			return inventoryErr
 		}
-		if coordinator, selectErr := selectEtcdCoordinator(fullInventory, "", target.Name); selectErr == nil {
-			refreshed, err := refreshConfiguredManagement(ctx, opts.configPath, opts.workstationConfig, opts.contextName, stderr, coordinator.Name)
-			if err != nil {
-				return err
+		coordinator, selectErr := selectEtcdCoordinator(fullInventory, "", target.Name)
+		if errors.Is(selectErr, errNoSurvivingControlPlane) {
+			refusal := lastControlPlaneRefusal(target.Name, opts.configPath, clusterShapeOf(fullInventory))
+			report.EtcdCleanup = "refused"
+			report.Nodes = append(report.Nodes, wipeClusterNodeResult{Node: target.Name, Result: "refused"})
+			report.Refusals = append(report.Refusals, inventory.Redact(refusal.Error()))
+			if printErr := printWipeNodeReport(stdout, report); printErr != nil {
+				return printErr
 			}
-			ctx = refreshed
+			return refusal
 		}
+		if selectErr != nil {
+			return selectErr
+		}
+		// The target keeps the address it answers at; the coordinator's refresh
+		// would otherwise reset it to the configured management.address.
+		refreshed, _, err := refreshConfiguredManagementAt(ctx, opts.configPath, opts.workstationConfig, opts.contextName, endpoints, stderr, coordinator.Name)
+		if err != nil {
+			return err
+		}
+		ctx = refreshed
 		fullInventory, err = wipeNodeInventory(ctx, opts, nil)
 		if err != nil {
 			return err

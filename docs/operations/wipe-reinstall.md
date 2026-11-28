@@ -55,6 +55,11 @@ katlctl cluster wipe \
   --all
 ```
 
+This is also the only way to wipe the only control plane, because `katlctl node
+wipe` needs another control plane to remove its etcd member. It is the supported
+route for a single-control-plane cluster that must move to a new address; see
+[Replace a control plane at a new address](change-cluster-nodes.md#replace-a-control-plane-at-a-new-address).
+
 Planning is non-mutating. Review every target, address, role, wiped surface,
 preserved surface, and refusal.
 

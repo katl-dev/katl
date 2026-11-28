@@ -276,14 +276,19 @@ const (
 	refuseControlPlane moveRefusal = iota + 1
 	// refuseLiveMove: a move needs a reboot, which --mode live excludes.
 	refuseLiveMove
+	// refusePinnedKubelet: nodes[].kubernetes.address fixes a worker's kubelet
+	// node IP, which a move would change.
+	refusePinnedKubelet
 )
 
-func (m move) refuse(reason moveRefusal, configPath string) error {
+func (m move) refuse(reason moveRefusal, ctx moveContext) error {
 	node := m.from.candidate.node
 	from, to := m.from.candidate.endpoint.Host.String(), m.to.Host.String()
 	switch reason {
 	case refuseControlPlane:
-		return fmt.Errorf("refusing to move control-plane node %s from %s to %s: %s answers at %s, and Katl cannot change a control plane's advertise address, etcd peer URLs, serving certificate SANs, or a control-plane endpoint derived from its address; restore management.address to %s, or plan 'katlctl node wipe %s --config %s --plan', reinstall it with the new address, and join it with 'katlctl node join %s --config %s'; no node was changed", node, from, to, node, managementHost(m.from.candidate.endpoint), from, node, configPath, node, configPath)
+		return m.refuseControlPlaneMove(ctx)
+	case refusePinnedKubelet:
+		return m.refusePinnedKubeletMove(ctx)
 	case refuseLiveMove:
 		return fmt.Errorf("moving %s from %s to %s requires a reboot; omit --mode live so apply stages the change for the next boot", node, from, to)
 	default:
