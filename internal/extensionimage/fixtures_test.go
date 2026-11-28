@@ -188,6 +188,9 @@ func build(t testing.TB, mkfs string, spec fixtureSpec) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := verifyFixtureXattrs(t, image, data, spec); err != nil {
+		t.Fatalf("fixture producer: %v", err)
+	}
 	return data
 }
 
@@ -225,6 +228,193 @@ func fixtureTar(t testing.TB, tree []node) *bytes.Buffer {
 		t.Fatal(err)
 	}
 	return &buf
+}
+
+// verifyFixtureXattrs checks the bytes mkfs wrote before the fixture reaches
+// any reader test. For deliberately out-of-profile images, dump.erofs resolves
+// the fixture's paths and metadata layout while the same xattr scanner reads
+// the records, including names without a Linux namespace.
+func verifyFixtureXattrs(t testing.TB, image string, data []byte, spec fixtureSpec) error {
+	t.Helper()
+	img, err := open(data, DefaultLimits())
+	if err != nil {
+		if len(spec.args) == 0 {
+			return err
+		}
+		return verifyFeatureFixtureXattrs(t, image, data, spec)
+	}
+	entries, err := img.Entries()
+	if err != nil {
+		return err
+	}
+	want := make(map[string]string, len(spec.tree))
+	for _, n := range spec.tree {
+		if n.xattr != "" {
+			want["/"+n.path] = n.xattr
+		}
+	}
+	for _, entry := range entries {
+		if err := checkFixtureXattrs(entry.Path, want[entry.Path], entry.Xattrs); err != nil {
+			return err
+		}
+		delete(want, entry.Path)
+	}
+	for path, name := range want {
+		return fmt.Errorf("%s: missing xattr %q", path, name)
+	}
+	return nil
+}
+
+func checkFixtureXattrs(path, want string, names []string) error {
+	for _, name := range names {
+		if name != want || want == "" {
+			return fmt.Errorf("%s: undeclared xattr %q", path, name)
+		}
+		want = ""
+	}
+	if want != "" {
+		return fmt.Errorf("%s: missing xattr %q", path, want)
+	}
+	return nil
+}
+
+func TestFixtureXattrLeak(t *testing.T) {
+	data := fixture(t, "xattr")
+	// Keep the file in the specification and withdraw only its xattr.
+	spec := fixtures["xattr"]
+	spec.tree = slices.Clone(spec.tree)
+	spec.tree[len(spec.tree)-1].xattr = ""
+
+	err := verifyFixtureXattrs(t, "", data, spec)
+	if err == nil || !strings.Contains(err.Error(), `/usr/share/e0demo/tagged: undeclared xattr "user.katl.tag"`) {
+		t.Fatalf("fixture verification = %v, want undeclared xattr and its path", err)
+	}
+}
+
+func verifyFeatureFixtureXattrs(t testing.TB, image string, data []byte, spec fixtureSpec) error {
+	t.Helper()
+	if len(data) < superblockOffset+superblockSize {
+		return fmt.Errorf("image is too short for an EROFS superblock")
+	}
+	dump := workstationtest.Tool(t, "dump.erofs")
+	dumpInode := func(option string) ([]byte, error) {
+		args := []string{option}
+		if spec.blobdev {
+			args = append(args, "--device="+filepath.Join(filepath.Dir(image), "blob"))
+		}
+		return exec.CommandContext(t.Context(), dump, append(args, image)...).CombinedOutput()
+	}
+	le := binary.LittleEndian
+	sb := data[superblockOffset:]
+	block := uint64(1) << sb[12]
+	metaBase := uint64(le.Uint32(sb[40:44])) * block
+	sharedBase := uint64(le.Uint32(sb[44:48])) * block
+	raw := &Image{r: bytes.NewReader(data), fsBytes: uint64(len(data))}
+	budget := xattrBudget{max: DefaultLimits().MaxXattrBytes}
+	var metabox []byte
+	var digest string
+	for _, arg := range spec.args {
+		if value, ok := strings.CutPrefix(arg, "--xattr-inode-digest="); ok {
+			digest = value
+		}
+	}
+
+	for _, n := range append([]node{dir("")}, spec.tree...) {
+		path := "/" + n.path
+		output, err := dumpInode("--path=" + path)
+		if err != nil {
+			return fmt.Errorf("%s: read fixture inode: %w\n%s", path, err, output)
+		}
+		var nid, inodeSize, xattrSize uint64
+		for line := range strings.Lines(string(output)) {
+			switch {
+			case strings.HasPrefix(line, "NID:"):
+				_, err = fmt.Sscanf(line, "NID: %d", &nid)
+			case strings.HasPrefix(line, "Inode size:"):
+				_, err = fmt.Sscanf(line, "Inode size: %d   Xattr size: %d", &inodeSize, &xattrSize)
+			}
+			if err != nil {
+				return fmt.Errorf("%s: read fixture inode: %w", path, err)
+			}
+		}
+		if inodeSize == 0 {
+			return fmt.Errorf("%s: missing fixture inode metadata in %q", path, output)
+		}
+		want := n.xattr
+		if digest != "" && n.mode.IsRegular() {
+			want = digest
+		}
+		if xattrSize == 0 {
+			if err := checkFixtureXattrs(path, want, nil); err != nil {
+				return err
+			}
+			continue
+		}
+
+		metadata, base := data, metaBase
+		const metaboxNIDFlag = 1 << 63
+		if nid&metaboxNIDFlag != 0 {
+			nid &^= metaboxNIDFlag
+			if metabox == nil {
+				if len(sb) < 136 {
+					return fmt.Errorf("%s: fixture superblock is missing its metabox nid", path)
+				}
+				metaboxNID := le.Uint64(sb[128:136])
+				metabox, err = exec.CommandContext(t.Context(), dump, "--cat", fmt.Sprintf("--nid=%d", metaboxNID), image).Output()
+				if err != nil {
+					return fmt.Errorf("%s: read fixture metabox: %w", path, err)
+				}
+			}
+			metadata, base = metabox, 0
+		}
+		off := base + nid<<inodeSlotBits + inodeSize
+		if off > uint64(len(metadata)) || xattrSize > uint64(len(metadata))-off {
+			return fmt.Errorf("%s: fixture xattr body is outside its metadata", path)
+		}
+		var names []string
+		xattrImage := raw
+		if le.Uint32(sb[8:12])&0x08 != 0 { // Shared attributes also live in the metabox.
+			xattrImage = &Image{r: bytes.NewReader(metabox), fsBytes: uint64(len(metabox))}
+		}
+		err = xattrImage.scanXattrs(metadata[off:off+xattrSize], sharedBase, &budget, func(index uint8, suffix []byte) error {
+			name, err := featureFixtureXattrName(data, index, suffix)
+			if err != nil {
+				return err
+			}
+			names = append(names, name)
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if err := checkFixtureXattrs(path, want, names); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func featureFixtureXattrName(data []byte, index uint8, suffix []byte) (string, error) {
+	infix := ""
+	if index&0x80 != 0 {
+		// Both feature fixtures ask mkfs for exactly one plain long prefix.
+		sb := data[superblockOffset:]
+		off := uint64(binary.LittleEndian.Uint32(sb[92:96])) * 4
+		if index != 0x80 || sb[91] != 1 || off+3 > uint64(len(data)) {
+			return "", fmt.Errorf("unexpected fixture xattr prefix index %d", index)
+		}
+		size := uint64(binary.LittleEndian.Uint16(data[off:]))
+		if size == 0 || off+2+size > uint64(len(data)) {
+			return "", fmt.Errorf("invalid fixture xattr prefix size %d", size)
+		}
+		index = data[off+2]
+		infix = string(data[off+3 : off+2+size])
+	}
+	prefix, ok := xattrPrefixes[index]
+	if !ok && index != 0 {
+		return "", fmt.Errorf("unknown fixture xattr index %d for %q", index, suffix)
+	}
+	return prefix + infix + string(suffix), nil
 }
 
 // TestExportFixtures writes the producer fixtures for hosts without

@@ -258,28 +258,35 @@ Some encodings carry no superblock flag, so an inspector also requires:
   and the kernel see different trees;
 - each directory to be reached once. A second path to a directory is
   corrupt, which also excludes cycles;
-- extended-attribute names to use a standard prefix;
+- extended-attribute names to use `user.`, `trusted.` or `security.`, or be
+  `system.posix_acl_access` or `system.posix_acl_default`;
 - a symbolic link's target to be 1 to 4095 bytes with no NUL.
 
-Image size, inode count, expanded size and directory depth are bounded.
+Image size, inode count, expanded size and directory depth are bounded. One
+inventory-wide budget covers bytes read for extended attributes and the names
+retained for the inventory.
 
-The builder produces the profile with
+The extension builder ([#1158](https://github.com/katl-dev/katl/issues/1158))
+and the conformance fixtures build images from a normalised entry stream
+with explicit ownership, modes and extended attributes. They pass the stream
+through standard input so mkfs cannot import metadata from a live host
+directory. Given the same stream, epoch and mkfs version, builds produce
+byte-identical images across hosts.
 
 ```sh
 SOURCE_DATE_EPOCH=$EPOCH mkfs.erofs --quiet -b4096 -T"$EPOCH" --all-time \
-  -Uclear --all-root IMAGE SOURCE_DIR
+  -Uclear --all-root --tar=f IMAGE < ENTRIES.tar
 ```
 
-from a source tree without host extended attributes, and with no other
-feature option. The block size is stated because the tool otherwise uses the
-build host's page size.
+The explicit block size avoids using the build host's page size. The fixed
+epoch applies to every inode, the UUID is cleared and ownership is root. Tar
+full mode writes file data and the declared extended attributes. The producer
+keeps the default xattr tolerance and uses no additional feature options.
 
-The profile was confirmed with one set of producer fixtures: unprivileged
-inspection on Linux, and the native sysext and confext merge on the standard
-(7.3) and LTS (6.18) kernels of KatlOS 2026.11.8 with systemd 262. One
-conformance check is open: the same fixtures have been compiled for macOS
-but not run there. It is owned by the image reader's delivery, whose
-acceptance requires it:
+Conformance testing covered unprivileged Linux inspection and native sysext
+and confext merges on the standard (7.3) and LTS (6.18) kernels of KatlOS
+2026.11.8 with systemd 262. The image reader's delivery still requires both
+macOS runs below.
 
 ```sh
 nix shell nixpkgs#go nixpkgs#erofs-utils -c go test -count=1 ./internal/extensionimage

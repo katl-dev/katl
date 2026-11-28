@@ -3,12 +3,33 @@ package sysextimage
 import (
 	"bytes"
 	"encoding/binary"
-	"github.com/katl-dev/katl/internal/workstationtest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
+
+type countReads struct{ reads int }
+
+func (r *countReads) ReadAt([]byte, int64) (int, error) {
+	r.reads++
+	return 0, nil
+}
+
+func TestNegativeImageSize(t *testing.T) {
+	r := new(countReads)
+	if _, err := HasPartitionTable(r, -1); err == nil || !strings.Contains(err.Error(), "negative image size") {
+		t.Errorf("HasPartitionTable() = %v, want a negative image size error", err)
+	}
+	if _, err := RootPartition(r, -1); err == nil || !strings.Contains(err.Error(), "negative image size") {
+		t.Errorf("RootPartition() = %v, want a negative image size error", err)
+	}
+	if r.reads != 0 {
+		t.Fatalf("negative size caused %d reads, want zero", r.reads)
+	}
+}
 
 func TestCheckExtractor(t *testing.T) {
 	for _, tc := range []struct {

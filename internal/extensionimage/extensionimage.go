@@ -136,6 +136,9 @@ type Limits struct {
 	MaxExpandedBytes uint64
 	// MaxDepth bounds directory depth, with the root at zero.
 	MaxDepth int
+	// MaxXattrBytes bounds the combined bytes read for xattr metadata and
+	// retained for names, including a per-name charge for the slice entries.
+	MaxXattrBytes uint64
 }
 
 // DefaultLimits returns the inspection limits for one file system. Bundle
@@ -150,6 +153,7 @@ func DefaultLimits() Limits {
 		MaxInodes:        8192,
 		MaxExpandedBytes: 256 << 20,
 		MaxDepth:         32,
+		MaxXattrBytes:    8 << 20,
 	}
 }
 
@@ -371,9 +375,8 @@ func featureNames(out []string, set uint32, names map[uint32]string, class strin
 
 // readAt reads exactly len(p) bytes at off, within the file system.
 func (img *Image) readAt(p []byte, off uint64) error {
-	end := off + uint64(len(p))
-	if end < off || end > img.fsBytes {
-		return corrupt("read of %d bytes at %d is outside the %d-byte file system", len(p), off, img.fsBytes)
+	if err := img.checkRange(off, uint64(len(p))); err != nil {
+		return err
 	}
 	n, err := img.r.ReadAt(p, int64(off))
 	if n == len(p) {
@@ -383,6 +386,13 @@ func (img *Image) readAt(p []byte, off uint64) error {
 		err = io.ErrUnexpectedEOF
 	}
 	return fmt.Errorf("read at %d: %w", off, err)
+}
+
+func (img *Image) checkRange(off, size uint64) error {
+	if off > img.fsBytes || size > img.fsBytes-off {
+		return corrupt("read of %d bytes at %d is outside the %d-byte file system", size, off, img.fsBytes)
+	}
+	return nil
 }
 
 type inode struct {
@@ -406,7 +416,7 @@ func (img *Image) inodeOffset(nid uint64) (uint64, error) {
 	return img.sb.metaBlock*blockSize + nid<<inodeSlotBits, nil
 }
 
-func (img *Image) readInode(nid uint64, name string) (*inode, error) {
+func (img *Image) readInode(nid uint64, name string, xattrs *xattrBudget) (*inode, error) {
 	off, err := img.inodeOffset(nid)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
@@ -472,7 +482,7 @@ func (img *Image) readInode(nid uint64, name string) (*inode, error) {
 	xattrBytes := uint64(0)
 	if xattrCount > 0 {
 		xattrBytes = xattrHeader + 4*(xattrCount-1)
-		names, err := img.readXattrs(off+size, xattrBytes)
+		names, err := img.readXattrs(off+size, xattrBytes, xattrs)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}
@@ -566,62 +576,109 @@ var xattrPrefixes = map[uint8]string{
 	6: "security.",
 }
 
+type xattrBudget struct {
+	used, max uint64
+}
+
+func (b *xattrBudget) charge(size uint64) error {
+	total, overflow := bits.Add64(b.used, size, 0)
+	if overflow != 0 {
+		return corrupt("xattr byte count overflows uint64")
+	}
+	if total > b.max {
+		return &LimitError{Limit: "xattr bytes", Value: total, Max: b.max}
+	}
+	b.used = total
+	return nil
+}
+
 // readXattrs returns the names of the inline and shared xattrs in the
 // xattrBytes-long body at off. Values are not needed for inventory.
-func (img *Image) readXattrs(off, xattrBytes uint64) ([]string, error) {
+func (img *Image) readXattrs(off, xattrBytes uint64, budget *xattrBudget) ([]string, error) {
+	if err := img.checkRange(off, xattrBytes); err != nil {
+		return nil, fmt.Errorf("xattrs: %w", err)
+	}
+	if err := budget.charge(xattrBytes); err != nil {
+		return nil, err
+	}
 	body := make([]byte, xattrBytes)
 	if err := img.readAt(body, off); err != nil {
 		return nil, fmt.Errorf("xattrs: %w", err)
 	}
-	shared := uint64(body[4])
-	if xattrHeader+4*shared > xattrBytes {
-		return nil, corrupt("xattr body of %d bytes cannot hold %d shared ids", xattrBytes, shared)
-	}
-	le := binary.LittleEndian
+
 	var names []string
-	for i := range shared {
-		id := uint64(le.Uint32(body[xattrHeader+4*i:]))
-		entry := make([]byte, 4+maxNameLen)
-		entryOff := img.sb.xattrBlock*blockSize + id*4
-		if err := img.readAt(entry[:4], entryOff); err != nil {
-			return nil, fmt.Errorf("shared xattr %d: %w", id, err)
-		}
-		nameLen := uint64(entry[0])
-		valueLen := uint64(le.Uint16(entry[2:4]))
-		if entryOff+4+nameLen+valueLen > img.fsBytes {
-			return nil, corrupt("shared xattr %d extends outside the file system", id)
-		}
-		if err := img.readAt(entry[4:4+nameLen], entryOff+4); err != nil {
-			return nil, fmt.Errorf("shared xattr %d: %w", id, err)
-		}
-		name, err := xattrName(entry[1], entry[4:4+nameLen])
+	err := img.scanXattrs(body, img.sb.xattrBlock*blockSize, budget, func(index uint8, suffix []byte) error {
+		name, err := budget.name(index, suffix)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		names = append(names, name)
-	}
-	for pos := xattrHeader + 4*shared; pos < xattrBytes; {
-		if pos+4 > xattrBytes {
-			return nil, corrupt("truncated inline xattr entry")
-		}
-		nameLen := uint64(body[pos])
-		valueLen := uint64(le.Uint16(body[pos+2 : pos+4]))
-		end := pos + 4 + nameLen + valueLen
-		if end > xattrBytes {
-			return nil, corrupt("inline xattr entry of %d bytes overruns its body", end-pos)
-		}
-		name, err := xattrName(body[pos+1], body[pos+4:pos+4+nameLen])
-		if err != nil {
-			return nil, err
-		}
-		names = append(names, name)
-		pos = (end + 3) &^ 3
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	slices.Sort(names)
 	return names, nil
 }
 
-func xattrName(index uint8, suffix []byte) (string, error) {
+func (img *Image) scanXattrs(body []byte, sharedBase uint64, budget *xattrBudget, visit func(uint8, []byte) error) error {
+	xattrBytes := uint64(len(body))
+	if xattrBytes < xattrHeader {
+		return corrupt("truncated xattr body")
+	}
+	shared := uint64(body[4])
+	if xattrHeader+4*shared > xattrBytes {
+		return corrupt("xattr body of %d bytes cannot hold %d shared ids", xattrBytes, shared)
+	}
+	le := binary.LittleEndian
+	var entry [4 + maxNameLen]byte
+	for i := range shared {
+		id := uint64(le.Uint32(body[xattrHeader+4*i:]))
+		entryOff := sharedBase + id*4
+		if err := budget.charge(4); err != nil {
+			return err
+		}
+		if err := img.readAt(entry[:4], entryOff); err != nil {
+			return fmt.Errorf("shared xattr %d: %w", id, err)
+		}
+		nameLen := uint64(entry[0])
+		valueLen := uint64(le.Uint16(entry[2:4]))
+		if err := img.checkRange(entryOff+4, nameLen+valueLen); err != nil {
+			return fmt.Errorf("shared xattr %d: %w", id, err)
+		}
+		if err := budget.charge(nameLen); err != nil {
+			return err
+		}
+		if err := img.readAt(entry[4:4+nameLen], entryOff+4); err != nil {
+			return fmt.Errorf("shared xattr %d: %w", id, err)
+		}
+		if err := visit(entry[1], entry[4:4+nameLen]); err != nil {
+			return err
+		}
+	}
+	for pos := xattrHeader + 4*shared; pos < xattrBytes; {
+		if pos+4 > xattrBytes {
+			return corrupt("truncated inline xattr entry")
+		}
+		nameLen := uint64(body[pos])
+		valueLen := uint64(le.Uint16(body[pos+2 : pos+4]))
+		end := pos + 4 + nameLen + valueLen
+		if end > xattrBytes {
+			return corrupt("inline xattr entry of %d bytes overruns its body", end-pos)
+		}
+		if err := visit(body[pos+1], body[pos+4:pos+4+nameLen]); err != nil {
+			return err
+		}
+		pos = (end + 3) &^ 3
+	}
+	return nil
+}
+
+func (b *xattrBudget) name(index uint8, suffix []byte) (string, error) {
+	if index == 0 {
+		return "", &FeatureError{Feature: fmt.Sprintf("xattr %q without a permitted namespace prefix", suffix)}
+	}
 	if index&0x80 != 0 {
 		return "", &FeatureError{Feature: "xattr_prefixes"}
 	}
@@ -632,6 +689,11 @@ func xattrName(index uint8, suffix []byte) (string, error) {
 	acl := index == 2 || index == 3
 	if (len(suffix) == 0) != acl || bytes.IndexByte(suffix, 0) >= 0 || len(prefix)+len(suffix) > maxNameLen {
 		return "", corrupt("invalid xattr name %q", prefix+string(suffix))
+	}
+	// Charge a string slot at its size on 64-bit hosts, even for repeated
+	// references to a shared attribute, before copying and sorting names.
+	if err := b.charge(uint64(16 + len(prefix) + len(suffix))); err != nil {
+		return "", err
 	}
 	return prefix + string(suffix), nil
 }
@@ -770,10 +832,10 @@ func (img *Image) readDir(dir *inode, parent uint64, name string, inventoried ui
 				}
 				dotdot = true
 			default:
-				entries = append(entries, dirent{name: entryName, nid: nid, typ: typ})
-				if total := inventoried + uint64(len(entries)); total > img.limits.MaxInodes {
+				if total := inventoried + uint64(len(entries)) + 1; total > img.limits.MaxInodes {
 					return nil, &LimitError{Limit: "inode count", Value: total, Max: img.limits.MaxInodes}
 				}
+				entries = append(entries, dirent{name: entryName, nid: nid, typ: typ})
 			}
 		}
 	}
@@ -798,7 +860,8 @@ func (img *Image) Entries() ([]Entry, error) {
 	if img.limits.MaxInodes == 0 {
 		return nil, &LimitError{Limit: "inode count", Value: 1, Max: 0}
 	}
-	root, err := img.readInode(img.sb.rootNID, "/")
+	xattrs := xattrBudget{max: img.limits.MaxXattrBytes}
+	root, err := img.readInode(img.sb.rootNID, "/", &xattrs)
 	if err != nil {
 		return nil, err
 	}
@@ -829,7 +892,7 @@ func (img *Image) Entries() ([]Entry, error) {
 			childPath := path.Join(cur.path, child.name)
 			ino, seen := inodes[child.nid]
 			if !seen {
-				ino, err = img.readInode(child.nid, childPath)
+				ino, err = img.readInode(child.nid, childPath, &xattrs)
 				if err != nil {
 					return nil, err
 				}

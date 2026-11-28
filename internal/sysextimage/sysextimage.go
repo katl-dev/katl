@@ -98,9 +98,12 @@ func extractor(ctx context.Context) (string, error) {
 	return path, nil
 }
 
-// HasPartitionTable identifies a populated MBR or a checksummed GPT header.
-// The GPT array need not be readable to identify the table.
+// HasPartitionTable detects MBR, GPT and Apple Partition Map headers.
+// GPT and Apple Partition Map detection do not traverse the partition entries.
 func HasPartitionTable(r io.ReaderAt, imageSize int64) (bool, error) {
+	if imageSize < 0 {
+		return false, fmt.Errorf("negative image size %d", imageSize)
+	}
 	image := io.NewSectionReader(r, 0, imageSize)
 	var mbr [512]byte
 	if _, err := image.ReadAt(mbr[:], 0); err != nil {
@@ -116,13 +119,37 @@ func HasPartitionTable(r io.ReaderAt, imageSize int64) (bool, error) {
 			}
 		}
 	}
+	if found, err := hasApplePartitionMap(image, mbr[:]); found || err != nil {
+		return found, err
+	}
 	header, _, err := gptHeader(image, false)
 	return header != nil, err
+}
+
+func hasApplePartitionMap(image *io.SectionReader, firstSector []byte) (bool, error) {
+	be := binary.BigEndian
+	if be.Uint16(firstSector[:2]) != 0x4552 { // Driver Descriptor Record, "ER".
+		return false, nil
+	}
+	block := int64(be.Uint16(firstSector[2:4]))
+	if block < 512 || 2*block > image.Size() {
+		return false, nil
+	}
+	// The first map entry is at block 1. Its signature is enough to identify
+	// the format once the descriptor and block size have been checked.
+	var signature [2]byte
+	if _, err := image.ReadAt(signature[:], block); err != nil {
+		return false, fmt.Errorf("read Apple Partition Map: %w", err)
+	}
+	return signature == [2]byte{'P', 'M'} || signature == [2]byte{'T', 'S'}, nil
 }
 
 // RootPartition returns a section bounded to the one x86-64 root partition
 // in the GPT of r, an image of imageSize bytes.
 func RootPartition(r io.ReaderAt, imageSize int64) (*io.SectionReader, error) {
+	if imageSize < 0 {
+		return nil, fmt.Errorf("negative image size %d", imageSize)
+	}
 	image := io.NewSectionReader(r, 0, imageSize)
 	header, sector, err := gptHeader(image, true)
 	if err != nil {

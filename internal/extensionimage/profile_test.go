@@ -241,6 +241,7 @@ func TestXattrNameEncoding(t *testing.T) {
 		set  byte
 		want string
 	}{
+		{"no namespace prefix", index, 0, `xattr "katl.tag" without a permitted namespace prefix`},
 		{"unknown index", index, 5, "xattr name index 5"},
 		{"long prefix", index, 0x80, "xattr_prefixes"},
 		{"NUL in name", index + 3, 0, "invalid xattr name"},
@@ -254,8 +255,105 @@ func TestXattrNameEncoding(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), path+": ") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("inventory = %v, want %q at %s", err, tc.want, path)
 			}
+			if tc.at == index && tc.set == 0 {
+				var feature *FeatureError
+				if !errors.As(err, &feature) || errors.Is(err, ErrCorrupt) {
+					t.Fatalf("inventory = %v, want a profile rejection", err)
+				}
+			}
 		})
 	}
+}
+
+func TestSharedXattrBudget(t *testing.T) {
+	image := fixture(t, "xattr")
+	l := locate(t, image)
+	const dir = "/usr/share/e0demo"
+	const shared = 768 // Unused space before the EROFS superblock.
+	copy(image[shared:], "\x08\x01\x01\x00katl.tag1")
+	newBlock := uint64(len(image))
+	image = append(image, make([]byte, blockSize)...)
+	patchUint(t, image, superblockOffset+36, 4, uint64(len(image)/blockSize))
+
+	// Two distinct, empty inodes refer to the same shared xattr. Unlike hard
+	// links, both need their own names in the inventory.
+	for i, name := range []string{"hello.txt", "tagged"} {
+		off := newBlock + uint64(i)*64
+		patchUint(t, image, off+2, 2, 2) // 12-byte header plus one shared ID.
+		patchUint(t, image, off+4, 2, 0o100644)
+		patchUint(t, image, off+6, 2, 1)
+		image[off+compactSize+4] = 1
+		patchUint(t, image, off+compactSize+xattrHeader, 4, shared/4)
+		nid := (off - l.img.sb.metaBlock*blockSize) >> inodeSlotBits
+		patchUint(t, image, l.dirent(t, image, dir, name).offset, 8, nid)
+	}
+	resealSuperblock(image)
+
+	for _, tc := range []struct {
+		name        string
+		bytes       uint64
+		sharedReads int
+		wantPath    string
+	}{
+		{"body denied before read", 15, 0, dir + "/hello.txt"},
+		{"suffix denied before read", 27, 1, dir + "/hello.txt"},
+		{"shared header charged again", 76, 2, dir + "/tagged"},
+		{"retained name charged again", 113, 4, dir + "/tagged"},
+		{"exact allowance on each walk", 114, 4, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &readTrace{ReaderAt: bytes.NewReader(image)}
+			limits := DefaultLimits()
+			limits.MaxXattrBytes = tc.bytes
+			img, err := Open(r, int64(len(image)), limits)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				r.reads = nil
+				entries, err := img.Entries()
+				if tc.wantPath != "" {
+					if !isLimit("xattr bytes")(err) || !strings.HasPrefix(err.Error(), tc.wantPath+":") {
+						t.Fatalf("Entries() = %v, want xattr budget error at %s", err, tc.wantPath)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				} else {
+					var got int
+					for _, entry := range entries {
+						if strings.Join(entry.Xattrs, ",") == "user.katl.tag" {
+							got++
+						}
+					}
+					if got != 2 {
+						t.Fatalf("found %d entries with user.katl.tag, want 2", got)
+					}
+				}
+				var got int
+				for _, read := range r.reads {
+					if read.offset == shared || read.offset == shared+4 {
+						got++
+					}
+					if tc.bytes == 15 && read.offset == newBlock+compactSize {
+						t.Fatal("xattr body was read beyond the budget")
+					}
+				}
+				if got != tc.sharedReads {
+					t.Fatalf("read shared xattr %d times, want %d", got, tc.sharedReads)
+				}
+			}
+		})
+	}
+
+	t.Run("body extends past filesystem", func(t *testing.T) {
+		image := bytes.Clone(image)
+		patchUint(t, image, newBlock+2, 2, 0xffff)
+		limits := DefaultLimits()
+		limits.MaxXattrBytes = 1
+		if err := inventory(image, limits); !isCorrupt("xattrs: corrupt EROFS image: read of")(err) {
+			t.Fatalf("inventory = %v, want the xattr body range checked first", err)
+		}
+	})
 }
 
 func TestSymlinkTargetEncoding(t *testing.T) {

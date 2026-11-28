@@ -2,6 +2,7 @@ package extensionimage
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"io"
 	"io/fs"
@@ -165,6 +166,29 @@ func TestOpenRejectsLayout(t *testing.T) {
 			image := bytes.Clone(bare)
 			image[450], image[458] = 0x83, 1 // Linux data, one sector.
 			image[510], image[511] = 0x55, 0xaa
+			return image
+		}},
+		{"Apple Partition Map", func() []byte {
+			image := bytes.Clone(bare)
+			be := binary.BigEndian
+			be.PutUint16(image[0:2], 0x4552) // Driver Descriptor Record.
+			be.PutUint16(image[2:4], 512)
+			be.PutUint32(image[4:8], uint32(len(image)/512))
+			entry := image[512:1024]
+			be.PutUint16(entry[0:2], 0x504d)
+			be.PutUint32(entry[4:8], 1)   // One partition map entry.
+			be.PutUint32(entry[8:12], 1)  // The map itself starts at block 1.
+			be.PutUint32(entry[12:16], 1) // The map spans one block.
+			copy(entry[16:48], "Apple")
+			copy(entry[48:80], "Apple_partition_map")
+			be.PutUint32(entry[84:88], 1) // One block of data within the partition.
+			be.PutUint32(entry[88:92], 3) // Valid and allocated.
+
+			img, err := openFilesystem(bytes.NewReader(image), int64(len(image)), DefaultLimits())
+			if err != nil {
+				t.Fatalf("EROFS portion: %v", err)
+			}
+			checkTree(t, img, sysextTree)
 			return image
 		}},
 	} {
@@ -464,6 +488,9 @@ func FuzzInventory(f *testing.F) {
 			image = bytes.Clone(image)
 			resealSuperblock(image)
 		}
-		_ = inventory(image, Limits{MaxImageBytes: 1 << 24, MaxInodes: 1 << 12, MaxExpandedBytes: 1 << 24, MaxDepth: 32})
+		limits := DefaultLimits()
+		limits.MaxImageBytes, limits.MaxExpandedBytes = 1<<24, 1<<24
+		limits.MaxInodes = 1 << 12
+		_ = inventory(image, limits)
 	})
 }
