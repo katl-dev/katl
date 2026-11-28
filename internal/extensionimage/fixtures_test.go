@@ -1,6 +1,7 @@
 package extensionimage
 
 import (
+	"archive/tar"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -10,13 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/workstationtest"
-	"golang.org/x/sys/unix"
 )
 
 // producerArgs are the mkfs.erofs options of the extension image profile:
@@ -172,16 +171,15 @@ func fixture(t testing.TB, name string) []byte {
 func build(t testing.TB, mkfs string, spec fixtureSpec) []byte {
 	t.Helper()
 	work := t.TempDir()
-	src := filepath.Join(work, "src")
-	writeTree(t, src, spec.tree)
 
 	image := filepath.Join(work, "image.raw")
 	args := append(append([]string{}, producerArgs...), spec.args...)
 	if spec.blobdev {
 		args = append(args, "--blobdev="+filepath.Join(work, "blob"))
 	}
-	args = append(args, image, src)
+	args = append(args, "--tar=f", image)
 	cmd := exec.CommandContext(t.Context(), mkfs, args...)
+	cmd.Stdin = fixtureTar(t, spec.tree)
 	cmd.Env = append(cmd.Environ(), "SOURCE_DATE_EPOCH=0")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("mkfs.erofs %s: %v\n%s", strings.Join(args, " "), err, output)
@@ -193,59 +191,40 @@ func build(t testing.TB, mkfs string, spec fixtureSpec) []byte {
 	return data
 }
 
-// writeTree sets every mode explicitly so the image does not depend on the
-// umask, and creates entries in reverse order so that it cannot depend on
-// creation order either.
-func writeTree(t testing.TB, root string, tree []node) {
+// fixtureTar supplies only the declared metadata, avoiding host filesystem
+// attributes such as com.apple.provenance on macOS.
+func fixtureTar(t testing.TB, tree []node) *bytes.Buffer {
 	t.Helper()
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	ordered := append([]node{}, tree...)
-	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].path > ordered[j].path })
-	for _, n := range ordered {
-		p := filepath.Join(root, n.path)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	var buf bytes.Buffer
+	w := tar.NewWriter(&buf)
+	for _, n := range append([]node{dir(".")}, tree...) {
+		h := tar.Header{Name: n.path, Mode: int64(n.mode.Perm())}
 		switch {
 		case n.hardlink != "":
-			// Create hard links after their targets exist.
-			continue
+			h.Typeflag, h.Linkname = tar.TypeLink, n.hardlink
 		case n.mode.IsDir():
-			if err := os.MkdirAll(p, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			h.Typeflag = tar.TypeDir
 		case n.mode&os.ModeSymlink != 0:
-			if err := os.Symlink(n.link, p); err != nil {
-				t.Fatal(err)
-			}
+			h.Typeflag, h.Linkname = tar.TypeSymlink, n.link
 		default:
-			if err := os.WriteFile(p, []byte(n.content), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			h.Typeflag, h.Size = tar.TypeReg, int64(len(n.content))
 		}
 		if n.xattr != "" {
-			if err := unix.Setxattr(p, n.xattr, []byte("1"), 0); err != nil {
-				t.Fatalf("set xattr %s on the fixture tree: %v", n.xattr, err)
-			}
+			h.PAXRecords = map[string]string{"SCHILY.xattr." + n.xattr: "1"}
 		}
-	}
-	for _, n := range ordered {
-		if n.hardlink != "" {
-			if err := os.Link(filepath.Join(root, n.hardlink), filepath.Join(root, n.path)); err != nil {
-				t.Fatal(err)
-			}
+		if err := w.WriteHeader(&h); err != nil {
+			t.Fatal(err)
 		}
-		if n.mode&os.ModeSymlink == 0 {
-			if err := os.Chmod(filepath.Join(root, n.path), n.mode.Perm()); err != nil {
+		if h.Typeflag == tar.TypeReg {
+			if _, err := w.Write([]byte(n.content)); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	if err := os.Chmod(root, 0o755); err != nil {
+	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return &buf
 }
 
 // TestExportFixtures writes the producer fixtures for hosts without
