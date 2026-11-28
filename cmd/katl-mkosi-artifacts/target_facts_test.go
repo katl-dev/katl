@@ -65,6 +65,16 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 		{name: "group drift", flavour: "standard", change: func(t *testing.T, root string) {
 			write(t, root, "etc/group", "root:x:0:\n")
 		}, want: "target facts: base groups disagree with root"},
+		{name: "policy drift", flavour: "standard", change: func(t *testing.T, root string) {
+			facts, err := targetfacts.Read(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			facts.Policy.ReservedHandlerNames = append(facts.Policy.ReservedHandlerNames, "example")
+			if err := writeJSON(filepath.Join(root, targetfacts.RecordPath), facts, root); err != nil {
+				t.Fatal(err)
+			}
+		}, want: "target facts: extension policy disagrees"},
 	}
 
 	for _, tt := range tests {
@@ -104,6 +114,17 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 			if !reflect.DeepEqual(facts.Interfaces, wantInterfaces) || facts.Architecture != "x86_64" ||
 				!reflect.DeepEqual(facts.BaseGroups, []string{"root", "target-only"}) {
 				t.Fatalf("unexpected measured properties: %+v %s %v", facts.Interfaces, facts.Architecture, facts.BaseGroups)
+			}
+			wantPolicy := targetfacts.Policy{
+				ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
+				ReservedExtensionIDPrefixes: []string{"katl", "zzzz"},
+				ReservedExtensionIDSuffixes: []string{"-conf"},
+				ReservedHandlerNames:        []string{"crun"},
+				ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
+				LegacyAcceptanceRule:        "none",
+			}
+			if !reflect.DeepEqual(facts.Policy, wantPolicy) {
+				t.Fatalf("extension policy = %+v, want %+v", facts.Policy, wantPolicy)
 			}
 			wantKernel := targetfacts.Kernel{Flavour: "standard", Release: "6.12.0",
 				Modules: kernelmodule.Inventory{BuiltIn: []string{"virtio_net"}, Loadable: []string{"driver_standard"}},

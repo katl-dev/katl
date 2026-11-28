@@ -30,6 +30,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/kubernetesidentity"
+	"github.com/katl-dev/katl/internal/targetfacts"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -794,6 +795,31 @@ func TestShutdownLeavesManagedRouteWithdrawalToSystemd(t *testing.T) {
 	want := []string{"systemd-run", "--unit=katl-shutdown", "--collect", "--on-active=2s", "systemctl", "poweroff"}
 	if !reflect.DeepEqual(argv, want) {
 		t.Fatalf("shutdown argv = %#v, want %#v", argv, want)
+	}
+}
+
+func TestNodeStatusReadsRunningExtensionRule(t *testing.T) {
+	server := newTestServer(t)
+	path := filepath.Join(server.Root, targetfacts.RecordPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// A different release's rule distinguishes the shipped value from a compiled default.
+	if err := os.WriteFile(path, []byte(`{
+		"schemaVersion": 1,
+		"architecture": "x86_64",
+		"kernel": {"flavour": "standard", "release": "6.12.0"},
+		"policy": {"legacyAcceptanceRule": "refuse"}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	nodeStatus, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := nodeStatus.GetLegacyExtensionAcceptanceRule(); got != "refuse" {
+		t.Fatalf("legacy acceptance rule = %q, want refuse", got)
 	}
 }
 

@@ -57,7 +57,7 @@ func TestOperationTextIncludesRecovery(t *testing.T) {
 }
 
 func TestExtensionStatusDetail(t *testing.T) {
-	client := &fakeKatlcAgentClient{nodeStatus: &agentapi.NodeStatus{SystemExtensions: []*agentapi.SystemExtensionStatus{{
+	client := &fakeKatlcAgentClient{nodeStatus: &agentapi.NodeStatus{LegacyExtensionAcceptanceRule: "none", SystemExtensions: []*agentapi.SystemExtensionStatus{{
 		Name: "storage", ActivationState: "active", Compatibility: "compatible",
 		SubmittedReference: "registry.example/storage", OciManifestDigest: "artifact-digest",
 		Files: []*agentapi.SystemExtensionFileStatus{{Path: "/etc/storage.conf", Sha256: "file-digest"}},
@@ -95,7 +95,28 @@ func TestExtensionStatusDetail(t *testing.T) {
 			if tc.name == "json" && !json.Valid(out.Bytes()) {
 				t.Fatalf("invalid JSON: %s", &out)
 			}
+			rule := "Legacy extension acceptance rule: none"
+			if tc.name == "json" {
+				rule = `"legacyAcceptanceRule":"none"`
+			}
+			if !strings.Contains(out.String(), rule) {
+				t.Fatalf("output missing %q: %s", rule, &out)
+			}
 		})
+	}
+}
+
+func TestNodeStatusShowsLegacyExtensionRule(t *testing.T) {
+	client := &fakeKatlcAgentClient{nodeStatus: &agentapi.NodeStatus{
+		LegacyExtensionAcceptanceRule: "none",
+	}}
+	installKatlcDial(t, nil, client)
+	var out bytes.Buffer
+	if err := run(t.Context(), []string{"node", "status", "--endpoint", "192.0.2.1"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Legacy extension acceptance rule: none") {
+		t.Fatalf("legacy extension rule missing from node status: %s", &out)
 	}
 }
 

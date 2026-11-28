@@ -1,4 +1,4 @@
-// Package targetfacts measures the properties an immutable KatlOS root provides.
+// Package targetfacts describes an immutable KatlOS root and its release policy.
 package targetfacts
 
 import (
@@ -31,6 +31,30 @@ type Facts struct {
 	BaseGroups    []string                `json:"baseGroups"`
 	Kernel        Kernel                  `json:"kernel"`
 	BasePaths     pathinventory.Inventory `json:"basePaths"`
+	Policy        Policy                  `json:"policy"`
+}
+
+type Policy struct {
+	ReservedExtensionIDs        []string `json:"reservedExtensionIDs"`
+	ReservedExtensionIDPrefixes []string `json:"reservedExtensionIDPrefixes"`
+	ReservedExtensionIDSuffixes []string `json:"reservedExtensionIDSuffixes"`
+	ReservedHandlerNames        []string `json:"reservedHandlerNames"`
+	ReservedStateDirectoryNames []string `json:"reservedStateDirectoryNames"`
+	LegacyAcceptanceRule        string   `json:"legacyAcceptanceRule"`
+}
+
+func releasePolicy() Policy {
+	return Policy{
+		// ADR-020 reserves the first component of provided and deferred integration paths.
+		ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
+		ReservedExtensionIDPrefixes: []string{"katl", "zzzz"},
+		ReservedExtensionIDSuffixes: []string{"-conf"},
+		// The runtime's base containerd config and katl-state tmpfiles own these names.
+		ReservedHandlerNames:        []string{"crun"},
+		ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
+		// ADR-020 assigns no transition rule before the first ABI-advertising release.
+		LegacyAcceptanceRule: "none",
+	}
 }
 
 type Interfaces struct {
@@ -130,10 +154,11 @@ func Measure(root string, excluded ...string) (Facts, error) {
 		BaseGroups:    groups,
 		Kernel:        kernel,
 		BasePaths:     paths,
+		Policy:        releasePolicy(),
 	}, nil
 }
 
-// Compare checks shipped facts against facts measured from the same root.
+// Compare checks shipped facts against another record of the same target.
 func Compare(shipped, root Facts) error {
 	for _, iface := range []struct {
 		name    string
@@ -163,6 +188,14 @@ func Compare(shipped, root Facts) error {
 	}
 	if !maps.Equal(shipped.BasePaths, root.BasePaths) {
 		return fmt.Errorf("target facts: base path inventory disagrees with root")
+	}
+	if !slices.Equal(shipped.Policy.ReservedExtensionIDs, root.Policy.ReservedExtensionIDs) ||
+		!slices.Equal(shipped.Policy.ReservedExtensionIDPrefixes, root.Policy.ReservedExtensionIDPrefixes) ||
+		!slices.Equal(shipped.Policy.ReservedExtensionIDSuffixes, root.Policy.ReservedExtensionIDSuffixes) ||
+		!slices.Equal(shipped.Policy.ReservedHandlerNames, root.Policy.ReservedHandlerNames) ||
+		!slices.Equal(shipped.Policy.ReservedStateDirectoryNames, root.Policy.ReservedStateDirectoryNames) ||
+		shipped.Policy.LegacyAcceptanceRule != root.Policy.LegacyAcceptanceRule {
+		return fmt.Errorf("target facts: extension policy disagrees")
 	}
 	return nil
 }

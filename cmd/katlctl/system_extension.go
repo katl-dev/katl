@@ -23,9 +23,12 @@ type systemExtensionStatusOptions struct {
 }
 
 type systemExtensionStatusReport struct {
-	Node       string                            `json:"node"`
-	Extensions []*agentapi.SystemExtensionStatus `json:"extensions"`
+	Node                 string                            `json:"node"`
+	Extensions           []*agentapi.SystemExtensionStatus `json:"extensions"`
+	LegacyAcceptanceRule string                            `json:"legacyAcceptanceRule,omitempty"`
 }
+
+const legacyExtensionRuleLabel = "Legacy extension acceptance rule"
 
 func newSystemExtensionCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{Use: "system-extension", Short: "Inspect user-owned system extensions"}
@@ -238,7 +241,9 @@ func runSystemExtensionStatus(ctx context.Context, opts systemExtensionStatusOpt
 		}
 		extensions = filtered
 	}
-	report := systemExtensionStatusReport{Node: node, Extensions: extensions}
+	report := systemExtensionStatusReport{
+		Node: node, Extensions: extensions, LegacyAcceptanceRule: status.GetLegacyExtensionAcceptanceRule(),
+	}
 	if opts.output == "json" {
 		return json.NewEncoder(stdout).Encode(report)
 	}
@@ -247,6 +252,10 @@ func runSystemExtensionStatus(ctx context.Context, opts systemExtensionStatusOpt
 
 func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusReport, verbose bool) error {
 	w := newTable(stdout)
+	if report.LegacyAcceptanceRule != "" {
+		w.row(legacyExtensionRuleLabel + ": " + report.LegacyAcceptanceRule)
+		w.row()
+	}
 	w.row("NAME", "DESIRED", "STAGED", "ACTIVE", "COMPATIBILITY", "GENERATION", "REBOOT")
 	for _, extension := range report.Extensions {
 		generationID := extension.GetObservedGenerationId()

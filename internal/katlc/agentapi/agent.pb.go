@@ -288,8 +288,10 @@ type NodeStatus struct {
 	InventoryNodeName       string                      `protobuf:"bytes,19,opt,name=inventory_node_name,json=inventoryNodeName,proto3" json:"inventory_node_name,omitempty"`
 	ApiProxy                *APIProxyStatus             `protobuf:"bytes,20,opt,name=api_proxy,json=apiProxy,proto3" json:"api_proxy,omitempty"`
 	Management              *ManagementStatus           `protobuf:"bytes,21,opt,name=management,proto3" json:"management,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// The running runtime's rule. Empty when the runtime predates target facts.
+	LegacyExtensionAcceptanceRule string `protobuf:"bytes,22,opt,name=legacy_extension_acceptance_rule,json=legacyExtensionAcceptanceRule,proto3" json:"legacy_extension_acceptance_rule,omitempty"`
+	unknownFields                 protoimpl.UnknownFields
+	sizeCache                     protoimpl.SizeCache
 }
 
 func (x *NodeStatus) Reset() {
@@ -467,6 +469,13 @@ func (x *NodeStatus) GetManagement() *ManagementStatus {
 		return x.Management
 	}
 	return nil
+}
+
+func (x *NodeStatus) GetLegacyExtensionAcceptanceRule() string {
+	if x != nil {
+		return x.LegacyExtensionAcceptanceRule
+	}
+	return ""
 }
 
 type ManagementStatus struct {
@@ -7740,7 +7749,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x05since\x18\x05 \x01(\tR\x05since\x12\x16\n" +
 	"\x06format\x18\x06 \x01(\tR\x06format\"\"\n" +
 	"\fJournalEntry\x12\x12\n" +
-	"\x04line\x18\x01 \x01(\tR\x04line\"\xf5\b\n" +
+	"\x04line\x18\x01 \x01(\tR\x04line\"\xbe\t\n" +
 	"\n" +
 	"NodeStatus\x12\x1f\n" +
 	"\vapi_version\x18\x01 \x01(\tR\n" +
@@ -7770,7 +7779,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\tapi_proxy\x18\x14 \x01(\v2\x1d.katl.agent.v1.APIProxyStatusR\bapiProxy\x12?\n" +
 	"\n" +
 	"management\x18\x15 \x01(\v2\x1f.katl.agent.v1.ManagementStatusR\n" +
-	"management\"\x90\x02\n" +
+	"management\x12G\n" +
+	" legacy_extension_acceptance_rule\x18\x16 \x01(\tR\x1dlegacyExtensionAcceptanceRule\"\x90\x02\n" +
 	"\x10ManagementStatus\x12&\n" +
 	"\x0eauthentication\x18\x01 \x01(\tR\x0eauthentication\x12\x1c\n" +
 	"\tauthority\x18\x02 \x01(\tR\tauthority\x12C\n" +

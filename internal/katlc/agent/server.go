@@ -38,6 +38,7 @@ import (
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/kubernetesidentity"
 	"github.com/katl-dev/katl/internal/managementnetwork"
+	"github.com/katl-dev/katl/internal/targetfacts"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -353,6 +354,10 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read system extension status: %v", err)
 	}
+	facts, err := targetfacts.Read(s.Root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, status.Errorf(codes.Internal, "read running target facts: %v", err)
+	}
 	volumeRun := s.RunVolumeDiscovery
 	if volumeRun == nil {
 		volumeRun = runChildProcess
@@ -376,27 +381,28 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	ids := activeOperationIDs(records)
 	kubernetesStatus.Enrollment = kubernetesEnrollment(records)
 	return &agentapi.NodeStatus{
-		ApiVersion:              APIVersion,
-		MachineId:               machineID,
-		AgentStartId:            s.AgentStartID,
-		AgentStartedAt:          formatTime(s.StartedAt),
-		SupportedApiVersions:    []string{APIVersion},
-		SupportedOperationKinds: slices.Clone(s.supportedOperationKinds()),
-		OperationLockHeld:       len(ids) > 0,
-		ActiveOperationIds:      ids,
-		CurrentGenerationId:     currentGenerationID,
-		BootTargetGenerationId:  bootTargetGenerationID,
-		ControlPlaneEndpoint:    endpointStatus,
-		ApiProxy:                apiProxyStatus,
-		Kubernetes:              kubernetesStatus,
-		SystemExtensions:        systemExtensions,
-		Volumes:                 volumes,
-		SelectedGenerationId:    bootHealth.SelectedGenerationID,
-		BootHealthState:         bootHealth.State,
-		BootHealthDiagnostic:    bootHealth.Diagnostic,
-		EnrollmentId:            enrollment.ID,
-		InventoryNodeName:       enrollment.InventoryNodeName,
-		Management:              management,
+		ApiVersion:                    APIVersion,
+		MachineId:                     machineID,
+		AgentStartId:                  s.AgentStartID,
+		AgentStartedAt:                formatTime(s.StartedAt),
+		SupportedApiVersions:          []string{APIVersion},
+		SupportedOperationKinds:       slices.Clone(s.supportedOperationKinds()),
+		OperationLockHeld:             len(ids) > 0,
+		ActiveOperationIds:            ids,
+		CurrentGenerationId:           currentGenerationID,
+		BootTargetGenerationId:        bootTargetGenerationID,
+		ControlPlaneEndpoint:          endpointStatus,
+		ApiProxy:                      apiProxyStatus,
+		Kubernetes:                    kubernetesStatus,
+		SystemExtensions:              systemExtensions,
+		LegacyExtensionAcceptanceRule: facts.Policy.LegacyAcceptanceRule,
+		Volumes:                       volumes,
+		SelectedGenerationId:          bootHealth.SelectedGenerationID,
+		BootHealthState:               bootHealth.State,
+		BootHealthDiagnostic:          bootHealth.Diagnostic,
+		EnrollmentId:                  enrollment.ID,
+		InventoryNodeName:             enrollment.InventoryNodeName,
+		Management:                    management,
 	}, nil
 }
 
