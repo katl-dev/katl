@@ -13,34 +13,41 @@ import (
 
 func TestReadContentSize(t *testing.T) {
 	for _, test := range []struct {
-		name string
-		size int64
+		name       string
+		size       int64
+		wantUnread int
 	}{
 		{
-			name: "negative",
-			size: -1,
+			name:       "negative",
+			size:       -1,
+			wantUnread: len("payload"),
 		},
 		{
 			name: "oversized claim",
 			size: math.MaxInt64,
 		},
 		{
-			name: "trailing data",
-			size: 3,
+			name:       "trailing data",
+			size:       3,
+			wantUnread: len("oad"),
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := ReadContent(context.Background(), contentSource("data"), ocispec.Descriptor{
-				Digest: digest.FromString("data"),
+			source := contentSource{strings.NewReader("payload")}
+			_, err := ReadContent(context.Background(), source, ocispec.Descriptor{
+				Digest: digest.FromString("payload"),
 				Size:   test.size,
 			})
 			if err == nil {
 				t.Fatal("accepted content that does not match its declared size")
 			}
+			if got := source.Len(); got != test.wantUnread {
+				t.Errorf("unread bytes = %d, want %d", got, test.wantUnread)
+			}
 		})
 	}
 
-	data, err := ReadContent(context.Background(), contentSource("data"), ocispec.Descriptor{
+	data, err := ReadContent(context.Background(), contentSource{strings.NewReader("data")}, ocispec.Descriptor{
 		Digest: digest.FromString("data"),
 		Size:   4,
 	})
@@ -49,8 +56,8 @@ func TestReadContentSize(t *testing.T) {
 	}
 }
 
-type contentSource string
+type contentSource struct{ *strings.Reader }
 
 func (source contentSource) Fetch(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
-	return io.NopCloser(strings.NewReader(string(source))), nil
+	return io.NopCloser(source.Reader), nil
 }

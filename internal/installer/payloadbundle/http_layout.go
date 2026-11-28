@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"time"
 
 	"github.com/katl-dev/katl/internal/installer/fetcherr"
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"oras.land/oras-go/v2/registry/remote/errcode"
 )
 
 type httpLayout struct {
@@ -25,7 +25,7 @@ func newHTTPLayout(base string, client *http.Client) (*httpLayout, error) {
 		return nil, fmt.Errorf("invalid HTTP OCI layout URL")
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Minute}
+		client = &http.Client{Timeout: bundleReadTimeout}
 	}
 	return &httpLayout{
 		base:   location,
@@ -48,7 +48,7 @@ func (layout *httpLayout) open(ctx context.Context, method, pin string) (*http.R
 	}
 	if response.StatusCode != http.StatusOK {
 		response.Body.Close()
-		return nil, fmt.Errorf("read OCI layout blob %s: %s", pin, response.Status)
+		return nil, &errcode.ErrorResponse{Method: method, URL: location, StatusCode: response.StatusCode}
 	}
 	return response, nil
 }
@@ -59,9 +59,6 @@ func (layout *httpLayout) Resolve(ctx context.Context, pin string) (ocispec.Desc
 		return ocispec.Descriptor{}, err
 	}
 	defer response.Body.Close()
-	if response.ContentLength <= 0 || response.ContentLength > 32<<20 {
-		return ocispec.Descriptor{}, fmt.Errorf("OCI layout manifest requires a bounded Content-Length")
-	}
 	return ocispec.Descriptor{
 		MediaType: ocispec.MediaTypeImageManifest,
 		Digest:    digest.Digest(pin),

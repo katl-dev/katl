@@ -3,6 +3,7 @@
 package payloadbundle
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -30,6 +31,16 @@ import (
 	"oras.land/oras-go/v2/registry/remote/auth"
 	"oras.land/oras-go/v2/registry/remote/credentials"
 	"oras.land/oras-go/v2/registry/remote/errcode"
+)
+
+const (
+	// Published Kubernetes, NVIDIA and DRBD9 bundles have at most four
+	// layers, metadata objects below 3 KiB and payloads up to 612 MiB.
+	maxManifestBytes  = 64 << 10
+	maxConfigBytes    = 256 << 10
+	maxLayers         = 16
+	maxBundleBytes    = 1 << 30
+	bundleReadTimeout = 10 * time.Minute
 )
 
 // ParseReference validates an explicitly qualified OCI bundle reference.
@@ -417,7 +428,7 @@ func waitForPublishedTag(ctx context.Context, repository *remote.Repository, ref
 	lastObservation, err := retry.Await(ctx, &backoff, func(ctx context.Context) (string, bool, error) {
 		resolved, err := repository.Resolve(ctx, Tag(ref))
 		switch {
-		case err != nil && retryableTagRead(err):
+		case err != nil && (errors.Is(err, errdef.ErrNotFound) || retryableBundleRead(err)):
 			return err.Error(), false, nil
 		case err != nil:
 			return "", false, err
@@ -440,15 +451,31 @@ func waitForPublishedTag(ctx context.Context, repository *remote.Repository, ref
 	return fmt.Errorf("verify published OCI tag %s (expected %s): %w", ref, expected, err)
 }
 
-func retryableTagRead(err error) bool {
+func retryableBundleRead(err error) bool {
+	if errors.Is(err, errContentDestination) {
+		return false
+	}
 	var response *errcode.ErrorResponse
 	if errors.As(err, &response) {
-		return response.StatusCode >= 500 && response.StatusCode < 600
+		return response.StatusCode == http.StatusTooManyRequests ||
+			(response.StatusCode >= 500 && response.StatusCode < 600)
 	}
 	var transport net.Error
-	return errors.Is(err, errdef.ErrNotFound) ||
+	var dns *net.DNSError
+	return errors.Is(err, io.EOF) ||
 		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNABORTED) ||
+		errors.Is(err, syscall.EPIPE) ||
+		(errors.As(err, &dns) && dns.IsTemporary) ||
 		(errors.As(err, &transport) && transport.Timeout())
+}
+
+func retryBundleRead(ctx context.Context, read func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, bundleReadTimeout)
+	defer cancel()
+	backoff := retry.NewBackoff(500*time.Millisecond, 2*time.Second)
+	return backoff.DoAttempts(ctx, 3, read, retryableBundleRead)
 }
 
 func pack(ctx context.Context, request PackRequest, tag string) (store oras.Target, manifestDescriptor ocispec.Descriptor, cleanup func(), err error) {
@@ -565,7 +592,7 @@ func Fetch(ctx context.Context, request FetchRequest) (Fetched, error) {
 	}
 	client := request.Client
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Minute}
+		client = &http.Client{Timeout: bundleReadTimeout}
 	}
 	authClient := &auth.Client{Client: client, Cache: auth.NewCache()}
 	if request.UseDockerCredentials {
@@ -611,14 +638,21 @@ func FetchTarget(ctx context.Context, target Target, identifier string, ref refe
 // without buffering payload layers. Consumers with large artifacts, including
 // Kubernetes, can then stream exact descriptors with CopyContent.
 func FetchTargetManifest(ctx context.Context, target Target, identifier string, ref reference.Reference, artifactType, configMediaType string) (Fetched, error) {
-	manifestDescriptor, err := target.Resolve(ctx, identifier)
-	if err != nil {
+	var manifestDescriptor ocispec.Descriptor
+	if err := retryBundleRead(ctx, func(ctx context.Context) error {
+		var err error
+		manifestDescriptor, err = target.Resolve(ctx, identifier)
+		return err
+	}); err != nil {
 		return Fetched{}, fmt.Errorf("resolve OCI reference %s: %w", ref.String(), err)
 	}
 	if ManifestDigest(ref) != "" && manifestDescriptor.Digest.String() != ManifestDigest(ref) {
 		return Fetched{}, fmt.Errorf("resolved OCI manifest digest %s does not match reference %s", manifestDescriptor.Digest, ManifestDigest(ref))
 	}
-	manifestBytes, err := content.FetchAll(ctx, target, manifestDescriptor)
+	if manifestDescriptor.Size <= 0 || manifestDescriptor.Size > maxManifestBytes {
+		return Fetched{}, fmt.Errorf("OCI manifest size %d is outside the allowed range of 1 to %d bytes", manifestDescriptor.Size, maxManifestBytes)
+	}
+	manifestBytes, err := ReadContent(ctx, target, manifestDescriptor)
 	if err != nil {
 		return Fetched{}, fmt.Errorf("fetch OCI manifest %s: %w", manifestDescriptor.Digest, err)
 	}
@@ -631,6 +665,22 @@ func FetchTargetManifest(ctx context.Context, target Target, identifier string, 
 	}
 	if manifest.Config.MediaType != configMediaType {
 		return Fetched{}, fmt.Errorf("OCI config media type %q does not match %q", manifest.Config.MediaType, configMediaType)
+	}
+	if manifest.Config.Size <= 0 || manifest.Config.Size > maxConfigBytes {
+		return Fetched{}, fmt.Errorf("OCI config size %d is outside the allowed range of 1 to %d bytes", manifest.Config.Size, maxConfigBytes)
+	}
+	if len(manifest.Layers) > maxLayers {
+		return Fetched{}, fmt.Errorf("OCI bundle has %d layers, limit is %d", len(manifest.Layers), maxLayers)
+	}
+	remaining := maxBundleBytes - manifestDescriptor.Size - manifest.Config.Size
+	for _, layer := range manifest.Layers {
+		if layer.Size <= 0 {
+			return Fetched{}, fmt.Errorf("OCI layer %s has invalid size %d", layer.Digest, layer.Size)
+		}
+		if layer.Size > remaining {
+			return Fetched{}, fmt.Errorf("OCI bundle size exceeds the %d-byte limit at layer %s", maxBundleBytes, layer.Digest)
+		}
+		remaining -= layer.Size
 	}
 	configBytes, err := ReadContent(ctx, target, manifest.Config)
 	if err != nil {
@@ -701,36 +751,57 @@ type fetcher interface {
 }
 
 func ReadContent(ctx context.Context, source fetcher, descriptor ocispec.Descriptor) ([]byte, error) {
-	var out strings.Builder
+	var out bytes.Buffer
 	// Descriptor sizes are untrusted, including in local media. Allocate only
 	// for bytes received rather than reserving the advertised payload size.
-	if _, err := CopyContent(ctx, source, descriptor, &out); err != nil {
+	if err := CopyContent(ctx, source, descriptor, func() (io.Writer, error) {
+		out.Reset()
+		return &out, nil
+	}); err != nil {
 		return nil, err
 	}
-	return []byte(out.String()), nil
+	return out.Bytes(), nil
 }
 
-func CopyContent(ctx context.Context, source fetcher, descriptor ocispec.Descriptor, destination io.Writer) (int64, error) {
+// CopyContent streams and verifies a descriptor. destination starts writing at
+// the beginning of the output on each attempt so a failed transfer can be replayed.
+// Callers that persist output must discard it if CopyContent fails.
+func CopyContent(ctx context.Context, source fetcher, descriptor ocispec.Descriptor, destination func() (io.Writer, error)) error {
 	if descriptor.Size < 0 {
-		return 0, fmt.Errorf("invalid OCI content size %d", descriptor.Size)
+		return fmt.Errorf("invalid OCI content size %d", descriptor.Size)
 	}
-	reader, err := source.Fetch(ctx, descriptor)
+	return retryBundleRead(ctx, func(ctx context.Context) error {
+		reader, err := source.Fetch(ctx, descriptor)
+		if err != nil {
+			return err
+		}
+		defer reader.Close()
+		output, err := destination()
+		if err != nil {
+			return fmt.Errorf("%w: %w", errContentDestination, err)
+		}
+		verified := content.NewVerifyReader(reader, descriptor)
+		written, err := io.Copy(contentWriter{output}, verified)
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return fmt.Errorf("OCI content ended at %d bytes, want %d: %w", written, descriptor.Size, err)
+		}
+		if err != nil {
+			return err
+		}
+		return verified.Verify()
+	})
+}
+
+var errContentDestination = errors.New("write OCI content")
+
+type contentWriter struct{ io.Writer }
+
+func (w contentWriter) Write(data []byte) (int, error) {
+	n, err := w.Writer.Write(data)
 	if err != nil {
-		return 0, err
+		return n, fmt.Errorf("%w: %w", errContentDestination, err)
 	}
-	defer reader.Close()
-	verified := content.NewVerifyReader(reader, descriptor)
-	written, err := io.Copy(destination, verified)
-	if err != nil {
-		return written, err
-	}
-	if err := verified.Verify(); err != nil {
-		return written, err
-	}
-	if written != descriptor.Size {
-		return written, fmt.Errorf("OCI content size got %d want %d", written, descriptor.Size)
-	}
-	return written, nil
+	return n, nil
 }
 
 func validDigest(value string) bool {

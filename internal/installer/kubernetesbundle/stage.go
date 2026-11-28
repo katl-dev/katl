@@ -26,7 +26,6 @@ import (
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/sysextcatalog"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/registry/remote"
 	"oras.land/oras-go/v2/registry/remote/auth"
 )
@@ -276,12 +275,7 @@ func FetchAndStage(ctx context.Context, request Request) (Staged, error) {
 	})
 }
 
-type ociRepository interface {
-	Resolve(context.Context, string) (ocispec.Descriptor, error)
-	Fetch(context.Context, ocispec.Descriptor) (io.ReadCloser, error)
-}
-
-func registryRepository(source string, client *http.Client) (ociRepository, bool, error) {
+func registryRepository(source string, client *http.Client) (*remote.Repository, bool, error) {
 	parsed, err := url.Parse(strings.TrimSpace(source))
 	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
 		return nil, false, nil
@@ -304,7 +298,7 @@ func registryRepository(source string, client *http.Client) (ociRepository, bool
 	return repository, true, nil
 }
 
-func fetchAndStageOCI(ctx context.Context, request Request, ref ref, repository ociRepository, identifier, expectedBundleDigest, expectedManifestDigest string) (Staged, error) {
+func fetchAndStageOCI(ctx context.Context, request Request, ref ref, repository payloadbundle.Target, identifier, expectedBundleDigest, expectedManifestDigest string) (Staged, error) {
 	// Legacy bundle refs are config digests; only an OCI manifest pin constrains resolution.
 	var image reference.Reference
 	var err error
@@ -402,57 +396,17 @@ func fetchAndStageOCI(ctx context.Context, request Request, ref ref, repository 
 		if err != nil {
 			return err
 		}
-		_, copyErr := payloadbundle.CopyContent(ctx, repository, layer, file)
+		copyErr := payloadbundle.CopyContent(ctx, repository, layer, func() (io.Writer, error) {
+			// A retried transfer overwrites the partial file from its beginning.
+			_, err := file.Seek(0, io.SeekStart)
+			return file, err
+		})
 		closeErr := file.Close()
 		if copyErr != nil {
 			return copyErr
 		}
 		return closeErr
 	})
-}
-
-func fetchOCIContent(ctx context.Context, repository ociRepository, descriptor ocispec.Descriptor) ([]byte, error) {
-	reader, err := repository.Fetch(ctx, descriptor)
-	if err != nil {
-		return nil, err
-	}
-	defer reader.Close()
-
-	verified := content.NewVerifyReader(reader, descriptor)
-	data, err := io.ReadAll(verified)
-	if err != nil {
-		return nil, err
-	}
-	if err := verified.Verify(); err != nil {
-		return nil, err
-	}
-	return data, nil
-}
-
-func fetchOCIContentToFile(ctx context.Context, repository ociRepository, descriptor ocispec.Descriptor, path string) error {
-	reader, err := repository.Fetch(ctx, descriptor)
-	if err != nil {
-		return err
-	}
-	defer reader.Close()
-
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		return err
-	}
-	verified := content.NewVerifyReader(reader, descriptor)
-	written, copyErr := io.Copy(file, verified)
-	closeErr := file.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if written != descriptor.Size {
-		return fmt.Errorf("OCI payload size got %d want %d", written, descriptor.Size)
-	}
-	return verified.Verify()
 }
 
 func ociPayloadDigest(bundle Bundle) string {
