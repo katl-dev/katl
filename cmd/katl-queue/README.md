@@ -13,7 +13,9 @@ any directory. Run commands that simulate merges from the Katl checkout.
 ### `status`
 
 Run `katl-queue status` to see queued PRs in order and PRs with auto-merge
-enabled that are waiting to enter.
+enabled that are waiting to enter. It also displays parent-to-child stack
+order and updates the `blocked/dependency` label for children waiting on
+parents.
 
 ### `check`
 
@@ -48,6 +50,12 @@ A conflict with a PR waiting to join the queue also refuses. Rebase after
 that PR merges, or run `katl-queue enqueue 123 --allow-pending-conflict` to
 enable auto-merge anyway and accept that the queue removes whichever PR joins
 second.
+
+For a stacked PR, start the child branch from the parent's head and open
+both PRs against `main`. Enqueue the parent first. After it appears in the
+queue, run `katl-queue enqueue` for the child. The command names any parent
+that must still merge, queue ahead, or receive recorded approval. Repeat for
+each level of the stack.
 
 ### `review`
 
@@ -90,8 +98,9 @@ the file. Repeating a post for the same verdict file reports that the
 review is already recorded if its comment is still the newest review for
 that head. A subsequent verdict can supersede it.
 
-The review record is advisory. Record selection considers comments from
-repository members and owners. A review can carry forward to another head
+Stack admission requires an applicable approval for each risky parent.
+Record selection considers comments from repository members and owners.
+A review can carry forward to another head
 when the PR diff has the same `git patch-id --stable` as the reviewed diff.
 That identity covers each change and its surrounding context lines but not
 their line numbers, so a rebase that only shifts a change keeps the review,
@@ -111,6 +120,11 @@ with and the conflicting paths. A PR whose required checks failed on its head ca
 join the queue until the head is fixed, so it settles with the failing checks
 and their links. When all watched PRs settle, the command exits with status 1
 if any failed to merge.
+
+If a parent leaves the queue without merging, `watch` removes its queued
+descendants and reports the parent that caused each removal. Run
+`katl-queue enqueue` for each descendant after its parents are queued ahead
+again or have merged.
 
 ### `why`
 
@@ -182,6 +196,8 @@ dependencies, conflicts, failed required checks, and queue removals that
 require a new head. Dependencies come from GitHub blocked-by links on the PR
 or the issue it closes, and from `Depends on #N` in the PR body. Dependencies
 in other repositories hold the PR because the planner cannot check them.
+A dependency that resolves to a stack parent can be satisfied by that
+parent's queue entry.
 A failed optional check holds a PR in the plan when another PR depends on it.
 Use the [delivery rules](../../AGENTS.md#task-and-delivery-workflow) to decide
 when to add or remove a hold.
@@ -211,6 +227,12 @@ with the base. It pushes a clean result over HTTPS using
 and push. If the push lease fails, review the new head before making another
 pass. Autopilot reports optional failures once per head and leaves
 auto-merge unchanged for the optional-failure hold.
+
+After a squash merge, autopilot rebases an unqueued child onto the new
+`origin/main` using the parent's original head as the cutoff. It pushes only
+the child's branch with a lease on the observed child head. Queued children
+keep their position. If a descendant still carries an open parent's old head,
+restack it on that parent's current head to queue it behind the parent.
 
 ### `prune-runs`
 

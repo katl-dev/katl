@@ -284,7 +284,7 @@ const (
   milestone { title }
   labels(first: 30) { nodes { name } }
   pushes: timelineItems(last: 30, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT]) {
-    nodes { __typename ... on HeadRefForcePushedEvent { createdAt } ... on PullRequestCommit { commit { pushedDate committedDate } } }
+    nodes { __typename ... on HeadRefForcePushedEvent { createdAt beforeCommit { oid } } ... on PullRequestCommit { commit { pushedDate committedDate } } }
   }
   closingIssuesReferences(first: 20) { nodes { number } }`
 )
@@ -298,7 +298,8 @@ const snapshotQuery = `query($owner: String!, $name: String!) {
         nodes { position state enqueuedAt pullRequest { id number title headRefOid closingIssuesReferences(first: 20) { nodes { number } } } }
       }
     }
-    pullRequests(states: OPEN, first: 100, orderBy: {field: CREATED_AT, direction: ASC}) {
+    pullRequests(states: OPEN, first: 100, after: %s, orderBy: {field: CREATED_AT, direction: ASC}) {
+      ` + githubPageInfo + `
       nodes {
   ` + prFields + `
   ` + planFields + `
@@ -308,40 +309,49 @@ const snapshotQuery = `query($owner: String!, $name: String!) {
   }
 }`
 
-func (g *gh) snapshot(ctx context.Context) (queueSnapshot, error) {
-	var resp struct {
-		Viewer struct {
-			Login string `json:"login"`
-		} `json:"viewer"`
-		Repository struct {
-			DefaultBranchRef struct {
-				Name   string `json:"name"`
-				Target struct {
-					Oid string `json:"oid"`
-				} `json:"target"`
-			} `json:"defaultBranchRef"`
-			MergeQueue *struct {
-				Entries struct {
-					Nodes []queueEntry `json:"nodes"`
-				} `json:"entries"`
-			} `json:"mergeQueue"`
-			PullRequests struct {
-				Nodes []prResponse `json:"nodes"`
-			} `json:"pullRequests"`
-		} `json:"repository"`
-	}
-	if err := g.graphql(ctx, snapshotQuery, &resp); err != nil {
-		return queueSnapshot{}, err
-	}
+type snapshotResponse struct {
+	Viewer struct {
+		Login string `json:"login"`
+	} `json:"viewer"`
+	Repository struct {
+		DefaultBranchRef struct {
+			Name   string `json:"name"`
+			Target struct {
+				Oid string `json:"oid"`
+			} `json:"target"`
+		} `json:"defaultBranchRef"`
+		MergeQueue *struct {
+			Entries struct {
+				Nodes []queueEntry `json:"nodes"`
+			} `json:"entries"`
+		} `json:"mergeQueue"`
+		PullRequests githubConnection[prResponse] `json:"pullRequests"`
+	} `json:"repository"`
+}
 
-	g.viewer = resp.Viewer.Login
-	repo := resp.Repository
-	snap := queueSnapshot{Viewer: resp.Viewer.Login, Branch: repo.DefaultBranchRef.Name, BaseOid: repo.DefaultBranchRef.Target.Oid}
-	if repo.MergeQueue == nil {
-		return snap, fmt.Errorf("%s/%s has no merge queue on %s", g.owner, g.name, snap.Branch)
+func (g *gh) snapshot(ctx context.Context) (queueSnapshot, error) {
+	var snap queueSnapshot
+	prs, err := readGitHubPages(ctx, "null", func(ctx context.Context, cursor string) (githubConnection[prResponse], error) {
+		var resp snapshotResponse
+		if err := g.graphql(ctx, fmt.Sprintf(snapshotQuery, cursor), &resp); err != nil {
+			return githubConnection[prResponse]{}, err
+		}
+		repo := resp.Repository
+		if cursor == "null" {
+			snap = queueSnapshot{Viewer: resp.Viewer.Login, Branch: repo.DefaultBranchRef.Name, BaseOid: repo.DefaultBranchRef.Target.Oid}
+			if repo.MergeQueue == nil {
+				return githubConnection[prResponse]{}, fmt.Errorf("%s has no merge queue on %s", g.repo(), snap.Branch)
+			}
+			snap.Entries = repo.MergeQueue.Entries.Nodes
+			slices.SortFunc(snap.Entries, func(a, b queueEntry) int { return cmp.Compare(a.Position, b.Position) })
+		}
+		return repo.PullRequests, nil
+	})
+	if err != nil {
+		return snap, err
 	}
-	snap.Entries = repo.MergeQueue.Entries.Nodes
-	snap.PRs = repo.PullRequests.Nodes
+	g.viewer = snap.Viewer
+	snap.PRs = prs
 	for _, pr := range snap.PRs {
 		if pr.AutoMergeRequest != nil && !pr.IsInMergeQueue {
 			snap.Pending = append(snap.Pending, pr)
@@ -387,6 +397,7 @@ type prResponse struct {
 	HeadRefName             string      `json:"headRefName"`
 	BaseRefName             string      `json:"baseRefName"`
 	CreatedAt               time.Time   `json:"createdAt"`
+	ClosedAt                time.Time   `json:"closedAt"`
 	ClosingIssuesReferences numberNodes `json:"closingIssuesReferences"`
 	Milestone               *struct {
 		Title string `json:"title"`
@@ -453,6 +464,7 @@ type failedCheck struct {
 
 const prFragment = `fragment watched on PullRequest {
   ` + prFields + `
+  headRefName baseRefName isCrossRepository isDraft
   ` + removalOpen + removalChecks + removalClose + `
 }`
 
@@ -513,8 +525,8 @@ func (r removalEvent) failedChecks() []failedCheck {
 	return checks
 }
 
-func (g *gh) enableAutoMerge(ctx context.Context, number int) error {
-	_, err := runGH(ctx, "pr", "merge", fmt.Sprint(number), "--auto", "--repo", g.repo())
+func (g *gh) enableAutoMerge(ctx context.Context, number int, head string) error {
+	_, err := runGH(ctx, "pr", "merge", fmt.Sprint(number), "--auto", "--match-head-commit", head, "--repo", g.repo())
 	return err
 }
 
@@ -900,9 +912,12 @@ func unsuccessfulChecks(all []checkContext) (required, optional []failedCheck) {
 
 // pushEvent is a force-push, or a commit added to the branch.
 type pushEvent struct {
-	Type      string    `json:"__typename"`
-	CreatedAt time.Time `json:"createdAt"`
-	Commit    *struct {
+	Type         string    `json:"__typename"`
+	CreatedAt    time.Time `json:"createdAt"`
+	BeforeCommit *struct {
+		Oid string `json:"oid"`
+	} `json:"beforeCommit"`
+	Commit *struct {
 		PushedDate    *time.Time `json:"pushedDate"`
 		CommittedDate time.Time  `json:"committedDate"`
 	} `json:"commit"`

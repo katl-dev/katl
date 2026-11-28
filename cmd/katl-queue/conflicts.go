@@ -47,6 +47,7 @@ func (g *gh) queueObjects(ctx context.Context, snap queueSnapshot, extra ...stri
 	if err != nil {
 		return nil, err
 	}
+	objects.config = httpsCredential
 	if err := objects.fetch(ctx, g.remoteURL(), oids...); err != nil {
 		objects.Close()
 		return nil, err
@@ -68,8 +69,8 @@ type pendingConflict struct {
 // request that conflicts with the queue itself is the queue's to remove and is
 // not reported. A candidate already queued is ahead of every pending pull
 // request, so a conflict removes the pending one and none is reported.
-func pendingConflicts(ctx context.Context, objects *scratchObjects, snap queueSnapshot, candidate queuedPR) ([]pendingConflict, error) {
-	queue := queueOf(snap)
+func pendingConflicts(ctx context.Context, objects *scratchObjects, snap queueSnapshot, candidate queuedPR, graph stacks) ([]pendingConflict, error) {
+	queue := stackQueue(queueOf(snap), graph)
 	if slices.ContainsFunc(queue, func(q queuedPR) bool { return q.Number == candidate.Number }) {
 		return nil, nil
 	}
@@ -79,6 +80,10 @@ func pendingConflicts(ctx context.Context, objects *scratchObjects, snap queueSn
 		if pending.Number == candidate.Number {
 			continue
 		}
+		if wait := stackWait(graph[pending.Number], queue, pending.Number, nil); wait.Blocker != 0 {
+			continue
+		}
+		pending.Parents = parentNumbers(graph[pending.Number].open)
 		for _, order := range [][2]queuedPR{{pending, candidate}, {candidate, pending}} {
 			ahead, behind := order[0], order[1]
 			sim, err := simulate(ctx, objects, snap.BaseOid, append(slices.Clone(queue), ahead), behind)
@@ -127,11 +132,15 @@ func admitPending(out io.Writer, number int, conflicts []pendingConflict, allow 
 // explainUnmergeable reports which entry ahead of a queued pull request it
 // conflicts with, and in which files, by simulating it over the entries ahead
 // of it.
-func explainUnmergeable(ctx context.Context, objects *scratchObjects, snap queueSnapshot, number int, out io.Writer) error {
-	queue := queueOf(snap)
+func explainUnmergeable(ctx context.Context, objects *scratchObjects, snap queueSnapshot, graph stacks, number int, out io.Writer) error {
+	queue := stackQueue(queueOf(snap), graph)
 	i := slices.IndexFunc(queue, func(q queuedPR) bool { return q.Number == number })
 	if i < 0 {
 		return fmt.Errorf("#%d is not in the merge queue", number)
+	}
+	if wait := stackWait(graph[number], queue, number, nil); wait.Blocker != 0 {
+		fmt.Fprintf(out, "#%d %s\n", number, wait.Reason)
+		return nil
 	}
 	sim, err := simulate(ctx, objects, snap.BaseOid, queue, queue[i])
 	if err != nil {
@@ -148,10 +157,14 @@ func reportUnmergeable(ctx context.Context, g *gh, number int, out io.Writer) er
 	if err != nil {
 		return err
 	}
-	objects, err := g.queueObjects(ctx, snap)
+	objects, err := g.queueObjects(ctx, snap, snap.stackHeads()...)
 	if err != nil {
 		return err
 	}
 	defer objects.Close()
-	return explainUnmergeable(ctx, objects, snap, number, out)
+	graph, err := deriveStacks(ctx, objects, snap, nil)
+	if err != nil {
+		return err
+	}
+	return explainUnmergeable(ctx, objects, snap, graph, number, out)
 }

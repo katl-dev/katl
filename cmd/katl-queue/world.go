@@ -51,13 +51,16 @@ type queueEntryState struct {
 // world is everything planning and autopilot decide from.
 type world struct {
 	// Viewer is the login katl-queue acts as.
-	Viewer  string
-	Branch  string
-	Base    string
-	Queue   []queuedPR
-	Entries []queueEntryState
-	PRs     []openPR
-	Refs    map[int]externalRef
+	Viewer         string
+	Branch         string
+	Base           string
+	Queue          []queuedPR
+	Entries        []queueEntryState
+	PRs            []openPR
+	Refs           map[int]externalRef
+	Snapshot       queueSnapshot
+	Stacks         stacks
+	StackApprovals map[int]bool
 }
 
 const needsRebaseLabel = "needs-rebase"
@@ -166,7 +169,7 @@ func (pr openPR) unrecorded() bool {
 // worldFrom derives the world from a snapshot. A non-empty milestone limits
 // the pull requests to that milestone.
 func worldFrom(snap queueSnapshot, milestone string) world {
-	w := world{Viewer: snap.Viewer, Branch: snap.Branch, Base: snap.BaseOid}
+	w := world{Viewer: snap.Viewer, Branch: snap.Branch, Base: snap.BaseOid, Snapshot: snap}
 	for _, e := range snap.Entries {
 		pr := e.PullRequest
 		w.Queue = append(w.Queue, queuedPR{Number: pr.Number, Head: pr.HeadRefOid, Closes: pr.ClosingIssuesReferences.numbers()})

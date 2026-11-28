@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-type issueConnection[T any] struct {
+type githubConnection[T any] struct {
 	Nodes    []T
 	PageInfo struct {
 		HasNextPage bool
@@ -31,19 +31,19 @@ type trackerIssue struct {
 	CreatedAt        time.Time
 	Milestone        *struct{ Title string }
 	SubIssuesSummary struct{ Total, Completed int }
-	Timeline         issueConnection[issueStateEvent] `json:"timelineItems"`
+	Timeline         githubConnection[issueStateEvent] `json:"timelineItems"`
 }
 
 type subIssue struct {
 	CreatedAt time.Time
-	Timeline  issueConnection[issueStateEvent] `json:"timelineItems"`
+	Timeline  githubConnection[issueStateEvent] `json:"timelineItems"`
 }
 
 const issueStateEvents = `itemTypes: [CLOSED_EVENT, REOPENED_EVENT]`
 const issueStateNodes = `nodes { __typename ... on ClosedEvent { createdAt } ... on ReopenedEvent { createdAt } }`
-const issuePageInfo = `pageInfo { hasNextPage endCursor }`
+const githubPageInfo = `pageInfo { hasNextPage endCursor }`
 
-func readIssuePages[T any](ctx context.Context, cursor string, load func(context.Context, string) (issueConnection[T], error)) ([]T, error) {
+func readGitHubPages[T any](ctx context.Context, cursor string, load func(context.Context, string) (githubConnection[T], error)) ([]T, error) {
 	var nodes []T
 	for {
 		page, err := load(ctx, cursor)
@@ -56,7 +56,7 @@ func readIssuePages[T any](ctx context.Context, cursor string, load func(context
 		}
 		next := fmt.Sprintf("%q", page.PageInfo.EndCursor)
 		if page.PageInfo.EndCursor == "" || next == cursor {
-			return nil, fmt.Errorf("GitHub issue pagination did not advance")
+			return nil, fmt.Errorf("GitHub pagination did not advance")
 		}
 		cursor = next
 	}
@@ -66,7 +66,7 @@ func (g *gh) parentFacts(ctx context.Context, since time.Time) (trackerFacts, er
 	facts := trackerFacts{children: map[int][]subIssue{}, references: map[issueLink]externalRef{}}
 	// GitHub's since filter is exclusive. Include events at UTC midnight.
 	sinceArg := since.Add(-time.Second).Format(time.RFC3339)
-	issues, err := readIssuePages(ctx, "null", func(ctx context.Context, cursor string) (issueConnection[trackerIssue], error) {
+	issues, err := readGitHubPages(ctx, "null", func(ctx context.Context, cursor string) (githubConnection[trackerIssue], error) {
 		query := fmt.Sprintf(`query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     issues(first: 100, after: %s) {
@@ -77,9 +77,11 @@ func (g *gh) parentFacts(ctx context.Context, since time.Time) (trackerFacts, er
       }
     }
   }
-}`, cursor, issuePageInfo, sinceArg, issueStateEvents, issuePageInfo, issueStateNodes)
+}`, cursor, githubPageInfo, sinceArg, issueStateEvents, githubPageInfo, issueStateNodes)
 		var resp struct {
-			Repository struct{ Issues issueConnection[trackerIssue] }
+			Repository struct {
+				Issues githubConnection[trackerIssue]
+			}
 		}
 		err := g.graphql(ctx, query, &resp)
 		return resp.Repository.Issues, err
@@ -158,18 +160,18 @@ func (g *gh) parentFacts(ctx context.Context, since time.Time) (trackerFacts, er
 }
 
 func (g *gh) issueHistory(ctx context.Context, number int, since, cursor string) ([]issueStateEvent, error) {
-	return readIssuePages(ctx, fmt.Sprintf("%q", cursor), func(ctx context.Context, cursor string) (issueConnection[issueStateEvent], error) {
+	return readGitHubPages(ctx, fmt.Sprintf("%q", cursor), func(ctx context.Context, cursor string) (githubConnection[issueStateEvent], error) {
 		query := fmt.Sprintf(`query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     issue(number: %d) {
       timelineItems(first: 100, after: %s, since: %q, %s) { %s %s }
     }
   }
-}`, number, cursor, since, issueStateEvents, issuePageInfo, issueStateNodes)
+}`, number, cursor, since, issueStateEvents, githubPageInfo, issueStateNodes)
 		var resp struct {
 			Repository struct {
 				Issue struct {
-					TimelineItems issueConnection[issueStateEvent]
+					TimelineItems githubConnection[issueStateEvent]
 				}
 			}
 		}
@@ -179,7 +181,7 @@ func (g *gh) issueHistory(ctx context.Context, number int, since, cursor string)
 }
 
 func (g *gh) subIssues(ctx context.Context, number int) ([]subIssue, error) {
-	return readIssuePages(ctx, "null", func(ctx context.Context, cursor string) (issueConnection[subIssue], error) {
+	return readGitHubPages(ctx, "null", func(ctx context.Context, cursor string) (githubConnection[subIssue], error) {
 		query := fmt.Sprintf(`query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     issue(number: %d) {
@@ -189,10 +191,10 @@ func (g *gh) subIssues(ctx context.Context, number int) ([]subIssue, error) {
       }
     }
   }
-}`, number, cursor, issuePageInfo, issueStateEvents, issueStateNodes)
+}`, number, cursor, githubPageInfo, issueStateEvents, issueStateNodes)
 		var resp struct {
 			Repository struct {
-				Issue struct{ SubIssues issueConnection[subIssue] }
+				Issue struct{ SubIssues githubConnection[subIssue] }
 			}
 		}
 		err := g.graphql(ctx, query, &resp)

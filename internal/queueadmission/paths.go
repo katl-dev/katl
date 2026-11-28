@@ -3,6 +3,7 @@ package queueadmission
 import (
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -115,4 +116,32 @@ func automationPaths(headRef string, files []string) bool {
 		return len(files) > 0
 	}
 	return false
+}
+
+// ReviewRequired reports whether the changed paths require a recorded review.
+func (paths ChangedPaths) ReviewRequired() bool {
+	_, reasons := paths.reviewRequired()
+	return len(reasons) != 0
+}
+
+func (paths ChangedPaths) reviewRequired() (classified, why []string) {
+	for _, f := range paths.Files {
+		reasons := classify(f, classReviewRequired)
+		if len(reasons) == 0 {
+			continue
+		}
+		classified = append(classified, f)
+		for _, r := range reasons {
+			if !slices.Contains(why, r) {
+				why = append(why, r)
+			}
+		}
+	}
+	switch {
+	case !paths.Complete:
+		why = append(why, "the changed-file list is incomplete")
+	case len(paths.Files) == 0:
+		why = append(why, "the changed-file list is empty")
+	}
+	return classified, why
 }

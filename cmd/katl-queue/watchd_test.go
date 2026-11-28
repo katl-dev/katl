@@ -1083,6 +1083,10 @@ func TestWatchLegacyCommand(t *testing.T) {
 	sh := workstationtest.Tool(t, "sh")
 	script := `case "$1 $2" in
 "api graphql")
+  case "$4" in *defaultBranchRef*)
+    printf '%s' '{"data":{"repository":{"defaultBranchRef":{"name":"main"},"mergeQueue":{"entries":{"nodes":[]}}}}}'
+    exit ;;
+  esac
   case "$4" in *REMOVED_FROM_MERGE_QUEUE_EVENT*) ;; *) exit 90 ;; esac
   if [ -e "$WATCH_TEST_MARK" ]; then
     printf '%s' "$WATCH_TEST_FINAL"
@@ -1102,7 +1106,9 @@ esac`
 	t.Setenv("WATCH_TEST_FINAL", recordedWatch(t, "removed.json"))
 
 	var out, stderr bytes.Buffer
-	code := commandStatus(run(t.Context(), []string{"watch", "--interval", "1ms", "488"}, &out, &stderr), &stderr)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	code := commandStatus(run(ctx, []string{"watch", "--interval", "1ms", "488"}, &out, &stderr), &stderr)
 	if code != 1 || stderr.Len() != 0 {
 		t.Fatalf("legacy watch exited %d: stdout %s, stderr %s", code, &out, &stderr)
 	}
