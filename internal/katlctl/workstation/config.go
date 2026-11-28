@@ -498,7 +498,7 @@ func (t Topology) validate() error {
 		return fmt.Errorf("external cluster %q requires an API endpoint and only worker nodes", t.ClusterName)
 	}
 	if controlPlanes == 0 && !t.ExternalControlPlane {
-		return fmt.Errorf("cluster %q must contain at least one control-plane node", t.ClusterName)
+		return fmt.Errorf("cluster %q must contain at least one control-plane node; check the node roles in the cluster configuration", t.ClusterName)
 	}
 	return nil
 }
