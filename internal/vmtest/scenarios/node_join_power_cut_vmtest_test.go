@@ -210,28 +210,12 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 		fatalf("Node cp-1 is not Ready after bootstrap power cut: %v", err)
 	}
 
-	// Node Ready does not imply the control-plane static pods are ready, which
-	// the join coordinator requires; wait for the agent's own readiness.
-	if err := waitForAgentKubernetesReady(ctx, []vmtest.RunningInstalledRuntimeNode{cpNode}, addresses, 5*time.Minute); err != nil {
-		fatalf("cp-1 control plane is not ready after bootstrap power cut: %v", err)
-	}
 	// Join: power is cut as soon as the join reports success.
 	workerBootBefore, err := nodeBootID(ctx, workerNode)
 	if err != nil {
 		fatalf("read worker-1 boot ID before join: %v", err)
 	}
-	// TODO(#1223): remove this retry once node join waits for a settling
-	// coordinator. katlctl refuses, before any change, a coordinator whose control plane is
-	// still settling after its reboot, and does not wait for it. Repeat
-	// only that refusal; power is still cut as soon as the join succeeds.
-	joinDeadline := time.Now().Add(3 * time.Minute)
-	for {
-		stdout, stderr, err = runProofKatlctl(ctx, katlctl, dir, "join", "node", "join", "worker-1", "--config", clusterConfig, "-o", "json")
-		if err == nil || !strings.Contains(string(stderr), "no ready control plane can coordinate the join") || time.Now().After(joinDeadline) {
-			break
-		}
-		time.Sleep(10 * time.Second)
-	}
+	stdout, stderr, err = runProofKatlctl(ctx, katlctl, dir, "join", "node", "join", "worker-1", "--config", clusterConfig, "-o", "json")
 	cycled, cycleErr = workerNode.PowerCycle(ctx)
 	if err != nil {
 		fatalf("katlctl node join worker-1: %v\nstderr:\n%s", err, stderr)
