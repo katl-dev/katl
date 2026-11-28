@@ -54,6 +54,7 @@ func TestExpiryIsScopedToArmedInvocation(t *testing.T) {
 func TestArmStartsShippedTimer(t *testing.T) {
 	for kind, timer := range map[Kind]string{
 		ManagementLink:      "katl-deadline-management-link@.timer",
+		ManagementLinkRetry: "katl-deadline-management-link-retry@.timer",
 		KubeletConfigHealth: "katl-deadline-kubelet-config-health@.timer",
 		ExtensionActivation: "katl-deadline-extension-activation@.timer",
 		ManagementCarrier:   "katl-deadline-management-carrier@.timer",
@@ -107,6 +108,7 @@ func TestArmStartsShippedTimer(t *testing.T) {
 func TestPeriod(t *testing.T) {
 	for kind, want := range map[Kind]time.Duration{
 		ManagementLink:      90 * time.Second,
+		ManagementLinkRetry: 30 * time.Second,
 		ManagementCarrier:   20 * time.Second,
 		KubeletConfigHealth: 2 * time.Minute,
 		ExtensionActivation: 3 * time.Minute,

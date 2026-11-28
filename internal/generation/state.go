@@ -391,11 +391,10 @@ func renderBootCompleteTarget() string {
 		"[Unit]",
 		"Description=Katl boot-complete promotion point",
 		"Documentation=man:systemd.target(5)",
-		"Requires=katl-boot-health.service",
-		"After=katl-boot-health.service",
-		"",
-		"[Install]",
-		"WantedBy=multi-user.target",
+		"# Reached once boot health passed, after any wait for a missing management",
+		"# link. katl-boot-health.service pulls it in, so no wait holds multi-user.target.",
+		"Requires=katl-boot-health.service katl-boot-link-wait.service",
+		"After=katl-boot-health.service katl-boot-link-wait.service",
 		"",
 	}, "\n")
 }
@@ -427,6 +426,9 @@ func renderBootHealthService() string {
 		"# Volume identity is disk state, not generation health: a refused volume is",
 		"# reported in node status without failing or rolling back the generation.",
 		"Wants=katl-volumes-activate.service",
+		"# Pulls the success barrier into the boot. Unlike a target's, a service's",
+		"# Wants= adds no ordering, so a link wait holds only units ordered after it.",
+		"Wants=katl-boot-complete.target",
 		"After=etc-kubernetes.mount katl-system-extensions-activate.service katl-configured-units-check.service katl-volumes-activate.service katlc-agent.service systemd-networkd.service sshd.service",
 		"Before=katl-boot-complete.target",
 		"OnFailure=katl-boot-recovery.service",
@@ -644,9 +646,6 @@ func WriteState(root string, request StateRequest) (StateAssets, error) {
 	if err := writeFile(root, "etc/systemd/system/katl-boot-deadman.service", assets.BootDeadmanService, 0o644); err != nil {
 		return StateAssets{}, err
 	}
-	if err := writeSymlink(root, "etc/systemd/system/multi-user.target.wants/katl-boot-complete.target", "../katl-boot-complete.target"); err != nil {
-		return StateAssets{}, err
-	}
 	if err := writeSymlink(root, "etc/systemd/system/katl-boot-complete.target.requires/katl-boot-health.service", "../katl-boot-health.service"); err != nil {
 		return StateAssets{}, err
 	}
@@ -678,6 +677,8 @@ func WriteState(root string, request StateRequest) (StateAssets, error) {
 		"etc/systemd/system/katl-kubeadm-ready.target.requires/katl-runtime-handoff-status.service",
 		"etc/systemd/system/multi-user.target.wants/katl-kubeadm-ready.target",
 		"etc/systemd/system/multi-user.target.wants/katl-state-projection-check.service",
+		// katl-boot-health.service pulls the target, which a link wait holds.
+		"etc/systemd/system/multi-user.target.wants/katl-boot-complete.target",
 	} {
 		if err := removePath(root, rel); err != nil {
 			return StateAssets{}, err

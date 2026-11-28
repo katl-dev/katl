@@ -46,7 +46,9 @@ var (
 // resets the default to the booted generation, so a mutation admitted earlier
 // could trigger recovery or undo a live promotion. Boot health settles with
 // any result, including when it cannot run, so a broken boot never blocks the
-// mutations that repair it.
+// mutations that repair it. It also settles when the boot begins waiting for
+// a missing management link; a mutation that commits during that wait
+// withdraws it, so the late link never confirms over the mutation.
 func (s *Server) awaitBootHealth(ctx context.Context) error {
 	deadline := time.Now().Add(bootHealthAdmissionWait)
 	// Reply before the caller's deadline so it sees why it was refused.

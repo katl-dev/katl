@@ -334,3 +334,90 @@ func TestTrialPendingHasOneOwner(t *testing.T) {
 		}
 	}
 }
+
+// commitWriters are the first durable effects of a committed operation.
+var commitWriters = []string{"writeBootMoveIntent", "publishSelection", "remove", "removeEntries"}
+
+// commitViolations reports each call to a commit writer that no earlier call
+// to committing in the same function precedes. The writers' own bodies and
+// the installer's first publication, on a target root with no running boot,
+// are exempt.
+func commitViolations(fset *token.FileSet, file *ast.File) []string {
+	exempt := append([]string{"publishInitialSelection"}, commitWriters...)
+	var violations []string
+	for _, decl := range file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil || slices.Contains(exempt, fn.Name.Name) {
+			continue
+		}
+		stamped := token.NoPos
+		ast.Inspect(fn.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			name := ""
+			switch callee := call.Fun.(type) {
+			case *ast.Ident:
+				name = callee.Name
+			case *ast.SelectorExpr:
+				name = callee.Sel.Name
+			}
+			switch {
+			case name == "committing" && !stamped.IsValid():
+				stamped = call.Pos()
+			case slices.Contains(commitWriters, name) && (!stamped.IsValid() || stamped > call.Pos()):
+				violations = append(violations, fmt.Sprintf("%s: %s calls %s before committing", fset.Position(call.Pos()), fn.Name.Name, name))
+			}
+			return true
+		})
+	}
+	return violations
+}
+
+func TestCommitViolationsDetection(t *testing.T) {
+	for _, tt := range []struct {
+		name, source string
+		want         int
+	}{
+		{name: "stamped", source: `package p; func f() { m.committing(id); publishSelection(root, id, s) }`},
+		{name: "unstamped", source: `package p; func f() { publishSelection(root, id, s) }`, want: 1},
+		{name: "stamped too late", source: `package p; func f() { remove(root, spec); m.committing(id) }`, want: 1},
+		{name: "in a closure after the stamp", source: `package p; func f() { g(func() { m.committing(id); removeEntries(root, spec) }) }`},
+		{name: "writer body", source: `package p; func remove() { removeEntries(root, spec) }`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "p.go", tt.source, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := commitViolations(fset, file); len(got) != tt.want {
+				t.Fatalf("violations = %v, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+// Every commit stamps the boot before its first durable effect, which is
+// what withdraws a management-link wait. A new commit site without the stamp
+// would let a late link confirm over it.
+func TestCommitsStampTheBoot(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, violation := range commitViolations(fset, file) {
+			t.Error(violation)
+		}
+	}
+}

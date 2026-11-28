@@ -20,6 +20,11 @@ type Status struct {
 	SelectedGenerationID string
 	State                string
 	Diagnostic           string
+	// Guided reports that the diagnostic already names the next action.
+	Guided bool
+	// LinkWait reports that the diagnostic describes this boot's wait for a
+	// missing management link.
+	LinkWait bool
 }
 
 // ReadPersisted describes the selected generation's durable state.

@@ -19,3 +19,14 @@ operation fails with `the state disk reported a write error; check the node's
 kernel log and disk, then retry the same command`. Check the disk; a
 bootstrap or join that failed this way after its kubeadm step was recorded
 resumes when you retry the same command.
+
+## Boot health waits for a missing management link
+
+A boot outside a boot trial, such as the first boot after install, no longer
+fails when a required management link is not online after 90 seconds. It
+waits on the same boot and passes boot health once the link comes online;
+`katlctl node status` reports `pending` with the link to connect. Units
+ordered after `katl-boot-complete.target` start only once the wait ends.
+`multi-user.target` no longer wants that target; `katl-boot-health.service`
+pulls it in, so the system reaches `multi-user.target` while the boot waits.
+Boot trials still fail and fall back after 90 seconds as before.

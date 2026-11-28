@@ -1,0 +1,152 @@
+package boothealth
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/katl/internal/generation"
+)
+
+// waitUnits is systemctl's view of a boot whose health passed every check but
+// the management link: the settle target is reached, boot health exited, and
+// the success barrier is still queued behind the wait unit in waitState.
+func waitUnits(waitState, volumesState string) string {
+	return "Id=katl-boot-health-settled.target\nLoadState=loaded\nActiveState=active\nJob=\n\n" +
+		"Id=katl-boot-health.service\nLoadState=loaded\nActiveState=inactive\nJob=\n\n" +
+		"Id=katl-boot-complete.target\nLoadState=loaded\nActiveState=inactive\nJob=2611\n\n" +
+		"Id=katl-volumes-activate.service\nLoadState=loaded\nActiveState=" + volumesState + "\nJob=\n\n" +
+		"Id=katl-boot-link-wait.service\nLoadState=loaded\nActiveState=" + waitState + "\nJob=\n"
+}
+
+// waitingRoot writes a first install of gen0 on boot "boot-1" with the given
+// wait record, and the selection a competing promotion of gen1 left when
+// promoted is set.
+func waitingRoot(t *testing.T, wait generation.LinkWait, promoted bool) string {
+	t.Helper()
+	root := t.TempDir()
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	write := func(path, content string) {
+		t.Helper()
+		path = filepath.Join(root, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("proc/cmdline", "root=PARTUUID=11111111-2222-3333-4444-555555555555 katl.generation=gen0\n")
+	write("proc/sys/kernel/random/boot_id", "boot-1\n")
+	spec := generation.GenerationSpec{
+		APIVersion: generation.APIVersion, Kind: generation.SpecKind, GenerationID: "gen0", RuntimeVersion: "0.1.0",
+		Root: generation.RootSelection{
+			Slot: "root-a", PartitionUUID: "11111111-2222-3333-4444-555555555555", RuntimeVersion: "0.1.0",
+			RuntimeInterface: "katl-runtime-1", Architecture: "x86_64", RuntimeArtifactSHA256: strings.Repeat("a", 64),
+		},
+		Boot:      generation.BootSelection{UKIPath: "/efi/EFI/Linux/katl-gen0.efi", LoaderEntryPath: "loader/entries/katl-gen0.conf"},
+		CreatedAt: now,
+	}
+	status, err := generation.NewGenerationStatus(spec, generation.CommitStateCommitted, generation.BootStatePending, generation.HealthStateUnknown, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.WriteGeneration(root, spec, status); err != nil {
+		t.Fatal(err)
+	}
+	selection := generation.BootSelectionRecord{
+		APIVersion: generation.APIVersion, Kind: generation.BootSelectionKind, UpdatedAt: now,
+		DefaultGenerationID: "gen0", DefaultBootEntry: spec.Boot.LoaderEntryPath,
+		TargetBootGenerationID: "gen0", TargetBootEntry: spec.Boot.LoaderEntryPath,
+		BootedGenerationID: "gen0", BootedBootEntry: spec.Boot.LoaderEntryPath,
+		PendingHealthValidation: true, PersistentDefaultPromotion: generation.DefaultPromotionPending,
+	}
+	if promoted {
+		selection.DefaultGenerationID, selection.DefaultBootEntry = "gen1", "loader/entries/katl-gen1.conf"
+		selection.TargetBootGenerationID, selection.TargetBootEntry = "", ""
+		selection.PendingHealthValidation, selection.PersistentDefaultPromotion = false, generation.DefaultPromotionDone
+	}
+	if err := generation.WriteBootSelection(root, selection); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(wait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("run/katl/boot-health/link-wait", string(data))
+	return root
+}
+
+func fakeSystemctl(units string, failed ...string) func(context.Context, []string) ([]byte, error) {
+	return func(_ context.Context, argv []string) ([]byte, error) {
+		switch {
+		case slices.Contains(argv, "--property=Requires"):
+			return []byte("systemd-networkd.service sshd.service\n"), nil
+		case slices.Contains(argv, "--property=Id,ActiveState"):
+			var out strings.Builder
+			for _, unit := range []string{"systemd-networkd.service", "sshd.service"} {
+				state := "active"
+				if slices.Contains(failed, unit) {
+					state = "failed"
+				}
+				out.WriteString("Id=" + unit + "\nActiveState=" + state + "\n\n")
+			}
+			return []byte(out.String()), nil
+		}
+		return []byte(units), nil
+	}
+}
+
+// The wait is this boot's outcome only while boot health passed; a failure
+// that systemd reports, or a record from another boot, reports as before.
+func TestReadLinkWait(t *testing.T) {
+	waiting := generation.LinkWait{
+		BootID: "boot-1", GenerationID: "gen0", State: generation.LinkWaitWaiting, ConfirmOperationID: "health-boot-1",
+		Reason: "systemd-networkd reports required link enp1s0 not online", Links: []string{"enp1s0"},
+	}
+	withdrawn := waiting
+	withdrawn.State, withdrawn.WithdrawnBy = generation.LinkWaitWithdrawn, "bootstrap-1"
+	stale := waiting
+	stale.BootID = "boot-0"
+	for _, tc := range []struct {
+		name     string
+		wait     generation.LinkWait
+		promoted bool
+		units    string
+		failed   []string
+		state    string
+		contains []string
+		guided   bool
+	}{
+		{name: "waiting", wait: waiting, units: waitUnits("activating", "active"), state: Pending, guided: true,
+			contains: []string{"waiting for management link", "enp1s0", "Connect the link"}},
+		{name: "withdrawn", wait: withdrawn, promoted: true, units: waitUnits("failed", "active"), state: Unhealthy, guided: true,
+			contains: []string{"generation gen0 was not confirmed on this boot", "bootstrap-1", "Generation gen1 boots next", "katlctl node reboot"}},
+		{name: "waiting with the wait unit dead", wait: waiting, units: waitUnits("failed", "active"), state: Failed, guided: true,
+			contains: []string{"the management-link wait stopped", "journalctl -b -u katl-boot-link-wait", "katlctl node reboot"}},
+		{name: "waiting with a failed required unit", wait: waiting, units: waitUnits("activating", "active"), failed: []string{"sshd.service"},
+			state: Failed, contains: []string{"Required units failed: sshd.service"}},
+		{name: "waiting with failed volumes", wait: waiting, units: waitUnits("activating", "failed"), state: Failed,
+			contains: []string{"waiting for management link", "katl-volumes-activate.service failed in this boot"}},
+		{name: "record from another boot", wait: stale, units: waitUnits("inactive", "active"), state: Failed,
+			contains: []string{"katl-boot-health.service did not run in this boot"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := waitingRoot(t, tc.wait, tc.promoted)
+			health := Reader{Root: root, RunCommand: fakeSystemctl(tc.units, tc.failed...)}.Read(t.Context())
+			if health.State != tc.state || health.Guided != tc.guided {
+				t.Fatalf("Read() = %s guided %v (%s), want %s guided %v", health.State, health.Guided, health.Diagnostic, tc.state, tc.guided)
+			}
+			for _, want := range tc.contains {
+				if !strings.Contains(health.Diagnostic, want) {
+					t.Errorf("diagnostic %q lacks %q", health.Diagnostic, want)
+				}
+			}
+		})
+	}
+}

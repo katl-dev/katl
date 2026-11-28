@@ -1,0 +1,11 @@
+[Unit]
+Description=Katl management-link retry (%i)
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Timer]
+OnActiveSec=30s
+AccuracySec=1s
+RemainAfterElapse=no
+Unit=katl-deadline-expire@%i.service

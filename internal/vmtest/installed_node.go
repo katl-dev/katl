@@ -17,6 +17,11 @@ import (
 type InstalledRuntimeNodeConfig struct {
 	Name    string
 	Runtime InstalledRuntimeConfig
+	// Unsettled returns the node once its vmtest agent answers, without
+	// waiting for a libvirt lease or boot completion, for tests of a boot
+	// that has neither yet, such as one whose only link is down. The caller
+	// observes readiness itself, and the node has no IPAddress.
+	Unsettled bool
 }
 
 type RunningInstalledRuntimeNode struct {
@@ -85,7 +90,7 @@ func StartInstalledRuntimeNode(ctx context.Context, parent Result, config Instal
 	if err := handle.CheckAgent(); err != nil {
 		return failWithDebug(err)
 	}
-	if handle.Plan.MACAddress != "" {
+	if handle.Plan.MACAddress != "" && !config.Unsettled {
 		lease, err := WaitLibvirtLease(handle.ctx, handle.Plan.VirshPath, handle.Plan.LibvirtURI, handle.Plan.LibvirtNetwork, handle.Plan.MACAddress, 30*time.Second)
 		if err != nil {
 			return failWithDebug(err)
@@ -114,8 +119,10 @@ func StartInstalledRuntimeNode(ctx context.Context, parent Result, config Instal
 	}
 	// The node is returned only after the boot has settled, so callers never
 	// act on a guest that is still starting sshd, mounts or the boot trial.
-	if err := runner.waitBootComplete(handle.ctx, result, handle.Plan.VSock); err != nil {
-		return failWithDebug(err)
+	if !config.Unsettled {
+		if err := runner.waitBootComplete(handle.ctx, result, handle.Plan.VSock); err != nil {
+			return failWithDebug(err)
+		}
 	}
 	if err := writeInstalledRuntimeNodeResult(result, StatusPassed, "", started); err != nil {
 		handle.StopSuccess()

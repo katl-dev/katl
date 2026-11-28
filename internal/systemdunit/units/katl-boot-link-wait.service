@@ -1,0 +1,17 @@
+[Unit]
+Description=Wait for a missing Katl management link before boot completes
+Documentation=man:systemd.service(5)
+# Runs after boot health on every boot and returns at once unless boot health
+# recorded a wait. While it waits, katl-boot-complete.target stays queued.
+Requires=katl-boot-health.service
+After=katl-boot-health.service
+Before=katl-boot-complete.target
+RequiresMountsFor=/efi /var/lib/katl
+
+[Service]
+Type=oneshot
+# The wait ends when the link comes online or a move supersedes it.
+TimeoutStartSec=infinity
+StandardOutput=journal+console
+SyslogIdentifier=katl-boot-health
+ExecStart=/usr/lib/katl/runtime/katl-boot-health --root=/ --await-link

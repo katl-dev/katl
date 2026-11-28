@@ -4,9 +4,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/systemdunit"
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
@@ -209,11 +211,10 @@ func TestBootHealthRuntimeUnits(t *testing.T) {
 	wantComplete := `[Unit]
 Description=Katl boot-complete promotion point
 Documentation=man:systemd.target(5)
-Requires=katl-boot-health.service
-After=katl-boot-health.service
-
-[Install]
-WantedBy=multi-user.target
+# Reached once boot health passed, after any wait for a missing management
+# link. katl-boot-health.service pulls it in, so no wait holds multi-user.target.
+Requires=katl-boot-health.service katl-boot-link-wait.service
+After=katl-boot-health.service katl-boot-link-wait.service
 `
 	if assets.BootCompleteTarget != wantComplete {
 		t.Fatalf("katl-boot-complete.target:\n%s\nwant:\n%s", assets.BootCompleteTarget, wantComplete)
@@ -241,6 +242,9 @@ Requires=etc-kubernetes.mount katl-system-extensions-activate.service katl-confi
 # Volume identity is disk state, not generation health: a refused volume is
 # reported in node status without failing or rolling back the generation.
 Wants=katl-volumes-activate.service
+# Pulls the success barrier into the boot. Unlike a target's, a service's
+# Wants= adds no ordering, so a link wait holds only units ordered after it.
+Wants=katl-boot-complete.target
 After=etc-kubernetes.mount katl-system-extensions-activate.service katl-configured-units-check.service katl-volumes-activate.service katlc-agent.service systemd-networkd.service sshd.service
 Before=katl-boot-complete.target
 OnFailure=katl-boot-recovery.service
@@ -291,6 +295,26 @@ ExecStart=/usr/lib/katl/runtime/katl-boot-health --root=/ --result=timeout --rea
 `
 	if assets.BootDeadmanService != wantDeadman {
 		t.Fatalf("katl-boot-deadman.service:\n%s\nwant:\n%s", assets.BootDeadmanService, wantDeadman)
+	}
+
+	// The wait holds the barrier until it ends; a failed or restarted wait
+	// must neither trigger recovery nor repeat a confirm.
+	wait, err := systemdunit.RuntimeUnits.ReadFile("units/katl-boot-link-wait.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"Requires=katl-boot-health.service", "After=katl-boot-health.service", "Before=katl-boot-complete.target",
+		"Type=oneshot", "TimeoutStartSec=infinity", "ExecStart=/usr/lib/katl/runtime/katl-boot-health --root=/ --await-link",
+	} {
+		if !slices.Contains(strings.Split(string(wait), "\n"), line) {
+			t.Errorf("katl-boot-link-wait.service lacks %q:\n%s", line, wait)
+		}
+	}
+	for _, directive := range []string{"OnFailure=", "Restart="} {
+		if strings.Contains(string(wait), directive) {
+			t.Errorf("katl-boot-link-wait.service sets %s:\n%s", directive, wait)
+		}
 	}
 }
 
@@ -351,6 +375,10 @@ func TestWriteState(t *testing.T) {
 	if err := os.Symlink("../katl-state-projection-check.service", filepath.Join(legacySystemdRoot, "multi-user.target.wants/katl-state-projection-check.service")); err != nil {
 		t.Fatal(err)
 	}
+	// Before the management-link wait, multi-user.target wanted the success barrier.
+	if err := os.Symlink("../katl-boot-complete.target", filepath.Join(legacySystemdRoot, "multi-user.target.wants/katl-boot-complete.target")); err != nil {
+		t.Fatal(err)
+	}
 
 	assets, err := WriteState(root, StateRequest{})
 	if err != nil {
@@ -375,7 +403,7 @@ func TestWriteState(t *testing.T) {
 	assertSymlink(t, filepath.Join(root, "etc/systemd/system/multi-user.target.wants/katl-boot-health-settled.target"), "../katl-boot-health-settled.target")
 	assertFile(t, filepath.Join(root, "etc/systemd/system/katl-boot-recovery.service"), assets.BootRecoveryService)
 	assertFile(t, filepath.Join(root, "etc/systemd/system/katl-boot-deadman.service"), assets.BootDeadmanService)
-	assertSymlink(t, filepath.Join(root, "etc/systemd/system/multi-user.target.wants/katl-boot-complete.target"), "../katl-boot-complete.target")
+	assertMissing(t, filepath.Join(root, "etc/systemd/system/multi-user.target.wants/katl-boot-complete.target"))
 	assertSymlink(t, filepath.Join(root, "etc/systemd/system/katl-boot-complete.target.requires/katl-boot-health.service"), "../katl-boot-health.service")
 	// Only activation starts the deadline, for a boot trial.
 	if _, err := os.Lstat(filepath.Join(root, "etc/systemd/system/timers.target.wants/katl-boot-deadman.timer")); !os.IsNotExist(err) {
@@ -451,7 +479,7 @@ func TestRuntimeStaticStateUnits(t *testing.T) {
 	assertMissing(t, filepath.Join(systemdRoot, "local-fs.target.wants/etc-kubernetes.mount"))
 	assertMissing(t, filepath.Join(systemdRoot, "multi-user.target.wants/katl-kubeadm-ready.target"))
 	assertSymlink(t, filepath.Join(systemdRoot, "multi-user.target.wants/katl-kubeadm-activate.service"), "../katl-kubeadm-activate.service")
-	assertSymlink(t, filepath.Join(systemdRoot, "multi-user.target.wants/katl-boot-complete.target"), "../katl-boot-complete.target")
+	assertMissing(t, filepath.Join(systemdRoot, "multi-user.target.wants/katl-boot-complete.target"))
 	assertSymlink(t, filepath.Join(systemdRoot, "multi-user.target.wants/katlc-agent.service"), "../katlc-agent.service")
 	assertMissing(t, filepath.Join(systemdRoot, "multi-user.target.wants/katl-state-projection-check.service"))
 	assertMissing(t, filepath.Join(systemdRoot, "timers.target.wants/katl-boot-deadman.timer"))
@@ -577,12 +605,14 @@ func stateVerifyUnits() []string {
 		"/etc/systemd/system/katl-deadline-kubelet-config-health@verify.timer",
 		"/etc/systemd/system/katl-deadline-management-carrier@verify.timer",
 		"/etc/systemd/system/katl-deadline-management-link@verify.timer",
+		"/etc/systemd/system/katl-deadline-management-link-retry@verify.timer",
 		"/etc/systemd/system/katl-link-recovery.service",
 		"/etc/systemd/system/katl-configured-units-check.service",
 		"/etc/systemd/system/katl-volumes-activate.service",
 		"/etc/systemd/system/katl-kubeadm-ready.target",
 		"/etc/systemd/system/katl-boot-complete.target",
 		"/etc/systemd/system/katl-boot-health.service",
+		"/etc/systemd/system/katl-boot-link-wait.service",
 		"/etc/systemd/system/katl-boot-recovery.service",
 		"/etc/systemd/system/katl-boot-deadman.service",
 		"/etc/systemd/system/katl-boot-deadman.timer",

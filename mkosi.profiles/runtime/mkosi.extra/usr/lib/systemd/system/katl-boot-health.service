@@ -5,6 +5,9 @@ Requires=etc-kubernetes.mount katl-system-extensions-activate.service katl-confi
 # Volume identity is disk state, not generation health: a refused volume is
 # reported in node status without failing or rolling back the generation.
 Wants=katl-volumes-activate.service
+# Pulls the success barrier into the boot. Unlike a target's, a service's
+# Wants= adds no ordering, so a link wait holds only units ordered after it.
+Wants=katl-boot-complete.target
 After=etc-kubernetes.mount katl-system-extensions-activate.service katl-configured-units-check.service katl-volumes-activate.service katlc-agent.service systemd-networkd.service sshd.service
 Before=katl-boot-complete.target
 OnFailure=katl-boot-recovery.service
