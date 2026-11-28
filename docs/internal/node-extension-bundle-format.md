@@ -1,10 +1,14 @@
 # Node Extension Bundle Format
 
-Status: accepted format for reusable optional node extension bundles.
+Status: retired design. This node application bundle format never shipped.
 
-This format governs Katl-supported node applications. Opaque user-owned
-sysext and confext bundles selected through ClusterConfig `systemExtensions`
-use the mechanical bundle and generation contract in ADR-012 instead.
+KatlOS uses the system extension bundle and generation contract in
+[ADR-012](adrs/adr-012-user-owned-system-extension-bundles.md) for sysext and
+confext bundles selected through ClusterConfig `systemExtensions`.
+[ADR-020](adrs/adr-020-external-extension-abi.md) defines the external ABI
+that extends that contract.
+
+The rest of this document records the retired design.
 
 Katl node extensions are optional host-side application payloads selected by
 Katl generations. Examples include the future BIRD routing helper and BGP API

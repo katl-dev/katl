@@ -13,9 +13,11 @@ Cilium can advertise service or API routes. It builds on:
 ```text
 docs/internal/generic-bird-extension-contract.md
 docs/internal/node-app-sysext-contract.md
-docs/internal/node-extension-bundle-format.md
 docs/internal/platform-api-endpoint-routing-capability.md
 ```
+
+Its packaging design used the
+[retired node extension bundle format](node-extension-bundle-format.md).
 
 The extension composes with the generic BIRD capability. It owns the API VIP
 schema, systemd-networkd VIP ownership, kube-apiserver health gate,

@@ -87,7 +87,6 @@ var driverInputs = []string{
 	"internal/systemdunit/units/katl-deadline-extension-activation@.timer",
 	"internal/systemdunit/units/katl-deadline-expire@.service",
 	"internal/installer/systemextensionbundle/**",
-	"internal/installer/nodeextensionbundle/**",
 	"internal/installer/katlosimage/**",
 	"internal/installer/configapply/extension_resolution.go",
 	"internal/installer/configapply/module_indexes.go",

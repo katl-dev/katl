@@ -714,11 +714,10 @@ payload.
 
 ### Node Extension Payload Responsibilities
 
-Generic node extension bundles use the same source/ref, manifest digest,
-descriptor digest, staged sysext, compatibility, and generation-selection model
-as Kubernetes payload bundles. The format is defined in
-`docs/internal/node-extension-bundle-format.md`; app behavior is defined by
-app-specific contracts such as:
+The [retired node extension bundle format](node-extension-bundle-format.md)
+was designed to share the source/ref, manifest digest, descriptor digest,
+staged sysext, compatibility, and generation-selection model of Kubernetes
+payload bundles. The related app designs include:
 
 ```text
 docs/internal/generic-bird-extension-contract.md
