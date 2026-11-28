@@ -22,24 +22,31 @@ var baselineData string
 
 // Manifest is an immutable set of versioned glibc exports.
 type Manifest struct {
-	exports map[symbol]definition
+	exports map[symbol]Definition
 }
 
 type symbol struct {
 	soname, name, version string
 }
 
-type definition struct {
-	kind string
-	size uint64
+// Definition records an export's type and size in bytes. Function sizes are
+// normalized to zero, and indirect functions have type Function.
+type Definition struct {
+	Type SymbolType
+	Size uint64
 }
 
+// SymbolType is the ABI type of an exported symbol.
+type SymbolType string
+
+// These are the symbol types in the baseline manifest.
 const (
-	function = "func"
-	object   = "object"
-	tls      = "tls"
-	private  = "GLIBC_PRIVATE"
+	Function SymbolType = "func"
+	Object   SymbolType = "object"
+	TLS      SymbolType = "tls"
 )
+
+const private = "GLIBC_PRIVATE"
 
 var loadBaseline = sync.OnceValues(func() (*Manifest, error) {
 	return parseManifest(baselineData)
@@ -50,14 +57,14 @@ func Baseline() (*Manifest, error) {
 	return loadBaseline()
 }
 
-// Provides reports whether an extension may bind to this versioned symbol.
-func (m *Manifest) Provides(soname, name, version string) bool {
-	_, ok := m.exports[symbol{soname, name, version}]
-	return ok
+// Lookup returns the frozen definition of a versioned symbol, if present.
+func (m *Manifest) Lookup(soname, name, version string) (Definition, bool) {
+	d, ok := m.exports[symbol{soname, name, version}]
+	return d, ok
 }
 
 func parseManifest(data string) (*Manifest, error) {
-	m := &Manifest{exports: make(map[symbol]definition)}
+	m := &Manifest{exports: make(map[symbol]Definition)}
 	scanner := bufio.NewScanner(strings.NewReader(data))
 	hasInterpreter := false
 	for line := 1; scanner.Scan(); line++ {
@@ -75,11 +82,11 @@ func parseManifest(data string) (*Manifest, error) {
 		}
 		key := symbol{fields[0], fields[1], fields[2]}
 		size, err := strconv.ParseUint(fields[4], 10, 64)
-		d := definition{fields[3], size}
+		d := Definition{SymbolType(fields[3]), size}
 		if err != nil || !d.valid() {
 			return nil, fmt.Errorf("glibc manifest line %d: invalid type or size in %q", line, row)
 		}
-		if m.Provides(key.soname, key.name, key.version) {
+		if _, exists := m.exports[key]; exists {
 			return nil, fmt.Errorf("glibc manifest line %d: duplicate symbol %q", line, row)
 		}
 		m.exports[key] = d
@@ -93,19 +100,19 @@ func parseManifest(data string) (*Manifest, error) {
 	return m, nil
 }
 
-func (d definition) valid() bool {
-	switch d.kind {
-	case function:
-		return d.size == 0
-	case object, tls:
+func (d Definition) valid() bool {
+	switch d.Type {
+	case Function:
+		return d.Size == 0
+	case Object, TLS:
 		return true
 	default:
 		return false
 	}
 }
 
-func (s symbol) row(d definition) string {
-	return fmt.Sprintf("%s\t%s\t%s\t%s\t%d", s.soname, s.name, s.version, d.kind, d.size)
+func (s symbol) row(d Definition) string {
+	return fmt.Sprintf("%s\t%s\t%s\t%s\t%d", s.soname, s.name, s.version, d.Type, d.Size)
 }
 
 // WriteMeasurement writes sorted symbol rows from a runtime root for review.
@@ -117,7 +124,7 @@ func WriteMeasurement(w io.Writer, directory string) error {
 	rows := make([]string, 0, len(exports))
 	for key, d := range exports {
 		if !d.valid() {
-			return fmt.Errorf("%s: unsupported type %s for %s@%s", key.soname, d.kind, key.name, key.version)
+			return fmt.Errorf("%s: unsupported type %s for %s@%s", key.soname, d.Type, key.name, key.version)
 		}
 		rows = append(rows, key.row(d))
 	}

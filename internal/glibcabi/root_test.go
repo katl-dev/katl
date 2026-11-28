@@ -71,12 +71,13 @@ func TestCheckRoot(t *testing.T) {
 			want: "missing libc.so.6\tclock\tGLIBC_2.2.5",
 		},
 		{
-			name: "function becomes data",
+			name: "symbol type changes at equal size",
 			change: func(exports []fixtureSymbol) ([]fixtureSymbol, []fixtureSymbol) {
 				exports[0].kind = objectType
+				exports[0].size = 0
 				return exports, nil
 			},
-			want: "clock\tGLIBC_2.2.5\tfunc\t0, found object",
+			want: "clock\tGLIBC_2.2.5\tfunc\t0, found object size 0",
 		},
 		{
 			name: "data size changes",
@@ -135,10 +136,10 @@ func TestAddedExport(t *testing.T) {
 	if err := baseline.CheckRoot(root); err != nil {
 		t.Fatal(err)
 	}
-	if !baseline.Provides("libc.so.6", "clock", "GLIBC_2.34") {
+	if _, ok := baseline.Lookup("libc.so.6", "clock", "GLIBC_2.34"); !ok {
 		t.Error("extension's baseline requirement was rejected")
 	}
-	if baseline.Provides("libc.so.6", "added", "GLIBC_2.34") {
+	if _, ok := baseline.Lookup("libc.so.6", "added", "GLIBC_2.34"); ok {
 		t.Error("extension's post-baseline requirement was accepted")
 	}
 }
@@ -163,6 +164,13 @@ func TestInterpreterLink(t *testing.T) {
 		t.Fatalf("absolute root-local target: %v", err)
 	}
 
+	if err := os.Chmod(target, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseline.CheckRoot(root); err == nil || !strings.Contains(err.Error(), Interpreter) || !strings.Contains(err.Error(), "no execute bits") {
+		t.Errorf("non-executable interpreter target: got %v", err)
+	}
+
 	if err := os.Remove(target); err != nil {
 		t.Fatal(err)
 	}
@@ -183,9 +191,11 @@ func fixtureRoot(t *testing.T, libc, libm []fixtureSymbol) string {
 	}
 	for _, name := range slices.Concat(libraries[:], []string{"ld-linux-x86-64.so.2", "libunrelated.so.1"}) {
 		var symbols []fixtureSymbol
+		mode := os.FileMode(0o644)
 		switch name {
 		case "ld-linux-x86-64.so.2":
 			symbols = []fixtureSymbol{{name: "loader", version: oldVersion, kind: funcType}}
+			mode = 0o755
 		case "libc.so.6":
 			symbols = libc
 		case "libm.so.6":
@@ -193,7 +203,7 @@ func fixtureRoot(t *testing.T, libc, libm []fixtureSymbol) string {
 		case "libunrelated.so.1":
 			symbols = []fixtureSymbol{{name: "unrelated", version: oldVersion, kind: funcType}}
 		}
-		writeFixtureELF(t, filepath.Join(dir, name), name, symbols)
+		writeFixtureELF(t, filepath.Join(dir, name), name, symbols, mode)
 	}
 	return root
 }

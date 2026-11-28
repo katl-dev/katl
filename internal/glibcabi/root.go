@@ -38,7 +38,7 @@ func (m *Manifest) CheckRoot(directory string) error {
 		case !ok:
 			mismatches = append(mismatches, "missing "+key.row(want))
 		case got != want:
-			mismatches = append(mismatches, fmt.Sprintf("want %s, found %s size %d", key.row(want), got.kind, got.size))
+			mismatches = append(mismatches, fmt.Sprintf("want %s, found %s size %d", key.row(want), got.Type, got.Size))
 		}
 	}
 	if len(mismatches) == 0 {
@@ -48,14 +48,14 @@ func (m *Manifest) CheckRoot(directory string) error {
 	return fmt.Errorf("runtime root violates the glibc baseline:\n%s", strings.Join(mismatches, "\n"))
 }
 
-func measure(directory string) (map[symbol]definition, error) {
+func measure(directory string) (map[symbol]Definition, error) {
 	root, err := os.OpenRoot(directory)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
 
-	exports := make(map[symbol]definition)
+	exports := make(map[symbol]Definition)
 	if err := readExports(root, Interpreter, exports); err != nil {
 		return nil, err
 	}
@@ -67,7 +67,7 @@ func measure(directory string) (map[symbol]definition, error) {
 	return exports, nil
 }
 
-func readExports(root *os.Root, name string, exports map[symbol]definition) error {
+func readExports(root *os.Root, name string, exports map[symbol]Definition) error {
 	resolved, err := resolve(root, name)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
@@ -77,6 +77,16 @@ func readExports(root *os.Root, name string, exports map[symbol]definition) erro
 		return fmt.Errorf("%s: %w", name, err)
 	}
 	defer input.Close()
+
+	if name == Interpreter {
+		info, err := input.Stat()
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		if info.Mode().Perm()&0o111 == 0 {
+			return fmt.Errorf("%s: interpreter target %q has no execute bits", name, resolved)
+		}
+	}
 
 	file, err := elf.NewFile(input)
 	if err != nil {
@@ -108,16 +118,16 @@ func readExports(root *os.Root, name string, exports map[symbol]definition) erro
 			continue
 		}
 		key := symbol{soname, exported.Name, exported.Version}
-		var d definition
+		var d Definition
 		switch elf.ST_TYPE(exported.Info) {
 		case elf.STT_FUNC, elf.STT_GNU_IFUNC:
-			d = definition{function, 0}
+			d = Definition{Type: Function}
 		case elf.STT_OBJECT:
-			d = definition{object, exported.Size}
+			d = Definition{Type: Object, Size: exported.Size}
 		case elf.STT_TLS:
-			d = definition{tls, exported.Size}
+			d = Definition{Type: TLS, Size: exported.Size}
 		default:
-			d = definition{elf.ST_TYPE(exported.Info).String(), exported.Size}
+			d = Definition{Type: SymbolType(elf.ST_TYPE(exported.Info).String()), Size: exported.Size}
 		}
 		if previous, ok := exports[key]; ok && previous != d {
 			return fmt.Errorf("%s: conflicting definitions for %s@%s", name, key.name, key.version)

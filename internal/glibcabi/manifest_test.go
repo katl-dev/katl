@@ -14,8 +14,8 @@ func TestBaselineFlavours(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !m.Provides("libc.so.6", "memcpy", "GLIBC_2.14") {
-		t.Error("manifest is missing memcpy@GLIBC_2.14")
+	if got, ok := m.Lookup("libc.so.6", "memcpy", "GLIBC_2.14"); !ok || got != (Definition{Type: Function}) {
+		t.Errorf("lookup of memcpy@GLIBC_2.14 = %+v, %t, want a function", got, ok)
 	}
 
 	sources := make(map[string]bool)
@@ -33,5 +33,29 @@ func TestBaselineFlavours(t *testing.T) {
 	slices.Sort(want)
 	if got := slices.Sorted(maps.Keys(sources)); !slices.Equal(got, want) {
 		t.Errorf("measured flavours = %v, want %v", got, want)
+	}
+}
+
+func TestLookupDefinition(t *testing.T) {
+	m, err := parseManifest(interpreterHeader + "\n" + fixtureRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range []struct {
+		name        string
+		requirement Definition
+		want        bool
+	}{
+		{name: "matching definition", requirement: Definition{Type: Object, Size: 8}, want: true},
+		{name: "different type", requirement: Definition{Type: TLS, Size: 8}},
+		{name: "different size", requirement: Definition{Type: Object, Size: 4}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := m.Lookup("libc.so.6", "count", "GLIBC_2.2.5")
+			if matches := ok && got == tt.requirement; matches != tt.want {
+				t.Errorf("lookup of count@GLIBC_2.2.5 = %+v, %t, match for %+v = %t, want %t", got, ok, tt.requirement, matches, tt.want)
+			}
+		})
 	}
 }

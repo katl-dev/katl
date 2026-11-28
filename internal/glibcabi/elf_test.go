@@ -32,7 +32,7 @@ const (
 
 // writeFixtureELF builds only the sections needed for ELF symbol inspection,
 // so the fixtures run independently of the host compiler and architecture.
-func writeFixtureELF(t *testing.T, path, soname string, symbols []fixtureSymbol) {
+func writeFixtureELF(t *testing.T, path, soname string, symbols []fixtureSymbol, mode os.FileMode) {
 	t.Helper()
 	le := binary.LittleEndian
 	var stringsTable, dynsym, versym, verdef, verneed, dynamic bytes.Buffer
@@ -124,7 +124,7 @@ func writeFixtureELF(t *testing.T, path, soname string, symbols []fixtureSymbol)
 	for _, section := range sections {
 		image.Write(section.data)
 	}
-	if err := os.WriteFile(path, image.Bytes(), 0o644); err != nil {
+	if err := os.WriteFile(path, image.Bytes(), mode); err != nil {
 		t.Fatal(err)
 	}
 }
