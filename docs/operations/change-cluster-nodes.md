@@ -199,7 +199,7 @@ its [networkd host configuration](../reference/cluster-config.md#networkd-files)
 | `management.address` | This field changes where `katlctl` connects and, on a control plane, where its Kubernetes API proxy listens for `katlctl`. When `kubernetes.address` is set, nodes never use the management address to reach each other; without it, the management address is also the node's Kubernetes address. After the node answers at the new address, update `cluster.yaml` and, if you use a saved context, [rebind it](access.md#use-a-context) with `katlctl context rebind`. On a control plane, `cluster apply` then moves the proxy listener by restarting the proxy; if your kubeconfig used the proxy at the old address, run `katlctl cluster kubeconfig ./kubeconfig --config ./cluster.yaml --force` to select a reachable endpoint again. |
 | `kubernetes.address` | If you explicitly specify the same Kubernetes IP the node already uses, `cluster apply` reports the node unchanged. To change the IP, [wipe the node](#wipe-one-node), reinstall it with the new address, and join it with `katlctl node join`. |
 | A worker's IP address | Change its network configuration and `management.address` together, then [re-address the worker](#re-address-a-worker). |
-| A control plane's IP address | Not supported. Katl cannot change a control plane's advertise address, etcd peer URLs, serving certificate SANs, or a control-plane endpoint derived from its address. `cluster apply --endpoint` refuses the move after the node answers as itself at the address given; at an address where it does not answer, apply asks you to check the address instead. |
+| A control plane's IP address | Not supported in place. Katl cannot change a control plane's advertise address, etcd peer URLs, serving certificate SANs, or a control-plane endpoint derived from its address. `cluster apply --endpoint` refuses the move after the node answers as itself at the address given and prints the replacement steps for the cluster's topology; at an address where it does not answer, apply asks you to check the address instead. See [Replace a control plane at a new address](#replace-a-control-plane-at-a-new-address). |
 
 When `spec.controlPlaneEndpoint` is unset, Katl derives the Kubernetes API
 endpoint from the first control plane's `management.address` and port 6443, so
@@ -207,6 +207,49 @@ that node's address becomes part of the cluster. If node addresses might
 change, set a stable VIP or DNS name as
 [`spec.controlPlaneEndpoint`](../reference/cluster-config.md#kubernetes-api-endpoint)
 before bootstrap.
+
+### Replace a control plane at a new address
+
+A control plane cannot move in place, and the replacement depends on how many
+control planes the cluster has. Both start from the refusal that `cluster apply
+--endpoint` prints.
+
+With another control plane, replace only the moved node. After `cluster.yaml`
+names the new address, wipe the node at the address it answers at now,
+reinstall it, and join it. Here `cp-3` moves from `192.0.2.13` to `192.0.2.23`:
+
+```sh
+katlctl node wipe cp-3 --config ./cluster.yaml --endpoint 192.0.2.13 \
+  --kubeconfig ./kubeconfig --plan
+katlctl node wipe cp-3 --config ./cluster.yaml --endpoint 192.0.2.13 \
+  --kubeconfig ./kubeconfig
+katlctl install apply --config ./cluster.yaml --node cp-3
+katlctl node join cp-3 --config ./cluster.yaml
+```
+
+`--endpoint` requires `--config` and checks that the node answers as itself
+there before any planning. Without it the wipe dials the new
+`management.address` and fails.
+
+The only control plane cannot be wiped alone, because `node wipe` needs another
+control plane to remove its etcd member and `node join` needs another ready
+control plane. The only supported move replaces the whole cluster, workers
+included, and discards Kubernetes and etcd state. `cluster wipe` reaches each
+node at its `management.address`, so set the control plane's address back to the
+one it answers at, wipe, set the new address, and bootstrap again:
+
+```sh
+katlctl cluster wipe --config ./cluster.yaml --all --plan
+katlctl cluster wipe --config ./cluster.yaml --all
+katlctl install apply --config ./cluster.yaml
+katlctl context save --config ./cluster.yaml
+katlctl cluster bootstrap --config ./cluster.yaml
+```
+
+When `spec.controlPlaneEndpoint` is unset, the cluster's API endpoint is derived
+from the control plane's address, so reinstalling at a new address changes it
+for every node. Set `spec.controlPlaneEndpoint` to a stable VIP or DNS name
+first to keep one endpoint. See [Wipe and reinstall](wipe-reinstall.md).
 
 ### Re-address a worker
 
@@ -219,8 +262,15 @@ first checks that the node answers as itself at the address passed with
 `management.address`, so a mistyped address is never treated as a move and a
 different port on the same host is not one. After the node answers, Katl
 refuses the move for a control plane, and for a worker whose
-`nodes[].kubernetes.address` fixes kubelet's node IP. For those nodes, [wipe the node](#wipe-one-node),
-reinstall it with the new addresses, and join it.
+`nodes[].kubernetes.address` fixes kubelet's node IP. For a control plane, including
+the only one, see [Replace a control plane at a new address](#replace-a-control-plane-at-a-new-address);
+the single-node commands below do not apply to it. For a pinned worker, [wipe the node](#wipe-one-node),
+reinstall it with the new addresses, and join it. When `cluster.yaml` already names the new address, pass the address the node answers at now to the wipe with `--endpoint`:
+
+```sh
+katlctl node wipe worker-1 --config ./cluster.yaml --endpoint 192.0.2.31 \
+  --kubeconfig ./kubeconfig
+```
 
 In this example `worker-1` moves from `192.0.2.31` to `192.0.2.41`.
 

@@ -19,6 +19,7 @@ import (
 var addressOwnerFiles = []string{
 	"cmd/katlctl/node_address.go",
 	"cmd/katlctl/management_confirmation.go",
+	"cmd/katlctl/move_remedy.go",
 }
 
 // addressAdviceFragments are phrases of address and trust advice. A literal
@@ -74,9 +75,6 @@ var addressAllowlist = []addressAllowance{
 	{"cmd/katlctl/enroll.go", "already moved", 1, "#1113: movedHint"},
 	{"cmd/katlctl/enroll.go", "CURRENT_ADDRESS", 1, "#1113: readdressHint"},
 	{"cmd/katlctl/enroll.go", "context rebind", 1, "#1113: movedHint"},
-	{"cmd/katlctl/kubeadm_control_plane_config.go", "refusing to move", 1, "#1114: the pinned-kubelet worker refusal does not take a move"},
-	{"cmd/katlctl/kubeadm_control_plane_config.go", "restore management.address", 1, "#1114: the pinned-kubelet worker refusal does not take a move"},
-	{"cmd/katlctl/kubeadm_control_plane_config.go", "node wipe", 1, "#1114: the pinned-kubelet worker refusal does not take a move"},
 	{"cmd/katlctl/kubeadm_control_plane_config.go", "reference addressHintApplies", 1, "#1114: the pre-apply status failure gates movedHint itself instead of going through the owner"},
 	{"cmd/katlctl/kubeadm_control_plane_config.go", "reference movedHint", 1, "#1114: the pre-apply status failure appends movedHint itself instead of going through the owner"},
 	{"cmd/katlctl/host_management.go", "reference addressHintApplies", 1, "#1115: node reboot gates movedHint on a desired endpoint derived from a configuration difference"},

@@ -20,7 +20,8 @@ a trust remedy on its own.
 
 The owner is `cmd/katlctl/node_address.go`, with the failure explainer in
 `cmd/katlctl/management_confirmation.go`. It has three stages, and each is
-built only from the one before.
+built only from the one before. The remedies that the move refusals print live
+in `cmd/katlctl/move_remedy.go`, which `move.refuse` calls.
 
 1. A candidate is the address a command will use for one node: its endpoint,
    the node's `management.address`, its role, where the endpoint came from
@@ -53,6 +54,14 @@ built only from the one before.
    any role. Policies that refuse a move take one: `cluster apply` refuses a
    control-plane move and a move under `--mode live` through `move.refuse`.
 
+The control-plane and pinned-kubelet worker refusals print remedies built by
+`move_remedy.go`, and `node wipe` refuses the last control plane with the same
+whole-cluster steps. Each remedy is a sequence of public `katlctl` commands,
+with `management.address` edits where `cluster wipe` must reach a node at the
+address it answers at. `node wipe --endpoint` resolves that address through
+`nodeEndpointFlag` and `refreshConfiguredManagementAt`, as `cluster apply
+--endpoint` does.
+
 `cluster apply --endpoint` checks the address on both management paths before
 any move decision. With secrets the ClusterConfig names, or trusted-network
 management, the check runs inside the refresh, which returns the verified
@@ -77,7 +86,7 @@ also fails the test.
 | --- | --- |
 | Binding literals in `context rebind`, the refresh and the enable-mtls saved-context refresh; the enable-mtls preflight's second binding derivation | #1112 |
 | Stale-address and moved-node hints (`addressHintApplies`, `readdressHint`, `movedHint`), which the owner still selects with the helpers' own rules | #1113 |
-| The pinned-kubelet worker refusal, and the pre-apply status failure in `activateClusterConfig` | #1114 |
+| The pre-apply status failure in `activateClusterConfig` | #1114 |
 | `node reboot`'s desired endpoint, `warnPendingReaddress` and the reboot outcome advice | #1115 |
 | Identity-mismatch wordings in enable-mtls, rotation, the boot wait, the transport and bootstrap | #1116 |
 | The session path for single-node commands and cluster status | #1117 |
