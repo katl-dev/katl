@@ -4,9 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,7 +19,9 @@ import (
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/katlc/transport"
 	"github.com/katl-dev/katl/internal/katlctl/workstation"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	grpcstatus "google.golang.org/grpc/status"
 )
@@ -107,8 +113,7 @@ func TestClusterApplyRefusesAddressChange(t *testing.T) {
 		dials            bool
 		want             string
 	}{
-		{name: "control plane", args: []string{"--node", "cp-1", "--endpoint", "10.0.0.99"}, want: "refusing to move control-plane node cp-1 from 10.0.0.99 to 10.0.0.11"},
-		{name: "live", args: []string{"--node", "worker-1", "--endpoint", "10.0.0.13", "--mode", "live"}, want: "requires a reboot"},
+		{name: "live", args: []string{"--node", "worker-1", "--endpoint", "10.0.0.13", "--mode", "live"}, dials: true, want: "moving worker-1 from 10.0.0.13 to 10.0.0.23 requires a reboot"},
 		{name: "no node", args: []string{"--endpoint", "10.0.0.13"}, want: "exactly one --node"},
 		{name: "two nodes", args: []string{"--node", "worker-1", "--node", "cp-1", "--endpoint", "10.0.0.13"}, want: "exactly one --node"},
 		{name: "pinned kubelet", args: []string{"--node", "worker-1", "--endpoint", "10.0.0.13"}, workerKubernetes: "      kubernetes:\n        address: 10.0.0.13\n", dials: true, want: "pins its kubelet node IP to 10.0.0.13"},
@@ -329,6 +334,336 @@ func TestAddressChangeRetryAfterMove(t *testing.T) {
 			if len(moved.submitRequests) != 0 || len(moved.rebootRequests) != 0 || len(gone.rebootRequests) != 0 {
 				t.Fatal("a retry at the previous address changed a node")
 			}
+		})
+	}
+}
+
+// TestClusterApplyChecksEndpointBeforeMove covers cluster apply --endpoint on
+// a cluster whose cp-1, worker-1 and worker-2 answer at 192.0.2.11, .12 and
+// .13. The address is checked before any move is decided, so a wrong address
+// is told to check the address, and only a node that answered as itself on
+// another host is refused a move.
+func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
+	const down = ""
+	// A control plane cannot move, so no failed check for one names the
+	// worker re-address steps.
+	notMoved := []string{"already moved", "context rebind", "re-address-a-worker"}
+	tests := map[string]struct {
+		args []string
+		// routes sends an extra endpoint to the named node, or to a stopped
+		// listener when the name is down.
+		routes map[string]string
+		// management selects how the nodes are reached: "" for
+		// trusted-network management and no saved context, "saved" for
+		// trusted-network management with a saved context, "mtls" for mTLS
+		// with a secrets reference, and "bundle" for mTLS through the saved
+		// context, without a secrets reference.
+		management string
+		// configured replaces cp-1's management.address after the context is
+		// saved.
+		configured string
+		// dialedAsCP1 is an endpoint whose dial requires cp-1's name in the
+		// certificate, whichever node serves it.
+		dialedAsCP1 string
+		// reinstalled makes the saved context record an earlier installation
+		// of cp-1.
+		reinstalled bool
+		want        []string
+		refuse      []string
+		// onlyRead requires that the command made one status read, at this
+		// endpoint, and nothing else.
+		onlyRead string
+		// proceeds requires that apply reached the node's config validation.
+		proceeds bool
+		// saveThenRerun runs the context save the error names, and requires
+		// that the same apply then reaches config validation.
+		saveThenRerun bool
+	}{
+		"control plane, nothing answers": {
+			args:   []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--timeout", "10s"},
+			routes: map[string]string{"192.0.2.99:9443": down},
+			want:   []string{"did not answer at 192.0.2.99:9443", "check that 192.0.2.99:9443 is the node's management address, then rerun the same command"},
+			refuse: append([]string{"refusing to move", "node wipe", "restore management.address", "omit --endpoint"}, notMoved...),
+		},
+		"control plane, nothing answers, address edited": {
+			args:       []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--timeout", "10s"},
+			routes:     map[string]string{"192.0.2.99:9443": down},
+			management: "saved",
+			configured: "192.0.2.51",
+			want:       []string{"did not answer at 192.0.2.99:9443", "check that 192.0.2.99:9443 is the node's management address, then rerun the same command"},
+			refuse:     append([]string{"refusing to move", "node wipe", "omit --endpoint"}, notMoved...),
+		},
+		"worker, nothing answers, saved context at configured address": {
+			args:       []string{"--node", "worker-1", "--endpoint", "192.0.2.99", "--timeout", "10s"},
+			routes:     map[string]string{"192.0.2.99:9443": down},
+			management: "saved",
+			want: []string{
+				"check that 192.0.2.99:9443 is the node's management address, then rerun the same command",
+				"; if worker-1 already moved to its management.address 192.0.2.12, finish with 'katlctl cluster apply --config CONFIG --node worker-1' without --endpoint, after 'katlctl context rebind --node worker-1 --endpoint 192.0.2.12' if you use a saved context (see docs/operations/change-cluster-nodes.md#re-address-a-worker)",
+			},
+			refuse: []string{"omit --endpoint"},
+		},
+		"closed port on the configured host": {
+			args:   []string{"--node", "cp-1", "--endpoint", "192.0.2.11:9999", "--timeout", "10s"},
+			routes: map[string]string{"192.0.2.11:9999": down},
+			want:   []string{"did not answer at 192.0.2.11:9999", "check that 192.0.2.11:9999 is the node's management address"},
+			refuse: []string{"refusing to move", "node wipe", "from 192.0.2.11 to 192.0.2.11"},
+		},
+		"control plane answers on another host": {
+			args:     []string{"--node", "cp-1", "--endpoint", "192.0.2.99"},
+			routes:   map[string]string{"192.0.2.99:9443": "cp-1"},
+			want:     []string{"refusing to move control-plane node cp-1 from 192.0.2.99 to 192.0.2.11: cp-1 answers at 192.0.2.99", "plan 'katlctl node wipe cp-1"},
+			onlyRead: "192.0.2.99:9443",
+		},
+		"another node answers": {
+			args:   []string{"--node", "cp-1", "--endpoint", "192.0.2.13"},
+			want:   []string{`the endpoint answered as node "worker-2", not cp-1; check that 192.0.2.13:9443 is cp-1's management address, then rerun the same command`},
+			refuse: append([]string{"refusing to move", "node wipe"}, notMoved...),
+		},
+		// Under mTLS the other node's certificate names it, so the transport
+		// fails before any status is read.
+		"another node's certificate": {
+			args:        []string{"--node", "cp-1", "--endpoint", "192.0.2.13", "--timeout", "10s"},
+			management:  "mtls",
+			dialedAsCP1: "192.0.2.13:9443",
+			want:        []string{"verify node cp-1 management endpoint 192.0.2.13:9443", "not cp-1"},
+			refuse:      append([]string{"refusing to move", "node wipe"}, notMoved...),
+		},
+		"another node's certificate, saved context": {
+			args:        []string{"--node", "cp-1", "--endpoint", "192.0.2.13", "--timeout", "10s"},
+			management:  "bundle",
+			dialedAsCP1: "192.0.2.13:9443",
+			want:        []string{"verify node cp-1 management endpoint 192.0.2.13:9443", "not cp-1"},
+			refuse:      append([]string{"refusing to move", "node wipe"}, notMoved...),
+		},
+		"another installation answers": {
+			args:        []string{"--node", "cp-1", "--endpoint", "192.0.2.99"},
+			routes:      map[string]string{"192.0.2.99:9443": "cp-1"},
+			management:  "saved",
+			reinstalled: true,
+			want:        []string{"verify node cp-1 management endpoint 192.0.2.99:9443: the endpoint answered as a different KatlOS installation than the saved context records for cp-1; check that 192.0.2.99:9443 is cp-1's management address, then rerun the same command"},
+			refuse:      []string{"refusing to move", "node wipe"},
+			onlyRead:    "192.0.2.99:9443",
+		},
+		"another installation answers, saved context": {
+			args:        []string{"--node", "cp-1", "--endpoint", "192.0.2.99"},
+			routes:      map[string]string{"192.0.2.99:9443": "cp-1"},
+			management:  "bundle",
+			reinstalled: true,
+			want:        []string{"verify node cp-1 management endpoint 192.0.2.99:9443: the endpoint answered as a different KatlOS installation than the saved context records for cp-1; check that 192.0.2.99:9443 is cp-1's management address, then rerun the same command"},
+			refuse:      []string{"refusing to move", "node wipe"},
+			onlyRead:    "192.0.2.99:9443",
+		},
+		"reinstalled at the configured address": {
+			args:          []string{"--node", "cp-1", "--endpoint", "192.0.2.11", "--plan"},
+			management:    "saved",
+			reinstalled:   true,
+			want:          []string{"; if cp-1 was reinstalled, run katlctl context save --config 'CONFIG' first to record it"},
+			refuse:        []string{"refusing to move", "node wipe"},
+			saveThenRerun: true,
+		},
+		"reinstalled at the configured address, saved context": {
+			args:          []string{"--node", "cp-1", "--endpoint", "192.0.2.11", "--plan"},
+			management:    "bundle",
+			reinstalled:   true,
+			want:          []string{"; if cp-1 was reinstalled, run katlctl context save --config 'CONFIG' first to record it"},
+			refuse:        []string{"refusing to move", "node wipe"},
+			saveThenRerun: true,
+		},
+		"live mode, nothing answers": {
+			args:   []string{"--node", "worker-1", "--endpoint", "192.0.2.99", "--mode", "live", "--timeout", "10s"},
+			routes: map[string]string{"192.0.2.99:9443": down},
+			want:   []string{"check that 192.0.2.99:9443 is the node's management address"},
+			refuse: []string{"requires a reboot"},
+		},
+		"saved context, nothing answers": {
+			args:       []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--timeout", "10s"},
+			routes:     map[string]string{"192.0.2.99:9443": down},
+			management: "bundle",
+			want: []string{
+				"did not answer at 192.0.2.99:9443",
+				"check that 192.0.2.99:9443 is the node's management address, then rerun the same command; the saved context and CONFIG both place cp-1 at 192.0.2.11, so omit --endpoint to use it",
+			},
+			refuse: append([]string{"refusing to move", "node wipe"}, notMoved...),
+		},
+		"forwarded port on the configured host": {
+			args:     []string{"--node", "cp-1", "--endpoint", "192.0.2.11:9999", "--plan"},
+			routes:   map[string]string{"192.0.2.11:9999": "cp-1"},
+			refuse:   []string{"refusing to move", "from 192.0.2.11 to 192.0.2.11"},
+			proceeds: true,
+		},
+		"configured address": {
+			args:     []string{"--node", "cp-1", "--endpoint", "192.0.2.11:9443", "--plan"},
+			refuse:   []string{"refusing to move"},
+			proceeds: true,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			testEnableMTLSWithVirtualTime(t, []string{"cp-1", "worker-1", "worker-2"}, func(t *testing.T, world enableMTLSWorld) {
+				if test.management == "mtls" || test.management == "bundle" {
+					if _, stderr, err := world.enable(); err != nil {
+						t.Fatalf("enable-mtls: %v\n%s", err, stderr)
+					}
+				}
+				if test.management != "" {
+					if err := run(t.Context(), []string{"context", "save", "--config", world.configPath}, io.Discard, io.Discard); err != nil {
+						t.Fatal(err)
+					}
+				}
+				data, err := os.ReadFile(world.configPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				config := string(data)
+				if test.management == "bundle" {
+					var kept []string
+					for _, line := range strings.Split(config, "\n") {
+						if !strings.Contains(line, "managementIdentity:") {
+							kept = append(kept, line)
+						}
+					}
+					config = strings.Join(kept, "\n")
+				}
+				if test.configured != "" {
+					config = strings.Replace(config, "address: 192.0.2.11\n", "address: "+test.configured+"\n", 1)
+				}
+				if err := os.WriteFile(world.configPath, []byte(config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if test.reinstalled {
+					contextPath, err := workstation.ConfigPath()
+					if err != nil {
+						t.Fatal(err)
+					}
+					saved, err := workstation.Load(contextPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for i := range saved.Clusters {
+						for j := range saved.Clusters[i].Nodes {
+							if saved.Clusters[i].Nodes[j].Name == "cp-1" {
+								saved.Clusters[i].Nodes[j].EnrollmentID = "enrollment-before-reinstall"
+							}
+						}
+					}
+					if err := workstation.Save(contextPath, saved); err != nil {
+						t.Fatal(err)
+					}
+				}
+				listeners := map[string]*trialNode{}
+				byName := map[string]*trialNode{}
+				for i, node := range world.nodes {
+					listeners[fmt.Sprintf("192.0.2.%d:9443", i+11)] = node
+					byName[node.name] = node
+				}
+				for endpoint, name := range test.routes {
+					if name != down {
+						listeners[endpoint] = byName[name]
+						continue
+					}
+					stopped := newTrialNode(t, "stopped")
+					stopped.mu.Lock()
+					stopped.server.Stop()
+					stopped.mu.Unlock()
+					listeners[endpoint] = stopped
+				}
+				var mu sync.Mutex
+				var calls []string
+				for _, node := range world.nodes {
+					node.interceptRPC = func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+						mu.Lock()
+						calls = append(calls, cc.Target()+" "+method)
+						mu.Unlock()
+						return invoker(ctx, method, req, reply, cc, opts...)
+					}
+				}
+				routeManagement(listeners)
+				if test.dialedAsCP1 != "" {
+					// Production dials expect the target node's name in the
+					// certificate; the test listeners expect their own.
+					route := dialKatlcAgent
+					dialKatlcAgent = func(ctx context.Context, endpoint string) (katlcAgentConnection, error) {
+						identity := transport.ClientCredentialsFromContext(ctx)
+						if endpoint != test.dialedAsCP1 || identity == nil {
+							return route(ctx, endpoint)
+						}
+						creds, err := transport.ClientCredentialsForNode(*identity, "cp-1")
+						if err != nil {
+							return katlcAgentConnection{}, err
+						}
+						return listeners[endpoint].dialWithTransport(ctx, endpoint, creds)
+					}
+				}
+				validated := func() bool {
+					mu.Lock()
+					defer mu.Unlock()
+					return slices.ContainsFunc(calls, func(call string) bool { return strings.HasSuffix(call, "/ValidateConfig") })
+				}
+				apply := append([]string{"cluster", "apply", "--config", world.configPath}, test.args...)
+
+				err = run(t.Context(), apply, io.Discard, io.Discard)
+
+				if err == nil && !test.proceeds {
+					t.Fatal("apply accepted the endpoint")
+				}
+				for _, want := range test.want {
+					if want = strings.ReplaceAll(want, "CONFIG", world.configPath); err == nil || !strings.Contains(err.Error(), want) {
+						t.Errorf("error = %v, want %q", err, want)
+					}
+				}
+				for _, refuse := range test.refuse {
+					if err != nil && strings.Contains(err.Error(), refuse) {
+						t.Errorf("error = %v, contains %q", err, refuse)
+					}
+				}
+				mu.Lock()
+				if test.onlyRead != "" {
+					if want := []string{"passthrough:///" + test.onlyRead + " " + agentapi.KatlcAgent_GetNodeStatus_FullMethodName}; !slices.Equal(calls, want) {
+						t.Errorf("calls = %q, want only the status read %q", calls, want)
+					}
+				}
+				refusedMutated := slices.ContainsFunc(calls, func(call string) bool {
+					return strings.HasSuffix(call, "/ValidateConfig") || strings.HasSuffix(call, "/SubmitOperation")
+				})
+				mu.Unlock()
+				if test.proceeds && !validated() {
+					t.Errorf("calls = %q, error = %v; want apply to reach config validation", calls, err)
+				}
+				if !test.proceeds && refusedMutated {
+					t.Errorf("calls = %q; a refused apply reached validation or mutation", calls)
+				}
+
+				if test.saveThenRerun {
+					if test.management == "bundle" {
+						// Without a secrets reference, context save reads the
+						// cluster's secrets from their default location.
+						path, err := managementIdentityPath("lab")
+						if err != nil {
+							t.Fatal(err)
+						}
+						secrets, err := os.ReadFile(world.secretsPath)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(path, secrets, 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := run(t.Context(), []string{"context", "save", "--config", world.configPath}, io.Discard, io.Discard); err != nil {
+						t.Fatalf("context save named by the error: %v", err)
+					}
+					mu.Lock()
+					calls = nil
+					mu.Unlock()
+					if err := run(t.Context(), apply, io.Discard, io.Discard); !validated() {
+						t.Errorf("apply after context save: %v; want it to reach config validation", err)
+					}
+				}
+			})
 		})
 	}
 }
