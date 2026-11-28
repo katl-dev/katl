@@ -292,19 +292,6 @@ ExecStart=/usr/lib/katl/runtime/katl-boot-health --root=/ --result=timeout --rea
 	if assets.BootDeadmanService != wantDeadman {
 		t.Fatalf("katl-boot-deadman.service:\n%s\nwant:\n%s", assets.BootDeadmanService, wantDeadman)
 	}
-	wantTimer := `[Unit]
-Description=Katl boot health deadline
-Documentation=man:systemd.timer(5)
-# Activation starts the timer only for a boot trial. OnBootSec= counts
-# from boot, so a timer started late still expires on time.
-
-[Timer]
-OnBootSec=10min
-Unit=katl-boot-deadman.service
-`
-	if assets.BootDeadmanTimer != wantTimer {
-		t.Fatalf("katl-boot-deadman.timer:\n%s\nwant:\n%s", assets.BootDeadmanTimer, wantTimer)
-	}
 }
 
 func TestAgentRuntimeUnit(t *testing.T) {
@@ -388,7 +375,6 @@ func TestWriteState(t *testing.T) {
 	assertSymlink(t, filepath.Join(root, "etc/systemd/system/multi-user.target.wants/katl-boot-health-settled.target"), "../katl-boot-health-settled.target")
 	assertFile(t, filepath.Join(root, "etc/systemd/system/katl-boot-recovery.service"), assets.BootRecoveryService)
 	assertFile(t, filepath.Join(root, "etc/systemd/system/katl-boot-deadman.service"), assets.BootDeadmanService)
-	assertFile(t, filepath.Join(root, "etc/systemd/system/katl-boot-deadman.timer"), assets.BootDeadmanTimer)
 	assertSymlink(t, filepath.Join(root, "etc/systemd/system/multi-user.target.wants/katl-boot-complete.target"), "../katl-boot-complete.target")
 	assertSymlink(t, filepath.Join(root, "etc/systemd/system/katl-boot-complete.target.requires/katl-boot-health.service"), "../katl-boot-health.service")
 	// Only activation starts the deadline, for a boot trial.
@@ -455,7 +441,6 @@ func TestRuntimeStaticStateUnits(t *testing.T) {
 	assertSymlink(t, filepath.Join(systemdRoot, "multi-user.target.wants/katl-boot-health-settled.target"), "../katl-boot-health-settled.target")
 	assertRepoFile(t, filepath.Join(systemdRoot, "katl-boot-recovery.service"), assets.BootRecoveryService)
 	assertRepoFile(t, filepath.Join(systemdRoot, "katl-boot-deadman.service"), assets.BootDeadmanService)
-	assertRepoFile(t, filepath.Join(systemdRoot, "katl-boot-deadman.timer"), assets.BootDeadmanTimer)
 	assertRepoFile(t, filepath.Join(systemdRoot, "containerd.service.d/10-katl-runtime.conf"), assets.ContainerdDropIn)
 	assertRepoFile(t, filepath.Join(systemdRoot, "kubelet.service.d/10-katl-runtime.conf"), assets.KubeletDropIn)
 	assertSymlink(t, filepath.Join(root, "mkosi.profiles/runtime/mkosi.extra/etc/systemd/logind.conf.d/99-kubelet.conf"), "/run/systemd/logind.conf.d/99-kubelet.conf")

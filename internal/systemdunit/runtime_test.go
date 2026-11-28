@@ -51,13 +51,24 @@ func TestRuntimeUnitsParse(t *testing.T) {
 					t.Fatal("no [Service] ExecStart=")
 				}
 			case ".timer":
-				if len(values["Timer.OnActiveSec"]) != 1 {
-					t.Fatalf("OnActiveSec = %q, want one schedule", values["Timer.OnActiveSec"])
+				active, boot := values["Timer.OnActiveSec"], values["Timer.OnBootSec"]
+				if len(active)+len(boot) != 1 {
+					t.Fatalf("OnActiveSec = %q, OnBootSec = %q, want one schedule", active, boot)
+				}
+				target := values["Timer.Unit"]
+				if len(target) != 1 {
+					t.Fatalf("Unit = %q, want one target", target)
+				}
+				// The boot trial deadline is a single boot-scoped timer.
+				if len(boot) == 1 {
+					if strings.Contains(name, "@") || strings.Contains(target[0], "@") {
+						t.Fatalf("boot-scoped timer %s targets %q, want plain units", name, target)
+					}
+					return
 				}
 				// A timer instance activates the same instance of an embedded
 				// template, so the target must ship beside it.
-				target := values["Timer.Unit"]
-				if len(target) != 1 || !strings.Contains(target[0], "@%i.") {
+				if !strings.Contains(target[0], "@%i.") {
 					t.Fatalf("Unit = %q, want one template instance named by %%i", target)
 				}
 				template := strings.Replace(target[0], "@%i.", "@.", 1)
