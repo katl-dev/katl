@@ -451,6 +451,19 @@ type kubernetesNodeState struct {
 	evidence     []string
 }
 
+// Either preflight or the target planner can encounter a partially bootstrapped
+// node. Each of these paths is independently evidence of prior bootstrap.
+var priorBootstrapEvidence = [...]struct {
+	path    string
+	message string
+}{
+	{path: "/etc/kubernetes/admin.conf", message: "control-plane admin kubeconfig exists"},
+	{path: "/etc/kubernetes/manifests/kube-apiserver.yaml", message: "control-plane static pod manifests exist"},
+	{path: "/etc/kubernetes/kubelet.conf", message: "kubelet kubeconfig exists"},
+	{path: "/var/lib/kubelet/config.yaml", message: "kubelet config exists"},
+	{path: "/var/lib/etcd/member", message: "stacked etcd member data exists"},
+}
+
 func (s *Server) kubernetesNodeState() (kubernetesNodeState, error) {
 	return inspectKubernetesNodeState(s.Root, s.Store)
 }
@@ -479,16 +492,7 @@ func inspectKubernetesNodeState(root string, store operation.Store) (kubernetesN
 			state.evidence = append(state.evidence, "operation "+record.OperationID+" committed bootstrap generation")
 		}
 	}
-	for _, check := range []struct {
-		path    string
-		message string
-	}{
-		{path: "/etc/kubernetes/admin.conf", message: "control-plane admin kubeconfig exists"},
-		{path: "/etc/kubernetes/manifests/kube-apiserver.yaml", message: "control-plane static pod manifests exist"},
-		{path: "/etc/kubernetes/kubelet.conf", message: "kubelet kubeconfig exists"},
-		{path: "/var/lib/kubelet/config.yaml", message: "kubelet config exists"},
-		{path: "/var/lib/etcd/member", message: "stacked etcd member data exists"},
-	} {
+	for _, check := range priorBootstrapEvidence {
 		ok, err := pathExists(root, check.path)
 		if err != nil {
 			return state, err

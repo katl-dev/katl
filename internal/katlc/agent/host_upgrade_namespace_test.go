@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
+	"github.com/katl-dev/katl/internal/installer/operation"
 )
 
 func TestPublishPreparedUpgradeIsCompleteAtVisibilityBoundary(t *testing.T) {
@@ -96,6 +97,61 @@ func TestSnapshotUpgradeSourceCopiesPlanningInputsOnly(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(target, path)); !os.IsNotExist(err) {
 			t.Fatalf("snapshot retained unrelated input %s: %v", path, err)
 		}
+	}
+}
+
+func TestSnapshotUpgradeSourcePreservesBootstrapEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		path  string
+		isDir bool
+	}{
+		{path: "etc/kubernetes/admin.conf"},
+		{path: "etc/kubernetes/manifests/kube-apiserver.yaml"},
+		{path: "etc/kubernetes/kubelet.conf"},
+		{path: "var/lib/kubelet/config.yaml"},
+		{path: "var/lib/etcd/member", isDir: true},
+	} {
+		t.Run(tc.path, func(t *testing.T) {
+			source := t.TempDir()
+			writeResetGenerationZero(t, source)
+			if err := configapply.WriteGenerationManifest(source, "0", validVolumeStatusManifest()); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(source, tc.path)
+			if tc.isDir {
+				writeTestFile(t, filepath.Join(path, "snap/db"), "etcd data")
+			} else {
+				writeTestFile(t, path, "bootstrap data")
+			}
+
+			target := filepath.Join(t.TempDir(), "state")
+			if err := snapshotUpgradeSource(source, target, generation.UpgradeHandoff{SourceGenerationID: "0"}); err != nil {
+				t.Fatal(err)
+			}
+
+			projected := filepath.Join(target, tc.path)
+			info, err := os.Lstat(projected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.isDir {
+				entries, err := os.ReadDir(projected)
+				if err != nil || len(entries) != 0 {
+					t.Fatalf("projected directory contents = %v, %v, want an empty directory", entries, err)
+				}
+			} else if !info.Mode().IsRegular() || info.Size() != 0 {
+				t.Fatalf("projected file mode = %v, size = %d, want an empty regular file", info.Mode(), info.Size())
+			}
+			for _, root := range []string{source, target} {
+				state, err := inspectKubernetesNodeState(root, operation.Store{Root: filepath.Join(root, "var/lib/katl/operations")})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !state.bootstrapped || len(state.evidence) != 1 {
+					t.Fatalf("node state under %s = %+v, want bootstrap detected from one path", root, state)
+				}
+			}
+		})
 	}
 }
 
