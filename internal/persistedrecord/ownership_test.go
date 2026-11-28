@@ -75,6 +75,25 @@ var privateSyncs = map[string]string{
 	"cmd/katlctl/management_rotation.go:writeEncryptedManagementIdentity":           "consolidate in 2026.11.9, see #1072: workstation file",
 }
 
+// filesystemFlushers flush a whole filesystem without the barrier.
+var filesystemFlushers = map[string]string{
+	"internal/installer/runner.go:rebootStep.Run": "the installer environment flushes the target disk once before it reboots; it publishes no claim to a running node",
+}
+
+// barrierOwners are the claim owners, the only callers of SyncFilesystem: the
+// operation store before it publishes a completed phase or a success, and
+// the boot mover before it moves a boot target.
+var barrierOwners = []string{
+	"internal/installer/operation/store.go",
+	"internal/generation/boot_mover.go",
+}
+
+// phaseAppenders assign completed phases outside the operation package.
+var phaseAppenders = map[string]string{
+	"internal/katlc/agent/kubernetes_sysext_update.go:Server.planKubernetesSysextUpdateOperation": "builds the initial record of a new operation before Store.Create",
+	"internal/katlc/agent/bootstrap_continuation.go:Server.acceptBootstrapContinuation":           "builds the initial record of a new operation before Store.Create",
+}
+
 // TestDurableWriteOwnership keeps one durable-write owner: no code outside
 // this package fsyncs on its own, and no code writes into a boot tree
 // directly.
@@ -83,6 +102,7 @@ func TestDurableWriteOwnership(t *testing.T) {
 	var problems []string
 	seenSync := map[string]bool{}
 	seenDirect := map[string]bool{}
+	seenClaim := map[string]bool{}
 	for _, path := range goSources(t, root) {
 		rel := filepath.ToSlash(strings.TrimPrefix(path, root+string(filepath.Separator)))
 		if strings.HasPrefix(rel, "internal/persistedrecord/") {
@@ -99,6 +119,7 @@ func TestDurableWriteOwnership(t *testing.T) {
 				continue
 			}
 			key := rel + ":" + functionName(function)
+			problems = append(problems, claimProblems(rel, key, function, seenClaim)...)
 			syncs, writes, marked := inspectFunction(function)
 			if syncs {
 				if _, ok := privateSyncs[key]; ok {
@@ -114,6 +135,16 @@ func TestDurableWriteOwnership(t *testing.T) {
 					problems = append(problems, key+" writes a boot tree directly; use persistedrecord")
 				}
 			}
+		}
+	}
+	for key := range filesystemFlushers {
+		if !seenClaim[key] {
+			problems = append(problems, key+" is allowlisted as a filesystem flush but no longer is one; remove the entry")
+		}
+	}
+	for key := range phaseAppenders {
+		if !seenClaim[key] {
+			problems = append(problems, key+" is allowlisted as a phase appender but no longer is one; remove the entry")
 		}
 	}
 	for key := range privateSyncs {
@@ -256,4 +287,77 @@ func goSources(t *testing.T, root string) []string {
 		}
 	}
 	return paths
+}
+
+// claimProblems enforces the claim owners. No code flushes a filesystem on
+// its own; only the claim owners call the barrier; only Store.publish writes
+// a journal event; and outside the operation package a completed phase is
+// added only with OperationRecord.CompletePhase. The static rules cannot see
+// which external commands write node state; the behavioural tests of the
+// store, the boot mover and the executor enforce that.
+func claimProblems(rel, key string, function *ast.FuncDecl, seen map[string]bool) []string {
+	var problems []string
+	operationPackage := strings.HasPrefix(rel, "internal/installer/operation/")
+	ast.Inspect(function.Body, func(node ast.Node) bool {
+		switch node := node.(type) {
+		case *ast.CallExpr:
+			selector, ok := node.Fun.(*ast.SelectorExpr)
+			if !ok {
+				break
+			}
+			pkg, _ := selector.X.(*ast.Ident)
+			switch {
+			case pkg != nil && (pkg.Name == "unix" && (selector.Sel.Name == "Syncfs" || selector.Sel.Name == "Sync") || pkg.Name == "syscall" && selector.Sel.Name == "Sync"),
+				slices.ContainsFunc(node.Args, isSyncCommand):
+				if _, ok := filesystemFlushers[key]; ok {
+					seen[key] = true
+				} else {
+					problems = append(problems, key+" flushes a filesystem on its own; record a completed phase or success through operation.Store, or move the boot target through generation.BootMover")
+				}
+			case pkg != nil && pkg.Name == "persistedrecord" && selector.Sel.Name == "SyncFilesystem":
+				if !slices.Contains(barrierOwners, rel) {
+					problems = append(problems, key+" calls the durability barrier; only operation.Store and generation.BootMover may: record a completed phase or success, or move the boot target")
+				}
+			case selector.Sel.Name == "writeEventAndSnapshot" && key != "internal/installer/operation/store.go:Store.publish":
+				problems = append(problems, key+" writes an operation journal event; only Store.publish may")
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range node.Lhs {
+				if selector, ok := lhs.(*ast.SelectorExpr); ok && selector.Sel.Name == "CompletedPhases" && !operationPackage {
+					problems = append(problems, phaseAppenderProblem(key, seen)...)
+				}
+			}
+		case *ast.CompositeLit:
+			selector, ok := node.Type.(*ast.SelectorExpr)
+			if !ok || selector.Sel.Name != "OperationRecord" || operationPackage {
+				break
+			}
+			for _, element := range node.Elts {
+				if field, ok := element.(*ast.KeyValueExpr); ok {
+					if name, ok := field.Key.(*ast.Ident); ok && name.Name == "CompletedPhases" {
+						problems = append(problems, phaseAppenderProblem(key, seen)...)
+					}
+				}
+			}
+		}
+		return true
+	})
+	return problems
+}
+
+func phaseAppenderProblem(key string, seen map[string]bool) []string {
+	if _, ok := phaseAppenders[key]; ok {
+		seen[key] = true
+		return nil
+	}
+	return []string{key + " assigns completed phases; use OperationRecord.CompletePhase"}
+}
+
+func isSyncCommand(arg ast.Expr) bool {
+	literal, ok := arg.(*ast.BasicLit)
+	if !ok || literal.Kind != token.STRING {
+		return false
+	}
+	value, err := strconv.Unquote(literal.Value)
+	return err == nil && value == "sync"
 }

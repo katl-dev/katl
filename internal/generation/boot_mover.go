@@ -388,6 +388,14 @@ func armedOneShot(selection BootSelectionRecord) string {
 
 // startMove durably binds the decision before projecting any of its effects.
 func (m *BootMover) startMove(intent bootMoveIntent, mode reconcileMode) (bootMoveResult, error) {
+	// A boot target is a claim about the node state it boots into, including
+	// files kubeadm and kubelet wrote. Make that state durable before the
+	// owner marker, the intent or the selection names the target, so a failure
+	// here leaves the move unstarted. The boot-state lock lives in
+	// bootStateDir, so it exists.
+	if err := persistedrecord.SyncFilesystem(rootedPathUnchecked(m.root, bootStateDir)); err != nil {
+		return bootMoveResult{}, fmt.Errorf("make node state durable before moving the boot target: %w", err)
+	}
 	if err := m.recordDefaultOwner(*intent.DesiredDefault.GenerationID); err != nil {
 		return bootMoveResult{}, err
 	}

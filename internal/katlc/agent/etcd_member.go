@@ -241,7 +241,7 @@ func (e *Executor) executeEtcdMemberRemove(ctx context.Context, record operation
 	containerID := containerFields[0]
 
 	now := e.clock()
-	record, err = e.Store.Update(record.OperationID, "etcd-member-remove-start", "etcd-member-remove", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	record, err = e.update(record.OperationID, "etcd-member-remove-start", "etcd-member-remove", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "remove-etcd-member"
 		record.ExternalMutationStarted = true
 		record.MutationScopes = appendMissing(record.MutationScopes, "etcd-state")
@@ -282,9 +282,13 @@ func (e *Executor) executeEtcdMemberRemove(ctx context.Context, record operation
 		return errors.Join(err, markErr)
 	}
 	completed := e.clock()
-	_, err = e.Store.Update(record.OperationID, "etcd-member-remove-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err = e.update(record.OperationID, "etcd-member-remove-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = operation.HostBookkeepingCompletionPhase
-		record.CompletedPhases = appendMissing(record.CompletedPhases, "accepted", "preflight-etcd-member-remove", "remove-etcd-member", "verify-etcd-member-remove", operation.HostBookkeepingCompletionPhase)
+		record.CompletePhase("accepted")
+		record.CompletePhase("preflight-etcd-member-remove")
+		record.CompletePhase("remove-etcd-member")
+		record.CompletePhase("verify-etcd-member-remove")
+		record.CompletePhase(operation.HostBookkeepingCompletionPhase)
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.MutatingToolRan = true
 		record.MutatingToolInvocations = appendMissing(record.MutatingToolInvocations, "etcdctl member remove")

@@ -329,7 +329,7 @@ func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record 
 			return e.completeUnchangedKubeadmConfig(ctx, record)
 		}
 	}
-	if _, err := e.Store.Update(record.OperationID, "preflight-complete", "preflight-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "preflight-complete", "preflight-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmControlPlaneConfig = request
 		current.Phase = "preflight-complete"
 		current.UpdatedAt = e.clock()
@@ -347,9 +347,9 @@ func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record 
 	if result := e.runControlPlaneConfigHealth(ctx, request.NodeName); result.Err != nil || result.ExitStatus != 0 {
 		return e.failControlPlaneConfig(record, "post-manifest-health", fmt.Errorf("post-manifest health failed: %s", toolFailure(result)))
 	}
-	if _, err := e.Store.Update(record.OperationID, "post-manifest-health-complete", "post-manifest-health-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "post-manifest-health-complete", "post-manifest-health-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "post-manifest-health-complete"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "post-manifest-health-complete")
+		current.CompletePhase("post-manifest-health-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -360,7 +360,7 @@ func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record 
 		if err := e.runControlPlaneConfigCommand(ctx, record, "kubeadm-config-upload-running", upload, true); err != nil {
 			return err
 		}
-		if _, err := e.Store.Update(record.OperationID, "kubeadm-config-upload-complete", "kubeadm-config-upload-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+		if _, err := e.update(record.OperationID, "kubeadm-config-upload-complete", "kubeadm-config-upload-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 			current.KubeadmControlPlaneConfig.ConfigUploadRan = true
 			current.UpdatedAt = e.clock()
 			return current, nil
@@ -370,9 +370,9 @@ func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record 
 		if result := e.runControlPlaneConfigHealth(ctx, request.NodeName); result.Err != nil || result.ExitStatus != 0 {
 			return e.failControlPlaneConfig(record, "post-upload-health", fmt.Errorf("post-upload health failed: %s", toolFailure(result)))
 		}
-		if _, err := e.Store.Update(record.OperationID, "post-upload-health-complete", "post-upload-health-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+		if _, err := e.update(record.OperationID, "post-upload-health-complete", "post-upload-health-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 			current.Phase = "post-upload-health-complete"
-			current.CompletedPhases = appendMissing(current.CompletedPhases, "post-upload-health-complete")
+			current.CompletePhase("post-upload-health-complete")
 			current.UpdatedAt = e.clock()
 			return current, nil
 		}); err != nil {
@@ -384,17 +384,17 @@ func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record 
 			return err
 		}
 	}
-	if _, err := e.Store.Update(record.OperationID, "uncordon-complete", "uncordon-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "uncordon-complete", "uncordon-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "uncordon-complete"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "uncordon-complete")
+		current.CompletePhase("uncordon-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
 		return err
 	}
-	if _, err = e.Store.Update(record.OperationID, "record-operation-complete", "record-operation-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err = e.update(record.OperationID, "record-operation-complete", "record-operation-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = operation.HostBookkeepingCompletionPhase
-		current.CompletedPhases = appendMissing(current.CompletedPhases, operation.HostBookkeepingCompletionPhase)
+		current.CompletePhase(operation.HostBookkeepingCompletionPhase)
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -427,7 +427,7 @@ func (e *Executor) rolloutControlPlaneManifests(ctx context.Context, record oper
 		return false, e.failControlPlaneConfig(record, "preflight", fmt.Errorf("read node schedulability: %s", toolFailure(schedResult)))
 	}
 	originalUnschedulable := strings.TrimSpace(string(schedResult.Stdout)) == "true"
-	if _, err := e.Store.Update(record.OperationID, "node-schedulability", "node-schedulability", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "node-schedulability", "node-schedulability", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmControlPlaneConfig.OriginalNodeUnschedulable = originalUnschedulable
 		return current, nil
 	}); err != nil {
@@ -436,9 +436,9 @@ func (e *Executor) rolloutControlPlaneManifests(ctx context.Context, record oper
 	if err := e.runControlPlaneConfigCommand(ctx, record, "cordon-running", []string{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "cordon", request.NodeName}, true); err != nil {
 		return false, err
 	}
-	if _, err := e.Store.Update(record.OperationID, "cordon-complete", "cordon-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "cordon-complete", "cordon-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "cordon-complete"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "cordon-complete")
+		current.CompletePhase("cordon-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -448,9 +448,10 @@ func (e *Executor) rolloutControlPlaneManifests(ctx context.Context, record oper
 	if err != nil {
 		return false, e.failControlPlaneConfig(record, "manifest-backup", err)
 	}
-	if _, err := e.Store.Update(record.OperationID, "manifest-backup-complete", "manifest-backup-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "manifest-backup-complete", "manifest-backup-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmControlPlaneConfig.BeforeManifestSHA256 = before
 		current.Phase = "manifest-backup-complete"
+		current.CompletePhase("manifest-backup-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -475,9 +476,10 @@ func (e *Executor) rolloutControlPlaneManifests(ctx context.Context, record oper
 	if err != nil {
 		return false, e.failControlPlaneConfig(record, "post-manifest-digest", err)
 	}
-	if _, err := e.Store.Update(record.OperationID, "control-plane-manifests-complete", "control-plane-manifests-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "control-plane-manifests-complete", "control-plane-manifests-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmControlPlaneConfig.AfterManifestSHA256 = after
 		current.Phase = "control-plane-manifests-complete"
+		current.CompletePhase("control-plane-manifests-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -521,7 +523,7 @@ func (e *Executor) executeKubeProxyConfig(ctx context.Context, record operation.
 	if err := e.runControlPlaneConfigCommand(ctx, record, "preflight-kube-proxy-config-validate", []string{"/usr/bin/kubeadm", "config", "validate", "--config", request.ConfigPath}, false); err != nil {
 		return err
 	}
-	if _, err := e.Store.Update(record.OperationID, "preflight-complete", "preflight-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "preflight-complete", "preflight-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "preflight-complete"
 		current.UpdatedAt = e.clock()
 		return current, nil
@@ -542,17 +544,17 @@ func (e *Executor) executeKubeProxyConfig(ctx context.Context, record operation.
 	if rollout.Err != nil || rollout.ExitStatus != 0 {
 		return e.failControlPlaneConfig(record, "kube-proxy-rollout", fmt.Errorf("kube-proxy rollout failed: %s", toolFailure(rollout)))
 	}
-	if _, err := e.Store.Update(record.OperationID, "kube-proxy-rollout-complete", "kube-proxy-rollout-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "kube-proxy-rollout-complete", "kube-proxy-rollout-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "kube-proxy-rollout-complete"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "kube-proxy-rollout-complete")
+		current.CompletePhase("kube-proxy-rollout-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
 		return err
 	}
-	if _, err := e.Store.Update(record.OperationID, "record-operation-complete", operation.HostBookkeepingCompletionPhase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "record-operation-complete", operation.HostBookkeepingCompletionPhase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = operation.HostBookkeepingCompletionPhase
-		current.CompletedPhases = appendMissing(current.CompletedPhases, operation.HostBookkeepingCompletionPhase)
+		current.CompletePhase(operation.HostBookkeepingCompletionPhase)
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -623,7 +625,7 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 			return err
 		}
 	}
-	if _, err := e.Store.Update(record.OperationID, "preflight-complete", "preflight-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "preflight-complete", "preflight-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "preflight-complete"
 		current.UpdatedAt = e.clock()
 		return current, nil
@@ -635,7 +637,7 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 		if err := e.runControlPlaneConfigCommand(ctx, record, "kubelet-config-upload-running", argv, true); err != nil {
 			return err
 		}
-		if _, err := e.Store.Update(record.OperationID, "kubelet-config-upload-complete", "kubelet-config-upload-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+		if _, err := e.update(record.OperationID, "kubelet-config-upload-complete", "kubelet-config-upload-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 			current.KubeadmControlPlaneConfig.ConfigUploadRan = true
 			current.Phase = "kubelet-config-upload-complete"
 			current.UpdatedAt = e.clock()
@@ -677,9 +679,10 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 			return e.failControlPlaneConfig(record, "kubelet-config-backup", err)
 		}
 	}
-	if _, err := e.Store.Update(record.OperationID, "kubelet-config-backup-complete", "kubelet-config-backup-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "kubelet-config-backup-complete", "kubelet-config-backup-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmControlPlaneConfig.BeforeKubeletConfigSHA256 = before
 		current.Phase = "kubelet-config-backup-complete"
+		current.CompletePhase("kubelet-config-backup-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -694,7 +697,7 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 		if request.ExternalWorker {
 			// Record the mutation before replacing writable kubelet configuration;
 			// retries retain the existing backup and enrollment identity.
-			if _, err := e.Store.Update(record.OperationID, "kubelet-config-running", "kubelet-config-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+			if _, err := e.update(record.OperationID, "kubelet-config-running", "kubelet-config-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 				current.Phase = "kubelet-config-running"
 				current.ExternalMutationStarted = true
 				current.MutationScopes = appendMissing(current.MutationScopes, "kubelet-state")
@@ -721,9 +724,10 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 		}
 	}
 	after := sha256Bytes(afterData)
-	if _, err := e.Store.Update(record.OperationID, "kubelet-config-complete", "kubelet-config-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "kubelet-config-complete", "kubelet-config-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmControlPlaneConfig.AfterKubeletConfigSHA256 = after
 		current.Phase = "kubelet-config-complete"
+		current.CompletePhase("kubelet-config-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -734,7 +738,7 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 			return err
 		}
 	}
-	if _, err := e.Store.Update(record.OperationID, "post-kubelet-health-running", "post-kubelet-health-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "post-kubelet-health-running", "post-kubelet-health-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "post-kubelet-health-running"
 		current.UpdatedAt = e.clock()
 		return current, nil
@@ -744,17 +748,17 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 	if result := e.runKubeletConfigHealth(ctx, record); result.Err != nil || result.ExitStatus != 0 {
 		return e.failControlPlaneConfig(record, "post-kubelet-health", fmt.Errorf("post-kubelet health failed: %s", toolFailure(result)))
 	}
-	if _, err := e.Store.Update(record.OperationID, "post-kubelet-health-complete", "post-kubelet-health-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "post-kubelet-health-complete", "post-kubelet-health-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "post-kubelet-health-complete"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "post-kubelet-health-complete")
+		current.CompletePhase("post-kubelet-health-complete")
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
 		return err
 	}
-	if _, err := e.Store.Update(record.OperationID, "record-operation-complete", "record-operation-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "record-operation-complete", "record-operation-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = operation.HostBookkeepingCompletionPhase
-		current.CompletedPhases = appendMissing(current.CompletedPhases, operation.HostBookkeepingCompletionPhase)
+		current.CompletePhase(operation.HostBookkeepingCompletionPhase)
 		current.UpdatedAt = e.clock()
 		return current, nil
 	}); err != nil {
@@ -825,10 +829,12 @@ func (e *Executor) completeUnchangedKubeadmConfig(ctx context.Context, record op
 		return e.failControlPlaneConfig(record, "configuration-health", fmt.Errorf("%s health failed: %s", request.Component, toolFailure(health)))
 	}
 	completedAt := e.clock()
-	_, err := e.Store.Update(record.OperationID, "no-change", operation.HostBookkeepingCompletionPhase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err := e.update(record.OperationID, "no-change", operation.HostBookkeepingCompletionPhase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmControlPlaneConfig = request
 		current.Phase = operation.HostBookkeepingCompletionPhase
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "preflight-complete", "configuration-health", operation.HostBookkeepingCompletionPhase)
+		current.CompletePhase("preflight-complete")
+		current.CompletePhase("configuration-health")
+		current.CompletePhase(operation.HostBookkeepingCompletionPhase)
 		current.CompletedAt = &completedAt
 		current.Terminal = true
 		current.Result = operation.ResultSucceeded
@@ -902,7 +908,7 @@ func (e *Executor) failControlPlaneConfig(record operation.OperationRecord, phas
 	now := e.clock()
 	latest, _ := e.Store.Read(record.OperationID)
 	mutated := latest.ExternalMutationStarted
-	_, updateErr := e.Store.Update(record.OperationID, "control-plane-config-failed", "control-plane-config-failed", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, updateErr := e.update(record.OperationID, "control-plane-config-failed", "control-plane-config-failed", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = phase
 		current.Terminal = true
 		current.CompletedAt = &now

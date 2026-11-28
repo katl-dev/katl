@@ -570,7 +570,7 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 		return errorsJoin(err, markErr)
 	}
 	startedAt := e.clock()
-	if _, err := e.Store.Update(record.OperationID, "render-generation-start", "render-generation", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "render-generation-start", "render-generation", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "render-generation"
 		record.NextAction = "render generation from accepted config apply request"
 		record.UpdatedAt = startedAt
@@ -690,9 +690,10 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 }
 
 func (e *Executor) completeConfigApply(operationID string, spec generation.GenerationSpec, status generation.ConfigApplyStatus, completedAt time.Time) error {
-	_, updateErr := e.Store.Update(operationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	_, updateErr := e.update(operationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = operation.HostBookkeepingCompletionPhase
-		record.CompletedPhases = appendMissing(record.CompletedPhases, "render-generation", operation.HostBookkeepingCompletionPhase)
+		record.CompletePhase("render-generation")
+		record.CompletePhase(operation.HostBookkeepingCompletionPhase)
 		record.PreviousGenerationID = spec.PreviousGenerationID
 		record.CandidateGenerationID = spec.GenerationID
 		record.ConfigApplyPhase = status.Phase
@@ -776,7 +777,7 @@ func (e *Executor) reconcileConfigApplyNoop(ctx context.Context, record operatio
 		_, markErr := e.failRecordPhase(record.OperationID, "config-reconcile-refused", "config-reconcile", "config-reconcile", "reboot to reapply selected host configuration", cause)
 		return errorsJoin(cause, markErr)
 	}
-	if _, err := e.Store.Update(record.OperationID, "config-reconcile-start", "config-reconcile", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "config-reconcile-start", "config-reconcile", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "config-reconcile"
 		current.ExternalMutationStarted = true
 		current.MutationScopes = appendMissing(current.MutationScopes, "config-domain:"+configapply.DomainHostConfiguration)
@@ -791,9 +792,11 @@ func (e *Executor) reconcileConfigApplyNoop(ctx context.Context, record operatio
 		_, markErr := e.failRecordPhase(record.OperationID, "config-reconcile-failed", "config-reconcile", "config-reconcile", "inspect host configuration runtime state and retry", err)
 		return errorsJoin(err, markErr)
 	}
-	_, err := e.Store.Update(record.OperationID, "operation-complete", "operation-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err := e.update(record.OperationID, "operation-complete", "operation-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "desired-state-reconciled"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "render-generation", "config-reconcile", "desired-state-reconciled")
+		current.CompletePhase("render-generation")
+		current.CompletePhase("config-reconcile")
+		current.CompletePhase("desired-state-reconciled")
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.CandidateGenerationID = ""
 		current.GenerationCommitState = operation.GenerationCommitAbandoned
@@ -810,10 +813,11 @@ func (e *Executor) reconcileConfigApplyNoop(ctx context.Context, record operatio
 }
 
 func (e *Executor) completeConfigApplyNoop(record operation.OperationRecord, now time.Time) error {
-	_, err := e.Store.Update(record.OperationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err := e.update(record.OperationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = configApplyNoopPhase
 		record.PhasePlan = []string{"accepted", "render-generation", configApplyNoopPhase}
-		record.CompletedPhases = appendMissing(record.CompletedPhases, "render-generation", configApplyNoopPhase)
+		record.CompletePhase("render-generation")
+		record.CompletePhase(configApplyNoopPhase)
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.CandidateGenerationID = ""
 		record.GenerationCommitState = operation.GenerationCommitAbandoned
@@ -830,7 +834,7 @@ func (e *Executor) completeConfigApplyNoop(record operation.OperationRecord, now
 }
 
 func (e *Executor) markLiveConfigApplyStarted(operationID string, result configapply.TrustedBundleResult, now time.Time) error {
-	_, err := e.Store.Update(operationID, "config-apply-live-start", "config-apply-live-start", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err := e.update(operationID, "config-apply-live-start", "config-apply-live-start", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.ExternalMutationStarted = true
 		record.MutationScopes = appendMissing(record.MutationScopes, configApplyMutationScopes(result.Plan.Decision)...)
 		record.Invocations = append(record.Invocations, operation.InvocationRecord{
@@ -879,7 +883,7 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 			networkChanged = networkChanged || networkdconfig.IsPath(path)
 		}
 	}
-	return e.Store.Update(operationID, eventID, eventType, func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	return e.update(operationID, eventID, eventType, func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = phase
 		record.Result = operation.ResultFailedNeedsRepair
 		record.RecoveryRequired = true

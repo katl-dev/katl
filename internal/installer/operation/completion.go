@@ -1,6 +1,9 @@
 package operation
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 // CompleteLiveGeneration records a validated live activation whose generation
 // is also the persistent boot default. Operation history is a receipt for that
@@ -45,4 +48,14 @@ func (r *OperationRecord) Fail(now time.Time, reason, nextAction string) {
 	r.Terminal = true
 	r.CompletedAt = &now
 	r.UpdatedAt = now
+}
+
+// CompletePhase records that phase finished and that its outputs, and any
+// digest or receipt of them recorded in the same update, may be trusted.
+// It is the only way to add a completed phase. The store makes the node's
+// state durable before it publishes the update.
+func (r *OperationRecord) CompletePhase(phase string) {
+	if !slices.Contains(r.CompletedPhases, phase) {
+		r.CompletedPhases = append(r.CompletedPhases, phase)
+	}
 }

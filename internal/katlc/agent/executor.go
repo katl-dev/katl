@@ -90,6 +90,8 @@ type Executor struct {
 	workerCtx              context.Context
 	workerCancel           context.CancelFunc
 	stopped                bool
+	// updateRecord replaces Store.Update in tests that make one update fail.
+	updateRecord func(operationID, eventID, eventType string, mutate func(operation.OperationRecord) (operation.OperationRecord, error)) (operation.OperationRecord, error)
 }
 
 type toolPlan = operation.ExecutorPlan
@@ -179,15 +181,54 @@ func (e *Executor) Dispatch(ctx context.Context, record operation.OperationRecor
 		e.workerMu.Unlock()
 		go func() {
 			defer e.workerWG.Done()
-			if err := e.Execute(workerCtx, record); err != nil {
-				e.recordUnhandledExecutionFailure(record.OperationID, err)
-			}
+			e.finishExecution(record.OperationID, e.Execute(workerCtx, record), true)
 		}()
 		return nil
 	}
 	e.workerMu.Unlock()
-	_ = e.Execute(ctx, record)
+	e.finishExecution(record.OperationID, e.Execute(ctx, record), false)
 	return nil
+}
+
+// stateNotDurableNextAction is the operator step after the barrier failed.
+const stateNotDurableNextAction = "the state disk reported a write error; check the node's kernel log and disk, then retry the same command"
+
+// finishExecution is the one exit of an execution. A claim the store refused
+// because the node state could not be made durable becomes a terminal
+// failure that needs repair. Writing it is not a claim, so it does not need
+// the failing barrier. The record names the phase whose completion was not
+// recorded, so a resumable bootstrap resumes at that phase, and a kubeadm
+// phase that was not recorded is never run again. Other errors are recorded
+// as unhandled only by the asynchronous worker, whose caller has already
+// returned.
+func (e *Executor) finishExecution(operationID string, err error, async bool) {
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, operation.ErrStateNotDurable) {
+		if async {
+			e.recordUnhandledExecutionFailure(operationID, err)
+		}
+		return
+	}
+	current, readErr := e.Store.Read(operationID)
+	if readErr != nil || current.Terminal {
+		return
+	}
+	phase := current.Phase
+	var notDurable *operation.StateNotDurableError
+	if errors.As(err, &notDurable) && notDurable.Phase != "" {
+		phase = notDurable.Phase
+	}
+	now := e.clock()
+	// If this write fails too, the record stays non-terminal and boot
+	// reconciliation classifies it after a restart.
+	_, _ = e.update(operationID, "state-not-durable", "state-not-durable", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		record.Phase = phase
+		record.RecoveryRequired = true
+		record.Fail(now, inventory.Redact(err.Error()), stateNotDurableNextAction)
+		return record, nil
+	})
 }
 
 func (e *Executor) Shutdown(ctx context.Context) error {
@@ -354,7 +395,7 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 		ExpectedMutationScopes: slices.Clone(plan.MutationScopes),
 		MarkedAt:               startedAt,
 	}
-	if _, err := e.Store.Update(record.OperationID, markerID+"-start", "pre-exec-mutation", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, markerID+"-start", "pre-exec-mutation", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.ExternalMutationStarted = true
 		record.PreExecMutationMarkers = append(record.PreExecMutationMarkers, marker)
 		record.MutationScopes = appendMissing(record.MutationScopes, plan.MutationScopes...)
@@ -382,7 +423,7 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 		if pid <= 0 {
 			return
 		}
-		_, err := e.Store.Update(record.OperationID, markerID+"-child-started", "child-process-started", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		_, err := e.update(record.OperationID, markerID+"-child-started", "child-process-started", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			for i := range record.Invocations {
 				if record.Invocations[i].InvocationID == markerID {
 					record.Invocations[i].PID = pid
@@ -450,7 +491,7 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 	if timedOut {
 		resultText = operation.ResultTimedOut
 	}
-	_, updateErr := e.Store.Update(record.OperationID, markerID+"-complete", "child-process-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	_, updateErr := e.update(record.OperationID, markerID+"-complete", "child-process-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		completeInvocation(record.Invocations, markerID, completedAt, resultText, result)
 		record.MutatingToolRan = true
 		record.MutatingToolInvocations = appendMissing(record.MutatingToolInvocations, inventory.Redact(strings.Join(plan.Argv, " ")))
@@ -476,7 +517,7 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 				record.FailureReason = inventory.Redact(errors.Join(startErr, artifactErr).Error())
 				return record, nil
 			}
-			record.CompletedPhases = appendMissing(record.CompletedPhases, plan.Phase)
+			record.CompletePhase(plan.Phase)
 			if len(record.CompletedPhases) > record.PhaseIndex {
 				record.PhaseIndex = len(record.CompletedPhases)
 			}
@@ -528,9 +569,9 @@ func (e *Executor) finishBootstrap(ctx context.Context, record operation.Operati
 			return errors.Join(err, markErr)
 		}
 		updatedAt := e.clock()
-		if _, err := e.Store.Update(record.OperationID, "local-api-access-complete", "local-api-access", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		if _, err := e.update(record.OperationID, "local-api-access-complete", "local-api-access", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			record.Phase = "configure-local-api-access"
-			record.CompletedPhases = appendMissing(record.CompletedPhases, "configure-local-api-access")
+			record.CompletePhase("configure-local-api-access")
 			record.PhaseIndex = len(record.CompletedPhases)
 			record.NextAction = "run bounded post-kubeadm health checks through the node-local API proxy"
 			record.UpdatedAt = updatedAt
@@ -558,7 +599,7 @@ func (e *Executor) prepareBootstrapRuntime(ctx context.Context, record operation
 		return updated, errors.Join(err, markErr)
 	}
 	startedAt := e.clock()
-	if _, err := e.Store.Update(record.OperationID, "prepare-bootstrap-runtime-start", "prepare-bootstrap-runtime", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "prepare-bootstrap-runtime-start", "prepare-bootstrap-runtime", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "prepare-bootstrap-runtime"
 		record.NextAction = "prepare operation-scoped Kubernetes runtime"
 		record.UpdatedAt = startedAt
@@ -580,9 +621,10 @@ func (e *Executor) prepareBootstrapRuntime(ctx context.Context, record operation
 		return updated, errors.Join(err, artifactErr, markErr)
 	}
 	updatedAt := e.clock()
-	updated, err := e.Store.Update(record.OperationID, "prepare-bootstrap-runtime-complete", "prepare-bootstrap-runtime", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	updated, err := e.update(record.OperationID, "prepare-bootstrap-runtime-complete", "prepare-bootstrap-runtime", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "prepare-bootstrap-runtime"
-		record.CompletedPhases = appendMissing(record.CompletedPhases, "accepted", "prepare-bootstrap-runtime")
+		record.CompletePhase("accepted")
+		record.CompletePhase("prepare-bootstrap-runtime")
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.ActivationState = operation.ActivationStateActiveLive
 		record.GenerationCommitState = operation.GenerationCommitCandidate
@@ -667,7 +709,7 @@ func (e *Executor) failRecordPhase(operationID string, eventID string, eventType
 		cause = errors.Join(cause, cleanupErr)
 		nextAction += "; remove the operation-scoped Kubernetes identity from node storage"
 	}
-	updated, updateErr := e.Store.Update(operationID, eventID, eventType, func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	updated, updateErr := e.update(operationID, eventID, eventType, func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = phase
 		if cleanupErr != nil {
 			record.RecoveryRequired = true
@@ -686,7 +728,7 @@ func (e *Executor) gateBootstrapReadiness(ctx context.Context, record operation.
 		return record, nil
 	}
 	startedAt := e.clock()
-	if _, err := e.Store.Update(record.OperationID, "bootstrap-runtime-ready-start", "bootstrap-runtime-ready", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(record.OperationID, "bootstrap-runtime-ready-start", "bootstrap-runtime-ready", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "bootstrap-runtime-ready"
 		record.NextAction = "run bootstrap runtime readiness checks before kubeadm"
 		record.UpdatedAt = startedAt
@@ -718,9 +760,9 @@ func (e *Executor) gateBootstrapReadiness(ctx context.Context, record operation.
 		updated, markErr := e.failRecordPhase(record.OperationID, "bootstrap-runtime-ready-failed", "bootstrap-runtime-ready", "bootstrap-runtime-ready", "bootstrap runtime readiness failed before kubeadm mutation", errors.Join(cause, artifactErr))
 		return updated, errors.Join(cause, artifactErr, markErr)
 	}
-	updated, err := e.Store.Update(record.OperationID, "bootstrap-runtime-ready-complete", "bootstrap-runtime-ready", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	updated, err := e.update(record.OperationID, "bootstrap-runtime-ready-complete", "bootstrap-runtime-ready", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "bootstrap-runtime-ready"
-		record.CompletedPhases = appendMissing(record.CompletedPhases, "bootstrap-runtime-ready")
+		record.CompletePhase("bootstrap-runtime-ready")
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.NextAction = "run kubeadm through katlc agent executor"
 		record.UpdatedAt = completedAt
@@ -739,7 +781,7 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 	}
 	if !requiresBootstrapGenerationCommit(record) {
 		now := e.clock()
-		_, err := e.Store.Update(operationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		_, err := e.update(operationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			record.CompletedAt = &now
 			record.Terminal = true
 			record.Result = operation.ResultSucceeded
@@ -750,7 +792,7 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 		return err
 	}
 	startedAt := e.clock()
-	if _, err := e.Store.Update(operationID, "post-kubeadm-health-start", "post-kubeadm-health", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	if _, err := e.update(operationID, "post-kubeadm-health-start", "post-kubeadm-health", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "post-kubeadm-health"
 		record.PostKubeadmHealthState = operation.PostKubeadmHealthRunning
 		record.NextAction = "validate local kubeadm health before committing generation"
@@ -787,7 +829,7 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 	}
 	if result.Err != nil || result.ExitStatus != 0 {
 		cause := fmt.Errorf("post-kubeadm health checks failed: %s", toolFailure(result))
-		_, markErr := e.Store.Update(operationID, "post-kubeadm-health-failed", "post-kubeadm-health", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		_, markErr := e.update(operationID, "post-kubeadm-health-failed", "post-kubeadm-health", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			record.Phase = "post-kubeadm-health"
 			record.PostKubeadmHealthState = operation.PostKubeadmHealthFailed
 			record.CompletedAt = &completedAt
@@ -803,7 +845,7 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 		return errors.Join(cause, artifactErr, markErr)
 	}
 	if artifactErr != nil {
-		_, markErr := e.Store.Update(operationID, "post-kubeadm-health-bookkeeping-failed", "post-kubeadm-health", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		_, markErr := e.update(operationID, "post-kubeadm-health-bookkeeping-failed", "post-kubeadm-health", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			record.Phase = "post-kubeadm-health"
 			record.PostKubeadmHealthState = operation.PostKubeadmHealthPassed
 			record.CompletedAt = &completedAt
@@ -823,7 +865,7 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 		return err
 	}
 	if err := e.promoteLiveGeneration(ctx, record, completedAt, "bootstrap runtime activated live and post-kubeadm health checks passed"); err != nil {
-		_, markErr := e.Store.Update(operationID, "bootstrap-generation-commit-failed", "bootstrap-generation-commit", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		_, markErr := e.update(operationID, "bootstrap-generation-commit-failed", "bootstrap-generation-commit", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			record.Phase = "post-kubeadm-health"
 			record.PostKubeadmHealthState = operation.PostKubeadmHealthPassed
 			record.CompletedAt = &completedAt
@@ -838,9 +880,10 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 		})
 		return errors.Join(err, artifactErr, markErr)
 	}
-	_, err = e.Store.Update(operationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err = e.update(operationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "record-operation-complete"
-		record.CompletedPhases = appendMissing(record.CompletedPhases, "post-kubeadm-health", "record-operation-complete")
+		record.CompletePhase("post-kubeadm-health")
+		record.CompletePhase("record-operation-complete")
 		record.PostKubeadmHealthState = operation.PostKubeadmHealthPassed
 		record.ActivationState = operation.ActivationStateActiveLive
 		record.NextAction = "bootstrap generation is active and is the persistent boot default"
@@ -1755,4 +1798,12 @@ func runtimeRoot(root string) string {
 		return string(filepath.Separator)
 	}
 	return filepath.Clean(root)
+}
+
+// update applies one durable record transition through the store.
+func (e *Executor) update(operationID, eventID, eventType string, mutate func(operation.OperationRecord) (operation.OperationRecord, error)) (operation.OperationRecord, error) {
+	if e.updateRecord != nil {
+		return e.updateRecord(operationID, eventID, eventType, mutate)
+	}
+	return e.Store.Update(operationID, eventID, eventType, mutate)
 }

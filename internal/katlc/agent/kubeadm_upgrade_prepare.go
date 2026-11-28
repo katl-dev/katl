@@ -53,9 +53,9 @@ func (e *Executor) executeKubeadmUpgradePrepare(ctx context.Context, record oper
 		return e.failKubeadmUpgrade(record, "etcd-prepare", err, false)
 	}
 	now := e.clock()
-	_, err = e.Store.Update(record.OperationID, "etcd-prepared", "etcd-prepared", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err = e.update(record.OperationID, "etcd-prepared", "etcd-prepared", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "etcd-prepared"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "etcd-prepared")
+		current.CompletePhase("etcd-prepared")
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.Terminal = true
 		current.Result = operation.ResultSucceeded
@@ -108,7 +108,7 @@ func (e *Executor) prepareUpgradeEtcd(ctx context.Context, record operation.Oper
 	if err != nil {
 		evidence.Failure = inventory.Redact(err.Error())
 	}
-	record, storeErr := e.Store.Update(record.OperationID, "etcd-inspected", "etcd-inspected", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	record, storeErr := e.update(record.OperationID, "etcd-inspected", "etcd-inspected", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.KubeadmUpgradeEvidence.Etcd = evidence
 		return current, nil
 	})
@@ -308,12 +308,13 @@ func (e *Executor) recordSnapshotStatus(ctx context.Context, record operation.Op
 	if err != nil {
 		return record, err
 	}
-	return e.Store.Update(record.OperationID, "etcd-snapshot-verified", "snapshot-verified", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	return e.update(record.OperationID, "etcd-snapshot-verified", "snapshot-verified", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		if current.KubeadmUpgradeEvidence.Etcd == nil {
 			current.KubeadmUpgradeEvidence.Etcd = &operation.EtcdUpgradeEvidence{}
 		}
 		current.KubeadmUpgradeEvidence.Etcd.Snapshot = &operation.EtcdSnapshot{Path: request.SnapshotStorageLocation, SHA256: digest, Hash: status.Hash, Revision: status.Revision, TotalKeys: status.TotalKeys, CreatedAt: e.clock().Format(time.RFC3339)}
 		current.KubernetesSysextUpdate.SnapshotRevision = strconv.FormatUint(status.Revision, 10)
+		current.CompletePhase("etcd-snapshot-verified")
 		return current, nil
 	})
 }
@@ -340,7 +341,7 @@ func (e *Executor) usePreparedUpgrade(record operation.OperationRecord) (operati
 		return record, errors.New("prepared etcd snapshot evidence is missing")
 	}
 
-	return e.Store.Update(record.OperationID, "etcd-preparation-referenced", "etcd-preparation-referenced", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	return e.update(record.OperationID, "etcd-preparation-referenced", "etcd-preparation-referenced", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		preparedRequest := *preparedUpdate
 		preparedRequest.CandidateGenerationID = request.CandidateGenerationID
 		preparedRequest.UpgradeRole = request.UpgradeRole
@@ -353,6 +354,7 @@ func (e *Executor) usePreparedUpgrade(record operation.OperationRecord) (operati
 		preparedRequest.BundleManifestDigest = request.BundleManifestDigest
 		current.KubernetesSysextUpdate = &preparedRequest
 		current.KubeadmUpgradeEvidence.Etcd = prepared.KubeadmUpgradeEvidence.Etcd
+		current.CompletePhase("etcd-preparation-referenced")
 		return current, nil
 	})
 }

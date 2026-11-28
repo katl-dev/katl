@@ -78,11 +78,11 @@ func (e *Executor) executeHostUpgrade(ctx context.Context, record operation.Oper
 	if strings.TrimSpace(payload.ImageSHA256) == "" || payload.ImageSizeBytes == 0 {
 		return fail("verify-katlos-image", fmt.Errorf("resolved KatlOS image identity is incomplete"))
 	}
-	updatedRecord, err := e.Store.Update(record.OperationID, "host-upgrade-image-resolved", "verify-katlos-image", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	updatedRecord, err := e.update(record.OperationID, "host-upgrade-image-resolved", "verify-katlos-image", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.HostUpgradeRequest.ImageSHA256 = payload.ImageSHA256
 		current.HostUpgradeRequest.ImageSizeBytes = payload.ImageSizeBytes
 		current.Phase = "verify-katlos-image"
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "verify-katlos-image")
+		current.CompletePhase("verify-katlos-image")
 		current.UpdatedAt = e.clock()
 		current.NextAction = "stage the internally identified root and UKI components through systemd-sysupdate"
 		return current, nil
@@ -178,9 +178,13 @@ func (e *Executor) executeHostUpgrade(ctx context.Context, record operation.Oper
 	if err := release(); err != nil {
 		return fail("arm-trial-boot", err)
 	}
-	_, err = e.Store.Update(record.OperationID, "host-upgrade-staged", "arm-trial-boot", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, err = e.update(record.OperationID, "host-upgrade-staged", "arm-trial-boot", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.PreviousGenerationID = prepared.previous.GenerationID
-		current.CompletedPhases = appendMissing(current.CompletedPhases, "accepted", "verify-katlos-image", "stage-sysupdate-components", "write-candidate-generation", "arm-trial-boot")
+		current.CompletePhase("accepted")
+		current.CompletePhase("verify-katlos-image")
+		current.CompletePhase("stage-sysupdate-components")
+		current.CompletePhase("write-candidate-generation")
+		current.CompletePhase("arm-trial-boot")
 		current.Phase = "arm-trial-boot"
 		current.ExternalMutationStarted = true
 		current.MutationScopes = appendMissing(current.MutationScopes, "runtime-root", "runtime-uki", "boot-selection", "generation-state")
@@ -200,7 +204,7 @@ func (e *Executor) beginHostUpgradeMutation(ctx context.Context, operationID, ev
 	if err := requireHostUpgradeBootHealth(ctx, e.nodeBootHealth); err != nil {
 		return operation.OperationRecord{}, err
 	}
-	record, err := e.Store.Update(operationID, event, "stage-sysupdate-components", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	record, err := e.update(operationID, event, "stage-sysupdate-components", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "stage-sysupdate-components"
 		current.ExternalMutationStarted = true
 		current.MutationScopes = appendMissing(current.MutationScopes, "root-slot-labels", "runtime-root", "runtime-uki")
@@ -429,7 +433,7 @@ func (e *Executor) failHostUpgrade(record operation.OperationRecord, phase strin
 	if readErr == nil {
 		mutated = latest.ExternalMutationStarted
 	}
-	_, updateErr := e.Store.Update(record.OperationID, "host-upgrade-"+phase+"-failed", phase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
+	_, updateErr := e.update(record.OperationID, "host-upgrade-"+phase+"-failed", phase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = phase
 		current.Terminal = true
 		current.CompletedAt = &now
