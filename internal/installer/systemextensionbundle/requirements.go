@@ -197,8 +197,12 @@ func Evaluate(requires []Requirement, facts Facts) error {
 			values = facts.Interfaces[requirement.Name]
 		}
 		if !requirement.satisfiedBy(values) {
-			failures = append(failures, fmt.Errorf("requirement %s %s %s is unsatisfied (target advertises %q)",
-				requirement.label(), requirement.Comparison, requirement.Operand, values))
+			message := fmt.Sprintf("requirement %s %s %s is unsatisfied (target advertises %q)",
+				requirement.label(), requirement.Comparison, requirement.Operand, values)
+			if requirement.Kind == "abi" {
+				message += ". Select a bundle supported by this release or use a target that advertises the required ABI"
+			}
+			failures = append(failures, errors.New(message))
 		}
 	}
 	return errors.Join(failures...)

@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/kernelmodule"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 func TestKernelBundleContract(t *testing.T) {
@@ -49,19 +48,16 @@ func TestKernelBundleContract(t *testing.T) {
 	if built.Bundle.ArtifactKind != "katl.system-extension.v2" {
 		t.Fatal("kernel bundle can be accepted by a v1 consumer")
 	}
-	manifest := ocispec.Manifest{Layers: []ocispec.Descriptor{ociDescriptor(built.Blobs[0].Descriptor)}}
-	if err := validateBundle(built.Bundle, manifest, ResolveRequest{RuntimeSHA256: strings.Repeat("c", 64)}); err == nil {
+	if _, err := decodeManifest(built.Manifest, ResolveRequest{RuntimeSHA256: strings.Repeat("c", 64)}); err == nil {
 		t.Fatal("accepted another kernel build")
 	}
-	if err := validateBundle(built.Bundle, manifest, ResolveRequest{RuntimeSHA256: strings.Repeat("a", 64)}); err != nil {
+	if _, err := decodeManifest(built.Manifest, ResolveRequest{RuntimeSHA256: strings.Repeat("a", 64)}); err != nil {
 		t.Fatal(err)
 	}
 
 	mixed := strings.TrimSuffix(string(built.Manifest), "}") + `,"requires":[{"kind":"abi","comparison":"equals","operand":"katl-extension-1"}]}`
 	assertManifestRejected(t, mixed, built.Blobs, "requirements and claims require the v3")
 
-	built.Bundle.ArtifactKind = ArtifactKind
-	if err := validateBundle(built.Bundle, manifest, ResolveRequest{}); err == nil {
-		t.Fatal("accepted kernel constraints in a v1 artifact")
-	}
+	legacy := strings.Replace(string(built.Manifest), KernelArtifactKind, ArtifactKind, 1)
+	assertManifestRejected(t, legacy, built.Blobs, "kernel constraints require the v2")
 }

@@ -149,14 +149,15 @@ func TestManifestRejections(t *testing.T) {
 		want string
 	}{
 		{"unknown envelope key", "{", "{\n\"extra\":null,", "unknown field"},
-		{"case-variant key", `"kind":"SystemExtensionBundle"`, `"Kind":"SystemExtensionBundle"`, "v3 spelling"},
+		{"case-variant key", `"kind":"SystemExtensionBundle"`, `"Kind":"SystemExtensionBundle"`, `Kind must use key "kind"`},
+		{"case-variant requirement key", `"operand":"katl-extension-1"`, `"Operand":"katl-extension-1"`, `requires[0].Operand must use key "operand"`},
 		{"duplicate key", `"requires":[`, `"requires":null,"requires":[`, `duplicate key "requires"`},
 		{"nested duplicate key", `"comparison":"floor"`, `"comparison":"floor","comparison":"floor"`, `duplicate key "comparison"`},
 		{"trailing data", "\n", "\n{}", "decode custom manifest"},
-		{"empty claims", claim + "," + directoryClaim, "", "v3 spelling"},
-		{"null claims", "[" + claim + "," + directoryClaim + "]", "null", "v3 spelling"},
-		{"empty annotations", `{"org.opencontainers.image.source":"https://github.com/katl-dev/extensions"}`, "{}", "v3 spelling"},
-		{"null annotation value", `"https://github.com/katl-dev/extensions"`, "null", "v3 spelling"},
+		{"empty claims", claim + "," + directoryClaim, "", "omit claims when empty"},
+		{"null claims", "[" + claim + "," + directoryClaim + "]", "null", "omit claims when empty"},
+		{"empty annotations", `{"org.opencontainers.image.source":"https://github.com/katl-dev/extensions"}`, "{}", "omit annotations when empty"},
+		{"null annotation value", `"https://github.com/katl-dev/extensions"`, "null", "annotations.org.opencontainers.image.source must be a non-null string"},
 		{"kernel contract", "{", `{"kernel":null,`, `unknown field "kernel"`},
 		{"metadata", "{", `{"metadata":[],`, `unknown field "metadata"`},
 		{"signatures", "{", `{"signatures":[],`, `unknown field "signatures"`},
@@ -166,8 +167,8 @@ func TestManifestRejections(t *testing.T) {
 		{"unknown kind", `"kind":"abi"`, `"kind":"future"`, "unknown requirement kind"},
 		{"unknown claim", claim, `{"kind":"future","name":"runsc"}`, "unknown claim kind"},
 		{"unknown comparison", `"comparison":"equals"`, `"comparison":"maybe"`, `comparison must be "equals"`},
-		{"missing comparison", `"comparison":"equals",`, "", "v3 spelling"},
-		{"missing operand", abi, `{"kind":"abi","comparison":"equals"}`, "v3 spelling"},
+		{"missing comparison", `"comparison":"equals",`, "", "requires[0].comparison is required"},
+		{"missing operand", abi, `{"kind":"abi","comparison":"equals"}`, "requires[0].operand is required"},
 		{"null operand", `"katl-extension-1"`, "null", "operand must be a non-empty string"},
 		{"bad token", `"katl-extension-1"`, `"Katl_extension_1"`, "invalid operand"},
 		{"named abi", abi, abi[:len(abi)-1] + `,"name":"core"}`, "name is only allowed"},
@@ -204,6 +205,8 @@ func TestManifestRejections(t *testing.T) {
 		{"non-letter id prefix", `"name":"gvisor"`, `"name":"9gvisor"`, "invalid extension id"},
 		{"zero runtime interfaces", `["katl-runtime-1"]`, "[]", "exactly one supported runtime interface"},
 		{"two runtime interfaces", `["katl-runtime-1"]`, `["katl-runtime-1","katl-runtime-2"]`, "exactly one supported runtime interface"},
+		{"empty runtime interface", `["katl-runtime-1"]`, `[""]`, "supportedRuntimeInterfaces[0] must be a valid SYSEXT_LEVEL"},
+		{"whitespace runtime interface", `["katl-runtime-1"]`, `[" \t"]`, "supportedRuntimeInterfaces[0] must be a valid SYSEXT_LEVEL"},
 		{"architecture spelling", `"x86_64"`, `"x86-64"`, "unsupported extension architecture"},
 		{"wrong sysext name", `"gvisor.raw"`, `"other.raw"`, "systemd-sysext fileName must be"},
 		{"wrong confext name", `"gvisor-conf.raw"`, `"gvisor.raw"`, "systemd-confext fileName must be"},
@@ -262,7 +265,7 @@ func TestLegacyManifestPermissiveness(t *testing.T) {
 	raw := fmt.Sprintf(`{
 	  "apiVersion":"payload.katl.dev/v1alpha1", "Kind":"SystemExtensionBundle", "name":"old", "name":"bird",
 	  "artifactKind":"katl.system-extension.v1", "artifactVersion":"1", "payloadVersion":"2", "architecture":"x86_64",
-	  "supportedRuntimeInterfaces":["katl-runtime-1","katl-runtime-2"], "createdAt":"2026-11-28T00:00:00Z",
+	  "supportedRuntimeInterfaces":["katl-runtime-1","katl-runtime-2",""," "], "createdAt":"2026-11-28T00:00:00Z",
 	  "unknown":true, "annotations":17, "signatures":[{"type":"test","extra":null}], "payloads":%s
 	}`, bytes.Replace(payloads, []byte("{"), []byte(`{"unknown":[],`), 1))
 	resolved, err := Resolve(t.Context(), exportManifest(t, raw, blobs))
@@ -293,7 +296,7 @@ func TestTargetRefusesV3UntilABIIsAdvertised(t *testing.T) {
 	})
 	localErr := VerifyLocal(t.Context(), request.LayoutDir, request.Reference, fixtureRepository, fixtureTarget)
 	for _, err := range []error{err, localErr} {
-		if err == nil || !strings.Contains(err.Error(), `extension "gvisor": requirement abi equals "katl-extension-1" is unsatisfied (target advertises [])`) {
+		if err == nil || !strings.Contains(err.Error(), `extension "gvisor": requirement abi equals "katl-extension-1" is unsatisfied (target advertises []). Select a bundle supported by this release or use a target that advertises the required ABI`) {
 			t.Fatalf("target decision = %v", err)
 		}
 	}

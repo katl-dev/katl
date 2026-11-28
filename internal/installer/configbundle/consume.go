@@ -169,6 +169,9 @@ func ReadSelectedNode(reader io.Reader, options ReadOptions) (SelectedNodeMateri
 		return SelectedNodeMaterial{}, fmt.Errorf("node %s kubeadm config %q requires the undeclared installer feature %q; recompile the original ClusterConfig with the current katlctl, then retry the command", node.Name, selectedRef, kubeadmconfig.SharedKubeletBaseFeature)
 	}
 
+	if err := verifyEmbeddedExtensionSelections(archive, bundle.Cluster.SystemExtensions, installManifest); err != nil {
+		return SelectedNodeMaterial{}, fmt.Errorf("node %q: %w", node.Name, err)
+	}
 	systemExtensionPayloads, err := selectedSystemExtensionPayloads(archive, node, installManifest.Node.SystemExtensions)
 	if err != nil {
 		return SelectedNodeMaterial{}, err

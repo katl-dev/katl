@@ -15,35 +15,21 @@ import (
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	digest "github.com/opencontainers/go-digest"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 const (
 	APIVersion = "payload.katl.dev/v1alpha1"
 	Kind       = "SystemExtensionBundle"
 
-<<<<<<< HEAD
 	ArtifactKind       = "katl.system-extension.v1"
 	KernelArtifactKind = "katl.system-extension.v2"
+	ABIArtifactKind    = "katl.system-extension.v3"
 	ArtifactType       = "application/vnd.katl.system-extension.bundle.v1"
 	ConfigMediaType    = "application/vnd.katl.system-extension.bundle.v1+json"
 	SysextMediaType    = "application/vnd.katl.sysext.raw.v1"
 	ConfextMediaType   = "application/vnd.katl.confext.raw.v1"
 	SysextRole         = "systemd-sysext"
 	ConfextRole        = "systemd-confext"
-=======
-	ArtifactKind        = "katl.system-extension.v1"
-	KernelArtifactKind  = "katl.system-extension.v2"
-	ABIArtifactKind     = "katl.system-extension.v3"
-	ArtifactType        = "application/vnd.katl.system-extension.bundle.v1"
-	ConfigMediaType     = "application/vnd.katl.system-extension.bundle.v1+json"
-	SysextMediaType     = "application/vnd.katl.sysext.raw.v1"
-	ConfextMediaType    = "application/vnd.katl.confext.raw.v1"
-	SysextRole          = "systemd-sysext"
-	ConfextRole         = "systemd-confext"
-	maxPayloadSize      = int64(1 << 30)
-	maxBundleLayerCount = 64
->>>>>>> 12d2ea8f (systemextensionbundle: read v3 bundles, refuse them until advertised)
 )
 
 var ErrInvalidBundle = errors.New("invalid system extension bundle")
@@ -136,13 +122,7 @@ func Resolve(ctx context.Context, request ResolveRequest) (Resolved, error) {
 func (resolved Resolved) Desired(source manifest.SystemExtension) manifest.SystemExtension {
 	payloads := make([]manifest.SystemExtensionPayloadRef, 0, len(resolved.Payloads))
 	for _, payload := range resolved.Payloads {
-		payloads = append(payloads, manifest.SystemExtensionPayloadRef{
-			Name:      payload.Descriptor.FileName,
-			Role:      payload.Descriptor.Role,
-			MediaType: payload.Descriptor.MediaType,
-			Digest:    payload.Descriptor.Digest,
-			SizeBytes: payload.Descriptor.SizeBytes,
-		})
+		payloads = append(payloads, payloadReference(payload.Descriptor))
 	}
 	sort.Slice(payloads, func(i, j int) bool {
 		if payloads[i].Role != payloads[j].Role {
@@ -162,7 +142,17 @@ func (resolved Resolved) Desired(source manifest.SystemExtension) manifest.Syste
 	return source
 }
 
-func validateBundle(bundle Bundle, ociManifest ocispec.Manifest, request ResolveRequest) error {
+func payloadReference(descriptor Descriptor) manifest.SystemExtensionPayloadRef {
+	return manifest.SystemExtensionPayloadRef{
+		Name:      descriptor.FileName,
+		Role:      descriptor.Role,
+		MediaType: descriptor.MediaType,
+		Digest:    descriptor.Digest,
+		SizeBytes: descriptor.SizeBytes,
+	}
+}
+
+func validateManifest(bundle Bundle, request ResolveRequest) error {
 	if bundle.APIVersion != APIVersion || bundle.Kind != Kind || (bundle.ArtifactKind != ArtifactKind && bundle.ArtifactKind != KernelArtifactKind && bundle.ArtifactKind != ABIArtifactKind) {
 		return fmt.Errorf("%w: unexpected custom manifest identity", ErrInvalidBundle)
 	}
@@ -195,12 +185,8 @@ func validateBundle(bundle Bundle, ociManifest ocispec.Manifest, request Resolve
 	if request.RuntimeInterface != "" && !contains(bundle.SupportedRuntimeInterfaces, request.RuntimeInterface) {
 		return fmt.Errorf("%w: runtime interface %q is unsupported", ErrInvalidBundle, request.RuntimeInterface)
 	}
-	all := append(append([]Descriptor(nil), bundle.Payloads...), bundle.Metadata...)
-	if len(all) == 0 || len(ociManifest.Layers) != len(all) {
-		return fmt.Errorf("%w: OCI manifest has %d layers, custom manifest declares %d", ErrInvalidBundle, len(ociManifest.Layers), len(all))
-	}
-	if err := payloadbundle.VerifyDescriptors(ociManifest, all); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidBundle, err)
+	if len(bundle.Payloads)+len(bundle.Metadata) == 0 {
+		return fmt.Errorf("%w: custom manifest declares no layers", ErrInvalidBundle)
 	}
 	seenNames := make(map[string]struct{}, len(bundle.Payloads))
 	sysexts := 0

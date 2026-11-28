@@ -1,15 +1,60 @@
 package configbundle
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 )
+
+func TestReadSelectedNodeRefusesUnsatisfiedExtensionABI(t *testing.T) {
+	const repository = "registry.example/gvisor"
+	image := testKatlosImage()
+	payloadPath := filepath.Join(t.TempDir(), "gvisor.raw")
+	writeFile(t, payloadPath, "sysext bytes")
+	layout := t.TempDir()
+	packed, _, err := systemextensionbundle.Export(t.Context(), layout, systemextensionbundle.BuildRequest{
+		Name: "gvisor", ArtifactVersion: "1", PayloadVersion: "1",
+		Architecture: image.Architecture, SupportedRuntimeInterfaces: []string{image.RuntimeInterface},
+		CreatedAt: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC),
+		Payloads:  []systemextensionbundle.Input{{Path: payloadPath, Role: systemextensionbundle.SysextRole}},
+		Requires:  []systemextensionbundle.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := repository + "@" + packed.ManifestDigest
+	source := strings.Replace(validSourceConfig(), "  defaults:\n", "  defaults:\n    systemExtensions:\n      - bundle: "+ref+"\n", 1)
+	archive, result, err := BuildArchive(BuildRequest{
+		SourcePath: writeSource(t, source),
+		Planning:   PlanningInputs{KatlosImage: image},
+		ResolveSystemExtension: func(ctx context.Context, request systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
+			request.LayoutDir = layout
+			resolved, err := systemextensionbundle.Resolve(ctx, request)
+			// Simulate an external compiler that embeds the verified bytes
+			// without evaluating v3 requirements when building the archive.
+			resolved.Bundle.ArtifactKind = systemextensionbundle.ArtifactKind
+			return resolved, err
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = ReadSelectedNode(bytes.NewReader(archive), ReadOptions{NodeName: "cp-1", ExpectedDigest: result.Digest})
+	const want = `requirement abi equals "katl-extension-1" is unsatisfied (target advertises [])`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("ReadSelectedNode() error = %v, want %s", err, want)
+	}
+}
 
 func TestPerNodeExtensionRelease(t *testing.T) {
 	source := SourceConfig{}

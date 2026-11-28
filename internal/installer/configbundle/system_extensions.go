@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 )
 
@@ -44,13 +45,7 @@ func resolveSystemExtensionBundles(ctx context.Context, source SourceConfig, pla
 		if perNode, ok := planning.ExtensionReleases[node.Name]; ok {
 			release = &perNode
 		}
-		target := extensionrelease.Target{
-			Architecture:     planning.KatlosImage.Architecture,
-			RuntimeInterface: planning.KatlosImage.RuntimeInterface,
-		}
-		if release != nil {
-			target = release.Target
-		}
+		target := extensionTarget(planning.KatlosImage, release)
 		for j := range values {
 			desired, _, err := systemextensionbundle.ResolveSelection(ctx, target, release, lowerSystemExtension(values[j]), resolve)
 			if err != nil {
@@ -62,4 +57,38 @@ func resolveSystemExtensionBundles(ctx context.Context, source SourceConfig, pla
 	}
 	source.Spec.Defaults.SystemExtensions = Optional[[]SourceSystemExtension]{}
 	return source, bundles, nil
+}
+
+func verifyEmbeddedExtensionSelections(archive ociArchive, records []SystemExtensionBundleRecord, install manifest.Manifest) error {
+	target := extensionTarget(install.KatlosImage, install.KatlosImage.ExtensionRelease)
+	for _, extension := range install.Node.SystemExtensions {
+		if extension.State == manifest.SystemExtensionAbsent {
+			continue
+		}
+		index := slices.IndexFunc(records, func(record SystemExtensionBundleRecord) bool {
+			return record.OCIManifestDigest == extension.OCIManifestDigest && record.BundleManifestDigest == extension.BundleManifestDigest
+		})
+		if index < 0 {
+			return fmt.Errorf("system extension %q has no embedded bundle manifest for the selected digests", extension.Repository())
+		}
+		descriptor := records[index].BundleManifest
+		if descriptor.Digest != extension.BundleManifestDigest {
+			return fmt.Errorf("system extension %q embedded manifest digest does not match the selected digest", extension.Repository())
+		}
+		data, err := archive.descriptorData(descriptor)
+		if err != nil {
+			return fmt.Errorf("read system extension %q embedded manifest: %w", extension.Repository(), err)
+		}
+		if err := systemextensionbundle.VerifyEmbeddedSelection(data, extension, target); err != nil {
+			return fmt.Errorf("system extension %q: %w", extension.Repository(), err)
+		}
+	}
+	return nil
+}
+
+func extensionTarget(image manifest.KatlosImage, release *extensionrelease.Manifest) extensionrelease.Target {
+	if release != nil {
+		return release.Target
+	}
+	return extensionrelease.Target{Architecture: image.Architecture, RuntimeInterface: image.RuntimeInterface}
 }
