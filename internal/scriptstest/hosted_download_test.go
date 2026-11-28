@@ -65,10 +65,11 @@ var perBundle = regexp.MustCompile(`\.bundles\[\][^\n]*<<< "\$EXTENSION_BUNDLES"
 // step that loops over the extension bundle inventory downloads once per
 // bundle, so its worst case grows with the inventory.
 func (s budgetStep) downloadBudget() int {
-	if !strings.Contains(s.Run, "hosted-download") {
+	call := hostedDownloadCall.FindStringSubmatch(s.Run)
+	if call == nil {
 		return 0
 	}
-	worst := downloadWorstCase(s.Env)
+	worst := downloadWorstCase(call[1], s.Env)
 	if perBundle.MatchString(s.Run) {
 		worst *= len(flavour.Supported())
 	}
@@ -173,7 +174,7 @@ func budgetSum(steps []budgetStep) int {
 	return sum
 }
 
-var hostedDownloadCall = regexp.MustCompile(`hosted-download (?:--id \S+ )?(artifacts?|release) (\S+) (\S+)`)
+var hostedDownloadCall = regexp.MustCompile(`hosted-download"? (?:--id \S+ )?(artifacts?|release) (\S+) (\S+)`)
 
 // hostedDownload reports what a step asks hosted-download for, with the
 // step's environment substituted, so handoff tests can follow an artifact
@@ -195,19 +196,24 @@ func hostedDownload(step workflowStep) (kind, subject, dest string, ok bool) {
 }
 
 // downloadWorstCase is the longest hosted-download may run with a step's
-// settings, as its header states: each attempt can use its limit plus the
-// SIGTERM grace period. Sleeps stay below twice their doubling base.
-func downloadWorstCase(env map[string]string) int {
+// settings. Artifact retries share one budget plus a final SIGTERM grace
+// period. Release attempts each have a limit and grace period, with backoff
+// between attempts.
+func downloadWorstCase(kind string, env map[string]string) int {
 	setting := func(name string, fallback int) int {
 		if v, err := strconv.Atoi(env[name]); err == nil {
 			return v
 		}
 		return fallback
 	}
+	killAfter := setting("KATL_DOWNLOAD_KILL_AFTER_SECONDS", 5)
+	if kind != "release" {
+		return setting("KATL_DOWNLOAD_BUDGET_SECONDS", 1170) + killAfter
+	}
 	limit := setting("KATL_DOWNLOAD_ATTEMPT_SECONDS", 360)
 	attempts := setting("KATL_DOWNLOAD_ATTEMPTS", 3)
 	backoff := setting("KATL_DOWNLOAD_BACKOFF_SECONDS", limit/24)
-	worst := attempts * (limit + setting("KATL_DOWNLOAD_KILL_AFTER_SECONDS", 5))
+	worst := attempts * (limit + killAfter)
 	for gap := 1; gap < attempts; gap++ {
 		worst += 2 * backoff << (gap - 1)
 	}
@@ -371,13 +377,13 @@ func TestWorkflowBudgets(t *testing.T) {
 		{"go test timeout beyond the job's", strings.Replace(budgeted, "30", "60", 1) + `      - run: go test -timeout 36m ./...
         timeout-minutes: 37
 `, "job timeout 60 does not exceed setup 25 plus go test -timeout 36m"},
-		{"download step shorter than its attempts", strings.Replace(budgeted, "timeout-minutes: 20", "timeout-minutes: 15", 1), "has 15 minutes for downloads that may take 1185 seconds"},
-		{"ID download step shorter than its attempts", strings.NewReplacer("timeout-minutes: 20", "timeout-minutes: 15", "artifact inputs _build/import", "--id 9 artifact inputs _build/import 7").Replace(budgeted), "has 15 minutes for downloads that may take 1185 seconds"},
+		{"download step shorter than its budget", strings.Replace(budgeted, "timeout-minutes: 20", "timeout-minutes: 15", 1), "has 15 minutes for downloads that may take 1175 seconds"},
+		{"ID download step shorter than its budget", strings.NewReplacer("timeout-minutes: 20", "timeout-minutes: 15", "artifact inputs _build/import", "--id 9 artifact inputs _build/import 7").Replace(budgeted), "has 15 minutes for downloads that may take 1175 seconds"},
 		{"inventory download step shorter than its bundles", strings.Replace(budgeted, "run: .github/scripts/hosted-download artifact inputs _build/import", `run: |
           jq -er '.bundles[].name' <<< "$EXTENSION_BUNDLES" |
           while IFS= read -r name; do
             .github/scripts/hosted-download artifact "$name" "artifacts/$name"
-          done`, 1), fmt.Sprintf("has 20 minutes for downloads that may take %d seconds", 1185*len(flavour.Supported()))},
+          done`, 1), fmt.Sprintf("has 20 minutes for downloads that may take %d seconds", 1175*len(flavour.Supported()))},
 		{"cache restore failing the job", budgeted + `      - uses: actions/cache/restore@v6
         timeout-minutes: 5
 `, "must continue on error"},
@@ -472,7 +478,7 @@ jobs:
       - name: Download a small input
         timeout-minutes: 5
         env:
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 60
+          KATL_DOWNLOAD_BUDGET_SECONDS: 270
         run: .github/scripts/hosted-download artifact lock _build/lock
   call:
     uses: ./.github/workflows/other.yml
@@ -501,8 +507,9 @@ type fakeArtifact struct {
 // zip-<id>.zip describe each one. Every download operation, a release
 // download or an archive fetch, behaves as the next line of its plan says:
 // "ok" completes, "partial" sends a fragment and fails, "truncated" sends a
-// fragment and succeeds, "stall" hangs, "deaf" sends a fragment and hangs
-// ignoring SIGTERM, so only SIGKILL ends it, and "gone" answers HTTP 410.
+// fragment and succeeds, "slow" drips out bytes, "stall" hangs, and
+// "stalled-partial" hangs after writing bytes. "deaf" also ignores SIGTERM,
+// so only SIGKILL ends it. "gone" answers HTTP 410.
 type downloadWorld struct {
 	dir string
 }
@@ -517,14 +524,19 @@ func newDownloadWorld(t *testing.T, run int, artifacts ...fakeArtifact) download
 		if created == "" {
 			created = "2026-11-28T00:00:00Z"
 		}
-		entry := map[string]any{"id": a.ID, "name": a.Name, "created_at": created, "expired": a.Expired, "workflow_run": map[string]any{"id": run}}
+		archive := filepath.Join(dir, fmt.Sprintf("zip-%d.zip", a.ID))
+		writeZip(t, archive, a.Files)
+		info, err := os.Stat(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entry := map[string]any{"id": a.ID, "name": a.Name, "size_in_bytes": info.Size(), "created_at": created, "expired": a.Expired, "workflow_run": map[string]any{"id": run}}
 		listing = append(listing, entry)
 		metadata, err := json.Marshal(entry)
 		if err != nil {
 			t.Fatal(err)
 		}
 		writeArtifact(t, dir, fmt.Sprintf("meta-%d.json", a.ID), string(metadata))
-		writeZip(t, filepath.Join(dir, fmt.Sprintf("zip-%d.zip", a.ID)), a.Files)
 	}
 	data, err := json.Marshal(map[string]any{"total_count": len(listing), "artifacts": listing})
 	if err != nil {
@@ -555,6 +567,13 @@ case "$endpoint" in
         id=${id##*/}
         case "$(step)" in
             ok) cat "$state/zip-$id.zip" ;;
+            slow)
+                for ((offset = 0; offset < 8; offset++)); do
+                    dd if="$state/zip-$id.zip" bs=1 skip="$offset" count=1 status=none
+                    sleep 0.3
+                done
+                tail -c +9 "$state/zip-$id.zip" ;;
+            stalled-partial) head -c 20 "$state/zip-$id.zip"; exec sleep 60 ;;
             partial) head -c 20 "$state/zip-$id.zip"; exit 1 ;;
             truncated) head -c 20 "$state/zip-$id.zip" ;;
             stall) exec sleep 60 ;;
@@ -573,7 +592,8 @@ esac
 	return downloadWorld{dir: dir}
 }
 
-// run executes hosted-download in the world with two 1-second attempts.
+// run executes hosted-download with two attempts, a two-second stall window
+// for artifacts and a one-second attempt limit for release assets.
 func (w downloadWorld) run(t *testing.T, plan []string, args ...string) (string, error) {
 	t.Helper()
 	writeArtifact(t, w.dir, "plan", strings.Join(plan, "\n")+"\n")
@@ -595,6 +615,8 @@ func (w downloadWorld) env(extra ...string) []string {
 		"GITHUB_RUN_ID=42",
 		"KATL_DOWNLOAD_ATTEMPTS=2",
 		"KATL_DOWNLOAD_ATTEMPT_SECONDS=1",
+		"KATL_DOWNLOAD_STALL_SECONDS=2",
+		"KATL_DOWNLOAD_BUDGET_SECONDS=12",
 		"KATL_DOWNLOAD_KILL_AFTER_SECONDS=1",
 		"KATL_DOWNLOAD_BACKOFF_SECONDS=0",
 	), extra...)
@@ -644,20 +666,66 @@ func (w downloadWorld) undelivered(t *testing.T, dest string) {
 
 var completeFiles = map[string]string{"payload": "complete", "sub/new": "new"}
 
-func TestHostedDownload(t *testing.T) {
+func TestHostedDownloadProgress(t *testing.T) {
 	inputs := fakeArtifact{ID: 99, Name: "inputs-abc", Files: completeFiles}
 
-	t.Run("retries a stalled attempt", func(t *testing.T) {
+	t.Run("keeps a progressing transfer beyond the old attempt limit", func(t *testing.T) {
 		w := newDownloadWorld(t, 42, inputs)
-		stderr, err := w.run(t, []string{"stall", "ok"}, "artifact", "inputs-abc", "out")
+		log, err := w.run(t, []string{"slow", "slow"}, "artifact", "inputs-abc", "out")
 		if err != nil {
-			t.Fatalf("download failed: %v\n%s", err, stderr)
+			t.Fatalf("download failed: %v\n%s", err, log)
 		}
 		w.delivered(t, "out", completeFiles)
-		if !strings.Contains(stderr, "timed out") {
-			t.Errorf("stalled attempt not reported as a timeout:\n%s", stderr)
+		if n := w.fetches(t); n != 1 {
+			t.Errorf("fetched the progressing archive %d times, want one", n)
 		}
 	})
+
+	t.Run("aborts stalled progress and retries within the overall budget", func(t *testing.T) {
+		w := newDownloadWorld(t, 42, inputs)
+		log, err := w.run(t, []string{"stalled-partial", "ok"}, "artifact", "inputs-abc", "out")
+		if err != nil {
+			t.Fatalf("download failed: %v\n%s", err, log)
+		}
+		w.delivered(t, "out", completeFiles)
+		if !strings.Contains(log, "stalled for 2s") || !strings.Contains(log, "20 bytes transferred") {
+			t.Errorf("missing stalled-transfer diagnostics:\n%s", log)
+		}
+	})
+
+	t.Run("retries only the failed archive", func(t *testing.T) {
+		lts := fakeArtifact{ID: 100, Name: "inputs-lts", Files: completeFiles}
+		w := newDownloadWorld(t, 42, inputs, lts)
+		log, err := w.run(t, []string{"ok", "partial", "ok", "ok"}, "artifacts", "inputs-*", "out")
+		if err != nil {
+			t.Fatalf("download failed: %v\n%s", err, log)
+		}
+		w.delivered(t, "out", map[string]string{"inputs-abc/payload": "complete", "inputs-lts/payload": "complete"})
+		calls := w.calls(t)
+		if first, second := strings.Count(calls, "/99/zip\n"), strings.Count(calls, "/100/zip\n"); first != 1 || second != 2 {
+			t.Errorf("fetched the first archive %d times and second %d times, want one and two", first, second)
+		}
+	})
+
+	t.Run("bounds a progressing batch with one overall budget", func(t *testing.T) {
+		lts := fakeArtifact{ID: 100, Name: "inputs-lts", Files: completeFiles}
+		w := newDownloadWorld(t, 42, inputs, lts)
+		writeArtifact(t, w.dir, "plan", "slow\nslow\n")
+		log, err := runStepIn(w, `"$DOWNLOAD" artifacts "inputs-*" out`,
+			"DOWNLOAD="+filepath.Join(repoRoot(t), ".github", "scripts", "hosted-download"),
+			"KATL_DOWNLOAD_BUDGET_SECONDS=4")
+		if err == nil || !strings.Contains(string(log), "overall time budget exhausted") {
+			t.Fatalf("expected the overall budget to abort the batch: %v\n%s", err, log)
+		}
+		w.undelivered(t, "out")
+		if n := w.fetches(t); n != 2 {
+			t.Errorf("fetched %d archives, want one attempt per archive before the budget ran out", n)
+		}
+	})
+}
+
+func TestHostedDownload(t *testing.T) {
+	inputs := fakeArtifact{ID: 99, Name: "inputs-abc", Files: completeFiles}
 
 	t.Run("discards a partial attempt", func(t *testing.T) {
 		w := newDownloadWorld(t, 42)
@@ -688,9 +756,10 @@ func TestHostedDownload(t *testing.T) {
 			t.Fatalf("download succeeded after exhausting its attempts:\n%s", stderr)
 		}
 		if elapsed := time.Since(started); elapsed > 20*time.Second {
-			t.Errorf("two 1-second attempts took %s", elapsed)
+			t.Errorf("two stalled attempts took %s", elapsed)
 		}
-		if !strings.Contains(stderr, "::error title=Download::hosted-download: artifact inputs-abc from run 7: attempt 2/2 timed out after 1s; giving up") {
+		if !strings.Contains(stderr, "::error title=Download::hosted-download: artifact inputs-abc (ID 99, size ") ||
+			!strings.Contains(stderr, "bytes) from run 7: attempt 2/2 stalled for 2s; giving up") {
 			t.Errorf("failure does not name the artifact and the reason in an error annotation:\n%s", stderr)
 		}
 		w.undelivered(t, "out")
@@ -969,10 +1038,11 @@ func TestHostedDownloadByID(t *testing.T) {
 			t.Fatalf("download succeeded after its attempts were killed:\n%s", stderr)
 		}
 		if elapsed := time.Since(started); elapsed > 20*time.Second {
-			t.Errorf("two killed 1-second attempts took %s", elapsed)
+			t.Errorf("two killed attempts took %s", elapsed)
 		}
-		if !strings.Contains(stderr, "hosted-download: artifact 99 (inputs-abc) from run 7: attempt 2/2 timed out") {
-			t.Errorf("failure does not name the artifact and the timeout:\n%s", stderr)
+		if !strings.Contains(stderr, "hosted-download: artifact inputs-abc (ID 99, size ") ||
+			!strings.Contains(stderr, "bytes) from run 7: attempt 2/2 stalled for 2s") {
+			t.Errorf("failure does not name the artifact and the stall:\n%s", stderr)
 		}
 		w.undelivered(t, "out")
 	})

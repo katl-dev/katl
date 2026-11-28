@@ -96,7 +96,7 @@ jobs:
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 180
+          KATL_DOWNLOAD_BUDGET_SECONDS: 570
           CANDIDATES: kernel-candidates-${{ inputs.flavour }}
           DEST: _build/kernel-candidates/${{ inputs.flavour }}
         run: .github/scripts/hosted-download artifact "$CANDIDATES" "$DEST"
@@ -130,7 +130,7 @@ jobs:
         timeout-minutes: 10
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 180
+          KATL_DOWNLOAD_BUDGET_SECONDS: 570
           CANDIDATES: kernel-candidates-${{ inputs.flavour }}
           DEST: _build/kernel-candidates/${{ inputs.flavour }}
         run: .github/scripts/hosted-download artifact "$CANDIDATES" "$DEST"
@@ -183,7 +183,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 60
+          KATL_DOWNLOAD_BUDGET_SECONDS: 270
           LOCK: kernel-lock-fedora-${{ needs.capture.outputs.fedora-release }}-${{ inputs.flavour }}
           DEST: _build/kernel-locks/${{ inputs.flavour }}
         run: .github/scripts/hosted-download artifact "$LOCK" "$DEST"
@@ -220,7 +220,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 60
+          KATL_DOWNLOAD_BUDGET_SECONDS: 270
           LOCK: kernel-lock-fedora-${{ needs.capture.outputs.fedora-release }}-${{ inputs.flavour }}
           DEST: _build/kernel-locks/${{ inputs.flavour }}
         run: .github/scripts/hosted-download artifact "$LOCK" "$DEST"

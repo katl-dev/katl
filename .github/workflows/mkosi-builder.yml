@@ -127,7 +127,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 60
+          KATL_DOWNLOAD_BUDGET_SECONDS: 270
         run: .github/scripts/hosted-download artifact mkosi-builder-lock _build/mkosi-builder
       - uses: actions/create-github-app-token@v3
         timeout-minutes: 2
@@ -161,7 +161,7 @@ jobs:
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
-          KATL_DOWNLOAD_ATTEMPT_SECONDS: 60
+          KATL_DOWNLOAD_BUDGET_SECONDS: 270
         run: .github/scripts/hosted-download artifact mkosi-builder-lock _build/mkosi-builder
       - uses: actions/create-github-app-token@v3
         timeout-minutes: 2
