@@ -61,7 +61,7 @@ clusters:
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
 		switch key {
-		case "HOME", "XDG_CONFIG_HOME", "KATLCTL_CONFIG", "KATLCTL_CONFIG_DIR", "KUBECONFIG", "GOCACHE", "GOMODCACHE", "GOENV":
+		case "HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "KATLCTL_CONFIG", "KATLCTL_CONFIG_DIR", "KUBECONFIG", "GOCACHE", "GOMODCACHE", "GOENV":
 			continue
 		}
 		if !strings.HasPrefix(key, "GIT_") {

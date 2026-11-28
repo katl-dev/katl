@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 
 	"github.com/distribution/reference"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
@@ -38,14 +39,28 @@ type collectLimits struct {
 
 var defaultLimits = collectLimits{referrers: maxReferrers, evidenceBytes: maxEvidenceBytes}
 
+// admissionServices locates the services collection consults besides the
+// registry.
+type admissionServices struct {
+	tagsURL   string
+	tufMirror string
+	tufRoot   []byte
+	client    *http.Client
+}
+
 // CollectAndAdmit evaluates an already resolved manifest in the repository
 // named by ref, using the workstation's registry credentials when requested.
 func CollectAndAdmit(ctx context.Context, ref reference.Named, manifestDigest string, policy extensionprovenance.Policy, writer extensionprovenance.Writer, registryClient *http.Client, useDockerCredentials bool) (extensionprovenance.Record, []extensionprovenance.Source, error) {
+	services := admissionServices{tagsURL: githubTagsURL, tufMirror: tuf.DefaultMirror, tufRoot: tuf.DefaultRoot(), client: http.DefaultClient}
+	return collectAndAdmitFrom(ctx, services, ref, manifestDigest, policy, writer, registryClient, useDockerCredentials)
+}
+
+func collectAndAdmitFrom(ctx context.Context, services admissionServices, ref reference.Named, manifestDigest string, policy extensionprovenance.Policy, writer extensionprovenance.Writer, registryClient *http.Client, useDockerCredentials bool) (extensionprovenance.Record, []extensionprovenance.Source, error) {
 	subject := digest.Digest(manifestDigest)
 	if subject.Validate() != nil || subject.Algorithm() != digest.SHA256 {
 		return extensionprovenance.Record{}, nil, fmt.Errorf("expected a SHA-256 manifest digest")
 	}
-	cacheDir, _ := workstation.CacheDir() // Online collection still works without a user cache.
+	cacheDir, _ := workstation.CacheDir(os.Getenv, os.UserCacheDir) // Online collection still works without a cache.
 	repository, err := payloadbundle.NewRepository(ref.Name(), registryClient, useDockerCredentials)
 	if err != nil {
 		return extensionprovenance.Record{}, nil, err
@@ -53,11 +68,11 @@ func CollectAndAdmit(ctx context.Context, ref reference.Named, manifestDigest st
 	request := Request{
 		Repository: ref.Name(), ManifestDigest: manifestDigest, Policy: policy,
 		ReleasedTags: func() (map[string]string, error) {
-			return releasedTags(ctx, http.DefaultClient, githubTagsURL, cacheDir)
+			return releasedTags(ctx, services.client, services.tagsURL, cacheDir)
 		},
 	}
 	return collectAndAdmit(ctx, repository, request, writer, defaultLimits, func() TrustRoot {
-		return loadTrustRoot(ctx, cacheDir, tuf.DefaultMirror, tuf.DefaultRoot(), http.DefaultClient)
+		return loadTrustRoot(ctx, cacheDir, services.tufMirror, services.tufRoot, services.client)
 	})
 }
 
