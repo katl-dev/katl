@@ -22,6 +22,7 @@ const (
 	KatlcAgent_GetNodeStatus_FullMethodName               = "/katl.agent.v1.KatlcAgent/GetNodeStatus"
 	KatlcAgent_GetEtcdStatus_FullMethodName               = "/katl.agent.v1.KatlcAgent/GetEtcdStatus"
 	KatlcAgent_SaveEtcdSnapshot_FullMethodName            = "/katl.agent.v1.KatlcAgent/SaveEtcdSnapshot"
+	KatlcAgent_DefragmentEtcd_FullMethodName              = "/katl.agent.v1.KatlcAgent/DefragmentEtcd"
 	KatlcAgent_GetKubeconfig_FullMethodName               = "/katl.agent.v1.KatlcAgent/GetKubeconfig"
 	KatlcAgent_ReadJournal_FullMethodName                 = "/katl.agent.v1.KatlcAgent/ReadJournal"
 	KatlcAgent_Reboot_FullMethodName                      = "/katl.agent.v1.KatlcAgent/Reboot"
@@ -52,6 +53,7 @@ type KatlcAgentClient interface {
 	// SaveEtcdSnapshot takes and verifies a snapshot of the local etcd member,
 	// then streams it: the first message carries only info, later ones only data.
 	SaveEtcdSnapshot(ctx context.Context, in *SaveEtcdSnapshotRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[EtcdSnapshotChunk], error)
+	DefragmentEtcd(ctx context.Context, in *DefragmentEtcdRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[EtcdDefragEvent], error)
 	GetKubeconfig(ctx context.Context, in *GetKubeconfigRequest, opts ...grpc.CallOption) (*KubeconfigResponse, error)
 	ReadJournal(ctx context.Context, in *JournalRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[JournalEntry], error)
 	Reboot(ctx context.Context, in *RebootRequest, opts ...grpc.CallOption) (*RebootAccepted, error)
@@ -124,6 +126,25 @@ func (c *katlcAgentClient) SaveEtcdSnapshot(ctx context.Context, in *SaveEtcdSna
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type KatlcAgent_SaveEtcdSnapshotClient = grpc.ServerStreamingClient[EtcdSnapshotChunk]
 
+func (c *katlcAgentClient) DefragmentEtcd(ctx context.Context, in *DefragmentEtcdRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[EtcdDefragEvent], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &KatlcAgent_ServiceDesc.Streams[1], KatlcAgent_DefragmentEtcd_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[DefragmentEtcdRequest, EtcdDefragEvent]{ClientStream: stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type KatlcAgent_DefragmentEtcdClient = grpc.ServerStreamingClient[EtcdDefragEvent]
+
 func (c *katlcAgentClient) GetKubeconfig(ctx context.Context, in *GetKubeconfigRequest, opts ...grpc.CallOption) (*KubeconfigResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(KubeconfigResponse)
@@ -136,7 +157,7 @@ func (c *katlcAgentClient) GetKubeconfig(ctx context.Context, in *GetKubeconfigR
 
 func (c *katlcAgentClient) ReadJournal(ctx context.Context, in *JournalRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[JournalEntry], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &KatlcAgent_ServiceDesc.Streams[1], KatlcAgent_ReadJournal_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &KatlcAgent_ServiceDesc.Streams[2], KatlcAgent_ReadJournal_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -205,7 +226,7 @@ func (c *katlcAgentClient) StageGeneration(ctx context.Context, in *GenerationAp
 
 func (c *katlcAgentClient) StageHostUpgradeArtifact(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[StageHostUpgradeArtifactRequest, HostUpgradeArtifactStaged], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &KatlcAgent_ServiceDesc.Streams[2], KatlcAgent_StageHostUpgradeArtifact_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &KatlcAgent_ServiceDesc.Streams[3], KatlcAgent_StageHostUpgradeArtifact_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +279,7 @@ func (c *katlcAgentClient) ListOperations(ctx context.Context, in *ListOperation
 
 func (c *katlcAgentClient) WatchOperation(ctx context.Context, in *WatchOperationRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[OperationEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	stream, err := c.cc.NewStream(ctx, &KatlcAgent_ServiceDesc.Streams[3], KatlcAgent_WatchOperation_FullMethodName, cOpts...)
+	stream, err := c.cc.NewStream(ctx, &KatlcAgent_ServiceDesc.Streams[4], KatlcAgent_WatchOperation_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -344,6 +365,7 @@ type KatlcAgentServer interface {
 	// SaveEtcdSnapshot takes and verifies a snapshot of the local etcd member,
 	// then streams it: the first message carries only info, later ones only data.
 	SaveEtcdSnapshot(*SaveEtcdSnapshotRequest, grpc.ServerStreamingServer[EtcdSnapshotChunk]) error
+	DefragmentEtcd(*DefragmentEtcdRequest, grpc.ServerStreamingServer[EtcdDefragEvent]) error
 	GetKubeconfig(context.Context, *GetKubeconfigRequest) (*KubeconfigResponse, error)
 	ReadJournal(*JournalRequest, grpc.ServerStreamingServer[JournalEntry]) error
 	Reboot(context.Context, *RebootRequest) (*RebootAccepted, error)
@@ -385,6 +407,9 @@ func (UnimplementedKatlcAgentServer) GetEtcdStatus(context.Context, *GetEtcdStat
 }
 func (UnimplementedKatlcAgentServer) SaveEtcdSnapshot(*SaveEtcdSnapshotRequest, grpc.ServerStreamingServer[EtcdSnapshotChunk]) error {
 	return status.Error(codes.Unimplemented, "method SaveEtcdSnapshot not implemented")
+}
+func (UnimplementedKatlcAgentServer) DefragmentEtcd(*DefragmentEtcdRequest, grpc.ServerStreamingServer[EtcdDefragEvent]) error {
+	return status.Error(codes.Unimplemented, "method DefragmentEtcd not implemented")
 }
 func (UnimplementedKatlcAgentServer) GetKubeconfig(context.Context, *GetKubeconfigRequest) (*KubeconfigResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetKubeconfig not implemented")
@@ -510,6 +535,17 @@ func _KatlcAgent_SaveEtcdSnapshot_Handler(srv interface{}, stream grpc.ServerStr
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type KatlcAgent_SaveEtcdSnapshotServer = grpc.ServerStreamingServer[EtcdSnapshotChunk]
+
+func _KatlcAgent_DefragmentEtcd_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(DefragmentEtcdRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(KatlcAgentServer).DefragmentEtcd(m, &grpc.GenericServerStream[DefragmentEtcdRequest, EtcdDefragEvent]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type KatlcAgent_DefragmentEtcdServer = grpc.ServerStreamingServer[EtcdDefragEvent]
 
 func _KatlcAgent_GetKubeconfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetKubeconfigRequest)
@@ -912,6 +948,11 @@ var KatlcAgent_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "SaveEtcdSnapshot",
 			Handler:       _KatlcAgent_SaveEtcdSnapshot_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "DefragmentEtcd",
+			Handler:       _KatlcAgent_DefragmentEtcd_Handler,
 			ServerStreams: true,
 		},
 		{

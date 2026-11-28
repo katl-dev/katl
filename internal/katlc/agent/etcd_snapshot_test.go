@@ -136,7 +136,7 @@ func TestSaveEtcdSnapshotRefuses(t *testing.T) {
 	}{
 		{name: "unhealthy local member", contents: valid, databaseSize: 4096, available: 1 << 40, code: codes.FailedPrecondition},
 		{name: "insufficient storage", contents: valid, databaseSize: 4096, localHealthy: true, available: 4096, code: codes.ResourceExhausted},
-		{name: "database above 8 GiB", contents: valid, databaseSize: 8589934593, localHealthy: true, available: 1 << 40, code: codes.ResourceExhausted, message: "above the 8589934592 byte snapshot limit"},
+		{name: "database above 8 GiB", contents: valid, databaseSize: 8589934593, localHealthy: true, available: 1 << 40, code: codes.ResourceExhausted, message: "above the 8589934592 byte snapshot limit; run 'katlctl cluster etcd defrag'"},
 		{name: "corrupt snapshot", contents: corrupt, databaseSize: 4096, localHealthy: true, available: 1 << 40, code: codes.DataLoss, wantSaved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

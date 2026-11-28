@@ -798,7 +798,7 @@ func (e *Executor) prepareKubeadmUpgradeSnapshot(ctx context.Context, record ope
 		if err := os.MkdirAll(filepath.Dir(rootedRuntimePath(e.Root, location)), 0o700); err != nil {
 			return record, err
 		}
-		endpoint := "https://127.0.0.1:2379"
+		endpoint := LocalEtcdEndpoint
 		if evidence := record.KubeadmUpgradeEvidence.Etcd; evidence != nil && evidence.Before != nil {
 			for _, m := range evidence.Before.Members {
 				if m.ID == evidence.Before.LeaderID {
@@ -806,7 +806,7 @@ func (e *Executor) prepareKubeadmUpgradeSnapshot(ctx context.Context, record ope
 				}
 			}
 		}
-		if _, err := runEtcdctl(ctx, e.toolRunner(), containers[0], endpoint, "snapshot", "save", location); err != nil {
+		if _, err := RunEtcdctl(ctx, e.toolRunner(), containers[0], endpoint, "snapshot", "save", location); err != nil {
 			return record, fmt.Errorf("save pre-upgrade cluster snapshot: %w", err)
 		}
 		digest, _, err := fileDigest(rootedRuntimePath(e.Root, location))

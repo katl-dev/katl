@@ -42,8 +42,9 @@ The node keeps its copy only while the transfer runs. Katl never overwrites an
 existing `--output` file, and a failed transfer leaves no partial file, so you
 can rerun the same command. The node needs free space for one database copy
 plus a 512 MiB reserve beside its etcd data, and the command refuses databases
-larger than 8 GiB. `--timeout` (default 15 minutes) bounds the snapshot and
-the transfer together.
+larger than 8 GiB. If the database exceeds this limit, reclaim any unused
+space before retrying the snapshot. See [Defragment stacked etcd](defragment-etcd.md).
+`--timeout` (default 15 minutes) bounds the snapshot and the transfer together.
 
 Store the file somewhere that survives the loss of every node, such as your
 existing backup system.

@@ -10,6 +10,7 @@ service KatlcAgent {
   // SaveEtcdSnapshot takes and verifies a snapshot of the local etcd member,
   // then streams it: the first message carries only info, later ones only data.
   rpc SaveEtcdSnapshot(SaveEtcdSnapshotRequest) returns (stream EtcdSnapshotChunk);
+  rpc DefragmentEtcd(DefragmentEtcdRequest) returns (stream EtcdDefragEvent);
   rpc GetKubeconfig(GetKubeconfigRequest) returns (KubeconfigResponse);
   rpc ReadJournal(JournalRequest) returns (stream JournalEntry);
   rpc Reboot(RebootRequest) returns (RebootAccepted);
@@ -283,6 +284,42 @@ message GetEtcdStatusRequest {}
 
 message SaveEtcdSnapshotRequest {}
 
+message DefragmentEtcdRequest {
+  string expected_cluster_id = 1;
+  string member_id = 2;
+  string member_name = 3;
+}
+
+message EtcdDefragEvent {
+  oneof event {
+    EtcdDefragPlan plan = 1;
+    EtcdDefragMember member = 2;
+    EtcdDefragAlarm alarm = 3;
+  }
+}
+
+message EtcdDefragPlan {
+  repeated EtcdMember members = 1;
+  string leader_id = 2;
+  repeated string alarms = 3;
+}
+
+message EtcdDefragMember {
+  string id = 1;
+  string name = 2;
+  bool leader = 3;
+  bool finished = 4;
+  uint64 db_size_before = 5;
+  uint64 db_size_in_use_before = 6;
+  uint64 db_size_after = 7;
+  uint64 db_size_in_use_after = 8;
+}
+
+message EtcdDefragAlarm {
+  bool disarmed = 1;
+  string reason = 2;
+}
+
 message EtcdSnapshotChunk {
   EtcdSnapshotInfo info = 1;
   bytes data = 2;
@@ -320,6 +357,7 @@ message EtcdMember {
   uint64 db_size_bytes = 8;
   uint64 db_size_in_use_bytes = 9;
   uint64 db_size_quota_bytes = 10;
+  bool learner = 11;
 }
 
 message EtcdMemberRemoveOperationRequest {

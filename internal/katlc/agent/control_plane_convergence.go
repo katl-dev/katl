@@ -53,7 +53,7 @@ func (e *Executor) runControlPlaneConfigHealth(ctx context.Context, node string)
 		}
 		// CRI exec reaches etcd without kubelet's exec endpoint. Cached mirror
 		// readiness can be changed by NodeLifecycle while kubelet is stopped.
-		result, err = runEtcdctl(healthCtx, run, etcdContainer, "https://127.0.0.1:2379", "endpoint", "health", "--cluster")
+		result, err = RunEtcdctl(healthCtx, run, etcdContainer, LocalEtcdEndpoint, "endpoint", "health", "--cluster")
 		if err != nil {
 			result.Err = fmt.Errorf("etcd endpoint health failed: %w", err)
 			result.ExitStatus = 1

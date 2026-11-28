@@ -246,6 +246,11 @@ currently in use in **IN USE**. Compare these columns for each member to
 estimate how much space defragmentation could reclaim. A dash marks an
 unreported size.
 
+`cluster etcd defrag [NODE]` reclaims unused database space on stacked etcd
+members, one at a time. Pass `--config` to select the cluster, `--coordinator`
+to select the control plane that coordinates the run, and `--timeout` to
+override the 45-minute default. See [Defragment stacked etcd](../operations/defragment-etcd.md).
+
 `cluster etcd snapshot` likewise tries configured control planes, or uses
 `--node`, and downloads a verified snapshot to a new `--output` file with mode
 0600; see [Back up etcd](../operations/back-up-etcd.md).

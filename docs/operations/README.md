@@ -32,6 +32,7 @@ attention. To set up a new lab from the release ISO, start with
 - [Upgrade Kubernetes](upgrade-kubernetes.md) to change the Kubernetes version
   across the cluster.
 - [Back up etcd](back-up-etcd.md) to save etcd snapshots on your workstation.
+- [Defragment stacked etcd](defragment-etcd.md) to reclaim unused database space.
 - [Renew Kubernetes certificates](renew-certificates.md) before the kubeadm
   certificates expire.
 

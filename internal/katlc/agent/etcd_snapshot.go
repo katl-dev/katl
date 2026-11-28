@@ -26,10 +26,10 @@ const (
 )
 
 func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream grpc.ServerStreamingServer[agentapi.EtcdSnapshotChunk]) error {
-	if !s.etcdSnapshotMu.TryLock() {
-		return status.Error(codes.Aborted, "another etcd snapshot is in progress on this node; retry after it finishes")
+	if !s.etcdMaintenanceMu.TryLock() {
+		return status.Error(codes.Aborted, etcdMaintenanceBusy)
 	}
-	defer s.etcdSnapshotMu.Unlock()
+	defer s.etcdMaintenanceMu.Unlock()
 	ctx := stream.Context()
 	run := s.etcdRunner()
 
@@ -47,7 +47,7 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 	if err != nil {
 		return status.Error(codes.FailedPrecondition, err.Error())
 	}
-	endpointStatus, err := readEtcdEndpointStatus(ctx, run, containerID, "https://127.0.0.1:2379")
+	endpointStatus, err := readEtcdEndpointStatus(ctx, run, containerID, LocalEtcdEndpoint)
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "read local etcd database size: %v", err)
 	}
@@ -56,10 +56,10 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 	}
 	databaseSize := uint64(*endpointStatus.DBSize)
 	if databaseSize > maxEtcdSnapshotSize {
-		return status.Errorf(codes.ResourceExhausted, "etcd database is %d bytes, above the %d byte snapshot limit; compact and defragment etcd first", databaseSize, maxEtcdSnapshotSize)
+		return status.Errorf(codes.ResourceExhausted, "etcd database is %d bytes, above the %d byte snapshot limit; run 'katlctl cluster etcd defrag' to reclaim compacted space, then retry", databaseSize, maxEtcdSnapshotSize)
 	}
 
-	// The directory is cleared under etcdSnapshotMu, which also removes a file
+	// The directory is cleared under the maintenance lock, which also removes a file
 	// left by an export the agent did not finish.
 	directory := rootedRuntimePath(s.Root, etcdSnapshotExportDirectory)
 	if err := os.RemoveAll(directory); err != nil {
@@ -82,7 +82,7 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 	location := path.Join(etcdSnapshotExportDirectory, name+".db")
 	file := rootedRuntimePath(s.Root, location)
 	saveCtx, cancel := context.WithTimeout(ctx, etcdSnapshotSaveTimeout)
-	_, err = runEtcdctl(saveCtx, run, containerID, "https://127.0.0.1:2379", "snapshot", "save", location)
+	_, err = RunEtcdctl(saveCtx, run, containerID, LocalEtcdEndpoint, "snapshot", "save", location)
 	cancel()
 	if err != nil {
 		return status.Errorf(codes.Unavailable, "save etcd snapshot: %v", err)
