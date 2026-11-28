@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,37 +73,6 @@ func TestSourcePins(t *testing.T) {
 			}
 			if _, err := readSource(path, tc.pkg); err == nil {
 				t.Fatal("accepted an invalid source pin")
-			}
-		})
-	}
-}
-
-func TestSourceDownload(t *testing.T) {
-	const abcSHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-	for _, tc := range []struct {
-		name, body string
-		status     int
-		valid      bool
-	}{
-		{"verified", "abc", http.StatusOK, true},
-		{"corrupt", "abd", http.StatusOK, false},
-		{"not found", "abc", http.StatusNotFound, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(tc.status)
-				_, _ = w.Write([]byte(tc.body))
-			}))
-			defer server.Close()
-			path := filepath.Join(t.TempDir(), "source.tar.zst")
-			if err := download(server.URL, path, abcSHA256); (err == nil) != tc.valid {
-				t.Fatalf("download = %v; valid = %v", err, tc.valid)
-			}
-			if tc.valid {
-				data, err := os.ReadFile(path)
-				if err != nil || string(data) != "abc" {
-					t.Fatalf("downloaded %q, %v", data, err)
-				}
 			}
 		})
 	}

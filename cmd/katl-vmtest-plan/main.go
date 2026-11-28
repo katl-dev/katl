@@ -145,7 +145,7 @@ func bothVMFlavours(name string) bool {
 		"internal/extensionrelease/", "internal/releaseextensions/", "cmd/katl-kernel-release/",
 		"cmd/katl-mkosi-artifacts/", "cmd/katl-vmtest-plan/", "mkosi.conf", "mkosi.profiles/runtime/",
 		"mkosi.profiles/installer-image/", "mkosi.profiles/kernel-extension-", "mkosi.profiles/vmtest-drbd-tools/",
-		"packages/", "cmd/katl-runtime-rpms/", "internal/vmtest/", ".github/",
+		"packages/", "cmd/katl-runtime-rpms/", "internal/sourcefetch/", "internal/vmtest/", ".github/",
 	} {
 		if strings.HasPrefix(name, prefix) {
 			return true

@@ -20,6 +20,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/resourcetest"
 	"github.com/katl-dev/katl/internal/rpmdir"
+	"github.com/katl-dev/katl/internal/sourcefetch"
 )
 
 type source struct {
@@ -291,7 +292,10 @@ func buildRPM(repo, work, name string, s source, fedora string) error {
 		}
 	} else {
 		archive := "crun-" + version + ".tar.zst"
-		if err := download("https://github.com/containers/crun/releases/download/"+s.Version+"/"+archive, filepath.Join(sources, archive), s.SHA256); err != nil {
+		url := "https://github.com/containers/crun/releases/download/" + s.Version + "/" + archive
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		if err := sourcefetch.Fetch(ctx, http.DefaultClient, url, filepath.Join(sources, archive), s.SHA256, 64<<20); err != nil {
 			return err
 		}
 	}
@@ -361,41 +365,4 @@ func copyFile(source, destination string) error {
 		return copyErr
 	}
 	return closeErr
-}
-
-func download(url, destination, digest string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: %s", url, response.Status)
-	}
-	f, err := os.Create(destination)
-	if err != nil {
-		return err
-	}
-	size, copyErr := io.Copy(f, io.LimitReader(response.Body, (64<<20)+1))
-	closeErr := f.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	actual, err := fileDigest(destination)
-	if err != nil {
-		return err
-	}
-	if size > 64<<20 || actual != digest {
-		return fmt.Errorf("source SHA-256 verification failed for %s", url)
-	}
-	return nil
 }

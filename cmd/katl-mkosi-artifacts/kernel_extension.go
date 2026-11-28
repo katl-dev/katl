@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,14 +15,13 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
-	"github.com/katl-dev/katl/internal/retry"
+	"github.com/katl-dev/katl/internal/sourcefetch"
 )
 
 type kernelSource struct {
@@ -195,7 +193,14 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 		if err != nil {
 			return err
 		}
-		if err := acquireKernelSource(client, source, filepath.Join(sources, file)); err != nil {
+		limit := int64(64 << 20)
+		if strings.HasSuffix(file, ".run") {
+			limit = 512 << 20
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 16*time.Minute)
+		err = sourcefetch.Fetch(ctx, client, source.URL, filepath.Join(sources, file), source.SHA256, limit)
+		cancel()
+		if err != nil {
 			return err
 		}
 	}
@@ -281,82 +286,6 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 	fmt.Fprintf(stdout, "kernel-extension: %s\npayload-version: %s\nkernel: %s\nartifact: %s\nbundle: %s\n",
 		name, recipe.Version, target.Release, filepath.Join(buildDir, "katl-"+name+".raw"), filepath.Join(buildDir, "katl-"+name+".bundle.json"))
 	return nil
-}
-
-func acquireKernelSource(client *http.Client, source kernelSource, destination string) error {
-	if _, digest, err := fileInfo(destination); err == nil && digest == source.SHA256 {
-		return nil
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 16*time.Minute)
-	defer cancel()
-	backoff := retry.NewBackoff(500*time.Millisecond, 2*time.Second)
-	if err := backoff.DoAttempts(ctx, 3, func(ctx context.Context) error {
-		return downloadKernelSource(ctx, client, source, destination)
-	}, retryableKernelSourceError); err != nil {
-		return fmt.Errorf("fetch kernel source %s: %w", source.URL, err)
-	}
-	return nil
-}
-
-type kernelSourceHTTPError struct {
-	code   int
-	status string
-}
-
-func (e kernelSourceHTTPError) Error() string { return e.status }
-
-func retryableKernelSourceError(err error) bool {
-	var response kernelSourceHTTPError
-	if errors.As(err, &response) {
-		return response.code >= 500 && response.code < 600
-	}
-	var transport net.Error
-	return errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		(errors.As(err, &transport) && transport.Timeout())
-}
-
-func downloadKernelSource(ctx context.Context, client *http.Client, source kernelSource, destination string) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, source.URL, nil)
-	if err != nil {
-		return err
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return kernelSourceHTTPError{code: response.StatusCode, status: response.Status}
-	}
-	file, err := os.CreateTemp(filepath.Dir(destination), ".source-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	limit := int64(64 << 20)
-	if strings.HasSuffix(destination, ".run") {
-		limit = 512 << 20
-	}
-	size, copyErr := io.Copy(file, io.LimitReader(response.Body, limit+1))
-	closeErr := file.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	if size > limit {
-		return fmt.Errorf("source exceeds %d bytes", limit)
-	}
-	if _, digest, err := fileInfo(file.Name()); err != nil {
-		return err
-	} else if digest != source.SHA256 {
-		return errors.New("failed SHA-256 verification")
-	}
-	// Publish only verified bytes so concurrent builds never see a partial download.
-	return os.Rename(file.Name(), destination)
 }
 
 func kernelSourceFile(source kernelSource) (string, error) {
