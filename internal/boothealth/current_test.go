@@ -15,13 +15,13 @@ import (
 
 // waitUnits is systemctl's view of a boot whose health passed every check but
 // the management link: the settle target is reached, boot health exited, and
-// the success barrier is still queued behind the wait unit in waitState.
-func waitUnits(waitState, volumesState string) string {
+// the success barrier is still queued behind the wait unit.
+func waitUnits(waitState, waitJob, volumesState string) string {
 	return "Id=katl-boot-health-settled.target\nLoadState=loaded\nActiveState=active\nJob=\n\n" +
 		"Id=katl-boot-health.service\nLoadState=loaded\nActiveState=inactive\nJob=\n\n" +
 		"Id=katl-boot-complete.target\nLoadState=loaded\nActiveState=inactive\nJob=2611\n\n" +
 		"Id=katl-volumes-activate.service\nLoadState=loaded\nActiveState=" + volumesState + "\nJob=\n\n" +
-		"Id=katl-boot-link-wait.service\nLoadState=loaded\nActiveState=" + waitState + "\nJob=\n"
+		"Id=katl-boot-link-wait.service\nLoadState=loaded\nActiveState=" + waitState + "\nJob=" + waitJob + "\n"
 }
 
 // waitingRoot writes a first install of gen0 on boot "boot-1" with the given
@@ -123,17 +123,19 @@ func TestReadLinkWait(t *testing.T) {
 		contains []string
 		guided   bool
 	}{
-		{name: "waiting", wait: waiting, units: waitUnits("activating", "active"), state: Pending, guided: true,
+		{name: "waiting", wait: waiting, units: waitUnits("activating", "", "active"), state: Pending, guided: true,
 			contains: []string{"waiting for management link", "enp1s0", "Connect the link"}},
-		{name: "withdrawn", wait: withdrawn, promoted: true, units: waitUnits("failed", "active"), state: Unhealthy, guided: true,
+		{name: "wait start queued", wait: waiting, units: waitUnits("inactive", "2612", "active"), state: Pending, guided: true,
+			contains: []string{"waiting for management link", "enp1s0", "Connect the link"}},
+		{name: "withdrawn", wait: withdrawn, promoted: true, units: waitUnits("failed", "", "active"), state: Unhealthy, guided: true,
 			contains: []string{"generation gen0 was not confirmed on this boot", "bootstrap-1", "Generation gen1 boots next", "katlctl node reboot"}},
-		{name: "waiting with the wait unit dead", wait: waiting, units: waitUnits("failed", "active"), state: Failed, guided: true,
+		{name: "waiting with the wait unit dead", wait: waiting, units: waitUnits("failed", "", "active"), state: Failed, guided: true,
 			contains: []string{"the management-link wait stopped", "journalctl -b -u katl-boot-link-wait", "katlctl node reboot"}},
-		{name: "waiting with a failed required unit", wait: waiting, units: waitUnits("activating", "active"), failed: []string{"sshd.service"},
+		{name: "waiting with a failed required unit", wait: waiting, units: waitUnits("activating", "", "active"), failed: []string{"sshd.service"},
 			state: Failed, contains: []string{"Required units failed: sshd.service"}},
-		{name: "waiting with failed volumes", wait: waiting, units: waitUnits("activating", "failed"), state: Failed,
+		{name: "waiting with failed volumes", wait: waiting, units: waitUnits("activating", "", "failed"), state: Failed,
 			contains: []string{"waiting for management link", "katl-volumes-activate.service failed in this boot"}},
-		{name: "record from another boot", wait: stale, units: waitUnits("inactive", "active"), state: Failed,
+		{name: "record from another boot", wait: stale, units: waitUnits("inactive", "", "active"), state: Failed,
 			contains: []string{"katl-boot-health.service did not run in this boot"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

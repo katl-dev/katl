@@ -56,12 +56,15 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 
 	switch requestedResult {
 	case generation.BootHealthSuccess:
-		// A wait that ended decides this boot; no later success confirms it,
-		// even for a generation that is known-good.
+		// Once a wait exists, the link-wait service owns this boot's outcome.
 		if wait, waited, err := readLinkWait(*root); err != nil {
 			return err
-		} else if waited && wait.Final() {
-			return endedWait(stdout, *root, wait)
+		} else if waited {
+			if wait.Final() {
+				return endedWait(stdout, *root, wait)
+			}
+			printWaiting(stdout, *root, wait)
+			return nil
 		}
 		_, selectedStatus, err := generation.ReadGeneration(*root, selected)
 		if err != nil {
@@ -70,7 +73,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		// A network outage cannot invalidate a generation already proven healthy.
 		if !generation.IsKnownGood(selectedStatus) {
 			if err := waitForManagementNetwork(ctx); err != nil {
-				if began, err := beginLinkWait(*root, commandLine, selected, err, stdout); began || err != nil {
+				if began, err := beginLinkWait(*root, commandLine, err, stdout); began || err != nil {
 					return err
 				}
 				failure := "management network unavailable: " + err.Error()
@@ -92,6 +95,9 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		record, err := mover.ConfirmBoot(requestedReason)
 		if err != nil {
 			return err
+		}
+		if record.Superseded {
+			return reportSupersededWait(stdout, *root)
 		}
 		if record.ReportOnly {
 			// The deadline already failed this boot's trial; the failure stands.
@@ -196,7 +202,7 @@ var (
 // beginLinkWait asks the owner to let this boot wait for its management link
 // after the deadline expired with offline links. It reports false, leaving
 // the failure to the caller, when the expiry or the boot does not qualify.
-func beginLinkWait(root, commandLine, selected string, cause error, stdout io.Writer) (bool, error) {
+func beginLinkWait(root, commandLine string, cause error, stdout io.Writer) (bool, error) {
 	var expiry *managementExpiry
 	if !errors.As(cause, &expiry) || !expiry.waitable() {
 		return false, nil
@@ -209,8 +215,12 @@ func beginLinkWait(root, commandLine, selected string, cause error, stdout io.Wr
 	if err != nil || !began {
 		return false, err
 	}
-	fmt.Fprintf(stdout, "katl-boot-health generation=%s result=waiting reason=%q\n", selected, describeLinkWait(root, wait))
+	printWaiting(stdout, root, wait)
 	return true, nil
+}
+
+func printWaiting(stdout io.Writer, root string, wait generation.LinkWait) {
+	fmt.Fprintf(stdout, "katl-boot-health generation=%s result=waiting reason=%q\n", wait.GenerationID, describeLinkWait(root, wait))
 }
 
 // awaitManagementLink retries the management link while this boot waits for
@@ -245,10 +255,7 @@ func awaitManagementLink(ctx context.Context, root, commandLine, selected, reaso
 				return err
 			}
 			if record.Superseded {
-				if wait, _, err = readLinkWait(root); err != nil {
-					return err
-				}
-				return endedWait(stdout, root, wait)
+				return reportSupersededWait(stdout, root)
 			}
 			if err := markConfigApplyBootActive(root, selected, bootHealthClock()); err != nil {
 				return err
@@ -272,6 +279,21 @@ func awaitManagementLink(ctx context.Context, root, commandLine, selected, reaso
 			return endedWait(stdout, root, ended)
 		}
 	}
+}
+
+func reportSupersededWait(stdout io.Writer, root string) error {
+	wait, waited, err := readLinkWait(root)
+	if err != nil {
+		return err
+	}
+	if !waited || !wait.Final() {
+		return errors.New("boot confirmation was superseded but the final management-link wait record is unavailable")
+	}
+	if wait.State == generation.LinkWaitConfirmed {
+		// Another invocation already confirmed this boot.
+		return nil
+	}
+	return endedWait(stdout, root, wait)
 }
 
 // endedWait reports a wait that ended on this boot. A withdrawn wait fails,

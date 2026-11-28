@@ -29,4 +29,6 @@ waits on the same boot and passes boot health once the link comes online;
 ordered after `katl-boot-complete.target` start only once the wait ends.
 `multi-user.target` no longer wants that target; `katl-boot-health.service`
 pulls it in, so the system reaches `multi-user.target` while the boot waits.
+`systemctl is-system-running` reports `starting` while the boot waits with
+`multi-user.target` active.
 Boot trials still fail and fall back after 90 seconds as before.

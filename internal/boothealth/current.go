@@ -89,7 +89,7 @@ func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volum
 		return bootHealthRunSucceeded, volumesFailed
 	case health["Job"] != "" || health["ActiveState"] == "activating":
 		return bootHealthRunStalled, volumesFailed
-	case wait["ActiveState"] == "activating":
+	case wait["Job"] != "" || wait["ActiveState"] == "activating":
 		return bootHealthRunWaiting, volumesFailed
 	default:
 		return bootHealthRunSkipped, volumesFailed

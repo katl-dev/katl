@@ -170,7 +170,7 @@ done`)
 
 	// A unit ordered after the success barrier waits with it.
 	guestCommand(t, ctx, guest, "start-sentinel", "systemd-run", "--no-block", "--unit=journey-sentinel",
-		"--property=After=katl-boot-complete.target", "--property=Wants=katl-boot-complete.target",
+		"--property=After=katl-boot-complete.target",
 		"--property=Type=oneshot", "--remain-after-exit", "/bin/true")
 
 	// 3. The boot settles and keeps the barrier queued, with no recovery.

@@ -195,6 +195,94 @@ func TestRunWaitsWithoutTrial(t *testing.T) {
 	}
 }
 
+func TestRunLeavesWaitToLinkService(t *testing.T) {
+	for _, name := range []string{"link down", "link up"} {
+		t.Run(name, func(t *testing.T) {
+			root, cmdline, owner := waitingNode(t, false)
+			expireOffline(t)
+			args := []string{"--root", root, "--cmdline", cmdline}
+			if err := run(t.Context(), args, nil); err != nil {
+				t.Fatal(err)
+			}
+			_, beforeWait := readWaitRecord(t, root)
+			beforeSelection, err := generation.ReadBootSelection(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if name == "link up" {
+				stubManagementNetwork(t)
+			}
+			var stdout bytes.Buffer
+			if err := run(t.Context(), args, &stdout); err != nil {
+				t.Errorf("rerunning boot health: %v", err)
+			}
+
+			if !strings.Contains(stdout.String(), "result=waiting") || !strings.Contains(stdout.String(), "enp1s0") {
+				t.Errorf("stdout = %q, want the waiting line naming enp1s0", stdout.String())
+			}
+			if owner.confirms != 0 {
+				t.Errorf("owner confirmed %d times, want none", owner.confirms)
+			}
+			if _, after := readWaitRecord(t, root); !bytes.Equal(after, beforeWait) {
+				t.Errorf("rerunning boot health changed the wait: %s", after)
+			}
+			if after, err := generation.ReadBootSelection(root); err != nil || !reflect.DeepEqual(after, beforeSelection) {
+				t.Errorf("rerunning boot health changed the selection: %+v, %v", after, err)
+			}
+		})
+	}
+}
+
+func TestRunReportsSupersededConfirm(t *testing.T) {
+	root, cmdline, _ := waitingNode(t, false)
+	now := bootHealthClock()
+	status, err := generation.NewConfigApplyStatus(generation.ConfigApplyStatusRequest{
+		GenerationID: "gen0", PreviousGeneration: "earlier", RequestedApplyMode: generation.ApplyModeAuto,
+		AcceptedApplyMode: generation.ApplyModeNextBoot, ChangedDomains: []string{"host-configuration"},
+		HealthState: generation.HealthStateUnknown, UpdatedAt: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err = generation.MarkConfigApplyPhase(status, generation.ConfigApplyPhaseNextBoot, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := generation.ConfigApplyStatusPath(root, "gen0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.WriteConfigApplyStatus(path, status); err != nil {
+		t.Fatal(err)
+	}
+
+	// Another run can record a wait after this run reads the initial state.
+	oldWait := waitForManagementNetwork
+	t.Cleanup(func() { waitForManagementNetwork = oldWait })
+	waitForManagementNetwork = func(context.Context) error {
+		mover, err := newBootOwner(root, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, began, err := mover.BeginLinkWait("required link is offline", []string{"enp1s0"}); err != nil || !began {
+			t.Fatalf("BeginLinkWait() = %t, %v, want a wait", began, err)
+		}
+		if _, err := mover.EndLinkWait("the retry deadline failed"); err != nil {
+			t.Fatal(err)
+		}
+		return nil
+	}
+	var stdout bytes.Buffer
+	err = run(t.Context(), []string{"--root", root, "--cmdline", cmdline}, &stdout)
+	if err == nil || !strings.Contains(stdout.String(), "the retry deadline failed") || strings.Contains(stdout.String(), "result=success") {
+		t.Errorf("run() = %v, stdout %q, want the withdrawn wait without success", err, stdout.String())
+	}
+	if after, err := generation.ReadConfigApplyStatus(path); err != nil || after.Phase != generation.ConfigApplyPhaseNextBoot {
+		t.Errorf("config apply status = %+v, %v, want next-boot", after, err)
+	}
+}
+
 // A boot the owner does not let wait, such as a trial, fails as before so
 // recovery can resolve it.
 func TestRunFailsTrialWithoutLink(t *testing.T) {
@@ -245,6 +333,10 @@ func TestRunSkipsConfirmOnTerminalRecord(t *testing.T) {
 				err := run(t.Context(), append([]string{"--root", root, "--cmdline", cmdline}, args...), &stdout)
 				if (err != nil) != tc.fails {
 					t.Fatalf("run(%v) error = %v, want failure %v", args, err, tc.fails)
+				}
+				if tc.state == generation.LinkWaitWithdrawn &&
+					(!strings.Contains(stdout.String(), "result=superseded") || !strings.Contains(stdout.String(), "apply-8") || strings.Contains(stdout.String(), "result=success")) {
+					t.Errorf("run(%v) stdout = %q, want the superseded result naming apply-8", args, stdout.String())
 				}
 			}
 			if owner.confirms != 0 {

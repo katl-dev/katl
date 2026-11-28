@@ -482,6 +482,8 @@ the units ordered after it, as a failed boot health does. The service has no
 `Restart=`; a killed wait is reported in node status with a reboot as the next
 step. `katl-boot-health.service` pulls the target with `Wants=`, which adds no
 ordering, so `multi-user.target` no longer waits for boot health to pass.
+`systemctl is-system-running` reports `starting` while the link wait holds
+the barrier and `multi-user.target` is active.
 `katl-boot-deadman.timer` is never armed on such a boot, and starting
 `katl-boot-recovery.service` or `katl-boot-deadman.service` by hand changes
 nothing.
