@@ -1,0 +1,237 @@
+// Package targetfacts measures the properties an immutable KatlOS root provides.
+package targetfacts
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/katl/internal/flavour"
+	"github.com/katl-dev/katl/internal/kernelmodule"
+	"github.com/katl-dev/katl/internal/pathinventory"
+)
+
+const (
+	RecordPath       = "usr/lib/katl/target-facts.json"
+	KernelConfigPath = "usr/lib/katl/kernel.config"
+	schemaVersion    = 1
+)
+
+type Facts struct {
+	SchemaVersion int                     `json:"schemaVersion"`
+	Architecture  string                  `json:"architecture"`
+	Interfaces    Interfaces              `json:"interfaces"`
+	BaseGroups    []string                `json:"baseGroups"`
+	Kernel        Kernel                  `json:"kernel"`
+	BasePaths     pathinventory.Inventory `json:"basePaths"`
+}
+
+type Interfaces struct {
+	Systemd          int   `json:"systemd"`
+	ContainerdConfig int   `json:"containerd.config"`
+	ContainerdShim   []int `json:"containerd.shim"`
+}
+
+type Kernel struct {
+	Flavour      string                 `json:"flavour"`
+	Release      string                 `json:"release"`
+	Modules      kernelmodule.Inventory `json:"modules"`
+	Config       map[string]string      `json:"config"`
+	ConfigSHA256 string                 `json:"configSHA256"`
+}
+
+// Read reads the record of an installed runtime or an extracted root.
+func Read(root string) (Facts, error) {
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return Facts{}, err
+	}
+	defer tree.Close()
+	data, err := tree.ReadFile(RecordPath)
+	if err != nil {
+		return Facts{}, err
+	}
+	return Decode(data)
+}
+
+func Decode(data []byte) (Facts, error) {
+	var facts Facts
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&facts); err != nil {
+		return Facts{}, fmt.Errorf("decode target facts: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return Facts{}, fmt.Errorf("decode target facts: expected one JSON value")
+	}
+	if err := facts.Validate(); err != nil {
+		return Facts{}, err
+	}
+	return facts, nil
+}
+
+func (f Facts) Validate() error {
+	if f.SchemaVersion != schemaVersion {
+		return fmt.Errorf("target facts: unsupported schema version %d", f.SchemaVersion)
+	}
+	if f.Architecture == "" || f.Kernel.Release == "" || f.Kernel.Flavour == "" {
+		return fmt.Errorf("target facts: architecture, kernel release and flavour are required")
+	}
+	if _, err := flavour.Normalize(f.Kernel.Flavour); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Measure reads the root without executing any of its contents. Exclusions
+// are the packer's exclusions and are used only before packing.
+func Measure(root string, excluded ...string) (Facts, error) {
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return Facts{}, err
+	}
+	defer tree.Close()
+	paths, err := pathinventory.Measure(tree.FS(), excluded...)
+	if err != nil {
+		return Facts{}, err
+	}
+	arch, systemd, err := measureSystemd(tree, paths)
+	if err != nil {
+		return Facts{}, err
+	}
+	config, err := ContainerdConfigVersion(tree.FS())
+	if err != nil {
+		return Facts{}, err
+	}
+	shims, err := measureShims(tree)
+	if err != nil {
+		return Facts{}, err
+	}
+	groups, err := measureGroups(tree)
+	if err != nil {
+		return Facts{}, err
+	}
+	kernel, err := measureKernel(root, tree)
+	if err != nil {
+		return Facts{}, err
+	}
+
+	return Facts{
+		SchemaVersion: schemaVersion,
+		Architecture:  arch,
+		Interfaces:    Interfaces{Systemd: systemd, ContainerdConfig: config, ContainerdShim: shims},
+		BaseGroups:    groups,
+		Kernel:        kernel,
+		BasePaths:     paths,
+	}, nil
+}
+
+// Compare checks shipped facts against facts measured from the same root.
+func Compare(shipped, root Facts) error {
+	for _, iface := range []struct {
+		name    string
+		shipped any
+		root    any
+		matches bool
+	}{
+		{"systemd", shipped.Interfaces.Systemd, root.Interfaces.Systemd, shipped.Interfaces.Systemd == root.Interfaces.Systemd},
+		{"containerd.config", shipped.Interfaces.ContainerdConfig, root.Interfaces.ContainerdConfig, shipped.Interfaces.ContainerdConfig == root.Interfaces.ContainerdConfig},
+		{"containerd.shim", shipped.Interfaces.ContainerdShim, root.Interfaces.ContainerdShim, slices.Equal(shipped.Interfaces.ContainerdShim, root.Interfaces.ContainerdShim)},
+	} {
+		if !iface.matches {
+			return fmt.Errorf("target facts: interface %s: shipped %v, root %v", iface.name, iface.shipped, iface.root)
+		}
+	}
+	if shipped.SchemaVersion != root.SchemaVersion || shipped.Architecture != root.Architecture {
+		return fmt.Errorf("target facts: schema version or architecture disagrees with root")
+	}
+	if !slices.Equal(shipped.BaseGroups, root.BaseGroups) {
+		return fmt.Errorf("target facts: base groups disagree with root")
+	}
+	if shipped.Kernel.Flavour != root.Kernel.Flavour || shipped.Kernel.Release != root.Kernel.Release ||
+		shipped.Kernel.ConfigSHA256 != root.Kernel.ConfigSHA256 || !maps.Equal(shipped.Kernel.Config, root.Kernel.Config) ||
+		!slices.Equal(shipped.Kernel.Modules.BuiltIn, root.Kernel.Modules.BuiltIn) ||
+		!slices.Equal(shipped.Kernel.Modules.Loadable, root.Kernel.Modules.Loadable) {
+		return fmt.Errorf("target facts: kernel facts disagree with root")
+	}
+	if !maps.Equal(shipped.BasePaths, root.BasePaths) {
+		return fmt.Errorf("target facts: base path inventory disagrees with root")
+	}
+	return nil
+}
+
+func measureGroups(tree *os.Root) ([]string, error) {
+	data, err := tree.ReadFile("etc/group")
+	if err != nil {
+		return nil, fmt.Errorf("target facts: read base groups: %w", err)
+	}
+	groups := make(map[string]struct{})
+	for line := range strings.Lines(string(data)) {
+		name, _, ok := strings.Cut(line, ":")
+		if ok && name != "" {
+			groups[name] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(groups)), nil
+}
+
+func measureKernel(root string, tree *os.Root) (Kernel, error) {
+	release, err := kernelmodule.BaseRelease(tree.FS())
+	if err != nil {
+		return Kernel{}, fmt.Errorf("target facts: kernel release: %w", err)
+	}
+	modules, err := kernelmodule.BaseInventory(root, release)
+	if err != nil {
+		return Kernel{}, fmt.Errorf("target facts: base modules: %w", err)
+	}
+	osRelease, err := tree.ReadFile("usr/lib/os-release")
+	if err != nil {
+		return Kernel{}, err
+	}
+	var kernelFlavour string
+	for line := range strings.SplitSeq(string(osRelease), "\n") {
+		if value, ok := strings.CutPrefix(line, "KATL_FLAVOUR="); ok {
+			kernelFlavour = value
+		}
+	}
+	if kernelFlavour == "" {
+		return Kernel{}, fmt.Errorf("target facts: os-release is missing KATL_FLAVOUR")
+	}
+	if _, err := flavour.Normalize(kernelFlavour); err != nil {
+		return Kernel{}, err
+	}
+
+	data, err := tree.ReadFile(KernelConfigPath)
+	if err != nil {
+		return Kernel{}, fmt.Errorf("target facts: read kernel configuration: %w", err)
+	}
+	config := make(map[string]string)
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	for scanner.Scan() {
+		line := scanner.Text()
+		if name, value, ok := strings.Cut(line, "="); ok && strings.HasPrefix(name, "CONFIG_") {
+			config[name] = value
+		} else if name, ok := strings.CutPrefix(line, "# CONFIG_"); ok {
+			if name, ok := strings.CutSuffix(name, " is not set"); ok {
+				config["CONFIG_"+name] = "n"
+			}
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return Kernel{}, err
+	}
+	if len(config) == 0 {
+		return Kernel{}, fmt.Errorf("target facts: empty kernel configuration")
+	}
+	return Kernel{
+		Flavour: kernelFlavour, Release: release, Modules: modules, Config: config,
+		ConfigSHA256: fmt.Sprintf("%x", sha256.Sum256(data)),
+	}, nil
+}

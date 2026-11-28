@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
 type NativeEtcFileType string
@@ -61,6 +62,7 @@ type GenerationTree struct {
 	ConfextDir           string
 	ExtensionReleasePath string
 	Files                []NativeEtcFilePlan
+	Inventory            pathinventory.Inventory
 }
 
 func ValidateNativeEtcBundle(confextRoot string, files []NativeEtcFile) ([]NativeEtcFilePlan, error) {
@@ -220,11 +222,16 @@ func RenderGenerationTree(request GenerationTreeRequest) (GenerationTree, error)
 		return GenerationTree{}, fmt.Errorf("chown extension-release metadata: %w", err)
 	}
 
+	inventory, err := pathinventory.Measure(os.DirFS(confextDir))
+	if err != nil {
+		return GenerationTree{}, fmt.Errorf("inventory generated confext: %w", err)
+	}
 	return GenerationTree{
 		GenerationDir:        generationDir,
 		ConfextDir:           confextDir,
 		ExtensionReleasePath: extensionPath,
 		Files:                plans,
+		Inventory:            inventory,
 	}, nil
 }
 

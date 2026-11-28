@@ -1,0 +1,91 @@
+package katlosimage
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"github.com/katl-dev/katl/internal/flavour"
+	"github.com/katl-dev/katl/internal/targetfacts"
+)
+
+const RuntimeMetadataPath = "components/metadata/runtime-root.json"
+
+// RuntimeTargetFacts binds a copy of the measured contents to the packed root.
+type RuntimeTargetFacts struct {
+	RuntimeSHA256 string            `json:"runtimeSHA256"`
+	Facts         targetfacts.Facts `json:"facts"`
+}
+
+func (f RuntimeTargetFacts) Validate(runtimeSHA256, architecture, kernelFlavour string) error {
+	if err := validateSHA256(f.RuntimeSHA256); err != nil {
+		return fmt.Errorf("target facts: invalid runtime digest: %w", err)
+	}
+	if err := f.Facts.Validate(); err != nil {
+		return err
+	}
+	canonical, err := flavour.Normalize(kernelFlavour)
+	if err != nil {
+		return err
+	}
+	if f.RuntimeSHA256 != runtimeSHA256 || f.Facts.Architecture != architecture || f.Facts.Kernel.Flavour != canonical {
+		return fmt.Errorf("target facts: runtime digest, architecture or flavour does not match the image")
+	}
+	return nil
+}
+
+// TargetFacts reads the upgrade or install target from the already resolved
+// image. It returns nil for images produced before target facts were shipped.
+func (p Payload) TargetFacts() (*RuntimeTargetFacts, error) {
+	root, err := os.OpenRoot(p.Root)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	data, err := root.ReadFile(RuntimeMetadataPath)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	facts, err := decodeRuntimeMetadataFacts(data)
+	if err != nil || facts == nil {
+		return facts, err
+	}
+	if err := facts.Validate(p.Runtime.SHA256, p.Index.Architecture, p.Index.Flavour); err != nil {
+		return nil, err
+	}
+	if release := p.Index.ExtensionRelease; release != nil && facts.Facts.Kernel.Release != release.Target.Kernel.Release {
+		return nil, fmt.Errorf("target facts: kernel release does not match the image target")
+	}
+	return facts, nil
+}
+
+// ReadRuntimeMetadataFacts reads facts from the runtime component's metadata,
+// either adjacent to a runtime artifact or copied into an enclosing image.
+func ReadRuntimeMetadataFacts(path string) (*RuntimeTargetFacts, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return decodeRuntimeMetadataFacts(data)
+}
+
+func decodeRuntimeMetadataFacts(data []byte) (*RuntimeTargetFacts, error) {
+	var metadata struct {
+		SHA256      string          `json:"sha256"`
+		TargetFacts json.RawMessage `json:"targetFacts"`
+	}
+	if err := json.Unmarshal(data, &metadata); err != nil {
+		return nil, fmt.Errorf("decode runtime metadata: %w", err)
+	}
+	if len(metadata.TargetFacts) == 0 {
+		return nil, nil
+	}
+	facts, err := targetfacts.Decode(metadata.TargetFacts)
+	if err != nil {
+		return nil, err
+	}
+	return &RuntimeTargetFacts{RuntimeSHA256: metadata.SHA256, Facts: facts}, nil
+}

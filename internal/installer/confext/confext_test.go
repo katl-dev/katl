@@ -7,6 +7,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
 func TestValidateNativeEtcBundleAcceptsKnownConfigPaths(t *testing.T) {
@@ -244,6 +246,23 @@ func TestRenderGenerationTreeWritesFilesAndMetadata(t *testing.T) {
 		t.Fatalf("enablement symlink = %q, %v", target, err)
 	}
 	assertFile(t, tree.ExtensionReleasePath, "ID=katlos\nVERSION_ID=0.1.0\nCONFEXT_LEVEL=1\n", 0o644)
+
+	wantInventory := pathinventory.Inventory{
+		"etc":                     {Type: "directory"},
+		"etc/extension-release.d": {Type: "directory"},
+		"etc/extension-release.d/extension-release.katl-node": {Type: "file"},
+		"etc/katl":                                   {Type: "directory"},
+		"etc/katl/node.yaml":                         {Type: "file"},
+		"etc/systemd":                                {Type: "directory"},
+		"etc/systemd/network":                        {Type: "directory"},
+		"etc/systemd/network/10-lan.network":         {Type: "file"},
+		"etc/systemd/system":                         {Type: "directory"},
+		"etc/systemd/system/multi-user.target.wants": {Type: "directory"},
+		"etc/systemd/system/multi-user.target.wants/bird.service": {Type: "symlink", Target: "/usr/lib/systemd/system/bird.service"},
+	}
+	if !reflect.DeepEqual(tree.Inventory, wantInventory) {
+		t.Fatalf("generated tree inventory = %+v, want %+v", tree.Inventory, wantInventory)
+	}
 
 	wantChowns := []string{
 		"node.yaml:0:0",

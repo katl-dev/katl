@@ -62,34 +62,9 @@ links_to() {
 
 check_kernel_support() {
     local module_root="$1"
-    local module_index versions version builtin module_count firmware_index firmware_count
-    module_index="$(unsquashfs -ll "$artifact" usr/lib/modules)" || fail "inspect /usr/lib/modules failed"
-    versions="$(
-        sed -n 's#.*squashfs-root/usr/lib/modules/\([^/[:space:]]*\).*#\1#p' <<<"$module_index" |
-            sort -u
-    )"
-    [[ -n "$versions" ]] || fail "runtime kernel module tree is missing"
-    [[ "$(wc -l <<<"$versions" | awk '{print $1}')" == 1 ]] ||
-        fail "runtime kernel module tree has multiple versions: $(tr '\n' ' ' <<<"$versions")"
-    version="$versions"
-    builtin="$(unsquashfs -cat "$artifact" "usr/lib/modules/$version/modules.builtin")" ||
-        fail "read /usr/lib/modules/$version/modules.builtin failed"
-    module_count="$(
-        grep -Eo 'squashfs-root/usr/lib/modules/[^[:space:]]+\.ko(\.[[:alnum:]]+)?' <<<"$module_index" |
-            wc -l |
-            awk '{print $1}'
-    )"
-
-    module_present() {
-        local name="$1"
-        grep -Eq "/${name}[.]ko([.][[:alnum:]]+)?([[:space:]]|$|:)" <<<"$module_index" ||
-            grep -Fq "/${name}.ko" <<<"$builtin"
-    }
-
-    require_module() {
-        local name="$1"
-        module_present "$name" || fail "runtime kernel module support missing: $name"
-    }
+    local name version module_count firmware_index firmware_count
+    version="$(jq -er '.targetFacts.kernel.release' "$metadata")"
+    module_count="$(jq -er '.targetFacts.kernel.modules.loadable | length' "$metadata")"
 
     for name in \
         br_netfilter \
@@ -105,7 +80,8 @@ check_kernel_support() {
         xe \
         amdgpu
     do
-        require_module "$name"
+        jq -e --arg name "$name" '.targetFacts.kernel.modules | (.builtIn + .loadable) | index($name) != null' "$metadata" >/dev/null ||
+            fail "runtime kernel module support missing: $name"
     done
 
     for name in i915 xe amdgpu; do
@@ -190,6 +166,11 @@ jq -e \
       and .sizeBytes == $size
       and .sha256 == $sha' "$metadata" >/dev/null ||
     fail "runtime root metadata does not match artifact or firmware package inventory"
+
+unsquashfs -no-xattrs -no-progress -d "$work/runtime" "$artifact" >/dev/null ||
+    fail "extract runtime for target facts verification failed"
+GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
+    go run "$repo_root/cmd/katl-mkosi-artifacts" check-runtime-target-facts "$work/runtime" "$metadata"
 
 runtime_inventory="$(unsquashfs -ll "$artifact")" || fail "list runtime root failed"
 if grep -Eiq 'squashfs-root/[^[:space:]]*(vmtest|vm-test)' <<<"$runtime_inventory"; then

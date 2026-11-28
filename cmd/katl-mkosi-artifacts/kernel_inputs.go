@@ -16,6 +16,10 @@ import (
 
 const kernelInputsFile = "katl-kernel-inputs.tar"
 
+func kernelInputSource(release string) string {
+	return filepath.Join("usr/src/kernels", release)
+}
+
 func validateKernelInputs(directory, release string) error {
 	actual, err := os.ReadFile(filepath.Join(directory, "include/config/kernel.release"))
 	if err != nil || strings.TrimSpace(string(actual)) != release {
@@ -58,18 +62,14 @@ func runExportKernelInputs(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	modules, err := os.ReadDir(filepath.Join(args[0], "usr/lib/modules"))
+	release, err := kernelmodule.BaseRelease(os.DirFS(args[0]))
 	if err != nil {
 		return err
 	}
-	if len(modules) != 1 || !modules[0].IsDir() {
-		return fmt.Errorf("runtime must contain one kernel when exporting build inputs")
-	}
-	release := modules[0].Name()
 	if release != lock.KernelRelease {
 		return fmt.Errorf("runtime kernel does not match the selected RPM lock")
 	}
-	relative := filepath.Join("usr/src/kernels", release)
+	relative := kernelInputSource(release)
 	source := filepath.Join(args[0], relative)
 	if err := validateKernelInputs(source, release); err != nil {
 		return err
@@ -158,6 +158,10 @@ func runBindKernelInputs(args []string, cfg config) error {
 	}
 	if inputs.Target.Release != uki.KernelVersion {
 		return fmt.Errorf("prepared kernel inputs do not match the runtime kernel")
+	}
+	if root.TargetFacts != nil && (root.TargetFacts.Kernel.Release != inputs.Target.Release ||
+		root.TargetFacts.Kernel.ConfigSHA256 != inputs.ConfigSHA256) {
+		return fmt.Errorf("target facts: runtime kernel configuration disagrees with the retained kernel inputs")
 	}
 	if err := verifyKernelLock(cfg, inputs); err != nil {
 		return err

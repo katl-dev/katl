@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/katl/internal/resourcetest"
 	"github.com/katl-dev/katl/internal/rpmdir"
 	"github.com/katl-dev/katl/internal/sourcefetch"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 type source struct {
@@ -77,6 +78,11 @@ func run(args []string) error {
 	if *inventory != "" {
 		return verifyInventory(*inventory, sources, *fedora)
 	}
+	configVersion, err := targetfacts.ContainerdConfigVersion(os.DirFS(filepath.Join(*repo, "mkosi.profiles", "runtime", "mkosi.extra")))
+	if err != nil {
+		return err
+	}
+
 	for _, path := range []string{*cache, *output} {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			return err
@@ -95,6 +101,7 @@ func run(args []string) error {
 
 	identity := sha256.New()
 	fmt.Fprintln(identity, "fedora-release="+*fedora)
+	fmt.Fprintf(identity, "containerd-config-version=%d\n", configVersion)
 	builderPackages, err := exec.Command("rpm", "-qa", "--qf", "%{NEVRA}\n").Output()
 	if err != nil {
 		return fmt.Errorf("inventory builder: %w", err)
@@ -136,7 +143,7 @@ func run(args []string) error {
 		}
 		defer os.RemoveAll(work)
 		for _, name := range []string{"containerd", "crun"} {
-			if err := buildRPM(*repo, work, name, sources[name], *fedora); err != nil {
+			if err := buildRPM(*repo, work, name, sources[name], *fedora, configVersion); err != nil {
 				return fmt.Errorf("build %s: %w", name, err)
 			}
 		}
@@ -263,7 +270,7 @@ func readSource(path, name string) (source, error) {
 	return s, nil
 }
 
-func buildRPM(repo, work, name string, s source, fedora string) error {
+func buildRPM(repo, work, name string, s source, fedora string, configVersion int) error {
 	sources := filepath.Join(work, "SOURCES")
 	if err := os.MkdirAll(sources, 0o755); err != nil {
 		return err
@@ -303,7 +310,8 @@ func buildRPM(repo, work, name string, s source, fedora string) error {
 		"--define", "_smp_mflags -j2", "--define", "debug_package %{nil}",
 		"--define", "dist .fc" + fedora, "--define", "upstream_version " + version}
 	if name == "containerd" {
-		args = append(args, "--define", "upstream_revision "+s.Revision, "--define", "go_toolchain go"+s.GoVersion)
+		args = append(args, "--define", "upstream_revision "+s.Revision, "--define", "go_toolchain go"+s.GoVersion,
+			"--define", fmt.Sprintf("katl_config_version %d", configVersion))
 	}
 	args = append(args, filepath.Join(repo, "packages", name, name+".spec"))
 	return command(repo, "rpmbuild", args...)
