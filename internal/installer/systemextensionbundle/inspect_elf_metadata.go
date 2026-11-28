@@ -477,14 +477,16 @@ const (
 
 // checkSectionHeaders bounds what elf.NewFile allocates for the section headers
 // and their names, and charges it to the inspection budget. It runs first so
-// that no object can make elf.NewFile allocate far more than its own size.
-// Malformed headers that elf.NewFile rejects without allocating names are left
-// for it to report.
-func checkSectionHeaders(r io.ReaderAt, fileSize int64, spend func(int) error) error {
+// that no object makes elf.NewFile allocate more than the limits below, which
+// is at most 16 MiB of names. Malformed headers that elf.NewFile rejects
+// without allocating names are left for it to report. The headers and names it
+// has read are returned, so that elf.NewFile reads them from memory rather than
+// being charged for them again.
+func checkSectionHeaders(r io.ReaderAt, fileSize int64, spend func(int) error) ([]loadedRange, error) {
 	var header [64]byte
 	n := min(int64(len(header)), fileSize)
 	if _, err := r.ReadAt(header[:n], 0); err != nil {
-		return nil
+		return nil, nil
 	}
 	var order binary.ByteOrder
 	switch elf.Data(header[elf.EI_DATA]) {
@@ -493,7 +495,7 @@ func checkSectionHeaders(r io.ReaderAt, fileSize int64, spend func(int) error) e
 	case elf.ELFDATA2MSB:
 		order = binary.BigEndian
 	default:
-		return nil
+		return nil, nil
 	}
 
 	// Offsets of the fields in the ELF header and in a section header.
@@ -503,23 +505,23 @@ func checkSectionHeaders(r io.ReaderAt, fileSize int64, spend func(int) error) e
 	switch elf.Class(header[elf.EI_CLASS]) {
 	case elf.ELFCLASS64:
 		if n < 64 {
-			return nil
+			return nil, nil
 		}
 		shoff = int64(order.Uint64(header[40:]))
 		shentsize, shnum, shstrndx = int(order.Uint16(header[58:])), int(order.Uint16(header[60:])), int(order.Uint16(header[62:]))
 		layout = sectionLayout{order: order, wide: true, size: 64}
 	case elf.ELFCLASS32:
 		if n < 52 {
-			return nil
+			return nil, nil
 		}
 		shoff = int64(order.Uint32(header[32:]))
 		shentsize, shnum, shstrndx = int(order.Uint16(header[46:])), int(order.Uint16(header[48:])), int(order.Uint16(header[50:]))
 		layout = sectionLayout{order: order, size: 40}
 	default:
-		return nil
+		return nil, nil
 	}
 	if shoff <= 0 || shoff > fileSize {
-		return nil
+		return nil, nil
 	}
 
 	// A table of SHN_LORESERVE or more headers keeps its count in the size of
@@ -527,14 +529,14 @@ func checkSectionHeaders(r io.ReaderAt, fileSize int64, spend func(int) error) e
 	if shnum == 0 {
 		first := make([]byte, layout.size)
 		if _, err := r.ReadAt(first, shoff); err != nil {
-			return nil
+			return nil, nil
 		}
 		section := layout.parse(first)
 		if section.kind != uint32(elf.SHT_NULL) || section.size < uint64(elf.SHN_LORESERVE) {
-			return nil
+			return nil, nil
 		}
 		if section.size > maxELFSections {
-			return fmt.Errorf("%d section headers exceed the limit of %d", section.size, maxELFSections)
+			return nil, fmt.Errorf("%d section headers exceed the limit of %d", section.size, maxELFSections)
 		}
 		shnum = int(section.size)
 		if shstrndx == int(elf.SHN_XINDEX) {
@@ -542,33 +544,35 @@ func checkSectionHeaders(r io.ReaderAt, fileSize int64, spend func(int) error) e
 		}
 	}
 	if shnum > maxELFSections {
-		return fmt.Errorf("%d section headers exceed the limit of %d", shnum, maxELFSections)
+		return nil, fmt.Errorf("%d section headers exceed the limit of %d", shnum, maxELFSections)
 	}
 	if shnum == 0 || shentsize < layout.size || shstrndx <= 0 || shstrndx >= shnum {
-		return nil
+		return nil, nil
 	}
 	if uint64(shnum)*uint64(shentsize) > uint64(fileSize-shoff) {
-		return nil
+		return nil, nil
 	}
 	if err := spend(shnum * sectionOverhead); err != nil {
-		return err
+		return nil, err
 	}
 
 	table := make([]byte, shnum*shentsize)
-	if _, err := (elfReadBudget{r, spend}).ReadAt(table, shoff); err != nil {
-		return nil
+	budget := elfReadBudget{reader: r, spend: spend}
+	if _, err := budget.ReadAt(table, shoff); err != nil {
+		return nil, budgetError(err)
 	}
 	names := layout.parse(table[shstrndx*shentsize:])
 	if names.kind != uint32(elf.SHT_STRTAB) || names.offset > uint64(fileSize) || names.size > uint64(fileSize)-names.offset {
-		return nil
+		return nil, nil
 	}
 	if names.flags&uint64(elf.SHF_COMPRESSED) != 0 {
-		return errors.New("the section name table is compressed")
+		return nil, errors.New("the section name table is compressed")
 	}
 	strtab := make([]byte, names.size)
-	if _, err := (elfReadBudget{r, spend}).ReadAt(strtab, int64(names.offset)); err != nil {
-		return nil
+	if _, err := budget.ReadAt(strtab, int64(names.offset)); err != nil {
+		return nil, budgetError(err)
 	}
+	loaded := []loadedRange{{shoff, table}, {int64(names.offset), strtab}}
 
 	// Each name is scanned until the running total passes the limit, so the
 	// scanning is bounded as well as the copies.
@@ -581,10 +585,10 @@ func checkSectionHeaders(r io.ReaderAt, fileSize int64, spend func(int) error) e
 		}
 		total += length
 		if total > maxSectionNameSize {
-			return fmt.Errorf("section names total more than %d bytes", maxSectionNameSize)
+			return nil, fmt.Errorf("section names total more than %d bytes", maxSectionNameSize)
 		}
 	}
-	return spend(total)
+	return loaded, spend(total)
 }
 
 // sectionLayout reads a section header of either ELF class.
@@ -611,4 +615,13 @@ func (l sectionLayout) parse(raw []byte) sectionFields {
 		kind: l.order.Uint32(raw[4:]), flags: uint64(l.order.Uint32(raw[8:])),
 		offset: uint64(l.order.Uint32(raw[16:])), size: uint64(l.order.Uint32(raw[20:])), link: l.order.Uint32(raw[24:]),
 	}
+}
+
+// budgetError returns err when it is the exhaustion of the inspection budget.
+// Other read failures are left for elf.NewFile to report.
+func budgetError(err error) error {
+	if errors.Is(err, errELFBudget) {
+		return err
+	}
+	return nil
 }

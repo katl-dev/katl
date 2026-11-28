@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -152,9 +154,16 @@ func (o syntheticSharedObject) build() []byte {
 
 func inspectSynthetic(t *testing.T, libraries map[string][]byte) error {
 	t.Helper()
-	bundle, readers := inspectionBundle(inspectionImage(t, syntheticEntries(libraries)), nil, "core")
-	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	_, err := inspectSyntheticStats(t, libraries)
 	return err
+}
+
+// inspectSyntheticStats also returns the inspector, which counts its work.
+func inspectSyntheticStats(t *testing.T, libraries map[string][]byte) (*inspector, error) {
+	t.Helper()
+	bundle, readers := inspectionBundle(inspectionImage(t, syntheticEntries(libraries)), nil, "core")
+	_, check, err := inspect(bundle, readers, targetfacts.Facts{}, nil)
+	return check, err
 }
 
 func syntheticEntries(libraries map[string][]byte) []tarEntry {
@@ -227,9 +236,11 @@ func TestInspectELFSectionNamesAreBounded(t *testing.T) {
 	longName := append(bytes.Repeat([]byte("A"), 256<<10), 0)
 	table, _ := newStrtab()
 	for _, test := range []struct {
-		name     string
-		headers  int
-		patch    func(data []byte)
+		name    string
+		headers int
+		patch   func(data []byte)
+		// raw builds the object in place of a syntheticSharedObject.
+		raw      func(headers int, longName []byte) []byte
 		want     []string
 		maxAlloc uint64
 	}{
@@ -242,6 +253,20 @@ func TestInspectELFSectionNamesAreBounded(t *testing.T) {
 		{
 			name:     "names within the limit",
 			headers:  60,
+			maxAlloc: 40 << 20,
+		},
+		{
+			name:     "32-bit big-endian headers sharing a long name",
+			headers:  4000,
+			raw:      bigEndian32Sections,
+			want:     []string{`ELF section headers at "/usr/lib/demo/lib/lib.so"`, "invalid ELF section headers"},
+			maxAlloc: 16 << 20,
+		},
+		{
+			name:     "32-bit big-endian names within the limit",
+			headers:  60,
+			raw:      bigEndian32Sections,
+			want:     []string{`ELF architecture at "/usr/lib/demo/lib/lib.so"`},
 			maxAlloc: 40 << 20,
 		},
 		{
@@ -264,6 +289,9 @@ func TestInspectELFSectionNamesAreBounded(t *testing.T) {
 				object.extraSections = append(object.extraSections, uint32(len(syntheticShstrtab)))
 			}
 			data := object.build()
+			if test.raw != nil {
+				data = test.raw(test.headers, longName)
+			}
 			if test.patch != nil {
 				test.patch(data)
 			}
@@ -281,6 +309,9 @@ func TestInspectELFSectionNamesAreBounded(t *testing.T) {
 				}
 			} else {
 				expectInspection(t, err, test.want...)
+			}
+			if refused := slices.ContainsFunc(test.want, func(want string) bool { return strings.Contains(want, "ELF section headers") }); !refused && err != nil && strings.Contains(err.Error(), "ELF section headers") {
+				t.Errorf("section names within the limit were refused: %v", err)
 			}
 			if allocated > test.maxAlloc {
 				t.Errorf("inspecting a %d byte object allocated %d bytes, want at most %d", len(data), allocated, test.maxAlloc)
@@ -415,5 +446,185 @@ func TestSyntheticSharedObjectIsValid(t *testing.T) {
 	file, err := elf.NewFile(bytes.NewReader(syntheticSharedObject{strtab: table}.build()))
 	if err != nil || file.Type != elf.ET_DYN || file.SectionByType(elf.SHT_DYNSYM) == nil {
 		t.Fatalf("fixture is not a shared object with a dynamic symbol table: %v", err)
+	}
+}
+
+// bigEndian32Sections builds a 32-bit big-endian ELF object whose headers all
+// name longName in the section name table.
+func bigEndian32Sections(headers int, longName []byte) []byte {
+	const headerSize, sectionSize = 52, 40
+	shstrtab := append([]byte("\x00.shstrtab\x00"), longName...)
+	longOffset := uint32(len(".shstrtab") + 2)
+	sectionsOffset := headerSize + len(shstrtab)
+	count := 2 + headers
+
+	data := make([]byte, sectionsOffset+count*sectionSize)
+	be := binary.BigEndian
+	copy(data, "\x7fELF\x01\x02\x01")
+	be.PutUint16(data[16:], uint16(elf.ET_DYN))
+	be.PutUint16(data[18:], uint16(elf.EM_386))
+	be.PutUint32(data[20:], 1)
+	be.PutUint32(data[32:], uint32(sectionsOffset))
+	be.PutUint16(data[40:], headerSize)
+	be.PutUint16(data[46:], sectionSize)
+	be.PutUint16(data[48:], uint16(count))
+	be.PutUint16(data[50:], 1)
+	copy(data[headerSize:], shstrtab)
+
+	section := func(index int, name uint32, kind elf.SectionType, offset, size int) {
+		s := data[sectionsOffset+index*sectionSize:]
+		be.PutUint32(s, name)
+		be.PutUint32(s[4:], uint32(kind))
+		be.PutUint32(s[16:], uint32(offset))
+		be.PutUint32(s[20:], uint32(size))
+	}
+	section(1, 1, elf.SHT_STRTAB, headerSize, len(shstrtab))
+	for i := range headers {
+		section(2+i, longOffset, elf.SHT_PROGBITS, 0, 0)
+	}
+	return data
+}
+
+// A dynamic table may repeat one DT_NEEDED entry thousands of times, and a
+// symbol that no bundled library defines is looked up in every baseline library
+// that the closure needs. Each baseline library is searched once for a symbol,
+// however many entries name it.
+func TestInspectELFBaselineLookupsAreBounded(t *testing.T) {
+	const neededEntries = 8000
+	repeatedNeeds := func(offset uint32) []uint32 {
+		needed := make([]uint32, neededEntries)
+		for i := range needed {
+			needed[i] = offset
+		}
+		return needed
+	}
+	unresolved := func(count int, extra ...string) ([]byte, []uint32) {
+		names := make([]string, count)
+		for i := range names {
+			names[i] = fmt.Sprintf("not_in_glibc_%08d", i)
+		}
+		table, offsets := newStrtab(append(append([]string{"libc.so.6"}, extra...), names...)...)
+		return table, offsets
+	}
+
+	t.Run("one object", func(t *testing.T) {
+		const symbols = 30_000
+		table, offsets := unresolved(symbols)
+		object := syntheticSharedObject{strtab: table, needed: repeatedNeeds(offsets[0])}
+		for _, offset := range offsets[1:] {
+			object.symbols = append(object.symbols, syntheticSymbol{name: offset, info: globalFunc})
+		}
+
+		var check *inspector
+		var err error
+		allocated := totalAlloc(func() { check, err = inspectSyntheticStats(t, map[string][]byte{"lib.so": object.build()}) })
+
+		expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, fmt.Sprintf("and %d more", symbols-maxSymbolFailures))
+		t.Logf("%d baseline lookups, %d bytes allocated", check.exportLookups, allocated)
+		// One baseline library is needed, so each symbol costs one lookup.
+		if check.exportLookups > symbols {
+			t.Errorf("%d symbols and %d entries for one baseline library made %d lookups, want at most %d", symbols, neededEntries, check.exportLookups, symbols)
+		}
+		if allocated > 24<<20 {
+			t.Errorf("allocated %d bytes, want at most %d", allocated, 24<<20)
+		}
+	})
+
+	t.Run("repeated library", func(t *testing.T) {
+		const copies, symbols = 50, 1000
+		names := make([]string, copies)
+		for i := range names {
+			names[i] = fmt.Sprintf("lib%02d.so", i)
+		}
+		libraryTable, libraryOffsets := newStrtab("libc.so.6")
+		library := syntheticSharedObject{strtab: libraryTable, needed: repeatedNeeds(libraryOffsets[0])}.build()
+		if len(library) < 120<<10 {
+			t.Fatalf("library is %d bytes, want about 128 KiB", len(library))
+		}
+
+		table, offsets := unresolved(symbols, names...)
+		root := syntheticSharedObject{strtab: table, needed: offsets[1 : 1+copies]}
+		for _, offset := range offsets[1+copies:] {
+			root.symbols = append(root.symbols, syntheticSymbol{name: offset, info: globalFunc})
+		}
+		libraries := map[string][]byte{"root.so": root.build()}
+		for _, name := range names {
+			libraries[name] = library
+		}
+
+		var check *inspector
+		var err error
+		allocated := totalAlloc(func() { check, err = inspectSyntheticStats(t, libraries) })
+
+		expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/root.so"`, "not_in_glibc_00000000")
+		t.Logf("%d baseline lookups, %d bytes allocated", check.exportLookups, allocated)
+		if check.exportLookups > symbols {
+			t.Errorf("%d symbols and %d copies of a library naming libc.so.6 %d times made %d lookups, want at most %d", symbols, copies, neededEntries, check.exportLookups, symbols)
+		}
+		// The bundle is about 6.5 MB and its fixtures cost about as much again.
+		// Reading each copy's dynamic tables allocates about 10 times its size,
+		// so the bound is linear in the bundle, not in its entries and symbols.
+		const bound = 160 << 20
+		if allocated > bound {
+			t.Errorf("allocated %d bytes, want at most %d", allocated, bound)
+		}
+	})
+}
+
+// Budget exhaustion while the section headers are checked is reported as such,
+// not as a malformed object.
+func TestCheckSectionHeadersReportsBudget(t *testing.T) {
+	table, _ := newStrtab()
+	data := syntheticSharedObject{strtab: table, extraSections: []uint32{0}}.build()
+
+	// The check charges the header overhead, then reads the header table, then
+	// reads the name table.
+	for _, test := range []struct {
+		name string
+		fail int
+	}{
+		{"header table", 2},
+		{"name table", 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			spend := func(int) error {
+				if calls++; calls == test.fail {
+					return errELFBudget
+				}
+				return nil
+			}
+			_, err := checkSectionHeaders(bytes.NewReader(data), int64(len(data)), spend)
+			if !errors.Is(err, errELFBudget) {
+				t.Fatalf("checkSectionHeaders = %v, want the budget error", err)
+			}
+		})
+	}
+}
+
+// The section name table is charged when the headers are checked. elf.NewFile
+// reads it from what the check loaded, so it is not charged again.
+func TestSectionNameTableIsChargedOnce(t *testing.T) {
+	longName := append(bytes.Repeat([]byte("A"), 256<<10), 0)
+	table, _ := newStrtab()
+	object := syntheticSharedObject{strtab: table, sectionNames: longName, extraSections: []uint32{uint32(len(syntheticShstrtab))}}
+	data := object.build()
+	reader := bytes.NewReader(data)
+
+	var checked, parsed int
+	loaded, err := checkSectionHeaders(reader, int64(len(data)), func(n int) error { checked += n; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := elf.NewFile(elfReadBudget{reader, func(n int) error { parsed += n; return nil }, loaded}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Logf("the check charged %d bytes and elf.NewFile %d", checked, parsed)
+	if checked < len(longName) {
+		t.Errorf("the check charged %d bytes, want at least the %d byte name table", checked, len(longName))
+	}
+	if parsed >= len(longName) {
+		t.Errorf("elf.NewFile charged %d bytes, so it read the %d byte name table again", parsed, len(longName))
 	}
 }

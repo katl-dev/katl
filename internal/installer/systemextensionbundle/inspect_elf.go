@@ -22,6 +22,15 @@ type elfObject struct {
 	// definition the loader finds first.
 	defined map[string]struct{}
 	unbound []string
+	// links caches the distinct libraries that needed resolves to.
+	links *elfLinks
+}
+
+// elfLinks are the distinct libraries an object needs. A dynamic table may
+// repeat an entry thousands of times, so searches walk these, not needed.
+type elfLinks struct {
+	baseline []string
+	bundled  []*elfObject
 }
 
 func (i *inspector) readELF(image *extensionimage.Image, entry extensionimage.Entry) *elfObject {
@@ -44,11 +53,12 @@ func (i *inspector) readELF(image *extensionimage.Image, entry extensionimage.En
 }
 
 func (i *inspector) elf(name string, reader *io.SectionReader) *elfObject {
-	if err := checkSectionHeaders(reader, reader.Size(), i.spendELF); err != nil {
+	loaded, err := checkSectionHeaders(reader, reader.Size(), i.spendELF)
+	if err != nil {
 		i.reject("ELF section headers", name, "invalid ELF section headers: %v. Relink the object", err)
 		return nil
 	}
-	file, err := elf.NewFile(elfReadBudget{reader, i.spendELF})
+	file, err := elf.NewFile(elfReadBudget{reader, i.spendELF, loaded})
 	if err != nil {
 		i.reject("ELF format", name, "%v. Rebuild the ELF object", err)
 		return nil
@@ -169,21 +179,35 @@ func (i *inspector) elf(name string, reader *io.SectionReader) *elfObject {
 // read of ELF metadata, including the section headers and the names that
 // elf.NewFile copies for them, and every symbol name that the inspector keeps
 // is charged to elfBudget, which bounds the total across all objects.
+// Ranges in loaded were charged when they were read and are served from memory.
 type elfReadBudget struct {
 	reader io.ReaderAt
 	spend  func(int) error
+	loaded []loadedRange
+}
+
+type loadedRange struct {
+	offset int64
+	data   []byte
 }
 
 func (b elfReadBudget) ReadAt(data []byte, off int64) (int, error) {
+	for _, r := range b.loaded {
+		if off >= r.offset && off-r.offset <= int64(len(r.data)) && int64(len(data)) <= int64(len(r.data))-(off-r.offset) {
+			return copy(data, r.data[off-r.offset:]), nil
+		}
+	}
 	if err := b.spend(len(data)); err != nil {
 		return 0, err
 	}
 	return b.reader.ReadAt(data, off)
 }
 
+var errELFBudget = errors.New("bundle ELF metadata budget exhausted")
+
 func (i *inspector) spendELF(n int) error {
 	if int64(n) > i.elfBudget {
-		return errors.New("bundle ELF metadata budget exhausted")
+		return errELFBudget
 	}
 	i.elfBudget -= int64(n)
 	return nil
@@ -314,7 +338,7 @@ func plainSONAME(dependency string) bool {
 func (i *inspector) closure(plugins []string) {
 	// Every object is a root, including libraries loaded through dlopen.
 	// Checking each outgoing edge once covers grandchildren and cycles.
-	executables := i.executableSymbols()
+	symbols := i.bundleSymbols()
 	for _, name := range slices.Sorted(maps.Keys(i.objects)) {
 		for _, dependency := range i.objects[name].needed {
 			if !plainSONAME(dependency) {
@@ -329,7 +353,7 @@ func (i *inspector) closure(plugins []string) {
 				i.reject("ELF library closure", name, "%q is unavailable. Bundle it at %q and relink", abbreviate(dependency), abbreviate(library))
 			}
 		}
-		i.bindSymbols(name, i.objects[name], executables)
+		i.bindSymbols(name, i.objects[name], symbols)
 	}
 	for _, plugin := range plugins {
 		if path.Dir(plugin) != i.libraryDir || path.Clean(plugin) != plugin || i.bundledLibrary(plugin) == nil {
@@ -344,38 +368,41 @@ func (i *inspector) closure(plugins []string) {
 // transitively, the baseline libraries any of them needs when the baseline
 // manifest lists the symbol, and the bundle's executables for a shared object,
 // which they load.
-func (i *inspector) bindSymbols(name string, object *elfObject, executables map[string]struct{}) {
+func (i *inspector) bindSymbols(name string, object *elfObject, symbols bundleSymbols) {
 	if len(object.unbound) == 0 {
 		return
 	}
-	var providers []*elfObject
-	var baseline []string
-	seen := map[*elfObject]bool{object: true}
+	baseline := make(map[string]struct{})
+	resolution := map[*elfObject]bool{object: true}
 	queue := []*elfObject{object}
 	for len(queue) != 0 {
 		current := queue[0]
 		queue = queue[1:]
-		for _, dependency := range current.needed {
-			if !plainSONAME(dependency) {
-				continue
-			}
-			if i.baseline.HasSONAME(dependency) {
-				baseline = append(baseline, dependency)
-			} else if library := i.bundledLibrary(i.libraryDir + "/" + dependency); library != nil && !seen[library] {
-				seen[library] = true
-				providers = append(providers, library)
+		links, err := i.links(current)
+		if err != nil {
+			i.reject("ELF library closure", name, "%v. Reduce the bundle's libraries", err)
+			return
+		}
+		for _, soname := range links.baseline {
+			baseline[soname] = struct{}{}
+		}
+		for _, library := range links.bundled {
+			if !resolution[library] {
+				resolution[library] = true
 				queue = append(queue, library)
 			}
 		}
 	}
+	sonames := slices.Sorted(maps.Keys(baseline))
+
 	// Names are formatted only for the failures that are reported.
 	unresolved := 0
 	for _, symbol := range object.unbound {
-		if slices.ContainsFunc(providers, func(provider *elfObject) bool { _, ok := provider.defined[symbol]; return ok }) ||
-			slices.ContainsFunc(baseline, func(soname string) bool { return i.baseline.HasExport(soname, symbol) }) {
+		if slices.ContainsFunc(symbols.definers[symbol], func(provider *elfObject) bool { return provider != object && resolution[provider] }) ||
+			slices.ContainsFunc(sonames, func(soname string) bool { return i.baselineExports(soname, symbol) }) {
 			continue
 		}
-		if _, ok := executables[symbol]; ok && object.shared {
+		if _, ok := symbols.executables[symbol]; ok && object.shared {
 			continue
 		}
 		unresolved++
@@ -388,28 +415,82 @@ func (i *inspector) bindSymbols(name string, object *elfObject, executables map[
 	}
 }
 
-// executableSymbols returns the symbols that the bundle's executables define.
-// A shared object's loader finds them, so they resolve its unversioned
-// references. The set is charged to the inspection budget once per bundle.
-func (i *inspector) executableSymbols() map[string]struct{} {
-	defined := make(map[string]struct{})
-	for _, name := range slices.Sorted(maps.Keys(i.objects)) {
-		object := i.objects[name]
-		if object.shared {
+// baselineExports is the one lookup of a symbol in a baseline library's exports.
+func (i *inspector) baselineExports(soname, symbol string) bool {
+	i.exportLookups++
+	return i.baseline.HasExport(soname, symbol)
+}
+
+// links resolves the libraries that an object needs, once per object. The
+// result is charged to the inspection budget.
+func (i *inspector) links(object *elfObject) (*elfLinks, error) {
+	if object.links != nil {
+		return object.links, nil
+	}
+	links := &elfLinks{}
+	object.links = links
+	seen := make(map[string]struct{})
+	libraries := make(map[*elfObject]struct{})
+	for _, dependency := range object.needed {
+		if _, ok := seen[dependency]; ok || !plainSONAME(dependency) {
 			continue
 		}
-		for symbol := range object.defined {
-			if _, ok := defined[symbol]; ok {
+		seen[dependency] = struct{}{}
+		if i.baseline.HasSONAME(dependency) {
+			if err := i.spendELF(linkOverhead); err != nil {
+				return links, err
+			}
+			links.baseline = append(links.baseline, dependency)
+		} else if library := i.bundledLibrary(i.libraryDir + "/" + dependency); library != nil {
+			if _, ok := libraries[library]; ok {
 				continue
 			}
-			if err := i.spendELF(len(symbol)); err != nil {
-				i.reject("ELF symbols", name, "%v. Reduce the bundle's symbols", err)
-				return defined
+			if err := i.spendELF(linkOverhead); err != nil {
+				return links, err
 			}
-			defined[symbol] = struct{}{}
+			libraries[library] = struct{}{}
+			links.bundled = append(links.bundled, library)
 		}
 	}
-	return defined
+	return links, nil
+}
+
+// linkOverhead approximates the memory that one resolved library costs.
+const linkOverhead = 16
+
+// bundleSymbols indexes what the bundle's objects define.
+type bundleSymbols struct {
+	// executables are the symbols that the bundle's executables define. A
+	// shared object's loader finds them, so they resolve its unversioned
+	// references.
+	executables map[string]struct{}
+	// definers lists the shared objects that define each symbol.
+	definers map[string][]*elfObject
+}
+
+// bundleSymbols builds the index once per bundle and charges it to the
+// inspection budget.
+func (i *inspector) bundleSymbols() bundleSymbols {
+	symbols := bundleSymbols{executables: make(map[string]struct{}), definers: make(map[string][]*elfObject)}
+	for _, name := range slices.Sorted(maps.Keys(i.objects)) {
+		object := i.objects[name]
+		for symbol := range object.defined {
+			if object.shared {
+				if err := i.spendELF(len(symbol) + linkOverhead); err != nil {
+					i.reject("ELF symbols", name, "%v. Reduce the bundle's symbols", err)
+					return symbols
+				}
+				symbols.definers[symbol] = append(symbols.definers[symbol], object)
+			} else if _, ok := symbols.executables[symbol]; !ok {
+				if err := i.spendELF(len(symbol)); err != nil {
+					i.reject("ELF symbols", name, "%v. Reduce the bundle's symbols", err)
+					return symbols
+				}
+				symbols.executables[symbol] = struct{}{}
+			}
+		}
+	}
+	return symbols
 }
 
 // bundledLibrary returns the shared object that a path resolves to within the

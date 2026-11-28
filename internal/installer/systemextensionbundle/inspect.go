@@ -29,12 +29,17 @@ type Inspection struct {
 // bundle. Readers are keyed by descriptor filename. Plugins are absolute image
 // paths from the author recipe. All ELF files are inspected even without a recipe.
 func Inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts, plugins []string) (Inspection, error) {
+	result, _, err := inspect(bundle, payloads, target, plugins)
+	return result, err
+}
+
+func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts, plugins []string) (Inspection, *inspector, error) {
 	if bundle.ArtifactKind != ABIArtifactKind {
-		return Inspection{}, fmt.Errorf("image inspection requires a %s bundle", ABIArtifactKind)
+		return Inspection{}, nil, fmt.Errorf("image inspection requires a %s bundle", ABIArtifactKind)
 	}
 	baseline, err := glibcabi.Baseline()
 	if err != nil {
-		return Inspection{}, err
+		return Inspection{}, nil, err
 	}
 
 	check := inspector{
@@ -94,7 +99,7 @@ func Inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 	check.closure(plugins)
 	check.accounts()
 	result := check.requirements(bundle)
-	return result, errors.Join(check.failures...)
+	return result, &check, errors.Join(check.failures...)
 }
 
 type inspector struct {
@@ -111,6 +116,8 @@ type inspector struct {
 	sysext         map[string]extensionimage.Entry
 	elfBudget      int64
 	unitAccounts   map[string]*unitAccount
+	// exportLookups counts the baseline export lookups that symbol binding makes.
+	exportLookups int
 }
 
 func (i *inspector) reject(rule, where, message string, args ...any) {
