@@ -88,6 +88,10 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	// configuration merges and the recovery network takes the generation's own
 	// networkd files.
 	const selectionPath = "/var/lib/katl/boot/selection.json"
+	// The fixture's only networkd file is its operator DHCP unit, which
+	// replaces Katl's default 10-lan.network.
+	const fixtureNetworkFile = "80-katl-vmtest-dhcp.network"
+	generationNetworkPath := "/var/lib/katl/generations/" + boot.generation + "/confext/etc/systemd/network/" + fixtureNetworkFile
 	selection := readGuestFile(t, ctx, boot.guest, selectionPath)
 	writeGuestFile(t, ctx, boot.guest, selectionPath, []byte(`{"truncated":`), 0o644)
 	boot.reboot()
@@ -97,8 +101,12 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	if state.Source != recoverynetwork.SourceGeneration || state.GenerationID != boot.generation {
 		t.Fatalf("case A recovery state = %+v, want source %s of generation %s", state, recoverynetwork.SourceGeneration, boot.generation)
 	}
-	if got := boot.guestShell("case-a-recovery-network-file", "cat "+recoveryRuntimeDir+"/10-lan.network"); got != networkdconfig.DefaultContent {
-		t.Fatalf("case A recovery 10-lan.network = %q, want the default fixture content %q", got, networkdconfig.DefaultContent)
+	if !slices.Equal(state.Files, []string{fixtureNetworkFile}) {
+		t.Fatalf("case A recovery files = %q, want only the fixture's %s", state.Files, fixtureNetworkFile)
+	}
+	generationNetworkFile := readGuestFile(t, ctx, boot.guest, generationNetworkPath)
+	if got := boot.guestShell("case-a-recovery-network-file", "cat "+recoveryRuntimeDir+"/"+fixtureNetworkFile); got != generationNetworkFile {
+		t.Fatalf("case A recovery %s = %q, want the generation's copy %q", fixtureNetworkFile, got, generationNetworkFile)
 	}
 	boot.requireManaged("case-a")
 	status := boot.awaitStatus("case-a-status", "failed")
@@ -122,7 +130,7 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 
 	// Case B: a tampered confext fails the digest check, so the recovery
 	// network cannot trust the generation's files and writes Katl's default.
-	tamperedPath := "/var/lib/katl/generations/" + boot.generation + "/confext/etc/systemd/network/10-lan.network"
+	tamperedPath := generationNetworkPath
 	original := readGuestFile(t, ctx, boot.guest, tamperedPath)
 	writeGuestFile(t, ctx, boot.guest, tamperedPath, []byte(original+"# tampered\n"), 0o644)
 	boot.reboot()
