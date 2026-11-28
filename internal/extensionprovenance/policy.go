@@ -2,7 +2,6 @@ package extensionprovenance
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -66,21 +65,38 @@ const githubRepositoryPrefix = "https://github.com/"
 
 var githubRepository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
 
+// Validate checks the provenance mode and each source pattern using the
+// caller's canonical OCI repository validator.
+func (p Policy) Validate(validateRepository func(string) error) error {
+	if p.Provenance != "" && p.Provenance != Report && p.Provenance != Required {
+		return fmt.Errorf("unknown provenance policy %q", p.Provenance)
+	}
+	for i, source := range p.Sources {
+		repository, _ := strings.CutSuffix(strings.ToLower(source.Repository), "/*")
+		if strings.Contains(repository, "*") {
+			return fmt.Errorf("sources[%d].repository has an invalid wildcard", i)
+		}
+		if err := validateOCIName(fmt.Sprintf("sources[%d].repository", i), repository, validateRepository); err != nil {
+			return err
+		}
+		if !validGitHubRepository(githubRepositoryPrefix + source.GitHub) {
+			return fmt.Errorf("sources[%d].github must be OWNER/REPO, got %q", i, source.GitHub)
+		}
+	}
+	return nil
+}
+
 // Digest binds the effective policy, independent of case, source order, or
 // repeated entries. The zero policy means report with no source overrides.
-func (p Policy) Digest() (string, error) {
+func (p Policy) Digest(validateRepository func(string) error) (string, error) {
+	if err := p.Validate(validateRepository); err != nil {
+		return "", err
+	}
 	if p.Provenance == "" {
 		p.Provenance = Report
 	}
-	if p.Provenance != Report && p.Provenance != Required {
-		return "", fmt.Errorf("unknown provenance policy %q", p.Provenance)
-	}
 	sources := make([]Source, 0, len(p.Sources))
 	for _, source := range p.Sources {
-		repository, _ := strings.CutSuffix(source.Repository, "/*")
-		if repository == "" || strings.Contains(repository, "*") || !githubRepository.MatchString(source.GitHub) {
-			return "", fmt.Errorf("invalid provenance source %q for %q", source.GitHub, source.Repository)
-		}
 		sources = append(sources, Source{Repository: strings.ToLower(source.Repository), GitHub: strings.ToLower(source.GitHub)})
 	}
 	slices.SortFunc(sources, func(a, b Source) int {
@@ -91,7 +107,7 @@ func (p Policy) Digest() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("sha256:%x", sha256.Sum256(data)), nil
+	return sha256Digest(data), nil
 }
 
 // AllowedSources returns lower-case certificate repository URIs for a canonical

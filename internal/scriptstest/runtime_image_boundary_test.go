@@ -5,11 +5,81 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/systemdunit"
 )
+
+func TestNodeProgramsExcludeSigstore(t *testing.T) {
+	root := repoRoot(t)
+	paths, err := filepath.Glob(filepath.Join(root, "mkosi.profiles", "*", "mkosi.build"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var programs []string
+	for _, path := range paths {
+		lines, numbers := logicalLines(string(mustReadFile(t, path)))
+		for i, line := range lines {
+			fields := strings.Fields(line)
+			// Image recipes prefix the build command with environment assignments.
+			for len(fields) > 0 && strings.Contains(fields[0], "=") {
+				fields = fields[1:]
+			}
+			if len(fields) < 2 || fields[0] != "go" || fields[1] != "build" {
+				continue
+			}
+			before := len(programs)
+			for _, field := range fields[2:] {
+				if pkg := strings.Trim(field, `"'`); strings.HasPrefix(pkg, "./cmd/") {
+					programs = append(programs, pkg)
+				}
+			}
+			if len(programs) == before {
+				t.Fatalf("%s:%d: go build has no ./cmd/ package", path, numbers[i])
+			}
+		}
+	}
+	slices.Sort(programs)
+	programs = slices.Compact(programs)
+	for _, required := range []string{
+		"./cmd/katl-api-proxy",
+		"./cmd/katl-boot-health",
+		"./cmd/katl-console",
+		"./cmd/katl-endpoint-advertiser",
+		"./cmd/katl-generation-activate",
+		"./cmd/katl-host-config-activate",
+		"./cmd/katl-kubelet-startup",
+		"./cmd/katl-ssh-host-keys",
+		"./cmd/katl-system-disk-generator",
+		"./cmd/katl-vmtest-agent",
+		"./cmd/katlc",
+		"./cmd/katlos-install",
+	} {
+		if !slices.Contains(programs, required) {
+			t.Fatalf("could not find %s in mkosi build recipes", required)
+		}
+	}
+
+	args := append([]string{"list", "-deps", "-buildvcs=false"}, programs...)
+	cmd := exec.CommandContext(t.Context(), "go", args...)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0")
+	output, err := cmd.Output()
+	if err != nil {
+		if failure, ok := err.(*exec.ExitError); ok {
+			t.Fatalf("go list node dependencies: %v\n%s", err, failure.Stderr)
+		}
+		t.Fatal(err)
+	}
+	for _, pkg := range strings.Fields(string(output)) {
+		if strings.HasPrefix(pkg, "github.com/sigstore/") {
+			t.Errorf("node programs depend on %s", pkg)
+		}
+	}
+}
 
 func TestRuntimeSysctlOwnership(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join(repoRoot(t), "mkosi.profiles", "runtime", "mkosi.extra", "usr", "lib", "sysctl.d", "*.conf"))

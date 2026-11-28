@@ -95,7 +95,7 @@ func (s Statement) Validate(validateRepository func(string) error) error {
 	if s.Type != StatementType || s.PredicateType != PredicateType {
 		return errors.New("expected an in-toto v1 statement with Katl's extension build predicate")
 	}
-	if len(s.Subject) != 1 || !validHex(s.Subject[0].Digest.SHA256, sha256.Size) {
+	if len(s.Subject) != 1 || !validSHA256(s.Subject[0].Digest.SHA256) {
 		return errors.New("subject must contain one OCI repository and its SHA-256 manifest digest")
 	}
 	if err := validateOCIName("subject[0].name", s.Subject[0].Name, validateRepository); err != nil {
@@ -127,19 +127,24 @@ func (p Predicate) Validate(validateRepository func(string) error) error {
 		return errors.New("predicate requires an ABI and at least one target")
 	}
 	for i, target := range p.Targets {
-		if strings.TrimSpace(target.ID) == "" || strings.TrimSpace(target.Architecture) == "" || !validDigest(target.FactsDigest) || target.Tiers == nil {
-			return fmt.Errorf("targets[%d] requires an id, architecture, facts digest and tiers", i)
+		if strings.TrimSpace(target.ID) == "" || strings.TrimSpace(target.Architecture) == "" || !validDigest(target.FactsDigest) || len(target.Tiers) == 0 {
+			return fmt.Errorf("targets[%d] requires an id, architecture, facts digest and at least one tier", i)
 		}
 		if i > 0 {
 			previous := p.Targets[i-1]
-			if target.ID < previous.ID || target.ID == previous.ID && target.Architecture < previous.Architecture {
-				return fmt.Errorf("targets[%d] is out of order by id and architecture", i)
+			if target.ID < previous.ID || target.ID == previous.ID && target.Architecture <= previous.Architecture {
+				return fmt.Errorf("targets[%d] must be ordered by unique id and architecture", i)
 			}
 		}
+		tierNames := make(map[string]bool, len(target.Tiers))
 		for j, tier := range target.Tiers {
 			if tier.Name != "static" && tier.Name != "guest" {
 				return fmt.Errorf("targets[%d].tiers[%d] has unknown name %q", i, j, tier.Name)
 			}
+			if tierNames[tier.Name] {
+				return fmt.Errorf("targets[%d].tiers[%d] repeats tier %q", i, j, tier.Name)
+			}
+			tierNames[tier.Name] = true
 			switch tier.Result {
 			case "passed":
 			case "not-run", "failed":
@@ -174,7 +179,15 @@ func fullURI(value string) bool {
 
 func validDigest(value string) bool {
 	digest, ok := strings.CutPrefix(value, "sha256:")
-	return ok && validHex(digest, sha256.Size)
+	return ok && validSHA256(digest)
+}
+
+func validSHA256(value string) bool {
+	return value == strings.ToLower(value) && validHex(value, sha256.Size)
+}
+
+func sha256Digest(data []byte) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(data))
 }
 
 func validHex(value string, size int) bool {

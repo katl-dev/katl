@@ -2,6 +2,7 @@ package extensionprovenance
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,8 +59,17 @@ func decodeValue(decoder *json.Decoder, value reflect.Value) error {
 	if bytes.Equal(raw, []byte("null")) {
 		return errors.New("null is not allowed")
 	}
-	if value.Kind() == reflect.Slice && raw[0] != '"' {
-		return errors.New("expected base64 JSON string")
+	if value.Kind() == reflect.Slice {
+		var encoded string
+		if err := json.Unmarshal(raw, &encoded); err != nil {
+			return errors.New("expected base64 JSON string")
+		}
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
+		if err != nil || base64.StdEncoding.EncodeToString(decoded) != encoded {
+			return errors.New("expected canonical base64")
+		}
+		value.SetBytes(decoded)
+		return nil
 	}
 	return json.Unmarshal(raw, value.Addr().Interface())
 }
