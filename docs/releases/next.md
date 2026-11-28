@@ -32,3 +32,14 @@ pulls it in, so the system reaches `multi-user.target` while the boot waits.
 `systemctl is-system-running` reports `starting` while the boot waits with
 `multi-user.target` active.
 Boot trials still fail and fall back after 90 seconds as before.
+
+## Rename legacy confext images that sort after Katl's configuration layer
+
+Katl now orders a legacy system extension bundle's confext image against its
+generated configuration layer, `zzzz-katl-node`, with systemd's version
+comparison instead of a byte-wise comparison. A legacy bundle whose confext
+image name systemd orders after `zzzz-katl-node`, such as a name beginning
+with a digit like `9tools`, is now refused when the configuration is planned,
+because systemd would merge it above Katl's generated configuration. Rename
+the confext image so it begins with a letter, for example `tools-conf`, and
+republish the bundle, or select a v3 bundle.

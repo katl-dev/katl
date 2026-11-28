@@ -106,7 +106,12 @@ func TestLegacyConfextOrder(t *testing.T) {
 			}
 			_, confexts, err := PlanSystemExtensions("1", root, nil, []manifest.SystemExtension{desired}, materials)
 			if tc.refuse {
-				if err == nil || !strings.Contains(err.Error(), "must sort before") {
+				if err == nil {
+					t.Fatal("accepted legacy confext ordered above the generated layer")
+				}
+				msg := err.Error()
+				if !strings.Contains(msg, `"registry.example/tools"`) || !strings.Contains(msg, `"9tools"`) ||
+					!strings.Contains(msg, "rename the confext image") || !strings.Contains(msg, "republish the bundle") {
 					t.Fatalf("expected order rejection for legacy confext, got %v", err)
 				}
 			} else if err != nil || len(confexts) != 1 || !strings.HasSuffix(confexts[0].ActivationPath, "/"+tc.name) {
