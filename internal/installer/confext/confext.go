@@ -11,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/installer/hostpaths"
 	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
@@ -283,43 +284,16 @@ func normalizeNativeEtcPath(path string) (string, error) {
 	if normalized == "/etc" || !strings.HasPrefix(normalized, "/etc/") {
 		return "", fmt.Errorf("native /etc file path %q must be under /etc", path)
 	}
-	if normalized == "/etc/kubernetes" || strings.HasPrefix(normalized, "/etc/kubernetes/") {
+	owner, _ := hostpaths.Protected(normalized)
+	switch owner {
+	case hostpaths.Kubeadm:
 		return "", fmt.Errorf("native /etc file path %q cannot own kubeadm-managed /etc/kubernetes state", path)
-	}
-	if normalized == "/etc/extension-release.d" || strings.HasPrefix(normalized, "/etc/extension-release.d/") {
+	case hostpaths.ReleaseRecord:
 		return "", fmt.Errorf("native /etc file path %q cannot own generated confext extension-release metadata", path)
-	}
-	if isHostPolicyPath(normalized) {
+	case hostpaths.HostPolicy:
 		return "", fmt.Errorf("native /etc file path %q cannot own Katl-managed host account, authentication, or sshd policy", path)
 	}
-
 	return normalized, nil
-}
-
-func isHostPolicyPath(path string) bool {
-	switch path {
-	case "/etc/passwd",
-		"/etc/shadow",
-		"/etc/group",
-		"/etc/gshadow",
-		"/etc/sudoers",
-		"/etc/subuid",
-		"/etc/subgid",
-		"/etc/ssh/sshd_config":
-		return true
-	}
-	for _, prefix := range []string{
-		"/etc/sudoers.d",
-		"/etc/pam.d",
-		"/etc/security",
-		"/etc/sysusers.d",
-		"/etc/ssh/sshd_config.d",
-	} {
-		if path == prefix || strings.HasPrefix(path, prefix+"/") {
-			return true
-		}
-	}
-	return false
 }
 
 func validateNativeEtcMode(path string, mode fs.FileMode) error {

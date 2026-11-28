@@ -9,10 +9,12 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/systemdunit"
 )
 
 func ValidateSystemExtensionMaterials(root generation.RootSelection, release *extensionrelease.Manifest, desired []manifest.SystemExtension, materials []SystemExtensionPayload) error {
@@ -78,8 +80,11 @@ func ValidateSystemExtensionMaterials(root generation.RootSelection, release *ex
 			}
 			activationNames[key] = extension.Repository()
 			if payload.Role == "systemd-confext" {
-				imageName := strings.TrimSuffix(payload.Name, ".raw")
-				if imageName >= generation.GeneratedConfextName {
+				imageName, err := extensionrecord.ImageName(payload.Name)
+				if err != nil {
+					return fmt.Errorf("system extension %q: %w", extension.Repository(), err)
+				}
+				if systemdunit.CompareVersions(imageName, generation.GeneratedConfextName) >= 0 {
 					return fmt.Errorf("system extension %q confext image name %q must sort before Katl's generated configuration layer %q", extension.Repository(), imageName, generation.GeneratedConfextName)
 				}
 			}

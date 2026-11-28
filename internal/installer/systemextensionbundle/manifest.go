@@ -221,9 +221,16 @@ var extensionID = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 // ValidateID checks the syntax and reserved affixes of an external extension ID.
 func ValidateID(id string) error {
-	if !extensionID.MatchString(id) || strings.HasPrefix(id, "katl") ||
-		strings.HasPrefix(id, "zzzz") || strings.HasSuffix(id, "-conf") {
-		return fmt.Errorf("invalid extension id %q", id)
+	if !extensionID.MatchString(id) {
+		return fmt.Errorf("invalid extension id %q: use lowercase letters, digits and hyphens, starting with a letter", id)
+	}
+	for _, prefix := range []string{"katl", "zzzz"} {
+		if strings.HasPrefix(id, prefix) {
+			return fmt.Errorf("invalid extension id %q: reserved prefix %q", id, prefix)
+		}
+	}
+	if strings.HasSuffix(id, "-conf") {
+		return fmt.Errorf("invalid extension id %q: reserved suffix %q", id, "-conf")
 	}
 	return nil
 }

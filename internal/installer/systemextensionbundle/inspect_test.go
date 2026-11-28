@@ -1,0 +1,278 @@
+package systemextensionbundle
+
+import (
+	"archive/tar"
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/pathinventory"
+	"github.com/katl-dev/katl/internal/systemdunit"
+	"github.com/katl-dev/katl/internal/targetfacts"
+	"github.com/katl-dev/katl/internal/workstationtest"
+)
+
+const (
+	inspectSysextRelease  = "ID=katlos\nSYSEXT_LEVEL=katl-runtime-1\nSYSEXT_SCOPE=system\nARCHITECTURE=x86-64\nKATL_EXTENSION_ABI=katl-extension-1\n"
+	inspectConfextRelease = "ID=katlos\nCONFEXT_LEVEL=1\nCONFEXT_SCOPE=system\nARCHITECTURE=x86-64\nKATL_EXTENSION_ABI=katl-extension-1\n"
+	inspectSysextPath     = "/usr/lib/extension-release.d/extension-release.demo"
+	inspectConfextPath    = "/etc/extension-release.d/extension-release.demo-conf"
+)
+
+func TestConfextOrderMatchesSystemd(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("systemd comparator is available on Linux")
+	}
+	analyze := workstationtest.Tool(t, "systemd-analyze")
+	generated := generation.GeneratedConfextName
+	for _, id := range []string{"a", "a9", "a--", "bird2", "gvisor", "net10", "z", "zzz", "zzz-9", "zzz9", "zzzy9"} {
+		if err := ValidateID(id); err != nil {
+			t.Fatalf("invalid corpus ID %q: %v", id, err)
+		}
+		name := id + "-conf"
+		if out, err := exec.CommandContext(t.Context(), analyze, "compare-versions", name, "lt", generated).CombinedOutput(); err != nil {
+			t.Fatalf("systemd order for %q: %v %s", name, err, out)
+		}
+		if systemdunit.CompareVersions(name, generated) >= 0 {
+			t.Errorf("%q must sort before %q", name, generated)
+		}
+	}
+	for _, pair := range []struct {
+		name, operator string
+	}{
+		{"zzzz-a", "lt"},
+		{"9tools", "gt"},
+		{"zzzz_katl_node", "gt"},
+	} {
+		if out, err := exec.CommandContext(t.Context(), analyze, "compare-versions", pair.name, pair.operator, generated).CombinedOutput(); err != nil {
+			t.Fatalf("systemd order for %q: %v %s", pair.name, err, out)
+		}
+		got := systemdunit.CompareVersions(pair.name, generated)
+		if (got < 0) != (pair.operator == "lt") || got == 0 {
+			t.Errorf("comparison disagrees with systemd for %q: %d", pair.name, got)
+		}
+	}
+}
+
+func TestInspectClassesAndClaims(t *testing.T) {
+	sysext := inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: "/usr/bin/demo", content: "#!/unavailable/must-never-run\n"},
+		{name: "/usr/lib/demo/defaults/current", link: "../value"},
+		{name: "/usr/lib/demo/value", content: "value"},
+		{name: "/usr/share/licenses/demo/COPYING", content: "license"},
+		{name: "/opt/demo/assets/logo", content: "logo"},
+		{name: "/usr/libexec/cni/demo", content: "plugin"},
+		{name: "/usr/lib/systemd/system/demo.service", content: "[Service]\nUser=demo\nStateDirectory=demo\n"},
+		{name: "/usr/lib/systemd/system/demo.service.d/10-cache.conf", content: "[Service]\nDynamicUser=yes\nCacheDirectory=demo-cache\nSupplementaryGroups=netdev\n"},
+	})
+	confext := inspectionImage(t, []tarEntry{
+		{name: inspectConfextPath, content: inspectConfextRelease},
+		{name: "/etc/demo/config", content: "settings"},
+		{name: "/etc/containerd/conf.d/50-demo.toml", content: "version=3\n[runtimes.runsc]\nruntime_type='io.containerd.runsc.v1'\n"},
+	})
+	bundle, readers := inspectionBundle(sysext, confext, "cni.plugin", "containerd.runtime", "core", "systemd.units")
+	config := Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3"]`)}
+	bundle.Requires = append(bundle.Requires, config)
+	bundle.Claims = []Claim{{Kind: "cache-directory", Name: "demo-cache"}, {Kind: "containerd.runtime", Name: "runsc"}, {Kind: "state-directory", Name: "demo"}}
+
+	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3}, BaseGroups: []string{"netdev"}}
+	result, err := Inspect(bundle, readers, facts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(result.Requires, bundle.Requires) || !slices.Equal(result.Claims, bundle.Claims) {
+		t.Errorf("unexpected inspection: %+v", result)
+	}
+
+	bundle.Requires = []Requirement{bundle.Requires[0], {Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3","4"]`)}}
+	bundle.Claims = nil
+	_, err = Inspect(bundle, readers, facts, nil)
+	expectInspection(t, err, "manifest understates requirements", "manifest understates claims", "provided \"core\"", "provided \"systemd.units\"", "provided \"cni.plugin\"", "provided \"containerd.runtime\"", "containerd.config exact 3", "state-directory/demo")
+}
+
+func TestInspectHostileLayout(t *testing.T) {
+	sysext := inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: strings.ReplaceAll(inspectSysextRelease, "ID=katlos", "ID=_any")},
+		{name: "/etc/demo/wrong-image", content: "wrong"},
+		{name: "/usr/bin/nested/exec", content: "wrong"},
+		{name: "/usr/lib/systemd/system/kubelet.service", content: "wrong"},
+		{name: "/usr/lib/systemd/system/demo.service", content: "[Service]\nUser=unknown\nSupplementaryGroups=unknown\nConfigurationDirectory=demo\nStateDirectory=kubelet\n"},
+		{name: "/usr/lib/systemd/system/other.service.d/10.conf", content: "wrong"},
+		{name: "/usr/lib/modules/fake.ko", content: "wrong"},
+		{name: "/usr/lib/extension-release.d/extension-release.other", content: "wrong"},
+		{name: "/usr/lib/demo/whiteout", kind: tar.TypeChar},
+		{name: "/usr/lib/demo/fifo", kind: tar.TypeFifo},
+		{name: "/usr/lib/demo/special", mode: 0o6755, content: "wrong"},
+		{name: "/usr/lib/demo/opaque", content: "wrong", xattrs: map[string]string{"trusted.overlay.opaque": "y", "user.overlay.origin": "other"}},
+		{name: "/usr/lib/demo/abs", link: "/usr/lib/demo/special"},
+		{name: "/usr/lib/demo/escape", link: "x/.."},
+		{name: "/usr/lib/demo/x", link: "."},
+		{name: "/usr/lib/demo/loop", link: "loop"},
+	})
+	cases := []tarEntry{
+		{name: inspectConfextPath, content: strings.ReplaceAll(inspectConfextRelease, "CONFEXT_LEVEL=1", "CONFEXT_LEVEL=2")},
+		{name: "/usr/share/demo/wrong-image", content: "wrong"},
+		{name: "/etc/extension-release.d/extension-release.other-conf", content: "wrong"},
+	}
+	for _, name := range []string{
+		"/etc/katl/node.json", "/etc/kubernetes/kubelet", "/etc/pam.d/demo", "/etc/security/demo",
+		"/etc/ssh/authorized_keys/demo", "/etc/ssh/sshd_config.d/demo", "/etc/sudoers.d/demo", "/etc/sysusers.d/demo",
+		"/etc/fstab", "/etc/group", "/etc/gshadow", "/etc/hostname", "/etc/passwd", "/etc/shadow",
+		"/etc/ssh/sshd_config", "/etc/subgid", "/etc/subuid", "/etc/sudoers", "/etc/systemd/system/kubelet.service",
+	} {
+		cases = append(cases, tarEntry{name: name, content: "wrong"})
+	}
+	confext := inspectionImage(t, cases)
+	bundle, readers := inspectionBundle(sysext, confext, "core")
+	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), BasePaths: pathinventory.Inventory{
+		"etc/demo": {Type: "directory"}, "usr/lib/demo": {Type: "symlink"},
+		"usr/share/demo": {Type: "directory"}, "opt/demo": {Type: "directory"},
+	}}
+	_, err := Inspect(bundle, readers, facts, nil)
+	expectInspection(t, err,
+		`extension id at "/etc/demo"`, `extension id at "/usr/lib/demo"`, `extension id at "/usr/share/demo"`, `extension id at "/opt/demo"`,
+		`ID must be "katlos"`, `CONFEXT_LEVEL must be "1"`, "image class at \"/etc/demo/wrong-image\"",
+		"image class at \"/usr/share/demo/wrong-image\"", "closed layout at \"/usr/bin/nested/exec\"",
+		"systemd.units layout at \"/usr/lib/systemd/system/kubelet.service\"", "10.conf",
+		"protected sysext path at \"/usr/lib/modules/fake.ko\"", "extension-release.other",
+		"whiteout", "fifo", "setuid and setgid", "trusted.overlay.opaque", "user.overlay.origin", "/abs", "/escape", "/loop",
+		"User=unknown", "SupplementaryGroups=unknown", "immutable /etc", "state-directory/kubelet is reserved")
+	for _, entry := range cases[2:] {
+		expectInspection(t, err, `protected /etc path at "`+entry.name+`"`)
+	}
+}
+
+func TestInspectReservedIntegrationNames(t *testing.T) {
+	for _, id := range []string{"9tools", "katl-demo", "zzzz-a", "demo-conf"} {
+		if err := ValidateID(id); err == nil {
+			t.Errorf("accepted invalid id %q", id)
+		}
+	}
+	confext := inspectionImage(t, []tarEntry{
+		{name: inspectConfextPath, content: inspectConfextRelease},
+		{name: "/etc/containerd/conf.d/50-containerd.toml", content: "version=3\n[runtimes.crun]\n"},
+		{name: "/etc/containerd/hidden.conf", content: "wrong"},
+	})
+	bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), confext, "core")
+	bundle.Name = "containerd"
+	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 4}}
+	_, err := Inspect(bundle, readers, facts, nil)
+	expectInspection(t, err, "reserved integration name", "containerd.runtime", "reserved claim", "configuration version", "hidden.conf")
+
+	bundle, readers = inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), nil, "core")
+	bundle.Name = "firmware"
+	_, err = Inspect(bundle, readers, facts, nil)
+	expectInspection(t, err, `"firmware" is a reserved integration name`)
+}
+
+func TestInspectDeferredPathClass(t *testing.T) {
+	bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: "/usr/lib/firmware/demo/blob", content: "firmware"},
+	}), nil, "core")
+	result, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	expectInspection(t, err, "manifest understates requirements", "firmware")
+	if err := Evaluate(result.Requires, Facts{ABIVersions: []string{extensionABI}, PathClasses: []string{"core"}}); err == nil || !strings.Contains(err.Error(), "firmware") {
+		t.Fatalf("target admitted a deferred path class: %v", err)
+	}
+}
+
+type tarEntry struct {
+	name, content, link string
+	kind                byte
+	mode                int64
+	xattrs              map[string]string
+}
+
+func inspectionImage(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	var input bytes.Buffer
+	writer := tar.NewWriter(&input)
+	dirs := make(map[string]bool)
+	var writeDir func(string)
+	writeDir = func(name string) {
+		if name == "/" || dirs[name] {
+			return
+		}
+		writeDir(path.Dir(name))
+		dirs[name] = true
+		if err := writer.WriteHeader(&tar.Header{Name: strings.TrimPrefix(name, "/"), Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, entry := range entries {
+		writeDir(path.Dir(entry.name))
+		kind, mode := entry.kind, entry.mode
+		if mode == 0 {
+			mode = 0o644
+		}
+		if entry.link != "" {
+			kind = tar.TypeSymlink
+		}
+		header := &tar.Header{Name: strings.TrimPrefix(entry.name, "/"), Typeflag: kind, Mode: mode, Size: int64(len(entry.content)), Linkname: entry.link, PAXRecords: map[string]string{}}
+		for key, value := range entry.xattrs {
+			header.PAXRecords["SCHILY.xattr."+key] = value
+		}
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(writer, entry.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(t.TempDir(), "inspection.raw")
+	cmd := exec.CommandContext(t.Context(), workstationtest.Tool(t, "mkfs.erofs"), "--quiet", "-b4096", "-T0", "--all-time", "-Uclear", "--all-root", "--tar=f", image)
+	cmd.Stdin = &input
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build image fixture: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func inspectionBundle(sysext, confext []byte, classes ...string) (Bundle, map[string]io.ReaderAt) {
+	bundle := Bundle{
+		ArtifactKind: ABIArtifactKind, Name: "demo", Architecture: "x86_64",
+		SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+		Requires:                   []Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}},
+		Payloads:                   []Descriptor{{Role: SysextRole, FileName: "demo.raw", SizeBytes: int64(len(sysext))}},
+	}
+	readers := map[string]io.ReaderAt{"demo.raw": bytes.NewReader(sysext)}
+	if confext != nil {
+		bundle.Payloads = append(bundle.Payloads, Descriptor{Role: ConfextRole, FileName: "demo-conf.raw", SizeBytes: int64(len(confext))})
+		readers["demo-conf.raw"] = bytes.NewReader(confext)
+	}
+	for _, class := range classes {
+		bundle.Requires = append(bundle.Requires, Requirement{Kind: "path-class", Comparison: "provided", Operand: json.RawMessage(`"` + class + `"`)})
+	}
+	return bundle, readers
+}
+
+func expectInspection(t *testing.T, err error, parts ...string) {
+	t.Helper()
+	if err == nil {
+		t.Fatal("inspection unexpectedly succeeded")
+	}
+	for _, part := range parts {
+		if !strings.Contains(err.Error(), part) {
+			t.Errorf("inspection did not report %q:\n%v", part, err)
+		}
+	}
+}

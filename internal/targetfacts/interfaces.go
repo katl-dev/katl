@@ -89,15 +89,27 @@ func ContainerdConfigVersion(root fs.FS) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	_, version, err := DecodeContainerdConfig(data)
+	if err != nil {
+		return 0, fmt.Errorf("target facts: parse %s: %w", containerdConfigPath, err)
+	}
+	return version, nil
+}
+
+// DecodeContainerdConfig reads a TOML document with an explicit configuration version.
+func DecodeContainerdConfig(data []byte) (map[string]any, int, error) {
 	var config map[string]any
 	if err := toml.Unmarshal(data, &config); err != nil {
-		return 0, fmt.Errorf("target facts: parse %s: %w", containerdConfigPath, err)
+		return nil, 0, err
 	}
 	version, ok := config["version"].(int64)
 	if !ok || int64(int(version)) != version {
-		return 0, fmt.Errorf("target facts: %s requires a top-level integer version", containerdConfigPath)
+		return nil, 0, fmt.Errorf("requires a top-level integer version")
 	}
-	return int(version), nil
+	if version <= 0 {
+		return nil, 0, fmt.Errorf("top-level integer version must be positive")
+	}
+	return config, int(version), nil
 }
 
 func measureShims(root *os.Root) ([]int, error) {

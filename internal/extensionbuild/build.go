@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/sourcefetch"
@@ -215,7 +216,7 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 			return "", err
 		}
 		imagePath := filepath.Join(work, image.file)
-		if err := MakeImage(ctx, mkfs, imagePath, &entries); err != nil {
+		if err := extensionimage.MakeImage(ctx, mkfs, imagePath, &entries); err != nil {
 			return "", err
 		}
 		request.Payloads = append(request.Payloads, systemextensionbundle.Input{

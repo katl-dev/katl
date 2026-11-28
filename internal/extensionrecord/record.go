@@ -2,6 +2,7 @@
 package extensionrecord
 
 import (
+	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -14,18 +15,20 @@ type Class string
 const (
 	Sysext  Class = "sysext"
 	Confext Class = "confext"
+
+	ConfextReleaseDirectory = "etc/extension-release.d"
 )
 
 func Path(class Class, image string) (string, error) {
 	if !safeName(image) {
 		return "", fmt.Errorf("extension image name %q must be a safe basename", image)
 	}
-	const directory = "extension-release.d/extension-release."
+	const filePrefix = "/extension-release."
 	switch class {
 	case Sysext:
-		return "usr/lib/" + directory + image, nil
+		return "usr/lib/extension-release.d" + filePrefix + image, nil
 	case Confext:
-		return "etc/" + directory + image, nil
+		return ConfextReleaseDirectory + filePrefix + image, nil
 	default:
 		return "", fmt.Errorf("unknown extension image class %q", class)
 	}
@@ -90,6 +93,47 @@ func Parse(data []byte) (Record, error) {
 		values[field] = value
 	}
 	return values, nil
+}
+
+// CheckV3 compares a record with the fields required by ADR-020, Images and
+// release records. Single-line assignments keep systemd and inspection on
+// the same input even when a malformed record attempts line continuation.
+func CheckV3(data []byte, want Record) error {
+	var failures []error
+	seen := make(map[Field]bool, len(want))
+	if strings.ContainsRune(string(data), 0) {
+		failures = append(failures, fmt.Errorf("NUL in release record"))
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.Trim(line, " \t\r")
+		if strings.HasSuffix(line, "\\") {
+			failures = append(failures, fmt.Errorf("line continuation is forbidden"))
+		}
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		field := Field(key)
+		expected, known := want[field]
+		if !ok || !known {
+			failures = append(failures, fmt.Errorf("unexpected release assignment %q", key))
+			continue
+		}
+		if seen[field] {
+			failures = append(failures, fmt.Errorf("duplicate assignment %s", field))
+		}
+		seen[field] = true
+		value, err := releaseValue(strings.Trim(value, " \t\r"))
+		if err != nil || value != expected {
+			failures = append(failures, fmt.Errorf("%s must be %q", field, expected))
+		}
+	}
+	for _, field := range fields {
+		if value, expected := want[field]; expected && !seen[field] {
+			failures = append(failures, fmt.Errorf("missing %s=%s", field, value))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func (r Record) Render() ([]byte, error) {

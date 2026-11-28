@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"slices"
 	"strings"
 
@@ -41,7 +42,8 @@ type Policy struct {
 	LegacyAcceptanceRule        string   `json:"legacyAcceptanceRule"`
 }
 
-func releasePolicy() Policy {
+// ExtensionPolicy returns the ABI reserved names and the current release policy.
+func ExtensionPolicy() Policy {
 	return Policy{
 		// ADR-020 reserves the first component of provided and deferred integration paths.
 		ReservedExtensionIDs: []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
@@ -51,6 +53,18 @@ func releasePolicy() Policy {
 		// ADR-020 assigns no transition rule before the first ABI-advertising release.
 		LegacyAcceptanceRule: "none",
 	}
+}
+
+// ExtensionIDConflicts finds the base paths reserved by ADR-020, Extension ids.
+func (f Facts) ExtensionIDConflicts(id string) []string {
+	var conflicts []string
+	for _, dir := range []string{"etc", "usr/lib", "usr/share", "opt"} {
+		name := path.Join(dir, id)
+		if _, exists := f.BasePaths[name]; exists {
+			conflicts = append(conflicts, "/"+name)
+		}
+	}
+	return conflicts
 }
 
 type Interfaces struct {
@@ -150,7 +164,7 @@ func Measure(root string, excluded ...string) (Facts, error) {
 		BaseGroups:    groups,
 		Kernel:        kernel,
 		BasePaths:     paths,
-		Policy:        releasePolicy(),
+		Policy:        ExtensionPolicy(),
 	}, nil
 }
 

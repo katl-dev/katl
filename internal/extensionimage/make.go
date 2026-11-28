@@ -1,4 +1,4 @@
-package extensionbuild
+package extensionimage
 
 import (
 	"context"
