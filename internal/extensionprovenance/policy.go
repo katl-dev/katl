@@ -1,0 +1,145 @@
+package extensionprovenance
+
+import (
+	"cmp"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+type Class string
+
+const (
+	OutOfScope    Class = "out-of-scope"
+	Indeterminate Class = "indeterminate"
+	Failed        Class = "failed"
+	Valid         Class = "valid"
+)
+
+type Verdict string
+
+const (
+	Verified    Verdict = "verified"
+	Invalid     Verdict = "invalid"
+	Unavailable Verdict = "unavailable"
+	Unsigned    Verdict = "unsigned"
+	Inherited   Verdict = "inherited"
+)
+
+// Decide applies the same precedence under either policy, including when
+// referrer discovery yielded only a partial list.
+func Decide(classes []Class, listed bool) Verdict {
+	switch {
+	case slices.Contains(classes, Valid):
+		return Verified
+	case slices.Contains(classes, Failed):
+		return Invalid
+	case !listed || slices.Contains(classes, Indeterminate):
+		return Unavailable
+	default:
+		return Unsigned
+	}
+}
+
+type Provenance string
+
+const (
+	Report   Provenance = "report"
+	Required Provenance = "required"
+)
+
+type Policy struct {
+	Provenance Provenance `json:"provenance" yaml:"provenance"`
+	Sources    []Source   `json:"sources" yaml:"sources"`
+}
+
+// Source maps an exact OCI repository or a subtree ending in /* to OWNER/REPO.
+type Source struct {
+	Repository string `json:"repository" yaml:"repository"`
+	GitHub     string `json:"github" yaml:"github"`
+}
+
+const githubRepositoryPrefix = "https://github.com/"
+
+var githubRepository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
+
+// Digest binds the effective policy, independent of case, source order, or
+// repeated entries. The zero policy means report with no source overrides.
+func (p Policy) Digest() (string, error) {
+	if p.Provenance == "" {
+		p.Provenance = Report
+	}
+	if p.Provenance != Report && p.Provenance != Required {
+		return "", fmt.Errorf("unknown provenance policy %q", p.Provenance)
+	}
+	sources := make([]Source, 0, len(p.Sources))
+	for _, source := range p.Sources {
+		repository, _ := strings.CutSuffix(source.Repository, "/*")
+		if repository == "" || strings.Contains(repository, "*") || !githubRepository.MatchString(source.GitHub) {
+			return "", fmt.Errorf("invalid provenance source %q for %q", source.GitHub, source.Repository)
+		}
+		sources = append(sources, Source{Repository: strings.ToLower(source.Repository), GitHub: strings.ToLower(source.GitHub)})
+	}
+	slices.SortFunc(sources, func(a, b Source) int {
+		return cmp.Or(strings.Compare(a.Repository, b.Repository), strings.Compare(a.GitHub, b.GitHub))
+	})
+	p.Sources = slices.Compact(sources)
+	data, err := json.Marshal(p)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(data)), nil
+}
+
+// AllowedSources returns lower-case certificate repository URIs for a canonical
+// OCI repository name. The caller owns OCI reference parsing.
+func (p Policy) AllowedSources(repository string) []string {
+	repository = strings.ToLower(repository)
+	var allowed []string
+	for _, source := range p.Sources {
+		pattern := strings.ToLower(source.Repository)
+		prefix, subtree := strings.CutSuffix(pattern, "/*")
+		if repository == pattern || subtree && strings.HasPrefix(repository, prefix+"/") {
+			allowed = append(allowed, githubRepositoryPrefix+strings.ToLower(source.GitHub))
+		}
+	}
+	if len(allowed) != 0 {
+		slices.Sort(allowed)
+		return slices.Compact(allowed)
+	}
+	if path, ok := strings.CutPrefix(repository, "ghcr.io/"); ok {
+		parts := strings.SplitN(path, "/", 3)
+		if len(parts) >= 2 {
+			source := parts[0] + "/" + parts[1]
+			if githubRepository.MatchString(source) {
+				return []string{githubRepositoryPrefix + source}
+			}
+		}
+	}
+	return nil
+}
+
+// SourceDecision is the result of the source-binding step, after the preceding
+// attestation checks pass. Hint gives the policy entry that enables binding.
+type SourceDecision struct {
+	Class Class
+	Hint  *Source
+}
+
+func (p Policy) BindSource(repository, sourceRepository string) SourceDecision {
+	sourceRepository = strings.ToLower(sourceRepository)
+	allowed := p.AllowedSources(repository)
+	if slices.Contains(allowed, sourceRepository) {
+		return SourceDecision{Class: Valid}
+	}
+	if len(allowed) == 0 {
+		github, ok := strings.CutPrefix(sourceRepository, githubRepositoryPrefix)
+		if ok && githubRepository.MatchString(github) {
+			return SourceDecision{Class: OutOfScope, Hint: &Source{Repository: strings.ToLower(repository), GitHub: github}}
+		}
+	}
+	return SourceDecision{Class: Failed}
+}
