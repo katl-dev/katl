@@ -1,7 +1,9 @@
 # Generic BIRD Extension Contract
 
 Status: accepted app-specific contract for the generic BIRD node extension.
-Concrete packaging, renderer, operation, and VM proof remain follow-up work.
+Concrete packaging, renderer, and operation remain follow-up work.
+Routing VM proof using a published BIRD bundle is planned and not implemented.
+[#1168](https://github.com/katl-dev/katl/issues/1168) tracks that proof.
 
 This contract applies only to a Katl-supported BIRD capability. It is not
 required for an opaque user-owned BIRD sysext and native configuration selected

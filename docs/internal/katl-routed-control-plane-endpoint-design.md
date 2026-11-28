@@ -837,7 +837,11 @@ withdrawal.
 - sysext payload contains only declared runtime files and provenance;
 - workers do not receive endpoint-advertiser artifacts.
 
-### VM tests
+### Planned VM tests
+
+These scenarios are planned and not implemented.
+[#1168](https://github.com/katl-dev/katl/issues/1168) tracks the automated
+routing proof using a published BIRD bundle.
 
 Use three Katl control-plane VMs, at least one worker, a fabric-router VM and an
 external client namespace or VM.

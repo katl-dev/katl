@@ -502,9 +502,12 @@ depend on host-specific paths or local network state.
 Generated systemd/networkd artifacts should be verified with
 `systemd-analyze verify` or `networkd` syntax validation where practical.
 
-VM tests must prove pre-Cilium API reachability, local BIRD export, route
-withdrawal, and diagnostics with explicit skips when libvirt VM, network,
-storage, or routing prerequisites are missing.
+Routing VM tests are planned and not implemented.
+[#1168](https://github.com/katl-dev/katl/issues/1168) tracks the automated
+routing proof using a published BIRD bundle. The planned tests must prove
+pre-Cilium API reachability, local BIRD export, route withdrawal, and
+diagnostics, with explicit skips when libvirt VM, network, storage, or routing
+prerequisites are missing.
 
 ## Implementation Follow-Up
 
