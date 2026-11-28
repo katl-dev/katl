@@ -55,13 +55,17 @@ func Arm(parent context.Context, kind Kind, subject string) (context.Context, co
 // Period returns how long an instance of the kind runs before it expires, as
 // OnActiveSec= in the kind's shipped timer sets it.
 func Period(kind Kind) (time.Duration, error) {
-	timer := fmt.Sprintf("katl-deadline-%s@.timer", kind)
+	return timerSpan(fmt.Sprintf("katl-deadline-%s@.timer", kind), "OnActiveSec")
+}
+
+// timerSpan returns the time span the shipped timer sets for a schedule key.
+func timerSpan(timer, key string) (time.Duration, error) {
 	unit, err := systemdunit.RuntimeUnits.ReadFile("units/" + timer)
 	if err != nil {
 		return 0, fmt.Errorf("read %s: %w", timer, err)
 	}
 	for line := range strings.Lines(string(unit)) {
-		value, ok := strings.CutPrefix(strings.TrimSpace(line), "OnActiveSec=")
+		value, ok := strings.CutPrefix(strings.TrimSpace(line), key+"=")
 		if !ok {
 			continue
 		}
@@ -70,11 +74,11 @@ func Period(kind Kind) (time.Duration, error) {
 		span := strings.ReplaceAll(strings.ReplaceAll(value, " ", ""), "min", "m")
 		period, err := time.ParseDuration(span)
 		if err != nil {
-			return 0, fmt.Errorf("%s: OnActiveSec=%s: %w", timer, value, err)
+			return 0, fmt.Errorf("%s: %s=%s: %w", timer, key, value, err)
 		}
 		return period, nil
 	}
-	return 0, fmt.Errorf("%s sets no OnActiveSec=", timer)
+	return 0, fmt.Errorf("%s sets no %s=", timer, key)
 }
 
 func (s scheduler) start(parent context.Context, kind Kind, subject string) (context.Context, context.CancelFunc, string, error) {

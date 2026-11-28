@@ -52,7 +52,6 @@ type StateAssets struct {
 	BootHealthService    string
 	BootRecoveryService  string
 	BootDeadmanService   string
-	BootDeadmanTimer     string
 	ContainerdDropIn     string
 	KubeletDropIn        string
 	StateCheckService    string
@@ -99,7 +98,6 @@ func RenderState(request StateRequest) (StateAssets, error) {
 		BootHealthService:    renderBootHealthService(),
 		BootRecoveryService:  renderBootRecoveryService(),
 		BootDeadmanService:   renderBootDeadmanService(),
-		BootDeadmanTimer:     renderBootDeadmanTimer(),
 		ContainerdDropIn:     renderContainerdDropIn(),
 		KubeletDropIn:        renderKubeletDropIn(),
 		StateCheckService:    renderStateCheckService(),
@@ -484,21 +482,6 @@ func renderBootDeadmanService() string {
 	}, "\n")
 }
 
-func renderBootDeadmanTimer() string {
-	return strings.Join([]string{
-		"[Unit]",
-		"Description=Katl boot health deadline",
-		"Documentation=man:systemd.timer(5)",
-		"# Activation starts the timer only for a boot trial. OnBootSec= counts",
-		"# from boot, so a timer started late still expires on time.",
-		"",
-		"[Timer]",
-		"OnBootSec=10min",
-		"Unit=katl-boot-deadman.service",
-		"",
-	}, "\n")
-}
-
 func renderContainerdDropIn() string {
 	return strings.Join([]string{
 		"[Unit]",
@@ -659,9 +642,6 @@ func WriteState(root string, request StateRequest) (StateAssets, error) {
 		return StateAssets{}, err
 	}
 	if err := writeFile(root, "etc/systemd/system/katl-boot-deadman.service", assets.BootDeadmanService, 0o644); err != nil {
-		return StateAssets{}, err
-	}
-	if err := writeFile(root, "etc/systemd/system/katl-boot-deadman.timer", assets.BootDeadmanTimer, 0o644); err != nil {
 		return StateAssets{}, err
 	}
 	if err := writeSymlink(root, "etc/systemd/system/multi-user.target.wants/katl-boot-complete.target", "../katl-boot-complete.target"); err != nil {

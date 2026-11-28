@@ -103,7 +103,7 @@ func TestArmStartsShippedTimer(t *testing.T) {
 	}
 }
 
-// Each kind's period is its shipped timer's, including spans in minutes.
+// The production periods are the shipped timers', including spans in minutes.
 func TestPeriod(t *testing.T) {
 	for kind, want := range map[Kind]time.Duration{
 		ManagementLink:      90 * time.Second,
@@ -117,6 +117,9 @@ func TestPeriod(t *testing.T) {
 	}
 	if _, err := Period("unshipped"); err == nil {
 		t.Error("Period of a kind without a timer succeeded")
+	}
+	if got, err := timerSpan(BootTrialTimer, "OnBootSec"); err != nil || got != 10*time.Minute {
+		t.Errorf("%s OnBootSec = %v, %v, want 10m", BootTrialTimer, got, err)
 	}
 }
 
