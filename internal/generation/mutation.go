@@ -13,7 +13,7 @@ const RecoveryGuidance = "Repair the cause, then run 'katlctl node reboot <node>
 // ValidateMutationBase checks durable boot state as well as the active base.
 // Callers must exclude other mutations until they publish their candidate.
 func (m *BootMover) ValidateMutationBase(expected string) error {
-	return m.readWithAuthority(func(selection BootSelectionRecord, authority *bootMoveIntent) error {
+	return m.readWithAuthority(func(selection BootSelectionRecord, _ string, authority *bootMoveIntent) error {
 		if authority != nil {
 			return m.pendingTrialError(authority, "the configuration apply or upgrade")
 		}

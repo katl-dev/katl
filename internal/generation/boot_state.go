@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/efiboot"
+	"github.com/katl-dev/katl/internal/kernelcmdline"
 )
 
 // BootTargets identifies the running, next-boot and live-selected generations
@@ -19,10 +20,11 @@ type BootTargets struct {
 	RecoveryRequired bool // Reported by the pending intent.
 }
 
-// ReadBootTargets reads the current boot marker and the pending move's desired
-// target when there is an intent. Legacy callers may supply current-generation
-// evidence from outside the generation store.
-func ReadBootTargets(root string, legacyCurrent func(BootSelectionRecord) string) (BootTargets, error) {
+// ReadBootTargets reports the pending move's desired target or the effective
+// selection when there is no intent. Without EFI evidence it reports the
+// recorded selection. Legacy callers may supply current-generation evidence
+// from outside the generation store.
+func ReadBootTargets(root string, legacyCurrent func(BootSelectionRecord) string, efi efiboot.Reader) (BootTargets, error) {
 	root = cleanRoot(root)
 	var targets BootTargets
 	err := withBootStateLock(root, func() error {
@@ -49,14 +51,48 @@ func ReadBootTargets(root string, legacyCurrent func(BootSelectionRecord) string
 			current = legacyCurrent(selection)
 		}
 		current = cmp.Or(current, strings.TrimSpace(selection.ActiveGenerationID), strings.TrimSpace(selection.BootedGenerationID), strings.TrimSpace(selection.DefaultGenerationID))
+		// A live promotion can change Current without changing the kernel's
+		// booted generation. Only the latter can have consumed the target.
+		effective := selection
+		if selection.TargetBootGenerationID != "" {
+			if commandLine, err := kernelcmdline.ReadCurrent(root); err == nil {
+				running, _ := SelectedGenerationFromCommandLine(strings.Join(commandLine, " "))
+				effective, _ = observeEffectiveBootSelection(root, selection, running, nil, efi.Read)
+			}
+		}
 		targets = BootTargets{
 			Current: current,
-			Next:    cmp.Or(selection.NextBootGenerationID(), current),
+			Next:    cmp.Or(effective.NextBootGenerationID(), current),
 			Live:    cmp.Or(strings.TrimSpace(selection.TargetBootGenerationID), current),
 		}
 		return nil
 	})
 	return targets, err
+}
+
+func canConsumeManualTarget(selection BootSelectionRecord, running string, authority *bootMoveIntent) bool {
+	return authority == nil && !selection.PendingHealthValidation && running != "" && selection.TargetBootGenerationID == running
+}
+
+// effectiveBootSelection projects the next boot without changing the record.
+// Both manual selection modes arm LoaderEntryOneShot, which systemd-boot
+// removes when it consumes the selection.
+func effectiveBootSelection(selection BootSelectionRecord, running string, authority *bootMoveIntent, entries efiboot.Entries) BootSelectionRecord {
+	if canConsumeManualTarget(selection, running, authority) && entries.OneShot == "" {
+		return selection.withoutManualTarget()
+	}
+	return selection
+}
+
+func observeEffectiveBootSelection(root string, selection BootSelectionRecord, running string, authority *bootMoveIntent, readEFI func(string) (efiboot.Entries, error)) (BootSelectionRecord, error) {
+	if !canConsumeManualTarget(selection, running, authority) {
+		return selection, nil
+	}
+	entries, err := readEFI(root)
+	if err != nil {
+		return selection, err
+	}
+	return effectiveBootSelection(selection, running, authority, entries), nil
 }
 
 type bootGenerationState struct {

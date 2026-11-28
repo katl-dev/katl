@@ -221,6 +221,118 @@ func TestNodeStatusBootHealthFollowsCurrentBoot(t *testing.T) {
 	}
 }
 
+func TestFailedOneShotBootTargets(t *testing.T) {
+	for _, tc := range []struct {
+		name, oneShot, want string
+		unreadable          bool
+	}{
+		{name: "consumed", want: "generation-0"},
+		{name: "armed again", oneShot: "katl-manual.conf", want: "manual"},
+		{name: "unreadable EFI", unreadable: true, want: "manual"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := failedOneShotBoot(t)
+			dir := rootedPath(server.Root, efiVarsPath)
+			if tc.oneShot != "" {
+				server.efi.entries.OneShot = tc.oneShot
+				writeTestEFIVariable(t, dir, "LoaderEntryOneShot", tc.oneShot)
+			}
+			if tc.unreadable {
+				server.efi.readErr = errors.New("EFI unavailable")
+				writeTestFile(t, filepath.Join(dir, "LoaderEntryDefault"+loaderVarGUID), "bad")
+			}
+			path, err := generation.BootSelectionPath(server.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Run("status", func(t *testing.T) {
+				status, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if status.GetCurrentGenerationId() != "manual" || status.GetBootTargetGenerationId() != tc.want || status.GetBootHealthState() != boothealth.Failed {
+					t.Errorf("current = %q, next boot = %q, health = %q, want manual, %s, failed", status.GetCurrentGenerationId(), status.GetBootTargetGenerationId(), status.GetBootHealthState(), tc.want)
+				}
+			})
+			t.Run("list", func(t *testing.T) {
+				list, err := server.ListGenerations(t.Context(), &agentapi.ListGenerationsRequest{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if list.GetDefaultGenerationId() != "generation-0" || list.GetNextBootGenerationId() != tc.want || list.GetOneShot() != (tc.want == "manual") {
+					t.Errorf("default = %q, next boot = %q, one-shot = %t, want generation-0, %s, %t", list.GetDefaultGenerationId(), list.GetNextBootGenerationId(), list.GetOneShot(), tc.want, tc.want == "manual")
+				}
+			})
+
+			after, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(before, after) {
+				t.Fatalf("boot selection changed during read: %v", err)
+			}
+		})
+	}
+}
+
+func TestRebootAfterFailedOneShot(t *testing.T) {
+	server := failedOneShotBoot(t)
+	var scheduled bool
+	server.RunReboot = func(context.Context, []string, func(int)) ToolResult {
+		scheduled = true
+		return ToolResult{}
+	}
+
+	accepted, err := server.Reboot(t.Context(), &agentapi.RebootRequest{
+		ApiVersion: APIVersion, Kind: RebootRequestKind, Actor: "test",
+		TargetGenerationId: "generation-0",
+	})
+	if err != nil || !scheduled || !accepted.GetScheduled() || accepted.GetTargetGenerationId() != "generation-0" {
+		t.Fatalf("reboot = %v, %v, scheduled = %t, want generation-0 scheduled", accepted, err, scheduled)
+	}
+}
+
+func failedOneShotBoot(t *testing.T) *testServer {
+	t.Helper()
+	server, _ := knownGoodNode(t, healthFailed)
+	root := server.Root
+	spec, _, err := generation.ReadGeneration(root, "generation-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.GenerationID = "manual"
+	spec.Boot.LoaderEntryPath = "loader/entries/katl-manual.conf"
+	spec.Boot.UKIPath = "/efi/EFI/Linux/katl-manual.efi"
+	spec.Confexts = nil
+	state, err := generation.NewGenerationStatus(spec, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, spec.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.WriteGeneration(root, spec, state); err != nil {
+		t.Fatal(err)
+	}
+	writeTestBootArtifacts(t, root, spec)
+	if err := server.BootMover.Select(t.Context(), generation.SelectRequest{GenerationID: "manual", OneShot: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Firmware consumed the one-shot on this boot. The persistent default is
+	// still generation-0, which is also what the bootctl fixture reports.
+	server.efi.entries.OneShot = ""
+	writeRebootEFIDefault(t, server.Server)
+	writeProcCmdline(t, root, bootCommandLine(spec.Root.PartitionUUID, "manual"))
+	mover := server.bootAs(t, "boot-2", spec.Root.PartitionUUID, "manual")
+	if _, _, err := mover.Activate("manual"); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := mover.FailTrial("health failed"); err != nil || !result.ReportOnly || result.RebootRequested {
+		t.Fatalf("health failure = %+v, %v, want report-only failure", result, err)
+	}
+	return server
+}
+
 func TestRepairDuringStalledBootHealth(t *testing.T) {
 	server := newTestServer(t)
 	writeConfigApplyBaseState(t, server.Root)

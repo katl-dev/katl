@@ -109,6 +109,30 @@ func TestRetiredGenerationReceiptDoesNotRequestBoot(t *testing.T) {
 	}
 }
 
+func TestPendingReceiptReportsEffectiveNextBoot(t *testing.T) {
+	server := failedOneShotBoot(t)
+	now := server.Now()
+	const rebootAdvice = "reboot into the prepared target generation"
+	_, err := server.Store.Create(operation.OperationRecord{
+		OperationID: "upgrade", OperationKind: "bootstrap-init", Scope: "kubeadm-state",
+		RequestDigest: strings.Repeat("a", 64), Phase: "complete", PhasePlan: []string{"complete"},
+		CompletedPhases: []string{"complete"}, PhaseIndex: 1, CandidateGenerationID: "manual",
+		BootHealthPending: true, Terminal: true, Result: operation.ResultSucceeded, NextAction: rebootAdvice,
+		CreatedAt: now, UpdatedAt: now, CompletedAt: &now,
+	}, "complete", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := server.GetOperation(t.Context(), &agentapi.GetOperationRequest{OperationId: "upgrade"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.GetBootHealthPending() || !strings.Contains(result.GetNextAction(), `the next boot is "generation-0"`) {
+		t.Fatalf("pending receipt = %+v, want guidance that generation-0 boots next", result)
+	}
+}
+
 func TestPendingReceiptReportsBootability(t *testing.T) {
 	for _, test := range []struct {
 		name, reason string

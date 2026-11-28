@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/boothealth"
+	"github.com/katl-dev/katl/internal/efiboot"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
@@ -371,7 +372,7 @@ func readDefaultRouteInterface(path string) (string, error) {
 
 func (c Collector) collectGeneration(snapshot *Snapshot) {
 	root := cleanRoot(c.Root)
-	targets, err := generation.ReadBootTargets(root, nil)
+	targets, err := generation.ReadBootTargets(root, nil, efiboot.Reader{})
 	if err != nil {
 		snapshot.GenerationError = "generation metadata is unavailable; inspect the KatlOS generation store"
 		if errors.Is(err, generation.ErrBootMoveBlocked) {

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/katl/internal/boothealth"
+	"github.com/katl-dev/katl/internal/efiboot"
 	"github.com/katl-dev/katl/internal/generation"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
 )
@@ -599,7 +600,7 @@ func TestBootstrappedDashboardWithReadOnlyBootState(t *testing.T) {
 			}
 			// A node that has run its boot-state owner holds the lock file the
 			// read-only console takes; reading under the lock creates it.
-			if _, err := generation.ReadBootTargets(root, nil); err != nil {
+			if _, err := generation.ReadBootTargets(root, nil, efiboot.Reader{}); err != nil {
 				t.Fatal(err)
 			}
 			for _, path := range []string{"etc/kubernetes/kubelet.conf", "etc/kubernetes/manifests/kube-apiserver.yaml"} {

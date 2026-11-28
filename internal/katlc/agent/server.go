@@ -186,8 +186,8 @@ func (s *Server) Reboot(ctx context.Context, req *agentapi.RebootRequest) (*agen
 	if s.BootMover == nil {
 		return nil, status.Error(codes.FailedPrecondition, "boot management is not configured")
 	}
-	err = s.BootMover.Read(func(selection generation.BootSelectionRecord) error {
-		if err := s.checkRebootTarget(ctx, selection, target); err != nil {
+	err = s.BootMover.CheckNextBoot(efiboot.Reader{Statfs: s.efiStatfs}, func(selection generation.BootSelectionRecord, efiEntries efiboot.Entries, efiErr error) error {
+		if err := s.checkRebootTarget(ctx, selection, target, efiEntries, efiErr); err != nil {
 			return fmt.Errorf("%w. Check 'katlctl node generations list' and restore the boot target before retrying", err)
 		}
 		return nil
@@ -207,9 +207,12 @@ func (s *Server) Reboot(ctx context.Context, req *agentapi.RebootRequest) (*agen
 	return &agentapi.RebootAccepted{Scheduled: true, TargetGenerationId: target}, nil
 }
 
-func (s *Server) checkRebootTarget(ctx context.Context, selection generation.BootSelectionRecord, target string) error {
-	if selection.NextBootGenerationID() != target {
-		return fmt.Errorf("generation %q is recorded for next boot, requested %q", selection.NextBootGenerationID(), target)
+func (s *Server) checkRebootTarget(ctx context.Context, selection generation.BootSelectionRecord, target string, efiEntries efiboot.Entries, efiErr error) error {
+	if next := selection.NextBootGenerationID(); next != target {
+		if efiErr != nil {
+			return fmt.Errorf("next systemd-boot entry is indeterminate: %w", efiErr)
+		}
+		return fmt.Errorf("generation %q is selected for next boot, requested %q", next, target)
 	}
 	spec, state, err := generation.ReadGeneration(s.Root, target)
 	if err != nil {
@@ -229,9 +232,8 @@ func (s *Server) checkRebootTarget(ctx context.Context, selection generation.Boo
 	if s.runBootctl == nil {
 		return fmt.Errorf("boot entry inspection is not configured")
 	}
-	efiEntries, err := (efiboot.Reader{Statfs: s.efiStatfs}).Read(runtimeRoot(s.Root))
-	if err != nil {
-		return fmt.Errorf("next systemd-boot entry is indeterminate: %w", err)
+	if efiErr != nil {
+		return fmt.Errorf("next systemd-boot entry is indeterminate: %w", efiErr)
 	}
 	espPath := filepath.Join(runtimeRoot(s.Root), "efi")
 	loaderConf := filepath.Join(espPath, "loader", "loader.conf")
@@ -327,7 +329,7 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "read enrollment identity: %v", err)
 	}
-	targets, targetErr := readNodeBootTargets(s.Root)
+	targets, targetErr := readNodeBootTargets(s.Root, efiboot.Reader{Statfs: s.efiStatfs})
 	currentGenerationID, bootTargetGenerationID := targets.Current, targets.Next
 	bootHealth := s.nodeBootHealth(ctx)
 	if errors.Is(targetErr, generation.ErrBootMoveBlocked) {
@@ -1518,12 +1520,12 @@ func (s *Server) operationStatus(record operation.OperationRecord, includeDiagno
 			out.NextAction = "boot health completed; continue managing the node through its active generation"
 		default:
 			if err == nil {
-				selection, selectionErr := generation.ReadBootSelection(s.Root)
+				targets, selectionErr := readNodeBootTargets(s.Root, efiboot.Reader{Statfs: s.efiStatfs})
 				switch {
 				case selectionErr != nil:
 					err = selectionErr
-				case selection.NextBootGenerationID() != spec.GenerationID:
-					err = fmt.Errorf("is pending health validation and the recorded next boot is %s", selection.NextBootGenerationID())
+				case targets.Next != spec.GenerationID:
+					err = fmt.Errorf("is pending health validation and the next boot is %q", targets.Next)
 				default:
 					err = generation.CheckBootability(s.Root, spec, state)
 				}

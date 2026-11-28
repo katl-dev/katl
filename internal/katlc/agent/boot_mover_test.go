@@ -20,6 +20,7 @@ type fakeEFI struct {
 	mu      sync.Mutex
 	seeded  bool
 	entries efiboot.Entries
+	readErr error
 	// defaultErr and oneShotErr fail the next write of that variable.
 	defaultErr, oneShotErr error
 	// defaultHook runs before each default write and may fail or panic.
@@ -42,6 +43,9 @@ func (f *fakeEFI) seedLocked() {
 func (f *fakeEFI) read(string) (efiboot.Entries, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.readErr != nil {
+		return efiboot.Entries{}, f.readErr
+	}
 	f.seedLocked()
 	return f.entries, nil
 }

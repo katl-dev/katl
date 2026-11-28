@@ -258,8 +258,8 @@ func (m *BootMover) moveLocked(request bootMoveRequest, selection BootSelectionR
 	return m.startMove(intent, reconcileFull)
 }
 
-// FailTrial records a health failure or deadline. Only a trial bound to this
-// boot changes boot state; any other boot reports without changing it.
+// FailTrial records a health failure or deadline. After reconciliation, only
+// a trial bound to this boot can authorize a new boot move.
 func (m *BootMover) FailTrial(reason string) (BootHealthResult, error) {
 	var health BootHealthResult
 	err := withBootStateLock(m.root, func() error {
@@ -274,6 +274,7 @@ func (m *BootMover) FailTrial(reason string) (BootHealthResult, error) {
 		if health, err = m.healthResult(running, BootHealthFailure); err != nil {
 			return err
 		}
+		health.NextBootGeneration = cmp.Or(failure.reportNextBoot, health.NextBootGeneration)
 		health.RebootRequested = failure.result.RebootRequested
 		health.ReportOnly = failure.reportOnly
 		health.Failed = !failure.reportOnly
@@ -305,12 +306,13 @@ type trialFailure struct {
 	result bootMoveResult
 	// reportOnly reports that no trial is bound to this boot.
 	reportOnly      bool
+	reportNextBoot  string
 	fallbackProblem string
 }
 
 // failTrialLocked derives the same operation ID from every trigger, so any
-// of them can finish an interrupted move. A boot with no bound trial changes
-// nothing but a manual selection it consumed.
+// of them can finish an interrupted move. After reconciliation, a boot with
+// no bound trial only reports the next boot.
 func (m *BootMover) failTrialLocked(running, reason string) (trialFailure, error) {
 	reconciled, authority, err := m.reconcileLocked(reconcileFailing)
 	if err != nil {
@@ -324,8 +326,11 @@ func (m *BootMover) failTrialLocked(running, reason string) (trialFailure, error
 		return trialFailure{result: reconciled}, nil
 	}
 	if !m.boundTrial(authority, running) {
-		result, err := m.clearConsumedSelection(selection, authority, running)
-		return trialFailure{result: result, reportOnly: true}, err
+		effective, err := observeEffectiveBootSelection(m.root, selection, running, authority, m.readEFI)
+		if err != nil {
+			return trialFailure{}, fmt.Errorf("check EFI one-shot boot selection: %w", err)
+		}
+		return trialFailure{reportOnly: true, reportNextBoot: effective.NextBootGenerationID()}, nil
 	}
 
 	operationID := "fail-" + *authority.Reboot.TrialID
@@ -352,33 +357,6 @@ func (m *BootMover) failTrialLocked(running, reason string) (trialFailure, error
 	}
 	result, err := m.startMove(intent, reconcileFailing)
 	return trialFailure{result: result, fallbackProblem: failure.problem()}, err
-}
-
-// clearConsumedSelection retires a manual selection that this failed boot
-// consumed. Both manual modes write LoaderEntryOneShot, so its presence
-// protects a selection for a later boot of the same generation.
-func (m *BootMover) clearConsumedSelection(selection BootSelectionRecord, authority *bootMoveIntent, running string) (bootMoveResult, error) {
-	if authority != nil || selection.PendingHealthValidation || selection.TargetBootGenerationID != running {
-		return bootMoveResult{}, nil
-	}
-	efi, err := m.readEFI(m.root)
-	if err != nil {
-		return bootMoveResult{}, fmt.Errorf("check EFI one-shot boot selection: %w", err)
-	}
-	if efi.OneShot != "" {
-		return bootMoveResult{}, nil
-	}
-	// The consumed one-shot stays as evidence about the running boot: health
-	// retries and activation of the default still need it.
-	consumed := selection
-	consumed.BootedOneShot = selection.BootedOneShot || (selection.OneShot && running != selection.DefaultGenerationID)
-	consumed.TargetBootGenerationID, consumed.TargetBootEntry = "", ""
-	consumed.OneShot = false
-	return m.moveLocked(bootMoveRequest{
-		OperationID: "health-" + m.bootID, ExpectedRevision: selection.Revision,
-		Source: running, Destination: selection.DefaultGenerationID, Selection: consumed,
-		OneShot: armedOneShot(consumed),
-	}, selection, nil, bootMoveResult{})
 }
 
 // armedOneShot is the generation that a selection keeps LoaderEntryOneShot on.
@@ -1810,14 +1788,27 @@ func (m *BootMover) Prune(policy Retention, now time.Time) ([]string, error) {
 // outstanding move that cannot complete is an error, so a caller never
 // interprets a partly projected selection.
 func (m *BootMover) Read(read func(BootSelectionRecord) error) error {
-	return m.readWithAuthority(func(selection BootSelectionRecord, _ *bootMoveIntent) error {
+	return m.readWithAuthority(func(selection BootSelectionRecord, _ string, _ *bootMoveIntent) error {
 		return read(selection)
 	})
 }
 
-// readWithAuthority is Read that also passes the trial authority, which alone
-// decides whether a trial is pending.
-func (m *BootMover) readWithAuthority(read func(BootSelectionRecord, *bootMoveIntent) error) error {
+// CheckNextBoot gives reboot admission the effective selection and EFI entries
+// from the same observation under the boot-state lock. An EFI read error
+// leaves the selection as recorded and is passed to the check.
+func (m *BootMover) CheckNextBoot(efi efiboot.Reader, check func(BootSelectionRecord, efiboot.Entries, error) error) error {
+	return m.readWithAuthority(func(selection BootSelectionRecord, running string, authority *bootMoveIntent) error {
+		entries, efiErr := efi.Read(m.root)
+		if efiErr == nil {
+			selection = effectiveBootSelection(selection, running, authority, entries)
+		}
+		return check(selection, entries, efiErr)
+	})
+}
+
+// readWithAuthority is Read that also passes the running generation and the
+// trial authority, which alone decides whether a trial is pending.
+func (m *BootMover) readWithAuthority(read func(BootSelectionRecord, string, *bootMoveIntent) error) error {
 	return withBootStateLock(m.root, func() error {
 		_, authority, err := m.reconcileLocked(reconcileFull)
 		if err != nil {
@@ -1831,7 +1822,7 @@ func (m *BootMover) readWithAuthority(read func(BootSelectionRecord, *bootMoveIn
 		if err != nil {
 			return err
 		}
-		return read(selection, authority)
+		return read(selection, running, authority)
 	})
 }
 
