@@ -37,8 +37,8 @@ func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
 	desired.Node.SystemExtensions = nil
 	document, err := RenderNodeConfigurationChange(RenderNodeRequest{
 		Manifest: desired, SystemExtensionSelections: &selections,
-		SystemExtensionAdmissions: []extensionprovenance.Record{record},
-		NodeName:                  base.NodeName, SourceID: base.SourceID, DesiredVersion: base.DesiredVersion, ApplyMode: generation.ApplyModeLive,
+		SystemExtensionAdmissions: []extensionprovenance.Record{record}, ExtensionAdmission: true,
+		NodeName: base.NodeName, SourceID: base.SourceID, DesiredVersion: base.DesiredVersion, ApplyMode: generation.ApplyModeLive,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestPrepareRejectsUnboundExtensionAdmissions(t *testing.T) {
 			record := extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])
 			tc.change(&record)
 			document, err := RenderNodeConfigurationChange(RenderNodeRequest{
-				Manifest: base.CurrentManifest, SystemExtensionAdmissions: []extensionprovenance.Record{record},
+				Manifest: base.CurrentManifest, SystemExtensionAdmissions: []extensionprovenance.Record{record}, ExtensionAdmission: true,
 				NodeName: base.NodeName, SourceID: base.SourceID, DesiredVersion: base.DesiredVersion,
 			})
 			if err != nil {

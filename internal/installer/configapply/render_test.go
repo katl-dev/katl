@@ -370,22 +370,12 @@ func TestRenderedRequestReadableByReleasedAgent(t *testing.T) {
 		name       string
 		policy     extensionprovenance.Policy
 		admissions []extensionprovenance.Record
-		readable   bool
 	}{
-		{name: "absent", readable: true},
-		{name: "explicit defaults", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Report, Sources: []extensionprovenance.Source{}}, admissions: []extensionprovenance.Record{}, readable: true},
-		{name: "required", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Required}},
+		{name: "absent"},
+		{name: "explicit defaults", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Report, Sources: []extensionprovenance.Source{}}, admissions: []extensionprovenance.Record{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			desired := manifest.Manifest{Node: manifest.NodeConfig{
-				Identity:              manifest.NodeIdentity{Hostname: "cp-1"},
-				SystemRole:            "control-plane",
-				SystemExtensionPolicy: tc.policy,
-			}}
-			data, err := RenderNodeConfigurationChange(RenderNodeRequest{
-				NodeName: "cp-1", Manifest: desired, SourceID: "lab", DesiredVersion: "2",
-				SystemExtensionAdmissions: tc.admissions,
-			})
+			data, err := RenderNodeConfigurationChange(extensionPolicyRender(tc.policy, tc.admissions, false))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -393,13 +383,61 @@ func TestRenderedRequestReadableByReleasedAgent(t *testing.T) {
 			var released releasedNodeConfigurationChange
 			decoder := yaml.NewDecoder(bytes.NewReader(data))
 			decoder.KnownFields(true)
-			err = decoder.Decode(&released)
-			if tc.readable && err != nil {
+			if err := decoder.Decode(&released); err != nil {
 				t.Fatalf("released agent refuses request: %v\n%s", err, data)
 			}
-			if !tc.readable && (err == nil || !strings.Contains(err.Error(), "systemExtensionPolicy")) {
-				t.Fatalf("released agent decode error = %v, want refusal of systemExtensionPolicy\n%s", err, data)
+		})
+	}
+}
+
+func TestRenderRefusesExtensionAdmissionForReleasedAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		policy     extensionprovenance.Policy
+		admissions []extensionprovenance.Record
+	}{
+		{name: "required", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Required}},
+		{name: "sources", policy: extensionprovenance.Policy{Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}}}},
+		{name: "admissions", admissions: []extensionprovenance.Record{{Repository: "registry.example/driver"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := RenderNodeConfigurationChange(extensionPolicyRender(tc.policy, tc.admissions, false))
+			if err == nil || !strings.Contains(err.Error(), "upgrade cp-1 to a release that supports extension admission first") {
+				t.Fatalf("render error = %v, want upgrade guidance naming cp-1", err)
 			}
 		})
+	}
+}
+
+func TestRenderSendsDefaultExtensionPolicyToAdmissionAgent(t *testing.T) {
+	data, err := RenderNodeConfigurationChange(extensionPolicyRender(extensionprovenance.Policy{}, nil, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var document struct {
+		Spec map[string]any `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := document.Spec["systemExtensionPolicy"], map[string]any{"provenance": "report"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("systemExtensionPolicy = %#v, want %#v\n%s", got, want, data)
+	}
+	if got, ok := document.Spec["systemExtensionAdmissions"].([]any); !ok || len(got) != 0 {
+		t.Fatalf("systemExtensionAdmissions = %#v, want an empty list\n%s", document.Spec["systemExtensionAdmissions"], data)
+	}
+}
+
+func extensionPolicyRender(policy extensionprovenance.Policy, admissions []extensionprovenance.Record, extensionAdmission bool) RenderNodeRequest {
+	return RenderNodeRequest{
+		NodeName: "cp-1", SourceID: "lab", DesiredVersion: "2",
+		Manifest: manifest.Manifest{Node: manifest.NodeConfig{
+			Identity:              manifest.NodeIdentity{Hostname: "cp-1"},
+			SystemRole:            "control-plane",
+			SystemExtensionPolicy: policy,
+		}},
+		SystemExtensionAdmissions: admissions,
+		ExtensionAdmission:        extensionAdmission,
 	}
 }

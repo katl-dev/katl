@@ -598,6 +598,18 @@ func DesiredManifest(request TrustedBundleRequest) (manifest.Manifest, error) {
 	return merged, nil
 }
 
+// declaresSystemExtensions reports whether any overlay states the node's
+// system extension set, as a full configuration request does and a
+// kubeadm-only request does not.
+func declaresSystemExtensions(overlays ...NodeOverlay) bool {
+	for _, overlay := range overlays {
+		if overlay.SystemExtensions != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Change, []confext.NativeEtcFile, error) {
 	merged := request.CurrentManifest
 	currentHostConfiguration := effectiveHostConfiguration(request.CurrentManifest.Node)
@@ -634,7 +646,18 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		applyOverlay(&merged, nodeOverlay, request.KubernetesInitialized, &domains, &unsafeFiles)
 		applyKubernetesMetadata(&merged, nodeOverlay, request.KubeletRegistered, &domains)
 	}
-	if policy := request.SystemExtensionPolicy; policy != nil {
+	policy := request.SystemExtensionPolicy
+	if policy == nil && declaresSystemExtensions(request.ClusterDefaults, roleOverlay, nodeOverlay) {
+		// A request that declares the extension set but no policy means the
+		// default policy, so dropping a policy from the configuration reverts
+		// it. This agent advertises OperationKindExtensionAdmission, and
+		// katlctl always sends such an agent a policy. Only katlctl builds
+		// that predate the kind omit it, and those builds send no admission
+		// records either, so nothing in their request depends on the
+		// installed policy.
+		policy = &extensionprovenance.Policy{Provenance: extensionprovenance.Report}
+	}
+	if policy != nil {
 		currentDigest, err := merged.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
 		if err != nil {
 			return manifest.Manifest{}, nil, nil, fmt.Errorf("installed systemExtensionPolicy: %w", err)

@@ -13,7 +13,6 @@ import (
 
 	"github.com/katl-dev/katl/internal/apiproxy"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
-	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
 	"github.com/katl-dev/katl/internal/installer/confext"
@@ -25,27 +24,31 @@ import (
 
 func TestExtensionPolicySourceChange(t *testing.T) {
 	base := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{})
-	base.CurrentManifest.Node.SystemExtensionPolicy = extensionprovenance.Policy{
+	installed := extensionprovenance.Policy{
 		Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}},
 	}
-	oldDigest, err := base.CurrentManifest.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
-	if err != nil {
-		t.Fatal(err)
-	}
-	desired := base.CurrentManifest
-	desired.Node.SystemExtensionPolicy = extensionprovenance.Policy{
-		Provenance: extensionprovenance.Report,
-		Sources:    []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}},
-	}
+	base.CurrentManifest.Node.SystemExtensionPolicy = installed
 	for _, test := range []struct {
-		github  string
-		changed bool
-	}{{"team/driver", false}, {"another-team/driver", true}} {
-		t.Run(test.github, func(t *testing.T) {
-			desired.Node.SystemExtensionPolicy.Sources[0].GitHub = test.github
+		name string
+		// desired is nil when the configuration drops the policy.
+		desired            *extensionprovenance.Policy
+		extensionAdmission bool
+		changed            bool
+	}{
+		{"unchanged", &extensionprovenance.Policy{Provenance: extensionprovenance.Report, Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}}}, true, false},
+		{"source changed", &extensionprovenance.Policy{Provenance: extensionprovenance.Report, Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "another-team/driver"}}}, true, true},
+		{"dropped", nil, true, true},
+		{"dropped by a client that predates the kind", nil, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			desired := base.CurrentManifest
+			desired.Node.SystemExtensionPolicy = extensionprovenance.Policy{}
+			if test.desired != nil {
+				desired.Node.SystemExtensionPolicy = *test.desired
+			}
 			doc, err := RenderNodeConfigurationChange(RenderNodeRequest{
 				NodeName: base.NodeName, SourceID: base.SourceID, DesiredVersion: base.DesiredVersion,
-				Manifest: desired,
+				Manifest: desired, ExtensionAdmission: test.extensionAdmission,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -54,6 +57,7 @@ func TestExtensionPolicySourceChange(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+
 			plan, err := PlanTrustedBundle(prepared.Request)
 			if test.changed {
 				if err != nil || plan.Plan.Decision.AcceptedMode != generation.ApplyModeLive {
@@ -62,9 +66,19 @@ func TestExtensionPolicySourceChange(t *testing.T) {
 			} else if !errors.Is(err, ErrNoChanges) {
 				t.Fatalf("unchanged policy should be a no-op: %v", err)
 			}
-			newDigest, err := plan.Manifest.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
-			if err != nil || (oldDigest != newDigest) != test.changed {
-				t.Fatalf("policy digest %q -> %q, want change = %v (%v)", oldDigest, newDigest, test.changed, err)
+			if !test.changed {
+				return
+			}
+
+			got := plan.Manifest.Node.SystemExtensionPolicy
+			if test.desired == nil {
+				if got.Provenance == extensionprovenance.Required || len(got.Sources) != 0 {
+					t.Fatalf("dropped policy = %#v, want the default report policy with no sources", got)
+				}
+				return
+			}
+			if !slices.Equal(got.Sources, test.desired.Sources) {
+				t.Fatalf("policy sources = %#v, want %#v", got.Sources, test.desired.Sources)
 			}
 		})
 	}
