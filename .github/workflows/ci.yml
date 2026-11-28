@@ -335,10 +335,10 @@ jobs:
     needs: [plan, production]
     if: needs.plan.outputs.production-flavours != '[]'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: read
-      actions: read # combine-flavours downloads with hosted-download.
+      actions: read # hosted-download reads this run's metadata artifacts.
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 2
@@ -346,8 +346,20 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
-      - uses: ./.github/actions/combine-flavours
-        timeout-minutes: 21
+      - name: Download release combine metadata
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KATL_DOWNLOAD_BUDGET_SECONDS: 90
+          KATL_DOWNLOAD_STALL_SECONDS: 20
+          FLAVOURS: katl-release-metadata-*-${{ github.sha }}
+        run: .github/scripts/hosted-download artifacts "$FLAVOURS" flavours
+      - name: Validate combined release metadata
+        timeout-minutes: 3
+        run: |
+          scripts/katl-release-artifacts combine-metadata dist \
+            "standard=flavours/katl-release-metadata-standard-$GITHUB_SHA" \
+            "lts=flavours/katl-release-metadata-lts-$GITHUB_SHA"
 
   result:
     name: CI${{ needs.plan.outputs.check-suffix && format(' {0}', needs.plan.outputs.check-suffix) || '' }}

@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/katl-dev/katl/internal/releasebundle"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
@@ -61,7 +62,7 @@ func runPublication(ctx context.Context, args []string, stderr io.Writer, r *rea
 	if err != nil {
 		return err
 	}
-	p.expected, err = decodeChecksums(p.sums)
+	p.expected, err = releasebundle.DecodeChecksums(p.sums)
 	if err != nil {
 		return err
 	}
@@ -137,9 +138,9 @@ func (p publication) draft(ctx context.Context, stderr io.Writer) error {
 		return nil
 	}
 
-	notes := filepath.Join(p.dir, renderedNotes)
-	if _, ok := p.expected[renderedNotes]; !ok {
-		return fmt.Errorf("the release bundle is missing %s", renderedNotes)
+	notes := filepath.Join(p.dir, releasebundle.NotesName)
+	if _, ok := p.expected[releasebundle.NotesName]; !ok {
+		return fmt.Errorf("the release bundle is missing %s", releasebundle.NotesName)
 	}
 	for _, draft := range drafts {
 		// A fresh draft keeps an interrupted upload from supplying any assets.

@@ -290,21 +290,31 @@ func TestProductionBuildEmbedsKernelExtensions(t *testing.T) {
 func TestProductionBuildIsUnprivileged(t *testing.T) {
 	workflow, source := readWorkflow(t, productionBuild)
 
-	// actions: read lets hosted-download fetch this run's build handoffs.
-	if len(workflow.Permissions) != 2 || workflow.Permissions["contents"] != "read" || workflow.Permissions["actions"] != "read" {
-		t.Errorf("workflow permissions = %v, want only contents: read and actions: read", workflow.Permissions)
+	if len(workflow.Permissions) != 1 || workflow.Permissions["contents"] != "read" {
+		t.Errorf("workflow permissions = %v, want only contents: read", workflow.Permissions)
 	}
 	if workflow.Concurrency.Kind != 0 {
 		t.Error("callers own concurrency; the reusable build must not set it")
 	}
 	for name, job := range workflow.Jobs {
-		if job.Permissions.Kind != 0 {
-			t.Errorf("%s widens permissions", name)
-		}
+		downloads := false
 		for _, step := range job.Steps {
+			_, _, _, download := hostedDownload(step)
+			downloads = downloads || download
 			if strings.HasPrefix(step.Uses, "actions/attest") {
 				t.Errorf("%s attests; attestation belongs to the release workflow", name)
 			}
+		}
+		if downloads {
+			var permissions map[string]string
+			if err := job.Permissions.Decode(&permissions); err != nil {
+				t.Fatal(err)
+			}
+			if len(permissions) != 2 || permissions["contents"] != "read" || permissions["actions"] != "read" {
+				t.Errorf("%s permissions = %v, want only contents: read and actions: read for hosted-download", name, permissions)
+			}
+		} else if job.Permissions.Kind != 0 {
+			t.Errorf("%s must use the workflow permissions", name)
 		}
 	}
 	for _, forbidden := range []string{"docker login", "secrets.", "publish-release-extensions", "gh release", "packages: write"} {

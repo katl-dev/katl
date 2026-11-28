@@ -129,6 +129,11 @@ var releaseExceptions = []releaseException{
 	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Build the SDK image"}, "gap", 1159, "TestReleaseArtifactsBuildAndAttestTheSDKImage", []string{"reach", "shell"}},
 	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Name the SDK image"}, "gap", 1159, "TestReleaseArtifactsBuildAndAttestTheSDKImage", []string{"reach", "shell"}},
 	{workflowSite{artifactsWorkflowPath, "extension-sdk", "actions/upload-artifact@v7 #1"}, "gap", 1159, "", []string{"reach"}},
+	// CI combines metadata. Exercise the release byte download and combine
+	// through the actual composite action with small archives.
+	{workflowSite{artifactsWorkflowPath, "bundle", "./.github/actions/combine-flavours #1"}, "release-only", 0, "TestReleaseBundleHandoff", []string{"reach"}},
+	{workflowSite{".github/actions/combine-flavours/action.yml", "(composite)", "Download assembled flavours"}, "release-only", 0, "TestReleaseBundleHandoff", []string{"reach"}},
+	{workflowSite{".github/actions/combine-flavours/action.yml", "(composite)", "Combine flavours"}, "release-only", 0, "TestReleaseBundleHandoff", []string{"reach"}},
 	{workflowSite{artifactsWorkflowPath, "identity", "Resolve release identity"}, "gap", 935, "", []string{
 		"env.CALLED_COMMIT ${{ inputs.commit }}",
 		"reach",

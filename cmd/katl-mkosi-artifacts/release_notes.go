@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
+	"github.com/katl-dev/katl/internal/releasebundle"
 	"github.com/katl-dev/katl/internal/resourcetest"
 )
 
@@ -138,7 +139,7 @@ func writeReleaseComponents(dir string, flavours []string) error {
 	for _, name := range names {
 		fmt.Fprintf(&section, "| %s | `%s` |\n", name, components[order[0]].extensions[name])
 	}
-	path := filepath.Join(dir, "RELEASE_NOTES.md")
+	path := filepath.Join(dir, releasebundle.NotesName)
 	notes, err := os.ReadFile(path)
 	if err != nil {
 		return err

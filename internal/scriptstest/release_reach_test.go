@@ -314,7 +314,7 @@ func checkReleaseCoverage(root string, release, merge *workflowTrace, allow []re
 			if entry.issue <= 0 {
 				diagnostics = append(diagnostics, fmt.Sprintf("%s: gap has no tracking issue", entry.site))
 			}
-		case "credential", "external write", "approval":
+		case "credential", "external write", "approval", "release-only":
 			if entry.substitute == "" {
 				diagnostics = append(diagnostics, fmt.Sprintf("%s: %s has no substitute", entry.site, entry.category))
 			}

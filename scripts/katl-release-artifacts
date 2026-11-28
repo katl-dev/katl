@@ -24,6 +24,7 @@ usage: scripts/katl-release-artifacts version EVENT [MANUAL_VERSION]
        scripts/katl-release-artifacts verify-katlctl VERSION
        scripts/katl-release-artifacts stage VERSION OUTPUT_DIR
        scripts/katl-release-artifacts combine OUTPUT_DIR FLAVOUR=DIR...
+       scripts/katl-release-artifacts combine-metadata OUTPUT_DIR FLAVOUR=DIR...
 EOF
     exit 2
 }
@@ -105,7 +106,9 @@ release_notes_base() {
     tags="$(git tag --list 'v[0-9]*' --sort=-version:refname)" || return
     tags="$(stable_tags "$tags")" || exit 1
     while IFS= read -r tag; do
-        [[ -n "$tag" ]] && stable_tag_precedes "$tag" "$final_tag" || continue
+        if [[ -z "$tag" ]] || ! stable_tag_precedes "$tag" "$final_tag"; then
+            continue
+        fi
         earlier_tags+=("$tag")
     done <<< "$tags"
     (("${#earlier_tags[@]}" > 0)) || return 0
@@ -370,35 +373,6 @@ write_checksums() {
     )
 }
 
-# Merges the assembled flavours into one publication directory. Files shared
-# between flavours must be byte-identical; each flavour renders its own
-# RELEASE_NOTES.md, so the first flavour's copy is kept.
-combine_flavours() {
-    local output="$1"
-    shift
-    [[ -z "$(ls -A "$output" 2>/dev/null)" ]] || fail "combine output is not empty: $output"
-    mkdir -p "$output"
-    local names=() spec name dir file
-    for spec in "$@"; do
-        [[ "$spec" == ?*=?* ]] || fail "expected FLAVOUR=DIR, got: $spec"
-        name="${spec%%=*}"
-        dir="${spec#*=}"
-        [[ -d "$dir" ]] || fail "flavour directory is missing: $dir"
-        names+=("$name")
-        for file in "$dir"/*; do
-            [[ -f "$file" && "${file##*/}" != SHA256SUMS ]] || continue
-            if [[ ! -e "$output/${file##*/}" ]]; then
-                cp -- "$file" "$output/"
-            elif [[ "${file##*/}" != RELEASE_NOTES.md ]]; then
-                cmp -s -- "$file" "$output/${file##*/}" ||
-                    fail "${file##*/} differs between flavours (at $name)"
-            fi
-        done
-    done
-    (cd "$repo_root" && "$go_command" run ./cmd/katl-mkosi-artifacts release-components "$(realpath "$output")" "${names[@]}")
-    write_checksums "$output"
-}
-
 stage_artifacts() {
     local version="$1"
     local output="$2"
@@ -541,9 +515,9 @@ case "${1:-}" in
         [[ $# -eq 3 ]] || usage
         stage_artifacts "$2" "$3"
         ;;
-    combine)
+    combine|combine-metadata)
         [[ $# -ge 3 ]] || usage
-        combine_flavours "${@:2}"
+        "$go_command" -C "$repo_root" run ./cmd/katl-mkosi-artifacts "$1" "$PWD" "${@:2}"
         ;;
     *)
         usage

@@ -11,7 +11,7 @@ cancelled, or is skipped. CI expects unselected jobs to be skipped.
 
 Merge groups and pull requests into a `release/[0-9]*` series branch select both
 Production flavours through `production-build.yml` and retain the assembled
-artifacts and extension publication inputs for one day.
+artifacts, bundle metadata, and extension publication inputs for one day.
 A merge group skips the Production build, Production VM, and bundle jobs when
 every changed path is prose: `README.md`, `AGENTS.md`, or Markdown under
 `docs/` other than `docs/support.md` and `docs/releases/`, which feed release
@@ -21,13 +21,16 @@ identity and renders release notes so CI catches invalid commit trailers.
 The build runs the production
 checks (`check-runtime-root`, `check-runtime-boot-asset`, `check-installer-image`,
 and the KatlOS image checks) with `KATL_VMTEST_IMAGE_SUPPORT=0` on production
-bytes, in parallel with fast checks and VM regression. A following bundle job
-combines the two flavours with `katl-release-artifacts combine`, as the release
-workflow does. Production VM then installs each flavour's assembled bytes, reboots,
-upgrades from the previous stable release, and rolls back through `TestReleaseLifecycle`
-with no test agent, as the release does. On the installed candidate it merges each
-release extension from the same bytes and loads every module it ships. Without a GPU the
-other NVIDIA modules stop when `nvidia` does, so only `nvidia` is proven to fit its runtime
+bytes, in parallel with fast checks and VM regression. The **Production bundle**
+job downloads each flavour's `katl-release-metadata-<flavour>-<sha>` artifact.
+It runs `katl-release-artifacts combine-metadata` on the checksums, inventories,
+and release notes to verify shared files, agree on a release version, and
+derive the combined checksums. Production VM installs each flavour's assembled
+bytes, reboots, upgrades from the previous stable release, and rolls back
+through `TestReleaseLifecycle` with no test agent. On the installed candidate it
+merges each release extension from the same bytes and loads every module it
+ships. Without a GPU the other NVIDIA modules stop when `nvidia` does, so only
+`nvidia` is proven to fit its runtime
 ([#927](https://github.com/katl-dev/katl/issues/927)). A second job in the same workflow
 upgrades each flavour directly from the release pinned in
 `scripts/production-nonreader-baseline.txt`, which predates boot-move records,
@@ -269,6 +272,11 @@ up to five additional seconds to kill an unresponsive command. A caller that
 downloads release assets uses `KATL_DOWNLOAD_ATTEMPT_SECONDS` (default 360)
 as its per-attempt limit.
 
+The CI **Production bundle** job uses a 90-second download budget and a
+20-second stall window for the two metadata artifacts. The release bundle
+job uses the default budget and stall window when downloading both assembled
+artifacts to stage the full publication bundle.
+
 ## Job budgets
 
 `TestWorkflowBudgets` requires each job's timeout to exceed the sum of its
@@ -384,8 +392,8 @@ the **Release** workflow calls it; it publishes nothing. The nightly candidate
 is a dispatch-equivalent run at the development version above the pinned
 upgrade baseline, with its own concurrency group so it never queues behind or
 cancels a dispatch or a called run. It retains its bundle, assembled
-artifacts, and extension publication inputs for 7 days. Other release runs
-retain those artifacts for 30 days. A failed night
+artifacts, bundle metadata, and extension publication inputs for 7 days. Other
+release runs retain those artifacts for 30 days. A failed night
 appears as a failed scheduled run.
 Merged revisions are qualified by the merge queue without a second release-artifact build.
 Release builds use the same notes renderer as CI. A candidate and its final
@@ -395,6 +403,8 @@ Each flavour is built by the reusable `production-build.yml` workflow (inputs `f
 when that build ends. Releases run regression for both flavours and qualify each
 flavour's assembled production bytes,
 including installation, reboot, upgrade from the pinned baseline, and rollback
-without a test agent. Release validation checks that the
-publication bundle contains the same qualified bytes. See
+without a test agent. The release bundle job combines the assembled files with
+`katl-release-artifacts combine`, which checks shared files, versions, and
+components using the same rules as CI's metadata check. Release validation
+checks that the publication bundle contains the same qualified bytes. See
 [Release KatlOS](releases.md) for the promotion contract and failure handling.

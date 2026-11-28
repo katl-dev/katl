@@ -44,7 +44,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 # Nightly candidates share one group, so two nights never overlap, and each
 # dispatch gets its own. A called run's github context is its caller's, so it
@@ -79,6 +78,9 @@ jobs:
   vmtests:
     name: VM regression
     needs: identity
+    permissions:
+      contents: read
+      actions: read # The scenario jobs download the staged VM inputs.
     strategy:
       fail-fast: false
       matrix:
@@ -263,6 +265,9 @@ jobs:
   qualification-standard:
     name: Production VM (standard)
     needs: [identity, build-standard]
+    permissions:
+      contents: read
+      actions: read # The qualification workflow downloads the assembled bytes.
     uses: ./.github/workflows/production-vmtests.yml
     with:
       flavour: standard
@@ -272,6 +277,9 @@ jobs:
   qualification-lts:
     name: Production VM (lts)
     needs: [identity, build-lts]
+    permissions:
+      contents: read
+      actions: read # The qualification workflow downloads the assembled bytes.
     uses: ./.github/workflows/production-vmtests.yml
     with:
       flavour: lts

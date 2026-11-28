@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,13 +11,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/checkoutcheck"
 	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/releasebundle"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
@@ -116,7 +114,7 @@ func run(args []string, stdout, stderr io.Writer, call command) error {
 		return verify(args[1:], stderr, call)
 	}
 	if args[0] == "checksums" && len(args) == 2 {
-		_, err := verifyChecksums(args[1])
+		_, err := releasebundle.VerifyChecksums(args[1])
 		return err
 	}
 	if args[0] == "equivalent" && len(args) >= 3 {
@@ -323,7 +321,7 @@ func download(release candidate, dir string, stderr io.Writer, call command) err
 // verifyBundle checks every file in dir against SHA256SUMS and against the
 // release workflow's attestation for the source ref and commit.
 func verifyBundle(dir, sourceRef, commit string, stderr io.Writer, call command) error {
-	names, err := verifyChecksums(dir)
+	names, err := releasebundle.VerifyChecksums(dir)
 	if err != nil {
 		return err
 	}
@@ -411,92 +409,14 @@ func (p *provenance) close() {
 	p.scratch, p.root = "", ""
 }
 
-// parseChecksums reads the SHA256SUMS file at path into a name-to-digest map.
-func parseChecksums(path string) (map[string]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return decodeChecksums(data)
-}
-
-// decodeChecksums reads SHA256SUMS content into a name-to-digest map.
-func decodeChecksums(data []byte) (map[string]string, error) {
-	sums := make(map[string]string)
-	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-		if len(line) < 67 || line[64:66] != "  " {
-			return nil, errors.New("invalid SHA256SUMS entry")
-		}
-		digest, name := line[:64], line[66:]
-		if _, err := hex.DecodeString(digest); err != nil {
-			return nil, errors.New("invalid SHA256SUMS digest")
-		}
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\r\n") || name == "SHA256SUMS" || sums[name] != "" {
-			return nil, fmt.Errorf("unsafe or duplicate SHA256SUMS filename %q", name)
-		}
-		sums[name] = digest
-	}
-	return sums, nil
-}
-
-func verifyChecksums(dir string) ([]string, error) {
-	expected, err := parseChecksums(filepath.Join(dir, "SHA256SUMS"))
-	if err != nil {
-		return nil, err
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var names []string
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
-			return nil, fmt.Errorf("release bundle contains a nonregular file: %s", entry.Name())
-		}
-		if entry.Name() == "SHA256SUMS" {
-			continue
-		}
-		if expected[entry.Name()] == "" {
-			return nil, fmt.Errorf("release file is not checksummed: %s", entry.Name())
-		}
-		file, err := os.Open(filepath.Join(dir, entry.Name()))
-		if err != nil {
-			return nil, err
-		}
-		hash := sha256.New()
-		_, copyErr := io.Copy(hash, file)
-		closeErr := file.Close()
-		if err := errors.Join(copyErr, closeErr); err != nil {
-			return nil, err
-		}
-		if hex.EncodeToString(hash.Sum(nil)) != expected[entry.Name()] {
-			return nil, fmt.Errorf("checksum mismatch: %s", entry.Name())
-		}
-		delete(expected, entry.Name())
-		names = append(names, entry.Name())
-	}
-	if len(expected) != 0 {
-		return nil, errors.New("release bundle is missing files listed in SHA256SUMS")
-	}
-	if len(names) == 0 {
-		return nil, errors.New("release bundle is empty")
-	}
-	sort.Strings(names)
-	return names, nil
-}
-
-// renderedNotes is the one release file that differs between the assembled
-// flavours and the bundle, because the bundle renders it.
-const renderedNotes = "RELEASE_NOTES.md"
-
 // requireQualified checks that the bundle in dir consists of the bytes that
 // production VM qualification verified. Each flavour is a NAME=SHA256SUMS
 // argument naming the checksums the qualification run verified.
 func requireQualified(dir string, flavours []string) error {
-	if _, err := verifyChecksums(dir); err != nil {
+	if _, err := releasebundle.VerifyChecksums(dir); err != nil {
 		return err
 	}
-	bundle, err := parseChecksums(filepath.Join(dir, "SHA256SUMS"))
+	bundle, err := releasebundle.ReadChecksums(filepath.Join(dir, "SHA256SUMS"))
 	if err != nil {
 		return err
 	}
@@ -514,12 +434,12 @@ func requireQualified(dir string, flavours []string) error {
 			return fmt.Errorf("duplicate qualified checksums for %s", name)
 		}
 		seen[name] = true
-		evidence, err := parseChecksums(path)
+		evidence, err := releasebundle.ReadChecksums(path)
 		if err != nil {
 			return fmt.Errorf("qualified checksums for %s: %w", name, err)
 		}
 		for file, digest := range evidence {
-			if file == renderedNotes {
+			if file == releasebundle.NotesName {
 				continue
 			}
 			published, ok := bundle[file]
@@ -538,7 +458,7 @@ func requireQualified(dir string, flavours []string) error {
 		}
 	}
 	for file := range bundle {
-		if file != renderedNotes && !qualified[file] {
+		if file != releasebundle.NotesName && !qualified[file] {
 			return fmt.Errorf("published file was not qualified: %s", file)
 		}
 	}
