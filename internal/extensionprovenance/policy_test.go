@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/extensionrelease"
 )
 
 func TestDecide(t *testing.T) {
@@ -48,12 +50,37 @@ func TestPolicyDigest(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			before := append([]Source(nil), tt.policy.Sources...)
-			got, err := tt.policy.Digest()
+			got, err := tt.policy.Digest(extensionrelease.ValidateRepository)
 			if err != nil || got != tt.want {
 				t.Fatalf("Digest() = %q, %v, want %q", got, err, tt.want)
 			}
 			if len(before) != 0 && !reflect.DeepEqual(tt.policy.Sources, before) {
 				t.Fatalf("Digest mutated sources to %v", tt.policy.Sources)
+			}
+		})
+	}
+}
+
+func TestInvalidPolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		policy Policy
+		want   string
+	}{
+		{"unknown mode", Policy{Provenance: "enforce"}, "unknown provenance policy"},
+		{"bad GitHub source", Policy{Sources: []Source{{"ghcr.io/acme/driver", "acme"}}}, "sources[0].github"},
+		{"empty repository", Policy{Sources: []Source{{"/*", "acme/driver"}}}, "sources[0].repository"},
+		{"tagged repository", Policy{Sources: []Source{{"ghcr.io/acme/driver:latest", "acme/driver"}}}, "sources[0].repository"},
+		{"unterminated wildcard", Policy{Sources: []Source{{"ghcr.io/acme/*/driver", "acme/driver"}}}, "sources[0].repository"},
+		{"noncanonical repository", Policy{Sources: []Source{{"acme/driver", "acme/driver"}}}, "sources[0].repository"},
+		{"trailing whitespace", Policy{Sources: []Source{{"ghcr.io/acme/driver ", "acme/driver"}}}, "sources[0].repository"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.policy.Validate(extensionrelease.ValidateRepository); err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Validate() = %v, want %s", err, tt.want)
+			}
+			if got, err := tt.policy.Digest(extensionrelease.ValidateRepository); got != "" || err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Digest() = %q, %v, want empty digest and %s", got, err, tt.want)
 			}
 		})
 	}
@@ -95,12 +122,17 @@ func TestMatchSigner(t *testing.T) {
 	const final = "extension-workflow/v2026.11.9"
 	const rc = "extension-workflow/v2026.11.9-rc.1"
 	const revision = "899531e0f885501b5b8520a9bd95bc83345eaa5b"
+	const later = "extension-workflow/v2026.11.10"
+	ordered := strings.Repeat("b", 40)
 	other := strings.Repeat("a", 40)
 	released := map[string]string{
 		final: revision, rc: revision,
 		"extension-workflow/v2026.11.10-beta.1": revision,
 		"extension-workflow/v2026.11.9-dev.1":   other,
 		"v2026.11.9":                            other,
+		"extension-workflow/v2026.11.1":         ordered,
+		"extension-workflow/v2026.11.9-rc.2":    ordered,
+		later:                                   ordered,
 	}
 	for _, tt := range []struct {
 		name, san, signer, issuer, runner, want string
@@ -108,6 +140,7 @@ func TestMatchSigner(t *testing.T) {
 		{"final tag", workflow + "refs/tags/" + final, "", issuer, runner, final},
 		{"rc tag", workflow + "refs/tags/" + rc, "", issuer, runner, rc},
 		{"released SHA", workflow + revision, "", issuer, runner, final},
+		{"released SHA in version order", workflow + ordered, "", issuer, runner, later},
 		{"SHA with no qualifying tag", workflow + other, "", issuer, runner, ""},
 		{"branch", workflow + "refs/heads/main", "", issuer, runner, ""},
 		{"alpha tag", workflow + "refs/tags/extension-workflow/v2026.11.9-alpha.1", "", issuer, runner, ""},

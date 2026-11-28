@@ -116,16 +116,12 @@ func (r Record) Validate(validateRepository func(string) error) error {
 		}
 		return nil
 	case Workstation:
-		switch r.Verdict {
-		case Verified, Unsigned, Unavailable, Invalid:
-		default:
-			return fmt.Errorf("workstation-written record has invalid verdict %q", r.Verdict)
-		}
 	default:
 		return fmt.Errorf("unknown writer role %q", r.Writer.Role)
 	}
 
 	validEvidence := make(map[string]int)
+	classes := make([]Class, 0, len(r.Evidence))
 	for i, evidence := range r.Evidence {
 		if !validDigest(evidence.Digest) || strings.TrimSpace(evidence.MediaType) == "" {
 			return fmt.Errorf("evidence[%d] requires a SHA-256 digest and media type", i)
@@ -140,7 +136,16 @@ func (r Record) Validate(validateRepository func(string) error) error {
 		if len(evidence.Data) == 0 && (evidence.Class != Indeterminate || evidence.Data != nil) {
 			return fmt.Errorf("evidence[%d] is missing bundle data", i)
 		}
+		if evidence.Data != nil && evidence.Digest != sha256Digest(evidence.Data) {
+			return fmt.Errorf("evidence[%d].digest does not match bundle data", i)
+		}
+		classes = append(classes, evidence.Class)
 	}
+	if want := Decide(classes, r.AttestationsListed); r.Verdict != want {
+		return fmt.Errorf("verdict %q disagrees with evidence and listing status, expected %q", r.Verdict, want)
+	}
+	// A verified verdict implies at least one valid item, and each valid item
+	// must have a corresponding identity.
 	for i, identity := range r.Identities {
 		if validEvidence[identity.EvidenceDigest] == 0 {
 			return fmt.Errorf("identities[%d] requires corresponding valid evidence", i)
@@ -149,13 +154,16 @@ func (r Record) Validate(validateRepository func(string) error) error {
 		if validEvidence[identity.EvidenceDigest] == 0 {
 			delete(validEvidence, identity.EvidenceDigest)
 		}
-		if !fullURI(identity.CertificateIdentity) || !fullURI(identity.Issuer) || !fullURI(identity.WorkflowRef) ||
-			!validGitHubRepository(identity.SourceRepository) || !validHex(identity.SourceCommit, 20) ||
+		if !validGitHubRepository(identity.SourceRepository) || !validHex(identity.SourceCommit, 20) ||
 			!validSourceRef(identity.SourceRef) || !validHex(identity.WorkflowRevision, 20) {
-			return fmt.Errorf("identities[%d] has incomplete certificate, source or workflow fields", i)
+			return fmt.Errorf("identities[%d] has invalid source or workflow revision fields", i)
 		}
-		if _, ok := workflowTagVersion(identity.WorkflowTag); !ok {
-			return fmt.Errorf("identities[%d].workflowTag must be a final or rc extension workflow tag", i)
+		// The record carries the workstation's matched tag and revision. The
+		// runner and the tag's actual commit are verified by the workstation.
+		releasedTags := map[string]string{identity.WorkflowTag: identity.WorkflowRevision}
+		tag, ok := MatchSigner(identity.Issuer, identity.CertificateIdentity, identity.WorkflowRef, RunnerEnvironment, releasedTags)
+		if !ok || tag != identity.WorkflowTag {
+			return fmt.Errorf("identities[%d] does not match the released workflow signer", i)
 		}
 	}
 	if len(validEvidence) != 0 {

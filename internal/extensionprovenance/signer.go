@@ -1,4 +1,6 @@
 // Package extensionprovenance defines the shared build and admission wire contracts.
+// Admission records omit out-of-scope attestations, including those that carry
+// Katl's build predicate. Re-admitting those attestations requires fetching them again.
 package extensionprovenance
 
 import (
