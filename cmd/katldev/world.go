@@ -345,6 +345,7 @@ func newWorldCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Comma
 	}
 	cmd.AddCommand(newWorldStartCommand(ctx, stdout, stderr, "start", "Create or resume the world and its installer VMs"))
 	cmd.AddCommand(newWorldStartCommand(ctx, stdout, stderr, "reset", "Remove the world and boot fresh installer VMs"))
+	cmd.AddCommand(newWorldBootstrapCommand(ctx, stdout, stderr))
 	cmd.AddCommand(newWorldAddNodeCommand(ctx, stdout, stderr))
 	cmd.AddCommand(newWorldStatusCommand(ctx, stdout, stderr))
 	cmd.AddCommand(newWorldStopCommand(ctx, stdout, stderr, "stop [NODE...]"))

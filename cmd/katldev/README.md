@@ -58,6 +58,7 @@ to one node in a fresh world.
 | Command | Effect |
 | --- | --- |
 | `katldev world start`, `katldev installer start` | Create the world or start its stopped VMs. A missing VM gets a fresh disk. |
+| `katldev world bootstrap` | Bootstrap installed nodes, install Flannel, and wait for all Kubernetes nodes to become Ready. |
 | `katldev world add-node` | Boot another installer, optionally with a positional name. Pass `--control-plane` for a control-plane node. Default names follow `cp-N` and `worker-N`. |
 | `katldev world status`, `katldev installer status` | Report the network, VM power state, observed addresses, installer or KatlOS state, and matching config nodes. |
 | `katldev world console`, `katldev installer console` | Attach to the serial console. The world form accepts a node name and otherwise selects the first VM. |
@@ -83,6 +84,25 @@ graceful shutdown budgets. If a shutdown times out, inspect status and
 the console before deciding whether to wait longer. If libvirt guest
 shutdown policy suspends VMs, set `ON_SHUTDOWN=shutdown` to avoid leases
 and certificates expiring during suspend.
+
+### Bootstrap Kubernetes
+
+After all nodes boot into the installed system, run `katldev world bootstrap`.
+It runs `katlctl cluster bootstrap` with the world's ClusterConfig and writes
+the kubeconfig to `_build/katldev/world/kubeconfig`. It then applies the pinned
+Flannel release with that kubeconfig and waits for all Kubernetes nodes to
+become Ready.
+
+The development host needs HTTPS access to the Flannel release, and the
+world's nodes need access to the registries that serve the Flannel images.
+Katldev uses the live kubeadm pod subnet, which must be a single IPv4 CIDR
+for this setup. Pass `--no-cni` to `katldev world bootstrap` for a journey
+that needs to start without CNI or install its own CNI.
+
+If readiness times out, use the world's kubeconfig to inspect the nodes and
+the pods in the `kube-flannel` namespace. After resolving the problem, rerun
+`katldev world bootstrap`. If the nodes just need longer to pull the Flannel
+images, increase the default five-minute wait with `--cni-timeout`.
 
 ### Installer boot options
 
