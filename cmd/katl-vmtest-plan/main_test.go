@@ -256,6 +256,7 @@ func TestCIPlan(t *testing.T) {
 		{name: "runtime source", paths: "packages/containerd/source.json", vms: both},
 		{name: "runtime spec", paths: "packages/crun/crun.spec", vms: both},
 		{name: "runtime builder", paths: "cmd/katl-runtime-rpms/main.go", vms: both},
+		{name: "pinned source fetch", paths: "internal/sourcefetch/fetch.go", vms: both},
 		{name: "runtime hook", paths: "mkosi.profiles/runtime/mkosi.postinst", vms: both},
 		{name: "shared config", paths: "mkosi.conf.d/packages.conf", vms: both},
 		{name: "Go dependency", paths: "go.sum", vms: both},
