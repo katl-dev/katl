@@ -1,7 +1,7 @@
 // Package sysextimage reads the file system of a system extension image on
 // a build or test host, without mounting it or elevating privileges.
 //
-// It owns only unprivileged extraction of a sysext's root partition;
+// It owns GPT root partition selection and unprivileged extraction;
 // internal/kernelmodule mounts kernel-extension sysexts with systemd-dissect
 // for depmod, which is a different contract.
 package sysextimage
@@ -25,7 +25,7 @@ var rootX86_64 = [16]byte{0xe3, 0xbc, 0x68, 0x4f, 0xcd, 0xe8, 0xb1, 0x4d, 0x96, 
 
 // An image file carries no logical sector size, so the GPT header is looked
 // for at LBA 1 for each size images are written with.
-var sectorSizes = []int64{512, 4096}
+var sectorSizes = [...]int64{512, 4096}
 
 // Extract writes the files of image's one x86-64 root partition into dir,
 // creating dir and replacing files already there.
@@ -44,7 +44,7 @@ func Extract(ctx context.Context, image, dir string) error {
 	if err != nil {
 		return err
 	}
-	offset, size, err := rootPartition(file, info.Size())
+	root, err := RootPartition(file, info.Size())
 	if err != nil {
 		return fmt.Errorf("%s: %w", image, err)
 	}
@@ -56,7 +56,7 @@ func Extract(ctx context.Context, image, dir string) error {
 		return err
 	}
 	defer os.Remove(part.Name())
-	copied, err := io.Copy(part, io.NewSectionReader(file, offset, size))
+	copied, err := io.Copy(part, root)
 	closeErr := part.Close()
 	if err != nil {
 		return fmt.Errorf("copy root partition of %s: %w", image, err)
@@ -64,7 +64,7 @@ func Extract(ctx context.Context, image, dir string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if copied != size {
+	if copied != root.Size() {
 		return fmt.Errorf("%s: root partition extends past the end of the image", image)
 	}
 
@@ -98,40 +98,126 @@ func extractor(ctx context.Context) (string, error) {
 	return path, nil
 }
 
-// rootPartition returns the byte offset and size of the one x86-64 root
-// partition in the GPT of r, an image of imageSize bytes. The partition lies
-// within the image.
-func rootPartition(r io.ReaderAt, imageSize int64) (offset, size int64, err error) {
-	for _, sector := range sectorSizes {
-		header := make([]byte, sector)
-		if _, err := r.ReadAt(header, sector); err != nil && !errors.Is(err, io.EOF) {
-			return 0, 0, err
+// HasPartitionTable detects MBR, GPT and Apple Partition Map headers.
+// GPT and Apple Partition Map detection do not traverse the partition entries.
+func HasPartitionTable(r io.ReaderAt, imageSize int64) (bool, error) {
+	if imageSize < 0 {
+		return false, fmt.Errorf("negative image size %d", imageSize)
+	}
+	image := io.NewSectionReader(r, 0, imageSize)
+	var mbr [512]byte
+	if _, err := image.ReadAt(mbr[:], 0); err != nil {
+		if errors.Is(err, io.EOF) && imageSize < int64(len(mbr)) {
+			return false, nil
 		}
-		if string(header[:8]) == "EFI PART" {
-			return rootInTable(r, imageSize, sector, header)
+		return false, err
+	}
+	if mbr[510] == 0x55 && mbr[511] == 0xaa {
+		for entry := range slices.Chunk(mbr[446:510], 16) {
+			if entry[4] != 0 && binary.LittleEndian.Uint32(entry[12:16]) != 0 {
+				return true, nil
+			}
 		}
 	}
-	return 0, 0, errors.New("no GPT partition table")
+	if found, err := hasApplePartitionMap(image, mbr[:]); found || err != nil {
+		return found, err
+	}
+	header, _, err := gptHeader(image, false)
+	return header != nil, err
 }
 
-func rootInTable(r io.ReaderAt, imageSize, sector int64, header []byte) (offset, size int64, err error) {
+func hasApplePartitionMap(image *io.SectionReader, firstSector []byte) (bool, error) {
+	be := binary.BigEndian
+	if be.Uint16(firstSector[:2]) != 0x4552 { // Driver Descriptor Record, "ER".
+		return false, nil
+	}
+	block := int64(be.Uint16(firstSector[2:4]))
+	if block < 512 || 2*block > image.Size() {
+		return false, nil
+	}
+	// The first map entry is at block 1. Its signature is enough to identify
+	// the format once the descriptor and block size have been checked.
+	var signature [2]byte
+	if _, err := image.ReadAt(signature[:], block); err != nil {
+		return false, fmt.Errorf("read Apple Partition Map: %w", err)
+	}
+	return signature == [2]byte{'P', 'M'} || signature == [2]byte{'T', 'S'}, nil
+}
+
+// RootPartition returns a section bounded to the one x86-64 root partition
+// in the GPT of r, an image of imageSize bytes.
+func RootPartition(r io.ReaderAt, imageSize int64) (*io.SectionReader, error) {
+	if imageSize < 0 {
+		return nil, fmt.Errorf("negative image size %d", imageSize)
+	}
+	image := io.NewSectionReader(r, 0, imageSize)
+	header, sector, err := gptHeader(image, true)
+	if err != nil {
+		return nil, err
+	}
+	if header == nil {
+		return nil, errors.New("no GPT partition table")
+	}
+	offset, size, err := rootInTable(image, imageSize, sector, header)
+	if err != nil {
+		return nil, err
+	}
+	return io.NewSectionReader(image, offset, size), nil
+}
+
+// Only partition selection treats an invalid header as an error. Format
+// detection continues looking because file data can contain the signature.
+func gptHeader(image *io.SectionReader, reportInvalid bool) ([]byte, int64, error) {
+	for _, sector := range sectorSizes {
+		var signature [8]byte
+		if image.Size() < sector+int64(len(signature)) {
+			continue
+		}
+		if _, err := image.ReadAt(signature[:], sector); err != nil {
+			return nil, 0, fmt.Errorf("read GPT signature: %w", err)
+		}
+		if string(signature[:]) == "EFI PART" {
+			header := make([]byte, min(sector, image.Size()-sector))
+			if _, err := image.ReadAt(header, sector); err != nil {
+				return nil, 0, fmt.Errorf("read GPT header: %w", err)
+			}
+			if err := checkGPTHeader(header); err != nil {
+				if reportInvalid {
+					return nil, 0, err
+				}
+				continue
+			}
+			return header, sector, nil
+		}
+	}
+	return nil, 0, nil
+}
+
+func checkGPTHeader(header []byte) error {
+	if len(header) < 92 {
+		return errors.New("truncated GPT header")
+	}
 	le := binary.LittleEndian
-	headerSize := int64(le.Uint32(header[12:16]))
-	if headerSize < 92 || headerSize > sector {
-		return 0, 0, fmt.Errorf("invalid GPT header size %d", headerSize)
+	headerSize := le.Uint32(header[12:16])
+	if headerSize < 92 || int64(headerSize) > int64(len(header)) {
+		return fmt.Errorf("invalid GPT header size %d", headerSize)
 	}
 	checked := bytes.Clone(header[:headerSize])
 	clear(checked[16:20])
 	if crc32.ChecksumIEEE(checked) != le.Uint32(header[16:20]) {
-		return 0, 0, errors.New("GPT header checksum mismatch")
+		return errors.New("GPT header checksum mismatch")
 	}
+	if myLBA := le.Uint64(header[24:32]); myLBA != 1 {
+		return fmt.Errorf("GPT header records its own LBA as %d, want 1", myLBA)
+	}
+	return nil
+}
 
+func rootInTable(r io.ReaderAt, imageSize, sector int64, header []byte) (offset, size int64, err error) {
 	// Each LBA and size is bounded by the image before it is scaled, so
 	// crafted header fields cannot overflow an offset or an allocation.
+	le := binary.LittleEndian
 	imageSectors := uint64(imageSize / sector)
-	if myLBA := le.Uint64(header[24:32]); myLBA != 1 {
-		return 0, 0, fmt.Errorf("GPT header records its own LBA as %d, want 1", myLBA)
-	}
 	entriesLBA := le.Uint64(header[72:80])
 	if entriesLBA < 2 || entriesLBA >= imageSectors {
 		return 0, 0, fmt.Errorf("invalid GPT partition array LBA %d", entriesLBA)
