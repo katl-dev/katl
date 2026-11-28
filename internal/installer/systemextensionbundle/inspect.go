@@ -44,8 +44,7 @@ func Inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 		claims:       make(map[Claim]string),
 		objects:      make(map[string]*elfObject),
 		unitAccounts: make(map[string]*unitAccount),
-		elfReads:     256 << 20,
-		elfVersions:  64 << 20,
+		elfBudget:    1 << 30,
 	}
 	idError := ValidateID(bundle.Name)
 	reserved := slices.Contains(target.Policy.ReservedExtensionIDs, bundle.Name)
@@ -110,8 +109,7 @@ type inspector struct {
 	configPath     string
 	objects        map[string]*elfObject
 	sysext         map[string]extensionimage.Entry
-	elfReads       int64
-	elfVersions    uint64
+	elfBudget      int64
 	unitAccounts   map[string]*unitAccount
 }
 

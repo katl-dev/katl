@@ -59,3 +59,18 @@ func TestLookupDefinition(t *testing.T) {
 		})
 	}
 }
+
+func TestHasExport(t *testing.T) {
+	m, err := parseManifest(interpreterHeader + "\n" + fixtureRows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.HasExport("libc.so.6", "count") {
+		t.Error("HasExport(libc.so.6, count) = false, want true for a versioned export")
+	}
+	for _, test := range [][2]string{{"libc.so.6", "missing"}, {"libm.so.6", "count"}} {
+		if m.HasExport(test[0], test[1]) {
+			t.Errorf("HasExport(%s, %s) = true", test[0], test[1])
+		}
+	}
+}

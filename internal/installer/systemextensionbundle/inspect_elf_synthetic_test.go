@@ -1,0 +1,299 @@
+package systemextensionbundle
+
+import (
+	"bytes"
+	"debug/elf"
+	"encoding/binary"
+	"fmt"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/katl/internal/targetfacts"
+)
+
+// syntheticSharedObject describes a minimal x86-64 shared object whose
+// dynamic tables the test controls exactly.
+type syntheticSharedObject struct {
+	strtab  []byte // Dynamic string table. It starts with "\x00$ORIGIN\x00".
+	needed  []uint32
+	symbols []syntheticSymbol
+	// relocations is the size in bytes of an empty DT_RELA table.
+	relocations int
+}
+
+type syntheticSymbol struct {
+	name  uint32
+	info  byte
+	index uint16
+}
+
+const (
+	originOffset = 1 // Offset of "$ORIGIN" in a syntheticSharedObject string table.
+
+	globalFunc = byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_FUNC)
+	weakFunc   = byte(elf.STB_WEAK)<<4 | byte(elf.STT_FUNC)
+)
+
+// newStrtab returns a string table and the offsets of the given names.
+func newStrtab(names ...string) ([]byte, []uint32) {
+	table := []byte("\x00$ORIGIN\x00")
+	offsets := make([]uint32, len(names))
+	for i, name := range names {
+		offsets[i] = uint32(len(table))
+		table = append(table, name+"\x00"...)
+	}
+	return table, offsets
+}
+
+func (o syntheticSharedObject) build() []byte {
+	const (
+		headerSize, programSize, sectionSize = 64, 56, 64
+		sectionCount                         = 5
+	)
+	align := func(n int) int { return (n + 7) &^ 7 }
+	dynsymOffset := headerSize + 2*programSize
+	dynsymSize := elf.Sym64Size * (1 + len(o.symbols))
+	dynstrOffset := dynsymOffset + dynsymSize
+	relaOffset := align(dynstrOffset + len(o.strtab))
+	dynamicOffset := align(relaOffset + o.relocations)
+	entries := [][2]uint64{}
+	for _, offset := range o.needed {
+		entries = append(entries, [2]uint64{uint64(elf.DT_NEEDED), uint64(offset)})
+	}
+	entries = append(entries,
+		[2]uint64{uint64(elf.DT_RUNPATH), originOffset},
+		[2]uint64{uint64(elf.DT_STRTAB), uint64(dynstrOffset)},
+		[2]uint64{uint64(elf.DT_SYMTAB), uint64(dynsymOffset)},
+		[2]uint64{uint64(elf.DT_STRSZ), uint64(len(o.strtab))},
+		[2]uint64{uint64(elf.DT_SYMENT), elf.Sym64Size},
+	)
+	if o.relocations != 0 {
+		entries = append(entries, [2]uint64{uint64(elf.DT_RELA), uint64(relaOffset)}, [2]uint64{uint64(elf.DT_RELASZ), uint64(o.relocations)})
+	}
+	entries = append(entries, [2]uint64{uint64(elf.DT_NULL), 0})
+	dynamicSize := 16 * len(entries)
+	shstrtab := []byte("\x00.dynsym\x00.dynstr\x00.dynamic\x00.shstrtab\x00")
+	shstrtabOffset := dynamicOffset + dynamicSize
+	sectionsOffset := align(shstrtabOffset + len(shstrtab))
+	size := sectionsOffset + sectionCount*sectionSize
+
+	data := make([]byte, size)
+	le := binary.LittleEndian
+	copy(data, "\x7fELF\x02\x01\x01")
+	le.PutUint16(data[16:], uint16(elf.ET_DYN))
+	le.PutUint16(data[18:], uint16(elf.EM_X86_64))
+	le.PutUint32(data[20:], 1)
+	le.PutUint64(data[32:], headerSize)
+	le.PutUint64(data[40:], uint64(sectionsOffset))
+	le.PutUint16(data[52:], headerSize)
+	le.PutUint16(data[54:], programSize)
+	le.PutUint16(data[56:], 2)
+	le.PutUint16(data[58:], sectionSize)
+	le.PutUint16(data[60:], sectionCount)
+	le.PutUint16(data[62:], 4)
+
+	program := func(at int, kind elf.ProgType, offset, filesz, alignment int) {
+		p := data[at:]
+		le.PutUint32(p, uint32(kind))
+		le.PutUint32(p[4:], uint32(elf.PF_R))
+		le.PutUint64(p[8:], uint64(offset))
+		le.PutUint64(p[16:], uint64(offset)) // The address equals the file offset.
+		le.PutUint64(p[32:], uint64(filesz))
+		le.PutUint64(p[40:], uint64(filesz))
+		le.PutUint64(p[48:], uint64(alignment))
+	}
+	program(headerSize, elf.PT_LOAD, 0, size, 0x1000)
+	program(headerSize+programSize, elf.PT_DYNAMIC, dynamicOffset, dynamicSize, 8)
+
+	for i, symbol := range o.symbols {
+		s := data[dynsymOffset+elf.Sym64Size*(i+1):]
+		le.PutUint32(s, symbol.name)
+		s[4] = symbol.info
+		le.PutUint16(s[6:], symbol.index)
+	}
+	copy(data[dynstrOffset:], o.strtab)
+	for i, entry := range entries {
+		le.PutUint64(data[dynamicOffset+16*i:], entry[0])
+		le.PutUint64(data[dynamicOffset+16*i+8:], entry[1])
+	}
+	copy(data[shstrtabOffset:], shstrtab)
+
+	section := func(index int, name uint32, kind elf.SectionType, flags elf.SectionFlag, offset, size int, link, info uint32, entsize int) {
+		s := data[sectionsOffset+index*sectionSize:]
+		le.PutUint32(s, name)
+		le.PutUint32(s[4:], uint32(kind))
+		le.PutUint64(s[8:], uint64(flags))
+		if flags&elf.SHF_ALLOC != 0 {
+			le.PutUint64(s[16:], uint64(offset))
+		}
+		le.PutUint64(s[24:], uint64(offset))
+		le.PutUint64(s[32:], uint64(size))
+		le.PutUint32(s[40:], link)
+		le.PutUint32(s[44:], info)
+		le.PutUint64(s[48:], 8)
+		le.PutUint64(s[56:], uint64(entsize))
+	}
+	section(1, 1, elf.SHT_DYNSYM, elf.SHF_ALLOC, dynsymOffset, dynsymSize, 2, 1, elf.Sym64Size)
+	section(2, 9, elf.SHT_STRTAB, elf.SHF_ALLOC, dynstrOffset, len(o.strtab), 0, 0, 0)
+	section(3, 17, elf.SHT_DYNAMIC, elf.SHF_ALLOC|elf.SHF_WRITE, dynamicOffset, dynamicSize, 2, 0, 16)
+	section(4, 26, elf.SHT_STRTAB, 0, shstrtabOffset, len(shstrtab), 0, 0, 0)
+	return data
+}
+
+func inspectSynthetic(t *testing.T, libraries map[string][]byte) error {
+	t.Helper()
+	bundle, readers := inspectionBundle(inspectionImage(t, syntheticEntries(libraries)), nil, "core")
+	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	return err
+}
+
+func syntheticEntries(libraries map[string][]byte) []tarEntry {
+	entries := []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}
+	for name, content := range libraries {
+		entries = append(entries, tarEntry{name: "/usr/lib/demo/lib/" + name, content: string(content)})
+	}
+	return entries
+}
+
+// A dynamic string table is read once, not once for each reference to it.
+func TestInspectELFNamesAreNotAmplified(t *testing.T) {
+	const references = 512
+	table, offsets := newStrtab(strings.Repeat("A", 1<<20))
+	object := syntheticSharedObject{strtab: table}
+	for range references {
+		object.needed = append(object.needed, offsets[0])
+	}
+	data := object.build()
+	bundle, readers := inspectionBundle(inspectionImage(t, syntheticEntries(map[string][]byte{"lib.so": data})), nil, "core")
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	runtime.ReadMemStats(&after)
+
+	expectInspection(t, err, `ELF dynamic metadata at "/usr/lib/demo/lib/lib.so"`, "name exceeds")
+	if strings.Count(err.Error(), "\n") > 4 {
+		t.Errorf("one bad string produced %d error lines", strings.Count(err.Error(), "\n")+1)
+	}
+	// Reading the table once and keeping the image in memory costs a few
+	// times the file's size. Copying the string for each of the references
+	// costs references times that size.
+	const bound = 8 << 20
+	t.Logf("allocated %d bytes inspecting a %d byte object", after.TotalAlloc-before.TotalAlloc, len(data))
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > bound {
+		t.Errorf("inspecting a %d byte object allocated %d bytes, want at most %d", len(data), allocated, bound)
+	}
+}
+
+// Names that start at successive offsets of one long string each scan most of
+// it. The bytes scanned are charged to the inspection budget, so a small object
+// cannot make the inspector do unbounded work.
+func TestInspectELFOverlappingNamesAreBounded(t *testing.T) {
+	table, offsets := newStrtab(strings.Repeat("A", 60<<10))
+	object := syntheticSharedObject{strtab: table}
+	for i := range 40_000 {
+		object.symbols = append(object.symbols, syntheticSymbol{name: offsets[0] + uint32(i), info: globalFunc, index: 1})
+	}
+
+	err := inspectSynthetic(t, map[string][]byte{"lib.so": object.build()})
+
+	expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "budget exhausted")
+}
+
+// Tables are bounded by the size of their object, not by a fixed limit, so
+// objects with large tables such as helm, cilium and Qt are inspected.
+func TestInspectELFLargeTables(t *testing.T) {
+	var names []string
+	for i := range 100_000 {
+		names = append(names, fmt.Sprintf("%s_%08d", strings.Repeat("symbol", 15), i))
+	}
+	table, offsets := newStrtab(names...)
+	object := syntheticSharedObject{strtab: table, relocations: 9 << 20}
+	for _, offset := range offsets {
+		object.symbols = append(object.symbols, syntheticSymbol{name: offset, info: globalFunc, index: 1})
+	}
+	if len(table) <= 8<<20 || object.relocations <= 8<<20 {
+		t.Fatalf("fixture tables are %d and %d bytes, want both over 8 MiB", len(table), object.relocations)
+	}
+	if err := inspectSynthetic(t, map[string][]byte{"lib.so": object.build()}); err != nil {
+		t.Fatalf("Inspect refused an object with large dynamic tables: %v", err)
+	}
+}
+
+// ADR-020, Library closure: a strong undefined symbol without a version binds
+// to the first definition the loader finds.
+func TestInspectELFUnversionedSymbols(t *testing.T) {
+	table, offsets := newStrtab("libc.so.6", "b.so", "c.so", "helper", "not_in_glibc", "memcpy")
+	needs := func(needed ...uint32) syntheticSharedObject {
+		return syntheticSharedObject{strtab: table, needed: needed}
+	}
+	provider := syntheticSharedObject{strtab: table, symbols: []syntheticSymbol{{offsets[3], globalFunc, 1}}}.build()
+	for _, test := range []struct {
+		name      string
+		libraries map[string][]byte
+		want      []string
+	}{
+		{
+			name: "defined in a needed bundled library",
+			libraries: map[string][]byte{
+				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[1]}, symbols: []syntheticSymbol{{offsets[3], globalFunc, 0}}}.build(),
+				"b.so": provider,
+			},
+		},
+		{
+			name: "listed for a needed baseline library",
+			libraries: map[string][]byte{
+				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[0]}, symbols: []syntheticSymbol{{offsets[5], globalFunc, 0}}}.build(),
+			},
+		},
+		{
+			name: "weak",
+			libraries: map[string][]byte{
+				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[0]}, symbols: []syntheticSymbol{{offsets[4], weakFunc, 0}}}.build(),
+			},
+		},
+		{
+			name: "outside the baseline",
+			libraries: map[string][]byte{
+				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[0]}, symbols: []syntheticSymbol{{offsets[4], globalFunc, 0}}}.build(),
+			},
+			want: []string{"not_in_glibc", `/usr/lib/demo/lib/a.so`},
+		},
+		{
+			name: "defined by a library the object does not need",
+			libraries: map[string][]byte{
+				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[0]}, symbols: []syntheticSymbol{{offsets[3], globalFunc, 0}}}.build(),
+				"b.so": provider,
+			},
+			want: []string{"helper", `/usr/lib/demo/lib/a.so`},
+		},
+		{
+			name: "defined only by a baseline library the object does not need",
+			libraries: map[string][]byte{
+				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[1]}, symbols: []syntheticSymbol{{offsets[5], globalFunc, 0}}}.build(),
+				"b.so": needs().build(),
+			},
+			want: []string{"memcpy", `/usr/lib/demo/lib/a.so`},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := inspectSynthetic(t, test.libraries)
+			if len(test.want) == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			expectInspection(t, err, append([]string{"ELF symbols"}, test.want...)...)
+		})
+	}
+}
+
+func TestSyntheticSharedObjectIsValid(t *testing.T) {
+	table, _ := newStrtab()
+	file, err := elf.NewFile(bytes.NewReader(syntheticSharedObject{strtab: table}.build()))
+	if err != nil || file.Type != elf.ET_DYN || file.SectionByType(elf.SHT_DYNSYM) == nil {
+		t.Fatalf("fixture is not a shared object with a dynamic symbol table: %v", err)
+	}
+}

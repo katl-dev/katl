@@ -17,6 +17,11 @@ import (
 type elfObject struct {
 	shared bool
 	needed []string
+	// defined lists the symbols the object exports. unbound lists the
+	// strong undefined symbols that carry no version, which bind to whatever
+	// definition the loader finds first.
+	defined map[string]struct{}
+	unbound []string
 }
 
 func (i *inspector) readELF(image *extensionimage.Image, entry extensionimage.Entry) *elfObject {
@@ -39,7 +44,7 @@ func (i *inspector) readELF(image *extensionimage.Image, entry extensionimage.En
 }
 
 func (i *inspector) elf(name string, reader *io.SectionReader) *elfObject {
-	file, err := elf.NewFile(elfReadBudget{reader, &i.elfReads})
+	file, err := elf.NewFile(elfReadBudget{reader, i.spendELF})
 	if err != nil {
 		i.reject("ELF format", name, "%v. Rebuild the ELF object", err)
 		return nil
@@ -98,26 +103,32 @@ func (i *inspector) elf(name string, reader *io.SectionReader) *elfObject {
 		}
 		return object
 	}
-	if err := checkDynamicSections(file, dynamic, uint64(reader.Size()), &i.elfVersions); err != nil {
+	tables, err := checkDynamicSections(file, dynamic, uint64(reader.Size()), i.spendELF)
+	if err != nil {
 		i.reject("ELF dynamic metadata", name, "%v. Relink with intact, uncompressed dynamic tables", err)
 		return nil
 	}
 
 	// ADR-020, Library closure. Only the object's own RUNPATH is in scope.
-	needed := i.dynamicStrings(name, file, elf.DT_NEEDED)
-	sonames := i.dynamicStrings(name, file, elf.DT_SONAME)
-	runpaths := i.dynamicStrings(name, file, elf.DT_RUNPATH)
-	rpaths := i.dynamicStrings(name, file, elf.DT_RPATH)
+	dynamicNames := make(map[elf.DynTag][]string)
+	for _, tag := range []elf.DynTag{elf.DT_NEEDED, elf.DT_SONAME, elf.DT_RUNPATH, elf.DT_RPATH} {
+		values, err := tables.names(tag)
+		if err != nil {
+			i.reject("ELF dynamic metadata", name, "cannot read strings: %v. Relink with valid dynamic strings", err)
+			return nil
+		}
+		dynamicNames[tag] = values
+	}
+	needed, sonames, runpaths, rpaths := dynamicNames[elf.DT_NEEDED], dynamicNames[elf.DT_SONAME], dynamicNames[elf.DT_RUNPATH], dynamicNames[elf.DT_RPATH]
 	if len(rpaths) != 0 {
 		i.reject("ELF RPATH", name, "DT_RPATH is forbidden. Relink with DT_RUNPATH")
 	}
 	for _, tag := range []elf.DynTag{elf.DT_AUDIT, elf.DT_DEPAUDIT, elf.DT_FILTER, elf.DT_AUXILIARY} {
-		if values, _ := file.DynValue(tag); len(values) != 0 {
+		if len(tables.dynamic[tag]) != 0 {
 			i.reject("ELF library closure", name, "%s introduces dependencies outside DT_NEEDED. Remove the tag", tag)
 		}
 	}
-	flags, _ := file.DynValue(elf.DT_FLAGS_1)
-	pie := slices.ContainsFunc(flags, func(flags uint64) bool { return flags&uint64(elf.DF_1_PIE) != 0 })
+	pie := slices.ContainsFunc(tables.dynamic[elf.DT_FLAGS_1], func(flags uint64) bool { return flags&uint64(elf.DF_1_PIE) != 0 })
 	staticPIE := interp == nil && pie && len(needed) == 0
 	object.shared = file.Type == elf.ET_DYN && interp == nil && !pie
 	object.needed = needed
@@ -129,7 +140,7 @@ func (i *inspector) elf(name string, reader *io.SectionReader) *elfObject {
 			i.reject("ELF RUNPATH", name, "a static executable carries no RUNPATH. Remove it")
 		}
 	} else if len(runpaths) != 1 || !runpathMatches(runpaths[0], path.Dir(name), i.libraryDir) {
-		i.reject("ELF RUNPATH", name, "expected one $ORIGIN-relative path to %s, found %q. Relink with that RUNPATH", i.libraryDir, runpaths)
+		i.reject("ELF RUNPATH", name, "expected one $ORIGIN-relative path to %s, found %d entries %q. Relink with that RUNPATH", i.libraryDir, len(runpaths), abbreviate(strings.Join(runpaths[:min(len(runpaths), 4)], ":")))
 	}
 	if object.shared && path.Dir(name) != i.libraryDir {
 		i.reject("bundled library layout", name, "shared objects must live flat in %s. Move the library there", i.libraryDir)
@@ -145,33 +156,42 @@ func (i *inspector) elf(name string, reader *io.SectionReader) *elfObject {
 	if file.SectionByType(elf.SHT_DYNSYM) == nil && !staticPIE {
 		i.reject("ELF symbols", name, "dynamic object has no symbol table. Relink the object")
 	} else {
-		i.undefinedSymbols(name, file, needed)
+		i.symbols(name, tables, needed, object)
 	}
 	return object
 }
 
 // Expanded file bytes are counted once per inode by the image reader. The
-// inspector also bounds metadata reads across repeated ELF aliases and paths.
+// inspector also bounds the metadata it reads and the names it allocates
+// across repeated ELF aliases and paths, so that no object can make it
+// allocate more than elfBudget bytes in total.
 type elfReadBudget struct {
-	reader    io.ReaderAt
-	remaining *int64
+	reader io.ReaderAt
+	spend  func(int) error
 }
 
 func (b elfReadBudget) ReadAt(data []byte, off int64) (int, error) {
-	if int64(len(data)) > *b.remaining {
-		return 0, errors.New("bundle ELF metadata read budget exhausted")
+	if err := b.spend(len(data)); err != nil {
+		return 0, err
 	}
-	*b.remaining -= int64(len(data))
 	return b.reader.ReadAt(data, off)
 }
 
-func (i *inspector) dynamicStrings(name string, file *elf.File, tag elf.DynTag) []string {
-	values, err := file.DynString(tag)
-	raw, _ := file.DynValue(tag)
-	if err != nil || len(raw) != len(values) {
-		i.reject("ELF dynamic metadata", name, "cannot read %s strings. Relink with valid dynamic strings", tag)
+func (i *inspector) spendELF(n int) error {
+	if int64(n) > i.elfBudget {
+		return errors.New("bundle ELF metadata budget exhausted")
 	}
-	return values
+	i.elfBudget -= int64(n)
+	return nil
+}
+
+// abbreviate bounds a value that an error quotes.
+func abbreviate(value string) string {
+	const limit = 128
+	if len(value) > limit {
+		return value[:limit] + "..."
+	}
+	return value
 }
 
 func runpathMatches(runpath, origin, libraryDir string) bool {
@@ -188,47 +208,103 @@ func runpathMatches(runpath, origin, libraryDir string) bool {
 	return false
 }
 
-func (i *inspector) undefinedSymbols(name string, file *elf.File, needed []string) {
-	if file.SectionByType(elf.SHT_DYNSYM) == nil {
+// maxSymbolFailures bounds the errors a single object can add for its symbols.
+const maxSymbolFailures = 16
+
+// symbols checks the dynamic symbols of an object against the baseline and
+// records the symbols that it defines or binds without a version. A name is
+// copied only when it is kept or quoted, and every copy is charged to the
+// inspection budget.
+func (i *inspector) symbols(name string, tables *elfTables, needed []string, object *elfObject) {
+	if tables.symbols == nil {
 		return // Static PIE can lack a dynamic symbol table.
 	}
-	symbols, err := file.DynamicSymbols()
-	if err != nil {
-		i.reject("ELF symbols", name, "%v. Relink with valid dynamic symbols and versions", err)
-		return
+	neededSet := make(map[string]bool, len(needed))
+	for _, library := range needed {
+		neededSet[library] = true
 	}
-	var versionIndexes []byte
-	if versions := file.SectionByType(elf.SHT_GNU_VERSYM); versions != nil {
-		versionIndexes, err = versions.Data()
-		if err != nil {
-			i.reject("ELF symbols", name, "%v. Relink with a valid version table", err)
+	order := tables.order
+	failures := 0
+	fail := func(rule, message string, args ...any) {
+		failures++
+		i.reject(rule, name, message, args...)
+	}
+	unbound := make(map[string]bool)
+	object.defined = make(map[string]struct{})
+	// Skip the null symbol at index zero.
+	for index := 1; index*elf.Sym64Size < len(tables.symbols); index++ {
+		if failures >= maxSymbolFailures {
+			i.reject("ELF symbols", name, "further symbol errors are omitted. Relink the object")
 			return
 		}
-	}
-	for index, symbol := range symbols {
-		if len(versionIndexes) != 0 {
-			// debug/elf clears the index when no version record matches it.
-			offset := 2 * (index + 1) // Skip the null symbol at index zero.
-			if raw := file.ByteOrder.Uint16(versionIndexes[offset:]); raw&0x7fff > 1 && (!symbol.HasVersion || symbol.Version == "") {
-				i.reject("ELF symbols", name, "%s refers to nonexistent version index %d. Relink with a complete version table", symbol.Name, raw&0x7fff)
-				continue
+		raw := tables.symbols[index*elf.Sym64Size:]
+		nameOffset, info, section := order.Uint32(raw), raw[4], elf.SectionIndex(order.Uint16(raw[6:]))
+		symbolName, err := tables.strings.scan(uint64(nameOffset), maxELFSymbol)
+		if err != nil {
+			fail("ELF symbols", "symbol %d: %v. Relink with valid dynamic symbols", index, err)
+			continue
+		}
+
+		// debug/elf clears the version of a symbol whose index no version
+		// record declares. That index is invalid.
+		var version symbolVersion
+		versionIndex := uint16(0)
+		if tables.versym != nil {
+			versionIndex = order.Uint16(tables.versym[2*index:]) & 0x7fff
+			if versionIndex > 1 {
+				var ok bool
+				if version, ok = tables.versions[versionIndex]; !ok {
+					fail("ELF symbols", "%s refers to nonexistent version index %d. Relink with a complete version table", abbreviate(string(symbolName)), versionIndex)
+					continue
+				}
 			}
 		}
+
 		// Executable copy relocations appear defined but still bind to a
 		// versioned library symbol. A provider is enough to check both cases.
-		if symbol.Library == "" {
-			if symbol.Section == elf.SHN_UNDEF && symbol.VersionIndex.Index() > 1 {
-				i.reject("ELF symbols", name, "%s has a version without a supplying library. Relink the object", symbol.Name)
+		if version.library == "" {
+			switch {
+			case section == elf.SHN_UNDEF && versionIndex > 1:
+				fail("ELF symbols", "%s has a version without a supplying library. Relink the object", abbreviate(string(symbolName)))
+			case section == elf.SHN_UNDEF:
+				if elf.ST_BIND(info) != elf.STB_WEAK && len(symbolName) != 0 && !unbound[string(symbolName)] {
+					symbol := string(symbolName)
+					if err := i.spendELF(len(symbol)); err != nil {
+						fail("ELF symbols", "%v", err)
+						return
+					}
+					unbound[symbol] = true
+					object.unbound = append(object.unbound, symbol)
+				}
+			case len(symbolName) != 0 && elf.ST_BIND(info) != elf.STB_LOCAL:
+				if _, kept := object.defined[string(symbolName)]; !kept {
+					symbol := string(symbolName)
+					if err := i.spendELF(len(symbol)); err != nil {
+						fail("ELF symbols", "%v", err)
+						return
+					}
+					object.defined[symbol] = struct{}{}
+				}
 			}
 			continue
 		}
-		if !slices.Contains(needed, symbol.Library) {
-			i.reject("ELF library closure", name, "%s refers to %s without DT_NEEDED. Link the defining library explicitly", symbol.Name, symbol.Library)
+		symbol := elf.Symbol{Name: string(symbolName), Info: info, Section: section, Size: order.Uint64(raw[16:]), Version: version.version, Library: version.library}
+		if err := i.spendELF(len(symbol.Name)); err != nil {
+			fail("ELF symbols", "%v", err)
+			return
+		}
+		if !neededSet[symbol.Library] {
+			fail("ELF library closure", "%s refers to %s without DT_NEEDED. Link the defining library explicitly", abbreviate(symbol.Name), abbreviate(symbol.Library))
 		}
 		if i.baseline.HasSONAME(symbol.Library) && !i.baseline.MatchesImport(symbol) {
-			i.reject("glibc baseline symbol", name, "%s@%s from %s is outside the baseline. Relink against the KatlOS SDK", symbol.Name, symbol.Version, symbol.Library)
+			fail("glibc baseline symbol", "%s@%s from %s is outside the baseline. Relink against the KatlOS SDK", abbreviate(symbol.Name), abbreviate(symbol.Version), abbreviate(symbol.Library))
 		}
 	}
+}
+
+// plainSONAME reports whether a dependency names a library rather than a path.
+func plainSONAME(dependency string) bool {
+	return dependency != "" && dependency != "." && dependency != ".." && !strings.ContainsAny(dependency, "/$")
 }
 
 func (i *inspector) closure(plugins []string) {
@@ -236,27 +312,78 @@ func (i *inspector) closure(plugins []string) {
 	// Checking each outgoing edge once covers grandchildren and cycles.
 	for _, name := range slices.Sorted(maps.Keys(i.objects)) {
 		for _, dependency := range i.objects[name].needed {
-			if dependency == "" || dependency == "." || dependency == ".." || strings.ContainsAny(dependency, "/$") {
-				i.reject("ELF library closure", name, "dependency %q must be a plain SONAME. Relink the object", dependency)
+			if !plainSONAME(dependency) {
+				i.reject("ELF library closure", name, "dependency %q must be a plain SONAME. Relink the object", abbreviate(dependency))
 				continue
 			}
 			if i.baseline.HasSONAME(dependency) {
 				continue
 			}
 			library := i.libraryDir + "/" + dependency
-			if !i.bundledLibrary(library) {
-				i.reject("ELF library closure", name, "%q is unavailable. Bundle it at %q and relink", dependency, library)
+			if i.bundledLibrary(library) == nil {
+				i.reject("ELF library closure", name, "%q is unavailable. Bundle it at %q and relink", abbreviate(dependency), abbreviate(library))
 			}
 		}
+		i.bindSymbols(name, i.objects[name])
 	}
 	for _, plugin := range plugins {
-		if path.Dir(plugin) != i.libraryDir || path.Clean(plugin) != plugin || !i.bundledLibrary(plugin) {
+		if path.Dir(plugin) != i.libraryDir || path.Clean(plugin) != plugin || i.bundledLibrary(plugin) == nil {
 			i.reject("ELF plugin", plugin, "declared plugin does not resolve to a bundled shared object. Install it flat under %s", i.libraryDir)
 		}
 	}
 }
 
-func (i *inspector) bundledLibrary(name string) bool {
+// bindSymbols checks the strong undefined symbols that carry no version. They
+// bind to the first definition the loader finds, so ADR-020, Library closure,
+// requires one in the object's resolution set: the bundled libraries it needs
+// transitively, the baseline libraries any of them needs when the baseline
+// manifest lists the symbol, and the bundle's executables for a shared object,
+// which they load.
+func (i *inspector) bindSymbols(name string, object *elfObject) {
+	if len(object.unbound) == 0 {
+		return
+	}
+	var providers []*elfObject
+	var baseline []string
+	seen := map[*elfObject]bool{object: true}
+	queue := []*elfObject{object}
+	for len(queue) != 0 {
+		current := queue[0]
+		queue = queue[1:]
+		for _, dependency := range current.needed {
+			if !plainSONAME(dependency) {
+				continue
+			}
+			if i.baseline.HasSONAME(dependency) {
+				baseline = append(baseline, dependency)
+			} else if library := i.bundledLibrary(i.libraryDir + "/" + dependency); library != nil && !seen[library] {
+				seen[library] = true
+				providers = append(providers, library)
+				queue = append(queue, library)
+			}
+		}
+	}
+	if object.shared {
+		for _, other := range i.objects {
+			if !other.shared {
+				providers = append(providers, other)
+			}
+		}
+	}
+	for _, symbol := range object.unbound {
+		if !slices.ContainsFunc(providers, func(provider *elfObject) bool { _, ok := provider.defined[symbol]; return ok }) &&
+			!slices.ContainsFunc(baseline, func(soname string) bool { return i.baseline.HasExport(soname, symbol) }) {
+			i.reject("ELF symbols", name, "%s is undefined and no bundled library or baseline export in its closure defines it. Link the defining library or remove the reference", abbreviate(symbol))
+		}
+	}
+}
+
+// bundledLibrary returns the shared object that a path resolves to within the
+// bundle's library directory, or nil.
+func (i *inspector) bundledLibrary(name string) *elfObject {
 	resolved, ok := resolvePrivateLink(name, path.Dir(i.libraryDir), i.sysext)
-	return ok && path.Dir(resolved) == i.libraryDir && i.objects[resolved] != nil && i.objects[resolved].shared
+	if !ok || path.Dir(resolved) != i.libraryDir || i.objects[resolved] == nil || !i.objects[resolved].shared {
+		return nil
+	}
+	return i.objects[resolved]
 }

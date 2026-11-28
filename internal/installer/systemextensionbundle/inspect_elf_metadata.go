@@ -4,14 +4,106 @@ import (
 	"bytes"
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 )
 
-// debug/elf reads section headers. Reject objects whose loader-visible
-// dynamic tables would instead come from a different part of the file.
-func checkDynamicSections(file *elf.File, dynamic *elf.Prog, fileSize uint64, versionWork *uint64) error {
-	const maxELFMetadata = 8 << 20
+const (
+	// Dynamic tables are bounded by the size of their object, which the image
+	// limits bound. These limits bound a single string within them.
+	maxELFName   = 4 << 10 // SONAME, RUNPATH and version names.
+	maxELFSymbol = 64 << 10
+)
+
+// elfTables holds the loader-visible tables of one dynamic object.
+type elfTables struct {
+	order   binary.ByteOrder
+	dynamic map[elf.DynTag][]uint64
+	strings *dynstr
+	symbols []byte
+	// versym holds one version index per symbol, or is nil without version
+	// tables.
+	versym   []byte
+	versions map[uint16]symbolVersion
+}
+
+// symbolVersion names a version index. The library is empty for a version
+// that the object defines itself.
+type symbolVersion struct{ version, library string }
+
+// dynstr reads names from a dynamic string table without copying the table
+// once per reference. A name is allocated once per offset, and the bytes
+// scanned and the strings allocated are charged to the inspection budget, so
+// a hostile table cannot make the inspector allocate more than the budget.
+type dynstr struct {
+	data  []byte
+	named map[uint64]string
+	spend func(int) error
+}
+
+// scan returns the NUL-terminated name at offset without copying it.
+func (d *dynstr) scan(offset uint64, limit int) ([]byte, error) {
+	if offset >= uint64(len(d.data)) {
+		return nil, errors.New("name offset lies outside the string table")
+	}
+	rest := d.data[offset:]
+	if len(rest) > limit+1 {
+		rest = rest[:limit+1]
+	}
+	end := bytes.IndexByte(rest, 0)
+	scanned := len(rest)
+	if end >= 0 {
+		scanned = end + 1
+	}
+	if err := d.spend(scanned); err != nil {
+		return nil, err
+	}
+	switch {
+	case end >= 0:
+		return rest[:end], nil
+	case len(rest) > limit:
+		return nil, fmt.Errorf("name exceeds %d bytes", limit)
+	default:
+		return nil, errors.New("name is not terminated")
+	}
+}
+
+func (d *dynstr) get(offset uint64, limit int) (string, error) {
+	if name, ok := d.named[offset]; ok {
+		return name, nil
+	}
+	data, err := d.scan(offset, limit)
+	if err != nil {
+		return "", err
+	}
+	if err := d.spend(len(data)); err != nil {
+		return "", err
+	}
+	name := string(data)
+	d.named[offset] = name
+	return name, nil
+}
+
+// names reads the names that the entries with a tag refer to.
+func (t *elfTables) names(tag elf.DynTag) ([]string, error) {
+	var names []string
+	for _, offset := range t.dynamic[tag] {
+		name, err := t.strings.get(offset, maxELFName)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", tag, err)
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// checkDynamicSections reads the dynamic tables from the sections debug/elf
+// exposes. Reject objects whose loader-visible dynamic tables would instead
+// come from a different part of the file. Every table lies within the object,
+// so its size is bounded by the image limits, and its bytes are charged to the
+// inspection budget through the reader.
+func checkDynamicSections(file *elf.File, dynamic *elf.Prog, fileSize uint64, spend func(int) error) (*elfTables, error) {
 	selected := make(map[elf.SectionType]*elf.Section)
 	for _, section := range file.Sections {
 		switch section.Type {
@@ -20,157 +112,206 @@ func checkDynamicSections(file *elf.File, dynamic *elf.Prog, fileSize uint64, ve
 			continue
 		}
 		if selected[section.Type] != nil {
-			return fmt.Errorf("duplicate %s", section.Type)
+			return nil, fmt.Errorf("duplicate %s", section.Type)
 		}
 		selected[section.Type] = section
-		if section.Size > maxELFMetadata || !loaderSection(file, section, fileSize) {
-			return fmt.Errorf("invalid extent for %s", section.Type)
+		if !loaderSection(file, section, fileSize) {
+			return nil, fmt.Errorf("invalid extent for %s", section.Type)
 		}
 	}
 	table := selected[elf.SHT_DYNAMIC]
 	if table == nil || table.Offset != dynamic.Off || table.Addr != dynamic.Vaddr || table.Size != dynamic.Filesz {
-		return fmt.Errorf("SHT_DYNAMIC disagrees with PT_DYNAMIC")
+		return nil, fmt.Errorf("SHT_DYNAMIC disagrees with PT_DYNAMIC")
 	}
 	const maxDynamicTable = 128 << 10
 	if table.Size > maxDynamicTable {
-		return fmt.Errorf("dynamic table exceeds %d bytes", maxDynamicTable)
+		return nil, fmt.Errorf("dynamic table exceeds %d bytes", maxDynamicTable)
 	}
 	if int(table.Link) >= len(file.Sections) {
-		return fmt.Errorf("invalid dynamic string table link")
+		return nil, fmt.Errorf("invalid dynamic string table link")
 	}
-	strings := file.Sections[table.Link]
-	if strings.Type != elf.SHT_STRTAB || strings.Size > maxELFMetadata || !loaderSection(file, strings, fileSize) {
-		return fmt.Errorf("invalid dynamic string table")
+	strtab := file.Sections[table.Link]
+	if strtab.Type != elf.SHT_STRTAB || !loaderSection(file, strtab, fileSize) {
+		return nil, fmt.Errorf("invalid dynamic string table")
 	}
 
-	// DynString and DynValue read the whole section. The loader stops at
-	// DT_NULL, so reject live entries past that terminator.
+	// The loader stops at DT_NULL, so reject live entries past that
+	// terminator.
 	raw, err := table.Data()
 	dynamicEntrySize := binary.Size(elf.Dyn64{})
 	if err != nil || len(raw)%dynamicEntrySize != 0 {
-		return fmt.Errorf("invalid dynamic table entries")
+		return nil, fmt.Errorf("invalid dynamic table entries")
 	}
+	tables := &elfTables{order: file.ByteOrder, dynamic: make(map[elf.DynTag][]uint64)}
 	terminated := false
 	for len(raw) > 0 {
 		entry := raw[:dynamicEntrySize]
 		raw = raw[dynamicEntrySize:]
-		if file.ByteOrder.Uint64(entry[:8]) == uint64(elf.DT_NULL) {
+		tag := elf.DynTag(file.ByteOrder.Uint64(entry[:8]))
+		switch {
+		case tag == elf.DT_NULL:
 			terminated = true
-		} else if terminated {
-			return fmt.Errorf("dynamic entry after DT_NULL")
+		case terminated:
+			return nil, fmt.Errorf("dynamic entry after DT_NULL")
+		default:
+			tables.dynamic[tag] = append(tables.dynamic[tag], file.ByteOrder.Uint64(entry[8:]))
 		}
 	}
 	if !terminated {
-		return fmt.Errorf("missing DT_NULL")
+		return nil, fmt.Errorf("missing DT_NULL")
 	}
 	for _, binding := range []struct {
 		tag     elf.DynTag
 		section *elf.Section
 	}{
-		{elf.DT_STRTAB, strings},
+		{elf.DT_STRTAB, strtab},
 		{elf.DT_SYMTAB, selected[elf.SHT_DYNSYM]},
 		{elf.DT_VERSYM, selected[elf.SHT_GNU_VERSYM]},
 		{elf.DT_VERNEED, selected[elf.SHT_GNU_VERNEED]},
 		{elf.DT_VERDEF, selected[elf.SHT_GNU_VERDEF]},
 	} {
-		values, err := file.DynValue(binding.tag)
-		if err != nil || binding.section == nil && len(values) != 0 ||
+		values := tables.dynamic[binding.tag]
+		if binding.section == nil && len(values) != 0 ||
 			binding.section != nil && (len(values) != 1 || values[0] != binding.section.Addr) {
-			return fmt.Errorf("%s disagrees with its section", binding.tag)
+			return nil, fmt.Errorf("%s disagrees with its section", binding.tag)
 		}
 	}
-	if sizes, _ := file.DynValue(elf.DT_STRSZ); len(sizes) != 1 || sizes[0] != strings.Size {
-		return fmt.Errorf("DT_STRSZ disagrees with its section")
+	if sizes := tables.dynamic[elf.DT_STRSZ]; len(sizes) != 1 || sizes[0] != strtab.Size {
+		return nil, fmt.Errorf("DT_STRSZ disagrees with its section")
 	}
 	symbolCount := uint64(0)
 	if symbols := selected[elf.SHT_DYNSYM]; symbols != nil {
 		const symbolSize = elf.Sym64Size
 		if symbols.Link != table.Link || symbols.Size < symbolSize || symbols.Size%symbolSize != 0 {
-			return fmt.Errorf("invalid dynamic symbol table")
+			return nil, fmt.Errorf("invalid dynamic symbol table")
 		}
-		if sizes, _ := file.DynValue(elf.DT_SYMENT); len(sizes) != 1 || sizes[0] != symbolSize {
-			return fmt.Errorf("DT_SYMENT disagrees with the dynamic symbol table")
+		if sizes := tables.dynamic[elf.DT_SYMENT]; len(sizes) != 1 || sizes[0] != symbolSize {
+			return nil, fmt.Errorf("DT_SYMENT disagrees with the dynamic symbol table")
 		}
 		symbolCount = symbols.Size / symbolSize
 	}
-	if err := checkSymbolRelocations(file, symbolCount, maxELFMetadata); err != nil {
-		return err
+	if err := checkSymbolRelocations(file, tables.dynamic, symbolCount, fileSize); err != nil {
+		return nil, err
 	}
 	versions := selected[elf.SHT_GNU_VERSYM]
 	if versions != nil && versions.Size != 2*symbolCount {
-		return fmt.Errorf("version indexes do not cover the dynamic symbol table")
+		return nil, fmt.Errorf("version indexes do not cover the dynamic symbol table")
 	}
-	var versionRecords uint64
+
+	data, err := strtab.Data()
+	if err != nil {
+		return nil, err
+	}
+	tables.strings = &dynstr{data: data, named: make(map[uint64]string), spend: spend}
+	if symbols := selected[elf.SHT_DYNSYM]; symbols != nil {
+		if tables.symbols, err = symbols.Data(); err != nil {
+			return nil, err
+		}
+	}
+	if versions != nil {
+		if tables.versym, err = versions.Data(); err != nil {
+			return nil, err
+		}
+	}
+	tables.versions = make(map[uint16]symbolVersion)
+	// A symbol resolves its version index to a needed version first and to a
+	// version the object defines second.
 	for _, spec := range []struct {
 		section                                     *elf.Section
 		countTag                                    elf.DynTag
 		headerSize, auxSize, countOffset, auxOffset int
+		needed                                      bool
 	}{
-		{selected[elf.SHT_GNU_VERNEED], elf.DT_VERNEEDNUM, 16, 16, 2, 8},
-		{selected[elf.SHT_GNU_VERDEF], elf.DT_VERDEFNUM, 20, 8, 6, 12},
+		{selected[elf.SHT_GNU_VERNEED], elf.DT_VERNEEDNUM, 16, 16, 2, 8, true},
+		{selected[elf.SHT_GNU_VERDEF], elf.DT_VERDEFNUM, 20, 8, 6, 12, false},
 	} {
 		if spec.section == nil {
 			continue
 		}
 		if versions == nil || spec.section.Link != table.Link {
-			return fmt.Errorf("%s is missing its version indexes or dynamic string table", spec.section.Type)
+			return nil, fmt.Errorf("%s is missing its version indexes or dynamic string table", spec.section.Type)
 		}
-		counts, _ := file.DynValue(spec.countTag)
+		counts := tables.dynamic[spec.countTag]
 		if len(counts) != 1 || counts[0] != uint64(spec.section.Info) {
-			return fmt.Errorf("%s disagrees with its section", spec.countTag)
+			return nil, fmt.Errorf("%s disagrees with its section", spec.countTag)
 		}
-		data, err := spec.section.Data()
-		if err != nil {
-			return err
+		if err := tables.readVersions(spec.section, counts[0], spec.headerSize, spec.auxSize, spec.countOffset, spec.auxOffset, spec.needed); err != nil {
+			return nil, err
 		}
-		order := file.ByteOrder
-		// Verify that version and auxiliary lists make progress without
-		// overlap. debug/elf follows these offsets to derive symbol versions.
-		for record := uint64(0); record < counts[0]; record++ {
-			if len(data) < spec.headerSize {
-				return fmt.Errorf("truncated %s", spec.section.Type)
+	}
+	return tables, nil
+}
+
+// readVersions verifies that version and auxiliary lists make progress without
+// overlap, and records the names of the versions they declare.
+func (t *elfTables) readVersions(section *elf.Section, records uint64, headerSize, auxSize, countOffset, auxOffset int, needed bool) error {
+	data, err := section.Data()
+	if err != nil {
+		return err
+	}
+	order := t.order
+	for record := uint64(0); record < records; record++ {
+		if len(data) < headerSize {
+			return fmt.Errorf("truncated %s", section.Type)
+		}
+		count := int(order.Uint16(data[countOffset:]))
+		aux := int(order.Uint32(data[auxOffset:]))
+		next := int(order.Uint32(data[headerSize-4:]))
+		end := len(data)
+		if next != 0 {
+			end = next
+		}
+		if order.Uint16(data) != 1 || end > len(data) || (next == 0) != (record+1 == records) ||
+			count == 0 || aux < headerSize || aux > end-auxSize {
+			return fmt.Errorf("invalid record in %s", section.Type)
+		}
+		library := ""
+		if needed {
+			if library, err = t.strings.get(uint64(order.Uint32(data[4:])), maxELFName); err != nil {
+				return fmt.Errorf("%s file name: %w", section.Type, err)
 			}
-			count := int(order.Uint16(data[spec.countOffset:]))
-			aux := int(order.Uint32(data[spec.auxOffset:]))
-			next := int(order.Uint32(data[spec.headerSize-4:]))
-			end := len(data)
-			if next != 0 {
-				end = next
+		}
+		for index := 0; index < count; index++ {
+			if aux > end-auxSize {
+				return fmt.Errorf("truncated auxiliary record in %s", section.Type)
 			}
-			if end > len(data) || (next == 0) != (record+1 == counts[0]) ||
-				count == 0 || aux < spec.headerSize || aux > end-spec.auxSize {
-				return fmt.Errorf("invalid record in %s", spec.section.Type)
+			stride := int(order.Uint32(data[aux+auxSize-4:]))
+			if index+1 == count && stride != 0 || index+1 < count && stride < auxSize {
+				return fmt.Errorf("invalid auxiliary record in %s", section.Type)
 			}
-			versionRecords += uint64(count) + 1
-			for index := 0; index < count; index++ {
-				if aux > end-spec.auxSize {
-					return fmt.Errorf("truncated auxiliary record in %s", spec.section.Type)
-				}
-				stride := int(order.Uint32(data[aux+spec.auxSize-4:]))
-				if index+1 == count && stride != 0 || index+1 < count && stride < spec.auxSize {
-					return fmt.Errorf("invalid auxiliary record in %s", spec.section.Type)
-				}
+			// A verneed auxiliary names the version it needs under its own
+			// index. The first auxiliary of a verdef names the version.
+			var number uint16
+			var name uint32
+			switch {
+			case needed:
+				number, name = order.Uint16(data[aux+6:]), order.Uint32(data[aux+8:])
+			case index == 0:
+				number, name = order.Uint16(data[4:]), order.Uint32(data[aux:])
+			default:
 				aux += stride
+				continue
 			}
-			data = data[end:]
+			if _, exists := t.versions[number]; !exists {
+				version, err := t.strings.get(uint64(name), maxELFName)
+				if err != nil {
+					return fmt.Errorf("%s version name: %w", section.Type, err)
+				}
+				t.versions[number] = symbolVersion{version: version, library: library}
+			}
+			aux += stride
 		}
+		data = data[end:]
 	}
-	// debug/elf linearly searches the version records for each symbol. Limit
-	// that work across the whole bundle, including hard-linked copies.
-	cost := symbolCount * versionRecords
-	if cost > *versionWork {
-		return fmt.Errorf("bundle ELF symbol version lookup budget exhausted")
-	}
-	*versionWork -= cost
 	return nil
 }
 
 // Relocations use indexes from PT_LOAD data, even if a forged section table
 // hides the matching symbol and version entries from debug/elf.
-func checkSymbolRelocations(file *elf.File, symbols, maxBytes uint64) error {
+func checkSymbolRelocations(file *elf.File, dynamic map[elf.DynTag][]uint64, symbols, maxBytes uint64) error {
 	relaSize, relSize := uint64(binary.Size(elf.Rela64{})), uint64(binary.Size(elf.Rel64{}))
 	pltEntrySize := relaSize
-	if kinds, _ := file.DynValue(elf.DT_PLTREL); len(kinds) != 0 {
+	if kinds := dynamic[elf.DT_PLTREL]; len(kinds) != 0 {
 		switch {
 		case len(kinds) == 1 && kinds[0] == uint64(elf.DT_RELA):
 		case len(kinds) == 1 && kinds[0] == uint64(elf.DT_REL):
@@ -187,8 +328,7 @@ func checkSymbolRelocations(file *elf.File, symbols, maxBytes uint64) error {
 		{elf.DT_REL, elf.DT_RELSZ, relSize},
 		{elf.DT_JMPREL, elf.DT_PLTRELSZ, pltEntrySize},
 	} {
-		addresses, _ := file.DynValue(table.address)
-		sizes, _ := file.DynValue(table.size)
+		addresses, sizes := dynamic[table.address], dynamic[table.size]
 		if len(addresses) == 0 && (len(sizes) == 0 || len(sizes) == 1 && sizes[0] == 0) {
 			continue
 		}
