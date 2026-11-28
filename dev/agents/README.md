@@ -21,26 +21,28 @@ matching [agent definitions](../../.claude/agents/).
 | Tier | Model | Work |
 | --- | --- | --- |
 | Coordinate | Claude Opus | Orchestration, release ownership, scope and approval decisions |
-| Implement | Codex `gpt-6.2-sol` through [`scripts/codex-role`](../../scripts/README.md#codex-role), medium effort, high for multi-file or subtle work; Claude Opus when Codex is not available | Delivery, fix rounds and debugging |
-| Design and review | Claude Fable | Design-heavy briefs, contract reviews and independent code review |
+| Implement | Codex `gpt-6.2-sol` through [`scripts/codex-role`](../../scripts/README.md#codex-role), low effort, medium for multi-file or subtle work; Claude Opus at low effort when Codex is not available | Delivery, fix rounds and debugging |
+| Design and review | Claude Fable, medium effort | Design-heavy briefs, brief reviews, contract reviews and independent code review |
 | Mechanical | Claude Sonnet | Rebases, gates, watching, journeys, planning and washup evidence |
 
 | Role | Tier |
 | --- | --- |
 | [Coordinator](roles/coordinator.md) | Coordinate |
-| [Orchestrator](roles/orchestrator.md) | Coordinate, high effort |
+| [Orchestrator](roles/orchestrator.md) | Coordinate, medium effort |
 | [Release](roles/release.md) | Coordinate |
 | [Planner](roles/planner.md) | Mechanical |
 | [Delivery](roles/delivery.md) | Implement |
-| [Reviewer](roles/reviewer.md) | Design and review, high effort for the independent review that gates auto-merge |
+| [Reviewer](roles/reviewer.md) | Design and review |
 | [Debugger](roles/debugger.md) | Implement |
 | [Rebase](roles/rebase.md) | Mechanical |
-| [Journey](roles/journey.md) | Mechanical, medium effort |
+| [Journey](roles/journey.md) | Mechanical, low effort |
 | [Washup](roles/washup.md) | Mechanical |
 
-Commission one independent code review per change, and record edge-case
-findings under the [issue intake rules](#issue-intake). Reserve high effort for risky boot, disk, update,
-security or trust changes and for reviews that gate a hard-to-reverse merge.
+Commission one independent code review per change, from the design and
+review tier, and record edge-case findings under the
+[issue intake rules](#issue-intake). The same review gates auto-merge for
+risky boot, disk, update, security or trust changes; do not add a second
+review from another model.
 
 Send fix rounds on one PR to the same implementer job or session while its
 context is modest. Start a fresh agent for a new PR, or when the context has

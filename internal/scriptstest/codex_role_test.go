@@ -94,11 +94,11 @@ exit "$CODEX_TEST_STATUS"
 		status                       int
 		withToken                    bool
 	}{
-		{"delivery", "workspace-write", "gpt-6.2-sol", "medium", task, nil, "home", 0, true},
-		{"reviewer", "read-only", "gpt-6.2-astra", "medium", task, nil, "xdg", 0, false},
-		{"debugger", "read-only", "gpt-6.2-astra", "high", task, nil, "xdg", 23, false},
+		{"delivery", "workspace-write", "gpt-6.2-sol", "low", task, nil, "home", 0, true},
+		{"reviewer", "read-only", "gpt-6.2-astra", "low", task, nil, "xdg", 0, false},
+		{"debugger", "read-only", "gpt-6.2-astra", "medium", task, nil, "xdg", 23, false},
 		{"debugger", "read-only", "gpt-6.2-astra", "low", "@task with spaces.md", []string{"--effort", "low"}, "explicit", 0, false},
-		{"rebase", "workspace-write", "gpt-6.1-terra", "medium", task, nil, "xdg", 0, false},
+		{"rebase", "workspace-write", "gpt-6.1-terra", "low", task, nil, "xdg", 0, false},
 	} {
 		t.Run(tc.role+"/"+tc.effort, func(t *testing.T) {
 			work := t.TempDir()
