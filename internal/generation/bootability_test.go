@@ -34,6 +34,22 @@ func TestBootability(t *testing.T) {
 			change: func(t *testing.T, root string, spec *GenerationSpec) {
 				removeBootFixture(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath))
 			}},
+		{name: "loader entry empty", want: bootUnavailable, evidence: "is empty",
+			change: func(t *testing.T, root string, spec *GenerationSpec) {
+				writeBootFixture(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath), nil)
+			}},
+		{name: "loader entry blank", want: bootUnavailable, evidence: "is empty",
+			change: func(t *testing.T, root string, spec *GenerationSpec) {
+				writeBootFixture(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath), []byte(" \n\t\n"))
+			}},
+		{name: "loader entry unparsable", want: bootUnavailable, evidence: "has no efi line",
+			change: func(t *testing.T, root string, spec *GenerationSpec) {
+				writeBootFixture(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath), []byte("\x00\x01 garbage"))
+			}},
+		{name: "loader entry without UKI", want: bootUnavailable, evidence: "has no efi line",
+			change: func(t *testing.T, root string, spec *GenerationSpec) {
+				writeBootFixture(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath), []byte("title KatlOS\nefi\nversion 1\n"))
+			}},
 		{name: "UKI missing", want: bootUnavailable, evidence: "/efi/EFI/katl/",
 			change: func(t *testing.T, root string, spec *GenerationSpec) {
 				removeBootFixture(t, rootedPathUnchecked(root, spec.Boot.UKIPath))
@@ -270,5 +286,54 @@ func removeBootFixture(t *testing.T, path string) {
 	t.Helper()
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// testLoaderEntry is the content of a loader entry that names a UKI.
+const testLoaderEntry = "title KatlOS\nefi /EFI/katl/test.efi\n"
+
+// bootFixtureContent returns what a fixture stores at an ESP path: a valid
+// loader entry for the generation's entry, and the id for other artifacts.
+func bootFixtureContent(spec GenerationSpec, path, other string) []byte {
+	if strings.HasSuffix(path, spec.Boot.LoaderEntryPath) {
+		return []byte(testLoaderEntry)
+	}
+	return []byte(other)
+}
+
+func TestDamagedLoaderEntryListsAsUnbootable(t *testing.T) {
+	for _, test := range []struct {
+		name, content, reason string
+	}{
+		{name: "empty", reason: "is empty"},
+		{name: "unparsable", content: "not a loader entry", reason: "has no efi line"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, now := managementFixture(t)
+			managedFixture(t, root, "old", "root-b", "1", now.Add(-time.Hour))
+			writeBootFixture(t, filepath.Join(root, "efi/loader/entries/katl-old.conf"), []byte(test.content))
+
+			m, efi := moverOn(t, root, "current")
+			items, _, err := m.Inspect()
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := slices.IndexFunc(items, func(item ManagedGeneration) bool { return item.Spec.GenerationID == "old" })
+			if index < 0 || !strings.Contains(items[index].UnavailableReason, test.reason) || !strings.Contains(items[index].UnavailableReason, "remove generation old") {
+				t.Fatalf("listed generations = %+v, want old unavailable with %q and a next step", items, test.reason)
+			}
+			if slices.Contains(items[index].ProtectedBy, "slot rollback") {
+				t.Fatalf("protected by %v, want a damaged generation never to be a slot rollback target", items[index].ProtectedBy)
+			}
+
+			kept := keepsBootState(t, root, efi)
+			for _, oneShot := range []bool{false, true} {
+				err = m.Select(t.Context(), SelectRequest{GenerationID: "old", OneShot: oneShot})
+				if err == nil || !strings.Contains(err.Error(), "cannot boot") || !strings.Contains(err.Error(), test.reason) {
+					t.Fatalf("selection (one-shot %t) = %v, want a cannot-boot refusal naming %q", oneShot, err, test.reason)
+				}
+			}
+			kept()
+		})
 	}
 }

@@ -119,10 +119,43 @@ func checkBootFiles(root string, spec GenerationSpec) bootability {
 	if spec.Boot.LoaderEntryPath == "" {
 		return bootability{state: bootUnavailable, evidence: "loader entry is missing"}
 	}
-	if entry := checkBootArtifact(root, filepath.Join("/efi", spec.Boot.LoaderEntryPath), false); entry.state != bootable {
+	if entry := checkLoaderEntry(root, spec); entry.state != bootable {
 		return entry
 	}
 	return checkBootArtifact(root, filepath.Join("/efi", entryPath(spec.Boot.UKIPath)), false)
+}
+
+// checkLoaderEntry verifies that the generation's loader entry exists and
+// names a UKI. systemd-boot silently skips an entry it cannot use, so a
+// damaged entry must read as unbootable before anything selects it.
+func checkLoaderEntry(root string, spec GenerationSpec) bootability {
+	path := filepath.Join("/efi", spec.Boot.LoaderEntryPath)
+	if entry := checkBootArtifact(root, path, false); entry.state != bootable {
+		return entry
+	}
+	content, err := os.ReadFile(rootedPathUnchecked(root, path))
+	if err != nil {
+		return bootability{state: bootIndeterminate, err: fmt.Errorf("read loader entry %s: %w", path, err)}
+	}
+	switch {
+	case len(strings.TrimSpace(string(content))) == 0:
+		return bootability{state: bootUnavailable, evidence: fmt.Sprintf("loader entry %s is empty; remove generation %s or select another", path, spec.GenerationID)}
+	case !namesUKI(content):
+		return bootability{state: bootUnavailable, evidence: fmt.Sprintf("loader entry %s has no efi line; remove generation %s or select another", path, spec.GenerationID)}
+	}
+	return bootability{state: bootable, evidence: path}
+}
+
+// namesUKI reports whether a loader entry has an efi key with a value, the
+// line RenderEntry writes to boot a generation's UKI.
+func namesUKI(content []byte) bool {
+	for line := range strings.Lines(string(content)) {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "efi" {
+			return true
+		}
+	}
+	return false
 }
 
 func checkBootArtifact(root, path string, directory bool) bootability {

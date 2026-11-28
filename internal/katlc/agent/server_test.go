@@ -3995,7 +3995,7 @@ func writeCleanGenerationZeroState(t *testing.T, root string) {
 
 func writeTestBootArtifacts(t *testing.T, root string, spec generation.GenerationSpec) {
 	t.Helper()
-	writeTestFile(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath), "loader entry")
+	writeTestFile(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath), "title KatlOS\nefi /EFI/katl/test.efi\n")
 	writeTestFile(t, filepath.Join(root, spec.Boot.UKIPath), "UKI")
 	for _, ref := range spec.Confexts {
 		if err := os.MkdirAll(filepath.Join(root, ref.Path), 0o755); err != nil {

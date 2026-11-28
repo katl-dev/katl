@@ -162,7 +162,7 @@ func TestPendingReceiptReportsBootability(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeBootSelection(t, server.Root, spec.GenerationID)
-			writeTestFile(t, filepath.Join(server.Root, "efi", spec.Boot.LoaderEntryPath), "entry")
+			writeTestFile(t, filepath.Join(server.Root, "efi", spec.Boot.LoaderEntryPath), "title KatlOS\nefi /EFI/katl/test.efi\n")
 			evidence := spec.Boot.UKIPath
 			switch test.fault {
 			case "UKI":

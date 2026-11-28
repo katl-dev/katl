@@ -447,7 +447,7 @@ func TestLegacyFormEnds(t *testing.T) {
 	if err := WriteGeneration(w.root, spec, status); err != nil {
 		t.Fatal(err)
 	}
-	writeBootFixture(t, rootedPathUnchecked(w.root, "/efi/"+spec.Boot.LoaderEntryPath), []byte("gen4"))
+	writeBootFixture(t, rootedPathUnchecked(w.root, "/efi/"+spec.Boot.LoaderEntryPath), []byte(testLoaderEntry))
 	m := w.mover(nil)
 
 	if err := m.InvalidateSlot("slot-b", slotB); err != nil {
@@ -572,7 +572,7 @@ func TestPruneEndsLegacyForm(t *testing.T) {
 		if err := WriteGeneration(w.root, spec, status); err != nil {
 			t.Fatal(err)
 		}
-		writeBootFixture(t, rootedPathUnchecked(w.root, "/efi/"+spec.Boot.LoaderEntryPath), []byte(g.id))
+		writeBootFixture(t, rootedPathUnchecked(w.root, "/efi/"+spec.Boot.LoaderEntryPath), []byte(testLoaderEntry))
 	}
 	selection := lowerSelection(w.selection())
 	selection.Generation0FallbackID, selection.FailedBootGenerationID = "gen4", "gen5"
