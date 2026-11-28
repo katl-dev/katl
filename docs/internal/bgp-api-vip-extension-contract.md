@@ -532,6 +532,10 @@ VM tests proving pre-Cilium API reachability, BGP export, health withdrawal,
   status output, and retained debug artifacts on failure
 ```
 
+The routing VM tests are planned and not implemented.
+[#1168](https://github.com/katl-dev/katl/issues/1168) tracks the automated
+routing proof using a published BIRD bundle.
+
 The VM proof must use `scripts/vmtest-run` and explicit timeouts on capable
 hosts. Skipped VM gates must record the host capability gap and exact command.
 
