@@ -2,6 +2,7 @@ package verify
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
@@ -11,6 +12,12 @@ import (
 
 // Admit classifies the supplied attestations and binds the verdict to a selection.
 func Admit(trust TrustRoot, request Request, attestations []Attestation, listed bool, writer extensionprovenance.Writer) (extensionprovenance.Record, []extensionprovenance.Source, error) {
+	return admit(trust, request, slices.Clone(attestations), listed, writer)
+}
+
+// admit takes ownership of attestations and clears the bytes of those that
+// classify as out of scope, which the record does not retain.
+func admit(trust TrustRoot, request Request, attestations []Attestation, listed bool, writer extensionprovenance.Writer) (extensionprovenance.Record, []extensionprovenance.Source, error) {
 	policyDigest, err := request.Policy.Digest(extensionrelease.ValidateRepository)
 	if err != nil {
 		return extensionprovenance.Record{}, nil, err
@@ -36,11 +43,13 @@ func Admit(trust TrustRoot, request Request, attestations []Attestation, listed 
 	} else if len(attestations) == 0 {
 		reasons = append(reasons, "no attestations were listed")
 	}
-	for _, attestation := range attestations {
+	for i, attestation := range attestations {
 		result := Classify(trust, request, attestation)
 		classes = append(classes, result.Class)
 		if evidence := result.retainedEvidence(attestation); evidence != nil {
 			record.Evidence = append(record.Evidence, *evidence)
+		} else {
+			attestations[i].Data = nil
 		}
 		if result.Identity != nil {
 			record.Identities = append(record.Identities, *result.Identity)
