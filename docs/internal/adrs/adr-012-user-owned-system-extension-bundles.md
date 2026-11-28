@@ -9,6 +9,10 @@ Use ADR-015 for release-owned selection and the
 [cluster configuration reference](../../reference/cluster-config.md#system-extensions)
 for configuration examples.
 
+[ADR-020](adr-020-external-extension-abi.md) amends the bundle
+contract, the permitted extension contents, collision handling between
+bundles, and where an explicit bundle reference is resolved and admitted.
+
 Date: 2026-07-25.
 
 ## Context

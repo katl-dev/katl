@@ -2,6 +2,10 @@
 
 Status: accepted.
 
+[ADR-020](adr-020-external-extension-abi.md) amends where the
+external build tool and workflow live, the first external extension, the
+treatment of BIRD, and where an explicit bundle reference is resolved.
+
 Date: 2026-09-22.
 
 This ADR specifies interfaces and behavior to implement, including the `release`
