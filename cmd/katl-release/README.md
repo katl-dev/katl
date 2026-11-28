@@ -380,10 +380,16 @@ Prints the arguments that are final release tags, in their order.
 
 ```sh
 scripts/katl-release baseline-tag < scripts/production-upgrade-baseline.txt
+scripts/katl-release baseline-tag scripts/production-nonreader-baseline.txt
 ```
 
-Prints the final release tag that the pin content on stdin names, or fails
-with the error `journeys` reports for the same content. The pin is exactly
+Prints the final release tag that a pin names, or fails with the error
+`journeys` reports for the same content. Without a file it reads the content
+of `scripts/production-upgrade-baseline.txt` from stdin, so a script can pass
+the pin at another revision; with one it reads that pin and names it in its
+errors. `scripts/production-nonreader-baseline.txt` pins the release before
+the first boot-move reader that production VM qualification upgrades from
+directly. The pin is exactly
 one line holding a final release tag, with an optional trailing newline.
 
 ### `bundle-name`

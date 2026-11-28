@@ -104,6 +104,7 @@ var ciShellJobs = []string{
 	"hosted-vmtests.yml/images",
 	"hosted-vmtests.yml/scenarios",
 	"kernel-qualification.yml/drivers",
+	"production-vmtests.yml/nonreader",
 	"production-vmtests.yml/qualification",
 	"release-artifacts.yml/unit",
 }

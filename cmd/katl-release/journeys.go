@@ -87,7 +87,7 @@ func (r *reader) upgradeBaseline(ctx context.Context, branch, commit string) (re
 	if err != nil {
 		return releaseversion.Version{}, err
 	}
-	previous, err := parseUpgradeBaseline(body)
+	previous, err := parseReleasePin(upgradeBaselineFile, body)
 	if err != nil {
 		return releaseversion.Version{}, fmt.Errorf("%s: %w. %s", branch, err, pinRecovery(branch))
 	}

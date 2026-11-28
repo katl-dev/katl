@@ -25,7 +25,13 @@ bytes, in parallel with fast checks and VM regression. A following bundle job
 combines the two flavours with `katl-release-artifacts combine`, as the release
 workflow does. Production VM then installs each flavour's assembled bytes, reboots,
 upgrades from the previous stable release, and rolls back through `TestReleaseLifecycle`
-with no test agent, as the release does. It starts when the builds end and runs
+with no test agent, as the release does. A second job in the same workflow
+upgrades each flavour directly from the release pinned in
+`scripts/production-nonreader-baseline.txt`, which predates boot-move records,
+through `TestReleaseNonReaderUpgrade` and
+`TestReleaseNonReaderUpgradeOldClient`, so the selection form that release
+reads is proven with both the candidate and the old `katlctl`. Production VM
+starts when the builds end and runs
 alongside the VM regression lanes, which remain the longer path. CI requires all of
 these jobs whenever the plan selects them. A change
 that breaks a release check or the production lifecycle therefore fails before merge

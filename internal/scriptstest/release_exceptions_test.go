@@ -102,6 +102,7 @@ var releaseExceptions = []releaseException{
 	{workflowSite{productionVMWorkflowPath, "(on)", "workflow_dispatch.previous-tag"}, "gap", 935, "", []string{"input"}},
 	{workflowSite{productionVMWorkflowPath, "(on)", "workflow_dispatch.run-id"}, "gap", 935, "", []string{"input"}},
 	{workflowSite{productionVMWorkflowPath, "qualification", "Verify candidate and previous release checksums"}, "gap", 935, "", []string{"shell"}},
+	{workflowSite{productionVMWorkflowPath, "nonreader", "Download the pre-reader release"}, "gap", 935, "", []string{"shell"}},
 
 	// Legacy triggers and steps, and the as-yet unshared called mode.
 	{workflowSite{artifactsWorkflowPath, "(on)", "schedule"}, "gap", 937, "", []string{"trigger"}},

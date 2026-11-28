@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/releasestate"
@@ -66,34 +67,44 @@ func versionCommand(args []string, stdout io.Writer) error {
 // baseline-tag.
 const upgradeBaselineFile = "scripts/production-upgrade-baseline.txt"
 
-// parseUpgradeBaseline turns the content of upgradeBaselineFile into the
-// pinned previous final release. The content is exactly one line holding a
-// final release tag, with an optional trailing newline; surrounding
-// whitespace, CRLF and further lines, blank or not, are refused, not trimmed.
-func parseUpgradeBaseline(content []byte) (releaseversion.Version, error) {
+// parseReleasePin turns the content of a release pin file into the final
+// release it names. The content is exactly one line holding a final release
+// tag, with an optional trailing newline; surrounding whitespace, CRLF and
+// further lines, blank or not, are refused, not trimmed. Errors name file.
+func parseReleasePin(file string, content []byte) (releaseversion.Version, error) {
 	line := strings.TrimSuffix(string(content), "\n")
-	previous, err := releaseversion.ParseTag(line)
-	if err != nil || !previous.IsFinal() {
-		return releaseversion.Version{}, fmt.Errorf("%s must contain one line with a final KatlOS release tag such as v2026.11.7, got %q", upgradeBaselineFile, line)
+	pinned, err := releaseversion.ParseTag(line)
+	if err != nil || !pinned.IsFinal() {
+		return releaseversion.Version{}, fmt.Errorf("%s must contain one line with a final KatlOS release tag such as v2026.11.7, got %q", file, line)
 	}
-	return previous, nil
+	return pinned, nil
 }
 
-// baselineTag prints the tag that pin content on stdin names, so scripts read
-// the pin by the same rule as journeys.
+// baselineTag prints the tag that a release pin names, so scripts and
+// workflows read every pin by the same rule as journeys. With FILE it reads
+// that pin; without, it reads upgradeBaselineFile's content from stdin, so a
+// script can pass the pin at another revision.
 func baselineTag(args []string, stdin io.Reader, stdout io.Writer) error {
-	if len(args) != 0 {
-		return errors.New("usage: scripts/katl-release baseline-tag < " + upgradeBaselineFile)
+	file := upgradeBaselineFile
+	var content []byte
+	var err error
+	switch len(args) {
+	case 0:
+		content, err = io.ReadAll(stdin)
+	case 1:
+		file = args[0]
+		content, err = os.ReadFile(file)
+	default:
+		return errors.New("usage: scripts/katl-release baseline-tag [FILE] < " + upgradeBaselineFile)
 	}
-	content, err := io.ReadAll(stdin)
 	if err != nil {
 		return err
 	}
-	previous, err := parseUpgradeBaseline(content)
+	pinned, err := parseReleasePin(file, content)
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintln(stdout, previous.Tag())
+	_, err = fmt.Fprintln(stdout, pinned.Tag())
 	return err
 }
 
