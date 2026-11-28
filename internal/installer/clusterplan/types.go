@@ -3,6 +3,7 @@ package clusterplan
 import (
 	"github.com/katl-dev/katl/internal/apiproxy"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/confext"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
@@ -28,12 +29,13 @@ type Metadata struct {
 }
 
 type Spec struct {
-	ControlPlaneEndpoint *controlplaneendpoint.Config `yaml:"controlPlaneEndpoint,omitempty" json:"controlPlaneEndpoint,omitempty"`
-	Kubernetes           KubernetesSelection          `yaml:"kubernetes" json:"kubernetes"`
-	KatlosImage          manifest.KatlosImage         `yaml:"katlosImage" json:"katlosImage"`
-	WipeTarget           bool                         `yaml:"wipeTarget" json:"wipeTarget"`
-	Defaults             NodeLayer                    `yaml:"defaults,omitempty" json:"defaults,omitempty"`
-	Nodes                []Node                       `yaml:"nodes" json:"nodes"`
+	SystemExtensionPolicy extensionprovenance.Policy   `yaml:"systemExtensionPolicy,omitempty" json:"systemExtensionPolicy,omitzero"`
+	ControlPlaneEndpoint  *controlplaneendpoint.Config `yaml:"controlPlaneEndpoint,omitempty" json:"controlPlaneEndpoint,omitempty"`
+	Kubernetes            KubernetesSelection          `yaml:"kubernetes" json:"kubernetes"`
+	KatlosImage           manifest.KatlosImage         `yaml:"katlosImage" json:"katlosImage"`
+	WipeTarget            bool                         `yaml:"wipeTarget" json:"wipeTarget"`
+	Defaults              NodeLayer                    `yaml:"defaults,omitempty" json:"defaults,omitempty"`
+	Nodes                 []Node                       `yaml:"nodes" json:"nodes"`
 }
 
 type KubernetesSelection struct {

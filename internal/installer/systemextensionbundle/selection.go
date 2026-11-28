@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
@@ -30,6 +31,33 @@ func VerifyEmbeddedSelection(data []byte, desired manifest.SystemExtension, targ
 		}
 	}
 	return evaluateTarget(bundle, target)
+}
+
+// ValidateAdmissions binds each supplied record to one resolved selection and
+// its effective policy. A missing record is permitted at this boundary.
+func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.Record) error {
+	if len(records) == 0 {
+		return nil
+	}
+	if err := extensionprovenance.NewRecords(records).ValidateForAdmission(extensionrelease.ValidateRepository); err != nil {
+		return fmt.Errorf("systemExtensionAdmissions: %w", err)
+	}
+	policyDigest, err := node.SystemExtensionPolicy.Digest()
+	if err != nil {
+		return fmt.Errorf("systemExtensionPolicy: %w", err)
+	}
+	selected := make(map[string]string, len(node.SystemExtensions))
+	for _, selection := range node.SystemExtensions {
+		if selection.State != manifest.SystemExtensionAbsent {
+			selected[selection.Repository()] = selection.OCIManifestDigest
+		}
+	}
+	for _, record := range records {
+		if selected[record.Repository] != record.OCIManifestDigest || record.PolicyDigest != policyDigest {
+			return fmt.Errorf("systemExtensionAdmissions: record for %q with manifest digest %s and policy digest %s matches no selected extension under the effective policy", record.Repository, record.OCIManifestDigest, record.PolicyDigest)
+		}
+	}
+	return nil
 }
 
 // ResolveSelection acquires an artifact using the same selection and target

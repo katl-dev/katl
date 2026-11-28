@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/distribution/reference"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 
@@ -50,13 +51,14 @@ const (
 )
 
 type BuildRequest struct {
-	Context                context.Context
-	ResolveSystemExtension func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)
-	SourcePath             string
-	KatlctlVersion         string
-	KatlctlCommit          string
-	CreatedBy              string
-	Planning               PlanningInputs
+	Context                   context.Context
+	ResolveSystemExtension    func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)
+	SystemExtensionAdmissions map[string][]extensionprovenance.Record
+	SourcePath                string
+	KatlctlVersion            string
+	KatlctlCommit             string
+	CreatedBy                 string
+	Planning                  PlanningInputs
 }
 
 // PlanningInputs are operation-scoped mechanisms supplied by Katl, not
@@ -98,6 +100,7 @@ type Metadata struct {
 }
 
 type SourceSpec struct {
+	SystemExtensionPolicy    extensionprovenance.Policy        `yaml:"systemExtensionPolicy,omitempty" json:"systemExtensionPolicy,omitzero"`
 	ManagementAuthentication managementidentity.Authentication `yaml:"managementAuthentication,omitempty" json:"managementAuthentication,omitempty"`
 	ManagementIdentity       string                            `yaml:"managementIdentity,omitempty" json:"managementIdentity,omitempty"`
 	ControlPlaneEndpoint     *controlplaneendpoint.Config      `yaml:"controlPlaneEndpoint,omitempty" json:"controlPlaneEndpoint,omitempty"`
@@ -318,15 +321,16 @@ type KubernetesPayloadRecord struct {
 }
 
 type NodeRecord struct {
-	Name                    string       `json:"name"`
-	SystemRole              string       `json:"systemRole"`
-	Architecture            string       `json:"architecture,omitempty"`
-	NodeMaterial            Descriptor   `json:"nodeMaterial"`
-	InstallMaterial         Descriptor   `json:"installMaterial"`
-	NativeConfig            Descriptor   `json:"nativeConfig"`
-	KubeadmInputs           []Descriptor `json:"kubeadmInputs,omitempty"`
-	SystemExtensionPayloads []Descriptor `json:"systemExtensionPayloads,omitempty"`
-	ResolvedDigests         []Descriptor `json:"resolvedDigests,omitempty"`
+	Name                      string                       `json:"name"`
+	SystemRole                string                       `json:"systemRole"`
+	Architecture              string                       `json:"architecture,omitempty"`
+	NodeMaterial              Descriptor                   `json:"nodeMaterial"`
+	InstallMaterial           Descriptor                   `json:"installMaterial"`
+	NativeConfig              Descriptor                   `json:"nativeConfig"`
+	KubeadmInputs             []Descriptor                 `json:"kubeadmInputs,omitempty"`
+	SystemExtensionPayloads   []Descriptor                 `json:"systemExtensionPayloads,omitempty"`
+	SystemExtensionAdmissions []extensionprovenance.Record `json:"systemExtensionAdmissions,omitempty"`
+	ResolvedDigests           []Descriptor                 `json:"resolvedDigests,omitempty"`
 }
 
 type Descriptor struct {
@@ -688,11 +692,12 @@ func LowerSource(source SourceConfig, planning PlanningInputs) (clusterplan.Conf
 		Kind:       clusterplan.Kind,
 		Metadata:   clusterplan.Metadata{Name: source.Metadata.Name},
 		Spec: clusterplan.Spec{
-			ControlPlaneEndpoint: source.Spec.ControlPlaneEndpoint,
-			Kubernetes:           selection,
-			KatlosImage:          planning.KatlosImage,
-			WipeTarget:           true,
-			Nodes:                nodes,
+			SystemExtensionPolicy: source.Spec.SystemExtensionPolicy,
+			ControlPlaneEndpoint:  source.Spec.ControlPlaneEndpoint,
+			Kubernetes:            selection,
+			KatlosImage:           planning.KatlosImage,
+			WipeTarget:            true,
+			Nodes:                 nodes,
 		},
 	}, nil
 }
@@ -820,6 +825,9 @@ func normalizeSource(source SourceConfig) (SourceConfig, error) {
 
 func normalizeSourceIssues(source SourceConfig) (SourceConfig, []error) {
 	var errs []error
+	if _, err := source.Spec.SystemExtensionPolicy.Digest(); err != nil {
+		errs = append(errs, fmt.Errorf("spec.systemExtensionPolicy: %w", err))
+	}
 	if _, err := source.ManagementAuthentication(); err != nil {
 		errs = append(errs, err)
 	}
@@ -1198,6 +1206,10 @@ func buildMembers(source SourceConfig, normalized []byte, sourceDigest string, p
 	nodeRecords := make([]NodeRecord, 0, len(plan.Nodes))
 	requiredFeatures := []string{"config-bundle-v1"}
 	for _, node := range plan.Nodes {
+		admissions := request.SystemExtensionAdmissions[node.Name]
+		if err := systemextensionbundle.ValidateAdmissions(node.InstallManifest.Node, admissions); err != nil {
+			return nil, BundleManifest{}, fmt.Errorf("node %q: %w", node.Name, err)
+		}
 		materialDesc, err := add("node-material", node.Name, "application/vnd.katl.node-material.v1+json", "nodes/"+node.Name+"/material.json", node, nil)
 		if err != nil {
 			return nil, BundleManifest{}, err
@@ -1246,15 +1258,16 @@ func buildMembers(source SourceConfig, normalized []byte, sourceDigest string, p
 			return nil, BundleManifest{}, err
 		}
 		nodeRecords = append(nodeRecords, NodeRecord{
-			Name:                    node.Name,
-			SystemRole:              string(node.SystemRole),
-			Architecture:            plan.KatlosImage.Architecture,
-			NodeMaterial:            materialDesc,
-			InstallMaterial:         installDesc,
-			NativeConfig:            nativeDesc,
-			KubeadmInputs:           kubeadmDescs,
-			SystemExtensionPayloads: systemExtensionDescs,
-			ResolvedDigests:         append(digests, digestDesc),
+			Name:                      node.Name,
+			SystemRole:                string(node.SystemRole),
+			Architecture:              plan.KatlosImage.Architecture,
+			NodeMaterial:              materialDesc,
+			InstallMaterial:           installDesc,
+			NativeConfig:              nativeDesc,
+			KubeadmInputs:             kubeadmDescs,
+			SystemExtensionPayloads:   systemExtensionDescs,
+			SystemExtensionAdmissions: admissions,
+			ResolvedDigests:           append(digests, digestDesc),
 		})
 	}
 	manifest := BundleManifest{

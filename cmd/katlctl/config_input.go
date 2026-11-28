@@ -84,12 +84,13 @@ func loadNodeConfiguration(ctx context.Context, path string, planning configbund
 			}
 		}
 		result.Nodes[node.Name] = configapply.RenderNodeRequest{
-			NodeName:                node.Name,
-			Manifest:                selected.InstallManifest,
-			Kubeadm:                 kubeadm,
-			SourceID:                result.ClusterName,
-			SystemExtensionPayloads: configApplySystemExtensionPayloads(selected.SystemExtensionPayloads),
-			APIProxy:                selected.NodeMaterial.APIProxy,
+			NodeName:                  node.Name,
+			Manifest:                  selected.InstallManifest,
+			Kubeadm:                   kubeadm,
+			SourceID:                  result.ClusterName,
+			SystemExtensionPayloads:   configApplySystemExtensionPayloads(selected.SystemExtensionPayloads),
+			SystemExtensionAdmissions: selected.Node.SystemExtensionAdmissions,
+			APIProxy:                  selected.NodeMaterial.APIProxy,
 		}
 	}
 	return result, nil

@@ -3,6 +3,7 @@ package configbundle
 import (
 	"reflect"
 
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 )
 
@@ -66,6 +67,12 @@ func sourceSchemaFieldRule(t reflect.Type, field string) schemaFieldRule {
 		return stringRule("Stable cluster name.", "", 1, 0)
 	case "configbundle.SourceSpec.controlPlaneEndpoint":
 		return description("Stable Kubernetes API endpoint and optional Katl-managed advertisement.")
+	case "configbundle.SourceSpec.systemExtensionPolicy":
+		return description("Cluster-wide provenance policy and source bindings for system extensions.")
+	case "extensionprovenance.Policy.provenance":
+		return schemaFieldRule{Description: "System extension provenance policy.", Default: extensionprovenance.Report, Enum: []any{extensionprovenance.Report, extensionprovenance.Required}}
+	case "extensionprovenance.Policy.sources":
+		return description("Overrides for the GitHub source allowed for an OCI repository or subtree.")
 	case "configbundle.SourceSpec.managementAuthentication":
 		return schemaFieldRule{Description: "Management authorization boundary: mtls (written by config init) or trusted-network; required unless managementIdentity is set.", Enum: []any{"trusted-network", "mtls"}}
 	case "configbundle.SourceSpec.managementIdentity":

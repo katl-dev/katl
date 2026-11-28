@@ -60,7 +60,7 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 	for _, domain := range result.Plan.Decision.ChangedDomains {
 		switch domain {
 		case configapply.DomainGenerationRetention, configapply.DomainSSHOperatorAccess,
-			configapply.DomainSystemExtensions, configapply.DomainHostConfiguration,
+			configapply.DomainSystemExtensions, configapply.DomainSystemExtensionAdmission, configapply.DomainHostConfiguration,
 			configapply.DomainModulesLoad, configapply.DomainTmpfiles,
 			configapply.DomainResolved, configapply.DomainAPIProxy:
 		case configapply.DomainKernelCommandLine:
@@ -73,10 +73,11 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 		return hostExtensionPlan{}, nil, nil, err
 	}
 	plan := hostExtensionPlan{
-		document:  prepared.Document,
-		manifest:  result.Manifest,
-		desired:   result.Manifest.Node.SystemExtensions,
-		materials: request.SystemExtensionPayloads,
+		document:   prepared.Document,
+		manifest:   result.Manifest,
+		desired:    result.Manifest.Node.SystemExtensions,
+		materials:  request.SystemExtensionPayloads,
+		admissions: request.SystemExtensionAdmissions,
 	}
 	for _, selected := range base.CurrentManifest.Node.SystemExtensions {
 		for _, old := range selected.Payloads {

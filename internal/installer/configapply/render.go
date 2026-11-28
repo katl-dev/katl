@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
@@ -24,6 +25,7 @@ type RenderNodeRequest struct {
 	ApplyMode                 string
 	KubeadmOnly               bool
 	SystemExtensionPayloads   []SystemExtensionPayload
+	SystemExtensionAdmissions []extensionprovenance.Record
 	APIProxy                  apiproxy.Config
 }
 
@@ -45,6 +47,8 @@ type renderedNodeConfigurationChangeSpec struct {
 	NodeOverrides             map[string]renderedNodeConfigurationOverlay `yaml:"nodeOverrides"`
 	KubeadmConfigs            map[string]inlineKubeadmConfig              `yaml:"kubeadmConfigs,omitempty"`
 	SystemExtensionPayloads   []SystemExtensionPayload                    `yaml:"systemExtensionPayloads,omitempty"`
+	SystemExtensionAdmissions admissionRecords                            `yaml:"systemExtensionAdmissions,omitempty"`
+	SystemExtensionPolicy     *extensionprovenance.Policy                 `yaml:"systemExtensionPolicy,omitempty"`
 }
 
 type renderedNodeConfigurationOverlay struct {
@@ -151,10 +155,14 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 			SystemExtensionSelections: request.SystemExtensionSelections,
 			KubeadmConfigs:            kubeadmConfigs,
 			SystemExtensionPayloads:   slices.Clone(request.SystemExtensionPayloads),
+			SystemExtensionAdmissions: request.SystemExtensionAdmissions,
 			NodeOverrides: map[string]renderedNodeConfigurationOverlay{
 				nodeName: overlay,
 			},
 		},
+	}
+	if !request.KubeadmOnly {
+		document.Spec.SystemExtensionPolicy = &node.SystemExtensionPolicy
 	}
 	data, err := yaml.Marshal(document)
 	if err != nil {

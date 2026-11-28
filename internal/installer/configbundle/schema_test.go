@@ -33,6 +33,12 @@ func TestSourceSchemaAcceptsConfigsAcceptedByKatl(t *testing.T) {
 		{name: "convention partition", source: partitionBacked},
 		{name: "explicit default values", source: zeroDefaults},
 		{name: "clear inherited identity", source: clearedIdentity},
+		{name: "provenance sources with default policy", source: strings.Replace(validSourceConfig(), "spec:\n", `spec:
+  systemExtensionPolicy:
+    sources:
+      - repository: registry.example/katl/*
+        github: example/extensions
+`, 1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if err := schema.Validate(sourceSchemaValue(t, test.source)); err != nil {
@@ -51,6 +57,10 @@ func TestSourceSchemaRejectsSemanticErrors(t *testing.T) {
 		name   string
 		source string
 	}{
+		{
+			name:   "invalid provenance policy",
+			source: strings.Replace(validSourceConfig(), "spec:\n", "spec:\n  systemExtensionPolicy:\n    provenance: disabled\n", 1),
+		},
 		{
 			name:   "missing Kubernetes block",
 			source: strings.Replace(validSourceConfig(), "  kubernetes:\n    version: v1.36.1\n", "", 1),

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
 	"github.com/katl-dev/katl/internal/installer/confext"
@@ -20,6 +21,53 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 )
+
+func TestExtensionPolicySourceChange(t *testing.T) {
+	base := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{})
+	base.CurrentManifest.Node.SystemExtensionPolicy = extensionprovenance.Policy{
+		Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}},
+	}
+	oldDigest, err := base.CurrentManifest.Node.SystemExtensionPolicy.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired := base.CurrentManifest
+	desired.Node.SystemExtensionPolicy = extensionprovenance.Policy{
+		Provenance: extensionprovenance.Report,
+		Sources:    []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}},
+	}
+	for _, test := range []struct {
+		github  string
+		changed bool
+	}{{"team/driver", false}, {"another-team/driver", true}} {
+		t.Run(test.github, func(t *testing.T) {
+			desired.Node.SystemExtensionPolicy.Sources[0].GitHub = test.github
+			doc, err := RenderNodeConfigurationChange(RenderNodeRequest{
+				NodeName: base.NodeName, SourceID: base.SourceID, DesiredVersion: base.DesiredVersion,
+				Manifest: desired,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			prepared, err := PrepareNodeConfigurationChange(context.Background(), string(doc), base, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanTrustedBundle(prepared.Request)
+			if test.changed {
+				if err != nil || plan.Plan.Decision.AcceptedMode != generation.ApplyModeLive {
+					t.Fatalf("changed policy should apply live: %#v, %v", plan.Plan.Decision, err)
+				}
+			} else if !errors.Is(err, ErrNoChanges) {
+				t.Fatalf("unchanged policy should be a no-op: %v", err)
+			}
+			newDigest, err := plan.Manifest.Node.SystemExtensionPolicy.Digest()
+			if err != nil || (oldDigest != newDigest) != test.changed {
+				t.Fatalf("policy digest %q -> %q, want change = %v (%v)", oldDigest, newDigest, test.changed, err)
+			}
+		})
+	}
+}
 
 func TestPlanTrustedBundleAppliesNetworkdLive(t *testing.T) {
 	root := t.TempDir()

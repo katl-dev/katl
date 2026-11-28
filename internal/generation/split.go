@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/flavour"
 
@@ -201,12 +202,12 @@ func ReadGeneration(root string, generationID string) (GenerationSpec, Generatio
 	return ReadSplitRecords(dir)
 }
 
-func WriteGeneration(root string, spec GenerationSpec, status GenerationStatus) error {
+func WriteGeneration(root string, spec GenerationSpec, status GenerationStatus, admissions ...extensionprovenance.Record) error {
 	dir, err := GenerationDir(root, spec.GenerationID)
 	if err != nil {
 		return err
 	}
-	return WriteSplitRecords(dir, spec, status)
+	return WriteSplitRecords(dir, spec, status, admissions...)
 }
 
 func ReadSplitRecords(dir string) (GenerationSpec, GenerationStatus, error) {
@@ -263,7 +264,7 @@ func readGenerationStatus(dir string, spec GenerationSpec, legacy *Record) (Gene
 // WriteSplitRecords publishes the immutable spec before the initial status. A
 // generation is readable only when both exist; retry completes an interrupted
 // publication without resetting status that has already advanced.
-func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus) error {
+func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus, admissions ...extensionprovenance.Record) error {
 	if _, err := PlanActivation(RecordFromSplit(spec, status)); err != nil {
 		return err
 	}
@@ -280,6 +281,7 @@ func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus)
 		}
 		specPath := filepath.Join(dir, "spec.json")
 		existing, err := readGenerationSpecFile(specPath)
+		specExists := err == nil
 		if err == nil {
 			existingDigest, err := CanonicalSpecDigest(existing)
 			if err != nil {
@@ -297,6 +299,11 @@ func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus)
 			} else if !os.IsNotExist(err) {
 				return err
 			}
+		}
+		if err := writeExtensionAdmissions(dir, admissions, specExists); err != nil {
+			return err
+		}
+		if !specExists {
 			// The spec publishes the generation, and every later reference
 			// (status, selection, loader entry) follows it, so the content
 			// materialized into the directory must be durable first.

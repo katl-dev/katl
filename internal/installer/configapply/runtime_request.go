@@ -1,8 +1,10 @@
 package configapply
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
@@ -39,6 +42,38 @@ type nodeConfigurationChangeSpec struct {
 	NodeOverrides             map[string]nodeConfigurationOverlay `json:"nodeOverrides,omitempty" yaml:"nodeOverrides,omitempty"`
 	KubeadmConfigs            map[string]inlineKubeadmConfig      `json:"kubeadmConfigs,omitempty" yaml:"kubeadmConfigs,omitempty"`
 	SystemExtensionPayloads   []SystemExtensionPayload            `json:"systemExtensionPayloads,omitempty" yaml:"systemExtensionPayloads,omitempty"`
+	SystemExtensionAdmissions admissionRecords                    `json:"systemExtensionAdmissions,omitempty" yaml:"systemExtensionAdmissions,omitempty"`
+	SystemExtensionPolicy     *extensionprovenance.Policy         `json:"systemExtensionPolicy,omitempty" yaml:"systemExtensionPolicy,omitempty"`
+}
+
+// Admission records use the contract's JSON field names and scalar base64
+// evidence in YAML too, so evidence does not expand into one node per byte.
+type admissionRecords []extensionprovenance.Record
+
+func (records admissionRecords) MarshalYAML() (any, error) {
+	data, err := json.Marshal(records)
+	if err != nil {
+		return nil, err
+	}
+	var node yaml.Node
+	if err := yaml.Unmarshal(data, &node); err != nil {
+		return nil, err
+	}
+	return node.Content[0], nil
+}
+
+func (records *admissionRecords) UnmarshalYAML(node *yaml.Node) error {
+	var value []map[string]any
+	if err := node.Decode(&value); err != nil {
+		return err
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(records)
 }
 
 type SystemExtensionPayload struct {
@@ -146,6 +181,8 @@ func (document nodeConfigurationChangeDocument) request(base TrustedBundleReques
 		request.inlineKubeadmRefs[name] = struct{}{}
 	}
 	request.SystemExtensionPayloads = slices.Clone(document.Spec.SystemExtensionPayloads)
+	request.SystemExtensionAdmissions = slices.Clone([]extensionprovenance.Record(document.Spec.SystemExtensionAdmissions))
+	request.SystemExtensionPolicy = document.Spec.SystemExtensionPolicy
 	request.ClusterDefaults = document.Spec.ClusterDefaults.nodeOverlay(changedKubeadmConfigs)
 	request.SystemRoleOverrides = nodeOverlayMap(document.Spec.SystemRoleOverrides, changedKubeadmConfigs)
 	request.NodeOverrides = nodeOverlayMap(document.Spec.NodeOverrides, changedKubeadmConfigs)

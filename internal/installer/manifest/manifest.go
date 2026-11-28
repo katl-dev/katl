@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
@@ -54,15 +55,16 @@ type Manifest struct {
 }
 
 type NodeConfig struct {
-	GenerationRetention  *generation.Retention        `json:"generationRetention,omitempty" yaml:"generationRetention,omitempty"`
-	Identity             NodeIdentity                 `json:"identity" yaml:"identity"`
-	SystemRole           string                       `json:"systemRole" yaml:"systemRole"`
-	Kernel               KernelConfig                 `json:"kernel,omitempty,omitzero" yaml:"kernel,omitempty"`
-	HostConfiguration    HostConfiguration            `json:"hostConfiguration,omitempty,omitzero" yaml:"hostConfiguration,omitempty"`
-	SystemExtensions     []SystemExtension            `json:"systemExtensions,omitempty" yaml:"systemExtensions,omitempty"`
-	Kubernetes           KubernetesConfig             `json:"kubernetes,omitempty" yaml:"kubernetes,omitempty"`
-	ControlPlaneEndpoint *controlplaneendpoint.Config `json:"controlPlaneEndpoint,omitempty" yaml:"controlPlaneEndpoint,omitempty"`
-	Bootstrap            *BootstrapIntent             `json:"bootstrap,omitempty" yaml:"bootstrap,omitempty"`
+	GenerationRetention   *generation.Retention        `json:"generationRetention,omitempty" yaml:"generationRetention,omitempty"`
+	Identity              NodeIdentity                 `json:"identity" yaml:"identity"`
+	SystemRole            string                       `json:"systemRole" yaml:"systemRole"`
+	Kernel                KernelConfig                 `json:"kernel,omitempty,omitzero" yaml:"kernel,omitempty"`
+	HostConfiguration     HostConfiguration            `json:"hostConfiguration,omitempty,omitzero" yaml:"hostConfiguration,omitempty"`
+	SystemExtensions      []SystemExtension            `json:"systemExtensions,omitempty" yaml:"systemExtensions,omitempty"`
+	SystemExtensionPolicy extensionprovenance.Policy   `json:"systemExtensionPolicy,omitzero" yaml:"systemExtensionPolicy,omitempty"`
+	Kubernetes            KubernetesConfig             `json:"kubernetes,omitempty" yaml:"kubernetes,omitempty"`
+	ControlPlaneEndpoint  *controlplaneendpoint.Config `json:"controlPlaneEndpoint,omitempty" yaml:"controlPlaneEndpoint,omitempty"`
+	Bootstrap             *BootstrapIntent             `json:"bootstrap,omitempty" yaml:"bootstrap,omitempty"`
 }
 
 // KubernetesHost returns the node's Kubernetes host using its recorded
@@ -538,6 +540,9 @@ func ValidateWithOptions(manifest Manifest, options ValidateOptions) error {
 	}
 	if err := ValidateHostConfiguration(manifest.Node.HostConfiguration, false); err != nil {
 		return fmt.Errorf("node.hostConfiguration: %w", err)
+	}
+	if _, err := manifest.Node.SystemExtensionPolicy.Digest(); err != nil {
+		return fmt.Errorf("node.systemExtensionPolicy: %w", err)
 	}
 	if err := ValidateSystemExtensions(manifest.Node.SystemExtensions, false); err != nil {
 		return fmt.Errorf("node.systemExtensions: %w", err)

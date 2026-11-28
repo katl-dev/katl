@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
@@ -14,14 +15,15 @@ import (
 )
 
 type hostExtensionPlan struct {
-	kubeadm   kubeadmconfig.NodeInput
-	document  []byte
-	manifest  manifest.Manifest
-	desired   []manifest.SystemExtension
-	materials []configapply.SystemExtensionPayload
-	replace   []string
-	sysexts   []generation.ExtensionRef
-	confexts  []generation.ExtensionRef
+	kubeadm    kubeadmconfig.NodeInput
+	document   []byte
+	manifest   manifest.Manifest
+	desired    []manifest.SystemExtension
+	materials  []configapply.SystemExtensionPayload
+	admissions []extensionprovenance.Record
+	replace    []string
+	sysexts    []generation.ExtensionRef
+	confexts   []generation.ExtensionRef
 }
 
 func planHostExtensions(ctx context.Context, current manifest.Manifest, payload katlosimage.Payload, candidate string, fetch func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)) (hostExtensionPlan, error) {

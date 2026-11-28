@@ -51,8 +51,8 @@ const (
 )
 
 type Policy struct {
-	Provenance Provenance `json:"provenance" yaml:"provenance"`
-	Sources    []Source   `json:"sources" yaml:"sources"`
+	Provenance Provenance `json:"provenance" yaml:"provenance,omitempty"`
+	Sources    []Source   `json:"sources" yaml:"sources,omitempty"`
 }
 
 // Source maps an exact OCI repository or a subtree ending in /* to OWNER/REPO.

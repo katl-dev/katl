@@ -8,11 +8,12 @@ import (
 )
 
 const (
-	GenerationSpecRecordType    = "katl.generation.spec"
-	GenerationStatusRecordType  = "katl.generation.status"
-	ConfigApplyStatusRecordType = "katl.generation.config-apply-status"
-	BootSelectionRecordType     = "katl.boot.selection"
-	persistedRecordVersion      = 1
+	GenerationSpecRecordType      = "katl.generation.spec"
+	GenerationStatusRecordType    = "katl.generation.status"
+	ConfigApplyStatusRecordType   = "katl.generation.config-apply-status"
+	ExtensionAdmissionsRecordType = "katl.generation.extension-admissions"
+	BootSelectionRecordType       = "katl.boot.selection"
+	persistedRecordVersion        = 1
 )
 
 func marshalRecordEnvelope(recordType string, payload any) ([]byte, error) {
@@ -32,21 +33,26 @@ func decodeRecordEnvelope[T any](data []byte, recordType string) (T, bool, error
 	if !looksLikeRecordEnvelope(data) {
 		return zero, false, nil
 	}
-	envelope, err := persistedrecord.DecodeEnvelope(data)
+	envelope, err := decodeVersionedEnvelope(data, recordType)
 	if err != nil {
 		return zero, true, err
-	}
-	if envelope.RecordType != recordType {
-		return zero, true, fmt.Errorf("%w: got %s/v%d, want %s/v%d", persistedrecord.ErrUnsupportedRecord, envelope.RecordType, envelope.RecordVersion, recordType, persistedRecordVersion)
-	}
-	if envelope.RecordVersion != persistedRecordVersion {
-		return zero, true, fmt.Errorf("%w: %s/v%d", persistedrecord.ErrUnsupportedRecord, envelope.RecordType, envelope.RecordVersion)
 	}
 	payload, err := persistedrecord.DecodePayload[T](envelope)
+	return payload, true, err
+}
+
+func decodeVersionedEnvelope(data []byte, recordType string) (persistedrecord.Envelope, error) {
+	envelope, err := persistedrecord.DecodeEnvelope(data)
 	if err != nil {
-		return zero, true, err
+		return envelope, err
 	}
-	return payload, true, nil
+	if envelope.RecordType != recordType {
+		return envelope, fmt.Errorf("%w: got %s/v%d, want %s/v%d", persistedrecord.ErrUnsupportedRecord, envelope.RecordType, envelope.RecordVersion, recordType, persistedRecordVersion)
+	}
+	if envelope.RecordVersion != persistedRecordVersion {
+		return envelope, fmt.Errorf("%w: %s/v%d", persistedrecord.ErrUnsupportedRecord, envelope.RecordType, envelope.RecordVersion)
+	}
+	return envelope, nil
 }
 
 func looksLikeRecordEnvelope(data []byte) bool {

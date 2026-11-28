@@ -4,12 +4,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 )
 
 // Initialize publishes the first generation after the offline installer has
 // prepared its payload and node inputs. Selection is published last; retry
 // preserves both first-boot health and subsequent generation transitions.
-func Initialize(root string, spec GenerationSpec) error {
+func Initialize(root string, spec GenerationSpec, admissions ...extensionprovenance.Record) error {
 	if _, err := BootSelectionPath(root); err != nil {
 		return err
 	}
@@ -39,7 +41,7 @@ func Initialize(root string, spec GenerationSpec) error {
 		if exists && selection.Generation0FallbackID != spec.GenerationID {
 			return fmt.Errorf("boot selection already belongs to initial generation %s", selection.Generation0FallbackID)
 		}
-		if err := WriteGeneration(root, spec, status); err != nil {
+		if err := WriteGeneration(root, spec, status, admissions...); err != nil {
 			return err
 		}
 		if exists {

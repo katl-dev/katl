@@ -339,7 +339,7 @@ func (e Executor) commandsForDomain(domain string) ([]Command, error) {
 		Argv: []string{"systemctl", "daemon-reload"},
 	}}
 	switch domain {
-	case DomainGenerationRetention, DomainBootstrapNodeMetadata, DomainKubernetesNodeMetadata:
+	case DomainGenerationRetention, DomainBootstrapNodeMetadata, DomainKubernetesNodeMetadata, DomainSystemExtensionAdmission:
 		// Consumers read these files directly after confext activation.
 		return nil, nil
 	case DomainKubeadmConfig, DomainSelectedKubeadmConfig:
