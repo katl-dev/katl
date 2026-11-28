@@ -27,16 +27,26 @@ built only from the one before.
    (ClusterConfig, `--endpoint`, or an endpoint the same run already
    confirmed) and what the saved context records for the node.
    `resolveCandidate` builds it from the saved context as read from disk. A
-   candidate is bound when the saved context records its endpoint for the
-   node. A caller cannot assert binding. Every `--endpoint` is unverified,
-   including one equal to the saved endpoint; #1112 decides that case.
+   ClusterConfig candidate is bound when the saved context records its
+   endpoint for the node, and every `--endpoint` is unverified, including one
+   equal to the saved endpoint; #1112 decides that case.
+
+   `sourceConfirmed` is the one binding a caller asserts. The enable-mtls
+   saved-context refresh passes it because that run already confirmed each
+   node at its endpoint, but the owner takes the caller's word: nothing
+   carries that confirmation into the candidate. Until #1112 replaces the
+   assertion with a verified from the same run, no other caller may pass it.
 2. A verified address is built only by `checkAddress`. It reads the node's
    status at the candidate's endpoint with the configured credentials and
    requires the reported node name. For an `--endpoint`, it also requires the
-   installation the saved context records, when it records one. A ClusterConfig
-   address keeps accepting a reinstalled node, which `context save` records.
-   `checkAddress` owns the failure text, with the binding taken from the
-   candidate.
+   installation the saved context records, when it records one, and words
+   both mismatches itself. A ClusterConfig or confirmed address keeps
+   accepting a reinstalled node, which `context save` records, and keeps the
+   transport's name-mismatch wording until #1116. `checkAddress` owns the
+   rest of the failure text, with the binding taken from the candidate. A
+   control plane at an unanswered `--endpoint` gets no moved-node hint,
+   because a control plane cannot move; a worker keeps `movedHint` until
+   #1113.
 3. A move is built only by `verified.move()`. It exists when the verified
    endpoint's host differs from the `management.address` host. Ports are
    never compared, so a forwarded port on the same host is not a move, for
@@ -53,15 +63,19 @@ check uses the saved credentials before the configuration is activated, as
 `TestAddressAdviceHasOneOwner` in `cmd/katlctl/address_ownership_test.go`
 enforces this outside the owner files, in `cmd/katlctl` and `internal/katlc`.
 It fails on an address or trust advice fragment, on a composite literal of
-`candidate`, `verified`, `move` or `managementCheck`, and on a call to
-`transport.ClassifyManagementEvidence`. Its allowlist only shrinks, because an
-entry that no longer matches also fails the test.
+`candidate`, `verified`, `move` or `managementCheck`, on a zero value of
+`candidate`, `verified` or `move` made with `var` or `new`, on a reference to
+`addressHintApplies`, `readdressHint` or `movedHint`, and on a call to
+`transport.ClassifyManagementEvidence`. It matches each string literal on its
+own, so a fragment split across concatenation or formatting arguments is not
+caught. Its allowlist only shrinks, because an entry that no longer matches
+also fails the test.
 
 ## Remaining duplicates
 
 | Site | Sub-issue |
 | --- | --- |
-| Binding literals in `context rebind`, the refresh and the enable-mtls saved-context refresh; the enable-mtls preflight's second binding derivation; `savedEndpoint`'s separate file read | #1112 |
+| Binding literals in `context rebind`, the refresh and the enable-mtls saved-context refresh; the enable-mtls preflight's second binding derivation | #1112 |
 | Stale-address and moved-node hints (`addressHintApplies`, `readdressHint`, `movedHint`), which the owner still selects with the helpers' own rules | #1113 |
 | The pinned-kubelet worker refusal, and the pre-apply status failure in `activateClusterConfig` | #1114 |
 | `node reboot`'s desired endpoint, `warnPendingReaddress` and the reboot outcome advice | #1115 |

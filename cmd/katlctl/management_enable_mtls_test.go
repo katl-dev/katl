@@ -1128,6 +1128,48 @@ func TestEnableMTLSLateContextRefresh(t *testing.T) {
 	})
 }
 
+// The context refresh reads each node at the endpoint this run confirmed, so
+// another authority's certificate there came from the node. The error names
+// the enable-mtls remedy and never asks the reader to check the address.
+func TestEnableMTLSContextRefreshAuthorityMismatch(t *testing.T) {
+	testEnableMTLSWithVirtualTime(t, []string{"cp-1"}, func(t *testing.T, world enableMTLSWorld) {
+		var out bytes.Buffer
+		if err := run(t.Context(), []string{"context", "save", "--config", world.configPath}, &out, &out); err != nil {
+			t.Fatalf("save trusted-network context: %v\n%s", err, &out)
+		}
+		node := world.nodes[0]
+		committedStatusChecks := 0
+		node.interceptRPC = func(ctx context.Context, method string, req, reply any, cc *grpc.ClientConn, invoker grpc.UnaryInvoker, opts ...grpc.CallOption) error {
+			err := invoker(ctx, method, req, reply, cc, opts...)
+			mode, _, _ := node.state()
+			if err == nil && method == agentapi.KatlcAgent_GetNodeStatus_FullMethodName && mode == managementidentity.MutualTLS {
+				committedStatusChecks++
+				// The first two status calls check confirmation and health;
+				// the context refresh dials the node next.
+				if committedStatusChecks == 2 {
+					node.mu.Lock()
+					node.staged = foreignNodeCredentials(t, node.name)
+					node.rebindLocked()
+					node.mu.Unlock()
+				}
+			}
+			return err
+		}
+
+		_, _, err := world.enable("--timeout", "1s")
+
+		if err == nil {
+			t.Fatal("enable-mtls accepted a context refresh that met another authority")
+		}
+		if !strings.Contains(err.Error(), "the node may still trust the replacement authority") || !strings.Contains(err.Error(), enableMTLSAuthorityRemedy) {
+			t.Errorf("error = %v, want the replacement-authority explanation and the enable-mtls remedy", err)
+		}
+		if strings.Contains(err.Error(), "is the node's management address") {
+			t.Errorf("error = %v, asks to check an address this run confirmed", err)
+		}
+	})
+}
+
 func TestEnableMTLSRejectsContradictoryContextRefresh(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

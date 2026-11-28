@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/katlc/transport"
 	"github.com/katl-dev/katl/internal/katlctl/workstation"
@@ -480,7 +481,7 @@ func TestManagementAdviceAtForeignListener(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if saved := savedEndpoint(contextPath, "lab", "worker-1"); saved.String() != "192.0.2.12:9443" {
+				if saved := resolveCandidate(savedContextAt(contextPath), "lab", inventory.Node{Name: "worker-1"}, inventory.HostPort{}, sourceClusterConfig).saved.endpoint; saved.String() != "192.0.2.12:9443" {
 					t.Errorf("saved endpoint = %s, want the node's address 192.0.2.12:9443", saved)
 				}
 				if err := run(t.Context(), []string{"node", "status", "worker-1"}, io.Discard, io.Discard); err != nil {
@@ -661,7 +662,7 @@ func TestClusterApplyEndpointAuthorityMismatch(t *testing.T) {
 						t.Errorf("error lacks %q: %v", want, err)
 					}
 				}
-				for _, refuse := range []string{"refusing to move", "node wipe", "restore management.address"} {
+				for _, refuse := range []string{"refusing to move", "node wipe", "restore management.address", "already moved", "context rebind", "re-address-a-worker"} {
 					if strings.Contains(err.Error(), refuse) {
 						t.Errorf("error contains %q: %v", refuse, err)
 					}

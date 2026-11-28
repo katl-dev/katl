@@ -463,32 +463,6 @@ func movedHint(nodeName string, configured inventory.HostPort, configInput strin
 	return fmt.Sprintf("if %s already moved to its management.address %s, finish with 'katlctl cluster apply --config %s --node %s' without --endpoint, after 'katlctl context rebind --node %s --endpoint %s' if you use a saved context (see docs/operations/change-cluster-nodes.md#re-address-a-worker)", nodeName, host, configInput, nodeName, nodeName, host)
 }
 
-// savedEndpoint returns the management endpoint the saved context records for
-// a node, or the zero endpoint when there is none. It reads the file directly because
-// commands that observe nodes replace the saved context in memory with their
-// own observations.
-func savedEndpoint(path, clusterName, nodeName string) inventory.HostPort {
-	saved, err := workstation.Load(path)
-	if err != nil {
-		return inventory.HostPort{}
-	}
-	for _, cluster := range saved.Clusters {
-		if cluster.Name != clusterName {
-			continue
-		}
-		for _, node := range cluster.Nodes {
-			if node.Name == nodeName {
-				endpoint, err := inventory.DecodeHostPort(node.ManagementEndpoint)
-				if err != nil {
-					return inventory.HostPort{}
-				}
-				return endpoint
-			}
-		}
-	}
-	return inventory.HostPort{}
-}
-
 // managementHost drops the default agent port so a suggested command matches
 // the documented form.
 func managementHost(endpoint inventory.HostPort) string {

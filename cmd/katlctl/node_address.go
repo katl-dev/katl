@@ -87,7 +87,7 @@ func (c candidate) bound() bool {
 	case sourceFlag:
 		return false
 	default:
-		return !c.saved.endpoint.IsZero() && c.saved.endpoint.Equal(c.endpoint)
+		return addressBinding(c.saved.endpoint, c.endpoint) == addressBound
 	}
 }
 
@@ -143,16 +143,20 @@ func checkAddress(ctx context.Context, c candidate, observe statusObserver, step
 	if err != nil {
 		return verified{}, c.failure(step, err)
 	}
-	check := c.managementCheck(step)
-	answered := fmt.Sprintf("check that %s is %s's management address", c.endpoint, c.node)
-	if got := strings.TrimSpace(status.GetInventoryNodeName()); got != c.node {
-		return verified{}, fmt.Errorf("verify node %s management endpoint %s: the endpoint answered as node %q, not %s; %s", c.node, c.endpoint, got, c.node, check.thenRerun(answered))
-	}
-	// A ClusterConfig address may reach a reinstalled node, which context
-	// save records. An --endpoint is bound to the node only by the
-	// installation the saved context records.
-	if c.source == sourceFlag && c.saved.enrollmentID != "" && (c.saved.enrollmentID != strings.TrimSpace(status.GetEnrollmentId()) || (c.saved.machineID != "" && c.saved.machineID != strings.TrimSpace(status.GetMachineId()))) {
-		return verified{}, fmt.Errorf("verify node %s management endpoint %s: the endpoint answered as a different KatlOS installation than the saved context records for %s; %s", c.node, c.endpoint, c.node, check.thenRerun(answered))
+	// Other sources keep transport.ObserveNode's identity wording until #1116
+	// gives every path one sentence.
+	if c.source == sourceFlag {
+		check := c.managementCheck(step)
+		answered := fmt.Sprintf("check that %s is %s's management address", c.endpoint, c.node)
+		if got := strings.TrimSpace(status.GetInventoryNodeName()); got != c.node {
+			return verified{}, fmt.Errorf("verify node %s management endpoint %s: the endpoint answered as node %q, not %s; %s", c.node, c.endpoint, got, c.node, check.thenRerun(answered))
+		}
+		// A ClusterConfig address may reach a reinstalled node, which
+		// context save records. An --endpoint is bound to the node only by
+		// the installation the saved context records.
+		if c.saved.enrollmentID != "" && (c.saved.enrollmentID != strings.TrimSpace(status.GetEnrollmentId()) || (c.saved.machineID != "" && c.saved.machineID != strings.TrimSpace(status.GetMachineId()))) {
+			return verified{}, fmt.Errorf("verify node %s management endpoint %s: the endpoint answered as a different KatlOS installation than the saved context records for %s; %s; if %s was reinstalled, run %s first to record it", c.node, c.endpoint, c.node, check.thenRerun(answered), c.node, contextSaveInvocation(step.configPath))
+		}
 	}
 	identity, err := transport.ObserveNode(c.node, status)
 	if err != nil {
@@ -176,11 +180,16 @@ func (c candidate) failure(step addressStep, err error) error {
 
 // hint is the clause that follows a failed check, if any.
 func (c candidate) hint(err error, binding managementAddress, configPath string) string {
-	// The saved context reached the node at its configured address, so that
-	// address is a verified one the reader can use instead.
-	if c.source == sourceFlag && transport.ClassifyManagementEvidence(err, nil, nil) == transport.ManagementUnreachable &&
-		!c.configured.IsZero() && c.saved.endpoint.Equal(c.configured) && !c.configured.Equal(c.endpoint) {
-		return fmt.Sprintf("; the saved context and %s both place %s at %s, so omit --endpoint to use it", configPath, c.node, managementHost(c.configured))
+	// A control plane cannot move, so whatever the evidence, an --endpoint
+	// for one gets no moved-node hint. When the saved context reached it at
+	// its configured address, that address is a verified one the reader can
+	// use instead. Workers keep movedHint; #1113 decides their clause.
+	if c.source == sourceFlag && c.role == inventory.RoleControlPlane {
+		if transport.ClassifyManagementEvidence(err, nil, nil) == transport.ManagementUnreachable &&
+			!c.configured.IsZero() && c.saved.endpoint.Equal(c.configured) && !c.configured.Equal(c.endpoint) {
+			return fmt.Sprintf("; the saved context and %s both place %s at %s, so omit --endpoint to use it", configPath, c.node, managementHost(c.configured))
+		}
+		return ""
 	}
 	switch {
 	case !addressHintApplies(err, binding):

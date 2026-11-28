@@ -39,10 +39,20 @@ var addressAdviceFragments = []string{
 	"still answers at",
 	"CURRENT_ADDRESS",
 	"node status' shows it up",
+	"answered as",
+	"node wipe",
 }
 
 // addressOwnerTypes may be built only by the owner.
 var addressOwnerTypes = []string{"candidate", "verified", "move", "managementCheck"}
+
+// addressStageTypes are the owner's stages. Outside the owner, neither a
+// composite literal nor a zero value declared with var or new may make one.
+var addressStageTypes = []string{"candidate", "verified", "move"}
+
+// addressHintHelpers choose address hints the owner will take over (#1113).
+// A reference outside the owner is a second caller deciding a hint.
+var addressHintHelpers = []string{"addressHintApplies", "readdressHint", "movedHint"}
 
 const classifyEvidenceCall = "call transport.ClassifyManagementEvidence"
 
@@ -66,11 +76,18 @@ var addressAllowlist = []addressAllowance{
 	{"cmd/katlctl/enroll.go", "context rebind", 1, "#1113: movedHint"},
 	{"cmd/katlctl/kubeadm_control_plane_config.go", "refusing to move", 1, "#1114: the pinned-kubelet worker refusal does not take a move"},
 	{"cmd/katlctl/kubeadm_control_plane_config.go", "restore management.address", 1, "#1114: the pinned-kubelet worker refusal does not take a move"},
+	{"cmd/katlctl/kubeadm_control_plane_config.go", "node wipe", 1, "#1114: the pinned-kubelet worker refusal does not take a move"},
+	{"cmd/katlctl/kubeadm_control_plane_config.go", "reference addressHintApplies", 1, "#1114: the pre-apply status failure gates movedHint itself instead of going through the owner"},
+	{"cmd/katlctl/kubeadm_control_plane_config.go", "reference movedHint", 1, "#1114: the pre-apply status failure appends movedHint itself instead of going through the owner"},
+	{"cmd/katlctl/host_management.go", "reference addressHintApplies", 1, "#1115: node reboot gates movedHint on a desired endpoint derived from a configuration difference"},
+	{"cmd/katlctl/host_management.go", "reference movedHint", 1, "#1115: node reboot appends movedHint on a desired endpoint derived from a configuration difference"},
 	{"cmd/katlctl/enroll.go", "context rebind", 1, "#1115: warnPendingReaddress decides a pending move from configuration differences"},
 	{"cmd/katlctl/host_management.go", "restore management.address", 1, "#1115: addressChangeRebootError advice"},
 	{"cmd/katlctl/host_management.go", "still answers at", 1, "#1115: addressChangeRebootError advice"},
 	{"cmd/katlctl/host_management.go", "did not answer", 1, "#1115: addressChangeRebootError advice"},
 	{"cmd/katlctl/management_enable_mtls.go", "check its management.address", 1, "#1116: the enable-mtls identity mismatch advice"},
+	{"cmd/katlctl/upgrade_reboot.go", "answered as", 1, "#1116: the boot wait's installation mismatch wording"},
+	{"internal/katlc/transport/identity.go", "answered as", 1, "#1116: the transport's node name mismatch wording, which ClusterConfig and confirmed addresses still use"},
 	{"cmd/katlctl/management_rotation.go", "check the endpoint", 1, "#1108: the rotate already-rotated check advises on the endpoint whatever the evidence"},
 	{"cmd/katlctl/management_rotation.go", "composite managementCheck", 1, "#1108: the rotate already-rotated check passes a zero address"},
 	{"internal/katlc/transport/credentials.go", "identity recover", 1, "#1119: ManagementAuthorityRemedy is transport advice"},
@@ -88,6 +105,8 @@ var addressAllowlist = []addressAllowance{
 	{"cmd/katlctl/management_rotation.go", classifyEvidenceCall, 2, "rotation classifies only to decide whether to continue; it gives no advice"},
 	{"cmd/katlctl/enroll.go", "context rebind", 1, "context rebind names itself as the rerun command"},
 	{"cmd/katlctl/main.go", "context rebind", 2, "the command's own usage example"},
+	{"cmd/katlctl/main.go", "node wipe", 6, "the node wipe command's own name, usage example, usage error and report"},
+	{"cmd/katlctl/kubeadm_control_plane_config.go", "node wipe", 3, "the rename and role refusals, decided from a status read after the node is verified"},
 	{"cmd/katlctl/kubeadm_control_plane_config.go", "still answers at", 1, "the apply report, printed only after this run verified the node at its current address and built the address change from a move"},
 	{"cmd/katlctl/management_recovery.go", "identity recover", 1, "the command's own usage example"},
 	{"cmd/katlctl/management_recovery.go", "management authority", 6, "the recovery command's help, progress and claims name the authority it reads and replaces over SSH, a channel with its own trust root"},
@@ -165,12 +184,27 @@ type addressFinding struct {
 	rule string
 }
 
-// addressFindings reports advice literals, owner composite literals (in
-// package main only) and evidence classification calls in file.
+// addressFindings reports advice literals, evidence classification calls and,
+// in package main only, owner composite literals, zero-value owner stages and
+// references to the hint helpers in file.
 func addressFindings(file *ast.File, ownerPackage bool) []addressFinding {
 	var findings []addressFinding
+	declared := map[*ast.Ident]bool{}
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			declared[fn.Name] = true
+		}
+	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch node := node.(type) {
+		case *ast.Ident:
+			if ownerPackage && !declared[node] && slices.Contains(addressHintHelpers, node.Name) {
+				findings = append(findings, addressFinding{node.Pos(), "reference " + node.Name})
+			}
+		case *ast.ValueSpec:
+			if ident, ok := node.Type.(*ast.Ident); ok && ownerPackage && slices.Contains(addressStageTypes, ident.Name) {
+				findings = append(findings, addressFinding{node.Pos(), "var " + ident.Name})
+			}
 		case *ast.BasicLit:
 			if node.Kind != token.STRING {
 				return true
@@ -189,6 +223,11 @@ func addressFindings(file *ast.File, ownerPackage bool) []addressFinding {
 				findings = append(findings, addressFinding{node.Pos(), "composite " + ident.Name})
 			}
 		case *ast.CallExpr:
+			if fn, ok := node.Fun.(*ast.Ident); ok && fn.Name == "new" && len(node.Args) == 1 && ownerPackage {
+				if ident, ok := node.Args[0].(*ast.Ident); ok && slices.Contains(addressStageTypes, ident.Name) {
+					findings = append(findings, addressFinding{node.Pos(), "new " + ident.Name})
+				}
+			}
 			if selector, ok := node.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "ClassifyManagementEvidence" {
 				if pkg, ok := selector.X.(*ast.Ident); ok && pkg.Name == "transport" {
 					findings = append(findings, addressFinding{node.Pos(), classifyEvidenceCall})
