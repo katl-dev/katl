@@ -1,6 +1,10 @@
 // Package recoverynetwork gives a node a network configuration when its
 // selected generation's configuration is not in effect, so that the node stays
 // reachable and its operator can read why activation failed.
+// docs/internal/boot-health-semantics.md#recovery-network states which
+// configuration a failed activation falls back to. The files it writes come
+// from the generation's own rendered confext or from networkdconfig's default,
+// which the installer also uses; nothing here renders network configuration.
 package recoverynetwork
 
 import (
