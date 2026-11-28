@@ -17,6 +17,7 @@ type ManagedGeneration struct {
 	UnavailableReason string
 	ProtectedBy       []string
 	replaced          bool
+	damagedEntry      bool
 }
 
 // Inspect lists the effective boot selection and checks artifact presence
@@ -86,6 +87,7 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 		}
 		// A digest that matches another accepted generation shows this slot
 		// was replaced. An unknown digest could indicate damage instead.
+		item.damagedEntry = result.damagedEntry
 		item.replaced = result.state == bootUnavailable && acceptedArtifacts[slotArtifact{uuid, result.digest}]
 		if result.state == bootIndeterminate {
 			item.ProtectedBy = append(item.ProtectedBy, "bootability indeterminate")
@@ -132,7 +134,23 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 			}
 		}
 	}
+	// Protections are final here, so the guidance matches what Remove will do.
+	for i := range items {
+		if !items[i].damagedEntry {
+			continue
+		}
+		if items[i].removable() {
+			items[i].UnavailableReason += "; remove it with 'katlctl node generations remove " + items[i].Spec.GenerationID + "'"
+		} else {
+			items[i].UnavailableReason += "; it is protected as " + strings.Join(items[i].ProtectedBy, ", ") + ", so it cannot be removed until a later staged change moves that protection"
+		}
+	}
 	return items, nil
+}
+
+// removable reports whether Remove and Prune may delete the generation.
+func (item ManagedGeneration) removable() bool {
+	return len(item.ProtectedBy) == 0
 }
 
 func manualBootEligibility(result bootability, status GenerationStatus) error {

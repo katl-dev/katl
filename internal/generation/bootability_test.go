@@ -304,14 +304,26 @@ func bootFixtureContent(spec GenerationSpec, path, other string) []byte {
 func TestDamagedLoaderEntryListsAsUnbootable(t *testing.T) {
 	for _, test := range []struct {
 		name, content, reason string
+		rollback              bool
 	}{
 		{name: "empty", reason: "is empty"},
 		{name: "unparsable", content: "not a loader entry", reason: "has no efi line"},
+		{name: "rollback target", reason: "is empty", rollback: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, now := managementFixture(t)
 			managedFixture(t, root, "old", "root-b", "1", now.Add(-time.Hour))
 			writeBootFixture(t, filepath.Join(root, "efi/loader/entries/katl-old.conf"), []byte(test.content))
+			if test.rollback {
+				selection, err := ReadBootSelection(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				selection.PreviousKnownGoodGenerationID = "old"
+				if err := WriteBootSelection(root, selection); err != nil {
+					t.Fatal(err)
+				}
+			}
 
 			m, efi := moverOn(t, root, "current")
 			items, _, err := m.Inspect()
@@ -319,8 +331,8 @@ func TestDamagedLoaderEntryListsAsUnbootable(t *testing.T) {
 				t.Fatal(err)
 			}
 			index := slices.IndexFunc(items, func(item ManagedGeneration) bool { return item.Spec.GenerationID == "old" })
-			if index < 0 || !strings.Contains(items[index].UnavailableReason, test.reason) || !strings.Contains(items[index].UnavailableReason, "remove generation old") {
-				t.Fatalf("listed generations = %+v, want old unavailable with %q and a next step", items, test.reason)
+			if index < 0 || !strings.Contains(items[index].UnavailableReason, test.reason) {
+				t.Fatalf("listed generations = %+v, want old unavailable with %q", items, test.reason)
 			}
 			if slices.Contains(items[index].ProtectedBy, "slot rollback") {
 				t.Fatalf("protected by %v, want a damaged generation never to be a slot rollback target", items[index].ProtectedBy)
@@ -334,6 +346,25 @@ func TestDamagedLoaderEntryListsAsUnbootable(t *testing.T) {
 				}
 			}
 			kept()
+
+			// The listed next step must be one the node accepts.
+			reason := items[index].UnavailableReason
+			removeErr := m.Remove("old")
+			if test.rollback {
+				if strings.Contains(reason, "generations remove") || !strings.Contains(reason, "rollback") {
+					t.Fatalf("reason %q, want no remove step and the rollback protection named", reason)
+				}
+				if removeErr == nil {
+					t.Fatal("removed the rollback target")
+				}
+				return
+			}
+			if !strings.Contains(reason, "katlctl node generations remove old") {
+				t.Fatalf("reason %q, want the remove step", reason)
+			}
+			if removeErr != nil {
+				t.Fatalf("remove = %v, want the listed step to succeed", removeErr)
+			}
 		})
 	}
 }

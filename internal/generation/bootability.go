@@ -35,6 +35,9 @@ type bootability struct {
 	evidence string
 	err      error
 	digest   string
+	// damagedEntry marks a loader entry that exists but cannot boot, which
+	// the operator can only cure by removing the generation.
+	damagedEntry bool
 }
 
 func (result bootability) problem() error {
@@ -139,9 +142,9 @@ func checkLoaderEntry(root string, spec GenerationSpec) bootability {
 	}
 	switch {
 	case len(strings.TrimSpace(string(content))) == 0:
-		return bootability{state: bootUnavailable, evidence: fmt.Sprintf("loader entry %s is empty; remove generation %s or select another", path, spec.GenerationID)}
+		return bootability{state: bootUnavailable, evidence: "loader entry " + path + " is empty", damagedEntry: true}
 	case !namesUKI(content):
-		return bootability{state: bootUnavailable, evidence: fmt.Sprintf("loader entry %s has no efi line; remove generation %s or select another", path, spec.GenerationID)}
+		return bootability{state: bootUnavailable, evidence: "loader entry " + path + " has no efi line", damagedEntry: true}
 	}
 	return bootability{state: bootable, evidence: path}
 }
