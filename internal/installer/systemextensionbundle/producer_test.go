@@ -52,6 +52,10 @@ func TestBuildUsesCommonDescriptorsAndCanonicalIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const want = `{"apiVersion":"payload.katl.dev/v1alpha1","kind":"SystemExtensionBundle","name":"bird","artifactKind":"katl.system-extension.v1","artifactVersion":"v3.1.2-katl.1","payloadVersion":"v3.1.2","architecture":"x86_64","payloads":[{"role":"systemd-sysext","mediaType":"application/vnd.katl.sysext.raw.v1","digest":"sha256:89feb10b330329a764de9cb73bd303b3837db019de0102de9fd88fd9846049e1","sizeBytes":11,"fileName":"katl-bird.raw","annotations":{"dev.katl.bundle.role":"systemd-sysext","org.opencontainers.image.title":"payload/katl-bird.raw"}}],"supportedRuntimeInterfaces":["katl-runtime-1"],"createdAt":"2026-07-25T12:00:00Z"}`
+	if string(built.Manifest) != want {
+		t.Fatalf("v1 manifest = %s, want %s", built.Manifest, want)
+	}
 	if built.Bundle.APIVersion != APIVersion || built.Bundle.ArtifactKind != ArtifactKind ||
 		len(built.Bundle.Payloads) != 1 || built.Bundle.Payloads[0].MediaType != SysextMediaType ||
 		built.Bundle.Payloads[0].FileName != "katl-bird.raw" ||

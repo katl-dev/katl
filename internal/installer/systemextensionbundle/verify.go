@@ -2,7 +2,6 @@ package systemextensionbundle
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -36,12 +35,9 @@ func VerifyLocal(ctx context.Context, layoutDir, ref, repository string, target 
 	if err != nil {
 		return err
 	}
-	var bundle Bundle
-	if err := json.Unmarshal(fetched.Config, &bundle); err != nil {
-		return fmt.Errorf("%w: decode custom manifest: %v", ErrInvalidBundle, err)
-	}
 	request := ResolveRequest{Reference: ref, Architecture: target.Architecture, RuntimeInterface: target.RuntimeInterface, RuntimeSHA256: target.Kernel.RuntimeSHA256}
-	if err := validateBundle(bundle, fetched.Manifest, request); err != nil {
+	bundle, err := decodeBundle(fetched.Config, fetched.Manifest, request)
+	if err != nil {
 		return err
 	}
 	resolved := Resolved{OCIManifestDigest: fetched.ManifestDigest, BundleManifestDigest: digestBytes(fetched.Config), Bundle: bundle}
@@ -49,6 +45,9 @@ func VerifyLocal(ctx context.Context, layoutDir, ref, repository string, target 
 		resolved.Payloads = append(resolved.Payloads, Payload{Descriptor: descriptor})
 	}
 	if _, err := resolvedSelection(target, ref, resolved.Desired(manifest.SystemExtension{Release: repository})); err != nil {
+		return err
+	}
+	if err := evaluateTarget(bundle, target); err != nil {
 		return err
 	}
 	// The manifest and selection checks above bind every advertised descriptor.

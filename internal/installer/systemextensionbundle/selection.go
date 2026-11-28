@@ -3,11 +3,34 @@ package systemextensionbundle
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 )
+
+// VerifyEmbeddedSelection checks the manifest and payload references carried by
+// a compiled config bundle, which does not retain the registry's OCI manifest.
+func VerifyEmbeddedSelection(data []byte, desired manifest.SystemExtension, target extensionrelease.Target) error {
+	bundle, err := decodeManifest(data, ResolveRequest{
+		Architecture:     target.Architecture,
+		RuntimeInterface: target.RuntimeInterface,
+		RuntimeSHA256:    target.Kernel.RuntimeSHA256,
+	})
+	if err != nil {
+		return err
+	}
+	if len(bundle.Payloads) != len(desired.Payloads) {
+		return fmt.Errorf("embedded manifest payloads do not match the selected extension")
+	}
+	for _, descriptor := range bundle.Payloads {
+		if !slices.Contains(desired.Payloads, payloadReference(descriptor)) {
+			return fmt.Errorf("embedded manifest payload %q does not match the selected extension", descriptor.FileName)
+		}
+	}
+	return evaluateTarget(bundle, target)
+}
 
 // ResolveSelection acquires an artifact using the same selection and target
 // rules used to reuse retained generation assets.
@@ -32,7 +55,13 @@ func ResolveSelection(ctx context.Context, target extensionrelease.Target, relea
 		return manifest.SystemExtension{}, Resolved{}, err
 	}
 	desired, err := resolvedSelection(target, ref, resolved.Desired(source))
-	return desired, resolved, err
+	if err != nil {
+		return desired, resolved, err
+	}
+	if err := evaluateTarget(resolved.Bundle, target); err != nil {
+		return manifest.SystemExtension{}, Resolved{}, err
+	}
+	return desired, resolved, nil
 }
 
 // ReuseSelection selects metadata from an already verified generation only when

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -16,7 +15,6 @@ import (
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	digest "github.com/opencontainers/go-digest"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 const (
@@ -25,6 +23,7 @@ const (
 
 	ArtifactKind       = "katl.system-extension.v1"
 	KernelArtifactKind = "katl.system-extension.v2"
+	ABIArtifactKind    = "katl.system-extension.v3"
 	ArtifactType       = "application/vnd.katl.system-extension.bundle.v1"
 	ConfigMediaType    = "application/vnd.katl.system-extension.bundle.v1+json"
 	SysextMediaType    = "application/vnd.katl.sysext.raw.v1"
@@ -48,6 +47,9 @@ type Bundle struct {
 	Metadata                   []Descriptor           `json:"metadata,omitempty"`
 	SupportedRuntimeInterfaces []string               `json:"supportedRuntimeInterfaces"`
 	CreatedAt                  string                 `json:"createdAt"`
+	Requires                   []Requirement          `json:"requires,omitempty"`
+	Claims                     []Claim                `json:"claims,omitempty"`
+	Annotations                map[string]string      `json:"annotations,omitempty"`
 	Signatures                 []Signature            `json:"signatures,omitempty"`
 }
 
@@ -94,11 +96,8 @@ func Resolve(ctx context.Context, request ResolveRequest) (Resolved, error) {
 	if err != nil {
 		return Resolved{}, fmt.Errorf("resolve system extension bundle %q: %w", request.Reference, err)
 	}
-	var bundle Bundle
-	if err := json.Unmarshal(fetched.Config, &bundle); err != nil {
-		return Resolved{}, fmt.Errorf("%w: decode custom manifest: %v", ErrInvalidBundle, err)
-	}
-	if err := validateBundle(bundle, fetched.Manifest, request); err != nil {
+	bundle, err := decodeBundle(fetched.Config, fetched.Manifest, request)
+	if err != nil {
 		return Resolved{}, err
 	}
 	payloads, err := selectContent(bundle.Payloads, fetched)
@@ -123,13 +122,7 @@ func Resolve(ctx context.Context, request ResolveRequest) (Resolved, error) {
 func (resolved Resolved) Desired(source manifest.SystemExtension) manifest.SystemExtension {
 	payloads := make([]manifest.SystemExtensionPayloadRef, 0, len(resolved.Payloads))
 	for _, payload := range resolved.Payloads {
-		payloads = append(payloads, manifest.SystemExtensionPayloadRef{
-			Name:      payload.Descriptor.FileName,
-			Role:      payload.Descriptor.Role,
-			MediaType: payload.Descriptor.MediaType,
-			Digest:    payload.Descriptor.Digest,
-			SizeBytes: payload.Descriptor.SizeBytes,
-		})
+		payloads = append(payloads, payloadReference(payload.Descriptor))
 	}
 	sort.Slice(payloads, func(i, j int) bool {
 		if payloads[i].Role != payloads[j].Role {
@@ -149,8 +142,18 @@ func (resolved Resolved) Desired(source manifest.SystemExtension) manifest.Syste
 	return source
 }
 
-func validateBundle(bundle Bundle, ociManifest ocispec.Manifest, request ResolveRequest) error {
-	if bundle.APIVersion != APIVersion || bundle.Kind != Kind || (bundle.ArtifactKind != ArtifactKind && bundle.ArtifactKind != KernelArtifactKind) {
+func payloadReference(descriptor Descriptor) manifest.SystemExtensionPayloadRef {
+	return manifest.SystemExtensionPayloadRef{
+		Name:      descriptor.FileName,
+		Role:      descriptor.Role,
+		MediaType: descriptor.MediaType,
+		Digest:    descriptor.Digest,
+		SizeBytes: descriptor.SizeBytes,
+	}
+}
+
+func validateManifest(bundle Bundle, request ResolveRequest) error {
+	if bundle.APIVersion != APIVersion || bundle.Kind != Kind || (bundle.ArtifactKind != ArtifactKind && bundle.ArtifactKind != KernelArtifactKind && bundle.ArtifactKind != ABIArtifactKind) {
 		return fmt.Errorf("%w: unexpected custom manifest identity", ErrInvalidBundle)
 	}
 	// Older consumers reject v2 before ignoring its required kernel constraint.
@@ -182,12 +185,8 @@ func validateBundle(bundle Bundle, ociManifest ocispec.Manifest, request Resolve
 	if request.RuntimeInterface != "" && !contains(bundle.SupportedRuntimeInterfaces, request.RuntimeInterface) {
 		return fmt.Errorf("%w: runtime interface %q is unsupported", ErrInvalidBundle, request.RuntimeInterface)
 	}
-	all := append(append([]Descriptor(nil), bundle.Payloads...), bundle.Metadata...)
-	if len(all) == 0 || len(ociManifest.Layers) != len(all) {
-		return fmt.Errorf("%w: OCI manifest has %d layers, custom manifest declares %d", ErrInvalidBundle, len(ociManifest.Layers), len(all))
-	}
-	if err := payloadbundle.VerifyDescriptors(ociManifest, all); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidBundle, err)
+	if len(bundle.Payloads)+len(bundle.Metadata) == 0 {
+		return fmt.Errorf("%w: custom manifest declares no layers", ErrInvalidBundle)
 	}
 	seenNames := make(map[string]struct{}, len(bundle.Payloads))
 	sysexts := 0

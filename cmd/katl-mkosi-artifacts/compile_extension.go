@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/releaseextensions/drbd9"
 	"github.com/katl-dev/katl/internal/releaseextensions/nvidia"
@@ -113,10 +114,19 @@ func verifiedKernelSource(directory string, source kernelSource) (string, error)
 }
 
 func installKernelExtensionMetadata(destination, name, interfaceLevel string) error {
-	releaseDir := filepath.Join(destination, "usr/lib/extension-release.d")
-	if err := os.MkdirAll(releaseDir, 0o755); err != nil {
+	recordPath, err := extensionrecord.Path(extensionrecord.Sysext, "katl-"+name)
+	if err != nil {
 		return err
 	}
-	metadata := fmt.Sprintf("ID=katlos\nSYSEXT_LEVEL=%s\nSYSEXT_SCOPE=system\n", interfaceLevel)
-	return os.WriteFile(filepath.Join(releaseDir, "extension-release.katl-"+name), []byte(metadata), 0o644)
+	metadata, err := (extensionrecord.Record{
+		extensionrecord.ID: extensionrecord.KatlOS, extensionrecord.SysextLevel: interfaceLevel, extensionrecord.SysextScope: "system",
+	}).Render()
+	if err != nil {
+		return err
+	}
+	destinationPath := filepath.Join(destination, recordPath)
+	if err := os.MkdirAll(filepath.Dir(destinationPath), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(destinationPath, metadata, 0o644)
 }

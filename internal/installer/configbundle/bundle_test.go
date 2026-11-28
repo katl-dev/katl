@@ -397,8 +397,18 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
                   RestartSec=2s
 `, 1)
 	payloadData := []byte("verified sysext bytes")
-	payloadDigest := digestBytes(payloadData)
-	customManifest := []byte(`{"apiVersion":"payload.katl.dev/v1alpha1","kind":"SystemExtensionBundle"}`)
+	payload := payloadbundle.DescribeBytes(payloadData, systemextensionbundle.SysextRole, systemextensionbundle.SysextMediaType, "katl-bird.raw")
+	bundle := systemextensionbundle.Bundle{
+		APIVersion: systemextensionbundle.APIVersion, Kind: systemextensionbundle.Kind,
+		Name: "bird", ArtifactKind: systemextensionbundle.ArtifactKind,
+		ArtifactVersion: "v3.1.2-katl.1", PayloadVersion: "v3.1.2",
+		Architecture: "x86_64", SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+		CreatedAt: "2026-07-25T12:00:00Z", Payloads: []systemextensionbundle.Descriptor{payload.Descriptor},
+	}
+	customManifest, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
 	customDigest := digestBytes(customManifest)
 	resolveCalls := 0
 	resolver := func(_ context.Context, request systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
@@ -412,17 +422,8 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 			OCIManifestDigest:    "sha256:" + strings.Repeat("a", 64),
 			BundleManifestDigest: customDigest,
 			BundleManifest:       customManifest,
-			Bundle: systemextensionbundle.Bundle{
-				ArtifactVersion: "v3.1.2-katl.1", PayloadVersion: "v3.1.2",
-				Architecture: "x86_64", SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
-			},
-			Payloads: []systemextensionbundle.Payload{{
-				Descriptor: systemextensionbundle.Descriptor{
-					Role: systemextensionbundle.SysextRole, MediaType: systemextensionbundle.SysextMediaType,
-					Digest: payloadDigest, SizeBytes: int64(len(payloadData)), FileName: "katl-bird.raw",
-				},
-				Data: payloadData,
-			}},
+			Bundle:               bundle,
+			Payloads:             []systemextensionbundle.Payload{{Descriptor: payload.Descriptor, Data: payload.Data}},
 		}, nil
 	}
 	archive, result, err := BuildArchive(BuildRequest{

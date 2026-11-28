@@ -6,8 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/katl-dev/katl/internal/extensionrecord"
 )
 
 type NativeEtcFileType string
@@ -158,6 +161,16 @@ func RenderGenerationTree(request GenerationTreeRequest) (GenerationTree, error)
 	if err != nil {
 		return GenerationTree{}, err
 	}
+	recordPath, err := extensionrecord.Path(extensionrecord.Confext, extension.Name)
+	if err != nil {
+		return GenerationTree{}, err
+	}
+	record, err := (extensionrecord.Record{
+		extensionrecord.ID: extension.ID, extensionrecord.VersionID: extension.VersionID, extensionrecord.ConfextLevel: strconv.Itoa(extension.ConfextLevel),
+	}).Render()
+	if err != nil {
+		return GenerationTree{}, fmt.Errorf("render extension-release metadata: %w", err)
+	}
 
 	generationDir := filepath.Join(filepath.Clean(request.GenerationsRoot), generationID)
 	confextDir := filepath.Join(generationDir, "confext")
@@ -199,8 +212,8 @@ func RenderGenerationTree(request GenerationTreeRequest) (GenerationTree, error)
 		}
 	}
 
-	extensionPath := filepath.Join(confextDir, "etc", "extension-release.d", "extension-release."+extension.Name)
-	if err := writeConfextRegularFile(confextDir, extensionPath, []byte(renderExtensionRelease(extension)), 0o644); err != nil {
+	extensionPath := filepath.Join(confextDir, recordPath)
+	if err := writeConfextRegularFile(confextDir, extensionPath, record, 0o644); err != nil {
 		return GenerationTree{}, fmt.Errorf("write extension-release metadata: %w", err)
 	}
 	if err := chown(extensionPath, 0, 0); err != nil {
@@ -444,7 +457,7 @@ func normalizeExtensionRelease(release ExtensionRelease) (ExtensionRelease, erro
 		release.Name = "katl-node"
 	}
 	if release.ID == "" {
-		release.ID = "katlos"
+		release.ID = extensionrecord.KatlOS
 	}
 	if release.VersionID == "" {
 		release.VersionID = "0.1.0"
@@ -467,8 +480,4 @@ func normalizeExtensionRelease(release ExtensionRelease) (ExtensionRelease, erro
 	}
 
 	return release, nil
-}
-
-func renderExtensionRelease(release ExtensionRelease) string {
-	return fmt.Sprintf("ID=%s\nVERSION_ID=%s\nCONFEXT_LEVEL=%d\n", release.ID, release.VersionID, release.ConfextLevel)
 }

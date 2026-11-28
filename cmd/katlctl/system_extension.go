@@ -86,6 +86,20 @@ func newSystemExtensionInspectCommand(ctx context.Context, stdout io.Writer, val
 			fmt.Fprintf(stdout, "name: %s\nartifact-version: %s\npayload-version: %s\narchitecture: %s\noci-manifest-digest: %s\nbundle-manifest-digest: %s\n",
 				report.Bundle.Name, report.Bundle.ArtifactVersion, report.Bundle.PayloadVersion, report.Bundle.Architecture,
 				report.OCIManifestDigest, report.BundleManifestDigest)
+			if report.Bundle.ArtifactKind == systemextensionbundle.ABIArtifactKind {
+				fmt.Fprintf(stdout, "artifact-kind: %s\n", report.Bundle.ArtifactKind)
+				for _, requirement := range report.Bundle.Requires {
+					entry, err := json.Marshal(requirement)
+					if err != nil {
+						return err
+					}
+					fmt.Fprintf(stdout, "requires: %s\n", entry)
+				}
+				for _, claim := range report.Bundle.Claims {
+					fmt.Fprintf(stdout, "claims: %s %s\n", claim.Kind, claim.Name)
+				}
+				fmt.Fprintln(stdout, "compatibility: not evaluated; requirements are decided against a target")
+			}
 			for _, payload := range report.Payloads {
 				fmt.Fprintf(stdout, "payload: %s %s %s %d\n", payload.Role, payload.FileName, payload.Digest, payload.SizeBytes)
 			}

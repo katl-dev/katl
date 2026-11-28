@@ -1,0 +1,258 @@
+package systemextensionbundle
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/katl/internal/extensionrelease"
+)
+
+type Requirement struct {
+	Kind       string          `json:"kind"`
+	Name       string          `json:"name,omitempty"`
+	Comparison string          `json:"comparison"`
+	Operand    json.RawMessage `json:"operand"`
+}
+
+type Claim struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+type Facts struct {
+	ABIVersions []string
+	PathClasses []string
+	Interfaces  map[string][]string
+}
+
+var interfaceComparisons = map[string]string{
+	"systemd":           "floor",
+	"containerd.config": "exact",
+	"containerd.shim":   "any-of",
+}
+
+var (
+	requirementToken = regexp.MustCompile(`^[a-z][a-z0-9]*([.-][a-z0-9]+)*$`)
+	interfaceVersion = regexp.MustCompile(`^[1-9][0-9]*$`)
+	moduleName       = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+	handlerName      = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	directoryName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+)
+
+func validateRequirements(requirements []Requirement) error {
+	if len(requirements) < 1 || len(requirements) > 64 {
+		return fmt.Errorf("requires must contain 1 to 64 entries")
+	}
+	abis := 0
+	pathClasses := make(map[string]bool)
+	interfaces := make(map[string]bool)
+	for _, requirement := range requirements {
+		subject, err := requirement.validate()
+		if err != nil {
+			return fmt.Errorf("requirement %s: %w", requirement.label(), err)
+		}
+		switch requirement.Kind {
+		case "abi":
+			abis++
+		case "path-class":
+			if pathClasses[subject] {
+				return fmt.Errorf("duplicate path-class requirement %q", subject)
+			}
+			pathClasses[subject] = true
+		case "interface":
+			if interfaces[subject] {
+				return fmt.Errorf("duplicate interface requirement %q", subject)
+			}
+			interfaces[subject] = true
+		}
+	}
+	if abis != 1 {
+		return fmt.Errorf("requires must contain exactly one abi requirement")
+	}
+	return nil
+}
+
+func (r Requirement) validate() (string, error) {
+	if r.Kind != "interface" && r.Name != "" {
+		return "", fmt.Errorf("name is only allowed for interface requirements")
+	}
+	var comparison string
+	switch r.Kind {
+	case "abi", "kernel-config":
+		comparison = "equals"
+	case "path-class":
+		comparison = "provided"
+	case "interface":
+		comparison = interfaceComparisons[r.Name]
+		if comparison == "" {
+			return "", fmt.Errorf("unknown interface %q", r.Name)
+		}
+	case "kernel-module":
+		comparison = "present"
+	case "extension":
+		comparison = "selected"
+	default:
+		return "", fmt.Errorf("unknown requirement kind %q", r.Kind)
+	}
+	if r.Comparison != comparison {
+		return "", fmt.Errorf("comparison must be %q, got %q", comparison, r.Comparison)
+	}
+	if len(r.Operand) == 0 {
+		return "", fmt.Errorf("operand is required")
+	}
+
+	// Decode each operand before rejecting kinds whose evaluators are deferred.
+	var operand string
+	switch r.Kind {
+	case "kernel-config":
+		var config map[string]string
+		if err := json.Unmarshal(r.Operand, &config); err != nil || len(config) != 2 ||
+			!strings.HasPrefix(config["option"], "CONFIG_") || config["option"] == "CONFIG_" || config["value"] == "" {
+			return "", fmt.Errorf("operand must be an object with a CONFIG_ option and a non-empty value")
+		}
+	case "interface":
+		if r.Comparison == "floor" {
+			if err := json.Unmarshal(r.Operand, &operand); err != nil || !interfaceVersion.MatchString(operand) {
+				return "", fmt.Errorf("operand must be a positive decimal version string")
+			}
+		} else {
+			var versions []string
+			if err := json.Unmarshal(r.Operand, &versions); err != nil || len(versions) < 1 || len(versions) > 16 {
+				return "", fmt.Errorf("operand must be an array of 1 to 16 version strings")
+			}
+			seen := make(map[string]bool, len(versions))
+			for _, version := range versions {
+				if !interfaceVersion.MatchString(version) || seen[version] {
+					return "", fmt.Errorf("operand versions must be unique positive decimal strings")
+				}
+				seen[version] = true
+			}
+		}
+		return r.Name, nil
+	default:
+		if err := json.Unmarshal(r.Operand, &operand); err != nil || operand == "" {
+			return "", fmt.Errorf("operand must be a non-empty string")
+		}
+		switch r.Kind {
+		case "abi", "path-class":
+			if !requirementToken.MatchString(operand) {
+				return "", fmt.Errorf("invalid operand %q", operand)
+			}
+			return operand, nil
+		case "kernel-module":
+			if !moduleName.MatchString(operand) {
+				return "", fmt.Errorf("invalid module name %q", operand)
+			}
+		case "extension":
+			if err := extensionrelease.ValidateRepository(operand); err != nil {
+				return "", err
+			}
+		}
+	}
+	return "", fmt.Errorf("no evaluator for %q", r.Kind)
+}
+
+func validateClaims(claims []Claim) error {
+	if len(claims) > 256 {
+		return fmt.Errorf("claims must contain at most 256 entries")
+	}
+	seen := make(map[Claim]bool, len(claims))
+	for _, claim := range claims {
+		var pattern *regexp.Regexp
+		switch claim.Kind {
+		case "containerd.runtime":
+			pattern = handlerName
+		case "state-directory", "cache-directory", "logs-directory", "runtime-directory":
+			pattern = directoryName
+		default:
+			return fmt.Errorf("unknown claim kind %q", claim.Kind)
+		}
+		if !pattern.MatchString(claim.Name) {
+			return fmt.Errorf("invalid %s claim name %q", claim.Kind, claim.Name)
+		}
+		if seen[claim] {
+			return fmt.Errorf("duplicate %s claim %q", claim.Kind, claim.Name)
+		}
+		seen[claim] = true
+	}
+	return nil
+}
+
+// Evaluate checks decoded requirements against the facts the target supplies.
+func Evaluate(requires []Requirement, facts Facts) error {
+	var failures []error
+	for _, requirement := range requires {
+		var values []string
+		switch requirement.Kind {
+		case "abi":
+			values = facts.ABIVersions
+		case "path-class":
+			values = facts.PathClasses
+		case "interface":
+			values = facts.Interfaces[requirement.Name]
+		}
+		if !requirement.satisfiedBy(values) {
+			message := fmt.Sprintf("requirement %s %s %s is unsatisfied (target advertises %q)",
+				requirement.label(), requirement.Comparison, requirement.Operand, values)
+			if requirement.Kind == "abi" {
+				message += ". Select a bundle supported by this release or use a target that advertises the required ABI"
+			}
+			failures = append(failures, errors.New(message))
+		}
+	}
+	return errors.Join(failures...)
+}
+
+func (r Requirement) label() string {
+	if r.Name != "" {
+		return fmt.Sprintf("%s %q", r.Kind, r.Name)
+	}
+	return r.Kind
+}
+
+func (r Requirement) satisfiedBy(values []string) bool {
+	switch r.Comparison {
+	case "equals", "provided":
+		var operand string
+		return json.Unmarshal(r.Operand, &operand) == nil && slices.Contains(values, operand)
+	case "floor":
+		var floor string
+		if len(values) != 1 || !interfaceVersion.MatchString(values[0]) || json.Unmarshal(r.Operand, &floor) != nil {
+			return false
+		}
+		// Canonical decimal strings can be compared without an integer size limit.
+		return cmp.Or(cmp.Compare(len(values[0]), len(floor)), strings.Compare(values[0], floor)) >= 0
+	case "exact", "any-of":
+		if r.Comparison == "exact" && len(values) != 1 {
+			return false
+		}
+		var accepted []string
+		if json.Unmarshal(r.Operand, &accepted) != nil {
+			return false
+		}
+		for _, value := range values {
+			if slices.Contains(accepted, value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func evaluateTarget(bundle Bundle, target extensionrelease.Target) error {
+	if bundle.ArtifactKind == ABIArtifactKind {
+		if err := Evaluate(bundle.Requires, targetFacts(target)); err != nil {
+			return fmt.Errorf("extension %q: %w", bundle.Name, err)
+		}
+	}
+	return nil
+}
+
+func targetFacts(extensionrelease.Target) Facts {
+	return Facts{}
+}
