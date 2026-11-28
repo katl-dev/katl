@@ -1264,6 +1264,10 @@ func expiredJoinMaterial(record operation.OperationRecord, now time.Time) string
 	return ""
 }
 
+func bootstrapOperation(kind string) bool {
+	return kind == bootstrapplan.OperationKindInit || bootstrapJoinOperation(kind)
+}
+
 func bootstrapJoinOperation(kind string) bool {
 	return kind == bootstrapplan.OperationKindJoinWorker || kind == bootstrapplan.OperationKindJoinControlPlane
 }

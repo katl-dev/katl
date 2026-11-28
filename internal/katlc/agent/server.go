@@ -319,10 +319,6 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	ids, err := s.activeOperationIDs()
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "read operation locks: %v", err)
-	}
 	machineID, err := s.machineID()
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "read machine id: %v", err)
@@ -366,6 +362,15 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 		return nil, status.Errorf(codes.Internal, "read management status: %v", err)
 	}
 	management.NodeTime = formatTime(s.trialClock().Now())
+
+	// A join can start during the health probes. Read receipts after those
+	// probes so reported Kubernetes health cannot outrun its enrollment evidence.
+	records, err := s.Store.List()
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "read node operation history: %v", err)
+	}
+	ids := activeOperationIDs(records)
+	kubernetesStatus.Enrollment = kubernetesEnrollment(records)
 	return &agentapi.NodeStatus{
 		ApiVersion:              APIVersion,
 		MachineId:               machineID,
@@ -1252,22 +1257,22 @@ func (s *Server) conflictingOperation(locks []string) (string, error) {
 }
 
 func (s *Server) activeOperationIDs() ([]string, error) {
-	ids, err := s.Store.OperationIDs()
+	records, err := s.Store.List()
 	if err != nil {
 		return nil, err
 	}
+	return activeOperationIDs(records), nil
+}
+
+func activeOperationIDs(records []operation.OperationRecord) []string {
 	var active []string
-	for _, id := range ids {
-		record, err := s.Store.Read(id)
-		if err != nil {
-			return nil, err
-		}
+	for _, record := range records {
 		if !record.Terminal && len(record.ResourceLocks) > 0 {
 			active = append(active, record.OperationID)
 		}
 	}
 	sort.Strings(active)
-	return active, nil
+	return active
 }
 
 func (s *Server) machineID() (string, error) {

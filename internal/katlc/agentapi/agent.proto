@@ -195,6 +195,18 @@ message KubernetesStatus {
   // The kubeadm-renewable certificate that expires first; unset on nodes
   // without kubeadm control-plane certificates.
   CertificateExpiry certificate_expiry = 9;
+  // Enrollment evidence from this installation's bootstrap operation history.
+  // Absent on agents that do not report enrollment.
+  Enrollment enrollment = 10;
+}
+
+message Enrollment {
+  // none, in-progress, resumable, interrupted, or enrolled.
+  string state = 1;
+  string operation_id = 2;
+  string operation_kind = 3;
+  string role = 4;
+  string candidate_generation_id = 5;
 }
 
 message CertificateExpiry {

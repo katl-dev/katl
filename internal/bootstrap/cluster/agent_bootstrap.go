@@ -474,11 +474,8 @@ func submitAndWaitBootstrapInit(ctx context.Context, node inventory.PlannedNode,
 	if err != nil {
 		return result, err
 	}
-	if !final.GetTerminal() {
-		return result, fmt.Errorf("operation %s did not reach terminal status", accepted.GetOperationId())
-	}
-	if final.GetResult() != "" && final.GetResult() != operation.ResultSucceeded {
-		return result, fmt.Errorf("operation %s finished with result %s: %s", accepted.GetOperationId(), final.GetResult(), final.GetFailureReason())
+	if err := requireBootstrapSuccess(accepted.GetOperationId(), final); err != nil {
+		return result, err
 	}
 	output, err := conn.Client.GetOperation(ctx, &agentapi.GetOperationRequest{
 		OperationId:           accepted.GetOperationId(),
@@ -700,13 +697,20 @@ func submitAndWaitJoin(ctx context.Context, node inventory.PlannedNode, plan inv
 	if err != nil {
 		return operationRef, err
 	}
+	return operationRef, requireBootstrapSuccess(accepted.GetOperationId(), final)
+}
+
+func requireBootstrapSuccess(operationID string, final *agentapi.OperationStatus) error {
 	if !final.GetTerminal() {
-		return operationRef, fmt.Errorf("operation %s did not reach terminal status", accepted.GetOperationId())
+		return fmt.Errorf("operation %s did not reach terminal status", operationID)
 	}
-	if final.GetResult() != "" && final.GetResult() != operation.ResultSucceeded {
-		return operationRef, fmt.Errorf("operation %s finished with result %s: %s", accepted.GetOperationId(), final.GetResult(), final.GetFailureReason())
+	if final.GetResult() == "" {
+		return fmt.Errorf("operation %s finished without a result", operationID)
 	}
-	return operationRef, nil
+	if final.GetResult() != operation.ResultSucceeded {
+		return fmt.Errorf("operation %s finished with result %s: %s", operationID, final.GetResult(), final.GetFailureReason())
+	}
+	return nil
 }
 
 func bootstrapInitRequest(node inventory.PlannedNode, plan inventory.Plan, status *agentapi.NodeStatus, clusterName string, identity []byte, identityFingerprint string, deps AgentBootstrapDependencies) (*agentapi.SubmitOperationRequest, error) {
