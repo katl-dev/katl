@@ -92,6 +92,8 @@ type installerManager struct {
 	runIptables func(context.Context, ...string) ([]byte, error)
 	// guestsConfig reads libvirt-guests.service settings; nil uses systemctl.
 	guestsConfig func() (libvirtGuestsConfig, error)
+	// sshPath names the ssh client; empty uses ssh from PATH.
+	sshPath string
 }
 
 // newInstallerCommand keeps the single-VM workflow as a one-node world.
@@ -592,14 +594,14 @@ func (manager installerManager) status(ctx context.Context) error {
 }
 
 func (manager installerManager) clusterConfigPath() string {
-	return filepath.Join(manager.repoRoot, "_build", "katldev", "cluster.yaml")
+	return filepath.Join(manager.stateDir(), "cluster.yaml")
 }
 
 // katlctlConfigPath holds the world's katlctl contexts. The development shell
 // exports it as KATLCTL_CONFIG so dev journeys never touch the operator's
 // own katlctl config.
 func (manager installerManager) katlctlConfigPath() string {
-	return filepath.Join(manager.repoRoot, "_build", "katldev", "katlctl.yaml")
+	return filepath.Join(manager.stateDir(), "katlctl.yaml")
 }
 
 // ensureKatlctlConfig creates an empty world katlctl config when none exists,
@@ -770,7 +772,11 @@ func (manager installerManager) ensureClusterConfig(ctx context.Context, observa
 		return "not created: no VM is waiting for configuration", nil
 	}
 
-	args := []string{"config", "init", configPath}
+	keyPath, err := manager.worldSSHKey()
+	if err != nil {
+		return "", err
+	}
+	args := []string{"config", "init", configPath, "--ssh-authorized-key", keyPath + ".pub"}
 	for _, endpoint := range waiting {
 		args = append(args, "--installer", endpoint)
 	}

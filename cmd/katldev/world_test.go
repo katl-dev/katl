@@ -566,9 +566,13 @@ func TestEnsureClusterConfig(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var gotArgs, gotEnv []string
+			var gotKey string
 			manager := installerManager{repoRoot: t.TempDir(), stdout: io.Discard, stderr: io.Discard}
 			manager.run = func(_ context.Context, _, _ string, args, env []string, _, _ io.Writer) error {
 				gotArgs = args[5:]
+				if len(gotArgs) >= 2 && gotArgs[0] == "--ssh-authorized-key" {
+					gotKey, gotArgs = gotArgs[1], gotArgs[2:]
+				}
 				gotEnv = env
 				writeKatldevClusterConfig(t, manager.clusterConfigPath(), cp1.Node.Address)
 				return nil
@@ -585,6 +589,12 @@ func TestEnsureClusterConfig(t *testing.T) {
 			}
 			if err != nil || got != test.want || !reflect.DeepEqual(gotArgs, test.wantArgs) {
 				t.Fatalf("status=%q err=%v args=%v, want %q %v", got, err, gotArgs, test.want, test.wantArgs)
+			}
+			if test.wantArgs != nil {
+				privateKey, err := manager.worldSSHKey()
+				if err != nil || gotKey != privateKey+".pub" {
+					t.Fatalf("authorized key file = %q, want the public half of the world SSH key %q (%v)", gotKey, privateKey, err)
+				}
 			}
 			if gotArgs != nil && !slices.Contains(gotEnv, "KATLCTL_CONFIG="+filepath.Join(manager.repoRoot, "_build", "katldev", "katlctl.yaml")) {
 				t.Fatalf("katlctl env = %v, want the world katlctl config", gotEnv)

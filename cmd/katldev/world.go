@@ -350,6 +350,7 @@ func newWorldCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Comma
 	cmd.AddCommand(newWorldStatusCommand(ctx, stdout, stderr))
 	cmd.AddCommand(newWorldStopCommand(ctx, stdout, stderr, "stop [NODE...]"))
 	cmd.AddCommand(newWorldConsoleCommand(ctx, stdout, stderr, "console [NODE]"))
+	cmd.AddCommand(newWorldSSHCommand(ctx, stdout, stderr))
 	cmd.AddCommand(newWorldReaddressCommand(ctx, stdout, stderr))
 	cmd.AddCommand(newWorldNATCommand(ctx, stdout, stderr))
 	cmd.AddCommand(newWorldServeCommand(ctx, stdout, stderr))

@@ -32,7 +32,7 @@ func TestRootAndInstallerCommandsShowHelpWithoutArguments(t *testing.T) {
 		{want: []string{"build", "installer", "world"}},
 		{args: []string{"build"}, want: []string{"iso", "kubernetes", "upgrade"}},
 		{args: []string{"installer"}, want: []string{"start", "reset", "status", "console", "stop"}},
-		{args: []string{"world"}, want: []string{"start", "bootstrap", "add-node", "status", "stop", "console", "readdress", "reset", "remove"}},
+		{args: []string{"world"}, want: []string{"start", "bootstrap", "add-node", "status", "stop", "console", "ssh", "readdress", "reset", "remove"}},
 	} {
 		var stdout, stderr bytes.Buffer
 		if err := run(context.Background(), test.args, &stdout, &stderr); err != nil {

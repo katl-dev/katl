@@ -62,6 +62,8 @@ to one node in a fresh world.
 | `katldev world add-node` | Boot another installer, optionally with a positional name. Pass `--control-plane` for a control-plane node. Default names follow `cp-N` and `worker-N`. |
 | `katldev world status`, `katldev installer status` | Report the network, VM power state, observed addresses, installer or KatlOS state, and matching config nodes. |
 | `katldev world console`, `katldev installer console` | Attach to the serial console. The world form accepts a node name and otherwise selects the first VM. |
+| `katldev world ssh` | Open a root shell on an installed node (`NODE [-- COMMAND...]`), or run one command there. See [Shell access](#shell-access). |
+ Open a root shell on an installed node, or run one command there. See [Shell access](#shell-access). |
 | `katldev world stop`, `katldev installer stop` | Request ACPI guest shutdown and wait. The world form accepts one or more node names and otherwise stops all nodes. Use `--timeout` to change the three-minute wait per VM. `--force` cuts power immediately. |
 | `katldev world reset`, `katldev installer reset` | Prepare the installer ISO, delete the world's VMs and disks, and boot fresh installers. |
 | `katldev world remove` | Delete the world's VMs, disks, and networks without starting new VMs. |
@@ -76,6 +78,7 @@ katldev world start --nodes 2
 katldev world add-node --control-plane
 katldev world status
 katldev world console cp-1
+katldev world ssh cp-1
 katldev world stop worker-1 --timeout 5m
 ```
 
@@ -84,6 +87,34 @@ graceful shutdown budgets. If a shutdown times out, inspect status and
 the console before deciding whether to wait longer. If libvirt guest
 shutdown policy suspends VMs, set `ON_SHUTDOWN=shutdown` to avoid leases
 and certificates expiring during suspend.
+
+### Shell access
+
+`katldev world ssh NODE` opens a root shell on a node that runs KatlOS. With
+`-- COMMAND`, it runs that command and exits with its status. stdin, stdout and
+stderr pass through, so one command also copies a file in either direction:
+
+```sh
+katldev world ssh cp-1
+katldev world ssh cp-1 -- journalctl -b -1 > cp-1.log
+katldev world ssh cp-1 -- 'cat > /tmp/x' < x
+```
+
+The command connects to the address the node answered at when it ran. It
+refuses a node that has no VM, is stopped, is still in the installer or has
+not answered yet, and names the state and the next command, such as
+`katldev world status` or `katldev world console NODE`. The console works
+where the network does not.
+
+The world owns an SSH key pair in `_build/katldev/ssh`, and `katldev world
+start` generates `cluster.yaml` with its public key as an authorized root key,
+in place of any key from the active SSH agent or `~/.ssh`. The command uses
+only that key and the world's own `known_hosts` file in `_build/katldev/world`;
+it ignores `~/.ssh/config`, the SSH agent and the current user's keys. A
+`cluster.yaml` created before the world had a key needs the public key
+`_build/katldev/ssh/id_ed25519.pub` added under the nodes' SSH authorized keys
+before the install. After reinstalling a node, remove its old line from that
+`known_hosts` file.
 
 ### Bootstrap Kubernetes
 
