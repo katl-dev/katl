@@ -210,6 +210,11 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 		fatalf("Node cp-1 is not Ready after bootstrap power cut: %v", err)
 	}
 
+	// Node Ready does not imply the control-plane static pods are ready, which
+	// the join coordinator requires; wait for the agent's own readiness.
+	if err := waitForAgentKubernetesReady(ctx, []vmtest.RunningInstalledRuntimeNode{cpNode}, addresses, 5*time.Minute); err != nil {
+		fatalf("cp-1 control plane is not ready after bootstrap power cut: %v", err)
+	}
 	// Join: power is cut as soon as the join reports success.
 	workerBootBefore, err := nodeBootID(ctx, workerNode)
 	if err != nil {
