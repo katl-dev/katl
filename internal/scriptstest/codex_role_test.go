@@ -19,6 +19,8 @@ import (
 
 func TestCodexRoleExec(t *testing.T) {
 	repo := repoRoot(t)
+	t.Setenv("KATL_POLICY_BIN", buildPolicyTool(t, repo))
+	t.Setenv("KATL_POLICY_FILE", filepath.Join(repo, "dev", "agents", "policy.toml"))
 	devGH := workstationtest.Tool(t, "gh")
 	bin := t.TempDir()
 	fakeCodexSystemd(t, bin)
@@ -412,4 +414,93 @@ shift
 exec env -i KATL_MANAGER_PROBE=manager GH_TOKEN=manager GITHUB_TOKEN=manager \
     GH_ENTERPRISE_TOKEN=manager GITHUB_ENTERPRISE_TOKEN=manager "${environment[@]}" "$@"
 `)
+}
+
+func buildPolicyTool(t *testing.T, repo string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "katl-policy")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-o", bin, "./cmd/katl-policy")
+	cmd.Dir = repo
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("building katl-policy: %v\n%s", err, output)
+	}
+	return bin
+}
+
+func TestCodexRolePolicy(t *testing.T) {
+	repo := repoRoot(t)
+	bin := t.TempDir()
+	fakeCodexSystemd(t, bin)
+	writeFakeExecutable(t, bin, "codex", "printf '%s\\0' \"$@\" > codex-args\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("KATL_POLICY_BIN", buildPolicyTool(t, repo))
+	t.Setenv("GOCACHE", t.TempDir())
+	t.Setenv("GOMODCACHE", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("KATLCTL_CONFIG", "")
+
+	policyDir := t.TempDir()
+	writeArtifact(t, policyDir, "policy.toml", `version = 9
+[tier.implement]
+model = "sonnet"
+effort = "high"
+[codex.delivery]
+model = "gpt-test-delivery"
+effort = "minimal"
+[codex.reviewer]
+model = "gpt-test-reviewer"
+effort = "low"
+[codex.debugger]
+model = "gpt-test-debugger"
+effort = "low"
+[codex.rebase]
+model = "gpt-test-rebase"
+effort = "low"
+[host]
+implementation_jobs = 7
+`)
+	t.Setenv("KATL_POLICY_FILE", filepath.Join(policyDir, "policy.toml"))
+	t.Setenv("KATL_POLICY_LOCAL_FILE", filepath.Join(policyDir, "policy.local.toml"))
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	for _, tc := range []struct {
+		name, local, role     string
+		options               []string
+		wantModel, wantEffort string
+	}{
+		{"repository policy", "", "delivery", nil, "gpt-test-delivery", "minimal"},
+		{"other role", "", "reviewer", nil, "gpt-test-reviewer", "low"},
+		{"override", "version = 2\nreason = \"trial\"\n[codex.delivery]\nmodel = \"gpt-test-override\"\n", "delivery", nil, "gpt-test-override", "minimal"},
+		{"explicit effort", "", "delivery", []string{"--effort", "xhigh"}, "gpt-test-delivery", "xhigh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			local := filepath.Join(policyDir, "policy.local.toml")
+			if err := os.Remove(local); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatal(err)
+			}
+			if tc.local != "" {
+				writeArtifact(t, policyDir, "policy.local.toml", tc.local)
+			}
+
+			args := append([]string{tc.role}, tc.options...)
+			cmd := exec.CommandContext(t.Context(), filepath.Join(repo, "scripts", "codex-role"), append(args, "policy-job", "task")...)
+			cmd.Dir = work
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("%v\n%s", err, output)
+			}
+
+			got := strings.Split(strings.TrimSuffix(string(mustReadFile(t, filepath.Join(work, "codex-args"))), "\x00"), "\x00")
+			model := slices.Index(got, "-m")
+			if model < 0 || got[model+1] != tc.wantModel {
+				t.Errorf("codex model = %q, want %q", got, tc.wantModel)
+			}
+			if !slices.Contains(got, "model_reasoning_effort="+tc.wantEffort) {
+				t.Errorf("codex args %q lack effort %q", got, tc.wantEffort)
+			}
+		})
+	}
 }

@@ -13,12 +13,17 @@ to choose the role and effort for a task.
 scripts/codex-role <delivery|reviewer|debugger|rebase> [--effort LEVEL] [--log PATH] [--bind DIR | --ro-bind PATH | --env NAME]... [--] <task-name> <task-text-or-@file>
 ```
 
-| Role | Model | Default effort | Codex sandbox |
-| --- | --- | --- | --- |
-| `delivery` | `gpt-6.2-sol` | medium | workspace-write |
-| `reviewer` | `gpt-6.2-astra` | medium | read-only |
-| `debugger` | `gpt-6.2-astra` | high | read-only |
-| `rebase` | `gpt-6.1-terra` | medium | workspace-write |
+The model and default effort of each role come from `codex.ROLE` in
+[`dev/agents/policy.toml`](../dev/agents/policy.toml) and its local override,
+through `scripts/katl-policy get`. Read the current values with
+`scripts/katl-policy show`. The role sets the Codex sandbox.
+
+| Role | Codex sandbox |
+| --- | --- |
+| `delivery` | workspace-write |
+| `reviewer` | read-only |
+| `debugger` | read-only |
+| `rebase` | workspace-write |
 
 Choose a task name of up to 255 bytes including the
 `katl-codex-ROLE-` prefix and `.service` suffix. The task name itself
@@ -33,7 +38,7 @@ scripts/codex-role reviewer --effort high --ro-bind /tmp/review-evidence.txt \
   review-791 @review.md
 ```
 
-Put options before the task name. `--effort LEVEL` overrides the default
+Put options before the task name. `--effort LEVEL` overrides the policy's
 reasoning effort. `--log PATH` selects a report file in an existing
 directory, with relative paths resolved from the launch directory. Use
 `--bind DIR` for an extra writable service mount and `--ro-bind PATH`

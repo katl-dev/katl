@@ -20,6 +20,11 @@ the report. [katl-issue reference](issue-intake.md)
 Prepare a release tag, retrieve its final Actions bundle, or check release
 integrity and qualification evidence. [katl-release reference](../cmd/katl-release/README.md)
 
+## `katl-policy`
+
+Print the effective agent policy, the model and effort of a tier, or check an
+agent spawn against it. [katl-policy reference](../cmd/katl-policy/README.md)
+
 ## `codex-role`
 
 Launch a scoped Codex job as a tracked systemd user service and capture its

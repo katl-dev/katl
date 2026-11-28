@@ -7,22 +7,21 @@ usage() {
 }
 
 case "${1-}" in
-    delivery) model=gpt-6.2-sol effort=medium sandbox=workspace-write ;;
-    reviewer) model=gpt-6.2-astra effort=medium sandbox=read-only ;;
-    debugger) model=gpt-6.2-astra effort=high sandbox=read-only ;;
-    rebase) model=gpt-6.1-terra effort=medium sandbox=workspace-write ;;
+    delivery|rebase) sandbox=workspace-write ;;
+    reviewer|debugger) sandbox=read-only ;;
     *) usage ;;
 esac
 role="$1"
 shift
 
+effort_override=""
 log=""
 binds=()
 requested_env=()
 while [[ "${1-}" == --effort || "${1-}" == --log || "${1-}" == --bind || "${1-}" == --ro-bind || "${1-}" == --env ]]; do
     [[ -n "${2-}" && "$2" != -* ]] || usage
     case "$1" in
-        --effort) effort="$2" ;;
+        --effort) effort_override="$2" ;;
         --log) log="$2" ;;
         --bind) binds+=(BindPaths "$2") ;;
         --ro-bind) binds+=(BindReadOnlyPaths "$2") ;;
@@ -190,6 +189,15 @@ if [[ -e "$token_file" || -L "$token_file" ]]; then
 else
     printf 'codex-role: launching without GitHub auth. Provision %s as described in dev/agents/README.md.\n' "$token_file" >&2
 fi
+
+# Resolve the policy last so that a rejected launch does not build katl-policy.
+# Model and effort come from dev/agents/policy.toml and its local override.
+if ! selection="$("${KATL_POLICY_BIN:-$repo_root/scripts/katl-policy}" get "codex.$role")"; then
+    printf 'codex-role: cannot read the %s model from the agent policy\n' "$role" >&2
+    exit 1
+fi
+read -r model policy_effort <<<"$selection"
+effort="${effort_override:-$policy_effort}"
 
 # Codex runs commands in a login shell by default, which would rebuild PATH from
 # the host profile. A non-login shell keeps the PATH from job_environment.
