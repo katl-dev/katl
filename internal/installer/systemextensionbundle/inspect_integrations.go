@@ -22,20 +22,12 @@ func (i *inspector) containerd(name string, data []byte) {
 	if i.target.Interfaces.ContainerdConfig > 0 && version != i.target.Interfaces.ContainerdConfig {
 		i.reject("containerd.config", name, "version %d differs from the target's version %d. Use the target's configuration version", version, i.target.Interfaces.ContainerdConfig)
 	}
-	for _, key := range slices.Sorted(maps.Keys(config)) {
-		if key != "version" && key != "runtimes" {
-			i.reject("containerd.runtime", name, "unexpected top-level field %q. Keep only version and runtimes tables", key)
-		}
+	handlers, err := targetfacts.ContainerdRuntimeHandlers(config, i.target.Interfaces.ContainerdRuntimePlugin)
+	if err != nil {
+		i.reject("containerd.runtime", name, "%v. Declare only runtime handler tables the target's containerd reads", err)
+		return
 	}
-	runtimes, ok := config["runtimes"].(map[string]any)
-	if !ok || len(runtimes) == 0 {
-		i.reject("containerd.runtime", name, "expected runtimes.<name> tables. Declare a handler table or remove the drop-in")
-	}
-	for _, handler := range slices.Sorted(maps.Keys(runtimes)) {
-		if _, ok := runtimes[handler].(map[string]any); !ok {
-			i.reject("containerd.runtime", name, "handler %q must be a table. Use a runtimes.%s table", handler, handler)
-			continue
-		}
+	for _, handler := range slices.Sorted(maps.Keys(handlers)) {
 		i.claim(name, Claim{Kind: "containerd.runtime", Name: handler}, i.target.Policy.ReservedHandlerNames)
 	}
 }

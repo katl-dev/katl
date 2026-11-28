@@ -71,6 +71,9 @@ type Interfaces struct {
 	Systemd          int   `json:"systemd"`
 	ContainerdConfig int   `json:"containerd.config"`
 	ContainerdShim   []int `json:"containerd.shim"`
+	// ContainerdRuntimePlugin is the CRI plugin that holds the base
+	// configuration's runtime handlers.
+	ContainerdRuntimePlugin string `json:"containerd.runtimePlugin"`
 }
 
 type Kernel struct {
@@ -144,6 +147,10 @@ func Measure(root string, excluded ...string) (Facts, error) {
 	if err != nil {
 		return Facts{}, err
 	}
+	runtimePlugin, err := ContainerdRuntimePlugin(tree.FS())
+	if err != nil {
+		return Facts{}, err
+	}
 	shims, err := measureShims(tree)
 	if err != nil {
 		return Facts{}, err
@@ -160,7 +167,7 @@ func Measure(root string, excluded ...string) (Facts, error) {
 	return Facts{
 		SchemaVersion: schemaVersion,
 		Architecture:  arch,
-		Interfaces:    Interfaces{Systemd: systemd, ContainerdConfig: config, ContainerdShim: shims},
+		Interfaces:    Interfaces{Systemd: systemd, ContainerdConfig: config, ContainerdShim: shims, ContainerdRuntimePlugin: runtimePlugin},
 		BaseGroups:    groups,
 		Kernel:        kernel,
 		BasePaths:     paths,
@@ -179,6 +186,7 @@ func Compare(shipped, root Facts) error {
 		{"systemd", shipped.Interfaces.Systemd, root.Interfaces.Systemd, shipped.Interfaces.Systemd == root.Interfaces.Systemd},
 		{"containerd.config", shipped.Interfaces.ContainerdConfig, root.Interfaces.ContainerdConfig, shipped.Interfaces.ContainerdConfig == root.Interfaces.ContainerdConfig},
 		{"containerd.shim", shipped.Interfaces.ContainerdShim, root.Interfaces.ContainerdShim, slices.Equal(shipped.Interfaces.ContainerdShim, root.Interfaces.ContainerdShim)},
+		{"containerd.runtimePlugin", shipped.Interfaces.ContainerdRuntimePlugin, root.Interfaces.ContainerdRuntimePlugin, shipped.Interfaces.ContainerdRuntimePlugin == root.Interfaces.ContainerdRuntimePlugin},
 	} {
 		if !iface.matches {
 			return fmt.Errorf("target facts: interface %s: shipped %v, root %v", iface.name, iface.shipped, iface.root)

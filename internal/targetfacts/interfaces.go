@@ -85,15 +85,20 @@ func measureSystemd(root *os.Root, paths pathinventory.Inventory) (string, int, 
 // ContainerdConfigVersion reads the base TOML. The RPM build and the image
 // measurement use the same parser for the required top-level integer.
 func ContainerdConfigVersion(root fs.FS) (int, error) {
+	_, version, err := readContainerdConfig(root)
+	return version, err
+}
+
+func readContainerdConfig(root fs.FS) (map[string]any, int, error) {
 	data, err := fs.ReadFile(root, containerdConfigPath)
 	if err != nil {
-		return 0, err
+		return nil, 0, err
 	}
-	_, version, err := DecodeContainerdConfig(data)
+	config, version, err := DecodeContainerdConfig(data)
 	if err != nil {
-		return 0, fmt.Errorf("target facts: parse %s: %w", containerdConfigPath, err)
+		return nil, 0, fmt.Errorf("target facts: parse %s: %w", containerdConfigPath, err)
 	}
-	return version, nil
+	return config, version, nil
 }
 
 // DecodeContainerdConfig reads a TOML document with an explicit configuration version.
@@ -130,4 +135,76 @@ func measureShims(root *os.Root) ([]int, error) {
 	}
 	slices.Sort(versions)
 	return slices.Compact(versions), nil
+}
+
+// ContainerdRuntimePlugin finds the CRI plugin under which the base
+// configuration defines runtime handlers. Its name depends on the
+// configuration version, so extensions are validated against the name the base
+// itself uses. It is empty when the base defines no handler.
+func ContainerdRuntimePlugin(root fs.FS) (string, error) {
+	config, _, err := readContainerdConfig(root)
+	if err != nil {
+		return "", err
+	}
+	plugins, _ := config["plugins"].(map[string]any)
+	var found []string
+	for name, plugin := range plugins {
+		if _, ok := runtimeHandlers(plugin); ok {
+			found = append(found, name)
+		}
+	}
+	if len(found) > 1 {
+		slices.Sort(found)
+		return "", fmt.Errorf("target facts: %s defines runtime handlers under several plugins %q", containerdConfigPath, found)
+	}
+	if len(found) == 0 {
+		return "", nil
+	}
+	return found[0], nil
+}
+
+// runtimeHandlers navigates a plugin table to its containerd.runtimes tables.
+func runtimeHandlers(plugin any) (map[string]any, bool) {
+	table, _ := plugin.(map[string]any)
+	containerd, _ := table["containerd"].(map[string]any)
+	handlers, ok := containerd["runtimes"].(map[string]any)
+	return handlers, ok
+}
+
+// ContainerdRuntimeHandlers returns the handler tables of an extension's
+// containerd drop-in. The drop-in may hold only the base configuration's
+// runtime handler tables, plugins.<plugin>.containerd.runtimes.<name>, so
+// that containerd registers every handler the extension claims.
+func ContainerdRuntimeHandlers(config map[string]any, plugin string) (map[string]map[string]any, error) {
+	if plugin == "" {
+		return nil, fmt.Errorf("the target facts name no CRI runtime plugin")
+	}
+	where := fmt.Sprintf("plugins.'%s'.containerd.runtimes.<name>", plugin)
+	for key := range config {
+		if key != "version" && key != "plugins" {
+			return nil, fmt.Errorf("unexpected top-level field %q: containerd reads runtime handlers only from %s", key, where)
+		}
+	}
+	plugins, _ := config["plugins"].(map[string]any)
+	if len(plugins) != 1 || plugins[plugin] == nil {
+		return nil, fmt.Errorf("expected only the %s tables", where)
+	}
+	table, _ := plugins[plugin].(map[string]any)
+	containerd, _ := table["containerd"].(map[string]any)
+	if len(table) != 1 || len(containerd) != 1 {
+		return nil, fmt.Errorf("expected only the %s tables", where)
+	}
+	handlers, ok := runtimeHandlers(table)
+	if !ok || len(handlers) == 0 {
+		return nil, fmt.Errorf("expected %s tables", where)
+	}
+	tables := make(map[string]map[string]any, len(handlers))
+	for name, handler := range handlers {
+		table, ok := handler.(map[string]any)
+		if !ok {
+			return nil, fmt.Errorf("handler %q must be a table: use %s", name, where)
+		}
+		tables[name] = table
+	}
+	return tables, nil
 }

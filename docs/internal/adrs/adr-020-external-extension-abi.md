@@ -381,9 +381,13 @@ scoped validator for the file's bytes, and the extension's claim is derived
 from the validated bytes.
 
 The first ABI version has one hook. A `containerd.runtime` file must declare
-the target's containerd configuration version and may contain only
-`runtimes.<name>` tables and their options. Each handler name becomes a
-`containerd.runtime/<name>` claim.
+the target's containerd configuration version and may contain only the CRI
+runtime handler tables, `plugins.'<plugin>'.containerd.runtimes.<name>`, and
+their options. `<plugin>` is the plugin that the target's base configuration
+defines its handlers under, `io.containerd.cri.v1.runtime` for configuration
+version 4, and the target facts record it. A top-level `[runtimes.<name>]`
+table is refused because containerd does not read it. Each handler name
+becomes a `containerd.runtime/<name>` claim.
 
 containerd reads its imports in file-name order and merges them field by
 field: when two files set fields of the same handler table, every field
@@ -391,9 +395,9 @@ survives and a later file wins only for a field both set. There is no
 winning file. Ownership is therefore per handler table:
 
 1. Among the base configuration and all extension-authored files, exactly
-   one may define a given `runtimes.<name>` table. A handler name that the
-   target facts reserve for the base is rejected, and so is a handler that
-   two extensions define.
+   one may define a given `plugins.'<plugin>'.containerd.runtimes.<name>`
+   table. A handler name that the target facts reserve for the base is
+   rejected, and so is a handler that two extensions define.
 2. The extension-only restrictions apply to extension-authored files. An
    operator-supplied overlay may set any field containerd accepts, including
    fields of an extension's handler.

@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -22,12 +23,27 @@ import (
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
+// criRuntimePlugin is the plugin that the base containerd configuration
+// defines its runtime handlers under.
+var criRuntimePlugin = func() string {
+	plugin, err := targetfacts.ContainerdRuntimePlugin(os.DirFS("../../../mkosi.profiles/runtime/mkosi.extra"))
+	if err != nil || plugin == "" {
+		panic(fmt.Sprintf("base containerd runtime plugin %q: %v", plugin, err))
+	}
+	return plugin
+}()
+
 const (
 	inspectSysextRelease  = "ID=katlos\nSYSEXT_LEVEL=katl-runtime-1\nSYSEXT_SCOPE=system\nARCHITECTURE=x86-64\nKATL_EXTENSION_ABI=katl-extension-1\n"
 	inspectConfextRelease = "ID=katlos\nCONFEXT_LEVEL=1\nCONFEXT_SCOPE=system\nARCHITECTURE=x86-64\nKATL_EXTENSION_ABI=katl-extension-1\n"
 	inspectSysextPath     = "/usr/lib/extension-release.d/extension-release.demo"
 	inspectConfextPath    = "/etc/extension-release.d/extension-release.demo-conf"
 )
+
+// runtimeDropIn renders a version 3 handler table where containerd reads it.
+func runtimeDropIn(handler, fields string) string {
+	return "version=3\n[plugins.'" + criRuntimePlugin + "'.containerd.runtimes." + handler + "]\n" + fields
+}
 
 func TestConfextOrderMatchesSystemd(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -79,14 +95,14 @@ func TestInspectClassesAndClaims(t *testing.T) {
 	confext := inspectionImage(t, []tarEntry{
 		{name: inspectConfextPath, content: inspectConfextRelease},
 		{name: "/etc/demo/config", content: "settings"},
-		{name: "/etc/containerd/conf.d/50-demo.toml", content: "version=3\n[runtimes.runsc]\nruntime_type='io.containerd.runsc.v1'\n"},
+		{name: "/etc/containerd/conf.d/50-demo.toml", content: runtimeDropIn("runsc", "runtime_type='io.containerd.runsc.v1'") + "\n[plugins.'" + criRuntimePlugin + "'.containerd.runtimes.runsc.options]\nTypeUrl='x'\n"},
 	})
 	bundle, readers := inspectionBundle(sysext, confext, "cni.plugin", "containerd.runtime", "core", "systemd.units")
 	config := Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3"]`)}
 	bundle.Requires = append(bundle.Requires, config)
 	bundle.Claims = []Claim{{Kind: "cache-directory", Name: "demo-cache"}, {Kind: "containerd.runtime", Name: "runsc"}, {Kind: "state-directory", Name: "demo"}}
 
-	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3}, BaseGroups: []string{"netdev"}}
+	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: criRuntimePlugin}, BaseGroups: []string{"netdev"}}
 	result, err := Inspect(bundle, readers, facts, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -161,12 +177,12 @@ func TestInspectReservedIntegrationNames(t *testing.T) {
 	}
 	confext := inspectionImage(t, []tarEntry{
 		{name: inspectConfextPath, content: inspectConfextRelease},
-		{name: "/etc/containerd/conf.d/50-containerd.toml", content: "version=3\n[runtimes.crun]\n"},
+		{name: "/etc/containerd/conf.d/50-containerd.toml", content: runtimeDropIn("crun", "")},
 		{name: "/etc/containerd/hidden.conf", content: "wrong"},
 	})
 	bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), confext, "core")
 	bundle.Name = "containerd"
-	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 4}}
+	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 4, ContainerdRuntimePlugin: criRuntimePlugin}}
 	_, err := Inspect(bundle, readers, facts, nil)
 	expectInspection(t, err, "reserved integration name", "containerd.runtime", "reserved claim", "configuration version", "hidden.conf")
 
@@ -290,4 +306,31 @@ func TestInspectLoneCarriageReturn(t *testing.T) {
 	_, err := Inspect(bundle, readers, facts, nil)
 
 	expectInspection(t, err, "state-directory/kubelet is reserved", "User=root", "immutable /etc", `release record at "`+inspectSysextPath+`"`)
+}
+
+func TestInspectContainerdHandlerShape(t *testing.T) {
+	table := "plugins.'" + criRuntimePlugin + "'.containerd.runtimes.<name>"
+	for _, test := range []struct {
+		name, config string
+		plugin       string
+		want         []string
+	}{
+		{"top-level runtimes", "version=3\n[runtimes.runsc]\nruntime_type='io.containerd.runsc.v1'\n", criRuntimePlugin, []string{"containerd.runtime", table}},
+		{"another plugin", "version=3\n[plugins.'io.containerd.grpc.v1.cri'.containerd.runtimes.runsc]\n", criRuntimePlugin, []string{table}},
+		{"base handler", runtimeDropIn("crun", ""), criRuntimePlugin, []string{"reserved claim", "containerd.runtime/crun"}},
+		{"target without a plugin", runtimeDropIn("runsc", ""), "", []string{"no CRI runtime plugin"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			confext := inspectionImage(t, []tarEntry{
+				{name: inspectConfextPath, content: inspectConfextRelease},
+				{name: "/etc/containerd/conf.d/50-demo.toml", content: test.config},
+			})
+			bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), confext, "core")
+			facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: test.plugin}}
+
+			_, err := Inspect(bundle, readers, facts, nil)
+
+			expectInspection(t, err, test.want...)
+		})
+	}
 }
