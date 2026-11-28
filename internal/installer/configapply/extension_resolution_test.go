@@ -124,7 +124,7 @@ func TestPrepareRejectsUnboundExtensionAdmissions(t *testing.T) {
 
 func extensionAdmission(t *testing.T, selection manifest.SystemExtension) extensionprovenance.Record {
 	t.Helper()
-	digest, err := (extensionprovenance.Policy{Provenance: extensionprovenance.Report}).Digest()
+	digest, err := (extensionprovenance.Policy{Provenance: extensionprovenance.Report}).Digest(extensionrelease.ValidateRepository)
 	if err != nil {
 		t.Fatal(err)
 	}

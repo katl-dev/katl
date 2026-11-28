@@ -72,9 +72,9 @@ func (p Policy) Validate(validateRepository func(string) error) error {
 		return fmt.Errorf("unknown provenance policy %q", p.Provenance)
 	}
 	for i, source := range p.Sources {
-		repository, _ := strings.CutSuffix(strings.ToLower(source.Repository), "/*")
-		if strings.Contains(repository, "*") {
-			return fmt.Errorf("sources[%d].repository has an invalid wildcard", i)
+		repository, _, err := parseSourcePattern(source.Repository)
+		if err != nil {
+			return fmt.Errorf("sources[%d].repository: %w", i, err)
 		}
 		if err := validateOCIName(fmt.Sprintf("sources[%d].repository", i), repository, validateRepository); err != nil {
 			return err
@@ -84,6 +84,17 @@ func (p Policy) Validate(validateRepository func(string) error) error {
 		}
 	}
 	return nil
+}
+
+func parseSourcePattern(pattern string) (string, bool, error) {
+	repository, subtree := strings.CutSuffix(strings.ToLower(pattern), "/*")
+	if strings.Contains(repository, "*") {
+		return "", false, fmt.Errorf("invalid wildcard")
+	}
+	if subtree && !strings.Contains(repository, "/") {
+		return "", false, fmt.Errorf("a wildcard requires a repository path after the registry host")
+	}
+	return repository, subtree, nil
 }
 
 // Digest binds the effective policy, independent of case, source order, or
@@ -116,9 +127,11 @@ func (p Policy) AllowedSources(repository string) []string {
 	repository = strings.ToLower(repository)
 	var allowed []string
 	for _, source := range p.Sources {
-		pattern := strings.ToLower(source.Repository)
-		prefix, subtree := strings.CutSuffix(pattern, "/*")
-		if repository == pattern || subtree && strings.HasPrefix(repository, prefix+"/") {
+		prefix, subtree, err := parseSourcePattern(source.Repository)
+		if err != nil {
+			continue
+		}
+		if !subtree && repository == prefix || subtree && strings.HasPrefix(repository, prefix+"/") {
 			allowed = append(allowed, githubRepositoryPrefix+strings.ToLower(source.GitHub))
 		}
 	}

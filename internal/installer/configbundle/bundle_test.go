@@ -17,6 +17,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/confext"
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/kubernetescompat"
@@ -436,7 +437,7 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 		Provenance: extensionprovenance.Required,
 		Sources:    []extensionprovenance.Source{{Repository: "registry.example/katl-dev/*", GitHub: "katl-dev/extensions"}},
 	}
-	policyDigest, err := policy.Digest()
+	policyDigest, err := policy.Digest(extensionrelease.ValidateRepository)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -484,7 +485,7 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 		!bytes.Equal(selected.SystemExtensionPayloads[0].Data, payloadData) {
 		t.Fatalf("selected system extension material = %#v / %#v", selected.InstallManifest.Node.SystemExtensions, selected.SystemExtensionPayloads)
 	}
-	gotDigest, err := selected.InstallManifest.Node.SystemExtensionPolicy.Digest()
+	gotDigest, err := selected.InstallManifest.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
 	if err != nil || gotDigest != policyDigest {
 		t.Fatalf("install policy digest = %q, want %q (%v)", gotDigest, policyDigest, err)
 	}

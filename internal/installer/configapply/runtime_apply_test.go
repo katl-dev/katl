@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/apiproxy"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
 	"github.com/katl-dev/katl/internal/installer/confext"
@@ -27,7 +28,7 @@ func TestExtensionPolicySourceChange(t *testing.T) {
 	base.CurrentManifest.Node.SystemExtensionPolicy = extensionprovenance.Policy{
 		Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}},
 	}
-	oldDigest, err := base.CurrentManifest.Node.SystemExtensionPolicy.Digest()
+	oldDigest, err := base.CurrentManifest.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +62,7 @@ func TestExtensionPolicySourceChange(t *testing.T) {
 			} else if !errors.Is(err, ErrNoChanges) {
 				t.Fatalf("unchanged policy should be a no-op: %v", err)
 			}
-			newDigest, err := plan.Manifest.Node.SystemExtensionPolicy.Digest()
+			newDigest, err := plan.Manifest.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
 			if err != nil || (oldDigest != newDigest) != test.changed {
 				t.Fatalf("policy digest %q -> %q, want change = %v (%v)", oldDigest, newDigest, test.changed, err)
 			}

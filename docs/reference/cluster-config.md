@@ -924,8 +924,10 @@ the artifact for removal.
 ### Provenance policy
 
 Set `spec.systemExtensionPolicy` once for the cluster. `provenance` defaults to
-`report`. A `sources` entry binds a full OCI repository, or a subtree ending in
-`/*`, to a GitHub `OWNER/REPO`.
+`report`. A `sources` entry binds a full OCI repository or a repository
+subtree to a GitHub `OWNER/REPO`. A subtree pattern must include a repository
+path before the final `/*`. Katl rejects registry-wide patterns such as
+`registry.example.com/*`.
 
 ```yaml
 spec:

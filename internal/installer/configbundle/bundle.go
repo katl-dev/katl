@@ -825,7 +825,7 @@ func normalizeSource(source SourceConfig) (SourceConfig, error) {
 
 func normalizeSourceIssues(source SourceConfig) (SourceConfig, []error) {
 	var errs []error
-	if _, err := source.Spec.SystemExtensionPolicy.Digest(); err != nil {
+	if err := source.Spec.SystemExtensionPolicy.Validate(extensionrelease.ValidateRepository); err != nil {
 		errs = append(errs, fmt.Errorf("spec.systemExtensionPolicy: %w", err))
 	}
 	if _, err := source.ManagementAuthentication(); err != nil {

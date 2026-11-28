@@ -541,7 +541,7 @@ func ValidateWithOptions(manifest Manifest, options ValidateOptions) error {
 	if err := ValidateHostConfiguration(manifest.Node.HostConfiguration, false); err != nil {
 		return fmt.Errorf("node.hostConfiguration: %w", err)
 	}
-	if _, err := manifest.Node.SystemExtensionPolicy.Digest(); err != nil {
+	if err := manifest.Node.SystemExtensionPolicy.Validate(extensionrelease.ValidateRepository); err != nil {
 		return fmt.Errorf("node.systemExtensionPolicy: %w", err)
 	}
 	if err := ValidateSystemExtensions(manifest.Node.SystemExtensions, false); err != nil {

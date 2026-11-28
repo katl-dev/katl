@@ -42,7 +42,7 @@ func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.
 	if err := extensionprovenance.NewRecords(records).ValidateForAdmission(extensionrelease.ValidateRepository); err != nil {
 		return fmt.Errorf("systemExtensionAdmissions: %w", err)
 	}
-	policyDigest, err := node.SystemExtensionPolicy.Digest()
+	policyDigest, err := node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
 	if err != nil {
 		return fmt.Errorf("systemExtensionPolicy: %w", err)
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrelease"
 )
 
 func TestGenerationAdmissionPublication(t *testing.T) {
@@ -20,7 +21,7 @@ func TestGenerationAdmissionPublication(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policyDigest, err := (extensionprovenance.Policy{}).Digest()
+	policyDigest, err := (extensionprovenance.Policy{}).Digest(extensionrelease.ValidateRepository)
 	if err != nil {
 		t.Fatal(err)
 	}

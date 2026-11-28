@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/katl/internal/apiproxy"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
 	"github.com/katl-dev/katl/internal/installer/confext"
@@ -634,11 +635,11 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		applyKubernetesMetadata(&merged, nodeOverlay, request.KubeletRegistered, &domains)
 	}
 	if policy := request.SystemExtensionPolicy; policy != nil {
-		currentDigest, err := merged.Node.SystemExtensionPolicy.Digest()
+		currentDigest, err := merged.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
 		if err != nil {
 			return manifest.Manifest{}, nil, nil, fmt.Errorf("installed systemExtensionPolicy: %w", err)
 		}
-		desiredDigest, err := policy.Digest()
+		desiredDigest, err := policy.Digest(extensionrelease.ValidateRepository)
 		if err != nil {
 			return manifest.Manifest{}, nil, nil, fmt.Errorf("systemExtensionPolicy: %w", err)
 		}
