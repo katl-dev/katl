@@ -30,6 +30,9 @@ type BuildRequest struct {
 	CreatedAt                  time.Time
 	Payloads                   []Input
 	Metadata                   []Input
+	Requires                   []Requirement
+	Claims                     []Claim
+	Annotations                map[string]string
 }
 
 type Built struct {
@@ -79,6 +82,12 @@ func Export(ctx context.Context, directory string, request BuildRequest, annotat
 }
 
 func Build(request BuildRequest) (Built, error) {
+	if request.Kernel != nil && len(request.Requires) > 0 {
+		return Built{}, fmt.Errorf("%w: v3 requirements cannot be combined with a kernel contract", ErrInvalidBundle)
+	}
+	if len(request.Claims) > 0 && len(request.Requires) == 0 {
+		return Built{}, fmt.Errorf("%w: claims require v3 requirements", ErrInvalidBundle)
+	}
 	createdAt := request.CreatedAt.UTC()
 	if createdAt.IsZero() {
 		return Built{}, fmt.Errorf("createdAt is required")
@@ -96,7 +105,13 @@ func Build(request BuildRequest) (Built, error) {
 		SupportedRuntimeInterfaces: runtimeInterfaces,
 		CreatedAt:                  createdAt.Format(time.RFC3339),
 	}
-	if request.Kernel != nil {
+	switch {
+	case len(request.Requires) > 0:
+		bundle.ArtifactKind = ABIArtifactKind
+		bundle.Requires = request.Requires
+		bundle.Claims = request.Claims
+		bundle.Annotations = request.Annotations
+	case request.Kernel != nil:
 		bundle.ArtifactKind = KernelArtifactKind
 	}
 	blobs := make([]payloadbundle.Blob, 0, len(request.Payloads)+len(request.Metadata))
@@ -119,12 +134,13 @@ func Build(request BuildRequest) (Built, error) {
 		blobs = append(blobs, blob)
 		layers = append(layers, ociDescriptor(blob.Descriptor))
 	}
-	if err := validateBundle(bundle, ocispec.Manifest{Layers: layers}, ResolveRequest{}); err != nil {
-		return Built{}, err
-	}
 	manifestBytes, err := json.Marshal(bundle)
 	if err != nil {
 		return Built{}, fmt.Errorf("encode system extension bundle manifest: %w", err)
+	}
+	bundle, err = decodeBundle(manifestBytes, ocispec.Manifest{Layers: layers}, ResolveRequest{})
+	if err != nil {
+		return Built{}, err
 	}
 	return Built{
 		Bundle:       bundle,

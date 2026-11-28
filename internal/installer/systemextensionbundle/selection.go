@@ -32,7 +32,13 @@ func ResolveSelection(ctx context.Context, target extensionrelease.Target, relea
 		return manifest.SystemExtension{}, Resolved{}, err
 	}
 	desired, err := resolvedSelection(target, ref, resolved.Desired(source))
-	return desired, resolved, err
+	if err != nil {
+		return desired, resolved, err
+	}
+	if err := evaluateTarget(resolved.Bundle, target); err != nil {
+		return manifest.SystemExtension{}, Resolved{}, err
+	}
+	return desired, resolved, nil
 }
 
 // ReuseSelection selects metadata from an already verified generation only when

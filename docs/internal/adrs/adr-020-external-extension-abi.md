@@ -432,14 +432,20 @@ module, a configuration option or a path is answered from the contents.
 
 ### Interfaces
 
-An interface is a named measured property with one value per target and a
-fixed comparison.
+An interface is a named measured property with a fixed comparison. A target
+ships one value for a floor or exact interface, and a set of values for an
+any-of interface.
 
 | Interface | Comparison | A requirement states |
 | --- | --- | --- |
-| `systemd` | Floor | A minimum version |
-| `containerd.config` | Exact | The configuration versions it accepts |
-| `containerd.shim` | Exact | The shim API versions it accepts |
+| `systemd` | Floor | A minimum major version |
+| `containerd.config` | Exact | The configuration versions its files declare |
+| `containerd.shim` | Any of | The shim API versions its shim serves |
+
+Exact is satisfied when the target's value is in the requirement's list.
+Any of is satisfied when the requirement's list and the target's set share
+a value. `containerd.shim` is the task API version containerd speaks to a
+shim, independent of the shim binary name.
 
 - Adding a path class or an interface does not change the ABI version.
 - Removing one, or changing a baseline, is a new ABI version. A release may
@@ -482,7 +488,7 @@ kind `katl.system-extension.v3`.
    | --- | --- | --- |
    | `abi` | equals | An ABI version |
    | `path-class` | provided | A class name |
-   | `interface` | the comparison fixed for that interface | A minimum, or a list of accepted values |
+   | `interface` | the comparison fixed for that interface | A minimum, or a list of values |
    | `kernel-module` | present | A module name |
    | `kernel-config` | equals | An option and its value |
    | `extension` | selected | A release-owned repository |
@@ -502,6 +508,91 @@ kind `katl.system-extension.v3`.
    kernel contract. `katl.system-extension.v1` is the legacy userspace
    contract, and none of the layout, closure or image-profile rules above
    apply to it.
+
+### Manifest vocabulary
+
+The following v3 config blob uses illustrative interface values and payload
+digests. The OCI manifest carries exactly the declared layers, with matching
+media types, digests, and sizes.
+
+```json
+{
+  "apiVersion": "payload.katl.dev/v1alpha1",
+  "kind": "SystemExtensionBundle",
+  "name": "gvisor",
+  "artifactKind": "katl.system-extension.v3",
+  "artifactVersion": "20261102.0-1",
+  "payloadVersion": "20261102.0",
+  "architecture": "x86_64",
+  "supportedRuntimeInterfaces": ["katl-runtime-1"],
+  "createdAt": "2026-11-28T00:00:00Z",
+  "requires": [
+    {"kind": "abi", "comparison": "equals", "operand": "katl-extension-1"},
+    {"kind": "path-class", "comparison": "provided", "operand": "core"},
+    {"kind": "path-class", "comparison": "provided", "operand": "containerd.runtime"},
+    {"kind": "interface", "name": "systemd", "comparison": "floor", "operand": "262"},
+    {"kind": "interface", "name": "containerd.config", "comparison": "exact", "operand": ["4"]},
+    {"kind": "interface", "name": "containerd.shim", "comparison": "any-of", "operand": ["3"]}
+  ],
+  "claims": [
+    {"kind": "containerd.runtime", "name": "runsc"},
+    {"kind": "state-directory", "name": "gvisor"}
+  ],
+  "payloads": [
+    {"role": "systemd-sysext", "mediaType": "application/vnd.katl.sysext.raw.v1",
+     "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+     "sizeBytes": 8388608, "fileName": "gvisor.raw"},
+    {"role": "systemd-confext", "mediaType": "application/vnd.katl.confext.raw.v1",
+     "digest": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+     "sizeBytes": 4096, "fileName": "gvisor-conf.raw"}
+  ],
+  "annotations": {"org.opencontainers.image.source": "https://github.com/katl-dev/extensions"}
+}
+```
+
+| Envelope key | Rule |
+| --- | --- |
+| `apiVersion`, `kind`, `artifactVersion`, `payloadVersion`, `createdAt` | Use the v1 envelope rules |
+| `artifactKind` | `katl.system-extension.v3` |
+| `name` | An [extension id](#extension-ids) matching `^[a-z][a-z0-9-]*$`, with the reserved affixes excluded |
+| `architecture` | Katl architecture spelling, convertible to release-record spelling (`x86_64` to `x86-64`, `aarch64` to `arm64`) |
+| `supportedRuntimeInterfaces` | Exactly one entry, which provides the sysext record's `SYSEXT_LEVEL` |
+| `requires` | 1 to 64 requirement entries |
+| `claims` | Optional, with 1 to 256 entries when present |
+| `payloads` | Exactly one `systemd-sysext` descriptor named `<id>.raw` and at most one `systemd-confext` descriptor named `<id>-conf.raw`, each with its role's media type |
+| `annotations` | Optional non-empty string map. Payload descriptors also allow this field |
+
+The key set is closed, and duplicate or differently cased keys are rejected.
+Omit `claims` and `annotations` when empty. Legacy manifests reject `requires`
+and `claims`.
+
+A requirement has `kind`, `comparison`, and `operand`. Only `interface`
+requires `name`. The token grammar is `^[a-z][a-z0-9]*([.-][a-z0-9]+)*$`,
+and a version string matches `^[1-9][0-9]*$`.
+
+| `kind` | `name` | `comparison` | `operand` | Evaluation |
+| --- | --- | --- | --- | --- |
+| `abi` | Omitted | `equals` | Token | The target advertises the ABI |
+| `path-class` | Omitted | `provided` | Token | The target provides the path class |
+| `interface` | `systemd` | `floor` | Version string | The target's version meets the floor |
+| `interface` | `containerd.config` | `exact` | Array of 1 to 16 unique version strings | The array includes the target's value |
+| `interface` | `containerd.shim` | `any-of` | Array of 1 to 16 unique version strings | The array and the target's values share an entry |
+| `kernel-module` | Omitted | `present` | String matching `^[a-z0-9][a-z0-9_-]*$` | Rejected during decoding until there is an evaluator |
+| `kernel-config` | Omitted | `equals` | Object with a `CONFIG_…` string `option` and a non-empty string `value` | Rejected during decoding until there is an evaluator |
+| `extension` | Omitted | `selected` | Fully qualified OCI repository without a tag or digest | Rejected during decoding until there is an evaluator |
+
+The manifest contains exactly one `abi` requirement. Path classes and
+interface names each appear at most once in their respective requirements.
+An unlisted ABI or path class and a missing interface fact are unsatisfied.
+
+A claim has `kind` and `name`. Each pair appears at most once.
+
+| `kind` | `name` |
+| --- | --- |
+| `containerd.runtime` | DNS label matching `^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$` |
+| `state-directory`, `cache-directory`, `logs-directory`, `runtime-directory` | Single path component matching `^[A-Za-z0-9][A-Za-z0-9._-]*$` |
+
+The target's reserved state-directory names apply to all four directory claim kinds.
 
 ## Compatibility decision
 
@@ -928,7 +1019,7 @@ advertise the same ABI and token are distinguishable by it.
 
 | Release | Rule | Behavior |
 | --- | --- | --- |
-| Before the first release that advertises `katl-extension-1` | None | Legacy only. An agent rejects a v3 bundle by kind |
+| Before the first release that advertises `katl-extension-1` | None | Legacy only. A release without the v3 reader rejects a v3 bundle by kind. A release with the reader decodes it and rejects it because its `abi` requirement is unsatisfied |
 | The first release that advertises it, and the series after | `accept-and-warn` | Admits v3 and legacy bundles. Every plan and status that includes a legacy bundle names the series that will refuse it |
 | The second series after the first | `refuse` | Refuses a legacy userspace bundle in any selection it is asked to create |
 

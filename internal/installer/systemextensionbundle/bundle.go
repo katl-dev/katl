@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -23,6 +22,7 @@ const (
 	APIVersion = "payload.katl.dev/v1alpha1"
 	Kind       = "SystemExtensionBundle"
 
+<<<<<<< HEAD
 	ArtifactKind       = "katl.system-extension.v1"
 	KernelArtifactKind = "katl.system-extension.v2"
 	ArtifactType       = "application/vnd.katl.system-extension.bundle.v1"
@@ -31,6 +31,19 @@ const (
 	ConfextMediaType   = "application/vnd.katl.confext.raw.v1"
 	SysextRole         = "systemd-sysext"
 	ConfextRole        = "systemd-confext"
+=======
+	ArtifactKind        = "katl.system-extension.v1"
+	KernelArtifactKind  = "katl.system-extension.v2"
+	ABIArtifactKind     = "katl.system-extension.v3"
+	ArtifactType        = "application/vnd.katl.system-extension.bundle.v1"
+	ConfigMediaType     = "application/vnd.katl.system-extension.bundle.v1+json"
+	SysextMediaType     = "application/vnd.katl.sysext.raw.v1"
+	ConfextMediaType    = "application/vnd.katl.confext.raw.v1"
+	SysextRole          = "systemd-sysext"
+	ConfextRole         = "systemd-confext"
+	maxPayloadSize      = int64(1 << 30)
+	maxBundleLayerCount = 64
+>>>>>>> 12d2ea8f (systemextensionbundle: read v3 bundles, refuse them until advertised)
 )
 
 var ErrInvalidBundle = errors.New("invalid system extension bundle")
@@ -48,6 +61,9 @@ type Bundle struct {
 	Metadata                   []Descriptor           `json:"metadata,omitempty"`
 	SupportedRuntimeInterfaces []string               `json:"supportedRuntimeInterfaces"`
 	CreatedAt                  string                 `json:"createdAt"`
+	Requires                   []Requirement          `json:"requires,omitempty"`
+	Claims                     []Claim                `json:"claims,omitempty"`
+	Annotations                map[string]string      `json:"annotations,omitempty"`
 	Signatures                 []Signature            `json:"signatures,omitempty"`
 }
 
@@ -94,11 +110,8 @@ func Resolve(ctx context.Context, request ResolveRequest) (Resolved, error) {
 	if err != nil {
 		return Resolved{}, fmt.Errorf("resolve system extension bundle %q: %w", request.Reference, err)
 	}
-	var bundle Bundle
-	if err := json.Unmarshal(fetched.Config, &bundle); err != nil {
-		return Resolved{}, fmt.Errorf("%w: decode custom manifest: %v", ErrInvalidBundle, err)
-	}
-	if err := validateBundle(bundle, fetched.Manifest, request); err != nil {
+	bundle, err := decodeBundle(fetched.Config, fetched.Manifest, request)
+	if err != nil {
 		return Resolved{}, err
 	}
 	payloads, err := selectContent(bundle.Payloads, fetched)
@@ -150,7 +163,7 @@ func (resolved Resolved) Desired(source manifest.SystemExtension) manifest.Syste
 }
 
 func validateBundle(bundle Bundle, ociManifest ocispec.Manifest, request ResolveRequest) error {
-	if bundle.APIVersion != APIVersion || bundle.Kind != Kind || (bundle.ArtifactKind != ArtifactKind && bundle.ArtifactKind != KernelArtifactKind) {
+	if bundle.APIVersion != APIVersion || bundle.Kind != Kind || (bundle.ArtifactKind != ArtifactKind && bundle.ArtifactKind != KernelArtifactKind && bundle.ArtifactKind != ABIArtifactKind) {
 		return fmt.Errorf("%w: unexpected custom manifest identity", ErrInvalidBundle)
 	}
 	// Older consumers reject v2 before ignoring its required kernel constraint.

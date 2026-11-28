@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/imagemount"
 )
 
@@ -61,19 +62,12 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 	if err := request.Target.Validate(); err != nil {
 		return PreparedIndexes{}, err
 	}
-	for name, value := range map[string]string{"runtime interface": request.RuntimeInterface, "architecture": request.Architecture} {
-		if value == "" || strings.ContainsAny(value, "\n\r\x00\"'\\ \t") {
-			return PreparedIndexes{}, fmt.Errorf("invalid %s for module index layer", name)
-		}
+	if value := request.RuntimeInterface; value == "" || strings.ContainsAny(value, "\n\r\x00\"'\\ \t") {
+		return PreparedIndexes{}, fmt.Errorf("invalid runtime interface for module index layer")
 	}
-	architecture := ""
-	switch request.Architecture {
-	case "x86_64":
-		architecture = "x86-64"
-	case "aarch64":
-		architecture = "arm64"
-	default:
-		return PreparedIndexes{}, fmt.Errorf("unsupported module image architecture %q", request.Architecture)
+	architecture, err := extensionrecord.Architecture(request.Architecture)
+	if err != nil {
+		return PreparedIndexes{}, err
 	}
 	work, err := os.MkdirTemp(request.WorkDir, "kernel-images-")
 	if err != nil {
@@ -171,12 +165,21 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 	if err != nil || layer == "" {
 		return PreparedIndexes{}, err
 	}
-	releaseDir := filepath.Join(layer, "usr/lib/extension-release.d")
-	if err := os.MkdirAll(releaseDir, 0o755); err != nil {
+	recordPath, err := extensionrecord.Path(extensionrecord.Sysext, IndexExtensionName)
+	if err != nil {
 		return PreparedIndexes{}, err
 	}
-	release := fmt.Sprintf("ID=katlos\nSYSEXT_LEVEL=%s\nARCHITECTURE=%s\n", request.RuntimeInterface, architecture)
-	if err := os.WriteFile(filepath.Join(releaseDir, "extension-release."+IndexExtensionName), []byte(release), 0o644); err != nil {
+	release, err := (extensionrecord.Record{
+		extensionrecord.ID: extensionrecord.KatlOS, extensionrecord.SysextLevel: request.RuntimeInterface, extensionrecord.Arch: architecture,
+	}).Render()
+	if err != nil {
+		return PreparedIndexes{}, err
+	}
+	releasePath := filepath.Join(layer, recordPath)
+	if err := os.MkdirAll(filepath.Dir(releasePath), 0o755); err != nil {
+		return PreparedIndexes{}, err
+	}
+	if err := os.WriteFile(releasePath, release, 0o644); err != nil {
 		return PreparedIndexes{}, err
 	}
 	if err := os.Remove(filepath.Join(layer, "lib")); err != nil {
