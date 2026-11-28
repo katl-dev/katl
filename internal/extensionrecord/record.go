@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/katl-dev/katl/internal/systemdtext"
 )
 
 type Class string
@@ -80,7 +82,7 @@ type Record map[Field]string
 
 func Parse(data []byte) (Record, error) {
 	values := Record{}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range systemdtext.Lines(string(data)) {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
 		field := Field(key)
 		if !ok || !slices.Contains(fields[:], field) {
@@ -104,7 +106,7 @@ func CheckV3(data []byte, want Record) error {
 	if strings.ContainsRune(string(data), 0) {
 		failures = append(failures, fmt.Errorf("NUL in release record"))
 	}
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range systemdtext.Lines(string(data)) {
 		line = strings.Trim(line, " \t\r")
 		if strings.HasSuffix(line, "\\") {
 			failures = append(failures, fmt.Errorf("line continuation is forbidden"))

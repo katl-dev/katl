@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/systemdtext"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
@@ -58,7 +59,7 @@ func (i *inspector) unit(name string, data []byte) {
 
 	section := ""
 	var pending strings.Builder
-	for _, line := range strings.Split(string(data), "\n") {
+	for line := range systemdtext.Lines(string(data)) {
 		line = strings.Trim(line, " \t\r")
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
 			continue

@@ -157,3 +157,26 @@ func TestRecordPath(t *testing.T) {
 		t.Error("Path accepted an unknown class")
 	}
 }
+
+// systemd ends an env-file line at a lone carriage return, so an assignment
+// after one is read even when the text before it looks like a comment.
+func TestReleaseRecordLoneCarriageReturn(t *testing.T) {
+	want := V3Sysext("katl-runtime-1", "x86-64", "katl-extension-1")
+	valid, err := want.Render()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	record, err := Parse([]byte("#x\rID=_any\n"))
+	if err != nil || record[ID] != Any {
+		t.Errorf("Parse() = %+v, %v; want ID=%s", record, err, Any)
+	}
+	if err := CheckV3(valid, want); err != nil {
+		t.Fatalf("CheckV3 refused the rendered record: %v", err)
+	}
+	for _, hidden := range []string{"#x\rID=_any\n", ";x\rID=_any\n", "\rID=_any\n", "#x\r\rID=_any\n"} {
+		if err := CheckV3([]byte(hidden+string(valid)), want); err == nil {
+			t.Errorf("CheckV3 accepted a record that systemd reads as ID=_any: %q", hidden)
+		}
+	}
+}

@@ -276,3 +276,18 @@ func expectInspection(t *testing.T, err error, parts ...string) {
 		}
 	}
 }
+
+// systemd ends a line at a lone carriage return, so a directive that follows
+// one is in effect even when the text before it looks like a comment.
+func TestInspectLoneCarriageReturn(t *testing.T) {
+	sysext := inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: "#x\rID=_any\n" + inspectSysextRelease},
+		{name: "/usr/lib/systemd/system/demo.service", content: "[Service]\n#x\rStateDirectory=kubelet\n#y\rUser=root\n#z\rConfigurationDirectory=demo\n"},
+	})
+	bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
+	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}
+
+	_, err := Inspect(bundle, readers, facts, nil)
+
+	expectInspection(t, err, "state-directory/kubelet is reserved", "User=root", "immutable /etc", `release record at "`+inspectSysextPath+`"`)
+}
