@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -333,34 +334,47 @@ func TestCIProductionPlan(t *testing.T) {
 // lanes cannot run it. Production VM runs it instead, and a test renamed away
 // from that workflow would otherwise stop running without failing anything.
 func TestProductionCoverage(t *testing.T) {
-	const name = "TestReleaseLifecycle"
-
-	for _, lane := range batchGroups(groups) {
-		if slices.Contains(strings.Split(lane.Tests, "|"), name) {
-			t.Errorf("regression lane %s runs %s, which skips without a production bundle", lane.Name, name)
-		}
-	}
-
 	workflow, err := os.ReadFile("../../.github/workflows/production-vmtests.yml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(workflow), "-run '^"+name+"$'") {
-		t.Errorf("production-vmtests.yml does not run %s", name)
+	var patterns []*regexp.Regexp
+	for _, match := range regexp.MustCompile(`-run '([^']+)'`).FindAllSubmatch(workflow, -1) {
+		pattern, err := regexp.Compile(string(match[1]))
+		if err != nil {
+			t.Fatalf("production-vmtests.yml -run %q: %v", match[1], err)
+		}
+		patterns = append(patterns, pattern)
 	}
 
 	files, err := filepath.Glob("../../internal/vmtest/*_test.go")
 	if err != nil {
 		t.Fatal(err)
 	}
+	var sources []byte
 	for _, file := range files {
 		source, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(source), "\nfunc "+name+"(t *testing.T)") {
-			return
-		}
+		sources = append(sources, source...)
 	}
-	t.Errorf("internal/vmtest defines no %s", name)
+
+	// Each test needs a production bundle, so only production qualification
+	// runs it; a regression lane would only skip it.
+	for _, name := range []string{"TestReleaseLifecycle", "TestReleaseNonReaderUpgrade", "TestReleaseNonReaderUpgradeOldClient"} {
+		t.Run(name, func(t *testing.T) {
+			for _, lane := range batchGroups(groups) {
+				if slices.Contains(strings.Split(lane.Tests, "|"), name) {
+					t.Errorf("regression lane %s runs %s, which skips without a production bundle", lane.Name, name)
+				}
+			}
+			if !slices.ContainsFunc(patterns, func(p *regexp.Regexp) bool { return p.MatchString(name) }) {
+				t.Errorf("no -run pattern in production-vmtests.yml selects %s", name)
+			}
+			if !bytes.Contains(sources, []byte("\nfunc "+name+"(t *testing.T)")) {
+				t.Errorf("internal/vmtest defines no %s", name)
+			}
+		})
+	}
 }

@@ -417,7 +417,9 @@ func TestReleaseNonReaderUpgradeOldClient(t *testing.T) {
 		if promoted, err := j.selection(); err != nil || promoted.BootedGenerationID == gen0 {
 			return fmt.Errorf("upgrade did not promote a new generation: %v", err)
 		}
-		return nil
+		// Generation 0 stays bootable, so the candidate must still publish
+		// the selection form the old release reads.
+		return assertNonReaderRecords(j)
 	})
 }
 
