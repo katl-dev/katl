@@ -892,10 +892,26 @@ an explicit bundle reference, it:
 
    | Class | An attestation that |
    | --- | --- |
-   | Out of scope | Does not have Katl's predicate type, or has it and is cryptographically valid but signed by an identity other than the Katl extension workflow at a released ref. Anyone can sign a statement of any type as themselves; it is evidence of nothing here |
-   | Valid | Has Katl's predicate type, verifies, is signed by the Katl extension workflow at a released ref, and attests a source repository allowed for the selected OCI repository. For `ghcr.io/OWNER/REPO/...` the default expected source is `github.com/OWNER/REPO` |
-   | Failed | Has Katl's predicate type and is proven not to hold: its signature, certificate chain or transparency-log proof fails, or it is signed by the Katl workflow for a source that is not allowed |
-   | Indeterminate | Has Katl's predicate type and cannot be evaluated, because the available trust root cannot establish validity |
+   | Out of scope | Is not evidence about this selection, so it contributes nothing: it does not have Katl's predicate type; or it has the type and is well formed, but its certificate chain leads to a Sigstore root other than the public-good instance (an attestation from a private repository falls here); or it is signed by an identity other than the Katl extension workflow at a released ref, including the workflow pinned to a branch or to a SHA that is not the commit of a released tag; or it attests a source repository for a selection that has no allowed source. Anyone can sign a statement of any type as themselves |
+   | Valid | Has Katl's predicate type, verifies against the public-good trust root, is signed by the Katl extension workflow at a released ref, and attests a source repository allowed for the selected OCI repository |
+   | Failed | Has Katl's predicate type and is proven not to hold: its signature, certificate chain, signed certificate timestamp or transparency-log proof fails against the trusted root, or it is signed by the Katl workflow for a source that does not match an allowed source, whether configured or the default |
+   | Indeterminate | Has Katl's predicate type, but its bundle cannot be fetched, or its chain, timestamp or transparency-log check fails while the trust root is not current, so the failure cannot be distinguished from a root that is too old to establish validity |
+
+   A released ref is the tag `extension-workflow/v<version>`, for a final
+   release or a release candidate, or a SHA equal to the commit of such a
+   tag. The admission record keeps both the SHA and the matched tag. A SHA
+   that does not equal the commit of a released tag is never treated as
+   released.
+
+   The allowed source for a selected OCI repository comes from the effective
+   policy. When any `sources` entry matches the repository, the allowed
+   sources are exactly those entries' `github` values and the default does
+   not apply. Otherwise, for `ghcr.io/OWNER/REPO/...`, the allowed source is
+   `github.com/OWNER/REPO`. For any other repository without a matching
+   entry, no source is allowed, so the attestation is out of scope and the
+   selection is `unsigned`, not `invalid`. The plan then shows the
+   `systemExtensionPolicy.sources` entry to add: the repository pattern for
+   the selection and the source repository the attestation certifies.
 
 3. reaches exactly one verdict, by the first row that applies. A proven
    failure takes precedence over uncertainty, so an indeterminate attestation
@@ -911,8 +927,10 @@ an explicit bundle reference, it:
 4. writes an admission record.
 
 A bundle whose only attestation carries Katl's predicate type under an
-unrelated signer is therefore `unsigned`. A valid attestation admits
-regardless of what else is attached.
+unrelated signer, under a Sigstore root other than the public-good instance,
+or for a source with no allowed source is therefore `unsigned`. A valid
+attestation admits regardless of what else is attached. `invalid` is
+reserved for proven failures.
 
 ### The admission record
 
@@ -922,7 +940,8 @@ The record binds, together:
 - the OCI manifest digest;
 - the digest of the canonical effective extension policy;
 - the verdict, which is one of the four above or `inherited`;
-- the verified identities, and the evidence itself.
+- the verified identities, each with the workflow revision and the released
+  workflow tag it matched, and the evidence itself.
 
 It travels with the request over the authenticated management channel and
 inside compiled install material, and the node persists it with the
@@ -936,10 +955,10 @@ records and their evidence back from the node over the authenticated channel
 and re-verify them.
 
 Verification uses the trust root embedded in `katlctl`, refreshed when the
-workstation is online. Validity is established at signing time from the
-transparency log, so evidence remains verifiable after its certificate
-expires. A root too old to establish validity yields `unavailable`, not
-`invalid`.
+workstation is online; only the public-good Sigstore instance is trusted.
+Validity is established at signing time from the transparency log, so
+evidence remains verifiable after its certificate expires. A root too old to
+establish validity yields `unavailable`, not `invalid`.
 
 ### Inherited selections
 
@@ -981,6 +1000,10 @@ spec:
       - repository: ghcr.io/example/extensions/*
         github: example/extensions
 ```
+
+A `sources` pattern is either one repository or a subtree below a repository
+that ends in `/*`. It never covers a whole registry; a pattern that does is
+refused with the form to write instead.
 
 Under `provenance: required`, the node refuses any selection, new or
 retained, on apply, on install from compiled material and on host upgrade,
