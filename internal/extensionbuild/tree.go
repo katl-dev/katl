@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/katl-dev/katl/internal/extensionrecord"
 )
 
 // Image classes by the top-level directory their files live under. A sysext
@@ -23,14 +25,11 @@ const (
 )
 
 func classOf(name string) (string, error) {
-	switch strings.SplitN(name, "/", 2)[0] {
-	case "usr", "opt":
-		return sysextClass, nil
-	case "etc":
-		return confextClass, nil
-	default:
+	class, ok := extensionrecord.ClassOf(name)
+	if !ok {
 		return "", fmt.Errorf("%s is outside /usr, /opt and /etc", "/"+name)
 	}
+	return string(class), nil
 }
 
 type item struct {

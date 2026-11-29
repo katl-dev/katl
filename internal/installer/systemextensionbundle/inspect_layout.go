@@ -76,7 +76,8 @@ func (i *inspector) pathClass(entry extensionimage.Entry, class extensionrecord.
 		}
 		return "core"
 	}
-	if class == extensionrecord.Confext && within(name, "/etc") {
+	merged, _ := extensionrecord.ClassOf(strings.TrimPrefix(name, "/"))
+	if class == extensionrecord.Confext && merged == class {
 		// The release record's directory is a structural parent of its own
 		// record. Never exempt any other leaf below that directory.
 		if err := manifest.CheckProtectedEtcPath(name); err != nil &&
@@ -84,7 +85,7 @@ func (i *inspector) pathClass(entry extensionimage.Entry, class extensionrecord.
 			i.reject("protected /etc path", name, "%v. Remove it from the confext", err)
 			return ""
 		}
-	} else if class == extensionrecord.Sysext && (within(name, "/usr") || within(name, "/opt")) {
+	} else if class == extensionrecord.Sysext && merged == class {
 		for _, denied := range []string{"/usr/lib/modules", "/usr/lib/katl", "/usr/lib/os-release", "/usr/lib/sysusers.d", "/usr/lib/tmpfiles.d"} {
 			if within(name, denied) {
 				i.reject("protected sysext path", name, "KatlOS owns %q. Remove it from the sysext", denied)
@@ -201,7 +202,7 @@ func resolvePrivateLink(name, root string, entries map[string]extensionimage.Ent
 		entry, exists := entries[next]
 		if exists && entry.Type == extensionimage.TypeSymlink {
 			links++
-			if links > 40 || path.IsAbs(entry.Link) {
+			if links > maxPathLinks || path.IsAbs(entry.Link) {
 				return "", false
 			}
 			pending = entry.Link
