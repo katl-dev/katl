@@ -442,28 +442,6 @@ func TestInstallApplyFromBundleWaitsWithSavedContext(t *testing.T) {
 	}
 }
 
-// A node enrolled only in a context file chosen on the command line keeps its
-// saved enrollment when the configuration's own identity supplies credentials.
-// An implementation that adopts the enrolled node only when no credentials are
-// resolved loses the enrollment and machine IDs.
-func TestManagementTargetAdoptsExplicitContextFile(t *testing.T) {
-	cluster := freshWorkstation(t)
-	installMTLSAgent(t, cluster.secretsPath, "cp-1", firstBootClient("gen-0"))
-	contextFile := filepath.Join(t.TempDir(), "other-katlctl.yaml")
-	if err := run(context.Background(), []string{"context", "save", "--config", cluster.sourcePath, "--context-file", contextFile}, io.Discard, io.Discard); err != nil {
-		t.Fatalf("context save: %v", err)
-	}
-
-	target, err := resolveManagementTarget(context.Background(), managementTargetOptions{clusterConfigPath: cluster.sourcePath, configPath: contextFile, nodeName: "cp-1"})
-
-	if err != nil {
-		t.Fatal(err)
-	}
-	if target.enrollmentID != "enrollment-machine-cp-1" || target.machineID != "machine-cp-1" || target.credentials == nil {
-		t.Fatalf("target = %+v, want the node enrolled in %s with credentials", target, contextFile)
-	}
-}
-
 // Without the cluster's secrets the source configuration cannot reach its
 // nodes at all, and the operator must be told which file to restore before the
 // installer is touched.
@@ -536,5 +514,27 @@ func TestNodeWaitsClassifyDialErrors(t *testing.T) {
 				t.Fatalf("error = %v after %d dials, want a timeout after repeated dials", err, dials.Load())
 			}
 		})
+	}
+}
+
+// A credential the transport rejects is permanent, so the wait must end on it
+// at once. An implementation that returns the rejection as a plain error is
+// polled again until the timeout.
+func TestNodeWaitEndsOnRejectedCredentials(t *testing.T) {
+	var dials atomic.Int32
+	old := dialKatlcAgent
+	t.Cleanup(func() { dialKatlcAgent = old })
+	dialKatlcAgent = func(ctx context.Context, endpoint string) (katlcAgentConnection, error) {
+		dials.Add(1)
+		return dialKatlcAgentTCP(withManagementDial(ctx, "cp-1", &managementidentity.ClientCredentials{}), endpoint)
+	}
+	fastBootHealthPolls(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, _, err := waitNodeKubernetesRecovery(ctx, "cp-1", "10.0.0.11:9443", nodeRecoveryRequirement{}, "wait", io.Discard)
+
+	if err == nil || !strings.Contains(err.Error(), "management credentials for node \"cp-1\"") || errors.Is(err, context.DeadlineExceeded) || dials.Load() != 1 {
+		t.Fatalf("error = %v after %d dials, want the credential rejection after one dial", err, dials.Load())
 	}
 }

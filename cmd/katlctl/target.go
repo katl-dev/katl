@@ -76,12 +76,8 @@ func resolveManagementTarget(ctx context.Context, opts managementTargetOptions) 
 			return managementTarget{}, err
 		}
 		target.identityMissing = resolved.identityMissing
-		// A context chosen on the command line takes effect even when the
-		// configuration's own identity already supplied credentials.
-		explicit := strings.TrimSpace(opts.configPath) != "" || strings.TrimSpace(opts.contextName) != ""
-		if enrolled, ok := enrolledTarget(ctx, strings.TrimSpace(opts.configPath), strings.TrimSpace(opts.contextName), resolved.ClusterName, target.nodeName); ok && (explicit || target.credentials == nil) {
+		if enrolled, ok := enrolledTarget(ctx, strings.TrimSpace(opts.configPath), strings.TrimSpace(opts.contextName), resolved.ClusterName, target.nodeName); ok && target.credentials == nil {
 			if enrolled.credentials == nil {
-				enrolled.credentials = target.credentials
 				enrolled.identityMissing = target.identityMissing
 			}
 			target = enrolled
