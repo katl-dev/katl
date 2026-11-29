@@ -36,6 +36,11 @@ const (
 
 	actionRebase  actionKind = "rebase"
 	actionEnqueue actionKind = "enqueue"
+
+	// These record what a stack enqueue admits and what watch queues again.
+	// No autopilot pass decides them.
+	actionAdmit actionKind = "record-admission"
+	actionRetry actionKind = "record-retry"
 )
 
 var actionOrder = []actionKind{actionDequeue, actionDisable, actionExplain, actionRecord, actionReport, actionLabel, actionRebase, actionEnqueue}
@@ -60,8 +65,15 @@ type action struct {
 	Checks []string
 	// Files lists the conflicted paths a rebase is expected to hit.
 	Files []string
-	// RemovalID is the removal an explain or record action is about.
+	// RemovalID is the removal an explain, record, admission or retry action
+	// is about.
 	RemovalID string
+	// Base is what an admitted head adds its change to.
+	Base string
+	// Depth is how deep in its stack an admitted pull request is queued.
+	Depth int
+	// Stack is the native stack a retry queues again.
+	Stack int
 }
 
 // decision is what one autopilot pass would do.
@@ -277,6 +289,11 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 			return marked
 		}
 		return errors.Join(marked, fx.Dequeue(ctx, a.ID))
+	case actionAdmit:
+		admission := stackAdmission{head: a.Head, base: a.Base, removal: a.RemovalID, depth: a.Depth}
+		return fx.Comment(ctx, a.Number, admissionMarker(admission).String()+"\nkatl-queue is queueing `"+short(a.Head)+"` with its stack. katl-queue watch queues it again only while its change stays the same.")
+	case actionRetry:
+		return fx.Comment(ctx, a.Number, retryMarker(a.Stack, a.RemovalID).String()+fmt.Sprintf("\nkatl-queue watch is queueing stack #%d again after a removal. It does not do so a second time unless the stack is enqueued again.", a.Stack))
 	case actionDisable:
 		return fx.DisableAutoMerge(ctx, a.Number)
 	case actionLabel:
@@ -344,11 +361,10 @@ func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error
 
 // ghEffects applies actions to GitHub through the CLI and pushes over HTTPS.
 type ghEffects struct {
-	g          *gh
-	base       string
-	baseBranch string
-	local      string
-	out        io.Writer
+	g     *gh
+	base  string
+	local string
+	out   io.Writer
 }
 
 func (e ghEffects) repoArgs() []string { return []string{"--repo", e.g.repo()} }
@@ -403,17 +419,16 @@ func (e ghEffects) Why(ctx context.Context, number int) (string, error) {
 }
 
 func (e ghEffects) Rebase(ctx context.Context, _ int, branch, head string) (rebaseResult, error) {
-	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ(), baseBranch: e.baseBranch}.rebase(ctx, branch, head, e.base, "")
+	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ()}.rebase(ctx, branch, head, e.base, "")
 }
 
 // rebaser rebases a pull request branch in a throwaway repository, so the
 // operator's checkout, branches and index are never touched.
 type rebaser struct {
-	local      string // repository whose objects are borrowed to avoid refetching
-	remote     string
-	auth       []string
-	env        []string // the environment to derive git's from
-	baseBranch string
+	local  string // repository whose objects are borrowed to avoid refetching
+	remote string
+	auth   []string
+	env    []string // the environment to derive git's from
 }
 
 // gitEnvKeep names the variables git and the GitHub CLI credential helper
@@ -448,6 +463,9 @@ func rebaseEnv(environ []string, name, email string) []string {
 		"GIT_COMMITTER_EMAIL="+email,
 	)
 }
+
+// errBranchMoved marks a rebase whose push found the branch moved.
+var errBranchMoved = errors.New("the branch moved before the push")
 
 func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string) (rebaseResult, error) {
 	dir, err := os.MkdirTemp("", "katl-queue-rebase-")
@@ -494,12 +512,8 @@ func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string
 	}
 	rebase := []string{"rebase", base}
 	if upstream != "" {
-		// Bind origin/main to the exact main tip used by the decision.
-		onto := "refs/remotes/origin/" + r.baseBranch
-		if _, err := git("update-ref", onto, base); err != nil {
-			return rebaseResult{}, err
-		}
-		rebase = []string{"rebase", "--onto", "origin/" + r.baseBranch, upstream}
+		// Replay only what follows upstream.
+		rebase = []string{"rebase", "--onto", base, upstream}
 	}
 	if _, err := git(rebase...); err != nil {
 		unmerged, _ := git("diff", "--name-only", "--diff-filter=U")
@@ -518,6 +532,10 @@ func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string
 	// author made meanwhile from being overwritten.
 	ref := "refs/heads/" + branch
 	_, err = git(append(slices.Clone(r.auth), "push", "--quiet", "--force-with-lease="+ref+":"+head, r.remote, "HEAD:"+ref)...)
+	// Git reports a branch that is no longer at the leased head this way.
+	if err != nil && strings.Contains(err.Error(), "(stale info)") {
+		err = fmt.Errorf("%w: %w", errBranchMoved, err)
+	}
 	return rebaseResult{Head: strings.TrimSpace(rebased)}, err
 }
 
@@ -553,7 +571,7 @@ func perform(ctx context.Context, g *gh, w world, actions []action, dryRun bool,
 		fmt.Fprintln(out, "dry run: pass --apply to do this")
 		return nil
 	}
-	return apply(ctx, ghEffects{g: g, base: w.Base, baseBranch: w.Branch, local: ".", out: out}, actions, out)
+	return apply(ctx, ghEffects{g: g, base: w.Base, local: ".", out: out}, actions, out)
 }
 
 // autopilotPass reads the world, decides, and applies the decision unless

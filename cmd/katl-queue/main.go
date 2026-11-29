@@ -43,7 +43,10 @@ Commands:
                     a PR waiting to join, accepting that the queue removes
                     whichever of the two joins second
   watch [PR...]     report queue state changes until the PRs merge or leave
-                    (default: everything queued or with auto-merge enabled)
+                    (default: everything queued or with auto-merge enabled);
+                    a PR given by number that is in a native stack is followed
+                    with the open PRs below it, which watch restacks and queues
+                    again, once per enqueue, when a merge below removes them
   watchd [--interval 60s] [--notify]
                     poll GitHub for registered watches and save their results
   wait PR [--timeout D]
@@ -570,7 +573,7 @@ func enqueueAtHead(ctx context.Context, g *gh, number int, head string, allowPen
 		return err
 	}
 	if stacked {
-		return enqueueStack(ctx, g, number, head, allowPending, out)
+		return enqueueStack(ctx, g, number, head, allowPending, g.recordAdmissions, out)
 	}
 
 	pr, pending, err := check(ctx, g, number, head == "", out)
@@ -635,7 +638,16 @@ func waitQueued(ctx context.Context, g *gh, number int, out io.Writer) bool {
 const queueJoinWait = 10 * time.Second
 
 func watch(ctx context.Context, g *gh, numbers []int, interval time.Duration, out, errOut io.Writer) error {
-	if len(numbers) == 0 {
+	// Only pull requests asked for by number are queued again.
+	var stacks *stackWatch
+	if len(numbers) > 0 {
+		stacks = &stackWatch{
+			g:       g,
+			rebaser: rebaser{local: ".", remote: g.remoteURL(), auth: httpsCredential, env: os.Environ()},
+			out:     out,
+			errOut:  errOut,
+		}
+	} else {
 		snap, err := g.snapshot(ctx)
 		if err != nil {
 			return err
@@ -659,8 +671,12 @@ func watch(ctx context.Context, g *gh, numbers []int, interval time.Duration, ou
 		}
 		return strings.Split(strings.TrimSuffix(report.String(), "\n"), "\n"), nil
 	}
-	watched := slices.Clone(numbers)
+	// The first poll covers every pull request watch follows.
+	var watched []int
 	poll := func(ctx context.Context, active []int) (map[int]prResponse, error) {
+		if watched == nil {
+			watched = slices.Clone(active)
+		}
 		prs, err := g.pullRequests(ctx, active)
 		if err != nil {
 			return nil, err
@@ -670,7 +686,7 @@ func watch(ctx context.Context, g *gh, numbers []int, interval time.Duration, ou
 		}
 		return prs, nil
 	}
-	return follow(ctx, numbers, poll, explain, interval, out, errOut)
+	return follow(ctx, numbers, poll, explain, stacks, interval, out, errOut)
 }
 
 func sleep(ctx context.Context, d time.Duration) bool {

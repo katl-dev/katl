@@ -30,6 +30,12 @@ const (
 	// removalMergeConflict is the queue's removal reason for an entry that
 	// conflicts with the base branch or an entry ahead of it.
 	removalMergeConflict = "merge_conflict"
+	// removalStackInvalidated is the queue's removal reason for a stacked
+	// entry whose pull requests below changed.
+	removalStackInvalidated = "stack_invalidated"
+	// removalManual is the removal reason for a dequeue, by hand or by
+	// katl-queue.
+	removalManual = "manual"
 )
 
 // stateLabelSpec is how a state label is created on the repository.
@@ -98,7 +104,7 @@ func stateLabel(pr openPR, conflict bool) string {
 		return blockedConflict
 	case pr.ReviewRequested || pr.ReviewOwed:
 		return blockedReview
-	case pr.Removed && pr.Removal.Reason == removalMergeConflict:
+	case pr.Removed && (pr.Removal.Reason == removalMergeConflict || pr.Removal.Reason == removalStackInvalidated):
 		return blockedConflict
 	case pr.Removed:
 		return blockedEjected

@@ -156,18 +156,30 @@ func removalLines(n int, r removalEvent) []string {
 // transient GitHub or network failure does not end the watch. It returns
 // errConflict when any pull request settled without merging. When a pull
 // request becomes unmergeable, explain, if set, says what it conflicts with.
-func follow(ctx context.Context, numbers []int, poll func(context.Context, []int) (map[int]prResponse, error), explain func(context.Context, int) ([]string, error), interval time.Duration, out, errOut io.Writer) error {
+// With stacks, it also polls the pull requests below each stacked one and lets
+// stacks recover them once a poll is printed.
+func follow(ctx context.Context, numbers []int, poll func(context.Context, []int) (map[int]prResponse, error), explain func(context.Context, int) ([]string, error), stacks *stackWatch, interval time.Duration, out, errOut io.Writer) error {
 	seen := map[int]observation{}
 	unmerged := false
+	expanded := stacks == nil
 	for {
-		prs, err := poll(ctx, numbers)
+		var prs map[int]prResponse
+		var err error
+		if !expanded {
+			var all []int
+			if all, err = stacks.follow(ctx, numbers); err == nil {
+				numbers, expanded = all, true
+			}
+		}
+		if err == nil {
+			prs, err = poll(ctx, numbers)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			fmt.Fprintf(errOut, "%s katl-queue: %v; retrying in %s\n", stamp(), err, interval)
 		} else {
-			var active []int
 			for _, n := range numbers {
 				cur := observe(prs[n])
 				lines := describe(cur)
@@ -186,9 +198,16 @@ func follow(ctx context.Context, numbers []int, poll func(context.Context, []int
 					fmt.Fprintf(out, "%s %s\n", stamp(), line)
 				}
 				seen[n] = cur
+			}
 
-				switch {
-				case !cur.settled():
+			var held map[int]bool
+			if stacks != nil {
+				held = stacks.step(ctx, prs)
+			}
+			var active []int
+			for _, n := range numbers {
+				switch cur := seen[n]; {
+				case !cur.settled() || held[n] && !cur.Merged:
 					active = append(active, n)
 				case !cur.Merged:
 					unmerged = true

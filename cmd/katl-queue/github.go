@@ -245,7 +245,11 @@ type queueSnapshot struct {
 	Viewer  string
 	Branch  string
 	BaseOid string
-	Entries []queueEntry
+	// BuildLimit is the queue's max_entries_to_build, the number of entries it
+	// builds at once and so the deepest native stack it lands whole. It is 0
+	// when GitHub gives none.
+	BuildLimit int
+	Entries    []queueEntry
 	// PRs lists every open pull request.
 	PRs []prResponse
 	// Pending lists those whose auto-merge will put them in the queue once
@@ -299,6 +303,7 @@ const snapshotQuery = `query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name target { oid } }
     mergeQueue {
+      configuration { maximumEntriesToBuild }
       entries(first: 100) {
         nodes { position state enqueuedAt pullRequest { id number title headRefOid closingIssuesReferences(first: 20) { nodes { number } } } }
       }
@@ -326,6 +331,9 @@ type snapshotResponse struct {
 			} `json:"target"`
 		} `json:"defaultBranchRef"`
 		MergeQueue *struct {
+			Configuration struct {
+				MaximumEntriesToBuild int `json:"maximumEntriesToBuild"`
+			} `json:"configuration"`
 			Entries struct {
 				Nodes []queueEntry `json:"nodes"`
 			} `json:"entries"`
@@ -347,6 +355,7 @@ func (g *gh) snapshot(ctx context.Context) (queueSnapshot, error) {
 			if repo.MergeQueue == nil {
 				return githubConnection[prResponse]{}, fmt.Errorf("%s has no merge queue on %s", g.repo(), snap.Branch)
 			}
+			snap.BuildLimit = repo.MergeQueue.Configuration.MaximumEntriesToBuild
 			snap.Entries = repo.MergeQueue.Entries.Nodes
 			slices.SortFunc(snap.Entries, func(a, b queueEntry) int { return cmp.Compare(a.Position, b.Position) })
 		}

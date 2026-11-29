@@ -55,7 +55,10 @@ func snapshotFile(t *testing.T, snap queueSnapshot) string {
 	return stackResponse(t, map[string]any{
 		"defaultBranchRef": map[string]any{"name": snap.Branch, "target": map[string]string{"oid": snap.BaseOid}},
 		"pullRequests":     map[string]any{"nodes": snap.PRs},
-		"mergeQueue":       map[string]any{"entries": map[string]any{"nodes": snap.Entries}},
+		"mergeQueue": map[string]any{
+			"configuration": map[string]int{"maximumEntriesToBuild": snap.BuildLimit},
+			"entries":       map[string]any{"nodes": snap.Entries},
+		},
 	})
 }
 
@@ -165,6 +168,7 @@ func TestStackEjection(t *testing.T) {
   *'defaultBranchRef'*) cat '%s' ;;
   *'stacks?pull_request='*) cat '%s' ;;
   *'pullRequest(number: 1)'*) cat '%s' ;;
+  *'issues/'*'/comments'*) echo '[[]]' ;;
   *'--method POST'*) cat >/dev/null ;;
   *'mutation($id: ID!)'*) echo '{}' ;;`,
 			snapshotFile(t, snap), native, stackResponse(t, map[string]any{"pr1": parent})))
@@ -218,7 +222,7 @@ func TestRebaseDropsMergedParent(t *testing.T) {
 	remote := t.TempDir()
 	f.repo.git("init", "--quiet", "--bare", remote)
 	f.repo.git("push", "--quiet", remote, main+":refs/heads/main", child+":refs/heads/child")
-	r := rebaser{local: f.repo.dir, remote: remote, baseBranch: "main", env: os.Environ()}
+	r := rebaser{local: f.repo.dir, remote: remote, env: os.Environ()}
 
 	res, err := r.rebase(t.Context(), "child", child, main, parent)
 	if err != nil || len(res.Conflicts) != 0 {
@@ -364,6 +368,62 @@ func TestStackReviewOwedAfterBaseRewind(t *testing.T) {
 			child := w.PRs[1]
 			if child.ReviewOwed != tc.want || child.ReviewApproved == tc.want {
 				t.Errorf("owed = %t, approved = %t; want owed %t", child.ReviewOwed, child.ReviewApproved, tc.want)
+			}
+		})
+	}
+}
+
+// A pull request that GitHub retargeted to the base branch once those below it
+// merged keeps its review while its change is the same, whatever its head.
+func TestReviewFollowsRetargetedChange(t *testing.T) {
+	const policy = ".github/workflows/ci.yml"
+	f := newPlanFixture(t)
+	own := map[string]string{policy: "policy\n"}
+	parent := f.repo.commit(f.base, map[string]string{"a": "parent\n", "c": "also parent\n"})
+	reviewed := f.repo.commit(parent, own)
+	ahead := f.repo.commit(f.base, map[string]string{"b": "ahead of the parent\n"})
+	squash := f.repo.commit(ahead, map[string]string{"a": "parent\n", "c": "also parent\n"})
+	partial := f.repo.commit(f.base, map[string]string{"a": "parent\n"})
+	onMain := f.repo.commit(f.base, own)
+
+	for _, tc := range []struct {
+		name       string
+		head, main string
+		// approved and over are the head and base the recorded approval names.
+		approved, over string
+		want           bool
+	}{
+		{name: "rebased onto the squash of its parent",
+			head: f.repo.commit(squash, own), main: squash, approved: reviewed, over: parent},
+		// The head adds to the base branch what the parent did not land.
+		{name: "retargeted at the reviewed head",
+			head: reviewed, main: partial, approved: reviewed, over: parent, want: true},
+		{name: "changed in the rebase",
+			head: f.repo.commit(squash, map[string]string{policy: "other policy\n"}), main: squash, approved: reviewed, over: parent, want: true},
+		{name: "the base branch moved under an unchanged head",
+			head: onMain, main: squash, approved: onMain, over: f.base},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := queueSnapshot{Branch: "main", BaseOid: tc.main, PRs: []prResponse{stackPR(1, tc.head)}}
+			mark := queuemarker.Marker{Kind: "review", Value: "approved:" + tc.approved + ":" + tc.over}
+			stackCheckout(t, f.repo)
+			fakeGHCases(t, fmt.Sprintf(`
+  *'defaultBranchRef'*) cat '%s' ;;
+  *'{ commits: commits'*) cat '%s' ;;
+  *'/issues/1/comments?'*) printf '%%s\n' '[[{"id":1,"body":%q,"author_association":"MEMBER"}]]' ;;
+  *'/files?'*) echo '[[{"filename":"%s"}]]' ;;
+  *'/dependencies/blocked_by'*) ;;`,
+				snapshotFile(t, snap), stackResponse(t, map[string]any{"pr1": commitChecks(tc.head, nil)}),
+				mark.String(), policy))
+
+			w, err := newGH().world(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			pr := w.PRs[0]
+			if pr.ReviewOwed != tc.want || pr.ReviewApproved == tc.want {
+				t.Errorf("owed = %t, approved = %t; want owed %t", pr.ReviewOwed, pr.ReviewApproved, tc.want)
 			}
 		})
 	}

@@ -1094,7 +1094,9 @@ func TestWatchLegacyCommand(t *testing.T) {
     : > "$WATCH_TEST_MARK"
     printf '%s' "$WATCH_TEST_INITIAL"
   fi ;;
-*) exit 91 ;;
+*)
+  case "$2" in *'stacks?pull_request='*) printf '[]'; exit ;; esac
+  exit 91 ;;
 esac`
 	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!"+sh+"\n"+script+"\n"), 0o700); err != nil {
 		t.Fatal(err)
