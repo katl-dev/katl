@@ -31,6 +31,9 @@ orchestrates it, on Sonnet at low or medium effort.
   and tests for mechanical or well-specified pieces. Write subtle pieces,
   such as locking, trust checks and state machines, yourself at medium
   effort.
+- Start the brief of a Haiku Engineer or `implementer` with the first line
+  `Planned mechanical change: #ISSUE`. The spawn hook checks only the form of
+  that line, so use it only for such work.
 - Own acceptance: run the gates yourself, and check each test against the
   plan, including that it fails without the change. PR, review, queue and
   journey duties stay with you.

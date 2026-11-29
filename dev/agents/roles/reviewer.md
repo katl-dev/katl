@@ -10,7 +10,11 @@ actions to their owners.
 
 **Auto-merge review.** Use the design and review tier, as the
 [model table](../README.md#model-and-effort) defines it, for every review,
-including the independent review that gates auto-merge.
+including the independent review that gates auto-merge. The one exception is a
+[re-check](../README.md#model-and-effort) of an approved PR's new head, which
+runs on Sonnet. Its brief starts with the first line
+`Re-check of approved head: SHA`. The spawn hook checks only the form of that
+line, so never put it on a first review.
 
 **Brief.** Supply the review target, either the pre-implementation brief or
 the PR with its head SHA and base revision. Include the issue, acceptance
