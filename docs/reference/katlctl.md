@@ -139,19 +139,22 @@ supported instead of assuming nothing happened or immediately wiping the node.
 
 ## Build a system extension
 
-An extension author builds a bundle from a recipe, without root and without
-running any of the extension's code. The commands start the extension SDK
-image of this katlctl's release, by its digest, with rootless podman or docker,
-and the container sees only the workspace. A katlctl and an SDK that declare
-different contracts refuse to run together; install the katlctl release that
-matches. A development build of katlctl has no published SDK: pass
-`--sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST` on `new`, `pin` and `build`.
+An extension author builds a bundle from a recipe and checks it against a KatlOS
+image, without root and without running any of the extension's code. The
+commands start the extension SDK image of this katlctl's release, by its digest,
+with rootless podman or docker. The container sees only the workspace and, for
+`test`, the target image, read-only. A katlctl and an SDK that declare different
+contracts refuse to run together; install the katlctl release that matches. A
+development build of katlctl has no published SDK: pass
+`--sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST` on `new`, `pin`,
+`build` and `test`.
 
 ```sh
 katlctl system-extension new node-exporter
 $EDITOR extensions/node-exporter/recipe.yaml
 katlctl system-extension pin node-exporter 1.0.0
 katlctl system-extension build node-exporter
+katlctl system-extension test node-exporter --target katlos-install-2026.11.9-x86_64.squashfs
 ```
 
 `new` writes `extensions/NAME/recipe.yaml` and a unit skeleton under
@@ -176,9 +179,8 @@ images with the SDK's `mkfs.erofs`, and writes an OCI layout to
 `_build/extensions/NAME/VERSION-katl.REVISION`. The bundle declares the
 requirements and claims that bundle inspection derives from those images, so
 the recipe lists neither. The command states the version entry, the
-architecture and the layout's path, and that the extension has not been checked
-against a target. A release refuses these bundles until one advertises the
-extension ABI `katl-extension-1`.
+architecture and the layout's path, and names the `test` command that checks the
+extension against a target, which `build` does not do.
 
 Content that inspection refuses fails the build with inspection's message, which
 names the offending path, and leaves any layout from an earlier build unchanged.
@@ -187,6 +189,21 @@ so it also refuses content that only a target's facts can judge: a containerd
 drop-in, which needs the target's CRI runtime plugin, and a unit that sets
 `SupplementaryGroups=`, or `Group=` without `DynamicUser=yes`, which needs the
 target's base groups.
+
+`test NAME [VERSION] --target IMAGE` checks the layout that `build` wrote against
+a KatlOS install or upgrade image file. Its static tier inspects the extension's
+content against the facts the image carries and evaluates the extension's
+requirements against them. The report names the extension, the target's release,
+flavour and architecture, and the result of each tier. A failed static tier lists
+its reasons, and a failed requirement names itself and what to change.
+`--output json` writes the same report as JSON. The guest tier is reported as
+`not run`, because there is no guest runner.
+
+`test` exits non-zero when the static tier fails. It also exits non-zero, without
+a report, when it cannot check the extension, for example before `build` or with
+an image that carries no target facts. A release refuses the bundles that `build`
+writes until one advertises the extension ABI `katl-extension-1`, so until then
+their static tier fails.
 
 ## Cluster management secrets
 

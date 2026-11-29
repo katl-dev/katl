@@ -844,10 +844,12 @@ holds the pinned Fedora base with `erofs-utils`, the statically linked
 builder `cmd/katl-extension-builder` as its entrypoint, and a byte copy of
 `internal/glibcabi/x86-64.tsv` at
 `/usr/share/katl/extension-sdk/baseline/x86-64.tsv`. The entrypoint takes
-`new|pin|build NAME [VERSION] [--reset-revision]` with the workspace mounted
-at `/workspace`, and the label `dev.katl.extension-sdk.contract=1` names that
-contract; a committed argv fixture tests it, and the launcher refuses an
-image whose label differs. `katlctl` runs the SDK rootless with podman or
+`new|pin|build|test NAME [VERSION] [--reset-revision] [--output text|json]`
+with the workspace mounted at `/workspace` and, for `test` only, a KatlOS
+install or upgrade image mounted read-only at `/target`. The label
+`dev.katl.extension-sdk.contract=2` names that contract; a committed argv
+fixture tests it, and the launcher refuses an image whose label differs.
+`katlctl` runs the SDK rootless with podman or
 docker by a digest resolved from the version until the workspace lock
 records it, so a `katlctl` older than the SDK still runs the SDK's builder.
 The release inventory owner names the SDK's artifact beside the extension

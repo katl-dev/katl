@@ -214,7 +214,7 @@ the image.
 ## Extension SDK image
 
 Each release candidate and final release publishes the extension SDK image
-that `katlctl system-extension new`, `pin` and `build` run, as
+that `katlctl system-extension new`, `pin`, `build` and `test` run, as
 `ghcr.io/katl-dev/katl/extension-sdk:VERSION`. `scripts/extension-sdk` builds
 it from `Containerfile.extension-sdk` with podman: the pinned Fedora release,
 `erofs-utils`, the static `cmd/katl-extension-builder` and a copy of
