@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/boothealth"
 	"github.com/katl-dev/katl/internal/bootstrap/cluster"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/efiboot"
@@ -336,7 +337,9 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	currentGenerationID, bootTargetGenerationID := targets.Current, targets.Next
 	bootHealth := s.nodeBootHealth(ctx)
 	if errors.Is(targetErr, generation.ErrBootMoveBlocked) {
-		bootHealth.Diagnostic = targetErr.Error()
+		// The blocked move leads because it refuses changes. The boot health
+		// text stays because the console sends the reader here for all of it.
+		bootHealth.Diagnostic = boothealth.AppendSentence(targetErr.Error(), bootHealth.Diagnostic)
 	}
 	endpointStatus, err := controlPlaneEndpointStatus(s.Root)
 	if err != nil {
