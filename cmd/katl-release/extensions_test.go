@@ -23,6 +23,8 @@ const (
 var (
 	candidateDRBD9Digest = "sha256:" + strings.Repeat("a", 64)
 	finalDRBD9Digest     = "sha256:" + strings.Repeat("b", 64)
+	sdkRepository        = "ghcr.io/katl-dev/katl/extension-sdk"
+	sdkDigest            = "sha256:" + strings.Repeat("c", 64)
 )
 
 // fakeRegistry is ghcr.io as an in-process transport: an OCI distribution
@@ -195,6 +197,18 @@ func TestReaderExtensionReferences(t *testing.T) {
 		// candidate's tag for the final's.
 		{name: "missing tag", setup: func(_ *testing.T, f *fakeGitHub, _ *reader) {
 			delete(f.registry.tags[registryPath(drbd9Repository)], finalDRBD9Tag)
+		}},
+		// Catches an SDK image that a final's pre-build check ignores, which
+		// would rebuild a final whose SDK push already happened and then fail
+		// at the immutable tag, and a candidate's tag counted as the final's.
+		{name: "sdk published", want: append(slices.Clone(final), sdkRepository+":2026.12.1@"+sdkDigest), setup: func(_ *testing.T, f *fakeGitHub, _ *reader) {
+			f.registry.tags[registryPath(sdkRepository)] = map[string]string{"2026.12.1": sdkDigest, "2026.12.1-rc.1": sdkDigest, "2026.12.2": sdkDigest}
+		}},
+		{name: "only a candidate's sdk", want: final, setup: func(_ *testing.T, f *fakeGitHub, _ *reader) {
+			f.registry.tags[registryPath(sdkRepository)] = map[string]string{"2026.12.1-rc.1": sdkDigest}
+		}},
+		{name: "sdk read fails", fails: true, setup: func(_ *testing.T, f *fakeGitHub, _ *reader) {
+			f.registry.tagStatus[registryPath(sdkRepository)] = slices.Repeat([]int{http.StatusBadGateway}, readAttempts)
 		}},
 		// Catches a read without retries.
 		{name: "transient failure", want: final, setup: func(_ *testing.T, f *fakeGitHub, _ *reader) {

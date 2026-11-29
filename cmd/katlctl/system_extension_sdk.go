@@ -74,11 +74,13 @@ func newExtensionSDK(workspace, override string) extensionSDK {
 
 // Start runs one author command in the SDK and relays its output.
 func (s extensionSDK) Start(ctx context.Context, command extensionsdk.Command, stdout, stderr io.Writer) error {
-	engine, err := s.engine()
+	// The image is selected and validated first: a bad --sdk or a katlctl with
+	// no SDK is refused the same way on a host with or without an engine.
+	image, err := s.image(ctx)
 	if err != nil {
 		return err
 	}
-	image, err := s.image(ctx)
+	engine, err := s.engine()
 	if err != nil {
 		return err
 	}

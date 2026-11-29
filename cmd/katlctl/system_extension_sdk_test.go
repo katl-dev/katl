@@ -217,3 +217,16 @@ func TestSystemExtensionSDKFlag(t *testing.T) {
 		}
 	}
 }
+
+// A bad image reference is the author's mistake whether or not the host has a
+// container engine, so it is reported before the engine is looked up.
+func TestExtensionSDKValidatesTheImageBeforeTheEngine(t *testing.T) {
+	engine := &sdkEngine{label: "1", present: true}
+	sdk := engine.sdk("2026.11.9")
+	sdk.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
+	sdk.override = extensionsdk.Repository + ":2026.11.9"
+	err := sdk.Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "--sdk must name") {
+		t.Errorf("error = %v, want the --sdk refusal on a host without an engine", err)
+	}
+}

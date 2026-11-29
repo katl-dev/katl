@@ -100,7 +100,15 @@ func TestDecide(t *testing.T) {
 			w.in.ExtensionReferences = []string{"ghcr.io/katl-dev/katl/extensions/drbd9:v2026.12.1-lts-x86_64-drbd9-9.3.4"}
 			return w.retry("x")
 		},
-			22, Refuse, "Extension bundles for 2026.12.1 are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon 2026.12.1 and cut the next version."},
+			22, Refuse, "Extension bundles for 2026.12.1 or its extension SDK image ghcr.io/katl-dev/katl/extension-sdk:2026.12.1 are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon 2026.12.1 and cut the next version."},
+		// Catches a refusal that only knows extension bundles: a final whose
+		// SDK push already happened cannot be rebuilt over the immutable tag.
+		{"22 sdk image published", func() *world {
+			w := green(1)
+			w.in.ExtensionReferences = []string{"ghcr.io/katl-dev/katl/extension-sdk:2026.12.1@sha256:" + strings.Repeat("c", 64)}
+			return w
+		},
+			22, Refuse, "Extension bundles for 2026.12.1 or its extension SDK image ghcr.io/katl-dev/katl/extension-sdk:2026.12.1 are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon 2026.12.1 and cut the next version."},
 		{"23 final start", func() *world { return green(1) }, 23, Final, "2026.12.1 " + commit(1)},
 		{"24 final failed", func() *world { w := green(1); w.build("v2026.12.1", 1, Failed); return w },
 			24, Refuse, "v2026.12.1 did not qualify at " + h1 + ": Build / Production VM (lts), Build / Production VM (standard) failed (" + runURL + "102/attempts/1). v2026.12.1-rc.1 is still green. If the source is at fault, push a fix to release/2026.12.1; the next dispatch then tags v2026.12.1-rc.2. Otherwise dispatch again with a retry reason to rebuild v2026.12.1."},

@@ -626,7 +626,7 @@ func TestWaitCandidateReadback(t *testing.T) {
 	}{
 		{name: "published"},
 		{name: "lagging active listing"},
-		{name: "extensions", progress: "Warning: Extension bundles for 2026.12.1 are already published with different contents."},
+		{name: "extensions", progress: "Warning: Extension bundles for 2026.12.1 or its extension SDK image ghcr.io/katl-dev/katl/extension-sdk:2026.12.1 are already published with different contents."},
 		{name: "superseded"},
 		{name: "changed digest", failure: "The GitHub pre-release v2026.12.1-rc.1 disagrees with what the release action recorded"},
 		{name: "other commit", failure: "The current candidate v2026.12.1-rc.1 is at " + readerHead},
