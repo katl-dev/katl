@@ -21,6 +21,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/bootstrap/cluster"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/bootstrap/kubeconfig"
 	"github.com/katl-dev/katl/internal/bootstrap/readiness"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
@@ -1346,6 +1347,34 @@ func TestClusterBootstrapReturnsAgentBootstrapError(t *testing.T) {
 	}
 }
 
+func TestClusterBootstrapNamesOverwriteWhenKubeconfigExists(t *testing.T) {
+	inventoryPath := writeInventory(t)
+	oldBootstrap, oldJoin := runAgentBootstrap, runAgentWorkerJoin
+	exists := func() (cluster.Result, error) {
+		return cluster.Result{Phases: []cluster.Phase{{Name: "kubeconfig", Status: "failed"}}}, kubeconfig.ErrExists
+	}
+	runAgentBootstrap = func(context.Context, cluster.Request, cluster.AgentBootstrapDependencies) (cluster.Result, error) {
+		return exists()
+	}
+	runAgentWorkerJoin = func(context.Context, cluster.Request, string, cluster.AgentBootstrapDependencies) (cluster.Result, error) {
+		return exists()
+	}
+	t.Cleanup(func() { runAgentBootstrap, runAgentWorkerJoin = oldBootstrap, oldJoin })
+
+	for name, extra := range map[string][]string{
+		"bootstrap":   nil,
+		"join worker": {"--join-worker", "worker-1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			args := append([]string{"cluster", "bootstrap", "--inventory", inventoryPath, "--init-node", "cp-1", "--kubeconfig-out", "ops.conf"}, extra...)
+			err := run(context.Background(), args, io.Discard, io.Discard)
+			if err == nil || !strings.Contains(err.Error(), "--overwrite-kubeconfig") || !strings.Contains(err.Error(), "ops.conf") {
+				t.Fatalf("run() error = %v, want the flag that replaces ops.conf", err)
+			}
+		})
+	}
+}
+
 func TestClusterBootstrapRequiresInput(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	err := run(context.Background(), []string{"cluster", "bootstrap"}, &stdout, &stderr)
@@ -2079,7 +2108,7 @@ func TestWipeNodeRefusesControlPlaneWithoutSurvivingCoordinator(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
 		t.Fatalf("decode report: %v\n%s", err, stdout.String())
 	}
-	if report.EtcdCleanup != "refused" || len(report.Refusals) != 1 || strings.Contains(err.Error(), "etcd cleanup preflight") {
+	if report.EtcdCleanup != "refused" || len(report.Refusals) != 0 || strings.Contains(err.Error(), "etcd cleanup preflight") {
 		t.Fatalf("report = %#v", report)
 	}
 	if len(kubectl.calls) != 0 {

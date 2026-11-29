@@ -23,6 +23,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/bootstrap/cluster"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/bootstrap/kubeconfig"
 	"github.com/katl-dev/katl/internal/bootstrap/readiness"
 	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/generation"
@@ -1245,7 +1246,7 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 			refusal := lastControlPlaneRefusal(target.Name, opts.configPath, clusterShapeOf(fullInventory), moved)
 			report.EtcdCleanup = "refused"
 			report.Nodes = append(report.Nodes, wipeClusterNodeResult{Node: target.Name, Result: "refused"})
-			report.Refusals = append(report.Refusals, inventory.Redact(refusal.Error()))
+			// The returned error carries the refusal, so the report does not repeat it.
 			if printErr := printWipeNodeReport(stdout, report); printErr != nil {
 				return printErr
 			}
@@ -3241,7 +3242,7 @@ func runClusterBootstrap(ctx context.Context, opts clusterBootstrapOptions, stdo
 		if outputErr := writeBootstrapResult(stdout, opts.output, result); outputErr != nil && err == nil {
 			return outputErr
 		}
-		return err
+		return explainKubeconfigExists(err, opts.kubeconfigOut)
 	}
 	var result cluster.Result
 	if strings.TrimSpace(opts.vmtestTranscriptDir) != "" {
@@ -3254,7 +3255,16 @@ func runClusterBootstrap(ctx context.Context, opts clusterBootstrapOptions, stdo
 	if outputErr := writeBootstrapResult(stdout, opts.output, result); outputErr != nil && err == nil {
 		return outputErr
 	}
-	return err
+	return explainKubeconfigExists(err, opts.kubeconfigOut)
+}
+
+// explainKubeconfigExists names the flag that replaces the existing kubeconfig.
+// Bootstrap resumes from the failed kubeconfig phase when it is rerun.
+func explainKubeconfigExists(err error, path string) error {
+	if !errors.Is(err, kubeconfig.ErrExists) {
+		return err
+	}
+	return fmt.Errorf("%w at %s; rerun the same command with --overwrite-kubeconfig to replace it, or set --kubeconfig-out to another path", err, path)
 }
 
 func writeBootstrapResult(stdout io.Writer, format string, result cluster.Result) error {

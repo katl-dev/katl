@@ -377,3 +377,22 @@ func TestLastControlPlaneWipeRefusal(t *testing.T) {
 		})
 	}
 }
+
+// TestLastControlPlaneWipeRefusalPrintsOnceWithEndpointNote keeps the refusal
+// out of the report that precedes the returned error, and carries the note
+// that a cluster apply refusal of the same topology carries.
+func TestLastControlPlaneWipeRefusalPrintsOnceWithEndpointNote(t *testing.T) {
+	world := newMoveWorld(t, []moveNode{{name: "cp-1", controlPlane: true, old: "10.0.0.11", moved: "10.0.0.21"}}, true)
+
+	var stdout bytes.Buffer
+	err := run(t.Context(), []string{"node", "wipe", "cp-1", "--config", world.configPath, "--kubeconfig", "kubeconfig", "--plan", "--endpoint", "10.0.0.11"}, &stdout, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "last control plane") {
+		t.Fatalf("error = %v, want the last-control-plane refusal", err)
+	}
+	if !strings.Contains(err.Error(), "spec.controlPlaneEndpoint is unset") {
+		t.Errorf("error = %v, omits the unset controlPlaneEndpoint note", err)
+	}
+	if strings.Contains(stdout.String(), "last control plane") {
+		t.Errorf("report repeats the refusal the error carries:\n%s", stdout.String())
+	}
+}
