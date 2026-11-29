@@ -59,6 +59,10 @@ func admit(trust TrustRoot, request Request, attestations []Attestation, listed 
 		}
 		reasons = append(reasons, fmt.Sprintf("%s: %s", attestation.Digest, result.Reason))
 	}
+	// An earlier trust root can still verify, so report this under any verdict.
+	if trust.cacheErr != nil {
+		reasons = append(reasons, trust.cacheErr.Error())
+	}
 	record.Verdict = extensionprovenance.Decide(classes, listed)
 	record.Reason = strings.Join(reasons, "\n")
 	if err := record.Validate(extensionrelease.ValidateRepository); err != nil {

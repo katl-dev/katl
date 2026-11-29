@@ -17,6 +17,9 @@ import (
 type TrustRoot struct {
 	Material root.TrustedMaterial
 	Current  bool
+
+	// cacheErr reports that the refresh could not create or write the cache.
+	cacheErr error
 }
 
 type Request struct {
@@ -118,7 +121,7 @@ func Classify(trust TrustRoot, request Request, attestation Attestation) Result 
 		return Result{Class: extensionprovenance.OutOfScope, Reason: "signer is not the Katl extension workflow at a released ref"}
 	}
 	if !trust.Current {
-		return Result{Class: extensionprovenance.Indeterminate, Reason: "Sigstore trust root is stale"}
+		return Result{Class: extensionprovenance.Indeterminate, Reason: trust.outdated()}
 	}
 
 	subjects := verified.Statement.GetSubject()
@@ -165,7 +168,15 @@ func (trust TrustRoot) failure(currentClass extensionprovenance.Class, reason st
 	if trust.Current {
 		return Result{Class: currentClass, Reason: reason}
 	}
-	return Result{Class: extensionprovenance.Indeterminate, Reason: "Sigstore trust root is stale: " + reason}
+	return Result{Class: extensionprovenance.Indeterminate, Reason: trust.outdated() + ": " + reason}
+}
+
+// outdated says why a trust root is not current.
+func (trust TrustRoot) outdated() string {
+	if trust.cacheErr != nil {
+		return "Sigstore trust root could not be refreshed"
+	}
+	return "Sigstore trust root is stale"
 }
 
 func (result Result) retainedEvidence(attestation Attestation) *extensionprovenance.Evidence {

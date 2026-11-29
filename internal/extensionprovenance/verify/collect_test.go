@@ -478,21 +478,134 @@ func TestAdmitReleasesOutOfScopeBytes(t *testing.T) {
 }
 
 func TestCollectAndAdmitCachesInWorld(t *testing.T) {
-	world := t.TempDir()
 	outside := t.TempDir()
-	t.Setenv("KATLCTL_CONFIG", filepath.Join(world, "katlctl.yaml"))
-	t.Setenv("KATLCTL_CONFIG_DIR", "")
 	t.Setenv("HOME", outside)
 	t.Setenv("XDG_CACHE_HOME", outside)
 	t.Setenv("XDG_CONFIG_HOME", outside)
+	anchor, files := signedRepository(t, time.Now().Add(time.Hour))
+	cacheDir, mirror, admit := worldAdmission(t, anchor, files)
+
+	if record := admit(); record.Verdict != extensionprovenance.Verified {
+		t.Fatalf("verdict = %s (%s)", record.Verdict, record.Reason)
+	}
+
+	// The run must have reached both caches for the check below to mean anything.
+	for _, name := range []string{"extension-workflow-tags.json", "sigstore-" + tuf.URLToPath(mirror) + ".json"} {
+		if _, err := os.Stat(filepath.Join(cacheDir, name)); err != nil {
+			t.Errorf("world cache is missing %s: %v", name, err)
+		}
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("admission wrote outside the world: %v, %v", entries, err)
+	}
+}
+
+func TestCollectAndAdmitReportsUnusableCache(t *testing.T) {
+	// A directory in place of cached TUF metadata makes the write fail for any user.
+	blockWrites := func(t *testing.T, cacheDir, mirror string) {
+		path := filepath.Join(cacheDir, "tuf", tuf.URLToPath(mirror), "root.json")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, test := range []struct {
+		name    string
+		offline bool
+		prepare func(t *testing.T, cacheDir, mirror string, admit func() extensionprovenance.Record)
+		want    extensionprovenance.Verdict
+		cause   string // empty when the cache is usable
+	}{
+		{
+			name: "uncreatable",
+			prepare: func(t *testing.T, cacheDir, _ string, _ func() extensionprovenance.Record) {
+				if err := os.WriteFile(cacheDir, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want:  extensionprovenance.Unavailable,
+			cause: "not a directory",
+		},
+		{
+			name: "trust root cannot be saved",
+			prepare: func(t *testing.T, cacheDir, mirror string, _ func() extensionprovenance.Record) {
+				if err := os.MkdirAll(filepath.Join(cacheDir, "sigstore-"+tuf.URLToPath(mirror)+".json"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want:  extensionprovenance.Verified,
+			cause: "sigstore-",
+		},
+		{
+			name: "unwritable with a live trust root",
+			prepare: func(t *testing.T, cacheDir, mirror string, admit func() extensionprovenance.Record) {
+				admit()
+				blockWrites(t, cacheDir, mirror)
+			},
+			want:  extensionprovenance.Verified,
+			cause: "root.json",
+		},
+		{
+			name: "unwritable with an expired trust root",
+			prepare: func(t *testing.T, cacheDir, mirror string, admit func() extensionprovenance.Record) {
+				admit()
+				blockWrites(t, cacheDir, mirror)
+				expireCachedRoot(t, filepath.Join(cacheDir, "sigstore-"+tuf.URLToPath(mirror)+".json"))
+			},
+			want:  extensionprovenance.Unavailable,
+			cause: "root.json",
+		},
+		{name: "usable cache with a failing mirror", offline: true, want: extensionprovenance.Unavailable},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			anchor, files := signedRepository(t, time.Now().Add(time.Hour))
+			if test.offline {
+				files = nil
+			}
+			cacheDir, mirror, admit := worldAdmission(t, anchor, files)
+			if test.prepare != nil {
+				test.prepare(t, cacheDir, mirror, admit)
+			}
+
+			record := admit()
+			if record.Verdict != test.want {
+				t.Fatalf("verdict = %s, want %s (%s)", record.Verdict, test.want, record.Reason)
+			}
+			if test.cause == "" {
+				if !strings.Contains(record.Reason, "Sigstore trust root is stale") || strings.Contains(record.Reason, cacheDir) {
+					t.Fatalf("reason blames the cache for a mirror failure: %s", record.Reason)
+				}
+				return
+			}
+			for _, want := range []string{cacheDir, test.cause} {
+				if !strings.Contains(record.Reason, want) {
+					t.Errorf("reason does not report %q: %s", want, record.Reason)
+				}
+			}
+			if strings.Contains(record.Reason, "Sigstore trust root is stale") {
+				t.Errorf("reason reports a stale trust root: %s", record.Reason)
+			}
+		})
+	}
+}
+
+// worldAdmission points the workstation configuration, and so the cache, at a
+// fresh directory. admit evaluates an allowed, released attestation against
+// local registry, tag and TUF services.
+func worldAdmission(t *testing.T, anchor []byte, files map[string][]byte) (cacheDir, mirrorURL string, admit func() extensionprovenance.Record) {
+	t.Helper()
+	world := t.TempDir()
+	t.Setenv("KATLCTL_CONFIG", filepath.Join(world, "katlctl.yaml"))
+	t.Setenv("KATLCTL_CONFIG_DIR", "")
 
 	registry := httptest.NewTLSServer(&referrerRegistry{artifact: bundleArtifactType, bundle: jsonFixture(t, "workflow-sha-released")})
-	defer registry.Close()
+	t.Cleanup(registry.Close)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `[{"ref":"refs/tags/extension-workflow/v2026.11.10","object":{"type":"commit","sha":%q}}]`, fixture.ReleasedCommit)
 	}))
-	defer api.Close()
-	anchor, files := signedRepository(t, time.Now().Add(time.Hour))
+	t.Cleanup(api.Close)
 	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if data, ok := files[r.URL.Path]; ok {
 			_, _ = w.Write(data)
@@ -500,7 +613,7 @@ func TestCollectAndAdmitCachesInWorld(t *testing.T) {
 		}
 		http.NotFound(w, r)
 	}))
-	defer mirror.Close()
+	t.Cleanup(mirror.Close)
 
 	ref, err := payloadbundle.ParseReference(strings.TrimPrefix(registry.URL, "https://") + "/owner/extension:latest")
 	if err != nil {
@@ -512,21 +625,12 @@ func TestCollectAndAdmitCachesInWorld(t *testing.T) {
 		tufMirror: mirror.URL, tufRoot: anchor, client: http.DefaultClient,
 	}
 	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "v2026.11.10"}
-	record, _, err := collectAndAdmitFrom(t.Context(), services, ref, fixture.ManifestDigest, policy, writer, registry.Client(), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if record.Verdict != extensionprovenance.Verified {
-		t.Fatalf("verdict = %s (%s)", record.Verdict, record.Reason)
-	}
-
-	// The run must have reached both caches for the check below to mean anything.
-	for _, name := range []string{"extension-workflow-tags.json", "sigstore-" + tuf.URLToPath(mirror.URL) + ".json"} {
-		if _, err := os.Stat(filepath.Join(world, "cache", name)); err != nil {
-			t.Errorf("world cache is missing %s: %v", name, err)
+	return filepath.Join(world, "cache"), mirror.URL, func() extensionprovenance.Record {
+		t.Helper()
+		record, _, err := collectAndAdmitFrom(t.Context(), services, ref, fixture.ManifestDigest, policy, writer, registry.Client(), false)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
-		t.Fatalf("admission wrote outside the world: %v, %v", entries, err)
+		return record
 	}
 }
