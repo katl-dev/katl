@@ -103,6 +103,13 @@ type ExtensionBinding struct {
 	Payloads             []ExtensionPayload
 }
 
+// HoldsRecords reports whether r holds the record of any extension. A writer
+// records every selection of a generation or none, so an attachment with only
+// admissions holds no records, like a generation without an attachment.
+func (r *ExtensionRecords) HoldsRecords() bool {
+	return r != nil && len(r.Extensions) > 0
+}
+
 // Lookup returns the entry bound to every digest of binding.
 func (r *ExtensionRecords) Lookup(binding ExtensionBinding) (ExtensionEntry, bool) {
 	if r == nil {

@@ -733,6 +733,11 @@ older installer, it is the running agent at its next apply or upgrade:
 - an admission record with the verdict `inherited`, described under
   [Inherited selections](#inherited-selections).
 
+An attachment with no extension entries, as a writer that holds only
+admissions writes it, holds no records: its selections are completed in the
+same way and the candidate keeps its admissions, but a v3 selection there is
+refused.
+
 A retained image that cannot be inspected stops the upgrade before staging
 and names the selection.
 

@@ -35,8 +35,9 @@ func SelectionBinding(selection manifest.SystemExtension) generation.ExtensionBi
 // current generation. stored is that generation's records, nil when it predates
 // the attachment, and payloads holds the selection's verified payload bytes by
 // file name. A stored record bound to the selection is returned as it is.
-// Records are completed from payloads only when there is no attachment: an
-// attachment without the record is damaged, and rebuilding the record would
+// A record is completed from payloads only when stored holds no records, as
+// without an attachment or with one that holds only admissions, which the caller
+// keeps. Stored records that lack this one are damaged, and rebuilding it would
 // replace facts that it alone holds.
 func RetainedRecord(selection manifest.SystemExtension, stored *generation.ExtensionRecords, payloads map[string][]byte) (generation.ExtensionEntry, error) {
 	repository := selection.Repository()
@@ -46,7 +47,7 @@ func RetainedRecord(selection manifest.SystemExtension, stored *generation.Exten
 	if entry, found := stored.Lookup(SelectionBinding(selection)); found {
 		return entry, nil
 	}
-	if stored != nil {
+	if stored.HoldsRecords() {
 		return generation.ExtensionEntry{}, fmt.Errorf("retained system extension %q has no record bound to its manifests and payloads: %w", repository, generation.ErrExtensionRecordsDamaged)
 	}
 	entry, err := LegacyRecord(selection, payloads)

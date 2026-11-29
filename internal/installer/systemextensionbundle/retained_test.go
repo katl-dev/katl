@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/kernelmodule"
@@ -70,6 +71,23 @@ func storedEntry() generation.ExtensionEntry {
 	}
 }
 
+func admissionsOnly() *generation.ExtensionRecords {
+	return generation.AdmissionRecords([]extensionprovenance.Record{{}})
+}
+
+// otherEntry is the record of a selection that shares no digest with
+// retainedSelection.
+func otherEntry(digest string) generation.ExtensionEntry {
+	return generation.ExtensionEntry{
+		Repository:           "registry.example/katl/extensions/other",
+		OCIManifestDigest:    digest,
+		BundleManifestDigest: digest,
+		Payloads: []generation.ExtensionPayload{
+			{FileName: "other.raw", Role: "systemd-sysext", SHA256: strings.TrimPrefix(digest, "sha256:")},
+		},
+	}
+}
+
 func legacyImage(t *testing.T, entries []tarEntry) []byte {
 	t.Helper()
 	const sector, first = 4096, 16
@@ -105,6 +123,7 @@ func TestRetainedRecordRequiresFullBinding(t *testing.T) {
 		name   string
 		change func(*generation.ExtensionEntry)
 	}{
+		{"another selection", func(e *generation.ExtensionEntry) { *e = otherEntry(other) }},
 		{"OCI manifest digest", func(e *generation.ExtensionEntry) { e.OCIManifestDigest = other }},
 		{"bundle manifest digest", func(e *generation.ExtensionEntry) { e.BundleManifestDigest = other }},
 		{"payload digest", func(e *generation.ExtensionEntry) { e.Payloads[0].SHA256 = strings.Repeat("9", 64) }},
@@ -116,7 +135,10 @@ func TestRetainedRecordRequiresFullBinding(t *testing.T) {
 			entry := storedEntry()
 			tc.change(&entry)
 
-			got, err := RetainedRecord(retainedSelection(), &generation.ExtensionRecords{Extensions: []generation.ExtensionEntry{entry}}, payloads)
+			stored := admissionsOnly()
+			stored.Extensions = []generation.ExtensionEntry{entry}
+
+			got, err := RetainedRecord(retainedSelection(), stored, payloads)
 
 			if !errors.Is(err, generation.ErrExtensionRecordsDamaged) || !strings.Contains(err.Error(), retainedRepository) {
 				t.Fatalf("RetainedRecord() = %+v, %v; want damaged records naming %s", got, err, retainedRepository)
@@ -125,7 +147,7 @@ func TestRetainedRecordRequiresFullBinding(t *testing.T) {
 	}
 }
 
-func TestRetainedRecordCompletesPreAttachmentSelection(t *testing.T) {
+func TestRetainedRecordCompletesSelectionWithoutRecord(t *testing.T) {
 	selection := retainedSelection()
 	selection.Payloads = append(selection.Payloads, manifest.SystemExtensionPayloadRef{Name: "demo.confext.raw", Role: "systemd-confext", Digest: "sha256:" + strings.Repeat("4", 64)})
 	payloads := map[string][]byte{
@@ -137,17 +159,19 @@ func TestRetainedRecordCompletesPreAttachmentSelection(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name   string
+		stored *generation.ExtensionRecords
 		kernel *kernelmodule.Contract
 		kind   string
 	}{
-		{"system extension", nil, "katl.system-extension.v1"},
-		{"kernel extension", &kernelmodule.Contract{}, "katl.system-extension.v2"},
+		{"system extension", nil, nil, "katl.system-extension.v1"},
+		{"kernel extension", nil, &kernelmodule.Contract{}, "katl.system-extension.v2"},
+		{"kernel extension with admissions only", admissionsOnly(), &kernelmodule.Contract{}, "katl.system-extension.v2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			selection := selection
 			selection.Kernel = tc.kernel
 
-			got, err := RetainedRecord(selection, nil, payloads)
+			got, err := RetainedRecord(selection, tc.stored, payloads)
 			if err != nil {
 				t.Fatalf("RetainedRecord() = %v", err)
 			}
@@ -187,15 +211,17 @@ func TestRetainedRecordNamesUninspectableSelection(t *testing.T) {
 	disk := legacyImage(t, entries)
 	for _, tc := range []struct {
 		name     string
+		stored   *generation.ExtensionRecords
 		payloads map[string][]byte
 	}{
-		{"truncated disk", map[string][]byte{"demo.raw": disk[:len(disk)/2]}},
-		{"bare file system", map[string][]byte{"demo.raw": inspectionImage(t, entries)}},
-		{"missing bytes", nil},
+		{"truncated disk", nil, map[string][]byte{"demo.raw": disk[:len(disk)/2]}},
+		{"bare file system", nil, map[string][]byte{"demo.raw": inspectionImage(t, entries)}},
+		{"bare file system with admissions only", admissionsOnly(), map[string][]byte{"demo.raw": inspectionImage(t, entries)}},
+		{"missing bytes", nil, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := RetainedRecord(retainedSelection(), nil, tc.payloads)
-			if err == nil || errors.Is(err, generation.ErrExtensionRecordsDamaged) {
+			got, err := RetainedRecord(retainedSelection(), tc.stored, tc.payloads)
+			if err == nil || errors.Is(err, generation.ErrExtensionRecordsDamaged) || !reflect.DeepEqual(got, generation.ExtensionEntry{}) {
 				t.Fatalf("RetainedRecord() = %+v, %v; want an inspection refusal", got, err)
 			}
 
