@@ -42,6 +42,8 @@ const (
 	bootHealthSettledTarget = "katl-boot-health-settled.target"
 	volumesActivateUnit     = "katl-volumes-activate.service"
 	bootLinkWaitUnit        = "katl-boot-link-wait.service"
+
+	unfinishedDiagnostic = bootHealthUnit + " has not finished for this boot; inspect the units it requires"
 )
 
 // bootHealthRun is boot health's progress in the running boot. systemd unit
@@ -157,7 +159,7 @@ func (r Reader) Read(ctx context.Context) Status {
 		health.Diagnostic = "boot health is running for this boot"
 	case bootHealthRunStalled:
 		health.State = Pending
-		health.Diagnostic = bootHealthUnit + " has not finished for this boot; inspect the units it requires"
+		health.Diagnostic = unfinishedDiagnostic
 	}
 	if volumesFailed {
 		diagnostics = append(diagnostics, volumesActivateUnit+" failed in this boot, so volumes are unmounted. See the volume status and boot journal")
@@ -183,9 +185,14 @@ func (r Reader) Read(ctx context.Context) Status {
 		diagnostics = append(diagnostics, health.Diagnostic)
 	}
 	if run == bootHealthRunWaiting && !waitReported {
-		// Without this boot's wait, the barrier's queued job is what it was
-		// before the wait existed: boot health did not complete this boot.
-		run = bootHealthRunSkipped
+		// The barrier is queued behind the wait unit, which has not recorded
+		// this boot's wait yet. Boot health exited without failing, so it is
+		// unfinished unless a unit it requires failed: then it did not run.
+		if len(r.failedBootHealthDependencies(ctx)) == 0 {
+			health.State, health.Diagnostic = Pending, unfinishedDiagnostic
+		} else {
+			run = bootHealthRunSkipped
+		}
 	}
 	if !waitReported && (run == bootHealthRunFailed || run == bootHealthRunSkipped) {
 		unitDiagnostic := bootHealthUnit + " failed in this boot"

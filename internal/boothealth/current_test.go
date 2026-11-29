@@ -152,3 +152,46 @@ func TestReadLinkWait(t *testing.T) {
 		})
 	}
 }
+
+// Between the settle target and the success barrier, boot health has exited
+// and the barrier's queued job waits on the link-wait unit before the unit
+// has written its record. Boot health is then unfinished, not skipped.
+func TestReadWaitQueuedWithoutRecord(t *testing.T) {
+	stale := generation.LinkWait{BootID: "boot-0", GenerationID: "gen0", State: generation.LinkWaitWaiting, ConfirmOperationID: "health-boot-0"}
+	for _, tc := range []struct {
+		name     string
+		units    string
+		failed   []string
+		state    string
+		contains string
+	}{
+		{name: "wait start queued", units: waitUnits("inactive", "2612", "active"), state: Pending,
+			contains: "katl-boot-health.service has not finished for this boot"},
+		{name: "wait starting", units: waitUnits("activating", "", "active"), state: Pending,
+			contains: "katl-boot-health.service has not finished for this boot"},
+		{name: "wait queued behind a failed required unit", units: waitUnits("inactive", "2612", "active"), failed: []string{"sshd.service"}, state: Failed,
+			contains: "katl-boot-health.service did not run in this boot. Required units failed: sshd.service"},
+		{name: "no wait queued", units: waitUnits("inactive", "", "active"), state: Failed,
+			contains: "katl-boot-health.service did not run in this boot"},
+	} {
+		for _, record := range []string{"absent", "another boot"} {
+			t.Run(tc.name+", record "+record, func(t *testing.T) {
+				root := waitingRoot(t, stale, false)
+				if record == "absent" {
+					if err := os.Remove(filepath.Join(root, "run/katl/boot-health/link-wait")); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				health := Reader{Root: root, RunCommand: fakeSystemctl(tc.units, tc.failed...)}.Read(t.Context())
+
+				if health.State != tc.state {
+					t.Fatalf("Read() = %s (%s), want %s", health.State, health.Diagnostic, tc.state)
+				}
+				if !strings.Contains(health.Diagnostic, tc.contains) {
+					t.Errorf("diagnostic %q lacks %q", health.Diagnostic, tc.contains)
+				}
+			})
+		}
+	}
+}
