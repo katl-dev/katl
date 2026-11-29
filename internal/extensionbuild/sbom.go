@@ -1,6 +1,7 @@
 package extensionbuild
 
 import (
+	"cmp"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -108,7 +109,8 @@ func describe(name string, entry Entry, trees map[string]tree, bundle string) ([
 			SPDXID: id, Name: source, VersionInfo: entry.Version,
 			DownloadLocation: entry.Expand(entry.Sources[source].URL, Architecture),
 			Checksums:        []spdxChecksum{{"SHA256", entry.Sources[source].SHA256}},
-			LicenseConcluded: spdxNoAssertion, LicenseDeclared: spdxNoAssertion, CopyrightText: spdxNoAssertion,
+			LicenseConcluded: spdxNoAssertion, CopyrightText: spdxNoAssertion,
+			LicenseDeclared: cmp.Or(entry.Sources[source].License, spdxNoAssertion),
 		})
 		document.Relationships = append(document.Relationships, spdxRelationship{packageID, "GENERATED_FROM", id})
 	}

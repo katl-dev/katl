@@ -117,4 +117,18 @@ func TestAuthorJourney(t *testing.T) {
 	if _, err := os.Stat(filepath.Join("_build", "extensions", "demo", "1.0.0-katl.1", "index.json")); err != nil {
 		t.Errorf("no OCI layout at the reported path: %v", err)
 	}
+	// The reported SBOM is a file in the layout with the reported digest.
+	_, line, _ := strings.Cut(output, "\n  sbom ")
+	line, _, _ = strings.Cut(line, "\n")
+	fields := strings.Fields(line)
+	if len(fields) != 2 {
+		t.Fatalf("build output lacks the SBOM's digest and path:\n%s", output)
+	}
+	document, err := os.ReadFile(fields[1])
+	if err != nil {
+		t.Fatalf("no SBOM at the reported path: %v", err)
+	}
+	if sum := sha256.Sum256(document); fields[0] != "sha256:"+hex.EncodeToString(sum[:]) {
+		t.Errorf("SBOM at %s does not have the reported digest %s", fields[1], fields[0])
+	}
 }

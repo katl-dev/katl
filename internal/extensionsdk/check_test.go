@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 const (
@@ -197,11 +198,24 @@ func TestCheckBuiltExtension(t *testing.T) {
 // reads for demo 1.0.0.
 func exportLayout(t *testing.T, requires []extensionfacts.Requirement, payloads ...systemextensionbundle.Input) {
 	t.Helper()
+	layout := demoLayout(t)
+	// A layout is read only with an SBOM attached, whose contents no check reads.
+	attachSBOM(t, layout, exportBundle(t, layout, requires, payloads...), "{}")
+}
+
+// demoLayout is the layout `test` reads for demo 1.0.0.
+func demoLayout(t *testing.T) string {
+	t.Helper()
 	_, entry, err := extensionbuild.ReadEntry(filepath.Join("extensions", "demo"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	layout := extensionbuild.LayoutDirectory(buildDirectory, "demo", entry)
+	return extensionbuild.LayoutDirectory(buildDirectory, "demo", entry)
+}
+
+// exportBundle writes a demo bundle to layout and returns its manifest digest.
+func exportBundle(t *testing.T, layout string, requires []extensionfacts.Requirement, payloads ...systemextensionbundle.Input) string {
+	t.Helper()
 	packed, _, err := systemextensionbundle.Export(t.Context(), layout, systemextensionbundle.BuildRequest{
 		Name: "demo", ArtifactVersion: "1.0.0", PayloadVersion: "1.0.0", Architecture: "x86_64",
 		SupportedRuntimeInterfaces: []string{"katl-runtime-1"}, CreatedAt: time.Unix(0, 0),
@@ -210,10 +224,82 @@ func exportLayout(t *testing.T, requires []extensionfacts.Requirement, payloads 
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A layout is read only with an SBOM attached, whose contents no check reads.
-	sbom := payloadbundle.DescribeBytes([]byte("{}"), "sbom", extensionbuild.SBOMMediaType, "demo.spdx.json")
-	if _, err := payloadbundle.ExportReferrer(t.Context(), layout, packed.ManifestDigest, extensionbuild.SBOMMediaType, sbom, time.Unix(0, 0)); err != nil {
+	return packed.ManifestDigest
+}
+
+// attachSBOM attaches document to the bundle subject as its SBOM.
+func attachSBOM(t *testing.T, layout, subject, document string) {
+	t.Helper()
+	sbom := payloadbundle.DescribeBytes([]byte(document), "sbom", extensionbuild.SBOMMediaType, "demo.spdx.json")
+	if _, err := payloadbundle.ExportReferrer(t.Context(), layout, subject, extensionbuild.SBOMMediaType, sbom, time.Unix(0, 0)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// unlist removes the manifest named digest from the layout's index.
+func unlist(t *testing.T, layout, digest string) {
+	t.Helper()
+	file := filepath.Join(layout, "index.json")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var index ocispec.Index
+	if err := json.Unmarshal(data, &index); err != nil {
+		t.Fatal(err)
+	}
+	listed := len(index.Manifests)
+	index.Manifests = slices.DeleteFunc(index.Manifests, func(d ocispec.Descriptor) bool { return d.Digest.String() == digest })
+	if len(index.Manifests) != listed-1 {
+		t.Fatalf("index does not list %s once", digest)
+	}
+	if data, err = json.Marshal(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A layout without exactly one SBOM of its own bundle is not checked, whatever
+// the target.
+func TestCheckRefusesLayoutWithoutItsSBOM(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		// write fills layout and returns what the refusal says.
+		write func(t *testing.T, layout string) string
+	}{
+		{"no SBOM", func(t *testing.T, layout string) string {
+			exportBundle(t, layout, nil, sysextInput(t, []byte("sysext")))
+			return "must hold one bundle and one SBOM, and holds 1 and 0"
+		}},
+		{"two SBOMs", func(t *testing.T, layout string) string {
+			bundle := exportBundle(t, layout, nil, sysextInput(t, []byte("sysext")))
+			attachSBOM(t, layout, bundle, `{}`)
+			attachSBOM(t, layout, bundle, `{"spdxVersion":"SPDX-2.3"}`)
+			return "must hold one bundle and one SBOM, and holds 1 and 2"
+		}},
+		{"SBOM of another bundle", func(t *testing.T, layout string) string {
+			other := exportBundle(t, layout, nil, sysextInput(t, []byte("other sysext")))
+			attachSBOM(t, layout, other, `{}`)
+			bundle := exportBundle(t, layout, nil, sysextInput(t, []byte("sysext")))
+			unlist(t, layout, other)
+			return "does not name the bundle " + bundle + " as its subject"
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			if output, err := runCommand(t, "new", "demo"); err != nil {
+				t.Fatalf("new = %q, %v", output, err)
+			}
+			want := test.write(t, demoLayout(t))
+
+			output, err := testExtension(t, "no-image")
+			if err == nil || errors.Is(err, errStaticTier) || output != "" ||
+				!strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run katlctl system-extension build demo again") {
+				t.Errorf("test = %q, %v; want no report, %q and the command to rebuild", output, err, want)
+			}
+		})
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/github/go-spdx/v2/spdxexp"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"gopkg.in/yaml.v3"
 )
@@ -62,6 +63,10 @@ type Entry struct {
 type Source struct {
 	URL    string `yaml:"url"`
 	SHA256 string `yaml:"sha256"`
+	// License is the SPDX license expression the author declares for what the
+	// source holds. The SBOM records it as written, and an empty one as
+	// NOASSERTION.
+	License string `yaml:"license,omitempty"`
 }
 
 var (
@@ -148,8 +153,23 @@ func (e Entry) validateSources() error {
 		if err := checkSubstitutions(source.URL); err != nil {
 			return fmt.Errorf("source %s: url: %w", name, err)
 		}
+		if source.License != "" && !listedLicenses(source.License) {
+			return fmt.Errorf("source %q: license %q is not an SPDX expression of listed identifiers; use an identifier from https://spdx.org/licenses/ or omit license", name, source.License)
+		}
 	}
 	return nil
+}
+
+// listedLicenses reports whether expression is an SPDX license expression that
+// names only identifiers on the SPDX lists.
+func listedLicenses(expression string) bool {
+	// spdxexp refuses a LicenseRef or DocumentRef only when it is the whole
+	// expression. No listed identifier contains either prefix.
+	if strings.Contains(expression, "LicenseRef-") || strings.Contains(expression, "DocumentRef-") {
+		return false
+	}
+	valid, _ := spdxexp.ValidateLicenses([]string{expression})
+	return valid
 }
 
 // checkSubstitutions rejects any ${...} other than the two a recipe may use.

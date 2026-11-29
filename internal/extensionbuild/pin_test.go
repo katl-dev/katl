@@ -34,6 +34,7 @@ versions:
       main:
         url:    HOST/demo-${version}.tar.gz
         sha256: ` + stale + `   # not pinned yet
+        license: GPL-2.0 OR MIT   # as upstream states it
 
   # renovate: datasource=github-releases packageName=o/demo depName=demo-next extractVersion=^v(?<version>2\..+)$
   - version: '2.0.0'
