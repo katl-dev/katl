@@ -145,8 +145,8 @@ running any of the extension's code:
 ```sh
 katlctl system-extension new node-exporter
 $EDITOR extensions/node-exporter/recipe.yaml
-katlctl system-extension pin extensions/node-exporter 1.0.0
-katlctl system-extension build extensions/node-exporter
+katlctl system-extension pin node-exporter 1.0.0
+katlctl system-extension build node-exporter
 ```
 
 `new` writes `extensions/NAME/recipe.yaml` and a unit skeleton under
@@ -158,13 +158,15 @@ version, each with a `revision` and its `sources`, a `url` and a `sha256`.
 tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
 join the sysext. The files under `rootfs/etc` become a confext.
 
-`pin EXTENSION_DIRECTORY VERSION` downloads the sources of that entry and
-writes their digests into the recipe in place, leaving every other byte, and
+`pin NAME VERSION` and `build NAME` read `extensions/NAME` under the current
+directory, the workspace root, where `build` also keeps `_build`.
+
+`pin` downloads the sources of that entry and writes their digests into the recipe in place, leaving every other byte, and
 every other entry, as written. `--reset-revision` also sets the entry's
 revision to 1, for a new upstream version. It never prompts, so a workflow can
 run it.
 
-`build EXTENSION_DIRECTORY [VERSION]` fetches the pinned sources, builds the
+`build NAME [VERSION]` fetches the pinned sources, builds the
 images with `mkfs.erofs`, and writes an OCI layout to
 `_build/extensions/NAME/VERSION-katl.REVISION`. It states the version entry,
 the architecture and the layout's path, and that the extension has not been

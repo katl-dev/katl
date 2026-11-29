@@ -62,7 +62,7 @@ func Build(ctx context.Context, request BuildRequest) (Built, error) {
 		return Built{}, err
 	}
 	if err := entry.Pinned(); err != nil {
-		return Built{}, fmt.Errorf("version %s: %w; run `katlctl system-extension pin %s %s`", entry.Version, err, request.Directory, entry.Version)
+		return Built{}, fmt.Errorf("version %s: %w; run `katlctl system-extension pin %s %s`", entry.Version, err, recipe.Name, entry.Version)
 	}
 	mkfs, err := exec.LookPath("mkfs.erofs")
 	if err != nil {

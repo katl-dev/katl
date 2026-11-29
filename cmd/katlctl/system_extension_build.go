@@ -13,6 +13,9 @@ import (
 )
 
 const (
+	// extensionBuildDirectory holds fetched sources and built layouts at the workspace root.
+	extensionBuildDirectory = "_build"
+
 	// Sources are large downloads: bound each attempt and the whole command.
 	extensionSourceAttemptTimeout = 10 * time.Minute
 	extensionSourceTimeout        = 30 * time.Minute
@@ -24,7 +27,10 @@ func newSystemExtensionNewCommand(stdout io.Writer) *cobra.Command {
 		Short: "Create a recipe and unit skeleton for a new system extension in extensions/NAME",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
-			directory := filepath.Join("extensions", args[0])
+			directory, err := extensionDirectory(args[0])
+			if err != nil {
+				return err
+			}
 			created, err := extensionbuild.New(directory, args[0])
 			for _, file := range created {
 				fmt.Fprintf(stdout, "created %s\n", file)
@@ -33,7 +39,7 @@ func newSystemExtensionNewCommand(stdout io.Writer) *cobra.Command {
 				return err
 			}
 			fmt.Fprintf(stdout, "next: edit %s, then run `katlctl system-extension pin %s 1.0.0` and `katlctl system-extension build %s`\n",
-				filepath.Join(directory, extensionbuild.RecipeFile), directory, directory)
+				filepath.Join(directory, extensionbuild.RecipeFile), args[0], args[0])
 			return nil
 		},
 	}
@@ -42,7 +48,7 @@ func newSystemExtensionNewCommand(stdout io.Writer) *cobra.Command {
 func newSystemExtensionPinCommand(ctx context.Context, stdout io.Writer) *cobra.Command {
 	var resetRevision bool
 	cmd := &cobra.Command{
-		Use:   "pin EXTENSION_DIRECTORY VERSION",
+		Use:   "pin NAME VERSION",
 		Short: "Write the SHA-256 of each source of a recipe version into the recipe",
 		Long: "Download each source of the recipe entry for VERSION and write its SHA-256 into recipe.yaml in place.\n" +
 			"Only those digests change, and the entry's revision when --reset-revision is set; comments, annotations\n" +
@@ -52,7 +58,11 @@ func newSystemExtensionPinCommand(ctx context.Context, stdout io.Writer) *cobra.
 			ctx, cancel := context.WithTimeout(ctx, extensionSourceTimeout)
 			defer cancel()
 			client := &http.Client{Timeout: extensionSourceAttemptTimeout}
-			recipe := filepath.Join(args[0], extensionbuild.RecipeFile)
+			directory, err := extensionDirectory(args[0])
+			if err != nil {
+				return err
+			}
+			recipe := filepath.Join(directory, extensionbuild.RecipeFile)
 			pinned, err := extensionbuild.PinFile(ctx, client, recipe, args[1], resetRevision)
 			if err != nil {
 				return err
@@ -76,9 +86,8 @@ func newSystemExtensionPinCommand(ctx context.Context, stdout io.Writer) *cobra.
 }
 
 func newSystemExtensionBuildCommand(ctx context.Context, stdout io.Writer) *cobra.Command {
-	var buildDirectory string
 	cmd := &cobra.Command{
-		Use:   "build EXTENSION_DIRECTORY [VERSION]",
+		Use:   "build NAME [VERSION]",
 		Short: "Build a recipe version into a local OCI layout without running any of its content",
 		Long: "Fetch the pinned sources of one recipe version, assemble the sysext from the recipe's install entries and\n" +
 			"rootfs usr and opt, assemble a confext from rootfs/etc when it has files, and write the bundle as an OCI\n" +
@@ -88,9 +97,13 @@ func newSystemExtensionBuildCommand(ctx context.Context, stdout io.Writer) *cobr
 		RunE: func(_ *cobra.Command, args []string) error {
 			ctx, cancel := context.WithTimeout(ctx, extensionSourceTimeout)
 			defer cancel()
+			directory, err := extensionDirectory(args[0])
+			if err != nil {
+				return err
+			}
 			request := extensionbuild.BuildRequest{
-				Directory:      args[0],
-				BuildDirectory: buildDirectory,
+				Directory:      directory,
+				BuildDirectory: extensionBuildDirectory,
 				Client:         &http.Client{Timeout: extensionSourceAttemptTimeout},
 			}
 			if len(args) == 2 {
@@ -109,6 +122,14 @@ func newSystemExtensionBuildCommand(ctx context.Context, stdout io.Writer) *cobr
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&buildDirectory, "build-dir", "_build", "directory for fetched sources and built layouts")
 	return cmd
+}
+
+// extensionDirectory resolves an extension's name to its directory under the
+// workspace root, which is the current directory.
+func extensionDirectory(name string) (string, error) {
+	if name == "" || name != filepath.Base(name) || name == "." || name == ".." {
+		return "", fmt.Errorf("extension name %q must be a name, not a path; recipes live in extensions/NAME", name)
+	}
+	return filepath.Join("extensions", name), nil
 }

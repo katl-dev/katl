@@ -56,11 +56,14 @@ func TestSystemExtensionAuthorJourney(t *testing.T) {
 		return out.String(), err
 	}
 
+	if _, err := runCommand("system-extension", "build", "../demo"); err == nil || !strings.Contains(err.Error(), "must be a name, not a path") {
+		t.Fatalf("build with a path = %v, want a refusal", err)
+	}
 	if output, err := runCommand("system-extension", "new", "demo"); err != nil || !strings.Contains(output, "created extensions/demo/recipe.yaml") {
 		t.Fatalf("new = %q, %v", output, err)
 	}
 	// Building the scaffold says which step is missing.
-	if _, err := runCommand("system-extension", "build", "extensions/demo"); err == nil || !strings.Contains(err.Error(), "katlctl system-extension pin extensions/demo 1.0.0") {
+	if _, err := runCommand("system-extension", "build", "demo"); err == nil || !strings.Contains(err.Error(), "katlctl system-extension pin demo 1.0.0") {
 		t.Fatalf("build before pin = %v, want the pin command to run", err)
 	}
 
@@ -75,7 +78,7 @@ func TestSystemExtensionAuthorJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	output, err := runCommand("system-extension", "pin", "extensions/demo", "1.0.0")
+	output, err := runCommand("system-extension", "pin", "demo", "1.0.0")
 	if err != nil || !strings.Contains(output, "sha256:"+hex.EncodeToString(digest[:])) {
 		t.Fatalf("pin = %q, %v", output, err)
 	}
@@ -84,7 +87,7 @@ func TestSystemExtensionAuthorJourney(t *testing.T) {
 		t.Fatalf("recipe after pin = %q, %v", pinned, err)
 	}
 
-	output, err = runCommand("system-extension", "build", "extensions/demo")
+	output, err = runCommand("system-extension", "build", "demo")
 	if err != nil {
 		t.Fatalf("build = %q, %v", output, err)
 	}

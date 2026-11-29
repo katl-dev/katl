@@ -308,8 +308,8 @@ func setMinimumInvocationExamples(root *cobra.Command) {
 		"katlctl system-extension validate":   "katlctl system-extension validate ghcr.io/example/routing:v1 --runtime-interface katl-runtime-1 --architecture x86_64",
 		"katlctl system-extension publish":    "katlctl system-extension publish --ref registry.example/routing:v1 --name routing --artifact-version v1 --payload-version v1 --architecture x86_64 --runtime-interface katl-runtime-1 --created-at 2026-07-25T00:00:00Z --sysext routing.raw",
 		"katlctl system-extension new":        "katlctl system-extension new node-exporter",
-		"katlctl system-extension pin":        "katlctl system-extension pin extensions/node-exporter 1.0.0",
-		"katlctl system-extension build":      "katlctl system-extension build extensions/node-exporter",
+		"katlctl system-extension pin":        "katlctl system-extension pin node-exporter 1.0.0",
+		"katlctl system-extension build":      "katlctl system-extension build node-exporter",
 	}
 	var visit func(*cobra.Command)
 	visit = func(command *cobra.Command) {
