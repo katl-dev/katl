@@ -47,7 +47,7 @@ jobs:
     # Every step has a budget, so go test's -timeout 12m fires inside its
     # 14-minute step and before this timeout whenever setup stays within
     # budget.
-    timeout-minutes: 95
+    timeout-minutes: 100
     env:
       KATL_FLAVOUR: ${{ inputs.flavour }}
       KATL_VMTEST_KVM: 'on'
@@ -58,6 +58,7 @@ jobs:
       KATL_VMTEST_GO: ${{ github.workspace }}/.github/scripts/hosted-vmtest-go
       KATL_VMTEST_RELEASE_DIR: ${{ github.workspace }}/dist
       KATL_VMTEST_PREVIOUS_RELEASE_DIR: ${{ github.workspace }}/previous
+      KATL_VMTEST_RELEASE_EXTENSIONS_DIR: ${{ github.workspace }}/_build/release-extensions
       KATL_VMTEST_RUN_DIR: ${{ github.workspace }}/_build/production-vmtest
     defaults:
       run:
@@ -93,6 +94,11 @@ jobs:
           scripts/katl-release checksums dist
           scripts/katl-release checksums previous
           printf 'Upgrade source: %s\n' "$PREVIOUS_TAG" >> "$GITHUB_STEP_SUMMARY"
+      # Composing needs mount privileges, which the VM test sandbox withholds.
+      # It uses the release build's own extension verification.
+      - name: Compose the candidate's release extensions for its runtime
+        timeout-minutes: 10
+        run: .github/scripts/hosted-compose-release-extensions
       - name: Qualify production installation, reboot, upgrade, and rollback
         timeout-minutes: 14
         run: |

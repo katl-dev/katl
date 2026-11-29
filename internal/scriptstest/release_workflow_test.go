@@ -846,3 +846,27 @@ jobs:
 		}
 	})
 }
+
+// TestReleaseLifecycle fails without composed release extensions, and
+// composing needs mount privileges that the test's sandbox lacks, so the
+// qualification job composes them in an earlier step.
+func TestProductionQualificationComposesExtensionsFirst(t *testing.T) {
+	workflow, _ := readWorkflow(t, "production-vmtests.yml")
+	job := workflow.Jobs["qualification"]
+
+	compose, qualify := -1, -1
+	for index, step := range job.Steps {
+		if strings.Contains(step.Run, "hosted-compose-release-extensions") {
+			compose = index
+		}
+		if strings.Contains(step.Run, "TestReleaseLifecycle") {
+			qualify = index
+		}
+	}
+	if compose < 0 || qualify < 0 || compose > qualify {
+		t.Errorf("compose step = %d, TestReleaseLifecycle step = %d; the extensions must be composed first", compose, qualify)
+	}
+	if job.Env["KATL_VMTEST_RELEASE_EXTENSIONS_DIR"] == "" {
+		t.Error("the job must tell TestReleaseLifecycle where the composed extensions are")
+	}
+}

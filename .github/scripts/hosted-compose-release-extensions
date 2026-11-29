@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Composes the release extensions of the candidate bundle's install image for
+# its own runtime, into $KATL_VMTEST_RELEASE_EXTENSIONS_DIR/$KATL_FLAVOUR.
+# Composition mounts the extension images, which the VM test sandbox cannot,
+# so Production VM runs this as its own step.
+set -euo pipefail
+
+prefix=katlos
+if [[ "$KATL_FLAVOUR" == lts ]]; then prefix=katlos-lts; fi
+images=(dist/"$prefix"-install-*.squashfs)
+
+mkdir -p "$KATL_VMTEST_RELEASE_EXTENSIONS_DIR"
+exec go run ./cmd/katl-mkosi-artifacts compose-release-extensions \
+  "${images[@]}" "$KATL_VMTEST_RELEASE_EXTENSIONS_DIR/$KATL_FLAVOUR"
