@@ -346,7 +346,7 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read API proxy status: %v", err)
 	}
-	kubernetesStatus, err := nodeKubernetesStatus(ctx, s.Root, s.RunKubernetesStatus)
+	kubernetesStatus, err := nodeKubernetesStatus(ctx, s.Root, s.RunKubernetesStatus, bootHealth.ActivationFailure)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read Kubernetes status: %v", err)
 	}

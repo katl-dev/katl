@@ -593,8 +593,16 @@ generation must not become `good` or `healthy`. katlc-agent is ordered after
 activation without requiring it, so it still starts after a failed activation
 and reports the failed boot health; its mutation hold ends when boot health
 settles, as for any other failed boot. When `katl-generation-activate.service`
-is failed, status names it and points to
-`katlctl node logs NODE --unit katl-generation-activate`.
+is failed, status names it, points to
+`katlctl node logs NODE --unit katl-generation-activate`, and names only the
+commands that work with the boot-selection record as it is.
+
+Boot health reports a failed activation unit whatever its own progress, also
+when a later run of the unit fails after the boot passed. While it does, the
+selected generation is not taken as active: its configuration, including
+`/etc/hostname`, may be absent, so the agent withholds the Kubernetes node name
+and `katlctl` refuses to change a node that has joined Kubernetes. It never
+reads the missing name as a rename.
 
 ### Recovery network
 

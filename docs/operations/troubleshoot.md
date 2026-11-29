@@ -197,8 +197,8 @@ configuration are not active. Katl keeps the node reachable by writing a
 networkd starts, so `katlctl` reaches the node at its usual address when that
 address comes from DHCP or from the generation's own verified network files.
 
-1. Read the status. The diagnostic ends with a description of the recovery
-   network in use:
+1. Read the status. The diagnostic describes the recovery network in use and
+   names the commands that work on the node:
 
    ```sh
    katlctl node status cp-1 --config ./cluster.yaml
@@ -210,31 +210,56 @@ address comes from DHCP or from the generation's own verified network files.
    katlctl node logs cp-1 --config ./cluster.yaml --unit katl-generation-activate
    ```
 
-3. List the boot targets before choosing a repair:
+If the diagnostic says that the boot selection record is unreadable, stop here.
+`katlctl node status` and `katlctl node logs` work, but
+`katlctl node generations list` and `select`, `katlctl cluster apply`,
+`katlctl node reboot` and `katlctl node wipe` refuse the node, and its console
+has no login shell. KatlOS has no supported way to repair this record yet; this
+is tracked in #1352.
+
+Otherwise, continue:
+
+3. List the boot targets:
 
    ```sh
    katlctl node generations list cp-1 --config ./cluster.yaml
    ```
 
-4. Repair the cause, for example with `katlctl cluster apply` or by restoring a
-   damaged record from a known-good copy. Then reboot the node, which runs
-   activation again and removes the recovery network:
+4. Select an earlier healthy generation from the list:
+
+   ```sh
+   katlctl node generations select GENERATION cp-1 --config ./cluster.yaml
+   ```
+
+5. Reboot the node, which activates the selected generation and removes the
+   recovery network:
 
    ```sh
    katlctl node reboot cp-1 --config ./cluster.yaml
    ```
 
+If no earlier healthy generation is listed, `katlctl node reboot` runs
+activation of the same generation again, which succeeds only if the cause has
+gone.
+
+On a node that has joined Kubernetes, `katlctl cluster apply` refuses to change
+the node until a generation activates, and reports the activation failure. The
+node's name comes from that generation's configuration, so neither a rename nor
+a wipe is needed.
+
 If the status says the node is on DHCP because the generation's network
 configuration could not be verified, and the node normally uses a static
-address, read its current address from the node console and pass it with
-`--endpoint ADDRESS` to each `katlctl node` command.
+address, read its current address from the status dashboard on the node's
+`tty1` console and pass it with `--endpoint ADDRESS` to each `katlctl node`
+command.
 
 The recovery network has these limits:
 
 - The node is reachable only if `/var` and `/efi` mount, because
-  `katlc-agent` requires both. Otherwise use the console.
+  `katlc-agent` requires both. The console shows boot messages but has no login
+  shell.
 - SSH key login is not restored, because the authorized keys come from the
-  generation that failed to activate. Use `katlctl` or the console.
+  generation that failed to activate. Use `katlctl`.
 - A failed activation does not start `katl-boot-deadman.timer`, because
   activation arms it only after it succeeds. `katl-boot-health.service` fails by
   dependency and its `OnFailure=` starts `katl-boot-recovery.service`, which

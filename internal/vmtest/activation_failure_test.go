@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -110,7 +111,10 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	}
 	boot.requireManaged("case-a")
 	status := boot.awaitStatus("case-a-status", "failed")
-	boot.requireDiagnostic("case A", status, activationUnit, "recovery network", "katlctl node logs", "katlctl node reboot")
+	boot.requireDiagnostic("case A", status, activationUnit, "recovery network", "katlctl node logs", "katlctl cannot change, reboot or wipe the node")
+	if strings.Contains(status.BootHealthDiagnostic, "katlctl node reboot") {
+		t.Fatalf("case A diagnostic offers a reboot that an unreadable boot selection refuses: %q", status.BootHealthDiagnostic)
+	}
 	logs := runKatlctl(t, ctx, result, katlctl, "case-a-logs", "node", "logs", node.Name, "--unit", "katl-generation-activate", "--lines", "50")
 	if !strings.Contains(string(logs), "boot selection") {
 		t.Fatalf("case A node logs lack the activation error:\n%s", logs)
@@ -146,10 +150,32 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	}
 	boot.requireManaged("case-b")
 	status = boot.awaitStatus("case-b-status", "failed")
-	boot.requireDiagnostic("case B", status, activationUnit, "DHCP", "--endpoint")
+	boot.requireDiagnostic("case B", status, activationUnit, "DHCP", "--endpoint", "katlctl node generations list")
+	runKatlctl(t, ctx, result, katlctl, "case-b-generations", "node", "generations", "list", node.Name)
+
+	// An enrolled node must not look renamed, and so due for a wipe, while its
+	// generation's hostname is not in effect. The kubelet configuration is what
+	// marks a node as enrolled, and it persists outside the generation.
+	const kubeletConfigPath = "/etc/kubernetes/kubelet.conf"
+	boot.guestShell("case-b-enroll", "install -m 0600 /dev/null "+kubeletConfigPath)
+	clusterConfig := filepath.Join(filepath.Dir(katlctl.config), "cluster.yaml")
+	_, err = runKatlctlOutcome(t, ctx, result, katlctl, "case-b-cluster-apply", "cluster", "apply", "--config", clusterConfig, "--node", node.Name, "--plan")
+	if err == nil || !containsAll(err.Error(), "node name cannot be confirmed", activationUnit, "katlctl node generations list") {
+		t.Fatalf("case B cluster apply error = %v, want a refusal that names the failed activation and a way out", err)
+	}
+	for _, unwanted := range []string{"rename", "role change", "node wipe"} {
+		if strings.Contains(err.Error(), unwanted) {
+			t.Fatalf("case B cluster apply error mentions %q: %v", unwanted, err)
+		}
+	}
+	boot.guestShell("case-b-unenroll", "rm "+kubeletConfigPath)
 
 	writeGuestFile(t, ctx, boot.guest, tamperedPath, []byte(original), 0o644)
-	boot.reboot()
+	// The reboot that the diagnostic offers has to work while activation is
+	// failed.
+	boot.rebootBy(func() {
+		runKatlctl(t, ctx, result, katlctl, "case-b-reboot", "node", "reboot", node.Name, "--no-wait")
+	})
 	boot.requireRestored("case-b-restore", state.Files, baselineRuntimeFiles)
 
 	if err := run.Scenario.WriteResult(WorldStatusPassed, ""); err != nil {
@@ -176,10 +202,18 @@ type activationFailureBoot struct {
 // reboot restarts the guest and reconnects to its next boot.
 func (b *activationFailureBoot) reboot() {
 	b.t.Helper()
+	b.rebootBy(func() {
+		if err := requestGuestReboot(b.ctx, b.guest); err != nil {
+			b.t.Fatalf("request guest reboot: %v", err)
+		}
+	})
+}
+
+// rebootBy reconnects to the boot that follows the reboot that request starts.
+func (b *activationFailureBoot) rebootBy(request func()) {
+	b.t.Helper()
 	cursor := len(b.node.handle.notifyEvents())
-	if err := requestGuestReboot(b.ctx, b.guest); err != nil {
-		b.t.Fatalf("request guest reboot: %v", err)
-	}
+	request()
 	_ = b.client.Close()
 	client, bootID, err := discoverGuestBoot(b.ctx, b.node, b.bootID, cursor)
 	if err != nil {

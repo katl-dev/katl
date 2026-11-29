@@ -46,6 +46,7 @@ const (
 	generationActivateUnit  = "katl-generation-activate.service"
 
 	unfinishedDiagnostic = bootHealthUnit + " has not finished for this boot; inspect the units it requires"
+	activationFailure    = "Generation activation failed (" + generationActivateUnit + "), so the selected generation's extensions and configuration are not active"
 )
 
 // bootHealthRun is boot health's progress in the running boot. systemd unit
@@ -73,7 +74,8 @@ const (
 
 // Volume activation is independent of the generation's boot health check.
 // Generation activation fails boot health only through the extension units
-// that require it, so it is not one of boot health's direct requirements.
+// that require it, so it is not one of boot health's direct requirements. Both
+// failures are reported whatever boot health's progress.
 func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volumesFailed, activationFailed bool) {
 	output, err := r.systemctl(ctx, "show", bootHealthSettledTarget, bootHealthUnit, bootCompleteTarget, volumesActivateUnit, generationActivateUnit, bootLinkWaitUnit, "--property=Id,LoadState,ActiveState,Job")
 	if err != nil {
@@ -85,9 +87,9 @@ func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volum
 	activationFailed = units[generationActivateUnit]["ActiveState"] == "failed"
 	switch {
 	case settled["LoadState"] != "loaded":
-		return bootHealthRunUnknown, false, false
+		return bootHealthRunUnknown, false, activationFailed
 	case settled["Job"] != "":
-		return bootHealthRunSettling, false, false
+		return bootHealthRunSettling, false, activationFailed
 	case health["ActiveState"] == "failed":
 		return bootHealthRunFailed, volumesFailed, activationFailed
 	// An inactive oneshot does not show whether it ran; the target it orders
@@ -211,19 +213,22 @@ func (r Reader) Read(ctx context.Context) Status {
 			run = bootHealthRunSkipped
 		}
 	}
+	activationReported := false
 	if !waitReported && (run == bootHealthRunFailed || run == bootHealthRunSkipped) {
+		const repair = ". Fix the cause, for example with 'katlctl cluster apply', then run 'katlctl node reboot <node>'"
 		unitDiagnostic := bootHealthUnit + " failed in this boot"
 		if run == bootHealthRunSkipped {
 			unitDiagnostic = bootHealthUnit + " did not run in this boot"
 		}
 		if activationFailed {
-			unitDiagnostic += ". Generation activation failed (" + generationActivateUnit + "), so the selected generation's extensions and configuration are not active. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why"
+			unitDiagnostic += ". " + r.activationGuidance()
+			activationReported = true
 		} else if failed := failedRequired(); len(failed) > 0 {
-			unitDiagnostic += ". Required units failed: " + strings.Join(failed, ", ") + ". Run 'systemctl --failed' on the node"
+			unitDiagnostic += ". Required units failed: " + strings.Join(failed, ", ") + ". Run 'systemctl --failed' on the node" + repair
 		} else {
-			unitDiagnostic += ". Inspect 'journalctl -b -u katl-boot-health' on the node"
+			unitDiagnostic += ". Inspect 'journalctl -b -u katl-boot-health' on the node" + repair
 		}
-		diagnostics = append(diagnostics, unitDiagnostic+". Fix the cause, for example with 'katlctl cluster apply', then run 'katlctl node reboot <node>'")
+		diagnostics = append(diagnostics, unitDiagnostic)
 	}
 	if volumesFailed || !waitReported && (run == bootHealthRunFailed || run == bootHealthRunSkipped) {
 		health.State, health.Guided = Failed, false
@@ -249,9 +254,26 @@ func (r Reader) Read(ctx context.Context) Status {
 			health.Guided = true
 		}
 	}
+	if activationFailed {
+		health.ActivationFailure, health.Guided = activationFailure, true
+		if !activationReported {
+			health.Diagnostic = appendSentence(health.Diagnostic, r.activationGuidance())
+		}
+	}
 	health = withRecoveryNetwork(health, r.Root)
 	health.Diagnostic = withLinkRecovery(health.Diagnostic, r.Root)
 	return health
+}
+
+// activationGuidance follows a failed generation activation with the commands
+// that work then. katlctl cannot change a node whose boot selection record is
+// unreadable.
+func (r Reader) activationGuidance() string {
+	logs := activationFailure + ". Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. "
+	if _, err := generation.ReadBootSelection(r.Root); err != nil {
+		return logs + "While the boot selection record is unreadable, 'katlctl node status <node>' and 'katlctl node logs <node>' work, but katlctl cannot change, reboot or wipe the node"
+	}
+	return logs + "To recover, find an earlier healthy generation with 'katlctl node generations list <node>', run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'"
 }
 
 // withRecoveryNetwork reports that this boot's network configuration came from
@@ -270,12 +292,15 @@ func withRecoveryNetwork(health Status, root string) Status {
 	if health.State == Healthy {
 		health.State = Unhealthy
 	}
-	if health.Diagnostic == "" {
-		health.Diagnostic = description
-	} else {
-		health.Diagnostic += ". " + description
-	}
+	health.Diagnostic = appendSentence(health.Diagnostic, description)
 	return health
+}
+
+func appendSentence(diagnostic, sentence string) string {
+	if diagnostic == "" {
+		return sentence
+	}
+	return diagnostic + ". " + sentence
 }
 
 // withLinkRecovery adds this boot's link reconfigurations, whatever their
@@ -291,8 +316,5 @@ func withLinkRecovery(diagnostic, root string) string {
 	if summary == "" {
 		return diagnostic
 	}
-	if diagnostic == "" {
-		return summary
-	}
-	return diagnostic + ". " + summary
+	return appendSentence(diagnostic, summary)
 }

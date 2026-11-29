@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -621,14 +622,16 @@ func writeRecoveryNetworkState(t *testing.T, root, state string) {
 }
 
 func TestNodeStatusNamesFailedActivation(t *testing.T) {
-	const activationText = "katl-boot-health.service did not run in this boot. Generation activation failed (katl-generation-activate.service), so the selected generation's extensions and configuration are not active. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. Fix the cause, for example with 'katlctl cluster apply', then run 'katlctl node reboot <node>'"
+	const activationGuidance = "Generation activation failed (katl-generation-activate.service), so the selected generation's extensions and configuration are not active. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. To recover, find an earlier healthy generation with 'katlctl node generations list <node>', run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'"
+	const activationText = "katl-boot-health.service did not run in this boot. " + activationGuidance
 	const generationRecovery = "The node is on its recovery network: the network configuration of generation generation-0, applied without the rest of the generation"
 	for _, tc := range []struct {
-		name, unit, recovery string
-		want                 []string
+		name, unit, recovery, state string
+		want                        []string
 	}{
 		{name: "skipped", unit: healthDependencyFailed + activationFailed, want: []string{activationText}},
-		{name: "failed", unit: healthFailed + activationFailed, want: []string{"Generation activation failed (katl-generation-activate.service)", "katlctl node logs <node> --unit katl-generation-activate", "katlctl node reboot <node>"}},
+		{name: "failed", unit: healthFailed + activationFailed, want: []string{"katl-boot-health.service failed in this boot. " + activationGuidance}},
+		{name: "boot health settling", unit: healthSettling + activationFailed, state: boothealth.Pending, want: []string{"boot health is running for this boot. " + activationGuidance}},
 		{
 			name: "recovery network", unit: healthDependencyFailed + activationFailed,
 			recovery: `{"source":"generation","generationID":"generation-0","files":["10-lan.network"]}`,
@@ -645,16 +648,19 @@ func TestNodeStatusNamesFailedActivation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if report.GetBootHealthState() != boothealth.Failed {
-				t.Fatalf("boot health = %q (%s), want %q", report.GetBootHealthState(), report.GetBootHealthDiagnostic(), boothealth.Failed)
+			if state := cmp.Or(tc.state, boothealth.Failed); report.GetBootHealthState() != state {
+				t.Fatalf("boot health = %q (%s), want %q", report.GetBootHealthState(), report.GetBootHealthDiagnostic(), state)
 			}
 			for _, want := range tc.want {
 				if !strings.Contains(report.GetBootHealthDiagnostic(), want) {
 					t.Fatalf("boot health diagnostic = %q, want it to contain %q", report.GetBootHealthDiagnostic(), want)
 				}
 			}
-			if strings.Contains(report.GetBootHealthDiagnostic(), "systemctl --failed") {
-				t.Fatalf("boot health diagnostic = %q, want activation guidance instead of the generic dependency hint", report.GetBootHealthDiagnostic())
+			// An enrolled node refuses cluster apply in this state.
+			for _, unwanted := range []string{"systemctl --failed", "katlctl cluster apply"} {
+				if strings.Contains(report.GetBootHealthDiagnostic(), unwanted) {
+					t.Fatalf("boot health diagnostic = %q, want no %q", report.GetBootHealthDiagnostic(), unwanted)
+				}
 			}
 		})
 	}
@@ -703,8 +709,76 @@ func TestNodeStatusAnswersAfterFailedActivation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetNodeStatus() error = %v", err)
 	}
+	diagnostic := report.GetBootHealthDiagnostic()
 	if report.GetBootHealthState() != boothealth.Failed || report.GetSelectedGenerationId() != "generation-0" ||
-		!strings.Contains(report.GetBootHealthDiagnostic(), "katl-generation-activate.service") {
-		t.Fatalf("boot health = %q for %q (%s), want failed activation of generation-0", report.GetBootHealthState(), report.GetSelectedGenerationId(), report.GetBootHealthDiagnostic())
+		!strings.Contains(diagnostic, "katl-generation-activate.service") {
+		t.Fatalf("boot health = %q for %q (%s), want failed activation of generation-0", report.GetBootHealthState(), report.GetSelectedGenerationId(), diagnostic)
+	}
+	// Without the boot selection record the node can only be inspected.
+	for _, want := range []string{"'katlctl node status <node>'", "'katlctl node logs <node> --unit katl-generation-activate'", "katlctl cannot change, reboot or wipe the node"} {
+		if !strings.Contains(diagnostic, want) {
+			t.Fatalf("boot health diagnostic = %q, want it to contain %q", diagnostic, want)
+		}
+	}
+	for _, unwanted := range []string{"cluster apply", "node generations", "katlctl node reboot", "katlctl node wipe"} {
+		if strings.Contains(diagnostic, unwanted) {
+			t.Fatalf("boot health diagnostic = %q names %q, which fails in this state", diagnostic, unwanted)
+		}
+	}
+}
+
+// Without the generation's configuration /etc/hostname holds the runtime image
+// default, which must not read as the node's enrolled Kubernetes name.
+func TestNodeStatusWithholdsNodeNameAfterFailedActivation(t *testing.T) {
+	for _, tc := range []struct {
+		name, unit    string
+		kubeletActive bool
+	}{
+		{name: "boot health skipped", unit: healthDependencyFailed + activationFailed},
+		{name: "boot health settling", unit: healthSettling + activationFailed},
+		{name: "kubelet still running", unit: healthSucceeded + activationFailed, kubeletActive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := knownGoodNode(t, tc.unit)
+			server.readManagementNetwork = readReadyManagementNetwork
+			for path, content := range map[string]string{
+				"etc/hostname":                "katl-runtime\n",
+				"etc/kubernetes/kubelet.conf": "kubelet",
+				"etc/kubernetes/admin.conf":   "admin",
+			} {
+				path = filepath.Join(server.Root, path)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			server.RunKubernetesStatus = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if slices.Contains(argv, "katl-runtime") {
+					t.Errorf("queried Kubernetes for the image default node name: %q", argv)
+				}
+				if !tc.kubeletActive {
+					return ToolResult{Err: errors.New("inactive"), ExitStatus: 3}
+				}
+				return ToolResult{Stdout: []byte("True")}
+			}
+
+			report, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			kubernetes := report.GetKubernetes()
+			if kubernetes.GetNodeName() != "" {
+				t.Fatalf("Kubernetes node name = %q, want none", kubernetes.GetNodeName())
+			}
+			// The node stays enrolled, so operations that require that still see it.
+			if kubernetes.GetState() == "not-configured" || kubernetes.GetState() == "ready" || kubernetes.GetRole() != "control-plane" || kubernetes.GetKubeletActive() != tc.kubeletActive {
+				t.Fatalf("Kubernetes status = %v, want an enrolled control plane that is not ready, kubelet active %v", kubernetes, tc.kubeletActive)
+			}
+			if !strings.Contains(kubernetes.GetFailureReason(), "katl-generation-activate.service") {
+				t.Fatalf("Kubernetes failure reason = %q, want the failed activation", kubernetes.GetFailureReason())
+			}
+		})
 	}
 }
