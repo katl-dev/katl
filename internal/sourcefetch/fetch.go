@@ -1,4 +1,5 @@
-// Package sourcefetch acquires build sources pinned by SHA-256.
+// Package sourcefetch downloads build sources, verifying those pinned by
+// SHA-256.
 package sourcefetch
 
 import (
@@ -21,48 +22,116 @@ import (
 
 // Fetch reuses a verified destination or atomically replaces it with bytes
 // matching the lowercase hex digest and within the caller's byte limit.
-// The caller sets the overall deadline on ctx and any per-attempt timeout
-// on client.
+//
+// The caller sets the overall deadline on ctx and any per-attempt timeout on
+// client. An attempt that receives no body bytes for retry.IdleLimit is
+// aborted and retried; a slower transfer that keeps receiving them is not.
 func Fetch(ctx context.Context, client *http.Client, url, destination, digest string, limit int64) error {
-	if limit <= 0 || limit == math.MaxInt64 {
-		return fmt.Errorf("invalid source size limit %d", limit)
+	if err := checkLimit(limit); err != nil {
+		return err
 	}
 	if cached(destination, digest, limit) {
 		return nil
 	}
+	return read(ctx, client, url, func(body io.Reader) error {
+		return publish(destination, func(file io.Writer) error {
+			return copyVerified(file, body, digest, limit)
+		})
+	})
+}
 
+// FetchUnpinned atomically replaces destination with the body at url, which
+// must stay within the caller's byte limit. It does not verify the bytes, so
+// the caller must establish their authenticity before using them. Retries and
+// time bounds behave as in Fetch.
+func FetchUnpinned(ctx context.Context, client *http.Client, url, destination string, limit int64) error {
+	if err := checkLimit(limit); err != nil {
+		return err
+	}
+	return read(ctx, client, url, func(body io.Reader) error {
+		return publish(destination, func(file io.Writer) error {
+			_, err := copyHashed(file, body, limit)
+			return err
+		})
+	})
+}
+
+// Digest returns the lowercase hex SHA-256 of the body at url, which must stay
+// within the caller's byte limit. It is how a source is first pinned, and
+// Fetch then verifies later downloads against the digest it returned. Retries
+// and time bounds behave as in Fetch.
+func Digest(ctx context.Context, client *http.Client, url string, limit int64) (string, error) {
+	if err := checkLimit(limit); err != nil {
+		return "", err
+	}
+	var digest string
+	err := read(ctx, client, url, func(body io.Reader) error {
+		var err error
+		digest, err = copyHashed(io.Discard, body, limit)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return digest, nil
+}
+
+func checkLimit(limit int64) error {
+	if limit <= 0 || limit == math.MaxInt64 {
+		return fmt.Errorf("invalid source size limit %d", limit)
+	}
+	return nil
+}
+
+// read gives consume the body at url, again from the start after each
+// transient failure.
+func read(ctx context.Context, client *http.Client, url string, consume func(io.Reader) error) error {
 	backoff := retry.NewBackoff(500*time.Millisecond, 2*time.Second)
 	if err := backoff.DoAttempts(ctx, 3, func(ctx context.Context) error {
-		return fetch(ctx, client, url, destination, digest, limit)
+		return retry.AbortIdle(ctx, retry.IdleLimit, func(ctx context.Context, progress func()) error {
+			response, err := get(ctx, client, url)
+			if err != nil {
+				return err
+			}
+			defer response.Body.Close()
+			return consume(progressReader{response.Body, progress})
+		}, interrupted)
 	}, transient); err != nil {
 		return fmt.Errorf("fetch source %s: %w", url, err)
 	}
 	return nil
 }
 
-// Digest returns the lowercase hex SHA-256 of the body at url, which must stay
-// within the caller's byte limit. It is how a source is first pinned, and
-// Fetch then verifies later downloads against the digest it returned. Retries
-// and the deadline behave as in Fetch.
-func Digest(ctx context.Context, client *http.Client, url string, limit int64) (string, error) {
-	if limit <= 0 || limit == math.MaxInt64 {
-		return "", fmt.Errorf("invalid source size limit %d", limit)
-	}
+type progressReader struct {
+	body     io.Reader
+	progress func()
+}
 
-	var digest string
-	backoff := retry.NewBackoff(500*time.Millisecond, 2*time.Second)
-	if err := backoff.DoAttempts(ctx, 3, func(ctx context.Context) error {
-		response, err := get(ctx, client, url)
-		if err != nil {
-			return err
-		}
-		defer response.Body.Close()
-		digest, err = copyHashed(io.Discard, response.Body, limit)
-		return err
-	}, transient); err != nil {
-		return "", fmt.Errorf("fetch source %s: %w", url, err)
+func (r progressReader) Read(p []byte) (int, error) {
+	n, err := r.body.Read(p)
+	if n > 0 {
+		r.progress()
 	}
-	return digest, nil
+	return n, err
+}
+
+// publish replaces destination with what write produces, only once write has
+// succeeded, so concurrent builds never see a partial or rejected source.
+func publish(destination string, write func(io.Writer) error) error {
+	file, err := os.CreateTemp(filepath.Dir(destination), ".source-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	writeErr := write(file)
+	closeErr := file.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(file.Name(), destination)
 }
 
 func cached(path, digest string, limit int64) bool {
@@ -85,13 +154,19 @@ type httpError struct {
 
 func (e httpError) Error() string { return e.status }
 
+// interrupted reports whether a failed attempt may have failed because its
+// context was canceled, rather than on the response or the local file.
+func interrupted(err error) bool {
+	return errors.Is(err, context.Canceled) || transient(err)
+}
+
 func transient(err error) bool {
 	var response httpError
 	if errors.As(err, &response) {
 		return response.code >= 500 && response.code < 600
 	}
 	var transport net.Error
-	return errors.Is(err, syscall.ECONNRESET) ||
+	return errors.Is(err, retry.ErrIdle) || errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		(errors.As(err, &transport) && transport.Timeout())
 }
@@ -110,30 +185,6 @@ func get(ctx context.Context, client *http.Client, url string) (*http.Response, 
 		return nil, httpError{code: response.StatusCode, status: response.Status}
 	}
 	return response, nil
-}
-
-func fetch(ctx context.Context, client *http.Client, url, destination, digest string, limit int64) error {
-	response, err := get(ctx, client, url)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-
-	file, err := os.CreateTemp(filepath.Dir(destination), ".source-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	verifyErr := copyVerified(file, response.Body, digest, limit)
-	closeErr := file.Close()
-	if verifyErr != nil {
-		return verifyErr
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	// Publish only verified bytes so concurrent builds never see a partial source.
-	return os.Rename(file.Name(), destination)
 }
 
 func copyVerified(dst io.Writer, src io.Reader, digest string, limit int64) error {
