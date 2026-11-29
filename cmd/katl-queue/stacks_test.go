@@ -55,7 +55,10 @@ func snapshotFile(t *testing.T, snap queueSnapshot) string {
 	return stackResponse(t, map[string]any{
 		"defaultBranchRef": map[string]any{"name": snap.Branch, "target": map[string]string{"oid": snap.BaseOid}},
 		"pullRequests":     map[string]any{"nodes": snap.PRs},
-		"mergeQueue":       map[string]any{"entries": map[string]any{"nodes": snap.Entries}},
+		"mergeQueue": map[string]any{
+			"configuration": map[string]int{"maximumEntriesToBuild": snap.BuildLimit},
+			"entries":       map[string]any{"nodes": snap.Entries},
+		},
 	})
 }
 

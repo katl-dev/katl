@@ -36,6 +36,11 @@ const (
 
 	actionRebase  actionKind = "rebase"
 	actionEnqueue actionKind = "enqueue"
+
+	// These record what a stack enqueue admits and what watch queues again.
+	// No autopilot pass decides them.
+	actionAdmit actionKind = "record-admission"
+	actionRetry actionKind = "record-retry"
 )
 
 var actionOrder = []actionKind{actionDequeue, actionDisable, actionExplain, actionRecord, actionReport, actionLabel, actionRebase, actionEnqueue}
@@ -60,8 +65,15 @@ type action struct {
 	Checks []string
 	// Files lists the conflicted paths a rebase is expected to hit.
 	Files []string
-	// RemovalID is the removal an explain or record action is about.
+	// RemovalID is the removal an explain, record, admission or retry action
+	// is about.
 	RemovalID string
+	// Base is what an admitted head adds its change to.
+	Base string
+	// Depth is how deep in its stack an admitted pull request is queued.
+	Depth int
+	// Stack is the native stack a retry queues again.
+	Stack int
 }
 
 // decision is what one autopilot pass would do.
@@ -277,6 +289,11 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 			return marked
 		}
 		return errors.Join(marked, fx.Dequeue(ctx, a.ID))
+	case actionAdmit:
+		admission := stackAdmission{head: a.Head, base: a.Base, removal: a.RemovalID, depth: a.Depth}
+		return fx.Comment(ctx, a.Number, admissionMarker(admission).String()+"\nkatl-queue is queueing `"+short(a.Head)+"` with its stack. katl-queue watch queues it again only while its change stays the same.")
+	case actionRetry:
+		return fx.Comment(ctx, a.Number, retryMarker(a.Stack, a.RemovalID).String()+fmt.Sprintf("\nkatl-queue watch is queueing stack #%d again after a removal. It does not do so a second time unless the stack is enqueued again.", a.Stack))
 	case actionDisable:
 		return fx.DisableAutoMerge(ctx, a.Number)
 	case actionLabel:

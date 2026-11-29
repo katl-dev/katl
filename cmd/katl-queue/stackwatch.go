@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/katl-dev/katl/internal/queuemarker"
 	"github.com/katl-dev/katl/internal/reviewrecord"
 )
 
@@ -22,34 +21,12 @@ type stackAdmission struct {
 	// removal identifies the latest removal before the admission, which says
 	// nothing about it. It is "-" without one.
 	removal string
+	// depth counts the open pull requests of the stack queued up to and
+	// including this one.
+	depth int
 }
 
-func admissionMarker(a stackAdmission) queuemarker.Marker {
-	return queuemarker.Marker{Kind: "stack-admitted", Value: a.head + ":" + a.base + ":" + a.removal}
-}
-
-// stackRetryMarker records that watch queued the stack again after a removal,
-// which it does once for each admission.
-func stackRetryMarker(stack int, removalID string) queuemarker.Marker {
-	return queuemarker.Marker{Kind: "stack-retry", Value: fmt.Sprintf("%d@%s", stack, removalID)}
-}
-
-// recordAdmissions notes on each pull request about to join the queue the
-// change it was admitted with.
-func (g *gh) recordAdmissions(ctx context.Context, prefix stackPrefix) error {
-	for _, pr := range prefix.joining {
-		admission := stackAdmission{head: pr.HeadRefOid, base: prefix.snap.baseTip(pr.Number), removal: "-"}
-		if removal := observe(pr).Removal; removal != nil {
-			admission.removal = removal.ID
-		}
-		if err := g.comment(ctx, pr.Number, admissionMarker(admission).String()); err != nil {
-			return fmt.Errorf("record the admission of #%d: %w", pr.Number, err)
-		}
-	}
-	return nil
-}
-
-// stackHistory is what katl-queue's comments say about a stacked pull request
+// stackHistory is what katl-queue's markers say about a stacked pull request
 // since it was last enqueued.
 type stackHistory struct {
 	// admitted is the newest admission, nil without one.
@@ -60,24 +37,19 @@ type stackHistory struct {
 	dequeued bool
 }
 
-// readStackHistory reads the markers in the viewer's comments, oldest first.
-func readStackHistory(comments []reviewrecord.Comment, viewer string) stackHistory {
-	comments = slices.SortedStableFunc(slices.Values(comments), func(a, b reviewrecord.Comment) int { return cmp.Compare(a.ID, b.ID) })
-
-	var history stackHistory
-	for _, m := range viewerMarkers(comments, viewer) {
-		switch m.Kind {
-		case "stack-admitted":
-			if parts := strings.SplitN(m.Value, ":", 3); len(parts) == 3 {
-				history = stackHistory{admitted: &stackAdmission{head: parts[0], base: parts[1], removal: parts[2]}}
-			}
-		case "stack-retry":
-			history.retried = true
-		case "dequeue":
-			history.dequeued = true
+// recordAdmissions notes on each pull request about to join the queue the
+// change it was admitted with.
+func (g *gh) recordAdmissions(ctx context.Context, prefix stackPrefix) error {
+	var actions []action
+	for _, pr := range prefix.joining {
+		depth := 1 + slices.IndexFunc(prefix.prs, func(other prResponse) bool { return other.Number == pr.Number })
+		a := action{Kind: actionAdmit, Number: pr.Number, Head: pr.HeadRefOid, Base: prefix.snap.baseTip(pr.Number), RemovalID: "-", Depth: depth}
+		if removal := observe(pr).Removal; removal != nil {
+			a.RemovalID = removal.ID
 		}
+		actions = append(actions, a)
 	}
-	return history
+	return apply(ctx, ghEffects{g: g}, actions, io.Discard)
 }
 
 // stackMemberState is what recovery knows about one member of a stack.
@@ -126,7 +98,9 @@ type recoveryStep struct {
 // decideStackRecovery decides what to do about the part of a stack, bottom
 // first, that watch follows. Only an ejection that the merge of a pull request
 // below explains is answered by queueing again, and only once for each enqueue.
-func decideStackRecovery(members []stackMemberState) recoveryStep {
+// A merge conflict deeper in the stack than the queue's build limit is taken
+// for that limit and left to a new enqueue.
+func decideStackRecovery(members []stackMemberState, buildLimit int) recoveryStep {
 	escalate := func(number int, reason string) recoveryStep {
 		return recoveryStep{kind: recoveryEscalate, pr: number, reason: reason}
 	}
@@ -144,6 +118,9 @@ func decideStackRecovery(members []stackMemberState) recoveryStep {
 		case reason == removalManual && m.history.dequeued:
 		case reason != removalMergeConflict && reason != removalStackInvalidated:
 			return escalate(m.number, fmt.Sprintf("#%d was removed from the queue: %s", m.number, cmp.Or(reason, "no reason given")))
+		// GitHub reports a stack member past the build limit as a conflict.
+		case reason == removalMergeConflict && buildLimit > 0 && m.history.admitted != nil && !m.history.retried && m.history.admitted.depth > buildLimit:
+			return escalate(m.number, fmt.Sprintf("#%d was removed from the queue as merge_conflict %d deep in the stack, and the queue builds %d entries at once, so the likely cause is that limit rather than a conflict; queue it after those below it have merged", m.number, m.history.admitted.depth, buildLimit))
 		case ejected < 0:
 			ejected = i
 		}
@@ -288,13 +265,16 @@ func (w *stackWatch) read(ctx context.Context, s *followedStack) (stackReading, 
 				return stackReading{}, fmt.Errorf("#%d changed while reading the queue", member.Number)
 			}
 			pr := snap.PRs[i]
-			comments, err := w.g.comments(ctx, pr.Number)
+			marks, err := w.g.markers(ctx, pr.Number)
 			if err != nil {
 				return stackReading{}, err
 			}
-			state.queued = pr.MergeQueueEntry != nil
-			state.removal = observe(pr).Removal
-			state.history = readStackHistory(comments, w.g.viewer)
+			observed := observe(pr)
+			marked := openPR{Removal: observed.Removal}
+			marked.settle(marks)
+			state.queued = observed.InQueue
+			state.removal = observed.Removal
+			state.history = marked.History
 			reading.open = append(reading.open, pr)
 		case member.MergedAt != nil:
 			state.merged = true
@@ -343,7 +323,7 @@ func (w *stackWatch) step(ctx context.Context, prs map[int]prResponse) map[int]b
 			continue
 		}
 
-		next := decideStackRecovery(reading.states)
+		next := decideStackRecovery(reading.states, reading.snap.BuildLimit)
 		if next.kind == recoveryRun {
 			next = w.recover(ctx, s, reading, next)
 		}
@@ -447,12 +427,11 @@ func (w *stackWatch) requeue(ctx context.Context, s *followedStack, reading stac
 				return changedSinceEnqueued(pr.Number)
 			}
 		}
+		var actions []action
 		for _, pr := range prefix.joining {
-			if err := w.g.comment(ctx, pr.Number, stackRetryMarker(prefix.stack, removal).String()); err != nil {
-				return fmt.Errorf("record the retry of #%d: %w", pr.Number, err)
-			}
+			actions = append(actions, action{Kind: actionRetry, Number: pr.Number, Stack: prefix.stack, RemovalID: removal})
 		}
-		return nil
+		return apply(ctx, ghEffects{g: w.g}, actions, io.Discard)
 	}
 	return enqueueStack(ctx, w.g, s.top(), "", false, record, w.out)
 }

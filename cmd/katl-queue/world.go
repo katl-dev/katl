@@ -59,6 +59,9 @@ type openPR struct {
 	// ReviewOwed is set when the changed paths require a review that has not
 	// been recorded.
 	ReviewOwed bool
+	// History is what the markers say about it since a stack enqueue last
+	// admitted it.
+	History stackHistory
 }
 
 // queueEntryState is a merge-queue entry and its queue-assigned state.
@@ -138,6 +141,18 @@ func removalMarker(removalID, head string) queuemarker.Marker {
 	return queuemarker.Marker{Kind: "removal", Value: removalID + "@" + head}
 }
 
+// admissionMarker records, before a stack enqueue queues a pull request, the
+// change it adds to its base.
+func admissionMarker(a stackAdmission) queuemarker.Marker {
+	return queuemarker.Marker{Kind: "stack-admitted", Value: fmt.Sprintf("%s:%s:%s:%d", a.head, a.base, a.removal, a.depth)}
+}
+
+// retryMarker records, before watch queues a stack again, the removal it
+// answers. watch does so once for each admission.
+func retryMarker(stack int, removalID string) queuemarker.Marker {
+	return queuemarker.Marker{Kind: "stack-retry", Value: fmt.Sprintf("%d@%s", stack, removalID)}
+}
+
 // dequeueMarker records, before katl-queue dequeues a pull request, the head
 // it had.
 func dequeueMarker(head string) queuemarker.Marker {
@@ -162,7 +177,18 @@ func (pr *openPR) settle(marks []queuemarker.Marker) {
 			if id, head, ok := strings.Cut(m.Value, "@"); ok && pr.Removal != nil && id == pr.Removal.ID {
 				pr.RemovalHead = head
 			}
+		// The markers are oldest first, so an admission starts the history
+		// anew.
+		case "stack-admitted":
+			if parts := strings.Split(m.Value, ":"); len(parts) == 4 {
+				if depth, err := strconv.Atoi(parts[3]); err == nil {
+					pr.History = stackHistory{admitted: &stackAdmission{head: parts[0], base: parts[1], removal: parts[2], depth: depth}}
+				}
+			}
+		case "stack-retry":
+			pr.History.retried = true
 		case "dequeue":
+			pr.History.dequeued = true
 			if m.Value == pr.Head {
 				pr.DequeueMarked = true
 			}
@@ -185,11 +211,11 @@ func (pr *openPR) settle(marks []queuemarker.Marker) {
 }
 
 // readReview records what the review records in the comments say about the
-// current head. Without patchID a record counts only for the head it names: a
-// push makes it stale, and the pull request owes a review again. A stacked pull
-// request gives patchID and the tip of its base branch, which can be rewound
-// under an unchanged head, so its records are matched as stack admission
-// matches them.
+// current head, given the tip of the pull request's base branch. Records are
+// matched as stack admission matches them: by the change the head makes to that
+// base, which a rebase can keep and a rewound or retargeted base can alter
+// under an unchanged head. Without patchID a record counts only for the head it
+// names.
 func (pr *openPR) readReview(comments []reviewrecord.Comment, base string, patchID reviewrecord.PatchIdentity) error {
 	rec, match, err := reviewrecord.Select(comments, pr.Head, base, patchID)
 	if err != nil {
@@ -293,18 +319,13 @@ func (g *gh) world(ctx context.Context, milestone string) (world, error) {
 		}
 		pr.ChecksFailed = len(checks[pr.Number].Required) > 0
 		pr.OptionalFailed = checks[pr.Number].Optional
-		var base string
-		var patchID reviewrecord.PatchIdentity
-		if pr.BaseRef != w.Branch {
-			if objects == nil {
-				if objects, err = newRemoteObjects(); err != nil {
-					return w, err
-				}
-				defer objects.Close()
+		if objects == nil {
+			if objects, err = newRemoteObjects(); err != nil {
+				return w, err
 			}
-			base, patchID = snap.baseTip(pr.Number), g.patchIdentity(ctx, objects)
+			defer objects.Close()
 		}
-		if err := g.readComments(ctx, pr, base, patchID); err != nil {
+		if err := g.readComments(ctx, pr, snap.baseTip(pr.Number), g.patchIdentity(ctx, objects)); err != nil {
 			return w, err
 		}
 	}
