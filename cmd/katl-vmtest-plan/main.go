@@ -22,34 +22,40 @@ type group struct {
 	Seconds int    `json:"-"`
 }
 
-type lane struct{ Name, Package string }
-
-// lanes are the parallel VM jobs per kernel flavour. laneBudget bounds the
-// summed Seconds of a lane's groups so no lane becomes the serial tail of a
-// merge group.
-var lanes = []lane{
-	{"readdress", "./internal/vmtest/scenarios"},
-	{"two-node", "./internal/vmtest/scenarios"},
-	{"cluster", "./internal/vmtest/scenarios"},
-	{"config", "./internal/vmtest"},
-	{"lifecycle", "./internal/vmtest"},
+// lane is one VM job. Budget bounds the summed Seconds of its groups so no
+// lane becomes the serial tail of a merge group.
+type lane struct {
+	Name, Package string
+	Budget        int
 }
 
 const laneBudget = 900
 
+// lanes are the parallel VM jobs per kernel flavour. The two-node group is one
+// test that is longer than laneBudget, so its lane has a larger budget until
+// #1089 moves the power-cut journey out of that test.
+var lanes = []lane{
+	{"readdress", "./internal/vmtest/scenarios", laneBudget},
+	{"two-node", "./internal/vmtest/scenarios", 1100},
+	{"cluster", "./internal/vmtest/scenarios", laneBudget},
+	{"config", "./internal/vmtest", laneBudget},
+	{"lifecycle", "./internal/vmtest", laneBudget},
+}
+
 var groups = []group{
-	{"two-node", "./internal/vmtest/scenarios", "TestInstalledRuntimeTwoNodeOperationBackedBootstrapSmoke", "two-node", 850},
+	{"two-node", "./internal/vmtest/scenarios", "TestInstalledRuntimeTwoNodeOperationBackedBootstrapSmoke", "two-node", 915},
 	{"worker-join", "./internal/vmtest/scenarios", "TestExternalWorkerJoin", "cluster", 215},
-	{"readdress", "./internal/vmtest/scenarios", "TestWorkerReaddress", "readdress", 710},
+	{"readdress", "./internal/vmtest/scenarios", "TestWorkerReaddress", "readdress", 595},
 	{"three-node-install", "./internal/vmtest/scenarios", "TestThreeNodeGeneration0InstallSmoke", "cluster", 270},
-	{"install", "./internal/vmtest", "TestFirstInstallTargetDiskBootSmoke|TestFirstInstallTargetDiskLocalHandoffSmoke|TestFirstInstallLinkWait", "lifecycle", 325},
-	{"config", "./internal/vmtest", "TestInstalledRuntimeRequiredLinkHealth|TestInstalledRuntimeConfigApplyModesSmoke|TestInstalledRuntimeServiceSecuritySmoke|TestInstalledRuntimeCarrierRecovery|TestInstalledRuntimeLinkRecovery|TestInstalledRuntimeActivationFailureKeepsManagement", "config", 900},
-	{"update", "./internal/vmtest", "TestInstalledRuntimeSysupdateRootUKITransfer", "lifecycle", 330},
-	{"management", "./internal/vmtest", "TestInstalledRuntimeManagementRotationSmoke|TestManagementIdentityRecovery", "lifecycle", 140},
-	{"enable-mtls", "./internal/vmtest/scenarios", "TestManagementEnableMTLS", "cluster", 190},
-	{"storage", "./internal/vmtest/scenarios", "TestInstallerISOFirstInstallStorageAuthority", "two-node", 32},
-	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "cluster", 150},
-	{"boot", "./internal/vmtest/scenarios", "TestInstallerISOBootSmoke|TestInstallerPXEBootSmoke|TestInstallerESPSameDiskInstall|TestInstallerReinstallBesideOldKatlDisk", "readdress", 180},
+	{"install", "./internal/vmtest", "TestFirstInstallTargetDiskBootSmoke|TestFirstInstallTargetDiskLocalHandoffSmoke|TestFirstInstallLinkWait", "lifecycle", 175},
+	{"config", "./internal/vmtest", "TestInstalledRuntimeRequiredLinkHealth|TestInstalledRuntimeConfigApplyModesSmoke|TestInstalledRuntimeServiceSecuritySmoke|TestInstalledRuntimeCarrierRecovery|TestInstalledRuntimeLinkRecovery|TestInstalledRuntimeActivationFailureKeepsManagement", "config", 885},
+	{"update", "./internal/vmtest", "TestInstalledRuntimeSysupdateRootUKITransfer", "lifecycle", 325},
+	{"management", "./internal/vmtest", "TestInstalledRuntimeManagementRotationSmoke|TestManagementIdentityRecovery", "lifecycle", 160},
+	{"enable-mtls", "./internal/vmtest/scenarios", "TestManagementEnableMTLS", "cluster", 170},
+	{"storage", "./internal/vmtest/scenarios", "TestInstallerISOFirstInstallStorageAuthority", "readdress", 35},
+	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "cluster", 155},
+	{"boot", "./internal/vmtest/scenarios", "TestInstallerISOBootSmoke|TestInstallerPXEBootSmoke", "cluster", 45},
+	{"reinstall", "./internal/vmtest/scenarios", "TestInstallerESPSameDiskInstall|TestInstallerReinstallBesideOldKatlDisk", "readdress", 155},
 }
 
 func main() {

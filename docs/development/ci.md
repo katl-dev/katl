@@ -58,17 +58,21 @@ releases tagged on sibling branches.
 
 GitHub-hosted Ubuntu runners execute the existing libvirt suite with KVM. Each
 selected kernel flavour builds immutable test inputs once and runs five lanes in
-parallel, balanced by measured test duration so that none exceeds about 15
-minutes of tests (`laneBudget` in `cmd/katl-vmtest-plan`):
+parallel, balanced by measured test duration. `cmd/katl-vmtest-plan` budgets the
+planned duration of each lane's tests at 15 minutes. The two-node lane is allowed
+about 18, because its single test does not fit in 15 while it includes the
+power-cut journey ([#1089](https://github.com/katl-dev/katl/issues/1089)).
 
-- **Readdress:** worker re-addressing.
-- **Two-node:** two-node bootstrap, ISO/PXE boot, storage authority, and
-  installer disk layouts.
-- **Cluster:** three-node installation, external worker join, volume
-  binding, and moving a trusted-network node to mTLS management.
-- **Config:** configuration apply modes and service security.
-- **Lifecycle:** installation and local handoff, management rotation, and
-  update/rollback.
+- **Readdress:** worker re-addressing, storage authority, and reinstallation on
+  disks with an existing ESP or Katl installation.
+- **Two-node:** two-node bootstrap, including power cuts during configuration
+  apply and reboot.
+- **Cluster:** three-node installation, external worker join, volume binding,
+  moving a trusted-network node to mTLS management, and ISO/PXE boot.
+- **Config:** configuration apply modes, link health and recovery, activation
+  failure, and service security.
+- **Lifecycle:** installation and local handoff, management rotation and
+  identity recovery, and update/rollback.
 
 VM suites run in the merge queue, on a pull request into a `release/[0-9]*` series
 branch, and on any other pull request only while it carries the `vmtest` label.
