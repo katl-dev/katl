@@ -403,9 +403,15 @@ func writeActivationGeneration(t *testing.T, root, id, previous, bootState, heal
 	if err := generation.WriteGeneration(root, spec, status); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{spec.Boot.UKIPath, filepath.Join("/efi", spec.Boot.LoaderEntryPath)} {
-		writeCommandFile(t, filepath.Join(root, strings.TrimPrefix(path, "/")), id)
+	entry, err := generation.RenderEntry(generation.LoaderRequest{
+		Record:    generation.RecordFromSplit(spec, status),
+		MachineID: "0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
+	writeCommandFile(t, filepath.Join(root, strings.TrimPrefix(spec.Boot.UKIPath, "/")), id)
+	writeCommandFile(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath), entry.Content)
 }
 
 func activationRuntimeImage() []byte {
