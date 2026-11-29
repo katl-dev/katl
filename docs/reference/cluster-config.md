@@ -921,6 +921,27 @@ item replaces the complete default item for that repository. To remove an
 inherited item, repeat its selector with `state: absent`; Katl does not download
 the artifact for removal.
 
+### Provenance policy
+
+Set `spec.systemExtensionPolicy` once for the cluster. `provenance` defaults to
+`report`. A `sources` entry binds a full OCI repository or a repository
+subtree to a GitHub `OWNER/REPO`. A subtree pattern must include a repository
+path before the final `/*`. Katl rejects registry-wide patterns such as
+`registry.example.com/*`.
+
+```yaml
+spec:
+  systemExtensionPolicy:
+    provenance: report
+    sources:
+      - repository: registry.example/katl/extensions/*
+        github: example/extensions
+```
+
+Run `katlctl config validate ./cluster.yaml` to check the policy. Katl accepts
+`report` and `required` and records the policy with the node configuration.
+Enforcement of `required` is tracked separately. [Required provenance](https://github.com/katl-dev/katl/issues/1164)
+
 ### Route the API VIP with BIRD
 
 This operator-owned extension advertises the

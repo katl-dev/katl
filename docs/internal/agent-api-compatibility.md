@@ -74,6 +74,18 @@ code owns its configuration and extension semantics. Clients use
 `host-upgrade-v2` for a combined upgrade only when talking to an older agent
 that does not advertise the handoff operation.
 
+## Extension admission transition
+
+Agents that advertise `extension-admission/v1` accept `systemExtensionPolicy`
+and `systemExtensionAdmissions` in rendered node configuration and treat an
+absent policy in a full request as the default `report` policy. `katlctl`
+renders both fields, including an explicit default policy and an empty
+admission list, only for such agents. For an older agent it omits them when
+they carry no information and otherwise stops before changing the node,
+naming the node to upgrade first. An upgrade checks the kinds the source
+node advertises, so an upgrade from an older release that also sets a
+non-default policy is done as an upgrade followed by an apply.
+
 ## Management trust transition
 
 `BeginManagementTransition` and `ConfirmManagementTransition` are RPC methods

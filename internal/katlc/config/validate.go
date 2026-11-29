@@ -124,9 +124,8 @@ func validateDocument(root *yaml.Node, options Options, result *Result) {
 			validateOverlayMap(pair.value, pair.path, options, result)
 		case "kubeadmConfigs":
 			validateInlineKubeadmConfigs(pair.value, pair.path, result)
-		case "systemExtensionPayloads", "systemExtensionSelections":
-			// The compiler embeds verified payload bytes here. KnownFields
-			// decoding and the typed bundle validator enforce its structure.
+		case "systemExtensionPayloads", "systemExtensionSelections", "systemExtensionAdmissions", "systemExtensionPolicy":
+			// The typed request decoder and extension validators own these fields.
 		default:
 			result.add(unsupportedCode(pair.key), pair.path, "configuration domain is not supported")
 		}

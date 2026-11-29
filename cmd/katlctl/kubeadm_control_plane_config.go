@@ -610,6 +610,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	desiredVersion := strconv.FormatInt(now.UnixNano(), 10)
 	type preparedInput struct {
 		node              inventory.Node
+		render            configapply.RenderNodeRequest
 		configYAML        []byte
 		machineID         string
 		currentGeneration string
@@ -651,11 +652,15 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 		}
 		render.DesiredVersion = desiredVersion
 		render.ApplyMode = opts.mode
-		configYAML, err := configapply.RenderNodeConfigurationChange(render)
-		if err != nil {
+		// Check that every node's configuration renders before contacting any
+		// node; each node's request is rendered for its agent once its status
+		// says which operation kinds it advertises.
+		check := render
+		check.ExtensionAdmission = true
+		if _, err := configapply.RenderNodeConfigurationChange(check); err != nil {
 			return activatedClusterConfig{}, fmt.Errorf("render cluster config for %s: %w", node.Name, err)
 		}
-		prepared = append(prepared, preparedInput{node: node, configYAML: configYAML, components: nodeComponents})
+		prepared = append(prepared, preparedInput{node: node, render: render, components: nodeComponents})
 	}
 	result := make(map[string]string, len(nodes))
 	for i := range prepared {
@@ -695,6 +700,12 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 				_ = conn.Close()
 				return activatedClusterConfig{}, fmt.Errorf("node %s has an unfinished join; run 'katlctl node join %s --config %s' before applying configuration", node.Name, node.Name, opts.configPath)
 			}
+		}
+		input.render.ExtensionAdmission = configapply.AdvertisesExtensionAdmission(status.GetSupportedOperationKinds())
+		input.configYAML, err = configapply.RenderNodeConfigurationChange(input.render)
+		if err != nil {
+			_ = conn.Close()
+			return activatedClusterConfig{}, fmt.Errorf("render cluster config for %s: %w", node.Name, err)
 		}
 		validation, err := conn.Client.ValidateConfig(ctx, &agentapi.ValidateConfigRequest{
 			ApiVersion: operation.APIVersion, Kind: "ValidateConfigRequest", ClientRequestId: opts.rolloutID + "-stage-" + node.Name,

@@ -71,6 +71,7 @@ func TestInvalidPolicy(t *testing.T) {
 		{"bad GitHub source", Policy{Sources: []Source{{"ghcr.io/acme/driver", "acme"}}}, "sources[0].github"},
 		{"empty repository", Policy{Sources: []Source{{"/*", "acme/driver"}}}, "sources[0].repository"},
 		{"tagged repository", Policy{Sources: []Source{{"ghcr.io/acme/driver:latest", "acme/driver"}}}, "sources[0].repository"},
+		{"registry-wide wildcard", Policy{Sources: []Source{{"registry.example.com/*", "acme/driver"}}}, "name a repository subtree instead, such as registry.example.com/team/*"},
 		{"unterminated wildcard", Policy{Sources: []Source{{"ghcr.io/acme/*/driver", "acme/driver"}}}, "sources[0].repository"},
 		{"noncanonical repository", Policy{Sources: []Source{{"acme/driver", "acme/driver"}}}, "sources[0].repository"},
 		{"trailing whitespace", Policy{Sources: []Source{{"ghcr.io/acme/driver ", "acme/driver"}}}, "sources[0].repository"},
@@ -112,6 +113,15 @@ func TestSourceBinding(t *testing.T) {
 				t.Fatalf("BindSource = %q, hint %+v, want %q, hint %+v", got.Class, got.Hint, tt.class, tt.hint)
 			}
 		})
+	}
+}
+
+func TestRegistryWideSourceBinding(t *testing.T) {
+	policy := Policy{Sources: []Source{{Repository: "ghcr.io/*", GitHub: "registry/recipes"}}}
+	got := policy.AllowedSources("ghcr.io/example/extension")
+	want := []string{"https://github.com/example/extension"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("AllowedSources() = %v, want %v", got, want)
 	}
 }
 

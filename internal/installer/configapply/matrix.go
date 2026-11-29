@@ -34,6 +34,7 @@ const (
 	DomainControlPlaneEndpointVIP       = "control-plane-endpoint-vip"
 	DomainHostConfiguration             = "host-configuration"
 	DomainSystemExtensions              = "system-extensions"
+	DomainSystemExtensionAdmission      = "system-extension-admission"
 	DomainKernelCommandLine             = "kernel-command-line"
 	DomainAPIProxy                      = "api-proxy"
 )
@@ -319,6 +320,7 @@ var domainPolicies = map[string]domainPolicy{
 		Classification:  ClassificationStagedOnly,
 		NextBootAllowed: true,
 	},
+	DomainSystemExtensionAdmission: {Classification: ClassificationOnlineApplicable, NextBootAllowed: true},
 	DomainKernelCommandLine: {
 		Classification:  ClassificationStagedOnly,
 		NextBootAllowed: true,

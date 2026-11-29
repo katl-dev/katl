@@ -17,6 +17,8 @@ import (
 
 	"github.com/katl-dev/katl/internal/apiproxy"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
 	"github.com/katl-dev/katl/internal/installer/confext"
@@ -24,6 +26,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelcmdline"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 )
@@ -58,6 +61,8 @@ type TrustedBundleRequest struct {
 	KubeletRegistered               bool
 	EndpointAdvertiserSysext        *generation.ExtensionRef
 	SystemExtensionPayloads         []SystemExtensionPayload
+	SystemExtensionAdmissions       []extensionprovenance.Record
+	SystemExtensionPolicy           *extensionprovenance.Policy
 	Executor                        *Executor
 	VolumeBindings                  []generation.VolumeBinding
 	VolumeBindingsSet               bool
@@ -351,7 +356,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 	if err != nil {
 		return TrustedBundleResult{}, err
 	}
-	if err := generation.WriteGeneration(request.Root, spec, generationStatus); err != nil {
+	if err := generation.WriteGeneration(request.Root, spec, generationStatus, request.SystemExtensionAdmissions...); err != nil {
 		return TrustedBundleResult{}, err
 	}
 	statusPath, err := generation.ConfigApplyStatusPath(request.Root, plan.GenerationRecord.GenerationID)
@@ -593,6 +598,18 @@ func DesiredManifest(request TrustedBundleRequest) (manifest.Manifest, error) {
 	return merged, nil
 }
 
+// declaresSystemExtensions reports whether any overlay states the node's
+// system extension set, as a full configuration request does and a
+// kubeadm-only request does not.
+func declaresSystemExtensions(overlays ...NodeOverlay) bool {
+	for _, overlay := range overlays {
+		if overlay.SystemExtensions != nil {
+			return true
+		}
+	}
+	return false
+}
+
 func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Change, []confext.NativeEtcFile, error) {
 	merged := request.CurrentManifest
 	currentHostConfiguration := effectiveHostConfiguration(request.CurrentManifest.Node)
@@ -628,6 +645,43 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		}
 		applyOverlay(&merged, nodeOverlay, request.KubernetesInitialized, &domains, &unsafeFiles)
 		applyKubernetesMetadata(&merged, nodeOverlay, request.KubeletRegistered, &domains)
+	}
+	policy := request.SystemExtensionPolicy
+	if policy == nil && declaresSystemExtensions(request.ClusterDefaults, roleOverlay, nodeOverlay) {
+		// A request that declares the extension set but no policy means the
+		// default policy, so dropping a policy from the configuration reverts
+		// it. This agent advertises OperationKindExtensionAdmission, and
+		// katlctl always sends such an agent a policy. Only katlctl builds
+		// that predate the kind omit it, and those builds send no admission
+		// records either, so nothing in their request depends on the
+		// installed policy.
+		policy = &extensionprovenance.Policy{Provenance: extensionprovenance.Report}
+	}
+	if policy != nil {
+		currentDigest, err := merged.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
+		if err != nil {
+			return manifest.Manifest{}, nil, nil, fmt.Errorf("installed systemExtensionPolicy: %w", err)
+		}
+		desiredDigest, err := policy.Digest(extensionrelease.ValidateRepository)
+		if err != nil {
+			return manifest.Manifest{}, nil, nil, fmt.Errorf("systemExtensionPolicy: %w", err)
+		}
+		if desiredDigest != currentDigest {
+			merged.Node.SystemExtensionPolicy = *policy
+			domains.add(DomainSystemExtensionAdmission)
+		}
+	}
+	if err := systemextensionbundle.ValidateAdmissions(merged.Node, request.SystemExtensionAdmissions); err != nil {
+		return manifest.Manifest{}, nil, nil, err
+	}
+	if len(request.SystemExtensionAdmissions) != 0 {
+		current, err := generation.ReadExtensionAdmissions(request.Root, request.CurrentRecord.GenerationID)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return manifest.Manifest{}, nil, nil, fmt.Errorf("read current extension admissions: %w", err)
+		}
+		if !reflect.DeepEqual(current, extensionprovenance.NewRecords(request.SystemExtensionAdmissions)) {
+			domains.add(DomainSystemExtensionAdmission)
+		}
 	}
 	// The recorded bootstrap address stays fixed when the workstation's
 	// management address changes.
@@ -1396,44 +1450,48 @@ func cleanDesiredVersion(value string) (string, error) {
 
 func requestDigest(request TrustedBundleRequest) string {
 	type digestInput struct {
-		SourceID                string
-		DesiredVersion          string
-		NodeName                string
-		ApplyMode               string
-		GenerationID            string
-		CurrentManifest         manifest.Manifest
-		ClusterDefaults         NodeOverlay
-		SystemRoleOverrides     map[string]NodeOverlay
-		NodeOverrides           map[string]NodeOverlay
-		KubeadmConfigs          map[string]kubeadmconfig.Plan
-		KubernetesVersion       string
-		KubernetesActivation    string
-		RuntimeVersion          string
-		RuntimeActivation       string
-		KubernetesInitialized   bool
-		KubeletRegistered       bool
-		EndpointAdvertiser      *generation.ExtensionRef
-		SystemExtensionPayloads []SystemExtensionPayload
+		SourceID                  string
+		DesiredVersion            string
+		NodeName                  string
+		ApplyMode                 string
+		GenerationID              string
+		CurrentManifest           manifest.Manifest
+		ClusterDefaults           NodeOverlay
+		SystemRoleOverrides       map[string]NodeOverlay
+		NodeOverrides             map[string]NodeOverlay
+		KubeadmConfigs            map[string]kubeadmconfig.Plan
+		KubernetesVersion         string
+		KubernetesActivation      string
+		RuntimeVersion            string
+		RuntimeActivation         string
+		KubernetesInitialized     bool
+		KubeletRegistered         bool
+		EndpointAdvertiser        *generation.ExtensionRef
+		SystemExtensionPayloads   []SystemExtensionPayload
+		SystemExtensionAdmissions []extensionprovenance.Record `json:",omitempty"`
+		SystemExtensionPolicy     *extensionprovenance.Policy  `json:",omitempty"`
 	}
 	data, _ := json.Marshal(digestInput{
-		SourceID:                request.SourceID,
-		DesiredVersion:          request.DesiredVersion,
-		NodeName:                request.NodeName,
-		ApplyMode:               request.ApplyMode,
-		GenerationID:            request.GenerationID,
-		CurrentManifest:         request.CurrentManifest,
-		ClusterDefaults:         request.ClusterDefaults,
-		SystemRoleOverrides:     request.SystemRoleOverrides,
-		NodeOverrides:           request.NodeOverrides,
-		KubeadmConfigs:          request.KubeadmConfigs,
-		KubernetesVersion:       request.KubernetesVersion,
-		KubernetesActivation:    request.KubernetesActivationPath,
-		RuntimeVersion:          request.RuntimeKubernetesVersion,
-		RuntimeActivation:       request.RuntimeKubernetesActivationPath,
-		KubernetesInitialized:   request.KubernetesInitialized,
-		KubeletRegistered:       request.KubeletRegistered,
-		EndpointAdvertiser:      request.EndpointAdvertiserSysext,
-		SystemExtensionPayloads: request.SystemExtensionPayloads,
+		SourceID:                  request.SourceID,
+		DesiredVersion:            request.DesiredVersion,
+		NodeName:                  request.NodeName,
+		ApplyMode:                 request.ApplyMode,
+		GenerationID:              request.GenerationID,
+		CurrentManifest:           request.CurrentManifest,
+		ClusterDefaults:           request.ClusterDefaults,
+		SystemRoleOverrides:       request.SystemRoleOverrides,
+		NodeOverrides:             request.NodeOverrides,
+		KubeadmConfigs:            request.KubeadmConfigs,
+		KubernetesVersion:         request.KubernetesVersion,
+		KubernetesActivation:      request.KubernetesActivationPath,
+		RuntimeVersion:            request.RuntimeKubernetesVersion,
+		RuntimeActivation:         request.RuntimeKubernetesActivationPath,
+		KubernetesInitialized:     request.KubernetesInitialized,
+		KubeletRegistered:         request.KubeletRegistered,
+		EndpointAdvertiser:        request.EndpointAdvertiserSysext,
+		SystemExtensionPayloads:   request.SystemExtensionPayloads,
+		SystemExtensionAdmissions: extensionprovenance.NewRecords(request.SystemExtensionAdmissions).Records,
+		SystemExtensionPolicy:     request.SystemExtensionPolicy,
 	})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])

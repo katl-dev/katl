@@ -207,6 +207,7 @@ func bundleRunnerContext(bundlePath, manifestPath, stateDir, inputMode, inputSou
 		KubeadmConfigs:                     selected.KubeadmConfigs,
 		NativeEtcFiles:                     slices.Clone(selected.NodeMaterial.NativeEtcFiles),
 		SystemExtensionPayloads:            installSystemExtensionPayloads(selected.SystemExtensionPayloads),
+		SystemExtensionAdmissions:          selected.Node.SystemExtensionAdmissions,
 		InputMode:                          inputMode,
 		InputSource:                        inputSource,
 		BundleDigest:                       selected.BundleDigest,

@@ -1121,6 +1121,17 @@ func TestSubmitOperationRecordsHostUpgrade(t *testing.T) {
 	}
 }
 
+func TestNodeStatusAdvertisesExtensionAdmission(t *testing.T) {
+	server := newTestServer(t)
+	nodeStatus, err := server.GetNodeStatus(context.Background(), &agentapi.GetNodeStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(nodeStatus.GetSupportedOperationKinds(), "extension-admission/v1") {
+		t.Fatalf("supported operation kinds = %v, want extension-admission/v1", nodeStatus.GetSupportedOperationKinds())
+	}
+}
+
 func TestHostUpgradeOperationKindOwnsNewFields(t *testing.T) {
 	server := newTestServer(t)
 	writeKnownGoodHostUpgradeSource(t, server)

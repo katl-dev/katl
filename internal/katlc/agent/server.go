@@ -31,6 +31,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/bootstrapplan"
+	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/operation"
@@ -76,6 +77,7 @@ var bootstrapOperationKinds = []string{
 	operationKindHostUpgradeV2,
 	operationKindHostUpgradeHandoff,
 	OperationKindEtcdMemberRemove,
+	configapply.OperationKindExtensionAdmission,
 }
 
 type Dispatcher interface {

@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/clusterplan"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/managementidentity"
 )
 
@@ -175,6 +176,9 @@ func ReadSelectedNode(reader io.Reader, options ReadOptions) (SelectedNodeMateri
 	systemExtensionPayloads, err := selectedSystemExtensionPayloads(archive, node, installManifest.Node.SystemExtensions)
 	if err != nil {
 		return SelectedNodeMaterial{}, err
+	}
+	if err := systemextensionbundle.ValidateAdmissions(installManifest.Node, node.SystemExtensionAdmissions); err != nil {
+		return SelectedNodeMaterial{}, fmt.Errorf("node %q: %w", node.Name, err)
 	}
 
 	return SelectedNodeMaterial{

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
@@ -13,6 +14,17 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"gopkg.in/yaml.v3"
 )
+
+// OperationKindExtensionAdmission is advertised by agents that read
+// systemExtensionPolicy and systemExtensionAdmissions in a node configuration
+// change. Released agents decode requests strictly and refuse both fields.
+const OperationKindExtensionAdmission = "extension-admission/v1"
+
+// AdvertisesExtensionAdmission reports whether an agent's advertised
+// operation kinds include OperationKindExtensionAdmission.
+func AdvertisesExtensionAdmission(kinds []string) bool {
+	return slices.Contains(kinds, OperationKindExtensionAdmission)
+}
 
 type RenderNodeRequest struct {
 	SystemExtensionSelections *[]systemextensionbundle.Selection
@@ -24,7 +36,11 @@ type RenderNodeRequest struct {
 	ApplyMode                 string
 	KubeadmOnly               bool
 	SystemExtensionPayloads   []SystemExtensionPayload
+	SystemExtensionAdmissions []extensionprovenance.Record
 	APIProxy                  apiproxy.Config
+	// ExtensionAdmission records that the receiving agent advertises
+	// OperationKindExtensionAdmission.
+	ExtensionAdmission bool
 }
 
 type renderedNodeConfigurationChange struct {
@@ -45,7 +61,13 @@ type renderedNodeConfigurationChangeSpec struct {
 	NodeOverrides             map[string]renderedNodeConfigurationOverlay `yaml:"nodeOverrides"`
 	KubeadmConfigs            map[string]inlineKubeadmConfig              `yaml:"kubeadmConfigs,omitempty"`
 	SystemExtensionPayloads   []SystemExtensionPayload                    `yaml:"systemExtensionPayloads,omitempty"`
+	SystemExtensionAdmissions *admissionRecords                           `yaml:"systemExtensionAdmissions,omitempty"`
+	SystemExtensionPolicy     *renderedExtensionPolicy                    `yaml:"systemExtensionPolicy,omitempty"`
 }
+
+// renderedExtensionPolicy drops Policy's IsZero, which omitempty would
+// consult, so the default policy is still rendered explicitly.
+type renderedExtensionPolicy extensionprovenance.Policy
 
 type renderedNodeConfigurationOverlay struct {
 	ExternalEndpoint     *string                      `yaml:"externalEndpoint,omitempty"`
@@ -156,11 +178,41 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 			},
 		},
 	}
+	if !request.KubeadmOnly {
+		if err := renderExtensionAdmission(&document.Spec, nodeName, node.SystemExtensionPolicy, request.SystemExtensionAdmissions, request.ExtensionAdmission); err != nil {
+			return nil, err
+		}
+	}
 	data, err := yaml.Marshal(document)
 	if err != nil {
 		return nil, fmt.Errorf("marshal node configuration change: %w", err)
 	}
 	return data, nil
+}
+
+// renderExtensionAdmission owns which agents receive the extension policy and
+// admissions. An agent that advertises OperationKindExtensionAdmission always
+// receives both, so dropping a policy reverts it there. A released agent
+// refuses both fields, so it receives neither, which preserves the request's
+// meaning only for the default policy with no admission records.
+func renderExtensionAdmission(spec *renderedNodeConfigurationChangeSpec, nodeName string, policy extensionprovenance.Policy, admissions []extensionprovenance.Record, supported bool) error {
+	if !supported {
+		if policy.IsZero() && len(admissions) == 0 {
+			return nil
+		}
+		return fmt.Errorf("node %s does not support extension admission, which this configuration's systemExtensionPolicy or extension admission records require; upgrade %s to a release that supports extension admission first, then apply this configuration", nodeName, nodeName)
+	}
+	if policy.Provenance == "" {
+		policy.Provenance = extensionprovenance.Report
+	}
+	records := admissionRecords(slices.Clone(admissions))
+	if records == nil {
+		records = admissionRecords{}
+	}
+	rendered := renderedExtensionPolicy(policy)
+	spec.SystemExtensionPolicy = &rendered
+	spec.SystemExtensionAdmissions = &records
+	return nil
 }
 
 func renderedControlPlaneEndpoint(config *controlplaneendpoint.Config) *controlPlaneEndpointOverlay {

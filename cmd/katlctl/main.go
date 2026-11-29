@@ -546,7 +546,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 		},
 	}
 	if opts.applyConfig {
-		document, err := renderUpgradeConfig(ctx, opts.target.clusterConfigPath, status.GetInventoryNodeName())
+		document, err := renderUpgradeConfig(ctx, opts.target.clusterConfigPath, status.GetInventoryNodeName(), status.GetSupportedOperationKinds())
 		if err != nil {
 			return err
 		}
@@ -2465,6 +2465,8 @@ func renderNodeConfig(opts nodeConfigInputOptions, mode string, stderr io.Writer
 	}
 	render.DesiredVersion = opts.desiredVersion
 	render.ApplyMode = mode
+	// An offline render has no node to ask, so it renders for agents of this release.
+	render.ExtensionAdmission = true
 	return configapply.RenderNodeConfigurationChange(render)
 }
 

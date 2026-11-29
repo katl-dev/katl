@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
@@ -30,6 +31,42 @@ func VerifyEmbeddedSelection(data []byte, desired manifest.SystemExtension, targ
 		}
 	}
 	return evaluateTarget(bundle, target)
+}
+
+// ValidateAdmissions binds each supplied record to one resolved selection and
+// its effective policy. A missing record is permitted at this boundary.
+func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.Record) error {
+	if len(records) == 0 {
+		return nil
+	}
+	if err := extensionprovenance.NewRecords(records).ValidateForAdmission(extensionrelease.ValidateRepository); err != nil {
+		return fmt.Errorf("systemExtensionAdmissions: %w", err)
+	}
+	policyDigest, err := node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
+	if err != nil {
+		return fmt.Errorf("systemExtensionPolicy: %w", err)
+	}
+	selected := make(map[string]string, len(node.SystemExtensions))
+	releaseOwned := make(map[string]bool)
+	for _, selection := range node.SystemExtensions {
+		if selection.State == manifest.SystemExtensionAbsent {
+			continue
+		}
+		if selection.Release != "" {
+			releaseOwned[selection.Repository()] = true
+			continue
+		}
+		selected[selection.Repository()] = selection.OCIManifestDigest
+	}
+	for _, record := range records {
+		if releaseOwned[record.Repository] {
+			return fmt.Errorf("systemExtensionAdmissions: %q is a release-owned selection, which the release manifest binds and which takes no admission record", record.Repository)
+		}
+		if selected[record.Repository] != record.OCIManifestDigest || record.PolicyDigest != policyDigest {
+			return fmt.Errorf("systemExtensionAdmissions: record for %q with manifest digest %s and policy digest %s matches no selected extension under the effective policy", record.Repository, record.OCIManifestDigest, record.PolicyDigest)
+		}
+	}
+	return nil
 }
 
 // ResolveSelection acquires an artifact using the same selection and target

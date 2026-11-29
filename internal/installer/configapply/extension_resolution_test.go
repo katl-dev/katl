@@ -1,20 +1,156 @@
 package configapply
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
+
+func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
+	base, _ := explicitExtensionBase(t)
+	base.Executor = &Executor{Runner: &fakeCommandRunner{}, Activator: &fakeActivator{}, Now: fixedNow}
+	selection := base.CurrentManifest.Node.SystemExtensions[0]
+	record := extensionAdmission(t, selection)
+	data := []byte{0, 255, 10, 7}
+	record.Verdict = extensionprovenance.Unavailable
+	record.Evidence = []extensionprovenance.Evidence{{
+		Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), MediaType: "application/json",
+		Class: extensionprovenance.Indeterminate, Data: data,
+	}}
+	selections := []systemextensionbundle.Selection{{Bundle: selection.Bundle}}
+	desired := base.CurrentManifest
+	desired.Node.SystemExtensions = nil
+	document, err := RenderNodeConfigurationChange(RenderNodeRequest{
+		Manifest: desired, SystemExtensionSelections: &selections,
+		SystemExtensionAdmissions: []extensionprovenance.Record{record}, ExtensionAdmission: true,
+		NodeName: base.NodeName, SourceID: base.SourceID, DesiredVersion: base.DesiredVersion, ApplyMode: generation.ApplyModeLive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
+		t.Fatal("unchanged pin caused registry acquisition")
+		return systemextensionbundle.Resolved{}, nil
+	}
+	prepared, err := PrepareNodeConfigurationChange(context.Background(), string(document), base, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := ApplyNodeConfigurationChange(context.Background(), bytes.NewReader(prepared.Document), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.Status.Phase != generation.ConfigApplyPhaseActive {
+		t.Fatalf("apply phase = %s", applied.Status.Phase)
+	}
+
+	dir, err := generation.GenerationDir(base.Root, base.GenerationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.ReadFile(filepath.Join(dir, "extension-admissions.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := persistedrecord.DecodeEnvelope(file)
+	if err != nil || envelope.RecordType != "katl.generation.extension-admissions" || envelope.RecordVersion != 1 {
+		t.Fatalf("unexpected envelope: %#v, %v", envelope, err)
+	}
+	want, err := json.Marshal(extensionprovenance.Records{Records: []extensionprovenance.Record{record}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload bytes.Buffer
+	if err := json.Compact(&payload, envelope.Payload); err != nil || !bytes.Equal(payload.Bytes(), want) {
+		t.Fatalf("persisted payload = %s, want %s (%v)", payload.Bytes(), want, err)
+	}
+}
+
+func TestPrepareRejectsUnboundExtensionAdmissions(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		change  func(*extensionprovenance.Record)
+		want    string
+		release bool
+	}{
+		{"repository", func(r *extensionprovenance.Record) { r.Repository = "mirror.example/driver" }, "matches no selected extension", false},
+		{"manifest digest", func(r *extensionprovenance.Record) { r.OCIManifestDigest = r.PolicyDigest }, "matches no selected extension", false},
+		{"policy digest", func(r *extensionprovenance.Record) { r.PolicyDigest = r.OCIManifestDigest }, "matches no selected extension", false},
+		{"inherited", func(r *extensionprovenance.Record) {
+			r.Verdict, r.Writer.Role = extensionprovenance.Inherited, extensionprovenance.Node
+		}, "workstation-written", false},
+		{"release-owned", func(*extensionprovenance.Record) {}, "release-owned selection", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, installed := explicitExtensionBase(t)
+			if tc.release {
+				base, installed = retainedExtensionBase(t, systemextensionbundle.SysextRole)
+			}
+			record := extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])
+			tc.change(&record)
+			document, err := RenderNodeConfigurationChange(RenderNodeRequest{
+				Manifest: base.CurrentManifest, SystemExtensionAdmissions: []extensionprovenance.Record{record}, ExtensionAdmission: true,
+				NodeName: base.NodeName, SourceID: base.SourceID, DesiredVersion: base.DesiredVersion,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := PrepareNodeConfigurationChange(context.Background(), string(document), base, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("preparation error = %v, want %q", err, tc.want)
+			}
+			dir, err := generation.GenerationDir(base.Root, base.GenerationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("candidate exists after refusal: %v", err)
+			}
+			if contents, err := os.ReadFile(installed); err != nil || string(contents) != "retained driver image" {
+				t.Fatalf("installed payload changed: %q, %v", contents, err)
+			}
+		})
+	}
+}
+
+// explicitExtensionBase installs the retained extension as an explicit pinned
+// bundle, the kind of selection that takes an admission record.
+func explicitExtensionBase(t *testing.T) (TrustedBundleRequest, string) {
+	t.Helper()
+	base, path := retainedExtensionBase(t, systemextensionbundle.SysextRole)
+	selection := &base.CurrentManifest.Node.SystemExtensions[0]
+	selection.Bundle = selection.ResolvedBundle
+	selection.Release, selection.ReleaseTarget = "", nil
+	return base, path
+}
+
+func extensionAdmission(t *testing.T, selection manifest.SystemExtension) extensionprovenance.Record {
+	t.Helper()
+	digest, err := (extensionprovenance.Policy{Provenance: extensionprovenance.Report}).Digest(extensionrelease.ValidateRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return extensionprovenance.Record{
+		Repository: selection.Repository(), OCIManifestDigest: selection.OCIManifestDigest, PolicyDigest: digest,
+		Verdict: extensionprovenance.Unsigned, AttestationsListed: true,
+		Writer:     extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "2026.11.1"},
+		Identities: []extensionprovenance.Identity{}, Evidence: []extensionprovenance.Evidence{},
+	}
+}
 
 func TestRetainedExtensionSelection(t *testing.T) {
 	for _, role := range []string{systemextensionbundle.SysextRole, systemextensionbundle.ConfextRole} {
@@ -194,19 +330,7 @@ func retainedExtensionBase(t *testing.T, role string) (TrustedBundleRequest, str
 		SupportedRuntimeInterfaces: []string{target.RuntimeInterface},
 		Payloads:                   []manifest.SystemExtensionPayloadRef{payload},
 	}}
-	ref := generation.ExtensionRef{
-		Name:   "registry.example/driver#driver.raw",
-		Path:   "/var/lib/katl/generations/installed/sysext/driver.raw",
-		SHA256: strings.TrimPrefix(payload.Digest, "sha256:"),
-	}
-	base.CurrentRecord.Sysexts = append(base.CurrentRecord.Sysexts, ref)
-	path := filepath.Join(base.Root, ref.Path)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	materials := []SystemExtensionPayload{{Ref: payload, Data: data}}
 	if role == systemextensionbundle.ConfextRole {
 		data := []byte("retained driver configuration")
 		payload := manifest.SystemExtensionPayloadRef{
@@ -217,19 +341,17 @@ func retainedExtensionBase(t *testing.T, role string) (TrustedBundleRequest, str
 			SizeBytes: int64(len(data)),
 		}
 		base.CurrentManifest.Node.SystemExtensions[0].Payloads = append(base.CurrentManifest.Node.SystemExtensions[0].Payloads, payload)
-		ref := generation.ExtensionRef{
-			Name:   "registry.example/driver#driver-config.raw",
-			Path:   "/var/lib/katl/generations/installed/bundled-confext/driver-config.raw",
-			SHA256: strings.TrimPrefix(payload.Digest, "sha256:"),
-		}
-		base.CurrentRecord.BundledConfexts = append(base.CurrentRecord.BundledConfexts, ref)
-		path = filepath.Join(base.Root, ref.Path)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		materials = append(materials, SystemExtensionPayload{Ref: payload, Data: data})
+	}
+	sysexts, confexts, err := MaterializeSystemExtensions(base.Root, base.CurrentRecord.GenerationID, base.CurrentRecord.Root, base.CurrentRecord.ExtensionRelease, base.CurrentManifest.Node.SystemExtensions, materials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.CurrentRecord.Sysexts = append(base.CurrentRecord.Sysexts, sysexts...)
+	base.CurrentRecord.BundledConfexts = confexts
+	path := filepath.Join(base.Root, sysexts[0].Path)
+	if role == systemextensionbundle.ConfextRole {
+		path = filepath.Join(base.Root, confexts[0].Path)
 	}
 	return base, path
 }

@@ -142,7 +142,7 @@ func (e *Executor) executeHostUpgrade(ctx context.Context, record operation.Oper
 	if _, _, err := configapply.MaterializeSystemExtensions(e.Root, candidate, plan.Spec.Root, plan.Spec.ExtensionRelease, extensions.desired, extensions.materials); err != nil {
 		return fail("write-candidate-generation", err)
 	}
-	if err := generation.WriteGeneration(e.Root, plan.Spec, plan.Status); err != nil {
+	if err := generation.WriteGeneration(e.Root, plan.Spec, plan.Status, extensions.admissions...); err != nil {
 		return fail("write-candidate-generation", err)
 	}
 	if err := configapply.WriteGenerationConfiguration(e.Root, candidate, configapply.GenerationConfiguration{Manifest: extensions.manifest, Kubeadm: extensions.kubeadm}); err != nil {

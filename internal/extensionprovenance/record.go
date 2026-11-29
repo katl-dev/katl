@@ -3,6 +3,7 @@ package extensionprovenance
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -54,6 +55,13 @@ type Records struct {
 	Records []Record `json:"records"`
 }
 
+// NewRecords orders a copy for the generation record without changing its input.
+func NewRecords(records []Record) Records {
+	ordered := append(make([]Record, 0, len(records)), records...)
+	slices.SortFunc(ordered, func(a, b Record) int { return strings.Compare(a.Repository, b.Repository) })
+	return Records{Records: ordered}
+}
+
 func DecodeRecord(data []byte, validateRepository func(string) error) (Record, error) {
 	record, err := decode[Record](data)
 	if err == nil {
@@ -71,6 +79,14 @@ func DecodeRecords(data []byte, validateRepository func(string) error) (Records,
 }
 
 func (r Records) Validate(validateRepository func(string) error) error {
+	return r.validate(validateRepository, Record.Validate)
+}
+
+func (r Records) ValidateForAdmission(validateRepository func(string) error) error {
+	return r.validate(validateRepository, Record.ValidateForAdmission)
+}
+
+func (r Records) validate(validateRepository func(string) error, validateRecord func(Record, func(string) error) error) error {
 	if r.Records == nil {
 		return errors.New("records array is required")
 	}
@@ -78,7 +94,7 @@ func (r Records) Validate(validateRepository func(string) error) error {
 		if i > 0 && r.Records[i-1].Repository >= record.Repository {
 			return fmt.Errorf("records[%d] must be ordered by unique repository", i)
 		}
-		if err := record.Validate(validateRepository); err != nil {
+		if err := validateRecord(record, validateRepository); err != nil {
 			return fmt.Errorf("records[%d]: %w", i, err)
 		}
 	}

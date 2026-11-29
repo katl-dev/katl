@@ -16,6 +16,8 @@ import (
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/confext"
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/kubernetescompat"
@@ -378,7 +380,12 @@ func TestDecodeSourceRejectsKatlOwnedKernelArgument(t *testing.T) {
 }
 
 func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
-	source := strings.Replace(validSourceConfig(), "  defaults:\n", `  defaults:
+	source := strings.Replace(validSourceConfig(), "  defaults:\n", `  systemExtensionPolicy:
+    provenance: required
+    sources:
+      - repository: registry.example/katl-dev/*
+        github: katl-dev/extensions
+  defaults:
     systemExtensions:
       - bundle: registry.example/katl-dev/bird:v3.1.2-katl.1
         configuration:
@@ -426,10 +433,25 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 			Payloads:             []systemextensionbundle.Payload{{Descriptor: payload.Descriptor, Data: payload.Data}},
 		}, nil
 	}
+	policy := extensionprovenance.Policy{
+		Provenance: extensionprovenance.Required,
+		Sources:    []extensionprovenance.Source{{Repository: "registry.example/katl-dev/*", GitHub: "katl-dev/extensions"}},
+	}
+	policyDigest, err := policy.Digest(extensionrelease.ValidateRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := extensionprovenance.Record{
+		Repository: "registry.example/katl-dev/bird", OCIManifestDigest: "sha256:" + strings.Repeat("a", 64), PolicyDigest: policyDigest,
+		Verdict: extensionprovenance.Unsigned, AttestationsListed: true,
+		Writer:     extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "2026.11.1"},
+		Identities: []extensionprovenance.Identity{}, Evidence: []extensionprovenance.Evidence{},
+	}
 	archive, result, err := BuildArchive(BuildRequest{
-		SourcePath:             writeSource(t, source),
-		Planning:               PlanningInputs{KatlosImage: testKatlosImage()},
-		ResolveSystemExtension: resolver,
+		SourcePath:                writeSource(t, source),
+		Planning:                  PlanningInputs{KatlosImage: testKatlosImage()},
+		ResolveSystemExtension:    resolver,
+		SystemExtensionAdmissions: map[string][]extensionprovenance.Record{"cp-1": {record}},
 	})
 	if err != nil {
 		t.Fatalf("BuildArchive() error = %v", err)
@@ -463,6 +485,37 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 		!bytes.Equal(selected.SystemExtensionPayloads[0].Data, payloadData) {
 		t.Fatalf("selected system extension material = %#v / %#v", selected.InstallManifest.Node.SystemExtensions, selected.SystemExtensionPayloads)
 	}
+	gotDigest, err := selected.InstallManifest.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
+	if err != nil || gotDigest != policyDigest {
+		t.Fatalf("install policy digest = %q, want %q (%v)", gotDigest, policyDigest, err)
+	}
+	wantAdmissions, err := json.Marshal([]extensionprovenance.Record{record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotAdmissions, err := json.Marshal(selected.Node.SystemExtensionAdmissions)
+	if err != nil || !bytes.Equal(gotAdmissions, wantAdmissions) {
+		t.Fatalf("install admissions = %s, want %s (%v)", gotAdmissions, wantAdmissions, err)
+	}
+	worker, err := ReadSelectedNode(bytes.NewReader(archive), ReadOptions{NodeName: "worker-1"})
+	if err != nil || len(worker.Node.SystemExtensionAdmissions) != 0 {
+		t.Fatalf("worker received another node's admissions: %#v, %v", worker.Node.SystemExtensionAdmissions, err)
+	}
+
+	t.Run("inherited record in install material", func(t *testing.T) {
+		inherited := mutateBundleManifest(t, archive, func(bundle *BundleManifest) {
+			for i := range bundle.Nodes {
+				if bundle.Nodes[i].Name == "cp-1" {
+					admission := &bundle.Nodes[i].SystemExtensionAdmissions[0]
+					admission.Verdict = extensionprovenance.Inherited
+					admission.Writer.Role = extensionprovenance.Node
+				}
+			}
+		})
+		if _, err := ReadSelectedNode(bytes.NewReader(inherited), ReadOptions{NodeName: "cp-1"}); err == nil || !strings.Contains(err.Error(), "workstation-written") {
+			t.Fatalf("install material error = %v", err)
+		}
+	})
 	inspection, err := InspectSelectedNode(selected)
 	if err != nil {
 		t.Fatal(err)

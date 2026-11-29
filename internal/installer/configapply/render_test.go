@@ -1,6 +1,7 @@
 package configapply
 
 import (
+	"bytes"
 	"errors"
 	"reflect"
 	"slices"
@@ -8,10 +9,12 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"gopkg.in/yaml.v3"
 )
 
@@ -342,5 +345,99 @@ func TestRenderedNodeConfigurationClearsDesiredDomains(t *testing.T) {
 		if !domains[domain] {
 			t.Fatalf("changed domains = %#v, missing %s", domains, domain)
 		}
+	}
+}
+
+// releasedNodeConfigurationChange is the request schema of agents released
+// before system extension policy and admissions, which decode strictly.
+type releasedNodeConfigurationChange struct {
+	APIVersion string                          `yaml:"apiVersion"`
+	Kind       string                          `yaml:"kind"`
+	Metadata   nodeConfigurationChangeMetadata `yaml:"metadata"`
+	Apply      Apply                           `yaml:"apply"`
+	Spec       struct {
+		SystemExtensionSelections *[]systemextensionbundle.Selection  `yaml:"systemExtensionSelections,omitempty"`
+		ClusterDefaults           nodeConfigurationOverlay            `yaml:"clusterDefaults,omitempty"`
+		SystemRoleOverrides       map[string]nodeConfigurationOverlay `yaml:"systemRoleOverrides,omitempty"`
+		NodeOverrides             map[string]nodeConfigurationOverlay `yaml:"nodeOverrides,omitempty"`
+		KubeadmConfigs            map[string]inlineKubeadmConfig      `yaml:"kubeadmConfigs,omitempty"`
+		SystemExtensionPayloads   []SystemExtensionPayload            `yaml:"systemExtensionPayloads,omitempty"`
+	} `yaml:"spec"`
+}
+
+func TestRenderedRequestReadableByReleasedAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		policy     extensionprovenance.Policy
+		admissions []extensionprovenance.Record
+	}{
+		{name: "absent"},
+		{name: "explicit defaults", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Report, Sources: []extensionprovenance.Source{}}, admissions: []extensionprovenance.Record{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := RenderNodeConfigurationChange(extensionPolicyRender(tc.policy, tc.admissions, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var released releasedNodeConfigurationChange
+			decoder := yaml.NewDecoder(bytes.NewReader(data))
+			decoder.KnownFields(true)
+			if err := decoder.Decode(&released); err != nil {
+				t.Fatalf("released agent refuses request: %v\n%s", err, data)
+			}
+		})
+	}
+}
+
+func TestRenderRefusesExtensionAdmissionForReleasedAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		policy     extensionprovenance.Policy
+		admissions []extensionprovenance.Record
+	}{
+		{name: "required", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Required}},
+		{name: "sources", policy: extensionprovenance.Policy{Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}}}},
+		{name: "admissions", admissions: []extensionprovenance.Record{{Repository: "registry.example/driver"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := RenderNodeConfigurationChange(extensionPolicyRender(tc.policy, tc.admissions, false))
+			if err == nil || !strings.Contains(err.Error(), "upgrade cp-1 to a release that supports extension admission first") {
+				t.Fatalf("render error = %v, want upgrade guidance naming cp-1", err)
+			}
+		})
+	}
+}
+
+func TestRenderSendsDefaultExtensionPolicyToAdmissionAgent(t *testing.T) {
+	data, err := RenderNodeConfigurationChange(extensionPolicyRender(extensionprovenance.Policy{}, nil, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var document struct {
+		Spec map[string]any `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := document.Spec["systemExtensionPolicy"], map[string]any{"provenance": "report"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("systemExtensionPolicy = %#v, want %#v\n%s", got, want, data)
+	}
+	if got, ok := document.Spec["systemExtensionAdmissions"].([]any); !ok || len(got) != 0 {
+		t.Fatalf("systemExtensionAdmissions = %#v, want an empty list\n%s", document.Spec["systemExtensionAdmissions"], data)
+	}
+}
+
+func extensionPolicyRender(policy extensionprovenance.Policy, admissions []extensionprovenance.Record, extensionAdmission bool) RenderNodeRequest {
+	return RenderNodeRequest{
+		NodeName: "cp-1", SourceID: "lab", DesiredVersion: "2",
+		Manifest: manifest.Manifest{Node: manifest.NodeConfig{
+			Identity:              manifest.NodeIdentity{Hostname: "cp-1"},
+			SystemRole:            "control-plane",
+			SystemExtensionPolicy: policy,
+		}},
+		SystemExtensionAdmissions: admissions,
+		ExtensionAdmission:        extensionAdmission,
 	}
 }

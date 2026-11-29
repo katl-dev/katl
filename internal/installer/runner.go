@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/katl/internal/nodeidentity"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/imagemount"
 	"github.com/katl-dev/katl/internal/installer/confext"
@@ -30,6 +31,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 )
 
 type StepID string
@@ -85,6 +87,7 @@ type Context struct {
 	KubeadmConfigs                     map[string]kubeadmconfig.Plan
 	NativeEtcFiles                     []confext.NativeEtcFile
 	SystemExtensionPayloads            []configapply.SystemExtensionPayload
+	SystemExtensionAdmissions          []extensionprovenance.Record
 	IdentityRandom                     io.Reader
 	EnrollmentRandom                   io.Reader
 	Completed                          []StepID
@@ -312,6 +315,9 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	default:
+	}
+	if err := systemextensionbundle.ValidateAdmissions(install.Manifest.Node, install.SystemExtensionAdmissions); err != nil {
+		return fmt.Errorf("verify extension admissions before disk preparation: %w", err)
 	}
 	resolver := install.KatlosResolver
 	if install.KatlosImageFromMedia && install.MediaKatlosResolver != nil {
@@ -1097,7 +1103,7 @@ func (writeInstallRecordStep) Run(ctx context.Context, install *Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := generation.Initialize(install.TargetRoot, generation.SpecFromRecord(result.Record)); err != nil {
+	if err := generation.Initialize(install.TargetRoot, generation.SpecFromRecord(result.Record), install.SystemExtensionAdmissions...); err != nil {
 		return err
 	}
 	return recordStep(ctx, install, WriteInstallRecord)
