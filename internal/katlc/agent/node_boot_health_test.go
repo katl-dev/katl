@@ -630,7 +630,10 @@ func TestNodeStatusNamesFailedActivation(t *testing.T) {
 		"Otherwise, for a node that has not joined Kubernetes and answers at its management.address, change its configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
 		"katlctl has no supported way to change any other node, or one whose first boot never became healthy: reinstall it by booting installer media and running 'katlctl install apply --config cluster.yaml --node <node>'. " +
 		"First remove a node that has joined Kubernetes with 'katlctl node wipe <node> --config cluster.yaml --kubeconfig kubeconfig' ('--plan' previews it; add '--endpoint ADDRESS' at another address), and after the reinstall run 'katlctl node join <node> --config cluster.yaml'. " +
-		"A control plane can be wiped only while the other control planes keep etcd quorum, so the only control plane cannot be replaced without discarding the cluster"
+		"A control plane can be wiped only while the other control planes keep etcd quorum: katlctl refuses to wipe the only control plane, or one of two whose etcd member is down. " +
+		"If selecting an earlier generation or rebooting recovers the node, etcd regains quorum. Otherwise katlctl cannot keep the cluster (#1388). " +
+		"Rebuilding discards all Kubernetes and etcd state and replaces every node's system disk, workers included: run 'katlctl cluster wipe --config cluster.yaml --all' ('--plan' previews it), boot every node from installer media, then run 'katlctl install apply --config cluster.yaml', 'katlctl context save --config cluster.yaml' and 'katlctl cluster bootstrap --config cluster.yaml'. " +
+		"'katlctl cluster wipe' reaches a node only at its management.address, so for a node at another address set that field to it for the wipe and restore it before 'install apply'"
 	const activationText = "katl-boot-health.service did not run in this boot. " + activationGuidance
 	const generationRecovery = "The node is on its recovery network: the network configuration of generation generation-0, applied without the rest of the generation"
 	for _, tc := range []struct {
@@ -721,12 +724,12 @@ func TestNodeStatusAnswersAfterFailedActivation(t *testing.T) {
 		t.Fatalf("boot health = %q for %q (%s), want failed activation of generation-0", report.GetBootHealthState(), report.GetSelectedGenerationId(), diagnostic)
 	}
 	// Without the boot selection record the node can only be inspected.
-	for _, want := range []string{"'katlctl node status <node>'", "'katlctl node logs <node> --unit katl-generation-activate'", "katlctl cannot change, reboot or wipe the node"} {
+	for _, want := range []string{"'katlctl node status <node>'", "'katlctl node logs <node> --unit katl-generation-activate'", "katlctl cannot change, reboot or wipe the node", "'katlctl install apply --config cluster.yaml --node <node>'"} {
 		if !strings.Contains(diagnostic, want) {
 			t.Fatalf("boot health diagnostic = %q, want it to contain %q", diagnostic, want)
 		}
 	}
-	for _, unwanted := range []string{"cluster apply", "node generations", "katlctl node reboot", "katlctl node wipe"} {
+	for _, unwanted := range []string{"cluster apply", "node generations", "katlctl node reboot", "katlctl node wipe", "cluster wipe --config"} {
 		if strings.Contains(diagnostic, unwanted) {
 			t.Fatalf("boot health diagnostic = %q names %q, which fails in this state", diagnostic, unwanted)
 		}

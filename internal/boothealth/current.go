@@ -265,13 +265,25 @@ func (r Reader) Read(ctx context.Context) Status {
 	return health
 }
 
+// The cluster rebuild that ActivationGuidance summarizes is owned by
+// replaceCluster in cmd/katlctl/move_remedy.go. The agent cannot call it, so
+// keep these a static summary of its steps.
+const (
+	rebuildLoss  = "Rebuilding discards all Kubernetes and etcd state and replaces every node's system disk, workers included"
+	rebuildSteps = "boot every node from installer media, then run 'katlctl install apply --config cluster.yaml', 'katlctl context save --config cluster.yaml' and 'katlctl cluster bootstrap --config cluster.yaml'"
+)
+
 // ActivationGuidance follows a failed generation activation with the commands
 // that work then. katlctl cannot change a node whose boot selection record is
 // unreadable.
 func (r Reader) ActivationGuidance() string {
 	logs := activationFailure + ". Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. "
 	if _, err := generation.ReadBootSelection(r.Root); err != nil {
-		return logs + "While the boot selection record is unreadable, 'katlctl node status <node>' and 'katlctl node logs <node>' work, but katlctl cannot change, reboot or wipe the node"
+		return logs + "While the boot selection record is unreadable, 'katlctl node status <node>' and 'katlctl node logs <node>' work, but katlctl cannot change, reboot or wipe the node, so reinstall it (repairing the record in place is tracked in #1352). " +
+			"If it has joined Kubernetes, first remove a control plane's etcd member with 'katlctl cluster etcd members --config cluster.yaml --coordinator HEALTHY_NODE' and 'katlctl cluster etcd remove <node> --member-id ID --config cluster.yaml', and delete its Node object through the Kubernetes API. " +
+			"Then boot it from installer media and run 'katlctl install apply --config cluster.yaml --node <node>', which replaces its system disk; a node that had joined then needs 'katlctl node join <node> --config cluster.yaml'. " +
+			"For the only control plane, or when removal is refused because etcd would lose quorum, katlctl cannot keep the cluster (#1388). " +
+			rebuildLoss + ": " + rebuildSteps + ". Skip 'katlctl cluster wipe', which refuses while this node cannot report its current generation"
 	}
 	return logs + "While activation has failed, live changes, upgrades and bootstrap are refused; rerun a configuration change with '--mode next-boot'. " +
 		"To recover, run 'katlctl node generations list <node>'. If it lists an earlier healthy generation, run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'. " +
@@ -279,7 +291,10 @@ func (r Reader) ActivationGuidance() string {
 		"Otherwise, for a node that has not joined Kubernetes and answers at its management.address, change its configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
 		"katlctl has no supported way to change any other node, or one whose first boot never became healthy: reinstall it by booting installer media and running 'katlctl install apply --config cluster.yaml --node <node>'. " +
 		"First remove a node that has joined Kubernetes with 'katlctl node wipe <node> --config cluster.yaml --kubeconfig kubeconfig' ('--plan' previews it; add '--endpoint ADDRESS' at another address), and after the reinstall run 'katlctl node join <node> --config cluster.yaml'. " +
-		"A control plane can be wiped only while the other control planes keep etcd quorum, so the only control plane cannot be replaced without discarding the cluster"
+		"A control plane can be wiped only while the other control planes keep etcd quorum: katlctl refuses to wipe the only control plane, or one of two whose etcd member is down. " +
+		"If selecting an earlier generation or rebooting recovers the node, etcd regains quorum. Otherwise katlctl cannot keep the cluster (#1388). " +
+		rebuildLoss + ": run 'katlctl cluster wipe --config cluster.yaml --all' ('--plan' previews it), " + rebuildSteps + ". " +
+		"'katlctl cluster wipe' reaches a node only at its management.address, so for a node at another address set that field to it for the wipe and restore it before 'install apply'"
 }
 
 // withRecoveryNetwork reports that this boot's network configuration came from

@@ -210,12 +210,9 @@ address comes from DHCP or from the generation's own verified network files.
    katlctl node logs cp-1 --config ./cluster.yaml --unit katl-generation-activate
    ```
 
-If the diagnostic says that the boot selection record is unreadable, stop here.
-`katlctl node status` and `katlctl node logs` work, but
-`katlctl node generations list` and `select`, `katlctl cluster apply`,
-`katlctl node reboot` and `katlctl node wipe` refuse the node, and its console
-has no login shell. KatlOS has no supported way to repair this record yet; this
-is tracked in #1352.
+If the diagnostic says that the boot selection record is unreadable,
+[reinstall the node](#reinstall-a-node-with-an-unreadable-boot-selection-record)
+instead of continuing with these steps.
 
 Otherwise, continue. While activation has failed, the node refuses live
 configuration changes, kubeadm configuration changes, host upgrades, Kubernetes
@@ -308,14 +305,76 @@ A control plane can be wiped only while etcd keeps quorum without it:
 - In a cluster with three or more control planes, the others must be healthy
   enough to keep quorum. Katl refuses the wipe otherwise.
 - In a cluster with two control planes, Katl refuses to wipe one whose etcd
-  member is down, because the other alone is below quorum. KatlOS has no
-  supported way to replace it and keep the cluster.
+  member is down, because the other alone is below quorum. Selecting an earlier
+  healthy generation or rebooting, as above, restores quorum if it recovers the
+  node. If neither does, KatlOS has no supported way to replace the node and keep
+  the cluster (#1388): [rebuild the cluster](#rebuild-the-cluster).
 - Katl refuses to wipe the only control plane. No KatlOS command replaces it and
-  keeps the cluster, and KatlOS cannot restore etcd from a snapshot. What
-  remains discards all Kubernetes and etcd state:
-  [wipe the whole cluster](wipe-reinstall.md#plan-a-whole-cluster-wipe),
-  reinstall and bootstrap it. `katlctl cluster wipe` reaches each node only at
-  its `management.address`.
+  keeps the cluster, and KatlOS cannot restore etcd from a snapshot (#1388). If
+  neither an earlier generation nor a reboot recovers it,
+  [rebuild the cluster](#rebuild-the-cluster).
+
+### Rebuild the cluster
+
+Rebuilding discards all Kubernetes and etcd state and replaces every node's
+system disk, workers included. Data volumes follow their `wipe` setting. Review
+the plan, then wipe every node:
+
+```sh
+katlctl cluster wipe --config ./cluster.yaml --all --plan
+katlctl cluster wipe --config ./cluster.yaml --all
+```
+
+Boot every node from installer media, because `katlctl install apply` skips a
+node whose installer is not waiting. Then install, save the new node identities
+and bootstrap:
+
+```sh
+katlctl install apply --config ./cluster.yaml
+katlctl context save --config ./cluster.yaml
+katlctl cluster bootstrap --config ./cluster.yaml
+```
+
+If the old cluster's kubeconfig file is still in place, `cluster bootstrap` stops
+and names `--overwrite-kubeconfig`.
+
+`katlctl cluster wipe` reaches each node only at its `management.address`. For a
+node that answers only at another address, set its `management.address` in
+`cluster.yaml` to that address for the wipe and restore it before
+`install apply`. For the only control plane,
+`katlctl node wipe NODE --config ./cluster.yaml --endpoint ADDRESS --plan`
+prints these steps with that edit.
+
+### Reinstall a node with an unreadable boot selection record
+
+`katlctl node status` and `katlctl node logs` work on this node, but
+`katlctl node generations list` and `select`, `katlctl cluster apply`,
+`katlctl node reboot`, `katlctl node wipe` and `katlctl cluster wipe` refuse it,
+and its console has no login shell. KatlOS has no supported way to repair the
+record in place; this is tracked in #1352. Reinstalling replaces the node's
+system disk, and data volumes follow their `wipe` setting.
+
+If the node has joined Kubernetes, first remove it from the cluster. For a
+control plane, [remove its etcd member](change-cluster-nodes.md#recover-a-failed-control-plane),
+then delete the Kubernetes Node through the Kubernetes API. A worker needs only
+the second step. Then boot the node from installer media and install it:
+
+```sh
+katlctl install apply --config ./cluster.yaml --node cp-1
+```
+
+A node that had joined then joins again:
+
+```sh
+katlctl node join cp-1 --config ./cluster.yaml
+```
+
+For the only control plane, or when Katl refuses the etcd removal because quorum
+would be lost, KatlOS cannot keep the cluster (#1388).
+[Rebuild the cluster](#rebuild-the-cluster), but skip both `cluster wipe`
+commands: the wipe is refused while any node cannot report its current
+generation, and booting the installer and running `install apply` replaces each
+system disk without it.
 
 ### Reach a node at another address
 

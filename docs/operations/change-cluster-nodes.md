@@ -169,10 +169,11 @@ does not infer that omission means removal.
 ## Recover a failed control plane
 
 If a failed control plane cannot complete a coordinated wipe, inspect membership
-through a healthy survivor:
+through a healthy survivor. Name it with `--coordinator`, because `katlctl`
+otherwise asks the first control plane by name, which may be the failed one:
 
 ```sh
-katlctl cluster etcd members --config ./cluster.yaml
+katlctl cluster etcd members --config ./cluster.yaml --coordinator cp-1
 ```
 
 When the failed machine's stale member is unambiguous and removal preserves
