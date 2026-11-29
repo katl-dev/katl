@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/flavour"
 
@@ -202,16 +201,16 @@ func ReadGeneration(root string, generationID string) (GenerationSpec, Generatio
 	return ReadSplitRecords(dir)
 }
 
-func WriteGeneration(root string, spec GenerationSpec, status GenerationStatus, admissions ...extensionprovenance.Record) error {
+func WriteGeneration(root string, spec GenerationSpec, status GenerationStatus, extensions *ExtensionRecords) error {
 	dir, err := GenerationDir(root, spec.GenerationID)
 	if err != nil {
 		return err
 	}
-	return WriteSplitRecords(dir, spec, status, admissions...)
+	return WriteSplitRecords(dir, spec, status, extensions)
 }
 
 func ReadSplitRecords(dir string) (GenerationSpec, GenerationStatus, error) {
-	spec, legacy, err := readGenerationMetadata(dir)
+	spec, legacy, _, err := readGenerationMetadata(dir)
 	if err != nil {
 		return GenerationSpec{}, GenerationStatus{}, err
 	}
@@ -222,22 +221,24 @@ func ReadSplitRecords(dir string) (GenerationSpec, GenerationStatus, error) {
 	return spec, status, nil
 }
 
-func readGenerationMetadata(dir string) (GenerationSpec, *Record, error) {
-	spec, err := readGenerationSpecFile(filepath.Join(dir, "spec.json"))
+// readGenerationMetadata returns the generation spec, or the legacy record it is
+// derived from, and the writer the spec states.
+func readGenerationMetadata(dir string) (GenerationSpec, *Record, *persistedrecord.Writer, error) {
+	spec, writer, err := readWrittenGenerationSpecFile(filepath.Join(dir, "spec.json"))
 	if os.IsNotExist(err) {
 		legacy, err := readRecordFile(filepath.Join(dir, "metadata.json"))
 		if err != nil {
-			return GenerationSpec{}, nil, fmt.Errorf("read legacy generation metadata: %w", err)
+			return GenerationSpec{}, nil, nil, fmt.Errorf("read legacy generation metadata: %w", err)
 		}
-		return SpecFromRecord(legacy), &legacy, nil
+		return SpecFromRecord(legacy), &legacy, nil, nil
 	}
 	if err != nil {
-		return GenerationSpec{}, nil, fmt.Errorf("read generation spec: %w", err)
+		return GenerationSpec{}, nil, nil, fmt.Errorf("read generation spec: %w", err)
 	}
 	if err := validateGenerationDirID(dir, spec.GenerationID); err != nil {
-		return GenerationSpec{}, nil, err
+		return GenerationSpec{}, nil, nil, err
 	}
-	return spec, nil, nil
+	return spec, nil, writer, nil
 }
 
 func readGenerationStatus(dir string, spec GenerationSpec, legacy *Record) (GenerationStatus, error) {
@@ -264,9 +265,22 @@ func readGenerationStatus(dir string, spec GenerationSpec, legacy *Record) (Gene
 // WriteSplitRecords publishes the immutable spec before the initial status. A
 // generation is readable only when both exist; retry completes an interrupted
 // publication without resetting status that has already advanced.
-func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus, admissions ...extensionprovenance.Record) error {
+//
+// It is the only encoder of a spec. A writer that supplies extensions gets an
+// attachment, and its spec states writtenBy.katlVersion; a writer that supplies
+// none writes neither. The attachment is durable before the spec that publishes
+// the generation, so a spec that states a writer always has its attachment.
+func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus, extensions *ExtensionRecords) error {
 	if _, err := PlanActivation(RecordFromSplit(spec, status)); err != nil {
 		return err
+	}
+	var writer *persistedrecord.Writer
+	if extensions != nil {
+		version := currentWriterVersion()
+		if version == "" {
+			return fmt.Errorf("%w: cannot write extension records for generation %s", ErrWriterVersionUnset, spec.GenerationID)
+		}
+		writer = &persistedrecord.Writer{KatlVersion: version}
 	}
 	return withStateLock(dir, func() error {
 		digest, err := CanonicalSpecDigest(spec)
@@ -279,9 +293,15 @@ func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus,
 		if err := ValidateGenerationStatus(spec, status); err != nil {
 			return err
 		}
+		var attachment []byte
+		if extensions != nil {
+			attachment, err = marshalExtensionRecords(spec.GenerationID, digest, *extensions)
+			if err != nil {
+				return err
+			}
+		}
 		specPath := filepath.Join(dir, "spec.json")
-		existing, err := readGenerationSpecFile(specPath)
-		specExists := err == nil
+		existing, existingWriter, err := readWrittenGenerationSpecFile(specPath)
 		if err == nil {
 			existingDigest, err := CanonicalSpecDigest(existing)
 			if err != nil {
@@ -289,6 +309,9 @@ func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus,
 			}
 			if existingDigest != digest {
 				return fmt.Errorf("generation spec selection fields are immutable")
+			}
+			if err := extensionRecordsMatch(dir, existingWriter, attachment); err != nil {
+				return err
 			}
 		} else if !os.IsNotExist(err) {
 			return err
@@ -299,18 +322,16 @@ func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus,
 			} else if !os.IsNotExist(err) {
 				return err
 			}
-		}
-		if err := writeExtensionAdmissions(dir, admissions, specExists); err != nil {
-			return err
-		}
-		if !specExists {
+			if err := writeExtensionAttachment(dir, attachment); err != nil {
+				return err
+			}
 			// The spec publishes the generation, and every later reference
 			// (status, selection, loader entry) follows it, so the content
 			// materialized into the directory must be durable first.
 			if err := persistedrecord.SyncTree(dir); err != nil {
 				return fmt.Errorf("make generation content durable: %w", err)
 			}
-			data, err := marshalRecordEnvelope(GenerationSpecRecordType, spec)
+			data, err := marshalWrittenRecordEnvelope(GenerationSpecRecordType, spec, writer)
 			if err != nil {
 				return err
 			}
@@ -390,27 +411,34 @@ func MarshalCanonicalJSON(value any) ([]byte, error) {
 }
 
 func readGenerationSpecFile(path string) (GenerationSpec, error) {
+	spec, _, err := readWrittenGenerationSpecFile(path)
+	return spec, err
+}
+
+// readWrittenGenerationSpecFile also returns the writer the spec states, which
+// is nil for a spec written before attachments existed.
+func readWrittenGenerationSpecFile(path string) (GenerationSpec, *persistedrecord.Writer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return GenerationSpec{}, err
+		return GenerationSpec{}, nil, err
 	}
-	if spec, ok, err := decodeRecordEnvelope[GenerationSpec](data, GenerationSpecRecordType); ok {
+	if spec, writer, ok, err := decodeWrittenRecordEnvelope[GenerationSpec](data, GenerationSpecRecordType); ok {
 		if err != nil {
-			return GenerationSpec{}, fmt.Errorf("decode generation spec envelope: %w", err)
+			return GenerationSpec{}, nil, fmt.Errorf("decode generation spec envelope: %w", err)
 		}
 		if err := ValidateGenerationSpec(spec); err != nil {
-			return GenerationSpec{}, err
+			return GenerationSpec{}, nil, err
 		}
-		return spec, nil
+		return spec, writer, nil
 	}
 	var spec GenerationSpec
 	if err := json.Unmarshal(data, &spec); err != nil {
-		return GenerationSpec{}, fmt.Errorf("decode generation spec: %w", err)
+		return GenerationSpec{}, nil, fmt.Errorf("decode generation spec: %w", err)
 	}
 	if err := ValidateGenerationSpec(spec); err != nil {
-		return GenerationSpec{}, err
+		return GenerationSpec{}, nil, err
 	}
-	return spec, nil
+	return spec, nil, nil
 }
 
 func readGenerationStatusFile(path string) (GenerationStatus, error) {

@@ -241,7 +241,7 @@ func writeCleanGeneration(t *testing.T, root string, generationID string, sysext
 	if err != nil {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
 }

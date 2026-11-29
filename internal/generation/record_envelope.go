@@ -8,15 +8,19 @@ import (
 )
 
 const (
-	GenerationSpecRecordType      = "katl.generation.spec"
-	GenerationStatusRecordType    = "katl.generation.status"
-	ConfigApplyStatusRecordType   = "katl.generation.config-apply-status"
-	ExtensionAdmissionsRecordType = "katl.generation.extension-admissions"
-	BootSelectionRecordType       = "katl.boot.selection"
-	persistedRecordVersion        = 1
+	GenerationSpecRecordType    = "katl.generation.spec"
+	GenerationStatusRecordType  = "katl.generation.status"
+	ConfigApplyStatusRecordType = "katl.generation.config-apply-status"
+	BootSelectionRecordType     = "katl.boot.selection"
+	persistedRecordVersion      = 1
 )
 
 func marshalRecordEnvelope(recordType string, payload any) ([]byte, error) {
+	return marshalWrittenRecordEnvelope(recordType, payload, nil)
+}
+
+// marshalWrittenRecordEnvelope encodes a record that states the writer.
+func marshalWrittenRecordEnvelope(recordType string, payload any, writer *persistedrecord.Writer) ([]byte, error) {
 	payloadData, err := MarshalCanonicalJSON(payload)
 	if err != nil {
 		return nil, err
@@ -24,21 +28,31 @@ func marshalRecordEnvelope(recordType string, payload any) ([]byte, error) {
 	return persistedrecord.MarshalEnvelope(persistedrecord.Envelope{
 		RecordType:    recordType,
 		RecordVersion: persistedRecordVersion,
+		WrittenBy:     writer,
 		Payload:       payloadData,
 	})
 }
 
 func decodeRecordEnvelope[T any](data []byte, recordType string) (T, bool, error) {
+	payload, _, ok, err := decodeWrittenRecordEnvelope[T](data, recordType)
+	return payload, ok, err
+}
+
+// decodeWrittenRecordEnvelope also returns the writer the envelope states.
+func decodeWrittenRecordEnvelope[T any](data []byte, recordType string) (T, *persistedrecord.Writer, bool, error) {
 	var zero T
 	if !looksLikeRecordEnvelope(data) {
-		return zero, false, nil
+		return zero, nil, false, nil
 	}
 	envelope, err := decodeVersionedEnvelope(data, recordType)
 	if err != nil {
-		return zero, true, err
+		return zero, nil, true, err
 	}
 	payload, err := persistedrecord.DecodePayload[T](envelope)
-	return payload, true, err
+	if err != nil {
+		return zero, nil, true, err
+	}
+	return payload, envelope.WrittenBy, true, nil
 }
 
 func decodeVersionedEnvelope(data []byte, recordType string) (persistedrecord.Envelope, error) {

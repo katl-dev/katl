@@ -21,7 +21,7 @@ func TestMutationBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(root, spec, state); err != nil {
+	if err := WriteGeneration(root, spec, state, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.ValidateMutationBase("current"); err == nil {

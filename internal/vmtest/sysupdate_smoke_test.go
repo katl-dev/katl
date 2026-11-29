@@ -462,7 +462,7 @@ func writePrunableGeneration(t *testing.T, ctx context.Context, guest *GuestCont
 	}
 	status.UnavailableReason = "runtime root slot overwritten by an earlier upgrade"
 	root := t.TempDir()
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	path := "/var/lib/katl/generations/" + id

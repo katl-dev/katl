@@ -864,7 +864,7 @@ func TestMutationPreconditionAcceptsCurrentLiveGenerationReportedByStatus(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(server.Root, spec, generationStatus); err != nil {
+	if err := generation.WriteGeneration(server.Root, spec, generationStatus, nil); err != nil {
 		t.Fatal(err)
 	}
 	completedAt := server.Now()
@@ -937,7 +937,7 @@ func TestNodeStatusReportsManualFallbackMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(server.Root, spec, statusRecord); err != nil {
+	if err := generation.WriteGeneration(server.Root, spec, statusRecord, nil); err != nil {
 		t.Fatal(err)
 	}
 	selection, err := generation.ReadBootSelection(server.Root)
@@ -1000,7 +1000,7 @@ func TestNodeStatusReportsLivePromotedGenerationHealthy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(server.Root, activeSpec, activeStatus); err != nil {
+	if err := generation.WriteGeneration(server.Root, activeSpec, activeStatus, nil); err != nil {
 		t.Fatal(err)
 	}
 	previousStatus.CommitState = generation.CommitStateSuperseded
@@ -4011,7 +4011,7 @@ func writeCleanGenerationZeroState(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, generation.StatusFromRecord(record, digest)); err != nil {
+	if err := generation.WriteGeneration(root, spec, generation.StatusFromRecord(record, digest), nil); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootDisk(t, root, spec.Root.PartitionUUID)
@@ -4091,7 +4091,7 @@ func writeConfigApplyBaseState(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, state); err != nil {
+	if err := generation.WriteGeneration(root, spec, state, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootDisk(t, root, spec.Root.PartitionUUID)

@@ -1,0 +1,80 @@
+{
+  "recordType": "katl.generation.extensions",
+  "recordVersion": 1,
+  "payload": {
+    "format": 1,
+    "generationID": "gen-0",
+    "specDigest": "sha256:6238e2307447a58d705f59c5e809c1b199db7e4c7db516442923a024cedfd81d",
+    "extensions": [
+      {
+        "repository": "registry.example/katl/extensions/demo",
+        "ociManifestDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "bundleManifestDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "payloads": [
+          {
+            "fileName": "demo.raw",
+            "role": "systemd-sysext",
+            "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "record": {
+          "artifactKind": "katl.system-extension.v3",
+          "requires": [
+            {
+              "kind": "abi",
+              "comparison": "equals",
+              "operand": "katl-extension-1"
+            }
+          ],
+          "claims": [
+            {
+              "kind": "state-directory",
+              "name": "demo"
+            }
+          ],
+          "releaseRecords": {
+            "sysext": {
+              "ARCHITECTURE": "x86-64",
+              "ID": "_any",
+              "KATL_EXTENSION_ABI": "katl-extension-1",
+              "SYSEXT_LEVEL": "1"
+            }
+          },
+          "images": [
+            {
+              "fileName": "demo.raw",
+              "class": "sysext",
+              "paths": {
+                "usr": {
+                  "type": "directory"
+                },
+                "usr/bin": {
+                  "type": "directory"
+                },
+                "usr/bin/demo": {
+                  "type": "file"
+                }
+              }
+            }
+          ],
+          "elfObjects": [
+            {
+              "image": "demo.raw",
+              "path": "usr/bin/demo",
+              "shared": false,
+              "needed": [
+                "libc.so.6"
+              ]
+            }
+          ],
+          "hookedFiles": [
+            {
+              "path": "usr/lib/systemd/system/demo.service",
+              "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

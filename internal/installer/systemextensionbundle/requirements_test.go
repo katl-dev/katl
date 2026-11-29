@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/extensionfacts"
 )
 
 func TestEvaluate(t *testing.T) {
@@ -58,12 +60,12 @@ func TestEvaluate(t *testing.T) {
 
 func TestEvaluateShimIntersection(t *testing.T) {
 	facts := Facts{Interfaces: map[string][]string{"containerd.shim": {"2", "3"}}}
-	requirement := Requirement{Kind: "interface", Name: "containerd.shim", Comparison: "any-of", Operand: json.RawMessage(`["3"]`)}
-	if err := Evaluate([]Requirement{requirement}, facts); err != nil {
+	requirement := extensionfacts.Requirement{Kind: "interface", Name: "containerd.shim", Comparison: "any-of", Operand: json.RawMessage(`["3"]`)}
+	if err := Evaluate([]extensionfacts.Requirement{requirement}, facts); err != nil {
 		t.Fatal(err)
 	}
 	requirement.Operand = json.RawMessage(`["4"]`)
-	if err := Evaluate([]Requirement{requirement}, facts); err == nil {
+	if err := Evaluate([]extensionfacts.Requirement{requirement}, facts); err == nil {
 		t.Fatal("accepted a shim version outside the target's set")
 	}
 }

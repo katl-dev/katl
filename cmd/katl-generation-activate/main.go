@@ -17,7 +17,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var version = "dev"
+
 func main() {
+	generation.SetWriterVersion(version)
 	if err := run(context.Background(), os.Args[1:], os.Stdout); err != nil {
 		fmt.Fprintf(os.Stderr, "katl-generation-activate: %v\n", err)
 		os.Exit(1)

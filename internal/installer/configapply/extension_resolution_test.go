@@ -18,10 +18,11 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
-	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
+	generation.SetWriterVersion("2026.11.9")
+	t.Cleanup(func() { generation.SetWriterVersion("") })
 	base, _ := explicitExtensionBase(t)
 	base.Executor = &Executor{Runner: &fakeCommandRunner{}, Activator: &fakeActivator{}, Now: fixedNow}
 	selection := base.CurrentManifest.Node.SystemExtensions[0]
@@ -59,25 +60,20 @@ func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
 		t.Fatalf("apply phase = %s", applied.Status.Phase)
 	}
 
-	dir, err := generation.GenerationDir(base.Root, base.GenerationID)
+	records, err := generation.ReadExtensionRecords(base.Root, base.GenerationID)
+	if err != nil || records == nil {
+		t.Fatalf("read generation extension records: %v, %v", records, err)
+	}
+	got, err := json.Marshal(records.Admissions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.ReadFile(filepath.Join(dir, "extension-admissions.json"))
+	want, err := json.Marshal([]extensionprovenance.Record{record})
 	if err != nil {
 		t.Fatal(err)
 	}
-	envelope, err := persistedrecord.DecodeEnvelope(file)
-	if err != nil || envelope.RecordType != "katl.generation.extension-admissions" || envelope.RecordVersion != 1 {
-		t.Fatalf("unexpected envelope: %#v, %v", envelope, err)
-	}
-	want, err := json.Marshal(extensionprovenance.Records{Records: []extensionprovenance.Record{record}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var payload bytes.Buffer
-	if err := json.Compact(&payload, envelope.Payload); err != nil || !bytes.Equal(payload.Bytes(), want) {
-		t.Fatalf("persisted payload = %s, want %s (%v)", payload.Bytes(), want, err)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("persisted admissions = %s, want %s", got, want)
 	}
 }
 

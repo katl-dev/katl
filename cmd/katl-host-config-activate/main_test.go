@@ -55,7 +55,7 @@ func TestRunVerifiesHostConfigurationAndPersistsEffects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, generationStatus); err != nil {
+	if err := generation.WriteGeneration(root, spec, generationStatus, nil); err != nil {
 		t.Fatal(err)
 	}
 	status, err := generation.NewConfigApplyStatus(generation.ConfigApplyStatusRequest{

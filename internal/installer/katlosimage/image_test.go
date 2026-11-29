@@ -237,10 +237,10 @@ func TestHostUpgradePlanPreservesKubernetesAndStagesTrialBoot(t *testing.T) {
 	if len(activation.Sysexts) != 1 || activation.Sysexts[0].SourcePath != "/var/lib/katl/generations/gen1/sysext/kubernetes.raw" {
 		t.Fatalf("activation plan = %#v", activation)
 	}
-	if err := generation.WriteGeneration(root, previousSpec, previousStatus); err != nil {
+	if err := generation.WriteGeneration(root, previousSpec, previousStatus, nil); err != nil {
 		t.Fatalf("WriteGeneration(previous) error = %v", err)
 	}
-	if err := generation.WriteGeneration(root, plan.Spec, plan.Status); err != nil {
+	if err := generation.WriteGeneration(root, plan.Spec, plan.Status, nil); err != nil {
 		t.Fatalf("WriteGeneration(candidate) error = %v", err)
 	}
 	if err := StagePreservedAssets(root, plan); err != nil {

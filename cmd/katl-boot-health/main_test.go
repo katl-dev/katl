@@ -520,7 +520,7 @@ func writeCommandGeneration(t *testing.T, root string, id string, created time.T
 	if err != nil {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
 	for _, path := range []string{spec.Boot.UKIPath, filepath.Join("/efi", spec.Boot.LoaderEntryPath)} {

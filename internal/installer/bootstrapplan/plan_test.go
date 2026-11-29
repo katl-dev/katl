@@ -109,7 +109,7 @@ func TestCreateInheritsUpgradedPreBootstrapGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
-	if err := generation.WriteGeneration(root, base, currentStatus); err != nil {
+	if err := generation.WriteGeneration(root, base, currentStatus, nil); err != nil {
 		t.Fatalf("WriteGeneration(%s) error = %v", currentGeneration, err)
 	}
 	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
@@ -486,7 +486,7 @@ func cleanRoot(t *testing.T, role string) string {
 	}
 	spec := generation.SpecFromRecord(record)
 	status := generation.StatusFromRecord(record, mustSpecDigest(t, spec))
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
 	if err := generation.WriteBootSelection(root, generation.BootSelectionRecord{

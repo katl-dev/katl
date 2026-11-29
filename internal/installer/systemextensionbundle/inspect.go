@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/glibcabi"
@@ -21,8 +22,8 @@ const extensionABI = "katl-extension-1"
 
 // Inspection contains the requirements and claims established by static inspection.
 type Inspection struct {
-	Requires []Requirement
-	Claims   []Claim
+	Requires []extensionfacts.Requirement
+	Claims   []extensionfacts.Claim
 }
 
 // Inspect checks the exact, already verified payload readers of a decoded v3
@@ -46,7 +47,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 		id: bundle.Name, target: target, baseline: baseline,
 		libraryDir:   path.Join("/usr/lib", bundle.Name, "lib"),
 		classes:      make(map[string]string),
-		claims:       make(map[Claim]string),
+		claims:       make(map[extensionfacts.Claim]string),
 		objects:      make(map[string]*elfObject),
 		unitAccounts: make(map[string]*unitAccount),
 		elfBudget:    1 << 30,
@@ -111,7 +112,7 @@ type inspector struct {
 	failureCounts  map[string]int
 	budgetReported bool
 	classes        map[string]string
-	claims         map[Claim]string
+	claims         map[extensionfacts.Claim]string
 	configVersion  int
 	configPath     string
 	objects        map[string]*elfObject
@@ -248,9 +249,9 @@ func (i *inspector) metadata(image *extensionimage.Image, entry extensionimage.E
 func (i *inspector) requirements(bundle Bundle) Inspection {
 	result := Inspection{}
 	add := func(kind, name, comparison, operand, where string, values []string) {
-		result.Requires = append(result.Requires, Requirement{Kind: kind, Name: name, Comparison: comparison, Operand: json.RawMessage(operand)})
+		result.Requires = append(result.Requires, extensionfacts.Requirement{Kind: kind, Name: name, Comparison: comparison, Operand: json.RawMessage(operand)})
 		for _, declared := range bundle.Requires {
-			if declared.Kind == kind && declared.Name == name && declared.Comparison == comparison && declared.satisfiedBy(values) {
+			if declared.Kind == kind && declared.Name == name && declared.Comparison == comparison && satisfiedBy(declared, values) {
 				return
 			}
 		}
@@ -263,7 +264,7 @@ func (i *inspector) requirements(bundle Bundle) Inspection {
 	if i.configVersion > 0 {
 		version := strconv.Itoa(i.configVersion)
 		// The exact declaration must imply this file's single version.
-		result.Requires = append(result.Requires, Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage("[" + strconv.Quote(version) + "]")})
+		result.Requires = append(result.Requires, extensionfacts.Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage("[" + strconv.Quote(version) + "]")})
 		covered := false
 		for _, req := range bundle.Requires {
 			if req.Kind == "interface" && req.Name == "containerd.config" && req.Comparison == "exact" {
@@ -278,7 +279,7 @@ func (i *inspector) requirements(bundle Bundle) Inspection {
 	for claim := range i.claims {
 		result.Claims = append(result.Claims, claim)
 	}
-	slices.SortFunc(result.Claims, func(a, b Claim) int {
+	slices.SortFunc(result.Claims, func(a, b extensionfacts.Claim) int {
 		if order := strings.Compare(a.Kind, b.Kind); order != 0 {
 			return order
 		}

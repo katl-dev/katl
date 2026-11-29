@@ -301,7 +301,7 @@ func publishBootstrapInput(t *testing.T, root, role, ref, profile string, shared
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := configapply.WriteGenerationConfiguration(root, "configured", configuration); err != nil {

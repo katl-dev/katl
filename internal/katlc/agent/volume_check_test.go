@@ -72,7 +72,7 @@ func writeVolumeGeneration(t *testing.T, root, generationID string, others ...st
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, state); err != nil {
+	if err := generation.WriteGeneration(root, spec, state, nil); err != nil {
 		t.Fatal(err)
 	}
 	mounted := validVolumeStatusManifest()

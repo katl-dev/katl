@@ -50,7 +50,7 @@ type Evidence struct {
 	Data      []byte `json:"data,omitempty"`
 }
 
-// Records is the payload of the generation's extension-admissions record.
+// Records is the ordered set of admissions in the generation's extension records.
 type Records struct {
 	Records []Record `json:"records"`
 }

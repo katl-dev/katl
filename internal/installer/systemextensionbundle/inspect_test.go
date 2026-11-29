@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/pathinventory"
 	"github.com/katl-dev/katl/internal/systemdunit"
@@ -98,9 +99,9 @@ func TestInspectClassesAndClaims(t *testing.T) {
 		{name: "/etc/containerd/conf.d/50-demo.toml", content: runtimeDropIn("runsc", "runtime_type='io.containerd.runsc.v1'") + "\n[plugins.'" + criRuntimePlugin + "'.containerd.runtimes.runsc.options]\nTypeUrl='x'\n"},
 	})
 	bundle, readers := inspectionBundle(sysext, confext, "cni.plugin", "containerd.runtime", "core", "systemd.units")
-	config := Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3"]`)}
+	config := extensionfacts.Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3"]`)}
 	bundle.Requires = append(bundle.Requires, config)
-	bundle.Claims = []Claim{{Kind: "cache-directory", Name: "demo-cache"}, {Kind: "containerd.runtime", Name: "runsc"}, {Kind: "state-directory", Name: "demo"}}
+	bundle.Claims = []extensionfacts.Claim{{Kind: "cache-directory", Name: "demo-cache"}, {Kind: "containerd.runtime", Name: "runsc"}, {Kind: "state-directory", Name: "demo"}}
 
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: criRuntimePlugin}, BaseGroups: []string{"netdev"}}
 	result, err := Inspect(bundle, readers, facts, nil)
@@ -111,7 +112,7 @@ func TestInspectClassesAndClaims(t *testing.T) {
 		t.Errorf("unexpected inspection: %+v", result)
 	}
 
-	bundle.Requires = []Requirement{bundle.Requires[0], {Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3","4"]`)}}
+	bundle.Requires = []extensionfacts.Requirement{bundle.Requires[0], {Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3","4"]`)}}
 	bundle.Claims = nil
 	_, err = Inspect(bundle, readers, facts, nil)
 	expectInspection(t, err, "manifest understates requirements", "manifest understates claims", "provided \"core\"", "provided \"systemd.units\"", "provided \"cni.plugin\"", "provided \"containerd.runtime\"", "containerd.config exact 3", "state-directory/demo")
@@ -267,7 +268,7 @@ func inspectionBundle(sysext, confext []byte, classes ...string) (Bundle, map[st
 	bundle := Bundle{
 		ArtifactKind: ABIArtifactKind, Name: "demo", Architecture: "x86_64",
 		SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
-		Requires:                   []Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}},
+		Requires:                   []extensionfacts.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}},
 		Payloads:                   []Descriptor{{Role: SysextRole, FileName: "demo.raw", SizeBytes: int64(len(sysext))}},
 	}
 	readers := map[string]io.ReaderAt{"demo.raw": bytes.NewReader(sysext)}
@@ -276,7 +277,7 @@ func inspectionBundle(sysext, confext []byte, classes ...string) (Bundle, map[st
 		readers["demo-conf.raw"] = bytes.NewReader(confext)
 	}
 	for _, class := range classes {
-		bundle.Requires = append(bundle.Requires, Requirement{Kind: "path-class", Comparison: "provided", Operand: json.RawMessage(`"` + class + `"`)})
+		bundle.Requires = append(bundle.Requires, extensionfacts.Requirement{Kind: "path-class", Comparison: "provided", Operand: json.RawMessage(`"` + class + `"`)})
 	}
 	return bundle, readers
 }

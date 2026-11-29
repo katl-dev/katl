@@ -755,7 +755,7 @@ func writeGenerationZero(t *testing.T, root string) (generation.GenerationSpec, 
 		t.Fatal(err)
 	}
 	status := generation.StatusFromRecord(record, specDigest)
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := configapply.WriteGenerationManifest(root, "0", manifest.Manifest{

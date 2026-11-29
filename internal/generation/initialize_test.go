@@ -20,7 +20,7 @@ func TestInitialHandoff(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := WriteGeneration(root, spec, status); err != nil {
+				if err := WriteGeneration(root, spec, status, nil); err != nil {
 					t.Fatal(err)
 				}
 				if boundary == "specification" {
@@ -29,10 +29,10 @@ func TestInitialHandoff(t *testing.T) {
 					}
 				}
 			}
-			if err := Initialize(root, spec); err != nil {
+			if err := Initialize(root, spec, nil); err != nil {
 				t.Fatal(err)
 			}
-			if err := Initialize(root, spec); err != nil {
+			if err := Initialize(root, spec, nil); err != nil {
 				t.Fatalf("repeat: %v", err)
 			}
 			selection, err := ReadBootSelection(root)
@@ -59,7 +59,7 @@ func TestInitialHandoff(t *testing.T) {
 			if _, err := m.ConfirmBoot(""); err != nil {
 				t.Fatalf("first boot: %v", err)
 			}
-			if err := Initialize(root, spec); err != nil {
+			if err := Initialize(root, spec, nil); err != nil {
 				t.Fatalf("retry after first boot: %v", err)
 			}
 			selection, err = ReadBootSelection(root)
@@ -76,7 +76,7 @@ func TestInitialHandoff(t *testing.T) {
 
 			conflicting := spec
 			conflicting.RuntimeVersion = "different"
-			if err := Initialize(root, conflicting); err == nil {
+			if err := Initialize(root, conflicting, nil); err == nil {
 				t.Fatal("reinitialization replaced original generation")
 			}
 		})

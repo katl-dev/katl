@@ -45,7 +45,7 @@ func armTrialAfterLivePromotion(t *testing.T, root string, mover *generation.Boo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootArtifacts(t, root, spec)
