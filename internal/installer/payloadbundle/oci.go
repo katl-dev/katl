@@ -45,7 +45,8 @@ const (
 	MaxManifestBytes = 64 << 10
 	maxConfigBytes   = 256 << 10
 	maxLayers        = 16
-	maxBundleBytes   = 1 << 30
+	// MaxBundleBytes bounds the total declared size of one fetched bundle.
+	MaxBundleBytes = 1 << 30
 
 	// MetadataReadTimeout bounds retries for resolving and reading OCI metadata.
 	MetadataReadTimeout = 10 * time.Minute
@@ -828,8 +829,8 @@ func FetchTargetManifest(ctx context.Context, target Target, identifier string, 
 		}
 		total.Add(total, size.SetInt64(layer.Size))
 	}
-	if !total.IsInt64() || total.Int64() > maxBundleBytes {
-		return Fetched{}, bundleLimitError(ref, "aggregate size in bytes", total, maxBundleBytes)
+	if !total.IsInt64() || total.Int64() > MaxBundleBytes {
+		return Fetched{}, bundleLimitError(ref, "aggregate size in bytes", total, MaxBundleBytes)
 	}
 	configBytes, err := ReadMetadata(ctx, target, manifest.Config)
 	if err != nil {

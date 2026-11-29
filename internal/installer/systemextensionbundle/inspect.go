@@ -92,17 +92,13 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 			check.reject("image name", descriptor.FileName, "%v. Rebuild with the required image name", err)
 			continue
 		}
-		var class extensionrecord.Class
-		var expected extensionrecord.Record
-		switch descriptor.Role {
-		case SysextRole:
-			class = extensionrecord.Sysext
-			expected = extensionrecord.V3Sysext(level, architecture, ABI)
-		case ConfextRole:
-			class = extensionrecord.Confext
-			expected = extensionrecord.V3Confext(architecture, ABI)
-		default:
+		class, known := imageClass(descriptor.Role)
+		if !known {
 			continue
+		}
+		expected := extensionrecord.V3Sysext(level, architecture, ABI)
+		if class == extensionrecord.Confext {
+			expected = extensionrecord.V3Confext(architecture, ABI)
 		}
 		reader := payloads[descriptor.FileName]
 		if reader == nil {
@@ -116,7 +112,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 	record := extensionfacts.Record{ArtifactKind: bundle.ArtifactKind, ReleaseRecords: check.releaseRecords, Images: check.images}
 	check.requirements(bundle, &record)
 	check.elfSummary(&record)
-	slices.SortFunc(record.Images, func(a, b extensionfacts.Image) int { return strings.Compare(a.FileName, b.FileName) })
+	sortImages(record.Images)
 	slices.SortFunc(check.hooked, func(a, b extensionfacts.HookedFile) int { return strings.Compare(a.Path, b.Path) })
 	record.HookedFiles = check.hooked
 	err = errors.Join(check.failures...)
@@ -124,6 +120,22 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 		err = &TargetFactsError{Missing: check.missingFacts, err: err}
 	}
 	return record, &check, err
+}
+
+// imageClass returns the class of the image that a payload role carries.
+func imageClass(role string) (extensionrecord.Class, bool) {
+	switch role {
+	case SysextRole:
+		return extensionrecord.Sysext, true
+	case ConfextRole:
+		return extensionrecord.Confext, true
+	}
+	return "", false
+}
+
+// sortImages orders the images of a record.
+func sortImages(images []extensionfacts.Image) {
+	slices.SortFunc(images, func(a, b extensionfacts.Image) int { return strings.Compare(a.FileName, b.FileName) })
 }
 
 type inspector struct {

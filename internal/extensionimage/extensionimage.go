@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/sysextimage"
 )
 
@@ -168,6 +169,18 @@ func DefaultLimits() Limits {
 		MaxXattrBytes:    8 << 20,
 		MaxPathBytes:     8 << 20,
 	}
+}
+
+// legacyLimits returns the limits for the file system of a legacy image: the
+// default limits except in size, so that bundle acquisition admits no layer
+// too large to inspect. An inventory reads no regular file contents, so the
+// inode, path, xattr and depth limits alone bound its work. Only
+// LegacyInventory applies these limits.
+func legacyLimits() Limits {
+	limits := DefaultLimits()
+	limits.MaxImageBytes = payloadbundle.MaxBundleBytes
+	limits.MaxExpandedBytes = payloadbundle.MaxBundleBytes
+	return limits
 }
 
 // Type is the type of an entry.

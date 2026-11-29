@@ -2,6 +2,7 @@ package extensionimage
 
 import (
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/pathinventory"
@@ -43,4 +44,16 @@ func (img *Image) Inventory() (pathinventory.Inventory, error) {
 		inventory[strings.TrimPrefix(entry.Path, "/")] = value
 	}
 	return inventory, nil
+}
+
+// LegacyInventory returns the path inventory of the file system in a legacy
+// extension image's GPT root partition. It reads under the legacy size limits,
+// and Open refuses every partitioned image, so no image that v3 inspection
+// accepts can be read under those limits, whatever version its bundle states.
+func LegacyInventory(r io.ReaderAt, size int64) (pathinventory.Inventory, error) {
+	image, err := OpenLegacy(r, size, legacyLimits())
+	if err != nil {
+		return nil, err
+	}
+	return image.Inventory()
 }

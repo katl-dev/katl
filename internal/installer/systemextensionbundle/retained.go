@@ -1,8 +1,13 @@
 package systemextensionbundle
 
 import (
+	"bytes"
+	"errors"
+	"fmt"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
@@ -24,4 +29,71 @@ func SelectionBinding(selection manifest.SystemExtension) generation.ExtensionBi
 		BundleManifestDigest: selection.BundleManifestDigest,
 		Payloads:             payloads,
 	}
+}
+
+// RetainedRecord returns the record of a selection that an apply keeps from the
+// current generation. stored is that generation's records, nil when it predates
+// the attachment, and payloads holds the selection's verified payload bytes by
+// file name. A stored record bound to the selection is returned as it is.
+// Records are completed from payloads only when there is no attachment: an
+// attachment without the record is damaged, and rebuilding the record would
+// replace facts that it alone holds.
+func RetainedRecord(selection manifest.SystemExtension, stored *generation.ExtensionRecords, payloads map[string][]byte) (generation.ExtensionEntry, error) {
+	repository := selection.Repository()
+	if strings.TrimSpace(selection.State) == manifest.SystemExtensionAbsent {
+		return generation.ExtensionEntry{}, fmt.Errorf("retained system extension %q is absent and has no record", repository)
+	}
+	if entry, found := stored.Lookup(SelectionBinding(selection)); found {
+		return entry, nil
+	}
+	if stored != nil {
+		return generation.ExtensionEntry{}, fmt.Errorf("retained system extension %q has no record bound to its manifests and payloads: %w", repository, generation.ErrExtensionRecordsDamaged)
+	}
+	entry, err := LegacyRecord(selection, payloads)
+	if err != nil {
+		return generation.ExtensionEntry{}, fmt.Errorf("retained %w. Remove %q from systemExtensions or select a newer bundle of it, then run katlctl cluster apply again", err, repository)
+	}
+	return entry, nil
+}
+
+// LegacyRecord builds the record of a v1 or v2 selection from its verified
+// payload bytes, keyed by file name. The record holds the path inventory of each
+// image and no derived facts. Every payload must be a legacy partitioned image,
+// so a v3 image is refused here.
+func LegacyRecord(selection manifest.SystemExtension, payloads map[string][]byte) (generation.ExtensionEntry, error) {
+	repository := selection.Repository()
+	kind := ArtifactKind
+	if selection.Kernel != nil {
+		kind = KernelArtifactKind
+	}
+
+	images := make([]extensionfacts.Image, 0, len(selection.Payloads))
+	for _, payload := range selection.Payloads {
+		refuse := func(err error) (generation.ExtensionEntry, error) {
+			return generation.ExtensionEntry{}, fmt.Errorf("system extension %q payload %q cannot be inspected: %w", repository, payload.Name, err)
+		}
+		data, supplied := payloads[payload.Name]
+		if !supplied {
+			return refuse(errors.New("no verified bytes were supplied"))
+		}
+		class, known := imageClass(payload.Role)
+		if !known {
+			return refuse(fmt.Errorf("unsupported role %q", payload.Role))
+		}
+		paths, err := extensionimage.LegacyInventory(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			return refuse(err)
+		}
+		images = append(images, extensionfacts.Image{FileName: payload.Name, Class: class, Paths: paths})
+	}
+	sortImages(images)
+
+	binding := SelectionBinding(selection)
+	return generation.ExtensionEntry{
+		Repository:           repository,
+		OCIManifestDigest:    binding.OCIManifestDigest,
+		BundleManifestDigest: binding.BundleManifestDigest,
+		Payloads:             binding.Payloads,
+		Record:               extensionfacts.Record{ArtifactKind: kind, Images: images},
+	}, nil
 }
