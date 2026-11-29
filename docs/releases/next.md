@@ -58,3 +58,20 @@ katlctl node reboot NODE --config cluster.yaml
 Older generations keep the old image for rollback. The refusal message also
 suggests a v3 bundle, but this release rejects v3 bundles because it does not
 provide the extension ABI they require.
+
+## Known limitations
+
+When generation activation fails after boot health has already passed,
+`katlctl node status` still reports `HEALTH OK`. The activation failure beside
+it is the accurate state, and the node refuses changes as it does after a
+failure during boot (#1450).
+
+After an activation failure, `katlctl node generations select` also accepts an
+earlier generation from before the node bootstrapped or joined Kubernetes, and
+the node boots that generation without Kubernetes. On a cluster with a single
+control plane, selecting such a generation on that control plane takes the
+Kubernetes API down. Neither the activation failure diagnostic nor
+`katlctl node generations list` says which generations predate bootstrap or join
+(#1388). Selecting the generation that bootstrap or join created and rebooting
+returns the node to Kubernetes once the cause of the failure has gone. See
+[generation activation failed](https://github.com/katl-dev/katl/blob/v2026.11.9/docs/operations/troubleshoot.md#generation-activation-failed).
