@@ -81,6 +81,8 @@ jobs finish under the policy they started with. The `model:` line of an agent
 definition under [`.claude/agents/`](../../.claude/agents/) must match its
 tier, since the hook also judges a spawn that names no model by that line.
 
+The `autoCompactWindow` frontmatter of the Coordinator, orchestrator and Main definitions needs Claude Code v2.1.296 or later.
+
 Commission an independent code review, from the design and review tier, only
 for a risky change as AGENTS.md defines it; that review gates auto-merge. Do
 not add a second review from another model. A brief that defines a contract or
@@ -157,6 +159,10 @@ cleaning the run. Use the [evidence tool](../../scripts/README.md#katl-dev-evide
 to list, retain, and release stored entries.
 
 ## Hand-offs
+
+### Checkpoint
+
+The checkpoint is current state, rewritten in place and kept under 120 lines. It holds the running agents with their IDs and tasks, open items one row each, decisions waiting on someone, and next actions. Update it on every spawn, stop, merge, ejection or decision, and delete a row when its item closes. History goes to GitHub, which the checkpoint links; never append narrative.
 
 The coordinator routes related delivery follow-ups to the active orchestrator
 as one scoped item. When starting an orchestrator, use the

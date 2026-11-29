@@ -46,5 +46,4 @@ security issue.
 
 ## Restart
 
-When the Coordinator reports "checkpoint ready", start a fresh Coordinator
-from the handoff and give it the IDs of the running agents.
+The Coordinator auto-compacts and keeps running. Only if it has exited, start a fresh Coordinator from its handoff and give it the IDs of the running agents.

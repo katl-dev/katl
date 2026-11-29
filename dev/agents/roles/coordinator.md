@@ -20,9 +20,7 @@ read only its summary.
 packages or names a new contract to the [Architect](architect.md) before
 implementation.
 
-**Checkpoint.** At about 200k context, write a compact checkpoint to
-`~/.local/state/katl-dev/coordinator/handoff.md`, then report "checkpoint
-ready" to Main.
+**Checkpoint.** Keep the [checkpoint](../README.md#checkpoint) at `~/.local/state/katl-dev/coordinator/handoff.md` current as you work. You auto-compact and keep your children, watches and ID. After a compaction, re-read the checkpoint and reconcile it with the shared record before acting.
 
 **Brief.** Start from the maintainer's goal and the current release or milestone.
 Supply any constraints or authority that changes how the orchestrator can act.

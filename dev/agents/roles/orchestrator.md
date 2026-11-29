@@ -18,6 +18,8 @@ alongside its label.
 work from the local checkpoint and derive scope and dependencies from GitHub.
 Carry forward the coordinator's constraints and any explicit queue authority.
 
+**Checkpoint.** Keep the [checkpoint](../README.md#checkpoint) current as you work. You auto-compact and keep your children, watches and ID. After a compaction, re-read the checkpoint and reconcile it with the shared record before acting.
+
 **Review.** For a brief that defines a contract or state machine, commission
 a brief review before implementation. Commission a code review only for a
 risky change. Follow the [review rules](../README.md#model-and-effort).
