@@ -1,0 +1,58 @@
+{
+  "mediaType": "application/vnd.dev.sigstore.trustedroot+json;version=0.1",
+  "tlogs": [
+    {
+      "baseUrl": "https://rekor.localhost",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5AWSLqQUmJcd/W7cvWOhfSP8p8WmOAeHZ2IG7poNobQ+HizMfcRs0F8ybFJzb98reaUOVV15/5X2CY4qXXho2Q==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": {
+          "start": "2026-11-28T21:20:16.996238376Z",
+          "end": "2026-11-28T23:20:16.996238406Z"
+        }
+      },
+      "logId": {
+        "keyId": "vnGOxJuRRelfMGB+2hR5DpdKZWEKWwDClbXg5UGuKyo="
+      }
+    }
+  ],
+  "certificateAuthorities": [
+    {
+      "subject": {
+        "organization": "sigstore.dev",
+        "commonName": "sigstore"
+      },
+      "uri": "https://fulcio.localhost",
+      "certChain": {
+        "certificates": [
+          {
+            "rawBytes": "MIIBxzCCAW6gAwIBAgIBATAKBggqhkjOPQQDAjAqMRUwEwYDVQQKEwxzaWdzdG9yZS5kZXYxETAPBgNVBAMTCHNpZ3N0b3JlMB4XDTI2MTEyODIyMTgxNloXDTI2MTEyOTAwMjAxNlowNzEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MR4wHAYDVQQDExVzaWdzdG9yZS1pbnRlcm1lZGlhdGUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAT3qUd+PAm5MZhbcibIsAvkpTzAUjm74GFMQmvgy9iTNmZs9OypMY4ejck7M9/OninO/MCEbqJ4aTIPmDEPXe7Uo3gwdjAOBgNVHQ8BAf8EBAMCAQYwEwYDVR0lBAwwCgYIKwYBBQUHAwMwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUskQgYkG+dKGQD4K3m1heHnYS8CMwHwYDVR0jBBgwFoAUGdlQDB6dgUg772eo++MI3KFaKIcwCgYIKoZIzj0EAwIDRwAwRAIgXtibLPFsGFm739RZh2QkCkyk6dRj7Ruy6LjwQlOPO38CIEjTAGcz8OwZZtNggEjYB6Ew+hztjz9FVTo7MuBWkU9I"
+          },
+          {
+            "rawBytes": "MIIBhDCCASugAwIBAgIBATAKBggqhkjOPQQDAjAqMRUwEwYDVQQKEwxzaWdzdG9yZS5kZXYxETAPBgNVBAMTCHNpZ3N0b3JlMB4XDTI2MTEyODE3MjAxNloXDTI2MTEyOTAzMjAxNlowKjEVMBMGA1UEChMMc2lnc3RvcmUuZGV2MREwDwYDVQQDEwhzaWdzdG9yZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABKpAzGdFH54zEid6sOxEN9p8KwOERmwN8hEX/5BsXnSQCYg32NwmQu5ZqHenOwGbt1a5/4T7DRtIHO8y0chvr6KjQjBAMA4GA1UdDwEB/wQEAwIBBjAPBgNVHRMBAf8EBTADAQH/MB0GA1UdDgQWBBQZ2VAMHp2BSDvvZ6j74wjcoVoohzAKBggqhkjOPQQDAgNHADBEAiBLMzUuN6zZ1AiSWu09wJygfcAAlldSjBGa7L3vzIn5TgIgKG7A+FggVUYpA0KVm+kTJWJua7O3DvTxx8act/aJij0="
+          }
+        ]
+      },
+      "validFor": {
+        "start": "2026-11-28T17:20:16Z"
+      }
+    }
+  ],
+  "ctlogs": [
+    {
+      "baseUrl": "https://ct.localhost",
+      "hashAlgorithm": "SHA2_256",
+      "publicKey": {
+        "rawBytes": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEKDu9kpAwUGutnU6jvUByGMIzMfWUYFfudKmMTxPx64iCZgUR5IOEZM4Ou0akSNPZIcLJJ+IOX0ZVQl98IV/meg==",
+        "keyDetails": "PKIX_ECDSA_P256_SHA_256",
+        "validFor": {
+          "start": "2026-11-28T17:20:16Z"
+        }
+      },
+      "logId": {
+        "keyId": "Ki8B3IEQ0s/zCuJWPuzm+0uW6G/T1pS9EgvBRk08SvQ="
+      }
+    }
+  ]
+}

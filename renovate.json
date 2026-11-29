@@ -29,6 +29,11 @@
   ],
   "packageRules": [
     {
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/sigstore/sigstore-go"],
+      "allowedVersions": "<1.4.0"
+    },
+    {
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["containerd/containerd"],
       "allowedVersions": "/^v?2\\.3\\./"

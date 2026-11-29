@@ -20,6 +20,24 @@ const (
 
 var signerSAN = regexp.MustCompile(SignerSANPattern)
 
+// SignerSHA returns the commit from a SHA-form Katl workflow SAN, if present.
+// The signer still needs to pass MatchSigner with a released tag table.
+func SignerSHA(san string) string {
+	ref := signerRef(san)
+	if strings.HasPrefix(ref, "refs/tags/") {
+		return ""
+	}
+	return ref
+}
+
+func signerRef(san string) string {
+	match := signerSAN.FindStringSubmatch(san)
+	if match == nil {
+		return ""
+	}
+	return match[1]
+}
+
 // MatchSigner checks the certificate identity and returns the full workflow tag
 // name. For a SHA pin, releasedTags maps workflow tag names to peeled commit
 // SHAs. If several tags name the commit, the latest release version wins.
@@ -27,11 +45,10 @@ func MatchSigner(issuer, san, buildSignerURI, runnerEnvironment string, released
 	if issuer != OIDCIssuer || san != buildSignerURI || runnerEnvironment != RunnerEnvironment {
 		return "", false
 	}
-	match := signerSAN.FindStringSubmatch(san)
-	if match == nil {
+	ref := signerRef(san)
+	if ref == "" {
 		return "", false
 	}
-	ref := match[1]
 	if tag, ok := strings.CutPrefix(ref, "refs/tags/"); ok {
 		if _, valid := workflowTagVersion(tag); valid {
 			return tag, true
