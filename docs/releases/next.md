@@ -1,5 +1,3 @@
-Katl no longer builds BIRD, and published tags are unchanged.
-
 ## Kubernetes state survives a power loss after a join
 
 Earlier releases could lose a node's Kubernetes files, such as
@@ -11,7 +9,7 @@ but they had not reached the disk, while Katl's own record of the join had.
 KatlOS now makes everything kubeadm, kubelet and etcdctl wrote to the state
 partition durable before it records a completed step, reports success or
 changes the boot target. Upgrade every node with the
-[host upgrade procedure](https://github.com/katl-dev/katl/blob/main/docs/operations/upgrade-host.md);
+[host upgrade procedure](https://github.com/katl-dev/katl/blob/v2026.11.9/docs/operations/upgrade-host.md);
 the guarantee applies to joins and changes made after the upgrade.
 
 If the state disk reports a write error at one of these points, the
@@ -42,4 +40,21 @@ image name systemd orders after `zzzz-katl-node`, such as a name beginning
 with a digit like `9tools`, is now refused when the configuration is planned,
 because systemd would merge it above Katl's generated configuration. Rename
 the confext image so it begins with a letter, for example `tools-conf`, and
-republish the bundle, or select a v3 bundle.
+republish the bundle.
+
+A plain `katlctl node upgrade` keeps an already selected bundle with such a
+confext image name. The upgrade succeeds without a warning and the image stays
+merged above Katl's generated configuration. The next `katlctl cluster apply`
+refuses the configuration, even though it is unchanged, and tells you to rename
+the image. To clear this, change the selection in `cluster.yaml` to a
+republished bundle whose confext image name begins with a letter, then apply it
+and reboot each affected node:
+
+```sh
+katlctl cluster apply --config cluster.yaml
+katlctl node reboot NODE --config cluster.yaml
+```
+
+Older generations keep the old image for rollback. The refusal message also
+suggests a v3 bundle, but this release rejects v3 bundles because it does not
+provide the extension ABI they require.
