@@ -3409,13 +3409,13 @@ func dialKatlcAgentTCP(ctx context.Context, endpoint string) (katlcAgentConnecti
 	if !ok || strings.TrimSpace(identity.nodeName) == "" || identity.credentials == nil {
 		resolved, err := managementDialForEndpoint(endpoint)
 		if err != nil {
-			return katlcAgentConnection{}, err
+			return katlcAgentConnection{}, managementCredentialError{err}
 		}
 		identity = resolved
 	}
 	transportCredentials, err := transport.ClientCredentialsForNode(*identity.credentials, identity.nodeName)
 	if err != nil {
-		return katlcAgentConnection{}, fmt.Errorf("management credentials for node %q: %w", identity.nodeName, err)
+		return katlcAgentConnection{}, managementCredentialError{fmt.Errorf("management credentials for node %q: %w", identity.nodeName, err)}
 	}
 	return dialKatlcAgentWithTransport(ctx, identity.nodeName, endpoint, transportCredentials)
 }

@@ -22,8 +22,15 @@ import (
 
 const defaultManagementSecrets = "management-secrets.yaml"
 
+// missingIdentityError is a management identity that was never created or was
+// lost. It matches os.ErrNotExist so callers can tell it from an unusable one.
+type missingIdentityError struct{ message string }
+
+func (e missingIdentityError) Error() string        { return e.message }
+func (e missingIdentityError) Is(target error) bool { return target == os.ErrNotExist }
+
 func missingManagementIdentity(clusterName, path string) error {
-	return fmt.Errorf("management credentials for cluster %q are missing; restore the original secrets file at %s. A newly generated key cannot access installed nodes. If no backup remains, run `katlctl management identity recover --config <cluster.yaml>` with root SSH access to every node; deleting workstation context does not reset trust", clusterName, path)
+	return missingIdentityError{fmt.Sprintf("management credentials for cluster %q are missing; restore the original secrets file at %s. A newly generated key cannot access installed nodes. If no backup remains, run `katlctl management identity recover --config <cluster.yaml>` with root SSH access to every node; deleting workstation context does not reset trust", clusterName, path)}
 }
 
 // trustedNetworkNodes refuses to give a trusted-network cluster a new mTLS

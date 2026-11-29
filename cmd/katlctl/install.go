@@ -392,7 +392,7 @@ func awaitInstalledNode(ctx context.Context, opts installApplyOptions, node inst
 	defer cancel()
 	target, err := resolveManagementTarget(waitCtx, managementTargetOptions{clusterConfigPath: opts.configPath, nodeName: node.name})
 	if err != nil {
-		return err
+		return fmt.Errorf("install finished, but cannot find how to reach node %s: %w", node.name, err)
 	}
 	wait := bootWaitTarget{nodeName: node.name, endpoints: []string{target.endpoint.String()}, flags: " --config " + opts.configPath}
 	fmt.Fprintf(stderr, "Waiting up to %s for node %s to come back from the install reboot at %s...\n", opts.timeout, node.name, target.endpoint)

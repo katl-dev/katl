@@ -167,7 +167,9 @@ func resolveClusterConfigTopology(ctx context.Context, path string) (workstation
 			return resolved, nil
 		}
 		mergeEnrolledTopology(ctx, &resolved, "", "")
-		return resolved, nil
+		return withClusterManagement(resolved, func() (managementidentity.ClientCredentials, error) {
+			return managementClientForConfig(path, source.Metadata.Name)
+		})
 	}
 	bundle, err := configbundle.ReadBundle(bytes.NewReader(data), "")
 	if err != nil {
@@ -179,6 +181,29 @@ func resolveClusterConfigTopology(ctx context.Context, path string) (workstation
 		return resolved, nil
 	}
 	mergeEnrolledTopology(ctx, &resolved, "", "")
+	return withClusterManagement(resolved, func() (managementidentity.ClientCredentials, error) {
+		return managementClientForConfig(path, resolved.ClusterName)
+	})
+}
+
+// withClusterManagement gives an mTLS cluster the credentials of its
+// management identity when no enrolled context supplied any. A first install
+// has no enrolled context yet, and the identity created with the configuration
+// is what its nodes trust. Without that identity the topology stays usable for
+// commands that never dial; the dial reports the missing access and its remedy,
+// and waits end on it. An identity that exists but cannot be used fails here.
+func withClusterManagement(resolved workstation.ResolvedTopology, credentials func() (managementidentity.ClientCredentials, error)) (workstation.ResolvedTopology, error) {
+	if resolved.Management != nil {
+		return resolved, nil
+	}
+	client, err := credentials()
+	if errors.Is(err, os.ErrNotExist) {
+		return resolved, nil
+	}
+	if err != nil {
+		return workstation.ResolvedTopology{}, err
+	}
+	resolved.Management = &client
 	return resolved, nil
 }
 

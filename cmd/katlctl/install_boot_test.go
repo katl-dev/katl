@@ -9,9 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"google.golang.org/grpc/credentials"
 
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 
@@ -218,4 +222,157 @@ func TestInstallApplyBulkWaitsForEveryNode(t *testing.T) {
 func installFirstBootAgent(t *testing.T, generation string) {
 	t.Helper()
 	installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) { return firstBootClient(generation), nil })
+}
+
+// freshMTLSWorkstation is the operator's machine at the first install of a
+// default-mTLS cluster: the management identity created with the configuration
+// exists, and no context has been saved, because no node is enrolled yet.
+func freshMTLSWorkstation(t *testing.T) (sourcePath, bundlePath string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Setenv("KATLCTL_CONFIG", filepath.Join(dir, "katlctl.yaml"))
+	t.Setenv("KATLCTL_CONFIG_DIR", "")
+	if _, _, err := ensureManagementIdentity("lab", io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	sourcePath = filepath.Join(dir, "cluster.yaml")
+	if err := os.WriteFile(sourcePath, []byte(configBundleSource()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundlePath = filepath.Join(dir, "cluster.katlcfg")
+	if err := run(context.Background(), []string{"config", "bundle", sourcePath, "--output", bundlePath}, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	return sourcePath, bundlePath
+}
+
+// installTransportClient answers every connection that the real dial path
+// opens, so credential resolution runs as it does against a node. It records
+// whether each connection carried transport credentials.
+func installTransportClient(t *testing.T, client agentapi.KatlcAgentClient) *atomic.Int32 {
+	t.Helper()
+	var withCredentials atomic.Int32
+	previous := dialKatlcAgentWithTransport
+	dialKatlcAgentWithTransport = func(_ context.Context, _, _ string, creds credentials.TransportCredentials) (katlcAgentConnection, error) {
+		if creds != nil {
+			withCredentials.Add(1)
+		}
+		return katlcAgentConnection{Client: client, Close: func() error { return nil }}, nil
+	}
+	t.Cleanup(func() { dialKatlcAgentWithTransport = previous })
+	return &withCredentials
+}
+
+// A fresh install has no enrolled node to take management credentials from, so
+// the cluster's management identity must supply them. An implementation that
+// resolves credentials only from a saved context dials the rebooted node with
+// none, and the wait reports node-down until the timeout.
+func TestInstallApplyWaitsForFirstBootOfDefaultMTLSCluster(t *testing.T) {
+	for _, form := range []string{"source", "bundle"} {
+		t.Run(form, func(t *testing.T) {
+			sourcePath, bundlePath := freshMTLSWorkstation(t)
+			configPath := sourcePath
+			if form == "bundle" {
+				configPath = bundlePath
+			}
+			installer := rebootingInstaller(t, "cp-1", "gen-0")
+			withCredentials := installTransportClient(t, firstBootClient("gen-0"))
+			fastBootHealthPolls(t)
+
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), []string{"install", "apply", "--config", configPath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
+
+			if err != nil {
+				t.Fatalf("run() error = %v, stderr=%s", err, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") || strings.Contains(stderr.String(), "node-down") {
+				t.Fatalf("stderr=%s", stderr.String())
+			}
+			if withCredentials.Load() == 0 {
+				t.Fatal("the node was dialled without management credentials")
+			}
+		})
+	}
+}
+
+// Without the cluster's management identity the node cannot be reached at all,
+// and the operator must be told how to restore it at once. An implementation
+// that logs node-down and keeps polling leaves the operator waiting out the
+// whole timeout.
+func TestInstallApplyStopsWithoutManagementIdentity(t *testing.T) {
+	_, bundlePath := freshMTLSWorkstation(t)
+	identityPath, err := managementIdentityPath("lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(identityPath); err != nil {
+		t.Fatal(err)
+	}
+	installer := rebootingInstaller(t, "cp-1", "gen-0")
+	installTransportClient(t, firstBootClient("gen-0"))
+	fastBootHealthPolls(t)
+
+	var stderr bytes.Buffer
+	started := time.Now()
+	err = run(context.Background(), []string{"install", "apply", "--config", bundlePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "1m"}, io.Discard, &stderr)
+
+	if err == nil || !strings.Contains(err.Error(), "install finished, but cannot check node cp-1") || !strings.Contains(err.Error(), "management identity import") {
+		t.Fatalf("run() error = %v", err)
+	}
+	if elapsed := time.Since(started); elapsed > 10*time.Second || strings.Contains(stderr.String(), "node-down") {
+		t.Fatalf("waited %s before reporting; stderr=%s", elapsed, stderr.String())
+	}
+}
+
+// The waits poll until a node answers, but only for errors that waiting can
+// cure. A credential error is permanent, so retrying until the timeout hides
+// the remedy that the error carries.
+func TestNodeWaitsClassifyDialErrors(t *testing.T) {
+	remedy := errors.New("no saved management access for endpoint 10.0.0.11:9443; run 'katlctl context save --config CLUSTER.yaml'")
+	waits := map[string]func(context.Context) error{
+		"boot health": func(ctx context.Context) error {
+			target := bootWaitTarget{nodeName: "cp-1", endpoints: []string{"10.0.0.11:9443"}}
+			_, _, err := waitNodeBootHealth(ctx, target, "", "gen-0", nodeRecoveryRequirement{}, "wait", io.Discard)
+			return err
+		},
+		"kubernetes recovery": func(ctx context.Context) error {
+			_, _, err := waitNodeKubernetesRecovery(ctx, "cp-1", "10.0.0.11:9443", nodeRecoveryRequirement{}, "wait", io.Discard)
+			return err
+		},
+	}
+	for name, wait := range waits {
+		t.Run(name+"/credential error ends the wait", func(t *testing.T) {
+			var dials atomic.Int32
+			installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+				dials.Add(1)
+				return nil, managementCredentialError{remedy}
+			})
+			fastBootHealthPolls(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			err := wait(ctx)
+
+			if !errors.Is(err, remedy) || !strings.Contains(err.Error(), "cannot check node cp-1") || dials.Load() != 1 {
+				t.Fatalf("error = %v after %d dials, want the remedy after one dial", err, dials.Load())
+			}
+		})
+
+		t.Run(name+"/transport error keeps waiting", func(t *testing.T) {
+			var dials atomic.Int32
+			installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+				dials.Add(1)
+				return nil, errors.New("connection refused")
+			})
+			fastBootHealthPolls(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+
+			err := wait(ctx)
+
+			if !errors.Is(err, context.DeadlineExceeded) || dials.Load() < 3 {
+				t.Fatalf("error = %v after %d dials, want a timeout after repeated dials", err, dials.Load())
+			}
+		})
+	}
 }
