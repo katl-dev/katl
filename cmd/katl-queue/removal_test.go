@@ -195,7 +195,7 @@ func TestDecideDoesNotRepeatOwnDequeue(t *testing.T) {
 	first := f.decide(w)
 	dequeue := first.Actions[0]
 	fx := &recorder{}
-	if err := apply(context.Background(), fx, first.Actions, io.Discard); err != nil {
+	if err := apply(context.Background(), fx, []action{dequeue}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	// The next pass sees the pull request out of the queue, removed by this
@@ -246,7 +246,7 @@ func TestDecideOptionalChecks(t *testing.T) {
 
 		// #1 is held only because #2 depends on it; GitHub would still queue
 		// it, so auto-merge stays on.
-		if len(got.Actions) != 0 {
+		if len(actionSummary(got)) != 0 {
 			t.Errorf("actions = %v, want none: auto-merge is never disabled for an optional failure", actionSummary(got))
 		}
 		if len(got.Plan.Held) != 2 {

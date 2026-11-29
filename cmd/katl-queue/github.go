@@ -281,6 +281,9 @@ const (
 
 	// planFields is what planning and autopilot read beyond prFields.
 	planFields = `id body isDraft isCrossRepository headRefName baseRefName createdAt
+  author { login __typename }
+  reviewDecision
+  reviewRequests(first: 1) { totalCount }
   milestone { title }
   labels(first: 30) { nodes { name } }
   pushes: timelineItems(last: 30, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT, PULL_REQUEST_COMMIT]) {
@@ -390,14 +393,24 @@ type prResponse struct {
 	// read.
 	HeadChecks headCommits `json:"headChecks"`
 
-	ID                      string      `json:"id"`
-	Body                    string      `json:"body"`
-	IsDraft                 bool        `json:"isDraft"`
-	IsCrossRepository       bool        `json:"isCrossRepository"`
-	HeadRefName             string      `json:"headRefName"`
-	BaseRefName             string      `json:"baseRefName"`
-	CreatedAt               time.Time   `json:"createdAt"`
-	ClosedAt                time.Time   `json:"closedAt"`
+	ID                string    `json:"id"`
+	Body              string    `json:"body"`
+	IsDraft           bool      `json:"isDraft"`
+	IsCrossRepository bool      `json:"isCrossRepository"`
+	HeadRefName       string    `json:"headRefName"`
+	BaseRefName       string    `json:"baseRefName"`
+	CreatedAt         time.Time `json:"createdAt"`
+	ClosedAt          time.Time `json:"closedAt"`
+	Author            *struct {
+		Login    string `json:"login"`
+		Typename string `json:"__typename"`
+	} `json:"author"`
+	// ReviewDecision is GitHub's: "", APPROVED, CHANGES_REQUESTED or
+	// REVIEW_REQUIRED.
+	ReviewDecision string `json:"reviewDecision"`
+	ReviewRequests struct {
+		TotalCount int `json:"totalCount"`
+	} `json:"reviewRequests"`
 	ClosingIssuesReferences numberNodes `json:"closingIssuesReferences"`
 	Milestone               *struct {
 		Title string `json:"title"`
@@ -794,13 +807,40 @@ func (g *gh) markers(ctx context.Context, number int) ([]queuemarker.Marker, err
 	if err != nil {
 		return nil, err
 	}
+	return viewerMarkers(comments, g.viewer), nil
+}
+
+// viewerMarkers lists the markers in the comments the viewer wrote.
+func viewerMarkers(comments []reviewrecord.Comment, viewer string) []queuemarker.Marker {
 	var markers []queuemarker.Marker
 	for _, c := range comments {
-		if c.Author == g.viewer {
+		if c.Author == viewer {
 			markers = append(markers, queuemarker.Parse(c.Body)...)
 		}
 	}
-	return markers, nil
+	return markers
+}
+
+// changedPaths lists the files a pull request changes. GitHub lists at most
+// 3000, so a list that long may be incomplete.
+func (g *gh) changedPaths(ctx context.Context, number int) (queueadmission.ChangedPaths, error) {
+	raw, err := g.read(ctx, "--paginate", "--slurp", fmt.Sprintf("%s/pulls/%d/files?per_page=100", g.repoPath(), number))
+	if err != nil {
+		return queueadmission.ChangedPaths{}, err
+	}
+	var pages [][]struct {
+		Filename string `json:"filename"`
+	}
+	if err := decodeJSON(raw, &pages); err != nil {
+		return queueadmission.ChangedPaths{}, err
+	}
+	var files []string
+	for _, page := range pages {
+		for _, f := range page {
+			files = append(files, f.Filename)
+		}
+	}
+	return queueadmission.ChangedPaths{Files: files, Complete: len(files) < 3000}, nil
 }
 
 // checkFailures names the checks failing on a pull request's latest commit.

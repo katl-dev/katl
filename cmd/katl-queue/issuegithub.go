@@ -89,14 +89,13 @@ func (g *gh) issueLabels(ctx context.Context) ([]string, error) {
 }
 
 func (g *gh) addRecurrenceLabel(ctx context.Context) error {
-	_, err := runGH(ctx, "label", "create", recurrenceLabel, "--repo", g.repo(),
-		"--description", "Recurrence of an earlier failure class", "--color", "D4C5F9")
-	if err != nil {
-		// Another filer may have created the label since we read the catalog.
-		if labels, readErr := g.issueLabels(ctx); readErr == nil && slices.Contains(labels, recurrenceLabel) {
-			return nil
-		}
-	}
+	return g.createLabel(ctx, recurrenceLabel, "Recurrence of an earlier failure class", "D4C5F9")
+}
+
+// createLabel makes the label exist with the given description and colour. It
+// updates a label that exists, so concurrent creators cannot fail each other.
+func (g *gh) createLabel(ctx context.Context, name, description, color string) error {
+	_, err := runGH(ctx, "label", "create", name, "--repo", g.repo(), "--force", "--description", description, "--color", color)
 	return err
 }
 

@@ -117,6 +117,18 @@ type Review struct {
 	Verdict reviewrecord.Verdict
 }
 
+// Approves reports whether the review record applies to the current head and
+// approves it.
+func (r Review) Approves() bool {
+	return (r.Match == reviewrecord.Direct || r.Match == reviewrecord.EquivalentPatch) && r.Verdict == reviewrecord.Approved
+}
+
+// RequestsChanges reports whether the review record applies to the current
+// head and requests changes.
+func (r Review) RequestsChanges() bool {
+	return (r.Match == reviewrecord.Direct || r.Match == reviewrecord.EquivalentPatch) && r.Verdict == reviewrecord.ChangesRequested
+}
+
 // ReleaseNotes describes the Release-Note: trailers of the squash message.
 type ReleaseNotes struct {
 	Count     int

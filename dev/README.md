@@ -56,7 +56,8 @@ through the public `katlctl` interface.
 Import `katl.homeManagerModules.katl-dev` on a Linux development host to
 install the packaged `katl-queue` and checkout-based development tools with
 `enable`. Use `watcher.enable` to install the packaged queue command and its
-systemd user service and socket, and `runner.enable` to install
+systemd user service and socket, `labels.enable` to run
+`katl-queue labels --apply` from a systemd user timer, and `runner.enable` to install
 `katl-dev-run` and its user slice. [Home Manager setup](../docs/developing.md#set-up-release-coordination-with-home-manager)
 and [module source](../contrib/home-manager/katl-dev.nix).
 

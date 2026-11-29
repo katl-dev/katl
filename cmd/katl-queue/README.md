@@ -223,10 +223,49 @@ than the default branch, and PRs with a `release/*` head or base.
 Autopilot attempts a rebase when a PR would otherwise be ready but conflicts
 with the base. It pushes a clean result over HTTPS using
 `--force-with-lease` and GitHub CLI credentials. A conflicting rebase gets a
-`needs-rebase` label and a comment with the paths. Resolve those conflicts
-and push. If the push lease fails, review the new head before making another
-pass. Autopilot reports optional failures once per head and leaves
-auto-merge unchanged for the optional-failure hold.
+comment with the paths, and autopilot does not rebase that head again. Resolve
+those conflicts and push. If the push lease fails, review the new head before
+making another pass. Autopilot reports optional failures once per head and leaves
+auto-merge unchanged for the optional-failure hold. It also sets each PR's
+state label, as `labels` describes.
+
+### `labels`
+
+Run `katl-queue labels` to report the state label each open PR should carry,
+and add `--apply` to change the labels; `--milestone` limits the PRs.
+`autopilot --apply` makes the same changes, and creates a label that does not
+exist yet. Every open PR that katl-queue manages carries exactly one state
+label. A PR in the merge queue, or on auto-merge with no failed required check
+on its head, carries `automerge`. Any other PR carries one `blocked/<reason>`,
+the first that applies:
+
+| Label | State it is derived from |
+| --- | --- |
+| `blocked/dependency` | it waits for a stack parent, or the `Hold:` line reads `after #N` |
+| `blocked/maintainer` | the `Hold:` line names a maintainer |
+| `blocked/fix-round` | a review record for the head, or a GitHub review, requests changes |
+| `blocked/checks` | a required check failed on the head, including on a PR with auto-merge on |
+| `blocked/conflict` | the PR conflicts with the base branch or a queued PR |
+| `blocked/review` | a review is requested, or the changed paths require a review record that the head lacks |
+| `blocked/ejected` | the merge queue removed the PR, or someone dequeued it, and no push is recorded since; a removal for a merge conflict gives `blocked/conflict` |
+| `blocked/unknown` | none of the above; the PR gets a comment saying to run `katl-queue why PR`, then enable auto-merge or add a `Hold:` line |
+
+A `Hold:` line that names neither a dependency nor a maintainer gives no reason
+of its own and hides the states below it.
+`blocked/gate` cannot be derived, and `blocked/maintainer` only from a hold, so
+the command leaves either one that a person set while no reason is derived
+(`blocked/gate` first when both are set). It removes every other stale state
+label and the retired `needs-rebase` label, adding `blocked/conflict` where the
+PR still conflicts. It leaves drafts, forks and PRs that do not target the
+default branch alone. When no open PR carries `needs-rebase`, the command says
+the label is ready to delete.
+
+Nobody has to run the command. With Home Manager, set
+`programs.katl-dev.labels.enable = true` to run `katl-queue labels --apply` from
+a systemd user timer one minute after login and then every
+`programs.katl-dev.labels.interval` (default `"2m"`, counted from the end of
+each pass). The timer runs as your GitHub login, as the watcher does, because
+the markers katl-queue left in comments are read by author.
 
 After a squash merge, autopilot rebases an unqueued child onto the new
 `origin/main` using the parent's original head as the cutoff. It pushes only
