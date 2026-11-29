@@ -395,7 +395,7 @@ func (r *recorder) Markers(_ context.Context, n int) ([]queuemarker.Marker, erro
 func (r *recorder) Why(_ context.Context, n int) (string, error) {
 	return fmt.Sprintf("#%d removed", n), nil
 }
-func (r *recorder) Rebase(_ context.Context, _ int, branch, head, upstream string) (rebaseResult, error) {
+func (r *recorder) Rebase(_ context.Context, _ int, branch, head string) (rebaseResult, error) {
 	r.record("rebase %s", branch)
 	return r.rebase[branch], nil
 }

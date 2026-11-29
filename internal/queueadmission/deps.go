@@ -53,13 +53,24 @@ func DeclaredHold(body string) (reason string, declared bool) {
 // UnfencedLines yields the lines of a Markdown body outside code fences.
 func UnfencedLines(body string) iter.Seq[string] {
 	return func(yield func(string) bool) {
+		for _, line := range unfencedLines(strings.Split(body, "\n")) {
+			if !yield(line) {
+				return
+			}
+		}
+	}
+}
+
+// unfencedLines yields the lines outside code fences with their indexes.
+func unfencedLines(lines []string) iter.Seq2[int, string] {
+	return func(yield func(int, string) bool) {
 		fenced := false
-		for line := range strings.SplitSeq(body, "\n") {
+		for i, line := range lines {
 			if trimmed := strings.TrimSpace(line); strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
 				fenced = !fenced
 				continue
 			}
-			if !fenced && !yield(line) {
+			if !fenced && !yield(i, line) {
 				return
 			}
 		}

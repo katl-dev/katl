@@ -35,7 +35,11 @@ func (r fixtureRepo) commit(parent string, files map[string]string) string {
 	r.t.Helper()
 	r.git("checkout", "--quiet", "--detach", parent)
 	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(r.dir, name), []byte(content), 0o644); err != nil {
+		file := filepath.Join(r.dir, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			r.t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o644); err != nil {
 			r.t.Fatal(err)
 		}
 	}
@@ -57,6 +61,7 @@ func TestSimulate(t *testing.T) {
 	touchesC := queuedPR{Number: 4, Head: repo.commit(base, map[string]string{"c": "fourth\n"})}
 	clashesWithFourth := queuedPR{Number: 5, Head: repo.commit(base, map[string]string{"c": "fifth\n"})}
 	movedBase := repo.commit(base, map[string]string{"c": "main\n"})
+	childOfSecond := queuedPR{Number: 6, Head: repo.commit(second.Head, map[string]string{"c": "child\n"}), Parents: []int{2}}
 
 	tests := []struct {
 		name      string
@@ -85,6 +90,22 @@ func TestSimulate(t *testing.T) {
 			queue:     []queuedPR{first, touchesC},
 			candidate: clashesWithFourth,
 			want:      simulation{Applied: []int{1, 4}, ConflictWith: 4, Conflicts: []string{"c"}},
+		},
+		{
+			name:      "a child conflicts with an entry ahead of its parent",
+			base:      base,
+			queue:     []queuedPR{touchesC, second},
+			candidate: childOfSecond,
+			want:      simulation{Applied: []int{4, 2}, ConflictWith: 4, Conflicts: []string{"c"}},
+		},
+		{
+			// A conflict reported against the base would have autopilot
+			// rebase the child off its parent.
+			name:      "a child does not report the base it waits to reach",
+			base:      movedBase,
+			queue:     []queuedPR{second},
+			candidate: childOfSecond,
+			want:      simulation{Applied: []int{2}, ConflictWith: 2, Conflicts: []string{"c"}},
 		},
 		{
 			name:      "conflicts with the base",

@@ -64,13 +64,13 @@ type pendingConflict struct {
 }
 
 // pendingConflicts simulates the candidate against each pull request waiting
-// to join the queue. Which of the two joins first depends on when their checks
+// to join queue, the queue it would join. Which of the two joins first depends on when their checks
 // finish, so both orders are simulated over the current queue. A pending pull
 // request that conflicts with the queue itself is the queue's to remove and is
 // not reported. A candidate already queued is ahead of every pending pull
 // request, so a conflict removes the pending one and none is reported.
-func pendingConflicts(ctx context.Context, objects *scratchObjects, snap queueSnapshot, candidate queuedPR, graph stacks) ([]pendingConflict, error) {
-	queue := stackQueue(queueOf(snap), graph)
+func pendingConflicts(ctx context.Context, objects *scratchObjects, snap queueSnapshot, queue []queuedPR, candidate queuedPR, graph stacks) ([]pendingConflict, error) {
+	queue = stackQueue(queue, graph)
 	if slices.ContainsFunc(queue, func(q queuedPR) bool { return q.Number == candidate.Number }) {
 		return nil, nil
 	}
@@ -157,14 +157,10 @@ func reportUnmergeable(ctx context.Context, g *gh, number int, out io.Writer) er
 	if err != nil {
 		return err
 	}
-	objects, err := g.queueObjects(ctx, snap, snap.stackHeads()...)
+	read, err := g.readQueue(ctx, snap)
 	if err != nil {
 		return err
 	}
-	defer objects.Close()
-	graph, err := deriveStacks(ctx, objects, snap, nil)
-	if err != nil {
-		return err
-	}
-	return explainUnmergeable(ctx, objects, snap, graph, number, out)
+	defer read.objects.Close()
+	return explainUnmergeable(ctx, read.objects, snap, read.graph, number, out)
 }

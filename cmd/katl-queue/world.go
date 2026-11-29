@@ -85,9 +85,11 @@ type world struct {
 
 // eligible reports whether katl-queue may manage the pull request. Release
 // branches and pull requests targeting them are never touched, and forks
-// cannot be pushed to.
+// cannot be pushed to. A stacked pull request may also target the branch of
+// its parent.
 func (w world) eligible(pr openPR) bool {
-	return !pr.Draft && !pr.Fork && pr.BaseRef == w.Branch &&
+	targets := pr.BaseRef == w.Branch || w.Stacks[pr.Number].admits(pr.BaseRef)
+	return !pr.Draft && !pr.Fork && targets &&
 		!strings.HasPrefix(pr.BaseRef, "release/") && !strings.HasPrefix(pr.HeadRef, "release/")
 }
 
@@ -265,6 +267,10 @@ func (g *gh) world(ctx context.Context, milestone string) (world, error) {
 		return world{}, err
 	}
 	w := worldFrom(snap, milestone)
+	// Stacks decide which pull requests with another base branch are eligible.
+	if w.Stacks, err = g.stacks(ctx, snap); err != nil {
+		return w, err
+	}
 
 	var numbers []int
 	for _, pr := range w.PRs {

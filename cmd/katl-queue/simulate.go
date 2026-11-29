@@ -92,6 +92,19 @@ func (s *scratchObjects) fetch(ctx context.Context, remote string, oids ...strin
 	return err
 }
 
+// ensure fetches from remote whichever of the named commits are missing.
+func (s *scratchObjects) ensure(ctx context.Context, remote string, oids ...string) error {
+	for _, oid := range oids {
+		if _, err := s.git(ctx, "cat-file", "-e", oid+"^{commit}"); err == nil {
+			continue
+		}
+		if err := s.fetch(ctx, remote, oid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *scratchObjects) isAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
 	_, err := s.git(ctx, "merge-base", "--is-ancestor", ancestor, descendant)
 	var exit *exec.ExitError
@@ -214,13 +227,29 @@ func simulate(ctx context.Context, objects *scratchObjects, base string, queue [
 		if err != nil {
 			return sim, err
 		}
-		if conflicts != nil {
-			if i > 0 {
-				sim.ConflictWith = sim.Applied[i-1]
-			}
-			sim.Conflicts = conflicts
-			return sim, nil
+		if conflicts == nil {
+			continue
 		}
+		// A candidate with parents is first judged behind the last of them,
+		// though an entry ahead of that parent may be what it conflicts with.
+		// The walk stops short of the base: a candidate that waits on parents
+		// is not one to rebase onto it.
+		first := i
+		for i == start && first > 1 {
+			_, earlier, err := objects.merge(ctx, states[first-1], candidate.Head)
+			if err != nil {
+				return sim, err
+			}
+			if earlier == nil {
+				break
+			}
+			first--
+		}
+		if first > 0 {
+			sim.ConflictWith = sim.Applied[first-1]
+		}
+		sim.Conflicts = conflicts
+		return sim, nil
 	}
 	return sim, nil
 }

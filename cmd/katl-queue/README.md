@@ -13,9 +13,9 @@ any directory. Run commands that simulate merges from the Katl checkout.
 ### `status`
 
 Run `katl-queue status` to see queued PRs in order and PRs with auto-merge
-enabled that are waiting to enter. It also displays parent-to-child stack
-order and updates the `blocked/dependency` label for children waiting on
-parents.
+enabled that are waiting to enter. It also displays parent-to-child order
+for native GitHub stacks and updates the `blocked/dependency` label for
+children waiting on parents.
 
 ### `check`
 
@@ -51,11 +51,24 @@ that PR merges, or run `katl-queue enqueue 123 --allow-pending-conflict` to
 enable auto-merge anyway and accept that the queue removes whichever PR joins
 second.
 
-For a stacked PR, start the child branch from the parent's head and open
-both PRs against `main`. Enqueue the parent first. After it appears in the
-queue, run `katl-queue enqueue` for the child. The command names any parent
-that must still merge, queue ahead, or receive recorded approval. Repeat for
-each level of the stack.
+A PR in a native GitHub stack is queued together with the open PRs below it.
+Create the stack with `gh stack link`, listing the PRs bottom to top, each based
+on the branch of the one below. `katl-queue enqueue` on a stacked PR queues that
+prefix with a single request and reports the positions, such as
+`stack #57: queued #41 #42 #43 at positions 3-5`, or reports them without a
+request when the whole prefix is already queued. GitHub does not accept
+auto-merge for a stacked PR, so the command first waits for the required checks
+on the heads it adds, printing what it waits for.
+
+The command exits with status 1 and queues nothing when a required check fails,
+a PR it would add conflicts, a PR in the prefix has a `Hold:` line, a PR below
+was closed without merging, a risky PR below lacks a recorded approval, or
+GitHub refuses the request. `--allow-pending-conflict` applies to every PR the
+request adds. Before the request, the command removes the footer `gh stack`
+appends to a PR body, which would otherwise reach the squash commit message.
+
+A branch that builds on another PR's branch without a native stack is not
+treated as stacked.
 
 ### `review`
 
@@ -98,7 +111,8 @@ the file. Repeating a post for the same verdict file reports that the
 review is already recorded if its comment is still the newest review for
 that head. A subsequent verdict can supersede it.
 
-Stack admission requires an applicable approval for each risky parent.
+Stack admission requires an applicable approval for each risky parent, which
+covers the change that PR makes to its own base branch.
 Record selection considers comments from repository members and owners.
 A review can carry forward to another head
 when the PR diff has the same `git patch-id --stable` as the reviewed diff.
@@ -122,9 +136,9 @@ and their links. When all watched PRs settle, the command exits with status 1
 if any failed to merge.
 
 If a parent leaves the queue without merging, `watch` removes its queued
-descendants and reports the parent that caused each removal. Run
-`katl-queue enqueue` for each descendant after its parents are queued ahead
-again or have merged.
+descendants and reports the parent that caused each removal. Once the parent
+is fixed, run `katl-queue enqueue` on the highest of them to queue the stack
+again.
 
 ### `why`
 
@@ -214,11 +228,14 @@ pass. Add `--apply` to make the reported changes. Apply requires a milestone.
 Without `--once`, the command repeats until interrupted. Set
 `--interval 2m` to change the default one-minute interval between passes.
 
-Autopilot enables auto-merge for clean PRs, disables it for blocking holds
-other than a pending rebase, dequeues eligible entries marked `UNMERGEABLE`,
-and comments on failed or timed-out queue checks. It leaves failed checks for
-you to fix and push. It excludes drafts, forks, PRs targeting a branch other
-than the default branch, and PRs with a `release/*` head or base.
+Autopilot enables auto-merge for clean PRs, disables auto-merge for blocking
+holds other than a pending rebase, dequeues eligible entries marked
+`UNMERGEABLE`, and comments on failed or timed-out queue checks. It queues a
+clean stacked PR, as `enqueue` does, only on a pass that finds its required
+checks passed. It leaves failed checks for you to fix and push. It excludes
+drafts, forks, PRs with a `release/*` head or base, and PRs targeting a branch
+other than the default branch, unless that branch belongs to the PR below in a
+native stack on the default branch.
 
 Autopilot attempts a rebase when a PR would otherwise be ready but conflicts
 with the base. It pushes a clean result over HTTPS using
@@ -256,8 +273,7 @@ of its own and hides the states below it.
 the command leaves either one that a person set while no reason is derived
 (`blocked/gate` first when both are set). It removes every other stale state
 label and the retired `needs-rebase` label, adding `blocked/conflict` where the
-PR still conflicts. It leaves drafts, forks and PRs that do not target the
-default branch alone. When no open PR carries `needs-rebase`, the command says
+PR still conflicts. It manages the same PRs as `autopilot`. When no open PR carries `needs-rebase`, the command says
 the label is ready to delete.
 
 Nobody has to run the command. With Home Manager, set
@@ -266,12 +282,6 @@ a systemd user timer one minute after login and then every
 `programs.katl-dev.labels.interval` (default `"2m"`, counted from the end of
 each pass). The timer runs as your GitHub login, as the watcher does, because
 the markers katl-queue left in comments are read by author.
-
-After a squash merge, autopilot rebases an unqueued child onto the new
-`origin/main` using the parent's original head as the cutoff. It pushes only
-the child's branch with a lease on the observed child head. Queued children
-keep their position. If a descendant still carries an open parent's old head,
-restack it on that parent's current head to queue it behind the parent.
 
 ### `prune-runs`
 

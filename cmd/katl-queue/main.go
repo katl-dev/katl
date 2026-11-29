@@ -36,7 +36,9 @@ Commands:
   check PR          simulate merging PR over main and the queue ahead of it,
                     and against each PR waiting to join the queue, in either order
   enqueue PR [--allow-pending-conflict]
-                    check PR, then enable auto-merge so it joins the queue;
+                    check PR, then enable auto-merge so it joins the queue; a
+                    PR in a native stack is queued with the open PRs below it
+                    in one request, after their required checks pass;
                     --allow-pending-conflict enqueues it despite a conflict with
                     a PR waiting to join, accepting that the queue removes
                     whichever of the two joins second
@@ -400,12 +402,7 @@ func status(ctx context.Context, g *gh, out io.Writer) error {
 	if len(snap.PRs) == 0 {
 		return nil
 	}
-	objects, err := g.queueObjects(ctx, snap, snap.stackHeads()...)
-	if err != nil {
-		return err
-	}
-	defer objects.Close()
-	graph, err := deriveStacks(ctx, objects, snap, nil)
+	graph, err := g.stacks(ctx, snap)
 	if err != nil {
 		return err
 	}
@@ -423,6 +420,68 @@ func since(t, now time.Time) string {
 		text = "<1m"
 	}
 	return fmt.Sprintf("%s (%s ago)", t.UTC().Format("2006-01-02 15:04Z"), text)
+}
+
+// queueRead is one reading of the merge queue, with what judging a pull
+// request against it needs.
+type queueRead struct {
+	snap    queueSnapshot
+	objects *scratchObjects
+	graph   stacks
+}
+
+// readQueue fetches the heads of snap's queue and open pull requests, and
+// reads their stacks. The caller closes the result's objects.
+func (g *gh) readQueue(ctx context.Context, snap queueSnapshot) (queueRead, error) {
+	objects, err := g.queueObjects(ctx, snap, snap.openHeads()...)
+	if err != nil {
+		return queueRead{}, err
+	}
+	graph, err := g.stacks(ctx, snap)
+	if err != nil {
+		objects.Close()
+		return queueRead{}, err
+	}
+	return queueRead{snap: snap, objects: objects, graph: graph}, nil
+}
+
+// admit judges whether the pull request can join the queue behind ahead, the
+// pull requests that are about to join before it, and reports the outcome. A
+// non-empty refusal says why it cannot. Otherwise, if comparePending, admit
+// also reports the conflicts with pull requests waiting to join.
+func (r queueRead) admit(ctx context.Context, g *gh, pr prResponse, ahead []queuedPR, comparePending bool, out io.Writer) (refusal string, pending []pendingConflict, err error) {
+	queue := stackQueue(append(queueOf(r.snap), ahead...), r.graph)
+	approved, err := g.stackApprovals(ctx, r.objects, r.snap, queue, r.graph, []int{pr.Number})
+	if err != nil {
+		return "", nil, err
+	}
+	if wait := stackWait(r.graph[pr.Number], queue, pr.Number, approved); wait.Blocker != 0 {
+		fmt.Fprintf(out, "#%d %s\n", pr.Number, wait.Reason)
+		return wait.Reason, nil, nil
+	}
+	candidate := queuedPR{Number: pr.Number, Head: pr.HeadRefOid, Parents: parentNumbers(r.graph[pr.Number].open)}
+	sim, err := simulate(ctx, r.objects, r.snap.BaseOid, queue, candidate)
+	if err != nil {
+		return "", nil, err
+	}
+	reportSimulation(out, r.snap, pr.Number, pr.HeadRefOid, sim)
+	switch {
+	case sim.MissingParent != 0:
+		return fmt.Sprintf("waits for parent #%d to merge or queue ahead without conflicts", sim.MissingParent), nil, nil
+	case !sim.clean() && sim.ConflictWith == 0:
+		return "conflicts with " + r.snap.Branch, nil, nil
+	case !sim.clean():
+		return fmt.Sprintf("conflicts with #%d", sim.ConflictWith), nil, nil
+	case !comparePending:
+		return "", nil, nil
+	}
+
+	pending, err = pendingConflicts(ctx, r.objects, r.snap, queue, candidate, r.graph)
+	if err != nil {
+		return "", nil, err
+	}
+	reportPendingConflicts(out, pr.Number, pending)
+	return "", pending, nil
 }
 
 // check simulates merging the pull request over the queue and against each
@@ -444,43 +503,16 @@ func check(ctx context.Context, g *gh, number int, comparePending bool, out io.W
 	if !slices.ContainsFunc(snap.PRs, func(p prResponse) bool { return p.Number == number && p.HeadRefOid == pr.HeadRefOid }) {
 		return pr, nil, fmt.Errorf("#%d changed while reading the queue; try again", number)
 	}
-	objects, err := g.queueObjects(ctx, snap, snap.stackHeads()...)
+	read, err := g.readQueue(ctx, snap)
 	if err != nil {
 		return pr, nil, err
 	}
-	defer objects.Close()
-	graph, err := deriveStacks(ctx, objects, snap, nil)
-	if err != nil {
-		return pr, nil, err
+	defer read.objects.Close()
+	refusal, pending, err := read.admit(ctx, g, pr, nil, comparePending, out)
+	if err == nil && refusal != "" {
+		err = errConflict
 	}
-	approved, err := g.stackApprovals(ctx, objects, snap, graph, []int{number})
-	if err != nil {
-		return pr, nil, err
-	}
-	queue := stackQueue(queueOf(snap), graph)
-	if wait := stackWait(graph[number], queue, number, approved); wait.Blocker != 0 {
-		fmt.Fprintf(out, "#%d %s\n", number, wait.Reason)
-		return pr, nil, errConflict
-	}
-	candidate := queuedPR{Number: number, Head: pr.HeadRefOid, Parents: parentNumbers(graph[number].open)}
-	sim, err := simulate(ctx, objects, snap.BaseOid, queue, candidate)
-	if err != nil {
-		return pr, nil, err
-	}
-	reportSimulation(out, snap, number, pr.HeadRefOid, sim)
-	if !sim.clean() {
-		return pr, nil, errConflict
-	}
-	if !comparePending {
-		return pr, nil, nil
-	}
-
-	pending, err := pendingConflicts(ctx, objects, snap, candidate, graph)
-	if err != nil {
-		return pr, nil, err
-	}
-	reportPendingConflicts(out, number, pending)
-	return pr, pending, nil
+	return pr, pending, err
 }
 
 func reportSimulation(out io.Writer, snap queueSnapshot, number int, head string, sim simulation) {
@@ -503,13 +535,14 @@ func reportSimulation(out io.Writer, snap queueSnapshot, number int, head string
 	case sim.ConflictWith == 0:
 		fmt.Fprintf(out, "#%d conflicts with %s; rebase it onto origin/%s:\n", number, snap.Branch, snap.Branch)
 	default:
-		position := 0
+		// A conflict with a pull request about to join has no position yet.
+		position := ""
 		for _, e := range snap.Entries {
 			if e.PullRequest.Number == sim.ConflictWith {
-				position = e.Position
+				position = fmt.Sprintf(" (queue position %d)", e.Position)
 			}
 		}
-		fmt.Fprintf(out, "#%d conflicts with #%d (queue position %d):\n", number, sim.ConflictWith, position)
+		fmt.Fprintf(out, "#%d conflicts with #%d%s:\n", number, sim.ConflictWith, position)
 	}
 	for _, path := range sim.Conflicts {
 		fmt.Fprintf(out, "  %s\n", path)
@@ -520,7 +553,20 @@ func enqueue(ctx context.Context, g *gh, number int, allowPending bool, out io.W
 	return enqueueAtHead(ctx, g, number, "", allowPending, out)
 }
 
+// enqueueAtHead queues the pull request, and for a stacked one every unmerged
+// pull request below it. A non-empty head is the one the pull request must
+// still have, and marks a caller that has already decided to enqueue it and
+// does not wait for checks.
 func enqueueAtHead(ctx context.Context, g *gh, number int, head string, allowPending bool, out io.Writer) error {
+	// GitHub refuses auto-merge for a stacked pull request.
+	_, stacked, err := g.stackOf(ctx, number)
+	if err != nil {
+		return err
+	}
+	if stacked {
+		return enqueueStack(ctx, g, number, head, allowPending, out)
+	}
+
 	pr, pending, err := check(ctx, g, number, head == "", out)
 	if errors.Is(err, errConflict) {
 		fmt.Fprintf(out, "refusing to enqueue #%d\n", number)
@@ -551,18 +597,23 @@ func enqueueAtHead(ctx context.Context, g *gh, number int, head string, allowPen
 	return nil
 }
 
-// waitQueued gives GitHub a moment to add the entry, which it does
-// asynchronously and not at all until the pull request's own required checks
-// pass.
-func waitQueued(ctx context.Context, g *gh, number int, out io.Writer) bool {
+// awaitEntry gives GitHub a moment to show the pull request's queue entry,
+// which it adds asynchronously.
+func (g *gh) awaitEntry(ctx context.Context, number int) (prResponse, error) {
 	wait, cancel := context.WithTimeout(ctx, queueJoinWait)
 	defer cancel()
 	backoff := retry.NewBackoff(cmp.Or(g.readDelay, defaultReadDelay), cmp.Or(g.readDelay, defaultReadDelay))
 	// A failed read is retried like a missing entry; neither is an error.
-	pr, err := retry.Await(wait, &backoff, func(ctx context.Context) (prResponse, bool, error) {
+	return retry.Await(wait, &backoff, func(ctx context.Context) (prResponse, bool, error) {
 		pr, err := g.pullRequest(ctx, number)
 		return pr, err == nil && pr.MergeQueueEntry != nil, err
 	}, func(error) bool { return true })
+}
+
+// waitQueued reports where the pull request joined the queue. It does not join
+// at all until its own required checks pass.
+func waitQueued(ctx context.Context, g *gh, number int, out io.Writer) bool {
+	pr, err := g.awaitEntry(ctx, number)
 	if err == nil {
 		fmt.Fprintf(out, "#%d queued at position %d (%s)\n", number, pr.MergeQueueEntry.Position, pr.MergeQueueEntry.State)
 		return true
