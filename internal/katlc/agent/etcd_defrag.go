@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ const (
 	etcdMaintenanceBusy      = "another etcd snapshot or defragment is in progress on this node; retry after it finishes"
 	etcdDefragCommandTimeout = 10 * time.Minute
 	etcdDefragSettleTimeout  = 2 * time.Minute
+	etcdMemberProbeTimeout   = 15 * time.Second
 )
 
 func (s *Server) DefragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc.ServerStreamingServer[agentapi.EtcdDefragEvent]) error {
@@ -84,7 +86,7 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 		member := nextEtcdDefragMember(report, remaining)
 		before, err := readEtcdMemberStatus(ctx, run, containerID, initial.GetClusterId(), member)
 		if err != nil || before.DBSize == nil {
-			return etcdDefragSizeError(member, "before", err)
+			return etcdDefragSizeError(ctx, run, containerID, member, "before", err)
 		}
 		progress := agentapi.EtcdDefragMember{
 			Id: member.GetId(), Name: member.GetName(), Leader: member.GetId() == report.GetLeaderId(),
@@ -98,7 +100,7 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 		_, err = RunEtcdctl(commandCtx, run, containerID, member.GetClientUrls()[0], "defrag", "--command-timeout="+etcdDefragCommandTimeout.String())
 		cancel()
 		if err != nil {
-			return etcdMemberFailure(member, "defragmenting", err.Error())
+			return etcdMemberFailure(ctx, run, containerID, member, "defragmenting", err.Error())
 		}
 		settleCtx, cancel := context.WithTimeout(ctx, settleTimeout)
 		report, err = awaitEtcdDefragHealth(settleCtx, observe)
@@ -108,7 +110,7 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 		}
 		after, err := readEtcdMemberStatus(ctx, run, containerID, initial.GetClusterId(), member)
 		if err != nil || after.DBSize == nil {
-			return etcdDefragSizeError(member, "after", err)
+			return etcdDefragSizeError(ctx, run, containerID, member, "after", err)
 		}
 		finished := &agentapi.EtcdDefragMember{
 			Id: progress.Id, Name: progress.Name, Leader: progress.Leader, Finished: true,
@@ -168,8 +170,8 @@ func (s *Server) etcdDefragGate(ctx context.Context, expectedClusterID string, r
 			if reason == "" {
 				reason = "endpoint health check failed"
 			}
-			if _, unanswered := etcdMemberUnanswered(reason); unanswered {
-				return etcdMemberFailure(member, "checking its health", reason)
+			if classifyEtcdFailure(reason).unanswered {
+				return etcdMemberFailure(ctx, run, containerID, member, "checking its health", reason)
 			}
 			return status.Errorf(codes.Unavailable, "etcd member %s is not healthy: %s; restore %s before retrying", etcdMemberLabel(member), reason, etcdMemberLabel(member))
 		}
@@ -245,44 +247,107 @@ func sameEtcdDefragMembership(initial, current *agentapi.EtcdStatus) bool {
 	return true
 }
 
-func etcdDefragSizeError(member *agentapi.EtcdMember, phase string, err error) error {
+func etcdDefragSizeError(ctx context.Context, run ToolRunner, containerID string, member *agentapi.EtcdMember, phase string, err error) error {
 	reason := "endpoint did not report database size"
 	if err != nil {
 		reason = err.Error()
 	}
-	return etcdMemberFailure(member, "reading its size "+phase+" defragmentation", reason)
+	return etcdMemberFailure(ctx, run, containerID, member, "reading its size "+phase+" defragmentation", reason)
 }
 
 // etcdMemberFailure is the one place that turns an etcdctl failure against a
-// member into operator text. The raw failure carries etcd's JSON log lines and
-// the container-exec error, so a member that stopped answering is reported by
-// cause instead of by that text.
-func etcdMemberFailure(member *agentapi.EtcdMember, doing, raw string) error {
+// member into operator text, so the pre-run health check and every mid-run
+// step explain a member the same way. The raw failure carries etcd's JSON log
+// lines and the container-exec error and is never shown. A failure with no
+// recognisable cause is classified by asking the member again: one that no
+// longer answers did not answer, whatever wording etcdctl used.
+func etcdMemberFailure(ctx context.Context, run ToolRunner, containerID string, member *agentapi.EtcdMember, doing, raw string) error {
 	label := etcdMemberLabel(member)
-	if cause, ok := etcdMemberUnanswered(raw); ok {
-		return status.Errorf(codes.Unavailable, "etcd member %s did not answer (%s) while %s; it may be down or restarting, restore %s before retrying", label, cause, doing, label)
-	}
-	return status.Errorf(codes.Unavailable, "etcd member %s failed while %s: %s", label, doing, inventory.Redact(raw))
-}
-
-// etcdMemberUnanswered reports whether a failure means the member could not be
-// reached, with the most specific cause the failure text names.
-func etcdMemberUnanswered(raw string) (cause string, ok bool) {
-	for _, known := range []struct{ marker, cause string }{
-		{"connection refused", "connection refused"},
-		{"no route to host", "no route to host"},
-		{"connection reset", "connection reset"},
-		{"context deadline exceeded", "timed out"},
-		{"DeadlineExceeded", "timed out"},
-		{"i/o timeout", "timed out"},
-		{"Error while dialing", "no response"},
-		{"Failed to get the status of endpoint", "no response"},
-	} {
-		if strings.Contains(raw, known.marker) {
-			return known.cause, true
+	failure := classifyEtcdFailure(raw)
+	if !failure.unanswered && len(member.GetClientUrls()) != 0 {
+		probeCtx, cancel := context.WithTimeout(ctx, etcdMemberProbeTimeout)
+		_, err := readEtcdEndpointStatus(probeCtx, run, containerID, member.GetClientUrls()[0])
+		cancel()
+		if err != nil {
+			failure = classifyEtcdFailure(err.Error())
+			failure.unanswered = true
 		}
 	}
-	return "", false
+	if failure.unanswered {
+		return status.Errorf(codes.Unavailable, "etcd member %s did not answer (%s) while %s; it may be down or restarting, restore %s before retrying", label, failure.cause(), doing, label)
+	}
+	detail := "etcdctl reported no error code"
+	if failure.code != "" {
+		detail = "etcd returned " + failure.code
+	}
+	return status.Errorf(codes.Unavailable, "etcd member %s failed while %s (%s); the member still answers, check its etcd logs before retrying", label, doing, detail)
+}
+
+// etcdFailure is what an etcdctl failure says about the member. etcdctl logs
+// the gRPC status of the failed call, which is the structured signal; the
+// message text only refines the cause.
+type etcdFailure struct {
+	// code is the gRPC code etcdctl logged, empty when it logged none.
+	code       string
+	unanswered bool
+	text       string
+}
+
+var etcdGRPCCode = regexp.MustCompile(`rpc error: code = (\w+)`)
+
+// etcdCauseMarkers name why a member could not be reached, most specific
+// first. Each cause also marks itself, so a cause that was already summarised
+// classifies the same way.
+var etcdCauseMarkers = []struct{ marker, cause string }{
+	{"connection refused", "connection refused"},
+	{"no route to host", "no route to host"},
+	{"connection reset", "connection reset"},
+	{"closing transport", "connection lost"},
+	{"keepalive ping failed", "connection lost"},
+	{"goaway", "connection lost"},
+	{"connection lost", "connection lost"},
+	{"context deadline exceeded", "timed out"},
+	{"i/o timeout", "timed out"},
+	{"timed out", "timed out"},
+	{"Error while dialing", "no response"},
+	{"Failed to get the status of endpoint", "no response"},
+	{"no response", "no response"},
+}
+
+func classifyEtcdFailure(raw string) etcdFailure {
+	failure := etcdFailure{text: raw}
+	if match := etcdGRPCCode.FindStringSubmatch(raw); match != nil {
+		failure.code = match[1]
+	}
+	switch failure.code {
+	case "Unavailable", "DeadlineExceeded", "Canceled":
+		failure.unanswered = true
+	}
+	for _, known := range etcdCauseMarkers {
+		if strings.Contains(raw, known.marker) {
+			failure.unanswered = true
+			break
+		}
+	}
+	return failure
+}
+
+// cause is the most specific reason a member could not be reached.
+func (f etcdFailure) cause() string {
+	for _, known := range etcdCauseMarkers {
+		if strings.Contains(f.text, known.marker) {
+			return known.cause
+		}
+	}
+	switch f.code {
+	case "DeadlineExceeded":
+		return "timed out"
+	case "Canceled":
+		return "request canceled"
+	case "Unavailable":
+		return "connection lost"
+	}
+	return "no response"
 }
 
 func etcdMemberLabel(member *agentapi.EtcdMember) string {
@@ -290,4 +355,18 @@ func etcdMemberLabel(member *agentapi.EtcdMember) string {
 		return member.GetName()
 	}
 	return member.GetId()
+}
+
+// etcdctlFailureSummary is the member-report text for an etcdctl failure whose
+// output is not a health report: the cause when the member did not answer,
+// otherwise the gRPC code, never the raw output.
+func etcdctlFailureSummary(err error) string {
+	failure := classifyEtcdFailure(err.Error())
+	switch {
+	case failure.unanswered:
+		return failure.cause()
+	case failure.code != "":
+		return "etcd returned " + failure.code
+	}
+	return "etcdctl failed"
 }

@@ -37,6 +37,8 @@ type defragEtcdRunner struct {
 	healthError string
 	// statusFail returns etcdctl stderr for an endpoint status read that fails.
 	statusFail func(id string) string
+	// healthFail is etcdctl output for a health check that fails without a health report.
+	healthFail string
 	onDefrag   func(string) error
 	defragged  map[string]bool
 	calls      []string
@@ -53,6 +55,9 @@ func (f *defragEtcdRunner) run(ctx context.Context, argv []string, started func(
 	case strings.Contains(joined, "endpoint health"):
 		id := defragTestMemberID(argv[4])
 		f.calls = append(f.calls, "health "+id)
+		if id == "2" && f.healthFail != "" {
+			return ToolResult{ExitStatus: 1, Stderr: []byte(f.healthFail)}
+		}
 		if id == "2" && f.unhealthy != nil && f.unhealthy() {
 			return ToolResult{ExitStatus: 1, Stdout: []byte(fmt.Sprintf(`[{"health":false,"error":%q}]`, cmp.Or(f.healthError, "failed to commit proposal"))), Stderr: []byte("unhealthy cluster")}
 		}
@@ -207,7 +212,7 @@ func TestDefragmentEtcdStops(t *testing.T) {
 		want  string
 		calls int
 	}{
-		{name: "second endpoint fails", code: codes.Unavailable, want: "etcd member cp-3 failed while defragmenting: exit-1: backend error", calls: 2},
+		{name: "second endpoint fails", code: codes.Unavailable, want: "etcd member cp-3 failed while defragmenting (etcdctl reported no error code)", calls: 2},
 		{name: "health fails to settle", code: codes.DeadlineExceeded, want: "wait for etcd to settle: etcd member cp-2 is not healthy", calls: 1},
 		{name: "operation starts", code: codes.FailedPrecondition, want: "another agent operation is active", calls: 1},
 		{name: "alarm appears", code: codes.FailedPrecondition, want: "etcd reports active alarms: CORRUPT", calls: 1},
@@ -311,75 +316,184 @@ func startDefragTestOperation(t *testing.T, store operation.Store) {
 	}
 }
 
-// etcdctlRefusedOutput is the output of a defragmentation that lost a member
-// to a node reboot, as katlctl first printed it.
-const etcdctlRefusedOutput = `{"level":"warn","ts":"2026-11-29T01:02:03.456Z","logger":"etcd-client","caller":"v3@v3.6.8/retry_interceptor.go:65","msg":"retrying of unary invoker failed","target":"etcd-endpoints://0xc0000b63c0/10.206.56.4:2379","attempt":0,"error":"rpc error: code = DeadlineExceeded desc = latest balancer error: connection error: desc = \"transport: Error while dialing: dial tcp 10.206.56.4:2379: connect: connection refused\""}
+// Outputs of a defragmentation that lost a member. The first two are what
+// katlctl printed in the #1321 and #1339 journeys; the third is synthetic, with
+// a gRPC code and wording that neither of them carries.
+const (
+	etcdctlRefusedOutput = `{"level":"warn","ts":"2026-11-29T01:02:03.456Z","logger":"etcd-client","caller":"v3@v3.6.8/retry_interceptor.go:65","msg":"retrying of unary invoker failed","target":"etcd-endpoints://0xc0000b63c0/10.206.56.4:2379","attempt":0,"error":"rpc error: code = DeadlineExceeded desc = latest balancer error: connection error: desc = \"transport: Error while dialing: dial tcp 10.206.56.4:2379: connect: connection refused\""}
 Failed to get the status of endpoint https://10.206.56.4:2379 (context deadline exceeded)
 time="2026-11-29T01:02:03Z" level=fatal msg="execing command in container eb1a77: command terminated with exit code 1"`
 
-func TestDefragmentEtcdMemberStopsAnswering(t *testing.T) {
-	for _, tc := range []struct {
-		name, want string
-		statusFail func(id string, defragged bool) string
-		defragFail func(id string) error
-		events     int
-	}{
-		{
-			name: "size read after defragmentation", want: "etcd member cp-2 did not answer (connection refused) while reading its size after defragmentation",
-			statusFail: func(id string, defragged bool) string {
-				if id == "2" && defragged {
-					return etcdctlRefusedOutput
-				}
-				return ""
-			},
-			events: 2,
-		},
-		{
-			name: "size read before defragmentation", want: "etcd member cp-3 did not answer (connection refused) while reading its size before defragmentation",
-			statusFail: func(id string, defragged bool) string {
-				if id == "3" {
-					return etcdctlRefusedOutput
-				}
-				return ""
-			},
-			events: 3,
-		},
-		{
-			name: "defragment command", want: "etcd member cp-2 did not answer (connection refused) while defragmenting",
-			defragFail: func(id string) error {
-				if id == "2" {
-					return fmt.Errorf("%s", etcdctlRefusedOutput)
-				}
-				return nil
-			},
-			events: 2,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, runner := newDefragServer(t, "1")
-			runner.statusFail = func(id string) string {
-				if tc.statusFail == nil {
-					return ""
-				}
-				return tc.statusFail(id, runner.defragged[id])
-			}
-			runner.onDefrag = tc.defragFail
-			stream := &defragStream{}
+	etcdctlDroppedOutput = `{"level":"warn","ts":"2026-11-29T01:02:03.456Z","logger":"etcd-client","caller":"v3@v3.6.8/retry_interceptor.go:65","msg":"retrying of unary invoker failed","target":"etcd-endpoints://0xc000274960/10.201.199.4:2379","method":"/etcdserverpb.Maintenance/Defragment","attempt":0,"error":"rpc error: code = Unavailable desc = closing transport due to: connection error: desc = \"keepalive ping failed to receive ACK within timeout\", received prior goaway: code: NO_ERROR"}
+Failed to defragment etcd member[https://10.201.199.4:2379]. took 16.634188133s. (rpc error: code = Unavailable desc = closing transport due to: connection error: desc = "keepalive ping failed to receive ACK within timeout", received prior goaway: code: NO_ERROR)
+time="2026-11-29T01:02:03Z" level=fatal msg="execing command in container 64b69e: command terminated with exit code 1"`
 
-			err := server.DefragmentEtcd(&agentapi.DefragmentEtcdRequest{ExpectedClusterId: "64"}, stream)
+	etcdctlCanceledOutput = `{"level":"warn","ts":"2026-11-29T01:02:03.456Z","logger":"etcd-client","msg":"retrying of unary invoker failed","error":"rpc error: code = Canceled desc = grpc: the client connection is closing"}
+time="2026-11-29T01:02:03Z" level=fatal msg="execing command in container 64b69e: command terminated with exit code 1"`
+)
+
+// rawEtcdctlText is what no failure branch may show an operator.
+var rawEtcdctlText = []string{"{", "level", "exit-", "execing", "crictl", "rpc error", "Failed to"}
+
+func requireNoRawEtcdctlText(t *testing.T, message string) {
+	t.Helper()
+	for _, raw := range rawEtcdctlText {
+		if strings.Contains(message, raw) {
+			t.Fatalf("message %q embeds raw etcdctl output %q", message, raw)
+		}
+	}
+}
+
+// failDefragStep makes one step of a defragmentation fail with output.
+type failDefragStep struct {
+	name  string
+	doing string
+	// events is how many stream events precede the failure.
+	events int
+	apply  func(runner *defragEtcdRunner, output string)
+}
+
+// The size steps fail only their first read, so the member answers when asked again.
+var failDefragSteps = []failDefragStep{
+	{name: "size after defragmentation", doing: "reading its size after defragmentation", events: 2, apply: func(runner *defragEtcdRunner, output string) {
+		failed := false
+		runner.statusFail = func(id string) string {
+			if id == "2" && runner.defragged[id] && !failed {
+				failed = true
+				return output
+			}
+			return ""
+		}
+	}},
+	{name: "size before defragmentation", doing: "reading its size before defragmentation", events: 3, apply: func(runner *defragEtcdRunner, output string) {
+		failed := false
+		runner.statusFail = func(id string) string {
+			if id == "3" && !failed {
+				failed = true
+				return output
+			}
+			return ""
+		}
+	}},
+	{name: "defragment command", doing: "defragmenting", events: 2, apply: func(runner *defragEtcdRunner, output string) {
+		runner.onDefrag = func(id string) error {
+			if id == "2" {
+				return fmt.Errorf("%s", output)
+			}
+			return nil
+		}
+	}},
+}
+
+func TestDefragmentEtcdMemberStopsAnswering(t *testing.T) {
+	for _, output := range []struct{ name, output, cause string }{
+		{"connection refused", etcdctlRefusedOutput, "connection refused"},
+		{"dropped connection", etcdctlDroppedOutput, "connection lost"},
+		{"canceled call", etcdctlCanceledOutput, "request canceled"},
+	} {
+		for _, step := range failDefragSteps {
+			t.Run(output.name+"/"+step.name, func(t *testing.T) {
+				server, runner := newDefragServer(t, "1")
+				step.apply(runner, output.output)
+				stream := &defragStream{}
+
+				err := server.DefragmentEtcd(&agentapi.DefragmentEtcdRequest{ExpectedClusterId: "64"}, stream)
+
+				member := "cp-2"
+				if strings.Contains(step.name, "before") {
+					member = "cp-3"
+				}
+				want := fmt.Sprintf("etcd member %s did not answer (%s) while %s", member, output.cause, step.doing)
+				message := status.Convert(err).Message()
+				if status.Code(err) != codes.Unavailable || !strings.Contains(message, want) {
+					t.Fatalf("defrag = %v, want Unavailable with %q", err, want)
+				}
+				requireNoRawEtcdctlText(t, message)
+				if len(stream.events) != step.events {
+					t.Fatalf("defrag sent %d events, want %d", len(stream.events), step.events)
+				}
+			})
+		}
+	}
+}
+
+// A failure whose output names no cause is still explained as not answering
+// when the member no longer answers, whatever wording etcdctl used.
+func TestDefragmentEtcdUnexplainedFailureOfDownMember(t *testing.T) {
+	server, runner := newDefragServer(t, "1")
+	down := false
+	runner.onDefrag = func(id string) error {
+		if id == "2" {
+			down = true
+			return fmt.Errorf("exit-1: {\"level\":\"error\",\"msg\":\"unrecognised wording\"}")
+		}
+		return nil
+	}
+	runner.statusFail = func(id string) string {
+		if id == "2" && down {
+			return "no status"
+		}
+		return ""
+	}
+
+	err := server.DefragmentEtcd(&agentapi.DefragmentEtcdRequest{ExpectedClusterId: "64"}, &defragStream{})
+
+	message := status.Convert(err).Message()
+	if want := "etcd member cp-2 did not answer (no response) while defragmenting"; !strings.Contains(message, want) {
+		t.Fatalf("defrag = %v, want %q", err, want)
+	}
+	requireNoRawEtcdctlText(t, message)
+}
+
+// An unknown gRPC code or unknown text from a member that still answers must
+// reach the operator as the generic message, never as the raw output.
+func TestDefragmentEtcdUnknownFailureIsGeneric(t *testing.T) {
+	for _, output := range []struct{ name, output, detail string }{
+		{"unknown code", `{"level":"warn","error":"rpc error: code = ResourceExhausted desc = etcdserver: mvcc: database space exceeded"}` + "\n" + `time="x" level=fatal msg="execing command in container 64b69e: command terminated with exit code 1"`, "etcd returned ResourceExhausted"},
+		{"unknown text", `exit-1: {"level":"fatal","msg":"something new"} execing command in container 64b69e`, "etcdctl reported no error code"},
+	} {
+		for _, step := range failDefragSteps {
+			t.Run(output.name+"/"+step.name, func(t *testing.T) {
+				server, runner := newDefragServer(t, "1")
+				step.apply(runner, output.output)
+
+				err := server.DefragmentEtcd(&agentapi.DefragmentEtcdRequest{ExpectedClusterId: "64"}, &defragStream{})
+
+				message := status.Convert(err).Message()
+				want := "failed while " + step.doing + " (" + output.detail + ")"
+				if status.Code(err) != codes.Unavailable || !strings.Contains(message, want) {
+					t.Fatalf("defrag = %v, want Unavailable with %q", err, want)
+				}
+				requireNoRawEtcdctlText(t, message)
+			})
+		}
+
+		t.Run(output.name+"/pre-run health", func(t *testing.T) {
+			server, runner := newDefragServer(t, "1")
+			runner.healthFail = output.output
+
+			err := server.DefragmentEtcd(&agentapi.DefragmentEtcdRequest{ExpectedClusterId: "64"}, &defragStream{})
 
 			message := status.Convert(err).Message()
-			if status.Code(err) != codes.Unavailable || !strings.Contains(message, tc.want) {
-				t.Fatalf("defrag = %v, want Unavailable with %q", err, tc.want)
+			if status.Code(err) != codes.FailedPrecondition || !strings.Contains(message, "etcd member cp-2 is not healthy") {
+				t.Fatalf("defrag = %v, want FailedPrecondition naming cp-2 as not healthy", err)
 			}
-			for _, raw := range []string{"{", "level", "exit-1", "execing", "crictl", "Failed to get", "rpc error"} {
-				if strings.Contains(message, raw) {
-					t.Fatalf("defrag message %q embeds raw etcdctl output %q", message, raw)
-				}
-			}
-			if len(stream.events) != tc.events {
-				t.Fatalf("defrag sent %d events, want %d", len(stream.events), tc.events)
-			}
+			requireNoRawEtcdctlText(t, message)
 		})
 	}
+}
+
+// The pre-run health check and the mid-run steps share one classifier, so an
+// unreachable member reads the same in both.
+func TestDefragmentEtcdPreRunDroppedConnection(t *testing.T) {
+	server, runner := newDefragServer(t, "1")
+	runner.healthFail = etcdctlDroppedOutput
+
+	err := server.DefragmentEtcd(&agentapi.DefragmentEtcdRequest{ExpectedClusterId: "64"}, &defragStream{})
+
+	message := status.Convert(err).Message()
+	if want := "etcd member cp-2 did not answer (connection lost) while checking its health"; status.Code(err) != codes.FailedPrecondition || !strings.Contains(message, want) {
+		t.Fatalf("defrag = %v, want FailedPrecondition with %q", err, want)
+	}
+	requireNoRawEtcdctlText(t, message)
 }
