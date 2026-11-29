@@ -1093,7 +1093,7 @@ func runWriteKatlOSArtifact(args []string, stdout, stderr io.Writer, cfg config)
 	buildID := flags.String("build-id", cfg.Generation, "KatlOS image build ID")
 	architecture := flags.String("architecture", cfg.Architecture, "KatlOS image architecture")
 	runtimeInterface := flags.String("runtime-interface", "katl-runtime-1", "KatlOS runtime interface")
-	embeddedIndexPath := flags.String("embedded-index-path", "katlos/image.json", "embedded KatlOS image index path")
+	embeddedIndexPath := flags.String("embedded-index-path", katlosimage.IndexPath, "embedded KatlOS image index path")
 	indexPath := flags.String("index", "", "source index embedded in the image")
 	if err := flags.Parse(args); err != nil {
 		return err

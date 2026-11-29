@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/resourcetest"
 )
 
@@ -671,24 +672,6 @@ type kubernetesRepo struct {
 	Minor   string `json:"minor"`
 }
 
-type katlosIndex struct {
-	Version      string            `json:"version"`
-	BuildID      string            `json:"buildID"`
-	Architecture string            `json:"architecture"`
-	Components   []katlosComponent `json:"components"`
-}
-
-type katlosComponent struct {
-	Name            string            `json:"name"`
-	Role            string            `json:"role"`
-	SHA256          string            `json:"sha256"`
-	Version         string            `json:"version"`
-	PayloadVersion  string            `json:"payloadVersion"`
-	Architecture    string            `json:"architecture"`
-	SourceRepo      *kubernetesRepo   `json:"sourceRepo"`
-	PackageVersions map[string]string `json:"packageVersions"`
-}
-
 func addKatlOSPackageSet(manifest *resourcetest.Manifest, imagePath string, lockDigest string) error {
 	index, err := readKatlOSIndex(imagePath)
 	if err != nil {
@@ -715,12 +698,12 @@ func addKatlOSPackageSet(manifest *resourcetest.Manifest, imagePath string, lock
 	return nil
 }
 
-func katlosPackages(index katlosIndex) ([]resourcetest.Package, error) {
+func katlosPackages(index katlosimage.Index) ([]resourcetest.Package, error) {
 	if len(index.Components) == 0 {
 		return nil, fmt.Errorf("components is required")
 	}
-	components := append([]katlosComponent(nil), index.Components...)
-	slices.SortFunc(components, func(a, b katlosComponent) int {
+	components := append([]katlosimage.Component(nil), index.Components...)
+	slices.SortFunc(components, func(a, b katlosimage.Component) int {
 		return strings.Compare(a.Role+"\x00"+a.Name, b.Role+"\x00"+b.Name)
 	})
 	var packages []resourcetest.Package
@@ -763,7 +746,7 @@ func katlosPackages(index katlosIndex) ([]resourcetest.Package, error) {
 	return packages, nil
 }
 
-func katlosKubernetesRepo(index katlosIndex) *kubernetesRepo {
+func katlosKubernetesRepo(index katlosimage.Index) *katlosimage.SourceRepo {
 	for _, component := range index.Components {
 		if component.SourceRepo != nil {
 			return component.SourceRepo
@@ -772,19 +755,7 @@ func katlosKubernetesRepo(index katlosIndex) *kubernetesRepo {
 	return nil
 }
 
-var readKatlOSIndex = readKatlOSIndexFromSquashFS
-
-func readKatlOSIndexFromSquashFS(imagePath string) (katlosIndex, error) {
-	output, err := exec.Command("unsquashfs", "-cat", imagePath, "katlos/image.json").Output()
-	if err != nil {
-		return katlosIndex{}, fmt.Errorf("read KatlOS embedded index from %s: %w", imagePath, err)
-	}
-	var index katlosIndex
-	if err := json.Unmarshal(output, &index); err != nil {
-		return katlosIndex{}, fmt.Errorf("decode KatlOS embedded index from %s: %w", imagePath, err)
-	}
-	return index, nil
-}
+var readKatlOSIndex = katlosimage.ReadImageIndex
 
 func addKubernetesPackageSet(manifest *resourcetest.Manifest, metadataPath string, fedoraRepo resourcetest.PackageRepository, lockDigest string) error {
 	data, err := os.ReadFile(metadataPath)
