@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/katlc/transport"
 	"github.com/katl-dev/katl/internal/retry"
 	"github.com/spf13/cobra"
 )
@@ -115,34 +116,55 @@ func runNodeJoin(ctx context.Context, opts nodeJoinOptions, stdout, stderr io.Wr
 		}
 		result = "joined"
 	case joinSubmit:
-		coordinator, err := joinCoordinator(ctx, opts, inv, stderr)
+		var joined cluster.Result
+		ctx, joined, err = submitNodeJoin(ctx, opts, inv, target, stderr)
 		if err != nil {
 			return err
+		}
+		if err := finishNodeJoin(ctx, opts.configPath, target, plan.enrollment != nil, joinOperationID(joined, target.Name), stderr); err != nil {
+			return err
+		}
+		result = "joined"
+	}
+	return writeNodeJoinResult(stdout, opts.output, target.Name, result, plan.enrollment.GetState() == "none" && result == "unchanged")
+}
+
+// submitNodeJoin joins target through a ready coordinator. A
+// coordinator that stops answering before it has handed out join material is
+// waited for again, because the target has not been asked to join yet. It
+// returns the context carrying the cluster's management credentials.
+func submitNodeJoin(ctx context.Context, opts nodeJoinOptions, inv inventory.Inventory, target inventory.Node, stderr io.Writer) (context.Context, cluster.Result, error) {
+	backoff := retry.NewBackoff(250*time.Millisecond, 5*time.Second)
+	reported := false
+	for {
+		coordinator, err := joinCoordinator(ctx, opts, inv, stderr)
+		if err != nil {
+			return ctx, cluster.Result{}, err
 		}
 		participants := []string{coordinator.Name, target.Name}
 		configuration, err := loadNodeConfiguration(ctx, opts.configPath, configbundle.PlanningInputs{Nodes: participants})
 		if err != nil {
-			return err
+			return ctx, cluster.Result{}, err
 		}
-		inv = configuration.Inventory
-		inv.Nodes, err = selectConfigNodes(inv.Nodes, participants)
+		planned := configuration.Inventory
+		planned.Nodes, err = selectConfigNodes(planned.Nodes, participants)
 		if err != nil {
-			return err
+			return ctx, cluster.Result{}, err
 		}
 		// Desired configuration owns planning inputs; observed installations own
 		// the addresses and instance identities used for this operation.
-		for index := range inv.Nodes {
+		for index := range planned.Nodes {
 			observed := target
-			if inv.Nodes[index].Name == coordinator.Name {
+			if planned.Nodes[index].Name == coordinator.Name {
 				observed = coordinator
 			}
-			inv.Nodes[index].Address = observed.Address
-			inv.Nodes[index].EnrollmentID = observed.EnrollmentID
-			inv.Nodes[index].MachineID = observed.MachineID
+			planned.Nodes[index].Address = observed.Address
+			planned.Nodes[index].EnrollmentID = observed.EnrollmentID
+			planned.Nodes[index].MachineID = observed.MachineID
 		}
-		ctx, err = managementContextForCluster(ctx, opts.configPath, "", "")
+		clusterCtx, err := managementContextForCluster(ctx, opts.configPath, "", "")
 		if err != nil {
-			return err
+			return ctx, cluster.Result{}, err
 		}
 		deps := agentBootstrapDependencies(configuration.ClusterName)
 		deps.Actor = "katlctl node join"
@@ -152,16 +174,25 @@ func runNodeJoin(ctx context.Context, opts nodeJoinOptions, stdout, stderr io.Wr
 			}
 		}
 		_, _ = fmt.Fprintf(stderr, "node join node=%s coordinator=%s status=started\n", target.Name, coordinator.Name)
-		joined, err := runAgentNodeJoin(ctx, cluster.Request{Inventory: inv, ClusterName: configuration.ClusterName, InitNode: coordinator.Name}, target.Name, deps)
-		if err != nil {
-			return fmt.Errorf("join %s: %w; inspect 'katlctl node status %s --config %s' and retry node join", target.Name, err, target.Name, opts.configPath)
+		joined, err := runAgentNodeJoin(clusterCtx, cluster.Request{Inventory: planned, ClusterName: configuration.ClusterName, InitNode: coordinator.Name}, target.Name, deps)
+		if err == nil {
+			return clusterCtx, joined, nil
 		}
-		if err := finishNodeJoin(ctx, opts.configPath, target, plan.enrollment != nil, joinOperationID(joined, target.Name), stderr); err != nil {
-			return err
+		// Only a coordinator that stopped answering is waited for; a target that
+		// fails the same way stops the join, naming the target.
+		failed, notSubmitted := cluster.JoinNotSubmittedAt(err)
+		if !notSubmitted || failed != coordinator.Name || !transport.ManagementNotAnswering(err) || retry.ContextError(ctx) != nil {
+			return clusterCtx, joined, fmt.Errorf("join %s: %w; inspect 'katlctl node status %s --config %s' and retry node join", target.Name, err, target.Name, opts.configPath)
 		}
-		result = "joined"
+		if !reported {
+			_, _ = fmt.Fprintf(stderr, "node join node=%s coordinator=%s status=waiting reason=%s\n", target.Name, coordinator.Name, coordinatorNotAnswering)
+			reported = true
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff.Next()):
+		}
 	}
-	return writeNodeJoinResult(stdout, opts.output, target.Name, result, plan.enrollment.GetState() == "none" && result == "unchanged")
 }
 
 func joinOperationID(result cluster.Result, node string) string {
@@ -453,10 +484,25 @@ func joinCoordinator(ctx context.Context, opts nodeJoinOptions, inv inventory.In
 	return inventory.Node{}, errors.New(message)
 }
 
+// coordinatorNotAnswering is why a join waits for a coordinator that is shutting
+// down, powered off or restarting its agent.
+const coordinatorNotAnswering = "its management endpoint is not responding"
+
+// coordinatorFailure explains a failed observation of a coordinator. Only a
+// node that did not answer is waited for; a credential or authority failure
+// stays terminal with its remedy.
+func coordinatorFailure(err error) (string, bool) {
+	if transport.ManagementNotAnswering(err) {
+		return coordinatorNotAnswering, true
+	}
+	return err.Error(), false
+}
+
 func observeJoinCoordinator(ctx context.Context, configPath, name string, stderr io.Writer) (inventory.Node, string, bool) {
 	observed, err := refreshConfiguredManagement(ctx, configPath, "", "", stderr, name)
 	if err != nil {
-		return inventory.Node{}, err.Error(), false
+		reason, recovering := coordinatorFailure(err)
+		return inventory.Node{}, reason, recovering
 	}
 	refreshed, err := kubeadmConfigInventory(observed, kubeadmControlPlaneConfigOptions{configPath: configPath})
 	if err != nil {
@@ -469,7 +515,8 @@ func observeJoinCoordinator(ctx context.Context, configPath, name string, stderr
 	node := refreshed.Nodes[index]
 	nodeState, err := readJoinNode(observed, configPath, node)
 	if err != nil {
-		return inventory.Node{}, err.Error(), false
+		reason, recovering := coordinatorFailure(err)
+		return inventory.Node{}, reason, recovering
 	}
 	status, current := nodeState.status, nodeState.current
 	if err := validateClusterNodeLifecycle(node, status); err != nil {

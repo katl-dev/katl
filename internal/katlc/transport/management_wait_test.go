@@ -710,6 +710,15 @@ func TestManagementEvidenceFromConnection(t *testing.T) {
 			return setup{endpoint: serve(t, agent, 0).Addr().String(), identity: trustedNetwork}
 		}, want: ManagementInconclusive},
 	}
+	// Only a node that did not answer is waited for. A connection dropped after
+	// it was accepted counts, as an agent shutting down produces it; a failed
+	// credential check or an exhausted budget does not.
+	notAnswering := map[string]bool{
+		"nothing listening":                       true,
+		"dial blocks until deadline":              true,
+		"TLS client, listener accepts and closes": true,
+		"agent reports Unavailable":               true,
+	}
 	for name, test := range tests {
 		for _, wait := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/wait=%t", name, wait), func(t *testing.T) {
@@ -744,6 +753,9 @@ func TestManagementEvidenceFromConnection(t *testing.T) {
 
 				if got := ClassifyManagementEvidence(err, nil, nil); got != test.want {
 					t.Fatalf("evidence = %v, want %v; error: %v", got, test.want, err)
+				}
+				if got := ManagementNotAnswering(err); got != notAnswering[name] {
+					t.Fatalf("not answering = %t, want %t; error: %v", got, notAnswering[name], err)
 				}
 			})
 		}

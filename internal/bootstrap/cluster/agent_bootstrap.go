@@ -278,7 +278,7 @@ func RunAgentNodeJoin(ctx context.Context, request Request, nodeName string, dep
 	statuses, err := checkAgentReadiness(ctx, plan, deps.Connector)
 	if err != nil {
 		result.addPhase("readiness", "", "", "failed")
-		return result, errors.New(inventory.Redact(err.Error()))
+		return result, redactedError{err: err, node: readinessFailureNode(err)}
 	}
 	result.Readiness = readinessFromStatuses(plan, statuses)
 	if err := inventory.Error(result.Readiness); err != nil {
@@ -313,7 +313,7 @@ func RunAgentNodeJoin(ctx context.Context, request Request, nodeName string, dep
 		})
 		if err != nil {
 			result.addPhase("control-plane-join", target.Name, target.Action, "failed")
-			return result, fmt.Errorf("control-plane join material for %s: %s", target.Name, inventory.Redact(err.Error()))
+			return result, fmt.Errorf("control-plane join material for %s: %w", target.Name, redactedError{err: err, node: initNode.Name})
 		}
 		operationRef, err := submitAndWaitControlPlaneJoin(ctx, target, plan, statuses[target.Name], material, deps)
 		if err != nil {
@@ -327,7 +327,7 @@ func RunAgentNodeJoin(ctx context.Context, request Request, nodeName string, dep
 		})
 		if err != nil {
 			result.addPhase("worker-join", target.Name, target.Action, "failed")
-			return result, fmt.Errorf("worker join material for %s: %s", target.Name, inventory.Redact(err.Error()))
+			return result, fmt.Errorf("worker join material for %s: %w", target.Name, redactedError{err: err, node: initNode.Name})
 		}
 		operationRef, err := submitAndWaitWorkerJoin(ctx, target, plan, statuses[target.Name], material, deps)
 		if err != nil {
@@ -368,15 +368,15 @@ func checkAgentReadiness(ctx context.Context, plan inventory.Plan, connector Age
 	for _, node := range plan.Nodes {
 		conn, err := connector.Connect(ctx, node)
 		if err != nil {
-			return nil, fmt.Errorf("connect to katlc agent on %s: %w", node.Name, err)
+			return nil, agentNodeError{node: node.Name, err: fmt.Errorf("connect to katlc agent on %s: %w", node.Name, err)}
 		}
 		status, err := conn.Client.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
 		closeErr := closeAgent(conn)
 		if err != nil {
-			return nil, fmt.Errorf("get node status from %s: %w", node.Name, err)
+			return nil, agentNodeError{node: node.Name, err: fmt.Errorf("get node status from %s: %w", node.Name, err)}
 		}
 		if closeErr != nil {
-			return nil, fmt.Errorf("close katlc agent connection to %s: %w", node.Name, closeErr)
+			return nil, agentNodeError{node: node.Name, err: fmt.Errorf("close katlc agent connection to %s: %w", node.Name, closeErr)}
 		}
 		statuses[node.Name] = status
 	}
@@ -982,4 +982,43 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// agentNodeError names the node whose agent a readiness check failed to read.
+type agentNodeError struct {
+	node string
+	err  error
+}
+
+func (e agentNodeError) Error() string { return e.err.Error() }
+func (e agentNodeError) Unwrap() error { return e.err }
+
+func readinessFailureNode(err error) string {
+	var failed agentNodeError
+	if errors.As(err, &failed) {
+		return failed.node
+	}
+	return ""
+}
+
+// redactedError shows err with secrets redacted and keeps err for
+// classification by callers. A non-empty node names the node whose failure
+// happened before the target was asked to join.
+type redactedError struct {
+	err  error
+	node string
+}
+
+func (e redactedError) Error() string { return inventory.Redact(e.err.Error()) }
+func (e redactedError) Unwrap() error { return e.err }
+
+// JoinNotSubmittedAt reports whether a RunAgentNodeJoin failure happened
+// before the target was asked to join, so repeating the join is safe, and
+// names the node that failed.
+func JoinNotSubmittedAt(err error) (string, bool) {
+	var failure redactedError
+	if !errors.As(err, &failure) || failure.node == "" {
+		return "", false
+	}
+	return failure.node, true
 }
