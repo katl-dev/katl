@@ -14,6 +14,7 @@ import (
 // model. Types that are absent are not governed by the policy.
 var spawnTiers = map[string]string{
 	"katl-orchestrator": "orchestrator",
+	"katl-engineer":     "implement",
 	"implementer":       "implement",
 	"debugger":          "implement",
 	"katl-reviewer":     "design-review",

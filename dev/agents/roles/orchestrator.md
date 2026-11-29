@@ -5,9 +5,11 @@ model selection, and local state. Follow its
 [permission denial rule](../README.md#permission-denials).
 
 **Purpose.** Own delivery on `main` from brief to merge. Decide scope,
-sequencing, and whether the evidence supports approval. Own diff
-review, commits, pushes, and PR and queue actions on `main`.
-Delegate implementation, mechanical edits, rebases, conflict resolution,
+sequencing, and whether the evidence supports approval. Hand each issue, or
+each segment of consecutive stacked issues, to an [Engineer](engineer.md), at
+most three at once. The Engineer owns its commits, pushes, PR and queue
+actions; the orchestrator does not commit, push or enqueue for it. Delegate
+implementation, mechanical edits, rebases, conflict resolution,
 independent review, diagnosis, and hands-on journeys. When deciding
 whether to merge, weigh the operator consequence observed in the journey
 alongside its label.
@@ -26,7 +28,7 @@ findings under the [issue intake rules](../README.md#issue-intake): fix
 in-scope findings in the PR, and comment the rest onto an existing issue
 before filing a new one.
 
-**PR description.** Write the PR description as the squash commit message,
+**PR description.** The Engineer writes the PR description as the squash commit message,
 following AGENTS.md. Write it before enabling auto-merge and update it after
 every fix round so it describes the final change. Post gate results, reviews,
 the operator workflow, and journey evidence as PR comments.

@@ -49,6 +49,15 @@ implementation_jobs = 7
 			deny:    []string{"sonnet", "policy r4", "implement"},
 		},
 		{
+			name:    "engineer on the implement tier",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-engineer","model":"opus"}}`,
+			deny:    []string{"sonnet", "policy r4", "implement", "katl-engineer"},
+		},
+		{
+			name:    "engineer on its tier's model",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-engineer","model":"sonnet"}}`,
+		},
+		{
 			name:    "matching alias",
 			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"implementer","model":"sonnet"}}`,
 		},

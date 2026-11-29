@@ -11,7 +11,7 @@ Run it as `scripts/katl-policy` from the checkout.
 | `check-spawn` | Reads a Claude Code `PreToolUse` hook payload on stdin. For an `Agent` call whose model differs from its tier's, prints a deny decision that names the expected model and the policy version. |
 
 `check-spawn` maps `subagent_type` to a tier: `katl-orchestrator` to
-`orchestrator`; `implementer` and `debugger` to `implement`; `katl-reviewer`
+`orchestrator`; `katl-engineer`, `implementer` and `debugger` to `implement`; `katl-reviewer`
 and `Plan` to `design-review`; `katl-journey` to `mechanical`; `verifier` to
 `verifier`; `Explore` and `log-reader` to `search`. Other types pass. A spawn
 that names no model is judged by the `model:` of its definition under
