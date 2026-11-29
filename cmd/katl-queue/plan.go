@@ -54,6 +54,7 @@ type planInput struct {
 	Refs           map[int]externalRef
 	Stacks         stacks
 	StackApprovals map[int]bool
+	Unreviewed     map[int]string
 }
 
 type heldPR struct {
@@ -291,6 +292,8 @@ func planQueue(ctx context.Context, objects *scratchObjects, in planInput) (plan
 		switch {
 		case sim.MissingParent != 0:
 			hold(heldPR{Blocker: sim.MissingParent, Reason: fmt.Sprintf("waits for parent #%d to merge or queue ahead without conflicts", sim.MissingParent)})
+		case sim.clean() && in.Unreviewed[c.Number] != "":
+			hold(heldPR{Reason: in.Unreviewed[c.Number]})
 		case sim.clean():
 			p.Enqueue = append(p.Enqueue, c.Number)
 			chosen = append(chosen, queuedPR{Number: c.Number, Head: c.Head, Parents: parentNumbers(stack.open)})
