@@ -87,6 +87,22 @@ func ClassifyManagementEvidence(err error, dial *ManagementDialEvidence, oldAuth
 	}
 }
 
+// ManagementNotAnswering reports whether a call failed because the node did
+// not answer, as one does while it shuts down, powers off or restarts its
+// agent: no connection was made, or a connection was accepted and then
+// dropped. A certificate from another authority, a TLS listener that closes
+// on a plaintext client, and a call that ran out of budget are not, because
+// waiting does not change them.
+func ManagementNotAnswering(err error) bool {
+	switch ClassifyManagementEvidence(err, nil, nil) {
+	case ManagementUnreachable:
+		return true
+	case ManagementInconclusive:
+		return retry.Transient(err)
+	}
+	return false
+}
+
 // managementWire is what a management connection had observed when a call
 // returned.
 type managementWire struct {

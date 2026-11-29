@@ -278,7 +278,7 @@ func RunAgentNodeJoin(ctx context.Context, request Request, nodeName string, dep
 	statuses, err := checkAgentReadiness(ctx, plan, deps.Connector)
 	if err != nil {
 		result.addPhase("readiness", "", "", "failed")
-		return result, errors.New(inventory.Redact(err.Error()))
+		return result, redactedError{err: err, beforeJoin: true}
 	}
 	result.Readiness = readinessFromStatuses(plan, statuses)
 	if err := inventory.Error(result.Readiness); err != nil {
@@ -313,7 +313,7 @@ func RunAgentNodeJoin(ctx context.Context, request Request, nodeName string, dep
 		})
 		if err != nil {
 			result.addPhase("control-plane-join", target.Name, target.Action, "failed")
-			return result, fmt.Errorf("control-plane join material for %s: %s", target.Name, inventory.Redact(err.Error()))
+			return result, fmt.Errorf("control-plane join material for %s: %w", target.Name, redactedError{err: err, beforeJoin: true})
 		}
 		operationRef, err := submitAndWaitControlPlaneJoin(ctx, target, plan, statuses[target.Name], material, deps)
 		if err != nil {
@@ -327,7 +327,7 @@ func RunAgentNodeJoin(ctx context.Context, request Request, nodeName string, dep
 		})
 		if err != nil {
 			result.addPhase("worker-join", target.Name, target.Action, "failed")
-			return result, fmt.Errorf("worker join material for %s: %s", target.Name, inventory.Redact(err.Error()))
+			return result, fmt.Errorf("worker join material for %s: %w", target.Name, redactedError{err: err, beforeJoin: true})
 		}
 		operationRef, err := submitAndWaitWorkerJoin(ctx, target, plan, statuses[target.Name], material, deps)
 		if err != nil {
@@ -982,4 +982,22 @@ func contains(values []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// redactedError shows err with secrets redacted and keeps err for
+// classification by callers. beforeJoin marks a failure that happened before
+// the target was asked to join.
+type redactedError struct {
+	err        error
+	beforeJoin bool
+}
+
+func (e redactedError) Error() string { return inventory.Redact(e.err.Error()) }
+func (e redactedError) Unwrap() error { return e.err }
+
+// JoinNotSubmitted reports whether a RunAgentNodeJoin failure happened before
+// the target was asked to join, so repeating the join is safe.
+func JoinNotSubmitted(err error) bool {
+	var failure redactedError
+	return errors.As(err, &failure) && failure.beforeJoin
 }

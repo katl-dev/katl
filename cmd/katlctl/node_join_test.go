@@ -13,9 +13,13 @@ import (
 	"github.com/katl-dev/katl/internal/bootstrap/cluster"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
+	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/katlc/transport"
 	"github.com/katl-dev/katl/internal/katlctl/workstation"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	grpcstatus "google.golang.org/grpc/status"
 )
 
 func TestNodeJoin(t *testing.T) {
@@ -26,11 +30,19 @@ func TestNodeJoin(t *testing.T) {
 		promotion, receipt, superseded bool
 		recovering, timeout            bool
 		noControlPlane, badCoordinator bool
+		// outage is how the coordinator fails until it answers: "check-eof" and
+		// "check-timeout" at its readiness check, "material-eof" at the join
+		// material request after the check passed, "credential" for good.
+		outage string
 	}{
 		{name: "control plane", role: inventory.RoleControlPlane},
 		{name: "worker", role: inventory.RoleWorker},
 		{name: "recovering coordinator", role: inventory.RoleWorker, recovering: true},
 		{name: "coordinator times out", role: inventory.RoleWorker, timeout: true},
+		{name: "coordinator drops the readiness check", role: inventory.RoleWorker, outage: "check-eof"},
+		{name: "coordinator readiness check times out", role: inventory.RoleWorker, outage: "check-timeout"},
+		{name: "coordinator drops the join material request", role: inventory.RoleWorker, outage: "material-eof"},
+		{name: "coordinator credential failure", role: inventory.RoleWorker, outage: "credential"},
 		{name: "no control plane", role: inventory.RoleWorker, noControlPlane: true},
 		{name: "explicit worker coordinator", role: inventory.RoleWorker, badCoordinator: true},
 		{name: "promoted worker with interrupted receipt", role: inventory.RoleWorker, receipt: true},
@@ -47,7 +59,7 @@ func TestNodeJoin(t *testing.T) {
 				coordinatorAddress, targetAddress = "10.0.0.21", "10.0.0.22"
 			}
 			offlineRole := inventory.RoleControlPlane
-			if test.recovering || test.noControlPlane || test.badCoordinator {
+			if test.recovering || test.noControlPlane || test.badCoordinator || test.outage != "" {
 				offlineRole = inventory.RoleWorker
 			}
 			enrollments := []workstation.Node{
@@ -139,6 +151,15 @@ func TestNodeJoin(t *testing.T) {
 						coordinator.generation.HealthState = "healthy"
 					}
 				}
+				coordinator.nodeStatusErr = nil
+				switch {
+				case test.outage == "check-eof" && coordinatorReads <= 3:
+					coordinator.nodeStatusErr = grpcstatus.Error(codes.Unavailable, "error reading from server: EOF")
+				case test.outage == "check-timeout" && coordinatorReads <= 3:
+					coordinator.nodeStatusErr = grpcstatus.Error(codes.Unavailable, "dial tcp 10.0.0.21:9443: i/o timeout")
+				case test.outage == "credential":
+					coordinator.nodeStatusErr = grpcstatus.Error(codes.Unavailable, "authentication handshake failed: x509: certificate signed by unknown authority")
+				}
 			}
 			target := &fakeKatlcAgentClient{
 				nodeStatus: &agentapi.NodeStatus{MachineId: "machine-node-2", CurrentGenerationId: "0", AgentStartId: "before", BootHealthState: "healthy", Kubernetes: &agentapi.KubernetesStatus{State: "not-configured"}},
@@ -204,6 +225,14 @@ func TestNodeJoin(t *testing.T) {
 			joins := 0
 			runAgentNodeJoin = func(ctx context.Context, request cluster.Request, node string, deps cluster.AgentBootstrapDependencies) (cluster.Result, error) {
 				joins++
+				if test.outage == "material-eof" && joins == 1 {
+					// The coordinator answered the readiness check, then dropped the
+					// join material request, as an agent shutting down does.
+					return cluster.RunAgentNodeJoin(ctx, request, node, cluster.AgentBootstrapDependencies{
+						Connector: droppingJoinMaterialConnector{},
+						Actor:     deps.Actor,
+					})
+				}
 				if test.resume || repeating {
 					t.Fatal("repeated membership transition")
 				}
@@ -298,6 +327,13 @@ func TestNodeJoin(t *testing.T) {
 				}
 				return
 			}
+			if test.outage == "credential" {
+				err := run(t.Context(), args, &stdout, &stderr)
+				if err == nil || !strings.Contains(err.Error(), "no ready control plane can coordinate the join") || strings.Contains(stderr.String(), "status=waiting") || coordinatorReads > 3 || joins != 0 {
+					t.Errorf("credential failure must stop at once without waiting: reads=%d joins=%d error=%v stderr=%s", coordinatorReads, joins, err, &stderr)
+				}
+				return
+			}
 			if err := run(context.Background(), args, &stdout, &stderr); err != nil {
 				t.Fatalf("join: %v\n%s", err, stderr.String())
 			}
@@ -312,6 +348,19 @@ func TestNodeJoin(t *testing.T) {
 					}
 				}
 			}
+			if test.outage != "" {
+				waiting := "node join node=node-2 coordinator=cp-1 status=waiting reason=" + coordinatorNotAnswering
+				if !strings.Contains(stderr.String(), waiting) {
+					t.Errorf("missing %q in %s", waiting, &stderr)
+				}
+				wantStarted := 1
+				if test.outage == "material-eof" {
+					wantStarted = 2
+				}
+				if got := strings.Count(stderr.String(), "status=started"); got != wantStarted {
+					t.Errorf("join started %d times, want %d: %s", got, wantStarted, &stderr)
+				}
+			}
 			if !strings.Contains(stdout.String(), `"result":"joined"`) {
 				t.Fatalf("report = %s", stdout.String())
 			}
@@ -319,7 +368,7 @@ func TestNodeJoin(t *testing.T) {
 				if joins != 0 || len(target.rebootRequests) != 1 {
 					t.Fatalf("resume joins=%d reboots=%d", joins, len(target.rebootRequests))
 				}
-			} else if joins != 1 || len(target.rebootRequests) != 0 {
+			} else if joins != 1+btoi(test.outage == "material-eof") || len(target.rebootRequests) != 0 {
 				t.Fatalf("join joins=%d reboots=%d", joins, len(target.rebootRequests))
 			}
 			if coordinator.validateRequest != nil || target.validateRequest != nil || len(coordinator.submitRequests) != 0 || len(target.submitRequests) != 0 {
@@ -370,4 +419,39 @@ func TestNodeJoinRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+func btoi(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+// droppingJoinMaterialConnector serves a coordinator that passes the readiness
+// check and then drops the join material request, and a target that is ready.
+type droppingJoinMaterialConnector struct{}
+
+func (droppingJoinMaterialConnector) Connect(_ context.Context, node inventory.PlannedNode) (cluster.AgentConnection, error) {
+	return cluster.AgentConnection{Client: droppingJoinMaterialAgent{node: node}, Close: func() error { return nil }}, nil
+}
+
+type droppingJoinMaterialAgent struct {
+	cluster.AgentClient
+	node inventory.PlannedNode
+}
+
+func (a droppingJoinMaterialAgent) GetNodeStatus(context.Context, *agentapi.GetNodeStatusRequest, ...grpc.CallOption) (*agentapi.NodeStatus, error) {
+	return &agentapi.NodeStatus{
+		ApiVersion:              operation.APIVersion,
+		InventoryNodeName:       a.node.Name,
+		EnrollmentId:            a.node.EnrollmentID,
+		MachineId:               a.node.MachineID,
+		CurrentGenerationId:     "0",
+		SupportedOperationKinds: []string{"bootstrap-init", "bootstrap-join-worker"},
+	}, nil
+}
+
+func (droppingJoinMaterialAgent) CreateWorkerJoinMaterial(context.Context, *agentapi.CreateWorkerJoinMaterialRequest, ...grpc.CallOption) (*agentapi.CreateWorkerJoinMaterialResponse, error) {
+	return nil, grpcstatus.Error(codes.Unavailable, "error reading from server: EOF")
 }
