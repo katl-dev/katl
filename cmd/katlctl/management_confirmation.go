@@ -111,7 +111,7 @@ func explainManagementFailure(check managementCheck, prior *managementTrust, err
 	case evidence == transport.ManagementAuthorityMismatch:
 		explanation += "; the node may still trust a different management authority"
 	case evidence == transport.ManagementRequiresTLS:
-		explanation += "; the node may still trust an mTLS authority"
+		explanation += ": the node requires TLS management"
 	}
 	if err == nil {
 		return errors.New(explanation)
@@ -136,6 +136,11 @@ func (c managementCheck) advice(evidence transport.ManagementEvidence, err error
 		// A verified observation already bound this address to the node, so
 		// neither the address nor a rerun can help.
 		return c.remedy()
+	case evidence == transport.ManagementRequiresTLS && c.address == addressUnverified:
+		return fmt.Sprintf("check that %s is the node's management address; if it is, %s", c.endpoint, transport.ManagementTLSRemedy)
+	case evidence == transport.ManagementRequiresTLS:
+		// The node answered, so neither the address nor a rerun can help.
+		return transport.ManagementTLSRemedy
 	case evidence == transport.ManagementUnreachable && c.address == addressUnverified:
 		return c.thenRerun(fmt.Sprintf("check that %s is the node's management address", c.endpoint))
 	case evidence == transport.ManagementUnreachable && c.rerun == "":

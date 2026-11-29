@@ -98,8 +98,8 @@ func TestContextVerificationExplainsEvidence(t *testing.T) {
 				n.staged = foreignNodeCredentials(t, n.name)
 				n.rebindLocked()
 			},
-			want:   []string{"the node may still trust an mTLS authority"},
-			refuse: []string{"did not answer"},
+			want:   []string{"the node requires TLS management", "managementAuthentication: mtls", "katlctl management enable-mtls"},
+			refuse: []string{"did not answer", "node reachability", "may still trust"},
 		},
 		"listener closes during handshake": {
 			mutualTLS: true,

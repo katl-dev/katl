@@ -667,3 +667,29 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 		})
 	}
 }
+
+// A status read that fails before cluster apply changes anything is explained
+// like every other management check, whatever window of a node's shutdown it
+// lands in.
+func TestClusterApplyExplainsStatusFailureBeforeApply(t *testing.T) {
+	path := writeMovedWorkerConfig(t, "")
+	cp := healthyHostClient("machine-cp-1", "agent-1", "generation-1")
+	cp.nodeStatus.InventoryNodeName = "cp-1"
+	cp.nodeStatusErr = grpcstatus.Error(codes.Unavailable, "error reading from server: EOF")
+	oldDial := dialKatlcAgent
+	t.Cleanup(func() { dialKatlcAgent = oldDial })
+	dialKatlcAgent = func(context.Context, string) (katlcAgentConnection, error) {
+		return katlcAgentConnection{Client: cp, Close: func() error { return nil }}, nil
+	}
+
+	err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1"}, &bytes.Buffer{}, &bytes.Buffer{})
+
+	for _, want := range []string{"could not confirm the node answers", "rerun the same command"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %v, want %q", err, want)
+		}
+	}
+	if len(cp.submitRequests) != 0 {
+		t.Fatal("a node whose status could not be read was changed")
+	}
+}

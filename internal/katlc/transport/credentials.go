@@ -37,6 +37,10 @@ func NewClientCredentials(config *tls.Config) *clientCredentials {
 // that the configured management authority did not sign.
 const ManagementAuthorityRemedy = "after rotation use the updated ClusterConfig and refresh saved contexts, otherwise restore the installed authority's secrets or, if they are lost, run katlctl management identity recover --config CLUSTER.yaml"
 
+// ManagementTLSRemedy is what to do when a plaintext client reaches a node that
+// requires TLS.
+const ManagementTLSRemedy = "use the ClusterConfig that sets managementAuthentication: mtls (--config or --context), or rerun 'katlctl management enable-mtls' if it was interrupted before the node finished moving to mTLS"
+
 func (c *clientCredentials) ClientHandshake(ctx context.Context, authority string, conn net.Conn) (net.Conn, credentials.AuthInfo, error) {
 	secure, info, err := c.TransportCredentials.ClientHandshake(ctx, authority, conn)
 	var wrongName x509.HostnameError
