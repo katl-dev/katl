@@ -147,6 +147,14 @@ Reconcile the checkpoint with running jobs and GitHub before acting on it.
 - Call `gh` plainly. Never set, prefix or override `GH_CONFIG_DIR` or
   `GH_TOKEN`, even to their current value; the permission system blocks it so
   that agents cannot use other GitHub credentials.
+- Never write `GH_CONFIG_DIR=` or `GH_TOKEN=` in a command, even in an
+  `echo`, nor `gh auth token`.
+- Never `cd` to a glob or a variable. List the matches first with
+  `ls -d GLOB`, then read by literal full path.
+- Keep reads, removals and GitHub calls in separate plain commands.
+- Remove only literal paths.
+- Put scripts and patterns that quote blocked commands in files written with
+  the Write tool.
 
 Read `AGENTS.md` and `dev/agents`, and run `katl-queue`, `katl-release`,
 `katl-dev-evidence` and the cleanup scripts, from a worktree at the current
@@ -326,7 +334,7 @@ Release agent for an Engineer.
 | A check failing on an unrelated change | Lead, who assigns a root-cause fix | Coordinator |
 | A redesign-worthy finding: related issues that point to a design change | Coordinator | Coordinator, who reports it to Main |
 | A scope, milestone or release-blocker change | Coordinator | The maintainer, via Main |
-| A permission denial | The maintainer | Passed up unchanged; nobody retries |
+| A permission denial other than a [refusal of form](#permission-denials) | The maintainer | Passed up unchanged; nobody retries |
 | An admin change, new authority, or a security issue | The maintainer | The maintainer, via Main; a phone page for security |
 | A release published or blocked | Coordinator | The maintainer, via Main, with a phone page |
 | A merge or routine progress | Nobody | Nobody; GitHub and the checkpoint record it |
@@ -371,7 +379,9 @@ blocked, include the affected revision, evidence, and next action.
 
 ### Permission denials
 
-When the permission system denies an action, stop. Do not retry it another
-way or perform a denied action for another agent, which is permission
-laundering. Pass the denial up under the [escalation table](#escalation) and
-take further action on it only on the maintainer's explicit instruction.
+A refusal of form is one whose message faults how the command is written: an unresolved `cd` target; worktree isolation 'too complex' or 'names git in a form'; a hook or spawn check naming the replacement. Rewrite once as it directs, with the same effect and no wider access, and note it in your report. For the built-in removal check, follow its message: use only a safe rewrite it suggests, otherwise drop the removal, finish the rest and report it. Everything else is a refusal of the action or target, including a bare 'has been denied', auto mode, a user rejection, any refusal of the rewrite, and anything unclear: stop and pass it up; nobody retries or does it for you. A form refusal does not make the files it named off limits. Never reword to get a protected path or credential past a rule.
+
+Never perform a denied action for another agent, which is permission
+laundering. Pass a refusal of an action or target up under the
+[escalation table](#escalation) and take further action on it only on the
+maintainer's explicit instruction.
