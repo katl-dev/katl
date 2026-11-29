@@ -96,7 +96,7 @@ func (p Payload) SingleImageProof(request SingleImageProofRequest) (SingleImageP
 		ImageSHA256:    imageSHA256,
 		ImageSizeBytes: imageSizeBytes,
 		EmbeddedIndex: EmbeddedIndexProof{
-			Path:             "katlos/image.json",
+			Path:             IndexPath,
 			ImageRole:        p.Index.ImageRole,
 			Version:          p.Index.Version,
 			BuildID:          p.Index.BuildID,

@@ -248,7 +248,7 @@ type InstallTarget struct {
 
 func ResolveDirectory(ctx context.Context, root string, expected manifest.KatlosImage) (Payload, error) {
 	root = filepath.Clean(root)
-	index, err := readIndex(filepath.Join(root, "katlos", "image.json"))
+	index, err := readIndex(filepath.Join(root, IndexPath))
 	if err != nil {
 		return Payload{}, err
 	}
@@ -257,21 +257,29 @@ func ResolveDirectory(ctx context.Context, root string, expected manifest.Katlos
 		return Payload{}, fmt.Errorf("read KatlOS extension release: %w", err)
 	}
 	if err == nil {
-		if index.ExtensionRelease != nil {
-			return Payload{}, fmt.Errorf("KatlOS image declares extension release in both index and sidecar")
+		if err := addExtensionRelease(&index, releaseData); err != nil {
+			return Payload{}, err
 		}
-		var release extensionrelease.Manifest
-		decoder := json.NewDecoder(bytes.NewReader(releaseData))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&release); err != nil {
-			return Payload{}, fmt.Errorf("decode KatlOS extension release: %w", err)
-		}
-		if err := decoder.Decode(&struct{}{}); err != io.EOF {
-			return Payload{}, fmt.Errorf("decode KatlOS extension release: multiple JSON values")
-		}
-		index.ExtensionRelease = &release
 	}
 	return validate(ctx, root, index, expected)
+}
+
+// addExtensionRelease joins an image's release sidecar to its index.
+func addExtensionRelease(index *Index, data []byte) error {
+	if index.ExtensionRelease != nil {
+		return fmt.Errorf("KatlOS image declares extension release in both index and sidecar")
+	}
+	var release extensionrelease.Manifest
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&release); err != nil {
+		return fmt.Errorf("decode KatlOS extension release: %w", err)
+	}
+	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+		return fmt.Errorf("decode KatlOS extension release: multiple JSON values")
+	}
+	index.ExtensionRelease = &release
+	return nil
 }
 
 func cleanLocalRef(root string, ref string) (string, error) {
@@ -506,7 +514,11 @@ func readIndex(path string) (Index, error) {
 		return Index{}, fmt.Errorf("open KatlOS image index: %w", err)
 	}
 	defer file.Close()
-	decoder := json.NewDecoder(file)
+	return decodeIndex(file)
+}
+
+func decodeIndex(source io.Reader) (Index, error) {
+	decoder := json.NewDecoder(source)
 	decoder.DisallowUnknownFields()
 	var index Index
 	if err := decoder.Decode(&index); err != nil {
@@ -532,22 +544,16 @@ func validate(ctx context.Context, root string, index Index, expected manifest.K
 		if err := validateComponent(root, component, index); err != nil {
 			return Payload{}, err
 		}
-		if previous, ok := byRole[component.Role]; ok {
-			return Payload{}, fmt.Errorf("KatlOS image component role %q appears more than once (%q and %q)", component.Role, previous.Name, component.Name)
+		if err := addComponent(byRole, component); err != nil {
+			return Payload{}, err
 		}
-		byRole[component.Role] = component
 	}
 	runtime, err := required(byRole, ComponentRuntimeRoot)
 	if err != nil {
 		return Payload{}, err
 	}
-	if index.ExtensionRelease != nil {
-		if err := index.ExtensionRelease.Validate(); err != nil {
-			return Payload{}, err
-		}
-		if err := index.ExtensionRelease.Target.ValidateRuntime(index.Version, index.Architecture, index.Flavour, index.RuntimeInterface, runtime.SHA256); err != nil {
-			return Payload{}, err
-		}
+	if err := validateExtensionRelease(index, runtime); err != nil {
+		return Payload{}, err
 	}
 	boot, err := required(byRole, ComponentRuntimeUKI)
 	if err != nil {
@@ -574,6 +580,27 @@ func validate(ctx context.Context, root string, index Index, expected manifest.K
 		return Payload{}, err
 	}
 	return payload, nil
+}
+
+// addComponent selects each component by its role, which must be unique.
+func addComponent(byRole map[string]Component, component Component) error {
+	if previous, ok := byRole[component.Role]; ok {
+		return fmt.Errorf("KatlOS image component role %q appears more than once (%q and %q)", component.Role, previous.Name, component.Name)
+	}
+	byRole[component.Role] = component
+	return nil
+}
+
+// validateExtensionRelease binds a declared extension release to the image's
+// runtime root.
+func validateExtensionRelease(index Index, runtime Component) error {
+	if index.ExtensionRelease == nil {
+		return nil
+	}
+	if err := index.ExtensionRelease.Validate(); err != nil {
+		return err
+	}
+	return index.ExtensionRelease.Target.ValidateRuntime(index.Version, index.Architecture, index.Flavour, index.RuntimeInterface, runtime.SHA256)
 }
 
 func validateIndex(index Index, expected manifest.KatlosImage) error {
