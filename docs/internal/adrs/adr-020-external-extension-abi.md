@@ -914,10 +914,11 @@ versions:
         sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
-An entry holds a `version`, a `revision` and its `sources`. A source is a `url`
-and a `sha256`, and `${version}` and `${arch}` are the only substitutions in a
-URL. The recipe entry is authoritative for a source digest, and the workspace
-lock derives its digests from the recipe. Each entry publishes under its own
+An entry holds a `version`, a `revision` and its `sources`. A source is a
+`url`, a `sha256` and an optional [`license`](#sbom), and `${version}` and
+`${arch}` are the only substitutions in a URL. The recipe entry is
+authoritative for a source digest, and the workspace lock derives its digests
+from the recipe. Each entry publishes under its own
 tag, `<version>-katl.<revision>`, and its payload fingerprint covers the
 recipe's content other than the `versions:` list, the selected entry (its
 version, revision and sources), `rootfs/` and the SDK version. The other
@@ -930,6 +931,36 @@ above an entry lets Renovate update that entry. A distinct `depName` for each
 line, with `packageRules` that set `allowedVersions`, keeps each line on its own
 versions. Renovate never adds a line, so starting a new line or keeping an old
 one is a manual edit.
+
+### SBOM
+
+Every build writes an SPDX 2.3 JSON document into the bundle's OCI layout
+as a referrer of the bundle manifest: an OCI manifest with `artifactType:
+application/spdx+json` whose `subject` is the bundle manifest and whose one
+layer is the document. A consumer therefore finds it from the bundle digest
+alone, and the bundle manifest does not depend on it. A built layout holds
+exactly one bundle and one SBOM that names that bundle, and a reader
+refuses any other layout.
+
+The document is generated from the build's inputs, not by scanning for what
+the files contain. It describes the extension as a package; each source of
+the built entry as a package with its name, the entry's version, its URL,
+its SHA-256 and its declared license; and each regular file of the images
+with its path, SHA-1, SHA-256 and the source it was installed from. A file
+that no source supplied, from `rootfs/` or written by the builder, states
+that origin instead. Equal inputs give a byte-identical document and
+referrer manifest, because both record the Unix epoch in place of a build
+time.
+
+A source's `license` is the author's declaration, an SPDX license
+expression of identifiers on the SPDX lists, deprecated ones included. The
+document records it as written. A source without one is not refused and is
+recorded as `NOASSERTION`. An unlisted identifier is refused, and so is a
+`LicenseRef-` or `DocumentRef-` reference, because a recipe holds no
+license text for it to name. Katl concludes nothing about licensing.
+
+Admission reports a bundle's SBOM, and the default policy does not require
+one.
 
 ### What the workflow certifies
 
@@ -1289,6 +1320,10 @@ of the ABI.
   allowed and shown.
 - The protection of `/etc/extension-release.d` excepts a confext's own
   release record.
+- The SBOM of an external extension is the SPDX [referrer](#sbom) of its
+  bundle manifest, which supersedes the `sbom` metadata role of the
+  [bundle format](../node-extension-bundle-format.md) for external
+  extensions.
 - Signature and provenance verification is defined by
   [Admission](#admission). It remains optional policy.
 - Resolution of an explicit bundle reference and its admission happen on the

@@ -161,7 +161,10 @@ katlctl system-extension test node-exporter --target katlos-install-2026.11.9-x8
 
 `new` writes `extensions/NAME/recipe.yaml` and a unit skeleton under
 `rootfs/`. The recipe's `versions:` list has one entry for each supported
-version, each with a `revision` and its `sources`, a `url` and a `sha256`.
+version, each with a `revision` and its `sources`, a `url`, a `sha256` and an
+optional `license`. `license` is an SPDX license expression of identifiers from
+the [SPDX License List](https://spdx.org/licenses/) and its exceptions, such as
+`Apache-2.0 OR MIT`. `LicenseRef-` and `DocumentRef-` references are refused.
 `${version}` and `${arch}` are the only substitutions in a URL. Put a
 `# renovate:` annotation on the line above an entry to let Renovate update it.
 `install` entries copy a source file, or a member of a tar or gzip-compressed
@@ -181,8 +184,16 @@ images with the SDK's `mkfs.erofs`, and writes an OCI layout to
 `_build/extensions/NAME/VERSION-katl.REVISION`. The bundle declares the
 requirements and claims that bundle inspection derives from those images, so
 the recipe lists neither. The command states the version entry, the
-architecture and the layout's path, and names the `test` command that checks the
-extension against a target, which `build` does not do.
+architecture, the layout's path, the bundle's manifest digest and the SBOM's
+digest and path, and names the `test` command that checks the extension against a
+target, which `build` does not do.
+
+The SBOM is an SPDX 2.3 JSON document that the layout holds as an OCI referrer of
+the bundle. It lists each source of the entry with its URL, SHA-256 and
+`license`, or `NOASSERTION` for a source without one, and each file of the images
+with its digests and the source it came from. It is written from the recipe and
+the files that went into the images, and building unchanged inputs again writes
+the same document.
 
 Content that inspection refuses fails the build with inspection's message, which
 names the offending path, and leaves any layout from an earlier build unchanged.

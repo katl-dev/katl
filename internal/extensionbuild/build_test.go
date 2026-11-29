@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -13,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 const (
@@ -295,6 +298,17 @@ func TestBuildIsReproducibleAndReplacesTheLayout(t *testing.T) {
 		t.Errorf("manifest digest %s, then %s for the same inputs", first.ManifestDigest, again.ManifestDigest)
 	}
 
+	// The SBOM and the manifest that attaches it are the same too, and record
+	// no time of the build.
+	_, firstReferrer, firstSBOM := attachedSBOM(t, first.Layout)
+	_, againReferrer, _ := attachedSBOM(t, again.Layout)
+	if again.SBOMDigest != first.SBOMDigest || againReferrer != firstReferrer {
+		t.Errorf("SBOM %s in %s, then %s in %s for the same inputs", first.SBOMDigest, firstReferrer, again.SBOMDigest, againReferrer)
+	}
+	if created := firstSBOM.Annotations[ocispec.AnnotationCreated]; created != "1970-01-01T00:00:00Z" {
+		t.Errorf("SBOM manifest created %q, want a fixed time", created)
+	}
+
 	// A changed input rebuilt in place leaves one bundle, not two.
 	w.write(t, "rootfs/etc/demo/demo.conf", "second\n", 0o644)
 	changed, err := w.buildVersion(t, "1.0.0")
@@ -305,12 +319,98 @@ func TestBuildIsReproducibleAndReplacesTheLayout(t *testing.T) {
 		t.Errorf("rebuild = %+v after %+v", changed, first)
 	}
 	blobs, err := os.ReadDir(filepath.Join(changed.Layout, "blobs", "sha256"))
-	if err != nil || len(blobs) != 4 {
-		t.Errorf("layout holds %d blobs, %v; want the config, two images and the manifest of the one bundle", len(blobs), err)
+	if err != nil || len(blobs) != 7 {
+		t.Errorf("layout holds %d blobs, %v; want the config, two images and manifest of one bundle, and the empty config, document and manifest of one SBOM", len(blobs), err)
 	}
 	entries, err := os.ReadDir(filepath.Dir(changed.Layout))
 	if err != nil || len(entries) != 1 {
 		t.Errorf("build left %v, %v; want only the layout", entries, err)
+	}
+}
+
+// attachedSBOM reads the layout's index and returns the digest of the manifest
+// tagged as the bundle, and the manifest of the one SBOM beside it with that
+// manifest's digest.
+func attachedSBOM(t *testing.T, layout string) (bundle, referrer string, sbom ocispec.Manifest) {
+	t.Helper()
+	decode := func(file string, value any) {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, value); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+	}
+	var index ocispec.Index
+	decode(filepath.Join(layout, "index.json"), &index)
+	for _, descriptor := range index.Manifests {
+		if descriptor.Annotations[ocispec.AnnotationRefName] == "bundle" {
+			bundle = descriptor.Digest.String()
+			continue
+		}
+		referrer = descriptor.Digest.String()
+		decode(filepath.Join(layout, "blobs", "sha256", descriptor.Digest.Encoded()), &sbom)
+	}
+	if len(index.Manifests) != 2 || bundle == "" || referrer == "" {
+		t.Fatalf("index lists %+v, want a bundle and its SBOM", index.Manifests)
+	}
+	return bundle, referrer, sbom
+}
+
+func TestBuildAttachesAnSBOMOfItsInputs(t *testing.T) {
+	helper := "#!/bin/sh\necho helper\n"
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "demo binary\n"}, member{"demo-1.0.0/README", 0o644, "read me"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main, "/helper-1.0.0-x86_64": []byte(helper)})
+	w.recipe(t, demoInstall+`  - from: helper
+    to: /usr/bin/demo-helper
+`, `  - version: "1.0.0"
+    revision: 3
+    sources:
+      main:
+        url: HOST/demo-${version}.tar.gz
+        sha256: `+digest(main)+`
+        license: (Apache-2.0 OR MIT)
+      helper:
+        url: HOST/helper-${version}-${arch}
+        sha256: `+digest([]byte(helper))+`
+`)
+	w.write(t, "rootfs/etc/demo/demo.conf", "greeting=hello\n", 0o644)
+
+	built, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	bundle, _, sbom := attachedSBOM(t, built.Layout)
+	if bundle != built.ManifestDigest || sbom.Subject == nil || sbom.Subject.Digest.String() != bundle {
+		t.Errorf("bundle %s, built %s, SBOM subject %+v", bundle, built.ManifestDigest, sbom.Subject)
+	}
+	if sbom.ArtifactType != "application/spdx+json" || len(sbom.Layers) != 1 || sbom.Layers[0].MediaType != "application/spdx+json" || sbom.Layers[0].Digest.String() != built.SBOMDigest {
+		t.Errorf("SBOM manifest = %+v, built %s", sbom, built.SBOMDigest)
+	}
+	document, err := os.ReadFile(built.SBOM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := "sha256:" + digest(document); got != built.SBOMDigest {
+		t.Errorf("%s holds %s, want %s", built.SBOM, got, built.SBOMDigest)
+	}
+
+	golden, err := os.ReadFile(filepath.Join("testdata", "sbom.golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := strings.NewReplacer("HOST", w.server.URL, "BUNDLE", strings.TrimPrefix(bundle, "sha256:"), "MAIN_SHA256", digest(main)).Replace(string(golden))
+	var got, want any
+	if err := json.Unmarshal(document, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(expected), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("SBOM =\n%s\nwant\n%s", document, expected)
 	}
 }
 

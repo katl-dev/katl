@@ -18,6 +18,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/sourcefetch"
 	"github.com/katl-dev/katl/internal/targetfacts"
@@ -35,14 +36,18 @@ type BuildRequest struct {
 // Built describes a layout the builder wrote. Inspection accepted its bundle
 // against the base extension policy; no check has run against a target.
 type Built struct {
-	Name           string
-	Version        string
-	Revision       int
-	Tag            string
-	Architecture   string
-	Layout         string
-	ManifestDigest string
+	Name         string
+	Version      string
+	Revision     int
+	Tag          string
+	Architecture string
+	Layout       string
+	Contents
 }
+
+// buildTime is the creation time that the bundle, its SBOM and the SBOM's
+// referrer record. It is fixed so that equal inputs build equal bytes.
+var buildTime = time.Unix(0, 0).UTC()
 
 // LayoutDirectory is where Build writes the layout for a recipe entry.
 func LayoutDirectory(buildDirectory, name string, entry Entry) string {
@@ -100,8 +105,11 @@ func Build(ctx context.Context, request BuildRequest) (Built, error) {
 		Name: recipe.Name, Version: entry.Version, Revision: entry.Revision, Tag: entry.Tag(),
 		Architecture: Architecture, Layout: layout,
 	}
-	if built.ManifestDigest, err = writeLayout(ctx, mkfs, recipe.Name, entry, trees, layout); err != nil {
+	if err := writeLayout(ctx, mkfs, recipe.Name, entry, trees, layout); err != nil {
 		return Built{}, err
+	}
+	if built.Contents, err = ReadLayout(ctx, layout); err != nil {
+		return Built{}, fmt.Errorf("read the built layout %s: %w", layout, err)
 	}
 	return built, nil
 }
@@ -195,14 +203,14 @@ func memoryFile(content []byte, origin string) item {
 
 // writeLayout builds the images, packs the bundle and replaces layout with
 // the result, returning the OCI manifest digest.
-func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[string]tree, layout string) (string, error) {
+func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[string]tree, layout string) error {
 	parent := filepath.Dir(layout)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return "", err
+		return err
 	}
 	work, err := os.MkdirTemp(parent, ".build-*")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.RemoveAll(work)
 
@@ -212,7 +220,7 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 		PayloadVersion:             entry.Version,
 		Architecture:               Architecture,
 		SupportedRuntimeInterfaces: []string{RuntimeInterface},
-		CreatedAt:                  time.Unix(0, 0),
+		CreatedAt:                  buildTime,
 		Requires: []extensionfacts.Requirement{
 			{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + systemextensionbundle.ABI + `"`)},
 		},
@@ -229,11 +237,11 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 		}
 		var entries bytes.Buffer
 		if err := files.writeTar(&entries); err != nil {
-			return "", err
+			return err
 		}
 		imagePath := filepath.Join(work, image.file)
 		if err := extensionimage.MakeImage(ctx, mkfs, imagePath, &entries); err != nil {
-			return "", err
+			return err
 		}
 		request.Payloads = append(request.Payloads, systemextensionbundle.Input{
 			Path: imagePath, Role: image.role, FileName: image.file,
@@ -243,24 +251,32 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 	if err := declare(&request); err != nil {
 		var missing *systemextensionbundle.TargetFactsError
 		if errors.As(err, &missing) {
-			return "", fmt.Errorf("%s %s cannot be built yet: it needs the target's %s, and building against a target is not yet supported: %w",
+			return fmt.Errorf("%s %s cannot be built yet: it needs the target's %s, and building against a target is not yet supported: %w",
 				name, entry.Tag(), strings.Join(missing.Missing, " and "), err)
 		}
-		return "", fmt.Errorf("%s %s cannot be an extension: %w", name, entry.Tag(), err)
+		return fmt.Errorf("%s %s cannot be an extension: %w", name, entry.Tag(), err)
 	}
 
 	staged := filepath.Join(work, "layout")
 	packed, _, err := systemextensionbundle.Export(ctx, staged, request, nil)
 	if err != nil {
-		return "", fmt.Errorf("pack %s: %w", path.Base(layout), err)
+		return fmt.Errorf("pack %s: %w", path.Base(layout), err)
+	}
+	document, err := describe(name, entry, trees, packed.ManifestDigest)
+	if err != nil {
+		return fmt.Errorf("describe %s %s: %w", name, entry.Tag(), err)
+	}
+	sbom := payloadbundle.DescribeBytes(document, "sbom", SBOMMediaType, name+".spdx.json")
+	if _, err := payloadbundle.ExportReferrer(ctx, staged, packed.ManifestDigest, SBOMMediaType, sbom, buildTime); err != nil {
+		return fmt.Errorf("attach the SBOM of %s %s: %w", name, entry.Tag(), err)
 	}
 	if err := os.RemoveAll(layout); err != nil {
-		return "", err
+		return err
 	}
 	if err := os.Rename(staged, layout); err != nil {
-		return "", err
+		return err
 	}
-	return packed.ManifestDigest, nil
+	return nil
 }
 
 // declare replaces the requirements and claims of request with those that

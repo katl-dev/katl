@@ -114,6 +114,48 @@ versions:
 	}
 }
 
+// A license is accepted when it names only listed identifiers, a deprecated one
+// included, and is kept as written.
+func TestParseRecipeKeepsDeclaredLicenses(t *testing.T) {
+	valid := string(mustRead(t, filepath.Join("testdata", "new-recipe.golden")))
+	for _, test := range []struct{ line, want string }{
+		{"", ""},
+		{`        license: ""`, ""},
+		{"        license: Apache-2.0", "Apache-2.0"},
+		{"        license: GPL-2.0", "GPL-2.0"},
+		{"        license: (Apache-2.0 OR MIT)", "(Apache-2.0 OR MIT)"},
+	} {
+		recipe, err := ParseRecipe([]byte(valid + test.line + "\n"))
+		if err != nil {
+			t.Errorf("%q: %v", test.line, err)
+			continue
+		}
+		if got := recipe.Versions[0].Sources["main"].License; got != test.want {
+			t.Errorf("%q: license = %q, want %q", test.line, got, test.want)
+		}
+	}
+}
+
+// A license that is not a list identifier is refused by source and value.
+func TestParseRecipeRejectsUnlistedLicenses(t *testing.T) {
+	valid := string(mustRead(t, filepath.Join("testdata", "new-recipe.golden")))
+	for _, license := range []string{
+		"GPLv2",
+		"MIT or Apache-2.0",
+		"MIT AND",
+		"NOASSERTION",
+		"LicenseRef-Foo",
+		"MIT OR LicenseRef-Foo",
+		"(MIT AND DocumentRef-x:LicenseRef-y)",
+	} {
+		want := `source "main": license "` + license + `" is not an SPDX expression of listed identifiers`
+		_, err := ParseRecipe([]byte(valid + "        license: " + license + "\n"))
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("ParseRecipe with license %q = %v, want %q", license, err, want)
+		}
+	}
+}
+
 func TestEntrySelection(t *testing.T) {
 	recipe := Recipe{Versions: []Entry{{Version: "1.0.0", Revision: 3}, {Version: "2.0.0", Revision: 1}}}
 

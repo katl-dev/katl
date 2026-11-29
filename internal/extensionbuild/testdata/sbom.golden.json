@@ -1,0 +1,100 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "dataLicense": "CC0-1.0",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "demo-1.0.0-katl.3",
+  "documentNamespace": "https://katl.dev/spdx/extensions/demo/1.0.0-katl.3/BUNDLE",
+  "creationInfo": {
+    "created": "1970-01-01T00:00:00Z",
+    "creators": ["Tool: katl-extension-builder"]
+  },
+  "packages": [
+    {
+      "SPDXID": "SPDXRef-Package",
+      "name": "demo",
+      "versionInfo": "1.0.0",
+      "downloadLocation": "NOASSERTION",
+      "filesAnalyzed": true,
+      "packageVerificationCode": {"packageVerificationCodeValue": "274364d531d1ac9ce69bb59a996bd2854a083292"}
+    },
+    {
+      "SPDXID": "SPDXRef-Source-1",
+      "name": "helper",
+      "versionInfo": "1.0.0",
+      "downloadLocation": "HOST/helper-1.0.0-x86_64",
+      "filesAnalyzed": false,
+      "checksums": [{"algorithm": "SHA256", "checksumValue": "7b920614f751289852b59e0e80ddfeef9ddec7110f2984195b9a7cb9b22c70fe"}],
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "NOASSERTION",
+      "copyrightText": "NOASSERTION"
+    },
+    {
+      "SPDXID": "SPDXRef-Source-2",
+      "name": "main",
+      "versionInfo": "1.0.0",
+      "downloadLocation": "HOST/demo-1.0.0.tar.gz",
+      "filesAnalyzed": false,
+      "checksums": [{"algorithm": "SHA256", "checksumValue": "MAIN_SHA256"}],
+      "licenseConcluded": "NOASSERTION",
+      "licenseDeclared": "(Apache-2.0 OR MIT)",
+      "copyrightText": "NOASSERTION"
+    }
+  ],
+  "files": [
+    {
+      "SPDXID": "SPDXRef-File-1",
+      "fileName": "./etc/demo/demo.conf",
+      "checksums": [
+        {"algorithm": "SHA1", "checksumValue": "6638a22beb3af63a5ddfe3bf0e4350802dc9debe"},
+        {"algorithm": "SHA256", "checksumValue": "3b6a5e83064c150d750ab23cda5897779da4dd38c898c280b0a4145ba17484dd"}
+      ],
+      "comment": "from rootfs/etc/demo/demo.conf"
+    },
+    {
+      "SPDXID": "SPDXRef-File-2",
+      "fileName": "./etc/extension-release.d/extension-release.demo-conf",
+      "checksums": [
+        {"algorithm": "SHA1", "checksumValue": "69da485292d878ff1ed5eacef8fc387c009f0f82"},
+        {"algorithm": "SHA256", "checksumValue": "be8daea99c4a8296c35d41696a29a13f447bfecd987f1b02a96a312ef25a6037"}
+      ],
+      "comment": "from the builder's release record"
+    },
+    {
+      "SPDXID": "SPDXRef-File-3",
+      "fileName": "./usr/bin/demo",
+      "checksums": [
+        {"algorithm": "SHA1", "checksumValue": "3f223752b05395f17c829a31798701a9e8b5485f"},
+        {"algorithm": "SHA256", "checksumValue": "c8d859dd47a0660fe56cf5b95adfd1c633cdea861a06f97401199eac318ab5bd"}
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-File-4",
+      "fileName": "./usr/bin/demo-helper",
+      "checksums": [
+        {"algorithm": "SHA1", "checksumValue": "2fa969b73b63e194bd4032d077765e0d26e49cc0"},
+        {"algorithm": "SHA256", "checksumValue": "7b920614f751289852b59e0e80ddfeef9ddec7110f2984195b9a7cb9b22c70fe"}
+      ]
+    },
+    {
+      "SPDXID": "SPDXRef-File-5",
+      "fileName": "./usr/lib/extension-release.d/extension-release.demo",
+      "checksums": [
+        {"algorithm": "SHA1", "checksumValue": "e5e8abdb0fda1499ac3a82cea5023175e1aa8515"},
+        {"algorithm": "SHA256", "checksumValue": "0429ec640147b51468a94c91deacb7ac48ab8e34a68c19ff7b473e5459752e7c"}
+      ],
+      "comment": "from the builder's release record"
+    }
+  ],
+  "relationships": [
+    {"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": "SPDXRef-Package"},
+    {"spdxElementId": "SPDXRef-Package", "relationshipType": "GENERATED_FROM", "relatedSpdxElement": "SPDXRef-Source-1"},
+    {"spdxElementId": "SPDXRef-Package", "relationshipType": "GENERATED_FROM", "relatedSpdxElement": "SPDXRef-Source-2"},
+    {"spdxElementId": "SPDXRef-Package", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-1"},
+    {"spdxElementId": "SPDXRef-Package", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-2"},
+    {"spdxElementId": "SPDXRef-Package", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-3"},
+    {"spdxElementId": "SPDXRef-File-3", "relationshipType": "GENERATED_FROM", "relatedSpdxElement": "SPDXRef-Source-2"},
+    {"spdxElementId": "SPDXRef-Package", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-4"},
+    {"spdxElementId": "SPDXRef-File-4", "relationshipType": "GENERATED_FROM", "relatedSpdxElement": "SPDXRef-Source-1"},
+    {"spdxElementId": "SPDXRef-Package", "relationshipType": "CONTAINS", "relatedSpdxElement": "SPDXRef-File-5"}
+  ]
+}
