@@ -988,22 +988,27 @@ an explicit bundle reference, it:
 4. writes an admission record.
 
 Collection is bounded, because the registry and anyone who can push to the
-selected repository control what is listed. `katlctl` caps the referrers it
-lists for a manifest, the bundle bytes it holds and the size of each referrer
-manifest and bundle. A referrer manifest or bundle over its own cap is not
-fetched and is out of scope, because no released Katl workflow produces one;
-the record's reason names the cap.
+selected repository control what is listed and how fast it arrives. `katlctl`
+caps the referrers it lists for a manifest, the bundle bytes it holds and the
+size of each referrer manifest and bundle, and gives the whole collection five
+minutes: one deadline spans the referrer listing and every referrer manifest
+and bundle read. The trust root and released tag lookups have their own
+deadlines. A referrer manifest or bundle over its own cap is not fetched and is
+out of scope, because no released Katl workflow produces one; the record's
+reason names the cap.
 
-Exceeding the referrer cap or the bundle byte total leaves the listing
-incomplete: the attestations collected before the cap are classified and the
-same table applies. The verdict is `verified` if one of them is valid,
-otherwise `invalid` if one of them failed, otherwise `unavailable`, and never
-`unsigned`. A failed attestation in a truncated listing therefore yields
-`invalid` even when a valid one lies beyond the cap, where the complete
-listing would have yielded `verified`. This is intended: the collected failure
-is proven, and the attestations that were not collected cannot be relied on to
-outweigh it. The registry chooses the listing order, so it decides which
-attestations fall inside the cap.
+Exceeding the referrer cap, the bundle byte total or the collection deadline
+leaves the listing incomplete: the attestations collected before that limit are
+classified and the same table applies. The verdict is `verified` if one of them
+is valid, otherwise `invalid` if one of them failed, otherwise `unavailable`,
+and never `unsigned`. A read the deadline interrupts is indeterminate, and the
+record's reason names the deadline and says a retry may help. A failed
+attestation in a truncated listing therefore yields `invalid` even when a valid
+one lies beyond the limit, where the complete listing would have yielded
+`verified`. This is intended: the collected failure is proven, and the
+attestations that were not collected cannot be relied on to outweigh it. The
+registry chooses the listing order and its own speed, so it decides which
+attestations fall inside the limits.
 
 A bundle whose only attestation carries Katl's predicate type under an
 unrelated signer, under a Sigstore root other than the public-good instance,

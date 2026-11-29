@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/distribution/reference"
@@ -27,19 +28,24 @@ const bundleArtifactType = "application/vnd.dev.sigstore.bundle.v0.3+json"
 // Allow for the action's 16 MiB predicate and the bundle's base64 envelope.
 const maxAttestationBytes = 32 << 20
 
-// A subject manifest whose attestations exceed either cap yields an incomplete
-// listing. The byte cap bounds the bundle bytes held before classification.
+// A subject manifest whose attestations exceed either cap, or cannot be
+// collected before the deadline, yields an incomplete listing. The byte cap
+// bounds the bundle bytes held before classification. The deadline spans the
+// referrer listing and every manifest and bundle read, because the per-read
+// bounds add up to hours and a bundle read that keeps progressing has none.
 const (
-	maxReferrers     = 64
-	maxEvidenceBytes = 64 << 20
+	maxReferrers       = 64
+	maxEvidenceBytes   = 64 << 20
+	collectionDeadline = 5 * time.Minute
 )
 
 type collectLimits struct {
 	referrers     int
 	evidenceBytes int64
+	deadline      time.Duration
 }
 
-var defaultLimits = collectLimits{referrers: maxReferrers, evidenceBytes: maxEvidenceBytes}
+var defaultLimits = collectLimits{referrers: maxReferrers, evidenceBytes: maxEvidenceBytes, deadline: collectionDeadline}
 
 // admissionServices locates the services collection consults besides the
 // registry.
@@ -101,14 +107,23 @@ func collectAndAdmit(ctx context.Context, repository *remote.Repository, request
 	return record, hints, err
 }
 
-// collectAttestations reports a non-empty exceeded reason, naming the cap,
-// when it stopped fetching at a limit.
+// collectAttestations reports a non-empty exceeded reason, naming the limit,
+// when it stopped fetching at one.
 func collectAttestations(ctx context.Context, repository *remote.Repository, subject digest.Digest, limits collectLimits) (attestations []Attestation, listed bool, exceeded string) {
-	referrers, err := payloadbundle.ListReferrers(ctx, repository, subject, bundleArtifactType, limits.referrers)
+	collection, cancel := context.WithTimeout(ctx, limits.deadline)
+	defer cancel()
+	// The caller's context ending is not the collection deadline expiring.
+	expired := func() bool { return ctx.Err() == nil && collection.Err() != nil }
+	deadlineExceeded := fmt.Sprintf("collection deadline of %s exceeded; a retry may help", limits.deadline)
+
+	referrers, err := payloadbundle.ListReferrers(collection, repository, subject, bundleArtifactType, limits.referrers)
 	if errors.Is(err, payloadbundle.ErrReferrerLimit) {
 		exceeded = fmt.Sprintf("referrer cap of %d bundle referrers exceeded", limits.referrers)
 	} else if err != nil {
-		return nil, false, ""
+		if expired() {
+			exceeded = deadlineExceeded
+		}
+		return nil, false, exceeded
 	}
 
 	var held int64
@@ -120,8 +135,11 @@ func collectAttestations(ctx context.Context, repository *remote.Repository, sub
 			// There is no usable evidence digest to retain for this listing entry.
 			return attestations, false, exceeded
 		}
-		attestation, overBudget := collectBundle(ctx, repository, subject, referrer, limits.evidenceBytes-held)
+		attestation, overBudget := collectBundle(collection, repository, subject, referrer, limits.evidenceBytes-held)
 		attestations = append(attestations, attestation)
+		if attestation.Unfetched != "" && expired() {
+			return attestations, false, deadlineExceeded
+		}
 		held += int64(len(attestation.Data))
 		if overBudget {
 			return attestations, false, fmt.Sprintf("evidence byte cap of %d bytes exceeded", limits.evidenceBytes)
