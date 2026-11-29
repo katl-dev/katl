@@ -172,3 +172,46 @@ func TestExecSSHPassesThroughStreamsAndExitStatus(t *testing.T) {
 		t.Fatalf("ssh args = %q, want the world key and the world known_hosts", lines)
 	}
 }
+
+// TestExecSSHRunsCommandWordsAsTyped replaces ssh and sshd with a script that,
+// like ssh, joins the words after the address with spaces and runs the result
+// in a shell.
+func TestExecSSHRunsCommandWordsAsTyped(t *testing.T) {
+	dir := t.TempDir()
+	fakeSSH := filepath.Join(dir, "ssh")
+	script := "#!/bin/sh\nwhile [ \"$1\" != 192.0.2.7 ]; do shift; done\nshift\nexec sh -c \"$*\"\n"
+	if err := os.WriteFile(fakeSSH, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	address := netip.MustParseAddr("192.0.2.7")
+
+	for _, test := range []struct {
+		name       string
+		command    []string
+		wantStdout string
+		wantExit   int
+	}{
+		{name: "words keep their grouping", command: []string{"sh", "-c", "exit 7"}, wantExit: 7},
+		{name: "spaces and quotes", command: []string{"printf", "%s|", "a b", `it's "x"`, "$HOME;"}, wantStdout: `a b|it's "x"|$HOME;|`},
+		{name: "empty word", command: []string{"printf", "[%s]", ""}, wantStdout: "[]"},
+		{name: "single word is a shell command line", command: []string{"echo one; exit 3"}, wantStdout: "one\n", wantExit: 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			manager := installerManager{repoRoot: t.TempDir(), stdout: &stdout, stderr: &stderr, sshPath: fakeSSH}
+
+			err := manager.execSSH(context.Background(), address, test.command, strings.NewReader(""))
+
+			var exit exitError
+			switch {
+			case test.wantExit == 0 && err != nil:
+				t.Fatalf("execSSH() error = %v, want success", err)
+			case test.wantExit != 0 && (!errors.As(err, &exit) || exit.code != test.wantExit):
+				t.Fatalf("execSSH() error = %v, want exit status %d", err, test.wantExit)
+			}
+			if stdout.String() != test.wantStdout || stderr.Len() != 0 {
+				t.Fatalf("stdout = %q, stderr = %q; want stdout %q and no stderr", stdout.String(), stderr.String(), test.wantStdout)
+			}
+		})
+	}
+}

@@ -176,11 +176,11 @@ func WriteDebugTargetReport(w io.Writer, reports []DebugTargetReport) error {
 			"  preserved: "+strconv.FormatBool(report.Preserved),
 		)
 		if report.SerialLog != "" {
-			lines = append(lines, "  serial tail: "+shellCommand("tail", "-f", report.SerialLog))
+			lines = append(lines, "  serial tail: "+ShellCommand("tail", "-f", report.SerialLog))
 		}
 		lines = append(
 			lines,
-			"  domstate: "+shellCommand("virsh", "-c", report.LibvirtURI, "domstate", report.DomainName),
+			"  domstate: "+ShellCommand("virsh", "-c", report.LibvirtURI, "domstate", report.DomainName),
 			"  console (invasive): "+report.ConsoleCommand,
 		)
 		if report.VSock.GuestCID != 0 && report.VSock.Port != 0 {

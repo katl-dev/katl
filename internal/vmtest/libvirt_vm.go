@@ -1136,14 +1136,16 @@ func consoleCommandLine(uri, domain string) string {
 		args = append(args, "-c", uri)
 	}
 	args = append(args, "console", domain, "--force")
-	return shellCommand(args...)
+	return ShellCommand(args...)
 }
 
 func cleanupCommandLine(resultPath string) string {
-	return shellCommand("scripts/vmtest-clean", resultPath)
+	return ShellCommand("scripts/vmtest-clean", resultPath)
 }
 
-func shellCommand(args ...string) string {
+// ShellCommand renders args as one POSIX shell command line in which each
+// argument reaches the command unchanged.
+func ShellCommand(args ...string) string {
 	quoted := make([]string, 0, len(args))
 	for _, arg := range args {
 		quoted = append(quoted, shellQuote(arg))

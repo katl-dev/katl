@@ -91,8 +91,10 @@ and certificates expiring during suspend.
 ### Shell access
 
 `katldev world ssh NODE` opens a root shell on a node that runs KatlOS. With
-`-- COMMAND`, it runs that command and exits with its status. stdin, stdout and
-stderr pass through, so one command also copies a file in either direction:
+`-- COMMAND`, it runs that command and exits with its status. Several words run
+as one command with each word passed as typed, so `-- sh -c 'exit 7'` exits 7;
+a single word is a shell command line, so `-- 'cat > /tmp/x'` redirects on the
+node. stdin, stdout and stderr pass through, so one command also copies a file in either direction:
 
 ```sh
 katldev world ssh cp-1

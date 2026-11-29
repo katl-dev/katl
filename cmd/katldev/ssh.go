@@ -24,7 +24,8 @@ func newWorldSSHCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Co
 	return &cobra.Command{
 		Use:   "ssh NODE [-- COMMAND...]",
 		Short: "Open a root shell on a world node, or run one command there",
-		Long: "Open a root shell on a world node, or run one command there. stdin, stdout, stderr and the exit status pass\n" +
+		Long: "Open a root shell on a world node, or run one command there. Several words after -- run as one command with\n" +
+			"each word passed as typed; a single word is a shell command line. stdin, stdout, stderr and the exit status pass\n" +
 			"through, so output can be redirected and files copied. The command uses only the world's own SSH key and\n" +
 			"known_hosts, never the SSH keys, agent or configuration of the current user.",
 		Example: "  katldev world ssh cp-1\n" +
@@ -122,7 +123,17 @@ func sshArgs(privateKey, knownHosts string, address netip.Addr, command []string
 		"-l", "root",
 		address.String(),
 	}
-	return append(args, command...)
+	return append(args, remoteCommand(command)...)
+}
+
+// remoteCommand returns the ssh command arguments. ssh joins them with spaces
+// for the remote shell, so several words are quoted to reach the node as typed,
+// while a single word stays a shell command line, as in 'cat > /tmp/x'.
+func remoteCommand(command []string) []string {
+	if len(command) <= 1 {
+		return command
+	}
+	return []string{vmtest.ShellCommand(command...)}
 }
 
 func (manager installerManager) execSSH(ctx context.Context, address netip.Addr, command []string, stdin io.Reader) error {
