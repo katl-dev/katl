@@ -54,25 +54,7 @@ func TestAcceptKubeadmControlPlaneConfigBindsActiveGeneration(t *testing.T) {
 		t.Run(fmt.Sprint(local), func(t *testing.T) {
 			server := newTestServer(t)
 			writeConfigApplyBaseState(t, server.Root)
-			config := "apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nclusterName: katl\napiServer:\n  extraArgs:\n    - name: profiling\n      value: \"false\"\n"
-			path := filepath.Join(server.Root, "etc/katl/kubeadm/control-plane/config.yaml")
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(server.Root, "etc/katl/node.json"), []byte(fmt.Sprintf(`{"kubeadm":{"configRef":"control-plane","nodeLocalKubelet":%t}}`, local)), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			status, err := generation.NewConfigApplyStatus(generation.ConfigApplyStatusRequest{GenerationID: "generation-0", PreviousGeneration: "previous", RequestedApplyMode: generation.ApplyModeNextBoot, AcceptedApplyMode: generation.ApplyModeNextBoot, ChangedDomains: []string{"selected-kubeadm-config"}, HealthState: "healthy", Kubeadm: generation.KubeadmActionRequired{Required: true, SelectedConfigName: "control-plane"}, UpdatedAt: time.Now().UTC()})
-			if err != nil {
-				t.Fatal(err)
-			}
-			statusPath, _ := generation.ConfigApplyStatusPath(server.Root, "generation-0")
-			if err := generation.WriteConfigApplyStatus(statusPath, status); err != nil {
-				t.Fatal(err)
-			}
+			config := writeControlPlaneConfigState(t, server.Root, local)
 			body := validControlPlaneConfigRequest()
 			body.DesiredGenerationId = "generation-0"
 			var dispatched atomic.Int32
@@ -95,6 +77,32 @@ func TestAcceptKubeadmControlPlaneConfigBindsActiveGeneration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// writeControlPlaneConfigState selects a kubeadm control-plane configuration in
+// generation-0 and returns it.
+func writeControlPlaneConfigState(t *testing.T, root string, local bool) string {
+	t.Helper()
+	config := "apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nclusterName: katl\napiServer:\n  extraArgs:\n    - name: profiling\n      value: \"false\"\n"
+	path := filepath.Join(root, "etc/katl/kubeadm/control-plane/config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc/katl/node.json"), []byte(fmt.Sprintf(`{"kubeadm":{"configRef":"control-plane","nodeLocalKubelet":%t}}`, local)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, err := generation.NewConfigApplyStatus(generation.ConfigApplyStatusRequest{GenerationID: "generation-0", PreviousGeneration: "previous", RequestedApplyMode: generation.ApplyModeNextBoot, AcceptedApplyMode: generation.ApplyModeNextBoot, ChangedDomains: []string{"selected-kubeadm-config"}, HealthState: "healthy", Kubeadm: generation.KubeadmActionRequired{Required: true, SelectedConfigName: "control-plane"}, UpdatedAt: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusPath, _ := generation.ConfigApplyStatusPath(root, "generation-0")
+	if err := generation.WriteConfigApplyStatus(statusPath, status); err != nil {
+		t.Fatal(err)
+	}
+	return config
 }
 
 func TestAcceptSharedKubeletBase(t *testing.T) {

@@ -85,7 +85,7 @@ func TestHostUpgradeRefusedWhileWaiting(t *testing.T) {
 				wait = writeLinkWait(t, server)
 			}
 
-			err := server.validateHostUpgradePlan(t.Context(), &agentapi.HostUpgradeOperationRequest{ImageLocalRef: "upgrade.squashfs", CandidateGenerationId: "gen1"})
+			err := server.validateHostUpgradePlan(t.Context(), &agentapi.HostUpgradeOperationRequest{ImageLocalRef: "upgrade.squashfs", CandidateGenerationId: "gen1"}, false)
 			if err == nil {
 				t.Fatal("host upgrade admitted on an unproven boot")
 			}

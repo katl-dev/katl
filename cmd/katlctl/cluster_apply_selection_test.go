@@ -70,7 +70,7 @@ func TestClusterApplySelection(t *testing.T) {
 					configName = "node-worker-1"
 				}
 				clients[name] = &fakeKatlcAgentClient{
-					nodeStatus:      &agentapi.NodeStatus{MachineId: "machine-" + name, CurrentGenerationId: "generation-1", Kubernetes: &agentapi.KubernetesStatus{State: "ready"}},
+					nodeStatus:      &agentapi.NodeStatus{MachineId: "machine-" + name, CurrentGenerationId: "generation-1", Kubernetes: &agentapi.KubernetesStatus{State: "ready", NodeName: name}},
 					validateResult:  &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", ChangedDomains: []string{configapply.DomainKubeadmConfig}},
 					submitAccepted:  &agentapi.OperationAccepted{OperationId: "apply-" + name},
 					operationStatus: &agentapi.OperationStatus{Terminal: true, Result: operation.ResultSucceeded},

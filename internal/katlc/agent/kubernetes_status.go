@@ -15,7 +15,11 @@ import (
 
 const kubernetesStatusProbeTimeout = 5 * time.Second
 
-func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner) (report *agentapi.KubernetesStatus, err error) {
+// nodeKubernetesStatus reports the node's Kubernetes enrollment. A non-empty
+// activationFailure is boot health's reason that the selected generation is not
+// active. The node name comes from that generation's configuration, so the
+// report then omits it and runs no probe that needs it.
+func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, activationFailure string) (report *agentapi.KubernetesStatus, err error) {
 	defer func() {
 		if report != nil {
 			if intent, _, readErr := installer.ReadClusterIntent(root); readErr == nil && intent.Kubernetes.External {
@@ -30,9 +34,11 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner) (rep
 		return nil, fmt.Errorf("inspect kubelet configuration: %w", err)
 	}
 
-	nodeName, err := kubernetesNodeName(root)
-	if err != nil {
-		return nil, err
+	var nodeName string
+	if activationFailure == "" {
+		if nodeName, err = kubernetesNodeName(root); err != nil {
+			return nil, err
+		}
 	}
 	report = &agentapi.KubernetesStatus{
 		State:    "waiting-for-kubelet",
@@ -60,11 +66,15 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner) (rep
 	if run == nil {
 		return nil, fmt.Errorf("Kubernetes status runner is not configured")
 	}
-	if _, ok := kubernetesStatusCommand(ctx, run, []string{"/usr/bin/systemctl", "is-active", "--quiet", "kubelet.service"}, false); !ok {
+	_, report.KubeletActive = kubernetesStatusCommand(ctx, run, []string{"/usr/bin/systemctl", "is-active", "--quiet", "kubelet.service"}, false)
+	if activationFailure != "" {
+		report.FailureReason = activationFailure
+		return report, nil
+	}
+	if !report.KubeletActive {
 		report.FailureReason = "kubelet is not active"
 		return report, nil
 	}
-	report.KubeletActive = true
 
 	if report.Role == "control-plane" {
 		commands, err := localControlPlaneHealthCommands(root, nodeName, kubernetesStatusProbeTimeout)

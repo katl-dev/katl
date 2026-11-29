@@ -870,7 +870,13 @@ func validateClusterNodeLifecycle(node inventory.Node, status *agentapi.NodeStat
 		return nil
 	}
 	observedName := strings.TrimSpace(kubernetes.GetNodeName())
-	if observedName != "" && observedName != node.Name {
+	// The agent withholds the name when it cannot vouch for it, and then the
+	// role is no basis for a change either.
+	if observedName == "" {
+		reason := firstNonEmpty(status.GetBootHealthDiagnostic(), kubernetes.GetFailureReason(), "the node did not report its Kubernetes node name")
+		return fmt.Errorf("refusing operation for node %q at %s: its Kubernetes node name cannot be confirmed: %s", node.Name, node.Address, reason)
+	}
+	if observedName != node.Name {
 		return fmt.Errorf(
 			"refusing operation for node %q at %s: the host is enrolled in Kubernetes as %q; enrolled node rename is unsupported; restore spec.nodes[].name to %q, or plan 'katlctl node wipe %s --config <previous-config> --plan' before reinstalling it with the new name; no node was wiped",
 			node.Name, node.Address, observedName, observedName, observedName,
