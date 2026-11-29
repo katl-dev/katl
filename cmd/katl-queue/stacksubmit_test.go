@@ -14,9 +14,10 @@ import (
 )
 
 // submitSnapshot holds #1, #2 and #3, with the lowest chained of them already
-// based on the one below and the rest on main.
+// based on the one below and the rest on main. The queue builds three entries,
+// so the three just fit in one stack.
 func submitSnapshot(chained int) queueSnapshot {
-	snap := queueSnapshot{Branch: "main", BaseOid: "root",
+	snap := queueSnapshot{Branch: "main", BaseOid: "root", BuildLimit: 3,
 		PRs: []prResponse{stackPR(1, "h1"), stackPR(2, "h2"), stackPR(3, "h3")}}
 	for i := 1; i < chained; i++ {
 		snap.PRs[i].BaseRefName = snap.PRs[i-1].HeadRefName
@@ -228,6 +229,15 @@ func TestSubmitStackRefuses(t *testing.T) {
 		numbers []int
 		want    []string
 	}{
+		{name: "deeper than the queue builds", change: func(s *queueSnapshot) { s.BuildLimit = 2 },
+			want: []string{"3 open pull requests are more than the merge queue builds at once (max_entries_to_build is 2)",
+				"run katl-queue stack submit 1 2 now, and add #3 once #1 merges"}},
+		{name: "extension beyond what the queue builds", chained: 2, files: map[string]string{"stack-57": "1 2"},
+			change: func(s *queueSnapshot) { s.BuildLimit = 2 },
+			want:   []string{"max_entries_to_build is 2", "add #3 once #1 merges"}},
+		{name: "stack already too deep", chained: 3, files: map[string]string{"stack-57": "1 2 3"}, numbers: []int{1, 2},
+			change: func(s *queueSnapshot) { s.BuildLimit = 2 },
+			want:   []string{"stack #57 is too deep", "unstack it and submit the lowest 2"}},
 		{name: "not open", numbers: []int{1, 2, 9}, want: []string{"#9 is not an open pull request"}},
 		{name: "draft", change: func(s *queueSnapshot) { s.PRs[1].IsDraft = true },
 			want: []string{"#2 is a draft; mark it ready for review"}},

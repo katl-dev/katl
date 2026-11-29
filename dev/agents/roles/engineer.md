@@ -64,7 +64,9 @@ and dropped if it needs more rounds.
   with the `Release-Note:` trailer, and update it after every fix round so it
   describes the final change. For a stacked segment, base each branch on the
   one below it, open the PRs, and run `katl-queue stack submit` with them
-  listed bottom to top. Post gate results, reviews, the operator workflow and
+  listed bottom to top; it refuses a stack deeper than the merge queue builds
+  at once, so keep the rest of a longer segment outside the stack until the
+  bottom PR merges. Post gate results, reviews, the operator workflow and
   journey evidence as PR comments.
 - Run fix rounds on the same PR. Fix in-scope findings in the PR and route
   the rest under the [issue intake rules](../README.md#issue-intake).

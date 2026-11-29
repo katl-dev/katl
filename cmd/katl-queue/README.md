@@ -59,6 +59,10 @@ list its open PRs from the bottom, followed by the new ones.
 The command exits with status 1 and changes nothing when:
 
 - a PR is not open, is a draft or comes from a fork;
+- the stack would hold more open PRs than the merge queue builds at once, which
+  is the ruleset's `max_entries_to_build`: the queue gives a member above that
+  depth no merge group and ejects it when the members below merge. Submit the
+  lowest ones the refusal lists, and add the next once the bottom one merges;
 - a head does not build on the head of the PR below it; rebase it onto the
   branch the refusal names and push;
 - a PR is in another stack, the listed order differs from the stack's, or the

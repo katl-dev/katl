@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/queueadmission"
@@ -73,11 +74,18 @@ func submitStack(ctx context.Context, g *gh, numbers []int, out io.Writer) error
 			return refuseSubmit(out, fmt.Sprintf("#%d does not build on #%d; rebase it onto %s and push", pr.Number, below.Number, below.HeadRefName))
 		}
 	}
-	_, open, refusal, err := g.submitMembers(ctx, snap.Branch, numbers)
+	stack, open, refusal, err := g.submitMembers(ctx, snap.Branch, numbers)
 	if err != nil {
 		return err
 	}
 	if refusal != "" {
+		return refuseSubmit(out, refusal)
+	}
+	limit := snap.BuildLimit
+	if limit < 1 {
+		return fmt.Errorf("GitHub reported no max_entries_to_build for the merge queue on %s", snap.Branch)
+	}
+	if refusal := tooDeep(limit, stack, open, numbers); refusal != "" {
 		return refuseSubmit(out, refusal)
 	}
 	for i, pr := range prs {
@@ -103,6 +111,27 @@ func submitStack(ctx context.Context, g *gh, numbers []int, out io.Writer) error
 func refuseSubmit(out io.Writer, reason string) error {
 	fmt.Fprintf(out, "refusing to submit the stack: %s\n", reason)
 	return errConflict
+}
+
+// tooDeep says why the stack would hold more open pull requests than the merge
+// queue builds at once, or returns "". The queue gives a member above that depth
+// no merge group, and ejects it when the members below it merge.
+func tooDeep(limit, stack int, open, numbers []int) string {
+	reason := func(depth int) string {
+		return fmt.Sprintf("%d open pull requests are more than the merge queue builds at once (max_entries_to_build is %d)", depth, limit)
+	}
+	switch {
+	case len(open) > limit:
+		return fmt.Sprintf("stack #%d is too deep: %s; unstack it and submit the lowest %d", stack, reason(len(open)), limit)
+	case len(numbers) > limit:
+		var lowest []string
+		for _, n := range numbers[:limit] {
+			lowest = append(lowest, strconv.Itoa(n))
+		}
+		return fmt.Sprintf("%s; split the stack: run katl-queue stack submit %s now, and add #%d once #%d merges",
+			reason(len(numbers)), strings.Join(lowest, " "), numbers[limit], numbers[0])
+	}
+	return ""
 }
 
 // submitMembers reads the native stack that holds any of the pull requests and
