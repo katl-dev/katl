@@ -501,15 +501,17 @@ func (img *Image) readInode(nid uint64, name string, xattrs *xattrBudget) (*inod
 	}
 
 	ino.startBlk = uint64(iu)
-	if err := img.checkExtent(ino, off, off+size+xattrBytes, name); err != nil {
+	if err := img.checkExtent(ino, off+size+xattrBytes, name); err != nil {
 		return nil, err
 	}
 	return ino, nil
 }
 
 // checkExtent confirms that the inode's data lies inside the file system,
-// with an inline tail confined to the inode's metadata block.
-func (img *Image) checkExtent(ino *inode, inodeOff, inlineOff uint64, name string) error {
+// with an inline tail that stays within one block. The tail may begin in the
+// block after the one where the inode starts: a 64-byte inode that straddles a
+// block boundary is valid, as the kernel and fsck.erofs read it.
+func (img *Image) checkExtent(ino *inode, inlineOff uint64, name string) error {
 	if ino.size > img.fsBytes {
 		return corrupt("%s: size %d exceeds the %d-byte file system", name, ino.size, img.fsBytes)
 	}
@@ -518,8 +520,8 @@ func (img *Image) checkExtent(ino *inode, inodeOff, inlineOff uint64, name strin
 	if ino.layout == layoutFlatInline && blocks > 0 {
 		rawBlocks = blocks - 1
 		tail := ino.size - rawBlocks*blockSize
-		if inlineOff/blockSize != inodeOff/blockSize || inlineOff%blockSize+tail > blockSize {
-			return corrupt("%s: inline data of %d bytes crosses its metadata block", name, tail)
+		if inlineOff%blockSize+tail > blockSize {
+			return corrupt("%s: inline data of %d bytes crosses a block boundary", name, tail)
 		}
 		if inlineOff+tail > img.fsBytes {
 			return corrupt("%s: inline data is outside the file system", name)
