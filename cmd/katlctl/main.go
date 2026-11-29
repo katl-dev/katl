@@ -1242,7 +1242,7 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 		if errors.Is(selectErr, errNoSurvivingControlPlane) {
 			var moved *addressMove
 			if m, ok := checked[target.Name].move(); ok {
-				moved = m.addressMove()
+				moved = m.addressMove(kubernetesPin(fullInventory, target.Name))
 			}
 			refusal := lastControlPlaneRefusal(target.Name, opts.configPath, clusterShapeOf(fullInventory), moved)
 			report.EtcdCleanup = "refused"
