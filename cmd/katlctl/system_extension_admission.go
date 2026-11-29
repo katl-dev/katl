@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionprovenance/verify"
@@ -19,6 +21,10 @@ import (
 
 // extensionAdmissionLookups is replaced by tests that cannot reach Sigstore or GitHub.
 var extensionAdmissionLookups = verify.WorkstationLookups
+
+// defaultPolicyAssumption is how status says that it re-verified admissions
+// without a configured extension policy.
+const defaultPolicyAssumption = "no --config was given, so the default policy was assumed"
 
 // extensionAdmissionReport is one extension's stored admission and whether
 // this workstation accepts it again.
@@ -34,6 +40,9 @@ type extensionAdmissionReport struct {
 type extensionAdmissions struct {
 	Reports map[string]*extensionAdmissionReport
 	Note    string
+	// DefaultPolicyAssumed is set when a record was checked under the default
+	// policy because no --config supplied one.
+	DefaultPolicyAssumed bool
 }
 
 // readExtensionAdmissions fetches the current generation's admission records
@@ -65,15 +74,18 @@ func readExtensionAdmissions(ctx context.Context, session *managementSession, co
 		return extensionAdmissions{Note: fmt.Sprintf("node %s returned extension admission records that cannot be read: %v", node, err)}, nil
 	}
 
-	policy, policyNote := extensionprovenance.Policy{}, "; no --config was given, so the default policy was assumed"
-	if strings.TrimSpace(configPath) != "" {
+	policy, assumed := extensionprovenance.Policy{}, strings.TrimSpace(configPath) == ""
+	if !assumed {
 		if policy, err = configuredExtensionPolicy(configPath, session.target.nodeName); err != nil {
 			return extensionAdmissions{}, err
 		}
-		policyNote = ""
 	}
+	// Each lookup is made at most once per run, so that an offline workstation
+	// waits for it once however many records need it.
 	lookups := extensionAdmissionLookups(ctx)
-	reports := make(map[string]*extensionAdmissionReport)
+	lookups.TrustRoot = sync.OnceValue(lookups.TrustRoot)
+	lookups.ReleasedTags = sync.OnceValues(lookups.ReleasedTags)
+	admissions := extensionAdmissions{Reports: make(map[string]*extensionAdmissionReport)}
 	for _, extension := range extensions {
 		record, ok := admissionRecordFor(records, extension)
 		if !ok {
@@ -85,17 +97,38 @@ func readExtensionAdmissions(ctx context.Context, session *managementSession, co
 			report.Reason = "inherited from the installed release; it carries no evidence to verify"
 		default:
 			result := verify.Reverify(record, policy, lookups)
+			admissions.DefaultPolicyAssumed = assumed
 			report.Reverified = result.Verified
 			if !result.Verified {
 				report.Reason = result.Reason
-				if result.PolicyMismatch {
-					report.Reason += policyNote
+				if result.PolicyMismatch && assumed {
+					report.Reason += "; " + defaultPolicyAssumption
 				}
 			}
 		}
-		reports[extension.GetName()] = report
+		admissions.Reports[extension.GetName()] = report
 	}
-	return extensionAdmissions{Reports: reports}, nil
+	return admissions, nil
+}
+
+// reverificationError reports that the node's records could not be re-verified
+// or that one of them does not re-verify. An inherited record and an extension
+// without a record hold nothing to re-verify.
+func (admissions extensionAdmissions) reverificationError(node string) error {
+	if admissions.Note != "" {
+		return fmt.Errorf("extension admissions were not re-verified: %s", admissions.Note)
+	}
+	var failed []string
+	for name, report := range admissions.Reports {
+		if !report.Reverified && report.Verdict != extensionprovenance.Inherited {
+			failed = append(failed, name)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	slices.Sort(failed)
+	return fmt.Errorf("node %s's extension admissions do not re-verify for %s; the status report gives each reason", node, strings.Join(failed, ", "))
 }
 
 // admissionRecordFor finds the record bound to the exact repository and
@@ -135,6 +168,20 @@ func admissionVerdict(report *extensionAdmissionReport) string {
 		return "-"
 	}
 	return string(report.Verdict)
+}
+
+// describeMissingAdmission says why status has no admission for an extension.
+// It reads the current generation's records and matches them to the bundle the
+// desired generation selects.
+func describeMissingAdmission(extension *agentapi.SystemExtensionStatus) string {
+	current, desired := extension.GetObservedGenerationId(), extension.GetDesiredGenerationId()
+	switch {
+	case !extension.GetRebootRequired():
+		return fmt.Sprintf("none; current generation %s has no record for this extension", current)
+	case extension.GetSubmittedReference() == "":
+		return fmt.Sprintf("none; staged generation %s does not select this extension", desired)
+	}
+	return fmt.Sprintf("none; current generation %s has no record for the staged bundle; status shows the records of generation %s once the node boots it", current, desired)
 }
 
 func (report extensionAdmissionReport) describe() string {

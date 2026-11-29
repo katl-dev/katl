@@ -20,6 +20,9 @@ type systemExtensionStatusOptions struct {
 	target  managementTargetOptions
 	timeout time.Duration
 	output  string
+	// failOnReverification makes a failed or impossible re-verification fail
+	// the command.
+	failOnReverification bool
 }
 
 type systemExtensionStatusReport struct {
@@ -29,6 +32,9 @@ type systemExtensionStatusReport struct {
 	// Admissions is keyed by extension name.
 	Admissions    map[string]*extensionAdmissionReport `json:"admissions,omitempty"`
 	AdmissionNote string                               `json:"admissionNote,omitempty"`
+	// DefaultPolicyAssumed is set when an admission was checked under the
+	// default policy because no --config supplied one.
+	DefaultPolicyAssumed bool `json:"defaultPolicyAssumed,omitempty"`
 }
 
 const legacyExtensionRuleLabel = "Legacy extension acceptance rule"
@@ -213,6 +219,7 @@ func newSystemExtensionStatusCommand(ctx context.Context, stdout, stderr io.Writ
 	}
 	addManagementTargetFlags(cmd, &opts.target)
 	cmd.Flags().BoolVar(&opts.verbose, "verbose", false, "include artifact digests, files, payloads, and healthy units")
+	cmd.Flags().BoolVar(&opts.failOnReverification, "fail-on-reverification-failure", false, "after the report, exit non-zero if an extension admission does not re-verify or the node's records cannot be re-verified")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", opts.timeout, "management request timeout")
 	addOutputFlag(cmd, &opts.output, opts.output, "text", "json")
 	return cmd
@@ -252,11 +259,16 @@ func runSystemExtensionStatus(ctx context.Context, opts systemExtensionStatusOpt
 	report := systemExtensionStatusReport{
 		Node: node, Extensions: extensions, LegacyAcceptanceRule: status.GetLegacyExtensionAcceptanceRule(),
 	}
-	report.Admissions, report.AdmissionNote = admissions.Reports, admissions.Note
+	report.Admissions, report.AdmissionNote, report.DefaultPolicyAssumed = admissions.Reports, admissions.Note, admissions.DefaultPolicyAssumed
 	if opts.output == "json" {
-		return json.NewEncoder(stdout).Encode(report)
+		err = json.NewEncoder(stdout).Encode(report)
+	} else {
+		err = writeSystemExtensionStatus(stdout, report, opts.verbose)
 	}
-	return writeSystemExtensionStatus(stdout, report, opts.verbose)
+	if err != nil || !opts.failOnReverification {
+		return err
+	}
+	return admissions.reverificationError(node)
 }
 
 func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusReport, verbose bool) error {
@@ -269,15 +281,23 @@ func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusRe
 		w.row("Extension admissions: " + report.AdmissionNote)
 		w.row()
 	}
+	if report.DefaultPolicyAssumed {
+		w.row("Extension policy: " + defaultPolicyAssumption)
+		w.row()
+	}
 	w.row("NAME", "DESIRED", "STAGED", "ACTIVE", "COMPATIBILITY", "ADMISSION", "GENERATION", "REBOOT")
 	for _, extension := range report.Extensions {
 		generationID := extension.GetObservedGenerationId()
 		if extension.GetRebootRequired() {
 			generationID = extension.GetObservedGenerationId() + " -> " + extension.GetDesiredGenerationId()
 		}
-		w.row(extension.GetName(), extension.GetDesiredState(), extension.GetStagingState(), extension.GetActivationState(), extension.GetCompatibility(), admissionVerdict(report.Admissions[extension.GetName()]), generationID, yesNo(extension.GetRebootRequired()))
-		if admission := report.Admissions[extension.GetName()]; admission != nil {
+		admission := report.Admissions[extension.GetName()]
+		w.row(extension.GetName(), extension.GetDesiredState(), extension.GetStagingState(), extension.GetActivationState(), extension.GetCompatibility(), admissionVerdict(admission), generationID, yesNo(extension.GetRebootRequired()))
+		switch {
+		case admission != nil:
 			w.row("", "admission", admission.describe())
+		case report.AdmissionNote == "":
+			w.row("", "admission", describeMissingAdmission(extension))
 		}
 		if verbose && extension.GetSubmittedReference() != "" {
 			w.row("", "bundle", extension.GetSubmittedReference())
