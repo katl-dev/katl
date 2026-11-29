@@ -46,6 +46,7 @@ const (
 	generationActivateUnit  = "katl-generation-activate.service"
 
 	unfinishedDiagnostic = bootHealthUnit + " has not finished for this boot; inspect the units it requires"
+	activationFailure    = "Generation activation failed (" + generationActivateUnit + "), so the selected generation's extensions and configuration are not active"
 )
 
 // bootHealthRun is boot health's progress in the running boot. systemd unit
@@ -73,7 +74,8 @@ const (
 
 // Volume activation is independent of the generation's boot health check.
 // Generation activation fails boot health only through the extension units
-// that require it, so it is not one of boot health's direct requirements.
+// that require it, so it is not one of boot health's direct requirements. Both
+// failures are reported whatever boot health's progress.
 func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volumesFailed, activationFailed bool) {
 	output, err := r.systemctl(ctx, "show", bootHealthSettledTarget, bootHealthUnit, bootCompleteTarget, volumesActivateUnit, generationActivateUnit, bootLinkWaitUnit, "--property=Id,LoadState,ActiveState,Job")
 	if err != nil {
@@ -85,9 +87,9 @@ func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volum
 	activationFailed = units[generationActivateUnit]["ActiveState"] == "failed"
 	switch {
 	case settled["LoadState"] != "loaded":
-		return bootHealthRunUnknown, false, false
+		return bootHealthRunUnknown, false, activationFailed
 	case settled["Job"] != "":
-		return bootHealthRunSettling, false, false
+		return bootHealthRunSettling, false, activationFailed
 	case health["ActiveState"] == "failed":
 		return bootHealthRunFailed, volumesFailed, activationFailed
 	// An inactive oneshot does not show whether it ran; the target it orders
@@ -211,19 +213,22 @@ func (r Reader) Read(ctx context.Context) Status {
 			run = bootHealthRunSkipped
 		}
 	}
+	activationReported := false
 	if !waitReported && (run == bootHealthRunFailed || run == bootHealthRunSkipped) {
+		const repair = ". Fix the cause, for example with 'katlctl cluster apply', then run 'katlctl node reboot <node>'"
 		unitDiagnostic := bootHealthUnit + " failed in this boot"
 		if run == bootHealthRunSkipped {
 			unitDiagnostic = bootHealthUnit + " did not run in this boot"
 		}
 		if activationFailed {
-			unitDiagnostic += ". Generation activation failed (" + generationActivateUnit + "), so the selected generation's extensions and configuration are not active. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why"
+			unitDiagnostic += ". " + r.ActivationGuidance()
+			activationReported = true
 		} else if failed := failedRequired(); len(failed) > 0 {
-			unitDiagnostic += ". Required units failed: " + strings.Join(failed, ", ") + ". Run 'systemctl --failed' on the node"
+			unitDiagnostic += ". Required units failed: " + strings.Join(failed, ", ") + ". Run 'systemctl --failed' on the node" + repair
 		} else {
-			unitDiagnostic += ". Inspect 'journalctl -b -u katl-boot-health' on the node"
+			unitDiagnostic += ". Inspect 'journalctl -b -u katl-boot-health' on the node" + repair
 		}
-		diagnostics = append(diagnostics, unitDiagnostic+". Fix the cause, for example with 'katlctl cluster apply', then run 'katlctl node reboot <node>'")
+		diagnostics = append(diagnostics, unitDiagnostic)
 	}
 	if volumesFailed || !waitReported && (run == bootHealthRunFailed || run == bootHealthRunSkipped) {
 		health.State, health.Guided = Failed, false
@@ -249,9 +254,47 @@ func (r Reader) Read(ctx context.Context) Status {
 			health.Guided = true
 		}
 	}
+	if activationFailed {
+		health.ActivationFailure, health.Guided = activationFailure, true
+		if !activationReported {
+			health.Diagnostic = appendSentence(health.Diagnostic, r.ActivationGuidance())
+		}
+	}
 	health = withRecoveryNetwork(health, r.Root)
 	health.Diagnostic = withLinkRecovery(health.Diagnostic, r.Root)
 	return health
+}
+
+// The cluster rebuild that ActivationGuidance summarizes is owned by
+// replaceCluster in cmd/katlctl/move_remedy.go. The agent cannot call it, so
+// keep these a static summary of its steps.
+const (
+	rebuildLoss  = "Rebuilding discards all Kubernetes and etcd state and replaces every node's system disk, workers included"
+	rebuildSteps = "boot every node from installer media, then run 'katlctl install apply --config cluster.yaml', 'katlctl context save --config cluster.yaml' and 'katlctl cluster bootstrap --config cluster.yaml'"
+)
+
+// ActivationGuidance follows a failed generation activation with the commands
+// that work then. katlctl cannot change a node whose boot selection record is
+// unreadable.
+func (r Reader) ActivationGuidance() string {
+	logs := activationFailure + ". Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. "
+	if _, err := generation.ReadBootSelection(r.Root); err != nil {
+		return logs + "While the boot selection record is unreadable, 'katlctl node status <node>' and 'katlctl node logs <node>' work, but katlctl cannot change, reboot or wipe the node, so reinstall it (repairing the record in place is tracked in #1352). " +
+			"If it has joined Kubernetes, first remove a control plane's etcd member with 'katlctl cluster etcd members --config cluster.yaml --coordinator HEALTHY_NODE' and 'katlctl cluster etcd remove <node> --member-id ID --config cluster.yaml', and delete its Node object through the Kubernetes API. " +
+			"Then boot it from installer media and run 'katlctl install apply --config cluster.yaml --node <node>', which replaces its system disk; a node that had joined then needs 'katlctl context save --config cluster.yaml' and 'katlctl node join <node> --config cluster.yaml'. " +
+			"For the only control plane, or when removal is refused because etcd would lose quorum, katlctl cannot keep the cluster (#1388). " +
+			rebuildLoss + ": " + rebuildSteps + ". Skip 'katlctl cluster wipe', which refuses while this node cannot report its current generation"
+	}
+	return logs + "While activation has failed, live changes, upgrades and bootstrap are refused; rerun a configuration change with '--mode next-boot'. " +
+		"To recover, run 'katlctl node generations list <node>'. If it lists an earlier healthy generation, run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'. " +
+		"If the cause has gone, 'katlctl node reboot <node>' is enough. " +
+		"Otherwise, for a node that has not joined Kubernetes and answers at its management.address, change its configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
+		"katlctl has no supported way to change any other node, or one whose first boot never became healthy: reinstall it by booting installer media and running 'katlctl install apply --config cluster.yaml --node <node>'. " +
+		"First remove a node that has joined Kubernetes with 'katlctl node wipe <node> --config cluster.yaml --kubeconfig kubeconfig' ('--plan' previews it; add '--endpoint ADDRESS' at another address), and after the reinstall run 'katlctl context save --config cluster.yaml' and 'katlctl node join <node> --config cluster.yaml'. " +
+		"A control plane can be wiped only while the other control planes keep etcd quorum: katlctl refuses to wipe the only control plane, or one of two whose etcd member is down. " +
+		"If selecting an earlier generation or rebooting recovers the node, etcd regains quorum. Otherwise katlctl cannot keep the cluster (#1388). " +
+		rebuildLoss + ": run 'katlctl cluster wipe --config cluster.yaml --all' ('--plan' previews it), " + rebuildSteps + ". " +
+		"'katlctl cluster wipe' reaches a node only at its management.address, so for a node at another address set that field to it for the wipe and restore it before 'install apply'"
 }
 
 // withRecoveryNetwork reports that this boot's network configuration came from
@@ -270,12 +313,15 @@ func withRecoveryNetwork(health Status, root string) Status {
 	if health.State == Healthy {
 		health.State = Unhealthy
 	}
-	if health.Diagnostic == "" {
-		health.Diagnostic = description
-	} else {
-		health.Diagnostic += ". " + description
-	}
+	health.Diagnostic = appendSentence(health.Diagnostic, description)
 	return health
+}
+
+func appendSentence(diagnostic, sentence string) string {
+	if diagnostic == "" {
+		return sentence
+	}
+	return diagnostic + ". " + sentence
 }
 
 // withLinkRecovery adds this boot's link reconfigurations, whatever their
@@ -291,8 +337,5 @@ func withLinkRecovery(diagnostic, root string) string {
 	if summary == "" {
 		return diagnostic
 	}
-	if diagnostic == "" {
-		return summary
-	}
-	return diagnostic + ". " + summary
+	return appendSentence(diagnostic, summary)
 }

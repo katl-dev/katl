@@ -144,7 +144,7 @@ func (e *Executor) waitExternalWorkerCertificate(ctx context.Context, record ope
 	defer ticker.Stop()
 	for {
 		certificateReady := externalWorkerCertificate(e.Root, record.BootstrapRequest.InventoryNodeName, e.clock()) && externalKubeletAccess(e.Root, record.BootstrapRequest.ControlPlaneEndpoint) == nil
-		status, statusErr := nodeKubernetesStatus(ctx, e.Root, e.toolRunner())
+		status, statusErr := nodeKubernetesStatus(ctx, e.Root, e.toolRunner(), "")
 		if certificateReady && statusErr == nil && status.GetState() == "ready" {
 			// Kubelet now uses its persisted rotating client certificate. Retain bootstrap
 			// credentials only while enrollment is pending, including across a reboot.

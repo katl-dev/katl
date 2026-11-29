@@ -48,7 +48,7 @@ func validateHostUpgradeRequest(kind string, req *agentapi.HostUpgradeOperationR
 	return operation.ValidateHostUpgrade(hostUpgradeFromProto(req))
 }
 
-func (s *Server) validateHostUpgradePlan(ctx context.Context, req *agentapi.HostUpgradeOperationRequest) error {
+func (s *Server) validateHostUpgradePlan(ctx context.Context, req *agentapi.HostUpgradeOperationRequest, dryRun bool) error {
 	request := hostUpgradeFromProto(req)
 	if err := s.validateCandidateGenerationAvailable(request.CandidateGenerationID); err != nil {
 		return err
@@ -76,7 +76,10 @@ func (s *Server) validateHostUpgradePlan(ctx context.Context, req *agentapi.Host
 	if err := katlosimage.ValidateHostUpgradeSource(previousSpec, previousStatus, kubernetesState.bootstrapped); err != nil {
 		return fmt.Errorf("%w; inspect the current generation, then recover it or wipe and reinstall this node before retrying the upgrade", err)
 	}
-	if err := hostUpgradeBootHealthError(health); err != nil {
+	// A plan replaces nothing and is needed to choose a recovery from failed
+	// activation, where acceptOperation refuses the upgrade itself.
+	planningRecovery := dryRun && health.ActivationFailure != ""
+	if err := hostUpgradeBootHealthError(health); err != nil && !planningRecovery {
 		return err
 	}
 	return validateHostUpgradeBootEvidence(s.Root, currentID, previousSpec)
@@ -142,7 +145,7 @@ func validateHostUpgradeBootEvidence(root, currentID string, current generation.
 
 func (s *Server) acceptHostUpgradeOperation(ctx context.Context, req *agentapi.SubmitOperationRequest, digest, id string, locks []string, now time.Time) (operation.OperationRecord, *agentapi.OperationAccepted, error) {
 	request := hostUpgradeFromProto(req.GetHostUpgrade())
-	if err := s.validateHostUpgradePlan(ctx, req.GetHostUpgrade()); err != nil {
+	if err := s.validateHostUpgradePlan(ctx, req.GetHostUpgrade(), false); err != nil {
 		return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
 	kind := OperationKindHostUpgrade

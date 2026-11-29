@@ -105,8 +105,11 @@ available for repair. When generation activation is the failed unit, status
 names `katl-generation-activate.service`, and the node answers on its
 [recovery network](../internal/boot-health-semantics.md#recovery-network)
 rather than on the generation's own network configuration. After the hold ends, you can use `katlctl cluster apply`
-and `katlctl node reboot` to repair a stalled or failed boot. If the agent
-cannot read current-boot health from systemd, status reports `unknown`.
+and `katlctl node reboot` to repair a stalled or failed boot. After a failed
+generation activation, follow
+[Generation activation failed](../operations/troubleshoot.md#generation-activation-failed)
+instead. If the agent cannot read current-boot health from systemd, status
+reports `unknown`.
 
 When a boot trial loses management networking, fails required activation, or
 misses the 10-minute boot deadline, Katl rejects the candidate, keeps the

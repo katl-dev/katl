@@ -593,8 +593,30 @@ generation must not become `good` or `healthy`. katlc-agent is ordered after
 activation without requiring it, so it still starts after a failed activation
 and reports the failed boot health; its mutation hold ends when boot health
 settles, as for any other failed boot. When `katl-generation-activate.service`
-is failed, status names it and points to
-`katlctl node logs NODE --unit katl-generation-activate`.
+is failed, status names it, points to
+`katlctl node logs NODE --unit katl-generation-activate`, and names only the
+commands that work with the boot-selection record as it is.
+
+Boot health reports a failed activation unit whatever its own progress, also
+when a later run of the unit fails after the boot passed. While it does, the
+selected generation is not taken as active: its configuration, including
+`/etc/hostname`, may be absent, so the agent withholds the Kubernetes node name
+and `katlctl` refuses to change a node that has joined Kubernetes. It never
+reads the missing name as a rename.
+
+While activation has failed, the agent also refuses, at operation admission, to
+apply a configuration live, change kubeadm-managed configuration, upgrade
+Kubernetes or the host, or bootstrap or join Kubernetes: each would activate or
+build on a generation that no boot has verified, and a live apply would make its
+candidate the persistent default. It accepts a configuration change whose
+requested mode is next-boot, because the candidate becomes the default only after
+it boots healthy. Admission checks the requested mode, so an auto-mode request is
+refused even when it resolves to next boot. It also admits a host upgrade dry
+run, which accepts no operation and is needed to plan a recovery; planning still
+applies its own checks, including the digest of a configuration image that the
+new generation would preserve. This rule does not cover selecting or removing
+generations, staging a host upgrade artifact, removing an etcd member, reboot,
+wipe, or reads.
 
 ### Recovery network
 

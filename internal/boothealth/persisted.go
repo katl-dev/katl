@@ -25,6 +25,9 @@ type Status struct {
 	// LinkWait reports that the diagnostic describes this boot's wait for a
 	// missing management link.
 	LinkWait bool
+	// ActivationFailure says why the selected generation cannot be taken as
+	// active, when its activation failed in this boot.
+	ActivationFailure string
 }
 
 // ReadPersisted describes the selected generation's durable state.

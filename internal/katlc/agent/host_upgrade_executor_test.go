@@ -269,7 +269,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool) {
 	server.readManagementNetwork = readReadyManagementNetwork
 	if err := server.validateHostUpgradePlan(t.Context(), &agentapi.HostUpgradeOperationRequest{
 		ImageLocalRef: "upgrade.squashfs", CandidateGenerationId: "gen1",
-	}); err != nil {
+	}, false); err != nil {
 		t.Fatalf("admit upgrade while healthy: %v", err)
 	}
 	host := newHostDisks(t, hostDisk{name: "vda", seq: 1, partitions: []hostPartition{

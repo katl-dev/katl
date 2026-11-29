@@ -14,7 +14,8 @@ func TestNodeKubernetesStatusReportsNotConfiguredBeforeBootstrap(t *testing.T) {
 	status, err := nodeKubernetesStatus(context.Background(), t.TempDir(), func(context.Context, []string, func(int)) ToolResult {
 		called = true
 		return ToolResult{}
-	})
+	}, "")
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ func TestControlPlaneHealth(t *testing.T) {
 				return ToolResult{Stdout: []byte("True")}
 			}
 
-			status, err := nodeKubernetesStatus(context.Background(), root, run)
+			status, err := nodeKubernetesStatus(context.Background(), root, run, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +91,7 @@ func TestNodeKubernetesStatusExplainsUnreadyNode(t *testing.T) {
 		}
 		return ToolResult{}
 	}
-	status, err := nodeKubernetesStatus(context.Background(), root, run)
+	status, err := nodeKubernetesStatus(context.Background(), root, run, "")
 	if err != nil {
 		t.Fatal(err)
 	}
