@@ -101,9 +101,12 @@ address on a first `katlctl context save` are not.
   first. Only if it is, follow the authority remedy above. Restoring secrets
   that make a wrong endpoint verify would bind the node's credentials to
   whatever answers there.
-- `the node may still trust an mTLS authority` means the node closed a
-  plaintext connection. Check the address and node reachability, then rerun
-  the `katlctl context save` command in the message.
+- `the node requires TLS management` means the node closed a plaintext
+  connection, as a node serving mTLS does, so the address is not the problem.
+  Use the ClusterConfig that sets `managementAuthentication: mtls`, or rerun
+  `katlctl management enable-mtls` if it was interrupted before the node
+  finished moving to mTLS. When the address is not bound to the node, check
+  it first.
 - Otherwise, the message carries the transport error. Check the address and
   node reachability, then rerun. If the check timed out after the node took
   the connection, you can increase `--timeout`.
