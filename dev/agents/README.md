@@ -126,6 +126,10 @@ jobs start, finish, or change hands.
 
 Reconcile the checkpoint with running jobs and GitHub before acting on it.
 
+- Call `gh` plainly. Never set, prefix or override `GH_CONFIG_DIR` or
+  `GH_TOKEN`, even to their current value; the permission system blocks it so
+  that agents cannot use other GitHub credentials.
+
 Read `AGENTS.md` and `dev/agents`, and run `katl-queue`, `katl-release`,
 `katl-dev-evidence` and the cleanup scripts, from a worktree at the current
 `origin/main`. A checkout that a session happens to start in may be many
