@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -28,14 +29,17 @@ func (s *defragStream) Send(event *agentapi.EtcdDefragEvent) error {
 }
 
 type defragEtcdRunner struct {
-	t         *testing.T
-	leader    string
-	learner   bool
-	alarms    string
-	unhealthy func() bool
-	onDefrag  func(string) error
-	defragged map[string]bool
-	calls     []string
+	t           *testing.T
+	leader      string
+	learner     bool
+	alarms      string
+	unhealthy   func() bool
+	healthError string
+	// statusFail returns etcdctl stderr for an endpoint status read that fails.
+	statusFail func(id string) string
+	onDefrag   func(string) error
+	defragged  map[string]bool
+	calls      []string
 }
 
 func (f *defragEtcdRunner) run(ctx context.Context, argv []string, started func(int)) ToolResult {
@@ -50,10 +54,15 @@ func (f *defragEtcdRunner) run(ctx context.Context, argv []string, started func(
 		id := defragTestMemberID(argv[4])
 		f.calls = append(f.calls, "health "+id)
 		if id == "2" && f.unhealthy != nil && f.unhealthy() {
-			return ToolResult{ExitStatus: 1, Stdout: []byte(`[{"health":false,"error":"failed to commit proposal"}]`), Stderr: []byte("unhealthy cluster")}
+			return ToolResult{ExitStatus: 1, Stdout: []byte(fmt.Sprintf(`[{"health":false,"error":%q}]`, cmp.Or(f.healthError, "failed to commit proposal"))), Stderr: []byte("unhealthy cluster")}
 		}
 	case strings.Contains(joined, "endpoint status") && argv[4] != "--endpoints="+LocalEtcdEndpoint:
 		id := defragTestMemberID(argv[4])
+		if f.statusFail != nil {
+			if stderr := f.statusFail(id); stderr != "" {
+				return ToolResult{ExitStatus: 1, Stderr: []byte(stderr)}
+			}
+		}
 		size := 8192
 		if f.defragged[id] {
 			size = 4096
@@ -145,8 +154,8 @@ func TestDefragmentEtcdOrder(t *testing.T) {
 
 func TestDefragmentEtcdRefusals(t *testing.T) {
 	for _, tc := range []struct {
-		name, clusterID, memberName, alarms, want string
-		learner, unhealthy, active                bool
+		name, clusterID, memberName, alarms, healthError, want string
+		learner, unhealthy, active                             bool
 	}{
 		{name: "wrong cluster before learner", clusterID: "ab", learner: true, want: "etcd cluster ID 64 does not match expected ab"},
 		{name: "learner before alarm", learner: true, alarms: `{"alarms":[{"memberID":2,"alarm":1}]}`, want: "etcd member cp-3 is a learner"},
@@ -154,6 +163,7 @@ func TestDefragmentEtcdRefusals(t *testing.T) {
 		{name: "CORRUPT", alarms: `{"alarms":[{"memberID":2,"alarm":2}]}`, want: "etcd reports active alarms: CORRUPT (member 2)"},
 		{name: "unknown alarm", alarms: `{"alarms":[{"memberID":2,"alarm":57}]}`, want: "etcd reports active alarms: unknown alarm 57 (member 2)"},
 		{name: "unhealthy member outside single target", memberName: "cp-1", unhealthy: true, active: true, want: "etcd member cp-2 is not healthy: failed to commit proposal"},
+		{name: "unhealthy member did not answer", unhealthy: true, healthError: "context deadline exceeded", want: "etcd member cp-2 did not answer (timed out) while checking its health; it may be down or restarting, restore cp-2 before retrying"},
 		{name: "member name mismatch", memberName: "cp-3", want: "etcd member ID \"1\" and node \"cp-3\" do not identify the same current member"},
 		{name: "active operation", active: true, want: "another agent operation is active (other-operation)"},
 	} {
@@ -161,6 +171,7 @@ func TestDefragmentEtcdRefusals(t *testing.T) {
 			server, runner := newDefragServer(t, "1")
 			runner.learner, runner.alarms = tc.learner, tc.alarms
 			runner.unhealthy = func() bool { return tc.unhealthy }
+			runner.healthError = tc.healthError
 			if tc.active {
 				startDefragTestOperation(t, server.Store)
 			}
@@ -196,7 +207,7 @@ func TestDefragmentEtcdStops(t *testing.T) {
 		want  string
 		calls int
 	}{
-		{name: "second endpoint fails", code: codes.Unavailable, want: "defragment etcd endpoint: exit-1: backend error", calls: 2},
+		{name: "second endpoint fails", code: codes.Unavailable, want: "etcd member cp-3 failed while defragmenting: exit-1: backend error", calls: 2},
 		{name: "health fails to settle", code: codes.DeadlineExceeded, want: "wait for etcd to settle: etcd member cp-2 is not healthy", calls: 1},
 		{name: "operation starts", code: codes.FailedPrecondition, want: "another agent operation is active", calls: 1},
 		{name: "alarm appears", code: codes.FailedPrecondition, want: "etcd reports active alarms: CORRUPT", calls: 1},
@@ -297,5 +308,78 @@ func startDefragTestOperation(t *testing.T, store operation.Store) {
 		ResourceLocks: []string{"generation-state.lock"},
 	}, "accepted", time.Now()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// etcdctlRefusedOutput is the output of a defragmentation that lost a member
+// to a node reboot, as katlctl first printed it.
+const etcdctlRefusedOutput = `{"level":"warn","ts":"2026-11-29T01:02:03.456Z","logger":"etcd-client","caller":"v3@v3.6.8/retry_interceptor.go:65","msg":"retrying of unary invoker failed","target":"etcd-endpoints://0xc0000b63c0/10.206.56.4:2379","attempt":0,"error":"rpc error: code = DeadlineExceeded desc = latest balancer error: connection error: desc = \"transport: Error while dialing: dial tcp 10.206.56.4:2379: connect: connection refused\""}
+Failed to get the status of endpoint https://10.206.56.4:2379 (context deadline exceeded)
+time="2026-11-29T01:02:03Z" level=fatal msg="execing command in container eb1a77: command terminated with exit code 1"`
+
+func TestDefragmentEtcdMemberStopsAnswering(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		statusFail func(id string, defragged bool) string
+		defragFail func(id string) error
+		events     int
+	}{
+		{
+			name: "size read after defragmentation", want: "etcd member cp-2 did not answer (connection refused) while reading its size after defragmentation",
+			statusFail: func(id string, defragged bool) string {
+				if id == "2" && defragged {
+					return etcdctlRefusedOutput
+				}
+				return ""
+			},
+			events: 2,
+		},
+		{
+			name: "size read before defragmentation", want: "etcd member cp-3 did not answer (connection refused) while reading its size before defragmentation",
+			statusFail: func(id string, defragged bool) string {
+				if id == "3" {
+					return etcdctlRefusedOutput
+				}
+				return ""
+			},
+			events: 3,
+		},
+		{
+			name: "defragment command", want: "etcd member cp-2 did not answer (connection refused) while defragmenting",
+			defragFail: func(id string) error {
+				if id == "2" {
+					return fmt.Errorf("%s", etcdctlRefusedOutput)
+				}
+				return nil
+			},
+			events: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, runner := newDefragServer(t, "1")
+			runner.statusFail = func(id string) string {
+				if tc.statusFail == nil {
+					return ""
+				}
+				return tc.statusFail(id, runner.defragged[id])
+			}
+			runner.onDefrag = tc.defragFail
+			stream := &defragStream{}
+
+			err := server.DefragmentEtcd(&agentapi.DefragmentEtcdRequest{ExpectedClusterId: "64"}, stream)
+
+			message := status.Convert(err).Message()
+			if status.Code(err) != codes.Unavailable || !strings.Contains(message, tc.want) {
+				t.Fatalf("defrag = %v, want Unavailable with %q", err, tc.want)
+			}
+			for _, raw := range []string{"{", "level", "exit-1", "execing", "crictl", "Failed to get", "rpc error"} {
+				if strings.Contains(message, raw) {
+					t.Fatalf("defrag message %q embeds raw etcdctl output %q", message, raw)
+				}
+			}
+			if len(stream.events) != tc.events {
+				t.Fatalf("defrag sent %d events, want %d", len(stream.events), tc.events)
+			}
+		})
 	}
 }

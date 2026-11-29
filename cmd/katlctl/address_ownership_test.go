@@ -94,6 +94,7 @@ var addressAllowlist = []addressAllowance{
 	{"internal/katlc/transport/management_wait.go", "check the address", 1, "#1119: the transport's refused-connection advice"},
 
 	// Legitimately different contracts.
+	{"internal/katlc/agent/etcd_defrag.go", "did not answer", 1, "#1321: etcdMemberFailure names an etcd member that stopped answering, not a node management address"},
 	{"cmd/katlctl/management_enable_mtls.go", "composite managementCheck", 7, "a trust-changing step whose outcome is unknown names its own step with a zero address (#1108 makes the step typed)"},
 	{"cmd/katlctl/management_recovery.go", "composite managementCheck", 5, "a trust-changing step whose outcome is unknown names its own step with a zero address (#1108 makes the step typed)"},
 	{"cmd/katlctl/management_rotation.go", "composite managementCheck", 7, "a trust-changing step whose outcome is unknown names its own step with a zero address (#1108 makes the step typed)"},
