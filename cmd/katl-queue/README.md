@@ -274,12 +274,15 @@ no longer carries them. A child whose parent was squash-merged before the
 queue switched to merge commits still carries the parent's original commits
 and conflicts with the squash. Rebase it once with
 `git rebase --onto origin/main <parent head>`, using the parent's last head
-as the cutoff. When a parent's head moved after a child was
-stacked on it, by a plain push or a force push, autopilot merges the
-parent's current head into an unqueued child and pushes the child's branch
-with a lease on the observed head, so a push or rewind by its author in the
-meantime is never overwritten. A merge that conflicts is
-left to the author. Queued children keep their position until the parent
+as the cutoff. When a parent was force-pushed after a child was stacked on
+it, GitHub's record of the parent's old head names the parent exactly, and
+autopilot merges the parent's current head into an unqueued child. It pushes
+the child's branch with a lease on the observed head, so a push or rewind by
+its author in the meantime is never overwritten. A merge that conflicts is
+left to the author. A parent that moved by a plain push leaves no such
+record, so two open PRs that share unmerged commits without one stay held,
+each naming the other, until a person stacks them or splits them apart; see
+#1326. Queued children keep their position until the parent
 changes, which dequeues them. Autopilot never rebases a stack; it rebases
 only a PR that conflicts with `main`.
 

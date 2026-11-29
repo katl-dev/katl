@@ -29,6 +29,9 @@ type stack struct {
 	open   []stackParent
 	stale  []stackParent
 	closed []int
+	// shared lists open pull requests that share unmerged commits with this
+	// one without either being stacked on the other.
+	shared []int
 }
 
 type stacks map[int]stack
@@ -68,52 +71,49 @@ func (snap queueSnapshot) stackHeads() []string {
 
 // branchHistory is the part of a branch outside the base, newest first.
 type branchHistory struct {
+	head  string
 	order []string
 	set   map[string]bool
 }
 
-// carriedTip returns the newest commit of child that belongs to parent but
-// not to parent's current head, or "" when child does not carry a stale copy
-// of parent. It decides ancestry alone, so a plain push to the parent counts
-// the same as a force push.
-//
-// A commit belongs to parent when no other open branch holds it: commits that
-// another parent also holds, such as a shared grandparent, do not make two
-// siblings parent and child. Branches built on parent or on child are left
-// out of that test, because they hold the commits of both by construction.
-//
-// Two branches that share such commits are symmetric in the history, so the
-// older pull request is the parent.
-func carriedTip(hists map[int]branchHistory, child, parent prResponse) string {
-	hc, hp := hists[child.Number], hists[parent.Number]
-	if hc.set[parent.HeadRefOid] || hp.set[child.HeadRefOid] || !parent.CreatedAt.Before(child.CreatedAt) {
-		return ""
+// sharesUnexplained reports whether two open branches share commits that
+// neither branch's head contains in the other and that no open pull request
+// both are built on accounts for. Ancestry alone cannot say which of them,
+// if either, is the parent: the commits may be a split-out prerequisite or a
+// base whose pull request was abandoned. A shared open grandparent explains
+// the commits, which is how siblings stack.
+func sharesUnexplained(hists map[int]branchHistory, a, b prResponse) bool {
+	ha, hb := hists[a.Number], hists[b.Number]
+	if ha.set[b.HeadRefOid] || hb.set[a.HeadRefOid] {
+		return false
 	}
-	own := map[string]bool{}
-	for _, c := range hp.order {
-		own[c] = true
+	unexplained := map[string]bool{}
+	for _, c := range ha.order {
+		if hb.set[c] {
+			unexplained[c] = true
+		}
 	}
 	for n, other := range hists {
-		if n == child.Number || n == parent.Number || other.set[parent.HeadRefOid] || other.set[child.HeadRefOid] {
+		if n == a.Number || n == b.Number {
 			continue
 		}
-		for c := range other.set {
-			delete(own, c)
+		// Only a pull request both branches are built on explains commits
+		// they share.
+		if ha.set[other.head] && hb.set[other.head] {
+			for c := range other.set {
+				delete(unexplained, c)
+			}
 		}
 	}
-	for _, c := range hc.order {
-		if own[c] {
-			return c
-		}
-	}
-	return ""
+	return len(unexplained) > 0
 }
 
 // deriveStacks walks the portion of each branch outside main. A parent whose
-// current head is not in the child is stale: the child carries a commit from
-// an earlier head, found by ancestry for a plain push and through GitHub's
-// old heads for a force push. The parent's current head must be merged into
-// the child before it can follow that parent into the queue.
+// current head is not in the child is stale only when GitHub's old heads show
+// that the parent was force-pushed after the child carried it: the child must
+// then take the parent's current head before it can follow that parent into
+// the queue. Branches that share unmerged commits without that evidence are
+// held instead of guessed at.
 func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapshot, terminal []prResponse) (stacks, error) {
 	byNumber := map[int]prResponse{}
 	for _, prs := range [][]prResponse{snap.PRs, terminal} {
@@ -151,7 +151,7 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 			return nil, err
 		}
 		order := strings.Fields(history)
-		hists[pr.Number] = branchHistory{order: order, set: map[string]bool{}}
+		hists[pr.Number] = branchHistory{head: pr.HeadRefOid, order: order, set: map[string]bool{}}
 		for _, c := range order {
 			hists[pr.Number].set[c] = true
 		}
@@ -192,24 +192,26 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 				}
 			}
 		}
-		for _, parent := range open {
-			if seen[parent.Number] {
-				continue
-			}
-			if tip := carriedTip(hists, pr, parent); tip != "" {
-				s.stale = append(s.stale, stackParent{number: parent.Number, head: tip, tip: parent.HeadRefOid})
+		for _, other := range open {
+			// A parent found above, current or stale, is not a guess.
+			if !seen[other.Number] && sharesUnexplained(hists, pr, other) {
+				s.shared = append(s.shared, other.Number)
 			}
 		}
-		// The nearest stale parent comes first.
-		position := map[string]int{}
-		for i, c := range heads {
-			position[c] = i
-		}
-		slices.SortStableFunc(s.stale, func(a, b stackParent) int { return cmp.Compare(position[a.head], position[b.head]) })
-		if len(s.open)+len(s.stale)+len(s.closed) != 0 {
-			result[pr.Number] = s
-		}
+		result[pr.Number] = s
 	}
+	// A pair in which one is the other's parent, found from either side, is
+	// not ambiguous.
+	for n, s := range result {
+		s.shared = slices.DeleteFunc(s.shared, func(m int) bool {
+			isParent := func(p stackParent) bool { return p.number == n }
+			return slices.ContainsFunc(result[m].open, isParent) || slices.ContainsFunc(result[m].stale, isParent)
+		})
+		result[n] = s
+	}
+	maps.DeleteFunc(result, func(_ int, s stack) bool {
+		return len(s.open)+len(s.stale)+len(s.closed)+len(s.shared) == 0
+	})
 	return result, nil
 }
 
@@ -219,6 +221,13 @@ func stackWait(s stack, queue []queuedPR, child int, approved map[int]bool) held
 	if len(s.stale) > 0 {
 		n := s.stale[0].number
 		return heldPR{Blocker: n, Reason: fmt.Sprintf("merge the current head of parent #%d into it or wait for it to merge", n)}
+	}
+	// A queued entry keeps its place; the hold only keeps these pull
+	// requests from entering the queue, where the wrong guess would push or
+	// queue one of them.
+	if len(s.shared) > 0 && !slices.ContainsFunc(queue, func(entry queuedPR) bool { return entry.Number == child }) {
+		n := s.shared[0]
+		return heldPR{Blocker: n, Reason: fmt.Sprintf("shares unmerged commits with #%d and neither is stacked on the other, so the parent is unknown; see #1326", n)}
 	}
 	for _, parent := range s.open {
 		ahead := false
