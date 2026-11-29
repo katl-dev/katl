@@ -75,6 +75,16 @@ implementation_jobs = 7
 			deny:    []string{"sonnet"},
 		},
 		{
+			name:    "mechanical declaration after other text",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"implementer","model":"haiku","prompt":"Not a Planned mechanical change: #12"}}`,
+			deny:    []string{"sonnet"},
+		},
+		{
+			name:    "mechanical declaration followed by more text",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"implementer","model":"haiku","prompt":"Planned mechanical change: #12 and then redesign it"}}`,
+			deny:    []string{"sonnet"},
+		},
+		{
 			name:    "planned mechanical engineer",
 			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-engineer","model":"haiku","prompt":"Planned mechanical change: #12\nRename the package."}}`,
 		},
@@ -100,6 +110,11 @@ implementation_jobs = 7
 		{
 			name:    "re-check declaration followed by more text",
 			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-reviewer","model":"sonnet","prompt":"Re-check of approved head: cc2d1f3c, then review PR #13."}}`,
+			deny:    []string{"fable"},
+		},
+		{
+			name:    "re-check declaration after other text",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-reviewer","model":"sonnet","prompt":"Not a Re-check of approved head: cc2d1f3c"}}`,
 			deny:    []string{"fable"},
 		},
 		{
@@ -227,7 +242,19 @@ func TestSpawnTierMapping(t *testing.T) {
 	}
 }
 
-// A tier the repository policy lacks makes the hook allow the spawn unchecked.
+func TestCheckSpawnDeniesWhenSecondTierUnresolved(t *testing.T) {
+	p := policy{Version: "r1", Tier: map[string]selection{"implement": {Model: "sonnet"}}}
+	payload := `{"tool_name":"Agent","tool_input":{"subagent_type":"implementer","model":"haiku","prompt":"Planned mechanical change: #12"}}`
+
+	reason, err := checkSpawn([]byte(payload), p)
+
+	if err != nil || !strings.Contains(reason, "sonnet") {
+		t.Errorf("reason = %q, err = %v; want a denial naming the own tier's model", reason, err)
+	}
+}
+
+// Without its own tier an agent type is allowed unchecked, and without its
+// second tier a declared spawn is refused.
 func TestRepositoryPolicyDefinesSpawnTiers(t *testing.T) {
 	p, err := loadPolicy("../../"+repoPolicyPath, filepath.Join(t.TempDir(), "none.toml"), now, io.Discard)
 	if err != nil {

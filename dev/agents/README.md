@@ -65,7 +65,7 @@ Make a change durable with a PR that edits `policy.toml` and raises its
 | [Planner](roles/planner.md) | `mechanical` |
 | [Engineer](roles/engineer.md) | `implement-planned` when an Architect plan exists, `implement-mechanical` for planned mechanical work, else `implement` |
 | [Delivery](roles/delivery.md), the Codex implementer prompt used only when a brief asks for Codex | Codex `delivery` |
-| [Reviewer](roles/reviewer.md) | `design-review` |
+| [Reviewer](roles/reviewer.md) | `design-review`, or `mechanical` for a [re-check](#declare-a-second-tier) |
 | [Debugger](roles/debugger.md) | `implement` |
 | [Rebase](roles/rebase.md) | `mechanical` |
 | [Journey](roles/journey.md) | `mechanical` |

@@ -112,8 +112,9 @@ func checkSpawn(payload []byte, p policy) (string, error) {
 	first = strings.TrimRight(first, " \t\r")
 	for _, other := range tiers[1:] {
 		sel, err := p.lookup(other.name)
+		// An error would allow the spawn, which the own tier already refuses.
 		if err != nil {
-			return "", err
+			continue
 		}
 		if modelMatches(model, sel.Model) && other.declaration.MatchString(first) {
 			return "", nil
