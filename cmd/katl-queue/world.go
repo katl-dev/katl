@@ -86,6 +86,9 @@ type world struct {
 	Snapshot       queueSnapshot
 	Stacks         stacks
 	StackApprovals map[int]bool
+	// Unreviewed says, for a pull request that could join the queue, which
+	// review approval admission would still want from it.
+	Unreviewed map[int]string
 }
 
 // eligible reports whether katl-queue may manage the pull request. Release
@@ -256,13 +259,10 @@ func worldFrom(snap queueSnapshot, milestone string) world {
 				Closes:    n.ClosingIssuesReferences.numbers(),
 				AutoMerge: obs.AutoMerge,
 			},
-			ID: n.ID, Title: n.Title, HeadRef: n.HeadRefName, BaseRef: n.BaseRefName,
+			ID: n.ID, Title: n.Title, Author: n.author(), HeadRef: n.HeadRefName, BaseRef: n.BaseRefName,
 			Draft: n.IsDraft, Fork: n.IsCrossRepository, InQueue: obs.InQueue, Stacked: n.Stack != nil,
 			ReviewRequested:  n.ReviewRequests.TotalCount > 0,
 			ChangesRequested: n.ReviewDecision == "CHANGES_REQUESTED",
-		}
-		if n.Author != nil {
-			pr.Author = queueadmission.Author{Login: n.Author.Login, Bot: n.Author.Typename == "Bot"}
 		}
 		if n.Milestone != nil {
 			pr.Milestone = n.Milestone.Title
@@ -287,6 +287,14 @@ func worldFrom(snap queueSnapshot, milestone string) world {
 		w.PRs = append(w.PRs, pr)
 	}
 	return w
+}
+
+// author is who opened the pull request, or nobody if GitHub names no one.
+func (pr prResponse) author() queueadmission.Author {
+	if pr.Author == nil {
+		return queueadmission.Author{}
+	}
+	return queueadmission.Author{Login: pr.Author.Login, Bot: pr.Author.Typename == "Bot"}
 }
 
 // world reads the queue and open pull requests, and resolves each
@@ -327,7 +335,7 @@ func (g *gh) world(ctx context.Context, milestone string) (world, error) {
 			}
 			defer objects.Close()
 		}
-		if err := g.readComments(ctx, pr, snap.baseTip(pr.Number), g.patchIdentity(ctx, objects)); err != nil {
+		if err := g.readComments(ctx, pr, snap.baseTip(pr.Number), objects); err != nil {
 			return w, err
 		}
 	}
@@ -340,21 +348,23 @@ func (g *gh) world(ctx context.Context, milestone string) (world, error) {
 
 // readComments reads what the conversation records about a pull request: the
 // markers katl-queue left, and the review of its head. The paths it changes
-// are read only when they decide whether a review is owed. base and patchID are
-// what readReview takes.
-func (g *gh) readComments(ctx context.Context, pr *openPR, base string, patchID reviewrecord.PatchIdentity) error {
+// are read only when they decide whether a review is owed.
+func (g *gh) readComments(ctx context.Context, pr *openPR, base string, objects *scratchObjects) error {
+	if base == "" || pr.Head == "" {
+		return fmt.Errorf("cannot assess review of #%d without its base and head commits", pr.Number)
+	}
 	comments, err := g.comments(ctx, pr.Number)
 	if err != nil {
 		return err
 	}
 	pr.settle(viewerMarkers(comments, g.viewer))
-	if err := pr.readReview(comments, base, patchID); err != nil {
+	if err := pr.readReview(comments, base, g.patchIdentity(ctx, objects)); err != nil {
 		return err
 	}
 	if pr.ReviewApproved || pr.ChangesRequested || pr.AutoMerge || pr.Hold != "" {
 		return nil
 	}
-	paths, err := g.changedPaths(ctx, pr.Number)
+	paths, err := g.changedPaths(ctx, objects, base, pr.Head)
 	if err != nil {
 		return err
 	}

@@ -106,7 +106,7 @@ func planFor(ctx context.Context, objects *scratchObjects, w world, cands []cand
 	for n, ref := range w.Refs {
 		refs[n] = ref
 	}
-	return planQueue(ctx, objects, planInput{Base: w.Base, Queue: stackQueue(w.Queue, w.Stacks), Candidates: cands, Refs: refs, Stacks: w.Stacks, StackApprovals: w.StackApprovals})
+	return planQueue(ctx, objects, planInput{Base: w.Base, Queue: stackQueue(w.Queue, w.Stacks), Candidates: cands, Refs: refs, Stacks: w.Stacks, StackApprovals: w.StackApprovals, Unreviewed: w.Unreviewed})
 }
 
 // decide derives one autopilot pass from the world. It performs no side

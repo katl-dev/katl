@@ -573,26 +573,26 @@ func TestReadComments(t *testing.T) {
  {"id": 3, "body": "## Review: approved\n\n` + approval.String() + `", "author_association": "MEMBER", "user": {"login": "reviewer"}}
 ]]`
 	tests := []struct {
-		name  string
-		files string
+		name string
+		file string
 		// comments overrides the conversation.
 		comments string
 		want     openPR
 		wantRead []string
 	}{
 		{
-			name: "approved head, paths unread", files: `[[{"filename": "cmd/katl-queue/main.go"}]]`,
+			name:     "approved head, paths unread",
 			want:     openPR{RebaseConflicted: true, ReviewApproved: true},
 			wantRead: []string{"issues/12/comments"},
 		},
 		{
-			name: "review owed for a risky path", files: `[[{"filename": "cmd/katl-queue/main.go"}]]`, comments: `[[]]`,
+			name: "review owed for a risky path", file: "cmd/katl-queue/main.go", comments: `[[]]`,
 			want:     openPR{ReviewOwed: true},
-			wantRead: []string{"issues/12/comments", "pulls/12/files"},
+			wantRead: []string{"issues/12/comments"},
 		},
 		{
-			name: "no review owed for other paths", files: `[[{"filename": "docs/development/agent-roles.md"}]]`, comments: `[[]]`,
-			wantRead: []string{"issues/12/comments", "pulls/12/files"},
+			name: "no review owed for other paths", file: "docs/development/agent-roles.md", comments: `[[]]`,
+			wantRead: []string{"issues/12/comments"},
 		},
 	}
 	for _, tt := range tests {
@@ -611,13 +611,26 @@ func TestReadComments(t *testing.T) {
 			}
 			log := fakeGH(t, map[string]string{
 				"repos/katl-dev/katl/issues/12/comments?per_page=100": write("comments.json", conversation),
-				"repos/katl-dev/katl/pulls/12/files?per_page=100":     write("files.json", tt.files),
 			}, "", 0, "")
 			g := newGH()
 			g.viewer = "queue-bot"
 			pr := openPR{candidate: candidate{Number: 12, Head: head}, HeadRef: "branch"}
+			baseTip := base
+			var objects *scratchObjects
+			if tt.file != "" {
+				f := newPlanFixture(t)
+				pr.Head = f.repo.commit(f.base, map[string]string{tt.file: "change\n"})
+				baseTip = f.base
+				stackCheckout(t, f.repo)
+				var err error
+				objects, err = newRemoteObjects()
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer objects.Close()
+			}
 
-			if err := g.readComments(t.Context(), &pr, "", nil); err != nil {
+			if err := g.readComments(t.Context(), &pr, baseTip, objects); err != nil {
 				t.Fatal(err)
 			}
 
