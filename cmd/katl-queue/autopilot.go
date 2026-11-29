@@ -464,6 +464,9 @@ func rebaseEnv(environ []string, name, email string) []string {
 	)
 }
 
+// errBranchMoved marks a rebase whose push found the branch moved.
+var errBranchMoved = errors.New("the branch moved before the push")
+
 func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string) (rebaseResult, error) {
 	dir, err := os.MkdirTemp("", "katl-queue-rebase-")
 	if err != nil {
@@ -529,6 +532,10 @@ func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string
 	// author made meanwhile from being overwritten.
 	ref := "refs/heads/" + branch
 	_, err = git(append(slices.Clone(r.auth), "push", "--quiet", "--force-with-lease="+ref+":"+head, r.remote, "HEAD:"+ref)...)
+	// Git reports a branch that is no longer at the leased head this way.
+	if err != nil && strings.Contains(err.Error(), "(stale info)") {
+		err = fmt.Errorf("%w: %w", errBranchMoved, err)
+	}
 	return rebaseResult{Head: strings.TrimSpace(rebased)}, err
 }
 

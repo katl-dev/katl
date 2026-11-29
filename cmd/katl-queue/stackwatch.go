@@ -378,7 +378,9 @@ func (w *stackWatch) recover(ctx context.Context, s *followedStack, reading stac
 		return run
 	case ctx.Err() != nil:
 		return recoveryStep{kind: recoveryWait, pr: run.pr, reason: "interrupted"}
-	case transientGH(err) || errors.Is(err, errRecoveryUnsettled):
+	// GitHub rebases a branch it retargets, which can overtake the restack.
+	// The next reading tells that from a change to the pull request.
+	case transientGH(err) || errors.Is(err, errRecoveryUnsettled) || errors.Is(err, errBranchMoved):
 		return recoveryStep{kind: recoveryWait, pr: run.pr, reason: "recovery will be tried again: " + err.Error()}
 	case errors.Is(err, errConflict):
 		return recoveryStep{kind: recoveryEscalate, pr: run.pr, reason: "enqueue refused it"}

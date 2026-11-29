@@ -89,7 +89,7 @@ func newRecoveryHub(t *testing.T) *recoveryHub {
     printf '{"id":%s,"user":{"login":"VIEWER"},%s\n' "$(wc -l <'DIR/ids')" "${body#?}" >>'DIR/comments-'$n`)
 	arm("'issues/'*'/comments?'", `a="$*"; n=${a##*issues/}; n=${n%%/*}
     printf '[['; [ -f 'DIR/comments-'$n ] && paste -sd, 'DIR/comments-'$n; printf ']]\n'`)
-	arm("'/compare/'", `a="$*"; r=${a##*compare/}; r=${r%%\?*}; git -C 'REPO' merge-base "${r%%...*}" "${r##*...}"`)
+	arm("'/compare/'", `[ -x 'DIR/on-compare' ] && 'DIR/on-compare'; a="$*"; r=${a##*compare/}; r=${r%%\?*}; git -C 'REPO' merge-base "${r%%...*}" "${r##*...}"`)
 
 	stackCheckout(t, f.repo)
 	h.calls = fakeGHCases(t, arms.String())
@@ -109,6 +109,17 @@ func (h *recoveryHub) pushOnRead(reading, n int, commit string) {
 	script := fmt.Sprintf("#!%s\necho >>'%s'\n[ \"$(wc -l <'%s')\" -eq %d ] && git -C '%s' branch --force branch-%d %s\ntrue\n",
 		workstationtest.Tool(h.t, "sh"), h.path("reads"), h.path("reads"), reading, h.f.repo.dir, n, commit)
 	if err := os.WriteFile(h.path("on-read"), []byte(script), 0o755); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// pushOnCompare pushes commit to the branch of a pull request, once, while
+// watch is comparing what it read.
+func (h *recoveryHub) pushOnCompare(n int, commit string) {
+	h.t.Helper()
+	script := fmt.Sprintf("#!%s\nrm '%s'\ngit -C '%s' branch --force branch-%d %s\n",
+		workstationtest.Tool(h.t, "sh"), h.path("on-compare"), h.f.repo.dir, n, commit)
+	if err := os.WriteFile(h.path("on-compare"), []byte(script), 0o755); err != nil {
 		h.t.Fatal(err)
 	}
 }
@@ -346,6 +357,31 @@ func TestWatchRecoversStack(t *testing.T) {
 				t.Errorf("comments written between the two merge requests = %v, want one each on #2 and #3", recorded)
 			}
 		})
+	}
+}
+
+// GitHub rebases a retargeted branch within seconds, which can be after watch
+// read it and before watch pushes.
+func TestWatchRetriesWhenGitHubRebasesFirst(t *testing.T) {
+	h := newRecoveryHub(t)
+	if err, out := h.enqueue(); err != nil {
+		t.Fatalf("enqueue = %v; output:\n%s", err, out)
+	}
+	queued, ejected, requeued, landed := h.scenes()
+	rebased := h.f.repo.commit(h.squash, map[string]string{"b": "change 2\n"})
+	h.pushOnCompare(2, rebased)
+
+	err, out := h.watch(h.f.repo.dir, queued, ejected, ejected, requeued, landed)
+
+	if err != nil {
+		t.Fatalf("watch = %v; output:\n%s", err, out)
+	}
+	h.expectStacked()
+	if got := h.head(2); got != rebased {
+		t.Errorf("branch-2 moved from %s, as GitHub left it, to %s", rebased, got)
+	}
+	if merges := h.merges(); len(merges) != 2 || merges[1] != h.head(3) {
+		t.Errorf("merge requests named %v, want the enqueue and one for %s; output:\n%s", merges, h.head(3), out)
 	}
 }
 
