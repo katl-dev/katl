@@ -295,3 +295,57 @@ func vmtestRuntimePaths(root string) []string {
 		filepath.Join(root, "usr", "lib", "systemd", "system", "multi-user.target.wants", "katl-vmtest-debug-shell.service"),
 	}
 }
+
+// A program that writes generations states its release in every spec it
+// writes, so each image build must stamp it and key its cache on the version.
+func TestGenerationWritersAreStamped(t *testing.T) {
+	root := repoRoot(t)
+	mains, err := filepath.Glob(filepath.Join(root, "cmd", "*", "main.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writers []string
+	for _, path := range mains {
+		if bytes.Contains(mustReadFile(t, path), []byte("generation.SetWriterVersion(")) {
+			writers = append(writers, "./cmd/"+filepath.Base(filepath.Dir(path)))
+		}
+	}
+	if len(writers) == 0 {
+		t.Fatal("found no program that states a generation writer version")
+	}
+
+	builds, err := filepath.Glob(filepath.Join(root, "mkosi.profiles", "*", "mkosi.build"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamped := map[string]bool{}
+	for _, path := range builds {
+		lines, _ := logicalLines(string(mustReadFile(t, path)))
+		for _, line := range lines {
+			if !strings.Contains(line, "go build") || !strings.Contains(line, "-X main.version=") {
+				continue
+			}
+			for _, field := range strings.Fields(line) {
+				stamped[strings.Trim(field, `"'`)] = true
+			}
+		}
+	}
+	cacheLines, _ := logicalLines(string(mustReadFile(t, filepath.Join(root, "scripts", "mkosi"))))
+	for _, program := range writers {
+		if !stamped[program] {
+			t.Errorf("no mkosi.build stamps main.version into %s", program)
+		}
+		listed := false
+		for _, line := range cacheLines {
+			if strings.Contains(line, `"`+program+`"`) && strings.Contains(line, "included-binary:") {
+				listed = true
+				if !strings.HasSuffix(strings.TrimSpace(line), `"versioned"`) {
+					t.Errorf("scripts/mkosi does not key the cache of %s on the version: %s", program, strings.TrimSpace(line))
+				}
+			}
+		}
+		if !listed {
+			t.Errorf("scripts/mkosi lists no included binary for %s", program)
+		}
+	}
+}
