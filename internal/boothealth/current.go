@@ -62,8 +62,8 @@ const (
 	// bootHealthRunSkipped means boot health's start job finished without
 	// running it, typically because a required unit failed.
 	bootHealthRunSkipped
-	// bootHealthRunWaiting means boot health passed every check but the
-	// management link, and the link wait still holds the success barrier.
+	// bootHealthRunWaiting means boot health exited and the success barrier is
+	// still queued behind the link wait.
 	bootHealthRunWaiting
 	bootHealthRunFailed
 	bootHealthRunSucceeded
@@ -91,7 +91,11 @@ func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volum
 		return bootHealthRunSucceeded, volumesFailed
 	case health["Job"] != "" || health["ActiveState"] == "activating":
 		return bootHealthRunStalled, volumesFailed
-	case wait["Job"] != "" || wait["ActiveState"] == "activating":
+	// Boot health exited without failing, so a queued success barrier is
+	// held by a unit that has not finished, whichever phase the wait unit is
+	// in when its own properties are read. A boot health that did not run
+	// has no barrier job because its failed dependency cancelled it.
+	case complete["Job"] != "" || wait["Job"] != "" || wait["ActiveState"] == "activating":
 		return bootHealthRunWaiting, volumesFailed
 	default:
 		return bootHealthRunSkipped, volumesFailed
@@ -145,6 +149,14 @@ func (r Reader) Read(ctx context.Context) Status {
 		return health
 	}
 	run, volumesFailed := r.readBootHealthRun(ctx)
+	var failedDependencies []string
+	var dependenciesRead bool
+	failedRequired := func() []string {
+		if !dependenciesRead {
+			failedDependencies, dependenciesRead = r.failedBootHealthDependencies(ctx), true
+		}
+		return failedDependencies
+	}
 	var diagnostics []string
 	if health.State == Failed || health.State == Unknown {
 		diagnostics = append(diagnostics, health.Diagnostic)
@@ -168,7 +180,7 @@ func (r Reader) Read(ctx context.Context) Status {
 	// failure of boot health or of a unit it requires reports as before.
 	waitReported := false
 	if wait, waited, err := generation.ReadLinkWait(r.Root); err == nil && waited && wait.State != generation.LinkWaitConfirmed &&
-		(run == bootHealthRunWaiting || run == bootHealthRunSkipped) && len(r.failedBootHealthDependencies(ctx)) == 0 {
+		(run == bootHealthRunWaiting || run == bootHealthRunSkipped) && len(failedRequired()) == 0 {
 		waitReported = true
 		health.LinkWait, health.Guided = true, true
 		// Without a readable selection the text omits the next boot.
@@ -188,7 +200,7 @@ func (r Reader) Read(ctx context.Context) Status {
 		// The barrier is queued behind the wait unit, which has not recorded
 		// this boot's wait yet. Boot health exited without failing, so it is
 		// unfinished unless a unit it requires failed: then it did not run.
-		if len(r.failedBootHealthDependencies(ctx)) == 0 {
+		if len(failedRequired()) == 0 {
 			health.State, health.Diagnostic = Pending, unfinishedDiagnostic
 		} else {
 			run = bootHealthRunSkipped
@@ -199,7 +211,7 @@ func (r Reader) Read(ctx context.Context) Status {
 		if run == bootHealthRunSkipped {
 			unitDiagnostic = bootHealthUnit + " did not run in this boot"
 		}
-		if failed := r.failedBootHealthDependencies(ctx); len(failed) > 0 {
+		if failed := failedRequired(); len(failed) > 0 {
 			unitDiagnostic += ". Required units failed: " + strings.Join(failed, ", ") + ". Run 'systemctl --failed' on the node"
 		} else {
 			unitDiagnostic += ". Inspect 'journalctl -b -u katl-boot-health' on the node"
