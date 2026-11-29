@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"regexp"
 	"strings"
 
@@ -19,11 +20,32 @@ import (
 // maintenance for a node that would leave the cluster.
 var errNoSurvivingControlPlane = errors.New("no surviving control-plane node can coordinate etcd maintenance")
 
-// addressEdit sets one node's management.address in cluster.yaml, which no
+// addressField is the cluster.yaml address field that an addressEdit sets.
+type addressField uint8
+
+const (
+	editManagementAddress addressField = iota
+	editKubernetesAddress
+)
+
+// addressEdit sets one address field of a node in cluster.yaml, which no
 // command does.
 type addressEdit struct {
 	node    string
+	field   addressField
 	address inventory.HostPort
+}
+
+func (e addressEdit) String() string {
+	if e.field == editKubernetesAddress {
+		// kubernetes.address is a literal IP, so a DNS name stands for the
+		// address the node answers at.
+		if _, ok := e.address.Host.Addr(); !ok {
+			return fmt.Sprintf("set nodes[].kubernetes.address of %s to the IP address %s now uses in cluster.yaml", e.node, e.node)
+		}
+		return fmt.Sprintf("set kubernetes.address of %s to %s in cluster.yaml", e.node, e.address.Host)
+	}
+	return fmt.Sprintf("set management.address of %s to %s in cluster.yaml", e.node, e.address.Host)
 }
 
 // remedyStep is one step of a remedy: a katlctl invocation, or an edit of
@@ -62,7 +84,7 @@ func (r remedy) String() string {
 	for i, step := range r.steps {
 		text.WriteString(fmt.Sprintf("\n  %d. ", i+1))
 		if step.edit != nil {
-			text.WriteString(fmt.Sprintf("set management.address of %s to %s in cluster.yaml", step.edit.node, step.edit.address.Host))
+			text.WriteString(step.edit.String())
 			continue
 		}
 		text.WriteString("katlctl")
@@ -120,7 +142,7 @@ type moveContext struct {
 	configPath string
 	shape      clusterShape
 	// pinned is the nodes[].kubernetes.address of a pinned-kubelet worker.
-	pinned string
+	pinned netip.Addr
 }
 
 const kubeconfigPlaceholder = "./kubeconfig"
@@ -133,18 +155,27 @@ func configArg(path string) string {
 }
 
 // replaceNode wipes one node at the address it answers at now, reinstalls it
-// where cluster.yaml places it, and joins it to the cluster that remains.
-func replaceNode(node, configPath string, answersAt inventory.HostPort) remedy {
+// where cluster.yaml places it, and joins it to the cluster that remains. A
+// kubernetes.address pin on the address the node leaves would still name it
+// after the reinstall, so the remedy moves the pin to the node's new address
+// before the install.
+func replaceNode(node, configPath string, answersAt, movesTo inventory.HostPort, pin netip.Addr) remedy {
 	config := configArg(configPath)
-	return remedy{
+	r := remedy{
 		scope: fmt.Sprintf("replace %s alone; the rest of the cluster keeps running", node),
 		steps: []remedyStep{
 			commandStep("node", "wipe", node, "--config", config, "--endpoint", managementHost(answersAt), "--kubeconfig", kubeconfigPlaceholder, "--plan"),
 			commandStep("node", "wipe", node, "--config", config, "--endpoint", managementHost(answersAt), "--kubeconfig", kubeconfigPlaceholder),
-			commandStep("install", "apply", "--config", config, "--node", node),
-			commandStep("node", "join", node, "--config", config),
 		},
 	}
+	if left, ok := answersAt.Host.Addr(); ok && pin.IsValid() && left == pin {
+		r.steps = append(r.steps, remedyStep{edit: &addressEdit{node: node, field: editKubernetesAddress, address: movesTo}})
+	}
+	r.steps = append(r.steps,
+		commandStep("install", "apply", "--config", config, "--node", node),
+		commandStep("node", "join", node, "--config", config),
+	)
+	return r
 }
 
 // replaceCluster wipes every node, reinstalls them all and bootstraps a new
@@ -206,7 +237,7 @@ func (m move) remedy(ctx moveContext) remedy {
 	case m.from.candidate.role == inventory.RoleControlPlane && len(ctx.shape.controlPlanes) <= 1:
 		r = replaceCluster(ctx.configPath, ctx.shape, m.addressMove())
 	default:
-		r = replaceNode(node, ctx.configPath, answersAt)
+		r = replaceNode(node, ctx.configPath, answersAt, m.to, ctx.pinned)
 	}
 	if m.from.candidate.role == inventory.RoleControlPlane {
 		if note := endpointNote(node, ctx.shape, m.to); note != "" {

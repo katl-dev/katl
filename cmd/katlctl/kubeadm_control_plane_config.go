@@ -582,7 +582,11 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	}
 	if change := opts.addressChange; change != nil {
 		// Kubeadm keeps a pinned kubelet node IP in kubelet flags written at join.
-		if pinned := strings.TrimSpace(loaded.Nodes[change.Node].Manifest.Node.Kubernetes.Address); pinned != "" {
+		pinned, err := inventory.ParseKubernetesAddress(loaded.Nodes[change.Node].Manifest.Node.Kubernetes.Address)
+		if err != nil {
+			return activatedClusterConfig{}, fmt.Errorf("node %s: kubernetes.address %w", change.Node, err)
+		}
+		if pinned.IsValid() {
 			return activatedClusterConfig{}, change.move.refuse(refusePinnedKubelet, moveContext{configPath: opts.configPath, shape: clusterShapeOf(loaded.Inventory), pinned: pinned})
 		}
 	}

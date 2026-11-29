@@ -26,7 +26,9 @@ type moveWorld struct {
 	// answers maps "host:port" to the agent that answers there.
 	answers map[string]*fakeKatlcAgentClient
 	joined  []string
-	kubectl *fakeKubectlRunner
+	// joinedAt maps a joined node to the Kubernetes host the join planned for it.
+	joinedAt map[string]string
+	kubectl  *fakeKubectlRunner
 }
 
 type moveNode struct {
@@ -34,6 +36,8 @@ type moveNode struct {
 	controlPlane bool
 	old, moved   string
 	pinned       bool
+	// pin is a kubernetes.address other than old.
+	pin string
 }
 
 func moveAgent(node moveNode) *fakeKatlcAgentClient {
@@ -69,15 +73,18 @@ func newMoveWorld(t *testing.T, nodes []moveNode, derivedEndpoint bool) *moveWor
 	}
 	// configBundleSource ends with its own cp-1 entry.
 	source = strings.TrimSuffix(source, "    - name: cp-1\n      controlPlane: true\n      management:\n        address: 10.0.0.11\n      install:\n        systemDisk:\n          byID: /dev/disk/by-id/ata-cp-root\n")
-	world := &moveWorld{answers: map[string]*fakeKatlcAgentClient{}, kubectl: &fakeKubectlRunner{}}
+	world := &moveWorld{answers: map[string]*fakeKatlcAgentClient{}, joinedAt: map[string]string{}, kubectl: &fakeKubectlRunner{}}
 	for _, node := range nodes {
 		address := node.old
 		if node.moved != "" {
 			address = node.moved
 		}
-		pin := ""
+		pin := node.pin
 		if node.pinned {
-			pin = "      kubernetes:\n        address: " + node.old + "\n"
+			pin = node.old
+		}
+		if pin != "" {
+			pin = "      kubernetes:\n        address: " + pin + "\n"
 		}
 		source += fmt.Sprintf("    - name: %s\n      controlPlane: %t\n      management:\n        address: %s\n      install:\n        systemDisk:\n          byID: /dev/disk/by-id/ata-%s-root\n%s", node.name, node.controlPlane, address, node.name, pin)
 		agent := moveAgent(node)
@@ -112,6 +119,7 @@ func newMoveWorld(t *testing.T, nodes []moveNode, derivedEndpoint bool) *moveWor
 			if planned.Name != node {
 				continue
 			}
+			world.joinedAt[node] = planned.KubernetesHost().String()
 			agent := world.answers[planned.ManagementEndpoint().String()]
 			if agent == nil {
 				return cluster.Result{}, fmt.Errorf("no route to host %s", planned.ManagementEndpoint())
@@ -136,9 +144,13 @@ func (w *moveWorld) Connect(ctx context.Context, node inventory.PlannedNode) (cl
 
 func (w *moveWorld) agent(host string) *fakeKatlcAgentClient { return w.answers[host+":9443"] }
 
-// setAddress edits the management.address of one node in cluster.yaml.
-func (w *moveWorld) setAddress(t *testing.T, node, address string) {
+// applyEdit performs an edit step of a remedy on cluster.yaml.
+func (w *moveWorld) applyEdit(t *testing.T, edit addressEdit) {
 	t.Helper()
+	parent := "      management:"
+	if edit.field == editKubernetesAddress {
+		parent = "      kubernetes:"
+	}
 	data, err := os.ReadFile(w.configPath)
 	if err != nil {
 		t.Fatal(err)
@@ -148,9 +160,9 @@ func (w *moveWorld) setAddress(t *testing.T, node, address string) {
 	for i, line := range lines {
 		switch {
 		case strings.HasPrefix(line, "    - name: "):
-			in = line == "    - name: "+node
-		case in && strings.HasPrefix(line, "        address: ") && strings.HasPrefix(lines[i-1], "      management:"):
-			lines[i] = "        address: " + address
+			in = line == "    - name: "+edit.node
+		case in && strings.HasPrefix(line, "        address: ") && lines[i-1] == parent:
+			lines[i] = "        address: " + edit.address.Host.String()
 		}
 	}
 	if err := os.WriteFile(w.configPath, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
@@ -226,7 +238,7 @@ func TestMoveRefusalRemediesSucceed(t *testing.T) {
 		for _, step := range r.steps {
 			switch {
 			case step.edit != nil:
-				world.setAddress(t, step.edit.node, step.edit.address.Host.String())
+				world.applyEdit(t, *step.edit)
 			case argAfter(step.argv, "--config") != "" && step.argv[0] == "cluster" && step.argv[1] == "wipe":
 				run0(t, step.argv, world)
 			default:
@@ -290,13 +302,15 @@ func replaceNodeRemedy(t *testing.T, world *moveWorld, r remedy, node moveNode, 
 		t.Fatal("wipe without --endpoint reached the node at its edited address; the world does not model the refusal")
 	}
 
-	for _, argv := range commands {
+	for _, step := range r.steps {
 		switch {
-		case argv[0] == "install":
-			resolves(t, argv)
+		case step.edit != nil:
+			world.applyEdit(t, *step.edit)
+		case step.argv[0] == "install":
+			resolves(t, step.argv)
 			world.reinstall(old, new, node)
 		default:
-			run0(t, argv, world)
+			run0(t, step.argv, world)
 		}
 	}
 	if world.agent(new) == nil {
@@ -304,6 +318,9 @@ func replaceNodeRemedy(t *testing.T, world *moveWorld, r remedy, node moveNode, 
 	}
 	if !slices.Contains(world.joined, node.name) {
 		t.Errorf("joined = %v, want %s", world.joined, node.name)
+	}
+	if node.pinned && world.joinedAt[node.name] != new {
+		t.Errorf("%s joined with Kubernetes address %q, want %s", node.name, world.joinedAt[node.name], new)
 	}
 }
 
@@ -364,7 +381,7 @@ func TestLastControlPlaneWipeRefusal(t *testing.T) {
 			for _, step := range refusal.remedy.steps {
 				switch {
 				case step.edit != nil:
-					world.setAddress(t, step.edit.node, step.edit.address.Host.String())
+					world.applyEdit(t, *step.edit)
 				case step.argv[0] == "cluster" && step.argv[1] == "wipe":
 					run0(t, step.argv, world)
 				default:
@@ -394,5 +411,42 @@ func TestLastControlPlaneWipeRefusalPrintsOnceWithEndpointNote(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "last control plane") {
 		t.Errorf("report repeats the refusal the error carries:\n%s", stdout.String())
+	}
+}
+
+// TestPinnedWorkerRemedyEdit moves kubernetes.address only when it is the
+// address the worker leaves, and only between the wipe and the reinstall.
+func TestPinnedWorkerRemedyEdit(t *testing.T) {
+	cp1 := moveNode{name: "cp-1", controlPlane: true, old: "10.0.0.11"}
+	for name, test := range map[string]struct {
+		worker moveNode
+		want   string
+	}{
+		"pin is the address left":     {moveNode{name: "worker-1", old: "10.0.0.31", moved: "10.0.0.41", pinned: true}, "set kubernetes.address of worker-1 to 10.0.0.41 in cluster.yaml"},
+		"pin is another address":      {moveNode{name: "worker-1", old: "10.0.0.31", moved: "10.0.0.41", pin: "192.0.2.31"}, ""},
+		"pin and DNS name as target":  {moveNode{name: "worker-1", old: "10.0.0.31", moved: "worker-1.home.arpa", pinned: true}, "set nodes[].kubernetes.address of worker-1 to the IP address worker-1 now uses in cluster.yaml"},
+		"another address, DNS target": {moveNode{name: "worker-1", old: "10.0.0.31", moved: "worker-1.home.arpa", pin: "192.0.2.31"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			world := newMoveWorld(t, []moveNode{cp1, test.worker}, false)
+			r := refuseMove(t, world, "worker-1", "10.0.0.31").remedy
+
+			edits := 0
+			for i, step := range r.steps {
+				if step.edit == nil {
+					continue
+				}
+				edits++
+				if i != 2 || r.steps[3].argv[0] != "install" {
+					t.Errorf("edit is step %d; want it between the wipe and install apply:\n%s", i+1, r)
+				}
+			}
+			if test.want == "" && edits != 0 || test.want != "" && (edits != 1 || !strings.Contains(r.String(), test.want)) {
+				t.Errorf("remedy has %d edits, want %q:\n%s", edits, test.want, r)
+			}
+			if got := len(r.commands()); got != 4 {
+				t.Errorf("remedy has %d commands, want wipe plan, wipe, install, join", got)
+			}
+		})
 	}
 }
