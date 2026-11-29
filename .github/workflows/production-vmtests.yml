@@ -102,13 +102,7 @@ jobs:
       # It uses the release build's own extension verification.
       - name: Compose the candidate's release extensions for its runtime
         timeout-minutes: 10
-        run: |
-          prefix=katlos
-          if [[ "$KATL_FLAVOUR" == lts ]]; then prefix=katlos-lts; fi
-          images=(dist/"$prefix"-install-*.squashfs)
-          mkdir -p "$KATL_VMTEST_RELEASE_EXTENSIONS_DIR"
-          go run ./cmd/katl-mkosi-artifacts compose-release-extensions \
-            "${images[@]}" "$KATL_VMTEST_RELEASE_EXTENSIONS_DIR/$KATL_FLAVOUR"
+        run: .github/scripts/hosted-compose-release-extensions
       - name: Qualify production installation, reboot, upgrade, and rollback
         timeout-minutes: 14
         run: |
