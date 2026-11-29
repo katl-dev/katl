@@ -257,7 +257,7 @@ func (r Reader) Read(ctx context.Context) Status {
 	if activationFailed {
 		health.ActivationFailure, health.Guided = activationFailure, true
 		if !activationReported {
-			health.Diagnostic = appendSentence(health.Diagnostic, r.ActivationGuidance())
+			health.Diagnostic = AppendSentence(health.Diagnostic, r.ActivationGuidance())
 		}
 	}
 	health = withRecoveryNetwork(health, r.Root)
@@ -313,13 +313,17 @@ func withRecoveryNetwork(health Status, root string) Status {
 	if health.State == Healthy {
 		health.State = Unhealthy
 	}
-	health.Diagnostic = appendSentence(health.Diagnostic, description)
+	health.Diagnostic = AppendSentence(health.Diagnostic, description)
 	return health
 }
 
-func appendSentence(diagnostic, sentence string) string {
+// AppendSentence joins two parts of a diagnostic, either of which may be empty.
+func AppendSentence(diagnostic, sentence string) string {
 	if diagnostic == "" {
 		return sentence
+	}
+	if sentence == "" {
+		return diagnostic
 	}
 	return diagnostic + ". " + sentence
 }
@@ -334,8 +338,5 @@ func withLinkRecovery(diagnostic, root string) string {
 	} else {
 		summary = linkrecovery.Summary(records)
 	}
-	if summary == "" {
-		return diagnostic
-	}
-	return appendSentence(diagnostic, summary)
+	return AppendSentence(diagnostic, summary)
 }
