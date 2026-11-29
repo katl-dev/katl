@@ -25,8 +25,8 @@ const bundleArtifactType = "application/vnd.dev.sigstore.bundle.v0.3+json"
 // Allow for the action's 16 MiB predicate and the bundle's base64 envelope.
 const maxAttestationBytes = 32 << 20
 
-// A manifest that exceeds either cap yields an incomplete listing. The byte
-// cap bounds the bundle bytes held before classification.
+// A subject manifest whose attestations exceed either cap yields an incomplete
+// listing. The byte cap bounds the bundle bytes held before classification.
 const (
 	maxReferrers     = 64
 	maxEvidenceBytes = 64 << 20
@@ -124,10 +124,14 @@ func collectBundle(ctx context.Context, repository *remote.Repository, subject d
 	// Until the manifest supplies a blob digest, retain the referrer digest
 	// so an unavailable manifest is represented as indeterminate evidence.
 	attestation = Attestation{Digest: referrer.Digest.String(), MediaType: bundleArtifactType}
-	if referrer.MediaType != ocispec.MediaTypeImageManifest || referrer.Size > maxAttestationBytes {
+	if referrer.MediaType != ocispec.MediaTypeImageManifest {
 		return attestation, false
 	}
-	data, err := payloadbundle.ReadContent(ctx, repository, referrer)
+	if referrer.Size > payloadbundle.MaxManifestBytes {
+		attestation.Unfetched = fmt.Sprintf("referrer manifest cap of %d bytes exceeded (declared %d bytes)", payloadbundle.MaxManifestBytes, referrer.Size)
+		return attestation, false
+	}
+	data, err := payloadbundle.ReadMetadata(ctx, repository, referrer)
 	if err != nil {
 		return attestation, false
 	}

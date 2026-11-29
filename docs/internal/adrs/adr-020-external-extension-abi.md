@@ -985,6 +985,24 @@ an explicit bundle reference, it:
 
 4. writes an admission record.
 
+Collection is bounded, because the registry and anyone who can push to the
+selected repository control what is listed. `katlctl` caps the referrers it
+lists for a manifest, the bundle bytes it holds and the size of each referrer
+manifest and bundle. A referrer manifest or bundle over its own cap is not
+fetched, so that attestation is indeterminate. For an oversized referrer
+manifest the record's reason names the cap.
+
+Exceeding the referrer cap or the bundle byte total leaves the listing
+incomplete: the attestations collected before the cap are classified and the
+same table applies. The verdict is `verified` if one of them is valid,
+otherwise `invalid` if one of them failed, otherwise `unavailable`, and never
+`unsigned`. A failed attestation in a truncated listing therefore yields
+`invalid` even when a valid one lies beyond the cap, where the complete
+listing would have yielded `verified`. This is intended: the collected failure
+is proven, and the attestations that were not collected cannot be relied on to
+outweigh it. The registry chooses the listing order, so it decides which
+attestations fall inside the cap.
+
 A bundle whose only attestation carries Katl's predicate type under an
 unrelated signer, under a Sigstore root other than the public-good instance,
 or for a source with no allowed source is therefore `unsigned`. A valid

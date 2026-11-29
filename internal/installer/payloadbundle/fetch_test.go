@@ -28,7 +28,7 @@ func TestFetchRejectsBundleLimitsBeforeRequestingLayers(t *testing.T) {
 		{
 			name: "manifest size",
 			oversize: func(manifest *ocispec.Manifest) {
-				manifest.Annotations = map[string]string{"padding": strings.Repeat("a", maxManifestBytes)}
+				manifest.Annotations = map[string]string{"padding": strings.Repeat("a", MaxManifestBytes)}
 			},
 			limit:        "manifest size in bytes",
 			declared:     func(manifestSize int) string { return fmt.Sprint(manifestSize) },
