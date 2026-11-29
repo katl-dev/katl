@@ -134,3 +134,27 @@ func TestFetchRetriesTransientFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestDigestHashesWithinLimitAndRetries(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, "abc")
+	}))
+	defer server.Close()
+
+	got, err := sourcefetch.Digest(t.Context(), server.Client(), server.URL, 3)
+	if err != nil || got != abcSHA256 {
+		t.Fatalf("Digest = %q, %v; want %s", got, err, abcSHA256)
+	}
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("made %d requests, want a retry after the transient failure", got)
+	}
+
+	if _, err := sourcefetch.Digest(t.Context(), server.Client(), server.URL, 2); err == nil || !strings.Contains(err.Error(), "exceeds 2 bytes") {
+		t.Fatalf("oversized Digest error = %v, want the size limit", err)
+	}
+}

@@ -1,0 +1,221 @@
+// Package extensionbuild builds an external system extension, an OCI layout
+// of a katl.system-extension.v3 bundle, from a recipe and its rootfs
+// directory. It runs unprivileged and executes no payload code: sources are
+// fetched, unpacked and copied, never run.
+package extensionbuild
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	// RecipeFile names the recipe in an extension's directory.
+	RecipeFile = "recipe.yaml"
+	// RootfsDirectory holds an extension's own files: usr and opt to the
+	// sysext, etc to the confext.
+	RootfsDirectory = "rootfs"
+
+	// APIVersion and Kind identify a recipe.
+	APIVersion = "extensions.katl.dev/v1alpha1"
+	Kind       = "Extension"
+	// ABI is the extension ABI a recipe targets.
+	ABI = "katl-extension-1"
+	// RuntimeInterface is the runtime interface an extension's sysext
+	// declares as its SYSEXT_LEVEL.
+	RuntimeInterface = "katl-runtime-1"
+)
+
+// Recipe is the content and the versions of one extension. Each entry of
+// Versions is a supported line, published under its own tag.
+type Recipe struct {
+	APIVersion string    `yaml:"apiVersion"`
+	Kind       string    `yaml:"kind"`
+	Name       string    `yaml:"name"`
+	ABI        string    `yaml:"abi"`
+	Install    []Install `yaml:"install,omitempty"`
+	Versions   []Entry   `yaml:"versions"`
+}
+
+// Install places a file from a source into the extension. A From with a Path
+// names a member of an archive source; without one, the source is the file.
+type Install struct {
+	From string `yaml:"from"`
+	Path string `yaml:"path,omitempty"`
+	To   string `yaml:"to"`
+}
+
+// Entry is one version of an extension. Its source digests are the authority
+// the build verifies against.
+type Entry struct {
+	Version  string            `yaml:"version"`
+	Revision int               `yaml:"revision"`
+	Sources  map[string]Source `yaml:"sources"`
+}
+
+type Source struct {
+	URL    string `yaml:"url"`
+	SHA256 string `yaml:"sha256"`
+}
+
+var (
+	versionPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	sourceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+	digestPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	substitution      = regexp.MustCompile(`\$\{[^}]*\}`)
+)
+
+// ParseRecipe decodes and validates a recipe. Digests are not required to be
+// well formed here, because pin writes them, and Entry.Pinned reports a
+// digest that is missing.
+func ParseRecipe(data []byte) (Recipe, error) {
+	var recipe Recipe
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	if err := decoder.Decode(&recipe); err != nil {
+		return Recipe{}, fmt.Errorf("decode %s: %w", RecipeFile, err)
+	}
+	if err := decoder.Decode(&yaml.Node{}); !errors.Is(err, io.EOF) {
+		return Recipe{}, fmt.Errorf("decode %s: want exactly one YAML document", RecipeFile)
+	}
+	if err := recipe.validate(); err != nil {
+		return Recipe{}, fmt.Errorf("%s: %w", RecipeFile, err)
+	}
+	return recipe, nil
+}
+
+func (r Recipe) validate() error {
+	if r.APIVersion != APIVersion || r.Kind != Kind {
+		return fmt.Errorf("apiVersion and kind must be %s and %s", APIVersion, Kind)
+	}
+	if err := systemextensionbundle.ValidateID(r.Name); err != nil {
+		return err
+	}
+	if r.ABI != ABI {
+		return fmt.Errorf("abi must be %s, got %q", ABI, r.ABI)
+	}
+	if len(r.Versions) == 0 {
+		return errors.New("versions must list at least one entry")
+	}
+
+	seen := make(map[string]bool, len(r.Versions))
+	for _, entry := range r.Versions {
+		if !versionPattern.MatchString(entry.Version) {
+			return fmt.Errorf("version %q must be a tag-safe string of letters, digits, dots, underscores and hyphens", entry.Version)
+		}
+		if seen[entry.Version] {
+			return fmt.Errorf("version %q is listed twice", entry.Version)
+		}
+		seen[entry.Version] = true
+		if entry.Revision < 1 {
+			return fmt.Errorf("version %s: revision must be at least 1", entry.Version)
+		}
+		if err := entry.validateSources(); err != nil {
+			return fmt.Errorf("version %s: %w", entry.Version, err)
+		}
+	}
+
+	for _, install := range r.Install {
+		if install.From == "" || install.To == "" {
+			return errors.New("every install entry needs from and to")
+		}
+		for _, entry := range r.Versions {
+			if _, ok := entry.Sources[install.From]; !ok {
+				return fmt.Errorf("install from %q: version %s has no such source", install.From, entry.Version)
+			}
+		}
+		if err := checkSubstitutions(install.Path); err != nil {
+			return fmt.Errorf("install from %q: path: %w", install.From, err)
+		}
+	}
+	return nil
+}
+
+func (e Entry) validateSources() error {
+	for name, source := range e.Sources {
+		if !sourceNamePattern.MatchString(name) {
+			return fmt.Errorf("source name %q must match %s", name, sourceNamePattern)
+		}
+		if !strings.HasPrefix(source.URL, "https://") && !strings.HasPrefix(source.URL, "http://") {
+			return fmt.Errorf("source %s: url must be an http or https URL", name)
+		}
+		if err := checkSubstitutions(source.URL); err != nil {
+			return fmt.Errorf("source %s: url: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// checkSubstitutions rejects any ${...} other than the two a recipe may use.
+func checkSubstitutions(value string) error {
+	for _, match := range substitution.FindAllString(value, -1) {
+		if match != "${version}" && match != "${arch}" {
+			return fmt.Errorf("%s is not a substitution; only ${version} and ${arch} are", match)
+		}
+	}
+	return nil
+}
+
+// Entry returns the entry for version. An empty version selects the only
+// entry; with several, it is an error that lists them.
+func (r Recipe) Entry(version string) (Entry, error) {
+	if version == "" {
+		if len(r.Versions) == 1 {
+			return r.Versions[0], nil
+		}
+		return Entry{}, fmt.Errorf("%s lists versions %s; name one", RecipeFile, strings.Join(r.versionNames(), ", "))
+	}
+	for _, entry := range r.Versions {
+		if entry.Version == version {
+			return entry, nil
+		}
+	}
+	return Entry{}, fmt.Errorf("%s has no version %q; it lists %s", RecipeFile, version, strings.Join(r.versionNames(), ", "))
+}
+
+func (r Recipe) versionNames() []string {
+	names := make([]string, len(r.Versions))
+	for i, entry := range r.Versions {
+		names[i] = entry.Version
+	}
+	return names
+}
+
+// Tag is the OCI tag an entry publishes under.
+func (e Entry) Tag() string {
+	return fmt.Sprintf("%s-katl.%d", e.Version, e.Revision)
+}
+
+// SourceNames lists the entry's sources in a fixed order.
+func (e Entry) SourceNames() []string {
+	names := make([]string, 0, len(e.Sources))
+	for name := range e.Sources {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Expand substitutes ${version} and ${arch} in a URL or archive path.
+func (e Entry) Expand(value, architecture string) string {
+	return strings.NewReplacer("${version}", e.Version, "${arch}", architecture).Replace(value)
+}
+
+// Pinned reports the first source whose digest is not a SHA-256 in lowercase
+// hex, and so must be pinned before the entry can be built.
+func (e Entry) Pinned() error {
+	for _, name := range e.SourceNames() {
+		if !digestPattern.MatchString(e.Sources[name].SHA256) {
+			return fmt.Errorf("source %s has no pinned sha256", name)
+		}
+	}
+	return nil
+}

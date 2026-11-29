@@ -1,0 +1,105 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/katl/internal/workstationtest"
+)
+
+// The author journey through the public commands: scaffold, edit, pin, build.
+func TestSystemExtensionAuthorJourney(t *testing.T) {
+	workstationtest.Tool(t, "mkfs.erofs")
+	t.Setenv("KATLCTL_CONFIG", filepath.Join(t.TempDir(), "katlctl.yaml"))
+	workspace := t.TempDir()
+	t.Chdir(workspace)
+
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	tw := tar.NewWriter(zw)
+	body := "#!/bin/sh\necho demo\n"
+	if err := tw.WriteHeader(&tar.Header{Name: "demo-1.0.0-linux-x86_64/demo", Mode: 0o755, Size: int64(len(body)), Typeflag: tar.TypeReg}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/demo-1.0.0-linux-x86_64.tar.gz" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write(compressed.Bytes())
+	}))
+	defer server.Close()
+	digest := sha256.Sum256(compressed.Bytes())
+
+	var out bytes.Buffer
+	runCommand := func(args ...string) (string, error) {
+		out.Reset()
+		err := run(t.Context(), args, &out, &out)
+		return out.String(), err
+	}
+
+	if output, err := runCommand("system-extension", "new", "demo"); err != nil || !strings.Contains(output, "created extensions/demo/recipe.yaml") {
+		t.Fatalf("new = %q, %v", output, err)
+	}
+	// Building the scaffold says which step is missing.
+	if _, err := runCommand("system-extension", "build", "extensions/demo"); err == nil || !strings.Contains(err.Error(), "katlctl system-extension pin extensions/demo 1.0.0") {
+		t.Fatalf("build before pin = %v, want the pin command to run", err)
+	}
+
+	recipePath := filepath.Join("extensions", "demo", "recipe.yaml")
+	recipe, err := os.ReadFile(recipePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := strings.Replace(string(recipe), "https://github.com/OWNER/REPOSITORY/releases/download/v${version}/demo-${version}-linux-${arch}.tar.gz",
+		server.URL+"/demo-${version}-linux-${arch}.tar.gz", 1)
+	if err := os.WriteFile(recipePath, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	output, err := runCommand("system-extension", "pin", "extensions/demo", "1.0.0")
+	if err != nil || !strings.Contains(output, "sha256:"+hex.EncodeToString(digest[:])) {
+		t.Fatalf("pin = %q, %v", output, err)
+	}
+	pinned, err := os.ReadFile(recipePath)
+	if err != nil || string(pinned) != strings.Replace(edited, `sha256: ""`, `sha256: "`+hex.EncodeToString(digest[:])+`"`, 1) {
+		t.Fatalf("recipe after pin = %q, %v", pinned, err)
+	}
+
+	output, err = runCommand("system-extension", "build", "extensions/demo")
+	if err != nil {
+		t.Fatalf("build = %q, %v", output, err)
+	}
+	for _, want := range []string{
+		"built demo 1.0.0-katl.1",
+		"version       1.0.0 (revision 1)",
+		"architecture  x86_64",
+		"layout        _build/extensions/demo/1.0.0-katl.1 (OCI layout)",
+		"not run; the extension has not been checked against a target",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("build output lacks %q:\n%s", want, output)
+		}
+	}
+	if _, err := os.Stat(filepath.Join("_build", "extensions", "demo", "1.0.0-katl.1", "index.json")); err != nil {
+		t.Errorf("no OCI layout at the reported path: %v", err)
+	}
+}

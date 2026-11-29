@@ -15,7 +15,7 @@ installed release.
 | `katlctl operations` | Inspect current and recent durable node operations. |
 | `katlctl context` | Save, select, inspect, and delete workstation records of installed nodes. |
 | `katlctl management` | Create, export, inspect, and recover durable cluster management secrets. |
-| `katlctl system-extension` | Inspect, validate, publish, and query operator-owned system extensions. |
+| `katlctl system-extension` | Build, inspect, validate, publish, and query system extensions. |
 
 ## Input conventions
 
@@ -136,6 +136,40 @@ Bootstrap and apply default to a 30-minute overall deadline; wipe is capped at
 Ctrl+C stops the workstation wait. Accepted node operations remain durable:
 inspect `operations status --watch` and resume the original command where
 supported instead of assuming nothing happened or immediately wiping the node.
+
+## Build a system extension
+
+An extension author builds a bundle from a recipe, without root and without
+running any of the extension's code:
+
+```sh
+katlctl system-extension new node-exporter
+$EDITOR extensions/node-exporter/recipe.yaml
+katlctl system-extension pin extensions/node-exporter 1.0.0
+katlctl system-extension build extensions/node-exporter
+```
+
+`new` writes `extensions/NAME/recipe.yaml` and a unit skeleton under
+`rootfs/`. The recipe's `versions:` list has one entry for each supported
+version, each with a `revision` and its `sources`, a `url` and a `sha256`.
+`${version}` and `${arch}` are the only substitutions in a URL. Put a
+`# renovate:` annotation on the line above an entry to let Renovate update it.
+`install` entries copy a source file, or a member of a tar or gzip-compressed
+tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
+join the sysext. The files under `rootfs/etc` become a confext.
+
+`pin EXTENSION_DIRECTORY VERSION` downloads the sources of that entry and
+writes their digests into the recipe in place, leaving every other byte, and
+every other entry, as written. `--reset-revision` also sets the entry's
+revision to 1, for a new upstream version. It never prompts, so a workflow can
+run it.
+
+`build EXTENSION_DIRECTORY [VERSION]` fetches the pinned sources, builds the
+images with `mkfs.erofs`, and writes an OCI layout to
+`_build/extensions/NAME/VERSION-katl.REVISION`. It states the version entry,
+the architecture and the layout's path, and that the extension has not been
+checked against a target. A release refuses these bundles until one advertises
+the extension ABI `katl-extension-1`.
 
 ## Cluster management secrets
 

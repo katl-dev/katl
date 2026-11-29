@@ -15,14 +15,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/extensionbuild"
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
-
-// producerArgs are the mkfs.erofs options of the extension image profile:
-// 4096-byte blocks on every build host, a fixed timestamp applied to every
-// inode, a cleared UUID and root ownership, and nothing that enables
-// compression, chunks, extra devices, fragments or 48-bit layout.
-var producerArgs = []string{"--quiet", "-b4096", "-T0", "--all-time", "-Uclear", "--all-root"}
 
 // fixtureEnv names a directory of prebuilt fixtures, NAME.raw, for hosts
 // without mkfs.erofs. exportEnv names a directory to write them to.
@@ -120,7 +115,7 @@ type fixtureSpec struct {
 }
 
 // fixtures are the producer fixtures: two valid images and one image per
-// feature the profile excludes, built with producerArgs plus the listed
+// feature the profile excludes, built with the builder's image profile plus the listed
 // options.
 var fixtures = map[string]fixtureSpec{
 	"e0demo":         {tree: sysextTree},
@@ -173,16 +168,12 @@ func build(t testing.TB, mkfs string, spec fixtureSpec) []byte {
 	work := t.TempDir()
 
 	image := filepath.Join(work, "image.raw")
-	args := append(append([]string{}, producerArgs...), spec.args...)
+	args := slices.Clone(spec.args)
 	if spec.blobdev {
 		args = append(args, "--blobdev="+filepath.Join(work, "blob"))
 	}
-	args = append(args, "--tar=f", image)
-	cmd := exec.CommandContext(t.Context(), mkfs, args...)
-	cmd.Stdin = fixtureTar(t, spec.tree)
-	cmd.Env = append(cmd.Environ(), "SOURCE_DATE_EPOCH=0")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("mkfs.erofs %s: %v\n%s", strings.Join(args, " "), err, output)
+	if err := extensionbuild.MakeImage(t.Context(), mkfs, image, fixtureTar(t, spec.tree), args...); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(image)
 	if err != nil {

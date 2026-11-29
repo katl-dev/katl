@@ -28,11 +28,14 @@ type systemExtensionStatusReport struct {
 }
 
 func newSystemExtensionCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Command {
-	cmd := &cobra.Command{Use: "system-extension", Short: "Inspect user-owned system extensions"}
+	cmd := &cobra.Command{Use: "system-extension", Short: "Build, inspect and publish system extensions"}
 	cmd.AddCommand(newSystemExtensionStatusCommand(ctx, stdout, stderr))
 	cmd.AddCommand(newSystemExtensionInspectCommand(ctx, stdout, false))
 	cmd.AddCommand(newSystemExtensionInspectCommand(ctx, stdout, true))
 	cmd.AddCommand(newSystemExtensionPublishCommand(ctx, stdout))
+	cmd.AddCommand(newSystemExtensionNewCommand(stdout))
+	cmd.AddCommand(newSystemExtensionPinCommand(ctx, stdout))
+	cmd.AddCommand(newSystemExtensionBuildCommand(ctx, stdout))
 	return cmd
 }
 
