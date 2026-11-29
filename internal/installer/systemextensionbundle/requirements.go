@@ -9,20 +9,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 )
-
-type Requirement struct {
-	Kind       string          `json:"kind"`
-	Name       string          `json:"name,omitempty"`
-	Comparison string          `json:"comparison"`
-	Operand    json.RawMessage `json:"operand"`
-}
-
-type Claim struct {
-	Kind string `json:"kind"`
-	Name string `json:"name"`
-}
 
 type Facts struct {
 	ABIVersions []string
@@ -44,7 +33,7 @@ var (
 	directoryName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
-func validateRequirements(requirements []Requirement) error {
+func validateRequirements(requirements []extensionfacts.Requirement) error {
 	if len(requirements) < 1 || len(requirements) > 64 {
 		return fmt.Errorf("requires must contain 1 to 64 entries")
 	}
@@ -52,9 +41,9 @@ func validateRequirements(requirements []Requirement) error {
 	pathClasses := make(map[string]bool)
 	interfaces := make(map[string]bool)
 	for _, requirement := range requirements {
-		subject, err := requirement.validate()
+		subject, err := validateRequirement(requirement)
 		if err != nil {
-			return fmt.Errorf("requirement %s: %w", requirement.label(), err)
+			return fmt.Errorf("requirement %s: %w", requirementLabel(requirement), err)
 		}
 		switch requirement.Kind {
 		case "abi":
@@ -77,7 +66,7 @@ func validateRequirements(requirements []Requirement) error {
 	return nil
 }
 
-func (r Requirement) validate() (string, error) {
+func validateRequirement(r extensionfacts.Requirement) (string, error) {
 	if r.Kind != "interface" && r.Name != "" {
 		return "", fmt.Errorf("name is only allowed for interface requirements")
 	}
@@ -157,13 +146,13 @@ func (r Requirement) validate() (string, error) {
 	return "", fmt.Errorf("no evaluator for %q", r.Kind)
 }
 
-func validateClaims(claims []Claim) error {
+func validateClaims(claims []extensionfacts.Claim) error {
 	if len(claims) > 256 {
 		return fmt.Errorf("claims must contain at most 256 entries")
 	}
-	seen := make(map[Claim]bool, len(claims))
+	seen := make(map[extensionfacts.Claim]bool, len(claims))
 	for _, claim := range claims {
-		if err := claim.validate(); err != nil {
+		if err := validateClaim(claim); err != nil {
 			return err
 		}
 		if seen[claim] {
@@ -174,7 +163,7 @@ func validateClaims(claims []Claim) error {
 	return nil
 }
 
-func (claim Claim) validate() error {
+func validateClaim(claim extensionfacts.Claim) error {
 	var pattern *regexp.Regexp
 	switch claim.Kind {
 	case "containerd.runtime":
@@ -191,7 +180,7 @@ func (claim Claim) validate() error {
 }
 
 // Evaluate checks decoded requirements against the facts the target supplies.
-func Evaluate(requires []Requirement, facts Facts) error {
+func Evaluate(requires []extensionfacts.Requirement, facts Facts) error {
 	var failures []error
 	for _, requirement := range requires {
 		var values []string
@@ -203,9 +192,9 @@ func Evaluate(requires []Requirement, facts Facts) error {
 		case "interface":
 			values = facts.Interfaces[requirement.Name]
 		}
-		if !requirement.satisfiedBy(values) {
+		if !satisfiedBy(requirement, values) {
 			message := fmt.Sprintf("requirement %s %s %s is unsatisfied (target advertises %q)",
-				requirement.label(), requirement.Comparison, requirement.Operand, values)
+				requirementLabel(requirement), requirement.Comparison, requirement.Operand, values)
 			if requirement.Kind == "abi" {
 				message += ". Select a bundle supported by this release or use a target that advertises the required ABI"
 			}
@@ -215,14 +204,14 @@ func Evaluate(requires []Requirement, facts Facts) error {
 	return errors.Join(failures...)
 }
 
-func (r Requirement) label() string {
+func requirementLabel(r extensionfacts.Requirement) string {
 	if r.Name != "" {
 		return fmt.Sprintf("%s %q", r.Kind, r.Name)
 	}
 	return r.Kind
 }
 
-func (r Requirement) satisfiedBy(values []string) bool {
+func satisfiedBy(r extensionfacts.Requirement, values []string) bool {
 	switch r.Comparison {
 	case "equals", "provided":
 		var operand string

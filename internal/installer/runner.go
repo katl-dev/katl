@@ -1103,7 +1103,7 @@ func (writeInstallRecordStep) Run(ctx context.Context, install *Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := generation.Initialize(install.TargetRoot, generation.SpecFromRecord(result.Record), install.SystemExtensionAdmissions...); err != nil {
+	if err := generation.Initialize(install.TargetRoot, generation.SpecFromRecord(result.Record), generation.AdmissionRecords(install.SystemExtensionAdmissions)); err != nil {
 		return err
 	}
 	return recordStep(ctx, install, WriteInstallRecord)

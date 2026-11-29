@@ -11,25 +11,26 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 type v3Manifest struct {
-	APIVersion                 string            `json:"apiVersion"`
-	Kind                       string            `json:"kind"`
-	Name                       string            `json:"name"`
-	ArtifactKind               string            `json:"artifactKind"`
-	ArtifactVersion            string            `json:"artifactVersion"`
-	PayloadVersion             string            `json:"payloadVersion"`
-	Architecture               string            `json:"architecture"`
-	Payloads                   []Descriptor      `json:"payloads"`
-	SupportedRuntimeInterfaces []string          `json:"supportedRuntimeInterfaces"`
-	CreatedAt                  string            `json:"createdAt"`
-	Requires                   []Requirement     `json:"requires"`
-	Claims                     []Claim           `json:"claims,omitempty"`
-	Annotations                map[string]string `json:"annotations,omitempty"`
+	APIVersion                 string                       `json:"apiVersion"`
+	Kind                       string                       `json:"kind"`
+	Name                       string                       `json:"name"`
+	ArtifactKind               string                       `json:"artifactKind"`
+	ArtifactVersion            string                       `json:"artifactVersion"`
+	PayloadVersion             string                       `json:"payloadVersion"`
+	Architecture               string                       `json:"architecture"`
+	Payloads                   []Descriptor                 `json:"payloads"`
+	SupportedRuntimeInterfaces []string                     `json:"supportedRuntimeInterfaces"`
+	CreatedAt                  string                       `json:"createdAt"`
+	Requires                   []extensionfacts.Requirement `json:"requires"`
+	Claims                     []extensionfacts.Claim       `json:"claims,omitempty"`
+	Annotations                map[string]string            `json:"annotations,omitempty"`
 }
 
 func decodeBundle(config []byte, oci ocispec.Manifest, request ResolveRequest) (Bundle, error) {

@@ -24,6 +24,7 @@ var acceptedRecords = []persistedrecord.Handler{
 	{RecordType: "katl.generation.spec", RecordVersion: 1},
 	{RecordType: "katl.generation.status", RecordVersion: 1},
 	{RecordType: "katl.generation.config-apply-status", RecordVersion: 1},
+	{RecordType: "katl.generation.extensions", RecordVersion: 1},
 	{RecordType: "katl.boot.selection", RecordVersion: 1},
 	{RecordType: "katl.boot.move-intent", RecordVersion: 1},
 	{RecordType: "katl.install.status", RecordVersion: 1},
@@ -39,6 +40,7 @@ var acceptedFixtureFiles = []string{
 	"katl.cluster.intent.json",
 	"katl.config-request.decision.json",
 	"katl.generation.config-apply-status.json",
+	"katl.generation.extensions.json",
 	"katl.generation.spec.json",
 	"katl.generation.status.json",
 	"katl.install.status.json",
@@ -157,6 +159,28 @@ func TestAcceptedRecordFixturesDecodeValidateAndReplay(t *testing.T) {
 	}
 
 	assertOperationFixturesReplay(t, root)
+}
+
+func TestAcceptedExtensionRecordsFixtureReplays(t *testing.T) {
+	root := t.TempDir()
+	genDir := filepath.Join(root, "var/lib/katl/generations/gen-0")
+	writeFixture(t, filepath.Join(genDir, "extensions.json"), "v1", "katl.generation.extensions.json")
+
+	writeWrittenSpecFixture(t, genDir)
+
+	records, err := generation.ReadExtensionRecords(root, "gen-0")
+	if err != nil {
+		t.Fatalf("ReadExtensionRecords() error = %v", err)
+	}
+	binding := generation.ExtensionBinding{
+		OCIManifestDigest:    "sha256:" + strings.Repeat("1", 64),
+		BundleManifestDigest: "sha256:" + strings.Repeat("2", 64),
+		Payloads:             []generation.ExtensionPayload{{FileName: "demo.raw", Role: "systemd-sysext", SHA256: strings.Repeat("3", 64)}},
+	}
+	entry, ok := records.Lookup(binding)
+	if !ok || entry.Repository != "registry.example/katl/extensions/demo" || len(entry.Record.Images) != 1 || len(entry.Record.ELFObjects) != 1 || len(entry.Record.HookedFiles) != 1 {
+		t.Fatalf("Lookup() = %+v, %v; want the fixture record", entry, ok)
+	}
 }
 
 func TestInvalidPersistedRecordFixturesAreRejected(t *testing.T) {
@@ -368,4 +392,44 @@ func validateFixtureNames() error {
 		}
 	}
 	return nil
+}
+
+// A spec states its writer exactly when the generation has an attachment.
+func writeWrittenSpecFixture(t *testing.T, genDir string) {
+	t.Helper()
+
+	var spec map[string]any
+	if err := json.Unmarshal(readFixture(t, "v1", "katl.generation.spec.json"), &spec); err != nil {
+		t.Fatalf("decode spec fixture: %v", err)
+	}
+	spec["writtenBy"] = map[string]any{"katlVersion": "2026.11.9"}
+	data, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatalf("encode spec: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(genDir, "spec.json"), data, 0o600); err != nil {
+		t.Fatalf("WriteFile(spec) error = %v", err)
+	}
+}
+
+func TestAcceptedExtensionAdmissionsFixtureReplays(t *testing.T) {
+	root := t.TempDir()
+	genDir := filepath.Join(root, "var/lib/katl/generations/gen-0")
+	writeFixture(t, filepath.Join(genDir, "extensions.json"), "v1", "variants", "katl.generation.extensions.admissions.json")
+	writeWrittenSpecFixture(t, genDir)
+
+	records, err := generation.ReadExtensionRecords(root, "gen-0")
+	if err != nil {
+		t.Fatalf("ReadExtensionRecords() error = %v", err)
+	}
+	if len(records.Extensions) != 1 || len(records.Admissions) != 2 {
+		t.Fatalf("records = %d extensions, %d admissions; want 1 and 2", len(records.Extensions), len(records.Admissions))
+	}
+	workstation, inherited := records.Admissions[0], records.Admissions[1]
+	if workstation.Repository != "ghcr.io/example/extensions/tailscale" || workstation.Verdict != "verified" || workstation.Writer.Role != "workstation" || len(workstation.Identities) != 1 || len(workstation.Evidence) != 1 {
+		t.Fatalf("workstation admission = %+v", workstation)
+	}
+	if inherited.Repository != "registry.example/katl/extensions/demo" || inherited.Verdict != "inherited" || inherited.Writer.Role != "node" || len(inherited.Identities) != 0 || len(inherited.Evidence) != 0 {
+		t.Fatalf("inherited admission = %+v", inherited)
+	}
 }

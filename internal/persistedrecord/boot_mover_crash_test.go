@@ -80,7 +80,7 @@ func writeMoverGeneration(t *testing.T, root, id, previous, commitState, bootSta
 	if err != nil {
 		t.Fatalf("NewGenerationStatus(%s) error = %v", id, err)
 	}
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatalf("WriteGeneration(%s) error = %v", id, err)
 	}
 	entry, err := generation.RenderEntry(generation.LoaderRequest{

@@ -83,7 +83,7 @@ func stampRelease(t *testing.T, root, id, version string) {
 	for _, name := range []string{"spec.json", "status.json"} {
 		removeFile(t, filepath.Join(dir, name))
 	}
-	if err := WriteGeneration(root, spec, status); err != nil {
+	if err := WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -444,7 +444,7 @@ func TestLegacyFormEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(w.root, spec, status); err != nil {
+	if err := WriteGeneration(w.root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeBootFixture(t, rootedPathUnchecked(w.root, "/efi/"+spec.Boot.LoaderEntryPath), loaderEntryFixture(t, spec))
@@ -569,7 +569,7 @@ func TestPruneEndsLegacyForm(t *testing.T) {
 			t.Fatal(err)
 		}
 		status.UnavailableReason = "slot replaced"
-		if err := WriteGeneration(w.root, spec, status); err != nil {
+		if err := WriteGeneration(w.root, spec, status, nil); err != nil {
 			t.Fatal(err)
 		}
 		writeBootFixture(t, rootedPathUnchecked(w.root, "/efi/"+spec.Boot.LoaderEntryPath), loaderEntryFixture(t, spec))

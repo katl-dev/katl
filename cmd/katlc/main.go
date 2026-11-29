@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/deadline"
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/katlc/agent"
 )
 
@@ -19,6 +20,7 @@ var (
 )
 
 func main() {
+	generation.SetWriterVersion(version)
 	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		code := 1
 		if exit, ok := err.(commandExitError); ok {

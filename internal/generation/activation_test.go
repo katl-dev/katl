@@ -110,7 +110,7 @@ func TestApplyActivationUsesKnownGoodGenerationWithPrunedLineage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(root, spec, status); err != nil {
+	if err := WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	selected, err := ReadRecord(filepath.Join(root, "var/lib/katl/generations/rollback/metadata.json"))
@@ -242,7 +242,7 @@ func writeActivationGeneration(t *testing.T, root string, record Record) {
 	if err != nil {
 		t.Fatalf("CanonicalSpecDigest() error = %v", err)
 	}
-	if err := WriteGeneration(root, spec, StatusFromRecord(record, digest)); err != nil {
+	if err := WriteGeneration(root, spec, StatusFromRecord(record, digest), nil); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
 }
@@ -284,7 +284,7 @@ func TestUpgradeActivationUsesGenerationHealth(t *testing.T) {
 				status.BootState = BootStateGood
 				status.HealthState = HealthStateHealthy
 			}
-			if err := WriteGeneration(root, spec, status); err != nil {
+			if err := WriteGeneration(root, spec, status, nil); err != nil {
 				t.Fatal(err)
 			}
 			mustWrite(t, filepath.Join(root, "run/extensions/existing.raw"), "existing", 0o644)

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
@@ -197,7 +198,7 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 		Architecture:               Architecture,
 		SupportedRuntimeInterfaces: []string{RuntimeInterface},
 		CreatedAt:                  time.Unix(0, 0),
-		Requires: []systemextensionbundle.Requirement{
+		Requires: []extensionfacts.Requirement{
 			{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + ABI + `"`)},
 		},
 	}

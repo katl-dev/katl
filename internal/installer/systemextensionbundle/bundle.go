@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
@@ -35,22 +36,22 @@ const (
 var ErrInvalidBundle = errors.New("invalid system extension bundle")
 
 type Bundle struct {
-	Kernel                     *kernelmodule.Contract `json:"kernel,omitempty"`
-	APIVersion                 string                 `json:"apiVersion"`
-	Kind                       string                 `json:"kind"`
-	Name                       string                 `json:"name"`
-	ArtifactKind               string                 `json:"artifactKind"`
-	ArtifactVersion            string                 `json:"artifactVersion"`
-	PayloadVersion             string                 `json:"payloadVersion"`
-	Architecture               string                 `json:"architecture"`
-	Payloads                   []Descriptor           `json:"payloads"`
-	Metadata                   []Descriptor           `json:"metadata,omitempty"`
-	SupportedRuntimeInterfaces []string               `json:"supportedRuntimeInterfaces"`
-	CreatedAt                  string                 `json:"createdAt"`
-	Requires                   []Requirement          `json:"requires,omitempty"`
-	Claims                     []Claim                `json:"claims,omitempty"`
-	Annotations                map[string]string      `json:"annotations,omitempty"`
-	Signatures                 []Signature            `json:"signatures,omitempty"`
+	Kernel                     *kernelmodule.Contract       `json:"kernel,omitempty"`
+	APIVersion                 string                       `json:"apiVersion"`
+	Kind                       string                       `json:"kind"`
+	Name                       string                       `json:"name"`
+	ArtifactKind               string                       `json:"artifactKind"`
+	ArtifactVersion            string                       `json:"artifactVersion"`
+	PayloadVersion             string                       `json:"payloadVersion"`
+	Architecture               string                       `json:"architecture"`
+	Payloads                   []Descriptor                 `json:"payloads"`
+	Metadata                   []Descriptor                 `json:"metadata,omitempty"`
+	SupportedRuntimeInterfaces []string                     `json:"supportedRuntimeInterfaces"`
+	CreatedAt                  string                       `json:"createdAt"`
+	Requires                   []extensionfacts.Requirement `json:"requires,omitempty"`
+	Claims                     []extensionfacts.Claim       `json:"claims,omitempty"`
+	Annotations                map[string]string            `json:"annotations,omitempty"`
+	Signatures                 []Signature                  `json:"signatures,omitempty"`
 }
 
 type Descriptor = payloadbundle.Descriptor

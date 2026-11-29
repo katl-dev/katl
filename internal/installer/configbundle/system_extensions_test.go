@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
@@ -26,7 +27,7 @@ func TestReadSelectedNodeRefusesUnsatisfiedExtensionABI(t *testing.T) {
 		Architecture: image.Architecture, SupportedRuntimeInterfaces: []string{image.RuntimeInterface},
 		CreatedAt: time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC),
 		Payloads:  []systemextensionbundle.Input{{Path: payloadPath, Role: systemextensionbundle.SysextRole}},
-		Requires:  []systemextensionbundle.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}},
+		Requires:  []extensionfacts.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)

@@ -82,7 +82,7 @@ func ReadRecord(path string) (Record, error) {
 		return readRecordFile(path)
 	}
 	dir := filepath.Dir(path)
-	spec, legacy, err := readGenerationMetadata(dir)
+	spec, legacy, _, err := readGenerationMetadata(dir)
 	if err != nil {
 		return Record{}, err
 	}
@@ -314,7 +314,7 @@ func rejectKubernetesSysextChange(root string, record Record) error {
 		return fmt.Errorf("read previous generation for Kubernetes sysext policy: %w", err)
 	}
 	// The predecessor supplies a sysext reference even after its slot becomes unavailable.
-	previous, _, err := readGenerationMetadata(dir)
+	previous, _, _, err := readGenerationMetadata(dir)
 	if err != nil {
 		return fmt.Errorf("read previous generation for Kubernetes sysext policy: %w", err)
 	}

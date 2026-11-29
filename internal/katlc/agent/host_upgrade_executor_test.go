@@ -177,7 +177,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, previous, previousStatus); err != nil {
+	if err := generation.WriteGeneration(root, previous, previousStatus, nil); err != nil {
 		t.Fatal(err)
 	}
 	previousManifest := bootstrapRuntimeManifest("control-plane")
@@ -375,7 +375,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := generation.WriteGeneration(prepared.root, spec, status); err != nil {
+				if err := generation.WriteGeneration(prepared.root, spec, status, nil); err != nil {
 					t.Fatal(err)
 				}
 				dir, err := generation.GenerationDir(prepared.root, spec.GenerationID)

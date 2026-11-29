@@ -158,7 +158,7 @@ func TestPendingReceiptReportsBootability(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := generation.WriteGeneration(server.Root, spec, state); err != nil {
+			if err := generation.WriteGeneration(server.Root, spec, state, nil); err != nil {
 				t.Fatal(err)
 			}
 			writeBootSelection(t, server.Root, spec.GenerationID)

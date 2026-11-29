@@ -114,6 +114,7 @@ exist on the state partition:
 | `/var/lib/katl/generations/<id>` | `root:root` | `0755` | One root/sysext/confext generation |
 | `/var/lib/katl/generations/<id>/spec.json` | `root:root` | `0644` | Immutable generation selection: root, UKI, sysext, confext, kernel command line, compatibility |
 | `/var/lib/katl/generations/<id>/status.json` | `root:root` | `0644` | Mutable commit, boot, and health status bound to spec by `specDigest` |
+| `/var/lib/katl/generations/<id>/extensions.json` | `root:root` | `0644` | Immutable verified records of the generation's extensions and the admissions of its explicit selections, bound to the spec by `specDigest` |
 | `/var/lib/katl/generations/<id>/confext` | `root:root` | `0755` | Generated confext tree or image for the generation |
 | `/var/lib/katl/generations/<id>/sysext` | `root:root` | `0755` | Sysext artifacts selected with the generation |
 | `/var/lib/katl/operations` | `root:root` | `0750` | Durable operation records, including deferred recovery and repair records |
@@ -135,7 +136,7 @@ exist on the state partition:
 | `/var/lib/etcd` | `root:root` | created by kubeadm/etcd | Etcd data on `KATL_STATE` |
 | `/var/log/journal` | `root:systemd-journal` | created by systemd-journald | Persistent journal, only when enabled |
 
-Generation content and `spec.json` are immutable after creation. Only
+Generation content, `spec.json` and `extensions.json` are immutable after creation. Only
 `status.json` is mutable, and status updates must validate `specDigest` before
 changing `commitState`, `bootState`, or `healthState`. Root slot, UKI, sysext,
 and confext selection fields must not be changed in place. Mutable pointers such

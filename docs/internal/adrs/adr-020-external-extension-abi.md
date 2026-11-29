@@ -620,6 +620,10 @@ records, for the generation and in the install handoff:
   a containerd runtime file, every handler table with its fields and values;
 - the admission record.
 
+At install, the installer inspects the payload bytes it already verified and
+writes these records as generation 0's attachment; the compiled bundle carries
+only the digests and the admission record.
+
 The record is bound to the OCI manifest digest, the bundle manifest digest
 and the payload digests together. Declared requirements are a property of
 the manifest, so two manifests that share payload bytes have separate

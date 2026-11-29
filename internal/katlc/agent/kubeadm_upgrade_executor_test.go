@@ -1036,7 +1036,7 @@ func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, previous, status); err != nil {
+	if err := generation.WriteGeneration(root, previous, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootDisk(t, root, previous.Root.PartitionUUID)

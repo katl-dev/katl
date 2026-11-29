@@ -1584,7 +1584,7 @@ func writeResetGenerationZero(t *testing.T, root string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1626,7 +1626,7 @@ func seedBootstrapRuntimeRootForRole(t *testing.T, root string, role string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, generation.StatusFromRecord(record, digest)); err != nil {
+	if err := generation.WriteGeneration(root, spec, generation.StatusFromRecord(record, digest), nil); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, filepath.Join(root, "var/lib/katl/generations/0/confext/etc/systemd/network/80-test-dhcp.network"), "[Match]\nName=en*\n\n[Network]\nDHCP=yes\n")

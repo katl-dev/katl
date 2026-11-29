@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -30,8 +31,8 @@ type BuildRequest struct {
 	CreatedAt                  time.Time
 	Payloads                   []Input
 	Metadata                   []Input
-	Requires                   []Requirement
-	Claims                     []Claim
+	Requires                   []extensionfacts.Requirement
+	Claims                     []extensionfacts.Claim
 	Annotations                map[string]string
 }
 

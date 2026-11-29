@@ -969,7 +969,7 @@ func (e *Executor) stageKubernetesCandidate(previous generation.GenerationSpec, 
 	if err != nil {
 		return generation.ExtensionRef{}, err
 	}
-	if err := generation.WriteGeneration(e.Root, spec, status); err != nil {
+	if err := generation.WriteGeneration(e.Root, spec, status, nil); err != nil {
 		return generation.ExtensionRef{}, fmt.Errorf("write candidate generation %s (%s): %w", request.CandidateGenerationID, dir, err)
 	}
 	configuration, err := configapply.ReadGenerationConfiguration(e.Root, previous.GenerationID)

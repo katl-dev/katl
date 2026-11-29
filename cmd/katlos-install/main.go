@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
@@ -41,6 +42,7 @@ var (
 )
 
 func main() {
+	generation.SetWriterVersion(version)
 	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		reportInstallerFailure(err)
 		fmt.Fprintf(os.Stderr, "katlos-install: %v\n", err)

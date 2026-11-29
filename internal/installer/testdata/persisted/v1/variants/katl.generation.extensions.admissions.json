@@ -1,0 +1,129 @@
+{
+  "recordType": "katl.generation.extensions",
+  "recordVersion": 1,
+  "payload": {
+    "format": 1,
+    "generationID": "gen-0",
+    "specDigest": "sha256:6238e2307447a58d705f59c5e809c1b199db7e4c7db516442923a024cedfd81d",
+    "extensions": [
+      {
+        "repository": "registry.example/katl/extensions/demo",
+        "ociManifestDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "bundleManifestDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "payloads": [
+          {
+            "fileName": "demo.raw",
+            "role": "systemd-sysext",
+            "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+          }
+        ],
+        "record": {
+          "artifactKind": "katl.system-extension.v3",
+          "requires": [
+            {
+              "kind": "abi",
+              "comparison": "equals",
+              "operand": "katl-extension-1"
+            }
+          ],
+          "claims": [
+            {
+              "kind": "state-directory",
+              "name": "demo"
+            }
+          ],
+          "releaseRecords": {
+            "sysext": {
+              "ARCHITECTURE": "x86-64",
+              "ID": "_any",
+              "KATL_EXTENSION_ABI": "katl-extension-1",
+              "SYSEXT_LEVEL": "1"
+            }
+          },
+          "images": [
+            {
+              "fileName": "demo.raw",
+              "class": "sysext",
+              "paths": {
+                "usr": {
+                  "type": "directory"
+                },
+                "usr/bin": {
+                  "type": "directory"
+                },
+                "usr/bin/demo": {
+                  "type": "file"
+                }
+              }
+            }
+          ],
+          "elfObjects": [
+            {
+              "image": "demo.raw",
+              "path": "usr/bin/demo",
+              "shared": false,
+              "needed": [
+                "libc.so.6"
+              ]
+            }
+          ],
+          "hookedFiles": [
+            {
+              "path": "usr/lib/systemd/system/demo.service",
+              "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+            }
+          ]
+        }
+      }
+    ],
+    "admissions": [
+      {
+        "repository": "ghcr.io/example/extensions/tailscale",
+        "ociManifestDigest": "sha256:05b3abf2579a5eb66403cd78be557fd860633a1fe2103c7642030defe32c657f",
+        "policyDigest": "sha256:e5dd28ba516cba0a480810d6fdd34832c3733dde65294668e009ba964976c2b4",
+        "verdict": "verified",
+        "writer": {
+          "role": "workstation",
+          "katlVersion": "2026.11.9"
+        },
+        "attestationsListed": true,
+        "identities": [
+          {
+            "evidenceDigest": "sha256:87215176ad91a98772c3ebad874602f1fabc9c819caa691c926fa14bab42924e",
+            "certificateIdentity": "https://github.com/katl-dev/katl/.github/workflows/extension-build.yml@899531e0f885501b5b8520a9bd95bc83345eaa5b",
+            "issuer": "https://token.actions.githubusercontent.com",
+            "sourceRepository": "https://github.com/example/extensions",
+            "sourceCommit": "828d338a9b04221c9cbe286f50cd389f68de4ecf",
+            "sourceRef": "refs/tags/tailscale-1.80.0",
+            "workflowRef": "https://github.com/katl-dev/katl/.github/workflows/extension-build.yml@899531e0f885501b5b8520a9bd95bc83345eaa5b",
+            "workflowRevision": "899531e0f885501b5b8520a9bd95bc83345eaa5b",
+            "workflowTag": "extension-workflow/v2026.11.9"
+          }
+        ],
+        "evidence": [
+          {
+            "digest": "sha256:87215176ad91a98772c3ebad874602f1fabc9c819caa691c926fa14bab42924e",
+            "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+            "class": "valid",
+            "data": "eyJidW5kbGUiOiJleGFtcGxlIn0="
+          }
+        ],
+        "reason": "The extension build attestation verified."
+      },
+      {
+        "repository": "registry.example/katl/extensions/demo",
+        "ociManifestDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "policyDigest": "sha256:e5dd28ba516cba0a480810d6fdd34832c3733dde65294668e009ba964976c2b4",
+        "verdict": "inherited",
+        "writer": {
+          "role": "node",
+          "katlVersion": "2026.11.9"
+        },
+        "attestationsListed": false,
+        "identities": [],
+        "evidence": [],
+        "reason": "The node inherited this selection from the running generation."
+      }
+    ]
+  }
+}

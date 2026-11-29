@@ -356,7 +356,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 	if err != nil {
 		return TrustedBundleResult{}, err
 	}
-	if err := generation.WriteGeneration(request.Root, spec, generationStatus, request.SystemExtensionAdmissions...); err != nil {
+	if err := generation.WriteGeneration(request.Root, spec, generationStatus, generation.AdmissionRecords(request.SystemExtensionAdmissions)); err != nil {
 		return TrustedBundleResult{}, err
 	}
 	statusPath, err := generation.ConfigApplyStatusPath(request.Root, plan.GenerationRecord.GenerationID)
@@ -675,11 +675,15 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		return manifest.Manifest{}, nil, nil, err
 	}
 	if len(request.SystemExtensionAdmissions) != 0 {
-		current, err := generation.ReadExtensionAdmissions(request.Root, request.CurrentRecord.GenerationID)
+		records, err := generation.ReadExtensionRecords(request.Root, request.CurrentRecord.GenerationID)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return manifest.Manifest{}, nil, nil, fmt.Errorf("read current extension admissions: %w", err)
+			return manifest.Manifest{}, nil, nil, fmt.Errorf("read current extension records: %w", err)
 		}
-		if !reflect.DeepEqual(current, extensionprovenance.NewRecords(request.SystemExtensionAdmissions)) {
+		var current []extensionprovenance.Record
+		if records != nil {
+			current = records.Admissions
+		}
+		if !reflect.DeepEqual(extensionprovenance.NewRecords(current), extensionprovenance.NewRecords(request.SystemExtensionAdmissions)) {
 			domains.add(DomainSystemExtensionAdmission)
 		}
 	}

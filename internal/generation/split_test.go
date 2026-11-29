@@ -17,7 +17,7 @@ func TestSplitGenerationRecordsWriteReadKnownGood(t *testing.T) {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
 
-	if err := WriteGeneration(root, spec, status); err != nil {
+	if err := WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
 
@@ -142,7 +142,7 @@ func TestReadRecordPrefersSplitStatusOverStaleLegacy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
-	if err := WriteGeneration(root, spec, status); err != nil {
+	if err := WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
 	dir, err := GenerationDir(root, spec.GenerationID)
@@ -172,10 +172,10 @@ func TestSplitGenerationRejectsSpecMutation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
-	if err := WriteGeneration(root, spec, status); err != nil {
+	if err := WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
-	err = WriteGeneration(root, spec, status)
+	err = WriteGeneration(root, spec, status, nil)
 	if err != nil {
 		t.Fatalf("WriteGeneration(existing): %v", err)
 	}
@@ -200,7 +200,7 @@ func TestWriteGenerationStatusValidatesTransitionsWithoutRewritingSpec(t *testin
 	if err != nil {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
-	if err := WriteGeneration(root, spec, status); err != nil {
+	if err := WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
 	dir, err := GenerationDir(root, spec.GenerationID)

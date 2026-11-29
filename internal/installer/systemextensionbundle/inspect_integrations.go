@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/systemdtext"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
@@ -28,7 +29,7 @@ func (i *inspector) containerd(name string, data []byte) {
 		return
 	}
 	for _, handler := range slices.Sorted(maps.Keys(handlers)) {
-		i.claim(name, Claim{Kind: "containerd.runtime", Name: handler}, i.target.Policy.ReservedHandlerNames)
+		i.claim(name, extensionfacts.Claim{Kind: "containerd.runtime", Name: handler}, i.target.Policy.ReservedHandlerNames)
 	}
 }
 
@@ -120,7 +121,7 @@ func (i *inspector) unit(name string, data []byte) {
 			continue
 		}
 		for _, directory := range strings.Fields(value) {
-			i.claim(name, Claim{Kind: kind, Name: unquoteUnitWord(directory)}, i.target.Policy.ReservedStateDirectoryNames)
+			i.claim(name, extensionfacts.Claim{Kind: kind, Name: unquoteUnitWord(directory)}, i.target.Policy.ReservedStateDirectoryNames)
 		}
 	}
 	if pending.Len() != 0 {
@@ -159,8 +160,8 @@ func (i *inspector) accounts() {
 	}
 }
 
-func (i *inspector) claim(path string, claim Claim, reserved []string) {
-	if err := claim.validate(); err != nil {
+func (i *inspector) claim(path string, claim extensionfacts.Claim, reserved []string) {
+	if err := validateClaim(claim); err != nil {
 		i.reject("claim", path, "%v. Use a literal, valid name", err)
 		return
 	}

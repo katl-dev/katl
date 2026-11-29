@@ -46,7 +46,7 @@ func TestPublishedModuleSetRequiresMatchingIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(root, spec, status); err == nil || !strings.Contains(err.Error(), "requires dependency indexes") {
+	if err := WriteGeneration(root, spec, status, nil); err == nil || !strings.Contains(err.Error(), "requires dependency indexes") {
 		t.Fatalf("published incomplete module selection: %v", err)
 	}
 	selection, err := kernelmodule.IndexInputs([]kernelmodule.Contract{contract})
@@ -65,7 +65,7 @@ func TestPublishedModuleSetRequiresMatchingIndexes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(root, spec, status); err != nil {
+	if err := WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := PlanActivation(record); err != nil {

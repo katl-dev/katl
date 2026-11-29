@@ -63,7 +63,7 @@ func TestUpgradeSourceConfigurationRejectsUnmatchedHost(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := generation.WriteGeneration(host, spec, status); err != nil {
+				if err := generation.WriteGeneration(host, spec, status, nil); err != nil {
 					t.Fatal(err)
 				}
 			case "missing-parent":
@@ -170,7 +170,7 @@ func frozenConfigurationSnapshot(t *testing.T) (string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(host, spec, status); err != nil {
+	if err := generation.WriteGeneration(host, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := copyUpgradeTree(filepath.Join(host, "var/lib/katl/generations/generation-0/sysext"), filepath.Join(host, "var/lib/katl/generations/bootstrap/sysext")); err != nil {

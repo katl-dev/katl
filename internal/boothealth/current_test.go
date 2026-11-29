@@ -57,7 +57,7 @@ func waitingRoot(t *testing.T, wait generation.LinkWait, promoted bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, status); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
 		t.Fatal(err)
 	}
 	selection := generation.BootSelectionRecord{
