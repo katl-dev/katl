@@ -329,14 +329,22 @@ func AppendSentence(diagnostic, sentence string) string {
 }
 
 // withLinkRecovery adds this boot's link reconfigurations, whatever their
-// outcome, so node status reports them even once the link is online.
+// outcome, so node status reports them even once the link is online. One not
+// recorded as successful goes first: its link may be why the node cannot be
+// reached, and the console may cut the end of a long diagnostic.
 func withLinkRecovery(diagnostic, root string) string {
 	records, err := linkrecovery.Read(filepath.Join(root, linkrecovery.Dir))
-	var summary string
 	if err != nil {
-		summary = err.Error()
-	} else {
-		summary = linkrecovery.Summary(records)
+		return AppendSentence(diagnostic, err.Error())
 	}
-	return AppendSentence(diagnostic, summary)
+	var unconfirmed, reconfigured []linkrecovery.Record
+	for _, record := range records {
+		if record.Outcome == linkrecovery.Reconfigured {
+			reconfigured = append(reconfigured, record)
+		} else {
+			unconfirmed = append(unconfirmed, record)
+		}
+	}
+	diagnostic = AppendSentence(linkrecovery.Summary(unconfirmed), diagnostic)
+	return AppendSentence(diagnostic, linkrecovery.Summary(reconfigured))
 }

@@ -198,3 +198,65 @@ func TestReadWaitQueuedWithoutRecord(t *testing.T) {
 		}
 	}
 }
+
+// The console may cut the end of a long diagnostic, so a reconfiguration not
+// recorded as successful leads it: its link may be why the node is unreachable.
+func TestReadPlacesLinkRecovery(t *testing.T) {
+	const (
+		reconfigured = `{"outcome":"reconfigured"}`
+		failed       = `{"outcome":"failed","error":"access denied"}`
+	)
+	units := waitUnits("", "inactive", "", "active") +
+		"\nId=katl-generation-activate.service\nLoadState=loaded\nActiveState=failed\nJob=\n"
+	for _, tc := range []struct {
+		name    string
+		records map[string]string
+		leads   []string
+		follows []string
+	}{
+		{name: "failed", records: map[string]string{"enp1s0": failed},
+			leads: []string{"Required link enp1s0 could not be reconfigured"}},
+		{name: "result not recorded", records: map[string]string{"enp1s0": ""},
+			leads: []string{"Required link enp1s0 reconfiguration was attempted"}},
+		{name: "reconfigured", records: map[string]string{"enp1s0": reconfigured},
+			follows: []string{"Required link enp1s0 was reconfigured"}},
+		// Records are read in link order, here the reverse of the order wanted.
+		{name: "mixed", records: map[string]string{"enp1s0": reconfigured, "enp2s0": failed, "enp3s0": ""},
+			leads:   []string{"Required link enp2s0 could not be reconfigured", "Required link enp3s0 reconfiguration was attempted"},
+			follows: []string{"Required link enp1s0 was reconfigured"}},
+		{name: "unreadable", records: map[string]string{"enp1s0": "{"},
+			follows: []string{"Cannot read link recovery records"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := waitingRoot(t, generation.LinkWait{BootID: "boot-0"}, false)
+			reader := Reader{Root: root, RunCommand: fakeSystemctl(units)}
+			rest := reader.Read(t.Context()).Diagnostic
+			dir := filepath.Join(root, "run/katl/link-recovery")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for link, record := range tc.records {
+				if err := os.WriteFile(filepath.Join(dir, link), []byte(record), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			diagnostic := reader.Read(t.Context()).Diagnostic
+
+			before, after, found := strings.Cut(diagnostic, rest)
+			if rest == "" || !found {
+				t.Fatalf("diagnostic %q lacks the text it had without records, %q", diagnostic, rest)
+			}
+			for _, want := range tc.leads {
+				if !strings.Contains(before, want) {
+					t.Errorf("diagnostic %q does not start with %q", diagnostic, want)
+				}
+			}
+			for _, want := range tc.follows {
+				if !strings.Contains(after, want) {
+					t.Errorf("diagnostic %q does not end with %q", diagnostic, want)
+				}
+			}
+		})
+	}
+}
