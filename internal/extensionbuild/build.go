@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
@@ -19,6 +20,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/sourcefetch"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 // BuildRequest names what to build. Directory holds recipe.yaml and the
@@ -30,7 +32,8 @@ type BuildRequest struct {
 	Client         *http.Client
 }
 
-// Built describes a layout the builder wrote. No check has run against it.
+// Built describes a layout the builder wrote. Inspection accepted its bundle
+// against the base extension policy; no check has run against a target.
 type Built struct {
 	Name           string
 	Version        string
@@ -48,8 +51,10 @@ func LayoutDirectory(buildDirectory, name string, entry Entry) string {
 
 // Build fetches the entry's pinned sources, assembles the sysext, and the
 // confext when the extension has files under /etc, and writes the bundle as
-// an OCI layout. It needs mkfs.erofs and no privilege, and nothing it fetches
-// or unpacks is executed.
+// an OCI layout. The bundle declares the requirements and claims that
+// inspection derives from the images, and content that inspection refuses
+// writes no layout. It needs mkfs.erofs and no privilege, and nothing it
+// fetches or unpacks is executed.
 func Build(ctx context.Context, request BuildRequest) (Built, error) {
 	data, err := os.ReadFile(filepath.Join(request.Directory, RecipeFile))
 	if err != nil {
@@ -140,8 +145,8 @@ func assemble(recipe Recipe, entry Entry, directory string, sources map[string]s
 		return nil, err
 	}
 	records := map[string]extensionrecord.Record{
-		sysextClass:  extensionrecord.V3Sysext(RuntimeInterface, architecture, ABI),
-		confextClass: extensionrecord.V3Confext(architecture, ABI),
+		sysextClass:  extensionrecord.V3Sysext(RuntimeInterface, architecture, systemextensionbundle.ABI),
+		confextClass: extensionrecord.V3Confext(architecture, systemextensionbundle.ABI),
 	}
 	images := map[string]extensionrecord.Class{sysextClass: extensionrecord.Sysext, confextClass: extensionrecord.Confext}
 	for class, files := range trees {
@@ -199,7 +204,7 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 		SupportedRuntimeInterfaces: []string{RuntimeInterface},
 		CreatedAt:                  time.Unix(0, 0),
 		Requires: []extensionfacts.Requirement{
-			{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + ABI + `"`)},
+			{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + systemextensionbundle.ABI + `"`)},
 		},
 	}
 	for _, image := range []struct {
@@ -225,6 +230,15 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 		})
 	}
 
+	if err := declare(&request); err != nil {
+		var missing *systemextensionbundle.TargetFactsError
+		if errors.As(err, &missing) {
+			return "", fmt.Errorf("%s %s cannot be built yet: it needs the target's %s, and building against a target is not yet supported: %w",
+				name, entry.Tag(), strings.Join(missing.Missing, " and "), err)
+		}
+		return "", fmt.Errorf("%s %s cannot be an extension: %w", name, entry.Tag(), err)
+	}
+
 	staged := filepath.Join(work, "layout")
 	packed, _, err := systemextensionbundle.Export(ctx, staged, request, nil)
 	if err != nil {
@@ -237,4 +251,40 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 		return "", err
 	}
 	return packed.ManifestDigest, nil
+}
+
+// declare replaces the requirements and claims of request with those that
+// inspection derives from its images, and returns inspection's error for the
+// result. The request must already require the ABI: inspection derives nothing
+// from a bundle without requirements.
+func declare(request *systemextensionbundle.BuildRequest) error {
+	images := make(map[string]io.ReaderAt, len(request.Payloads))
+	for _, payload := range request.Payloads {
+		image, err := os.Open(payload.Path)
+		if err != nil {
+			return err
+		}
+		defer image.Close()
+		images[payload.FileName] = image
+	}
+	// The base policy is all that build knows about a target.
+	target := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}
+	inspect := func() (extensionfacts.Record, error) {
+		built, err := systemextensionbundle.Build(*request)
+		if err != nil {
+			return extensionfacts.Record{}, err
+		}
+		return systemextensionbundle.Inspect(built.Bundle, images, target, nil)
+	}
+
+	// The first pass refuses the request as understated. Only its record
+	// matters, unless inspection stopped before deriving one.
+	record, err := inspect()
+	if len(record.Requires) == 0 {
+		return err
+	}
+	request.Requires, request.Claims = record.Requires, record.Claims
+
+	_, err = inspect()
+	return err
 }

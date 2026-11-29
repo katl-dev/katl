@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -131,6 +132,39 @@ func TestInspectClassesAndClaims(t *testing.T) {
 	expectInspection(t, err, "manifest understates requirements", "manifest understates claims", "provided \"core\"", "provided \"systemd.units\"", "provided \"cni.plugin\"", "provided \"containerd.runtime\"", "containerd.config exact 3", "state-directory/demo")
 }
 
+// Only facts that the target does not carry are reported as missing. A target
+// that lists base groups judges a group, and refuses an unknown one outright.
+func TestInspectReportsMissingTargetFacts(t *testing.T) {
+	sysext := inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: "/usr/lib/systemd/system/demo.service", content: "[Service]\nGroup=unknown\n"},
+	})
+	bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
+	for _, test := range []struct {
+		name           string
+		groups, wanted []string
+	}{
+		{name: "no base groups", wanted: []string{"base groups"}},
+		{name: "group outside the listed ones", groups: []string{"netdev"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), BaseGroups: test.groups}
+
+			_, err := Inspect(bundle, readers, facts, nil)
+
+			expectInspection(t, err, "Group=unknown is not provided by the target")
+			var missing *TargetFactsError
+			var got []string
+			if errors.As(err, &missing) {
+				got = missing.Missing
+			}
+			if !slices.Equal(got, test.wanted) {
+				t.Errorf("missing target facts = %q, want %q", got, test.wanted)
+			}
+		})
+	}
+}
+
 func TestInspectHostileLayout(t *testing.T) {
 	sysext := inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: strings.ReplaceAll(inspectSysextRelease, "ID=katlos", "ID=_any")},
@@ -247,7 +281,7 @@ func TestInspectDeferredPathClass(t *testing.T) {
 	}), nil, "core")
 	result, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
 	expectInspection(t, err, "manifest understates requirements", "firmware")
-	if err := Evaluate(result.Requires, Facts{ABIVersions: []string{extensionABI}, PathClasses: []string{"core"}}); err == nil || !strings.Contains(err.Error(), "firmware") {
+	if err := Evaluate(result.Requires, Facts{ABIVersions: []string{ABI}, PathClasses: []string{"core"}}); err == nil || !strings.Contains(err.Error(), "firmware") {
 		t.Fatalf("target admitted a deferred path class: %v", err)
 	}
 }
