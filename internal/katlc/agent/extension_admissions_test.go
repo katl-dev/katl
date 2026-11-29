@@ -56,7 +56,7 @@ func TestGetExtensionAdmissions(t *testing.T) {
 		// records is what generation-0 is written with; nil is a writer that
 		// predates extension records.
 		records *generation.ExtensionRecords
-		damage  func(t *testing.T, dir string)
+		damage  func(t *testing.T, root, dir string)
 		id      string
 		want    []extensionprovenance.Record
 		code    codes.Code
@@ -69,7 +69,7 @@ func TestGetExtensionAdmissions(t *testing.T) {
 		{name: "missing generation", records: withAdmissions, id: "generation-9", code: codes.NotFound, message: "does not exist"},
 		{
 			name: "removed extension records", records: withAdmissions, id: "generation-0", code: codes.DataLoss, message: "extensions.json is missing",
-			damage: func(t *testing.T, dir string) {
+			damage: func(t *testing.T, _, dir string) {
 				if err := os.Remove(filepath.Join(dir, "extensions.json")); err != nil {
 					t.Fatal(err)
 				}
@@ -77,7 +77,7 @@ func TestGetExtensionAdmissions(t *testing.T) {
 		},
 		{
 			name: "extension records of another spec", records: withAdmissions, id: "generation-0", code: codes.DataLoss, message: "specDigest",
-			damage: func(t *testing.T, dir string) {
+			damage: func(t *testing.T, _, dir string) {
 				editExtensionRecords(t, dir, func(envelope map[string]any) {
 					envelope["payload"].(map[string]any)["specDigest"] = "sha256:" + strings.Repeat("d", 64)
 				})
@@ -85,14 +85,26 @@ func TestGetExtensionAdmissions(t *testing.T) {
 		},
 		{
 			name: "extension records from a newer release", records: withAdmissions, id: "generation-0", code: codes.FailedPrecondition, message: "newer release",
-			damage: func(t *testing.T, dir string) {
+			damage: func(t *testing.T, _, dir string) {
 				editExtensionRecords(t, dir, func(envelope map[string]any) { envelope["recordVersion"] = 2 })
 			},
 		},
 		{
 			name: "unreadable spec", records: withAdmissions, id: "generation-0", code: codes.Internal, message: "read extension records",
-			damage: func(t *testing.T, dir string) {
+			damage: func(t *testing.T, _, dir string) {
 				if err := os.WriteFile(filepath.Join(dir, "spec.json"), []byte("{"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "unresolved current generation", records: withAdmissions, code: codes.FailedPrecondition, message: "resolve current generation",
+			damage: func(t *testing.T, root, _ string) {
+				path, err := generation.BootSelectionPath(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(path); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -106,7 +118,7 @@ func TestGetExtensionAdmissions(t *testing.T) {
 			writeCleanGenerationZeroState(t, server.Root)
 			dir := rewriteGenerationZero(t, server.Root, test.records)
 			if test.damage != nil {
-				test.damage(t, dir)
+				test.damage(t, server.Root, dir)
 			}
 
 			got, err := server.GetExtensionAdmissions(t.Context(), &agentapi.GetExtensionAdmissionsRequest{GenerationId: test.id})

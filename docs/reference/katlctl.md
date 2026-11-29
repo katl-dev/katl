@@ -42,7 +42,9 @@ than parse human progress lines.
 
 `system-extension status` shows extension summaries and unit failures by default.
 Use `--verbose` to include artifact digests, payloads, files, and healthy units.
-JSON output includes the full report regardless of `--verbose`.
+JSON output includes the full report regardless of `--verbose`. See
+[System extension admissions](#system-extension-admissions) for what it reports
+about each extension's provenance.
 
 `node status` includes API proxy details when a configured cluster has a proxy
 problem. Use `--verbose` to also show healthy proxy details and listener
@@ -204,6 +206,47 @@ a report, when it cannot check the extension, for example before `build` or with
 an image that carries no target facts. A release refuses the bundles that `build`
 writes until one advertises the extension ABI `katl-extension-1`, so until then
 their static tier fails.
+
+## System extension admissions
+
+The `ADMISSION` column of `system-extension status` gives the verdict that the
+node's current generation records for each extension's bundle: `verified`,
+`invalid`, `unavailable`, `unsigned`, or `inherited` for a selection that the
+node carried from before admission records existed. Status verifies each record
+again on the workstation from the evidence the node retained, and the
+`admission` row under the extension gives the result: `re-verified on this
+workstation`, `does not re-verify` with the reason, or, for an `inherited`
+record, that it carries no evidence to verify. Only `verified` and `invalid` are
+backed by evidence. `inherited`, `unsigned`, `unavailable` and `-` rest on what
+the node reports, because a node that retains no evidence can report any of
+them.
+
+A `-` means status has no record for the extension, and its `admission` row says
+why: the current generation records none, the record belongs to a staged bundle
+that status reads only after the node boots that generation, or the staged
+generation no longer selects the extension. When the node cannot supply readable
+records at all, because its release predates them or the stored records are
+damaged or newer than the node can read, an `Extension admissions:` note
+explains that instead.
+
+Re-verification uses the `systemExtensionPolicy` from `--config`; a saved context
+does not supply it. Without `--config`, status assumes the default policy and
+says so with an `Extension policy:` line whenever it verified a record, so a
+record admitted under another policy does not re-verify. JSON output carries the
+same facts in `admissions`, keyed by extension name with `verdict`, `reverified`
+and `reason`, in `admissionNote` and in `defaultPolicyAssumed`.
+
+Status exits successfully whatever the records say. A script that must act on
+them passes `--fail-on-reverification-failure`, which prints the same report and
+then exits non-zero if a record does not re-verify or an `Extension
+admissions:` note says the records cannot be re-verified. An `inherited` record
+and an extension without a record do not fail it, since neither holds evidence
+to verify, so success does not mean that every extension is `verified`.
+
+```sh
+katlctl system-extension status --config ./cluster.yaml --node cp-1 \
+  --fail-on-reverification-failure
+```
 
 ## Cluster management secrets
 

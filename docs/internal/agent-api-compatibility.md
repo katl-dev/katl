@@ -110,8 +110,9 @@ records hold no admissions, answers an empty list.
 For `Unimplemented` it names the node to upgrade, and for `DataLoss` or
 `FailedPrecondition` it says why that node's stored admission records cannot be
 re-verified. An answer it cannot decode is reported the same way. In each of
-these cases it still exits successfully, while any other status, including
-`NotFound`, `InvalidArgument` and `Internal`, fails the command.
+these cases it still exits successfully unless
+`--fail-on-reverification-failure` is set, while any other status, including
+`NotFound`, `InvalidArgument` and `Internal`, always fails the command.
 
 ## Management trust transition
 
