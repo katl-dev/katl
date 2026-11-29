@@ -21,7 +21,7 @@ func testBase(t *testing.T) string {
 }
 
 func allNames() []string {
-	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "two-node", "worker-join", "readdress", "three-node-install"}
+	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "two-node", "worker-join", "readdress", "three-node-install", "reinstall"}
 }
 
 func TestPlan(t *testing.T) {
@@ -189,8 +189,8 @@ func TestLaneBalance(t *testing.T) {
 		if seconds[l.Name] == 0 {
 			t.Errorf("lane %s has no groups", l.Name)
 		}
-		if seconds[l.Name] > laneBudget {
-			t.Errorf("lane %s takes %ds, over the %ds budget; move a group to a shorter lane", l.Name, seconds[l.Name], laneBudget)
+		if seconds[l.Name] > l.Budget {
+			t.Errorf("lane %s takes %ds, over its %ds budget; move a group to a shorter lane", l.Name, seconds[l.Name], l.Budget)
 		}
 	}
 }

@@ -341,8 +341,8 @@ jobs:
     runs-on: ${{ needs.plan.outputs.runner }}
     # Every step has a budget, so go test's -timeout 35m fires inside its
     # 38-minute step and before this timeout whenever setup stays within
-    # budget. A lane's groups take at most laneBudget (15 minutes) in
-    # cmd/katl-vmtest-plan. Only one of the two tool setups runs.
+    # budget. A lane's groups take at most its Budget in cmd/katl-vmtest-plan
+    # (15 minutes, longer for two-node). Only one of the two tool setups runs.
     timeout-minutes: 95
     permissions:
       contents: read
