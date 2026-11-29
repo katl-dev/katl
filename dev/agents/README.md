@@ -319,10 +319,11 @@ Release agent for an Engineer.
 | Event | Who decides | Who is told |
 | --- | --- | --- |
 | A gate or check fails, or a review asks for fixes | Engineer | Nobody; recorded on the PR |
-| An ejection that `katl-queue why` blames on the PR | Engineer | Nobody |
+| Every merge-queue ejection, with `katl-queue why PR` output | Engineer if `katl-queue why` blames the PR, otherwise the lead, who assigns a root-cause fix | Coordinator, who reports it to Main |
 | A third fix round, or the reviewer and Engineer still disagree | Lead, with a one-off Architect decision | Coordinator |
 | An unnamed contract or design question, or two changes colliding on one owner | Architect | Lead; recorded on the issue |
-| An unattributed ejection, or a check failing on an unrelated change | Lead, who assigns a root-cause fix | Coordinator |
+| A check failing on an unrelated change | Lead, who assigns a root-cause fix | Coordinator |
+| A redesign-worthy finding: related issues that point to a design change | Coordinator | Coordinator, who reports it to Main |
 | A scope, milestone or release-blocker change | Coordinator | The maintainer, via Main |
 | A permission denial | The maintainer | Passed up unchanged; nobody retries |
 | An admin change, new authority, or a security issue | The maintainer | The maintainer, via Main; a phone page for security |
