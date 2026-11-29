@@ -144,6 +144,7 @@ func fullMatrixTests() map[string][]string {
 			"TestInstalledRuntimeServiceSecuritySmoke",
 			"TestInstalledRuntimeCarrierRecovery",
 			"TestInstalledRuntimeLinkRecovery",
+			"TestInstalledRuntimeActivationFailureKeepsManagement",
 			"TestInstalledRuntimeSysupdateRootUKITransfer",
 			"TestInstalledRuntimeManagementRotationSmoke",
 			"TestManagementIdentityRecovery",

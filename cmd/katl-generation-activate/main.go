@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/deadline"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/katlc/agent"
+	"github.com/katl-dev/katl/internal/recoverynetwork"
 	"golang.org/x/sys/unix"
 )
 
@@ -32,11 +33,15 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	preflightSource := flags.String("prepare-upgrade-source", "", "source generation for isolated generation preparation")
 	preflightOperation := flags.String("prepare-upgrade-operation", "", "operation ID for isolated generation preparation")
 	preflightConfig := flags.String("prepare-upgrade-config", "", "configuration document for generation preparation")
+	recovery := flags.Bool("recovery-network", false, "write the recovery network configuration instead of activating a generation")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if stdout == nil {
 		stdout = io.Discard
+	}
+	if *recovery {
+		return applyRecoveryNetwork(*root, *cmdline, stdout)
 	}
 	if *preflightImage != "" {
 		if *generationID == "" || *preflightSource == "" || *preflightOperation == "" {
@@ -54,6 +59,9 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		// Without kernel evidence no boot state is read or written.
 		plan, err := generation.ActivateGeneration(*root, *generationID)
 		if err != nil {
+			return err
+		}
+		if err := recoverynetwork.Clear(*root); err != nil {
 			return err
 		}
 		fmt.Fprintf(stdout, "katl-generation-activate generation=%s sysexts=%d confexts=%d trialBound=false reconciled=none\n", plan.GenerationID, len(plan.Sysexts), len(plan.Confexts))
@@ -86,6 +94,12 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 			fmt.Fprintf(stdout, "katl-generation-activate hostname=%s\n", hostname)
 		}
 	}
+	// The generation's own configuration is now in effect, so the recovery
+	// files of a failed earlier activation no longer apply. Clearing does not
+	// reload networkd; the files stay loaded until the next reload or reboot.
+	if err := recoverynetwork.Clear(*root); err != nil {
+		return err
+	}
 	reconciled := cmp.Or(outcome.Reconciled, "none")
 	switch {
 	case outcome.Deferred():
@@ -111,6 +125,23 @@ var (
 	newBootMover = generation.NewBootMover
 	armBootTrial = deadline.ArmBootTrial
 )
+
+func applyRecoveryNetwork(root, cmdline string, stdout io.Writer) error {
+	data, err := os.ReadFile(cmdline)
+	if err != nil {
+		return fmt.Errorf("read kernel command line: %w", err)
+	}
+	state, err := recoverynetwork.Apply(root, string(data))
+	if err != nil {
+		return err
+	}
+	if state.Source == recoverynetwork.SourceGeneration {
+		fmt.Fprintf(stdout, "katl-recovery-network source=generation generation=%s files=%d\n", state.GenerationID, len(state.Files))
+	} else {
+		fmt.Fprintf(stdout, "katl-recovery-network source=default generation=%s reason=%q\n", state.GenerationID, state.Reason)
+	}
+	return nil
+}
 
 func activateHostname(root string, plan generation.ActivationPlan, setHostname func([]byte) error) (string, error) {
 	var hostname string

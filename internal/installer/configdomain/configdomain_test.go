@@ -9,6 +9,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/confext"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/networkdconfig"
 )
 
 func TestNativeEtcFilesRendersKnownDomains(t *testing.T) {
@@ -415,5 +416,47 @@ func controlPlaneJoinPlan() kubeadmconfig.Plan {
 			Mode:       0o644,
 		},
 		Documents: []kubeadmconfig.Document{{APIVersion: "kubeadm.k8s.io/v1beta4", Kind: "JoinConfiguration", ControlPlane: true}},
+	}
+}
+
+// katl-recovery-network.service runs when /etc/systemd/network is empty
+// (ConditionDirectoryNotEmpty=!/etc/systemd/network) and treats that as "no
+// generation configuration is in effect". That is only true while every
+// generation renders at least one .network unit.
+func TestNativeEtcFilesAlwaysRendersNetworkUnit(t *testing.T) {
+	content := "[Match]\nName=enp2s0\n"
+	dropIn := "[Network]\nDNS=192.0.2.53\n"
+	netdev := "[NetDev]\nName=bond0\nKind=bond\n"
+	tests := []struct {
+		name  string
+		files []manifest.HostConfigurationFile
+	}{
+		{name: "no operator files"},
+		{name: "operator network unit", files: []manifest.HostConfigurationFile{{Path: "/etc/systemd/network/20-lan.network", Content: &content}}},
+		{name: "operator drop-in only", files: []manifest.HostConfigurationFile{{Path: "/etc/systemd/network/10-lan.network.d/50-dns.conf", Content: &dropIn}}},
+		{name: "operator netdev only", files: []manifest.HostConfigurationFile{{Path: "/etc/systemd/network/30-bond0.netdev", Content: &netdev}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			installManifest, err := manifest.Decode(strings.NewReader(manifestJSON("")))
+			if err != nil {
+				t.Fatalf("Decode() error = %v", err)
+			}
+			if test.files != nil {
+				installManifest.Node.HostConfiguration = manifest.HostConfiguration{Sets: map[string]manifest.HostConfigurationSet{"net": {Files: test.files}}}
+			}
+
+			files, err := NativeEtcFiles(RenderRequest{Manifest: installManifest})
+			if err != nil {
+				t.Fatalf("NativeEtcFiles() error = %v", err)
+			}
+
+			for _, file := range files {
+				if networkdconfig.IsNetworkUnitPath(file.Path) {
+					return
+				}
+			}
+			t.Fatalf("no .network unit rendered: %#v", files)
+		})
 	}
 }

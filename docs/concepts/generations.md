@@ -101,7 +101,10 @@ until it finishes. A held request is refused with a retry message after five
 minutes or shortly before its own timeout. Status, reboot, and shutdown requests
 are not held. If a unit that boot health requires fails to start, boot health
 does not run, status reports health `failed`, and node operations are
-available for repair. After the hold ends, you can use `katlctl cluster apply`
+available for repair. When generation activation is the failed unit, status
+names `katl-generation-activate.service`, and the node answers on its
+[recovery network](../internal/boot-health-semantics.md#recovery-network)
+rather than on the generation's own network configuration. After the hold ends, you can use `katlctl cluster apply`
 and `katlctl node reboot` to repair a stalled or failed boot. If the agent
 cannot read current-boot health from systemd, status reports `unknown`.
 
@@ -118,7 +121,10 @@ Every other failed boot reports the failure and changes nothing. That covers the
 first boot after install, a reboot of the default generation, a generation
 booted from the boot menu, and a manual selection. Boot health is `failed`, the
 default and next boot stay as they were, and the node does not reboot again.
-Fix the cause, then run `katlctl node reboot`.
+Fix the cause, then run `katlctl node reboot`. When the failure is generation
+activation and `/var` and `/efi` are available, the node stays reachable
+through `katlctl`; follow
+[Generation activation failed](../operations/troubleshoot.md#generation-activation-failed).
 
 Katl also does not reboot automatically when no healthy fallback exists, the
 fallback's state cannot be checked, or required state or EFI storage is
@@ -126,7 +132,8 @@ unavailable. When a failed trial has no usable fallback, the failed generation
 stays the default and the node reports that recovery is required; node
 operations such as apply are refused until a healthy boot of that generation
 clears the state. The fallback is not a trial, so a failed fallback stops
-instead of boot-looping. In these cases use the console or out-of-band
+instead of boot-looping. In these cases, and when `/var` or `/efi` is
+unavailable, use the console or out-of-band
 management, preserve the failed boot's journal, and follow
 [Troubleshoot KatlOS](../operations/troubleshoot.md).
 

@@ -494,3 +494,92 @@ func TestGenerationActivateObservesInLegacyForm(t *testing.T) {
 		t.Fatalf("selection after activation =\n%s\nwant candidate observed without a revision", data)
 	}
 }
+
+func writeRecoveryFixture(t *testing.T, root, id string, networkFile bool) string {
+	t.Helper()
+	if networkFile {
+		writeCommandFile(t, filepath.Join(root, "var/lib/katl/generations", id, "confext/etc/systemd/network/20-uplink.network"), "[Match]\nName=en*\n")
+	}
+	record := commandActivationRecord(t, root, id)
+	metadataPath, err := generation.MetadataPath(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.WriteRecord(metadataPath, record); err != nil {
+		t.Fatal(err)
+	}
+	cmdline := filepath.Join(root, "proc-cmdline")
+	writeCommandFile(t, cmdline, "root=PARTUUID=abc katl.generation="+id+"\n")
+	return cmdline
+}
+
+func TestRecoveryNetworkReportsGenerationSource(t *testing.T) {
+	root := t.TempDir()
+	cmdline := writeRecoveryFixture(t, root, "2026.06.05-001", true)
+
+	var stdout bytes.Buffer
+	if err := run(t.Context(), []string{"--root", root, "--cmdline", cmdline, "--recovery-network"}, &stdout); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+
+	if want := "katl-recovery-network source=generation generation=2026.06.05-001 files=1\n"; stdout.String() != want {
+		t.Fatalf("stdout = %q, want %q", stdout.String(), want)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "run/systemd/network/20-uplink.network")); err != nil || string(data) != "[Match]\nName=en*\n" {
+		t.Fatalf("recovery file = %q, %v", data, err)
+	}
+	// Recovery configures the network only; the generation is not activated.
+	if _, err := os.Lstat(filepath.Join(root, "run/confexts")); !os.IsNotExist(err) {
+		t.Fatalf("recovery activated the generation: %v", err)
+	}
+}
+
+func TestRecoveryNetworkReportsDefaultSource(t *testing.T) {
+	root := t.TempDir()
+	// The confext has no networkd file, so nothing in it can be copied.
+	cmdline := writeRecoveryFixture(t, root, "2026.06.05-001", false)
+
+	var stdout bytes.Buffer
+	if err := run(t.Context(), []string{"--root", root, "--cmdline", cmdline, "--recovery-network"}, &stdout); err != nil {
+		t.Fatalf("run() error = %v", err)
+	}
+
+	const prefix = "katl-recovery-network source=default generation=2026.06.05-001 reason=\""
+	if got := stdout.String(); !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, "\"\n") || strings.Count(got, "\n") != 1 {
+		t.Fatalf("stdout = %q, want one line starting %q", got, prefix)
+	}
+	if _, err := os.Stat(filepath.Join(root, "run/systemd/network/10-lan.network")); err != nil {
+		t.Fatalf("default recovery file: %v", err)
+	}
+}
+
+func TestSuccessfulActivationClearsRecoveryNetwork(t *testing.T) {
+	root := t.TempDir()
+	useTestMover(t)
+	cmdline := writeRecoveryFixture(t, root, "2026.06.05-001", true)
+	if err := run(t.Context(), []string{"--root", root, "--cmdline", cmdline, "--recovery-network"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	recovered := filepath.Join(root, "run/systemd/network/20-uplink.network")
+	state := filepath.Join(root, "run/katl/recovery-network/state.json")
+
+	// A failed activation leaves the recovery network in place.
+	if err := run(t.Context(), []string{"--root", root, "--generation", "2026.06.05-404"}, nil); err == nil {
+		t.Fatal("activation of an unrecorded generation succeeded")
+	}
+	for _, path := range []string{recovered, state} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("failed activation removed %s: %v", path, err)
+		}
+	}
+
+	if err := run(t.Context(), []string{"--root", root, "--cmdline", cmdline}, nil); err != nil {
+		t.Fatalf("activation error = %v", err)
+	}
+
+	for _, path := range []string{recovered, state} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("successful activation left %s: %v", path, err)
+		}
+	}
+}

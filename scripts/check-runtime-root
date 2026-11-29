@@ -216,6 +216,10 @@ for path in \
     /usr/lib/systemd/system/katl-link-recovery.service.d/10-security.conf \
     /usr/lib/systemd/system/katl-link-recovery.service.d/20-security.conf \
     /usr/lib/systemd/system/multi-user.target.wants/katl-link-recovery.service \
+    /usr/lib/systemd/system/katl-recovery-network.service \
+    /usr/lib/systemd/system/katl-recovery-network.service.d/10-security.conf \
+    /usr/lib/systemd/system/katl-recovery-network.service.d/20-security.conf \
+    /usr/lib/systemd/system/systemd-networkd.service.wants/katl-recovery-network.service \
     /usr/lib/systemd/system/katl-volumes.target \
     /usr/lib/systemd/system/katl-volumes-activate.service \
     /usr/lib/systemd/system/katl-kubeadm-ready.target \
@@ -281,6 +285,11 @@ if grep -Eq 'squashfs-root/usr/lib/modules/[^/[:space:]]+/(System[.]map|vmlinuz)
 fi
 if grep -Eq 'squashfs-root/usr/src/kernels/[^[:space:]]' <<<"$runtime_inventory"; then
     fail "runtime image contains kernel build inputs"
+fi
+# katl-recovery-network.service treats an empty /etc/systemd/network as no
+# generation configuration in effect.
+if grep -Eq 'squashfs-root/etc/systemd/network/[^[:space:]]' <<<"$runtime_inventory"; then
+    fail "runtime image ships /etc/systemd/network entries"
 fi
 
 root_locked

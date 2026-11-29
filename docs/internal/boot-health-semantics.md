@@ -592,7 +592,37 @@ validation fails, `/run` activation links cannot be created, `systemd-sysext` or
 generation must not become `good` or `healthy`. katlc-agent is ordered after
 activation without requiring it, so it still starts after a failed activation
 and reports the failed boot health; its mutation hold ends when boot health
-settles, as for any other failed boot.
+settles, as for any other failed boot. When `katl-generation-activate.service`
+is failed, status names it and points to
+`katlctl node logs NODE --unit katl-generation-activate`.
+
+### Recovery network
+
+Every generation merges at least one `.network` unit into `/etc/systemd/network`,
+so an empty directory means no generation network configuration is in effect,
+whatever the cause. `katl-recovery-network.service` runs before
+`systemd-networkd.service` only in that case
+(`ConditionDirectoryNotEmpty=!/etc/systemd/network`) and writes one of two
+sources to `/run/systemd/network`:
+
+- `generation`: the booted generation's own rendered networkd files, copied
+  byte for byte after the same confext digest check that activation uses.
+- `default`: Katl's DHCP default for physical Ethernet links, when the
+  generation or its digest cannot be read or verified. The reason is recorded.
+
+The unit records its source, the generation, the files and any reason in
+`/run/katl/recovery-network/state.json`. It has no `Requires=` relationship
+with the extension or boot-health units, so the boot-health chain and its
+failure are unchanged. Node status appends a description of the recovery
+network to the diagnostic, and a recovery state on a result that would
+otherwise be healthy reports `unhealthy`: the recovery network never reads as
+healthy.
+
+The next successful activation removes the recovery files and state. It does
+not reload networkd, so the recovery configuration stays loaded and boot health
+for that boot stays failed until the next reboot. The node is reachable only
+when `/var` and `/efi` mount, SSH key login is not restored, and `.link`
+settings apply only to interfaces that appear after the files are written.
 
 ## Out Of Scope
 

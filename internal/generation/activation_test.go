@@ -307,3 +307,74 @@ func TestUpgradeActivationUsesGenerationHealth(t *testing.T) {
 		})
 	}
 }
+
+func TestVerifiedConfextRoots(t *testing.T) {
+	root := t.TempDir()
+	record := activationRecord(t, root, "2026.06.05-001", "selected sysext\n")
+	writeActivationGeneration(t, root, record)
+
+	got, err := VerifiedConfextRoots(root, record.GenerationID)
+	if err != nil {
+		t.Fatalf("VerifiedConfextRoots() error = %v", err)
+	}
+
+	want := filepath.Join(root, "var/lib/katl/generations/2026.06.05-001/confext")
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("VerifiedConfextRoots() = %v, want [%s]", got, want)
+	}
+	// Verification only reads: nothing is activated.
+	assertMissing(t, filepath.Join(root, "run/confexts"))
+	assertMissing(t, filepath.Join(root, "run/extensions"))
+}
+
+func TestVerifiedConfextRootsRejectsUnverifiableGenerations(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(t *testing.T, root string, record Record)
+		id      string
+		want    string
+	}{
+		{
+			name: "modified confext",
+			prepare: func(t *testing.T, root string, record Record) {
+				mustWrite(t, filepath.Join(root, "var/lib/katl/generations/2026.06.05-001/confext/etc/hostname"), "tampered\n", 0o644)
+			},
+			id:   "2026.06.05-001",
+			want: "SHA-256 mismatch",
+		},
+		{
+			name: "added confext file",
+			prepare: func(t *testing.T, root string, record Record) {
+				mustWrite(t, filepath.Join(root, "var/lib/katl/generations/2026.06.05-001/confext/etc/extra"), "x\n", 0o644)
+			},
+			id:   "2026.06.05-001",
+			want: "SHA-256 mismatch",
+		},
+		{
+			name: "unrecorded generation",
+			id:   "2026.06.05-002",
+			want: "no such file",
+		},
+		{
+			name: "invalid generation id",
+			id:   "../escape",
+			want: "generation id",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			record := activationRecord(t, root, "2026.06.05-001", "selected sysext\n")
+			writeActivationGeneration(t, root, record)
+			if test.prepare != nil {
+				test.prepare(t, root, record)
+			}
+
+			got, err := VerifiedConfextRoots(root, test.id)
+
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("VerifiedConfextRoots() = %v, %v; want error containing %q", got, err, test.want)
+			}
+		})
+	}
+}

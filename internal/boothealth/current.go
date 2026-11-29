@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/linkrecovery"
 	"github.com/katl-dev/katl/internal/managementnetwork"
+	"github.com/katl-dev/katl/internal/recoverynetwork"
 )
 
 type Reader struct {
@@ -32,7 +33,7 @@ func (r Reader) systemctl(ctx context.Context, args ...string) ([]byte, error) {
 
 // Settling reports whether boot health still has a systemd start job.
 func (r Reader) Settling(ctx context.Context) bool {
-	run, _ := r.readBootHealthRun(ctx)
+	run, _, _ := r.readBootHealthRun(ctx)
 	return run == bootHealthRunSettling
 }
 
@@ -42,6 +43,7 @@ const (
 	bootHealthSettledTarget = "katl-boot-health-settled.target"
 	volumesActivateUnit     = "katl-volumes-activate.service"
 	bootLinkWaitUnit        = "katl-boot-link-wait.service"
+	generationActivateUnit  = "katl-generation-activate.service"
 
 	unfinishedDiagnostic = bootHealthUnit + " has not finished for this boot; inspect the units it requires"
 )
@@ -70,35 +72,38 @@ const (
 )
 
 // Volume activation is independent of the generation's boot health check.
-func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volumesFailed bool) {
-	output, err := r.systemctl(ctx, "show", bootHealthSettledTarget, bootHealthUnit, bootCompleteTarget, volumesActivateUnit, bootLinkWaitUnit, "--property=Id,LoadState,ActiveState,Job")
+// Generation activation fails boot health only through the extension units
+// that require it, so it is not one of boot health's direct requirements.
+func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volumesFailed, activationFailed bool) {
+	output, err := r.systemctl(ctx, "show", bootHealthSettledTarget, bootHealthUnit, bootCompleteTarget, volumesActivateUnit, generationActivateUnit, bootLinkWaitUnit, "--property=Id,LoadState,ActiveState,Job")
 	if err != nil {
-		return bootHealthRunUnknown, false
+		return bootHealthRunUnknown, false, false
 	}
 	units := systemdUnitProperties(output)
 	settled, health, complete, wait := units[bootHealthSettledTarget], units[bootHealthUnit], units[bootCompleteTarget], units[bootLinkWaitUnit]
 	volumesFailed = units[volumesActivateUnit]["ActiveState"] == "failed"
+	activationFailed = units[generationActivateUnit]["ActiveState"] == "failed"
 	switch {
 	case settled["LoadState"] != "loaded":
-		return bootHealthRunUnknown, false
+		return bootHealthRunUnknown, false, false
 	case settled["Job"] != "":
-		return bootHealthRunSettling, false
+		return bootHealthRunSettling, false, false
 	case health["ActiveState"] == "failed":
-		return bootHealthRunFailed, volumesFailed
+		return bootHealthRunFailed, volumesFailed, activationFailed
 	// An inactive oneshot does not show whether it ran; the target it orders
 	// before becomes active only after it succeeds.
 	case complete["ActiveState"] == "active":
-		return bootHealthRunSucceeded, volumesFailed
+		return bootHealthRunSucceeded, volumesFailed, activationFailed
 	case health["Job"] != "" || health["ActiveState"] == "activating":
-		return bootHealthRunStalled, volumesFailed
+		return bootHealthRunStalled, volumesFailed, activationFailed
 	// Boot health exited without failing, so a queued success barrier is
 	// held by a unit that has not finished, whichever phase the wait unit is
 	// in when its own properties are read. A boot health that did not run
 	// has no barrier job because its failed dependency cancelled it.
 	case complete["Job"] != "" || wait["Job"] != "" || wait["ActiveState"] == "activating":
-		return bootHealthRunWaiting, volumesFailed
+		return bootHealthRunWaiting, volumesFailed, activationFailed
 	default:
-		return bootHealthRunSkipped, volumesFailed
+		return bootHealthRunSkipped, volumesFailed, activationFailed
 	}
 }
 
@@ -148,7 +153,7 @@ func (r Reader) Read(ctx context.Context) Status {
 	if health.SelectedGenerationID == "" {
 		return health
 	}
-	run, volumesFailed := r.readBootHealthRun(ctx)
+	run, volumesFailed, activationFailed := r.readBootHealthRun(ctx)
 	var failedDependencies []string
 	var dependenciesRead bool
 	failedRequired := func() []string {
@@ -211,7 +216,9 @@ func (r Reader) Read(ctx context.Context) Status {
 		if run == bootHealthRunSkipped {
 			unitDiagnostic = bootHealthUnit + " did not run in this boot"
 		}
-		if failed := failedRequired(); len(failed) > 0 {
+		if activationFailed {
+			unitDiagnostic += ". Generation activation failed (" + generationActivateUnit + "), so the selected generation's extensions and configuration are not active. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why"
+		} else if failed := failedRequired(); len(failed) > 0 {
 			unitDiagnostic += ". Required units failed: " + strings.Join(failed, ", ") + ". Run 'systemctl --failed' on the node"
 		} else {
 			unitDiagnostic += ". Inspect 'journalctl -b -u katl-boot-health' on the node"
@@ -242,7 +249,32 @@ func (r Reader) Read(ctx context.Context) Status {
 			health.Guided = true
 		}
 	}
+	health = withRecoveryNetwork(health, r.Root)
 	health.Diagnostic = withLinkRecovery(health.Diagnostic, r.Root)
+	return health
+}
+
+// withRecoveryNetwork reports that this boot's network configuration came from
+// katl-recovery-network.service. The recovery network never reads as healthy.
+func withRecoveryNetwork(health Status, root string) Status {
+	state, found, err := recoverynetwork.Read(root)
+	var description string
+	switch {
+	case err != nil:
+		description = err.Error()
+	case found:
+		description = state.Description()
+	default:
+		return health
+	}
+	if health.State == Healthy {
+		health.State = Unhealthy
+	}
+	if health.Diagnostic == "" {
+		health.Diagnostic = description
+	} else {
+		health.Diagnostic += ". " + description
+	}
 	return health
 }
 
