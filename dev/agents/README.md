@@ -165,7 +165,7 @@ Use a fresh brief and agent for follow-up work.
 - **Engineer** owns its issue or stack segment from brief to merge: it
   commits, pushes its own PR branch, opens the PR, follows the queue and
   commissions the journey. It reports to the orchestrator at merge and on the
-  [escalation triggers](roles/engineer.md#escalation).
+  [escalation triggers](roles/engineer.md).
 - **Delivery** is the Codex implementer prompt. A Codex job returns the scoped
   work in its worktree with proposed PR text to the Engineer that launched it,
   who reviews, commits and publishes.
