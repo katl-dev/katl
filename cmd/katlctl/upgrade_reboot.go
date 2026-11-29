@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -237,6 +238,11 @@ func waitNodeBootHealth(ctx context.Context, target bootWaitTarget, previousAgen
 		for _, endpoint := range target.endpoints {
 			conn, err := dialKatlcAgent(transport.WithoutManagementWait(ctx), endpoint)
 			if err != nil {
+				// A missing credential never recovers by waiting; a refused connection does.
+				var credentialErr managementCredentialError
+				if errors.As(err, &credentialErr) {
+					return katlcAgentConnection{}, observed, fmt.Errorf("cannot check node %s: %w", nodeName, err)
+				}
 				continue
 			}
 			verified, done, err := probe(conn, endpoint)
@@ -276,6 +282,10 @@ func waitNodeKubernetesRecovery(ctx context.Context, nodeName, endpoint string, 
 	lastRecovery := nodeRecovery{}
 	for {
 		conn, err := dialKatlcAgent(transport.WithoutManagementWait(ctx), endpoint)
+		var credentialErr managementCredentialError
+		if errors.As(err, &credentialErr) {
+			return katlcAgentConnection{}, nil, fmt.Errorf("cannot check node %s: %w", nodeName, err)
+		}
 		if err == nil {
 			status, statusErr := conn.Client.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
 			if statusErr == nil {

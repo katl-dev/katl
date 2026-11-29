@@ -549,6 +549,7 @@ func TestInstallApplyHelpKeepsBundleInternal(t *testing.T) {
 
 func TestInstallApplyWaitsForRebootReady(t *testing.T) {
 	sourcePath := writeClusterConfig(t)
+	installFirstBootAgent(t, "gen-0")
 	var statusRequests atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
@@ -558,6 +559,7 @@ func TestInstallApplyWaitsForRebootReady(t *testing.T) {
 			status = installTestStatus(handoff.HandoffAccepted, installstatus.StateRebootRequested, "Reboot")
 			status.BundleAccepted = true
 			status.SelectedNode = "cp-1"
+			status.InstallStatus.InstalledGeneration = "gen-0"
 		}
 		_ = json.NewEncoder(w).Encode(status)
 	})

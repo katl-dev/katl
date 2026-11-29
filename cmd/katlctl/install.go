@@ -67,13 +67,18 @@ type installSSHReport struct {
 type installHandoffReport struct {
 	ExternalWorker bool `json:"-"`
 	configPath     string
-	Skipped        bool                  `json:"skipped,omitempty"`
-	SkipReason     string                `json:"skipReason,omitempty"`
-	APIVersion     string                `json:"apiVersion"`
-	Kind           string                `json:"kind"`
-	Endpoint       string                `json:"endpoint"`
-	SelectedNode   string                `json:"selectedNode,omitempty"`
-	Handoff        handoff.HandoffStatus `json:"handoff"`
+	// awaitsBoot means the command goes on to wait for the node to come back.
+	awaitsBoot bool
+	// unchecked means the node reboots but this configuration has no
+	// workstation credentials to check it with.
+	unchecked    bool
+	Skipped      bool                  `json:"skipped,omitempty"`
+	SkipReason   string                `json:"skipReason,omitempty"`
+	APIVersion   string                `json:"apiVersion"`
+	Kind         string                `json:"kind"`
+	Endpoint     string                `json:"endpoint"`
+	SelectedNode string                `json:"selectedNode,omitempty"`
+	Handoff      handoff.HandoffStatus `json:"handoff"`
 }
 
 func newInstallCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Command {
@@ -120,8 +125,11 @@ multiple nodes, JSON output is an array of reports, including skipped nodes and
 their reasons.
 Use --node to select one node before overriding its address with --endpoint.
 
-The command waits for each installation to finish and request its first reboot.
-Use node status after reboot to check the installed system (port 9443).`,
+The command waits for each installation to finish, then for the node to come
+back from its first reboot and report healthy on its management address.
+If the node does not answer within --timeout, the command fails
+and names the console and status checks to run next. Use --no-wait to return
+after the installer accepts the configuration.`,
 		Args: cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return runInstallApply(ctx, opts, stdout, stderr)
@@ -133,7 +141,7 @@ Use node status after reboot to check the installed system (port 9443).`,
 	cmd.Flags().StringArrayVar(&opts.destructiveStorageAcknowledgements, "acknowledge-storage-wipe", nil, "deprecated: wipe intent is configured by wipe: true")
 	_ = cmd.Flags().MarkHidden("acknowledge-storage-wipe")
 	cmd.Flags().BoolVar(&opts.noWait, "no-wait", false, "return after the installer accepts the bundle")
-	cmd.Flags().DurationVar(&opts.timeout, "timeout", opts.timeout, "per-node handoff and install wait timeout")
+	cmd.Flags().DurationVar(&opts.timeout, "timeout", opts.timeout, "per-node wait timeout for the install and, separately, for its first boot")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "log skipped nodes and the reason each was skipped")
 	addOutputFlag(cmd, &opts.output, opts.output, "text", "json")
 	return cmd
@@ -190,17 +198,21 @@ func runInstallApply(ctx context.Context, opts installApplyOptions, stdout, stde
 	nodes := inventory.Nodes
 	allNodes := strings.TrimSpace(opts.nodeName) == "" && strings.TrimSpace(opts.endpoint) == ""
 	if !allNodes || len(nodes) == 1 {
-		skippedAt, err := applyInstallNode(ctx, opts, inventory, planning, acknowledgements, allNodes, stdout, stderr)
+		skippedAt, rebooting, err := applyInstallNode(ctx, opts, inventory, planning, acknowledgements, allNodes, stdout, stderr)
 		if err != nil {
 			return err
 		}
 		if skippedAt != "" {
 			return fmt.Errorf("no waiting installer found at %s; boot the node from KatlOS installer media, then check the installer address or pass --endpoint with its current address%s", skippedAt, skipDetailHint(opts))
 		}
+		if rebooting != nil {
+			return awaitInstalledNode(ctx, opts, *rebooting, stderr)
+		}
 		return nil
 	}
 	var failures []error
 	installed := 0
+	var rebooting []installedNode
 	reports := []json.RawMessage{}
 	for _, node := range nodes {
 		nodeOpts := opts
@@ -210,14 +222,24 @@ func runInstallApply(ctx context.Context, opts installApplyOptions, stdout, stde
 		if opts.output == "json" {
 			writer = &output
 		}
-		skippedAt, err := applyInstallNode(ctx, nodeOpts, inventory, planning, acknowledgements, true, writer, stderr)
+		skippedAt, installedNode, err := applyInstallNode(ctx, nodeOpts, inventory, planning, acknowledgements, true, writer, stderr)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("node %s: %w", node.Name, err))
 		} else if skippedAt == "" {
 			installed++
 		}
+		if installedNode != nil {
+			rebooting = append(rebooting, *installedNode)
+		}
 		if output.Len() > 0 {
 			reports = append(reports, json.RawMessage(output.Bytes()))
+		}
+	}
+	// The install loop finishes first, so the nodes reboot together and their
+	// waits overlap in time.
+	for _, node := range rebooting {
+		if err := awaitInstalledNode(ctx, opts, node, stderr); err != nil {
+			failures = append(failures, fmt.Errorf("node %s: %w", node.name, err))
 		}
 	}
 	if opts.output == "json" {
@@ -254,14 +276,14 @@ func skipDetailHint(opts installApplyOptions) string {
 // applyInstallNode installs the selected node. When no installer at the node's
 // endpoint is waiting for configuration, it reports the node as skipped and
 // returns that endpoint.
-func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest configbundle.BundleManifest, planning configbundle.PlanningInputs, acknowledgements []string, skipUnavailable bool, stdout, stderr io.Writer) (string, error) {
+func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest configbundle.BundleManifest, planning configbundle.PlanningInputs, acknowledgements []string, skipUnavailable bool, stdout, stderr io.Writer) (string, *installedNode, error) {
 	nodeName, err := selectInstallNode(manifest, opts.nodeName)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	endpoint, err := resolveNodeInstaller(opts.endpoint, nodeName, manifest.Cluster.BootstrapInventory)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	waitCtx, cancel := context.WithTimeout(ctx, opts.timeout)
@@ -275,29 +297,29 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 			report := newInstallHandoffReport(endpoint, nodeName, before)
 			report.Skipped = true
 			report.SkipReason = fmt.Sprintf("handoff unavailable: %v", err)
-			return endpoint, reportSkippedInstall(opts, report, stdout, stderr)
+			return endpoint, nil, reportSkippedInstall(opts, report, stdout, stderr)
 		}
-		return "", err
+		return "", nil, err
 	}
 	if before.State != handoff.HandoffWaiting {
 		report := newInstallHandoffReport(endpoint, nodeName, before)
 		report.Skipped = true
 		report.SkipReason = fmt.Sprintf("installer state=%s", before.State)
-		return endpoint, reportSkippedInstall(opts, report, stdout, stderr)
+		return endpoint, nil, reportSkippedInstall(opts, report, stdout, stderr)
 	}
 	// Prepare only waiting nodes, using each installer's own release target.
 	extensions, err := installExtensionPlanning(opts.configPath, nodeName, endpoint, before)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	extensions.ManagementIdentities = planning.ManagementIdentities
 	config, err := loadKatlConfig(opts.configPath, installApplyCreator, extensions, stderr)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	archive := config.Archive
 	if len(archive) > maxInstallBundleSize {
-		return "", fmt.Errorf("compiled config bundle size %d exceeds %d bytes", len(archive), maxInstallBundleSize)
+		return "", nil, fmt.Errorf("compiled config bundle size %d exceeds %d bytes", len(archive), maxInstallBundleSize)
 	}
 	selected, err := configbundle.ReadSelectedNode(bytes.NewReader(archive), configbundle.ReadOptions{
 		ExpectedDigest:          config.Bundle.Digest,
@@ -305,18 +327,18 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 		AllowMissingKatlosImage: true,
 	})
 	if err != nil {
-		return "", fmt.Errorf("select node from compiled cluster config: %w", err)
+		return "", nil, fmt.Errorf("select node from compiled cluster config: %w", err)
 	}
 	if selected.InstallManifest.Node.Identity.Management.Empty() {
-		return "", fmt.Errorf("selected install bundle has no management identity; rebuild it with this katlctl release before installing")
+		return "", nil, fmt.Errorf("selected install bundle has no management identity; rebuild it with this katlctl release before installing")
 	}
 	if extensions.KatlosImage.SHA256 != "" {
 		current, err := fetchInstallStatus(waitCtx, client, endpoint)
 		if err != nil {
-			return "", err
+			return "", nil, err
 		}
 		if before.Image.SHA256 != current.Image.SHA256 {
-			return "", fmt.Errorf("installer release changed while preparing extensions; rerun install apply")
+			return "", nil, fmt.Errorf("installer release changed while preparing extensions; rerun install apply")
 		}
 	}
 
@@ -326,30 +348,83 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 	fmt.Fprintf(stderr, "installing node %s via %s\n", nodeName, endpoint)
 	accepted, err := submitInstallBundle(waitCtx, client, endpoint, archive, selected.BundleDigest, selected.Node.Name, acknowledgements)
 	if err != nil {
-		return "", withStorageNextStep(err, opts, selected.Node.Name)
+		return "", nil, withStorageNextStep(err, opts, selected.Node.Name)
 	}
 	report := newInstallHandoffReport(endpoint, selected.Node.Name, accepted)
 	report.configPath = opts.configPath
 	report.ExternalWorker = selected.InstallManifest.Node.Kubernetes.External
 	if opts.noWait {
-		return "", writeInstallReport(stdout, opts.output, report)
+		return "", nil, writeInstallReport(stdout, opts.output, report)
 	}
 	status, err := waitForInstall(waitCtx, client, endpoint, accepted, stderr)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	report.Handoff = status
+	rebooting := status.InstallStatus.State == installstatus.StateRebootRequested
+	var target managementTarget
+	var targetErr error
+	if rebooting {
+		// The node is bound once, before the report says whether katlctl waits.
+		resolveCtx, cancel := context.WithTimeout(ctx, opts.timeout)
+		target, targetErr = resolveManagementTarget(resolveCtx, managementTargetOptions{clusterConfigPath: opts.configPath, nodeName: selected.Node.Name})
+		cancel()
+	}
+	report.unchecked = target.identityMissing != nil
+	report.awaitsBoot = rebooting && targetErr == nil && !report.unchecked
 	if err := writeInstallReport(stdout, opts.output, report); err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if targetErr != nil {
+		return "", nil, fmt.Errorf("install finished, but cannot find how to reach node %s: %w", selected.Node.Name, targetErr)
+	}
+	if rebooting {
+		return "", &installedNode{name: selected.Node.Name, generationID: status.InstallStatus.InstalledGeneration, target: target}, nil
 	}
 	if installFailed(status.InstallStatus.State) {
 		// Text output has already printed the failure and its remedy.
 		if opts.output == "text" {
-			return "", fmt.Errorf("installer finished in %s", status.InstallStatus.State)
+			return "", nil, fmt.Errorf("installer finished in %s", status.InstallStatus.State)
 		}
-		return "", fmt.Errorf("installer finished in %s: %s", status.InstallStatus.State, status.InstallStatus.FailureSummaryFor(opts.configPath))
+		return "", nil, fmt.Errorf("installer finished in %s: %s", status.InstallStatus.State, status.InstallStatus.FailureSummaryFor(opts.configPath))
 	}
-	return "", nil
+	return "", nil, nil
+}
+
+// installedNode is a node whose installer has requested its first reboot.
+type installedNode struct {
+	name         string
+	generationID string
+	target       managementTarget
+}
+
+// awaitInstalledNode waits for the installed node to answer on the management
+// address of its configuration from its first boot and report that boot
+// healthy. waitNodeBootHealth owns the polling and the stall guidance.
+func awaitInstalledNode(ctx context.Context, opts installApplyOptions, node installedNode, stderr io.Writer) error {
+	if node.generationID == "" {
+		return fmt.Errorf("installer did not report the installed generation of node %s; check it with 'katlctl node status %s --config %s'", node.name, node.name, opts.configPath)
+	}
+	target := node.target
+	// A config bundle carries no workstation credentials, and a node is never
+	// dialled without them: the wait ends here and the operator is told how to
+	// get access.
+	if target.identityMissing != nil {
+		fmt.Fprintf(stderr, "node %s installed and rebooting into generation %s; a config bundle carries no workstation credentials, so katlctl cannot check its boot. After it reboots, run 'katlctl context save --config CLUSTER.yaml' with the configuration this bundle was compiled from.\n", node.name, node.generationID)
+		return nil
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, opts.timeout)
+	defer cancel()
+	wait := bootWaitTarget{nodeName: node.name, endpoints: []string{target.endpoint.String()}, flags: " --config " + opts.configPath}
+	fmt.Fprintf(stderr, "Waiting up to %s for node %s to come back from the install reboot at %s...\n", opts.timeout, node.name, target.endpoint)
+	// A first boot has no earlier agent start to tell apart from.
+	conn, _, err := waitNodeBootHealth(withManagementTarget(waitCtx, target), wait, "", node.generationID, nodeRecoveryRequirement{}, "install node="+node.name, stderr)
+	if err != nil {
+		return fmt.Errorf("install finished, but %w", err)
+	}
+	_ = conn.Close()
+	fmt.Fprintf(stderr, "Node %s is back and healthy on generation %s.\n", node.name, node.generationID)
+	return nil
 }
 
 func installExtensionPlanning(path, name, endpoint string, status handoff.HandoffStatus) (configbundle.PlanningInputs, error) {
@@ -900,11 +975,18 @@ func writeInstallReport(stdout io.Writer, output string, report installHandoffRe
 			}
 		}
 		if report.Handoff.InstallStatus.State == installstatus.StateRebootRequested {
+			rebootNext := "the node is rebooting. Check 'katlctl node status' with the same config, then"
+			if report.awaitsBoot {
+				rebootNext = "the node is rebooting and katlctl is waiting for it to come back. Once it is healthy,"
+			}
+			if report.unchecked {
+				rebootNext = "the node is rebooting and katlctl cannot check its boot with this bundle. After the context-save step below and once it is healthy,"
+			}
 			if report.ExternalWorker {
-				_, err := fmt.Fprintf(stdout, "Installation finished; the node is rebooting. Check 'katlctl node status' with the same config, then run 'katlctl node join %s --config <cluster.yaml> --bootstrap-kubeconfig <worker-bootstrap.conf>'.\n", report.SelectedNode)
+				_, err := fmt.Fprintf(stdout, "Installation finished; %s run 'katlctl node join %s --config <cluster.yaml> --bootstrap-kubeconfig <worker-bootstrap.conf>'.\n", rebootNext, report.SelectedNode)
 				return err
 			}
-			_, err := fmt.Fprintf(stdout, "Installation finished; the node is rebooting. Check 'katlctl node status' with the same config, then run 'katlctl cluster bootstrap' for a new cluster or 'katlctl node join %s --config <cluster.yaml>' to add it to a running one.\n", report.SelectedNode)
+			_, err := fmt.Fprintf(stdout, "Installation finished; %s run 'katlctl cluster bootstrap' for a new cluster or 'katlctl node join %s --config <cluster.yaml>' to add it to a running one.\n", rebootNext, report.SelectedNode)
 			return err
 		}
 		return nil

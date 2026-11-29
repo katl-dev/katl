@@ -61,7 +61,6 @@ var endpointLiteralAllowlist = []endpointAllowance{
 	{"internal/katlc/transport/credentials.go", "inventory.ManagementPort"},
 	{"internal/katlc/transport/management_wait.go", "inventory.ManagementPort"},
 	{"cmd/katlc/main.go", "such as tcp://0.0.0.0:9443"},
-	{"cmd/katlctl/install.go", "check the installed system (port 9443)"},
 	{"cmd/katlctl/diagnostics.go", "for example https://192.0.2.10:6443"},
 	{"cmd/katlctl/config_init.go", "# port: 6443"},
 	{"internal/externalworker/config.go", "or fragment, such as https://api.example:6443"},

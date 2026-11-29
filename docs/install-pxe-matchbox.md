@@ -247,6 +247,11 @@ intended node reaches this state, follow
 `cluster.yaml` or published `.katlcfg` drives bootstrap; the result is ready for
 you to install a CNI.
 
+On a first install, `katlctl install apply --config ./cluster.katlcfg` does not
+wait for the node, because a bundle carries no workstation credentials. After
+it reboots, run `katlctl context save --config ./cluster.yaml` with the
+configuration the bundle was compiled from.
+
 ## Keep PXE first safely
 
 Automatic install profiles authorize replacement of the selected system disk,

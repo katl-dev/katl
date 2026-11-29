@@ -207,6 +207,15 @@ func managementClientForCluster(clusterName string) (managementidentity.ClientCr
 	return managementidentity.Client(bundle, time.Now().UTC())
 }
 
+// managementCredentialError marks a dial failure that no wait can outlast: the
+// workstation has no usable management credentials for the endpoint, so
+// retrying the connection only repeats the same refusal. Wait loops return it
+// at once, and keep polling for every other dial error.
+type managementCredentialError struct{ err error }
+
+func (e managementCredentialError) Error() string { return e.err.Error() }
+func (e managementCredentialError) Unwrap() error { return e.err }
+
 func managementDialForEndpoint(endpoint string) (managementDialIdentity, error) {
 	configPath, err := workstation.ConfigPath()
 	if err != nil {

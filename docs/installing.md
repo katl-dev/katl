@@ -138,7 +138,11 @@ before the installed node takes its static address, pass that address with
 `--endpoint 192.0.2.42`; the node and disk still come from `cluster.yaml`. If
 the node has no `management.address`, `--endpoint` is required.
 
-The command waits until the installer can reboot or reports a failure. If you use
+The command waits until the installer reboots and the node reports healthy on its
+management address, or reports a failure. If the node does not answer within
+`--timeout`, the command fails and tells you to check the node's console, then
+to run `katlctl node status`. After you reset or power-cycle the node, check it
+with that command. If you use
 `--no-wait`, use `katlctl install status --config ./cluster.yaml --node cp-1`
 or watch the installer console for the result. Pass the same `--endpoint`
 override to `install status` if you used one to install. Once the node boots
@@ -172,6 +176,12 @@ katlctl install apply --config ./cluster.katlcfg --node cp-1
 Katl then replaces the disk's partition layout, including the ESP that held
 the installer, installs its own boot loader, and reboots into generation 0
 without a firmware boot-order change.
+
+A bundle carries no workstation credentials, so on a first install this form
+does not wait for the node to come back. After it reboots, run
+`katlctl context save --config ./cluster.yaml` with the configuration the
+bundle was compiled from. Installing from `cluster.yaml` waits for the node and
+reports its first boot.
 
 ## Next steps
 

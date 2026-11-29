@@ -131,9 +131,11 @@ katlctl install apply --config ./cluster.yaml --node cp-1
 katlctl install apply --config ./cluster.yaml --node worker-1
 ```
 
-The installer reports when it requests a reboot. Make sure that the machines
-boot from the installed disks; if the firmware selects the installer again,
-detach the ISO or remove the USB drive and boot from disk.
+The installer reports when it requests a reboot, and each command then waits
+for its node to come back. Make sure that the machines boot from the installed
+disks; if the firmware selects the installer again, detach the ISO or remove
+the USB drive and boot from disk. A command that fails because its node did not
+come back names the checks to run next.
 
 Check both nodes from your workstation.
 
