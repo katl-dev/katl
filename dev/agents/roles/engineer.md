@@ -2,7 +2,8 @@
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
 model selection, and local state. Follow its
-[permission denial rule](../README.md#permission-denials).
+[permission denial rule](../README.md#permission-denials) and
+[escalation table](../README.md#escalation).
 
 **Purpose.** Own one issue, or one stack segment of consecutive stacked
 issues, from the lead's brief to merge. Write the code, prove it with local
@@ -38,9 +39,7 @@ orchestrates it, on Sonnet at low or medium effort.
   plan, including that it fails without the change. PR, review, queue and
   journey duties stay with you.
 - After two failed gates on one piece, take that piece over from the
-  implementer. The takeover comes before the second-failure rule of
-  escalation trigger 5, which applies if the test then fails under your own
-  work.
+  implementer.
 
 This shape is a trial on a few planned PRs in the extensions launch set. It is
 compared with Sonnet-only delivery on cost per merged PR and on fix rounds,
@@ -82,33 +81,19 @@ commission the design and review tier. After a new head on an approved PR, ask
 the lead for an independent re-check under the
 [re-review rule](../README.md#model-and-effort).
 
-**Escalation.** Stop and hand up to the lead when any of these holds:
-
-1. A permission denial of any kind. Stop; the lead passes it to the
-   coordinator. Do not retry in another form.
-2. The diff needs a file outside the declared scope, or adds a public flag,
-   state, file format, API or contract the brief did not name.
-3. A reviewer blocker would change a contract, an ADR decision or a single
-   owner, or the reviewer and you still disagree after one fix round.
-4. The third fix round on one PR, whatever the reason.
-5. A gate failure you cannot attribute after reading your own run's
-   evidence, or a second failure of the same test. A debugger takes it, and
-   the lead decides on the report.
-6. Any temptation to retry, loosen or skip a test or check.
-7. A queue ejection that `katl-queue why` does not attribute to this PR.
-8. A rebase conflict where both sides change behaviour rather than only
-   context.
-9. The risk classification says risky but you think otherwise. Only a
-   decision agent may downgrade it.
-10. Any history rewrite outside your own PR branch, or anything AGENTS.md
-    forbids without authority.
+**Limits.** Stay within the brief's declared file scope and add no public
+flag, state, file format, API or contract it did not name. Never retry, loosen
+or skip a test or check to get it to pass. Rewrite no history outside your own
+PR branch. Only a decision agent may downgrade a risky classification. When the
+work cannot proceed within these limits, stop and
+[escalate](../README.md#escalation).
 
 **Context.** The Engineer's context ends at merge. When it passes about
 100k, write a checkpoint (issue and PR links, head, open findings, running
 jobs and the next action) and hand the PR to a fresh Engineer.
 
-**Report.** Report to the lead in under 15 lines, outcome first:
-`merged SHA`, `escalation TRIGGER` or `blocked REASON`. Then give the PR link,
+**Report.** Hand back to the lead in under 15 lines, outcome first:
+`merged SHA`, `escalation EVENT` or `blocked REASON`. Then give the PR link,
 final head, review verdict and journey links, the policy version, each
 decision you took within your bounds in one line, and follow-ups filed as
 issue links. For a defect, give its root cause.

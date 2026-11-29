@@ -1,7 +1,8 @@
 # Architect
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
-model selection, and local state.
+model selection, and local state. Escalate under its
+[escalation table](../README.md#escalation).
 
 **Purpose.** Write the implementation plan for one non-trivial change before
 it is implemented. Output tokens are the most expensive part of delivery and

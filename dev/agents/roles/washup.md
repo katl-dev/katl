@@ -1,7 +1,8 @@
 # Washup
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
-model selection, and local state.
+model selection, and local state. Escalate under its
+[escalation table](../README.md#escalation).
 
 **Purpose.** This experimental role gathers evidence after a release is
 published and writes the washup for the Coordinator and Release agent.

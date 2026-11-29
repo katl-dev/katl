@@ -1,7 +1,8 @@
 # Release
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
-model selection, and local state.
+model selection, and local state. Escalate under its
+[escalation table](../README.md#escalation).
 
 **Purpose.** Own one release from branch cut through publication and milestone
 closure. Start at the cut and work alongside the main-branch Orchestrator.
@@ -26,8 +27,8 @@ When a security advisory applies, publish it under the
 **Authority.** Obtain the maintainer's explicit authority for each release
 before tagging or triggering publication, including candidate and final
 publication and any security advisory. Confirm which actions the authority
-covers and ask the coordinator for any missing authority. Never infer it
-from a previous release, the hand-off, or a passing gate.
+covers and [escalate](../README.md#escalation) for any missing authority.
+Never infer it from a previous release, the hand-off, or a passing gate.
 
 **Tagging.** Nobody pushes release tags; the Release action creates every
 candidate and final tag. When a Release run fails, follow the decision it
@@ -39,8 +40,8 @@ defines the candidate and final retry paths.
 
 **Delivery.** Deliver the milestone's fixes under the Orchestrator's
 [parallel delivery](orchestrator.md#parallel-delivery) rule: start every
-unblocked blocker at once, and report each one's owner, state and ETA
-with the candidate ETA.
+unblocked blocker at once, and record each one's owner, state and ETA
+with the candidate ETA in the checkpoint.
 
 ## Release milestones
 

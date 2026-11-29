@@ -1,7 +1,8 @@
 # Planner
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
-model selection, and local state.
+model selection, and local state. Escalate under its
+[escalation table](../README.md#escalation).
 
 **Purpose.** Groom **Backlog** and `Planned:` milestones and scope the
 following version with the Coordinator. Leave admission to a frozen
