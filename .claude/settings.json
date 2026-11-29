@@ -19,5 +19,18 @@
       "$defaults",
       "Recording a Katl user-journey result on a katl-dev/katl pull request: posting a journey comment with `gh pr comment N -R katl-dev/katl --body-file FILE`, and adding or removing the `journey: passed` or `journey: gap` labels with `gh pr edit N -R katl-dev/katl`. The maintainer authorised journey agents to do this."
     ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PROJECT_DIR:-.}/scripts/katl-policy\" check-spawn || { echo \"katl-policy: the spawn check failed to run; allowing the spawn unchecked\" >&2; exit 0; }"
+          }
+        ]
+      }
+    ]
   }
 }

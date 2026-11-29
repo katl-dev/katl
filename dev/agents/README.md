@@ -14,29 +14,57 @@ daily Issue intake workflow summary. See the [issue command reference](../issue-
 
 ## Model and effort
 
-Each role belongs to a tier, and the tier table names the model for that
-tier. To change a tier's model, edit its row here and the `model:` line of the
-matching [agent definitions](../../.claude/agents/).
+[`policy.toml`](policy.toml) is the source of truth for the model and effort
+of each tier, the Codex defaults of each role, and the host cap on concurrent
+implementation jobs. The table below describes the tiers; when the two
+disagree, the file is right. `scripts/katl-policy show` prints the effective
+policy and its version.
 
 | Tier | Model | Work |
 | --- | --- | --- |
-| Coordinate | Claude Opus | Orchestration, release ownership, scope and approval decisions |
-| Implement | Codex `gpt-6.2-sol` through [`scripts/codex-role`](../../scripts/README.md#codex-role), medium effort, high for multi-file or subtle work; Claude Opus at low effort when Codex is not available | Delivery, fix rounds and debugging |
-| Design and review | Claude Fable, medium effort | Design-heavy briefs, brief reviews, contract reviews and independent code review |
-| Mechanical | Claude Sonnet | Rebases, gates, watching, journeys, planning and washup evidence |
+| `orchestrator` | Claude Sonnet, high effort | Team lead: delivery on `main`, queue cycle and routing |
+| `coordinator` | Claude Opus, medium effort | Release ownership, scope and approval decisions |
+| `implement` | Claude Sonnet, high effort; Codex `gpt-6.2-sol` through [`scripts/codex-role`](../../scripts/README.md#codex-role), medium effort, on request | Delivery, fix rounds and debugging |
+| `design-review` | Claude Fable, medium effort | Design-heavy briefs, brief reviews, contract reviews and independent code review |
+| `mechanical` | Claude Sonnet, low effort | Rebases, gates, watching, journeys, re-checks, planning and washup evidence |
+| `search` | Claude Haiku | Explore and log-reader |
+| `verifier` | Claude Haiku | Builds, tests and linters |
+
+A local override, `${XDG_STATE_HOME:-$HOME/.local/state}/katl-dev/policy.local.toml`,
+applies a same-day change without a PR. It has the policy's schema plus its
+own `version`, a required `reason` and an optional `expires` (an RFC 3339
+date-time such as `2026-12-01T00:00:00Z`). Each field it names replaces the
+repository value and the others are kept. Naming a tier or role the
+repository does not define is an error. An override past its `expires` is
+ignored with a warning. The effective version joins both, for example `r1+l2`.
+Make a change durable with a PR that edits `policy.toml` and raises its
+`version`.
 
 | Role | Tier |
 | --- | --- |
-| [Coordinator](roles/coordinator.md) | Coordinate |
-| [Orchestrator](roles/orchestrator.md) | Coordinate, medium effort |
-| [Release](roles/release.md) | Coordinate |
-| [Planner](roles/planner.md) | Mechanical |
-| [Delivery](roles/delivery.md) | Implement |
-| [Reviewer](roles/reviewer.md) | Design and review |
-| [Debugger](roles/debugger.md) | Implement |
-| [Rebase](roles/rebase.md) | Mechanical |
-| [Journey](roles/journey.md) | Mechanical, low effort |
-| [Washup](roles/washup.md) | Mechanical |
+| [Coordinator](roles/coordinator.md) | `coordinator` |
+| [Orchestrator](roles/orchestrator.md) | `orchestrator` |
+| [Release](roles/release.md) | `coordinator` |
+| [Planner](roles/planner.md) | `mechanical` |
+| [Delivery](roles/delivery.md) | `implement` |
+| [Reviewer](roles/reviewer.md) | `design-review` |
+| [Debugger](roles/debugger.md) | `implement` |
+| [Rebase](roles/rebase.md) | `mechanical` |
+| [Journey](roles/journey.md) | `mechanical` |
+| [Washup](roles/washup.md) | `mechanical` |
+
+### How a policy change reaches agents
+
+Edit `policy.toml` and merge it, or edit the local override. Send no
+message. `scripts/codex-role` reads the effective policy at every launch, and
+a `PreToolUse` hook on the `Agent` tool in
+[`.claude/settings.json`](../../.claude/settings.json) runs
+`scripts/katl-policy check-spawn`, which denies a spawn whose model differs
+from its tier's and names the expected model and policy version. The hook
+allows the spawn, with a warning, when the policy tool cannot run. Running
+jobs finish under the policy they started with. The `model:` line of an agent
+definition under [`.claude/agents/`](../../.claude/agents/) must match its
+tier, since the hook also judges a spawn that names no model by that line.
 
 Commission an independent code review, from the design and review tier, only
 for a risky change as AGENTS.md defines it; that review gates auto-merge. Do

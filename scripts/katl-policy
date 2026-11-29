@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+# Run the binary directly so the shell sees katl-policy's exit status.
+mkdir -p _build
+build=$(mktemp -d _build/katl-policy.XXXXXXXX)
+trap 'rm -rf -- "$build"' EXIT
+go build -buildvcs=false -o "$build/katl-policy" ./cmd/katl-policy
+mv -f -- "$build/katl-policy" _build/katl-policy
+rmdir -- "$build"
+trap - EXIT
+exec _build/katl-policy "$@"

@@ -1,0 +1,54 @@
+# Durable agent policy. dev/agents/README.md describes how it is applied.
+# Raise `version` with every change. A same-day override goes in
+# ${XDG_STATE_HOME:-$HOME/.local/state}/katl-dev/policy.local.toml.
+version = 1
+
+# Claude tiers. Effort is omitted where the tier has none to set.
+[tier.orchestrator]
+model = "sonnet"
+effort = "high"
+
+[tier.coordinator]
+model = "opus"
+effort = "medium"
+
+[tier.implement]
+model = "sonnet"
+effort = "high"
+
+[tier.design-review]
+model = "fable"
+effort = "medium"
+
+# Gates, rebases, journeys and re-checks.
+[tier.mechanical]
+model = "sonnet"
+effort = "low"
+
+# Explore and log-reader.
+[tier.search]
+model = "haiku"
+
+[tier.verifier]
+model = "haiku"
+
+# Codex defaults for scripts/codex-role. Codex implements on request; the
+# Implement tier above is the Claude default.
+[codex.delivery]
+model = "gpt-6.2-sol"
+effort = "medium"
+
+[codex.reviewer]
+model = "gpt-6.2-astra"
+effort = "medium"
+
+[codex.debugger]
+model = "gpt-6.2-astra"
+effort = "high"
+
+[codex.rebase]
+model = "gpt-6.1-terra"
+effort = "medium"
+
+[host]
+implementation_jobs = 7
