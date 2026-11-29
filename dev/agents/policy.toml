@@ -1,7 +1,7 @@
 # Durable agent policy. dev/agents/README.md describes how it is applied.
 # Raise `version` with every change. A same-day override goes in
 # ${XDG_STATE_HOME:-$HOME/.local/state}/katl-dev/policy.local.toml.
-version = 1
+version = 2
 
 # Claude tiers. Effort is omitted where the tier has none to set.
 [tier.orchestrator]
@@ -12,9 +12,27 @@ effort = "high"
 model = "opus"
 effort = "medium"
 
+[tier.main]
+model = "sonnet"
+effort = "low"
+
+[tier.architect]
+model = "opus"
+effort = "medium"
+
+# Implementation without an Architect plan.
 [tier.implement]
 model = "sonnet"
 effort = "high"
+
+# Implementation with an Architect plan.
+[tier.implement-planned]
+model = "sonnet"
+effort = "medium"
+
+# A planned mechanical change: renames, moves, wording, config edits.
+[tier.implement-mechanical]
+model = "haiku"
 
 [tier.design-review]
 model = "fable"
