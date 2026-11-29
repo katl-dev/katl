@@ -1040,6 +1040,9 @@ func TestLongBootHealthAlertLeavesNodeStatusAndJournal(t *testing.T) {
 		opening = "Generation activation failed. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why."
 		ending  = "final recovery step"
 		pointer = "katlctl node status <node>"
+		// A node on its recovery network can answer at another address than the
+		// configured one, and the diagnostic says so only at its end.
+		endpoint = "add --endpoint 198.51.100.10"
 	)
 	diagnostic := opening + " " + strings.Repeat("Then follow the next recovery step. ", 60) + ending
 	worker := Snapshot{
@@ -1052,6 +1055,7 @@ func TestLongBootHealthAlertLeavesNodeStatusAndJournal(t *testing.T) {
 		},
 	}
 	controlPlane := worker
+	controlPlane.ManagementAddress = "198.51.100.10"
 	controlPlane.KubernetesConfigured = true
 	controlPlane.ControlPlane = true
 	controlPlane.ControlPlanePods = initialControlPlanePods(KubernetesPodNotRunning)
@@ -1063,6 +1067,7 @@ func TestLongBootHealthAlertLeavesNodeStatusAndJournal(t *testing.T) {
 	degraded := controlPlane
 	degraded.KubernetesError = "read control plane pods: the local API endpoint refused the connection"
 	short := worker
+	short.ManagementAddress = "198.51.100.10"
 	short.BootHealth.Diagnostic = opening
 
 	journal := testJournal{[]byte("journal-newest")}
@@ -1073,12 +1078,14 @@ func TestLongBootHealthAlertLeavesNodeStatusAndJournal(t *testing.T) {
 		width, height int
 		want          []string
 		cut           bool
+		endpoint      bool
 	}{
-		{name: "worker", snapshot: worker, width: 80, height: 25, want: status, cut: true},
+		{name: "no management address", snapshot: worker, width: 80, height: 25, want: status, cut: true},
 		{name: "control plane", snapshot: controlPlane, width: 80, height: 25, want: append([]string{
 			"198.51.100.10/24", "203.0.113.10/24", "API server:", "Controller:", "Scheduler:", "etcd:",
-		}, status...), cut: true},
-		{name: "later alert", snapshot: degraded, width: 80, height: 25, want: append([]string{degraded.KubernetesError}, status...), cut: true},
+		}, status...), cut: true, endpoint: true},
+		{name: "wider console", snapshot: controlPlane, width: 100, height: 37, want: status, cut: true, endpoint: true},
+		{name: "later alert", snapshot: degraded, width: 80, height: 25, want: append([]string{degraded.KubernetesError}, status...), cut: true, endpoint: true},
 		{name: "large console", snapshot: worker, width: 128, height: 60, want: append([]string{ending}, status...)},
 		{name: "short alert", snapshot: short, width: 80, height: 25, want: status},
 	}
@@ -1095,6 +1102,12 @@ func TestLongBootHealthAlertLeavesNodeStatusAndJournal(t *testing.T) {
 			}
 			if pointed := containsIgnoringLayout(got, pointer); pointed != test.cut {
 				t.Errorf("points to node status = %t, want %t:\n%s", pointed, test.cut, got)
+			}
+			if named := containsIgnoringLayout(got, endpoint); named != test.endpoint {
+				t.Errorf("names the node's current address = %t, want %t:\n%s", named, test.endpoint, got)
+			}
+			if !test.endpoint && strings.Contains(got, "--endpoint") {
+				t.Errorf("render offers --endpoint:\n%s", got)
 			}
 		})
 	}

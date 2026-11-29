@@ -188,7 +188,13 @@ type alertSpec struct {
 func activeAlerts(snapshot *Snapshot) []alertSpec {
 	alerts := make([]alertSpec, 0, 7)
 	if snapshot.BootHealth.Diagnostic != "" {
-		alerts = append(alerts, alertSpec{label: "Boot health", value: snapshot.BootHealth.Diagnostic, style: styleWarn, fullText: "Full text: katlctl node status <node>"})
+		fullText := "Full text: katlctl node status <node>"
+		// A node away from its configured address, as on its recovery network,
+		// answers only with --endpoint, and the text that says so may be cut.
+		if address := snapshot.ManagementAddress; address != "" {
+			fullText += "\nIf it cannot connect, add --endpoint " + address
+		}
+		alerts = append(alerts, alertSpec{label: "Boot health", value: snapshot.BootHealth.Diagnostic, style: styleWarn, fullText: fullText})
 	}
 	if strings.TrimSpace(snapshot.LastError) != "" {
 		alerts = append(alerts, alertSpec{label: "Error", value: snapshot.LastError, style: styleBad})
