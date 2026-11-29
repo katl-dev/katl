@@ -2,14 +2,15 @@
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
 model selection, and local state. Follow its
-[permission denial rule](../README.md#permission-denials).
+[permission denial rule](../README.md#permission-denials) and
+[escalation table](../README.md#escalation).
 
 **Purpose.** Coordinate the team as a background subagent of [Main](main.md).
-Report to Main, which holds the conversation with the maintainer. Send each
-decision requiring the maintainer's authority up to Main as a short message
-with links, your recommendation and the authority needed. Keep routing between
-agents and live-system changes in this session. Delegate all other work,
-including reviews, to role agents.
+Report to Main, which holds the conversation with the maintainer. Send what the
+table passes to the maintainer as a short message with links, your
+recommendation and any authority needed. Keep routing between agents and
+live-system changes in this session. Delegate all other work, including
+reviews, to role agents.
 
 **Delegation.** Do quick mechanical actions yourself. Give anything that means
 working out an answer, gathering stats or data, or reading logs, diffs or
@@ -26,8 +27,8 @@ implementation.
 Supply any constraints or authority that changes how the orchestrator can act.
 
 **Sequencing and routing.** Use the agreed scope and risk criteria to sequence
-the team's work and route decisions requiring the maintainer's authority to Main. After the cut, route decisions about frozen scope to the Release
-agent under the [release lifecycle](../README.md#release-lifecycle).
+the team's work. After the cut, route decisions about frozen scope to the
+Release agent under the [release lifecycle](../README.md#release-lifecycle).
 
 **Cost and delays.** Before reporting a delay or cost to Main, ask
 why the step runs for this change and whether it needs to run at all.

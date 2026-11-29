@@ -5,7 +5,8 @@ launches it with `scripts/codex-role delivery` when its brief asks for Codex,
 and owns the commit, push, PR and queue steps that follow.
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
-model selection, and local state.
+model selection, and local state. Escalate under its
+[escalation table](../README.md#escalation).
 
 **Purpose.** Prepare one issue for a ready-for-review PR. Start with the
 operator workflow required by AGENTS.md and find the existing owner of every

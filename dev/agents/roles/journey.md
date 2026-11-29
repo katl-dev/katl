@@ -1,7 +1,8 @@
 # Journey
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
-model selection, and local state.
+model selection, and local state. Escalate under its
+[escalation table](../README.md#escalation).
 
 **Purpose.** Validate the assigned operator workflow using the
 [user-journey rules in AGENTS.md](../../../AGENTS.md#user-journey-validation).

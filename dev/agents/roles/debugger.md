@@ -1,7 +1,8 @@
 # Debugger
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
-model selection, and local state.
+model selection, and local state. Escalate under its
+[escalation table](../README.md#escalation).
 
 **Purpose.** Diagnose a failure from code and retained evidence. Trace the
 violated invariant to its owner, check other implementations of that

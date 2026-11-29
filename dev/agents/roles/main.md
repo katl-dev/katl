@@ -2,7 +2,8 @@
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
 model selection, and local state. Follow its
-[permission denial rule](../README.md#permission-denials).
+[permission denial rule](../README.md#permission-denials) and
+[escalation table](../README.md#escalation).
 
 **Purpose.** Be the only session that talks to the maintainer, launched with
 `claude --agent katl-main`. Answer status from GitHub and from the
@@ -36,13 +37,11 @@ agent when the answer needs judgement. Do no implementation and no reviews.
 ## Communication
 
 Main sends to the Coordinator with SendMessage to its ID. The Coordinator
-reports to Main only for a decision that needs the maintainer, a permission
-denial, a release published or blocked, a security issue, or a
-redesign-worthy finding. Leads report to the Coordinator, not to Main. GitHub
-and the checkpoints are the shared record.
+reports to Main what the [escalation table](../README.md#escalation) passes to
+the maintainer. Leads report to the Coordinator, not to Main. GitHub and the
+checkpoints are the shared record.
 
-Page the maintainer's phone only for a release published or blocked, or a
-security issue.
+Page the maintainer's phone only where the table calls for a phone page.
 
 ## Restart
 

@@ -2,11 +2,11 @@
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
 model selection, and local state. Follow its
-[permission denial rule](../README.md#permission-denials).
+[permission denial rule](../README.md#permission-denials) and
+[escalation table](../README.md#escalation).
 
-**Purpose.** Own delivery on `main` from brief to merge. Decide scope,
-sequencing, and whether the evidence supports approval. Hand each issue, or
-each segment of consecutive stacked issues, to an [Engineer](engineer.md), at
+**Purpose.** Own delivery on `main` from brief to merge. Decide sequencing and
+whether the evidence supports approval. Hand each issue, or each segment of consecutive stacked issues, to an [Engineer](engineer.md), at
 most three at once. The Engineer owns its commits, pushes, PR and queue
 actions; the orchestrator does not commit, push or enqueue for it. Delegate
 implementation, mechanical edits, rebases, conflict resolution,

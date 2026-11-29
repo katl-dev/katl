@@ -192,9 +192,8 @@ as one scoped item. When starting an orchestrator, use the
 
 The orchestrator hands each Engineer one issue, or one stack segment of
 consecutive stacked issues, and runs at most three Engineers at once. It does
-not commit, push or enqueue for them. It reviews their reports, decides scope
-and sequencing, and commissions the reviews and re-checks an Engineer asks
-for.
+not commit, push or enqueue for them. It reviews their reports, decides
+sequencing, and commissions the reviews and re-checks an Engineer asks for.
 
 The orchestrator gives each agent one task with a self-contained brief, a
 worktree, the exact revision or starting state, and relevant GitHub links.
@@ -206,8 +205,8 @@ Use a fresh brief and agent for follow-up work.
 
 - **Engineer** owns its issue or stack segment from brief to merge: it
   commits, pushes its own PR branch, opens the PR, follows the queue and
-  commissions the journey. It reports to the orchestrator at merge and on the
-  [escalation triggers](roles/engineer.md).
+  commissions the journey. It hands back to the orchestrator as its
+  [role](roles/engineer.md) describes.
 - **Delivery** is the Codex implementer prompt. A Codex job returns the scoped
   work in its worktree with proposed PR text to the Engineer that launched it,
   who reviews, commits and publishes.
@@ -311,25 +310,42 @@ and closable. Every role that files or triages issues follows these rules.
   after it merges. `Planned:` milestones and Backlog hold p2 and below, so
   lower a p1 that neither version will take.
 
+## Escalation
+
+This table decides who settles an event and who hears of it, for every role.
+The lead is the agent that commissioned the work, such as the orchestrator or
+Release agent for an Engineer.
+
+| Event | Who decides | Who is told |
+| --- | --- | --- |
+| A gate or check fails, or a review asks for fixes | Engineer | Nobody; recorded on the PR |
+| An ejection that `katl-queue why` blames on the PR | Engineer | Nobody |
+| A third fix round, or the reviewer and Engineer still disagree | Lead, with a one-off Architect decision | Coordinator |
+| An unnamed contract or design question, or two changes colliding on one owner | Architect | Lead; recorded on the issue |
+| An unattributed ejection, or a check failing on an unrelated change | Lead, who assigns a root-cause fix | Coordinator |
+| A scope, milestone or release-blocker change | Coordinator | The maintainer, via Main |
+| A permission denial | The maintainer | Passed up unchanged; nobody retries |
+| An admin change, new authority, or a security issue | The maintainer | The maintainer, via Main; a phone page for security |
+| A release published or blocked | Coordinator | The maintainer, via Main, with a phone page |
+| A merge or routine progress | Nobody | Nobody; GitHub and the checkpoint record it |
+
+Anything not listed goes one level up: from an agent to its lead, from a lead
+to the Coordinator, and from the Coordinator to the maintainer via Main. Add
+its row to this table afterwards.
+
+Standing authority is unchanged, including release approval and the Release
+agent's [admission to a frozen milestone](roles/release.md#release-admission-rule).
+
 ## Reporting
 
-The orchestrator and Release agent update the coordinator, who gives the
-maintainer a brief update, when a blocker resolves, a permission is denied,
-a failure remains unexplained after investigation, related issues require a
-redesign, or a decision needs the maintainer's authority. Lead with the finding
-or decision and link to the evidence. For every queue ejection, give the PR
-and the reason from `katl-queue why PR`, the cause if known, and the fix issue
-when one is needed. If the cause remains unresolved, give the current
-evidence and next action.
+Lead with the finding or decision and link to the evidence. For a queue
+ejection, give the PR and the reason from `katl-queue why PR`, the cause if
+known, and the fix issue when one is needed. If the cause remains unresolved,
+give the current evidence and next action. For a release that is published or
+blocked, include the affected revision, evidence, and next action.
 
-The Release agent also tells the coordinator when a candidate is tagged or
-published or when the final release or its security advisory is published.
-Include the affected revision, evidence, and next action when a gate or a
-permission blocks progress. The coordinator relays release events to the
-maintainer.
-
-- **Engineer** reports to its lead in under 15 lines, outcome first: `merged
-  SHA`, `escalation TRIGGER` or `blocked REASON`. Then give the PR link, final
+- **Engineer** hands back to its lead in under 15 lines, outcome first: `merged
+  SHA`, `escalation EVENT` or `blocked REASON`. Then give the PR link, final
   head, review and journey links, the policy version, and a defect's root
   cause.
 - **Delivery**, as a Codex job, leads with the outcome, a defect's root cause,
@@ -355,5 +371,5 @@ maintainer.
 
 When the permission system denies an action, stop. Do not retry it another
 way or perform a denied action for another agent, which is permission
-laundering. Surface the denial to the maintainer and take further action on it
-only on the maintainer's explicit instruction.
+laundering. Pass the denial up under the [escalation table](#escalation) and
+take further action on it only on the maintainer's explicit instruction.

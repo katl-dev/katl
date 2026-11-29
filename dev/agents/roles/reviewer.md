@@ -1,7 +1,8 @@
 # Reviewer
 
 Follow the [shared agent workflow](../README.md) for hand-offs, reporting,
-model selection, and local state.
+model selection, and local state. Escalate under its
+[escalation table](../README.md#escalation).
 
 **Purpose.** Independently review the proposed change. Check the operator
 workflow and single ownership first, then assess correctness, failure and
