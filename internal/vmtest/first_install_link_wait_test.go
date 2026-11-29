@@ -96,6 +96,23 @@ func TestFirstInstallLinkWait(t *testing.T) {
 		}
 		return text
 	}
+	// awaitActive returns the unit's properties once it is active. systemd
+	// activates a unit ordered after another only once that unit's process has
+	// exited, so a line the earlier unit logged does not yet imply it.
+	awaitActive := func(name, unit string, within time.Duration, properties ...string) map[string]string {
+		t.Helper()
+		waitCtx, stop := context.WithTimeout(ctx, within)
+		defer stop()
+		backoff := retry.NewBackoff(100*time.Millisecond, time.Second)
+		got, err := retry.Await(waitCtx, &backoff, func(context.Context) (map[string]string, bool, error) {
+			got := show(name, unit, append([]string{"ActiveState"}, properties...)...)
+			return got, got["ActiveState"] == "active", nil
+		}, nil)
+		if err != nil {
+			t.Fatalf("%s: %s is not active: %v (last %v)", name, unit, err, got)
+		}
+		return got
+	}
 	// lastArmed returns the newest instance of the deadline kind in text.
 	lastArmed := func(text, kind string) string {
 		t.Helper()
@@ -270,9 +287,7 @@ done`)
 	if got := confirms; got != 1 {
 		t.Fatalf("link wait confirmed %d times, want once:\n%s", got, wait)
 	}
-	if got := show("complete-after", "katl-boot-complete.target", "ActiveState"); got["ActiveState"] != "active" {
-		t.Fatalf("success barrier = %v after the confirm, want active", got)
-	}
+	awaitActive("complete-after", "katl-boot-complete.target", time.Minute)
 	if got := guestBootID(t, ctx, client); got != bootID {
 		t.Fatalf("boot ID changed from %s to %s", bootID, got)
 	}
@@ -289,8 +304,8 @@ done`)
 	if err := json.Unmarshal([]byte(strings.TrimSpace(strings.Split(strings.TrimSpace(confirmedAt), "\n")[0])), &entry); err != nil || entry.Monotonic == "" {
 		t.Fatalf("decode the confirm's journal timestamp: %v\n%s", err, confirmedAt)
 	}
-	sentinel := show("sentinel-after", "journey-sentinel.service", "ActiveState", "ActiveEnterTimestampMonotonic")
-	if sentinel["ActiveState"] != "active" || !monotonicAfter(sentinel["ActiveEnterTimestampMonotonic"], entry.Monotonic) {
+	sentinel := awaitActive("sentinel-after", "journey-sentinel.service", time.Minute, "ActiveEnterTimestampMonotonic")
+	if !monotonicAfter(sentinel["ActiveEnterTimestampMonotonic"], entry.Monotonic) {
 		t.Fatalf("sentinel = %v, want active after the confirm at %s", sentinel, entry.Monotonic)
 	}
 	if text := guestCommandOutput(t, ctx, guest, "retry-timers-left", "systemctl", "list-units", "--state=active", "--no-legend", "--plain", "katl-deadline-management-link-retry@*.timer"); strings.TrimSpace(text) != "" {

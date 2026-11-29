@@ -331,8 +331,14 @@ func TestInstalledRuntimeSysupdateRootUKITransfer(t *testing.T) {
 	}
 	assertBootedGenerationIdentity(t, ctx, guest, repeatedSpec)
 	assertGuestMissing(t, ctx, guest, "/efi/"+candidateSpec.Boot.LoaderEntryPath)
+	// The boot after the repeated upgrade reconnects as soon as the agent
+	// answers, which is ordered before the boot-complete target.
+	completeCtx, stopComplete := context.WithTimeout(ctx, 30*time.Second)
+	defer stopComplete()
+	if err := guest.WaitBootComplete(completeCtx); err != nil {
+		t.Fatalf("repeated upgrade boot did not complete: %v", err)
+	}
 	guestCommand(t, ctx, guest, "boot-health-evidence", "systemctl", "show", "katl-boot-health.service", "--property=Result,ExecMainStatus")
-	guestCommand(t, ctx, guest, "boot-complete-evidence", "systemctl", "is-active", "katl-boot-complete.target")
 	waitForGenerationPruning(t, ctx, guest, candidateGeneration)
 	t.Log("host upgrade, rollback, and repeated upgrade staging are serialized per node in v0.1; multi-node rollout orchestration remains operator-controlled")
 	powerOffGuestForCleanSuccess(t, ctx, &node, guest, client)
