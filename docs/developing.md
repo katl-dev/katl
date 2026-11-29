@@ -713,6 +713,9 @@ scripts/build-release-extensions
 scripts/assemble-release-extensions
 ```
 
+The capture retries a failed repository query or download, including a download
+that receives nothing for a minute, and gives up after ten minutes in total.
+
 The lock fixes `core`, `modules`, `modules-core`, and matching `devel` RPM bytes.
 Other packages retain their existing repository resolution. The builder verifies
 the RPM cache before image-cache reuse and uses a digest-specific mkosi cache
