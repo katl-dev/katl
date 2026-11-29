@@ -118,7 +118,7 @@ func collectEtcdContainerStatus(ctx context.Context, run ToolRunner, containerID
 				member.Healthy = entries[0].Health && healthErr == nil
 				member.HealthError = inventory.Redact(entries[0].Error)
 			case healthErr != nil:
-				member.HealthError = inventory.Redact(healthErr.Error())
+				member.HealthError = etcdctlFailureSummary(healthErr)
 			default:
 				member.HealthError = "invalid endpoint health response"
 			}
