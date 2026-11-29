@@ -66,11 +66,11 @@ func TestDirectRuntimeVMTestAgentSmoke(t *testing.T) {
 				VSock:   VSockConfig{Enabled: true},
 				Agent:   AgentControlConfig{RequireHealth: true},
 			}
+			// The cases share one runtime root, so a domain preserved for
+			// debugging would keep the next case from booting.
+			result.Debug = nil
 
 			if tc.outcome != "" {
-				// An expected failure must not leave its domain behind for
-				// debugging.
-				result.Debug = nil
 				result = RunDirectRuntime(ctx, result, config, VMRunner{})
 				if err := worldRun.Runner.Write(scenario, result); err != nil {
 					t.Fatalf("Write() error = %v", err)
@@ -143,7 +143,7 @@ func checkGuestBootVerdictWithinBound(ctx context.Context, handle *VMHandle) err
 	properties := []string{"DefaultDeviceTimeoutUSec", "DefaultTimeoutStartUSec", "DefaultTimeoutStopUSec"}
 	record, err := NewGuestControl(handle.Result, client).RunCommand(ctx, GuestCommandRequest{
 		Name: "manager-timeouts",
-		Argv: append([]string{"busctl", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"}, properties...),
+		Argv: []string{"busctl", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", properties[0], properties[1], properties[2]},
 	})
 	if err != nil {
 		return err
