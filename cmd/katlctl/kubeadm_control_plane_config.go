@@ -1071,7 +1071,7 @@ func nodeEndpointFlag(configPath, endpoint string, selectedNodes []string) (inve
 func clusterApplyMove(m move, opts kubeadmControlPlaneConfigOptions) (*clusterApplyAddressChange, error) {
 	switch {
 	case m.from.candidate.role == inventory.RoleControlPlane:
-		ctx, err := clusterApplyMoveContext(opts.configPath)
+		ctx, err := clusterApplyMoveContext(opts.configPath, m.from.candidate.node)
 		if err != nil {
 			return nil, err
 		}
@@ -1082,11 +1082,12 @@ func clusterApplyMove(m move, opts kubeadmControlPlaneConfigOptions) (*clusterAp
 	return &clusterApplyAddressChange{Node: m.from.candidate.node, Current: m.from.candidate.endpoint.Host.String(), Desired: m.to.Host.String(), desiredEndpoint: m.to, move: m}, nil
 }
 
-// clusterApplyMoveContext reads the topology a move refusal's remedy depends on.
-func clusterApplyMoveContext(configPath string) (moveContext, error) {
+// clusterApplyMoveContext reads the topology and the moved node's
+// kubernetes.address pin that a move refusal's remedy depends on.
+func clusterApplyMoveContext(configPath, node string) (moveContext, error) {
 	inv, err := readManagementInventory(configPath)
 	if err != nil {
 		return moveContext{}, err
 	}
-	return moveContext{configPath: configPath, shape: clusterShapeOf(inv)}, nil
+	return moveContext{configPath: configPath, shape: clusterShapeOf(inv), pinned: kubernetesPin(inv, node)}, nil
 }

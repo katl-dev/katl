@@ -141,7 +141,7 @@ func clusterShapeOf(inv inventory.Inventory) clusterShape {
 type moveContext struct {
 	configPath string
 	shape      clusterShape
-	// pinned is the nodes[].kubernetes.address of a pinned-kubelet worker.
+	// pinned is the nodes[].kubernetes.address of the node that moves.
 	pinned netip.Addr
 }
 
@@ -152,6 +152,28 @@ func configArg(path string) string {
 		return "cluster.yaml"
 	}
 	return path
+}
+
+// pinEdit returns the edit that moves a kubernetes.address pin off the address
+// a node leaves, or nil when the pin names another address or there is none.
+// Both the single-node and the whole-cluster remedy place it after the wipe and
+// before install apply, so the reinstalled node advertises its new address.
+func pinEdit(node string, pin netip.Addr, left, movesTo inventory.HostPort) *addressEdit {
+	if addr, ok := left.Host.Addr(); ok && pin.IsValid() && addr == pin {
+		return &addressEdit{node: node, field: editKubernetesAddress, address: movesTo}
+	}
+	return nil
+}
+
+// kubernetesPin returns the nodes[].kubernetes.address of node, or the zero
+// address when it is not pinned.
+func kubernetesPin(inv inventory.Inventory, node string) netip.Addr {
+	for _, n := range inv.Nodes {
+		if n.Name == node {
+			return n.KubernetesAddress
+		}
+	}
+	return netip.Addr{}
 }
 
 // replaceNode wipes one node at the address it answers at now, reinstalls it
@@ -168,8 +190,8 @@ func replaceNode(node, configPath string, answersAt, movesTo inventory.HostPort,
 			commandStep("node", "wipe", node, "--config", config, "--endpoint", managementHost(answersAt), "--kubeconfig", kubeconfigPlaceholder),
 		},
 	}
-	if left, ok := answersAt.Host.Addr(); ok && pin.IsValid() && left == pin {
-		r.steps = append(r.steps, remedyStep{edit: &addressEdit{node: node, field: editKubernetesAddress, address: movesTo}})
+	if edit := pinEdit(node, pin, answersAt, movesTo); edit != nil {
+		r.steps = append(r.steps, remedyStep{edit: edit})
 	}
 	r.steps = append(r.steps,
 		commandStep("install", "apply", "--config", config, "--node", node),
@@ -194,6 +216,9 @@ func replaceCluster(configPath string, shape clusterShape, moved *addressMove) r
 	)
 	if moved != nil {
 		r.steps = append(r.steps, remedyStep{edit: &addressEdit{node: moved.node, address: moved.to}})
+		if edit := pinEdit(moved.node, moved.pin, moved.from, moved.to); edit != nil {
+			r.steps = append(r.steps, remedyStep{edit: edit})
+		}
 	}
 	r.steps = append(r.steps,
 		commandStep("install", "apply", "--config", config),
@@ -210,10 +235,12 @@ func replaceCluster(configPath string, shape clusterShape, moved *addressMove) r
 type addressMove struct {
 	node     string
 	from, to inventory.HostPort
+	// pin is the node's nodes[].kubernetes.address, if any.
+	pin netip.Addr
 }
 
-func (m move) addressMove() *addressMove {
-	return &addressMove{node: m.from.candidate.node, from: m.from.candidate.endpoint, to: m.to}
+func (m move) addressMove(pin netip.Addr) *addressMove {
+	return &addressMove{node: m.from.candidate.node, from: m.from.candidate.endpoint, to: m.to, pin: pin}
 }
 
 // endpointNote warns that the cluster's API endpoint follows a control plane's
@@ -235,7 +262,7 @@ func (m move) remedy(ctx moveContext) remedy {
 	var r remedy
 	switch {
 	case m.from.candidate.role == inventory.RoleControlPlane && len(ctx.shape.controlPlanes) <= 1:
-		r = replaceCluster(ctx.configPath, ctx.shape, m.addressMove())
+		r = replaceCluster(ctx.configPath, ctx.shape, m.addressMove(ctx.pinned))
 	default:
 		r = replaceNode(node, ctx.configPath, answersAt, m.to, ctx.pinned)
 	}

@@ -261,6 +261,14 @@ func TestMoveRefusalRemediesSucceed(t *testing.T) {
 		}
 	})
 
+	t.Run("pinned control plane", func(t *testing.T) {
+		pinned := moveNode{name: "cp-3", controlPlane: true, old: "10.0.0.13", moved: "10.0.0.23", pinned: true}
+		world := newMoveWorld(t, []moveNode{{name: "cp-1", controlPlane: true, old: "10.0.0.11"}, {name: "cp-2", controlPlane: true, old: "10.0.0.12"}, pinned}, false)
+		world.agent("10.0.0.13").nodeStatus.ApiProxy = &agentapi.APIProxyStatus{State: "ready", Backends: []*agentapi.APIProxyBackendStatus{{Name: "cp-3", Address: "10.0.0.13:6443", Local: true}}}
+		refusal := refuseMove(t, world, "cp-3", "10.0.0.13")
+		replaceNodeRemedy(t, world, refusal.remedy, pinned, "10.0.0.13", "10.0.0.23")
+	})
+
 	t.Run("pinned worker", func(t *testing.T) {
 		pinned := moveNode{name: "worker-1", old: "10.0.0.31", moved: "10.0.0.41", pinned: true}
 		world := newMoveWorld(t, []moveNode{{name: "cp-1", controlPlane: true, old: "10.0.0.11"}, pinned}, false)
@@ -449,4 +457,83 @@ func TestPinnedWorkerRemedyEdit(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestPinnedControlPlaneRemedyEdit moves kubernetes.address of a control plane
+// under the same rule as a worker's, so that the node reinstalled at its new
+// address is installed with that address as its Kubernetes host. The oracle is
+// the host cluster.yaml compiles to when install apply reads it, not remedy
+// text.
+func TestPinnedControlPlaneRemedyEdit(t *testing.T) {
+	const old, moved = "10.0.0.11", "10.0.0.21"
+	worker := moveNode{name: "worker-1", old: "10.0.0.31"}
+	for name, test := range map[string]struct {
+		cp       moveNode
+		wantEdit bool
+		wantHost string
+	}{
+		"pin is the address left": {moveNode{name: "cp-1", controlPlane: true, old: old, moved: moved, pinned: true}, true, moved},
+		"pin is another address":  {moveNode{name: "cp-1", controlPlane: true, old: old, moved: moved, pin: "192.0.2.11"}, false, "192.0.2.11"},
+	} {
+		t.Run("cluster apply/"+name, func(t *testing.T) {
+			world := newMoveWorld(t, []moveNode{test.cp, worker}, false)
+			r := refuseMove(t, world, "cp-1", old).remedy
+			runWholeClusterRemedy(t, world, r, test.wantEdit, test.wantHost)
+		})
+		t.Run("node wipe/"+name, func(t *testing.T) {
+			world := newMoveWorld(t, []moveNode{test.cp, worker}, false)
+			err := run(t.Context(), []string{"node", "wipe", "cp-1", "--config", world.configPath, "--kubeconfig", "kubeconfig", "--plan", "--endpoint", old}, io.Discard, io.Discard)
+			var refusal *refusalError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("error = %v, want the last-control-plane refusal", err)
+			}
+			runWholeClusterRemedy(t, world, refusal.remedy, test.wantEdit, test.wantHost)
+		})
+	}
+}
+
+// runWholeClusterRemedy performs a whole-cluster remedy and checks that
+// cluster.yaml gives cp-1 the Kubernetes host wantHost when install apply
+// reads it, with a kubernetes.address edit only after the wipe.
+func runWholeClusterRemedy(t *testing.T, world *moveWorld, r remedy, wantEdit bool, wantHost string) {
+	t.Helper()
+	wiped, edits := false, 0
+	for _, step := range r.steps {
+		switch {
+		case step.edit != nil:
+			if step.edit.field == editKubernetesAddress {
+				edits++
+				if !wiped {
+					t.Errorf("kubernetes.address edit precedes the wipe:\n%s", r)
+				}
+			}
+			world.applyEdit(t, *step.edit)
+		case step.argv[0] == "cluster" && step.argv[1] == "wipe":
+			run0(t, step.argv, world)
+			wiped = wiped || !slices.Contains(step.argv, "--plan")
+		case step.argv[0] == "install":
+			if got := kubernetesHostOf(t, world, "cp-1"); got != wantHost {
+				t.Errorf("install apply reinstalls cp-1 with Kubernetes host %s, want %s:\n%s", got, wantHost, r)
+			}
+		}
+	}
+	if wantEdit && edits != 1 || !wantEdit && edits != 0 {
+		t.Errorf("remedy has %d kubernetes.address edits, want edit=%t:\n%s", edits, wantEdit, r)
+	}
+}
+
+// kubernetesHostOf is the host the commands compile for node from cluster.yaml.
+func kubernetesHostOf(t *testing.T, world *moveWorld, node string) string {
+	t.Helper()
+	inv, err := readManagementInventory(world.configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range inv.Nodes {
+		if n.Name == node {
+			return n.KubernetesHost().String()
+		}
+	}
+	t.Fatalf("%s is not in %s", node, world.configPath)
+	return ""
 }

@@ -216,7 +216,7 @@ control planes the cluster has. Both start from the refusal that `cluster apply
 
 With another control plane, replace only the moved node. After `cluster.yaml`
 names the new address, wipe the node at the address it answers at now,
-reinstall it, and join it. Here `cp-3` moves from `192.0.2.13` to `192.0.2.23`:
+reinstall it, and join it. When the control plane's `nodes[].kubernetes.address` is the address it leaves, set it to the new address after the wipe and before `install apply`, or its advertise address and etcd peer URL keep naming the old one. Here `cp-3` moves from `192.0.2.13` to `192.0.2.23`:
 
 ```sh
 katlctl node wipe cp-3 --config ./cluster.yaml --endpoint 192.0.2.13 \
@@ -236,7 +236,7 @@ control plane to remove its etcd member and `node join` needs another ready
 control plane. The only supported move replaces the whole cluster, workers
 included, and discards Kubernetes and etcd state. `cluster wipe` reaches each
 node at its `management.address`, so set the control plane's address back to the
-one it answers at, wipe, set the new address, and bootstrap again:
+one it answers at, wipe, set the new address, and bootstrap again. When the control plane's `nodes[].kubernetes.address` is the address it leaves, set it to the new address after the wipe and before `install apply`, as for a pinned worker below, or the Node has no InternalIP:
 
 ```sh
 katlctl cluster wipe --config ./cluster.yaml --all --plan
