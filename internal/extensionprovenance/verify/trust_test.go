@@ -60,20 +60,33 @@ func TestTrustRootRefreshAndExpiry(t *testing.T) {
 	if !cached.Expires.Equal(expires) {
 		t.Fatalf("cached expiry = %s, want signed timestamp expiry %s", cached.Expires, expires)
 	}
-	cached.Expires = time.Now().Add(-time.Hour)
-	data, err = json.Marshal(cached)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cachePath, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	expireCachedRoot(t, cachePath)
 	if stale := load(); stale.Current || stale.Material == nil {
 		t.Fatalf("expired cache after failed refresh = %+v", stale)
 	}
 	if embedded := loadTrustRoot(t.Context(), t.TempDir(), server.URL, anchor, server.Client()); embedded.Current ||
 		embedded.Material == nil || len(embedded.Material.RekorLogs()) == 0 {
 		t.Fatalf("embedded root after failed refresh = %+v", embedded)
+	}
+}
+
+func expireCachedRoot(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cached cachedTrustRoot
+	if err := json.Unmarshal(data, &cached); err != nil {
+		t.Fatal(err)
+	}
+	cached.Expires = time.Now().Add(-time.Hour)
+	data, err = json.Marshal(cached)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

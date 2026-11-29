@@ -44,6 +44,18 @@ otherwise it is `katl` under the platform user cache directory
 (`$XDG_CACHE_HOME/katl` on Linux). A world that keeps its configuration in its
 own directory therefore keeps its cache there too.
 
+The cache is trusted like the configuration directory. katlctl reads the cached
+trusted root and tag table without verifying them, so anyone who can write the
+cache can influence which extensions are admitted. Keep the configuration
+directory writable only by its owner. A configuration file placed directly in a
+shared-writable directory shares that directory's `cache` subdirectory with
+other users, even when the file itself has mode 0600.
+
+When an admission cannot create or write the cache while refreshing the trust
+root, its reason names the cache directory and the failure. This never relaxes
+verification: if the refresh cannot complete, an attestation can verify only
+against an unexpired trusted root that is already cached.
+
 ## Schema
 
 The mode-0600 file is a client-side profile and credential store. `katlctl

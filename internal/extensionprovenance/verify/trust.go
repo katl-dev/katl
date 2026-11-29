@@ -5,7 +5,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -45,34 +47,51 @@ func loadTrustRoot(ctx context.Context, cacheDir, mirror string, anchor []byte, 
 		cachePath = filepath.Join(cacheDir, "sigstore-"+tuf.URLToPath(mirror)+".json")
 	}
 	var material *root.TrustedRoot
-	if err := retryLookup(ctx, func(ctx context.Context) error {
+	var saveErr error
+	refreshErr := retryLookup(ctx, func(ctx context.Context) error {
 		var err error
-		material, err = refreshTrustRoot(ctx, cacheDir, cachePath, mirror, anchor, client)
+		material, saveErr, err = refreshTrustRoot(ctx, cacheDir, cachePath, mirror, anchor, client)
 		return err
-	}); err == nil {
-		return TrustRoot{Material: material, Current: true}
+	})
+	if refreshErr == nil {
+		return TrustRoot{Material: material, Current: true, cacheErr: cacheFailure(cacheDir, saveErr)}
 	}
 
+	cacheErr := cacheFailure(cacheDir, refreshErr)
 	if cachePath != "" {
 		data, err := os.ReadFile(cachePath)
 		var cached cachedTrustRoot
 		if err == nil && json.Unmarshal(data, &cached) == nil {
 			if material, err := root.NewTrustedRootFromJSON(cached.Target); err == nil {
-				return TrustRoot{Material: material, Current: time.Now().Before(cached.Expires)}
+				return TrustRoot{Material: material, Current: time.Now().Before(cached.Expires), cacheErr: cacheErr}
 			}
 		}
 	}
 	material, err := root.NewTrustedRootFromJSON(embeddedTrustedRoot)
 	if err != nil {
-		return TrustRoot{}
+		return TrustRoot{cacheErr: cacheErr}
 	}
-	return TrustRoot{Material: material}
+	return TrustRoot{Material: material, cacheErr: cacheErr}
 }
 
-func refreshTrustRoot(ctx context.Context, cacheDir, cachePath, mirror string, anchor []byte, client *http.Client) (*root.TrustedRoot, error) {
+// cacheFailure returns the error to report when err shows that the cache could
+// not be created or written, and nil otherwise. A refresh touches the
+// filesystem only through the cache.
+func cacheFailure(cacheDir string, err error) error {
+	var pathErr *fs.PathError
+	var linkErr *os.LinkError
+	if !errors.As(err, &pathErr) && !errors.As(err, &linkErr) {
+		return nil
+	}
+	return fmt.Errorf("cannot create or write the extension cache directory %s; make it a writable directory and retry: %w", cacheDir, err)
+}
+
+// refreshTrustRoot returns a saveErr when it verified the trust root but could
+// not cache it for later use.
+func refreshTrustRoot(ctx context.Context, cacheDir, cachePath, mirror string, anchor []byte, client *http.Client) (material *root.TrustedRoot, saveErr, err error) {
 	cfg, err := config.New(mirror, anchor)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg.DisableLocalCache = cacheDir == ""
 	if !cfg.DisableLocalCache {
@@ -85,28 +104,28 @@ func refreshTrustRoot(ctx context.Context, cacheDir, cachePath, mirror string, a
 
 	tufClient, err := updater.New(cfg)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := tufClient.Refresh(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	target, err := tufClient.GetTargetInfo(trustedRootTarget)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cached, data, err := tufClient.FindCachedTarget(target, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if cached == "" {
 		_, data, err = tufClient.DownloadTarget(target, "", "")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	material, err := root.NewTrustedRootFromJSON(data)
+	material, err = root.NewTrustedRootFromJSON(data)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	if cachePath != "" {
@@ -114,10 +133,10 @@ func refreshTrustRoot(ctx context.Context, cacheDir, cachePath, mirror string, a
 		// A partial refresh cannot extend the lifetime of an older target.
 		cache := cachedTrustRoot{Expires: tufClient.GetTrustedMetadataSet().Timestamp.Signed.Expires, Target: data}
 		if encoded, err := json.Marshal(cache); err == nil {
-			_ = persistedrecord.WriteFileAtomic(cachePath, encoded, 0o600)
+			saveErr = persistedrecord.WriteFileAtomic(cachePath, encoded, 0o600)
 		}
 	}
-	return material, nil
+	return material, saveErr, nil
 }
 
 // The upstream fetcher enforces TUF's download limits and makes one attempt.
