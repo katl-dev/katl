@@ -844,6 +844,38 @@ workflow.
 - The result states the target, the architecture and the tiers that ran. A
   tier that could not run is reported as not run, never as passed.
 
+### Recipe format
+
+An extension's `recipe.yaml` holds its content and its versions. Its `versions:`
+list has one entry for each supported line of the extension, and no file per
+version exists.
+
+```yaml
+versions:
+  # renovate: datasource=github-tags packageName=google/gvisor depName=gvisor extractVersion=^release-(?<version>.+)$
+  - version: "20261123.2"
+    revision: 1
+    sources:
+      tarball:
+        url: https://storage.googleapis.com/gvisor/releases/release/${version}/${arch}/gvisor.tar.zstd
+        sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+An entry holds a `version`, a `revision` and its `sources`. A source is a `url`
+and a `sha256`, and `${version}` and `${arch}` are the only substitutions in a
+URL. Each entry publishes under its own tag, `<version>-katl.<revision>`, and
+its payload fingerprint covers the recipe's content other than the `versions:`
+list, that entry, `rootfs/` and the SDK version, so adding another entry does
+not change it. A published tag stays immutable, and a node selects exactly one
+version.
+
+Several entries are several supported lines, for example two major versions,
+and each line is updated separately. The `# renovate:` annotation on the line
+above an entry lets Renovate update that entry. A distinct `depName` for each
+line, with `packageRules` that set `allowedVersions`, keeps each line on its own
+versions. Renovate never adds a line, so starting a new line or keeping an old
+one is a manual edit.
+
 ### What the workflow certifies
 
 The workflow certifies only steps Katl controls:
