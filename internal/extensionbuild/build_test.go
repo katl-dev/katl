@@ -1,0 +1,410 @@
+package extensionbuild_test
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/katl/internal/extensionbuild"
+	"github.com/katl-dev/katl/internal/extensionimage"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/workstationtest"
+)
+
+const (
+	sysextRecord  = "ID=katlos\nSYSEXT_LEVEL=katl-runtime-1\nSYSEXT_SCOPE=system\nARCHITECTURE=x86-64\nKATL_EXTENSION_ABI=katl-extension-1\n"
+	confextRecord = "ID=katlos\nCONFEXT_LEVEL=1\nCONFEXT_SCOPE=system\nARCHITECTURE=x86-64\nKATL_EXTENSION_ABI=katl-extension-1\n"
+)
+
+type member struct {
+	name string
+	mode int64
+	body string
+}
+
+func archive(t *testing.T, members ...member) []byte {
+	t.Helper()
+	var compressed bytes.Buffer
+	zw := gzip.NewWriter(&compressed)
+	tw := tar.NewWriter(zw)
+	for _, m := range members {
+		if err := tw.WriteHeader(&tar.Header{Name: m.name, Mode: m.mode, Size: int64(len(m.body)), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(m.body)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errorsJoin(tw.Close(), zw.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return compressed.Bytes()
+}
+
+func errorsJoin(errs ...error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// workspace is an extension directory and a build directory, with a server
+// for its sources.
+type workspace struct {
+	directory, build string
+	server           *httptest.Server
+	requests         []string
+}
+
+func newWorkspace(t *testing.T, sources map[string][]byte) *workspace {
+	t.Helper()
+	workstationtest.Tool(t, "mkfs.erofs")
+	w := &workspace{directory: filepath.Join(t.TempDir(), "demo"), build: filepath.Join(t.TempDir(), "_build")}
+	w.server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		w.requests = append(w.requests, r.URL.Path)
+		body, ok := sources[r.URL.Path]
+		if !ok {
+			http.NotFound(rw, r)
+			return
+		}
+		rw.Write(body)
+	}))
+	t.Cleanup(w.server.Close)
+	if err := os.MkdirAll(w.directory, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func (w *workspace) write(t *testing.T, name, content string, mode fs.FileMode) {
+	t.Helper()
+	location := filepath.Join(w.directory, name)
+	if err := os.MkdirAll(filepath.Dir(location), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(location, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(location, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (w *workspace) recipe(t *testing.T, install, versions string) {
+	t.Helper()
+	w.write(t, extensionbuild.RecipeFile, `apiVersion: extensions.katl.dev/v1alpha1
+kind: Extension
+name: demo
+abi: katl-extension-1
+`+install+"versions:\n"+strings.ReplaceAll(versions, "HOST", w.server.URL), 0o644)
+}
+
+func (w *workspace) buildVersion(t *testing.T, version string) (extensionbuild.Built, error) {
+	t.Helper()
+	return extensionbuild.Build(t.Context(), extensionbuild.BuildRequest{
+		Directory: w.directory, Version: version, BuildDirectory: w.build, Client: w.server.Client(),
+	})
+}
+
+const demoInstall = `install:
+  - from: main
+    path: demo-${version}/demo
+    to: /usr/bin/demo
+`
+
+func demoVersions(main []byte) string {
+	return `  - version: "1.0.0"
+    revision: 3
+    sources:
+      main:
+        url: HOST/demo-${version}.tar.gz
+        sha256: ` + digest(main) + `
+  - version: "2.0.0"
+    revision: 1
+    sources:
+      main:
+        url: HOST/demo-${version}.tar.gz
+        sha256: ` + digest(main) + `
+`
+}
+
+type imageEntry struct {
+	mode    fs.FileMode
+	content string
+}
+
+// readImages resolves the built layout and lists the entries of each payload.
+func readImages(t *testing.T, built extensionbuild.Built) (systemextensionbundle.Resolved, map[string]map[string]imageEntry) {
+	t.Helper()
+	resolved, err := systemextensionbundle.Resolve(t.Context(), systemextensionbundle.ResolveRequest{
+		LayoutDir: built.Layout, Reference: "example.com/extensions/demo@" + built.ManifestDigest,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := map[string]map[string]imageEntry{}
+	for _, payload := range resolved.Payloads {
+		image, err := extensionimage.Open(bytes.NewReader(payload.Data), int64(len(payload.Data)), extensionimage.DefaultLimits())
+		if err != nil {
+			t.Fatalf("%s is not a profile image: %v", payload.Descriptor.FileName, err)
+		}
+		entries, err := image.Entries()
+		if err != nil {
+			t.Fatal(err)
+		}
+		files := map[string]imageEntry{}
+		for _, entry := range entries {
+			content := entry.Link
+			if entry.Type == extensionimage.TypeRegular {
+				reader, err := image.Open(entry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				data := make([]byte, entry.Size)
+				if _, err := reader.ReadAt(data, 0); err != nil && entry.Size > 0 {
+					t.Fatal(err)
+				}
+				content = string(data)
+			}
+			files[entry.Path] = imageEntry{mode: entry.Mode, content: content}
+		}
+		images[payload.Descriptor.FileName] = files
+	}
+	return resolved, images
+}
+
+func TestBuildWritesAV3Layout(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "executed")
+	binary := "#!/bin/sh\ntouch " + marker + "\n"
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, binary}, member{"demo-1.0.0/README", 0o644, "read me"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, demoInstall, demoVersions(main))
+	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/usr/bin/demo\n", 0o644)
+	w.write(t, "rootfs/usr/share/demo/note", "a note\n", 0o600)
+	w.write(t, "rootfs/etc/demo/demo.conf", "greeting=hello\n", 0o664)
+	if err := os.Symlink("../../share/demo/note", filepath.Join(w.directory, "rootfs/usr/share/demo/link")); err != nil {
+		t.Fatal(err)
+	}
+
+	built, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if built.Tag != "1.0.0-katl.3" || built.Architecture != "x86_64" || built.Version != "1.0.0" || built.Revision != 3 {
+		t.Errorf("built = %+v", built)
+	}
+	if want := filepath.Join(w.build, "extensions", "demo", "1.0.0-katl.3"); built.Layout != want {
+		t.Errorf("layout = %s, want %s", built.Layout, want)
+	}
+	resolved, images := readImages(t, built)
+	bundle := resolved.Bundle
+	if bundle.ArtifactKind != systemextensionbundle.ABIArtifactKind || bundle.Name != "demo" ||
+		bundle.ArtifactVersion != "1.0.0-katl.3" || bundle.PayloadVersion != "1.0.0" ||
+		bundle.Architecture != "x86_64" || len(bundle.Requires) != 1 || bundle.Requires[0].Kind != "abi" {
+		t.Errorf("bundle = %+v", bundle)
+	}
+	wantSysext := map[string]imageEntry{
+		"/":                            {mode: 0o755},
+		"/usr":                         {mode: 0o755},
+		"/usr/bin":                     {mode: 0o755},
+		"/usr/bin/demo":                {mode: 0o755, content: binary},
+		"/usr/lib":                     {mode: 0o755},
+		"/usr/lib/extension-release.d": {mode: 0o755},
+		"/usr/lib/extension-release.d/extension-release.demo": {mode: 0o644, content: sysextRecord},
+		"/usr/lib/systemd":                     {mode: 0o755},
+		"/usr/lib/systemd/system":              {mode: 0o755},
+		"/usr/lib/systemd/system/demo.service": {mode: 0o644, content: "[Service]\nExecStart=/usr/bin/demo\n"},
+		"/usr/share":                           {mode: 0o755},
+		"/usr/share/demo":                      {mode: 0o755},
+		"/usr/share/demo/note":                 {mode: 0o644, content: "a note\n"},
+		"/usr/share/demo/link":                 {mode: 0o777, content: "../../share/demo/note"},
+	}
+	wantConfext := map[string]imageEntry{
+		"/":                        {mode: 0o755},
+		"/etc":                     {mode: 0o755},
+		"/etc/demo":                {mode: 0o755},
+		"/etc/demo/demo.conf":      {mode: 0o644, content: "greeting=hello\n"},
+		"/etc/extension-release.d": {mode: 0o755},
+		"/etc/extension-release.d/extension-release.demo-conf": {mode: 0o644, content: confextRecord},
+	}
+	for file, want := range map[string]map[string]imageEntry{"demo.raw": wantSysext, "demo-conf.raw": wantConfext} {
+		if got := images[file]; !equalEntries(got, want) {
+			t.Errorf("%s = %v, want %v", file, got, want)
+		}
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the build executed a payload binary")
+	}
+	if got := strings.Join(w.requests, ","); got != "/demo-1.0.0.tar.gz" {
+		t.Errorf("fetched %s, want only the selected version's source", got)
+	}
+}
+
+func equalEntries(got, want map[string]imageEntry) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for path, entry := range want {
+		if got[path] != entry {
+			return false
+		}
+	}
+	return true
+}
+
+func TestBuildIsReproducibleAndReplacesTheLayout(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "one"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, demoInstall, demoVersions(main))
+	w.write(t, "rootfs/etc/demo/demo.conf", "first\n", 0o644)
+	first, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The same inputs in another build directory give the same bundle.
+	other := *w
+	other.build = filepath.Join(t.TempDir(), "_build")
+	again, err := other.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.ManifestDigest != first.ManifestDigest {
+		t.Errorf("manifest digest %s, then %s for the same inputs", first.ManifestDigest, again.ManifestDigest)
+	}
+
+	// A changed input rebuilt in place leaves one bundle, not two.
+	w.write(t, "rootfs/etc/demo/demo.conf", "second\n", 0o644)
+	changed, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.ManifestDigest == first.ManifestDigest || changed.Layout != first.Layout {
+		t.Errorf("rebuild = %+v after %+v", changed, first)
+	}
+	blobs, err := os.ReadDir(filepath.Join(changed.Layout, "blobs", "sha256"))
+	if err != nil || len(blobs) != 4 {
+		t.Errorf("layout holds %d blobs, %v; want the config, two images and the manifest of the one bundle", len(blobs), err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(changed.Layout))
+	if err != nil || len(entries) != 1 {
+		t.Errorf("build left %v, %v; want only the layout", entries, err)
+	}
+}
+
+func TestBuildNeedsPinnedVerifiedSources(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "one"})
+	versions := demoVersions(main)
+	for _, test := range []struct{ name, versions, want string }{
+		{"unpinned", strings.Replace(versions, digest(main), `""`, 1), "system-extension pin"},
+		{"digest of other bytes", strings.Replace(versions, digest(main), digest([]byte("other")), 1), "SHA-256"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+			w.recipe(t, demoInstall, test.versions)
+
+			_, err := w.buildVersion(t, "1.0.0")
+
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Build = %v, want %q", err, test.want)
+			}
+			if _, err := os.Stat(filepath.Join(w.build, "extensions")); err == nil {
+				t.Error("a refused build left a layout directory")
+			}
+		})
+	}
+}
+
+func TestBuildRejectsContentThatCannotBeAnExtension(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "one"}, member{"demo-1.0.0/suid", 0o4755, "x"})
+	zstd := append([]byte{0x28, 0xb5, 0x2f, 0xfd}, "compressed"...)
+	for _, test := range []struct {
+		name    string
+		source  []byte
+		install string
+		rootfs  func(t *testing.T, w *workspace)
+		want    string
+	}{
+		{name: "rootfs outside usr, opt and etc", source: main, install: demoInstall, want: "/var is outside /usr, /opt and /etc",
+			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/var/lib/state", "x", 0o644) }},
+		{name: "absolute symlink", source: main, install: demoInstall, want: "must be relative",
+			rootfs: func(t *testing.T, w *workspace) {
+				if err := os.MkdirAll(filepath.Join(w.directory, "rootfs/usr/lib"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("/etc/passwd", filepath.Join(w.directory, "rootfs/usr/lib/passwd")); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "set-user-ID file in rootfs", source: main, install: demoInstall, want: "set-user-ID",
+			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/usr/bin/tool", "x", 0o755|fs.ModeSetuid) }},
+		{name: "set-user-ID archive member", source: main, want: "set-user-ID", install: strings.Replace(demoInstall, "demo-${version}/demo", "demo-${version}/suid", 1)},
+		{name: "install and rootfs provide one path", source: main, install: demoInstall, want: "/usr/bin/demo is provided by both rootfs/usr/bin/demo and install from main",
+			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/usr/bin/demo", "x", 0o755) }},
+		{name: "install outside the images", source: main, want: "install to \"/var/demo\"", install: strings.Replace(demoInstall, "/usr/bin/demo", "/var/demo", 1)},
+		{name: "missing archive member", source: main, want: `no member "demo-1.0.0/absent"`, install: strings.Replace(demoInstall, "demo-${version}/demo", "demo-${version}/absent", 1)},
+		{name: "compression it cannot read", source: zstd, install: demoInstall, want: "zstd-compressed"},
+		{name: "nothing to install", source: main, want: "installs nothing"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": test.source})
+			w.recipe(t, test.install, demoVersions(test.source))
+			if test.rootfs != nil {
+				test.rootfs(t, w)
+			}
+
+			_, err := w.buildVersion(t, "1.0.0")
+
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Build = %v, want %q", err, test.want)
+			}
+			if _, err := os.Stat(filepath.Join(w.build, "extensions")); err == nil {
+				t.Error("a refused build left a layout directory")
+			}
+		})
+	}
+}
+
+func TestBuildNamesTheVersionToChoose(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "one"})
+	w := newWorkspace(t, map[string][]byte{})
+	w.recipe(t, demoInstall, demoVersions(main))
+
+	_, err := w.buildVersion(t, "")
+
+	if err == nil || !strings.Contains(err.Error(), "1.0.0, 2.0.0") {
+		t.Fatalf("Build = %v, want the listed versions", err)
+	}
+}
+
+func TestBuildMakesTheSysextOnlyWithoutEtc(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "one"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, demoInstall, demoVersions(main))
+
+	built, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, images := readImages(t, built); len(images) != 1 || images["demo.raw"] == nil {
+		t.Errorf("payloads = %v, want only demo.raw", images)
+	}
+}

@@ -1,0 +1,329 @@
+package extensionbuild
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Image classes by the top-level directory their files live under. A sysext
+// carries /usr and /opt, a confext /etc.
+const (
+	sysextClass  = "sysext"
+	confextClass = "confext"
+)
+
+func classOf(name string) (string, error) {
+	switch strings.SplitN(name, "/", 2)[0] {
+	case "usr", "opt":
+		return sysextClass, nil
+	case "etc":
+		return confextClass, nil
+	default:
+		return "", fmt.Errorf("%s is outside /usr, /opt and /etc", "/"+name)
+	}
+}
+
+type item struct {
+	mode   fs.FileMode
+	size   int64
+	link   string
+	origin string
+	open   func() (io.ReadCloser, error)
+}
+
+// tree is a set of slash-separated paths without a leading slash, each with
+// the only metadata an image carries: type, executable bit, and contents.
+type tree map[string]item
+
+func (t tree) add(name string, e item) error {
+	if previous, exists := t[name]; exists {
+		return fmt.Errorf("%s is provided by both %s and %s", "/"+name, previous.origin, e.origin)
+	}
+	t[name] = e
+	return nil
+}
+
+// complete adds the directories above every path, and rejects a path that is
+// both a file and a directory.
+func (t tree) complete() error {
+	for name := range t {
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			switch existing, ok := t[dir]; {
+			case !ok:
+				t[dir] = item{mode: fs.ModeDir | 0o755, origin: "its contents"}
+			case !existing.mode.IsDir():
+				return fmt.Errorf("%s is provided by %s but is the parent of %s", "/"+dir, existing.origin, "/"+name)
+			}
+		}
+	}
+	return nil
+}
+
+// writeTar writes the tree as the stream mkfs.erofs reads. Names sort so that
+// a directory precedes its contents, and headers carry no owner, time or
+// extended attribute.
+func (t tree) writeTar(w io.Writer) error {
+	tw := tar.NewWriter(w)
+	if err := tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(t))
+	for name := range t {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		e := t[name]
+		header := &tar.Header{Name: name, Mode: int64(e.mode.Perm())}
+		switch {
+		case e.mode.IsDir():
+			header.Typeflag = tar.TypeDir
+		case e.mode&fs.ModeSymlink != 0:
+			header.Typeflag, header.Linkname = tar.TypeSymlink, e.link
+		default:
+			header.Typeflag, header.Size = tar.TypeReg, e.size
+		}
+		if err := tw.WriteHeader(header); err != nil {
+			return err
+		}
+		if header.Typeflag != tar.TypeReg {
+			continue
+		}
+		if err := copyContents(tw, e); err != nil {
+			return fmt.Errorf("read %s from %s: %w", "/"+name, e.origin, err)
+		}
+	}
+	return tw.Close()
+}
+
+func copyContents(w io.Writer, e item) error {
+	body, err := e.open()
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	written, err := io.Copy(w, body)
+	if err != nil {
+		return err
+	}
+	if written != e.size {
+		return fmt.Errorf("read %d bytes, expected %d", written, e.size)
+	}
+	return nil
+}
+
+// fileMode keeps only whether a file is executable. The set-user-ID,
+// set-group-ID and sticky bits have no place in an extension.
+func fileMode(mode fs.FileMode) (fs.FileMode, error) {
+	if mode&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky) != 0 {
+		return 0, errors.New("set-user-ID, set-group-ID and sticky modes are not allowed")
+	}
+	if mode.Perm()&0o111 != 0 {
+		return 0o755, nil
+	}
+	return 0o644, nil
+}
+
+// addRootfs adds the files under dir. It never follows a symbolic link and
+// reads only regular files, so a build cannot be redirected out of the
+// directory or run anything in it.
+func (t tree) addRootfs(dir string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	return filepath.WalkDir(dir, func(location string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		relative, err := filepath.Rel(dir, location)
+		if err != nil {
+			return err
+		}
+		if relative == "." {
+			return nil
+		}
+		name := filepath.ToSlash(relative)
+		origin := filepath.Join(RootfsDirectory, relative)
+		if _, err := classOf(name); err != nil {
+			return fmt.Errorf("%s: %w; put files under %s/usr, %s/opt or %s/etc", origin, err, RootfsDirectory, RootfsDirectory, RootfsDirectory)
+		}
+		switch {
+		case d.IsDir():
+			return t.add(name, item{mode: fs.ModeDir | 0o755, origin: origin})
+		case d.Type()&fs.ModeSymlink != 0:
+			target, err := os.Readlink(location)
+			if err != nil {
+				return err
+			}
+			if path.IsAbs(target) || filepath.IsAbs(target) {
+				return fmt.Errorf("%s: symbolic link target %q must be relative", origin, target)
+			}
+			return t.add(name, item{mode: fs.ModeSymlink | 0o777, link: target, origin: origin})
+		case d.Type().IsRegular():
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			mode, err := fileMode(info.Mode())
+			if err != nil {
+				return fmt.Errorf("%s: %w", origin, err)
+			}
+			return t.add(name, item{mode: mode, size: info.Size(), origin: origin, open: func() (io.ReadCloser, error) { return os.Open(location) }})
+		default:
+			return fmt.Errorf("%s: only directories, regular files and symbolic links can be part of an extension", origin)
+		}
+	})
+}
+
+// addInstall adds the file an install entry names, from a source already
+// fetched to file. With member set, the source is a tar archive, optionally
+// gzip-compressed, and the file is that member.
+func (t tree) addInstall(source, member, to, file string) error {
+	name := strings.TrimPrefix(to, "/")
+	if !path.IsAbs(to) || path.Clean(to) != to {
+		return fmt.Errorf("install to %q must be a clean absolute path", to)
+	}
+	if _, err := classOf(name); err != nil {
+		return fmt.Errorf("install to %q: %w", to, err)
+	}
+	origin := "install from " + source
+
+	if member == "" {
+		info, err := os.Stat(file)
+		if err != nil {
+			return err
+		}
+		mode := fs.FileMode(0o644)
+		if dir := path.Dir(to); dir == "/usr/bin" || dir == "/usr/sbin" || strings.HasPrefix(dir, "/usr/libexec/") {
+			mode = 0o755
+		}
+		return t.add(name, item{mode: mode, size: info.Size(), origin: origin, open: func() (io.ReadCloser, error) { return os.Open(file) }})
+	}
+
+	header, err := findMember(file, member)
+	if err != nil {
+		return fmt.Errorf("install from %q: %w", source, err)
+	}
+	mode, err := fileMode(header.FileInfo().Mode())
+	if err != nil {
+		return fmt.Errorf("install from %q: %s: %w", source, member, err)
+	}
+	return t.add(name, item{mode: mode, size: header.Size, origin: origin, open: func() (io.ReadCloser, error) {
+		return openMember(file, member)
+	}})
+}
+
+var (
+	gzipMagic = []byte{0x1f, 0x8b}
+	// Compressions a tar source may use that this build does not read.
+	unsupportedMagic = map[string][]byte{
+		"zstd":  {0x28, 0xb5, 0x2f, 0xfd},
+		"xz":    {0xfd, '7', 'z', 'X', 'Z', 0},
+		"bzip2": []byte("BZh"),
+	}
+)
+
+// openArchive returns the tar stream of a plain or gzip-compressed archive.
+func openArchive(file string) (*tar.Reader, io.Closer, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, nil, err
+	}
+	head := make([]byte, 6)
+	n, _ := io.ReadFull(f, head)
+	head = head[:n]
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	for name, magic := range unsupportedMagic {
+		if bytes.HasPrefix(head, magic) {
+			f.Close()
+			return nil, nil, fmt.Errorf("the archive is %s-compressed; only plain and gzip-compressed tar archives are read", name)
+		}
+	}
+	if bytes.HasPrefix(head, gzipMagic) {
+		zr, err := gzip.NewReader(f)
+		if err != nil {
+			f.Close()
+			return nil, nil, err
+		}
+		return tar.NewReader(zr), multiCloser{zr, f}, nil
+	}
+	return tar.NewReader(f), f, nil
+}
+
+type multiCloser []io.Closer
+
+func (m multiCloser) Close() error {
+	var err error
+	for _, c := range m {
+		err = errors.Join(err, c.Close())
+	}
+	return err
+}
+
+func seek(file, member string) (*tar.Reader, io.Closer, *tar.Header, error) {
+	reader, closer, err := openArchive(file)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	want := strings.TrimPrefix(path.Clean(member), "/")
+	for {
+		header, err := reader.Next()
+		if errors.Is(err, io.EOF) {
+			closer.Close()
+			return nil, nil, nil, fmt.Errorf("the archive has no member %q", member)
+		}
+		if err != nil {
+			closer.Close()
+			return nil, nil, nil, fmt.Errorf("read archive: %w", err)
+		}
+		if path.Clean(header.Name) != want {
+			continue
+		}
+		if header.Typeflag != tar.TypeReg {
+			closer.Close()
+			return nil, nil, nil, fmt.Errorf("archive member %q is not a regular file", member)
+		}
+		return reader, closer, header, nil
+	}
+}
+
+func findMember(file, member string) (*tar.Header, error) {
+	_, closer, header, err := seek(file, member)
+	if err != nil {
+		return nil, err
+	}
+	return header, closer.Close()
+}
+
+type memberBody struct {
+	io.Reader
+	io.Closer
+}
+
+func openMember(file, member string) (io.ReadCloser, error) {
+	reader, closer, _, err := seek(file, member)
+	if err != nil {
+		return nil, err
+	}
+	return memberBody{reader, closer}, nil
+}

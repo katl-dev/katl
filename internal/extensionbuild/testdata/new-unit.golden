@@ -1,0 +1,6 @@
+[Unit]
+Description=demo
+
+[Service]
+ExecStart=/usr/bin/demo
+DynamicUser=yes

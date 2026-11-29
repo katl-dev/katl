@@ -1,0 +1,16 @@
+apiVersion: extensions.katl.dev/v1alpha1
+kind: Extension
+name: demo
+abi: katl-extension-1
+install:
+  - from: main
+    path: demo-${version}-linux-${arch}/demo
+    to: /usr/bin/demo
+versions:
+  # renovate: datasource=github-releases packageName=OWNER/REPOSITORY depName=demo
+  - version: "1.0.0"
+    revision: 1
+    sources:
+      main:
+        url: https://github.com/OWNER/REPOSITORY/releases/download/v${version}/demo-${version}-linux-${arch}.tar.gz
+        sha256: ""
