@@ -1027,9 +1027,18 @@ three match that selection. The same manifest selected from another
 repository needs its own record, because the allowed source depends on the
 repository.
 
+The request carries the admitted manifest digest as the selection's pin, in the
+form `REPOSITORY:TAG@DIGEST`, and a reference that already carries a digest is
+sent as written. Under the default policy, an agent that does not advertise
+`extension-admission/v1` receives no records and the plan shows that the verdict
+was not recorded, while any other policy is refused for that node.
+
 A workstation that did not perform the original admission can read the
 records and their evidence back from the node over the authenticated channel
-and re-verify them.
+and re-verify them. While a selection's repository, manifest digest and policy
+digest are unchanged, the workstation reuses the node's workstation-written
+record if it re-verifies, except an `unavailable` record, whose attestations are
+collected again.
 
 Verification uses the trust root embedded in `katlctl`, refreshed when the
 workstation is online; only the public-good Sigstore instance is trusted.
