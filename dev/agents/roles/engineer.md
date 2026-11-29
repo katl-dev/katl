@@ -62,16 +62,31 @@ and dropped if it needs more rounds.
 - Open the PR ready for review with the issue's kind, area, milestone and
   `user-facing` labels. Write the PR body as the squash commit message, ending
   with the `Release-Note:` trailer, and update it after every fix round so it
-  describes the final change. For a stacked segment, begin the body with
-  `Stacked on #N`. Post gate results, reviews, the operator workflow and
+  describes the final change. For a stacked segment, base each branch on the
+  one below it, open the PRs, and run `katl-queue stack submit` with them
+  listed bottom to top; it refuses a stack deeper than the merge queue builds
+  at once, so keep the rest of a longer segment outside the stack until the
+  bottom PR merges. Post gate results, reviews, the operator workflow and
   journey evidence as PR comments.
 - Run fix rounds on the same PR. Fix in-scope findings in the PR and route
   the rest under the [issue intake rules](../README.md#issue-intake).
 - Follow the PR with `katl-queue enqueue PR`, then `katl-queue watch PR` or
   `katl-queue wait PR`, in a background command. After an ejection, read
-  `katl-queue why PR` before acting. When the parent of a stacked PR merges,
-  restack with `git rebase --onto origin/main OLD_PARENT_HEAD` and
-  force-push with lease.
+  `katl-queue why PR` before acting.
+- Follow a stack with `katl-queue watch` and its top PR number, from a checkout
+  of the repository. When a merge below ejects the PRs above it, `watch`
+  restacks their branches, force-pushes them with a lease and queues them
+  again, once for each enqueue; otherwise it says why not and which `enqueue`
+  to run. `wait` does not recover, so leave the branches alone while `watch`
+  runs.
+- Keep a stack's branches building on each other. After a lower PR gets a new
+  head, rebase each branch above it with
+  `git rebase --onto NEW_PARENT_HEAD OLD_PARENT_HEAD` and force-push with
+  lease, bottom up. After a lower PR merges, GitHub retargets the lowest open
+  PR to `main` and can rewrite the branches above: fetch first and keep the
+  remote head when GitHub or `watch` rewrote yours. When a branch still carries
+  the merged commits and no `watch` is recovering the stack, restack it with
+  `git rebase --onto origin/main OLD_PARENT_HEAD`.
 - Commission the journey for a `user-facing` PR from the Journey role and
   record its result as the journey rules in AGENTS.md require.
 

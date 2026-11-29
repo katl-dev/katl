@@ -22,6 +22,7 @@ const (
 	blockedMaintainer = "blocked/maintainer"
 	blockedChecks     = "blocked/checks"
 	blockedEjected    = "blocked/ejected"
+	blockedEnqueue    = "blocked/enqueue"
 	blockedUnknown    = "blocked/unknown"
 
 	// legacyConflictLabel is the label blockedConflict replaced.
@@ -55,6 +56,7 @@ var stateLabelSpecs = []stateLabelSpec{
 	{blockedMaintainer, "Waits for a maintainer decision, setting or precondition", "D93F0B"},
 	{blockedChecks, "A required check failed on the head; push a fix", "D93F0B"},
 	{blockedEjected, "Removed from the merge queue; push a new head or link the cause", "D93F0B"},
+	{blockedEnqueue, "Stacked PR that waits for its checks or for katl-queue enqueue", "D93F0B"},
 	{blockedUnknown, "katl-queue cannot say why the PR is not on auto-merge; see its comment", "D93F0B"},
 }
 
@@ -81,8 +83,9 @@ var (
 // removed the entry for one.
 //
 // When nothing is derived, a blocked/gate or blocked/maintainer label a person
-// set stays, since only a person can know it to be true. Otherwise the reason
-// is unknown.
+// set stays, since only a person can know it to be true. Otherwise a stacked
+// pull request without a hold waits to be enqueued, since it has no auto-merge
+// to wait on, and for any other the reason is unknown.
 func stateLabel(pr openPR, conflict bool) string {
 	switch {
 	case pr.InQueue || (pr.AutoMerge && !pr.ChecksFailed):
@@ -113,6 +116,9 @@ func stateLabel(pr openPR, conflict bool) string {
 		if slices.Contains(pr.Labels, l) {
 			return l
 		}
+	}
+	if pr.Stacked && pr.Hold == "" {
+		return blockedEnqueue
 	}
 	return blockedUnknown
 }

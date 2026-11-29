@@ -38,6 +38,43 @@ waiting PR and the conflicting paths: the queue removes whichever of the two
 joins second. A waiting PR that already conflicts with the queue is left to
 the queue and not reported.
 
+### `stack`
+
+Run `katl-queue stack submit 41 42 43` to create a native GitHub stack from open
+PRs, or to add PRs to the top of one. Open the PRs first, each from a branch
+that builds on the head of the PR below it, and list two or more from bottom to
+top. The command sets the base of the bottom PR to `main` and of every other PR
+to the branch below it, removes the footer `gh stack` appends to a PR body, and
+creates or extends the stack:
+
+```
+#42 base -> agent/x-1
+#43 base -> agent/x-2
+stack #57: #41 <- #42 <- #43 (created)
+```
+
+The last line ends in `created`, `extended` or `unchanged`. To extend a stack,
+list its open PRs from the bottom, followed by the new ones.
+
+The command exits with status 1 and changes nothing when:
+
+- a PR is not open, is a draft or comes from a fork;
+- the stack would hold more open PRs than the merge queue builds at once, which
+  is the ruleset's `max_entries_to_build`: the queue gives a member above that
+  depth no merge group and ejects it when the members below merge. Submit the
+  lowest ones the refusal lists, and add the next once the bottom one merges;
+- a head does not build on the head of the PR below it; rebase it onto the
+  branch the refusal names and push;
+- a PR is in another stack, the listed order differs from the stack's, or the
+  stack merges into a branch other than `main`;
+- a PR it would retarget or add is in the merge queue, because GitHub does not
+  add a queued PR to a stack. The refusal prints the command that dequeues it;
+  `stack submit` never dequeues.
+
+When GitHub answers a write with a server error, the command reads GitHub to
+learn whether the write took effect instead of sending it again. If the command
+fails partway, run it again: it skips what already holds.
+
 ### `enqueue`
 
 Run `katl-queue enqueue 123` when the PR is authorized to merge. The command
@@ -52,9 +89,9 @@ enable auto-merge anyway and accept that the queue removes whichever PR joins
 second.
 
 A PR in a native GitHub stack is queued together with the open PRs below it.
-Create the stack with `gh stack link`, listing the PRs bottom to top, each based
-on the branch of the one below. `katl-queue enqueue` on a stacked PR queues that
-prefix with a single request and reports the positions, such as
+Create the stack with [`stack submit`](#stack). `katl-queue enqueue` on a
+stacked PR queues that prefix with a single request and reports the positions,
+such as
 `stack #57: queued #41 #42 #43 at positions 3-5`, or reports them without a
 request when the whole prefix is already queued. GitHub does not accept
 auto-merge for a stacked PR, so the command first waits for the required checks
@@ -306,16 +343,19 @@ the first that applies:
 | `blocked/conflict` | the PR conflicts with the base branch or a queued PR |
 | `blocked/review` | a review is requested, or the changed paths require a review record that the head lacks |
 | `blocked/ejected` | the merge queue removed the PR, or someone dequeued it, and no push is recorded since; a removal for a merge conflict gives `blocked/conflict` |
+| `blocked/enqueue` | none of the above for a PR in a native stack with no `Hold:` line: it waits for its required checks or for `enqueue` |
 | `blocked/unknown` | none of the above; the PR gets a comment saying to run `katl-queue why PR`, then enable auto-merge or add a `Hold:` line |
 
 A `Hold:` line that names neither a dependency nor a maintainer gives no reason
 of its own and hides the states below it.
 `blocked/gate` cannot be derived, and `blocked/maintainer` only from a hold, so
 the command leaves either one that a person set while no reason is derived
-(`blocked/gate` first when both are set). It removes every other stale state
-label and the retired `needs-rebase` label, adding `blocked/conflict` where the
-PR still conflicts. It manages the same PRs as `autopilot`. When no open PR carries `needs-rebase`, the command says
-the label is ready to delete.
+(`blocked/gate` first when both are set), and either takes the place of
+`blocked/enqueue`. It removes
+every other stale state label and the retired `needs-rebase` label, adding
+`blocked/conflict` where the PR still conflicts. It manages the same PRs as
+`autopilot`. When no open PR carries `needs-rebase`, the command says the label
+is ready to delete.
 
 Nobody has to run the command. With Home Manager, set
 `programs.katl-dev.labels.enable = true` to run `katl-queue labels --apply` from
