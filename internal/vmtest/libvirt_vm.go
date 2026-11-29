@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+
+	"github.com/katl-dev/katl/internal/retry"
 )
 
 type VMBoot struct {
@@ -417,7 +419,10 @@ func (e LibvirtVMExecutor) Run(ctx context.Context, _ string, _ []string, serial
 				consoleDone = nil
 				continue
 			}
-			if err != nil {
+			if err != nil && e.awaitStop(ctx, cyclesHandled, interval) != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
 				return fmt.Errorf("libvirt console capture for %q exited: %w", e.DomainName, err)
 			}
 			consoleDone = nil
@@ -438,6 +443,23 @@ func (e LibvirtVMExecutor) Run(ctx context.Context, _ string, _ []string, serial
 		case <-ticker.C:
 		}
 	}
+}
+
+// awaitStop waits until the domain state shows that the domain stopped, or a
+// power cycle after cycles supersedes the console session. A console ends with
+// its domain, possibly before libvirt reports the stop, so its exit alone does
+// not show whether the console was lost. The caller classifies the state.
+func (e LibvirtVMExecutor) awaitStop(ctx context.Context, cycles int, interval time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, e.cleanupTimeout())
+	defer cancel()
+	backoff := retry.NewBackoff(interval, interval)
+	_, err := retry.Await(ctx, &backoff, func(ctx context.Context) (struct{}, bool, error) {
+		// An unreadable state is empty and shows no stop yet.
+		state, _ := e.virshOutput(ctx, "domstate", e.DomainName)
+		state = strings.TrimSpace(state)
+		return struct{}{}, state == "shut off" || state == "crashed" || e.cycle.interrupted(cycles), nil
+	}, nil)
+	return err
 }
 
 // reportsGuestCID marks executors that report the libvirt-allocated vsock CID

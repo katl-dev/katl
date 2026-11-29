@@ -760,6 +760,62 @@ esac
 	}
 }
 
+func TestLibvirtVMExecutorJudgesConsoleExitByDomainState(t *testing.T) {
+	virsh := filepath.Join(t.TempDir(), "virsh")
+	writeExecutable(t, virsh, "#!/usr/bin/env bash\nexit 1\n")
+	tests := []struct {
+		name string
+		// states are read after the console exit; the last one repeats and
+		// an empty one is a failed read.
+		states  []string
+		wantErr string
+	}{
+		{name: "shut off", states: []string{"shut off"}},
+		{name: "stop reported late", states: []string{"running", "", "in shutdown", "shut off"}},
+		{name: "crash reported late", states: []string{"running", "crashed"}, wantErr: "domain crashed"},
+		{name: "still running", states: []string{"running"}, wantErr: "exit status 1"},
+		{name: "unreadable", states: []string{""}, wantErr: "exit status 1"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// The bubble's clock stands still while the console process
+			// runs, so no poll tick can overtake its exit.
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				reads := 0
+				executor := LibvirtVMExecutor{
+					VirshPath:  virsh,
+					DomainName: "katl-run-1",
+					runVirsh: func(_ context.Context, args ...string) (string, error) {
+						if args[0] != "domstate" {
+							return "", nil
+						}
+						reads++
+						// The first read began before the domain changed.
+						if reads == 1 {
+							return "running\n", nil
+						}
+						state := tc.states[min(reads-2, len(tc.states)-1)]
+						if state == "" {
+							return "", errors.New("domain state unavailable")
+						}
+						return state + "\n", nil
+					},
+				}
+
+				err := executor.Run(ctx, "", nil, io.Discard)
+				if tc.wantErr == "" && err != nil {
+					t.Fatalf("Run() error = %v, want a clean stop", err)
+				}
+				if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+					t.Fatalf("Run() error = %v, want %q", err, tc.wantErr)
+				}
+			})
+		})
+	}
+}
+
 func TestLibvirtVMExecutorBoundsCleanup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -1801,18 +1857,21 @@ esac
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- executor.Run(ctx, "", nil, io.Discard) }()
-	waitForCalls := func(want string) {
+	consoleSessions := func() int {
+		data, _ := os.ReadFile(filepath.Join(tmp, "calls"))
+		return strings.Count(string(data), "console\n")
+	}
+	waitForConsoleSessions := func(want int) {
 		t.Helper()
 		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			if data, _ := os.ReadFile(filepath.Join(tmp, "calls")); strings.Count(string(data), "\n") > 0 && strings.Contains(string(data), want) {
-				return
+		for consoleSessions() < want {
+			if time.Now().After(deadline) {
+				t.Fatalf("console sessions = %d, want %d", consoleSessions(), want)
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
-		t.Fatalf("virsh calls never reached %q", want)
 	}
-	waitForCalls("console")
+	waitForConsoleSessions(1)
 
 	cid, err := executor.powerCycle(ctx)
 	if err != nil {
@@ -1823,17 +1882,11 @@ esac
 	}
 
 	// Run must keep owning the domain after the cycle, with a fresh console.
+	waitForConsoleSessions(2)
 	select {
 	case err := <-done:
 		t.Fatalf("Run() returned after a power cycle: %v", err)
-	case <-time.After(300 * time.Millisecond):
-	}
-	data, err := os.ReadFile(filepath.Join(tmp, "calls"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.Count(string(data), "console\n"); got != 2 {
-		t.Fatalf("console sessions = %d, want one per boot\n%s", got, data)
+	default:
 	}
 
 	// A stop that no one requested still ends the run.
@@ -1847,6 +1900,9 @@ esac
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("Run() did not return after the domain shut off")
+	}
+	if got := consoleSessions(); got != 2 {
+		t.Fatalf("console sessions = %d, want one per boot", got)
 	}
 }
 
