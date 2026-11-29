@@ -201,8 +201,9 @@ attempt.
 `scripts/mkosi-builder` and the `.github/actions/setup-tools` action, which
 realises the flake's ci shell, call it. `hosted-apt-install` retries the index
 update and the package download as separate, named phases under one
-`KATL_APT_BUDGET_SECONDS` budget (default 180), which every calling step's
-`timeout-minutes` must exceed.
+`KATL_APT_BUDGET_SECONDS` budget (default 420), which every calling step's
+`timeout-minutes` must exceed. A killed download resumes from apt's partial
+files.
 
 The shell owner exists because those callers cannot rely on a Go module. When
 a VM workflow tests an explicit source ref, it runs its scripts from a sparse
@@ -289,6 +290,25 @@ beyond a family's generation limit, writes usage per family to the job
 summary, and fails when what remains exceeds a family's budget or the
 policy's alert threshold. Run `katl-queue cache` locally to see the same
 report without deleting anything.
+
+### Host package archives
+
+A hosted job that provisions libvirt and QEMU downloads about 28 MB from the
+Ubuntu archive, and a slow mirror (84.6 kB/s took 5 minutes 29 seconds in the
+#1286 merge group) outlasts any step budget that a retry can shorten. The
+`hosted-apt-install` action, which every caller of
+`.github/scripts/hosted-apt-install` uses, restores the downloaded `.deb`
+archives from the `apt-archives` cache family, keyed by the package set and the
+runner image version, and points apt at them. apt checks each restored archive
+against the current index and downloads again whatever is stale or damaged, so
+a stale or empty cache costs only the retried, budgeted download. The index
+update still reaches the archive, because the archives must match it. The
+scheduled run's `images` job saves the cache once per runner image.
+
+Alternatives considered: a prebuilt runner image holds the packages without a
+download, which is the prepared ARC runner path and needs infrastructure that a
+hosted job does not have. A different mirror is still a public network
+dependency that can be just as slow.
 
 ## Kernel updates
 

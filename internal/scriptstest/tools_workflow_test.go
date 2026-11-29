@@ -241,17 +241,16 @@ func TestVMPlanRunsPlannerInCIShell(t *testing.T) {
 func TestHostedVMTestInstallsOnlyHostServices(t *testing.T) {
 	var installs, hermetic int
 	for _, step := range readActionSteps(t, ".github/actions/hosted-vmtest") {
-		script := strings.ReplaceAll(step.Run, "\\\n", " ")
-		for _, line := range strings.Split(script, "\n") {
-			fields := strings.Fields(line)
-			if i := slices.Index(fields, ".github/scripts/hosted-apt-install"); i >= 0 {
-				installs++
-				for _, name := range fields[i+1:] {
-					if !slices.Contains(hostServicePackages, name) {
-						t.Errorf("hosted-vmtest installs %s with apt; tools come from the ci shell", name)
-					}
+		if usesAction(step, ".github/actions/hosted-apt-install") {
+			installs++
+			for _, name := range strings.Fields(step.With["packages"]) {
+				if !slices.Contains(hostServicePackages, name) {
+					t.Errorf("hosted-vmtest installs %s with apt; tools come from the ci shell", name)
 				}
 			}
+		}
+		script := strings.ReplaceAll(step.Run, "\\\n", " ")
+		for _, line := range strings.Split(script, "\n") {
 			if strings.Contains(line, "hosted-hermetic-setup") {
 				hermetic++
 				if strings.TrimSpace(line) != ciShell+" .github/scripts/hosted-hermetic-setup" {
@@ -557,5 +556,40 @@ IN_CI_SHELL=ci-shell exec "$@"
 				t.Error("diagnostics tried to download the ci shell")
 			}
 		})
+	}
+}
+
+// The apt archive cache is exactly as specific as what it holds: a different
+// package set or runner image must not restore another's archives as an exact
+// hit, and the same inputs must name the same cache.
+func TestHostedAptInstallCacheOutputs(t *testing.T) {
+	script := filepath.Join(repoRoot(t), ".github", "scripts", "hosted-apt-install")
+	outputs := func(image string, packages ...string) string {
+		t.Helper()
+		file := filepath.Join(t.TempDir(), "output")
+		cmd := exec.Command(script, append([]string{"--cache-outputs"}, packages...)...)
+		cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+file, "RUNNER_TEMP=/runner/tmp", "RUNNER_OS=Linux", "ImageVersion="+image)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	base := outputs("20260101.1", "acl", "ovmf")
+	if again := outputs("20260101.1", "acl", "ovmf"); again != base {
+		t.Errorf("same inputs name different caches:\n%s\n%s", base, again)
+	}
+	if other := outputs("20260101.1", "acl", "ovmf", "dnsmasq-base"); other == base {
+		t.Errorf("another package set names the same cache:\n%s", base)
+	}
+	if other := outputs("20260102.1", "acl", "ovmf"); other == base || !strings.Contains(other, "image=20260102.1") {
+		t.Errorf("another runner image names the same cache:\n%s", other)
+	}
+	if !strings.Contains(base, "dir=/runner/tmp/") {
+		t.Errorf("archive directory is not under the runner temp directory:\n%s", base)
 	}
 }

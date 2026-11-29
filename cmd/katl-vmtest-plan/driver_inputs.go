@@ -107,6 +107,7 @@ var driverInputs = []string{
 	qualificationWorkflow,
 	".github/actions/setup-go/action.yml",
 	".github/actions/image-caches/action.yml",
+	".github/actions/hosted-apt-install/action.yml",
 	".github/actions/hosted-vmtest/action.yml",
 	".github/scripts/hosted-apt-install",
 	".github/scripts/hosted-hermetic-setup",

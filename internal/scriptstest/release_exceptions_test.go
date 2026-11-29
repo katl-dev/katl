@@ -58,6 +58,7 @@ var releaseExceptions = []releaseException{
 	{workflowSite{hostedVMWorkflowPath, "images", "Record builder identity"}, "gap", 989, "", []string{"shell"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Resolve Kubernetes candidate"}, "gap", 989, "", []string{"if inputs.kubernetes-version"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Save container Go cache"}, "gap", 937, "", []string{"if github.event_name github.ref"}},
+	{workflowSite{hostedVMWorkflowPath, "images", "Save host package archives"}, "gap", 937, "", []string{"if github.event_name github.ref"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Save mkosi RPM cache"}, "gap", 937, "", []string{"if github.event_name github.ref"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Set up tools from the workflow revision"}, "gap", 989, "", []string{"if inputs.ref"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Verify and stage Kubernetes bundle"}, "gap", 989, "", []string{"shell"}},

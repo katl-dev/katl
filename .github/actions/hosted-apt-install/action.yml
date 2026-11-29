@@ -1,0 +1,47 @@
+name: Install hosted packages
+description: >-
+  Install packages from the Ubuntu archive on a hosted runner. The downloaded
+  archives are restored from the apt-archives cache family for this package set
+  and runner image, so a restored cache leaves only the index update on the
+  network. Only the job that the cache policy names saves the archives, from
+  the directory and key this action reports.
+inputs:
+  packages:
+    description: Space-separated package names
+    required: true
+outputs:
+  dir:
+    description: Directory that holds the downloaded archives
+    value: ${{ steps.cache.outputs.dir }}
+  key:
+    description: Primary apt archive cache key
+    value: ${{ steps.restore.outputs.cache-primary-key }}
+  hit:
+    description: Whether the apt archive cache key matched exactly
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Resolve apt cache
+      id: cache
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: .github/scripts/hosted-apt-install --cache-outputs $PACKAGES
+    # A restore that fails costs a download, not the job. A restore key from an
+    # earlier runner image still saves the downloads that image's archives
+    # share with this one.
+    - name: Restore apt archives
+      id: restore
+      continue-on-error: true
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ steps.cache.outputs.dir }}/*.deb
+        key: apt-${{ steps.cache.outputs.digest }}-${{ runner.os }}-${{ steps.cache.outputs.image }}
+        restore-keys: apt-${{ steps.cache.outputs.digest }}-${{ runner.os }}-
+    - name: Install packages
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        KATL_APT_ARCHIVES: ${{ steps.cache.outputs.dir }}
+      run: .github/scripts/hosted-apt-install $PACKAGES

@@ -7,6 +7,16 @@ inputs:
   prepared:
     description: Use the runner image's existing libvirt and Docker daemons
     default: 'false'
+outputs:
+  apt-dir:
+    description: Directory that holds the downloaded host package archives; empty on a prepared runner
+    value: ${{ steps.apt.outputs.dir }}
+  apt-key:
+    description: Primary host package archive cache key
+    value: ${{ steps.apt.outputs.key }}
+  apt-hit:
+    description: Whether the host package archive cache key matched exactly
+    value: ${{ steps.apt.outputs.hit }}
 runs:
   using: composite
   steps:
@@ -21,13 +31,18 @@ runs:
           df -h
           ls -l /dev/kvm /dev/vhost-vsock /dev/net/tun || true
         } > _build/hosted-evidence/host-before.txt
+    - name: Install libvirt and QEMU
+      id: apt
+      if: inputs.prepared != 'true'
+      uses: ./.github/actions/hosted-apt-install
+      with:
+        packages: >-
+          qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients
+          ovmf acl dnsmasq-base
     - name: Provision libvirt and device access
       if: inputs.prepared != 'true'
       shell: bash
       run: |
-        .github/scripts/hosted-apt-install \
-          qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients \
-            ovmf acl dnsmasq-base
         # A provider kernel may compile these drivers in without shipping module metadata.
         if [[ ! -c /dev/vhost-vsock ]]; then sudo modprobe vhost_vsock; fi
         if [[ ! -c /dev/net/tun ]]; then sudo modprobe tun; fi
