@@ -71,7 +71,7 @@ case "$1" in
     uri) printf 'qemu:///system\n' ;;
     net-info) printf 'Name: default\nActive: yes\n' ;;
     net-dumpxml) printf "<network><ip address='10.77.0.1' prefix='24'/></network>\n" ;;
-    pool-info) printf 'Name: default\nState: running\n' ;;
+    pool-info) printf 'Name: default\nState: %s\n' "${KATL_FAKE_VIRSH_POOL_STATE:-running}" ;;
     pool-dumpxml) printf '<pool><target><path>%s</path></target></pool>\n' "$TMPDIR" ;;
     *) exit 2 ;;
 esac
@@ -237,6 +237,31 @@ func TestFocusedGate(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "run the first-install fixture contract") {
 			t.Errorf("walking fixture cache %s = %v, want no fixture found", root, err)
 		}
+	}
+}
+
+func TestGateRunsAreRequiredSuites(t *testing.T) {
+	repo := t.TempDir()
+	runner := gateHarness(t)
+	t.Chdir(repo)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	gitIn(t, repo, "init", "--quiet")
+	// The gate decides the suite, whatever the caller's shell declares.
+	t.Setenv("KATL_VMTEST_SUITE", "optional")
+	t.Setenv("KATL_FAKE_VIRSH_POOL_STATE", "inactive")
+
+	var summary, stderr bytes.Buffer
+	args := []string{"--runner", runner, "--id", "fixture", "--flavour", "standard", "--", "./internal/vmtest", "-run", "^TestExample$", "-count=1"}
+	if err := runGate(args, &summary, &stderr); err == nil {
+		t.Fatalf("gate passed without a storage pool:\n%s", &summary)
+	}
+
+	if want := "required vmtest suite is missing host capability libvirt-storage-pool"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr missing %q:\n%s", want, &stderr)
+	}
+	if strings.Contains(summary.String(), "--- PASS:") {
+		t.Errorf("tests ran without a storage pool:\n%s", &summary)
 	}
 }
 

@@ -984,6 +984,131 @@ func TestVMTestRunRecordsLibvirtHostGapsAndExecsGo(t *testing.T) {
 	}
 }
 
+func TestVMTestRunSuiteSetupFailures(t *testing.T) {
+	const refused = "error: Cannot recv data: Connection reset by peer"
+	tests := []struct {
+		name       string
+		env        []string
+		failure    string
+		missing    string
+		diagnostic string
+	}{
+		{
+			name: "required without connection",
+			env: []string{
+				"KATL_VMTEST_SUITE=required",
+				"KATL_FAKE_VIRSH_URI_ERROR=" + refused,
+				"KATL_VMTEST_LIBVIRT_WAIT_SECONDS=3",
+			},
+			failure:    "required vmtest suite is missing host capability libvirt",
+			missing:    "libvirt",
+			diagnostic: refused,
+		},
+		{
+			name:    "required without storage pool",
+			env:     []string{"KATL_VMTEST_SUITE=required", "KATL_FAKE_VIRSH_POOL_INACTIVE=1"},
+			failure: "required vmtest suite is missing host capability libvirt-storage-pool",
+			missing: "libvirt-storage-pool",
+		},
+		{
+			name:    "unknown suite",
+			env:     []string{"KATL_VMTEST_SUITE=bogus"},
+			failure: "invalid KATL_VMTEST_SUITE: bogus",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := scriptTestRepoRoot(t)
+			tmp := workstationtest.WorktreeTempDir(t, repo)
+			fakeGo, _ := writeFakeGoTools(t, tmp)
+			host := writeFakeHostTools(t, tmp, true)
+			runDir := filepath.Join(tmp, "run")
+			goArgsPath := filepath.Join(tmp, "go-args.txt")
+
+			cmd := exec.Command(filepath.Join(repo, "scripts", "vmtest-run"), "./internal/vmtest", "-run", "NeedsLibvirt")
+			cmd.Dir = repo
+			cmd.Env = appendHostEnv(os.Environ(), host, append([]string{
+				"KATL_VMTEST_GO=" + fakeGo,
+				"KATL_FAKE_GO_ARGS=" + goArgsPath,
+				"KATL_VMTEST_RUN_ID=run-suite-failure",
+				"KATL_VMTEST_RUN_DIR=" + runDir,
+				"TMPDIR=" + tmp,
+			}, tt.env...)...)
+			output, err := cmd.CombinedOutput()
+			if exitCode(err) != 2 {
+				t.Fatalf("vmtest-run exit = %v, want 2\n%s", err, output)
+			}
+
+			if _, err := os.Stat(goArgsPath); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("go test ran for setup-failed suite, stat err = %v\n%s", err, output)
+			}
+			runIndex := readRunIndex(t, filepath.Join(runDir, "run.json"))
+			if runIndex.Status != "setup-failed" || len(runIndex.SetupFailures) != 1 || !strings.Contains(runIndex.SetupFailures[0], tt.failure) {
+				t.Fatalf("run index status = %q, setup failures = %#v, want %q", runIndex.Status, runIndex.SetupFailures, tt.failure)
+			}
+			if tt.missing != "" {
+				caps := readCapabilities(t, filepath.Join(runDir, "host-capabilities.json"))
+				if !contains(caps.Missing, tt.missing) {
+					t.Fatalf("missing capabilities = %#v, want %s", caps.Missing, tt.missing)
+				}
+			}
+			if !strings.Contains(string(output), tt.diagnostic) {
+				t.Fatalf("output missing virsh error %q:\n%s", tt.diagnostic, output)
+			}
+		})
+	}
+}
+
+func TestVMTestRunWaitsForLibvirtConnection(t *testing.T) {
+	const refused = "error: Cannot recv data: Connection reset by peer"
+	repo := scriptTestRepoRoot(t)
+	tmp := workstationtest.WorktreeTempDir(t, repo)
+	fakeGo, fakeChild := writeFakeGoTools(t, tmp)
+	host := writeFakeHostTools(t, tmp, true)
+	runDir := filepath.Join(tmp, "run")
+	goArgsPath := filepath.Join(tmp, "go-args.txt")
+
+	cmd := exec.Command(filepath.Join(repo, "scripts", "vmtest-run"), "./internal/vmtest", "-run", "NeedsLibvirt")
+	cmd.Dir = repo
+	cmd.Env = appendHostEnv(
+		os.Environ(), host,
+		"KATL_VMTEST_GO="+fakeGo,
+		"KATL_FAKE_GO_ARGS="+goArgsPath,
+		"KATL_FAKE_CHILD="+fakeChild,
+		"KATL_FAKE_CHILD_ARGS="+filepath.Join(tmp, "child-args.txt"),
+		"KATL_FAKE_CHILD_ENV="+filepath.Join(tmp, "child-env.txt"),
+		"KATL_FAKE_VIRSH_URI_ERROR="+refused,
+		"KATL_FAKE_VIRSH_URI_RECOVERED="+filepath.Join(tmp, "libvirt-recovered"),
+		"KATL_VMTEST_SUITE=required",
+		"KATL_VMTEST_RUN_ID=run-libvirt-wait",
+		"KATL_VMTEST_RUN_DIR="+runDir,
+		"TMPDIR="+tmp,
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("vmtest-run failed: %v\n%s", err, output)
+	}
+
+	if !strings.Contains(string(output), refused) {
+		t.Fatalf("output missing virsh error %q:\n%s", refused, output)
+	}
+	caps := readCapabilities(t, filepath.Join(runDir, "host-capabilities.json"))
+	if contains(caps.Missing, "libvirt") {
+		t.Fatalf("missing capabilities = %#v, want libvirt passed after recovery", caps.Missing)
+	}
+	world, err := LoadWorld(filepath.Join(runDir, "world.json"))
+	if err != nil {
+		t.Fatalf("LoadWorld() error = %v", err)
+	}
+	if world.Capabilities["libvirt"] != WorldStatusPassed {
+		t.Fatalf("libvirt capability = %q", world.Capabilities["libvirt"])
+	}
+	if _, err := os.Stat(goArgsPath); err != nil {
+		t.Fatalf("go test did not run after libvirt recovered: %v\n%s", err, output)
+	}
+}
+
 func TestVMTestRunDoesNotDefaultFlagOnlyArgs(t *testing.T) {
 	repo := scriptTestRepoRoot(t)
 	tmp := workstationtest.WorktreeTempDir(t, repo)
@@ -1741,6 +1866,12 @@ if [[ "${1:-}" == "-c" ]]; then
 fi
 case "${1:-}" in
     uri)
+        # Without a recovery marker the connection fails every time.
+        if [[ -n "${KATL_FAKE_VIRSH_URI_ERROR:-}" && ! -e "${KATL_FAKE_VIRSH_URI_RECOVERED:-}" ]]; then
+            [[ -z "${KATL_FAKE_VIRSH_URI_RECOVERED:-}" ]] || : >"$KATL_FAKE_VIRSH_URI_RECOVERED"
+            echo "$KATL_FAKE_VIRSH_URI_ERROR" >&2
+            exit 1
+        fi
         printf 'qemu:///system\n'
         ;;
     net-info)
@@ -1853,12 +1984,13 @@ printf 'manifest: %s\nmode: record\nartifacts: 1\npackageSets: 1\n' "$manifest"
 }
 
 func appendHostEnv(env []string, tools fakeHostTools, extra ...string) []string {
-	// Runner tests must not silently inherit artifact selection from a parent
-	// vmtest-run invocation. Tests that need published bundles can add them back
-	// explicitly through extra.
+	// Runner tests must not silently inherit artifact selection or the suite
+	// declaration from a parent vmtest-run invocation. Tests that need them add
+	// them back explicitly through extra.
 	for _, name := range []string{
 		"KATL_VMTEST_KUBERNETES_BUNDLE",
 		"KATL_VMTEST_KUBERNETES_UPGRADE_BUNDLE",
+		"KATL_VMTEST_SUITE",
 	} {
 		env = removeEnv(env, name)
 	}
@@ -2070,7 +2202,7 @@ func copyRunnerTools(t *testing.T, realRepo, repo string) {
 	if output, err := exec.Command("git", "-C", repo, "init", "--quiet").CombinedOutput(); err != nil {
 		t.Fatalf("initialize runner worktree: %v: %s", err, output)
 	}
-	for _, name := range []string{"scripts/hermetic", "scripts/job-environment", "go.mod", "cmd/katl-vmtest-ran/main.go", "internal/gotestlog/event.go"} {
+	for _, name := range []string{"scripts/hermetic", "scripts/job-environment", "scripts/retry", "go.mod", "cmd/katl-vmtest-ran/main.go", "internal/gotestlog/event.go"} {
 		dst := filepath.Join(repo, name)
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			t.Fatal(err)

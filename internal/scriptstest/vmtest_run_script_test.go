@@ -358,6 +358,9 @@ func TestVMTestRunRefusesPackageParallelism(t *testing.T) {
 				"KATL_VMTEST_RUN_DIR="+filepath.Join(tmp, "run"),
 				"KATL_VMTEST_CACHE_DIR="+filepath.Join(tmp, "cache"),
 				"KATL_VMTEST_REQUIRE_SCENARIO_RESULT=0",
+				// This test needs no libvirt, so it must not wait for the host's.
+				"KATL_VMTEST_VIRSH="+filepath.Join(tmp, "no-virsh"),
+				"KATL_VMTEST_SUITE=optional",
 			)
 
 			output, err := cmd.CombinedOutput()

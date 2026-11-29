@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Every hosted lane is a required suite, which cannot run without libvirt.
+export KATL_VMTEST_SUITE=required
+
 if [[ "$(id -u)" == 0 ]]; then
     exec scripts/vmtest-run "$@"
 fi

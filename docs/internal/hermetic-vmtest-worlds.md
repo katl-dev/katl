@@ -165,6 +165,17 @@ If the host cannot provide the selected libvirt URI, network, or storage pool,
 the world setup result is a host capability gap. A required CI suite should
 fail; an optional local suite may report `host-skipped`.
 
+A caller declares which it is with `KATL_VMTEST_SUITE=required|optional`,
+defaulting to `optional`; any other value fails setup. `scripts/vmtest-run`
+owns the list of what a required suite cannot run without (`libvirt`,
+`libvirt-network` and `libvirt-storage-pool`) and ends a required run
+`setup-failed`, before `go test` starts, when one is missing.
+`.github/scripts/hosted-vmtest-run` declares every hosted lane required, and
+`scripts/vmtest-run --flavour` and `--affected` gates declare their runs
+required. An optional run records and prints the gap and still runs Go. Both
+wait up to 30 seconds for `virsh` to connect, because an idle socket-activated
+daemon can refuse a connection that succeeds moments later.
+
 ## go test -exec
 
 `scripts/vmtest-run` is a thin world setup wrapper over `go test`. Its arguments
