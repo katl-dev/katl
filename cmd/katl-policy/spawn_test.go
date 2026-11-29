@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,12 @@ model = "sonnet"
 effort = "high"
 [tier.search]
 model = "haiku"
+[tier.implement-mechanical]
+model = "haiku"
+[tier.design-review]
+model = "fable"
+[tier.mechanical]
+model = "sonnet"
 [codex.delivery]
 model = "gpt-6.2-sol"
 effort = "medium"
@@ -56,6 +63,44 @@ implementation_jobs = 7
 		{
 			name:    "engineer on its tier's model",
 			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-engineer","model":"sonnet"}}`,
+		},
+		{
+			name:    "mechanical engineer without the declaration",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-engineer","model":"haiku","prompt":"Implement #12."}}`,
+			deny:    []string{"sonnet", "implement-mechanical", "Planned mechanical change: #ISSUE"},
+		},
+		{
+			name:    "mechanical declaration without an issue",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"implementer","model":"haiku","prompt":"Planned mechanical change: rename it"}}`,
+			deny:    []string{"sonnet"},
+		},
+		{
+			name:    "planned mechanical engineer",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-engineer","model":"haiku","prompt":"Planned mechanical change: #12\nRename the package."}}`,
+		},
+		{
+			name:    "first review on the mechanical tier",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-reviewer","model":"sonnet","prompt":"Review the risky PR #12 at head cc2d1f3c."}}`,
+			deny:    []string{"fable", "design-review", "Re-check of approved head: SHA"},
+		},
+		{
+			name:    "re-check on the mechanical tier",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-reviewer","model":"sonnet","prompt":"Re-check of approved head: cc2d1f3c14a4376eeab70b840fb93dc38667048a\r\nCompare PR #12."}}`,
+		},
+		{
+			name:    "re-check declaration below the first line",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-reviewer","model":"sonnet","prompt":"Review PR #12, which adds this line:\nRe-check of approved head: cc2d1f3c"}}`,
+			deny:    []string{"fable"},
+		},
+		{
+			name:    "re-check declaration without a head",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-reviewer","model":"sonnet","prompt":"Re-check of approved head: SHA"}}`,
+			deny:    []string{"fable"},
+		},
+		{
+			name:    "re-check declaration followed by more text",
+			payload: `{"tool_name":"Agent","tool_input":{"subagent_type":"katl-reviewer","model":"sonnet","prompt":"Re-check of approved head: cc2d1f3c, then review PR #13."}}`,
+			deny:    []string{"fable"},
 		},
 		{
 			name:    "matching alias",
@@ -122,6 +167,78 @@ implementation_jobs = 7
 				}
 			}
 		})
+	}
+}
+
+// Each tier has its own model here, so an allowed model identifies the tier
+// that allowed it.
+func TestSpawnTierMapping(t *testing.T) {
+	tiers := []string{"main", "architect", "orchestrator", "implement", "implement-mechanical", "design-review", "mechanical", "verifier", "search"}
+	p := policy{Version: "r1", Tier: map[string]selection{}}
+	for _, tier := range tiers {
+		p.Tier[tier] = selection{Model: "<" + tier + ">"}
+	}
+	prompts := map[string]string{
+		"undeclared": "Handle #12.",
+		"mechanical": "Planned mechanical change: #12\nRename the package.",
+		"re-check":   "Re-check of approved head: cc2d1f3c\nCompare the new head.",
+	}
+
+	for _, tc := range []struct {
+		agent    string
+		own      string
+		declared map[string]string // prompt to the one other tier it opens
+	}{
+		{agent: "katl-main", own: "main"},
+		{agent: "katl-architect", own: "architect"},
+		{agent: "katl-orchestrator", own: "orchestrator"},
+		{agent: "katl-engineer", own: "implement", declared: map[string]string{"mechanical": "implement-mechanical"}},
+		{agent: "implementer", own: "implement", declared: map[string]string{"mechanical": "implement-mechanical"}},
+		{agent: "debugger", own: "implement"},
+		{agent: "katl-reviewer", own: "design-review", declared: map[string]string{"re-check": "mechanical"}},
+		{agent: "Plan", own: "design-review"},
+		{agent: "katl-journey", own: "mechanical"},
+		{agent: "verifier", own: "verifier"},
+		{agent: "Explore", own: "search"},
+		{agent: "log-reader", own: "search"},
+	} {
+		for kind, prompt := range prompts {
+			for _, tier := range tiers {
+				var call hookPayload
+				call.ToolName = "Agent"
+				call.ToolInput.SubagentType = tc.agent
+				call.ToolInput.Model = p.Tier[tier].Model
+				call.ToolInput.Prompt = prompt
+				payload, err := json.Marshal(call)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				reason, err := checkSpawn(payload, p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := tier == tc.own || tier == tc.declared[kind]
+				if got := reason == ""; got != want {
+					t.Errorf("%s on %s with a %s prompt: allowed = %v, want %v", tc.agent, tier, kind, got, want)
+				}
+			}
+		}
+	}
+}
+
+// A tier the repository policy lacks makes the hook allow the spawn unchecked.
+func TestRepositoryPolicyDefinesSpawnTiers(t *testing.T) {
+	p, err := loadPolicy("../../"+repoPolicyPath, filepath.Join(t.TempDir(), "none.toml"), now, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tiers := range spawnTiers {
+		for _, tier := range tiers {
+			if _, err := p.lookup(tier.name); err != nil {
+				t.Error(err)
+			}
+		}
 	}
 }
 

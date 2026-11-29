@@ -84,6 +84,21 @@ jobs finish under the policy they started with. The `model:` line of an agent
 definition under [`.claude/agents/`](../../.claude/agents/) must match its
 tier, since the hook also judges a spawn that names no model by that line.
 
+### Declare a second tier
+
+Some agent types may run on a second tier. The spawn names that tier's model,
+and the first line of its prompt is exactly the declaration below.
+
+| Agent type | Second tier | First line of the prompt |
+| --- | --- | --- |
+| `katl-engineer`, `implementer` | `implement-mechanical` | `Planned mechanical change: #ISSUE`, with the number of the issue that holds the plan |
+| `katl-reviewer` | `mechanical` | `Re-check of approved head: SHA`, with the approved head as 7 to 40 lowercase hex digits, only for a [re-check](#model-and-effort) |
+
+The hook checks the form of the line and cannot verify what it declares.
+Never put the re-check line on a first review: a risky change gets that review
+from the `design-review` tier. A re-check that finds new behavior beyond the
+findings ends there, and a new `design-review` spawn reviews it.
+
 The `autoCompactWindow` frontmatter of the Coordinator, orchestrator and Main definitions needs Claude Code v2.1.296 or later.
 
 Commission an independent code review, from the design and review tier, only
