@@ -31,6 +31,7 @@ func TestHostedInputInventory(t *testing.T) {
 	scriptPath := regexp.MustCompile(`(?:\.github/scripts/|scripts/)[a-z][a-z0-9-]*`)
 	hostedSources := []string{
 		".github/workflows/hosted-vmtests.yml",
+		".github/actions/hosted-apt-install/action.yml",
 		".github/actions/hosted-vmtest/action.yml",
 		".github/actions/image-caches/action.yml",
 		".github/actions/mkosi-builder/action.yml",

@@ -47,7 +47,7 @@ jobs:
     # Every step has a budget, so go test's -timeout 12m fires inside its
     # 14-minute step and before this timeout whenever setup stays within
     # budget.
-    timeout-minutes: 85
+    timeout-minutes: 95
     env:
       KATL_FLAVOUR: ${{ inputs.flavour }}
       KATL_VMTEST_KVM: 'on'
@@ -71,7 +71,7 @@ jobs:
         uses: ./.github/actions/setup-tools
         timeout-minutes: 11
       - uses: ./.github/actions/hosted-vmtest
-        timeout-minutes: 6
+        timeout-minutes: 10
       - name: Download the candidate bundle
         timeout-minutes: 20
         env:
@@ -130,7 +130,7 @@ jobs:
     runs-on: ubuntu-24.04
     # As in qualification, go test's -timeout 15m fires inside its 17-minute
     # step and before this timeout whenever setup stays within budget.
-    timeout-minutes: 85
+    timeout-minutes: 95
     env:
       KATL_FLAVOUR: ${{ inputs.flavour }}
       KATL_VMTEST_KVM: 'on'
@@ -154,7 +154,7 @@ jobs:
         uses: ./.github/actions/setup-tools
         timeout-minutes: 11
       - uses: ./.github/actions/hosted-vmtest
-        timeout-minutes: 6
+        timeout-minutes: 10
       - name: Download the candidate bundle
         timeout-minutes: 20
         env:

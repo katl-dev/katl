@@ -1,7 +1,35 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-[[ $# -gt 0 ]] || { echo 'usage: hosted-apt-install PACKAGE...' >&2; exit 2; }
+# hosted-apt-install PACKAGE...
+#   Installs PACKAGE... from the Ubuntu archive. KATL_APT_ARCHIVES names a
+#   directory to use as apt's download cache instead of the system one.
+# hosted-apt-install --cache-outputs PACKAGE...
+#   Writes the action outputs that key the archive directory's cache: its
+#   path, a digest of the package set and the runner image version.
+[[ $# -gt 0 ]] || { echo 'usage: hosted-apt-install [--cache-outputs] PACKAGE...' >&2; exit 2; }
+
+if [[ "$1" == --cache-outputs ]]; then
+    shift
+    [[ $# -gt 0 ]] || { echo 'usage: hosted-apt-install --cache-outputs PACKAGE...' >&2; exit 2; }
+    digest=$(printf '%s\n' "$*" | sha256sum | cut -c1-16)
+    {
+        echo "dir=${RUNNER_TEMP:?}/apt-archives"
+        echo "digest=$digest"
+        echo "image=${ImageVersion:-unversioned}"
+    } >> "${GITHUB_OUTPUT:?}"
+    exit 0
+fi
+
+# A runner image that already carries every package needs no network.
+missing=0
+for package in "$@"; do
+    [[ "$(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null)" == installed ]] || missing=1
+done
+if ((!missing)); then
+    echo "hosted-apt-install: $* already installed"
+    exit 0
+fi
 
 # Third-party repositories on the runner image are not package sources for
 # Katl, so an outage there must not fail the job. Restricting APT to the
@@ -30,8 +58,34 @@ if [[ -f /etc/apt/apt-mirrors.txt ]]; then
 fi
 
 apt_options=(
-    -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+    -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3
     -o "Dir::Etc::sourcelist=$source_list" -o "Dir::Etc::sourceparts=$source_parts"
 )
-sudo apt-get "${apt_options[@]}" -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
+# apt checks each archive it finds against the current index and downloads
+# again any that is stale or damaged, so restored archives can only save
+# downloads. Root owns the directory's writes, so the unprivileged download
+# user is not needed.
+if [[ -n "${KATL_APT_ARCHIVES:-}" ]]; then
+    sudo mkdir -p "$KATL_APT_ARCHIVES/partial"
+    apt_options+=(-o "Dir::Cache::archives=$KATL_APT_ARCHIVES" -o APT::Keep-Downloaded-Packages=true -o APT::Sandbox::User=root)
+fi
+
+# The two network phases, the index update and the package download, run
+# through the shell retry owner under one budget, so a stalled archive costs
+# an attempt and names its phase instead of consuming the calling step. The
+# budget must stay below the step's timeout-minutes. A killed download resumes
+# from apt's partial files. Unpacking runs offline from the downloaded
+# archives and is never interrupted.
+retry="$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/retry"
+deadline=$((EPOCHSECONDS + ${KATL_APT_BUDGET_SECONDS:-420}))
+network_phase() {
+    local seconds=$1 phase=$2
+    shift 2
+    "$retry" --attempts 3 --backoff 5 --timeout "$seconds" --kill-after 5 --deadline "$deadline" \
+        --title 'Apt install' --what "hosted-apt-install: $phase" \
+        --hint 'rerun the job, and check the Ubuntu archive status if installs keep stalling' -- \
+        sudo apt-get "${apt_options[@]}" "$@"
+}
+network_phase 60 'apt-get update' -o APT::Update::Error-Mode=any update -qq
+network_phase 150 "download packages: $*" install -y --no-install-recommends --download-only "$@"
 sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "$@"

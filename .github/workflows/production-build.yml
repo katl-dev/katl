@@ -215,7 +215,7 @@ jobs:
     name: Build Extension (${{ matrix.extension }})
     needs: runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -240,8 +240,10 @@ jobs:
           RUNTIME_INPUTS: katl-runtime-${{ inputs.flavour }}-${{ github.sha }}
         run: .github/scripts/hosted-download artifact "$RUNTIME_INPUTS" _build/mkosi
       - name: Install module inspection tools
-        timeout-minutes: 5
-        run: .github/scripts/hosted-apt-install systemd-container kmod squashfs-tools
+        timeout-minutes: 9
+        uses: ./.github/actions/hosted-apt-install
+        with:
+          packages: systemd-container kmod squashfs-tools
 
       - name: Build and verify release recipe
         timeout-minutes: 15
@@ -261,7 +263,7 @@ jobs:
     name: Assemble And Verify Katl Release
     needs: [runtime, extensions, installer]
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 85
     outputs:
       artifact: ${{ steps.names.outputs.artifact }}
       extension-bundles: ${{ steps.names.outputs.extension-bundles }}
@@ -293,8 +295,10 @@ jobs:
         run: .github/scripts/hosted-download artifact "$RUNTIME_INPUTS" _build/mkosi
 
       - name: Install assembly tools
-        timeout-minutes: 2
-        run: .github/scripts/hosted-apt-install systemd-container kmod squashfs-tools dosfstools mtools xorriso
+        timeout-minutes: 9
+        uses: ./.github/actions/hosted-apt-install
+        with:
+          packages: systemd-container kmod squashfs-tools dosfstools mtools xorriso
 
       - name: Download release extension closures
         timeout-minutes: 10

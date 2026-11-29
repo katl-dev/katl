@@ -121,7 +121,9 @@ jobs:
         timeout-minutes: 2
         run: scripts/assemble-release-extensions
       - uses: ./.github/actions/hosted-vmtest
-        timeout-minutes: 2
+        timeout-minutes: 4
+        env:
+          KATL_APT_BUDGET_SECONDS: "180"
       - name: Exercise the production DRBD driver
         timeout-minutes: 28
         run: |

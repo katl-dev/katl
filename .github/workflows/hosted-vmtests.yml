@@ -136,7 +136,7 @@ jobs:
   images:
     needs: plan
     runs-on: ${{ needs.plan.outputs.runner }}
-    timeout-minutes: 85
+    timeout-minutes: 95
     outputs:
       mkosi-version: ${{ steps.builder.outputs.version }}
     env:
@@ -179,9 +179,20 @@ jobs:
         if: inputs.ref == ''
         timeout-minutes: 11
       - uses: ./.github/actions/hosted-vmtest
-        timeout-minutes: 6
+        id: host
+        timeout-minutes: 10
         with:
           prepared: ${{ needs.plan.outputs.prepared }}
+      # Every VM job restores these archives, and this job saves them once the
+      # host is provisioned. A stale or failed save costs only later downloads.
+      - name: Save host package archives
+        timeout-minutes: 2
+        if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && env.KATL_FLAVOUR == 'standard' && steps.host.outputs.apt-hit != 'true' && steps.host.outputs.apt-dir != ''
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.host.outputs.apt-dir }}/*.deb
+          key: ${{ steps.host.outputs.apt-key }}
       - uses: ./_build/workflow-actions/.github/actions/image-caches
         if: inputs.ref != ''
         timeout-minutes: 5
