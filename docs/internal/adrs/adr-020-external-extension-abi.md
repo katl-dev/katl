@@ -863,10 +863,12 @@ versions:
 
 An entry holds a `version`, a `revision` and its `sources`. A source is a `url`
 and a `sha256`, and `${version}` and `${arch}` are the only substitutions in a
-URL. Each entry publishes under its own tag, `<version>-katl.<revision>`, and
-its payload fingerprint covers the recipe's content other than the `versions:`
-list, that entry, `rootfs/` and the SDK version, so adding another entry does
-not change it. A published tag stays immutable, and a node selects exactly one
+URL. The recipe entry is authoritative for a source digest, and the workspace
+lock derives its digests from the recipe. Each entry publishes under its own
+tag, `<version>-katl.<revision>`, and its payload fingerprint covers the
+recipe's content other than the `versions:` list, the selected entry (its
+version, revision and sources), `rootfs/` and the SDK version. The other
+entries are excluded, so adding another entry does not change it. A published tag stays immutable, and a node selects exactly one
 version.
 
 Several entries are several supported lines, for example two major versions,
