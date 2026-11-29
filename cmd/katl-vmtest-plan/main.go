@@ -49,7 +49,7 @@ var groups = []group{
 	{"three-node-install", "./internal/vmtest/scenarios", "TestThreeNodeGeneration0InstallSmoke", "cluster", 270},
 	{"install", "./internal/vmtest", "TestFirstInstallTargetDiskBootSmoke|TestFirstInstallTargetDiskLocalHandoffSmoke|TestFirstInstallLinkWait", "lifecycle", 175},
 	{"config", "./internal/vmtest", "TestInstalledRuntimeRequiredLinkHealth|TestInstalledRuntimeConfigApplyModesSmoke|TestInstalledRuntimeServiceSecuritySmoke|TestInstalledRuntimeCarrierRecovery|TestInstalledRuntimeLinkRecovery|TestInstalledRuntimeActivationFailureKeepsManagement", "config", 885},
-	{"update", "./internal/vmtest", "TestInstalledRuntimeSysupdateRootUKITransfer", "lifecycle", 325},
+	{"update", "./internal/vmtest", "TestInstalledRuntimeSysupdateRootUKITransfer|TestInstalledRuntimeCombinedUpgradeExtension", "lifecycle", 480},
 	{"management", "./internal/vmtest", "TestInstalledRuntimeManagementRotationSmoke|TestManagementIdentityRecovery", "lifecycle", 160},
 	{"enable-mtls", "./internal/vmtest/scenarios", "TestManagementEnableMTLS", "cluster", 170},
 	{"storage", "./internal/vmtest/scenarios", "TestInstallerISOFirstInstallStorageAuthority", "readdress", 35},

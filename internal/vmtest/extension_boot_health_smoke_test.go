@@ -13,87 +13,135 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 const extensionRegistryCAPath = "/var/lib/katl/test-artifacts/extension-registry-ca.pem"
 
-// serveGuestSystemExtension publishes a sysext containing files to a TLS
-// registry on the guest's default gateway and returns a pinned bundle
-// reference. The node resolves extension selections itself, so its management
-// agent is restarted to trust the registry CA for the rest of this boot.
-func serveGuestSystemExtension(t *testing.T, ctx context.Context, guest *GuestControl, name string, files map[string]string) string {
+// guestExtensionRegistry is a TLS bundle registry on the guest's default
+// gateway, so the guest and the workstation reach it by the same references.
+type guestExtensionRegistry struct {
+	// refs pins each published version in order, tagged v1, v2 and so on.
+	refs []string
+	// caDir holds the workstation's copy of the registry CA.
+	caDir string
+
+	mu          sync.Mutex
+	connections map[netip.Addr]int
+}
+
+// connectionsFrom counts accepted connections, including those of a client
+// that does not trust the registry CA and so never sends a request.
+func (r *guestExtensionRegistry) connectionsFrom(client netip.Addr) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.connections[client]
+}
+
+// serveGuestSystemExtension publishes one version of the name sysext for each
+// entry of versions, containing that entry's files. The node resolves extension
+// selections itself, so its management agent is restarted to trust the registry
+// CA for the rest of this boot.
+func serveGuestSystemExtension(t *testing.T, ctx context.Context, guest *GuestControl, name string, versions ...map[string]string) *guestExtensionRegistry {
 	t.Helper()
 	level := guestOSReleaseValue(t, ctx, guest, "SYSEXT_LEVEL")
-	tree := t.TempDir()
-	files["usr/lib/extension-release.d/extension-release."+name] = "ID=_any\nSYSEXT_LEVEL=" + level + "\nARCHITECTURE=x86-64\n"
-	for path, content := range files {
-		full := filepath.Join(tree, filepath.FromSlash(path))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
+	manifests := make(map[string]payloadbundle.Packed)
+	var tags, digests, layouts []string
+	for i, files := range versions {
+		version := "v" + strconv.Itoa(i+1)
+		tree := t.TempDir()
+		files["usr/lib/extension-release.d/extension-release."+name] = "ID=_any\nSYSEXT_LEVEL=" + level + "\nARCHITECTURE=x86-64\n"
+		for path, content := range files {
+			full := filepath.Join(tree, filepath.FromSlash(path))
+			if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
+		image := filepath.Join(t.TempDir(), name+".raw")
+		if output, err := exec.CommandContext(ctx, "mksquashfs", tree, image, "-noappend", "-all-root", "-no-xattrs", "-quiet").CombinedOutput(); err != nil {
+			t.Fatalf("build %s %s sysext: %v\n%s", name, version, err, output)
 		}
-	}
-	image := filepath.Join(t.TempDir(), name+".raw")
-	if output, err := exec.CommandContext(ctx, "mksquashfs", tree, image, "-noappend", "-all-root", "-no-xattrs", "-quiet").CombinedOutput(); err != nil {
-		t.Fatalf("build %s sysext: %v\n%s", name, err, output)
-	}
-	layout := t.TempDir()
-	packed, _, err := systemextensionbundle.Export(ctx, layout, systemextensionbundle.BuildRequest{
-		Name: name, ArtifactVersion: "v1", PayloadVersion: "v1", Architecture: "x86_64",
-		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
-		Payloads: []systemextensionbundle.Input{{Path: image, Role: systemextensionbundle.SysextRole, FileName: name + ".raw"}},
-	}, nil)
-	if err != nil {
-		t.Fatalf("export %s bundle: %v", name, err)
+		layout := t.TempDir()
+		packed, _, err := systemextensionbundle.Export(ctx, layout, systemextensionbundle.BuildRequest{
+			Name: name, ArtifactVersion: version, PayloadVersion: version, Architecture: "x86_64",
+			SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
+			Payloads: []systemextensionbundle.Input{{Path: image, Role: systemextensionbundle.SysextRole, FileName: name + ".raw"}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("export %s %s bundle: %v", name, version, err)
+		}
+		manifests[version], manifests[packed.ManifestDigest] = packed, packed
+		tags, digests, layouts = append(tags, version), append(digests, packed.ManifestDigest), append(layouts, layout)
 	}
 
 	gateway := guestDefaultGateway(t, ctx, guest)
 	cert, caPEM := extensionRegistryCertificate(t, gateway)
+	registry := &guestExtensionRegistry{caDir: t.TempDir(), connections: make(map[netip.Addr]int)}
+	if err := os.WriteFile(filepath.Join(registry.caDir, "extension-registry-ca.pem"), caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	listener, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	repository := "katl-vmtest/" + name
-	manifests, blobs := "/v2/"+repository+"/manifests/", "/v2/"+repository+"/blobs/"
+	manifestPath, blobPath := "/v2/"+repository+"/manifests/", "/v2/"+repository+"/blobs/"
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v2/":
 			w.WriteHeader(http.StatusOK)
-		case strings.HasPrefix(r.URL.Path, manifests):
-			if ref := strings.TrimPrefix(r.URL.Path, manifests); ref != "v1" && ref != packed.ManifestDigest {
+		case strings.HasPrefix(r.URL.Path, manifestPath):
+			packed, ok := manifests[strings.TrimPrefix(r.URL.Path, manifestPath)]
+			if !ok {
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
 			w.Header().Set("Docker-Content-Digest", packed.ManifestDigest)
 			http.ServeContent(w, r, "manifest.json", time.Time{}, bytes.NewReader(packed.Manifest))
-		case strings.HasPrefix(r.URL.Path, blobs):
-			digest := strings.TrimPrefix(r.URL.Path, blobs)
-			path := filepath.Join(layout, "blobs", "sha256", strings.TrimPrefix(digest, "sha256:"))
+		case strings.HasPrefix(r.URL.Path, blobPath):
+			digest := strings.TrimPrefix(r.URL.Path, blobPath)
 			if !strings.HasPrefix(digest, "sha256:") || strings.Contains(digest, "/") {
 				http.NotFound(w, r)
 				return
 			}
-			w.Header().Set("Docker-Content-Digest", digest)
-			http.ServeFile(w, r, path)
+			for _, layout := range layouts {
+				path := filepath.Join(layout, "blobs", "sha256", strings.TrimPrefix(digest, "sha256:"))
+				if _, err := os.Stat(path); err == nil {
+					w.Header().Set("Docker-Content-Digest", digest)
+					http.ServeFile(w, r, path)
+					return
+				}
+			}
+			http.NotFound(w, r)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	server.Listener = listener
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if client, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil && state == http.StateNew {
+			registry.mu.Lock()
+			defer registry.mu.Unlock()
+			registry.connections[client.Addr().Unmap()]++
+		}
+	}
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	t.Cleanup(server.Close)
@@ -103,7 +151,11 @@ func serveGuestSystemExtension(t *testing.T, ctx context.Context, guest *GuestCo
 	guestCommand(t, ctx, guest, "restart-agent-for-extension-registry", "systemctl", "restart", "katlc-agent.service")
 	guestCommand(t, ctx, guest, "agent-after-extension-registry", "systemctl", "is-active", "--quiet", "katlc-agent.service")
 	port := listener.Addr().(*net.TCPAddr).Port
-	return net.JoinHostPort(gateway, strconv.Itoa(port)) + "/" + repository + ":v1@" + packed.ManifestDigest
+	host := net.JoinHostPort(gateway, strconv.Itoa(port))
+	for i, tag := range tags {
+		registry.refs = append(registry.refs, host+"/"+repository+":"+tag+"@"+digests[i])
+	}
+	return registry
 }
 
 func guestOSReleaseValue(t *testing.T, ctx context.Context, guest *GuestControl, key string) string {
@@ -162,7 +214,7 @@ func extensionRegistryCertificate(t *testing.T, gateway string) (tls.Certificate
 // access.
 func runExtensionBootHealthSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, fallbackGeneration, scenario, version string, files map[string]string, units string, wantJournal ...string) (*GuestControl, *AgentClient) {
 	t.Helper()
-	ref := serveGuestSystemExtension(t, ctx, guest, scenario, files)
+	ref := serveGuestSystemExtension(t, ctx, guest, scenario, files).refs[0]
 	// The restarted agent is active before it accepts management connections.
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {
 		if _, err := runKatlctlOutcome(t, ctx, result, katlctl, scenario+"-agent-ready", "node", "status", "cp-1"); err == nil {
