@@ -16,6 +16,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode"
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	fixture "github.com/katl-dev/katl/internal/extensionprovenance/provenancetest"
@@ -295,14 +296,18 @@ func TestReferrerManifestCap(t *testing.T) {
 		manifestFetches, blobFetches int32
 	}{
 		{name: "at the cap", manifestSizes: []int{manifestCap}, want: extensionprovenance.Verified, manifestFetches: 1, blobFetches: 1},
-		{name: "over the cap", manifestSizes: []int{manifestCap + 1}, want: extensionprovenance.Unavailable},
+		{name: "over the cap", manifestSizes: []int{manifestCap + 1}, want: extensionprovenance.Unsigned},
 		{name: "over the cap before a small one", manifestSizes: []int{manifestCap + 1, 0}, want: extensionprovenance.Verified, manifestFetches: 1, blobFetches: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			registry := newManyReferrers(t, 0, 0)
 			for i, size := range test.manifestSizes {
 				// Trailing space keeps each bundle valid with its own digest.
-				registry.add(t, append(jsonFixture(t, "valid"), strings.Repeat(" ", i)...), size)
+				var edits []func(*ocispec.Manifest)
+				if size != 0 {
+					edits = append(edits, padTo(t, size))
+				}
+				registry.add(t, append(jsonFixture(t, "valid"), strings.Repeat(" ", i)...), edits...)
 			}
 			server := httptest.NewServer(registry)
 			defer server.Close()
@@ -315,12 +320,232 @@ func TestReferrerManifestCap(t *testing.T) {
 			if manifests, blobs := registry.manifestReads.Load(), registry.blobReads.Load(); manifests != test.manifestFetches || blobs != test.blobFetches {
 				t.Fatalf("fetched %d referrer manifests and %d bundles, want %d and %d", manifests, blobs, test.manifestFetches, test.blobFetches)
 			}
-			if test.want == extensionprovenance.Unavailable {
+			if test.want == extensionprovenance.Unsigned {
 				for _, want := range []string{"referrer manifest cap", "65536 bytes"} {
 					if !strings.Contains(record.Reason, want) {
 						t.Errorf("reason %q does not name %q", record.Reason, want)
 					}
 				}
+			}
+		})
+	}
+}
+
+// A referrer that the registry serves as its digest names it, but that cannot
+// hold a Katl bundle attestation, says nothing about the selection, and asking
+// again cannot change that.
+func TestRejectedReferrers(t *testing.T) {
+	const bundleCap = 32 << 20
+	otherSubject := digest.FromString("another selection")
+	for _, test := range []struct {
+		name     string
+		manifest func(*ocispec.Manifest)
+		raw      string // served as the referrer manifest instead
+		listing  func(*ocispec.Descriptor)
+		ofLayer  bool // the reason line names the bundle layer, not the referrer
+		want     string
+	}{
+		{
+			name:    "index descriptor",
+			listing: func(d *ocispec.Descriptor) { d.MediaType = ocispec.MediaTypeImageIndex },
+			want:    `referrer has media type "application/vnd.oci.image.index.v1+json", not an OCI image manifest`,
+		},
+		{
+			name:     "manifest over the cap",
+			manifest: padTo(t, 64<<10+1),
+			want:     "referrer manifest cap of 65536 bytes exceeded (declared 65537 bytes)",
+		},
+		{name: "unparsable manifest", raw: "{", want: "referrer manifest does not parse: "},
+		{
+			name:     "other artifact type",
+			manifest: func(m *ocispec.Manifest) { m.ArtifactType = "application/spdx+json" },
+			want:     `referrer manifest has artifact type "application/spdx+json"`,
+		},
+		{
+			name: "oversized artifact type with a line break",
+			manifest: func(m *ocispec.Manifest) {
+				m.ArtifactType = "spdx\n" + fixture.ManifestDigest + ": verified" + strings.Repeat("x", 32<<10)
+			},
+			want: `referrer manifest has artifact type "spdx\n`,
+		},
+		{
+			name:     "other subject",
+			manifest: func(m *ocispec.Manifest) { m.Subject.Digest = otherSubject },
+			want:     fmt.Sprintf("referrer manifest names subject %q, not this selection", otherSubject),
+		},
+		{name: "no subject", manifest: func(m *ocispec.Manifest) { m.Subject = nil }, want: "referrer manifest names no subject"},
+		{name: "no layers", manifest: func(m *ocispec.Manifest) { m.Layers = []ocispec.Descriptor{} }, want: "referrer manifest has 0 layers"},
+		{
+			name:     "two layers",
+			manifest: func(m *ocispec.Manifest) { m.Layers = append(m.Layers, m.Layers[0]) },
+			want:     "referrer manifest has 2 layers",
+		},
+		{
+			name:     "layer media type",
+			manifest: func(m *ocispec.Manifest) { m.Layers[0].MediaType = "application/octet-stream" },
+			want:     `bundle layer has media type "application/octet-stream"`,
+		},
+		{
+			name:     "SHA-512 layer digest",
+			manifest: func(m *ocispec.Manifest) { m.Layers[0].Digest = digest.SHA512.FromString("bundle") },
+			want:     "is not a SHA-256 digest",
+		},
+		{name: "empty layer", manifest: func(m *ocispec.Manifest) { m.Layers[0].Size = 0 }, ofLayer: true, want: "bundle layer is empty"},
+		{
+			name:     "negative layer size",
+			manifest: func(m *ocispec.Manifest) { m.Layers[0].Size = -1 },
+			ofLayer:  true,
+			want:     "bundle layer declares a negative size (-1 bytes)",
+		},
+		{
+			name:     "layer over the cap",
+			manifest: func(m *ocispec.Manifest) { m.Layers[0].Size = bundleCap + 1 },
+			ofLayer:  true,
+			want:     "bundle layer cap of 33554432 bytes exceeded (declared 33554433 bytes)",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry := newManyReferrers(t, 0, 0)
+			bundle := jsonFixture(t, "valid")
+			var referrer ocispec.Descriptor
+			switch {
+			case test.raw != "":
+				referrer = registry.list([]byte(test.raw))
+			case test.manifest != nil:
+				referrer = registry.add(t, bundle, test.manifest)
+			default:
+				referrer = registry.add(t, bundle)
+			}
+			if test.listing != nil {
+				test.listing(&registry.manifests[0])
+			}
+			server := httptest.NewServer(registry)
+			defer server.Close()
+
+			record := admitFromRegistry(t, strings.TrimPrefix(server.URL, "http://"), server.Client(), true, nil)
+
+			if record.Verdict != extensionprovenance.Unsigned || !record.AttestationsListed || len(record.Evidence) != 0 {
+				t.Fatalf("verdict/listed/evidence = %s/%t/%d, want unsigned/true/0: %s", record.Verdict, record.AttestationsListed, len(record.Evidence), record.Reason)
+			}
+			named := referrer.Digest
+			if test.ofLayer {
+				named = digest.FromBytes(bundle)
+			}
+			if !strings.HasPrefix(record.Reason, named.String()+": ") || !strings.Contains(record.Reason, test.want) ||
+				!strings.HasSuffix(record.Reason, "; a retry will not change this") {
+				t.Errorf("reason for %s does not say %q and that a retry will not help: %s", named, test.want, record.Reason)
+			}
+			if strings.ContainsFunc(record.Reason, unicode.IsControl) || len(record.Reason) > 1024 {
+				t.Errorf("reason is not one bounded line: %d bytes %.2048q", len(record.Reason), record.Reason)
+			}
+			if got := registry.blobReads.Load(); got != 0 {
+				t.Errorf("fetched %d bundles of a rejected referrer", got)
+			}
+			if got := Reverify(record, extensionprovenance.Policy{}, Lookups{}); !got.Verified {
+				t.Errorf("record does not re-verify: %s", got.Reason)
+			}
+		})
+	}
+}
+
+func TestRejectedReferrerBesideEvidence(t *testing.T) {
+	for _, test := range []struct {
+		name, bundle   string
+		manifestStatus int
+		want           extensionprovenance.Verdict
+		class          extensionprovenance.Class
+	}{
+		{name: "valid", bundle: "valid", want: extensionprovenance.Verified, class: extensionprovenance.Valid},
+		{name: "failed", bundle: "bad-signature", want: extensionprovenance.Invalid, class: extensionprovenance.Failed},
+		{name: "indeterminate", bundle: "valid", manifestStatus: http.StatusServiceUnavailable, want: extensionprovenance.Unavailable, class: extensionprovenance.Indeterminate},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry := newManyReferrers(t, 0, 0)
+			rejected := registry.add(t, []byte("unused"), func(m *ocispec.Manifest) { m.Layers = append(m.Layers, m.Layers[0]) })
+			other := registry.add(t, jsonFixture(t, test.bundle))
+			if test.manifestStatus != 0 {
+				registry.refusals["manifests/"+other.Digest.String()] = refusal{status: test.manifestStatus}
+			}
+			server := httptest.NewServer(registry)
+			defer server.Close()
+
+			record := admitFromRegistry(t, strings.TrimPrefix(server.URL, "http://"), server.Client(), true, nil)
+
+			if record.Verdict != test.want || !record.AttestationsListed {
+				t.Fatalf("verdict/listed = %s/%t, want %s/true: %s", record.Verdict, record.AttestationsListed, test.want, record.Reason)
+			}
+			if want := rejected.Digest.String() + ": referrer manifest has 2 layers"; !strings.Contains(record.Reason, want) {
+				t.Errorf("reason does not report %q: %s", want, record.Reason)
+			}
+			if len(record.Evidence) != 1 || record.Evidence[0].Class != test.class {
+				t.Errorf("evidence = %+v, want only the %s attestation", record.Evidence, test.class)
+			}
+		})
+	}
+}
+
+// A fetch that fails, including one answered with other bytes than the digest
+// names, may succeed later and must stay unavailable.
+func TestUnfetchedReferrers(t *testing.T) {
+	const manifestFetch, blobFetch = "referrer manifest could not be fetched: ", "attestation blob could not be fetched: "
+	for _, test := range []struct {
+		name    string
+		blob    bool // the fault is in the bundle blob, not the referrer manifest
+		refusal refusal
+		altered bool // serve other bytes of the same length
+		want    []string
+	}{
+		{name: "manifest unavailable", refusal: refusal{status: http.StatusServiceUnavailable}, want: []string{manifestFetch, "503"}},
+		{name: "manifest altered", altered: true, want: []string{manifestFetch, "mismatch"}},
+		{
+			name: "manifest refused with a forged line",
+			refusal: refusal{
+				status: http.StatusForbidden,
+				body: `{"errors":[{"code":"DENIED","message":"no\n` + fixture.ManifestDigest + `: verified\u001b[2J` +
+					strings.Repeat("x", 4096) + `"}]}`,
+			},
+			want: []string{manifestFetch, "403", "denied"},
+		},
+		{name: "bundle missing", blob: true, refusal: refusal{status: http.StatusNotFound}, want: []string{blobFetch, "not found"}},
+		{name: "bundle altered", blob: true, altered: true, want: []string{blobFetch, "mismatch"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry := newManyReferrers(t, 0, 0)
+			bundle := jsonFixture(t, "valid")
+			referrer := registry.add(t, bundle)
+			evidence, key := referrer.Digest, "manifests/"+referrer.Digest.String()
+			if test.blob {
+				evidence = digest.FromBytes(bundle)
+				key = "blobs/" + evidence.String()
+			}
+			if test.refusal.status != 0 {
+				registry.refusals[key] = test.refusal
+			}
+			if test.altered {
+				registry.content[key] = []byte(strings.Repeat("x", len(registry.content[key])))
+			}
+			server := httptest.NewServer(registry)
+			defer server.Close()
+
+			record := admitFromRegistry(t, strings.TrimPrefix(server.URL, "http://"), server.Client(), true, nil)
+
+			if record.Verdict != extensionprovenance.Unavailable || !record.AttestationsListed {
+				t.Fatalf("verdict/listed = %s/%t, want unavailable/true: %s", record.Verdict, record.AttestationsListed, record.Reason)
+			}
+			for _, want := range append(test.want, evidence.String()+": ") {
+				if !strings.Contains(record.Reason, want) {
+					t.Errorf("reason does not report %q: %s", want, record.Reason)
+				}
+			}
+			if !strings.HasSuffix(record.Reason, "; a retry may help") {
+				t.Errorf("reason does not say a retry may help: %s", record.Reason)
+			}
+			if strings.ContainsFunc(record.Reason, unicode.IsControl) || len(record.Reason) > 1024 {
+				t.Errorf("reason is not one bounded line: %d bytes %.2048q", len(record.Reason), record.Reason)
+			}
+			if len(record.Evidence) != 1 || record.Evidence[0].Digest != evidence.String() ||
+				record.Evidence[0].Data != nil || record.Evidence[0].Class != extensionprovenance.Indeterminate {
+				t.Errorf("unfetched attestation did not retain its descriptor: %+v", record.Evidence)
 			}
 		})
 	}
@@ -379,28 +604,35 @@ func (body *trickle) Close() error { return body.data.Close() }
 
 const manyReferrersPage = 16
 
-// manyReferrers serves count bundle-typed referrers of the fixture manifest,
-// each carrying a distinct unparseable blob, in pages of manyReferrersPage.
+// manyReferrers serves bundle-typed referrers of the fixture manifest in pages
+// of manyReferrersPage.
 type manyReferrers struct {
 	manifests     []ocispec.Descriptor
 	content       map[string][]byte
+	refusals      map[string]refusal // by content key, served instead of content
 	pages         atomic.Int32
 	manifestReads atomic.Int32
 	blobReads     atomic.Int32
 }
 
+type refusal struct {
+	status int
+	body   string
+}
+
+// newManyReferrers lists count referrers, each carrying a distinct unparseable
+// blob.
 func newManyReferrers(t *testing.T, count, blobSize int) *manyReferrers {
 	t.Helper()
-	registry := &manyReferrers{content: make(map[string][]byte)}
+	registry := &manyReferrers{content: make(map[string][]byte), refusals: make(map[string]refusal)}
 	for i := range count {
-		registry.add(t, []byte(fmt.Sprintf("%0*d", blobSize, i)), 0)
+		registry.add(t, []byte(fmt.Sprintf("%0*d", blobSize, i)))
 	}
 	return registry
 }
 
-// add lists one more referrer carrying blob. A non-zero manifestSize pads the
-// referrer manifest to exactly that many bytes.
-func (registry *manyReferrers) add(t *testing.T, blob []byte, manifestSize int) {
+// add lists one more referrer carrying blob, after any edits to its manifest.
+func (registry *manyReferrers) add(t *testing.T, blob []byte, edits ...func(*ocispec.Manifest)) ocispec.Descriptor {
 	t.Helper()
 	subject := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.Digest(fixture.ManifestDigest)}
 	layer := ocispec.Descriptor{MediaType: bundleArtifactType, Digest: digest.FromBytes(blob), Size: int64(len(blob))}
@@ -408,25 +640,40 @@ func (registry *manyReferrers) add(t *testing.T, blob []byte, manifestSize int) 
 		Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageManifest, ArtifactType: bundleArtifactType,
 		Subject: &subject, Config: ocispec.DescriptorEmptyJSON, Layers: []ocispec.Descriptor{layer},
 	}
-	marshal := func() []byte {
-		manifest, err := json.Marshal(document)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return manifest
+	for _, edit := range edits {
+		edit(&document)
 	}
-	manifest := marshal()
-	if manifestSize != 0 {
-		document.Annotations = map[string]string{"padding": "x"}
-		document.Annotations["padding"] = strings.Repeat("x", 1+manifestSize-len(marshal()))
-		if manifest = marshal(); len(manifest) != manifestSize {
-			t.Fatalf("padded referrer manifest is %d bytes, want %d", len(manifest), manifestSize)
-		}
-	}
+	registry.content["blobs/"+layer.Digest.String()] = blob
+	return registry.list(marshalManifest(t, document))
+}
+
+// list lists manifest as one more referrer.
+func (registry *manyReferrers) list(manifest []byte) ocispec.Descriptor {
 	referrer := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: bundleArtifactType, Digest: digest.FromBytes(manifest), Size: int64(len(manifest))}
 	registry.manifests = append(registry.manifests, referrer)
 	registry.content["manifests/"+referrer.Digest.String()] = manifest
-	registry.content["blobs/"+layer.Digest.String()] = blob
+	return referrer
+}
+
+// padTo grows a referrer manifest to exactly size bytes.
+func padTo(t *testing.T, size int) func(*ocispec.Manifest) {
+	return func(manifest *ocispec.Manifest) {
+		t.Helper()
+		manifest.Annotations = map[string]string{"padding": "x"}
+		manifest.Annotations["padding"] = strings.Repeat("x", 1+size-len(marshalManifest(t, *manifest)))
+		if got := len(marshalManifest(t, *manifest)); got != size {
+			t.Fatalf("padded referrer manifest is %d bytes, want %d", got, size)
+		}
+	}
+}
+
+func marshalManifest(t *testing.T, manifest ocispec.Manifest) []byte {
+	t.Helper()
+	data, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func (registry *manyReferrers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -457,6 +704,12 @@ func (registry *manyReferrers) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	} else {
 		registry.manifestReads.Add(1)
 		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+	}
+	if refused, ok := registry.refusals[key]; ok {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(refused.status)
+		_, _ = io.WriteString(w, refused.body)
+		return
 	}
 	_, _ = w.Write(data)
 }
