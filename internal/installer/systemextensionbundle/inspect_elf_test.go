@@ -7,9 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
@@ -154,4 +156,37 @@ func sectionHeaderOffset(t *testing.T, data []byte, kind elf.SectionType) uint64
 	}
 	t.Fatalf("fixture has no %s section", kind)
 	return 0
+}
+
+func TestInspectRecordELFSummary(t *testing.T) {
+	link := fixtureLinker(t)
+	runpath := "-Wl,-rpath,$ORIGIN"
+	lib := "/usr/lib/demo/lib/"
+	link("grand.so", "void grand(void) {}", "-shared", "-Wl,-soname,grand.so", runpath)
+	link("child.so", "void grand(void); void child(void) { grand(); }", "-shared", "-Wl,-soname,child.so", runpath, "-l:grand.so")
+	link("demo", "void child(void); void _start(void) { child(); }", "-pie", "-Wl,--dynamic-linker,/lib64/ld-linux-x86-64.so.2", "-Wl,-rpath,$ORIGIN/../lib/demo/lib", "-l:child.so")
+	link("static", "void _start(void) {}", "-static")
+	bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: "/usr/bin/demo", content: link("demo", "")},
+		{name: "/usr/bin/static", content: link("static", "")},
+		{name: "/usr/bin/script", content: "#!/bin/sh\n"},
+		{name: lib + "child.so", content: link("child.so", "")},
+		{name: lib + "grand.so", content: link("grand.so", "")},
+	}), nil, "core")
+
+	record, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []extensionfacts.ELFObject{
+		{Image: "demo.raw", Path: "usr/bin/demo", Needed: []string{"child.so"}},
+		{Image: "demo.raw", Path: "usr/bin/static"},
+		{Image: "demo.raw", Path: "usr/lib/demo/lib/child.so", Shared: true, Needed: []string{"grand.so"}},
+		{Image: "demo.raw", Path: "usr/lib/demo/lib/grand.so", Shared: true},
+	}
+	if !reflect.DeepEqual(record.ELFObjects, want) {
+		t.Fatalf("ELF objects = %+v, want %+v", record.ELFObjects, want)
+	}
 }
