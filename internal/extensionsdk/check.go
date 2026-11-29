@@ -65,6 +65,10 @@ func check(ctx context.Context, directory, buildDirectory, image string, c Comma
 	}
 
 	index, facts, err := katlosimage.ReadImageTargetFacts(image)
+	var newer *targetfacts.NewerSchemaError
+	if errors.As(err, &newer) {
+		return fmt.Errorf("read the KatlOS image at --target: %w. Use the katlctl and extension SDK of that image's KatlOS release", err)
+	}
 	if err != nil {
 		return fmt.Errorf("read the KatlOS image at --target: %w", err)
 	}

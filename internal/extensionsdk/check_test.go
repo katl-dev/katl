@@ -329,6 +329,15 @@ func TestCheckCannotRun(t *testing.T) {
 	exportLayout(t, nil, sysextInput(t, bytes.Repeat([]byte("sysext"), 4096)))
 	refused(t, targetImage(t, func(f *target) { f.facts = nil }),
 		"the KatlOS image at --target carries no target facts. Use a KatlOS image from a newer release")
+	const useTargetRelease = "Use the katlctl and extension SDK of that image's KatlOS release"
+	newer := targetImage(t, func(f *target) { f.facts.SchemaVersion = 2 })
+	refused(t, newer, "schema version 2 is newer than this program")
+	refused(t, newer, useTargetRelease)
+	// Malformed facts do not call for another release's tools.
+	malformed := targetImage(t, func(f *target) { f.facts.SchemaVersion = 0 })
+	if _, err := testExtension(t, malformed); err == nil || strings.Contains(err.Error(), useTargetRelease) {
+		t.Errorf("test against malformed facts = %v", err)
+	}
 	notImage := filepath.Join(t.TempDir(), "image")
 	if err := os.WriteFile(notImage, []byte("not an image"), 0o644); err != nil {
 		t.Fatal(err)

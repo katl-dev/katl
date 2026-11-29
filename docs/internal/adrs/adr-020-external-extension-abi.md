@@ -441,6 +441,16 @@ Inventories ship as contents. Where a digest of an inventory is recorded, it
 binds the contents and is never a substitute for them: membership of a
 module, a configuration option or a path is answered from the contents.
 
+The facts carry a `schemaVersion`, and every change to their fields bumps it,
+including a change within an inventory. A program reads every version up to
+its own, and the fields a later version added are absent from an older one. It
+refuses a higher version without reading anything else, as facts newer than
+the program rather than as malformed facts. Ignoring an unknown field is not an
+option, because an ignored policy field, such as a new list of reserved names,
+would admit what the target reserves. A program that reads the facts of
+another release's image says what to do next: `katlctl system-extension test`
+directs the author to that release's `katlctl` and extension SDK.
+
 ### Interfaces
 
 An interface is a named measured property with a fixed comparison. A target
