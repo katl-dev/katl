@@ -115,6 +115,30 @@ func TestReadImageTargetFactsWithoutFacts(t *testing.T) {
 	}
 }
 
+func TestTargetFactsFromNewerRelease(t *testing.T) {
+	var fixture imageFixture
+	root := fixture.write(t, RoleInstall, nil)
+	writeFactsJSON(t, filepath.Join(root, RuntimeMetadataPath), map[string]any{
+		"sha256":      fixture.index.Components[0].SHA256,
+		"targetFacts": map[string]any{"schemaVersion": 2, "capabilities": map[string]any{}},
+	})
+
+	var newer *targetfacts.NewerSchemaError
+	_, facts, err := ReadImageTargetFacts(packImage(t, root))
+	if !errors.As(err, &newer) || facts != nil {
+		t.Fatalf("ReadImageTargetFacts = %+v, %v; want newer target facts", facts, err)
+	}
+
+	payload, err := ResolveDirectory(context.Background(), root, expectedImage())
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer = nil
+	if unpacked, err := payload.TargetFacts(); !errors.As(err, &newer) || unpacked != nil {
+		t.Fatalf("TargetFacts = %+v, %v; want newer target facts", unpacked, err)
+	}
+}
+
 func TestReadImageTargetFactsRefuses(t *testing.T) {
 	otherRuntime := strings.Repeat("b", 64)
 	for _, test := range []struct {

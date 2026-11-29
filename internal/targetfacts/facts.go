@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path"
@@ -22,9 +21,24 @@ import (
 const (
 	RecordPath       = "usr/lib/katl/target-facts.json"
 	KernelConfigPath = "usr/lib/katl/kernel.config"
-	schemaVersion    = 1
+	// schemaVersion is bumped by every change to the fields of Facts,
+	// including its nested types.
+	schemaVersion = 1
 )
 
+// NewerSchemaError reports facts that a later release wrote under a schema
+// version this program does not read. They are not malformed: a program that
+// reads another release's facts tells its caller to use that release's tools.
+type NewerSchemaError struct {
+	Version int
+}
+
+func (e *NewerSchemaError) Error() string {
+	return fmt.Sprintf("target facts: schema version %d is newer than this program, which reads up to %d", e.Version, schemaVersion)
+}
+
+// Facts is the record. A field added later reads as absent from an older
+// version of it.
 type Facts struct {
 	SchemaVersion int                     `json:"schemaVersion"`
 	Architecture  string                  `json:"architecture"`
@@ -98,15 +112,26 @@ func Read(root string) (Facts, error) {
 	return Decode(data)
 }
 
+// Decode strictly reads one facts document. A newer schema version is a
+// NewerSchemaError.
 func Decode(data []byte) (Facts, error) {
+	// A later version may hold fields that strict decoding refuses, so the
+	// version alone is read and judged first.
+	var header struct {
+		SchemaVersion int `json:"schemaVersion"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return Facts{}, fmt.Errorf("decode target facts: %w", err)
+	}
+	if err := checkSchemaVersion(header.SchemaVersion); err != nil {
+		return Facts{}, err
+	}
+
 	var facts Facts
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&facts); err != nil {
 		return Facts{}, fmt.Errorf("decode target facts: %w", err)
-	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
-		return Facts{}, fmt.Errorf("decode target facts: expected one JSON value")
 	}
 	if err := facts.Validate(); err != nil {
 		return Facts{}, err
@@ -115,14 +140,25 @@ func Decode(data []byte) (Facts, error) {
 }
 
 func (f Facts) Validate() error {
-	if f.SchemaVersion != schemaVersion {
-		return fmt.Errorf("target facts: unsupported schema version %d", f.SchemaVersion)
+	if err := checkSchemaVersion(f.SchemaVersion); err != nil {
+		return err
 	}
 	if f.Architecture == "" || f.Kernel.Release == "" || f.Kernel.Flavour == "" {
 		return fmt.Errorf("target facts: architecture, kernel release and flavour are required")
 	}
 	if _, err := flavour.Normalize(f.Kernel.Flavour); err != nil {
 		return err
+	}
+	return nil
+}
+
+// checkSchemaVersion accepts every version up to this program's own.
+func checkSchemaVersion(version int) error {
+	switch {
+	case version > schemaVersion:
+		return &NewerSchemaError{Version: version}
+	case version < 1:
+		return fmt.Errorf("target facts: unsupported schema version %d", version)
 	}
 	return nil
 }
