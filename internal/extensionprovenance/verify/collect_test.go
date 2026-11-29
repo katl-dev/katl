@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	fixture "github.com/katl-dev/katl/internal/extensionprovenance/provenancetest"
@@ -20,6 +21,7 @@ import (
 	"github.com/opencontainers/image-spec/specs-go"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	"github.com/sigstore/sigstore-go/pkg/root"
+	"github.com/sigstore/sigstore-go/pkg/tuf"
 )
 
 func TestCollectAndAdmitUsesResolvedDigest(t *testing.T) {
@@ -357,5 +359,59 @@ func TestAdmitReleasesOutOfScopeBytes(t *testing.T) {
 
 	if attestations[0].Data != nil || len(record.Evidence) != 0 {
 		t.Fatalf("out-of-scope bytes held = %t, evidence retained = %d", attestations[0].Data != nil, len(record.Evidence))
+	}
+}
+
+func TestCollectAndAdmitCachesInWorld(t *testing.T) {
+	world := t.TempDir()
+	outside := t.TempDir()
+	t.Setenv("KATLCTL_CONFIG", filepath.Join(world, "katlctl.yaml"))
+	t.Setenv("KATLCTL_CONFIG_DIR", "")
+	t.Setenv("HOME", outside)
+	t.Setenv("XDG_CACHE_HOME", outside)
+	t.Setenv("XDG_CONFIG_HOME", outside)
+
+	registry := httptest.NewTLSServer(&referrerRegistry{artifact: bundleArtifactType, bundle: jsonFixture(t, "workflow-sha-released")})
+	defer registry.Close()
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `[{"ref":"refs/tags/extension-workflow/v2026.11.10","object":{"type":"commit","sha":%q}}]`, fixture.ReleasedCommit)
+	}))
+	defer api.Close()
+	anchor, files := signedRepository(t, time.Now().Add(time.Hour))
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if data, ok := files[r.URL.Path]; ok {
+			_, _ = w.Write(data)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mirror.Close()
+
+	ref, err := payloadbundle.ParseReference(strings.TrimPrefix(registry.URL, "https://") + "/owner/extension:latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := extensionprovenance.Policy{Sources: []extensionprovenance.Source{{Repository: ref.Name(), GitHub: "example/extensions"}}}
+	services := admissionServices{
+		tagsURL:   api.URL + strings.TrimPrefix(githubTagsURL, "https://api.github.com"),
+		tufMirror: mirror.URL, tufRoot: anchor, client: http.DefaultClient,
+	}
+	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "v2026.11.10"}
+	record, _, err := collectAndAdmitFrom(t.Context(), services, ref, fixture.ManifestDigest, policy, writer, registry.Client(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.Verdict != extensionprovenance.Verified {
+		t.Fatalf("verdict = %s (%s)", record.Verdict, record.Reason)
+	}
+
+	// The run must have reached both caches for the check below to mean anything.
+	for _, name := range []string{"extension-workflow-tags.json", "sigstore-" + tuf.URLToPath(mirror.URL) + ".json"} {
+		if _, err := os.Stat(filepath.Join(world, "cache", name)); err != nil {
+			t.Errorf("world cache is missing %s: %v", name, err)
+		}
+	}
+	if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+		t.Fatalf("admission wrote outside the world: %v, %v", entries, err)
 	}
 }

@@ -60,6 +60,53 @@ func TestResolvePathReportsUserConfigDirFailure(t *testing.T) {
 	}
 }
 
+func TestCacheDir(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"config file", map[string]string{"KATLCTL_CONFIG": "/world/katlctl.yaml"}, "/world/cache"},
+		{"config file with another name", map[string]string{"KATLCTL_CONFIG": "/world/sub/custom.yml"}, "/world/sub/cache"},
+		{"config directory", map[string]string{"KATLCTL_CONFIG_DIR": "/world/dir"}, "/world/dir/cache"},
+		{"config file wins over directory", map[string]string{"KATLCTL_CONFIG": "/file/katlctl.yaml", "KATLCTL_CONFIG_DIR": "/dir"}, "/file/cache"},
+		{"blank overrides", map[string]string{"KATLCTL_CONFIG": " ", "KATLCTL_CONFIG_DIR": " "}, "/user/cache/katl"},
+		{"no overrides", nil, "/user/cache/katl"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := CacheDir(func(name string) string { return test.env[name] }, func() (string, error) {
+				return "/user/cache", nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Fatalf("CacheDir() = %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestCacheDirReportsUserCacheDirFailure(t *testing.T) {
+	_, err := CacheDir(func(string) string { return "" }, func() (string, error) {
+		return "", errors.New("no home")
+	})
+	if err == nil || !strings.Contains(err.Error(), "locate katlctl cache directory") {
+		t.Fatalf("CacheDir() error = %v", err)
+	}
+}
+
+func TestCacheDirIgnoresUserCacheDirFailureInWorld(t *testing.T) {
+	got, err := CacheDir(func(name string) string {
+		return map[string]string{"KATLCTL_CONFIG": "/world/katlctl.yaml"}[name]
+	}, func() (string, error) {
+		return "", errors.New("no home")
+	})
+	if err != nil || got != "/world/cache" {
+		t.Fatalf("CacheDir() = %q, %v", got, err)
+	}
+}
+
 func TestLoadSelectedTopology(t *testing.T) {
 	path := writeConfig(t, validConfigYAML())
 	resolved, err := ResolveTopology(ResolveRequest{ConfigPath: path})

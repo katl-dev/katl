@@ -83,6 +83,7 @@ func Run(m *testing.M, pathCheck *func(string) error) (status int) {
 		"KATLCTL_CONFIG":      filepath.Join(dir, "katlctl.yaml"),
 		"HOME":                dir,
 		"XDG_CONFIG_HOME":     dir,
+		"XDG_CACHE_HOME":      dir,
 		"GIT_CONFIG_GLOBAL":   filepath.Join(dir, "gitconfig"),
 		"GIT_CONFIG_NOSYSTEM": "1",
 		"KUBECONFIG":          filepath.Join(dir, "kubeconfig"),

@@ -37,6 +37,13 @@ XDG_CONFIG_HOME
 
 `katlctl context path` prints the resolved path.
 
+katlctl keeps its cache of Sigstore trust material and released workflow tags
+beside the configuration. When `KATLCTL_CONFIG` or `KATLCTL_CONFIG_DIR` is set,
+the cache is the `cache` directory next to the resolved configuration file;
+otherwise it is `katl` under the platform user cache directory
+(`$XDG_CACHE_HOME/katl` on Linux). A world that keeps its configuration in its
+own directory therefore keeps its cache there too.
+
 ## Schema
 
 The mode-0600 file is a client-side profile and credential store. `katlctl

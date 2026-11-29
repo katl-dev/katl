@@ -100,9 +100,15 @@ func ConfigPath() (string, error) {
 	return path, err
 }
 
-// CacheDir returns the per-user katlctl cache directory.
-func CacheDir() (string, error) {
-	dir, err := os.UserCacheDir()
+// CacheDir returns the katlctl cache directory. It follows the configuration
+// file: a world that keeps its configuration in its own directory keeps its
+// cache there too, so one world's cached trust material cannot decide
+// another's verdict.
+func CacheDir(getenv func(string) string, userCacheDir func() (string, error)) (string, error) {
+	if path := envConfigPath(getenv); path != "" {
+		return filepath.Join(filepath.Dir(path), "cache"), nil
+	}
+	dir, err := userCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("locate katlctl cache directory: %w", err)
 	}
@@ -110,17 +116,26 @@ func CacheDir() (string, error) {
 }
 
 func ResolvePath(getenv func(string) string, userConfigDir func() (string, error)) (string, error) {
-	if path := strings.TrimSpace(getenv("KATLCTL_CONFIG")); path != "" {
-		return filepath.Clean(path), nil
-	}
-	if dir := strings.TrimSpace(getenv("KATLCTL_CONFIG_DIR")); dir != "" {
-		return filepath.Join(filepath.Clean(dir), "katlctl.yaml"), nil
+	if path := envConfigPath(getenv); path != "" {
+		return path, nil
 	}
 	dir, err := userConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("locate katlctl config directory: %w", err)
 	}
 	return filepath.Join(dir, "katl", "katlctl.yaml"), nil
+}
+
+// envConfigPath returns the configuration file named by the environment, or ""
+// when neither override is set.
+func envConfigPath(getenv func(string) string) string {
+	if path := strings.TrimSpace(getenv("KATLCTL_CONFIG")); path != "" {
+		return filepath.Clean(path)
+	}
+	if dir := strings.TrimSpace(getenv("KATLCTL_CONFIG_DIR")); dir != "" {
+		return filepath.Join(filepath.Clean(dir), "katlctl.yaml")
+	}
+	return ""
 }
 
 func Load(path string) (Config, error) {
