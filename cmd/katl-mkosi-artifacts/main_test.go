@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
 
@@ -295,7 +296,9 @@ func TestPathForKindRejectsDuplicate(t *testing.T) {
 func TestMetadataWriters(t *testing.T) {
 	repo := testRepoRoot(t)
 	workDir := testWorkDir(t, repo)
-	runtimeRoot := writeTestFile(t, workDir, "katl-runtime-root.squashfs", "runtime root")
+	root, cfg := prepareRuntimeFactsFixture(t, workDir, "standard")
+	runtimeRoot := cfg.RuntimeRoot
+	packFactsFixture(t, root, runtimeRoot, "-e", "usr/lib/sysimage/rpm")
 	runtimeUKI := writeTestFile(t, workDir, "katl-runtime.efi", "runtime uki")
 	env := []string{
 		"KATL_BUILD_COMMIT=test-build",
@@ -317,6 +320,9 @@ func TestMetadataWriters(t *testing.T) {
 	}
 	if rootMetadata.Version != "0.1.0" || rootMetadata.Generation != "test-build" {
 		t.Fatalf("runtime root identity = version %q generation %q", rootMetadata.Version, rootMetadata.Generation)
+	}
+	if rootMetadata.TargetFacts == nil || rootMetadata.TargetFacts.Interfaces.ContainerdConfig != 4 {
+		t.Fatalf("root metadata lacks measured interface values: %+v", rootMetadata.TargetFacts)
 	}
 	if rootMetadata.CompatibleBoot == nil || rootMetadata.CompatibleBoot.Kind != "uki" {
 		t.Fatalf("runtime root boot compatibility = %#v", rootMetadata.CompatibleBoot)
@@ -384,8 +390,8 @@ func TestMetadataWriters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(indexBytes, []byte(`"extensionRelease"`)) {
-		t.Fatal("image index includes the extension release sidecar")
+	if bytes.Contains(indexBytes, []byte(`"extensionRelease"`)) || bytes.Contains(indexBytes, []byte(`"targetFacts"`)) {
+		t.Fatal("image index includes data from component or release metadata")
 	}
 	if index.Components[0].Version != "0.1.0" {
 		t.Fatalf("runtime component version = %q, want release version", index.Components[0].Version)
@@ -441,6 +447,17 @@ func TestMetadataWriters(t *testing.T) {
 		t.Fatalf("artifact lost embedded release target: %+v", artifact.ExtensionRelease)
 	}
 	assertFileContains(t, image+".sha256", artifact.SHA256+"  "+filepath.Base(image)+"\n")
+	componentMetadata := filepath.Join(workDir, "katlos-root", katlosimage.RuntimeMetadataPath)
+	check := []string{"install", image + ".json", runtimeRoot, componentMetadata}
+	if err := runCheckImageTargetFacts(check); err != nil {
+		t.Fatal(err)
+	}
+	rootMetadata.TargetFacts.Interfaces.ContainerdConfig = 3
+	writeTestJSON(t, componentMetadata, rootMetadata)
+	if err := runCheckImageTargetFacts(check); err == nil ||
+		!strings.Contains(err.Error(), "target facts: interface containerd.config: shipped 3, root 4") {
+		t.Fatalf("image checker accepted stale component facts: %v", err)
+	}
 
 	if err := run([]string{
 		"write-katlos-artifact",

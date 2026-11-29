@@ -10,6 +10,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelrelease"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 func kernelInputFixture(t *testing.T) (string, config) {
@@ -42,13 +43,21 @@ func kernelInputFixture(t *testing.T) (string, config) {
 	}
 	writeTestFile(t, output, "katl-runtime-root.squashfs", "runtime")
 	writeTestFile(t, output, "katl-runtime.efi", "boot")
-	if err := runWriteRuntimeRoot([]string{"--artifact", cfg.RuntimeRoot}, io.Discard, io.Discard, cfg); err != nil {
-		t.Fatal(err)
-	}
-	_, digest, err := fileInfo(cfg.RuntimeRoot)
+	size, digest, err := fileInfo(cfg.RuntimeRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, kernelConfigSHA, err := fileInfo(filepath.Join(root, "usr/src/kernels/6.18.1-200.fc44.x86_64/.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestJSON(t, cfg.RuntimeMetadata, localMetadata{
+		Kind: "runtime-root", Format: "squashfs", SizeBytes: size, SHA256: digest,
+		Architecture: cfg.Architecture, Version: cfg.Version, RuntimeInterface: "katl-runtime-1",
+		TargetFacts: &targetfacts.Facts{Kernel: targetfacts.Kernel{
+			Release: "6.18.1-200.fc44.x86_64", ConfigSHA256: kernelConfigSHA,
+		}},
+	})
 	if err := runWriteRuntimeUKI([]string{
 		"--artifact", cfg.RuntimeUKI,
 		"--runtime-artifact", cfg.RuntimeRoot,
@@ -173,7 +182,7 @@ func TestKernelInputsRejectIncompleteHeaders(t *testing.T) {
 }
 
 func TestKernelInputBinding(t *testing.T) {
-	for _, scenario := range []string{"corrupt archive", "different kernel", "different runtime"} {
+	for _, scenario := range []string{"corrupt archive", "different kernel", "different runtime", "different configuration"} {
 		t.Run(scenario, func(t *testing.T) {
 			root, cfg := kernelInputFixture(t)
 			output := filepath.Dir(cfg.RuntimeRoot)
@@ -198,6 +207,9 @@ func TestKernelInputBinding(t *testing.T) {
 				writeTestJSON(t, archive+".json", inputs)
 			case "different runtime":
 				inputs.Target.RuntimeSHA256 = strings.Repeat("b", 64)
+				writeTestJSON(t, archive+".json", inputs)
+			case "different configuration":
+				inputs.ConfigSHA256 = strings.Repeat("b", 64)
 				writeTestJSON(t, archive+".json", inputs)
 			}
 			before, err := os.ReadFile(archive + ".json")

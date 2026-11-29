@@ -75,7 +75,6 @@ mkdir -p \
 
 cp "$runtime_root" "$work_root/components/runtime/root.squashfs"
 cp "$runtime_uki" "$work_root/components/boot/katl.efi"
-cp "$runtime_root_metadata" "$work_root/components/metadata/runtime-root.json"
 cp "$runtime_uki_metadata" "$work_root/components/metadata/runtime-uki.json"
 cp "$endpoint_advertiser" "$work_root/components/sysext/endpoint-advertiser.raw"
 cp "$endpoint_advertiser_metadata" "$work_root/components/metadata/endpoint-advertiser.json"

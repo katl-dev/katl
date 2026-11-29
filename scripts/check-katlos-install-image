@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 artifact="${1:-}"
 if [[ -z "$artifact" ]]; then
     version="${KATL_VERSION:-0.0.0-dev}"
@@ -36,6 +37,7 @@ normal_path() {
 }
 
 reject_host_paths_json() {
+    # Inventory symlink destinations are image paths and can be absolute.
     local label="$1"
     local path="$2"
     local value
@@ -45,7 +47,7 @@ reject_host_paths_json() {
                 fail "$label embeds host-specific path: $value"
                 ;;
         esac
-    done < <(jq -r '.. | strings' "$path")
+    done < <(jq -r 'del(.targetFacts) | .. | strings' "$path")
 }
 
 component_sha() {
@@ -63,6 +65,7 @@ checksum_content_matches() {
 }
 
 need awk
+need go
 need jq
 need mktemp
 need sha256sum
@@ -96,7 +99,7 @@ trap 'rm -rf "$tmpdir"' EXIT
 index="$tmpdir/image.json"
 unsquashfs -cat "$artifact" katlos/image.json >"$index"
 reject_host_paths_json "embedded KatlOS image index" "$index"
-jq -e 'has("extensionRelease") | not' "$index" >/dev/null ||
+jq -e 'has("extensionRelease") or has("targetFacts") | not' "$index" >/dev/null ||
     fail "embedded KatlOS image index adds a field rejected by older agents"
 extension_release="$tmpdir/extension-release.json"
 unsquashfs -cat "$artifact" katlos/extension-release.json >"$extension_release"
@@ -179,4 +182,6 @@ jq -e '
   .installTarget.kind == "generation-sysext" and
   .installTarget.name == "endpoint-advertiser"' "$index" >/dev/null ||
     fail "endpoint advertiser component metadata is incomplete"
+(cd "$repo_root" && go run ./cmd/katl-mkosi-artifacts check-image-target-facts \
+    "$image_role" "$(realpath "$metadata")" "$tmpdir/runtime-root" "$tmpdir/runtime-root.json")
 echo "ok: $artifact"

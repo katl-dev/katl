@@ -29,6 +29,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/targetfacts"
 	"gopkg.in/yaml.v3"
 )
 
@@ -65,6 +66,12 @@ func run(args []string, stdout, stderr io.Writer, environ []string) error {
 		return runExportKernelInputs(args, stdout, stderr)
 	case "bind-kernel-inputs":
 		return runBindKernelInputs(args, cfg)
+	case "prepare-runtime-target-facts":
+		return runPrepareRuntimeTargetFacts(args, cfg)
+	case "check-runtime-target-facts":
+		return runCheckRuntimeTargetFacts(args)
+	case "check-image-target-facts":
+		return runCheckImageTargetFacts(args)
 	case "inventory-release-extensions":
 		return runExtensionInventory(args, stdout, cfg)
 	case "build-release-extensions":
@@ -191,6 +198,9 @@ func run(args []string, stdout, stderr io.Writer, environ []string) error {
 const usage = `Usage: katl-mkosi-artifacts [write [INDEX]]
        katl-mkosi-artifacts export-kernel-inputs BUILDROOT OUTPUT_DIR KERNEL_LOCK
        katl-mkosi-artifacts bind-kernel-inputs
+       katl-mkosi-artifacts prepare-runtime-target-facts ROOT [EXCLUDED_PATH...]
+       katl-mkosi-artifacts check-runtime-target-facts ROOT RUNTIME_METADATA
+       katl-mkosi-artifacts check-image-target-facts ROLE IMAGE_METADATA RUNTIME RUNTIME_METADATA
        katl-mkosi-artifacts inventory-release-extensions
        katl-mkosi-artifacts build-release-extensions [NAME...]
        katl-mkosi-artifacts assemble-release-extensions
@@ -368,28 +378,29 @@ type bootMetadata struct {
 }
 
 type localMetadata struct {
-	Flavour                string            `json:"flavour,omitempty"`
-	Name                   string            `json:"name"`
-	Kind                   string            `json:"kind"`
-	Format                 string            `json:"format"`
-	Path                   string            `json:"path"`
-	SizeBytes              int64             `json:"sizeBytes"`
-	SHA256                 string            `json:"sha256"`
-	Compression            string            `json:"compression,omitempty"`
-	Generation             string            `json:"generation,omitempty"`
-	Version                string            `json:"version,omitempty"`
-	PayloadVersion         string            `json:"payloadVersion,omitempty"`
-	Architecture           string            `json:"architecture"`
-	SourceRepo             *sourceRepo       `json:"sourceRepo,omitempty"`
-	PackageVersions        map[string]string `json:"packageVersions,omitempty"`
-	RuntimeInterface       string            `json:"runtimeInterface"`
-	CompatibleBoot         *bootCompat       `json:"compatibleBoot,omitempty"`
-	CompatibleRuntime      *runtimeCompat    `json:"compatibleRuntime,omitempty"`
-	KernelVersion          string            `json:"kernelVersion,omitempty"`
-	KernelCommandLine      []string          `json:"kernelCommandLine,omitempty"`
-	PackageInventorySHA256 string            `json:"packageInventorySHA256,omitempty"`
-	EarlyMicrocodeSHA256   string            `json:"earlyMicrocodeSHA256,omitempty"`
-	Created                string            `json:"created"`
+	TargetFacts            *targetfacts.Facts `json:"targetFacts,omitempty"`
+	Flavour                string             `json:"flavour,omitempty"`
+	Name                   string             `json:"name"`
+	Kind                   string             `json:"kind"`
+	Format                 string             `json:"format"`
+	Path                   string             `json:"path"`
+	SizeBytes              int64              `json:"sizeBytes"`
+	SHA256                 string             `json:"sha256"`
+	Compression            string             `json:"compression,omitempty"`
+	Generation             string             `json:"generation,omitempty"`
+	Version                string             `json:"version,omitempty"`
+	PayloadVersion         string             `json:"payloadVersion,omitempty"`
+	Architecture           string             `json:"architecture"`
+	SourceRepo             *sourceRepo        `json:"sourceRepo,omitempty"`
+	PackageVersions        map[string]string  `json:"packageVersions,omitempty"`
+	RuntimeInterface       string             `json:"runtimeInterface"`
+	CompatibleBoot         *bootCompat        `json:"compatibleBoot,omitempty"`
+	CompatibleRuntime      *runtimeCompat     `json:"compatibleRuntime,omitempty"`
+	KernelVersion          string             `json:"kernelVersion,omitempty"`
+	KernelCommandLine      []string           `json:"kernelCommandLine,omitempty"`
+	PackageInventorySHA256 string             `json:"packageInventorySHA256,omitempty"`
+	EarlyMicrocodeSHA256   string             `json:"earlyMicrocodeSHA256,omitempty"`
+	Created                string             `json:"created"`
 }
 
 type bootCompat struct {
@@ -469,6 +480,14 @@ func runWriteRuntimeRoot(args []string, stdout, stderr io.Writer, cfg config) er
 	}
 
 	artifactPath := absPath(cfg.RepoRoot, *artifact)
+	facts, err := readPackedTargetFacts(artifactPath)
+	if err != nil {
+		return err
+	}
+	expectedFlavour, _ := flavour.Normalize(cfg.Flavour)
+	if facts.Architecture != cfg.Architecture || facts.Kernel.Flavour != expectedFlavour {
+		return fmt.Errorf("target facts: runtime architecture or flavour does not match the build")
+	}
 	packageDigest, err := packageInventoryDigest("runtime", cfg.RuntimePackages)
 	if err != nil {
 		return err
@@ -481,6 +500,7 @@ func runWriteRuntimeRoot(args []string, stdout, stderr io.Writer, cfg config) er
 		return err
 	}
 	metadata := localMetadata{
+		TargetFacts:      &facts,
 		Name:             "runtime-root",
 		Kind:             "runtime-root",
 		Flavour:          cfg.Flavour,
@@ -882,6 +902,15 @@ func runWriteKatlOSIndex(args []string, stdout, stderr io.Writer, cfg config) er
 	if rootFlavour != buildFlavour {
 		return fmt.Errorf("runtime root flavour %q does not match build flavour %q", rootFlavour, buildFlavour)
 	}
+	if facts := rootMeta.TargetFacts; facts != nil {
+		binding := katlosimage.RuntimeTargetFacts{RuntimeSHA256: rootMeta.SHA256, Facts: *facts}
+		if err := binding.Validate(rootMeta.SHA256, *architecture, buildFlavour); err != nil {
+			return err
+		}
+		if facts.Kernel.Release != ukiMeta.KernelVersion {
+			return fmt.Errorf("target facts: runtime kernel release does not match the UKI")
+		}
+	}
 	release := extensionrelease.Manifest{
 		Target: extensionrelease.Target{
 			Version:          *version,
@@ -949,10 +978,16 @@ func runWriteKatlOSIndex(args []string, stdout, stderr io.Writer, cfg config) er
 		}
 	}
 
-	if err := writeComponentChecksum(filepath.Join(filepath.Dir(filepath.Dir(absPath(cfg.RepoRoot, *output))), "components", "metadata", "runtime-root.sha256"), rootMeta.SHA256, "../runtime/root.squashfs"); err != nil {
+	imageRoot := filepath.Dir(filepath.Dir(absPath(cfg.RepoRoot, *output)))
+	// The strict embedded index and adjacent receipt are read by older
+	// agents and clients. Carry measured facts in the existing component metadata.
+	if err := writeJSON(filepath.Join(imageRoot, katlosimage.RuntimeMetadataPath), rootMeta, cfg.RepoRoot); err != nil {
 		return err
 	}
-	if err := writeComponentChecksum(filepath.Join(filepath.Dir(filepath.Dir(absPath(cfg.RepoRoot, *output))), "components", "metadata", "runtime-uki.sha256"), ukiMeta.SHA256, "../boot/katl.efi"); err != nil {
+	if err := writeComponentChecksum(filepath.Join(imageRoot, "components", "metadata", "runtime-root.sha256"), rootMeta.SHA256, "../runtime/root.squashfs"); err != nil {
+		return err
+	}
+	if err := writeComponentChecksum(filepath.Join(imageRoot, "components", "metadata", "runtime-uki.sha256"), ukiMeta.SHA256, "../boot/katl.efi"); err != nil {
 		return err
 	}
 
@@ -1793,12 +1828,17 @@ func fileInfo(path string) (int64, string, error) {
 	if !info.Mode().IsRegular() {
 		return 0, "", fmt.Errorf("artifact is not a regular file: %s", path)
 	}
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return 0, "", fmt.Errorf("read artifact %s: %w", path, err)
 	}
-	sum := sha256.Sum256(data)
-	return info.Size(), hex.EncodeToString(sum[:]), nil
+	defer file.Close()
+	hash := sha256.New()
+	size, err := io.Copy(hash, file)
+	if err != nil {
+		return 0, "", fmt.Errorf("hash artifact %s: %w", path, err)
+	}
+	return size, hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func requireFile(label, path, repoRoot string) error {

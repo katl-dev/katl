@@ -79,6 +79,8 @@ message NodeStatus {
   string inventory_node_name = 19;
   APIProxyStatus api_proxy = 20;
   ManagementStatus management = 21;
+  // The running runtime's rule. Empty when the runtime predates target facts.
+  string legacy_extension_acceptance_rule = 22;
 }
 
 message ManagementStatus {

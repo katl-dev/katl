@@ -72,17 +72,27 @@ func writeKatlOSImageCheckFixture(t *testing.T, commandLine []string) (string, s
 	dir := t.TempDir()
 	artifact := writeArtifact(t, dir, "katlos-install.squashfs", "katlos image")
 	writeChecksum(t, artifact)
-	release := map[string]any{"target": map[string]any{"version": "0.1.0"}}
+	runtimeIdentity := fileSHA256(t, writeArtifact(t, dir, "runtime-fixture", "runtime root"))
+	release := map[string]any{"target": map[string]any{
+		"version": "0.1.0", "architecture": "x86_64", "flavour": "standard", "runtimeInterface": "katl-runtime-1",
+		"kernel": map[string]string{"release": "6.12.0", "runtimeSHA256": runtimeIdentity},
+	}}
 	writeJSONFile(t, artifact+".json", map[string]any{
 		"apiVersion":        "katl.dev/v1alpha1",
 		"kind":              "KatlOSImageArtifact",
 		"imageRole":         "install",
 		"format":            "squashfs",
 		"path":              filepath.Base(artifact),
+		"checksumPath":      filepath.Base(artifact) + ".sha256",
 		"sizeBytes":         int64(len("katlos image")),
 		"sha256":            fileSHA256(t, artifact),
 		"embeddedIndexPath": "katlos/image.json",
 		"extensionRelease":  release,
+		"version":           "0.1.0",
+		"architecture":      "x86_64",
+		"runtimeInterface":  "katl-runtime-1",
+		"buildID":           "fixture",
+		"createdAt":         "2026-06-06T00:00:00Z",
 	})
 
 	squashfsRoot := filepath.Join(dir, "squashfs")
@@ -100,7 +110,15 @@ func writeKatlOSImageCheckFixture(t *testing.T, commandLine []string) (string, s
 	runtimeRoot := writeArtifact(t, filepath.Join(squashfsRoot, "components", "runtime"), "root.squashfs", "runtime root")
 	runtimeUKI := writeArtifact(t, filepath.Join(squashfsRoot, "components", "boot"), "katl.efi", "runtime uki")
 	endpointAdvertiser := writeArtifact(t, filepath.Join(squashfsRoot, "components", "sysext"), "endpoint-advertiser.raw", "endpoint advertiser")
-	writeJSONFile(t, filepath.Join(squashfsRoot, "components", "metadata", "runtime-root.json"), map[string]any{"kind": "runtime-root"})
+	facts := map[string]any{
+		"schemaVersion": 1,
+		"architecture":  "x86_64",
+		"kernel":        map[string]string{"release": "6.12.0", "flavour": "standard"},
+	}
+	writeJSONFile(t, filepath.Join(squashfsRoot, "packed-runtime-facts.json"), facts)
+	writeJSONFile(t, filepath.Join(squashfsRoot, "components", "metadata", "runtime-root.json"), map[string]any{
+		"kind": "runtime-root", "sha256": runtimeIdentity, "targetFacts": facts,
+	})
 	writeJSONFile(t, filepath.Join(squashfsRoot, "components", "metadata", "runtime-uki.json"), map[string]any{"kind": "runtime-uki"})
 	writeJSONFile(t, filepath.Join(squashfsRoot, "components", "metadata", "endpoint-advertiser.json"), map[string]any{"kind": "sysext"})
 	writeArtifact(t, filepath.Join(squashfsRoot, "components", "metadata"), "runtime-root.sha256", fileSHA256(t, runtimeRoot)+"  ../runtime/root.squashfs")
@@ -163,6 +181,9 @@ func writeKatlOSImageCheckFixture(t *testing.T, commandLine []string) (string, s
 if [[ "$1" != "-cat" ]]; then
   printf 'unexpected unsquashfs arguments: %s\n' "$*" >&2
   exit 2
+fi
+if [[ "$2" == */runtime-root && "$3" == usr/lib/katl/target-facts.json ]]; then
+  exec cat "$KATL_FAKE_SQUASHFS_ROOT/packed-runtime-facts.json"
 fi
 command cat "$KATL_FAKE_SQUASHFS_ROOT/$3"
 `)

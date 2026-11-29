@@ -1090,7 +1090,10 @@ set +e
                 if [[ "${KATL_VMTEST_IMAGE_SUPPORT:-0}" == 1 ]]; then
                     component_args+=(--test-lock /work/internal/vmtest/image/components.lock)
                 fi
+                runtime_pack_exclusions=(usr/lib/sysimage/rpm usr/lib/sysimage/libdnf5 usr/share/dnf5)
                 if ! go run ./cmd/katl-runtime-components verify "${component_args[@]}"; then
+                    status=1
+                elif ! mkosi_artifacts prepare-runtime-target-facts "$root" "${runtime_pack_exclusions[@]}"; then
                     status=1
                 elif ! mksquashfs "$root" "$artifact" \
                     -noappend \
@@ -1098,7 +1101,7 @@ set +e
                     -comp zstd \
                     -b 1M \
                     -Xcompression-level 22 \
-                    -e usr/lib/sysimage/rpm usr/lib/sysimage/libdnf5 usr/share/dnf5; then
+                    -e "${runtime_pack_exclusions[@]}"; then
                     status=1
                 elif ! sha256=$(mkosi_artifacts write-runtime-root --artifact "$artifact"); then
                     status=1

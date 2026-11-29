@@ -63,6 +63,7 @@ type hostStatusReport struct {
 	ControlPlaneEndpoint *controlPlaneEndpointReport `json:"controlPlaneEndpoint,omitempty"`
 	Volumes              []volumeStatusReport        `json:"volumes,omitempty"`
 	Management           *managementStatusReport     `json:"management,omitempty"`
+	LegacyAcceptanceRule string                      `json:"legacyAcceptanceRule,omitempty"`
 }
 
 // managementStatusReport describes installed management state and listener trust.
@@ -574,6 +575,7 @@ func newHostStatusReport(node, endpoint string, status *agentapi.NodeStatus, cur
 		APIProxy:             newAPIProxyStatusReport(status.GetApiProxy()),
 		ControlPlaneEndpoint: newControlPlaneEndpointReport(status.GetControlPlaneEndpoint()),
 		Management:           newManagementStatusReport(status.GetManagement(), observedAt),
+		LegacyAcceptanceRule: status.GetLegacyExtensionAcceptanceRule(),
 	}
 	if generationErr != nil {
 		report.Generation = statusGenerationID(status)
@@ -707,6 +709,9 @@ func writeHostStatus(stdout io.Writer, output string, report hostStatusReport, v
 	}
 	if report.GenerationNote != "" {
 		w.row("", "Note: "+report.GenerationNote)
+	}
+	if report.LegacyAcceptanceRule != "" {
+		w.row("", legacyExtensionRuleLabel+": "+report.LegacyAcceptanceRule)
 	}
 	if report.Kubernetes != nil && report.Kubernetes.FailureReason != "" {
 		w.row("", "", report.Kubernetes.FailureReason)

@@ -39,6 +39,11 @@ install -Dpm0644 containerd-katl.service %{buildroot}%{_unitdir}/containerd.serv
 bin/containerd --version | grep -F 'v%{version}'
 bin/containerd-shim-runc-v2 -v | grep -F 'v%{version}'
 bin/ctr --version | grep -F 'v%{version}'
+native_config=$(bin/containerd config default) || exit $?
+printf '%s\n' "$native_config" | grep -Fx 'version = %{katl_config_version}'
+grep -Fx 'const CurrentShimVersion = 3' core/runtime/v2/shim.go
+shim_cases=$(sed -n '/switch version {/,/default:/s/^[[:space:]]*case \([0-9][0-9]*\):$/\1/p' core/runtime/v2/bridge.go)
+test "$shim_cases" = "$(printf '2\n3')"
 for binary in containerd containerd-shim-runc-v2 ctr; do
     readelf -h "bin/$binary" | grep -E 'Type:.*DYN'
 done

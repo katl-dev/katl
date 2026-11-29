@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -93,7 +95,7 @@ func compose(ctx context.Context, request composeRequest) (string, error) {
 		}
 	}()
 	input, output := filepath.Join(work, "input"), filepath.Join(work, "layer")
-	moduleDir := filepath.Join("usr/lib/modules", request.Target.Release)
+	moduleDir := filepath.Join(baseModulePath, request.Target.Release)
 	for _, root := range []string{input, output} {
 		if err := os.MkdirAll(filepath.Join(root, moduleDir), 0o755); err != nil {
 			return "", err
@@ -207,30 +209,63 @@ func inspectSelections(ctx context.Context, target Target, selections []mountedB
 	return modules, nil
 }
 
+const baseModulePath = "usr/lib/modules"
+
+// BaseRelease identifies the single kernel shipped in a runtime root.
+func BaseRelease(root fs.FS) (string, error) {
+	entries, err := fs.ReadDir(root, baseModulePath)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) != 1 || !entries[0].IsDir() {
+		return "", fmt.Errorf("runtime must contain one kernel module tree")
+	}
+	return entries[0].Name(), nil
+}
+
+type Inventory struct {
+	BuiltIn  []string `json:"builtIn"`
+	Loadable []string `json:"loadable"`
+}
+
+// BaseInventory reports the same normalized module providers used in composition.
+func BaseInventory(root, release string) (Inventory, error) {
+	loadable, builtIn, err := baseModules(root, release)
+	if err != nil {
+		return Inventory{}, err
+	}
+	return Inventory{
+		BuiltIn:  append([]string{}, slices.Sorted(maps.Keys(builtIn))...),
+		Loadable: append([]string{}, slices.Sorted(maps.Keys(loadable))...),
+	}, nil
+}
+
 func baseModules(root, release string) (map[string]moduleFile, map[string]bool, error) {
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tree.Close()
+	moduleDir := path.Join(baseModulePath, release)
+
 	modules := map[string]moduleFile{}
-	moduleDir := filepath.Join(root, "usr/lib/modules", release)
-	err := filepath.WalkDir(moduleDir, func(path string, entry fs.DirEntry, err error) error {
+	err = fs.WalkDir(tree.FS(), moduleDir, func(relative string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() || !isModule(path) {
+		if entry.IsDir() || !isModule(relative) {
 			return nil
 		}
 		if !entry.Type().IsRegular() {
-			return fmt.Errorf("base module %q must be a regular file", path)
+			return fmt.Errorf("base module %q must be a regular file", relative)
 		}
-		name := moduleName(path)
+		name := moduleName(relative)
 		if _, exists := modules[name]; exists {
 			return fmt.Errorf("target base has duplicate provider for module %q", name)
 		}
-		relative, err := filepath.Rel(root, path)
-		if err != nil {
-			return err
-		}
 		modules[name] = moduleFile{
-			path:   relative,
-			source: path,
+			path:   filepath.FromSlash(relative),
+			source: filepath.Join(root, filepath.FromSlash(relative)),
 			owner:  "runtime",
 		}
 		return nil
@@ -238,7 +273,7 @@ func baseModules(root, release string) (map[string]moduleFile, map[string]bool, 
 	if err != nil {
 		return nil, nil, err
 	}
-	data, err := os.ReadFile(filepath.Join(moduleDir, "modules.builtin"))
+	data, err := tree.ReadFile(path.Join(moduleDir, "modules.builtin"))
 	if err != nil {
 		return nil, nil, err
 	}
