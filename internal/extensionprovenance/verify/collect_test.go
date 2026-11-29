@@ -1,8 +1,10 @@
 package verify
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
@@ -280,6 +283,100 @@ func TestCollectionCaps(t *testing.T) {
 	}
 }
 
+// The manifest cap is 64 KiB, far below the bundle cap: only the descriptor
+// size decides whether a referrer manifest is fetched, and an oversized one
+// must not hide the attestations listed after it.
+func TestReferrerManifestCap(t *testing.T) {
+	const manifestCap = 64 << 10
+	for _, test := range []struct {
+		name                         string
+		manifestSizes                []int
+		want                         extensionprovenance.Verdict
+		manifestFetches, blobFetches int32
+	}{
+		{name: "at the cap", manifestSizes: []int{manifestCap}, want: extensionprovenance.Verified, manifestFetches: 1, blobFetches: 1},
+		{name: "over the cap", manifestSizes: []int{manifestCap + 1}, want: extensionprovenance.Unavailable},
+		{name: "over the cap before a small one", manifestSizes: []int{manifestCap + 1, 0}, want: extensionprovenance.Verified, manifestFetches: 1, blobFetches: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry := newManyReferrers(t, 0, 0)
+			for i, size := range test.manifestSizes {
+				// Trailing space keeps each bundle valid with its own digest.
+				registry.add(t, append(jsonFixture(t, "valid"), strings.Repeat(" ", i)...), size)
+			}
+			server := httptest.NewServer(registry)
+			defer server.Close()
+
+			record := admitFromRegistry(t, strings.TrimPrefix(server.URL, "http://"), server.Client(), true, nil)
+
+			if record.Verdict != test.want || !record.AttestationsListed {
+				t.Fatalf("verdict/listed = %s/%t, want %s/true: %s", record.Verdict, record.AttestationsListed, test.want, record.Reason)
+			}
+			if manifests, blobs := registry.manifestReads.Load(), registry.blobReads.Load(); manifests != test.manifestFetches || blobs != test.blobFetches {
+				t.Fatalf("fetched %d referrer manifests and %d bundles, want %d and %d", manifests, blobs, test.manifestFetches, test.blobFetches)
+			}
+			if test.want == extensionprovenance.Unavailable {
+				for _, want := range []string{"referrer manifest cap", "65536 bytes"} {
+					if !strings.Contains(record.Reason, want) {
+						t.Errorf("reason %q does not name %q", record.Reason, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// A sender that keeps making progress must not hold a referrer manifest read
+// open past the metadata deadline, which an idle timeout alone would allow.
+func TestReferrerManifestSlowSender(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := newManyReferrers(t, 1, 16)
+		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			response := httptest.NewRecorder()
+			registry.ServeHTTP(response, r)
+			result := response.Result()
+			result.Request = r
+			result.ContentLength = int64(response.Body.Len())
+			if strings.Contains(r.URL.Path, "/manifests/") {
+				result.Body = &trickle{ctx: r.Context(), data: result.Body, interval: 59 * time.Second}
+			}
+			return result, nil
+		})}
+
+		start := time.Now()
+		record := admitFromRegistry(t, "registry.example", client, true, nil)
+
+		if elapsed := time.Since(start); record.Verdict != extensionprovenance.Unavailable || elapsed > payloadbundle.MetadataReadTimeout {
+			t.Fatalf("verdict = %s after %s, want unavailable within %s: %s", record.Verdict, elapsed, payloadbundle.MetadataReadTimeout, record.Reason)
+		}
+		if manifests, blobs := registry.manifestReads.Load(), registry.blobReads.Load(); manifests == 0 || blobs != 0 {
+			t.Fatalf("fetched %d referrer manifests and %d bundles, want an abandoned manifest read only", manifests, blobs)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (send roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
+
+// trickle delivers one byte of data per interval until its request ends.
+type trickle struct {
+	ctx      context.Context
+	data     io.ReadCloser
+	interval time.Duration
+}
+
+func (body *trickle) Read(p []byte) (int, error) {
+	select {
+	case <-body.ctx.Done():
+		return 0, body.ctx.Err()
+	case <-time.After(body.interval):
+		return body.data.Read(p[:1])
+	}
+}
+
+func (body *trickle) Close() error { return body.data.Close() }
+
 const manyReferrersPage = 16
 
 // manyReferrers serves count bundle-typed referrers of the fixture manifest,
@@ -295,23 +392,41 @@ type manyReferrers struct {
 func newManyReferrers(t *testing.T, count, blobSize int) *manyReferrers {
 	t.Helper()
 	registry := &manyReferrers{content: make(map[string][]byte)}
-	subject := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.Digest(fixture.ManifestDigest)}
 	for i := range count {
-		blob := []byte(fmt.Sprintf("%0*d", blobSize, i))
-		layer := ocispec.Descriptor{MediaType: bundleArtifactType, Digest: digest.FromBytes(blob), Size: int64(len(blob))}
-		manifest, err := json.Marshal(ocispec.Manifest{
-			Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageManifest, ArtifactType: bundleArtifactType,
-			Subject: &subject, Config: ocispec.DescriptorEmptyJSON, Layers: []ocispec.Descriptor{layer},
-		})
+		registry.add(t, []byte(fmt.Sprintf("%0*d", blobSize, i)), 0)
+	}
+	return registry
+}
+
+// add lists one more referrer carrying blob. A non-zero manifestSize pads the
+// referrer manifest to exactly that many bytes.
+func (registry *manyReferrers) add(t *testing.T, blob []byte, manifestSize int) {
+	t.Helper()
+	subject := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.Digest(fixture.ManifestDigest)}
+	layer := ocispec.Descriptor{MediaType: bundleArtifactType, Digest: digest.FromBytes(blob), Size: int64(len(blob))}
+	document := ocispec.Manifest{
+		Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageManifest, ArtifactType: bundleArtifactType,
+		Subject: &subject, Config: ocispec.DescriptorEmptyJSON, Layers: []ocispec.Descriptor{layer},
+	}
+	marshal := func() []byte {
+		manifest, err := json.Marshal(document)
 		if err != nil {
 			t.Fatal(err)
 		}
-		referrer := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: bundleArtifactType, Digest: digest.FromBytes(manifest), Size: int64(len(manifest))}
-		registry.manifests = append(registry.manifests, referrer)
-		registry.content["manifests/"+referrer.Digest.String()] = manifest
-		registry.content["blobs/"+layer.Digest.String()] = blob
+		return manifest
 	}
-	return registry
+	manifest := marshal()
+	if manifestSize != 0 {
+		document.Annotations = map[string]string{"padding": "x"}
+		document.Annotations["padding"] = strings.Repeat("x", 1+manifestSize-len(marshal()))
+		if manifest = marshal(); len(manifest) != manifestSize {
+			t.Fatalf("padded referrer manifest is %d bytes, want %d", len(manifest), manifestSize)
+		}
+	}
+	referrer := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: bundleArtifactType, Digest: digest.FromBytes(manifest), Size: int64(len(manifest))}
+	registry.manifests = append(registry.manifests, referrer)
+	registry.content["manifests/"+referrer.Digest.String()] = manifest
+	registry.content["blobs/"+layer.Digest.String()] = blob
 }
 
 func (registry *manyReferrers) ServeHTTP(w http.ResponseWriter, r *http.Request) {

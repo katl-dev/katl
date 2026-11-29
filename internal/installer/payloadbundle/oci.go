@@ -40,7 +40,9 @@ import (
 const (
 	// Published Kubernetes, NVIDIA and DRBD9 bundles have at most four
 	// layers, metadata objects below 3 KiB and payloads up to 612 MiB.
-	maxManifestBytes = 64 << 10
+	// MaxManifestBytes caps a manifest read from a registry. Check a
+	// descriptor against it before fetching.
+	MaxManifestBytes = 64 << 10
 	maxConfigBytes   = 256 << 10
 	maxLayers        = 16
 	maxBundleBytes   = 1 << 30
@@ -173,7 +175,7 @@ func Pack(ctx context.Context, request PackRequest) (Packed, error) {
 		return Packed{}, err
 	}
 	defer cleanup()
-	manifest, err := readMetadata(ctx, store, manifestDescriptor)
+	manifest, err := ReadMetadata(ctx, store, manifestDescriptor)
 	if err != nil {
 		return Packed{}, fmt.Errorf("read packed OCI manifest: %w", err)
 	}
@@ -201,7 +203,7 @@ func Export(ctx context.Context, directory string, request PackRequest) (Packed,
 	if _, err := oras.Copy(ctx, store, "bundle", destination, "bundle", oras.DefaultCopyOptions); err != nil {
 		return Packed{}, fmt.Errorf("export OCI bundle: %w", err)
 	}
-	data, err := readMetadata(ctx, destination, descriptor)
+	data, err := ReadMetadata(ctx, destination, descriptor)
 	if err != nil {
 		return Packed{}, err
 	}
@@ -791,10 +793,10 @@ func FetchTargetManifest(ctx context.Context, target Target, identifier string, 
 	if manifestDescriptor.Size <= 0 {
 		return Fetched{}, fmt.Errorf("OCI manifest for %s has invalid size %d", ref, manifestDescriptor.Size)
 	}
-	if manifestDescriptor.Size > maxManifestBytes {
-		return Fetched{}, bundleLimitError(ref, "manifest size in bytes", manifestDescriptor.Size, maxManifestBytes)
+	if manifestDescriptor.Size > MaxManifestBytes {
+		return Fetched{}, bundleLimitError(ref, "manifest size in bytes", manifestDescriptor.Size, MaxManifestBytes)
 	}
-	manifestBytes, err := readMetadata(ctx, target, manifestDescriptor)
+	manifestBytes, err := ReadMetadata(ctx, target, manifestDescriptor)
 	if err != nil {
 		return Fetched{}, fmt.Errorf("fetch OCI manifest %s: %w", manifestDescriptor.Digest, err)
 	}
@@ -829,7 +831,7 @@ func FetchTargetManifest(ctx context.Context, target Target, identifier string, 
 	if !total.IsInt64() || total.Int64() > maxBundleBytes {
 		return Fetched{}, bundleLimitError(ref, "aggregate size in bytes", total, maxBundleBytes)
 	}
-	configBytes, err := readMetadata(ctx, target, manifest.Config)
+	configBytes, err := ReadMetadata(ctx, target, manifest.Config)
 	if err != nil {
 		return Fetched{}, fmt.Errorf("fetch OCI config %s: %w", manifest.Config.Digest, err)
 	}
@@ -905,7 +907,9 @@ func ReadContent(ctx context.Context, source fetcher, descriptor ocispec.Descrip
 	return readContent(ctx, source, descriptor, true)
 }
 
-func readMetadata(ctx context.Context, source fetcher, descriptor ocispec.Descriptor) ([]byte, error) {
+// ReadMetadata reads and verifies a manifest or config. Retries and the
+// transfer share one MetadataReadTimeout, so slow progress does not extend it.
+func ReadMetadata(ctx context.Context, source fetcher, descriptor ocispec.Descriptor) ([]byte, error) {
 	return readContent(ctx, source, descriptor, false)
 }
 

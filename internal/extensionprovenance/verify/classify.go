@@ -2,6 +2,7 @@
 package verify
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -29,6 +30,7 @@ type Attestation struct {
 	Digest    string
 	MediaType string
 	Data      []byte // nil means the blob could not be fetched
+	Unfetched string // why Data is nil, when a more specific reason is known
 }
 
 type Result struct {
@@ -40,7 +42,8 @@ type Result struct {
 
 func Classify(trust TrustRoot, request Request, attestation Attestation) Result {
 	if attestation.Data == nil {
-		return Result{Class: extensionprovenance.Indeterminate, Reason: "attestation blob could not be fetched"}
+		reason := cmp.Or(attestation.Unfetched, "attestation blob could not be fetched")
+		return Result{Class: extensionprovenance.Indeterminate, Reason: reason}
 	}
 
 	var signed bundle.Bundle
