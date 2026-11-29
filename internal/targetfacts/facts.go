@@ -57,12 +57,14 @@ type Policy struct {
 }
 
 // ExtensionPolicy returns the ABI reserved names and the current release policy.
-// Containerd handler names are not listed here because Measure reads them from
-// the base configuration.
 func ExtensionPolicy() Policy {
 	return Policy{
 		// ADR-020 reserves the first component of provided and deferred integration paths.
-		ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
+		ReservedExtensionIDs: []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
+		// The shipped containerd compiles these handlers in, and a drop-in that
+		// names one merges into it field by field. Measure adds the handlers of
+		// the base configuration.
+		ReservedHandlerNames:        []string{"runc"},
 		ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
 		// ADR-020 assigns no transition rule before the first ABI-advertising release.
 		LegacyAcceptanceRule: "none",
@@ -201,7 +203,9 @@ func Measure(root string, excluded ...string) (Facts, error) {
 	}
 
 	policy := ExtensionPolicy()
-	policy.ReservedHandlerNames = handlerNames
+	policy.ReservedHandlerNames = append(policy.ReservedHandlerNames, handlerNames...)
+	slices.Sort(policy.ReservedHandlerNames)
+	policy.ReservedHandlerNames = slices.Compact(policy.ReservedHandlerNames)
 
 	return Facts{
 		SchemaVersion: schemaVersion,
