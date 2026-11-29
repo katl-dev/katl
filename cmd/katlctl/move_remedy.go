@@ -245,6 +245,11 @@ func (m move) refuseControlPlaneMove(ctx moveContext) error {
 // already places the node at another address.
 func lastControlPlaneRefusal(node, configPath string, shape clusterShape, moved *addressMove) error {
 	r := replaceCluster(configPath, shape, moved)
+	if moved != nil {
+		if note := endpointNote(node, shape, moved.to); note != "" {
+			r.notes = append(r.notes, note)
+		}
+	}
 	return &refusalError{
 		remedy: r,
 		message: fmt.Sprintf("%s is the last control plane: wiping it alone would discard the cluster, and node join needs another ready control plane; to discard the cluster instead, %s",
