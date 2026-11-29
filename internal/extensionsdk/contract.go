@@ -16,34 +16,47 @@ const (
 	// ContractLabel and ContractVersion identify the argv and mount contract
 	// below. A launcher refuses an image that carries any other value.
 	ContractLabel   = "dev.katl.extension-sdk.contract"
-	ContractVersion = "1"
+	ContractVersion = "2"
 
 	// Workspace is where the launcher mounts the author's workspace.
 	Workspace = "/workspace"
+	// Target is where the launcher mounts, read-only and for test only, the
+	// KatlOS image that test checks an extension against.
+	Target = "/target"
 
 	// BaselinePath holds the glibc ABI baseline inside the image.
 	BaselinePath = "/usr/share/katl/extension-sdk/baseline/x86-64.tsv"
+
+	usage = "new|pin|build|test NAME [VERSION] [--reset-revision] [--output text|json]"
 )
 
 // Command is one author command in the SDK's argv, which is
-// `new|pin|build NAME [VERSION] [--reset-revision]`.
+// `new|pin|build|test NAME [VERSION] [--reset-revision] [--output text|json]`.
+// It names no host path: test reads its image at Target.
 type Command struct {
 	Verb          string
 	Name          string
 	Version       string
 	ResetRevision bool
+	Output        string
 }
 
 // Parse reads the argv after the entrypoint. new takes only NAME, pin
-// requires VERSION and accepts --reset-revision, and build takes an
-// optional VERSION.
+// requires VERSION and accepts --reset-revision, build takes an optional
+// VERSION, and test takes an optional VERSION and accepts --output.
 func Parse(args []string) (Command, error) {
 	var command Command
 	var positional []string
-	for _, arg := range args {
-		switch {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
 		case arg == "--reset-revision":
 			command.ResetRevision = true
+		case arg == "--output":
+			i++
+			if i == len(args) || (args[i] != "text" && args[i] != "json") {
+				return Command{}, errors.New("--output takes text or json")
+			}
+			command.Output = args[i]
 		case strings.HasPrefix(arg, "-"):
 			return Command{}, fmt.Errorf("unknown flag %s", arg)
 		default:
@@ -51,7 +64,7 @@ func Parse(args []string) (Command, error) {
 		}
 	}
 	if len(positional) == 0 {
-		return Command{}, errors.New("expected new|pin|build NAME [VERSION] [--reset-revision]")
+		return Command{}, errors.New("expected " + usage)
 	}
 	command.Verb, positional = positional[0], positional[1:]
 	if len(positional) == 0 {
@@ -64,19 +77,23 @@ func Parse(args []string) (Command, error) {
 
 	switch command.Verb {
 	case "new":
-		if len(positional) != 0 || command.ResetRevision {
+		if len(positional) != 0 || command.ResetRevision || command.Output != "" {
 			return Command{}, errors.New("new takes only NAME")
 		}
 	case "pin":
-		if len(positional) != 1 {
+		if len(positional) != 1 || command.Output != "" {
 			return Command{}, errors.New("pin takes NAME VERSION")
 		}
 	case "build":
-		if len(positional) > 1 || command.ResetRevision {
+		if len(positional) > 1 || command.ResetRevision || command.Output != "" {
 			return Command{}, errors.New("build takes NAME [VERSION]")
 		}
+	case "test":
+		if len(positional) > 1 || command.ResetRevision {
+			return Command{}, errors.New("test takes NAME [VERSION] [--output text|json]")
+		}
 	default:
-		return Command{}, fmt.Errorf("unknown command %s; expected new, pin or build", command.Verb)
+		return Command{}, fmt.Errorf("unknown command %s; expected new, pin, build or test", command.Verb)
 	}
 	if len(positional) == 1 {
 		command.Version = positional[0]
@@ -92,6 +109,9 @@ func (c Command) Args() []string {
 	}
 	if c.ResetRevision {
 		args = append(args, "--reset-revision")
+	}
+	if c.Output != "" {
+		args = append(args, "--output", c.Output)
 	}
 	return args
 }
