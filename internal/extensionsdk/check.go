@@ -12,7 +12,6 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionbuild"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
-	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
@@ -56,12 +55,12 @@ func check(ctx context.Context, directory, buildDirectory, image string, c Comma
 	}
 	name, tag := recipe.Name, entry.Tag()
 	layout := extensionbuild.LayoutDirectory(buildDirectory, name, entry)
-	digest, err := payloadbundle.ImageLayoutDigest(layout)
+	built, err := extensionbuild.ReadLayout(ctx, layout)
 	if errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("no built layout for %s %s; run %s first", name, tag, authorCommand("build", c))
 	}
 	if err != nil {
-		return err
+		return fmt.Errorf("read the built layout for %s %s: %w; run %s again", name, tag, err, authorCommand("build", c))
 	}
 
 	index, facts, err := katlosimage.ReadImageTargetFacts(image)
@@ -76,7 +75,7 @@ func check(ctx context.Context, directory, buildDirectory, image string, c Comma
 	// resolve error means the layout could not be read.
 	resolved, refusal := systemextensionbundle.Resolve(ctx, systemextensionbundle.ResolveRequest{
 		LayoutDir:    layout,
-		Reference:    layoutRepository + ":" + tag + "@" + digest,
+		Reference:    layoutRepository + ":" + tag + "@" + built.ManifestDigest,
 		Architecture: index.Architecture,
 	})
 	switch {

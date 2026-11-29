@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
@@ -200,11 +201,18 @@ func exportLayout(t *testing.T, requires []extensionfacts.Requirement, payloads 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := systemextensionbundle.Export(t.Context(), extensionbuild.LayoutDirectory(buildDirectory, "demo", entry), systemextensionbundle.BuildRequest{
+	layout := extensionbuild.LayoutDirectory(buildDirectory, "demo", entry)
+	packed, _, err := systemextensionbundle.Export(t.Context(), layout, systemextensionbundle.BuildRequest{
 		Name: "demo", ArtifactVersion: "1.0.0", PayloadVersion: "1.0.0", Architecture: "x86_64",
 		SupportedRuntimeInterfaces: []string{"katl-runtime-1"}, CreatedAt: time.Unix(0, 0),
 		Requires: requires, Payloads: payloads,
-	}, nil); err != nil {
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A layout is read only with an SBOM attached, whose contents no check reads.
+	sbom := payloadbundle.DescribeBytes([]byte("{}"), "sbom", extensionbuild.SBOMMediaType, "demo.spdx.json")
+	if _, err := payloadbundle.ExportReferrer(t.Context(), layout, packed.ManifestDigest, extensionbuild.SBOMMediaType, sbom, time.Unix(0, 0)); err != nil {
 		t.Fatal(err)
 	}
 }

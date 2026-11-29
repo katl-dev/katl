@@ -77,6 +77,7 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "  architecture  %s\n", built.Architecture)
 		fmt.Fprintf(stdout, "  layout        %s (OCI layout)\n", built.Layout)
 		fmt.Fprintf(stdout, "  manifest      %s\n", built.ManifestDigest)
+		fmt.Fprintf(stdout, "  sbom          %s %s\n", built.SBOMDigest, built.SBOM)
 		fmt.Fprintf(stdout, "  check         not run; run `%s --target IMAGE`\n", authorCommand("test", c))
 		return nil
 

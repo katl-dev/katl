@@ -199,7 +199,7 @@ func Export(ctx context.Context, directory string, request PackRequest) (Packed,
 	if err != nil {
 		return Packed{}, err
 	}
-	if _, err := oras.Copy(ctx, store, "bundle", destination, "bundle", oras.DefaultCopyOptions); err != nil {
+	if _, err := oras.Copy(ctx, store, LayoutTag, destination, LayoutTag, oras.DefaultCopyOptions); err != nil {
 		return Packed{}, fmt.Errorf("export OCI bundle: %w", err)
 	}
 	data, err := ReadMetadata(ctx, destination, descriptor)
@@ -669,7 +669,7 @@ func pack(ctx context.Context, request PackRequest, destination reference.Named)
 	if err != nil {
 		return nil, ocispec.Descriptor{}, cleanup, fmt.Errorf("pack OCI payload bundle: %w", err)
 	}
-	tag := "bundle"
+	tag := LayoutTag
 	var ref reference.Reference = destination
 	if destination == nil {
 		ref, err = reference.Parse(manifestDescriptor.Digest.String())

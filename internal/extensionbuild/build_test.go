@@ -305,8 +305,8 @@ func TestBuildIsReproducibleAndReplacesTheLayout(t *testing.T) {
 		t.Errorf("rebuild = %+v after %+v", changed, first)
 	}
 	blobs, err := os.ReadDir(filepath.Join(changed.Layout, "blobs", "sha256"))
-	if err != nil || len(blobs) != 4 {
-		t.Errorf("layout holds %d blobs, %v; want the config, two images and the manifest of the one bundle", len(blobs), err)
+	if err != nil || len(blobs) != 7 {
+		t.Errorf("layout holds %d blobs, %v; want the config, two images and manifest of one bundle, and the empty config, document and manifest of one SBOM", len(blobs), err)
 	}
 	entries, err := os.ReadDir(filepath.Dir(changed.Layout))
 	if err != nil || len(entries) != 1 {

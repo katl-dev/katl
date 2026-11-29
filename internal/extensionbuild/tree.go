@@ -4,6 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -38,7 +41,13 @@ type item struct {
 	size   int64
 	link   string
 	origin string
+	// source names the recipe source an install entry takes the file from,
+	// and is empty for every other path.
+	source string
 	open   func() (io.ReadCloser, error)
+	// sha1 and sha256 are the hex digests of a regular file's contents as
+	// writeTar wrote them.
+	sha1, sha256 string
 }
 
 // tree is a set of slash-separated paths without a leading slash, each with
@@ -71,7 +80,7 @@ func (t tree) complete() error {
 
 // writeTar writes the tree as the stream mkfs.erofs reads. Names sort so that
 // a directory precedes its contents, and headers carry no owner, time or
-// extended attribute.
+// extended attribute. It records the digests of every regular file it writes.
 func (t tree) writeTar(w io.Writer) error {
 	tw := tar.NewWriter(w)
 	if err := tw.WriteHeader(&tar.Header{Name: ".", Typeflag: tar.TypeDir, Mode: 0o755}); err != nil {
@@ -99,9 +108,12 @@ func (t tree) writeTar(w io.Writer) error {
 		if header.Typeflag != tar.TypeReg {
 			continue
 		}
-		if err := copyContents(tw, e); err != nil {
+		sum1, sum256 := sha1.New(), sha256.New()
+		if err := copyContents(io.MultiWriter(tw, sum1, sum256), e); err != nil {
 			return fmt.Errorf("read %s from %s: %w", "/"+name, e.origin, err)
 		}
+		e.sha1, e.sha256 = hex.EncodeToString(sum1.Sum(nil)), hex.EncodeToString(sum256.Sum(nil))
+		t[name] = e
 	}
 	return tw.Close()
 }
@@ -214,7 +226,7 @@ func (t tree) addInstall(source, member, to, file string) error {
 		if dir := path.Dir(to); dir == "/usr/bin" || dir == "/usr/sbin" || strings.HasPrefix(dir, "/usr/libexec/") {
 			mode = 0o755
 		}
-		return t.add(name, item{mode: mode, size: info.Size(), origin: origin, open: func() (io.ReadCloser, error) { return os.Open(file) }})
+		return t.add(name, item{mode: mode, size: info.Size(), origin: origin, source: source, open: func() (io.ReadCloser, error) { return os.Open(file) }})
 	}
 
 	header, err := findMember(file, member)
@@ -225,7 +237,7 @@ func (t tree) addInstall(source, member, to, file string) error {
 	if err != nil {
 		return fmt.Errorf("install from %q: %s: %w", source, member, err)
 	}
-	return t.add(name, item{mode: mode, size: header.Size, origin: origin, open: func() (io.ReadCloser, error) {
+	return t.add(name, item{mode: mode, size: header.Size, origin: origin, source: source, open: func() (io.ReadCloser, error) {
 		return openMember(file, member)
 	}})
 }
