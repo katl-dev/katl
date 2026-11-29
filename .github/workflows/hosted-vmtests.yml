@@ -42,6 +42,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+  # A failed checkout uploads this trace to show which phase stalled.
+  GIT_TRACE_CURL: /tmp/katl-git-curl-trace.log
+  GIT_TRACE_CURL_NO_DATA: "1"
   KATL_FLAVOUR: ${{ inputs.flavour || 'standard' }}
   KATL_VMTEST_KVM: 'on'
   KATL_VMTEST_KEEP: failed
@@ -75,8 +82,20 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: _build/workflow-actions
           persist-credentials: false
+          # Fetch blobs in the retried fetch, not in the unretried checkout.
+          filter: blob:limit=1g
           sparse-checkout: |
             .github/actions/setup-tools
+      - &checkout-trace
+        name: Upload checkout Git trace
+        if: failure()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: checkout-git-trace-${{ job.check_run_id }}
+          path: /tmp/katl-git-curl-trace.log
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Set up tools from the workflow revision
         uses: ./_build/workflow-actions/.github/actions/setup-tools
         if: inputs.scenarios == '' && inputs.ref != ''
@@ -150,6 +169,7 @@ jobs:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@v7
+        id: checkout
         timeout-minutes: 2
         with:
           ref: ${{ needs.plan.outputs.source }}
@@ -164,12 +184,15 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: _build/workflow-actions
           persist-credentials: false
+          # Fetch blobs in the retried fetch, not in the unretried checkout.
+          filter: blob:limit=1g
           # The builder action runs scripts/mkosi-builder from this checkout.
           sparse-checkout: |
             .github/actions/setup-tools
             .github/actions/image-caches
             .github/actions/mkosi-builder
             scripts
+      - *checkout-trace
       - name: Set up tools from the workflow revision
         uses: ./_build/workflow-actions/.github/actions/setup-tools
         if: inputs.ref != ''
@@ -283,7 +306,7 @@ jobs:
       - name: Collect host diagnostics
         id: diagnostics
         timeout-minutes: 2
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         shell: bash
         run: |
           .github/scripts/hosted-vmtest-diagnostics
@@ -339,6 +362,7 @@ jobs:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@v7
+        id: checkout
         timeout-minutes: 2
         with:
           ref: ${{ needs.plan.outputs.source }}
@@ -353,11 +377,14 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: _build/workflow-actions
           persist-credentials: false
+          # Fetch blobs in the retried fetch, not in the unretried checkout.
+          filter: blob:limit=1g
           # hosted-download runs scripts/retry from this checkout.
           sparse-checkout: |
             .github/actions/setup-tools
             .github/scripts
             scripts
+      - *checkout-trace
       - name: Set up tools from the workflow revision
         uses: ./_build/workflow-actions/.github/actions/setup-tools
         if: inputs.ref != ''
@@ -406,7 +433,7 @@ jobs:
             -run "^($TEST_NAMES)$" -count=1 -json -timeout 35m
       - name: Collect host diagnostics
         id: diagnostics
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         shell: bash
         timeout-minutes: 2
         run: |

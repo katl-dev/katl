@@ -135,6 +135,11 @@ func budgetViolations(data []byte, compositeDownloads map[string]int) ([]string,
 		if sum := budgetSum(job.Steps); job.Timeout > 0 && job.Timeout <= sum {
 			violations = append(violations, fmt.Sprintf("%s: job timeout %d is not above the step budgets' sum %d", where, job.Timeout, sum))
 		}
+		if i := checkoutFailureStep(job.Steps); i >= 0 {
+			if sum := checkoutFailureSum(job.Steps, i); job.Timeout > 0 && job.Timeout <= sum {
+				violations = append(violations, fmt.Sprintf("%s: job timeout %d is not above the checkout failure path's %d", where, job.Timeout, sum))
+			}
+		}
 	}
 	return violations, nil
 }
@@ -143,10 +148,48 @@ const cacheRestoreMinutes = 5
 
 var simpleComparison = regexp.MustCompile(`^(.+?)\s*(==|!=)\s*(.+)$`)
 
-// budgetSum is the longest a run of steps may take. Steps guarded by the two
-// sides of one comparison, such as x == 'a' and x != 'a', never both run, so
-// only the larger side counts; every other step is assumed to run.
+// budgetSum is the longest a run of steps may take when it succeeds. A
+// checkout failure step never runs then; checkoutFailureSum bounds the path
+// where it does.
 func budgetSum(steps []budgetStep) int {
+	if i := checkoutFailureStep(steps); i >= 0 {
+		steps = slices.Concat(steps[:i], steps[i+1:])
+	}
+	return exclusiveSum(steps)
+}
+
+// checkoutFailureStep is the index of the step that runs only because a
+// checkout failed, or -1. Only a condition of exactly failure() with nothing
+// but checkouts before it proves that.
+func checkoutFailureStep(steps []budgetStep) int {
+	i := slices.IndexFunc(steps, func(s budgetStep) bool {
+		return !strings.HasPrefix(strings.ToLower(s.Uses), "actions/checkout@")
+	})
+	if i > 0 && strings.TrimSpace(steps[i].If) == "failure()" {
+		return i
+	}
+	return -1
+}
+
+var runsAfterFailure = regexp.MustCompile(`\b(always|failure|cancelled)\(\)`)
+
+// checkoutFailureSum is the longest a job may take when a checkout fails: the
+// checkouts, the checkout failure step at i and every later step whose
+// condition may let it run after a failure.
+func checkoutFailureSum(steps []budgetStep, i int) int {
+	path := slices.Clone(steps[:i+1])
+	for _, s := range steps[i+1:] {
+		if runsAfterFailure.MatchString(s.If) {
+			path = append(path, s)
+		}
+	}
+	return exclusiveSum(path)
+}
+
+// exclusiveSum adds the budgets of steps that may all run. Steps guarded by
+// the two sides of one comparison, such as x == 'a' and x != 'a', never both
+// run, so only the larger side counts.
+func exclusiveSum(steps []budgetStep) int {
 	type sides struct{ equal, unequal int }
 	pairs := map[string]*sides{}
 	var sum int
@@ -394,6 +437,25 @@ func TestWorkflowBudgets(t *testing.T) {
         if: inputs.mode == 'fast'
         timeout-minutes: 3
 `, "job timeout 30 is not above the step budgets' sum 31"},
+		{"failure step after a non-checkout step", budgeted + `      - uses: ./a
+        if: failure()
+        timeout-minutes: 5
+`, "job timeout 30 is not above the step budgets' sum 30"},
+		{"conditional failure step after a checkout", strings.Replace(budgeted, "      - name: Download inputs", `      - uses: ./a
+        if: failure() && inputs.trace
+        timeout-minutes: 5
+      - name: Download inputs`, 1), "job timeout 30 is not above the step budgets' sum 30"},
+		{"always step after a checkout", strings.Replace(budgeted, "      - name: Download inputs", `      - uses: ./a
+        if: always()
+        timeout-minutes: 5
+      - name: Download inputs`, 1), "job timeout 30 is not above the step budgets' sum 30"},
+		{"checkout failure path reaching the job timeout", strings.NewReplacer("timeout-minutes: 30", "timeout-minutes: 40", "      - name: Download inputs", `      - uses: ./a
+        if: failure()
+        timeout-minutes: 30
+      - name: Download inputs`).Replace(budgeted) + `      - uses: ./b
+        if: always() && inputs.report
+        timeout-minutes: 5
+`, "job timeout 40 is not above the checkout failure path's 40"},
 		{"cache restore over its budget", strings.Replace(budgeted, "30", "60", 1) + `      - uses: actions/cache/restore@v6
         timeout-minutes: 10
         continue-on-error: true
@@ -468,6 +530,22 @@ jobs:
 		}
 		if len(violations) != 0 {
 			t.Errorf("violations %q; want none, since only one of the 4- and 3-minute steps runs", violations)
+		}
+	})
+
+	t.Run("checkout failure step stays off the success path", func(t *testing.T) {
+		workflow := strings.Replace(budgeted, "      - name: Download inputs", `      - uses: actions/checkout@v7
+        timeout-minutes: 2
+      - uses: ./a
+        if: failure()
+        timeout-minutes: 10
+      - name: Download inputs`, 1)
+		violations, err := budgetViolations([]byte(workflow), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(violations) != 0 {
+			t.Errorf("violations %q; want none, since the 10-minute step runs only after a failed checkout", violations)
 		}
 	})
 

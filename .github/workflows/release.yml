@@ -16,6 +16,12 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+
 defaults:
   run:
     shell: bash
@@ -46,6 +52,7 @@ jobs:
     steps:
       - &checkout
         uses: actions/checkout@v7
+        id: checkout
         timeout-minutes: 2
         with:
           persist-credentials: false
@@ -219,7 +226,7 @@ jobs:
           scripts/katl-release record "$VERSION" qualified "$DIGEST"
       - name: Record failure before qualification
         timeout-minutes: 2
-        if: failure() && steps.qualification.outcome != 'success' && needs.decide.outputs.attempt == github.run_attempt
+        if: failure() && steps.checkout.outcome == 'success' && steps.qualification.outcome != 'success' && needs.decide.outputs.attempt == github.run_attempt
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/katl-release record "$VERSION" failed

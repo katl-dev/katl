@@ -98,8 +98,8 @@ func uploadReaches(pattern string, protected []string) bool {
 }
 
 // Raw VM run directories and host diagnostics can hold private keys, so VM
-// test jobs upload only the staging directory that the diagnostics step has
-// redacted.
+// test jobs upload VM evidence only from the staging directory that the
+// diagnostics step has redacted.
 func TestVMEvidenceUploadsRedacted(t *testing.T) {
 	for _, name := range workflowNames(t) {
 		jobs := readUploadJobs(t, name)

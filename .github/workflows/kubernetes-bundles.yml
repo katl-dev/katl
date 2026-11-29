@@ -21,6 +21,12 @@ concurrency:
   group: kubernetes-bundles-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+
 jobs:
   plan:
     name: Plan Supported Bundles

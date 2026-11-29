@@ -10,6 +10,15 @@ on:
         type: string
         required: true
 
+env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+  # A failed checkout uploads this trace to show which phase stalled.
+  GIT_TRACE_CURL: /tmp/katl-git-curl-trace.log
+  GIT_TRACE_CURL_NO_DATA: "1"
+
 jobs:
   record-driver-start:
     name: Record pending driver qualification
@@ -71,10 +80,20 @@ jobs:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@v7
+        id: checkout
         timeout-minutes: 2
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Upload checkout Git trace
+        if: failure()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: checkout-git-trace-${{ job.check_run_id }}
+          path: /tmp/katl-git-curl-trace.log
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Set up tools
         uses: ./.github/actions/setup-tools
         timeout-minutes: 11
@@ -157,7 +176,7 @@ jobs:
       - name: Collect VM diagnostics
         timeout-minutes: 2
         id: diagnostics
-        if: always()
+        if: always() && steps.checkout.outcome == 'success'
         shell: bash
         run: .github/scripts/hosted-vmtest-diagnostics
       - uses: actions/upload-artifact@v7

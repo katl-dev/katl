@@ -674,7 +674,7 @@ func TestReleaseQualification(t *testing.T) {
 			}
 		case strings.Contains(step.Run, `record "$VERSION" failed`):
 			failed = i
-			if step.If != "failure() && steps.qualification.outcome != 'success' && needs.decide.outputs.attempt == github.run_attempt" {
+			if step.If != "failure() && steps.checkout.outcome == 'success' && steps.qualification.outcome != 'success' && needs.decide.outputs.attempt == github.run_attempt" {
 				t.Errorf("the failed write can run on a completed qualification or stale decision: %s", step.If)
 			}
 		}

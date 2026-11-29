@@ -9,6 +9,12 @@ permissions:
   contents: read
   issues: read
 
+env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+
 jobs:
   report:
     if: github.ref == 'refs/heads/main'
