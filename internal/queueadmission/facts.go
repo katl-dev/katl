@@ -129,7 +129,7 @@ func (r Review) RequestsChanges() bool {
 	return (r.Match == reviewrecord.Direct || r.Match == reviewrecord.EquivalentPatch) && r.Verdict == reviewrecord.ChangesRequested
 }
 
-// ReleaseNotes describes the Release-Note: trailers of the squash message.
+// ReleaseNotes describes the Release-Note: trailers of the merge commit message.
 type ReleaseNotes struct {
 	Count     int
 	MultiLine bool

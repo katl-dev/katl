@@ -35,23 +35,26 @@ const (
 	actionLabel   actionKind = "label"
 
 	actionRebase  actionKind = "rebase"
+	actionMerge   actionKind = "merge-parent"
 	actionEnqueue actionKind = "enqueue"
 )
 
-var actionOrder = []actionKind{actionDequeue, actionDisable, actionExplain, actionRecord, actionReport, actionLabel, actionRebase, actionEnqueue}
+var actionOrder = []actionKind{actionDequeue, actionDisable, actionExplain, actionRecord, actionReport, actionLabel, actionRebase, actionMerge, actionEnqueue}
 
 type action struct {
 	Kind   actionKind
 	Number int
 	// ID is the GraphQL ID of the pull request a dequeue acts on.
 	ID string
-	// Head and Branch identify what a rebase starts from, and the head a
-	// record or report is about.
-	Head     string
-	Branch   string
-	Detail   string
-	Parent   int
-	Upstream string
+	// Head and Branch identify what a rebase or merge starts from, and the
+	// head a record or report is about.
+	Head   string
+	Branch string
+	Detail string
+	Parent int
+	// ParentTip is the parent head a merge-parent action brings into the
+	// branch.
+	ParentTip string
 	// Labels is the label change a label action makes.
 	Labels labelEdit
 	// Checks names the failing optional checks a report lists.
@@ -98,8 +101,9 @@ func planFor(ctx context.Context, objects *scratchObjects, w world, cands []cand
 // decide derives one autopilot pass from the world. It performs no side
 // effects, so a dry run is the same decision without applying it.
 //
-// Stack rebases follow a parent's merge. Conflict rebases apply to pull
-// requests the plan would otherwise enqueue.
+// A parent merge brings a stale parent's current head into an unqueued
+// child. Conflict rebases apply to pull requests the plan would otherwise
+// enqueue.
 func decide(ctx context.Context, objects *scratchObjects, w world) (decision, error) {
 	var d decision
 
@@ -142,7 +146,6 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 	w.markStackWaits()
 
 	var cands []candidate
-	var restacking []heldPR
 	for _, pr := range w.PRs {
 		if !w.eligible(pr) || pr.InQueue {
 			continue
@@ -158,23 +161,12 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		if len(pr.OptionalFailed) > 0 && !pr.OptionalReported {
 			d.Actions = append(d.Actions, action{Kind: actionReport, Number: pr.Number, Head: pr.Head, Checks: pr.OptionalFailed, Detail: "optional checks failed: " + strings.Join(pr.OptionalFailed, ", ")})
 		}
-		ancestor, canRebase, err := mergedStackBase(ctx, objects, w.Stacks[pr.Number])
-		if err != nil {
-			return d, err
-		}
-		if ancestor.number != 0 {
-			reason := fmt.Sprintf("rebase after parent #%d merged", ancestor.number)
-			switch {
-			case !canRebase:
-				reason = "rebase manually because the merged parents have independent histories"
-			case pr.RebaseConflicted:
-				reason = "resolve the rebase conflict and push"
-			default:
-				d.Actions = append(d.Actions, action{Kind: actionRebase, Number: pr.Number, Head: pr.Head, Branch: pr.HeadRef, Upstream: ancestor.head,
-					Detail: reason})
-			}
-			restacking = append(restacking, heldPR{Number: pr.Number, Reason: reason})
-			continue
+		// The nearest stale parent's current head already contains the
+		// current heads of the parents behind it. A conflict recorded for
+		// this head means a person must resolve it.
+		if stale := w.Stacks[pr.Number].stale; len(stale) > 0 && !pr.RebaseConflicted {
+			d.Actions = append(d.Actions, action{Kind: actionMerge, Number: pr.Number, Head: pr.Head, Branch: pr.HeadRef,
+				Parent: stale[0].number, ParentTip: stale[0].tip, Detail: fmt.Sprintf("merge the current head of parent #%d", stale[0].number)})
 		}
 
 		cands = append(cands, pr.candidate)
@@ -184,7 +176,6 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 	if d.Plan, err = planFor(ctx, objects, w, cands); err != nil {
 		return d, err
 	}
-	d.Plan.Held = append(d.Plan.Held, restacking...)
 	d.Conflicts = map[int]bool{}
 	for _, h := range d.Plan.Held {
 		pr := byNumber[h.Number]
@@ -194,7 +185,8 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		}
 		// A recorded conflict means an earlier rebase of this head failed and
 		// a person must resolve it.
-		if h.Rebase && !pr.RebaseConflicted {
+		merging := slices.ContainsFunc(d.Actions, func(a action) bool { return a.Kind == actionMerge && a.Number == h.Number })
+		if h.Rebase && !pr.RebaseConflicted && !merging {
 			d.Actions = append(d.Actions, action{Kind: actionRebase, Number: pr.Number, Head: pr.Head, Branch: pr.HeadRef, Files: h.Files,
 				Detail: "conflicts with " + w.Branch})
 		}
@@ -225,9 +217,9 @@ func (a action) String() string {
 	return text
 }
 
-// rebaseResult is the outcome of a rebase: the paths that conflicted, or the
-// head that was pushed.
-type rebaseResult struct {
+// updateResult is the outcome of a rebase or merge of a pull request branch:
+// the paths that conflicted, or the head that was pushed.
+type updateResult struct {
 	Conflicts []string
 	Head      string
 }
@@ -250,7 +242,11 @@ type effects interface {
 	// Rebase rebases head onto the base branch and pushes the result with
 	// a lease on head. It reports the conflicted paths instead of pushing
 	// when the rebase does not apply cleanly.
-	Rebase(ctx context.Context, number int, branch, head, upstream string) (rebaseResult, error)
+	Rebase(ctx context.Context, number int, branch, head string) (updateResult, error)
+	// MergeParent merges parentTip into head and pushes the result, which
+	// fast-forwards the branch from head. It reports the conflicted paths
+	// instead of pushing when the merge does not apply cleanly.
+	MergeParent(ctx context.Context, number int, branch, head, parentTip string) (updateResult, error)
 }
 
 // apply performs the actions in order. A failure on one pull request does
@@ -324,22 +320,29 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 		}
 		return fx.Comment(ctx, a.Number, body)
 	case actionRebase:
-		return applyRebase(ctx, fx, a, out)
+		res, err := fx.Rebase(ctx, a.Number, a.Branch, a.Head)
+		return reportUpdate(ctx, fx, out, a, res, err, "rebased", "Rebased onto the base branch", "Rebasing onto the base branch")
+	case actionMerge:
+		res, err := fx.MergeParent(ctx, a.Number, a.Branch, a.Head, a.ParentTip)
+		parent := fmt.Sprintf("parent #%d", a.Parent)
+		return reportUpdate(ctx, fx, out, a, res, err, "merged "+parent, "Merged the current head of "+parent, "Merging the current head of "+parent)
 	}
 	return fmt.Errorf("unknown action %q", a.Kind)
 }
 
-func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error {
-	res, err := fx.Rebase(ctx, a.Number, a.Branch, a.Head, a.Upstream)
+// reportUpdate comments on the pull request after a rebase or merge of its
+// branch. A conflict records one needs-rebase marker per head so the same
+// conflict is reported once.
+func reportUpdate(ctx context.Context, fx effects, out io.Writer, a action, res updateResult, err error, did, pushed, attempt string) error {
 	if err != nil {
 		return err
 	}
 	if len(res.Conflicts) == 0 {
-		fmt.Fprintln(out, "  rebased and pushed")
-		return fx.Comment(ctx, a.Number, "Rebased onto the base branch by katl-queue; the head is now `"+short(res.Head)+"`.")
+		fmt.Fprintf(out, "  %s and pushed\n", did)
+		return fx.Comment(ctx, a.Number, pushed+" by katl-queue; the head is now `"+short(res.Head)+"`.")
 	}
 
-	fmt.Fprintf(out, "  rebase conflicts in %s; leaving it to its author\n", strings.Join(res.Conflicts, ", "))
+	fmt.Fprintf(out, "  conflicts in %s; leaving it to its author\n", strings.Join(res.Conflicts, ", "))
 	marks, err := fx.Markers(ctx, a.Number)
 	if err != nil {
 		return err
@@ -348,7 +351,7 @@ func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error
 	if slices.Contains(marks, conflict) {
 		return nil
 	}
-	body := conflict.String() + "\nRebasing onto the base branch conflicts in:\n\n"
+	body := conflict.String() + "\n" + attempt + " conflicts in:\n\n"
 	for _, path := range res.Conflicts {
 		body += "- `" + path + "`\n"
 	}
@@ -416,28 +419,36 @@ func (e ghEffects) Why(ctx context.Context, number int) (string, error) {
 	return out.String(), err
 }
 
-func (e ghEffects) Rebase(ctx context.Context, number int, branch, head, upstream string) (rebaseResult, error) {
-	if upstream != "" {
-		pr, err := e.g.pullRequest(ctx, number)
-		if err != nil {
-			return rebaseResult{}, err
-		}
-		if pr.State != "OPEN" || pr.IsInMergeQueue || pr.MergeQueueEntry != nil || pr.AutoMergeRequest != nil || pr.HeadRefOid != head ||
-			pr.IsDraft || pr.IsCrossRepository || pr.BaseRefName != e.baseBranch || pr.HeadRefName != branch {
-			return rebaseResult{}, fmt.Errorf("#%d changed before rebase; rerun autopilot", number)
-		}
-	}
-	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ(), baseBranch: e.baseBranch}.rebase(ctx, branch, head, e.base, upstream)
+func (e ghEffects) Rebase(ctx context.Context, number int, branch, head string) (updateResult, error) {
+	return e.updater().rebase(ctx, branch, head, e.base)
 }
 
-// rebaser rebases a pull request branch in a throwaway repository, so the
-// operator's checkout, branches and index are never touched.
+// MergeParent re-reads the pull request first: the push fast-forwards the
+// branch, so nothing else would stop it from landing on a head that was
+// queued or changed after the decision.
+func (e ghEffects) MergeParent(ctx context.Context, number int, branch, head, parentTip string) (updateResult, error) {
+	pr, err := e.g.pullRequest(ctx, number)
+	if err != nil {
+		return updateResult{}, err
+	}
+	if pr.State != "OPEN" || pr.IsInMergeQueue || pr.MergeQueueEntry != nil || pr.AutoMergeRequest != nil || pr.HeadRefOid != head ||
+		pr.IsDraft || pr.IsCrossRepository || pr.BaseRefName != e.baseBranch || pr.HeadRefName != branch {
+		return updateResult{}, fmt.Errorf("#%d changed before the merge; rerun autopilot", number)
+	}
+	return e.updater().mergeParent(ctx, branch, head, parentTip)
+}
+
+func (e ghEffects) updater() rebaser {
+	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ()}
+}
+
+// rebaser rebases or merges a pull request branch in a throwaway repository,
+// so the operator's checkout, branches and index are never touched.
 type rebaser struct {
-	local      string // repository whose objects are borrowed to avoid refetching
-	remote     string
-	auth       []string
-	env        []string // the environment to derive git's from
-	baseBranch string
+	local  string // repository whose objects are borrowed to avoid refetching
+	remote string
+	auth   []string
+	env    []string // the environment to derive git's from
 }
 
 // gitEnvKeep names the variables git and the GitHub CLI credential helper
@@ -461,22 +472,63 @@ func gitEnvFrom(environ []string) []string {
 
 // rebaseEnv is the environment of the rebase commands: only what they need
 // from environ, no configuration beyond the repository's own, and the
-// committer identity.
+// identity its commits need.
 func rebaseEnv(environ []string, name, email string) []string {
 	return append(gitEnvFrom(environ),
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=gc.auto", "GIT_CONFIG_VALUE_0=0", "GIT_CONFIG_KEY_1=maintenance.auto", "GIT_CONFIG_VALUE_1=false",
+		"GIT_AUTHOR_NAME="+name,
+		"GIT_AUTHOR_EMAIL="+email,
 		"GIT_COMMITTER_NAME="+name,
 		"GIT_COMMITTER_EMAIL="+email,
 	)
 }
 
-func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string) (rebaseResult, error) {
+// gitRun runs git in the throwaway repository.
+type gitRun func(args ...string) (string, error)
+
+// rebase replays head onto base and pushes the result with a lease on head.
+func (r rebaser) rebase(ctx context.Context, branch, head, base string) (updateResult, error) {
+	return r.update(ctx, branch, head, []string{base}, true, func(git gitRun) (updateResult, error) {
+		_, err := git("rebase", base)
+		return conflicted(git, err, "rebase")
+	})
+}
+
+// mergeParent merges the parent's current head into head, so the branch keeps
+// the commits that other pull requests may already carry, and pushes the
+// result without force.
+func (r rebaser) mergeParent(ctx context.Context, branch, head, parentTip string) (updateResult, error) {
+	return r.update(ctx, branch, head, []string{parentTip}, false, func(git gitRun) (updateResult, error) {
+		_, err := git("merge", "--no-edit", "--no-ff", parentTip)
+		return conflicted(git, err, "merge")
+	})
+}
+
+// conflicted turns a failed rebase or merge into the conflicted paths and
+// leaves the repository clean. It reports any other failure as an error.
+func conflicted(git gitRun, err error, command string) (updateResult, error) {
+	if err == nil {
+		return updateResult{}, nil
+	}
+	unmerged, _ := git("diff", "--name-only", "--diff-filter=U")
+	git(command, "--abort")
+	if conflicts := strings.Fields(unmerged); len(conflicts) > 0 {
+		return updateResult{Conflicts: conflicts}, nil
+	}
+	return updateResult{}, err
+}
+
+// update checks out head in a throwaway repository, applies change and
+// pushes the result to branch. A rewrite pushes with a lease on head, so a
+// push the author made meanwhile is not overwritten; otherwise the push must
+// fast-forward from head, which gives the same protection.
+func (r rebaser) update(ctx context.Context, branch, head string, fetch []string, rewrite bool, change func(git gitRun) (updateResult, error)) (updateResult, error) {
 	dir, err := os.MkdirTemp("", "katl-queue-rebase-")
 	if err != nil {
-		return rebaseResult{}, err
+		return updateResult{}, err
 	}
 	defer os.RemoveAll(dir)
 
@@ -503,46 +555,34 @@ func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string
 	}
 
 	if _, err := git("init", "--quiet"); err != nil {
-		return rebaseResult{}, err
+		return updateResult{}, err
 	}
 	if objects := strings.TrimSpace(gitOutput(ctx, r.local, hostEnv, "rev-parse", "--path-format=absolute", "--git-path", "objects")); objects != "" {
 		if err := os.WriteFile(filepath.Join(dir, ".git", "objects", "info", "alternates"), []byte(objects+"\n"), 0o644); err != nil {
-			return rebaseResult{}, err
+			return updateResult{}, err
 		}
 	}
-	if _, err := git(append(slices.Clone(r.auth), "fetch", "--quiet", "--no-tags", r.remote, head, base)...); err != nil {
-		return rebaseResult{}, err
+	if _, err := git(append(slices.Clone(r.auth), append([]string{"fetch", "--quiet", "--no-tags", r.remote, head}, fetch...)...)...); err != nil {
+		return updateResult{}, err
 	}
 	if _, err := git("checkout", "--quiet", "--detach", head); err != nil {
-		return rebaseResult{}, err
+		return updateResult{}, err
 	}
-	rebase := []string{"rebase", base}
-	if upstream != "" {
-		// Bind origin/main to the exact main tip used by the decision.
-		onto := "refs/remotes/origin/" + r.baseBranch
-		if _, err := git("update-ref", onto, base); err != nil {
-			return rebaseResult{}, err
-		}
-		rebase = []string{"rebase", "--onto", "origin/" + r.baseBranch, upstream}
-	}
-	if _, err := git(rebase...); err != nil {
-		unmerged, _ := git("diff", "--name-only", "--diff-filter=U")
-		git("rebase", "--abort")
-		if conflicts := strings.Fields(unmerged); len(conflicts) > 0 {
-			return rebaseResult{Conflicts: conflicts}, nil
-		}
-		return rebaseResult{}, err
+	if res, err := change(git); err != nil || len(res.Conflicts) > 0 {
+		return res, err
 	}
 	rebased, err := git("rev-parse", "HEAD")
 	if err != nil {
-		return rebaseResult{}, err
+		return updateResult{}, err
 	}
 
-	// The lease on the head the decision was made from keeps a push the
-	// author made meanwhile from being overwritten.
 	ref := "refs/heads/" + branch
-	_, err = git(append(slices.Clone(r.auth), "push", "--quiet", "--force-with-lease="+ref+":"+head, r.remote, "HEAD:"+ref)...)
-	return rebaseResult{Head: strings.TrimSpace(rebased)}, err
+	push := []string{"push", "--quiet", r.remote, "HEAD:" + ref}
+	if rewrite {
+		push = []string{"push", "--quiet", "--force-with-lease=" + ref + ":" + head, r.remote, "HEAD:" + ref}
+	}
+	_, err = git(append(slices.Clone(r.auth), push...)...)
+	return updateResult{Head: strings.TrimSpace(rebased)}, err
 }
 
 func gitOutput(ctx context.Context, dir string, env []string, args ...string) string {

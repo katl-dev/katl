@@ -58,4 +58,4 @@ jobs:
             [[ "$file" =~ $allowed ]]
           done < <(jq -r '.files[].path' files.json)
           # Native required checks and the merge queue control the merge.
-          gh pr merge "$number" --auto --squash --match-head-commit "$QUALIFIED_SHA"
+          gh pr merge "$number" --auto --match-head-commit "$QUALIFIED_SHA"

@@ -53,9 +53,11 @@ second.
 
 For a stacked PR, start the child branch from the parent's head and open
 both PRs against `main`. Enqueue the parent first. After it appears in the
-queue, run `katl-queue enqueue` for the child. The command names any parent
-that must still merge, queue ahead, or receive recorded approval. Repeat for
-each level of the stack.
+queue, run `katl-queue enqueue` for the child, without waiting for the parent
+to merge: the queue lands each PR as a merge commit, so the child merges
+cleanly behind the parent even where it edits lines the parent added. The
+command names any parent that must still queue ahead or receive recorded
+approval. Repeat for each level of the stack.
 
 ### `review`
 
@@ -267,11 +269,14 @@ a systemd user timer one minute after login and then every
 each pass). The timer runs as your GitHub login, as the watcher does, because
 the markers katl-queue left in comments are read by author.
 
-After a squash merge, autopilot rebases an unqueued child onto the new
-`origin/main` using the parent's original head as the cutoff. It pushes only
-the child's branch with a lease on the observed child head. Queued children
-keep their position. If a descendant still carries an open parent's old head,
-restack it on that parent's current head to queue it behind the parent.
+A merged parent needs no action: its commits are on `main`, so the child
+no longer carries them. When a parent's head was force-pushed after a child
+was stacked on it, autopilot merges the parent's current head into an
+unqueued child and pushes the child's branch as a fast-forward, so a push by
+its author in the meantime is never overwritten. A merge that conflicts is
+left to the author. Queued children keep their position until the parent
+changes, which dequeues them. Autopilot never rebases a stack; it rebases
+only a PR that conflicts with `main`.
 
 ### `prune-runs`
 

@@ -16,40 +16,40 @@ import (
 
 type stackParent struct {
 	number int
-	head   string
+	// head is the parent head the child carries; tip is the parent's current
+	// head, which differs for a stale parent.
+	head string
+	tip  string
 }
 
+// stack lists a pull request's parents by how it relates to them. A merged
+// parent never appears: its commits are on the base branch, so the child no
+// longer carries them.
 type stack struct {
 	open   []stackParent
 	stale  []stackParent
-	merged []stackParent
 	closed []int
 }
 
 type stacks map[int]stack
 
-// terminalPRs reads the original heads after GitHub closes a PR or replaces
-// its commits with a squash. Only heads still in an open branch's history
-// can affect a stack.
-func (g *gh) terminalPRs(ctx context.Context, includeMerged bool) ([]prResponse, error) {
-	states := "CLOSED"
-	if includeMerged {
-		states = "MERGED, CLOSED"
-	}
+// terminalPRs reads the original heads of closed PRs. Only heads still in an
+// open branch's history can affect a stack.
+func (g *gh) terminalPRs(ctx context.Context) ([]prResponse, error) {
 	return readGitHubPages(ctx, "null", func(ctx context.Context, cursor string) (githubConnection[prResponse], error) {
 		query := fmt.Sprintf(`query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    pullRequests(states: [%s], first: 100, after: %s) {
+    pullRequests(states: [CLOSED], first: 100, after: %s) {
       %s
       nodes {
-        number state headRefOid baseRefName closedAt mergeCommit { oid }
+        number state headRefOid baseRefName closedAt
         pushes: timelineItems(last: 30, itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT]) {
           nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } } }
         }
       }
     }
   }
-}`, states, cursor, githubPageInfo)
+}`, cursor, githubPageInfo)
 		var resp struct {
 			Repository struct{ PullRequests githubConnection[prResponse] }
 		}
@@ -68,7 +68,8 @@ func (snap queueSnapshot) stackHeads() []string {
 
 // deriveStacks walks the portion of each branch outside main. GitHub's old
 // heads also identify a stale child after its parent gets a force push. The
-// child must be restacked before it can follow that parent into the queue.
+// parent's current head must be merged into the child before it can follow
+// that parent into the queue.
 func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapshot, terminal []prResponse) (stacks, error) {
 	byNumber := map[int]prResponse{}
 	for _, prs := range [][]prResponse{snap.PRs, terminal} {
@@ -95,7 +96,6 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 		queuedAt[entry.PullRequest.Number] = entry.EnqueuedAt
 	}
 	result := stacks{}
-	mergedOnMain := map[int]bool{}
 	for _, pr := range snap.PRs {
 		if pr.BaseRefName != snap.Branch || byNumber[pr.Number].State != "OPEN" {
 			continue
@@ -117,7 +117,7 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 					continue
 				}
 				seen[parent.Number] = true
-				ref := stackParent{number: parent.Number, head: head}
+				ref := stackParent{number: parent.Number, head: head, tip: parent.HeadRefOid}
 				switch parent.State {
 				case "OPEN":
 					if head != parent.HeadRefOid {
@@ -131,16 +131,6 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 					} else {
 						s.open = append(s.open, ref)
 					}
-				case "MERGED":
-					onMain, checked := mergedOnMain[parent.Number]
-					if !checked && parent.MergeCommit != nil {
-						onMain, _ = objects.isAncestor(ctx, parent.MergeCommit.Oid, snap.BaseOid)
-						mergedOnMain[parent.Number] = onMain
-					}
-					if !onMain {
-						return nil, fmt.Errorf("merge of parent #%d is not visible at %s yet; read the queue again", parent.Number, short(snap.BaseOid))
-					}
-					s.merged = append(s.merged, ref)
 				case "CLOSED":
 					if joined, ok := queuedAt[pr.Number]; ok && !parent.ClosedAt.Before(joined) {
 						s.closed = append(s.closed, parent.Number)
@@ -148,7 +138,7 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 				}
 			}
 		}
-		if len(s.open)+len(s.stale)+len(s.merged)+len(s.closed) != 0 {
+		if len(s.open)+len(s.stale)+len(s.closed) != 0 {
 			result[pr.Number] = s
 		}
 	}
@@ -160,7 +150,7 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 func stackWait(s stack, queue []queuedPR, child int, approved map[int]bool) heldPR {
 	if len(s.stale) > 0 {
 		n := s.stale[0].number
-		return heldPR{Blocker: n, Reason: fmt.Sprintf("restack on the current head of parent #%d or wait for it to merge", n)}
+		return heldPR{Blocker: n, Reason: fmt.Sprintf("merge the current head of parent #%d into it or wait for it to merge", n)}
 	}
 	for _, parent := range s.open {
 		ahead := false
@@ -312,26 +302,6 @@ func reportStacks(out io.Writer, snap queueSnapshot, graph stacks) {
 	}
 }
 
-// mergedStackBase selects the closest merged ancestor when its cutoff
-// contains every merged parent. An open parent keeps an unqueued child
-// stacked while the parent itself is rebased.
-func mergedStackBase(ctx context.Context, objects *scratchObjects, s stack) (stackParent, bool, error) {
-	if len(s.open)+len(s.stale) > 0 || len(s.merged) == 0 {
-		return stackParent{}, false, nil
-	}
-	base := s.merged[0]
-	for _, ancestor := range s.merged[1:] {
-		contains, err := objects.isAncestor(ctx, ancestor.head, base.head)
-		if err != nil {
-			return stackParent{}, false, err
-		}
-		if !contains {
-			return base, false, nil
-		}
-	}
-	return base, true, nil
-}
-
 func (g *gh) stackWorld(ctx context.Context, w *world) (*scratchObjects, error) {
 	snap := w.Snapshot
 	objects, err := g.queueObjects(ctx, snap, snap.stackHeads()...)
@@ -340,7 +310,7 @@ func (g *gh) stackWorld(ctx context.Context, w *world) (*scratchObjects, error) 
 	}
 	var terminal []prResponse
 	if len(snap.PRs) > 0 {
-		terminal, err = g.terminalPRs(ctx, true)
+		terminal, err = g.terminalPRs(ctx)
 	}
 	if err == nil {
 		w.Stacks, err = deriveStacks(ctx, objects, snap, terminal)
@@ -373,7 +343,7 @@ func (g *gh) watchStacks(ctx context.Context, watched []int, observations map[in
 	defer objects.Close()
 	var terminal []prResponse
 	if len(snap.Entries) > 0 {
-		terminal, err = g.terminalPRs(ctx, false)
+		terminal, err = g.terminalPRs(ctx)
 		if err != nil {
 			return err
 		}

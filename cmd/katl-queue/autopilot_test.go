@@ -349,7 +349,7 @@ func TestApplyScope(t *testing.T) {
 
 type recorder struct {
 	calls         []string
-	rebase        map[string]rebaseResult
+	rebase        map[string]updateResult
 	markers       []queuemarker.Marker
 	failEnqueueOf int
 	failLabel     bool
@@ -395,8 +395,12 @@ func (r *recorder) Markers(_ context.Context, n int) ([]queuemarker.Marker, erro
 func (r *recorder) Why(_ context.Context, n int) (string, error) {
 	return fmt.Sprintf("#%d removed", n), nil
 }
-func (r *recorder) Rebase(_ context.Context, _ int, branch, head, upstream string) (rebaseResult, error) {
+func (r *recorder) Rebase(_ context.Context, _ int, branch, head string) (updateResult, error) {
 	r.record("rebase %s", branch)
+	return r.rebase[branch], nil
+}
+func (r *recorder) MergeParent(_ context.Context, _ int, branch, head, parentTip string) (updateResult, error) {
+	r.record("merge-parent %s %s", branch, parentTip)
 	return r.rebase[branch], nil
 }
 
@@ -414,7 +418,7 @@ func TestApply(t *testing.T) {
 		{Kind: actionEnqueue, Number: 1},
 	}
 	fx := &recorder{
-		rebase:        map[string]rebaseResult{"clean": {Head: "new1"}, "conflicting": {Conflicts: []string{"a", "b"}}},
+		rebase:        map[string]updateResult{"clean": {Head: "new1"}, "conflicting": {Conflicts: []string{"a", "b"}}},
 		failEnqueueOf: 4,
 	}
 
@@ -468,7 +472,7 @@ func TestApply(t *testing.T) {
 
 func TestApplyConflictComment(t *testing.T) {
 	conflicting := action{Kind: actionRebase, Number: 3, Branch: "conflicting", Head: "c0ffee"}
-	result := map[string]rebaseResult{"conflicting": {Conflicts: []string{"a"}}}
+	result := map[string]updateResult{"conflicting": {Conflicts: []string{"a"}}}
 	commentsOn := func(fx *recorder) int {
 		n := 0
 		for _, call := range fx.calls {
@@ -529,7 +533,7 @@ func TestRebaseEnv(t *testing.T) {
 	}
 	for _, entry := range got {
 		name, _, _ := strings.Cut(entry, "=")
-		if strings.HasPrefix(name, "GIT_") && !slices.Contains([]string{"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"}, name) {
+		if strings.HasPrefix(name, "GIT_") && !slices.Contains([]string{"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "GIT_TERMINAL_PROMPT", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1"}, name) {
 			t.Errorf("env passes %s", entry)
 		}
 		if name == "AWS_SECRET_ACCESS_KEY" || name == "EDITOR" {
@@ -551,7 +555,7 @@ func TestRebaseEnv(t *testing.T) {
 	if last["GIT_TERMINAL_PROMPT"] != "0" {
 		t.Errorf("GIT_TERMINAL_PROMPT = %q; a credential failure must fail the rebase, not wait for input", last["GIT_TERMINAL_PROMPT"])
 	}
-	if last["GIT_COMMITTER_NAME"] != "Name" || last["GIT_COMMITTER_EMAIL"] != "name@example.com" {
+	if last["GIT_AUTHOR_NAME"] != "Name" || last["GIT_AUTHOR_EMAIL"] != "name@example.com" || last["GIT_COMMITTER_NAME"] != "Name" || last["GIT_COMMITTER_EMAIL"] != "name@example.com" {
 		t.Errorf("identity = %q, %q", last["GIT_COMMITTER_NAME"], last["GIT_COMMITTER_EMAIL"])
 	}
 }
@@ -588,8 +592,8 @@ func TestRebaser(t *testing.T) {
 		}
 		return string(out)
 	}
-	rebase := func(branch, head string) (rebaseResult, error) {
-		return rebaser{local: f.repo.dir, remote: remote, env: env}.rebase(context.Background(), branch, head, moved, "")
+	rebase := func(branch, head string) (updateResult, error) {
+		return rebaser{local: f.repo.dir, remote: remote, env: env}.rebase(context.Background(), branch, head, moved)
 	}
 
 	t.Run("clean", func(t *testing.T) {

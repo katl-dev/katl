@@ -26,7 +26,7 @@ findings under the [issue intake rules](../README.md#issue-intake): fix
 in-scope findings in the PR, and comment the rest onto an existing issue
 before filing a new one.
 
-**PR description.** Write the PR description as the squash commit message,
+**PR description.** Write the PR description as the merge commit message,
 following AGENTS.md. Write it before enabling auto-merge and update it after
 every fix round so it describes the final change. Post gate results, reviews,
 the operator workflow, and journey evidence as PR comments.
@@ -46,9 +46,10 @@ worktree and open the child PR against `main`. Use `katl-queue enqueue`
 after each open parent is queued ahead and each risky parent has a
 recorded approval. Check the stack in `katl-queue status` and use
 `katl-queue watch` to follow removals and merges. An ejected parent takes
-its queued descendants out of the queue. Applied autopilot rebases
-unqueued children after their parent merges when the remaining stack
-allows it. Run local gates for one PR while another PR's checks or queue
+its queued descendants out of the queue. The queue lands each PR as a
+merge commit, so a queued child merges cleanly behind its parent in the
+same group. Applied autopilot merges a rewritten parent head into an
+unqueued child and never rebases a stack. Run local gates for one PR while another PR's checks or queue
 run proceeds. Serialise work that shares a constrained resource, such as
 local VM gates that the host guard limits, and record the reason in the
 local state.

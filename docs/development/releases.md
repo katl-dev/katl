@@ -25,7 +25,8 @@ publication under the
 2. Add or update `docs/releases/next.md` when operators need upgrade
    instructions, required actions, compatibility notices, known limitations, or
    recovery guidance. The `Release-Note` trailers carried from PR bodies into
-   squash commits supply the release entries. The notes append guidance from
+   merge commits supply the release entries, one per first-parent commit of
+   the release range. The notes append guidance from
    the first file that exists among `docs/releases/VERSION.md`,
    `docs/releases/BASE.md` for a prerelease's final version BASE, and `next.md`. A
    release candidate and its final release therefore render the same

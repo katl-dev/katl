@@ -261,81 +261,6 @@ func TestStackStatusLabel(t *testing.T) {
 	}
 }
 
-func TestStackRebaseAfterSquash(t *testing.T) {
-	f := newPlanFixture(t)
-	first := f.repo.commit(f.base, map[string]string{"a": "intermediate parent edit\n"})
-	parent := stackPR(40, f.repo.commit(first, map[string]string{"a": "final parent edit\n"}))
-	child := stackPR(30, f.repo.commit(parent.HeadRefOid, map[string]string{"b": "child edit\n"}))
-	queued := stackPR(20, f.repo.commit(parent.HeadRefOid, map[string]string{"c": "already queued\n"}))
-	squash := f.repo.commit(f.base, map[string]string{"a": "final parent edit\n"})
-	main := f.repo.commit(squash, map[string]string{"a": "later main edit\n"})
-
-	parent.State = "MERGED"
-	parent.MergeCommit = &struct {
-		Oid string `json:"oid"`
-	}{squash}
-	snap := queueSnapshot{Branch: "main", BaseOid: main, PRs: []prResponse{child, queued}}
-	addQueueEntry(&snap, queued)
-	w := worldFrom(snap, "")
-	graph, err := deriveStacks(t.Context(), f.objects, snap, []prResponse{parent})
-	if err != nil {
-		t.Fatal(err)
-	}
-	w.Stacks = graph
-
-	d, err := decide(t.Context(), f.objects, w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := actionSummary(d); !slices.Equal(got, []string{"rebase #30"}) {
-		t.Fatalf("actions = %v, want only a rebase of the unqueued child", got)
-	}
-	rebase := d.Actions[slices.IndexFunc(d.Actions, func(a action) bool { return a.Kind == actionRebase })]
-	if rebase.Upstream != parent.HeadRefOid {
-		t.Fatalf("cutoff = %s, want original parent head %s", rebase.Upstream, parent.HeadRefOid)
-	}
-
-	remote := t.TempDir()
-	f.repo.git("init", "--quiet", "--bare", remote)
-	push := func(head, branch string) {
-		f.repo.git("push", "--quiet", remote, head+":refs/heads/"+branch)
-	}
-	push(main, "main")
-	push(parent.HeadRefOid, parent.HeadRefName)
-	push(child.HeadRefOid, child.HeadRefName)
-	push(queued.HeadRefOid, queued.HeadRefName)
-	r := rebaser{local: f.repo.dir, remote: remote, baseBranch: "main", env: os.Environ()}
-
-	res, err := r.rebase(t.Context(), rebase.Branch, rebase.Head, main, rebase.Upstream)
-	if err != nil || len(res.Conflicts) != 0 {
-		t.Fatalf("rebase = %+v, %v", res, err)
-	}
-	childRef := "refs/heads/" + child.HeadRefName
-	// Applying the parent's intermediate edit on top of main would conflict
-	// with its later edit to a. The rebased branch should replay only b.
-	if got := f.repo.git("--git-dir", remote, "rev-list", "--count", main+".."+childRef); got != "1" {
-		t.Errorf("child has %s commits beyond main, want just its own commit", got)
-	}
-	if got := f.repo.git("--git-dir", remote, "diff", "--name-only", main, childRef); got != "b" {
-		t.Errorf("child diff = %s, want only b", got)
-	}
-	for _, pr := range []prResponse{queued, parent} {
-		if got := f.repo.git("--git-dir", remote, "rev-parse", "refs/heads/"+pr.HeadRefName); got != pr.HeadRefOid {
-			t.Errorf("branch of #%d moved to %s", pr.Number, got)
-		}
-	}
-
-	authorEdit := f.repo.commit(child.HeadRefOid, map[string]string{"b": "author edit\n"})
-	f.repo.git("push", "--quiet", "--force", remote, authorEdit+":"+childRef)
-	_, err = r.rebase(t.Context(), rebase.Branch, rebase.Head, main, rebase.Upstream)
-	if err == nil || !strings.Contains(err.Error(), "stale info") {
-		t.Fatalf("rebase with original snapshot = %v, want stale lease rejection", err)
-	}
-	if got := f.repo.git("--git-dir", remote, "rev-parse", childRef); got != authorEdit {
-		t.Errorf("stale action changed child branch to %s, want the author's %s", got, authorEdit)
-	}
-}
-
 func TestStackPlanUsesObservedQueue(t *testing.T) {
 	f := newPlanFixture(t)
 	parent := f.pr(1, "a", 0)
@@ -369,7 +294,7 @@ func TestStackAfterParentRewrite(t *testing.T) {
 	if len(graph[2].open) != 0 {
 		t.Errorf("open parent derived from an old head: %v", graph[2].open)
 	}
-	if got := stackWait(graph[2], queueOf(snap), 2, nil); got.Blocker != 1 || !strings.Contains(got.Reason, "restack") {
-		t.Errorf("child of rewritten parent = %+v, want instruction to restack behind #1", got)
+	if got := stackWait(graph[2], queueOf(snap), 2, nil); got.Blocker != 1 || !strings.Contains(got.Reason, "merge the current head") {
+		t.Errorf("child of rewritten parent = %+v, want instruction to merge parent #1", got)
 	}
 }

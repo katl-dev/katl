@@ -304,6 +304,101 @@ func TestKatlReleaseArtifactNotesFromSquashHistory(t *testing.T) {
 	}
 }
 
+// TestKatlReleaseArtifactNotesFromMergeHistory builds the history the merge
+// queue produces: one merge commit per PR whose message is the PR title and
+// body, over branch commits that carry their own working notes. Only the merge
+// commits are entries, and only the PR body's trailer applies.
+func TestKatlReleaseArtifactNotesFromMergeHistory(t *testing.T) {
+	repo := repoRoot(t)
+	gitDir := t.TempDir()
+	messages := t.TempDir()
+	runGit(t, gitDir, "init", "--quiet", "--initial-branch=main")
+	runGit(t, gitDir, "commit", "--quiet", "--allow-empty", "-m", "root", "-m", "Release-Note: skip")
+	root := strings.TrimSpace(runGit(t, gitDir, "rev-parse", "HEAD"))
+
+	// Each PR branch gets a first commit, a fix-round commit, and a note on a
+	// branch commit that must not reach the release notes.
+	type pr struct {
+		branch, title, body string
+		branchNotes         string
+		staleBase           bool
+	}
+	prs := []pr{
+		{branch: "wait", title: "installer: wait for a network address (#101)",
+			body:        "Waits for an address before downloading an image.\n\nRelease-Note: The installer waits for a network address before downloading a remote image\n",
+			branchNotes: "Release-Note: skip"},
+		{branch: "status", title: "katlctl: show queue status (#102)",
+			body: "Adds the status command.\n\nRelease-Note: katlctl: show queue status in one command\n"},
+		{branch: "ci", title: "ci: cache the checks (#103)",
+			body:        "Internal speed-up.\n\nRelease-Note: skip\n",
+			branchNotes: "Release-Note: Stale branch note"},
+		{branch: "plain", title: "management: rotate credentials (#104)",
+			body:      "No trailer, so the title is the entry.\n",
+			staleBase: true},
+	}
+
+	var merges []string
+	for index, p := range prs {
+		start := "main"
+		if p.staleBase {
+			start = root
+		}
+		runGit(t, gitDir, "checkout", "--quiet", "-b", p.branch, start)
+		for _, step := range []string{"first attempt", "fix round"} {
+			name := fmt.Sprintf("%s-%s", p.branch, strings.ReplaceAll(step, " ", "-"))
+			if err := os.WriteFile(filepath.Join(gitDir, name), []byte(step+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, gitDir, "add", name)
+			args := []string{"commit", "--quiet", "-m", "wip: " + step}
+			if p.branchNotes != "" {
+				args = append(args, "-m", p.branchNotes)
+			}
+			runGit(t, gitDir, args...)
+		}
+		if p.staleBase {
+			runGit(t, gitDir, "merge", "--quiet", "--no-edit", "main")
+			if err := os.WriteFile(filepath.Join(gitDir, "after-main-merge"), []byte("x\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			runGit(t, gitDir, "add", "after-main-merge")
+			runGit(t, gitDir, "commit", "--quiet", "-m", "wip: after catching up with main")
+		}
+
+		message := filepath.Join(messages, fmt.Sprintf("merge-%d.txt", index))
+		if err := os.WriteFile(message, []byte(p.title+"\n\n"+p.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, gitDir, "checkout", "--quiet", "main")
+		runGit(t, gitDir, "merge", "--quiet", "--no-ff", "--cleanup=verbatim", "-F", message, p.branch)
+		merges = append(merges, strings.TrimSpace(runGit(t, gitDir, "rev-parse", "HEAD")))
+	}
+
+	entry := func(text, hash string) string {
+		return fmt.Sprintf("- %s ([`%s`](https://github.com/katl-dev/katl/commit/%s))\n", text, hash[:7], hash)
+	}
+	// Newest first, the order of main's first-parent history.
+	want := "## Changes\n\n" +
+		entry("**management:** rotate credentials (#104)", merges[3]) +
+		entry("katlctl: show queue status in one command", merges[1]) +
+		entry("The installer waits for a network address before downloading a remote image", merges[0])
+
+	cmd := exec.Command(filepath.Join(repo, "scripts", "katl-release-artifacts"), "notes", "2026.11.10-rc.1")
+	cmd.Dir = gitDir
+	cmd.Env = append(
+		gittest.Env(environmentWithout("KATL_RELEASE_TARGET", "KATL_RELEASE_REPOSITORY_URL"), gitDir),
+		"KATL_REPO_ROOT="+gitDir,
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("notes failed: %v\n%s", err, output)
+	}
+	changes, _, found := strings.Cut(string(output), "\n## Verify\n")
+	if !found || changes != want {
+		t.Fatalf("Changes section:\n%s\nwant:\n%s", changes, want)
+	}
+}
+
 func TestKatlReleaseArtifactNotesIncludeVersionedUpgradeGuide(t *testing.T) {
 	repo := repoRoot(t)
 	gitDir := t.TempDir()

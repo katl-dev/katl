@@ -41,8 +41,8 @@ stable_tags() {
     release_tool stable-tags "${tags[@]}"
 }
 
-# Reads the Release-Note trailers of the commit message MESSAGE. Squash
-# commits can also carry notes in the prose before the trailer block. In note
+# Reads the Release-Note trailers of the commit message MESSAGE. Merge and
+# squash commits can also carry notes in the prose before the trailer block. In note
 # mode it prints the last reader note, or skip if every Release-Note asks to
 # skip. In count mode it prints "<count> <multiline>": how many notes there
 # are, skip included, and 1 when a body note continued onto a second line.
@@ -166,7 +166,7 @@ generate_release_notes() {
         range="$target"
     fi
 
-    mapfile -t commits < <(git log --format='%H%x09%s' "$range")
+    mapfile -t commits < <(git log --first-parent --format='%H%x09%s' "$range")
     printf '## Changes\n\n'
     if ((${#commits[@]} == 0)); then
         printf '_No commits were added since the previous KatlOS release._\n'

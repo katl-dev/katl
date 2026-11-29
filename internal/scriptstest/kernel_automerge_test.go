@@ -105,7 +105,7 @@ case "$1 $2" in
   'pr view')
     cat files-input.json ;;
   'pr merge')
-    [[ "$*" == *'--auto --squash --match-head-commit qualified' ]]
+    [[ "$*" == *'--auto --match-head-commit qualified' ]]
     echo merge >> actions ;;
   *) exit 2 ;;
 esac
