@@ -294,11 +294,53 @@ The CI **Production bundle** job uses a 90-second download budget and a
 job uses the default budget and stall window when downloading both assembled
 artifacts to stage the full publication bundle.
 
+### Checkout
+
+`actions/checkout` makes three attempts at a failed `git fetch`, waiting 10 to
+20 seconds between them, but never times one out, and it runs before the
+repository exists, so no repository action can wrap it. Every workflow that
+checks out therefore sets `GIT_HTTP_LOW_SPEED_LIMIT=1` and
+`GIT_HTTP_LOW_SPEED_TIME=15` in its workflow `env`: Git abandons an HTTP
+request that moves less than one byte per second for 15 seconds, and checkout
+retries it. A checkout step's budget must exceed 116 seconds, the allowance for
+three such attempts, their waits and setup. A called workflow does not inherit
+its caller's `env`, so each workflow sets these itself. The bound does not
+cover a TCP connect or a TLS handshake that stalls. A sparse checkout also sets
+`filter: blob:limit=1g`, because the default blobless filter fetches file
+contents during `git checkout`, which is not retried. After a failed checkout
+the repository may be absent, so a later step that runs on failure and uses a
+repository file requires `steps.checkout.outcome == 'success'`.
+
+`ci.yml`, `hosted-vmtests.yml`, `kernel-qualification.yml`,
+`production-build.yml` and `production-vmtests.yml` also write Git's curl
+trace, without transferred data, to `/tmp/katl-git-curl-trace.log`. A job whose
+checkout fails uploads it as a `checkout-git-trace-ID` artifact. The trace's
+last connection lines show which phase stalled:
+
+| Last trace lines | Stalled phase | Bounded |
+| --- | --- | --- |
+| `Trying ADDRESS...` only | TCP connect | no |
+| `ALPN: curl offers` without `SSL connection using` | TLS handshake | no |
+| `Send header:` request without `Recv header:` | HTTP response | yes, ending in `Operation too slow` |
+
+Artifacts get no log masking. Git redacts the authorization and cookie headers
+that it sends, but neither a secret embedded in a URL nor a response
+header. The trace upload is therefore allowed only in a job with no write
+permission, environment, app token or secret, and it directly follows the
+job's leading checkouts so that the artifact holds only their Git calls. No
+workflow may set `GIT_TRACE_REDACT`, and no step before the upload may use a
+URL that embeds a secret. `TestCheckoutWorkflows` in `internal/scriptstest`
+enforces the bound, the trace and its placement.
+
 ## Job budgets
 
 `TestWorkflowBudgets` requires each job's timeout to exceed the sum of its
 step budgets, and caps every job that a pull request or merge group runs at
-100 minutes. Neither the test nor this document relates a step budget to its
+100 minutes. A `failure()` step preceded only by checkouts, such as the trace
+upload, runs only when a checkout failed and no later work does, so that sum
+leaves it out. The job's timeout must instead also exceed the budgets of the
+leading checkouts, that step and every later `always()` or `failure()` step.
+Neither the test nor this document relates a step budget to its
 observed runs. Drivers' steps sum to 97 minutes, so its build and DRBD steps
 are sized to fit the cap: the build has 30 minutes, about 1.6 times its worst
 observed run of 1108 s, and the DRBD step has 28 minutes, about 1.7 times its

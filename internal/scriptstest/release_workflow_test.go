@@ -24,6 +24,7 @@ type workflowStep struct {
 	ContinueOnError bool              `yaml:"continue-on-error"`
 	Env             map[string]string `yaml:"env"`
 	With            map[string]string `yaml:"with"`
+	Timeout         int               `yaml:"timeout-minutes"`
 }
 
 type workflowJob struct {

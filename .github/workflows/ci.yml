@@ -31,6 +31,15 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || (github.event_name == 'merge_group' && github.ref) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+  # A failed checkout uploads this trace to show which phase stalled.
+  GIT_TRACE_CURL: /tmp/katl-git-curl-trace.log
+  GIT_TRACE_CURL_NO_DATA: "1"
+
 jobs:
   plan:
     name: Plan
@@ -60,6 +69,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - &checkout-trace
+        name: Upload checkout Git trace
+        if: failure()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: checkout-git-trace-${{ job.check_run_id }}
+          path: /tmp/katl-git-curl-trace.log
+          if-no-files-found: ignore
+          retention-days: 3
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       # Read the labels and base now rather than from the event payload, which a
@@ -233,6 +252,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - *checkout-trace
       - name: Set up tools
         id: tools
         uses: ./.github/actions/setup-tools
@@ -273,6 +293,7 @@ jobs:
         timeout-minutes: 2
         with:
           persist-credentials: false
+      - *checkout-trace
       - name: Install Nix
         timeout-minutes: 2
         uses: ./.github/actions/install-nix
@@ -371,6 +392,7 @@ jobs:
         timeout-minutes: 2
         with:
           persist-credentials: false
+      - *checkout-trace
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Download release combine metadata

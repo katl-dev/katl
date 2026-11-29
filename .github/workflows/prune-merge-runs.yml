@@ -19,6 +19,12 @@ concurrency:
   group: prune-merge-runs
   cancel-in-progress: false
 
+env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+
 jobs:
   prune:
     name: Prune
@@ -42,6 +48,8 @@ jobs:
           ref: ${{ github.workflow_sha }}
           path: _build/workflow-actions
           persist-credentials: false
+          # Fetch blobs in the retried fetch, not in the unretried checkout.
+          filter: blob:limit=1g
           sparse-checkout: .github/actions/setup-go
       - uses: ./_build/workflow-actions/.github/actions/setup-go
         timeout-minutes: 2

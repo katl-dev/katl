@@ -27,6 +27,13 @@ permissions:
   contents: read
 
 env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+  # A failed checkout uploads this trace to show which phase stalled.
+  GIT_TRACE_CURL: /tmp/katl-git-curl-trace.log
+  GIT_TRACE_CURL_NO_DATA: "1"
   KATL_FLAVOUR: ${{ inputs.flavour }}
   KATL_VERSION: ${{ inputs.version }}
   KATL_MKOSI_BUILD_DIR: ${{ github.workspace }}/_build/mkosi
@@ -53,6 +60,17 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+
+      - &checkout-trace
+        name: Upload checkout Git trace
+        if: failure()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: checkout-git-trace-${{ job.check_run_id }}
+          path: /tmp/katl-git-curl-trace.log
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Set up Go
         timeout-minutes: 2
@@ -157,6 +175,8 @@ jobs:
         with:
           persist-credentials: false
 
+      - *checkout-trace
+
       - name: Set up Go
         timeout-minutes: 2
         uses: ./.github/actions/setup-go
@@ -228,6 +248,7 @@ jobs:
         timeout-minutes: 2
         with:
           persist-credentials: false
+      - *checkout-trace
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - uses: ./.github/actions/mkosi-builder
@@ -280,6 +301,16 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Upload checkout Git trace
+        if: failure()
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: checkout-git-trace-${{ job.check_run_id }}
+          path: /tmp/katl-git-curl-trace.log
+          if-no-files-found: ignore
+          retention-days: ${{ inputs.retention-days }}
 
       - name: Set up Go
         timeout-minutes: 2
