@@ -38,12 +38,13 @@ func (s *Server) nodeBootHealth(ctx context.Context) boothealth.Status {
 // boot's generation activation has failed: activating or building on extensions
 // and configuration that did not activate could record them as good. Staging
 // configuration for the next boot stays available because that boot verifies
-// the result before it becomes the default.
+// the result before it becomes the default, and a host upgrade dry run stays
+// available because it only plans.
 func (s *Server) refuseAfterFailedActivation(ctx context.Context, req *agentapi.SubmitOperationRequest) error {
 	staging := req.OperationKind == OperationKindGenerationStage && req.GetConfigApply().GetApplyMode() == generation.ApplyModeNextBoot
 	changes := req.GetConfigApply() != nil && !staging ||
 		req.GetKubeadmControlPlaneConfig() != nil || req.GetKubernetesSysextUpdate() != nil ||
-		req.GetBootstrap() != nil || req.GetHostUpgrade() != nil
+		req.GetBootstrap() != nil || req.GetHostUpgrade() != nil && !req.DryRun
 	if !changes || s.nodeBootHealth(ctx).ActivationFailure == "" {
 		return nil
 	}

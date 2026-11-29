@@ -611,9 +611,12 @@ build on a generation that no boot has verified, and a live apply would make its
 candidate the persistent default. It accepts a configuration change whose
 requested mode is next-boot, because the candidate becomes the default only after
 it boots healthy. Admission checks the requested mode, so an auto-mode request is
-refused even when it resolves to next boot. This rule does not cover selecting or
-removing generations, staging a host upgrade artifact, removing an etcd member,
-reboot, wipe, or reads.
+refused even when it resolves to next boot. It also admits a host upgrade dry
+run, which accepts no operation and is needed to plan a recovery; planning still
+applies its own checks, including the digest of a configuration image that the
+new generation would preserve. This rule does not cover selecting or removing
+generations, staging a host upgrade artifact, removing an etcd member, reboot,
+wipe, or reads.
 
 ### Recovery network
 

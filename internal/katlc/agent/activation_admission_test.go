@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
 	"google.golang.org/grpc/codes"
@@ -76,8 +78,6 @@ func TestFailedActivationRefusesGenerationChanges(t *testing.T) {
 	join.OperationKind = "bootstrap-join-worker"
 	join.Bootstrap.SystemRole = "worker"
 	join.Bootstrap.WorkerJoinMaterial = validWorkerJoinMaterial()
-	dryRunHostUpgrade := hostUpgradeSubmitRequest("host-upgrade-plan")
-	dryRunHostUpgrade.DryRun = true
 	controlPlaneConfig := validControlPlaneConfigRequest()
 	controlPlaneConfig.DesiredGenerationId = "generation-0"
 
@@ -105,7 +105,6 @@ func TestFailedActivationRefusesGenerationChanges(t *testing.T) {
 		{name: "bootstrap", seed: bootstrapping("control-plane"), submit: submit(submitRequest("init"))},
 		{name: "join", seed: bootstrapping("worker"), submit: submit(join)},
 		{name: "host upgrade", seed: writeKnownGoodHostUpgradeSource, submit: submit(hostUpgradeSubmitRequest("host-upgrade"))},
-		{name: "host upgrade plan", seed: writeKnownGoodHostUpgradeSource, submit: submit(dryRunHostUpgrade)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The same request is admitted once activation has not failed.
@@ -193,5 +192,48 @@ func TestFailedActivationAcceptsNextBootStaging(t *testing.T) {
 	}
 	if selection.DefaultGenerationID != "generation-0" || selection.TargetBootGenerationID != "repair" || !selection.PendingHealthValidation {
 		t.Fatalf("boot selection = %+v, want repair pending its boot and generation-0 still the default", selection)
+	}
+}
+
+// A host upgrade plan writes nothing and is needed to choose a recovery, so a
+// failed activation refuses only the upgrade itself.
+func TestFailedActivationPlansHostUpgrade(t *testing.T) {
+	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeV2} {
+		t.Run(kind, func(t *testing.T) {
+			server := newTestServer(t)
+			writeKnownGoodHostUpgradeSource(t, server)
+			failActivation(server)
+			executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+			executor.ResolveHostUpgrade = func(context.Context, operation.HostUpgrade) (katlosimage.Payload, error) {
+				return katlosimage.Payload{ImageSHA256: strings.Repeat("a", 64), ImageSizeBytes: 4096, Index: katlosimage.Index{Version: "2026.7.0"}}, nil
+			}
+			server.Dispatcher = executor
+			plan := hostUpgradeSubmitRequest("plan")
+			plan.OperationKind = kind
+			plan.DryRun = true
+			// Stop after target resolution; the rest of planning needs a target image.
+			plan.HostUpgrade.ResolveTargetOnly = kind == operationKindHostUpgradeV2
+			upgrade := proto.Clone(plan).(*agentapi.SubmitOperationRequest)
+			upgrade.ClientRequestId, upgrade.DryRun, upgrade.HostUpgrade.ResolveTargetOnly = "upgrade", false, false
+			// A booted node already has the boot state lock file.
+			writeTestFile(t, filepath.Join(server.Root, "var/lib/katl/boot/.state.lock"), "")
+			before, err := generation.DigestDirectory(server.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			planned, err := server.SubmitOperation(t.Context(), plan)
+
+			if err != nil || planned.GetOperationId() != "" || planned.GetInitialStatus().GetPhase() != "dry-run" {
+				t.Fatalf("plan = %+v, %v; want a dry run", planned, err)
+			}
+			if _, err := server.SubmitOperation(t.Context(), upgrade); status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "Generation activation failed") {
+				t.Fatalf("upgrade error = %v, want a refusal that names the failed activation", err)
+			}
+			after, err := generation.DigestDirectory(server.Root)
+			if err != nil || after != before {
+				t.Fatalf("node state digest = %s, %v; want %s unchanged", after, err, before)
+			}
+		})
 	}
 }

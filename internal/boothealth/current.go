@@ -275,9 +275,11 @@ func (r Reader) ActivationGuidance() string {
 	}
 	return logs + "While activation has failed, live changes, upgrades and bootstrap are refused; rerun a configuration change with '--mode next-boot'. " +
 		"To recover, run 'katlctl node generations list <node>'. If it lists an earlier healthy generation, run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'. " +
-		"Otherwise change the node's configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
-		"If the node has joined Kubernetes, which cluster apply refuses, or answers at an address other than its management.address, run 'katlctl config render-node --config cluster.yaml --node <node> --mode next-boot --desired-version \"$(date +%s)000000000\" > change.yaml' and 'katlctl node apply <node> --mode next-boot --config change.yaml --endpoint ADDRESS' in its place. " +
-		"A node whose first boot never became healthy refuses either change: fix the cause, then reboot it"
+		"If the cause has gone, 'katlctl node reboot <node>' is enough. " +
+		"Otherwise, for a node that has not joined Kubernetes and answers at its management.address, change its configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
+		"katlctl has no supported way to change any other node, or one whose first boot never became healthy: reinstall it by booting installer media and running 'katlctl install apply --config cluster.yaml --node <node>'. " +
+		"First remove a node that has joined Kubernetes with 'katlctl node wipe <node> --config cluster.yaml --kubeconfig kubeconfig' ('--plan' previews it; add '--endpoint ADDRESS' at another address), and after the reinstall run 'katlctl node join <node> --config cluster.yaml'. " +
+		"A control plane can be wiped only while the other control planes keep etcd quorum, so the only control plane cannot be replaced without discarding the cluster"
 }
 
 // withRecoveryNetwork reports that this boot's network configuration came from

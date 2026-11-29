@@ -634,7 +634,7 @@ func (s *Server) acceptOperation(ctx context.Context, req *agentapi.SubmitOperat
 			return operation.OperationRecord{}, accepted, nil
 		}
 		if req.GetHostUpgrade() != nil {
-			if err := s.validateHostUpgradePlan(ctx, req.GetHostUpgrade()); err != nil {
+			if err := s.validateHostUpgradePlan(ctx, req.GetHostUpgrade(), true); err != nil {
 				return operation.OperationRecord{}, nil, status.Errorf(codes.FailedPrecondition, "host upgrade preflight: %v", err)
 			}
 		}

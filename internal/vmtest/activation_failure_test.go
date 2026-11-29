@@ -163,20 +163,55 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	boot.requireDiagnostic("case B", status, activationUnit, "DHCP", "--endpoint", "katlctl node generations list")
 	runKatlctl(t, ctx, result, katlctl, "case-b-generations", "node", "generations", "list", node.Name)
 
-	// An enrolled node must not look renamed, and so due for a wipe, while its
-	// generation's hostname is not in effect. The kubelet configuration is what
-	// marks a node as enrolled, and it persists outside the generation.
-	const kubeletConfigPath = "/etc/kubernetes/kubelet.conf"
-	boot.guestShell("case-b-enroll", "install -m 0600 /dev/null "+kubeletConfigPath)
+	// A plan replaces nothing, so a failed activation does not refuse it, but it
+	// still verifies the confext that an upgrade would carry over.
 	clusterConfig := filepath.Join(filepath.Dir(katlctl.config), "cluster.yaml")
+	spec, _ := generationRecordsFromGuest(t, ctx, boot.guest, boot.generation)
+	upgrade := []string{"node", "upgrade", node.Name, "--config", clusterConfig, "--artifact", pinnedUpgradeImage(t, RequireWorld(t), spec.RuntimeVersion).Path}
+	generations := boot.generationState()
+	_, err = runKatlctlOutcome(t, ctx, result, katlctl, "case-b-damaged-upgrade-plan", append(slices.Clone(upgrade), "--plan")...)
+	if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") || strings.Contains(err.Error(), "Generation activation failed") {
+		t.Fatalf("case B upgrade plan with a damaged confext error = %v, want only its digest check to fail", err)
+	}
+	if got := boot.generationState(); got != generations {
+		t.Fatalf("case B failed upgrade plan changed generation state from\n%s\nto\n%s", generations, got)
+	}
+
+	// Activation stays failed until the next boot even with the confext intact.
+	writeGuestFile(t, ctx, boot.guest, tamperedPath, []byte(original), 0o644)
+	generations = boot.generationState()
+	runKatlctl(t, ctx, result, katlctl, "case-b-upgrade-plan", append(slices.Clone(upgrade), "--plan")...)
+	_, err = runKatlctlOutcome(t, ctx, result, katlctl, "case-b-upgrade", upgrade...)
+	if err == nil || !containsAll(err.Error(), "Generation activation failed", "--mode next-boot") {
+		t.Fatalf("case B upgrade error = %v, want a refusal that names the failed activation and next-boot mode", err)
+	}
+	if got := boot.generationState(); got != generations {
+		t.Fatalf("case B upgrade plan and refused upgrade changed generation state from\n%s\nto\n%s", generations, got)
+	}
+	writeGuestFile(t, ctx, boot.guest, tamperedPath, []byte(original+"# tampered\n"), 0o644)
+
+	// An enrolled node must not look renamed while its generation's hostname is
+	// not in effect. The kubelet configuration is what marks a node as enrolled,
+	// and it persists outside the generation, so it and the node's membership
+	// stay readable while activation has failed.
+	const kubeletConfigPath = "/etc/kubernetes/kubelet.conf"
+	if got := boot.guestShell("case-b-kubernetes-mount", "findmnt --noheadings --output SOURCE /etc/kubernetes"); !strings.Contains(got, "/lib/katl/kubernetes/etc-kubernetes") {
+		t.Fatalf("case B /etc/kubernetes source = %q, want the persistent Kubernetes state", got)
+	}
+	boot.guestShell("case-b-enroll", "install -m 0600 /dev/null "+kubeletConfigPath)
 	_, err = runKatlctlOutcome(t, ctx, result, katlctl, "case-b-cluster-apply", "cluster", "apply", "--config", clusterConfig, "--node", node.Name, "--plan")
 	if err == nil || !containsAll(err.Error(), "node name cannot be confirmed", activationUnit, "katlctl node generations list") {
 		t.Fatalf("case B cluster apply error = %v, want a refusal that names the failed activation and a way out", err)
 	}
-	for _, unwanted := range []string{"rename", "role change", "node wipe"} {
+	for _, unwanted := range []string{"rename", "role change"} {
 		if strings.Contains(err.Error(), unwanted) {
 			t.Fatalf("case B cluster apply error mentions %q: %v", unwanted, err)
 		}
+	}
+	// The only control plane cannot be replaced by wiping it.
+	_, err = runKatlctlOutcome(t, ctx, result, katlctl, "case-b-wipe-plan", "node", "wipe", node.Name, "--config", clusterConfig, "--plan")
+	if err == nil || !strings.Contains(err.Error(), "is the last control plane") {
+		t.Fatalf("case B wipe plan error = %v, want a refusal to wipe the last control plane", err)
 	}
 	// A live apply would activate over the failed generation and make its
 	// candidate the default without a boot having verified it.
@@ -200,8 +235,9 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 		t.Fatalf("case B refused live apply changed the boot selection from %+v to %+v", selectionBefore, got)
 	}
 
-	// The only generation is the failed one, so recovery stages a change for
-	// the next boot. A joined node stages it with node apply.
+	// The only generation is the failed one, so the agent has to accept a
+	// next-boot change. katlctl lists no command that stages it on a joined node,
+	// so the test submits it with the hidden node apply.
 	failed := boot.generation
 	runKatlctl(t, ctx, result, katlctl, "case-b-stage", "node", "apply", node.Name, "--mode", "next-boot", "--config", renderChange("next-boot"), "--endpoint", endpoint.String())
 	recovered := boot.stagedGeneration("case B node apply", failed)
@@ -300,6 +336,13 @@ func (b *activationFailureBoot) rebootBy(request func()) {
 	}
 	b.client, b.bootID = client, bootID
 	b.guest = NewGuestControl(b.node.Result, client)
+}
+
+// generationState is what a host upgrade writes first: the boot selection, the
+// generation records and the loader entries.
+func (b *activationFailureBoot) generationState() string {
+	b.t.Helper()
+	return b.guestShell("generation-state", "find /var/lib/katl/boot/selection.json /var/lib/katl/generations /efi/loader/entries -type f -exec sha256sum {} + | sort -k2")
 }
 
 // stagedGeneration returns the generation that a change staged to replace
