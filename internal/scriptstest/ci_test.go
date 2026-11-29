@@ -1084,6 +1084,47 @@ func TestCIProductionJobs(t *testing.T) {
 	}
 }
 
+func TestCIProductionBundleHandoff(t *testing.T) {
+	ci, _ := readWorkflow(t, "ci.yml")
+	build, _ := readWorkflow(t, productionBuild)
+	const metadata = "katl-release-metadata-${{ inputs.flavour }}-${{ github.sha }}"
+	const pattern = "katl-release-metadata-*-${{ github.sha }}"
+
+	var paths []string
+	for _, step := range build.Jobs["assemble"].Steps {
+		if strings.HasPrefix(step.Uses, "actions/upload-artifact@") && step.With["name"] == metadata {
+			paths = strings.Fields(step.With["path"])
+		}
+	}
+	slices.Sort(paths)
+	want := []string{
+		"dist/RELEASE_NOTES.md",
+		"dist/SHA256SUMS",
+		"dist/katl-installer*.packages.tsv",
+		"dist/katl-runtime*.extensions.json",
+		"dist/katl-runtime*.packages.tsv",
+	}
+	if !slices.Equal(paths, want) {
+		t.Errorf("bundle metadata paths = %v, want %v", paths, want)
+	}
+
+	var downloads []string
+	for _, step := range ci.Jobs["bundle"].Steps {
+		if step.Uses == "./.github/actions/combine-flavours" {
+			t.Error("CI bundle uses the full release download")
+		}
+		if kind, subject, _, ok := hostedDownload(step); ok {
+			if kind != "artifacts" {
+				t.Errorf("CI bundle download kind = %q, want artifacts for both flavours", kind)
+			}
+			downloads = append(downloads, subject)
+		}
+	}
+	if !slices.Equal(downloads, []string{pattern}) {
+		t.Errorf("CI bundle downloads %v, want only %q", downloads, pattern)
+	}
+}
+
 func TestCIProductionIdentity(t *testing.T) {
 	workflow, _ := readWorkflow(t, "ci.yml")
 	var identity workflowStep

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/releasebundle"
 )
 
 const testCommit = "1234567890abcdef1234567890abcdef12345678"
@@ -354,7 +356,7 @@ func TestChecksums(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			names, err := verifyChecksums(dir)
+			names, err := releasebundle.VerifyChecksums(dir)
 			if mode == "valid" {
 				if err != nil || !reflect.DeepEqual(names, []string{"RELEASE_NOTES.md", "payload"}) {
 					t.Fatalf("verify = %v, %v", names, err)

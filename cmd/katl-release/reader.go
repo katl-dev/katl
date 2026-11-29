@@ -22,6 +22,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/releasebundle"
 	"github.com/katl-dev/katl/internal/releaserecord"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
@@ -524,7 +525,7 @@ func (r *reader) releases(ctx context.Context, version releaseversion.Version, i
 			}
 			// Unreadable sums cannot match a record; the release then reads as
 			// contradicting it.
-			if sums, err := decodeChecksums(body); err == nil {
+			if sums, err := releasebundle.DecodeChecksums(body); err == nil {
 				read.Sums = sums
 			}
 			if err := r.attest(ctx, version, in, in.Tags[tag], asset.Digest, body); err != nil {

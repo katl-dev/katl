@@ -12,7 +12,7 @@ on:
         type: string
         required: true
       retention-days:
-        description: Retention in days for the assembled artifact and extension publication inputs
+        description: Retention in days for assembled artifacts, combine metadata and extension publication inputs
         type: number
         required: true
     outputs:
@@ -25,7 +25,6 @@ on:
 
 permissions:
   contents: read
-  actions: read # hosted-download reads this run's build handoffs.
 
 env:
   KATL_FLAVOUR: ${{ inputs.flavour }}
@@ -216,6 +215,9 @@ jobs:
     needs: runtime
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read # hosted-download reads this run's runtime inputs.
     strategy:
       fail-fast: false
       matrix:
@@ -264,6 +266,9 @@ jobs:
     needs: [runtime, extensions, installer]
     runs-on: ubuntu-24.04
     timeout-minutes: 85
+    permissions:
+      contents: read
+      actions: read # hosted-download reads this run's build handoffs.
     outputs:
       artifact: ${{ steps.names.outputs.artifact }}
       extension-bundles: ${{ steps.names.outputs.extension-bundles }}
@@ -403,6 +408,20 @@ jobs:
         run: |
           echo "artifact=katl-assembled-${KATL_FLAVOUR}-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
           echo "extension-bundles=$EXTENSION_BUNDLE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release combine metadata
+        timeout-minutes: 2
+        uses: actions/upload-artifact@v7
+        with:
+          name: katl-release-metadata-${{ inputs.flavour }}-${{ github.sha }}
+          path: |
+            dist/SHA256SUMS
+            dist/RELEASE_NOTES.md
+            dist/katl-runtime*.extensions.json
+            dist/katl-installer*.packages.tsv
+            dist/katl-runtime*.packages.tsv
+          if-no-files-found: error
+          retention-days: ${{ inputs.retention-days }}
 
       - name: Upload GitHub Actions artifact
         timeout-minutes: 6

@@ -92,6 +92,11 @@ func run(args []string, stdout, stderr io.Writer, environ []string) error {
 		return runCompileExtension("drbd9", args, stdout, stderr, cfg)
 	case "compile-nvidia":
 		return runCompileExtension("nvidia", args, stdout, stderr, cfg)
+	case "combine", "combine-metadata":
+		if len(args) < 3 {
+			return fmt.Errorf("%s requires WORKING_DIR OUTPUT_DIR FLAVOUR...", command)
+		}
+		return combineRelease(args[0], args[1], args[2:], command == "combine-metadata")
 	case "release-components":
 		if len(args) < 2 {
 			return fmt.Errorf("release-components requires OUTPUT_DIR FLAVOUR...")
@@ -213,6 +218,8 @@ const usage = `Usage: katl-mkosi-artifacts [write [INDEX]]
        katl-mkosi-artifacts publish-release-extensions MANIFEST OCI_LAYOUT
        katl-mkosi-artifacts compile-drbd --sources DIR --destination DIR --output DIR --work DIR
        katl-mkosi-artifacts compile-nvidia --sources DIR --destination DIR --output DIR --work DIR
+       katl-mkosi-artifacts combine WORKING_DIR OUTPUT_DIR FLAVOUR=DIR...
+       katl-mkosi-artifacts combine-metadata WORKING_DIR OUTPUT_DIR FLAVOUR=DIR...
        katl-mkosi-artifacts release-components OUTPUT_DIR FLAVOUR...
        katl-mkosi-artifacts publish-flavour OUTPUT_DIR
        katl-mkosi-artifacts verify-installer-pair INSTALLER_METADATA IMAGE_METADATA
