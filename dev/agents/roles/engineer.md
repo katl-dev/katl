@@ -104,8 +104,10 @@ work cannot proceed within these limits, stop and
 [escalate](../README.md#escalation).
 
 **Context.** The Engineer's context ends at merge. When it passes about
-100k, write a checkpoint (issue and PR links, head, open findings, running
-jobs and the next action) and hand the PR to a fresh Engineer.
+180k tokens, write a checkpoint (issue and PR links, head, open findings,
+running jobs and the next action) and hand the PR to a fresh Engineer. This
+lets an Engineer finish bounded fix work and still hand off before its first
+compaction: the `katl-engineer` definition sets `autoCompactWindow` to 250000.
 
 **Report.** Hand back to the lead in under 15 lines, outcome first:
 `merged SHA`, `escalation EVENT` or `blocked REASON`. Then give the PR link,
