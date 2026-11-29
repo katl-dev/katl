@@ -265,7 +265,7 @@ refuses the move for a control plane, and for a worker whose
 `nodes[].kubernetes.address` fixes kubelet's node IP. For a control plane, including
 the only one, see [Replace a control plane at a new address](#replace-a-control-plane-at-a-new-address);
 the single-node commands below do not apply to it. For a pinned worker, [wipe the node](#wipe-one-node),
-reinstall it with the new addresses, and join it. When `cluster.yaml` already names the new address, pass the address the node answers at now to the wipe with `--endpoint`:
+reinstall it with the new addresses, and join it; when `kubernetes.address` is the address the worker leaves, set it to the new address after the wipe and before `install apply`, or the Node has no InternalIP. When `cluster.yaml` already names the new address, pass the address the node answers at now to the wipe with `--endpoint`:
 
 ```sh
 katlctl node wipe worker-1 --config ./cluster.yaml --endpoint 192.0.2.31 \
