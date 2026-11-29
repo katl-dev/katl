@@ -1,4 +1,5 @@
-// Package retry owns backoff and deadline handling for retry and convergence waits.
+// Package retry owns backoff and deadline handling for retry and convergence
+// waits, and the progress bound of a transfer attempt.
 package retry
 
 import (
