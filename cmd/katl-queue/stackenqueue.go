@@ -17,6 +17,8 @@ import (
 // it covers.
 type stackPrefix struct {
 	stack int
+	// snap is the reading the prefix was admitted from.
+	snap queueSnapshot
 	// prs lists its open pull requests bottom first, ending at the one asked
 	// for.
 	prs []prResponse
@@ -31,7 +33,8 @@ type stackPrefix struct {
 // had joined. GitHub does not hold a stack until its checks pass, so
 // enqueueStack waits for the required ones first. A non-empty head is the one
 // the pull request must still have, and marks a caller that does not wait.
-func enqueueStack(ctx context.Context, g *gh, number int, head string, allowPending bool, out io.Writer) error {
+// record sees what is about to join; its failure keeps it all out.
+func enqueueStack(ctx context.Context, g *gh, number int, head string, allowPending bool, record func(context.Context, stackPrefix) error, out io.Writer) error {
 	// Waiting must not change what was asked for: the heads of the first
 	// admission are the only ones that may join.
 	var admitted map[int]string
@@ -64,6 +67,9 @@ func enqueueStack(ctx context.Context, g *gh, number int, head string, allowPend
 			return prefix.refuse(out, checks.failed)
 		}
 		if checks.pending == "" {
+			if err := record(ctx, prefix); err != nil {
+				return err
+			}
 			return g.queueStack(ctx, prefix, out)
 		}
 		fmt.Fprintf(out, "stack #%d: waiting for %s\n", prefix.stack, checks.pending)
@@ -90,7 +96,7 @@ func (g *gh) admitStack(ctx context.Context, number int, head string, allowPendi
 	if !ok {
 		return stackPrefix{}, fmt.Errorf("#%d left its stack; try again", number)
 	}
-	prefix := stackPrefix{stack: native.Number}
+	prefix := stackPrefix{stack: native.Number, snap: snap}
 	if native.Base.Ref != snap.Branch {
 		return prefix, prefix.refuse(out, fmt.Sprintf("it merges into %s, not %s", native.Base.Ref, snap.Branch))
 	}

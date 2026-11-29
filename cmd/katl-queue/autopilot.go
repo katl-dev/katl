@@ -344,11 +344,10 @@ func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error
 
 // ghEffects applies actions to GitHub through the CLI and pushes over HTTPS.
 type ghEffects struct {
-	g          *gh
-	base       string
-	baseBranch string
-	local      string
-	out        io.Writer
+	g     *gh
+	base  string
+	local string
+	out   io.Writer
 }
 
 func (e ghEffects) repoArgs() []string { return []string{"--repo", e.g.repo()} }
@@ -403,17 +402,16 @@ func (e ghEffects) Why(ctx context.Context, number int) (string, error) {
 }
 
 func (e ghEffects) Rebase(ctx context.Context, _ int, branch, head string) (rebaseResult, error) {
-	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ(), baseBranch: e.baseBranch}.rebase(ctx, branch, head, e.base, "")
+	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ()}.rebase(ctx, branch, head, e.base, "")
 }
 
 // rebaser rebases a pull request branch in a throwaway repository, so the
 // operator's checkout, branches and index are never touched.
 type rebaser struct {
-	local      string // repository whose objects are borrowed to avoid refetching
-	remote     string
-	auth       []string
-	env        []string // the environment to derive git's from
-	baseBranch string
+	local  string // repository whose objects are borrowed to avoid refetching
+	remote string
+	auth   []string
+	env    []string // the environment to derive git's from
 }
 
 // gitEnvKeep names the variables git and the GitHub CLI credential helper
@@ -494,12 +492,8 @@ func (r rebaser) rebase(ctx context.Context, branch, head, base, upstream string
 	}
 	rebase := []string{"rebase", base}
 	if upstream != "" {
-		// Bind origin/main to the exact main tip used by the decision.
-		onto := "refs/remotes/origin/" + r.baseBranch
-		if _, err := git("update-ref", onto, base); err != nil {
-			return rebaseResult{}, err
-		}
-		rebase = []string{"rebase", "--onto", "origin/" + r.baseBranch, upstream}
+		// Replay only what follows upstream.
+		rebase = []string{"rebase", "--onto", base, upstream}
 	}
 	if _, err := git(rebase...); err != nil {
 		unmerged, _ := git("diff", "--name-only", "--diff-filter=U")
@@ -553,7 +547,7 @@ func perform(ctx context.Context, g *gh, w world, actions []action, dryRun bool,
 		fmt.Fprintln(out, "dry run: pass --apply to do this")
 		return nil
 	}
-	return apply(ctx, ghEffects{g: g, base: w.Base, baseBranch: w.Branch, local: ".", out: out}, actions, out)
+	return apply(ctx, ghEffects{g: g, base: w.Base, local: ".", out: out}, actions, out)
 }
 
 // autopilotPass reads the world, decides, and applies the decision unless

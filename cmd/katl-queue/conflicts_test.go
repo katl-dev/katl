@@ -238,7 +238,7 @@ func TestFollowExplainsUnmergeable(t *testing.T) {
 	}
 
 	var out bytes.Buffer
-	if err := follow(ctx, []int{920}, poll, explain, 0, &out, &bytes.Buffer{}); !errors.Is(err, context.Canceled) {
+	if err := follow(ctx, []int{920}, poll, explain, nil, 0, &out, &bytes.Buffer{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("follow() error = %v, want context.Canceled", err)
 	}
 

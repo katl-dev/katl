@@ -120,9 +120,9 @@ func (pr openPR) removalKind() removalKind {
 		return removalOther
 	case pr.Removal.forFailedChecks():
 		return removalEjected
-	case pr.Removal.Reason == "manual" && pr.DequeueMarked:
+	case pr.Removal.Reason == removalManual && pr.DequeueMarked:
 		return removalSelf
-	case pr.Removal.Reason == "manual":
+	case pr.Removal.Reason == removalManual:
 		return removalDequeued
 	}
 	return removalOther

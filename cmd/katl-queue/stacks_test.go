@@ -165,6 +165,7 @@ func TestStackEjection(t *testing.T) {
   *'defaultBranchRef'*) cat '%s' ;;
   *'stacks?pull_request='*) cat '%s' ;;
   *'pullRequest(number: 1)'*) cat '%s' ;;
+  *'issues/'*'/comments'*) echo '[[]]' ;;
   *'--method POST'*) cat >/dev/null ;;
   *'mutation($id: ID!)'*) echo '{}' ;;`,
 			snapshotFile(t, snap), native, stackResponse(t, map[string]any{"pr1": parent})))
@@ -218,7 +219,7 @@ func TestRebaseDropsMergedParent(t *testing.T) {
 	remote := t.TempDir()
 	f.repo.git("init", "--quiet", "--bare", remote)
 	f.repo.git("push", "--quiet", remote, main+":refs/heads/main", child+":refs/heads/child")
-	r := rebaser{local: f.repo.dir, remote: remote, baseBranch: "main", env: os.Environ()}
+	r := rebaser{local: f.repo.dir, remote: remote, env: os.Environ()}
 
 	res, err := r.rebase(t.Context(), "child", child, main, parent)
 	if err != nil || len(res.Conflicts) != 0 {
