@@ -34,6 +34,12 @@ service KatlcAgent {
   // ConfirmManagementTransition commits the trial. It is accepted only over
   // TLS with a client certificate from the trial's authority.
   rpc ConfirmManagementTransition(ConfirmManagementTransitionRequest) returns (ManagementTransition);
+  // GetExtensionAdmissions returns the extension admissions in a generation's
+  // extension records, or the current generation's when generation_id is
+  // empty, so that a workstation can verify them again. A generation without
+  // admissions answers an empty list; NotFound means the generation does not
+  // exist, and DataLoss that its extension records are damaged.
+  rpc GetExtensionAdmissions(GetExtensionAdmissionsRequest) returns (ExtensionAdmissions);
 }
 
 message GetNodeStatusRequest {}
@@ -720,6 +726,17 @@ message ListGenerationsResponse {
 message GetGenerationRequest {
   string generation_id = 1;
   bool include_config_apply = 2;
+}
+
+message GetExtensionAdmissionsRequest {
+  string generation_id = 1;
+}
+
+message ExtensionAdmissions {
+  string generation_id = 1;
+  // records is the JSON of extensionprovenance.Records, with each admission's
+  // evidence bytes as the generation stores them.
+  bytes records = 2;
 }
 
 message Generation {

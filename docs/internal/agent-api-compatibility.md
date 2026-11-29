@@ -86,6 +86,33 @@ naming the node to upgrade first. An upgrade checks the kinds the source
 node advertises, so an upgrade from an older release that also sets a
 non-default policy is done as an upgrade followed by an apply.
 
+`GetExtensionAdmissions` is an RPC method rather than an operation kind: it
+reads a generation's extension records through the generation package and
+changes nothing. An empty `generation_id` selects the current generation. The
+response names the generation it read and carries its admissions, with their
+evidence bytes unchanged, so a workstation recomputes the policy digest and
+classifies the retained evidence again with its own trust root; the node never
+checks evidence. A generation whose writer predates extension records, or whose
+records hold no admissions, answers an empty list.
+
+| Condition | Status |
+| --- | --- |
+| The generation exists and its records are readable, or its writer predates them | `OK`, with its admissions, which may be none |
+| `generation_id` is empty and the current generation cannot be resolved | `FailedPrecondition` |
+| `generation_id` is not a valid generation ID | `InvalidArgument` |
+| The generation does not exist | `NotFound` |
+| The extension records are damaged: missing, in a lower format than their writer produces, bound to another generation or spec, or invalid | `DataLoss`, with the damage |
+| A newer release wrote the records | `FailedPrecondition` |
+| The records cannot be read for any other reason | `Internal` |
+| The agent predates the method | `Unimplemented` |
+
+`katlctl system-extension status` reports admissions without depending on them.
+For `Unimplemented` it names the node to upgrade, and for `DataLoss` or
+`FailedPrecondition` it says why that node's stored admission records cannot be
+re-verified. An answer it cannot decode is reported the same way. In each of
+these cases it still exits successfully, while any other status, including
+`NotFound`, `InvalidArgument` and `Internal`, fails the command.
+
 ## Management trust transition
 
 `BeginManagementTransition` and `ConfirmManagementTransition` are RPC methods
