@@ -1,6 +1,8 @@
 package systemextensionbundle
 
 import (
+	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -263,6 +265,7 @@ func (i *inspector) metadata(image *extensionimage.Image, entry extensionimage.E
 // ADR-020, Bundle contract, allows a stronger declaration than the image
 // needs. Match the derived facts with the same operand evaluator used on targets.
 func (i *inspector) requirements(bundle Bundle, result *extensionfacts.Record) {
+	understated := false
 	add := func(kind, name, comparison, operand, where string, values []string) {
 		result.Requires = append(result.Requires, extensionfacts.Requirement{Kind: kind, Name: name, Comparison: comparison, Operand: json.RawMessage(operand)})
 		for _, declared := range bundle.Requires {
@@ -270,6 +273,7 @@ func (i *inspector) requirements(bundle Bundle, result *extensionfacts.Record) {
 				return
 			}
 		}
+		understated = true
 		i.reject("manifest understates requirements", where, "requires %s %s %s %s. Declare the image requirement", kind, name, comparison, operand)
 	}
 	add("abi", "", "equals", strconv.Quote(extensionABI), "manifest.requires", []string{extensionABI})
@@ -288,8 +292,17 @@ func (i *inspector) requirements(bundle Bundle, result *extensionfacts.Record) {
 			}
 		}
 		if !covered {
+			understated = true
 			i.reject("manifest understates requirements", i.configPath, "requires containerd.config exact %s. Declare only the drop-in's configuration version", version)
 		}
+	}
+	// ADR-020, Persisted inputs, records the verified declaration, which can hold
+	// requirements that no image implies. Sorting makes its order canonical.
+	if !understated {
+		result.Requires = slices.Clone(bundle.Requires)
+		slices.SortFunc(result.Requires, func(a, b extensionfacts.Requirement) int {
+			return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.Name, b.Name), bytes.Compare(a.Operand, b.Operand))
+		})
 	}
 	for claim := range i.claims {
 		result.Claims = append(result.Claims, claim)

@@ -105,7 +105,7 @@ func declaredBundle(t *testing.T) (Bundle, map[string]io.ReaderAt, targetfacts.F
 	})
 	bundle, readers := inspectionBundle(sysext, confext, "cni.plugin", "containerd.runtime", "core", "systemd.units")
 	config := extensionfacts.Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3"]`)}
-	bundle.Requires = append(bundle.Requires, config)
+	bundle.Requires = slices.Insert(bundle.Requires, 1, config)
 	bundle.Claims = []extensionfacts.Claim{{Kind: "cache-directory", Name: "demo-cache"}, {Kind: "containerd.runtime", Name: "runsc"}, {Kind: "state-directory", Name: "demo"}}
 
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: criRuntimePlugin}, BaseGroups: []string{"netdev"}}
@@ -397,6 +397,30 @@ func TestInspectRecord(t *testing.T) {
 	}
 	if !slices.Equal(record.HookedFiles, wantHooked) {
 		t.Errorf("hooked files = %+v, want %+v", record.HookedFiles, wantHooked)
+	}
+}
+
+// No image implies a systemd floor or a shim version, so only the declaration
+// carries them to the decisions that reuse the record.
+func TestInspectRecordDeclaredRequirements(t *testing.T) {
+	bundle, readers, facts := declaredBundle(t)
+	systemd := extensionfacts.Requirement{Kind: "interface", Name: "systemd", Comparison: "floor", Operand: json.RawMessage(`"262"`)}
+	shim := extensionfacts.Requirement{Kind: "interface", Name: "containerd.shim", Comparison: "any-of", Operand: json.RawMessage(`["3"]`)}
+	canonical := slices.Insert(slices.Clone(bundle.Requires), 2, shim, systemd)
+	bundle.Requires = slices.Clone(canonical)
+	slices.Reverse(bundle.Requires)
+	declared := slices.Clone(bundle.Requires)
+
+	record, err := Inspect(bundle, readers, facts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(record.Requires, canonical) {
+		t.Errorf("requirements = %+v, want %+v", record.Requires, canonical)
+	}
+	if !reflect.DeepEqual(bundle.Requires, declared) {
+		t.Errorf("inspection changed the bundle's requirements: %+v", bundle.Requires)
 	}
 }
 
