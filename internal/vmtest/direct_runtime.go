@@ -15,9 +15,13 @@ type DirectRuntimeConfig struct {
 	Kernel             string
 	Initrd             string
 	RequireVMTestAgent bool
-	Expect             string
-	KernelCommandLine  []string
-	VM                 VMConfig
+	// MountVar keeps var.mount, the tmpfs that systemd.volatile=state
+	// generates for /var, unmasked. local-fs.target requires it, so systemd
+	// drops that target from a boot that masks it.
+	MountVar          bool
+	Expect            string
+	KernelCommandLine []string
+	VM                VMConfig
 }
 
 type directRuntimeRecord struct {
@@ -31,9 +35,19 @@ type directRuntimeRecord struct {
 }
 
 func RunDirectRuntime(ctx context.Context, result Result, config DirectRuntimeConfig, runner VMRunner) Result {
-	config, err := prepareDirectRuntime(result, config)
+	vm, err := directRuntimeVM(result, config)
 	if err != nil {
 		return finishVM(result, "direct-runtime", StatusFailed, err.Error(), result.Started, runnerTime())
+	}
+	return runner.Run(ctx, result, vm)
+}
+
+// directRuntimeVM records a direct runtime boot's inputs and returns the VM
+// that runs it.
+func directRuntimeVM(result Result, config DirectRuntimeConfig) (VMConfig, error) {
+	config, err := prepareDirectRuntime(result, config)
+	if err != nil {
+		return VMConfig{}, err
 	}
 	vm := config.VM
 	vm.Phase = "direct-runtime"
@@ -49,7 +63,7 @@ func RunDirectRuntime(ctx context.Context, result Result, config DirectRuntimeCo
 		vm.VSock.Enabled = true
 		vm.Agent.RequireHealth = true
 	}
-	return runner.Run(ctx, result, vm)
+	return vm, nil
 }
 
 func prepareDirectRuntime(result Result, config DirectRuntimeConfig) (DirectRuntimeConfig, error) {
@@ -157,11 +171,13 @@ func directRuntimeCommandLine(config DirectRuntimeConfig) []string {
 		"rootfstype=squashfs",
 		"ro",
 		"systemd.volatile=state",
-		"systemd.mask=var.mount",
 		"systemd.mask=etc-kubernetes.mount",
 		"systemd.mask=katl-kubeadm-ready.target",
 		"systemd.mask=katlc-agent.service",
 		"systemd.mask=katl-generation-activate.service",
+	}
+	if !config.MountVar {
+		options = append(options, "systemd.mask=var.mount")
 	}
 	options = append(options, runtimeConsoleOptions...)
 	if config.RequireVMTestAgent {

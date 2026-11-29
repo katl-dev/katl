@@ -284,46 +284,6 @@ func TestFirstInstallTargetDiskLocalHandoffSmoke(t *testing.T) {
 	_ = targetDiskPath(t, result)
 }
 
-func TestDirectRuntimeVMTestAgentSmoke(t *testing.T) {
-	if worldRun, ok := directRuntimeWorldRunFor(t, "direct-runtime-vmtest-agent"); ok {
-		scenario := Scenario{Name: "direct-runtime-vmtest-agent"}
-		result, err := worldRun.Runner.Plan(scenario)
-		if err != nil {
-			t.Fatalf("Plan() error = %v", err)
-		}
-		result = requirePlannedVMHost(t, worldRun.Runner, scenario, result, HostRequirements{
-			Libvirt: true,
-			KVM:     worldRun.Runner.options().KVM,
-		})
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		defer cancel()
-		config := worldRun.Config
-		config.RequireVMTestAgent = true
-		config.VM = VMConfig{
-			Network: config.VM.Network,
-			KVM:     worldRun.Runner.options().KVM,
-			Timeout: 3 * time.Minute,
-			VSock: VSockConfig{
-				Enabled: true,
-			},
-			Agent: AgentControlConfig{
-				RequireHealth: true,
-			},
-		}
-		result = RunDirectRuntime(ctx, result, config, VMRunner{})
-		if err := worldRun.Runner.Write(scenario, result); err != nil {
-			t.Fatalf("Write() error = %v", err)
-		}
-		requireInstalledRuntimeAgentHealth(t, result)
-		return
-	}
-	options := DefaultOptions()
-	if !options.Enabled {
-		t.Skip("set -katl.vmtest.run or KATL_VMTEST_RUN=1 to run direct runtime vmtest agent smoke")
-	}
-	_ = RequireWorld(t)
-}
-
 func TestInstalledRuntimeKubeadmAPISmoke(t *testing.T) {
 	t.Skip("first-install installed-runtime fixtures stop at kubeadm-ready handoff; kubeadm API smoke needs a config-applied fixture")
 	if worldRun, ok := installedRuntimeWorldRunFor(t, "installed-runtime-kubeadm-api-smoke", NodeSpec{Name: "cp-1", Role: ControlPlane}); ok {

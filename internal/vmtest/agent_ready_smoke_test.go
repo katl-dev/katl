@@ -1,0 +1,173 @@
+package vmtest
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDirectRuntimeVMTestAgentSmoke(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cmdline []string
+		// outcome is the boot outcome that must end the agent wait. A boot
+		// with none reaches its agent.
+		outcome string
+	}{
+		{name: "healthy"},
+		{
+			name:    "agent-masked",
+			cmdline: []string{"systemd.mask=katl-vmtest-agent.service"},
+			outcome: "multi-user.target",
+		},
+		{
+			// A mount of an unknown filesystem type fails local-fs.target.
+			name:    "local-fs-failed",
+			cmdline: []string{"systemd.mount-extra=tmpfs:/run/katl-vmtest-absent:katlnosuchfs"},
+			outcome: "emergency.target",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "direct-runtime-vmtest-agent-" + tc.name
+			worldRun, ok := directRuntimeWorldRunFor(t, name)
+			if !ok {
+				if !DefaultOptions().Enabled {
+					t.Skip("set -katl.vmtest.run or KATL_VMTEST_RUN=1 to run direct runtime vmtest agent smoke")
+				}
+				_ = RequireWorld(t)
+				return
+			}
+			scenario := Scenario{Name: name}
+			result, err := worldRun.Runner.Plan(scenario)
+			if err != nil {
+				t.Fatalf("Plan() error = %v", err)
+			}
+			result = requirePlannedVMHost(t, worldRun.Runner, scenario, result, HostRequirements{
+				Libvirt: true,
+				KVM:     worldRun.Runner.options().KVM,
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+			defer cancel()
+			config := worldRun.Config
+			config.RequireVMTestAgent = true
+			// The boot order and the local-fs.target failure need that
+			// target in the boot.
+			config.MountVar = true
+			config.KernelCommandLine = tc.cmdline
+			config.VM = VMConfig{
+				Network: config.VM.Network,
+				KVM:     worldRun.Runner.options().KVM,
+				Timeout: 3 * time.Minute,
+				VSock:   VSockConfig{Enabled: true},
+				Agent:   AgentControlConfig{RequireHealth: true},
+			}
+
+			if tc.outcome != "" {
+				// An expected failure must not leave its domain behind for
+				// debugging.
+				result.Debug = nil
+				result = RunDirectRuntime(ctx, result, config, VMRunner{})
+				if err := worldRun.Runner.Write(scenario, result); err != nil {
+					t.Fatalf("Write() error = %v", err)
+				}
+				want := "PID 1 reported " + tc.outcome + " before " + agentReadyTarget
+				if result.Status != StatusFailed || !strings.Contains(result.FailureSummary, want) {
+					t.Fatalf("Status = %q, failure = %q, want it to mention %q; run dir = %s", result.Status, result.FailureSummary, want, result.RunDir)
+				}
+				return
+			}
+
+			vm, err := directRuntimeVM(result, config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result = VMRunner{}.RunWithVM(ctx, result, vm, func(handle *VMHandle) error {
+				if err := handle.WaitForExpectedSerial(); err != nil {
+					return err
+				}
+				// An error, unlike t.Fatal, lets the runner stop the domain.
+				if err := checkBootOrder(ctx, handle); err != nil {
+					return err
+				}
+				return checkGuestBootVerdictWithinBound(ctx, handle)
+			})
+			if err := worldRun.Runner.Write(scenario, result); err != nil {
+				t.Fatalf("Write() error = %v", err)
+			}
+			requireInstalledRuntimeAgentHealth(t, result)
+		})
+	}
+}
+
+// checkBootOrder waits for the boot's READY=1 and checks the order in which
+// PID 1 reported the milestones before it.
+func checkBootOrder(ctx context.Context, handle *VMHandle) error {
+	want := []string{"local-fs.target", "basic.target", agentReadyTarget, "multi-user.target", "READY=1"}
+	var got []string
+	for cursor := 0; ; {
+		events, change := handle.notify.since(cursor)
+		cursor += len(events)
+		for _, event := range events {
+			if event.Ready {
+				got = append(got, "READY=1")
+				if !slices.Equal(got, want) {
+					return fmt.Errorf("PID 1 reported %q, want %q", got, want)
+				}
+				return nil
+			}
+			if slices.Contains(want, event.UnitActive) {
+				got = append(got, event.UnitActive)
+			}
+		}
+		select {
+		case <-change:
+		case <-ctx.Done():
+			return fmt.Errorf("PID 1 reported %q without READY=1: %w", got, context.Cause(ctx))
+		}
+	}
+}
+
+// checkGuestBootVerdictWithinBound checks that a guest stalled on a device or
+// unit reaches its own verdict before the host's bound ends the agent wait.
+func checkGuestBootVerdictWithinBound(ctx context.Context, handle *VMHandle) error {
+	client, err := DialAgent(ctx, handle.Plan.VSock.GuestCID, handle.Plan.VSock.Port, handle.Result.Artifacts.VSockTranscript)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	properties := []string{"DefaultDeviceTimeoutUSec", "DefaultTimeoutStartUSec", "DefaultTimeoutStopUSec"}
+	record, err := NewGuestControl(handle.Result, client).RunCommand(ctx, GuestCommandRequest{
+		Name: "manager-timeouts",
+		Argv: append([]string{"busctl", "get-property", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager"}, properties...),
+	})
+	if err != nil {
+		return err
+	}
+	output, err := os.ReadFile(record.Stdout)
+	if err != nil {
+		return err
+	}
+
+	// busctl prints one "t <microseconds>" line for each property.
+	fields := strings.Fields(string(output))
+	if len(fields) != 2*len(properties) {
+		return fmt.Errorf("manager timeouts = %q, want %d values", output, len(properties))
+	}
+	var total time.Duration
+	for i, property := range properties {
+		microseconds, err := strconv.ParseUint(fields[2*i+1], 10, 64)
+		if err != nil || fields[2*i] != "t" || microseconds >= uint64(agentBootBound/time.Microsecond) {
+			return fmt.Errorf("%s = %q %q, want less than %s", property, fields[2*i], fields[2*i+1], agentBootBound)
+		}
+		total += time.Duration(microseconds) * time.Microsecond
+	}
+	if total >= agentBootBound {
+		return fmt.Errorf("guest timeouts %q sum to %s, want less than %s", output, total, agentBootBound)
+	}
+	return nil
+}
