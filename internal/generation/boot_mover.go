@@ -1719,7 +1719,7 @@ func (m *BootMover) Remove(id string) error {
 			if item.Spec.GenerationID != id {
 				continue
 			}
-			if len(item.ProtectedBy) > 0 {
+			if !item.removable() {
 				return nil, fmt.Errorf("generation %s is protected: %s", id, strings.Join(item.ProtectedBy, ", "))
 			}
 			target = &item.Spec
@@ -1767,7 +1767,7 @@ func (m *BootMover) Prune(policy Retention, now time.Time) ([]string, error) {
 		for _, item := range items {
 			key := item.Spec.RuntimeVersion + "/" + item.Spec.Root.Flavour
 			counts[key]++
-			if len(item.ProtectedBy) > 0 {
+			if !item.removable() {
 				continue
 			}
 			if item.Status.UnavailableReason == "" && !item.replaced &&

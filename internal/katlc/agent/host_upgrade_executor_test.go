@@ -280,7 +280,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool) {
 	}})
 	host.mountRoot(t, root, 2)
 	writeTestFile(t, filepath.Join(root, "dev/vda2"), string(testBootRootImage()))
-	writeTestFile(t, filepath.Join(root, "efi", previous.Boot.LoaderEntryPath), "known-good loader entry")
+	writeTestLoaderEntry(t, root, previous)
 	// udev has not yet created the inactive partition's by-diskseq link: only
 	// the kernel node exists.
 	inactiveDevice := filepath.Join(root, "dev/vda3")

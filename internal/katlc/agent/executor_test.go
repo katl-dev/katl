@@ -1823,3 +1823,17 @@ func digestBytes(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
+
+// writeTestLoaderEntry stores the loader entry the spec's generation boots
+// through, rendered by the production renderer, on the ESP under root.
+func writeTestLoaderEntry(t *testing.T, root string, spec generation.GenerationSpec) {
+	t.Helper()
+	entry, err := generation.RenderEntry(generation.LoaderRequest{
+		Record:    generation.RecordFromSplit(spec, generation.GenerationStatus{}),
+		MachineID: testMachineID,
+	})
+	if err != nil {
+		t.Fatalf("RenderEntry(%s) error = %v", spec.GenerationID, err)
+	}
+	writeTestFile(t, filepath.Join(root, "efi", spec.Boot.LoaderEntryPath), entry.Content)
+}

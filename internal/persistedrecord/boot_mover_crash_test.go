@@ -83,11 +83,21 @@ func writeMoverGeneration(t *testing.T, root, id, previous, commitState, bootSta
 	if err := generation.WriteGeneration(root, spec, status); err != nil {
 		t.Fatalf("WriteGeneration(%s) error = %v", id, err)
 	}
-	for _, path := range []string{"efi/EFI/Linux/katl-" + id + ".efi", "efi/loader/entries/katl-" + id + ".conf"} {
+	entry, err := generation.RenderEntry(generation.LoaderRequest{
+		Record:    generation.RecordFromSplit(spec, status),
+		MachineID: "0123456789abcdef0123456789abcdef",
+	})
+	if err != nil {
+		t.Fatalf("RenderEntry(%s) error = %v", id, err)
+	}
+	for path, content := range map[string]string{
+		"efi/EFI/Linux/katl-" + id + ".efi":             id,
+		filepath.Join("efi", spec.Boot.LoaderEntryPath): entry.Content,
+	} {
 		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(path)), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, path), []byte(id), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

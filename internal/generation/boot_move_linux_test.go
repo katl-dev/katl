@@ -176,7 +176,7 @@ func TestBootMoveActivatesWithInvalidatedPredecessor(t *testing.T) {
 		record.Boot.LoaderEntryPath = "loader/entries/katl-" + record.GenerationID + ".conf"
 		writeActivationGeneration(t, root, record)
 		mustWrite(t, rootedPathUnchecked(root, record.Boot.UKIPath), "UKI", 0o644)
-		mustWrite(t, rootedPathUnchecked(root, "/efi/"+record.Boot.LoaderEntryPath), "loader entry", 0o644)
+		mustWrite(t, rootedPathUnchecked(root, "/efi/"+record.Boot.LoaderEntryPath), string(loaderEntryFixture(t, SpecFromRecord(record))), 0o644)
 	}
 	spec, status, err := ReadGeneration(root, previous.GenerationID)
 	if err != nil {

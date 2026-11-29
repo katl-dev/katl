@@ -262,7 +262,7 @@ func writeReleaseGeneration(t *testing.T, root, id, version string) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{spec.Boot.UKIPath, filepath.Join("/efi", spec.Boot.LoaderEntryPath)} {
-		writeBootFixture(t, rootedPathUnchecked(root, path), []byte(id))
+		writeBootFixture(t, rootedPathUnchecked(root, path), bootFixtureContent(t, spec, path, id))
 	}
 	for _, ref := range spec.Sysexts {
 		writeBootFixture(t, rootedPathUnchecked(root, ref.Path), []byte("sysext"))
