@@ -117,8 +117,6 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 			}
 			wantPolicy := targetfacts.Policy{
 				ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
-				ReservedExtensionIDPrefixes: []string{"katl", "zzzz"},
-				ReservedExtensionIDSuffixes: []string{"-conf"},
 				ReservedHandlerNames:        []string{"crun"},
 				ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
 				LegacyAcceptanceRule:        "none",

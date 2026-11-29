@@ -36,8 +36,6 @@ type Facts struct {
 
 type Policy struct {
 	ReservedExtensionIDs        []string `json:"reservedExtensionIDs"`
-	ReservedExtensionIDPrefixes []string `json:"reservedExtensionIDPrefixes"`
-	ReservedExtensionIDSuffixes []string `json:"reservedExtensionIDSuffixes"`
 	ReservedHandlerNames        []string `json:"reservedHandlerNames"`
 	ReservedStateDirectoryNames []string `json:"reservedStateDirectoryNames"`
 	LegacyAcceptanceRule        string   `json:"legacyAcceptanceRule"`
@@ -46,9 +44,7 @@ type Policy struct {
 func releasePolicy() Policy {
 	return Policy{
 		// ADR-020 reserves the first component of provided and deferred integration paths.
-		ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
-		ReservedExtensionIDPrefixes: []string{"katl", "zzzz"},
-		ReservedExtensionIDSuffixes: []string{"-conf"},
+		ReservedExtensionIDs: []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
 		// The runtime's base containerd config and katl-state tmpfiles own these names.
 		ReservedHandlerNames:        []string{"crun"},
 		ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
@@ -190,8 +186,6 @@ func Compare(shipped, root Facts) error {
 		return fmt.Errorf("target facts: base path inventory disagrees with root")
 	}
 	if !slices.Equal(shipped.Policy.ReservedExtensionIDs, root.Policy.ReservedExtensionIDs) ||
-		!slices.Equal(shipped.Policy.ReservedExtensionIDPrefixes, root.Policy.ReservedExtensionIDPrefixes) ||
-		!slices.Equal(shipped.Policy.ReservedExtensionIDSuffixes, root.Policy.ReservedExtensionIDSuffixes) ||
 		!slices.Equal(shipped.Policy.ReservedHandlerNames, root.Policy.ReservedHandlerNames) ||
 		!slices.Equal(shipped.Policy.ReservedStateDirectoryNames, root.Policy.ReservedStateDirectoryNames) ||
 		shipped.Policy.LegacyAcceptanceRule != root.Policy.LegacyAcceptanceRule {
