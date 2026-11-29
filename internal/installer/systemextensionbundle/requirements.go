@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 type Facts struct {
@@ -179,6 +181,24 @@ func validateClaim(claim extensionfacts.Claim) error {
 	return nil
 }
 
+// RequirementFacts is what requirements are evaluated against on a target with
+// these measured facts. An interface the target does not measure advertises no
+// value. Measured facts name no ABI version or path class.
+func RequirementFacts(facts targetfacts.Facts) Facts {
+	interfaces := make(map[string][]string)
+	advertise := func(name string, versions ...int) {
+		for _, version := range versions {
+			if version > 0 {
+				interfaces[name] = append(interfaces[name], strconv.Itoa(version))
+			}
+		}
+	}
+	advertise("systemd", facts.Interfaces.Systemd)
+	advertise("containerd.config", facts.Interfaces.ContainerdConfig)
+	advertise("containerd.shim", facts.Interfaces.ContainerdShim...)
+	return Facts{Interfaces: interfaces}
+}
+
 // Evaluate checks decoded requirements against the facts the target supplies.
 func Evaluate(requires []extensionfacts.Requirement, facts Facts) error {
 	var failures []error
@@ -195,8 +215,13 @@ func Evaluate(requires []extensionfacts.Requirement, facts Facts) error {
 		if !satisfiedBy(requirement, values) {
 			message := fmt.Sprintf("requirement %s %s %s is unsatisfied (target advertises %q)",
 				requirementLabel(requirement), requirement.Comparison, requirement.Operand, values)
-			if requirement.Kind == "abi" {
+			switch requirement.Kind {
+			case "abi":
 				message += ". Select a bundle supported by this release or use a target that advertises the required ABI"
+			case "path-class":
+				message += ". Use a target that provides this path class or rebuild without the content that needs it"
+			case "interface":
+				message += fmt.Sprintf(". Use a target whose %s interface satisfies this or change what the extension needs", requirement.Name)
 			}
 			failures = append(failures, errors.New(message))
 		}
