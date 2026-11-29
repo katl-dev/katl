@@ -88,6 +88,18 @@ func withXattr(tree []node) []node {
 	return append(append([]node{}, tree...), node{path: "usr/share/e0demo/tagged", mode: 0o644, content: "x\n", xattr: "user.katl.tag"})
 }
 
+// tailFiles are regular files whose sizes, each 29 bytes longer than the one
+// before, give a range of inline tail lengths and include files over a block,
+// so inode placement runs across block boundaries.
+func tailFiles() []node {
+	var tree []node
+	for i := range 150 {
+		size := 29*i + 1
+		tree = append(tree, file(fmt.Sprintf("t%03d", i), strings.Repeat(fmt.Sprintf("%03d:", i), size)[:size]))
+	}
+	return tree
+}
+
 func manyFiles(n int) []node {
 	tree := []node{dir("usr"), dir("usr/share"), file("header", "\x7fELF"+numbers(2000))}
 	for i := range n {
@@ -121,7 +133,11 @@ var fixtures = map[string]fixtureSpec{
 	"e0demo-conf": {tree: confextTree},
 	"noinline":    {tree: sysextTree, args: []string{"-Enoinline_data"}},
 	"extended":    {tree: sysextTree, args: []string{"-Eforce-inode-extended"}},
-	"xattr":       {tree: withXattr(sysextTree)},
+	// The inode layout is fixed by option, not by what mkfs.erofs derives
+	// from SOURCE_DATE_EPOCH or the build time.
+	"tails-compact":  {tree: tailFiles(), args: []string{"-Eforce-inode-compact"}},
+	"tails-extended": {tree: tailFiles(), args: []string{"-Eforce-inode-extended"}},
+	"xattr":          {tree: withXattr(sysextTree)},
 	"xattr-namespaces": {tree: []node{
 		{path: "trusted", mode: 0o644, content: "x", xattr: "trusted.overlay.opaque"},
 		{path: "security", mode: 0o644, content: "x", xattr: "security.capability"},

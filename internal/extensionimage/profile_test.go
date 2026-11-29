@@ -98,6 +98,45 @@ func TestSuperblockPlacement(t *testing.T) {
 	}
 }
 
+// Both inode layouts are accepted, with inline tails that mkfs.erofs places
+// after the inode. For extended inodes it also emits tails that begin in the
+// block after the one the inode starts in. A reader that required the tail in
+// the inode's own block would reject those images; one that assumed 32-byte
+// inodes would read the tail of every extended inode from the wrong offset.
+func TestInodeLayouts(t *testing.T) {
+	for _, tc := range []struct {
+		fixture  string
+		extended bool
+	}{
+		{"tails-compact", false},
+		{"tails-extended", true},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			image := fixture(t, tc.fixture)
+			l := locate(t, image)
+
+			var straddling int
+			for p, e := range l.entries {
+				if e.Type != TypeRegular {
+					continue
+				}
+				off := l.inodeOffset(t, p)
+				if got := binary.LittleEndian.Uint16(image[off:])&1 == 1; got != tc.extended {
+					t.Fatalf("%s: extended inode = %v, want %v", p, got, tc.extended)
+				}
+				if e.ino.layout == layoutFlatInline && e.Size%blockSize != 0 && e.ino.inlineOff/blockSize != off/blockSize {
+					straddling++
+				}
+			}
+			if tc.extended && straddling == 0 {
+				t.Fatal("no inline tail starts in the block after its inode")
+			}
+
+			checkTree(t, l.img, tailFiles())
+		})
+	}
+}
+
 func TestInodeExtents(t *testing.T) {
 	t.Run("inline tail crosses metadata block", func(t *testing.T) {
 		const path = "/usr/bin/e0demo"
