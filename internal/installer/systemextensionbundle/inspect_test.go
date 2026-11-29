@@ -30,7 +30,7 @@ import (
 
 // criRuntimePlugin is the plugin that the base containerd configuration
 // defines its runtime handlers under, and baseHandlers are the names of those
-// handlers, which are the reserved handler names.
+// handlers, which the target facts reserve beside the compiled-in ones.
 var criRuntimePlugin, baseHandlers = func() (string, []string) {
 	plugin, handlers, err := targetfacts.ContainerdBaseRuntimes(os.DirFS("../../../mkosi.profiles/runtime/mkosi.extra"))
 	if err != nil || plugin == "" || len(handlers) == 0 {
@@ -401,6 +401,7 @@ func TestInspectContainerdHandlerShape(t *testing.T) {
 		{"top-level runtimes", "version=3\n[runtimes.runsc]\nruntime_type='io.containerd.runsc.v1'\n", criRuntimePlugin, []string{"containerd.runtime", table}},
 		{"another plugin", "version=3\n[plugins.'io.containerd.grpc.v1.cri'.containerd.runtimes.runsc]\n", criRuntimePlugin, []string{table}},
 		{"base handler", runtimeDropIn("crun", ""), criRuntimePlugin, []string{"reserved claim", "containerd.runtime/crun"}},
+		{"compiled-in handler", runtimeDropIn("runc", ""), criRuntimePlugin, []string{"reserved claim", "containerd.runtime/runc is reserved by the target. Use an unused name"}},
 		{"target without a plugin", runtimeDropIn("runsc", ""), "", []string{"no CRI runtime plugin"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -410,7 +411,7 @@ func TestInspectContainerdHandlerShape(t *testing.T) {
 			})
 			bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), confext, "core")
 			facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: test.plugin}}
-			facts.Policy.ReservedHandlerNames = baseHandlers
+			facts.Policy.ReservedHandlerNames = append(facts.Policy.ReservedHandlerNames, baseHandlers...)
 
 			_, err := Inspect(bundle, readers, facts, nil)
 
