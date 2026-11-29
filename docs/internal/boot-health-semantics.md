@@ -83,9 +83,12 @@ journal. If the link stays offline, the description directs you to run
 `katlctl node reboot <node>` command requires a working management link.
 
 - The service writes the description to its journal and console.
-- Live boot health appends it to the boot-health diagnostic, so
+- Live boot health adds it to the boot-health diagnostic, so
   `katlctl node status` and the node console show a reconfiguration, whether
-  it succeeded or failed, even when the node is healthy.
+  it succeeded or failed, even when the node is healthy. A reconfiguration not
+  recorded as successful starts the diagnostic, because that link may be why
+  the node cannot be reached and the console may cut the end of a long
+  diagnostic. A successful one ends it.
 - If the link is still not online when the trial-boot management-link
   deadline expires, the trial fails as for any offline link, and the failure
   reason includes the description.
