@@ -111,31 +111,32 @@ func TestInodeExtents(t *testing.T) {
 		resealSuperblock(image)
 
 		err := inventory(image, DefaultLimits())
-		if !isCorrupt(path + ": inline data of 4096 bytes crosses its metadata block")(err) {
+		if !isCorrupt(path + ": inline data of 4096 bytes crosses a block boundary")(err) {
 			t.Fatalf("inventory = %v, want inline tail rejection", err)
 		}
 	})
 
-	t.Run("inline tail starts in the next metadata block", func(t *testing.T) {
+	t.Run("inline tail after an inode that straddles a block boundary", func(t *testing.T) {
 		const path = "/usr/bin/e0demo"
-		image := fixture(t, "e0demo")
+		image := fixture(t, "extended")
 		l := locate(t, image)
 		ino := l.entries[path].ino
 		oldOff := l.inodeOffset(t, path)
 		dataOff := uint64(len(image)) + blockSize
 		newOff := dataOff - compactSize
 		image = append(image, make([]byte, 2*blockSize)...)
-		copy(image[newOff:dataOff], image[oldOff:oldOff+compactSize])
-		copy(image[dataOff:], image[ino.inlineOff:ino.inlineOff+ino.size])
+		copy(image[newOff:newOff+extendedSize], image[oldOff:oldOff+extendedSize])
+		copy(image[newOff+extendedSize:], image[ino.inlineOff:ino.inlineOff+ino.size])
 		nid := (newOff - l.img.sb.metaBlock*blockSize) / compactSize
 		patchUint(t, image, l.dirent(t, image, "/usr/bin", "e0demo").offset, 8, nid)
 		patchUint(t, image, superblockOffset+36, 4, uint64(len(image))/blockSize)
 		resealSuperblock(image)
 
-		err := inventory(image, DefaultLimits())
-		if !isCorrupt(path+": inline data")(err) || !strings.Contains(err.Error(), "crosses its metadata block") {
-			t.Fatalf("inventory = %v, want the inline tail outside the inode's block rejected", err)
+		img, err := open(image, DefaultLimits())
+		if err != nil {
+			t.Fatal(err)
 		}
+		checkTree(t, img, sysextTree)
 	})
 
 	t.Run("extended high block address", func(t *testing.T) {

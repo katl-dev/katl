@@ -253,6 +253,7 @@ func inspectionImage(t *testing.T, entries []tarEntry) []byte {
 	image := filepath.Join(t.TempDir(), "inspection.raw")
 	cmd := exec.CommandContext(t.Context(), workstationtest.Tool(t, "mkfs.erofs"), "--quiet", "-b4096", "-T0", "--all-time", "-Uclear", "--all-root", "--tar=f", image)
 	cmd.Stdin = &input
+	cmd.Env = append(cmd.Environ(), "SOURCE_DATE_EPOCH=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build image fixture: %v\n%s", err, out)
 	}

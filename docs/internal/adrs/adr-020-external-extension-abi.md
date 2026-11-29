@@ -249,8 +249,8 @@ Some encodings carry no superblock flag, so an inspector also requires:
   inline. Compressed and chunk-based inodes, and the bit that marks a
   directory without `.` or a file with one link, are rejected by name even
   when the superblock flags are clear;
-- every extent to lie inside the file system, and an inline tail inside its
-  inode's metadata block;
+- every extent to lie inside the file system, and an inline tail within one
+  block, which may be the block after the one where the inode starts;
 - directory entries to be unique and in strictly increasing byte order
   across the whole directory, `.` to name the directory and `..` its parent,
   and each entry's type to equal its inode's type. The kernel finds names by
