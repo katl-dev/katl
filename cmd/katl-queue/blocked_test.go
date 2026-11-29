@@ -50,6 +50,14 @@ func TestStateLabel(t *testing.T) {
 			p.Labels = []string{blockedGate}
 		}, false, blockedGate},
 
+		// A stacked pull request has no auto-merge, so one with nothing in its
+		// way waits for enqueue.
+		{"stacked with nothing in its way", func(p *openPR) { p.Stacked = true }, false, blockedEnqueue},
+		{"stacked with a failed required check", func(p *openPR) { p.Stacked, p.ChecksFailed = true, true }, false, blockedChecks},
+		{"stacked with a hold that names neither", func(p *openPR) { p.Stacked, p.Hold = true, "awaiting the vmtest gate" }, false, blockedUnknown},
+		{"stacked waiting for a parent", func(p *openPR) { p.Stacked, p.StackWait = true, true }, false, blockedDependency},
+		{"stacked with a hand-set gate", func(p *openPR) { p.Stacked, p.Labels = true, []string{blockedGate} }, false, blockedGate},
+
 		// Overlapping states: the first in the fixed order wins.
 		{"auto-merge hides review and conflict", func(p *openPR) { p.AutoMerge = true; p.ReviewRequested = true }, true, labelAutomerge},
 		{"queued hides everything", func(p *openPR) {
@@ -94,7 +102,7 @@ func TestStateLabel(t *testing.T) {
 func TestStateLabelOrder(t *testing.T) {
 	pr := openPR{
 		candidate: candidate{ChecksFailed: true, Hold: "after #3", Labels: []string{blockedGate}},
-		StackWait: true, ChangesRequested: true, ReviewRequested: true, Removed: true,
+		StackWait: true, ChangesRequested: true, ReviewRequested: true, Removed: true, Stacked: true,
 		Removal: &removalEvent{Reason: "failed_checks"},
 	}
 	steps := []struct {
@@ -108,6 +116,7 @@ func TestStateLabelOrder(t *testing.T) {
 		{blockedReview, func(p *openPR) { p.ReviewRequested = false }},
 		{blockedEjected, func(p *openPR) { p.Removed = false }},
 		{blockedGate, func(p *openPR) { p.Labels = nil }},
+		{blockedEnqueue, func(p *openPR) { p.Stacked = false }},
 		{blockedUnknown, func(p *openPR) {}},
 	}
 	for i, step := range steps {
@@ -130,6 +139,7 @@ func TestStateLabelsAreProvisioned(t *testing.T) {
 		func(p *openPR) { p.Removed, p.Removal = true, &removalEvent{Reason: "failed_checks"} },
 		func(p *openPR) {},
 		func(p *openPR) { p.Labels = []string{blockedGate} },
+		func(p *openPR) { p.Stacked = true },
 	} {
 		var pr openPR
 		f(&pr)
@@ -431,15 +441,18 @@ func TestReadReview(t *testing.T) {
 }
 
 func TestWorldFromReadsBlockedState(t *testing.T) {
-	var requested, changes, held prResponse
+	var requested, changes, held, stacked prResponse
+	stacked.Stack = &struct {
+		Number int `json:"number"`
+	}{57}
 	requested.ReviewRequests.TotalCount = 1
 	changes.ReviewDecision = "CHANGES_REQUESTED"
 	held.Body = "Hold: after #9 (needs the schema)\n\nBody."
-	for i, pr := range []*prResponse{&requested, &changes, &held} {
+	for i, pr := range []*prResponse{&requested, &changes, &held, &stacked} {
 		pr.Number, pr.HeadRefName, pr.BaseRefName = 10+i, "branch", "main"
 	}
 
-	w := worldFrom(queueSnapshot{Branch: "main", PRs: []prResponse{requested, changes, held}}, "")
+	w := worldFrom(queueSnapshot{Branch: "main", PRs: []prResponse{requested, changes, held, stacked}}, "")
 
 	if got := w.PRs[0]; !got.ReviewRequested || got.ChangesRequested {
 		t.Errorf("requested review: ReviewRequested = %v, ChangesRequested = %v", got.ReviewRequested, got.ChangesRequested)
@@ -449,6 +462,9 @@ func TestWorldFromReadsBlockedState(t *testing.T) {
 	}
 	if got := stateLabel(w.PRs[2], false); got != blockedDependency {
 		t.Errorf("held pull request: stateLabel = %q, want %q", got, blockedDependency)
+	}
+	if got := stateLabel(w.PRs[3], false); got != blockedEnqueue {
+		t.Errorf("stacked pull request: stateLabel = %q, want %q", got, blockedEnqueue)
 	}
 }
 

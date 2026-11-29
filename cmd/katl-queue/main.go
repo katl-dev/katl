@@ -42,6 +42,9 @@ Commands:
                     --allow-pending-conflict enqueues it despite a conflict with
                     a PR waiting to join, accepting that the queue removes
                     whichever of the two joins second
+  stack submit PR PR [PR...]
+                    create or extend a native stack from open PRs listed bottom
+                    to top
   watch [PR...]     report queue state changes until the PRs merge or leave
                     (default: everything queued or with auto-merge enabled);
                     a PR given by number that is in a native stack is followed
@@ -96,6 +99,8 @@ first that applies:
                       not recorded for its head
   blocked/ejected     the merge queue removed it, or someone dequeued it, and the
                       head has not changed since
+  blocked/enqueue     a stacked PR with nothing else in its way waits for its
+                      checks or for enqueue
   blocked/unknown     nothing above explains it; katl-queue comments on what to check
 A Hold: line that names neither dependency nor maintainer gives no reason of
 its own. blocked/gate and blocked/maintainer set by hand stay while no reason
@@ -107,8 +112,8 @@ A "Hold: <reason>" line in a PR body holds the PR out of the queue. The
 orchestrator adds it while a PR awaits VM gates or a journey, and deletes it
 when they pass.
 
-Exit status is 1 when check finds a conflict, enqueue refuses, or a watched PR
-leaves the queue without merging, and 2 on any other error.
+Exit status is 1 when check finds a conflict, enqueue or stack submit refuses,
+or a watched PR leaves the queue without merging, and 2 on any other error.
 wait exits 0 when the PR merges, 1 when it needs action, and 2 when there
 is no verdict. A timeout only ends the client invocation.
 `
@@ -192,6 +197,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	if command == "review" {
 		return reviewCommand(ctx, args, stdout)
+	}
+	if command == "stack" {
+		return stackCommand(ctx, args, stdout)
 	}
 	if command == "parents" {
 		return parentsCommand(ctx, flags, args, stdout)
@@ -308,7 +316,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		if !validPRNumber(numbers[0]) {
-			return errors.New("pull request number must be between 1 and 2147483647")
+			return errPRNumberRange
 		}
 		return waitForWatch(ctx, dialWatch, watchRequest{PR: numbers[0]}, timeout, stdout, stderr)
 	case "watches":
@@ -358,6 +366,8 @@ func flagWasSet(flags *flag.FlagSet, name string) bool {
 }
 
 func validPRNumber(n int) bool { return n >= 1 && n <= math.MaxInt32 }
+
+var errPRNumberRange = errors.New("pull request number must be between 1 and 2147483647")
 
 func parseNumbers(args []string) ([]int, error) {
 	return parseGitHubNumbers(args, "pull request")

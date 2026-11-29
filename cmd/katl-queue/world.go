@@ -25,7 +25,9 @@ type openPR struct {
 	Draft     bool
 	Fork      bool
 	InQueue   bool
-	Author    queueadmission.Author
+	// Stacked is set when it is in a native stack.
+	Stacked bool
+	Author  queueadmission.Author
 	// Removal is the latest removal from the merge queue, if any.
 	Removal *removalEvent
 	// Removed is set when the latest removal still holds: no push is recorded
@@ -255,7 +257,7 @@ func worldFrom(snap queueSnapshot, milestone string) world {
 				AutoMerge: obs.AutoMerge,
 			},
 			ID: n.ID, Title: n.Title, HeadRef: n.HeadRefName, BaseRef: n.BaseRefName,
-			Draft: n.IsDraft, Fork: n.IsCrossRepository, InQueue: obs.InQueue,
+			Draft: n.IsDraft, Fork: n.IsCrossRepository, InQueue: obs.InQueue, Stacked: n.Stack != nil,
 			ReviewRequested:  n.ReviewRequests.TotalCount > 0,
 			ChangesRequested: n.ReviewDecision == "CHANGES_REQUESTED",
 		}

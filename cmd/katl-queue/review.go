@@ -39,7 +39,7 @@ func reviewCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	number := numbers[0]
 	if !validPRNumber(number) {
-		return errors.New("pull request number must be between 1 and 2147483647")
+		return errPRNumberRange
 	}
 
 	src, err := os.Open(args[2])

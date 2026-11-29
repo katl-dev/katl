@@ -377,9 +377,12 @@ func (e ghEffects) Enqueue(ctx context.Context, number int, head string) error {
 	return enqueueAtHead(ctx, e.g, number, head, false, e.out)
 }
 
+// dequeueMutation removes the pull request whose node ID is $id from the merge
+// queue.
+const dequeueMutation = "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }"
+
 func (e ghEffects) Dequeue(ctx context.Context, id string) error {
-	_, err := e.g.api(ctx, "graphql", "-f", "id="+id, "-f",
-		"query=mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }")
+	_, err := e.g.api(ctx, "graphql", "-f", "id="+id, "-f", "query="+dequeueMutation)
 	return err
 }
 
