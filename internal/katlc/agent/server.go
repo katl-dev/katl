@@ -346,7 +346,7 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read API proxy status: %v", err)
 	}
-	kubernetesStatus, err := nodeKubernetesStatus(ctx, s.Root, s.RunKubernetesStatus)
+	kubernetesStatus, err := nodeKubernetesStatus(ctx, s.Root, s.RunKubernetesStatus, bootHealth.ActivationFailure)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read Kubernetes status: %v", err)
 	}
@@ -602,6 +602,9 @@ func (s *Server) acceptOperation(ctx context.Context, req *agentapi.SubmitOperat
 			return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, err.Error())
 		}
 	}
+	if err := s.refuseAfterFailedActivation(ctx, req); err != nil {
+		return operation.OperationRecord{}, nil, err
+	}
 	now := s.clock()
 	var preview *agentapi.HostUpgradePreview
 	if req.GetHostUpgrade() != nil && (req.OperationKind == operationKindHostUpgradeV2 || req.OperationKind == operationKindHostUpgradeHandoff || req.Kind == hostUpgradeRequestKind) {
@@ -631,7 +634,7 @@ func (s *Server) acceptOperation(ctx context.Context, req *agentapi.SubmitOperat
 			return operation.OperationRecord{}, accepted, nil
 		}
 		if req.GetHostUpgrade() != nil {
-			if err := s.validateHostUpgradePlan(ctx, req.GetHostUpgrade()); err != nil {
+			if err := s.validateHostUpgradePlan(ctx, req.GetHostUpgrade(), true); err != nil {
 				return operation.OperationRecord{}, nil, status.Errorf(codes.FailedPrecondition, "host upgrade preflight: %v", err)
 			}
 		}

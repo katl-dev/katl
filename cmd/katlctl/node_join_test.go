@@ -407,7 +407,7 @@ func TestNodeJoinRefusals(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeClusterConfig(t)
 			client := &fakeKatlcAgentClient{
-				nodeStatus: &agentapi.NodeStatus{MachineId: "machine-cp-1", CurrentGenerationId: "current", BootTargetGenerationId: test.next, Kubernetes: &agentapi.KubernetesStatus{State: test.state}},
+				nodeStatus: &agentapi.NodeStatus{MachineId: "machine-cp-1", CurrentGenerationId: "current", BootTargetGenerationId: test.next, Kubernetes: &agentapi.KubernetesStatus{State: test.state, NodeName: "cp-1"}},
 				generation: &agentapi.Generation{GenerationId: "current", CommitState: "committed", HealthState: test.health},
 			}
 			oldDial, oldJoin := dialKatlcAgent, runAgentNodeJoin

@@ -143,11 +143,17 @@ required and refuses the node-local wipe.
    same node name and role.
 3. Inspect the target disk again before authorizing the installer wipe.
 4. Wait for generation 0.
-5. Join the replacement:
+5. Record the new installation and join the replacement:
 
    ```sh
+   katlctl context save --config ./cluster.yaml
    katlctl node join worker-1 --config ./cluster.yaml
    ```
+
+   A configuration that uses mutual TLS without `spec.managementIdentity` takes
+   node identities from the saved context, so `node join` refuses the new
+   installation until `context save` records it. `context save` needs every
+   configured node to answer.
 
 Katl joins the named replacement without rerunning `kubeadm init`. Confirm etcd
 membership, Node readiness after CNI convergence, and workload behavior before
@@ -169,10 +175,11 @@ does not infer that omission means removal.
 ## Recover a failed control plane
 
 If a failed control plane cannot complete a coordinated wipe, inspect membership
-through a healthy survivor:
+through a healthy survivor. Name it with `--coordinator`, because `katlctl`
+otherwise asks the first control plane by name, which may be the failed one:
 
 ```sh
-katlctl cluster etcd members --config ./cluster.yaml
+katlctl cluster etcd members --config ./cluster.yaml --coordinator cp-1
 ```
 
 When the failed machine's stale member is unambiguous and removal preserves
@@ -184,9 +191,10 @@ katlctl cluster etcd remove cp-3 --member-id MEMBER_ID \
 ```
 
 This command removes only stacked-etcd membership. Delete any remaining
-Kubernetes Node through the Kubernetes API, then reinstall and join the machine
-with `node join`. Loss of etcd quorum and snapshot-based disaster recovery
-remain outside the supported workflow.
+Kubernetes Node through the Kubernetes API, reinstall the machine, record the new
+installation with `katlctl context save --config ./cluster.yaml`, and join it
+with `node join`. Loss of etcd quorum and snapshot-based disaster recovery remain
+outside the supported workflow.
 
 ## Change a node's address
 

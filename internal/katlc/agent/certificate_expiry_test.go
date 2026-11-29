@@ -29,7 +29,8 @@ func TestKubernetesStatusReportsSoonestKubeadmCertificate(t *testing.T) {
 
 	status, err := nodeKubernetesStatus(context.Background(), root, func(context.Context, []string, func(int)) ToolResult {
 		return ToolResult{ExitStatus: 1}
-	})
+	}, "")
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestKubernetesStatusExpiredCertificate(t *testing.T) {
 				return ToolResult{Stdout: []byte("True")}
 			}
 
-			status, err := nodeKubernetesStatus(context.Background(), root, run)
+			status, err := nodeKubernetesStatus(context.Background(), root, run, "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +97,8 @@ func TestKubernetesStatusOmitsCertificateExpiryOnWorkers(t *testing.T) {
 
 	status, err := nodeKubernetesStatus(context.Background(), root, func(context.Context, []string, func(int)) ToolResult {
 		return ToolResult{Stdout: []byte("True")}
-	})
+	}, "")
+
 	if err != nil {
 		t.Fatal(err)
 	}

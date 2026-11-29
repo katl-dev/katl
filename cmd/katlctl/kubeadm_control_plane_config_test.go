@@ -283,7 +283,7 @@ func TestRunClusterApplyManagementAddressMovesOnlyProxyListener(t *testing.T) {
 		nodeStatus: &agentapi.NodeStatus{
 			MachineId:           "machine-cp-1",
 			CurrentGenerationId: "generation-current",
-			Kubernetes:          &agentapi.KubernetesStatus{State: "ready"},
+			Kubernetes:          &agentapi.KubernetesStatus{State: "ready", NodeName: "cp-1"},
 		},
 		validateResult: &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: generation.ApplyModeLive, NoChanges: true},
 		submitAccepted: &agentapi.OperationAccepted{OperationId: "reconcile", RequestDigest: strings.Repeat("e", 64)},
@@ -324,7 +324,7 @@ func TestRunClusterApplyStagesHostChangeThenReconciles(t *testing.T) {
 		nodeStatus: &agentapi.NodeStatus{
 			MachineId:           "machine-cp-1",
 			CurrentGenerationId: "generation-1",
-			Kubernetes:          &agentapi.KubernetesStatus{State: "ready"},
+			Kubernetes:          &agentapi.KubernetesStatus{State: "ready", NodeName: "cp-1"},
 		},
 		validateResult: &agentapi.ConfigValidationResult{
 			Accepted:          true,
@@ -422,7 +422,7 @@ func TestActivateClusterConfigRequiresExplicitJoin(t *testing.T) {
 		nodeStatus: &agentapi.NodeStatus{
 			MachineId:           "machine-cp-2",
 			CurrentGenerationId: "generation-1",
-			Kubernetes:          &agentapi.KubernetesStatus{State: "ready"},
+			Kubernetes:          &agentapi.KubernetesStatus{State: "ready", NodeName: "cp-2"},
 		},
 		validateResult: &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", NoChanges: true},
 	}
@@ -430,7 +430,7 @@ func TestActivateClusterConfigRequiresExplicitJoin(t *testing.T) {
 		nodeStatus: &agentapi.NodeStatus{
 			MachineId:           "machine-cp-3",
 			CurrentGenerationId: "generation-1",
-			Kubernetes:          &agentapi.KubernetesStatus{State: "ready"},
+			Kubernetes:          &agentapi.KubernetesStatus{State: "ready", NodeName: "cp-3"},
 		},
 		validateResult: &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", NoChanges: true},
 	}
@@ -508,6 +508,56 @@ func TestActivateClusterConfigRefusesEnrolledNameAndRoleChangesBeforeValidation(
 	}
 }
 
+func TestActivateClusterConfigRefusesEnrolledNodeWithoutNodeNameBeforeValidation(t *testing.T) {
+	const cause = "Generation activation failed (katl-generation-activate.service), so the selected generation's extensions and configuration are not active"
+	const guidance = cause + ". To recover, run 'katlctl node generations select GENERATION <node>'"
+	for _, test := range []struct {
+		name       string
+		diagnostic string
+		want       string
+	}{
+		{name: "boot health explains", diagnostic: guidance, want: guidance},
+		{name: "only the Kubernetes reason", want: cause},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configPath := writeClusterConfig(t)
+			client := &fakeKatlcAgentClient{
+				nodeStatus: &agentapi.NodeStatus{
+					MachineId:            "machine-cp-1",
+					CurrentGenerationId:  "generation-1",
+					BootHealthDiagnostic: test.diagnostic,
+					Kubernetes:           &agentapi.KubernetesStatus{State: "waiting-for-kubelet", Role: "worker", FailureReason: cause},
+				},
+				validateResult: &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", NoChanges: true},
+			}
+			previousDial := dialKatlcAgent
+			defer func() { dialKatlcAgent = previousDial }()
+			dialKatlcAgent = func(context.Context, string) (katlcAgentConnection, error) {
+				return katlcAgentConnection{Client: client, Close: func() error { return nil }}, nil
+			}
+
+			_, err := activateClusterConfig(context.Background(), kubeadmControlPlaneConfigOptions{output: "json", configPath: configPath, rolloutID: "rollout-1"}, []inventory.Node{{
+				Name: "cp-1", Address: mustManagement(t, "10.0.0.11"), SystemRole: inventory.RoleControlPlane, KubeadmConfig: inventory.KubeadmConfig{Ref: "control-plane"},
+			}})
+			if err == nil {
+				t.Fatal("activateClusterConfig() accepted an enrolled node that reports no node name")
+			}
+			if !strings.Contains(err.Error(), `node "cp-1"`) || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("activateClusterConfig() error = %q, want cp-1 and %q", err, test.want)
+			}
+			// The role cannot be trusted either, and neither recovery applies.
+			for _, unwanted := range []string{"rename", "role change", "wipe"} {
+				if strings.Contains(err.Error(), unwanted) {
+					t.Fatalf("activateClusterConfig() error = %q, want no %q", err, unwanted)
+				}
+			}
+			if client.validateRequest != nil || len(client.submitRequests) != 0 {
+				t.Fatalf("refusal reached validation or mutation: validate=%#v submit=%#v", client.validateRequest, client.submitRequests)
+			}
+		})
+	}
+}
+
 func TestValidateClusterNodeLifecycleAllowsFreshReplacement(t *testing.T) {
 	err := validateClusterNodeLifecycle(inventory.Node{Name: "cp-1", Address: mustManagement(t, "10.0.0.11"), SystemRole: inventory.RoleControlPlane}, &agentapi.NodeStatus{
 		Kubernetes: &agentapi.KubernetesStatus{State: "not-configured"},
@@ -560,13 +610,13 @@ func TestActivateClusterConfigRequiresJoinRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp1 := &fakeKatlcAgentClient{
-		nodeStatus:     &agentapi.NodeStatus{MachineId: "machine-cp-1", CurrentGenerationId: "generation-cp-1", Kubernetes: &agentapi.KubernetesStatus{State: "ready"}},
+		nodeStatus:     &agentapi.NodeStatus{MachineId: "machine-cp-1", CurrentGenerationId: "generation-cp-1", Kubernetes: &agentapi.KubernetesStatus{State: "ready", NodeName: "cp-1"}},
 		validateResult: &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", NoChanges: true},
 	}
 	cp2 := &fakeKatlcAgentClient{
 		nodeStatus: &agentapi.NodeStatus{
 			MachineId: "machine-cp-2", CurrentGenerationId: "bootstrap-join-control-plane-example-candidate",
-			Kubernetes: &agentapi.KubernetesStatus{State: "ready"},
+			Kubernetes: &agentapi.KubernetesStatus{State: "ready", NodeName: "cp-2"},
 		},
 		validateResult: &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", NoChanges: true},
 		generation:     &agentapi.Generation{GenerationId: "bootstrap-join-control-plane-example-candidate", CommitState: "trial", HealthState: "unknown"},
