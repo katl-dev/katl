@@ -243,9 +243,9 @@ type effects interface {
 	// a lease on head. It reports the conflicted paths instead of pushing
 	// when the rebase does not apply cleanly.
 	Rebase(ctx context.Context, number int, branch, head string) (updateResult, error)
-	// MergeParent merges parentTip into head and pushes the result, which
-	// fast-forwards the branch from head. It reports the conflicted paths
-	// instead of pushing when the merge does not apply cleanly.
+	// MergeParent merges parentTip into head and pushes the result with a
+	// lease on head. It reports the conflicted paths instead of pushing when
+	// the merge does not apply cleanly.
 	MergeParent(ctx context.Context, number int, branch, head, parentTip string) (updateResult, error)
 }
 
@@ -423,9 +423,9 @@ func (e ghEffects) Rebase(ctx context.Context, number int, branch, head string) 
 	return e.updater().rebase(ctx, branch, head, e.base)
 }
 
-// MergeParent re-reads the pull request first: the push fast-forwards the
-// branch, so nothing else would stop it from landing on a head that was
-// queued or changed after the decision.
+// MergeParent re-reads the pull request first, so the push cannot land on a
+// branch that was queued or set to auto-merge after the decision. The lease
+// on head covers a push or rewind by the author.
 func (e ghEffects) MergeParent(ctx context.Context, number int, branch, head, parentTip string) (updateResult, error) {
 	pr, err := e.g.pullRequest(ctx, number)
 	if err != nil {
@@ -491,7 +491,7 @@ type gitRun func(args ...string) (string, error)
 
 // rebase replays head onto base and pushes the result with a lease on head.
 func (r rebaser) rebase(ctx context.Context, branch, head, base string) (updateResult, error) {
-	return r.update(ctx, branch, head, []string{base}, true, func(git gitRun) (updateResult, error) {
+	return r.update(ctx, branch, head, []string{base}, func(git gitRun) (updateResult, error) {
 		_, err := git("rebase", base)
 		return conflicted(git, err, "rebase")
 	})
@@ -499,9 +499,9 @@ func (r rebaser) rebase(ctx context.Context, branch, head, base string) (updateR
 
 // mergeParent merges the parent's current head into head, so the branch keeps
 // the commits that other pull requests may already carry, and pushes the
-// result without force.
+// result with a lease on head.
 func (r rebaser) mergeParent(ctx context.Context, branch, head, parentTip string) (updateResult, error) {
-	return r.update(ctx, branch, head, []string{parentTip}, false, func(git gitRun) (updateResult, error) {
+	return r.update(ctx, branch, head, []string{parentTip}, func(git gitRun) (updateResult, error) {
 		_, err := git("merge", "--no-edit", "--no-ff", parentTip)
 		return conflicted(git, err, "merge")
 	})
@@ -522,10 +522,8 @@ func conflicted(git gitRun, err error, command string) (updateResult, error) {
 }
 
 // update checks out head in a throwaway repository, applies change and
-// pushes the result to branch. A rewrite pushes with a lease on head, so a
-// push the author made meanwhile is not overwritten; otherwise the push must
-// fast-forward from head, which gives the same protection.
-func (r rebaser) update(ctx context.Context, branch, head string, fetch []string, rewrite bool, change func(git gitRun) (updateResult, error)) (updateResult, error) {
+// pushes the result to branch with a lease on head.
+func (r rebaser) update(ctx context.Context, branch, head string, fetch []string, change func(git gitRun) (updateResult, error)) (updateResult, error) {
 	dir, err := os.MkdirTemp("", "katl-queue-rebase-")
 	if err != nil {
 		return updateResult{}, err
@@ -576,12 +574,11 @@ func (r rebaser) update(ctx context.Context, branch, head string, fetch []string
 		return updateResult{}, err
 	}
 
+	// The lease names the head the decision was made from, so a push or a
+	// rewind by the author meanwhile is refused instead of overwritten or
+	// fast-forwarded over.
 	ref := "refs/heads/" + branch
-	push := []string{"push", "--quiet", r.remote, "HEAD:" + ref}
-	if rewrite {
-		push = []string{"push", "--quiet", "--force-with-lease=" + ref + ":" + head, r.remote, "HEAD:" + ref}
-	}
-	_, err = git(append(slices.Clone(r.auth), push...)...)
+	_, err = git(append(slices.Clone(r.auth), "push", "--quiet", "--force-with-lease="+ref+":"+head, r.remote, "HEAD:"+ref)...)
 	return updateResult{Head: strings.TrimSpace(rebased)}, err
 }
 

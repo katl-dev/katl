@@ -399,6 +399,56 @@ func TestKatlReleaseArtifactNotesFromMergeHistory(t *testing.T) {
 	}
 }
 
+// TestKatlReleaseArtifactNotesAcrossTheMergeMethodSwitch covers the first
+// release after the queue changes from squash to merge commits: its range
+// holds both kinds of history, and each PR must be exactly one entry.
+func TestKatlReleaseArtifactNotesAcrossTheMergeMethodSwitch(t *testing.T) {
+	gitDir := t.TempDir()
+	runGit(t, gitDir, "init", "--quiet", "--initial-branch=main")
+	file := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(gitDir, name), []byte(name+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, gitDir, "add", name)
+	}
+	runGit(t, gitDir, "commit", "--quiet", "--allow-empty", "-m", "release: previous release")
+	runGit(t, gitDir, "tag", "v2026.11.9")
+
+	// Squash commits list the PR's commits in the body, then the trailer.
+	file("squashed-1")
+	runGit(t, gitDir, "commit", "--quiet", "-m", "install: first squashed PR (#1)",
+		"-m", "* wip: first attempt\n* wip: fix round\n\nRelease-Note: First squashed PR")
+	file("squashed-2")
+	runGit(t, gitDir, "commit", "--quiet", "-m", "katlctl: second squashed PR (#2)",
+		"-m", "* wip: first attempt\n* wip: fix round")
+
+	for _, p := range []struct{ branch, title, body string }{
+		{"merged-1", "management: first merged PR (#3)", "Body.\n\nRelease-Note: First merged PR\n"},
+		{"merged-2", "runtime: second merged PR (#4)", "No trailer here.\n"},
+	} {
+		runGit(t, gitDir, "checkout", "--quiet", "-b", p.branch, "main")
+		for _, step := range []string{"first attempt", "fix round"} {
+			file(p.branch + "-" + strings.ReplaceAll(step, " ", "-"))
+			runGit(t, gitDir, "commit", "--quiet", "-m", "wip: "+step, "-m", "Release-Note: Branch note")
+		}
+		message := filepath.Join(t.TempDir(), "message.txt")
+		if err := os.WriteFile(message, []byte(p.title+"\n\n"+p.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, gitDir, "checkout", "--quiet", "main")
+		runGit(t, gitDir, "merge", "--quiet", "--no-ff", "--cleanup=verbatim", "-F", message, p.branch)
+	}
+
+	published := fakeReleaseListing(t, `[{"tag_name":"v2026.11.9","draft":false,"prerelease":false}]`)
+	assertReleaseNoteSubjects(t, gitDir, "HEAD", "2026.11.10-rc.1", []string{
+		"**runtime:** second merged PR (#4)",
+		"First merged PR",
+		"**katlctl:** second squashed PR (#2)",
+		"First squashed PR",
+	}, published)
+}
+
 func TestKatlReleaseArtifactNotesIncludeVersionedUpgradeGuide(t *testing.T) {
 	repo := repoRoot(t)
 	gitDir := t.TempDir()

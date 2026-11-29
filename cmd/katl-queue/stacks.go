@@ -66,10 +66,54 @@ func (snap queueSnapshot) stackHeads() []string {
 	return heads
 }
 
-// deriveStacks walks the portion of each branch outside main. GitHub's old
-// heads also identify a stale child after its parent gets a force push. The
-// parent's current head must be merged into the child before it can follow
-// that parent into the queue.
+// branchHistory is the part of a branch outside the base, newest first.
+type branchHistory struct {
+	order []string
+	set   map[string]bool
+}
+
+// carriedTip returns the newest commit of child that belongs to parent but
+// not to parent's current head, or "" when child does not carry a stale copy
+// of parent. It decides ancestry alone, so a plain push to the parent counts
+// the same as a force push.
+//
+// A commit belongs to parent when no other open branch holds it: commits that
+// another parent also holds, such as a shared grandparent, do not make two
+// siblings parent and child. Branches built on parent or on child are left
+// out of that test, because they hold the commits of both by construction.
+//
+// Two branches that share such commits are symmetric in the history, so the
+// older pull request is the parent.
+func carriedTip(hists map[int]branchHistory, child, parent prResponse) string {
+	hc, hp := hists[child.Number], hists[parent.Number]
+	if hc.set[parent.HeadRefOid] || hp.set[child.HeadRefOid] || !parent.CreatedAt.Before(child.CreatedAt) {
+		return ""
+	}
+	own := map[string]bool{}
+	for _, c := range hp.order {
+		own[c] = true
+	}
+	for n, other := range hists {
+		if n == child.Number || n == parent.Number || other.set[parent.HeadRefOid] || other.set[child.HeadRefOid] {
+			continue
+		}
+		for c := range other.set {
+			delete(own, c)
+		}
+	}
+	for _, c := range hc.order {
+		if own[c] {
+			return c
+		}
+	}
+	return ""
+}
+
+// deriveStacks walks the portion of each branch outside main. A parent whose
+// current head is not in the child is stale: the child carries a commit from
+// an earlier head, found by ancestry for a plain push and through GitHub's
+// old heads for a force push. The parent's current head must be merged into
+// the child before it can follow that parent into the queue.
 func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapshot, terminal []prResponse) (stacks, error) {
 	byNumber := map[int]prResponse{}
 	for _, prs := range [][]prResponse{snap.PRs, terminal} {
@@ -96,6 +140,8 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 		queuedAt[entry.PullRequest.Number] = entry.EnqueuedAt
 	}
 	result := stacks{}
+	var open []prResponse
+	hists := map[int]branchHistory{}
 	for _, pr := range snap.PRs {
 		if pr.BaseRefName != snap.Branch || byNumber[pr.Number].State != "OPEN" {
 			continue
@@ -104,7 +150,15 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 		if err != nil {
 			return nil, err
 		}
-		heads := strings.Fields(history)
+		order := strings.Fields(history)
+		hists[pr.Number] = branchHistory{order: order, set: map[string]bool{}}
+		for _, c := range order {
+			hists[pr.Number].set[c] = true
+		}
+		open = append(open, pr)
+	}
+	for _, pr := range open {
+		heads := hists[pr.Number].order
 		var s stack
 		seen := map[int]bool{pr.Number: true}
 		for _, head := range heads {
@@ -138,6 +192,20 @@ func deriveStacks(ctx context.Context, objects *scratchObjects, snap queueSnapsh
 				}
 			}
 		}
+		for _, parent := range open {
+			if seen[parent.Number] {
+				continue
+			}
+			if tip := carriedTip(hists, pr, parent); tip != "" {
+				s.stale = append(s.stale, stackParent{number: parent.Number, head: tip, tip: parent.HeadRefOid})
+			}
+		}
+		// The nearest stale parent comes first.
+		position := map[string]int{}
+		for i, c := range heads {
+			position[c] = i
+		}
+		slices.SortStableFunc(s.stale, func(a, b stackParent) int { return cmp.Compare(position[a.head], position[b.head]) })
 		if len(s.open)+len(s.stale)+len(s.closed) != 0 {
 			result[pr.Number] = s
 		}
