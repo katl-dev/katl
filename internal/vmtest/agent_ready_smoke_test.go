@@ -70,23 +70,16 @@ func TestDirectRuntimeVMTestAgentSmoke(t *testing.T) {
 			// debugging would keep the next case from booting.
 			result.Debug = nil
 
-			if tc.outcome != "" {
-				result = RunDirectRuntime(ctx, result, config, VMRunner{})
-				if err := worldRun.Runner.Write(scenario, result); err != nil {
-					t.Fatalf("Write() error = %v", err)
-				}
-				want := "PID 1 reported " + tc.outcome + " before " + agentReadyTarget
-				if result.Status != StatusFailed || !strings.Contains(result.FailureSummary, want) {
-					t.Fatalf("Status = %q, failure = %q, want it to mention %q; run dir = %s", result.Status, result.FailureSummary, want, result.RunDir)
-				}
-				return
-			}
-
 			vm, err := directRuntimeVM(result, config)
 			if err != nil {
 				t.Fatal(err)
 			}
 			result = VMRunner{}.RunWithVM(ctx, result, vm, func(handle *VMHandle) error {
+				// A boot that fails need not print the serial signal, so only
+				// the agent wait says how it ended.
+				if tc.outcome != "" {
+					return handle.CheckAgent()
+				}
 				if err := handle.WaitForExpectedSerial(); err != nil {
 					return err
 				}
@@ -99,7 +92,14 @@ func TestDirectRuntimeVMTestAgentSmoke(t *testing.T) {
 			if err := worldRun.Runner.Write(scenario, result); err != nil {
 				t.Fatalf("Write() error = %v", err)
 			}
-			requireInstalledRuntimeAgentHealth(t, result)
+			if tc.outcome == "" {
+				requireInstalledRuntimeAgentHealth(t, result)
+				return
+			}
+			want := "PID 1 reported " + tc.outcome + " before " + agentReadyTarget
+			if result.Status != StatusFailed || !strings.Contains(result.FailureSummary, want) {
+				t.Fatalf("Status = %q, failure = %q, want it to mention %q; run dir = %s", result.Status, result.FailureSummary, want, result.RunDir)
+			}
 		})
 	}
 }
