@@ -200,10 +200,12 @@ its reasons, and a failed requirement names itself and what to change.
 `not run`, because there is no guest runner.
 
 `test` exits non-zero when the static tier fails. It also exits non-zero, without
-a report, when it cannot check the extension, for example before `build` or with
-an image that carries no target facts. A release refuses the bundles that `build`
-writes until one advertises the extension ABI `katl-extension-1`, so until then
-their static tier fails.
+a report, when it cannot check the extension, for example before `build`, with
+an image that carries no target facts, or with an image whose target facts are
+newer than the SDK reads. For newer facts, use the `katlctl` and extension SDK of
+the image's KatlOS release. A release refuses the bundles that `build` writes
+until one advertises the extension ABI `katl-extension-1`, so until then their
+static tier fails.
 
 ## Cluster management secrets
 

@@ -396,7 +396,8 @@ winning file. Ownership is therefore per handler table:
 
 1. Among the base configuration and all extension-authored files, exactly
    one may define a given `plugins.'<plugin>'.containerd.runtimes.<name>`
-   table. A handler name that the target facts reserve for the base is
+   table. A handler compiled into the shipped containerd counts as a base
+   definition. A handler name that the target facts reserve for the base is
    rejected, and so is a handler that two extensions define.
 2. The extension-only restrictions apply to extension-authored files. An
    operator-supplied overlay may set any field containerd accepts, including
@@ -440,6 +441,16 @@ its upgrade metadata, in three parts with different sources.
 Inventories ship as contents. Where a digest of an inventory is recorded, it
 binds the contents and is never a substitute for them: membership of a
 module, a configuration option or a path is answered from the contents.
+
+The facts carry a `schemaVersion`, and every change to their fields bumps it,
+including a change within an inventory. A program reads every version up to
+its own, and the fields a later version added are absent from an older one. It
+refuses a higher version without reading anything else, as facts newer than
+the program rather than as malformed facts. Ignoring an unknown field is not an
+option, because an ignored policy field, such as a new list of reserved names,
+would admit what the target reserves. A program that reads the facts of
+another release's image says what to do next: `katlctl system-extension test`
+directs the author to that release's `katlctl` and extension SDK.
 
 ### Interfaces
 
