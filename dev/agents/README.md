@@ -22,13 +22,25 @@ policy and its version.
 
 | Tier | Model | Work |
 | --- | --- | --- |
+| `main` | Claude Sonnet, low effort | Front desk for the maintainer: status, decisions, running the Coordinator |
 | `orchestrator` | Claude Sonnet, high effort | Team lead: delivery on `main`, queue cycle and routing |
 | `coordinator` | Claude Opus, medium effort | Release ownership, scope and approval decisions |
+| `architect` | Claude Opus, medium effort | Implementation plan for one non-trivial change |
 | `implement` | Claude Sonnet, high effort; Codex `gpt-6.2-sol` through [`scripts/codex-role`](../../scripts/README.md#codex-role), medium effort, on request | Delivery, fix rounds and debugging |
+| `implement-planned` | Claude Sonnet, medium effort | Delivery with an Architect plan |
+| `implement-mechanical` | Claude Haiku | Planned mechanical change: renames, moves, wording, config edits |
 | `design-review` | Claude Fable, medium effort | Design-heavy briefs, brief reviews, contract reviews and independent code review |
 | `mechanical` | Claude Sonnet, low effort | Rebases, gates, watching, journeys, re-checks, planning and washup evidence |
 | `search` | Claude Haiku | Explore and log-reader |
 | `verifier` | Claude Haiku | Builds, tests and linters |
+
+Plan first. Output tokens are the most expensive part of delivery, and
+implementers produce most of them. A plan from the [Architect](roles/architect.md)
+removes the unknowns, so a cheaper implementer suffices. A change needs a plan
+when it is risky, touches an owner, crosses packages or names a new contract;
+the Coordinator routes it to the Architect before implementation. An
+implementer that meets a design question the plan does not answer stops and
+returns it to the Architect.
 
 A local override, `${XDG_STATE_HOME:-$HOME/.local/state}/katl-dev/policy.local.toml`,
 applies a same-day change without a PR. It has the policy's schema plus its
@@ -42,11 +54,13 @@ Make a change durable with a PR that edits `policy.toml` and raises its
 
 | Role | Tier |
 | --- | --- |
+| [Main](roles/main.md) | `main` |
 | [Coordinator](roles/coordinator.md) | `coordinator` |
+| [Architect](roles/architect.md) | `architect` |
 | [Orchestrator](roles/orchestrator.md) | `orchestrator` |
 | [Release](roles/release.md) | `coordinator` |
 | [Planner](roles/planner.md) | `mechanical` |
-| [Engineer](roles/engineer.md) | `implement` |
+| [Engineer](roles/engineer.md) | `implement-planned` when an Architect plan exists, `implement-mechanical` for planned mechanical work, else `implement` |
 | [Delivery](roles/delivery.md), the Codex implementer prompt used only when a brief asks for Codex | Codex `delivery` |
 | [Reviewer](roles/reviewer.md) | `design-review` |
 | [Debugger](roles/debugger.md) | `implement` |
@@ -66,6 +80,8 @@ allows the spawn, with a warning, when the policy tool cannot run. Running
 jobs finish under the policy they started with. The `model:` line of an agent
 definition under [`.claude/agents/`](../../.claude/agents/) must match its
 tier, since the hook also judges a spawn that names no model by that line.
+
+The `autoCompactWindow` frontmatter of the Coordinator, orchestrator and Main definitions needs Claude Code v2.1.296 or later.
 
 Commission an independent code review, from the design and review tier, only
 for a risky change as AGENTS.md defines it; that review gates auto-merge. Do
@@ -143,6 +159,10 @@ cleaning the run. Use the [evidence tool](../../scripts/README.md#katl-dev-evide
 to list, retain, and release stored entries.
 
 ## Hand-offs
+
+### Checkpoint
+
+The checkpoint is current state, rewritten in place and kept under 120 lines. It holds the running agents with their IDs and tasks, open items one row each, decisions waiting on someone, and next actions. Update it on every spawn, stop, merge, ejection or decision, and delete a row when its item closes. History goes to GitHub, which the checkpoint links; never append narrative.
 
 The coordinator routes related delivery follow-ups to the active orchestrator
 as one scoped item. When starting an orchestrator, use the

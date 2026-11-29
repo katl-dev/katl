@@ -13,6 +13,8 @@ import (
 // spawnTiers maps a Claude Code agent type to the policy tier that sets its
 // model. Types that are absent are not governed by the policy.
 var spawnTiers = map[string]string{
+	"katl-main":         "main",
+	"katl-architect":    "architect",
 	"katl-orchestrator": "orchestrator",
 	"katl-engineer":     "implement",
 	"implementer":       "implement",

@@ -150,17 +150,21 @@ func TestRepositoryPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
-		"orchestrator":   "sonnet high",
-		"coordinator":    "opus medium",
-		"implement":      "sonnet high",
-		"design-review":  "fable medium",
-		"mechanical":     "sonnet low",
-		"search":         "haiku",
-		"verifier":       "haiku",
-		"codex.delivery": "gpt-6.2-sol medium",
-		"codex.reviewer": "gpt-6.2-astra medium",
-		"codex.debugger": "gpt-6.2-astra high",
-		"codex.rebase":   "gpt-6.1-terra medium",
+		"orchestrator":         "sonnet high",
+		"coordinator":          "opus medium",
+		"main":                 "sonnet low",
+		"architect":            "opus medium",
+		"implement":            "sonnet high",
+		"implement-planned":    "sonnet medium",
+		"implement-mechanical": "haiku",
+		"design-review":        "fable medium",
+		"mechanical":           "sonnet low",
+		"search":               "haiku",
+		"verifier":             "haiku",
+		"codex.delivery":       "gpt-6.2-sol medium",
+		"codex.reviewer":       "gpt-6.2-astra medium",
+		"codex.debugger":       "gpt-6.2-astra high",
+		"codex.rebase":         "gpt-6.1-terra medium",
 	} {
 		if sel, err := got.lookup(name); err != nil || sel.String() != want {
 			t.Errorf("%s = %q, %v; want %q", name, sel.String(), err, want)
