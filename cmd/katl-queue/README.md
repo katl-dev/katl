@@ -61,11 +61,18 @@ auto-merge for a stacked PR, so the command first waits for the required checks
 on the heads it adds, printing what it waits for.
 
 The command exits with status 1 and queues nothing when a required check fails,
-a PR it would add conflicts, a PR in the prefix has a `Hold:` line, a PR below
-was closed without merging, a risky PR below lacks a recorded approval, or
-GitHub refuses the request. `--allow-pending-conflict` applies to every PR the
-request adds. Before the request, the command removes the footer `gh stack`
-appends to a PR body, which would otherwise reach the squash commit message.
+a PR it would add conflicts, a PR in the prefix has a `Hold:` line or is not
+based on the branch of the PR below it, a PR below is a draft or was closed
+without merging, a risky PR below lacks a recorded approval, or GitHub refuses
+the request. `--allow-pending-conflict` applies to every PR the request adds.
+Before the request, the command removes the footer `gh stack` appends to a PR
+body, which would otherwise reach the squash commit message.
+
+The request binds only the head of the top PR. If a PR joins the queue at a head
+other than the one the command admitted, the command removes the entries it
+added, comments on each PR, and exits with status 1. Run it again once the new
+head is ready. When a stacked PR conflicts with `main`, restack it and the PRs
+below it onto `main`.
 
 A branch that builds on another PR's branch without a native stack is not
 treated as stacked.
@@ -112,7 +119,10 @@ review is already recorded if its comment is still the newest review for
 that head. A subsequent verdict can supersede it.
 
 Stack admission requires an applicable approval for each risky parent, which
-covers the change that PR makes to its own base branch.
+covers the change that PR makes to its own base branch. For a PR based on
+another PR's branch, an approval recorded over a different base applies only if
+the diff over the current base is the same, so rewinding the base makes it
+stale.
 Record selection considers comments from repository members and owners.
 A review can carry forward to another head
 when the PR diff has the same `git patch-id --stable` as the reviewed diff.
@@ -238,13 +248,14 @@ other than the default branch, unless that branch belongs to the PR below in a
 native stack on the default branch.
 
 Autopilot attempts a rebase when a PR would otherwise be ready but conflicts
-with the base. It pushes a clean result over HTTPS using
-`--force-with-lease` and GitHub CLI credentials. A conflicting rebase gets a
-comment with the paths, and autopilot does not rebase that head again. Resolve
-those conflicts and push. If the push lease fails, review the new head before
-making another pass. Autopilot reports optional failures once per head and leaves
-auto-merge unchanged for the optional-failure hold. It also sets each PR's
-state label, as `labels` describes.
+with the base. It pushes a clean result over HTTPS using `--force-with-lease`
+and GitHub CLI credentials. A conflicting rebase gets a comment with the paths,
+and autopilot does not rebase that head again. Resolve those conflicts and push.
+If the push lease fails, review the new head before making another pass.
+Autopilot leaves a stacked PR with open PRs below it for you to restack. It
+reports optional failures once per head and leaves auto-merge unchanged for the
+optional-failure hold. It also sets each PR's state label, as `labels`
+describes.
 
 ### `labels`
 

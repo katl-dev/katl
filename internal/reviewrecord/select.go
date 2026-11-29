@@ -87,10 +87,13 @@ func AlreadyPosted(comments []Comment, viewer, head, body string) bool {
 	return false
 }
 
-// Select returns the newest applicable member review. If reviews exist but
-// none apply, it returns the newest review with Stale. A nil patch function
-// matches the head only. Failure to compare a possibly newer review returns
-// an error, since that review could supersede an older one.
+// Select returns the newest applicable member review. A review of the head
+// applies to it, except that with a patch function an approval recorded over
+// another base applies only if it covers the same patch: rewinding a base adds
+// changes to the diff under an unchanged head. If reviews exist but none
+// apply, it returns the newest review with Stale. A nil patch function
+// matches the head only, over any base. Failure to compare a possibly newer
+// review returns an error, since that review could supersede an older one.
 func Select(comments []Comment, head, base string, patchID PatchIdentity) (Record, Match, error) {
 	reviews := newestFirst(comments, func(c Comment) bool { return c.Member })
 	if len(reviews) == 0 {
@@ -99,7 +102,8 @@ func Select(comments []Comment, head, base string, patchID PatchIdentity) (Recor
 
 	var currentPatchID string
 	for i, r := range reviews {
-		if r.record.Head == head {
+		atHead := r.record.Head == head
+		if atHead && (patchID == nil || r.record.Base == base || r.record.Verdict == ChangesRequested) {
 			return r.record, Direct, nil
 		}
 		if patchID == nil {
@@ -120,6 +124,9 @@ func Select(comments []Comment, head, base string, patchID PatchIdentity) (Recor
 			return Record{}, Missing, fmt.Errorf("compare patch for reviewed head %s: %w", r.record.Head, err)
 		}
 		if reviewedPatchID == currentPatchID {
+			if atHead {
+				return r.record, Direct, nil
+			}
 			return r.record, EquivalentPatch, nil
 		}
 	}

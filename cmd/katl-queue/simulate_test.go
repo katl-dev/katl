@@ -99,13 +99,18 @@ func TestSimulate(t *testing.T) {
 			want:      simulation{Applied: []int{4, 2}, ConflictWith: 4, Conflicts: []string{"c"}},
 		},
 		{
-			// A conflict reported against the base would have autopilot
-			// rebase the child off its parent.
-			name:      "a child does not report the base it waits to reach",
+			name:      "a child conflicts with the base",
 			base:      movedBase,
 			queue:     []queuedPR{second},
 			candidate: childOfSecond,
-			want:      simulation{Applied: []int{2}, ConflictWith: 2, Conflicts: []string{"c"}},
+			want:      simulation{Applied: []int{2}, Conflicts: []string{"c"}},
+		},
+		{
+			name:      "a child conflicts with the base behind an unrelated entry",
+			base:      movedBase,
+			queue:     []queuedPR{first, second},
+			candidate: childOfSecond,
+			want:      simulation{Applied: []int{1, 2}, Conflicts: []string{"c"}},
 		},
 		{
 			name:      "conflicts with the base",

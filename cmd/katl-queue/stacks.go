@@ -82,6 +82,17 @@ func stackWait(s stack, queue []queuedPR, child int, approved map[int]bool) held
 	return heldPR{}
 }
 
+// patchIdentity compares reviewed changes in objects, fetching the commits it
+// needs.
+func (g *gh) patchIdentity(ctx context.Context, objects *scratchObjects) reviewrecord.PatchIdentity {
+	return func(base, head string) (string, error) {
+		if err := objects.ensure(ctx, g.remoteURL(), base, head); err != nil {
+			return "", err
+		}
+		return objects.patchID(ctx, base, head)
+	}
+}
+
 // stackApprovals applies the existing path policy and recorded-review reader
 // to the parents in queue that could otherwise admit one of these children.
 func (g *gh) stackApprovals(ctx context.Context, objects *scratchObjects, snap queueSnapshot, queue []queuedPR, graph stacks, children []int) (map[int]bool, error) {
@@ -115,12 +126,7 @@ func (g *gh) stackApprovals(ctx context.Context, objects *scratchObjects, snap q
 			if err != nil {
 				return nil, err
 			}
-			record, match, err := reviewrecord.Select(comments, p.head, base, func(base, head string) (string, error) {
-				if err := objects.ensure(ctx, g.remoteURL(), base, head); err != nil {
-					return "", err
-				}
-				return objects.patchID(ctx, base, head)
-			})
+			record, match, err := reviewrecord.Select(comments, p.head, base, g.patchIdentity(ctx, objects))
 			if err != nil {
 				return nil, fmt.Errorf("read approval for parent #%d: %w", p.number, err)
 			}

@@ -105,15 +105,6 @@ func (s *scratchObjects) ensure(ctx context.Context, remote string, oids ...stri
 	return nil
 }
 
-func (s *scratchObjects) isAncestor(ctx context.Context, ancestor, descendant string) (bool, error) {
-	_, err := s.git(ctx, "merge-base", "--is-ancestor", ancestor, descendant)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return false, nil
-	}
-	return err == nil, err
-}
-
 // merge merges two commits and returns the merged tree, or the conflicted
 // paths when they do not merge cleanly.
 func (s *scratchObjects) merge(ctx context.Context, ours, theirs string) (tree string, conflicts []string, err error) {
@@ -231,11 +222,10 @@ func simulate(ctx context.Context, objects *scratchObjects, base string, queue [
 			continue
 		}
 		// A candidate with parents is first judged behind the last of them,
-		// though an entry ahead of that parent may be what it conflicts with.
-		// The walk stops short of the base: a candidate that waits on parents
-		// is not one to rebase onto it.
+		// though an entry ahead of that parent, or the base itself, may be
+		// what it conflicts with.
 		first := i
-		for i == start && first > 1 {
+		for i == start && first > 0 {
 			_, earlier, err := objects.merge(ctx, states[first-1], candidate.Head)
 			if err != nil {
 				return sim, err

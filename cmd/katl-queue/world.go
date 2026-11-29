@@ -185,10 +185,13 @@ func (pr *openPR) settle(marks []queuemarker.Marker) {
 }
 
 // readReview records what the review records in the comments say about the
-// current head. A record counts only for the head it names: a push makes it
-// stale, and the pull request owes a review again.
-func (pr *openPR) readReview(comments []reviewrecord.Comment) error {
-	rec, match, err := reviewrecord.Select(comments, pr.Head, "", nil)
+// current head. Without patchID a record counts only for the head it names: a
+// push makes it stale, and the pull request owes a review again. A stacked pull
+// request gives patchID and the tip of its base branch, which can be rewound
+// under an unchanged head, so its records are matched as stack admission
+// matches them.
+func (pr *openPR) readReview(comments []reviewrecord.Comment, base string, patchID reviewrecord.PatchIdentity) error {
+	rec, match, err := reviewrecord.Select(comments, pr.Head, base, patchID)
 	if err != nil {
 		return err
 	}
@@ -282,6 +285,7 @@ func (g *gh) world(ctx context.Context, milestone string) (world, error) {
 	if err != nil {
 		return w, err
 	}
+	var objects *scratchObjects
 	for i := range w.PRs {
 		pr := &w.PRs[i]
 		if !w.eligible(*pr) || pr.InQueue {
@@ -289,7 +293,18 @@ func (g *gh) world(ctx context.Context, milestone string) (world, error) {
 		}
 		pr.ChecksFailed = len(checks[pr.Number].Required) > 0
 		pr.OptionalFailed = checks[pr.Number].Optional
-		if err := g.readComments(ctx, pr); err != nil {
+		var base string
+		var patchID reviewrecord.PatchIdentity
+		if pr.BaseRef != w.Branch {
+			if objects == nil {
+				if objects, err = newRemoteObjects(); err != nil {
+					return w, err
+				}
+				defer objects.Close()
+			}
+			base, patchID = snap.baseTip(pr.Number), g.patchIdentity(ctx, objects)
+		}
+		if err := g.readComments(ctx, pr, base, patchID); err != nil {
 			return w, err
 		}
 	}
@@ -302,14 +317,15 @@ func (g *gh) world(ctx context.Context, milestone string) (world, error) {
 
 // readComments reads what the conversation records about a pull request: the
 // markers katl-queue left, and the review of its head. The paths it changes
-// are read only when they decide whether a review is owed.
-func (g *gh) readComments(ctx context.Context, pr *openPR) error {
+// are read only when they decide whether a review is owed. base and patchID are
+// what readReview takes.
+func (g *gh) readComments(ctx context.Context, pr *openPR, base string, patchID reviewrecord.PatchIdentity) error {
 	comments, err := g.comments(ctx, pr.Number)
 	if err != nil {
 		return err
 	}
 	pr.settle(viewerMarkers(comments, g.viewer))
-	if err := pr.readReview(comments); err != nil {
+	if err := pr.readReview(comments, base, patchID); err != nil {
 		return err
 	}
 	if pr.ReviewApproved || pr.ChangesRequested || pr.AutoMerge || pr.Hold != "" {

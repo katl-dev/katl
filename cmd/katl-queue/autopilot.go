@@ -51,6 +51,9 @@ type action struct {
 	Branch string
 	Detail string
 	Parent int
+	// Moved is the pull request whose head changed while its stack joined the
+	// queue, which a dequeue undoes.
+	Moved int
 	// Labels is the label change a label action makes.
 	Labels labelEdit
 	// Checks names the failing optional checks a report lists.
@@ -264,10 +267,16 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 		if a.Parent != 0 {
 			message = fmt.Sprintf("Dequeued by katl-queue because parent #%d is leaving or no longer queued ahead. Run katl-queue enqueue after the parent is queued again or has merged.", a.Parent)
 		}
-		if err := fx.Comment(ctx, a.Number, dequeueMarker(a.Head).String()+"\n"+message); err != nil {
-			return err
+		if a.Moved != 0 {
+			message = fmt.Sprintf("Dequeued by katl-queue because #%d joined the queue at a head other than the one admitted, so the entries added with it leave too. Run katl-queue enqueue again once the new head is ready.", a.Moved)
 		}
-		return fx.Dequeue(ctx, a.ID)
+		marked := fx.Comment(ctx, a.Number, dequeueMarker(a.Head).String()+"\n"+message)
+		// A head that was never admitted must not merge, so its stack leaves
+		// the queue even when the marker cannot be written.
+		if marked != nil && a.Moved == 0 {
+			return marked
+		}
+		return errors.Join(marked, fx.Dequeue(ctx, a.ID))
 	case actionDisable:
 		return fx.DisableAutoMerge(ctx, a.Number)
 	case actionLabel:

@@ -33,6 +33,16 @@ func pendingPRs(snap queueSnapshot) []queuedPR {
 	return pending
 }
 
+// newRemoteObjects creates a throwaway object store that fetches from GitHub.
+func newRemoteObjects() (*scratchObjects, error) {
+	objects, err := newScratchObjects(".", os.Environ())
+	if err != nil {
+		return nil, err
+	}
+	objects.config = httpsCredential
+	return objects, nil
+}
+
 // queueObjects fetches the base, queued and pending heads of snap and the
 // extra commits into a throwaway object store.
 func (g *gh) queueObjects(ctx context.Context, snap queueSnapshot, extra ...string) (*scratchObjects, error) {
@@ -43,11 +53,10 @@ func (g *gh) queueObjects(ctx context.Context, snap queueSnapshot, extra ...stri
 	slices.Sort(oids)
 	oids = slices.Compact(oids)
 
-	objects, err := newScratchObjects(".", os.Environ())
+	objects, err := newRemoteObjects()
 	if err != nil {
 		return nil, err
 	}
-	objects.config = httpsCredential
 	if err := objects.fetch(ctx, g.remoteURL(), oids...); err != nil {
 		objects.Close()
 		return nil, err
@@ -146,7 +155,7 @@ func explainUnmergeable(ctx context.Context, objects *scratchObjects, snap queue
 	if err != nil {
 		return err
 	}
-	reportSimulation(out, snap, number, queue[i].Head, sim)
+	reportSimulation(out, snap, queue[i], sim)
 	return nil
 }
 

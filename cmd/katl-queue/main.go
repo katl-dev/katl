@@ -431,13 +431,14 @@ type queueRead struct {
 }
 
 // readQueue fetches the heads of snap's queue and open pull requests, and
-// reads their stacks. The caller closes the result's objects.
-func (g *gh) readQueue(ctx context.Context, snap queueSnapshot) (queueRead, error) {
+// reads their stacks, taking any in known as read. The caller closes the
+// result's objects.
+func (g *gh) readQueue(ctx context.Context, snap queueSnapshot, known ...nativeStack) (queueRead, error) {
 	objects, err := g.queueObjects(ctx, snap, snap.openHeads()...)
 	if err != nil {
 		return queueRead{}, err
 	}
-	graph, err := g.stacks(ctx, snap)
+	graph, err := g.stacks(ctx, snap, known...)
 	if err != nil {
 		objects.Close()
 		return queueRead{}, err
@@ -464,7 +465,7 @@ func (r queueRead) admit(ctx context.Context, g *gh, pr prResponse, ahead []queu
 	if err != nil {
 		return "", nil, err
 	}
-	reportSimulation(out, r.snap, pr.Number, pr.HeadRefOid, sim)
+	reportSimulation(out, r.snap, candidate, sim)
 	switch {
 	case sim.MissingParent != 0:
 		return fmt.Sprintf("waits for parent #%d to merge or queue ahead without conflicts", sim.MissingParent), nil, nil
@@ -515,12 +516,13 @@ func check(ctx context.Context, g *gh, number int, comparePending bool, out io.W
 	return pr, pending, err
 }
 
-func reportSimulation(out io.Writer, snap queueSnapshot, number int, head string, sim simulation) {
+func reportSimulation(out io.Writer, snap queueSnapshot, candidate queuedPR, sim simulation) {
+	number := candidate.Number
 	over := snap.Branch + " " + short(snap.BaseOid)
 	for _, n := range sim.Applied {
 		over += fmt.Sprintf(" + #%d", n)
 	}
-	fmt.Fprintf(out, "simulated #%d (%s) over %s\n", number, short(head), over)
+	fmt.Fprintf(out, "simulated #%d (%s) over %s\n", number, short(candidate.Head), over)
 	for _, n := range sim.Evicted {
 		fmt.Fprintf(out, "note: #%d cannot build over the queue ahead of it, so it was left out\n", n)
 	}
@@ -533,7 +535,11 @@ func reportSimulation(out io.Writer, snap queueSnapshot, number int, head string
 		fmt.Fprintf(out, "#%d merges cleanly\n", number)
 		return
 	case sim.ConflictWith == 0:
-		fmt.Fprintf(out, "#%d conflicts with %s; rebase it onto origin/%s:\n", number, snap.Branch, snap.Branch)
+		fix := "rebase it"
+		if len(candidate.Parents) > 0 {
+			fix = "restack it and the pull requests below it"
+		}
+		fmt.Fprintf(out, "#%d conflicts with %s; %s onto origin/%s:\n", number, snap.Branch, fix, snap.Branch)
 	default:
 		// A conflict with a pull request about to join has no position yet.
 		position := ""

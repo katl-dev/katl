@@ -94,3 +94,36 @@ func TestSelectUnverifiablePatch(t *testing.T) {
 		}
 	})
 }
+
+// A caller that compares patches passes a base that may have lost commits, so
+// an approval of the head holds only over a base that leaves the diff as
+// reviewed.
+func TestSelectHeadOverAnotherBase(t *testing.T) {
+	patchID := func(patches map[string]string) reviewrecord.PatchIdentity {
+		return func(base, _ string) (string, error) { return patches[base], nil }
+	}
+	same := patchID(map[string]string{reviewedBase: "patch", currentBase: "patch"})
+	changed := patchID(map[string]string{reviewedBase: "reviewed", currentBase: "current"})
+
+	for _, test := range []struct {
+		name    string
+		verdict reviewrecord.Verdict
+		patchID reviewrecord.PatchIdentity
+		match   reviewrecord.Match
+	}{
+		{"approval, same diff", reviewrecord.Approved, same, reviewrecord.Direct},
+		{"approval, changed diff", reviewrecord.Approved, changed, reviewrecord.Stale},
+		{"changes requested, changed diff", reviewrecord.ChangesRequested, changed, reviewrecord.Direct},
+		{"approval, base not compared", reviewrecord.Approved, nil, reviewrecord.Direct},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			comments := []reviewrecord.Comment{memberReview(1, test.verdict, currentHead, reviewedBase)}
+
+			got, match, err := reviewrecord.Select(comments, currentHead, currentBase, test.patchID)
+
+			if match != test.match || got.Verdict != test.verdict || err != nil {
+				t.Errorf("Select = %+v, %v, %v, want %s with match %v", got, match, err, test.verdict, test.match)
+			}
+		})
+	}
+}

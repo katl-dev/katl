@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -133,15 +134,26 @@ func (g *gh) admitStack(ctx context.Context, number int, head string, allowPendi
 		return prefix, nil
 	}
 
-	// A hold anywhere in the prefix holds all of it: the request would merge
-	// the held change, or the changes that depend on it.
+	// The request merges every change in the prefix, so one that is held or a
+	// draft holds all of it. Each is judged as what it adds to the one below,
+	// so it must be based on that one's branch.
+	below := native.Base.Ref
 	for _, pr := range prefix.prs {
+		if pr.BaseRefName != below {
+			return prefix, prefix.refuse(out, fmt.Sprintf("#%d is based on %s, not %s", pr.Number, pr.BaseRefName, below))
+		}
+		below = pr.HeadRefName
+		// The request names only the one asked for, so a draft below is named
+		// here.
+		if pr.IsDraft && pr.Number != number {
+			return prefix, prefix.refuse(out, fmt.Sprintf("#%d is a draft; mark it ready for review", pr.Number))
+		}
 		if reason, held := queueadmission.DeclaredHold(pr.Body); held {
 			return prefix, prefix.refuse(out, fmt.Sprintf("#%d is held: %s", pr.Number, reason))
 		}
 	}
 
-	read, err := g.readQueue(ctx, snap)
+	read, err := g.readQueue(ctx, snap, native)
 	if err != nil {
 		return prefix, err
 	}
@@ -183,7 +195,8 @@ func (p stackPrefix) report(out io.Writer, state string, prs []prResponse, posit
 }
 
 // queueStack adds the joining pull requests to the queue and confirms that
-// each has an entry.
+// each has an entry at the head it was admitted with. If any has another head,
+// it removes the entries again.
 func (g *gh) queueStack(ctx context.Context, prefix stackPrefix, out io.Writer) error {
 	refusal, err := g.mergeAsync(ctx, prefix.joining)
 	if err != nil {
@@ -193,17 +206,41 @@ func (g *gh) queueStack(ctx context.Context, prefix stackPrefix, out io.Writer) 
 		return prefix.refuse(out, "GitHub did not queue it: "+refusal)
 	}
 
+	// The request binds only the top head, so each one below joins at whatever
+	// head it has by then, whose checks and approval nothing has read.
 	var positions []int
+	var removals []action
+	var moved, missing int
 	for _, pr := range prefix.joining {
 		queued, err := g.awaitEntry(ctx, pr.Number)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if err != nil {
-			fmt.Fprintf(out, "stack #%d: GitHub accepted the request, but #%d has no queue entry; run katl-queue why %d\n", prefix.stack, pr.Number, pr.Number)
-			return errConflict
+			missing = cmp.Or(missing, pr.Number)
+			continue
+		}
+		if queued.HeadRefOid != pr.HeadRefOid {
+			moved = cmp.Or(moved, pr.Number)
 		}
 		positions = append(positions, queued.MergeQueueEntry.Position)
+		removals = append(removals, action{Kind: actionDequeue, Number: pr.Number, ID: pr.ID, Head: queued.HeadRefOid})
+	}
+	if missing != 0 {
+		fmt.Fprintf(out, "stack #%d: GitHub accepted the request, but #%d has no queue entry; run katl-queue why %d\n", prefix.stack, missing, missing)
+		if moved == 0 {
+			return errConflict
+		}
+	}
+	if moved != 0 {
+		refusal := prefix.refuse(out, fmt.Sprintf("#%d changed while joining the queue; removing the entries, run enqueue again", moved))
+		for i := range removals {
+			removals[i].Moved = moved
+			removals[i].Detail = fmt.Sprintf("#%d changed while joining the queue", moved)
+		}
+		// A pull request leaves before the ones it builds on.
+		slices.Reverse(removals)
+		return errors.Join(refusal, apply(ctx, ghEffects{g: g}, removals, out))
 	}
 	prefix.report(out, "queued", prefix.joining, positions)
 	return nil

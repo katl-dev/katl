@@ -418,7 +418,7 @@ func TestReadReview(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			pr := openPR{candidate: candidate{Head: head}, ChangesRequested: tt.decided}
 
-			if err := pr.readReview(tt.comments); err != nil {
+			if err := pr.readReview(tt.comments, "", nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -600,7 +600,7 @@ func TestReadComments(t *testing.T) {
 			g.viewer = "queue-bot"
 			pr := openPR{candidate: candidate{Number: 12, Head: head}, HeadRef: "branch"}
 
-			if err := g.readComments(t.Context(), &pr); err != nil {
+			if err := g.readComments(t.Context(), &pr, "", nil); err != nil {
 				t.Fatal(err)
 			}
 

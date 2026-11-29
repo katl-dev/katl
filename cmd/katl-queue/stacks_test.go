@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -268,6 +269,8 @@ func TestStackApprovalFollowsOwnChange(t *testing.T) {
 	reviewed := f.repo.commit(grandparent, own)
 	squash := f.repo.commit(f.base, map[string]string{"a": "grandparent\n"})
 	restacked := f.repo.commit(f.base, map[string]string{"a": "grandparent, amended\n"})
+	onTop := f.repo.commit(reviewed, map[string]string{policy: "child policy\n"})
+	advanced := f.repo.commit(reviewed, map[string]string{"c": "later on the base\n"})
 
 	for _, tc := range []struct {
 		name string
@@ -275,16 +278,25 @@ func TestStackApprovalFollowsOwnChange(t *testing.T) {
 		base string
 		head string
 		main string
-		want bool
+		// approved and over are the head and base the recorded approval
+		// names, where they differ from reviewed and grandparent.
+		approved, over string
+		want           bool
 	}{
 		{name: "rebased onto main after its base was squashed", base: squash, head: f.repo.commit(squash, own), main: squash, want: true},
 		{name: "rewritten on an open base",
 			base: grandparent, head: f.repo.commit(f.repo.commit(grandparent, map[string]string{policy: "draft\n"}), own), main: f.base, want: true},
 		{name: "rebased onto its restacked base", base: restacked, head: f.repo.commit(restacked, own), main: f.base, want: true},
 		{name: "changed", base: grandparent, head: f.repo.commit(grandparent, map[string]string{policy: "other policy\n"}), main: f.base},
+		{name: "a base that gained commits under an unchanged head",
+			base: advanced, head: onTop, main: f.base, approved: onTop, over: reviewed, want: true},
+		// The head still holds the removed commit, which the pull request now
+		// adds itself.
+		{name: "a base rewound under an unchanged head",
+			base: grandparent, head: onTop, main: f.base, approved: onTop, over: reviewed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mark := queuemarker.Marker{Kind: "review", Value: "approved:" + reviewed + ":" + grandparent}
+			mark := queuemarker.Marker{Kind: "review", Value: "approved:" + cmp.Or(tc.approved, reviewed) + ":" + cmp.Or(tc.over, grandparent)}
 			fakeGHCases(t, fmt.Sprintf(`
   *'/issues/2/comments?'*) printf '%%s\n' '[[{"id":1,"body":%q,"author_association":"MEMBER"}]]' ;;`, mark.String()))
 			parent := stackPR(2, tc.head)
@@ -307,5 +319,83 @@ func TestStackApprovalFollowsOwnChange(t *testing.T) {
 				t.Errorf("approved = %t, want %t", approved[2], tc.want)
 			}
 		})
+	}
+}
+
+// The planner's reading of a stacked review is bound to the base like the
+// admission gate's, so a rewound base owes a review again.
+func TestStackReviewOwedAfterBaseRewind(t *testing.T) {
+	const policy = ".github/workflows/ci.yml"
+	f := newPlanFixture(t)
+	kept := f.repo.commit(f.base, map[string]string{"a": "parent\n"})
+	removed := f.repo.commit(kept, map[string]string{policy: "policy\n"})
+	head := f.repo.commit(removed, map[string]string{"b": "child\n"})
+
+	for _, tc := range []struct {
+		name   string
+		parent string
+		want   bool
+	}{
+		{name: "as reviewed", parent: removed},
+		{name: "rewound", parent: kept, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap := queueSnapshot{Branch: "main", BaseOid: f.base, PRs: []prResponse{stackPR(1, tc.parent), stackPR(2, head)}}
+			native := nativeStackFile(t, snap, 1, 2)
+			mark := queuemarker.Marker{Kind: "review", Value: "approved:" + head + ":" + removed}
+			stackCheckout(t, f.repo)
+			fakeGHCases(t, fmt.Sprintf(`
+  *'defaultBranchRef'*) cat '%s' ;;
+  *'stacks?pull_request='*) cat '%s' ;;
+  *'{ commits: commits'*) cat '%s' ;;
+  *'/issues/2/comments?'*) printf '%%s\n' '[[{"id":1,"body":%q,"author_association":"MEMBER"}]]' ;;
+  *'/comments?'*) echo '[]' ;;
+  *'/files?'*) echo '[[{"filename":"%s"}]]' ;;
+  *'/dependencies/blocked_by'*) ;;`,
+				snapshotFile(t, snap), native,
+				stackResponse(t, map[string]any{"pr1": commitChecks(tc.parent, nil), "pr2": commitChecks(head, nil)}),
+				mark.String(), policy))
+
+			w, err := newGH().world(t.Context(), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			child := w.PRs[1]
+			if child.ReviewOwed != tc.want || child.ReviewApproved == tc.want {
+				t.Errorf("owed = %t, approved = %t; want owed %t", child.ReviewOwed, child.ReviewApproved, tc.want)
+			}
+		})
+	}
+}
+
+// A rebase of a stacked pull request onto the base branch would take it off its
+// parent, so one that conflicts with that branch is held for its author.
+func TestStackConflictWithBaseIsNotRebased(t *testing.T) {
+	f := newPlanFixture(t)
+	parent := stackPR(1, f.repo.commit(f.base, map[string]string{"a": "parent\n"}))
+	child := stackPR(2, f.repo.commit(parent.HeadRefOid, map[string]string{"c": "child\n"}))
+	child.BaseRefName = parent.HeadRefName
+	unrelated := stackPR(7, f.repo.commit(f.base, map[string]string{"b": "unrelated\n"}))
+	moved := f.repo.commit(f.base, map[string]string{"c": "main\n"})
+	snap := queueSnapshot{Branch: "main", BaseOid: moved, PRs: []prResponse{parent, child, unrelated}}
+	addQueueEntry(&snap, unrelated)
+	addQueueEntry(&snap, parent)
+	w := worldFrom(snap, "")
+	w.Refs = map[int]externalRef{}
+	w.Stacks = stacks{2: {open: []stackParent{{number: 1, head: parent.HeadRefOid, branch: parent.HeadRefName}}}}
+
+	d, err := decide(t.Context(), f.objects, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(d.Plan.Held) != 1 || d.Plan.Held[0].Blocker != 0 || !d.Conflicts[2] {
+		t.Errorf("held = %+v, want #2 held for a conflict that no pull request causes", d.Plan.Held)
+	}
+	for _, a := range d.Actions {
+		if a.Kind == actionRebase || a.Kind == actionEnqueue {
+			t.Errorf("unexpected action: %s", a)
+		}
 	}
 }

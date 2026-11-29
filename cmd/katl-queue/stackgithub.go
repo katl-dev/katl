@@ -50,12 +50,38 @@ func (g *gh) stackOf(ctx context.Context, number int) (nativeStack, bool, error)
 	return found[0], true, nil
 }
 
-// stacks reads, for each open pull request in a native stack on the queue's
+// add records, for each open pull request of a native stack on the queue's
 // branch, the pull requests below it. A stack on any other branch is left out,
 // so its upper pull requests are not admissible.
-func (g *gh) stacks(ctx context.Context, snap queueSnapshot) (stacks, error) {
+func (s stacks) add(native nativeStack, branch string) {
+	if native.Base.Ref != branch {
+		return
+	}
+	var below stack
+	for _, member := range native.PullRequests {
+		switch {
+		case member.State == "open":
+			if len(below.open)+len(below.closed) != 0 {
+				s[member.Number] = below
+			}
+			parent := stackParent{number: member.Number, head: member.Head.SHA, branch: member.Head.Ref}
+			below.open = append([]stackParent{parent}, below.open...)
+		case member.MergedAt == nil:
+			below.closed = append(slices.Clip(below.closed), member.Number)
+		}
+	}
+}
+
+// stacks reads the native stacks of snap's open pull requests. The caller
+// passes any reading it has already acted on as known: it is not read again,
+// and it decides what lies below its members whatever snap or another reading
+// says.
+func (g *gh) stacks(ctx context.Context, snap queueSnapshot, known ...nativeStack) (stacks, error) {
 	result := stacks{}
 	read := map[int]bool{}
+	for _, native := range known {
+		read[native.Number] = true
+	}
 	for _, pr := range snap.PRs {
 		if pr.Stack == nil || read[pr.Stack.Number] {
 			continue
@@ -68,23 +94,13 @@ func (g *gh) stacks(ctx context.Context, snap queueSnapshot) (stacks, error) {
 			continue
 		}
 		read[native.Number] = true
-		if native.Base.Ref != snap.Branch {
-			continue
-		}
-
-		var below stack
+		result.add(native, snap.Branch)
+	}
+	for _, native := range known {
 		for _, member := range native.PullRequests {
-			switch {
-			case member.State == "open":
-				if len(below.open)+len(below.closed) != 0 {
-					result[member.Number] = below
-				}
-				parent := stackParent{number: member.Number, head: member.Head.SHA, branch: member.Head.Ref}
-				below.open = append([]stackParent{parent}, below.open...)
-			case member.MergedAt == nil:
-				below.closed = append(slices.Clip(below.closed), member.Number)
-			}
+			delete(result, member.Number)
 		}
+		result.add(native, snap.Branch)
 	}
 	return result, nil
 }
