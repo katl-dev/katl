@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Owns how the extension SDK image is built.
+#
+#   extension-sdk build DIRECTORY   build the image with podman and save it as
+#                                   an OCI layout in DIRECTORY
+#
+# The context holds the statically linked builder and a copy of
+# internal/glibcabi/x86-64.tsv; Containerfile.extension-sdk checks the copy
+# against the digest this script computes from the repository file. The image
+# digest is the manifest digest in DIRECTORY/index.json, printed as digest=.
+# Publication and attestation belong to the release workflows.
+set -euo pipefail
+
+repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+baseline="$repo_root/internal/glibcabi/x86-64.tsv"
+context=""
+
+build() {
+    local directory="$1" baseline_sha tag=localhost/katl-extension-sdk:build
+    [[ ! -e "$directory" ]] || { echo "error: $directory exists; the layout needs a fresh directory" >&2; exit 1; }
+    context="$(mktemp -d)"
+    trap 'rm -rf "$context"' EXIT
+    mkdir "$context/baseline"
+    cp "$baseline" "$context/baseline/x86-64.tsv"
+    read -r baseline_sha _ < <(sha256sum "$baseline")
+    (cd "$repo_root" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "$context/katl-extension-builder" ./cmd/katl-extension-builder)
+
+    podman build --signature-policy "$repo_root/containers-policy.json" --format oci \
+        --file "$repo_root/Containerfile.extension-sdk" \
+        --build-arg "FEDORA_RELEASE=$("$repo_root/scripts/fedora-release")" \
+        --build-arg "BASELINE_SHA256=$baseline_sha" \
+        --tag "$tag" "$context" >&2
+    podman save --format oci-dir --output "$directory" "$tag" >&2
+    printf 'digest=%s\n' "$(jq -er '.manifests | if length == 1 then .[0].digest else error("the layout must hold one image") end' "$directory/index.json")"
+}
+
+case "${1:-}" in
+    build)
+        [[ $# -eq 2 ]] || { echo "usage: extension-sdk build DIRECTORY" >&2; exit 2; }
+        build "$2"
+        ;;
+    *)
+        echo "usage: extension-sdk build DIRECTORY" >&2
+        exit 2
+        ;;
+esac

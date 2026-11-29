@@ -122,6 +122,13 @@ var releaseExceptions = []releaseException{
 		"shell",
 	}},
 	{workflowSite{artifactsWorkflowPath, "bundle", "actions/upload-artifact@v7 #1"}, "gap", 935, "", []string{"reach"}},
+	// The SDK image is built before merge in no merge-group path, and its
+	// attestation and registry push need a real release.
+	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Attest the SDK image"}, "external write", 0, releaseRehearsal, []string{"reach"}},
+	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Attest the SDK image"}, "gap", 998, "", []string{"if inputs.commit"}},
+	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Build the SDK image"}, "gap", 1159, "TestReleaseArtifactsBuildAndAttestTheSDKImage", []string{"reach", "shell"}},
+	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Name the SDK image"}, "gap", 1159, "TestReleaseArtifactsBuildAndAttestTheSDKImage", []string{"reach", "shell"}},
+	{workflowSite{artifactsWorkflowPath, "extension-sdk", "actions/upload-artifact@v7 #1"}, "gap", 1159, "", []string{"reach"}},
 	{workflowSite{artifactsWorkflowPath, "identity", "Resolve release identity"}, "gap", 935, "", []string{
 		"env.CALLED_COMMIT ${{ inputs.commit }}",
 		"reach",
@@ -160,6 +167,8 @@ var releaseExceptions = []releaseException{
 	{workflowSite{releasestate.ReleaseWorkflow, "publish", "Download the qualified bundle"}, "gap", 991, "", []string{"reach"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish", "Draft the final release"}, "external write", 0, "TestDraftRelease", []string{"reach"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish", "Publish qualified extension bundles"}, "external write", 0, releaseRehearsal, []string{"reach", "shell"}},
+	{workflowSite{releasestate.ReleaseWorkflow, "publish", "Download the final extension SDK"}, "gap", 1159, "", []string{"reach", "shell"}},
+	{workflowSite{releasestate.ReleaseWorkflow, "publish", "Push the extension SDK"}, "external write", 0, releaseRehearsal, []string{"reach", "shell"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish", "Publish the final release and tag"}, "external write", 0, "TestPublishRelease", []string{"reach"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish", "Require a decision from this attempt"}, "gap", 991, "", []string{"reach", "shell"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish", "Resolve the bundle name"}, "gap", 991, "", []string{"reach", "shell"}},
@@ -177,6 +186,8 @@ var releaseExceptions = []releaseException{
 	{workflowSite{releasestate.ReleaseWorkflow, "publish-candidate", "Draft the pre-release"}, "external write", 0, "TestDraftRelease", []string{"reach"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish-candidate", "Find artifacts of the recorded build attempt"}, "gap", 991, "", []string{"reach", "shell"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish-candidate", "Publish qualified extension bundles"}, "external write", 0, releaseRehearsal, []string{"reach", "shell"}},
+	{workflowSite{releasestate.ReleaseWorkflow, "publish-candidate", "Download the candidate extension SDK"}, "gap", 1159, "", []string{"reach", "shell"}},
+	{workflowSite{releasestate.ReleaseWorkflow, "publish-candidate", "Push the extension SDK"}, "external write", 0, releaseRehearsal, []string{"reach", "shell"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish-candidate", "Publish the pre-release"}, "external write", 0, "TestPublishRelease", []string{"reach"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish-candidate", "Require a decision from this attempt"}, "gap", 991, "", []string{"reach", "shell"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "publish-candidate", "Require a release candidate"}, "gap", 991, "", []string{"reach"}},

@@ -188,6 +188,34 @@ because its jobs cannot pull the pin it introduces; that failure is the gate
 that keeps an unreachable pin out of `main`. Local builds fall back to building
 the image.
 
+## Extension SDK image
+
+Each release candidate and final release publishes the extension SDK image
+that `katlctl system-extension new`, `pin` and `build` run, as
+`ghcr.io/katl-dev/katl/extension-sdk:VERSION`. `scripts/extension-sdk` builds
+it from `Containerfile.extension-sdk` with podman: the pinned Fedora release,
+`erofs-utils`, the static `cmd/katl-extension-builder` and a copy of
+`internal/glibcabi/x86-64.tsv` that the build checks against the repository
+file's SHA-256. It writes an OCI layout and prints the manifest digest.
+
+The `extension-sdk` job of **Katl Release Artifacts** builds the layout in
+every run and, in a run the Release workflow calls, attests the manifest
+digest with `actions/attest`; it publishes nothing. The artifact's name comes
+from `katl-release extension-bundles`, whose `sdk` entry also names the
+repository. The Release workflow's `publish-candidate` and `publish` jobs run
+`katl-release push-extension-sdk` after their registry login and before
+they publish the release, so each follows its own gate. The command verifies
+the manifest's attestation against `release-artifacts.yml` on the version's
+release branch before it pushes, pushes the image under the version tag
+without ever moving an existing tag, and then verifies
+`oci://ghcr.io/katl-dev/katl/extension-sdk@DIGEST`. A superseded candidate's
+tag stays published.
+
+GitHub creates a new container package as private. After the first
+publication, an organization owner must make the `katl/extension-sdk` package
+public in its package settings, so that `katlctl` and the build workflow can
+resolve and pull it without credentials.
+
 ## Retries
 
 Network-dependent steps retry through one owner per language. Go code uses

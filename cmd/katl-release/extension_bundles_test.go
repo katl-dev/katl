@@ -11,7 +11,7 @@ func TestExtensionBundles(t *testing.T) {
 	if err := run([]string{"extension-bundles", commit}, &out, &out, nil); err != nil {
 		t.Fatal(err)
 	}
-	want := `{"bundles":[{"flavour":"standard","name":"katl-extension-bundles-standard-0123456789abcdef0123456789abcdef01234567"},{"flavour":"lts","name":"katl-extension-bundles-lts-0123456789abcdef0123456789abcdef01234567"}]}`
+	want := `{"bundles":[{"flavour":"standard","name":"katl-extension-bundles-standard-0123456789abcdef0123456789abcdef01234567"},{"flavour":"lts","name":"katl-extension-bundles-lts-0123456789abcdef0123456789abcdef01234567"}],"sdk":{"name":"katl-extension-sdk-0123456789abcdef0123456789abcdef01234567","repository":"ghcr.io/katl-dev/katl/extension-sdk"}}`
 	if got := out.String(); got != want+"\n" {
 		t.Errorf("inventory = %s, want %s", got, want)
 	}

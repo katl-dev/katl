@@ -44,7 +44,8 @@ func candidateArtifacts(ctx context.Context, args []string, stdout io.Writer, r 
 	}
 
 	bundle := releasestate.BundleName(version, commit)
-	names := map[string]string{bundle: "bundle"}
+	sdk := releasestate.ExtensionSDK(commit)
+	names := map[string]string{bundle: "bundle", sdk.Name: "sdk"}
 	extensions := releasestate.ExtensionBundles(commit)
 	for _, extension := range extensions {
 		names[extension.Name] = extension.Flavour
@@ -69,6 +70,10 @@ func candidateArtifacts(ctx context.Context, args []string, stdout io.Writer, r 
 			return fmt.Errorf("the %s extension inputs for %s from %s are unavailable. Push a commit to %s to qualify the next candidate.",
 				extension.Flavour, version.Tag(), attempt.URL(r.server, r.repository), releasestate.Branch(version.Base()))
 		}
+	}
+	if ids["sdk"] == 0 {
+		return fmt.Errorf("the extension SDK image of %s from %s is unavailable. Push a commit to %s to qualify the next candidate.",
+			version.Tag(), attempt.URL(r.server, r.repository), releasestate.Branch(version.Base()))
 	}
 	return json.NewEncoder(stdout).Encode(ids)
 }

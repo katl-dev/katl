@@ -138,7 +138,7 @@ func TestReleaseTriggerJobs(t *testing.T) {
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 
 	qualify := []string{
-		"build-lts", "build-standard", "bundle", "identity",
+		"build-lts", "build-standard", "bundle", "extension-sdk", "identity",
 		"qualification-lts", "qualification-standard", "qualified-bytes",
 		"release-validation", "unit", "vmtests",
 	}
