@@ -42,6 +42,9 @@ the Coordinator routes it to the Architect before implementation. An
 implementer that meets a design question the plan does not answer stops and
 returns it to the Architect.
 
+On a few planned PRs in the extensions launch set, the [Engineer](roles/engineer.md)
+is trialling a split of the plan between itself and Haiku implementers.
+
 A local override, `${XDG_STATE_HOME:-$HOME/.local/state}/katl-dev/policy.local.toml`,
 applies a same-day change without a PR. It has the policy's schema plus its
 own `version`, a required `reason` and an optional `expires` (an RFC 3339

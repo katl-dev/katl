@@ -21,6 +21,28 @@ version. Start with the operator workflow required by AGENTS.md and find the
 existing owner of every responsibility the change touches. A brief missing any
 of these is a reason to hand it back before starting.
 
+**Planned work (trial).** When an Architect plan exists, the Engineer
+orchestrates it, on Sonnet at low or medium effort.
+
+- Before any code is written, check that the plan names its tests, each with
+  the incorrect implementation it rejects. Return a plan without them to the
+  [Architect](architect.md).
+- Split the plan into pieces. Have Haiku `implementer` agents write the code
+  and tests for mechanical or well-specified pieces. Write subtle pieces,
+  such as locking, trust checks and state machines, yourself at medium
+  effort.
+- Own acceptance: run the gates yourself, and check each test against the
+  plan, including that it fails without the change. PR, review, queue and
+  journey duties stay with you.
+- After two failed gates on one piece, take that piece over from the
+  implementer. The takeover comes before the second-failure rule of
+  escalation trigger 5, which applies if the test then fails under your own
+  work.
+
+This shape is a trial on a few planned PRs in the extensions launch set. It is
+compared with Sonnet-only delivery on cost per merged PR and on fix rounds,
+and dropped if it needs more rounds.
+
 **Execution.**
 
 - Work in a fresh worktree under `worktrees/` at the revision in the brief.
