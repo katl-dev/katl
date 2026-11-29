@@ -19,7 +19,6 @@ func TestFirstInstallFixtureVMConfigsKeepAgentRuntimeOnly(t *testing.T) {
 		},
 		Agent: AgentControlConfig{
 			RequireHealth: true,
-			Timeout:       30 * time.Second,
 		},
 	}
 

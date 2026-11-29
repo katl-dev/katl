@@ -479,6 +479,7 @@ func defaultAgentCommands() map[string]bool {
 		"crictl":            true,
 		"blkid":             true,
 		"blockdev":          true,
+		"busctl":            true,
 		"chmod":             true,
 		"chroot":            true,
 		"configapply-smoke": true,

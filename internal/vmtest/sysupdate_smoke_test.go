@@ -72,7 +72,6 @@ func TestInstalledRuntimeSysupdateRootUKITransfer(t *testing.T) {
 	vm.Timeout = 8 * time.Minute
 	vm.VSock.Enabled = true
 	vm.Agent.RequireHealth = true
-	vm.Agent.Timeout = 30 * time.Second
 	vm.PreserveNVRAM = true
 	node, err := StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{
 		Name: spec.Name,

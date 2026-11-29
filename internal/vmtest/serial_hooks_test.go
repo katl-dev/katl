@@ -25,7 +25,7 @@ func TestSerialHookWaitsForCompleteLine(t *testing.T) {
 
 	for split := 0; split < len(serial); split++ {
 		fired, hooks := newHook()
-		err := VMRunner{}.runSerialHooks(context.Background(), Result{}, VMConfig{SerialHooks: hooks}, VMPlan{}, serial[:split], make([]bool, 1))
+		err := (&VMHandle{Config: VMConfig{SerialHooks: hooks}, ctx: context.Background()}).runSerialHooks(serial[:split], make([]bool, 1))
 		if err != nil {
 			t.Fatalf("first %d bytes: %v", split, err)
 		}
@@ -35,7 +35,7 @@ func TestSerialHookWaitsForCompleteLine(t *testing.T) {
 	}
 
 	fired, hooks := newHook()
-	if err := (VMRunner{}).runSerialHooks(context.Background(), Result{}, VMConfig{SerialHooks: hooks}, VMPlan{}, serial, make([]bool, 1)); err != nil {
+	if err := (&VMHandle{Config: VMConfig{SerialHooks: hooks}, ctx: context.Background()}).runSerialHooks(serial, make([]bool, 1)); err != nil {
 		t.Fatal(err)
 	}
 	if !*fired {

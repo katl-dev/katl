@@ -73,7 +73,9 @@ Each phase waits on one event it is owed, with a deadline:
 - the DHCP lease on the owned network;
 - the installer handoff API at the reserved address reporting that it is waiting for configuration;
 - PID 1's notifications over vsock, through systemd's `vmm.notify_socket` credential;
-- the test agent connecting, on vmtest images only.
+- PID 1 reporting `katl-vmtest-agent-ready.target` active, the test agent's owed event on vmtest images only.
+
+One wait owns reaching the agent, for first boots and reboots. Once PID 1 reports the target, it connects and health-checks once. It fails as soon as the boot reaches another outcome first (`READY=1`, `multi-user.target`, `emergency.target`, `rescue.target`, a shutdown or the domain exiting) and names it with the targets reached. The five-minute bound ends only a boot in which PID 1 reports none of these; it stays above the guest's own verdict on a stalled mount. Across a reboot, reports up to the previous boot's shutdown are ignored and the shutdown restarts the bound. A host that cannot listen for the notifications fails with a missing prerequisite rather than falling back to a timer. A failed wait records host I/O pressure and two samples of the domain's block counters beside the serial log, before the domain is destroyed.
 
 PID 1 forwards only its own state, not a service's progress, so installer readiness comes from the reserved address and an API probe. Only one console scenario asserts the installer's announcement line, as a literal string, because operators read it.
 

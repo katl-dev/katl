@@ -55,7 +55,8 @@ func TestInstalledKubeadmReadySmokeUsesPackagedRuntime(t *testing.T) {
 		commandKey("/usr/bin/katlc", "--help"):                                       {stdoutCommand("Usage: katlc <command> [args]\nagent serve\n")},
 	}
 	runner := VMRunner{
-		Executor: blockingVMExec{write: runtimeBootSignal},
+		Executor:     blockingVMExec{write: runtimeBootSignal},
+		notifyListen: agentReadyNotify(t),
 		probe: probe{
 			lookPath: func(string) (string, error) { return "/usr/bin/virsh", nil },
 			stat:     os.Stat,

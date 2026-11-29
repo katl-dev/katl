@@ -49,11 +49,13 @@ var (
 	transcriptCertificateKeyValuePattern = regexp.MustCompile(`(?i)^[a-f0-9]{64}$`)
 )
 
+const defaultAgentRequestTimeout = 10 * time.Second
+
 func NewAgentClient(conn io.ReadWriteCloser, transcript string) *AgentClient {
 	return &AgentClient{
 		Conn:           conn,
 		Transcript:     transcript,
-		DefaultTimeout: 10 * time.Second,
+		DefaultTimeout: defaultAgentRequestTimeout,
 		now:            time.Now,
 	}
 }

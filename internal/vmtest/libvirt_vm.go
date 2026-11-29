@@ -77,6 +77,10 @@ type VMConfig struct {
 	// notifyPort is the host vsock port of the runner's notify listener. Zero
 	// leaves the guest without the vmm.notify_socket credential.
 	notifyPort uint32
+
+	// agentAfterReboot says this domain first boots something without the
+	// agent, so the wait starts at that boot's shutdown.
+	agentAfterReboot bool
 }
 
 type SerialHook struct {
@@ -90,6 +94,8 @@ type SerialHookEvent struct {
 	Config     VMConfig
 	Plan       VMPlan
 	SerialText string
+
+	vm *VMHandle
 }
 
 type VMNetworkMode string
@@ -141,13 +147,9 @@ type VSockPlan struct {
 
 type AgentControlConfig struct {
 	RequireHealth bool
-
-	// Timeout includes connecting to and health-checking the agent during guest startup.
-	Timeout time.Duration
 }
 
 const defaultSerialIdleTimeout = 45 * time.Second
-const defaultAgentStartupTimeout = 30 * time.Second
 
 type VMPlan struct {
 	CommandPath    string
@@ -669,6 +671,12 @@ type VMHandle struct {
 	blockStats blockStatsSource
 	// cycler is nil when the executor cannot power cycle its domain.
 	cycler powerCycler
+
+	// agentCursor counts the notify events from before the boot whose agent
+	// CheckAgent waits for. agentRebooting says the previous boot was still
+	// running then.
+	agentCursor    int
+	agentRebooting bool
 }
 
 // notifyEvents returns what the guest's PID 1 has reported so far, in order.
@@ -730,11 +738,17 @@ func (r VMRunner) startVM(ctx context.Context, result Result, config VMConfig) (
 	// its port. It is closed whenever startup fails or the domain exits, so a
 	// guest never blocks on a socket nobody reads.
 	var notify notifySocket
+	var listenErr error
 	if listen := r.notifyListener(); listen != nil {
 		if socket, port, err := listen(); err == nil {
 			notify = socket
 			config.notifyPort = port
+		} else {
+			listenErr = err
 		}
+	}
+	if notify == nil && config.Agent.RequireHealth {
+		return nil, finishVM(result, phaseName(config), StatusFailed, missingNotifyListener(listenErr).Error(), started, time.Now().UTC()), false
 	}
 	closeNotify := func() {
 		if notify != nil {
@@ -803,17 +817,18 @@ func (r VMRunner) startVM(ctx context.Context, result Result, config VMConfig) (
 	}
 	done := make(chan struct{})
 	handle := &VMHandle{
-		Result:        result,
-		Config:        config,
-		Plan:          plan,
-		Started:       started,
-		ctx:           runCtx,
-		cancel:        cancel,
-		timeoutCancel: timeoutCancel,
-		done:          done,
-		runner:        r,
-		preservation:  preservation,
-		notify:        recorder,
+		agentRebooting: config.agentAfterReboot,
+		Result:         result,
+		Config:         config,
+		Plan:           plan,
+		Started:        started,
+		ctx:            runCtx,
+		cancel:         cancel,
+		timeoutCancel:  timeoutCancel,
+		done:           done,
+		runner:         r,
+		preservation:   preservation,
+		notify:         recorder,
 	}
 	handle.blockStats, _ = executor.(blockStatsSource)
 	handle.cycler, _ = executor.(powerCycler)
@@ -888,10 +903,13 @@ func (h *VMHandle) PowerCycle(ctx context.Context) error {
 	if h.cycler == nil {
 		return errors.New("vmtest VM cannot be power cycled")
 	}
+	cursor := len(h.notifyEvents())
 	cid, err := h.cycler.powerCycle(ctx)
 	if err != nil {
 		return err
 	}
+	// A power cut reports no shutdown.
+	h.agentCursor, h.agentRebooting = cursor, false
 	h.Plan.VSock.GuestCID = cid
 	h.Plan.VSock.Device = fmt.Sprintf("virtio-vsock,cid=%d", cid)
 	h.Result.VSock = h.Plan.VSock
@@ -919,8 +937,18 @@ func (h *VMHandle) WaitForSerialSignal(expect string, interval time.Duration) (b
 	return waitForSerialSignal(h.ctx, h.done, h.Wait, h.Plan.SerialLog, expect, interval)
 }
 
+// CheckAgent waits for the current boot to report its agent and checks the
+// agent's health, if the VM requires it.
 func (h *VMHandle) CheckAgent() error {
-	return h.runner.checkAgent(h.ctx, h.Result, h.Config)
+	if !h.Config.Agent.RequireHealth {
+		return nil
+	}
+	if !h.Result.VSock.Enabled {
+		return errors.New("vmtest agent health requires vsock")
+	}
+	return h.awaitAgent(h.ctx, h.agentCursor, h.agentRebooting, func(ctx context.Context) error {
+		return h.runner.probeAgent(ctx, h.Result)
+	})
 }
 
 func (h *VMHandle) Fail(failure string) Result {
@@ -961,7 +989,7 @@ func (h *VMHandle) WaitForExpectedSerial() error {
 			lastSerialLen = len(serialText)
 			idle.serialProgress(time.Now())
 		}
-		if err := h.runner.runSerialHooks(h.ctx, h.Result, h.Config, h.Plan, serialText, hooksRun); err != nil {
+		if err := h.runSerialHooks(serialText, hooksRun); err != nil {
 			return err
 		}
 		if err := h.runHandoffHooks(handoffRun); err != nil {
@@ -977,7 +1005,7 @@ func (h *VMHandle) WaitForExpectedSerial() error {
 		case <-h.done:
 			err := h.Wait()
 			serialText := readSerial(h.Plan.SerialLog)
-			if hookErr := h.runner.runSerialHooks(h.ctx, h.Result, h.Config, h.Plan, serialText, hooksRun); hookErr != nil {
+			if hookErr := h.runSerialHooks(serialText, hooksRun); hookErr != nil {
 				return hookErr
 			}
 			if strings.Contains(serialText, h.Config.Expect) && allRun(handoffRun) {
@@ -1216,21 +1244,22 @@ func serialTail(path string, maxLines int, maxBytes int) string {
 	return note + "\n" + tail
 }
 
-func (r VMRunner) runSerialHooks(ctx context.Context, result Result, config VMConfig, plan VMPlan, serialText string, hooksRun []bool) error {
+func (h *VMHandle) runSerialHooks(serialText string, hooksRun []bool) error {
 	// Hooks see only complete lines; the unterminated tail may be mid-write.
 	serialText = completeLines(serialText)
-	for i, hook := range config.SerialHooks {
+	for i, hook := range h.Config.SerialHooks {
 		if hooksRun[i] || hook.Signal == "" || !strings.Contains(serialText, hook.Signal) {
 			continue
 		}
 		if hook.Run == nil {
 			return fmt.Errorf("serial hook %q has no runner", serialHookName(hook))
 		}
-		if err := hook.Run(ctx, SerialHookEvent{
-			Result:     result,
-			Config:     config,
-			Plan:       plan,
+		if err := hook.Run(h.ctx, SerialHookEvent{
+			Result:     h.Result,
+			Config:     h.Config,
+			Plan:       h.Plan,
 			SerialText: serialText,
+			vm:         h,
 		}); err != nil {
 			return fmt.Errorf("serial hook %q failed: %w", serialHookName(hook), err)
 		}
@@ -1246,19 +1275,9 @@ func serialHookName(hook SerialHook) string {
 	return hook.Signal
 }
 
-func (r VMRunner) checkAgent(ctx context.Context, result Result, config VMConfig) error {
-	if !config.Agent.RequireHealth {
-		return nil
-	}
-	if !result.VSock.Enabled {
-		return errors.New("vmtest agent health requires vsock")
-	}
-	timeout := config.Agent.Timeout
-	if timeout == 0 {
-		timeout = defaultAgentStartupTimeout
-	}
-	agentCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
+// probeAgent makes the one connection and health check that an agent which
+// reported ready must answer.
+func (r VMRunner) probeAgent(ctx context.Context, result Result) error {
 	connector := r.AgentConnector
 	if connector == nil {
 		connector = func(ctx context.Context, plan VSockPlan, transcript string) (AgentHealthClient, error) {
@@ -1269,34 +1288,15 @@ func (r VMRunner) checkAgent(ctx context.Context, result Result, config VMConfig
 			return agentHealthClient{client: client}, nil
 		}
 	}
-	poll := config.PollInterval
-	if poll == 0 {
-		poll = 250 * time.Millisecond
+	client, err := connector(ctx, result.VSock, result.Artifacts.VSockTranscript)
+	if err != nil {
+		return fmt.Errorf("connect vmtest agent: %w", err)
 	}
-	var lastErr error
-	ticker := time.NewTicker(poll)
-	defer ticker.Stop()
-	for {
-		client, err := connector(agentCtx, result.VSock, result.Artifacts.VSockTranscript)
-		if err != nil {
-			lastErr = fmt.Errorf("connect vmtest agent: %w", err)
-		} else {
-			if err := client.Health(agentCtx); err != nil {
-				lastErr = fmt.Errorf("vmtest agent health failed: %w", err)
-			} else {
-				return client.Close()
-			}
-			_ = client.Close()
-		}
-		select {
-		case <-agentCtx.Done():
-			if lastErr != nil {
-				return lastErr
-			}
-			return agentCtx.Err()
-		case <-ticker.C:
-		}
+	if err := client.Health(ctx); err != nil {
+		_ = client.Close()
+		return fmt.Errorf("vmtest agent health failed: %w", err)
 	}
+	return client.Close()
 }
 
 type agentHealthClient struct {

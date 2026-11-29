@@ -1073,7 +1073,6 @@ func runWipeReinstallNode(ctx context.Context, run operationBackedSmokeRun, runn
 			VM: func() vmtest.VMConfig {
 				config := operationBackedVMConfigForRun(run, vmtest.VMNetworkConfig{}, 0)
 				config.Agent.RequireHealth = true
-				config.Agent.Timeout = 30 * time.Second
 				return config
 			}(),
 		},

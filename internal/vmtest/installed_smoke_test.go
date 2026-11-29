@@ -44,7 +44,6 @@ func TestFirstInstallTargetDiskFixtureContract(t *testing.T) {
 			},
 			Agent: AgentControlConfig{
 				RequireHealth: true,
-				Timeout:       30 * time.Second,
 			},
 		}),
 	}, VMRunner{})
@@ -283,47 +282,6 @@ func TestFirstInstallTargetDiskLocalHandoffSmoke(t *testing.T) {
 		t.Fatalf("handoff response = %#v", response)
 	}
 	_ = targetDiskPath(t, result)
-}
-
-func TestDirectRuntimeVMTestAgentSmoke(t *testing.T) {
-	if worldRun, ok := directRuntimeWorldRunFor(t, "direct-runtime-vmtest-agent"); ok {
-		scenario := Scenario{Name: "direct-runtime-vmtest-agent"}
-		result, err := worldRun.Runner.Plan(scenario)
-		if err != nil {
-			t.Fatalf("Plan() error = %v", err)
-		}
-		result = requirePlannedVMHost(t, worldRun.Runner, scenario, result, HostRequirements{
-			Libvirt: true,
-			KVM:     worldRun.Runner.options().KVM,
-		})
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
-		defer cancel()
-		config := worldRun.Config
-		config.RequireVMTestAgent = true
-		config.VM = VMConfig{
-			Network: config.VM.Network,
-			KVM:     worldRun.Runner.options().KVM,
-			Timeout: 3 * time.Minute,
-			VSock: VSockConfig{
-				Enabled: true,
-			},
-			Agent: AgentControlConfig{
-				RequireHealth: true,
-				Timeout:       20 * time.Second,
-			},
-		}
-		result = RunDirectRuntime(ctx, result, config, VMRunner{})
-		if err := worldRun.Runner.Write(scenario, result); err != nil {
-			t.Fatalf("Write() error = %v", err)
-		}
-		requireInstalledRuntimeAgentHealth(t, result)
-		return
-	}
-	options := DefaultOptions()
-	if !options.Enabled {
-		t.Skip("set -katl.vmtest.run or KATL_VMTEST_RUN=1 to run direct runtime vmtest agent smoke")
-	}
-	_ = RequireWorld(t)
 }
 
 func TestInstalledRuntimeKubeadmAPISmoke(t *testing.T) {

@@ -1,7 +1,6 @@
 package vmtest
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -151,34 +150,13 @@ func (r *notifyRecorder) snapshot() []notifyEvent {
 	return append([]notifyEvent(nil), r.events...)
 }
 
-// waitForUnitActive starts at a cursor captured before the operation that
-// should activate the unit. It also sees events that arrived before the wait.
-func (r *notifyRecorder) waitForUnitActive(ctx context.Context, vmDone <-chan struct{}, unit string, cursor int) (int, error) {
-	if r == nil {
-		return cursor, errors.New("VM has no systemd notification listener")
+// since returns the events from cursor on, and a channel that closes when
+// another arrives.
+func (r *notifyRecorder) since(cursor int) ([]notifyEvent, <-chan struct{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.change == nil {
+		r.change = make(chan struct{})
 	}
-	for {
-		if err := context.Cause(ctx); err != nil {
-			return cursor, err
-		}
-		r.mu.Lock()
-		for ; cursor < len(r.events); cursor++ {
-			if r.events[cursor].UnitActive == unit {
-				r.mu.Unlock()
-				return cursor + 1, nil
-			}
-		}
-		if r.change == nil {
-			r.change = make(chan struct{})
-		}
-		change := r.change
-		r.mu.Unlock()
-		select {
-		case <-change:
-		case <-vmDone:
-			return cursor, errors.New("VM exited")
-		case <-ctx.Done():
-			return cursor, context.Cause(ctx)
-		}
-	}
+	return append([]notifyEvent(nil), r.events[cursor:]...), r.change
 }
