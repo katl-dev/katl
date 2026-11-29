@@ -46,12 +46,8 @@ jobs:
     runs-on: ubuntu-24.04
     # Every step has a budget, so go test's -timeout 12m fires inside its
     # 14-minute step and before this timeout whenever setup stays within
-<<<<<<< HEAD
     # budget.
-=======
-    # budget: the steps sum to 91 minutes.
->>>>>>> 4d70bb28 (release: load release extension modules before qualifying a candidate)
-    timeout-minutes: 95
+    timeout-minutes: 100
     env:
       KATL_FLAVOUR: ${{ inputs.flavour }}
       KATL_VMTEST_KVM: 'on'

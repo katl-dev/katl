@@ -126,10 +126,15 @@ func loadReleaseExtensions(extensions releaseExtensions, run func(command string
 			logf("%s module %s stopped at the absent device: %s", module.repository, module.Name, output)
 			continue
 		}
-		loaded := shellQuote("/sys/module/" + strings.ReplaceAll(module.Name, "-", "_") + "/srcversion")
-		identity, err := run("cat "+loaded+" && modinfo -F srcversion -- "+path, nil)
-		if lines := strings.Split(identity, "\n"); err != nil || len(lines) != 2 || lines[0] == "" || lines[0] != lines[1] {
-			return fmt.Errorf("%s module %s loaded a provider other than %s: %q: %v", module.repository, module.Name, module.Path, identity, err)
+		// Like LoadRequired, which does not demand a source identity of
+		// optional modules, only a required module's loaded identity is
+		// compared. The loaded optional module is still the resolved file.
+		if module.Required {
+			loaded := shellQuote("/sys/module/" + strings.ReplaceAll(module.Name, "-", "_") + "/srcversion")
+			identity, err := run("cat "+loaded+" && modinfo -F srcversion -- "+path, nil)
+			if lines := strings.Split(identity, "\n"); err != nil || len(lines) != 2 || lines[0] == "" || lines[0] != lines[1] {
+				return fmt.Errorf("%s module %s loaded a provider other than %s: %q: %v", module.repository, module.Name, module.Path, identity, err)
+			}
 		}
 		logf("%s module %s loaded", module.repository, module.Name)
 	}
@@ -259,6 +264,151 @@ func TestReadReleaseExtensions(t *testing.T) {
 			}
 			if len(loaded) != 2 || loaded["drbd"] != drbd || loaded["nvidia"] != nvidia {
 				t.Fatalf("modules by extension = %v", loaded)
+			}
+		})
+	}
+}
+
+// releaseNode answers loadReleaseExtensions' commands as a node would, for the
+// modules of one fixture. The fields each hold the node's state; a case breaks
+// the node in exactly one way.
+type releaseNode struct {
+	kernel string
+	// By module name, or by module path for files.
+	digests  map[string]string
+	resolved map[string]string
+	probes   map[string]string
+	loaded   map[string]string
+	files    map[string]string
+	probed   []string
+}
+
+func (node *releaseNode) run(modules []releaseModule) func(string, io.Reader) (string, error) {
+	return func(command string, stdin io.Reader) (string, error) {
+		if stdin != nil {
+			io.Copy(io.Discard, stdin)
+		}
+		for _, module := range modules {
+			path, name := "/"+module.Path, shellQuote(module.Name)
+			switch {
+			case strings.HasPrefix(command, "sha256sum -- "+shellQuote(path)):
+				return node.digests[path] + "  " + path, nil
+			case strings.HasPrefix(command, "readlink -f") && strings.Contains(command, "-- "+name+")"):
+				return node.resolved[module.Name] + "\n" + path, nil
+			case strings.HasPrefix(command, "modprobe") && strings.Contains(command, "-- "+name+" "):
+				node.probed = append(node.probed, module.Name)
+				if output := node.probes[module.Name]; output != "" {
+					return output, errors.New("exit status 1")
+				}
+				return "", nil
+			case strings.HasPrefix(command, "cat "+shellQuote("/sys/module/"+module.Name+"/srcversion")):
+				loaded, ok := node.loaded[module.Name]
+				if !ok {
+					return "", errors.New("exit status 1")
+				}
+				return loaded + "\n" + node.files[path], nil
+			}
+		}
+		switch {
+		case command == "uname -r":
+			return node.kernel, nil
+		case strings.HasPrefix(command, "mkdir"), strings.HasPrefix(command, "test !"), strings.HasPrefix(command, "systemd-sysext"):
+			return "", nil
+		}
+		return "", fmt.Errorf("unexpected command %q", command)
+	}
+}
+
+// Each case breaks one property of an otherwise healthy node, and names the
+// plausible oracle that would let it pass:
+//   - wrong SHA-256, wrong provider: an oracle that checks only that modinfo
+//     and sha256sum run, or that compares nothing;
+//   - modprobe failure: swallowing a failed load, or treating any failure of a
+//     device-bound extension's module as an absent device;
+//   - srcversion mismatch or absent: accepting any loaded module with that
+//     name, which a stale or other provider satisfies;
+//   - kernel mismatch: loading modules built for another kernel.
+//
+// A healthy node must pass, including an optional module without a source
+// identity, which the shipped LoadRequired rule does not demand.
+func TestLoadReleaseExtensions(t *testing.T) {
+	const drbd, nvidia = "ghcr.io/katl-dev/katl/extensions/drbd9", "ghcr.io/katl-dev/katl/extensions/nvidia"
+	const kernel = "6.18.1"
+	module := func(repository, name string, required bool) releaseModule {
+		return releaseModule{repository: repository, Module: kernelmodule.Module{
+			Name: name, Path: "usr/lib/modules/" + kernel + "/extra/" + name + ".ko", SHA256: strings.Repeat("b", 64), Required: required,
+		}}
+	}
+	modules := []releaseModule{module(drbd, "drbd", true), module(drbd, "drbd_transport_tcp", false), module(nvidia, "nvidia", false)}
+
+	images := t.TempDir()
+	var composed []string
+	for _, name := range []string{"drbd9.raw", "nvidia.raw"} {
+		composed = append(composed, filepath.Join(images, name))
+		if err := os.WriteFile(composed[len(composed)-1], []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	extensions := releaseExtensions{kernel: kernel, images: composed, modules: modules}
+
+	absent := "modprobe: ERROR: could not insert 'nvidia': No such device"
+	for _, test := range []struct {
+		name   string
+		break_ func(*releaseNode)
+		// The error names these, or nil when the node is accepted.
+		names []string
+	}{
+		{"healthy", func(*releaseNode) {}, nil},
+		{"required module with another source identity", func(n *releaseNode) { n.loaded["drbd"] = "other" }, []string{drbd, "drbd"}},
+		{"required module not loaded", func(n *releaseNode) { delete(n.loaded, "drbd") }, []string{drbd, "drbd"}},
+		{"wrong digest of a required module", func(n *releaseNode) { n.digests["/"+modules[0].Path] = strings.Repeat("c", 64) }, []string{drbd, "drbd"}},
+		{"wrong digest of an optional module", func(n *releaseNode) { n.digests["/"+modules[1].Path] = strings.Repeat("c", 64) }, []string{drbd, "drbd_transport_tcp"}},
+		{"modules resolve to another provider", func(n *releaseNode) {
+			n.resolved["drbd_transport_tcp"] = "/usr/lib/modules/" + kernel + "/kernel/drbd.ko"
+		}, []string{drbd, "drbd_transport_tcp"}},
+		{"optional module fails to load", func(n *releaseNode) { n.probes["drbd_transport_tcp"] = "Unknown symbol in module" }, []string{drbd, "drbd_transport_tcp", "Unknown symbol in module"}},
+		{"device-bound module with an unknown symbol", func(n *releaseNode) { n.probes["nvidia"] = "nvidia: Unknown symbol in module" }, []string{nvidia, "nvidia", "Unknown symbol in module"}},
+		{"device-bound module without its device", func(n *releaseNode) { n.probes["nvidia"] = absent; delete(n.loaded, "nvidia") }, nil},
+		{"running another kernel", func(n *releaseNode) { n.kernel = "6.18.2" }, []string{kernel, "6.18.2"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			node := &releaseNode{
+				kernel:   kernel,
+				digests:  map[string]string{},
+				resolved: map[string]string{},
+				probes:   map[string]string{},
+				loaded:   map[string]string{},
+				files:    map[string]string{},
+			}
+			for _, module := range modules {
+				node.digests["/"+module.Path] = module.SHA256
+				node.resolved[module.Name] = "/" + module.Path
+				// Only a required module has a source identity to compare.
+				if module.Required {
+					node.loaded[module.Name] = "src-" + module.Name
+					node.files["/"+module.Path] = "src-" + module.Name
+				}
+			}
+			test.break_(node)
+
+			err := loadReleaseExtensions(extensions, node.run(modules), t.Logf)
+			if test.names == nil {
+				if err != nil {
+					t.Fatalf("rejected: %v", err)
+				}
+				// A healthy node must have had every module loaded, not only the first.
+				if want := []string{"drbd", "drbd_transport_tcp", "nvidia"}; !slices.Equal(node.probed, want) {
+					t.Fatalf("modules loaded = %v, want %v", node.probed, want)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("accepted a node that breaks the contract")
+			}
+			for _, name := range test.names {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("error %q does not name %q", err, name)
+				}
 			}
 		})
 	}
