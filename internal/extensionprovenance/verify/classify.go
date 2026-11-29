@@ -32,8 +32,9 @@ type Request struct {
 type Attestation struct {
 	Digest    string
 	MediaType string
-	Data      []byte // nil means the blob could not be fetched
-	Unfetched string // why Data is nil, when a more specific reason is known
+	Data      []byte // nil means no bundle was obtained
+	Unfetched string // which fetch failed and how, when Data is nil because of one
+	Rejected  string // why the referrer cannot hold a Katl bundle attestation; Data is nil
 }
 
 type Result struct {
@@ -44,9 +45,13 @@ type Result struct {
 }
 
 func Classify(trust TrustRoot, request Request, attestation Attestation) Result {
+	// What a digest names cannot change, so only a failed fetch is worth retrying.
+	if attestation.Rejected != "" {
+		return Result{Class: extensionprovenance.OutOfScope, Reason: attestation.Rejected + "; a retry will not change this"}
+	}
 	if attestation.Data == nil {
 		reason := cmp.Or(attestation.Unfetched, "attestation blob could not be fetched")
-		return Result{Class: extensionprovenance.Indeterminate, Reason: reason}
+		return Result{Class: extensionprovenance.Indeterminate, Reason: reason + "; a retry may help"}
 	}
 
 	var signed bundle.Bundle

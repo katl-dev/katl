@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
+	"unicode"
 
 	"github.com/distribution/reference"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
@@ -129,37 +131,82 @@ func collectAttestations(ctx context.Context, repository *remote.Repository, sub
 }
 
 // collectBundle reports overBudget, without fetching the bundle, when it would
-// not fit in the remaining byte budget.
+// not fit in the remaining byte budget. A referrer that cannot hold a Katl
+// bundle attestation is returned rejected and its bundle is not fetched.
 func collectBundle(ctx context.Context, repository *remote.Repository, subject digest.Digest, referrer ocispec.Descriptor, budget int64) (attestation Attestation, overBudget bool) {
 	// Until the manifest supplies a blob digest, retain the referrer digest
 	// so an unavailable manifest is represented as indeterminate evidence.
 	attestation = Attestation{Digest: referrer.Digest.String(), MediaType: bundleArtifactType}
 	if referrer.MediaType != ocispec.MediaTypeImageManifest {
+		attestation.Rejected = fmt.Sprintf("referrer has media type %s, not an OCI image manifest", quoted(referrer.MediaType))
 		return attestation, false
 	}
 	if referrer.Size > payloadbundle.MaxManifestBytes {
-		attestation.Unfetched = fmt.Sprintf("referrer manifest cap of %d bytes exceeded (declared %d bytes)", payloadbundle.MaxManifestBytes, referrer.Size)
+		attestation.Rejected = fmt.Sprintf("referrer manifest cap of %d bytes exceeded (declared %d bytes)", payloadbundle.MaxManifestBytes, referrer.Size)
 		return attestation, false
 	}
 	data, err := payloadbundle.ReadMetadata(ctx, repository, referrer)
 	if err != nil {
+		attestation.Unfetched = "referrer manifest could not be fetched: " + printableLine(err.Error())
 		return attestation, false
 	}
+	// The bytes match the referrer digest from here, so a defect in them is permanent.
 	var manifest ocispec.Manifest
-	if json.Unmarshal(data, &manifest) != nil || manifest.ArtifactType != bundleArtifactType ||
-		manifest.Subject == nil || manifest.Subject.Digest != subject || len(manifest.Layers) != 1 {
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		attestation.Rejected = "referrer manifest does not parse: " + printableLine(err.Error())
+		return attestation, false
+	}
+	switch {
+	case manifest.ArtifactType != bundleArtifactType:
+		attestation.Rejected = fmt.Sprintf("referrer manifest has artifact type %s, not %q", quoted(manifest.ArtifactType), bundleArtifactType)
+	case manifest.Subject == nil:
+		attestation.Rejected = "referrer manifest names no subject"
+	case manifest.Subject.Digest != subject:
+		attestation.Rejected = fmt.Sprintf("referrer manifest names subject %s, not this selection", quoted(manifest.Subject.Digest.String()))
+	case len(manifest.Layers) != 1:
+		attestation.Rejected = fmt.Sprintf("referrer manifest has %d layers, not one bundle layer", len(manifest.Layers))
+	case manifest.Layers[0].MediaType != bundleArtifactType:
+		attestation.Rejected = fmt.Sprintf("bundle layer has media type %s, not %q", quoted(manifest.Layers[0].MediaType), bundleArtifactType)
+	case manifest.Layers[0].Digest.Validate() != nil || manifest.Layers[0].Digest.Algorithm() != digest.SHA256:
+		attestation.Rejected = fmt.Sprintf("bundle layer digest %s is not a SHA-256 digest", quoted(manifest.Layers[0].Digest.String()))
+	}
+	if attestation.Rejected != "" {
 		return attestation, false
 	}
 	layer := manifest.Layers[0]
-	if layer.MediaType != bundleArtifactType || layer.Digest.Validate() != nil || layer.Digest.Algorithm() != digest.SHA256 {
-		return attestation, false
-	}
 	attestation.Digest = layer.Digest.String()
-	if layer.Size > 0 && layer.Size <= maxAttestationBytes {
-		if layer.Size > budget {
-			return attestation, true
+	switch {
+	case layer.Size < 0:
+		attestation.Rejected = fmt.Sprintf("bundle layer declares a negative size (%d bytes)", layer.Size)
+	case layer.Size == 0:
+		attestation.Rejected = "bundle layer is empty"
+	case layer.Size > maxAttestationBytes:
+		attestation.Rejected = fmt.Sprintf("bundle layer cap of %d bytes exceeded (declared %d bytes)", maxAttestationBytes, layer.Size)
+	case layer.Size > budget:
+		return attestation, true
+	default:
+		attestation.Data, err = payloadbundle.ReadContent(ctx, repository, layer)
+		if err != nil {
+			attestation.Unfetched = "attestation blob could not be fetched: " + printableLine(err.Error())
 		}
-		attestation.Data, _ = payloadbundle.ReadContent(ctx, repository, layer)
 	}
 	return attestation, false
+}
+
+// A record's reason holds one line per attestation. Text taken from the
+// registry's answers is bounded and kept from adding lines or control
+// characters to it.
+const maxReasonValue = 512
+
+func quoted(value string) string {
+	return fmt.Sprintf("%.*q", maxReasonValue, value)
+}
+
+func printableLine(value string) string {
+	return fmt.Sprintf("%.*s", maxReasonValue, strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return ' '
+	}, value))
 }

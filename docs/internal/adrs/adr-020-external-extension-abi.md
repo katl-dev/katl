@@ -953,10 +953,12 @@ an explicit bundle reference, it:
 
    | Class | An attestation that |
    | --- | --- |
-   | Out of scope | Is not evidence about this selection, so it contributes nothing: it does not have Katl's predicate type; or it has the type and is well formed, but its certificate chain leads to a Sigstore root other than the public-good instance (an attestation from a private repository falls here); or it is signed by an identity other than the Katl extension workflow at a released ref, including the workflow pinned to a branch or to a SHA that is not the commit of a released tag; or it attests a source repository for a selection that has no allowed source. Anyone can sign a statement of any type as themselves |
+   | Out of scope | Is not evidence about this selection, so it contributes nothing: its referrer cannot hold a Katl bundle attestation, because the referrer is not an OCI image manifest or is over the manifest cap, or its manifest, verified against its digest, does not parse, has another artifact type, names another subject or none, or does not have exactly one layer with the bundle media type and a SHA-256 digest, or that layer is empty or over the bundle cap; or it does not have Katl's predicate type; or it has the type and is well formed, but its certificate chain leads to a Sigstore root other than the public-good instance (an attestation from a private repository falls here); or it is signed by an identity other than the Katl extension workflow at a released ref, including the workflow pinned to a branch or to a SHA that is not the commit of a released tag; or it attests a source repository for a selection that has no allowed source. Anyone can sign a statement of any type as themselves |
    | Valid | Has Katl's predicate type, verifies against the public-good trust root, is signed by the Katl extension workflow at a released ref, and attests a source repository allowed for the selected OCI repository |
    | Failed | Has Katl's predicate type and is proven not to hold: its signature, certificate chain, signed certificate timestamp or transparency-log proof fails against the trusted root, or it is signed by the Katl workflow for a source that does not match an allowed source, whether configured or the default |
-   | Indeterminate | Has Katl's predicate type, but its bundle cannot be fetched, or its chain, timestamp or transparency-log check fails while the trust root is not current, so the failure cannot be distinguished from a root that is too old to establish validity |
+   | Indeterminate | Its referrer manifest or bundle cannot be fetched; or it has Katl's predicate type, but its chain, timestamp or transparency-log check fails while the trust root is not current, so the failure cannot be distinguished from a root that is too old to establish validity |
+
+   Indeterminate is the only class a retry can change.
 
    A released ref is the tag `extension-workflow/v<version>`, for a final
    release or a release candidate, or a SHA equal to the commit of such a
@@ -991,8 +993,8 @@ Collection is bounded, because the registry and anyone who can push to the
 selected repository control what is listed. `katlctl` caps the referrers it
 lists for a manifest, the bundle bytes it holds and the size of each referrer
 manifest and bundle. A referrer manifest or bundle over its own cap is not
-fetched, so that attestation is indeterminate. For an oversized referrer
-manifest the record's reason names the cap.
+fetched and is out of scope, because no released Katl workflow produces one;
+the record's reason names the cap.
 
 Exceeding the referrer cap or the bundle byte total leaves the listing
 incomplete: the attestations collected before the cap are classified and the
