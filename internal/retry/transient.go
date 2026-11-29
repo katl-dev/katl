@@ -19,9 +19,12 @@ import (
 // connection, an HTTP/2 interruption, a gRPC Unavailable that carries one, or
 // an AbortIdle abort.
 // A node that is shutting down, rebooting or restarting its agent produces
-// these. Credential and authority failures, and failures of a budget that
-// ended, are not transient.
+// these. Credential and authority failures, a TLS alert received from the peer,
+// and failures of a budget that ended are not transient. A network timeout that
+// matches context.DeadlineExceeded counts as an ended budget here;
+// TransientAttempt accepts it.
 //
+// A caller that receives an HTTP status classifies it with TransientStatus.
 // Callers add only what is specific to their protocol, such as a registry 429.
 func Transient(err error) bool {
 	if err == nil || errors.Is(err, ErrInconclusive) || errors.Is(err, context.Canceled) {
@@ -38,6 +41,10 @@ func Transient(err error) bool {
 	if errors.As(err, &dns) {
 		return dns.IsTemporary || dns.IsTimeout
 	}
+	// An alert has the type of a transport failure, so exclude it first.
+	if receivedTLSAlert(err) {
+		return false
+	}
 	var transport net.Error
 	var operation *net.OpError
 	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
@@ -52,6 +59,41 @@ func Transient(err error) bool {
 	// the text must name a transport failure and no credential failure.
 	message := grpcstatus.Convert(err).Message()
 	return grpcstatus.Code(err) == codes.Unavailable && transportText(message) && !credentialText(message)
+}
+
+// TransientAttempt is Transient plus network timeouts, for the failure of an
+// attempt that can carry its own timeout, such as an http.Client.Timeout or a
+// net.Dialer deadline. The error alone cannot tell such a timeout from the end
+// of the caller's budget, so TransientAttempt is valid only as the classifier of
+// Backoff.Do, Backoff.DoAttempts or Await, which check the caller's context
+// first, or as an AbortIdle interrupted predicate inside one of them. Any other
+// caller checks ContextError before calling it.
+func TransientAttempt(err error) bool {
+	if errors.Is(err, ErrInconclusive) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	var timeout net.Error
+	return Transient(err) || errors.As(err, &timeout) && timeout.Timeout()
+}
+
+// TransientStatus reports whether an HTTP response status is a server failure
+// that a later identical request can succeed past.
+func TransientStatus(status int) bool {
+	return status >= 500 && status <= 599
+}
+
+// receivedTLSAlert reports whether the peer sent a TLS alert. crypto/tls
+// returns one as a *net.OpError, which net/http wraps in a second one when the
+// peer is a proxy.
+func receivedTLSAlert(err error) bool {
+	var operation *net.OpError
+	for errors.As(err, &operation) {
+		if operation.Op == "remote error" {
+			return true
+		}
+		err = operation.Err
+	}
+	return false
 }
 
 // transportText recognises the text of a dropped, reset, refused or timed-out
