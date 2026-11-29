@@ -4,6 +4,7 @@ import (
 	"debug/elf"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"regexp"
@@ -137,30 +138,32 @@ func measureShims(root *os.Root) ([]int, error) {
 	return slices.Compact(versions), nil
 }
 
-// ContainerdRuntimePlugin finds the CRI plugin under which the base
-// configuration defines runtime handlers. Its name depends on the
-// configuration version, so extensions are validated against the name the base
-// itself uses. It is empty when the base defines no handler.
-func ContainerdRuntimePlugin(root fs.FS) (string, error) {
+// ContainerdBaseRuntimes returns the CRI plugin that the base configuration
+// defines runtime handlers under, and the sorted names of those handlers. The
+// plugin name depends on the configuration version, so extensions are validated
+// against the name the base itself uses. It returns no plugin and no handlers
+// when the base defines none.
+func ContainerdBaseRuntimes(root fs.FS) (plugin string, handlers []string, err error) {
 	config, _, err := readContainerdConfig(root)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	plugins, _ := config["plugins"].(map[string]any)
 	var found []string
-	for name, plugin := range plugins {
-		if _, ok := runtimeHandlers(plugin); ok {
+	for name, value := range plugins {
+		if _, ok := runtimeHandlers(value); ok {
 			found = append(found, name)
 		}
 	}
 	if len(found) > 1 {
 		slices.Sort(found)
-		return "", fmt.Errorf("target facts: %s defines runtime handlers under several plugins %q", containerdConfigPath, found)
+		return "", nil, fmt.Errorf("target facts: %s defines runtime handlers under several plugins %q", containerdConfigPath, found)
 	}
 	if len(found) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
-	return found[0], nil
+	table, _ := runtimeHandlers(plugins[found[0]])
+	return found[0], slices.Sorted(maps.Keys(table)), nil
 }
 
 // runtimeHandlers navigates a plugin table to its containerd.runtimes tables.

@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/generation"
@@ -27,13 +28,14 @@ import (
 )
 
 // criRuntimePlugin is the plugin that the base containerd configuration
-// defines its runtime handlers under.
-var criRuntimePlugin = func() string {
-	plugin, err := targetfacts.ContainerdRuntimePlugin(os.DirFS("../../../mkosi.profiles/runtime/mkosi.extra"))
-	if err != nil || plugin == "" {
-		panic(fmt.Sprintf("base containerd runtime plugin %q: %v", plugin, err))
+// defines its runtime handlers under, and baseHandlers are the names of those
+// handlers, which are the reserved handler names.
+var criRuntimePlugin, baseHandlers = func() (string, []string) {
+	plugin, handlers, err := targetfacts.ContainerdBaseRuntimes(os.DirFS("../../../mkosi.profiles/runtime/mkosi.extra"))
+	if err != nil || plugin == "" || len(handlers) == 0 {
+		panic(fmt.Sprintf("base containerd runtimes %q %v: %v", plugin, handlers, err))
 	}
-	return plugin
+	return plugin, handlers
 }()
 
 const (
@@ -109,6 +111,7 @@ func declaredBundle(t *testing.T) (Bundle, map[string]io.ReaderAt, targetfacts.F
 	bundle.Claims = []extensionfacts.Claim{{Kind: "cache-directory", Name: "demo-cache"}, {Kind: "containerd.runtime", Name: "runsc"}, {Kind: "state-directory", Name: "demo"}}
 
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: criRuntimePlugin}, BaseGroups: []string{"netdev"}}
+	facts.Policy.ReservedHandlerNames = baseHandlers
 	return bundle, readers, facts
 }
 
@@ -194,6 +197,7 @@ func TestInspectReservedIntegrationNames(t *testing.T) {
 	bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), confext, "core")
 	bundle.Name = "containerd"
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 4, ContainerdRuntimePlugin: criRuntimePlugin}}
+	facts.Policy.ReservedHandlerNames = baseHandlers
 	_, err := Inspect(bundle, readers, facts, nil)
 	expectInspection(t, err, "reserved integration name", "containerd.runtime", "reserved claim", "configuration version", "hidden.conf")
 
@@ -201,6 +205,39 @@ func TestInspectReservedIntegrationNames(t *testing.T) {
 	bundle.Name = "firmware"
 	_, err = Inspect(bundle, readers, facts, nil)
 	expectInspection(t, err, `"firmware" is a reserved integration name`)
+}
+
+// Every handler the target's base configuration defines is reserved, not only
+// those of the shipped configuration.
+func TestInspectRefusesBaseHandler(t *testing.T) {
+	base := fstest.MapFS{"etc/containerd/config.toml": {Data: []byte(`version = 3
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.crun]
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.kata]
+`)}}
+	plugin, handlers, err := targetfacts.ContainerdBaseRuntimes(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: plugin}}
+	facts.Policy.ReservedHandlerNames = handlers
+	inspect := func(handler string) error {
+		confext := inspectionImage(t, []tarEntry{
+			{name: inspectConfextPath, content: inspectConfextRelease},
+			{name: "/etc/containerd/conf.d/50-demo.toml", content: runtimeDropIn(handler, "")},
+		})
+		bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), confext, "containerd.runtime", "core")
+		bundle.Requires = append(bundle.Requires, extensionfacts.Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3"]`)})
+		bundle.Claims = []extensionfacts.Claim{{Kind: "containerd.runtime", Name: handler}}
+		_, err := Inspect(bundle, readers, facts, nil)
+		return err
+	}
+
+	refused, admitted := inspect("kata"), inspect("runsc")
+
+	expectInspection(t, refused, "reserved claim", "containerd.runtime/kata")
+	if admitted != nil {
+		t.Errorf("handler the base does not define was refused: %v", admitted)
+	}
 }
 
 func TestInspectDeferredPathClass(t *testing.T) {
@@ -339,6 +376,7 @@ func TestInspectContainerdHandlerShape(t *testing.T) {
 			})
 			bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), confext, "core")
 			facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: test.plugin}}
+			facts.Policy.ReservedHandlerNames = baseHandlers
 
 			_, err := Inspect(bundle, readers, facts, nil)
 
@@ -430,7 +468,7 @@ func TestInspectRecordIgnoresTarget(t *testing.T) {
 	other.BaseGroups = []string{"netdev", "wheel"}
 	other.BasePaths = pathinventory.Inventory{"usr/lib/unrelated": {Type: "file"}}
 	other.Policy = targetfacts.ExtensionPolicy()
-	other.Policy.ReservedHandlerNames = append(slices.Clone(other.Policy.ReservedHandlerNames), "unrelated")
+	other.Policy.ReservedHandlerNames = append(slices.Clone(facts.Policy.ReservedHandlerNames), "unrelated")
 	other.Policy.ReservedStateDirectoryNames = append(slices.Clone(other.Policy.ReservedStateDirectoryNames), "unrelated")
 
 	first, err := Inspect(bundle, readers, facts, nil)

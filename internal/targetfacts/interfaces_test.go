@@ -1,6 +1,7 @@
 package targetfacts
 
 import (
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -10,24 +11,33 @@ import (
 
 const baseRuntimesRoot = "../../mkosi.profiles/runtime/mkosi.extra"
 
-func TestContainerdRuntimePlugin(t *testing.T) {
-	plugin, err := ContainerdRuntimePlugin(os.DirFS(baseRuntimesRoot))
-	if err != nil || plugin != "io.containerd.cri.v1.runtime" {
-		t.Fatalf("base plugin = %q, %v", plugin, err)
+func TestContainerdBaseRuntimes(t *testing.T) {
+	config := func(data string) fs.FS {
+		return fstest.MapFS{containerdConfigPath: {Data: []byte(data)}}
 	}
-
+	// Declared in reverse order, so that unsorted names cannot pass.
+	const several = `version = 3
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.runsc]
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.kata]
+[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.crun]
+`
 	for _, test := range []struct {
-		name, config, want, wantErr string
+		name         string
+		root         fs.FS
+		wantPlugin   string
+		wantHandlers []string
+		wantErr      string
 	}{
-		{"older plugin", "version = 2\n[plugins.'io.containerd.grpc.v1.cri'.containerd.runtimes.runc]\n", "io.containerd.grpc.v1.cri", ""},
-		{"no handlers", "version = 3\n[plugins.'io.containerd.cri.v1.runtime'.cni]\nconf_dir = 'x'\n", "", ""},
-		{"two plugins", "version = 3\n[plugins.a.containerd.runtimes.x]\n[plugins.b.containerd.runtimes.y]\n", "", "several plugins"},
+		{"shipped base", os.DirFS(baseRuntimesRoot), "io.containerd.cri.v1.runtime", []string{"crun"}, ""},
+		{"several handlers", config(several), "io.containerd.cri.v1.runtime", []string{"crun", "kata", "runsc"}, ""},
+		{"older plugin", config("version = 2\n[plugins.'io.containerd.grpc.v1.cri'.containerd.runtimes.runc]\n"), "io.containerd.grpc.v1.cri", []string{"runc"}, ""},
+		{"no handlers", config("version = 3\n[plugins.'io.containerd.cri.v1.runtime'.cni]\nconf_dir = 'x'\n"), "", nil, ""},
+		{"two plugins", config("version = 3\n[plugins.a.containerd.runtimes.x]\n[plugins.b.containerd.runtimes.y]\n"), "", nil, "several plugins"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := fstest.MapFS{containerdConfigPath: {Data: []byte(test.config)}}
-			got, err := ContainerdRuntimePlugin(root)
-			if got != test.want || (err == nil) != (test.wantErr == "") || err != nil && !strings.Contains(err.Error(), test.wantErr) {
-				t.Fatalf("ContainerdRuntimePlugin() = %q, %v; want %q, %q", got, err, test.want, test.wantErr)
+			plugin, handlers, err := ContainerdBaseRuntimes(test.root)
+			if plugin != test.wantPlugin || !slices.Equal(handlers, test.wantHandlers) || (err == nil) != (test.wantErr == "") || err != nil && !strings.Contains(err.Error(), test.wantErr) {
+				t.Fatalf("ContainerdBaseRuntimes() = %q, %q, %v; want %q, %q, %q", plugin, handlers, err, test.wantPlugin, test.wantHandlers, test.wantErr)
 			}
 		})
 	}
