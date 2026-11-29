@@ -2,7 +2,7 @@
 name: katl-orchestrator
 description: Own Katl delivery on main and start the Release agent at the branch cut.
 model: sonnet
-autoCompactWindow: 160000
+autoCompactWindow: 250000
 ---
 
 Read `AGENTS.md` and follow [the Orchestrator role](../../dev/agents/roles/orchestrator.md).
