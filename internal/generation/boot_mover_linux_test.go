@@ -83,6 +83,16 @@ func (w *moveWorld) reboot(bootID, running string) {
 	w.bootID, w.running = bootID, running
 }
 
+// powerLoss restarts the machine with no clean shutdown: firmware consumes the
+// one-shot, and /run, which holds the boot's failure marker, is empty.
+func (w *moveWorld) powerLoss(bootID string) {
+	w.t.Helper()
+	if err := os.RemoveAll(filepath.Join(w.root, "run")); err != nil {
+		w.t.Fatal(err)
+	}
+	w.reboot(bootID, w.efi.boot())
+}
+
 func (w *moveWorld) selection() BootSelectionRecord {
 	w.t.Helper()
 	selection, err := ReadBootSelection(w.root)
@@ -495,7 +505,7 @@ func TestBootMoveFaults(t *testing.T) {
 	for _, op := range moveOps() {
 		spent := slices.Index(op.steps, stepRebootSpent)
 		for crash := 1; crash <= len(op.steps); crash++ {
-			restarts := []string{"retry", "firmware", "outside", "wrong partuuid"}
+			restarts := []string{"retry", "firmware", "power loss", "outside", "wrong partuuid"}
 			for id := range op.later {
 				restarts = append(restarts, "boot "+id)
 			}
@@ -522,6 +532,10 @@ func TestBootMoveFaults(t *testing.T) {
 					case "retry":
 					case "firmware":
 						w.reboot("b-3", w.efi.boot())
+						want = op.later[w.running]
+						m = w.mover(nil)
+					case "power loss":
+						w.powerLoss("b-3")
 						want = op.later[w.running]
 						m = w.mover(nil)
 					case "outside":
