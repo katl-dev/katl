@@ -293,7 +293,7 @@ jobs:
         run: .github/scripts/hosted-download artifact "$RUNTIME_INPUTS" _build/mkosi
 
       - name: Install assembly tools
-        timeout-minutes: 2
+        timeout-minutes: 4
         run: .github/scripts/hosted-apt-install systemd-container kmod squashfs-tools dosfstools mtools xorriso
 
       - name: Download release extension closures

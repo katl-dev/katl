@@ -38,7 +38,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
@@ -60,7 +60,7 @@ jobs:
             echo 'current=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Install skopeo
-        timeout-minutes: 2
+        timeout-minutes: 4
         if: steps.pin.outputs.current != 'true'
         # scripts/mkosi-builder publish reads registry error codes through skopeo.
         run: command -v skopeo >/dev/null || .github/scripts/hosted-apt-install skopeo

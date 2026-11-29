@@ -197,9 +197,12 @@ exponential backoff, announces each retry as a workflow warning and the final
 failure, with its reason, as a workflow error, and reports a malformed attempt,
 timeout, kill-after or backoff override as a usage error before the first
 attempt.
-`.github/scripts/hosted-download`, `scripts/mkosi-builder` and the
-`.github/actions/setup-tools` action, which realises the flake's ci shell,
-call it.
+`.github/scripts/hosted-download`, `.github/scripts/hosted-apt-install`,
+`scripts/mkosi-builder` and the `.github/actions/setup-tools` action, which
+realises the flake's ci shell, call it. `hosted-apt-install` retries the index
+update and the package download as separate, named phases under one
+`KATL_APT_BUDGET_SECONDS` budget (default 180), which every calling step's
+`timeout-minutes` must exceed.
 
 The shell owner exists because those callers cannot rely on a Go module. When
 a VM workflow tests an explicit source ref, it runs its scripts from a sparse

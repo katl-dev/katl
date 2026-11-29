@@ -30,8 +30,25 @@ if [[ -f /etc/apt/apt-mirrors.txt ]]; then
 fi
 
 apt_options=(
-    -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30
+    -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3
     -o "Dir::Etc::sourcelist=$source_list" -o "Dir::Etc::sourceparts=$source_parts"
 )
-sudo apt-get "${apt_options[@]}" -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update -qq
+
+# The two network phases, the index update and the package download, run
+# through the shell retry owner under one budget, so a stalled archive costs
+# an attempt and names its phase instead of consuming the calling step. The
+# budget must stay below the step's timeout-minutes. Unpacking runs offline
+# from the downloaded archives and is never interrupted.
+retry="$(dirname -- "${BASH_SOURCE[0]}")/../../scripts/retry"
+deadline=$((EPOCHSECONDS + ${KATL_APT_BUDGET_SECONDS:-180}))
+network_phase() {
+    local seconds=$1 phase=$2
+    shift 2
+    "$retry" --attempts 3 --backoff 5 --timeout "$seconds" --kill-after 5 --deadline "$deadline" \
+        --title 'Apt install' --what "hosted-apt-install: $phase" \
+        --hint 'rerun the job, and check the Ubuntu archive status if installs keep stalling' -- \
+        sudo apt-get "${apt_options[@]}" "$@"
+}
+network_phase 60 'apt-get update' -o APT::Update::Error-Mode=any update -qq
+network_phase 120 "download packages: $*" install -y --no-install-recommends --download-only "$@"
 sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "$@"
