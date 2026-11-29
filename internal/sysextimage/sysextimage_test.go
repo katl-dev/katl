@@ -67,6 +67,39 @@ func TestCheckExtractor(t *testing.T) {
 	}
 }
 
+func TestHasPartitionTable(t *testing.T) {
+	const size = 8 << 10
+	for _, tc := range []struct {
+		name string
+		// block is the block size the Driver Descriptor Record declares, and
+		// signature is written at that offset.
+		block     uint16
+		signature string
+		want      bool
+	}{
+		{name: "256-byte blocks", block: 256, signature: "PM", want: true},
+		{name: "2048-byte blocks", block: 2048, signature: "PM", want: true},
+		{name: "old map signature", block: 256, signature: "TS", want: true},
+		{name: "signature in the last bytes", block: size - 2, signature: "PM", want: true},
+		{name: "descriptor without a map", block: 256},
+		{name: "zero block size", block: 0},
+		{name: "map past the image end", block: size - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image := make([]byte, size)
+			copy(image[tc.block:], tc.signature)
+			copy(image, "ER") // Driver Descriptor Record.
+			binary.BigEndian.PutUint16(image[2:4], tc.block)
+
+			found, err := HasPartitionTable(bytes.NewReader(image), size)
+
+			if err != nil || found != tc.want {
+				t.Fatalf("HasPartitionTable() = %v, %v, want %v", found, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestRootPartitionWithoutGPT(t *testing.T) {
 	const size = 16 << 10
 	image := strings.NewReader(strings.Repeat("\x00", size))

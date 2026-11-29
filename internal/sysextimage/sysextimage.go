@@ -1,9 +1,11 @@
-// Package sysextimage reads the file system of a system extension image on
-// a build or test host, without mounting it or elevating privileges.
+// Package sysextimage reads the file system of a system extension image
+// without mounting it or elevating privileges. Build and test hosts use it,
+// and so does node-side bundle inspection: extensionimage.Open calls
+// HasPartitionTable to refuse partitioned images.
 //
-// It owns GPT root partition selection and unprivileged extraction;
-// internal/kernelmodule mounts kernel-extension sysexts with systemd-dissect
-// for depmod, which is a different contract.
+// It owns partition-table detection, GPT root partition selection and
+// unprivileged extraction; internal/kernelmodule mounts kernel-extension
+// sysexts with systemd-dissect for depmod, which is a different contract.
 package sysextimage
 
 import (
@@ -132,11 +134,15 @@ func hasApplePartitionMap(image *io.SectionReader, firstSector []byte) (bool, er
 		return false, nil
 	}
 	block := int64(be.Uint16(firstSector[2:4]))
-	if block < 512 || 2*block > image.Size() {
+	// Any block size with a map signature inside the image is detected. That
+	// is deliberately wider than the current kernel and libblkid, which both
+	// reject block sizes under 512: Katl only refuses partitioned images, so
+	// a wider match fails closed. A zero size would read the descriptor.
+	if block == 0 || block+2 > image.Size() {
 		return false, nil
 	}
 	// The first map entry is at block 1. Its signature is enough to identify
-	// the format once the descriptor and block size have been checked.
+	// the format once the descriptor has been checked.
 	var signature [2]byte
 	if _, err := image.ReadAt(signature[:], block); err != nil {
 		return false, fmt.Errorf("read Apple Partition Map: %w", err)
