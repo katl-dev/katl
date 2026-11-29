@@ -362,8 +362,8 @@ Adding `vmtest` reruns the head commit's CI; other labels do not affect CI, and
 fork pull requests cannot be restarted this way. CI names the base it tested, and
 the release branch ruleset waits for `CI (release)`, so open release pull
 requests with `gh pr create --base release/...`; after retargeting an existing
-pull request onto a release branch, close and reopen it or push a commit. Agents still
-run the relevant [local VM gates](../scripts/README.md#capable-host-gates) before
+pull request, or a native stack, onto a release branch, close and reopen the pull
+request or push a commit. Agents still run the relevant [local VM gates](../scripts/README.md#capable-host-gates) before
 opening a pull request, as `AGENTS.md` requires. Kubernetes producer validation shares the VM image
 build and two-node lane. Direct pushes are not part of the supported development
 loop.

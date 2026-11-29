@@ -62,8 +62,11 @@ jobs:
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       # Read the labels and base now rather than from the event payload, which a
-      # rerun repeats unchanged. A run whose payload base is stale fails below
-      # rather than plan for a base it did not test.
+      # rerun repeats unchanged. The base is the branch the pull request will merge
+      # into, as github.base_ref names it: for a member of a native stack that is
+      # the stack's base, not the member's own base, the branch of the one below.
+      # A run whose payload base is stale fails below rather than plan for a base
+      # it did not test.
       - name: Read pull request state
         timeout-minutes: 2
         id: pr
@@ -72,11 +75,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels,baseRefName --jq '
-            "vmtest=\(any(.labels[]; .name == "vmtest"))\nbase=\(.baseRefName)"' >> "$GITHUB_OUTPUT"
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '
+            "vmtest=\(any(.labels[]; .name == "vmtest"))\nbase=\(.stack.base.ref // .base.ref)"' >> "$GITHUB_OUTPUT"
       # A rerun replays the payload and its merge commit, which was made with the
-      # base at the time. If the pull request has been retargeted since, this run
-      # tested the wrong base and must not pass for the new one.
+      # base at the time. If the pull request or its stack has been retargeted
+      # since, this run tested the wrong base and must not pass for the new one.
       - name: Require the tested base
         timeout-minutes: 2
         if: github.event_name == 'pull_request'
@@ -85,7 +88,7 @@ jobs:
           LIVE_BASE: ${{ steps.pr.outputs.base }}
         run: |
           if [[ "$TESTED_BASE" != "$LIVE_BASE" ]]; then
-            echo "::error::This run tested $TESTED_BASE but the pull request now targets $LIVE_BASE; close and reopen the pull request, or push a commit, to run CI against the new base."
+            echo "::error::This run tested $TESTED_BASE but the pull request now merges into $LIVE_BASE; close and reopen the pull request, or push a commit, to run CI against the new base."
             exit 1
           fi
       - name: Select validation

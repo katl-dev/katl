@@ -851,7 +851,8 @@ func TestResultCheckNameFollowsPayloadBase(t *testing.T) {
 }
 
 // A retargeted pull request must be replanned from the live labels and base,
-// which a rerun cannot read from its frozen event payload.
+// which a rerun cannot read from its frozen event payload. The base is the
+// branch it merges into, which for a member of a native stack is the stack's.
 func TestPlanReadsLiveState(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
@@ -888,46 +889,58 @@ func TestPlanReadsLiveState(t *testing.T) {
 		t.Errorf("plan VMTEST_LABEL = %q, want %q", got, want)
 	}
 
-	// The fake gh returns only the JSON fields requested and applies --jq with
-	// jq, as gh does, so the step is judged by the outputs it publishes.
-	tools := t.TempDir()
-	writeFakeExecutable(t, tools, "gh", `
-[[ "$1 $2" == "pr view" ]] || exit 2
-while (($#)); do
-  case "$1" in
-    --json) fields="$2"; shift ;;
-    --jq) expr="$2"; shift ;;
-  esac
-  shift
-done
-jq -c --arg fields "$fields" 'with_entries(select(.key as $k | $fields | split(",") | index($k)))' <<< "$PR_JSON" | jq -r "$expr"
-`)
 	for _, tc := range []struct {
 		name, prJSON, vmtest, base string
 	}{
-		{"labelled release pull request", `{"labels":[{"name":"area: ci"},{"name":"vmtest"}],"baseRefName":"release/2026.12.x","title":"x"}`, "true", "release/2026.12.x"},
-		{"unlabelled pull request", `{"labels":[{"name":"area: ci"}],"baseRefName":"main","title":"x"}`, "false", "main"},
-		{"no labels", `{"labels":[],"baseRefName":"main"}`, "false", "main"},
+		{"labelled release pull request", `{"labels":[{"name":"area: ci"},{"name":"vmtest"}],"base":{"ref":"release/2026.12.x"}}`, "true", "release/2026.12.x"},
+		{"unlabelled pull request", `{"labels":[{"name":"area: ci"}],"base":{"ref":"main"},"stack":null}`, "false", "main"},
+		{"no labels", `{"labels":[],"base":{"ref":"main"}}`, "false", "main"},
+		{"stack member above another", `{"labels":[],"base":{"ref":"ext/parent"},"stack":{"base":{"ref":"main"},"position":2,"size":2}}`, "false", "main"},
+		{"labelled member of a release stack", `{"labels":[{"name":"vmtest"}],"base":{"ref":"fix/parent"},"stack":{"base":{"ref":"release/2026.12.x"},"position":2,"size":2}}`, "true", "release/2026.12.x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			outputPath := filepath.Join(t.TempDir(), "output")
-			command := exec.Command("bash", "-e", "-c", read.Run)
-			command.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"GH_TOKEN=x", "PR=603", "GITHUB_REPOSITORY=katl-dev/katl", "GITHUB_OUTPUT="+outputPath, "PR_JSON="+tc.prJSON)
-			if output, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("read: %v: %s", err, output)
-			}
-			outputs, err := os.ReadFile(outputPath)
-			if err != nil {
-				t.Fatal(err)
-			}
+			outputs := runPullRequestRead(t, read.Run, tc.prJSON)
 			for _, want := range []string{"vmtest=" + tc.vmtest + "\n", "base=" + tc.base + "\n"} {
-				if !strings.Contains(string(outputs), want) {
+				if !strings.Contains(outputs, want) {
 					t.Errorf("outputs = %q, want %q", outputs, want)
 				}
 			}
 		})
 	}
+}
+
+// runPullRequestRead runs the plan job's pull request read against prJSON, the
+// response to GitHub's "get a pull request", and returns the step outputs.
+func runPullRequestRead(t *testing.T, script, prJSON string) string {
+	t.Helper()
+	// The fake gh serves one pull request and applies --jq with jq, as gh
+	// does, so the step is judged by the outputs it publishes.
+	tools := t.TempDir()
+	writeFakeExecutable(t, tools, "gh", `
+[[ "$1" == api ]] || exit 2
+shift
+while (($#)); do
+  case "$1" in
+    --jq) expr="$2"; shift 2 ;;
+    -*) exit 2 ;;
+    *) path="$1"; shift ;;
+  esac
+done
+[[ "$path" == repos/example/lab/pulls/603 ]] || exit 2
+jq -r "$expr" <<< "$PR_JSON"
+`)
+	outputPath := filepath.Join(t.TempDir(), "output")
+	command := exec.Command("bash", "-e", "-c", script)
+	command.Env = append(os.Environ(), "PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"GH_TOKEN=x", "PR=603", "GITHUB_REPOSITORY=example/lab", "GITHUB_OUTPUT="+outputPath, "PR_JSON="+prJSON)
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("read: %v: %s", err, output)
+	}
+	outputs, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(outputs)
 }
 
 // Version-less series branches get fast checks on push and build no release
@@ -994,7 +1007,8 @@ func TestReleaseBranchTriggers(t *testing.T) {
 }
 
 // A rerun after a retarget replays the old merge commit, so CI must fail rather
-// than pass for a base it did not test.
+// than pass for a base it did not test. The tested base is the payload's
+// github.base_ref, which GitHub sets to the stack's base for a stack member.
 func TestPlanRequiresTestedBase(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
@@ -1003,6 +1017,7 @@ func TestPlanRequiresTestedBase(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct {
 			Steps []struct {
+				ID   string
 				Name string
 				If   string `yaml:"if"`
 				Env  map[string]string
@@ -1013,10 +1028,13 @@ func TestPlanRequiresTestedBase(t *testing.T) {
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
 		t.Fatal(err)
 	}
-	var script string
+	var read, require string
 	for _, step := range workflow.Jobs["plan"].Steps {
+		if step.ID == "pr" {
+			read = step.Run
+		}
 		if step.Name == "Require the tested base" {
-			script = step.Run
+			require = step.Run
 			if step.If != "github.event_name == 'pull_request'" {
 				t.Errorf("step condition = %q, want pull_request events only", step.If)
 			}
@@ -1025,27 +1043,45 @@ func TestPlanRequiresTestedBase(t *testing.T) {
 			}
 		}
 	}
-	if script == "" {
-		t.Fatal("plan job has no step requiring the tested base")
+	if read == "" || require == "" {
+		t.Fatal("plan job does not read the live base and require the tested base")
 	}
 
+	standalone := func(base string) string {
+		return fmt.Sprintf(`{"labels":[],"base":{"ref":%q},"stack":null}`, base)
+	}
+	stacked := func(base, stackBase string) string {
+		return fmt.Sprintf(`{"labels":[],"base":{"ref":%q},"stack":{"base":{"ref":%q}}}`, base, stackBase)
+	}
 	for _, tc := range []struct {
-		name, tested, live string
-		wantFail           bool
+		name, tested, prJSON, live string
+		wantFail                   bool
 	}{
-		{"same base", "main", "main", false},
-		{"retargeted to release branch", "main", "release/2026.12.x", true},
-		{"retargeted to main", "release/2026.12.x", "main", true},
+		{"same base", "main", standalone("main"), "main", false},
+		{"retargeted to release branch", "main", standalone("release/2026.12.x"), "release/2026.12.x", true},
+		{"retargeted to main", "release/2026.12.x", standalone("main"), "main", true},
+		{"stack member above another", "main", stacked("ext/parent", "main"), "main", false},
+		{"bottom stack member", "main", stacked("main", "main"), "main", false},
+		{"release stack member", "release/2026.12.x", stacked("fix/parent", "release/2026.12.x"), "release/2026.12.x", false},
+		{"stack retargeted", "main", stacked("fix/parent", "release/2026.12.x"), "release/2026.12.x", true},
+		{"joined a stack after testing its own base", "ext/parent", stacked("ext/parent", "main"), "main", true},
+		{"left its stack on the parent branch", "main", standalone("ext/parent"), "ext/parent", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			command := exec.Command("bash", "-e", "-c", script)
-			command.Env = append(os.Environ(), "TESTED_BASE="+tc.tested, "LIVE_BASE="+tc.live)
+			var live string
+			for line := range strings.Lines(runPullRequestRead(t, read, tc.prJSON)) {
+				if value, ok := strings.CutPrefix(line, "base="); ok {
+					live = strings.TrimSuffix(value, "\n")
+				}
+			}
+			command := exec.Command("bash", "-e", "-c", require)
+			command.Env = append(os.Environ(), "TESTED_BASE="+tc.tested, "LIVE_BASE="+live)
 			output, err := command.CombinedOutput()
 			if (err != nil) != tc.wantFail {
 				t.Fatalf("err = %v, want failure %v: %s", err, tc.wantFail, output)
 			}
 			if tc.wantFail {
-				for _, want := range []string{"tested " + tc.tested, "now targets " + tc.live, "close and reopen the pull request, or push a commit"} {
+				for _, want := range []string{"tested " + tc.tested, "now merges into " + tc.live, "close and reopen the pull request, or push a commit"} {
 					if !strings.Contains(string(output), want) {
 						t.Errorf("output = %q, want %q", output, want)
 					}

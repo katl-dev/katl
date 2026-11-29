@@ -90,6 +90,15 @@ retargeted onto a release branch it therefore has no `CI (release)` result:
 open release pull requests with `gh pr create --base release/...`, or close and
 reopen the pull request, or push a commit, after retargeting.
 
+A member of a native stack is planned and checked against the stack's base, the
+branch it will merge into, rather than the branch of the member below it. Adding
+a pull request to a stack, removing it or changing the stack's base starts no
+run, so close and reopen the pull request, or push a commit, afterwards. A new
+run on a member above the bottom can still reuse the test merge of the member
+below, made before the stack's base moved. To test such a member with newer
+changes from the base, close and reopen the stack's pull requests from the bottom
+up, or rebase the stack onto the base and push every branch.
+
 Every selected test must emit a Go JSON pass event. Labelled pull requests into
 main run the affected suites on both standard and LTS. Merge groups and release
 series pull requests run the full hosted suite on both flavours. For a
