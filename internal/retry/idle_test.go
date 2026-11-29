@@ -110,3 +110,35 @@ func TestAbortIdleKeepsOtherOutcomes(t *testing.T) {
 		})
 	}
 }
+
+func TestAbortIdleEndsTheAttemptContext(t *testing.T) {
+	var attempt context.Context
+	err := AbortIdle(t.Context(), time.Hour, func(ctx context.Context, _ func()) error {
+		attempt = ctx
+		return ctx.Err()
+	}, canceled)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(attempt.Err(), context.Canceled) {
+		t.Fatalf("attempt context after return = %v, want canceled", attempt.Err())
+	}
+}
+
+func TestAbortIdleRejectsNonPositiveLimit(t *testing.T) {
+	for _, limit := range []time.Duration{0, -time.Second} {
+		t.Run(limit.String(), func(t *testing.T) {
+			var ran bool
+			defer func() {
+				if recover() == nil || ran {
+					t.Fatalf("limit %s accepted, attempt ran: %t", limit, ran)
+				}
+			}()
+			_ = AbortIdle(t.Context(), limit, func(context.Context, func()) error {
+				ran = true
+				return nil
+			}, canceled)
+		})
+	}
+}

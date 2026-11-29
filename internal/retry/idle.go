@@ -12,14 +12,22 @@ import (
 // Such an error also matches context.DeadlineExceeded, and Transient accepts it.
 var ErrIdle = errors.New("timed out without progress")
 
+// IdleLimit is how long a network transfer may make no progress before it is
+// aborted.
+const IdleLimit = time.Minute
+
 // AbortIdle runs one attempt of a transfer and cancels its context once limit
 // passes without a call to progress, counting from the start of the attempt.
 // It bounds only the time between progress, never the attempt's duration.
+// limit must be positive.
 //
 // interrupted reports whether a failure can be the effect of that cancellation.
 // AbortIdle returns an ErrIdle error in place of such a failure. It returns
 // success and every other failure unchanged.
 func AbortIdle(ctx context.Context, limit time.Duration, attempt func(ctx context.Context, progress func()) error, interrupted func(error) bool) error {
+	if limit <= 0 {
+		panic("retry idle limit must be positive")
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	var mu sync.Mutex
 	last := time.Now()

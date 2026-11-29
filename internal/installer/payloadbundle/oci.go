@@ -48,7 +48,6 @@ const (
 
 	// MetadataReadTimeout bounds retries for resolving and reading OCI metadata.
 	MetadataReadTimeout = 10 * time.Minute
-	layerIdleTimeout    = time.Minute
 )
 
 // ParseReference validates an explicitly qualified OCI bundle reference.
@@ -947,7 +946,7 @@ func copyContent(ctx context.Context, source fetcher, descriptor ocispec.Descrip
 		}
 
 		var received int64
-		err := retry.AbortIdle(ctx, layerIdleTimeout, func(ctx context.Context, progress func()) error {
+		err := retry.AbortIdle(ctx, retry.IdleLimit, func(ctx context.Context, progress func()) error {
 			return copyContentAttempt(ctx, source, descriptor, destination, func(total int64) {
 				received = total
 				progress()
