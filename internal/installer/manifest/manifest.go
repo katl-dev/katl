@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/installer/disk"
+	"github.com/katl-dev/katl/internal/installer/hostpaths"
 	"github.com/katl-dev/katl/internal/installer/networkdconfig"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelcmdline"
@@ -904,41 +905,16 @@ const (
 	MaxHostConfigurationTotalBytes = 4 << 20
 )
 
-var protectedHostConfigurationPaths = []string{
-	"/etc/extension-release.d",
-	"/etc/katl",
-	"/etc/kubernetes",
-	"/etc/pam.d",
-	"/etc/security",
-	"/etc/ssh/authorized_keys",
-	"/etc/ssh/sshd_config.d",
-	"/etc/sudoers.d",
-	"/etc/sysusers.d",
-}
-
-var protectedHostConfigurationExactPaths = map[string]struct{}{
-	"/etc/fstab":           {},
-	"/etc/group":           {},
-	"/etc/gshadow":         {},
-	"/etc/hostname":        {},
-	"/etc/passwd":          {},
-	"/etc/shadow":          {},
-	"/etc/ssh/sshd_config": {},
-	"/etc/subgid":          {},
-	"/etc/subuid":          {},
-	"/etc/sudoers":         {},
-}
-
 // ValidateHostConfiguration validates the native-file ownership boundary.
 // allowSource is used only while compiling ClusterConfig; installed manifests
 // must contain embedded content and never retain authoring-time file paths.
 func ValidateHostConfiguration(config HostConfiguration, allowSource bool) error {
 	enabledUnits := make(map[string]struct{}, len(config.EnabledUnits))
 	for i, unit := range config.EnabledUnits {
-		if len(unit) > 255 || !systemdNotificationUnitPattern.MatchString(unit) || strings.Contains(unit, "@.") {
+		if !ValidSystemdUnitName(unit) || strings.Contains(unit, "@.") {
 			return fmt.Errorf("enabledUnits[%d] %q must name a concrete systemd unit", i, unit)
 		}
-		if protectedSystemdUnit(unit) {
+		if ProtectedSystemdUnit(unit) {
 			return fmt.Errorf("enabledUnits[%d] %q is release-critical and cannot be managed", i, unit)
 		}
 		if _, exists := enabledUnits[unit]; exists {
@@ -951,13 +927,13 @@ func ValidateHostConfiguration(config HostConfiguration, allowSource bool) error
 		if _, enabled := enabledUnits[unit]; enabled {
 			return fmt.Errorf("maskedUnits[%d] %q conflicts with enabledUnits", i, unit)
 		}
-		if len(unit) > 255 || !systemdNotificationUnitPattern.MatchString(unit) {
+		if !ValidSystemdUnitName(unit) {
 			return fmt.Errorf("maskedUnits[%d] %q must be a systemd unit name", i, unit)
 		}
 		if strings.Contains(unit, "@.") {
 			return fmt.Errorf("maskedUnits[%d] %q must name a concrete unit instance", i, unit)
 		}
-		if protectedSystemdUnit(unit) {
+		if ProtectedSystemdUnit(unit) {
 			return fmt.Errorf("maskedUnits[%d] %q is release-critical and cannot be masked", i, unit)
 		}
 		if _, exists := maskedUnits[unit]; exists {
@@ -1159,10 +1135,10 @@ func validateSystemExtensionUnits(extensionName string, units []SystemExtensionU
 	seenUnits := make(map[string]struct{}, len(units))
 	for i, unit := range units {
 		field := fmt.Sprintf("[%d]", i)
-		if strings.TrimSpace(unit.Name) == "" || unit.Name != strings.TrimSpace(unit.Name) || len(unit.Name) > 255 || !systemdNotificationUnitPattern.MatchString(unit.Name) {
+		if strings.TrimSpace(unit.Name) == "" || unit.Name != strings.TrimSpace(unit.Name) || !ValidSystemdUnitName(unit.Name) {
 			return fmt.Errorf("%s.name %q must be a single systemd unit name", field, unit.Name)
 		}
-		if protectedSystemdUnit(unit.Name) {
+		if ProtectedSystemdUnit(unit.Name) {
 			return fmt.Errorf("%s.name %q is release-critical and cannot be managed by extension %q", field, unit.Name, extensionName)
 		}
 		if _, ok := seenUnits[unit.Name]; ok {
@@ -1308,21 +1284,32 @@ func validateHostConfigurationPath(value string) (string, error) {
 	if cleaned == "/etc" || !strings.HasPrefix(cleaned, "/etc/") {
 		return "", fmt.Errorf("%q must name a regular file below /etc", value)
 	}
-	if _, protected := protectedHostConfigurationExactPaths[cleaned]; protected {
-		return "", fmt.Errorf("%q is owned by KatlOS", value)
-	}
-	for _, prefix := range protectedHostConfigurationPaths {
-		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {
-			return "", fmt.Errorf("%q is below KatlOS-owned prefix %q", value, prefix)
-		}
-	}
-	if protectedSystemdPath(cleaned) {
-		return "", fmt.Errorf("%q is protected systemd configuration", value)
+	if err := CheckProtectedEtcPath(cleaned); err != nil {
+		return "", err
 	}
 	if err := networkdconfig.ValidatePath(cleaned); err != nil {
 		return "", err
 	}
 	return cleaned, nil
+}
+
+// CheckProtectedEtcPath rejects a clean absolute path owned by KatlOS.
+func CheckProtectedEtcPath(value string) error {
+	if owner, prefix := hostpaths.Protected(value); owner != hostpaths.Unprotected {
+		if prefix == "" {
+			return fmt.Errorf("%q is owned by KatlOS", value)
+		}
+		return fmt.Errorf("%q is below KatlOS-owned prefix %q", value, prefix)
+	}
+	if protectedSystemdPath(value) {
+		return fmt.Errorf("%q is protected systemd configuration", value)
+	}
+	return nil
+}
+
+// ValidSystemdUnitName checks the unit name syntax accepted by Katl.
+func ValidSystemdUnitName(name string) bool {
+	return len(name) <= 255 && systemdNotificationUnitPattern.MatchString(name)
 }
 
 func protectedSystemdPath(value string) bool {
@@ -1336,10 +1323,11 @@ func protectedSystemdPath(value string) bool {
 		return true
 	}
 	unit = strings.TrimSuffix(unit, ".d")
-	return protectedSystemdUnit(unit)
+	return ProtectedSystemdUnit(unit)
 }
 
-func protectedSystemdUnit(unit string) bool {
+// ProtectedSystemdUnit reports whether KatlOS reserves a unit name.
+func ProtectedSystemdUnit(unit string) bool {
 	if strings.HasPrefix(unit, "katl") {
 		return true
 	}
@@ -1360,10 +1348,10 @@ func validateHostConfigurationNotifications(setName string, notifications HostCo
 	for i, notification := range notifications.Systemd {
 		field := fmt.Sprintf("sets[%q].notify.systemd[%d]", setName, i)
 		unit := strings.TrimSpace(notification.Unit)
-		if unit == "" || len(unit) > 255 || unit != notification.Unit || !systemdNotificationUnitPattern.MatchString(unit) {
+		if unit == "" || unit != notification.Unit || !ValidSystemdUnitName(unit) {
 			return fmt.Errorf("%s.unit %q must be a single systemd unit name", field, notification.Unit)
 		}
-		if protectedSystemdUnit(unit) {
+		if ProtectedSystemdUnit(unit) {
 			return fmt.Errorf("%s.unit %q is release-critical and cannot be notified", field, unit)
 		}
 		switch notification.Action {

@@ -22,7 +22,11 @@ var baselineData string
 
 // Manifest is an immutable set of versioned glibc exports.
 type Manifest struct {
-	exports map[symbol]Definition
+	exports   map[symbol]Definition
+	libraries map[string]bool
+	// names lists each export without its version, for symbols that an
+	// object imports without one.
+	names map[[2]string]bool
 }
 
 type symbol struct {
@@ -63,8 +67,19 @@ func (m *Manifest) Lookup(soname, name, version string) (Definition, bool) {
 	return d, ok
 }
 
+// HasExport reports whether the baseline library exports a symbol under any
+// version.
+func (m *Manifest) HasExport(soname, name string) bool {
+	return m.names[[2]string{soname, name}]
+}
+
+// HasSONAME reports whether the baseline provides a host library.
+func (m *Manifest) HasSONAME(soname string) bool {
+	return m.libraries[soname]
+}
+
 func parseManifest(data string) (*Manifest, error) {
-	m := &Manifest{exports: make(map[symbol]Definition)}
+	m := &Manifest{exports: make(map[symbol]Definition), libraries: make(map[string]bool), names: make(map[[2]string]bool)}
 	scanner := bufio.NewScanner(strings.NewReader(data))
 	hasInterpreter := false
 	for line := 1; scanner.Scan(); line++ {
@@ -90,6 +105,8 @@ func parseManifest(data string) (*Manifest, error) {
 			return nil, fmt.Errorf("glibc manifest line %d: duplicate symbol %q", line, row)
 		}
 		m.exports[key] = d
+		m.libraries[key.soname] = true
+		m.names[[2]string{key.soname, key.name}] = true
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err

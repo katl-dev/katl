@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"slices"
 	"strings"
 
@@ -41,7 +42,8 @@ type Policy struct {
 	LegacyAcceptanceRule        string   `json:"legacyAcceptanceRule"`
 }
 
-func releasePolicy() Policy {
+// ExtensionPolicy returns the ABI reserved names and the current release policy.
+func ExtensionPolicy() Policy {
 	return Policy{
 		// ADR-020 reserves the first component of provided and deferred integration paths.
 		ReservedExtensionIDs: []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
@@ -53,10 +55,25 @@ func releasePolicy() Policy {
 	}
 }
 
+// ExtensionIDConflicts finds the base paths reserved by ADR-020, Extension ids.
+func (f Facts) ExtensionIDConflicts(id string) []string {
+	var conflicts []string
+	for _, dir := range []string{"etc", "usr/lib", "usr/share", "opt"} {
+		name := path.Join(dir, id)
+		if _, exists := f.BasePaths[name]; exists {
+			conflicts = append(conflicts, "/"+name)
+		}
+	}
+	return conflicts
+}
+
 type Interfaces struct {
 	Systemd          int   `json:"systemd"`
 	ContainerdConfig int   `json:"containerd.config"`
 	ContainerdShim   []int `json:"containerd.shim"`
+	// ContainerdRuntimePlugin is the CRI plugin that holds the base
+	// configuration's runtime handlers.
+	ContainerdRuntimePlugin string `json:"containerd.runtimePlugin"`
 }
 
 type Kernel struct {
@@ -130,6 +147,10 @@ func Measure(root string, excluded ...string) (Facts, error) {
 	if err != nil {
 		return Facts{}, err
 	}
+	runtimePlugin, err := ContainerdRuntimePlugin(tree.FS())
+	if err != nil {
+		return Facts{}, err
+	}
 	shims, err := measureShims(tree)
 	if err != nil {
 		return Facts{}, err
@@ -146,11 +167,11 @@ func Measure(root string, excluded ...string) (Facts, error) {
 	return Facts{
 		SchemaVersion: schemaVersion,
 		Architecture:  arch,
-		Interfaces:    Interfaces{Systemd: systemd, ContainerdConfig: config, ContainerdShim: shims},
+		Interfaces:    Interfaces{Systemd: systemd, ContainerdConfig: config, ContainerdShim: shims, ContainerdRuntimePlugin: runtimePlugin},
 		BaseGroups:    groups,
 		Kernel:        kernel,
 		BasePaths:     paths,
-		Policy:        releasePolicy(),
+		Policy:        ExtensionPolicy(),
 	}, nil
 }
 
@@ -165,6 +186,7 @@ func Compare(shipped, root Facts) error {
 		{"systemd", shipped.Interfaces.Systemd, root.Interfaces.Systemd, shipped.Interfaces.Systemd == root.Interfaces.Systemd},
 		{"containerd.config", shipped.Interfaces.ContainerdConfig, root.Interfaces.ContainerdConfig, shipped.Interfaces.ContainerdConfig == root.Interfaces.ContainerdConfig},
 		{"containerd.shim", shipped.Interfaces.ContainerdShim, root.Interfaces.ContainerdShim, slices.Equal(shipped.Interfaces.ContainerdShim, root.Interfaces.ContainerdShim)},
+		{"containerd.runtimePlugin", shipped.Interfaces.ContainerdRuntimePlugin, root.Interfaces.ContainerdRuntimePlugin, shipped.Interfaces.ContainerdRuntimePlugin == root.Interfaces.ContainerdRuntimePlugin},
 	} {
 		if !iface.matches {
 			return fmt.Errorf("target facts: interface %s: shipped %v, root %v", iface.name, iface.shipped, iface.root)

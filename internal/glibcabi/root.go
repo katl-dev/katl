@@ -118,23 +118,40 @@ func readExports(root *os.Root, name string, exports map[symbol]Definition) erro
 			continue
 		}
 		key := symbol{soname, exported.Name, exported.Version}
-		var d Definition
-		switch elf.ST_TYPE(exported.Info) {
-		case elf.STT_FUNC, elf.STT_GNU_IFUNC:
-			d = Definition{Type: Function}
-		case elf.STT_OBJECT:
-			d = Definition{Type: Object, Size: exported.Size}
-		case elf.STT_TLS:
-			d = Definition{Type: TLS, Size: exported.Size}
-		default:
-			d = Definition{Type: SymbolType(elf.ST_TYPE(exported.Info).String()), Size: exported.Size}
-		}
+		d := definition(exported)
 		if previous, ok := exports[key]; ok && previous != d {
 			return fmt.Errorf("%s: conflicting definitions for %s@%s", name, key.name, key.version)
 		}
 		exports[key] = d
 	}
 	return nil
+}
+
+// MatchesImport checks the version and any type and size expressed by an
+// ELF import. Ordinary undefined symbols frequently omit their size or type.
+func (m *Manifest) MatchesImport(imported elf.Symbol) bool {
+	want, ok := m.Lookup(imported.Library, imported.Name, imported.Version)
+	if !ok {
+		return false
+	}
+	if elf.ST_TYPE(imported.Info) == elf.STT_NOTYPE {
+		return true
+	}
+	got := definition(imported)
+	return got.Type == want.Type && (got.Size == 0 || got.Size == want.Size)
+}
+
+func definition(symbol elf.Symbol) Definition {
+	switch kind := elf.ST_TYPE(symbol.Info); kind {
+	case elf.STT_FUNC, elf.STT_GNU_IFUNC:
+		return Definition{Type: Function}
+	case elf.STT_OBJECT:
+		return Definition{Type: Object, Size: symbol.Size}
+	case elf.STT_TLS:
+		return Definition{Type: TLS, Size: symbol.Size}
+	default:
+		return Definition{Type: SymbolType(kind.String()), Size: symbol.Size}
+	}
 }
 
 // Resolve image symlinks component by component so absolute targets start at

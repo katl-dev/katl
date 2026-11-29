@@ -163,22 +163,29 @@ func validateClaims(claims []Claim) error {
 	}
 	seen := make(map[Claim]bool, len(claims))
 	for _, claim := range claims {
-		var pattern *regexp.Regexp
-		switch claim.Kind {
-		case "containerd.runtime":
-			pattern = handlerName
-		case "state-directory", "cache-directory", "logs-directory", "runtime-directory":
-			pattern = directoryName
-		default:
-			return fmt.Errorf("unknown claim kind %q", claim.Kind)
-		}
-		if !pattern.MatchString(claim.Name) {
-			return fmt.Errorf("invalid %s claim name %q", claim.Kind, claim.Name)
+		if err := claim.validate(); err != nil {
+			return err
 		}
 		if seen[claim] {
 			return fmt.Errorf("duplicate %s claim %q", claim.Kind, claim.Name)
 		}
 		seen[claim] = true
+	}
+	return nil
+}
+
+func (claim Claim) validate() error {
+	var pattern *regexp.Regexp
+	switch claim.Kind {
+	case "containerd.runtime":
+		pattern = handlerName
+	case "state-directory", "cache-directory", "logs-directory", "runtime-directory":
+		pattern = directoryName
+	default:
+		return fmt.Errorf("unknown claim kind %q", claim.Kind)
+	}
+	if !pattern.MatchString(claim.Name) {
+		return fmt.Errorf("invalid %s claim name %q", claim.Kind, claim.Name)
 	}
 	return nil
 }

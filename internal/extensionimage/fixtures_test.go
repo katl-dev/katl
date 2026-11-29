@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/katl-dev/katl/internal/extensionbuild"
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
@@ -118,11 +117,15 @@ type fixtureSpec struct {
 // feature the profile excludes, built with the builder's image profile plus the listed
 // options.
 var fixtures = map[string]fixtureSpec{
-	"e0demo":         {tree: sysextTree},
-	"e0demo-conf":    {tree: confextTree},
-	"noinline":       {tree: sysextTree, args: []string{"-Enoinline_data"}},
-	"extended":       {tree: sysextTree, args: []string{"-Eforce-inode-extended"}},
-	"xattr":          {tree: withXattr(sysextTree)},
+	"e0demo":      {tree: sysextTree},
+	"e0demo-conf": {tree: confextTree},
+	"noinline":    {tree: sysextTree, args: []string{"-Enoinline_data"}},
+	"extended":    {tree: sysextTree, args: []string{"-Eforce-inode-extended"}},
+	"xattr":       {tree: withXattr(sysextTree)},
+	"xattr-namespaces": {tree: []node{
+		{path: "trusted", mode: 0o644, content: "x", xattr: "trusted.overlay.opaque"},
+		{path: "security", mode: 0o644, content: "x", xattr: "security.capability"},
+	}},
 	"loops":          {tree: append(append([]node{}, sysextTree...), symlink("usr/lib/e0demo/a", "b"), symlink("usr/lib/e0demo/b", "a"), symlink("usr/lib/e0demo/self", "self"), symlink("usr/lib/e0demo/up", "../../../../../.."))},
 	"many":           {tree: manyFiles(300)},
 	"deep":           {tree: deepTree(12)},
@@ -172,7 +175,7 @@ func build(t testing.TB, mkfs string, spec fixtureSpec) []byte {
 	if spec.blobdev {
 		args = append(args, "--blobdev="+filepath.Join(work, "blob"))
 	}
-	if err := extensionbuild.MakeImage(t.Context(), mkfs, image, fixtureTar(t, spec.tree), args...); err != nil {
+	if err := MakeImage(t.Context(), mkfs, image, fixtureTar(t, spec.tree), args...); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(image)

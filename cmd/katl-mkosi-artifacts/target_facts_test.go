@@ -110,7 +110,7 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantInterfaces := targetfacts.Interfaces{Systemd: 262, ContainerdConfig: 4, ContainerdShim: []int{2, 3}}
+			wantInterfaces := targetfacts.Interfaces{Systemd: 262, ContainerdConfig: 4, ContainerdShim: []int{2, 3}, ContainerdRuntimePlugin: "io.containerd.cri.v1.runtime"}
 			if !reflect.DeepEqual(facts.Interfaces, wantInterfaces) || facts.Architecture != "x86_64" ||
 				!reflect.DeepEqual(facts.BaseGroups, []string{"root", "target-only"}) {
 				t.Fatalf("unexpected measured properties: %+v %s %v", facts.Interfaces, facts.Architecture, facts.BaseGroups)
@@ -166,7 +166,7 @@ func prepareRuntimeFactsFixture(t *testing.T, work, flavour string) (string, con
 	}
 	moduleDir := "usr/lib/modules/" + release + "/"
 	for path, content := range map[string]string{
-		"etc/containerd/config.toml":                          "# base\nversion = 4 # native\n[plugins]\nversion = 3\n",
+		"etc/containerd/config.toml":                          "# base\nversion = 4 # native\n[plugins]\nversion = 3\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.crun]\n",
 		"etc/group":                                           "target-only:x:121:\nroot:x:0:\n",
 		"usr/bin/containerd":                                  "\x00v2.3.8\x00containerd.task.v3.Task\x00containerd.task.v2.Task\x00containerd.task.v3.Task",
 		"usr/bin/containerd-shim-runc-v3":                     "",

@@ -587,3 +587,26 @@ func TestInventoryIsSinglePassAndFileReadsAreLazy(t *testing.T) {
 		t.Fatalf("reads for a four-byte header = %v, want one four-byte read at %d", r.reads, fileOffset)
 	}
 }
+
+func TestXattrNamespaces(t *testing.T) {
+	img, err := open(fixture(t, "xattr-namespaces"), DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := img.Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"/trusted": "trusted.overlay.opaque", "/security": "security.capability"}
+	for _, entry := range entries {
+		if name, ok := want[entry.Path]; ok {
+			if len(entry.Xattrs) != 1 || entry.Xattrs[0] != name {
+				t.Errorf("%s xattrs = %q, want %q", entry.Path, entry.Xattrs, name)
+			}
+			delete(want, entry.Path)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("fixture paths missing: %v", want)
+	}
+}
