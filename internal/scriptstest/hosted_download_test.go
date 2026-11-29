@@ -3,6 +3,7 @@ package scriptstest
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,11 +66,10 @@ var perBundle = regexp.MustCompile(`\.bundles\[\][^\n]*<<< "\$EXTENSION_BUNDLES"
 // step that loops over the extension bundle inventory downloads once per
 // bundle, so its worst case grows with the inventory.
 func (s budgetStep) downloadBudget() int {
-	call := hostedDownloadCall.FindStringSubmatch(s.Run)
-	if call == nil {
+	if !hostedDownloadCall.MatchString(s.Run) {
 		return 0
 	}
-	worst := downloadWorstCase(call[1], s.Env)
+	worst := downloadWorstCase(s.Env)
 	if perBundle.MatchString(s.Run) {
 		worst *= len(flavour.Supported())
 	}
@@ -238,29 +238,17 @@ func hostedDownload(step workflowStep) (kind, subject, dest string, ok bool) {
 	return m[1], resolve(m[2]), resolve(m[3]), true
 }
 
-// downloadWorstCase is the longest hosted-download may run with a step's
-// settings. Artifact retries share one budget plus a final SIGTERM grace
-// period. Release attempts each have a limit and grace period, with backoff
-// between attempts.
-func downloadWorstCase(kind string, env map[string]string) int {
+// downloadWorstCase is the longest one hosted-download call may run with a
+// step's settings: its attempts and backoff share one budget, plus a final
+// SIGTERM grace period.
+func downloadWorstCase(env map[string]string) int {
 	setting := func(name string, fallback int) int {
 		if v, err := strconv.Atoi(env[name]); err == nil {
 			return v
 		}
 		return fallback
 	}
-	killAfter := setting("KATL_DOWNLOAD_KILL_AFTER_SECONDS", 5)
-	if kind != "release" {
-		return setting("KATL_DOWNLOAD_BUDGET_SECONDS", 1170) + killAfter
-	}
-	limit := setting("KATL_DOWNLOAD_ATTEMPT_SECONDS", 360)
-	attempts := setting("KATL_DOWNLOAD_ATTEMPTS", 3)
-	backoff := setting("KATL_DOWNLOAD_BACKOFF_SECONDS", limit/24)
-	worst := attempts * (limit + killAfter)
-	for gap := 1; gap < attempts; gap++ {
-		worst += 2 * backoff << (gap - 1)
-	}
-	return worst
+	return setting("KATL_DOWNLOAD_BUDGET_SECONDS", 1170) + setting("KATL_DOWNLOAD_KILL_AFTER_SECONDS", 5)
 }
 
 // queueJobMinutes bounds every job that a pull request or merge group runs,
@@ -578,18 +566,38 @@ type fakeArtifact struct {
 	Created string
 	Expired bool
 	Files   map[string]string
+	// Digest replaces the archive's digest in the listing.
+	Digest string
 }
 
-// downloadWorld is a directory holding a fake gh and the run it serves:
-// listing.json lists the artifacts in the given order, meta-<id>.json and
-// zip-<id>.zip describe each one. Every download operation, a release
-// download or an archive fetch, behaves as the next line of its plan says:
-// "ok" completes, "partial" sends a fragment and fails, "truncated" sends a
-// fragment and succeeds, "slow" drips out bytes, "stall" hangs, and
-// "stalled-partial" hangs after writing bytes. "deaf" also ignores SIGTERM,
-// so only SIGKILL ends it. "gone" answers HTTP 410.
+// downloadWorld is a directory holding a fake gh and what it serves:
+// listing.json lists the run's artifacts in the given order, meta-<id>.json
+// and zip-<id>.zip describe each one, and publish adds a release. The fake
+// honors a Range header as GitHub does. Every transfer, of an archive or a
+// release asset, behaves as the next line of its plan says; plan-<id>, when
+// present, plans the transfers of one ID, so concurrent transfers stay
+// deterministic. From the requested offset, "ok" sends the rest, "partial"
+// sends a fragment and fails, "truncated" sends a fragment and succeeds,
+// "dropped" sends the rest and then fails, "corrupt" sends the rest with its
+// first byte changed, "corrupt-partial" sends a changed fragment and fails,
+// "slow" drips it out, "stall" hangs, and "stalled-partial" hangs after
+// writing a fragment. "deaf" also ignores SIGTERM, so only SIGKILL ends it.
+// "whole" ignores the range. "error" answers HTTP 500 with a body, and
+// "gone" answers HTTP 410.
 type downloadWorld struct {
 	dir string
+}
+
+// digestOf is the digest GitHub reports for content, unless the fake
+// overrides it with another value or "none" for no digest at all.
+func digestOf(content []byte, override string) any {
+	switch override {
+	case "":
+		return fmt.Sprintf("sha256:%x", sha256.Sum256(content))
+	case "none":
+		return nil
+	}
+	return override
 }
 
 func newDownloadWorld(t *testing.T, run int, artifacts ...fakeArtifact) downloadWorld {
@@ -604,11 +612,8 @@ func newDownloadWorld(t *testing.T, run int, artifacts ...fakeArtifact) download
 		}
 		archive := filepath.Join(dir, fmt.Sprintf("zip-%d.zip", a.ID))
 		writeZip(t, archive, a.Files)
-		info, err := os.Stat(archive)
-		if err != nil {
-			t.Fatal(err)
-		}
-		entry := map[string]any{"id": a.ID, "name": a.Name, "size_in_bytes": info.Size(), "created_at": created, "expired": a.Expired, "workflow_run": map[string]any{"id": run}}
+		data := mustReadFile(t, archive)
+		entry := map[string]any{"id": a.ID, "name": a.Name, "size_in_bytes": len(data), "digest": digestOf(data, a.Digest), "created_at": created, "expired": a.Expired, "workflow_run": map[string]any{"id": run}}
 		listing = append(listing, entry)
 		metadata, err := json.Marshal(entry)
 		if err != nil {
@@ -623,41 +628,75 @@ func newDownloadWorld(t *testing.T, run int, artifacts ...fakeArtifact) download
 	writeArtifact(t, dir, "listing.json", string(data))
 	writeFakeExecutable(t, bin, "gh", `state=`+dir+`
 printf '%s\n' "$*" >> "$state/calls"
-step() {
-    n=$(grep -cE '/zip$|^release download' "$state/calls")
-    sed -n "${n}p" "$state/plan"
-}
-if [[ "$1" == release ]]; then
-    out=${!#}
-    case "$(step)" in
-        ok) printf complete > "$out/payload"; mkdir -p "$out/sub"; printf new > "$out/sub/new" ;;
-        partial) printf frag > "$out/fragment"; exit 1 ;;
-        stall) exec sleep 60 ;;
-        deaf) trap '' TERM; printf frag > "$out/fragment"; sleep 60 ;;
-    esac
-    exit 0
-fi
+offset=0
+for arg in "$@"; do
+    if [[ "$arg" == "Range: bytes="* ]]; then
+        offset=${arg#Range: bytes=}
+        offset=${offset%-}
+    fi
+done
 endpoint=${!#}
+# transfer sends one file as the plan says.
+transfer() {
+    local id=$1 file=$2 plan n op
+    if [[ -e "$state/plan-$id" ]]; then
+        plan=$state/plan-$id
+        n=$(grep -cE "(/$id/zip|/releases/assets/$id)\$" "$state/calls")
+    else
+        plan=$state/plan
+        n=$(grep -cE '/zip$|/releases/assets/[0-9]+$' "$state/calls")
+    fi
+    op=$(sed -n "${n}p" "$plan")
+    if ((offset >= $(stat -c %s "$file"))); then
+        echo '<Error>InvalidRange</Error>'
+        echo 'gh: HTTP 416' >&2
+        exit 1
+    fi
+    rest() { tail -c +"$((offset + 1))" "$file"; }
+    fragment() { rest | head -c 20; }
+    changed() { printf '\001'; tail -c +"$((offset + 2))" "$file"; }
+    case "$op" in
+        ok) rest ;;
+        slow)
+            for ((i = 0; i < 8; i++)); do
+                dd if="$file" bs=1 skip="$((offset + i))" count=1 status=none
+                sleep 0.3
+            done
+            tail -c +"$((offset + 9))" "$file" ;;
+        stalled-partial) fragment; exec sleep 60 ;;
+        partial) fragment; echo 'unexpected EOF' >&2; exit 1 ;;
+        truncated) fragment ;;
+        dropped) rest; echo 'unexpected EOF' >&2; exit 1 ;;
+        corrupt) changed ;;
+        corrupt-partial) changed | head -c 20; echo 'unexpected EOF' >&2; exit 1 ;;
+        whole) cat "$file" ;;
+        stall) exec sleep 60 ;;
+        deaf) trap '' TERM; fragment; sleep 60 ;;
+        error) echo '<Error>InternalError</Error>'; echo 'gh: Server Error (HTTP 500)' >&2; exit 1 ;;
+        gone) echo 'gh: Gone (HTTP 410)' >&2; exit 1 ;;
+        *) echo "fake gh: no plan for transfer $n of $id" >&2; exit 3 ;;
+    esac
+}
 case "$endpoint" in
     */runs/*/artifacts*) cat "$state/listing.json" ;;
     */zip)
         id=${endpoint%/zip}
         id=${id##*/}
-        case "$(step)" in
-            ok) cat "$state/zip-$id.zip" ;;
-            slow)
-                for ((offset = 0; offset < 8; offset++)); do
-                    dd if="$state/zip-$id.zip" bs=1 skip="$offset" count=1 status=none
-                    sleep 0.3
-                done
-                tail -c +9 "$state/zip-$id.zip" ;;
-            stalled-partial) head -c 20 "$state/zip-$id.zip"; exec sleep 60 ;;
-            partial) head -c 20 "$state/zip-$id.zip"; exit 1 ;;
-            truncated) head -c 20 "$state/zip-$id.zip" ;;
-            stall) exec sleep 60 ;;
-            deaf) trap '' TERM; head -c 20 "$state/zip-$id.zip"; sleep 60 ;;
-            gone) echo 'gh: Gone (HTTP 410)' >&2; exit 1 ;;
-        esac ;;
+        transfer "$id" "$state/zip-$id.zip" ;;
+    */releases/tags/*)
+        if [[ ! -e "$state/release-${endpoint##*/}.json" ]]; then
+            echo 'gh: Not Found (HTTP 404)' >&2
+            exit 1
+        fi
+        cat "$state/release-${endpoint##*/}.json" ;;
+    */releases/5/assets\?*)
+        # Without --paginate, gh returns the first page alone.
+        if [[ " $* " == *" --paginate "* ]]; then
+            cat "$state/assets.json"
+        else
+            head -n 1 "$state/assets.json"
+        fi ;;
+    */releases/assets/*) transfer "${endpoint##*/}" "$state/asset-${endpoint##*/}" ;;
     *)
         id=${endpoint##*/}
         if [[ ! -e "$state/meta-$id.json" ]]; then
@@ -670,14 +709,45 @@ esac
 	return downloadWorld{dir: dir}
 }
 
-// run executes hosted-download with two attempts, a two-second stall window
-// for artifacts and a one-second attempt limit for release assets.
+// fakeAsset is one asset of the release that downloadWorld publishes.
+type fakeAsset struct {
+	ID      int
+	Name    string
+	Content string
+	Digest  string
+}
+
+// publish adds release tag with the assets, listed one per page as a
+// paginated listing arrives.
+func (w downloadWorld) publish(t *testing.T, tag string, assets ...fakeAsset) {
+	t.Helper()
+	writeArtifact(t, w.dir, "release-"+tag+".json", `{"id": 5}`)
+	var pages strings.Builder
+	for _, a := range assets {
+		writeArtifact(t, w.dir, fmt.Sprintf("asset-%d", a.ID), a.Content)
+		page, err := json.Marshal([]map[string]any{{"id": a.ID, "name": a.Name, "size": len(a.Content), "digest": digestOf([]byte(a.Content), a.Digest)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(&pages, "%s\n", page)
+	}
+	writeArtifact(t, w.dir, "assets.json", pages.String())
+}
+
+// run executes hosted-download with two attempts and a two-second stall
+// window.
 func (w downloadWorld) run(t *testing.T, plan []string, args ...string) (string, error) {
+	t.Helper()
+	return w.runWith(t, nil, plan, args...)
+}
+
+// runWith is run with settings that override the world's.
+func (w downloadWorld) runWith(t *testing.T, env, plan []string, args ...string) (string, error) {
 	t.Helper()
 	writeArtifact(t, w.dir, "plan", strings.Join(plan, "\n")+"\n")
 	cmd := exec.Command(filepath.Join(repoRoot(t), ".github", "scripts", "hosted-download"), args...)
 	cmd.Dir = w.dir
-	cmd.Env = w.env()
+	cmd.Env = w.env(env...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	err := cmd.Run()
@@ -692,7 +762,6 @@ func (w downloadWorld) env(extra ...string) []string {
 		"GITHUB_REPOSITORY=katl-dev/katl",
 		"GITHUB_RUN_ID=42",
 		"KATL_DOWNLOAD_ATTEMPTS=2",
-		"KATL_DOWNLOAD_ATTEMPT_SECONDS=1",
 		"KATL_DOWNLOAD_STALL_SECONDS=2",
 		"KATL_DOWNLOAD_BUDGET_SECONDS=12",
 		"KATL_DOWNLOAD_KILL_AFTER_SECONDS=1",
@@ -710,6 +779,26 @@ func (w downloadWorld) calls(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// transfers returns the gh calls that asked for the bytes of one archive or
+// asset, with the offset each one resumed from.
+func (w downloadWorld) transfers(t *testing.T, id int) []int {
+	t.Helper()
+	var offsets []int
+	for _, call := range strings.Split(w.calls(t), "\n") {
+		if !strings.HasSuffix(call, fmt.Sprintf("/%d/zip", id)) && !strings.HasSuffix(call, fmt.Sprintf("/releases/assets/%d", id)) {
+			continue
+		}
+		offset := 0
+		if _, after, found := strings.Cut(call, "Range: bytes="); found {
+			if _, err := fmt.Sscanf(after, "%d-", &offset); err != nil {
+				t.Fatalf("range in %q: %v", call, err)
+			}
+		}
+		offsets = append(offsets, offset)
+	}
+	return offsets
 }
 
 // fetches counts the archive downloads gh was asked for.
@@ -759,7 +848,7 @@ func TestHostedDownloadProgress(t *testing.T) {
 		}
 	})
 
-	t.Run("aborts stalled progress and retries within the overall budget", func(t *testing.T) {
+	t.Run("aborts stalled progress and resumes within the overall budget", func(t *testing.T) {
 		w := newDownloadWorld(t, 42, inputs)
 		log, err := w.run(t, []string{"stalled-partial", "ok"}, "artifact", "inputs-abc", "out")
 		if err != nil {
@@ -768,6 +857,9 @@ func TestHostedDownloadProgress(t *testing.T) {
 		w.delivered(t, "out", completeFiles)
 		if !strings.Contains(log, "stalled for 2s") || !strings.Contains(log, "20 bytes transferred") {
 			t.Errorf("missing stalled-transfer diagnostics:\n%s", log)
+		}
+		if got := w.transfers(t, 99); !slices.Equal(got, []int{0, 20}) {
+			t.Errorf("transfers started at %v; want the second to resume at byte 20", got)
 		}
 	})
 
@@ -802,22 +894,227 @@ func TestHostedDownloadProgress(t *testing.T) {
 	})
 }
 
-func TestHostedDownload(t *testing.T) {
-	inputs := fakeArtifact{ID: 99, Name: "inputs-abc", Files: completeFiles}
+// oneFileDownload is a download of a single file, of either kind.
+type oneFileDownload struct {
+	kind  string
+	id    int
+	args  []string
+	files map[string]string
+	world func(t *testing.T, digest string) downloadWorld
+}
 
-	t.Run("discards a partial attempt", func(t *testing.T) {
+func oneFileDownloads() []oneFileDownload {
+	const asset = "an image that stays incomplete after three fragments of twenty bytes each"
+	return []oneFileDownload{
+		{
+			kind: "artifact", id: 99, args: []string{"artifact", "inputs-abc", "out"}, files: completeFiles,
+			world: func(t *testing.T, digest string) downloadWorld {
+				return newDownloadWorld(t, 42, fakeArtifact{ID: 99, Name: "inputs-abc", Files: completeFiles, Digest: digest})
+			},
+		},
+		{
+			kind: "release", id: 70, args: []string{"release", "v1.0.0", "out"}, files: map[string]string{"image.raw": asset},
+			world: func(t *testing.T, digest string) downloadWorld {
+				w := newDownloadWorld(t, 42)
+				w.publish(t, "v1.0.0", fakeAsset{ID: 70, Name: "image.raw", Content: asset, Digest: digest})
+				return w
+			},
+		},
+	}
+}
+
+// TestHostedDownloadResume holds both kinds of download to the digest GitHub
+// reports: a broken transfer resumes where it stopped, and bytes that do not
+// verify are discarded and fetched again rather than delivered.
+func TestHostedDownloadResume(t *testing.T) {
+	workstationtest.Tool(t, "unzip")
+	for _, download := range oneFileDownloads() {
+		t.Run(download.kind, func(t *testing.T) {
+			for _, tc := range []struct {
+				name    string
+				plan    []string
+				offsets []int
+				failure string
+			}{
+				{name: "resumes a broken transfer", plan: []string{"partial", "ok"}, offsets: []int{0, 20}},
+				{name: "keeps every byte of a transfer that broke at its end", plan: []string{"dropped"}, offsets: []int{0}},
+				{name: "fetches corrupt bytes again", plan: []string{"corrupt", "ok"}, offsets: []int{0, 0}},
+				{name: "discards a corrupt fragment once it is complete", plan: []string{"corrupt-partial", "ok", "ok"}, offsets: []int{0, 20, 0}},
+				{name: "keeps an error response out of the file", plan: []string{"partial", "error", "ok"}, offsets: []int{0, 20, 20}},
+				{name: "starts over after an ignored range", plan: []string{"partial", "whole", "ok"}, offsets: []int{0, 20, 0}},
+				{name: "never delivers corrupt bytes", plan: []string{"corrupt", "corrupt", "corrupt"}, offsets: []int{0, 0, 0}, failure: "digest mismatch"},
+				{name: "never delivers a short file", plan: []string{"truncated", "truncated", "truncated"}, offsets: []int{0, 20, 40}, failure: "received "},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					w := download.world(t, "")
+					stderr, err := w.runWith(t, []string{"KATL_DOWNLOAD_ATTEMPTS=3"}, tc.plan, download.args...)
+					if got := w.transfers(t, download.id); !slices.Equal(got, tc.offsets) {
+						t.Errorf("transfers started at %v, want %v\n%s", got, tc.offsets, stderr)
+					}
+					if tc.failure == "" {
+						if err != nil {
+							t.Fatalf("download failed: %v\n%s", err, stderr)
+						}
+						w.delivered(t, "out", download.files)
+						return
+					}
+					if err == nil || !strings.Contains(stderr, tc.failure) {
+						t.Fatalf("want a failure reporting %q: %v\n%s", tc.failure, err, stderr)
+					}
+					w.undelivered(t, "out")
+				})
+			}
+
+			t.Run("refuses a file it cannot verify", func(t *testing.T) {
+				for _, digest := range []string{"none", "md5:0123456789abcdef0123456789abcdef"} {
+					w := download.world(t, digest)
+					stderr, err := w.run(t, []string{"ok", "ok"}, download.args...)
+					if err == nil || !strings.Contains(stderr, "::error") || !strings.Contains(stderr, "reports no sha256 digest") {
+						t.Fatalf("digest %s: want an error annotation about the digest: %v\n%s", digest, err, stderr)
+					}
+					if got := w.transfers(t, download.id); len(got) != 0 {
+						t.Errorf("digest %s: transferred a file it cannot verify: %v", digest, got)
+					}
+					w.undelivered(t, "out")
+				}
+			})
+		})
+	}
+}
+
+// TestHostedDownloadRelease covers a release's several assets, which transfer
+// concurrently.
+func TestHostedDownloadRelease(t *testing.T) {
+	// assets returns n assets with IDs from 70, each long enough to drip.
+	assets := func(n int) []fakeAsset {
+		var list []fakeAsset
+		for i := range n {
+			list = append(list, fakeAsset{ID: 70 + i, Name: fmt.Sprintf("asset-%d.raw", i), Content: fmt.Sprintf("content of asset %d", i)})
+		}
+		return list
+	}
+	args := []string{"release", "v1.0.0", "out"}
+
+	t.Run("delivers every asset of every listing page", func(t *testing.T) {
 		w := newDownloadWorld(t, 42)
-		stderr, err := w.run(t, []string{"partial", "ok"}, "release", "v1.0.0", "previous")
+		published := assets(7)
+		w.publish(t, "v1.0.0", published...)
+		stderr, err := w.run(t, slices.Repeat([]string{"ok"}, len(published)), args...)
 		if err != nil {
 			t.Fatalf("download failed: %v\n%s", err, stderr)
 		}
-		w.delivered(t, "previous", completeFiles)
-		if _, err := os.Stat(filepath.Join(w.dir, "previous", "fragment")); !os.IsNotExist(err) {
-			t.Error("destination holds the partial attempt's fragment")
+		want := map[string]string{}
+		for _, a := range published {
+			want[a.Name] = a.Content
+		}
+		w.delivered(t, "out", want)
+		if entries, err := os.ReadDir(filepath.Join(w.dir, "out")); err != nil || len(entries) != len(want) {
+			t.Errorf("delivered %v (%v), want the %d assets alone", entries, err, len(want))
 		}
 	})
 
-	t.Run("removes a killed attempt's staging", func(t *testing.T) {
+	t.Run("fetches only the assets that match", func(t *testing.T) {
+		w := newDownloadWorld(t, 42)
+		w.publish(t, "v1.0.0",
+			fakeAsset{ID: 70, Name: "a.sha256", Content: "sum a"},
+			fakeAsset{ID: 71, Name: "b.json", Content: "{}"},
+			fakeAsset{ID: 72, Name: "c.sha256", Content: "sum c"})
+		stderr, err := w.run(t, []string{"ok", "ok", "ok"}, append(args, "*.sha256")...)
+		if err != nil {
+			t.Fatalf("download failed: %v\n%s", err, stderr)
+		}
+		w.delivered(t, "out", map[string]string{"a.sha256": "sum a", "c.sha256": "sum c"})
+		if _, err := os.Stat(filepath.Join(w.dir, "out", "b.json")); !os.IsNotExist(err) {
+			t.Errorf("delivered an asset the pattern does not match: %v", err)
+		}
+		if got := w.transfers(t, 71); len(got) != 0 {
+			t.Errorf("fetched an asset the pattern does not match: %v", got)
+		}
+	})
+
+	t.Run("fails without the release or a matching asset", func(t *testing.T) {
+		for _, tc := range []struct {
+			args []string
+			want string
+		}{
+			{[]string{"release", "v1.0.0", "out", "SHA256SUMS"}, "release v1.0.0 has no asset matching SHA256SUMS"},
+			{[]string{"release", "v9.9.9", "out"}, "HTTP 404"},
+		} {
+			w := newDownloadWorld(t, 42)
+			w.publish(t, "v1.0.0", assets(1)...)
+			stderr, err := w.run(t, []string{"ok"}, tc.args...)
+			if err == nil || !strings.Contains(stderr, tc.want) {
+				t.Fatalf("%v: want a failure reporting %q: %v\n%s", tc.args, tc.want, err, stderr)
+			}
+			w.undelivered(t, "out")
+		}
+	})
+
+	t.Run("refuses a name that leaves the destination", func(t *testing.T) {
+		for _, name := range []string{"../escape", "..", "sub/asset"} {
+			w := newDownloadWorld(t, 42)
+			w.publish(t, "v1.0.0", fakeAsset{ID: 70, Name: name, Content: "outside"})
+			stderr, err := w.run(t, []string{"ok"}, args...)
+			if err == nil || !strings.Contains(stderr, "invalid asset name") {
+				t.Fatalf("%s: want the name refused: %v\n%s", name, err, stderr)
+			}
+			if got := w.transfers(t, 70); len(got) != 0 {
+				t.Errorf("%s: fetched the asset: %v", name, got)
+			}
+			if _, err := os.Stat(filepath.Join(w.dir, "escape")); !os.IsNotExist(err) {
+				t.Errorf("%s: wrote outside the destination: %v", name, err)
+			}
+			w.undelivered(t, "out")
+		}
+	})
+
+	t.Run("delivers nothing when one asset fails", func(t *testing.T) {
+		w := newDownloadWorld(t, 42)
+		w.publish(t, "v1.0.0", assets(3)...)
+		writeArtifact(t, w.dir, "plan-70", "ok\n")
+		writeArtifact(t, w.dir, "plan-71", "corrupt\ncorrupt\n")
+		writeArtifact(t, w.dir, "plan-72", "ok\n")
+		stderr, err := w.run(t, nil, args...)
+		if err == nil || !strings.Contains(stderr, "digest mismatch") {
+			t.Fatalf("want the corrupt asset to fail the download: %v\n%s", err, stderr)
+		}
+		w.undelivered(t, "out")
+	})
+
+	t.Run("starts no further transfer after a failure", func(t *testing.T) {
+		w := newDownloadWorld(t, 42)
+		w.publish(t, "v1.0.0", assets(7)...)
+		writeArtifact(t, w.dir, "plan-70", "gone\n")
+		for id := 71; id < 77; id++ {
+			writeArtifact(t, w.dir, fmt.Sprintf("plan-%d", id), "slow\n")
+		}
+		stderr, err := w.run(t, nil, args...)
+		if err == nil || !strings.Contains(stderr, "asset 70 is missing or has expired") {
+			t.Fatalf("want the missing asset to fail the download: %v\n%s", err, stderr)
+		}
+		for _, id := range []int{75, 76} {
+			if got := w.transfers(t, id); len(got) != 0 {
+				t.Errorf("started asset %d after the failure: %v", id, got)
+			}
+		}
+		w.undelivered(t, "out")
+	})
+
+	t.Run("bounds every asset with one overall budget", func(t *testing.T) {
+		w := newDownloadWorld(t, 42)
+		w.publish(t, "v1.0.0", assets(6)...)
+		stderr, err := w.runWith(t, []string{"KATL_DOWNLOAD_BUDGET_SECONDS=4"}, slices.Repeat([]string{"slow"}, 6), args...)
+		if err == nil || !strings.Contains(stderr, "overall time budget exhausted") {
+			t.Fatalf("expected the overall budget to abort the release: %v\n%s", err, stderr)
+		}
+		w.undelivered(t, "out")
+	})
+}
+
+func TestHostedDownload(t *testing.T) {
+	inputs := fakeArtifact{ID: 99, Name: "inputs-abc", Files: completeFiles}
+
+	t.Run("resumes after a killed attempt", func(t *testing.T) {
 		w := newDownloadWorld(t, 42, inputs)
 		stderr, err := w.run(t, []string{"deaf", "ok"}, "artifact", "inputs-abc", "out")
 		if err != nil {
@@ -894,10 +1191,14 @@ func TestHostedDownload(t *testing.T) {
 		}{
 			{[]string{"artifact", "inputs-abc", "out"}, []string{"api --paginate repos/katl-dev/katl/actions/runs/42/artifacts?per_page=100", "api repos/katl-dev/katl/actions/artifacts/99/zip"}},
 			{[]string{"artifact", "inputs-abc", "out", "7"}, []string{"api --paginate repos/katl-dev/katl/actions/runs/7/artifacts?per_page=100", "api repos/katl-dev/katl/actions/artifacts/99/zip"}},
-			{[]string{"release", "v1.0.0", "out"}, []string{"release download v1.0.0 --repo katl-dev/katl --dir "}},
-			{[]string{"release", "v1.0.0", "out", "SHA256SUMS"}, []string{"release download v1.0.0 --repo katl-dev/katl --pattern SHA256SUMS --dir "}},
+			{[]string{"release", "v1.0.0", "out"}, []string{
+				"api repos/katl-dev/katl/releases/tags/v1.0.0\n",
+				"api --paginate repos/katl-dev/katl/releases/5/assets?per_page=100\n",
+				"api -H Accept: application/octet-stream repos/katl-dev/katl/releases/assets/70\n",
+			}},
 		} {
 			w := newDownloadWorld(t, 42, inputs)
+			w.publish(t, "v1.0.0", fakeAsset{ID: 70, Name: "SHA256SUMS", Content: "sums"})
 			stderr, err := w.run(t, []string{"ok"}, tc.args...)
 			if err != nil {
 				t.Fatalf("%v: %v\n%s", tc.args, err, stderr)
