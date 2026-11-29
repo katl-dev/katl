@@ -369,7 +369,7 @@ func TestHostile(t *testing.T) {
 		},
 		{
 			name: "understated inode count", fixture: "many",
-			limits: Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1 << 30, MaxDepth: 8},
+			limits: Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1 << 30, MaxDepth: 8, MaxPathBytes: 1 << 20},
 			patch: func(t *testing.T, image []byte, _ located) {
 				patchUint(t, image, superblockOffset+16, 8, 1)
 			},
@@ -391,12 +391,12 @@ func TestHostile(t *testing.T) {
 		},
 		{
 			name: "expanded size", fixture: "e0demo",
-			limits:  Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1000, MaxDepth: 8},
+			limits:  Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1000, MaxDepth: 8, MaxPathBytes: 1 << 20},
 			wantErr: isLimit("expanded size"),
 		},
 		{
 			name: "depth", fixture: "deep",
-			limits:  Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1 << 30, MaxDepth: 5},
+			limits:  Limits{MaxImageBytes: 1 << 30, MaxInodes: 100, MaxExpandedBytes: 1 << 30, MaxDepth: 5, MaxPathBytes: 1 << 20},
 			wantErr: isLimit("directory depth"),
 		},
 		{
@@ -478,7 +478,7 @@ func isLimit(name string) func(error) bool {
 }
 
 func FuzzInventory(f *testing.F) {
-	for _, name := range []string{"e0demo", "e0demo-conf", "loops", "many"} {
+	for _, name := range []string{"e0demo", "e0demo-conf", "loops", "many", "xattr", "xattr-namespaces"} {
 		f.Add(fixture(f, name))
 	}
 	f.Fuzz(func(t *testing.T, image []byte) {

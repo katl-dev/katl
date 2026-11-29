@@ -139,6 +139,9 @@ type Limits struct {
 	// MaxXattrBytes bounds the combined bytes read for xattr metadata and
 	// retained for names, including a per-name charge for the slice entries.
 	MaxXattrBytes uint64
+	// MaxPathBytes bounds the bytes retained for entry paths and symlink
+	// targets, root included.
+	MaxPathBytes uint64
 }
 
 // DefaultLimits returns the inspection limits for one file system. Bundle
@@ -148,12 +151,22 @@ func DefaultLimits() Limits {
 	// inventory entries, 2,978,866 regular-file bytes and a directory
 	// depth of 4. The limits leave room for larger payloads, wider trees
 	// and deeper private data directories while bounding inspection.
+	//
+	// MaxXattrBytes and MaxPathBytes each allow an average of 1 KiB per
+	// inode at MaxInodes. For xattrs that is room for a POSIX ACL pair and
+	// security.capability on every inode. For paths it is room for three
+	// 255-byte components and a 255-byte symlink target on every entry,
+	// against a worst case of about 12 KiB per entry (33 components at
+	// MaxDepth and a 4095-byte target), about 100 MiB in all. The path
+	// charge counts no string headers, unlike the xattr charge, because its
+	// basis is that average.
 	return Limits{
 		MaxImageBytes:    256 << 20,
 		MaxInodes:        8192,
 		MaxExpandedBytes: 256 << 20,
 		MaxDepth:         32,
 		MaxXattrBytes:    8 << 20,
+		MaxPathBytes:     8 << 20,
 	}
 }
 
@@ -686,7 +699,7 @@ func (b *xattrBudget) name(index uint8, suffix []byte) (string, error) {
 	}
 	prefix, ok := xattrPrefixes[index]
 	if !ok {
-		return "", corrupt("xattr name index %d", index)
+		return "", &FeatureError{Feature: fmt.Sprintf("xattr name index %d", index)}
 	}
 	acl := index == 2 || index == 3
 	if (len(suffix) == 0) != acl || bytes.IndexByte(suffix, 0) >= 0 || len(prefix)+len(suffix) > maxNameLen {
@@ -877,6 +890,23 @@ func (img *Image) Entries() ([]Entry, error) {
 		path   string
 		depth  int
 	}
+	var retained uint64
+	// retain charges an entry's path and symlink target before the walk
+	// keeps them.
+	retain := func(p string, targetBytes uint64) error {
+		total, overflow := bits.Add64(retained, uint64(len(p))+targetBytes, 0)
+		if overflow != 0 {
+			return corrupt("path byte count overflows uint64")
+		}
+		if total > img.limits.MaxPathBytes {
+			return fmt.Errorf("%s: %w", p, &LimitError{Limit: "path bytes", Value: total, Max: img.limits.MaxPathBytes})
+		}
+		retained = total
+		return nil
+	}
+	if err := retain("/", 0); err != nil {
+		return nil, err
+	}
 	visitedDirs := map[uint64]string{root.nid: "/"}
 	inodes := map[uint64]*inode{root.nid: root}
 	var expanded uint64
@@ -903,6 +933,16 @@ func (img *Image) Entries() ([]Entry, error) {
 			if ino.typ != child.typ {
 				return nil, corrupt("%s: directory entry type %s does not match inode type %s", childPath, child.typ, ino.typ)
 			}
+			targetBytes := uint64(0)
+			if ino.typ == TypeSymlink {
+				if ino.size == 0 || ino.size > maxSymlinkLen {
+					return nil, corrupt("%s: symlink target of %d bytes", childPath, ino.size)
+				}
+				targetBytes = ino.size
+			}
+			if err := retain(childPath, targetBytes); err != nil {
+				return nil, err
+			}
 
 			link := ""
 			switch ino.typ {
@@ -916,9 +956,6 @@ func (img *Image) Entries() ([]Entry, error) {
 				}
 				stack = append(stack, pending{dir: ino, parent: cur.dir.nid, path: childPath, depth: cur.depth + 1})
 			case TypeSymlink:
-				if ino.size == 0 || ino.size > maxSymlinkLen {
-					return nil, corrupt("%s: symlink target of %d bytes", childPath, ino.size)
-				}
 				target := make([]byte, ino.size)
 				if _, err := img.data(ino).ReadAt(target, 0); err != nil {
 					return nil, fmt.Errorf("%s: read symlink: %w", childPath, err)

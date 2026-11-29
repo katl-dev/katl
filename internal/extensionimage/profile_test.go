@@ -276,15 +276,16 @@ func TestXattrNameEncoding(t *testing.T) {
 	}
 	index := inoOff + inoSize + xattrHeader + 1
 	for _, tc := range []struct {
-		name string
-		at   uint64
-		set  byte
-		want string
+		name    string
+		at      uint64
+		set     byte
+		profile bool
+		want    string
 	}{
-		{"no namespace prefix", index, 0, `xattr "katl.tag" without a permitted namespace prefix`},
-		{"unknown index", index, 5, "xattr name index 5"},
-		{"long prefix", index, 0x80, "xattr_prefixes"},
-		{"NUL in name", index + 3, 0, "invalid xattr name"},
+		{"no namespace prefix", index, 0, true, `xattr "katl.tag" without a permitted namespace prefix`},
+		{"unknown index", index, 5, true, "xattr name index 5"},
+		{"long prefix", index, 0x80, true, "xattr_prefixes"},
+		{"NUL in name", index + 3, 0, false, "invalid xattr name"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			image := bytes.Clone(base)
@@ -295,9 +296,9 @@ func TestXattrNameEncoding(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), path+": ") || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("inventory = %v, want %q at %s", err, tc.want, path)
 			}
-			if tc.at == index && tc.set == 0 {
-				var feature *FeatureError
-				if !errors.As(err, &feature) || errors.Is(err, ErrCorrupt) {
+			if tc.profile {
+				var featureErr *FeatureError
+				if !errors.As(err, &featureErr) || errors.Is(err, ErrCorrupt) {
 					t.Fatalf("inventory = %v, want a profile rejection", err)
 				}
 			}
@@ -501,6 +502,7 @@ func TestInventoryLimits(t *testing.T) {
 		{"inode count", "hardlink", 5, func(l *Limits, n uint64) { l.MaxInodes = n }},
 		{"expanded size", "hardlink", 2 * uint64(len(hardlinkContents)), func(l *Limits, n uint64) { l.MaxExpandedBytes = n }},
 		{"directory depth", "deep", 12, func(l *Limits, n uint64) { l.MaxDepth = int(n) }},
+		{"path bytes", "loops", retainedPathBytes(locate(t, fixture(t, "loops"))), func(l *Limits, n uint64) { l.MaxPathBytes = n }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			image := fixture(t, tc.fixture)
@@ -557,6 +559,15 @@ func TestInventoryLimits(t *testing.T) {
 			t.Fatalf("inventory with no entry allowance = %v, want root to count", err)
 		}
 	})
+}
+
+// retainedPathBytes is what a full walk of the located image keeps of its
+// entry paths and symlink targets.
+func retainedPathBytes(l located) (total uint64) {
+	for _, e := range l.entries {
+		total += uint64(len(e.Path) + len(e.Link))
+	}
+	return total
 }
 
 type readTrace struct {
@@ -628,6 +639,53 @@ func TestInventoryIsSinglePassAndFileReadsAreLazy(t *testing.T) {
 	}
 }
 
+func TestPathBudgetBeforeSymlinkRead(t *testing.T) {
+	image := fixture(t, "loops")
+	l := locate(t, image)
+
+	// Sweeping every allowance exhausts the budget at each symlink in turn,
+	// whatever order the walk takes.
+	atSymlink := 0
+	for allowance := range retainedPathBytes(l) {
+		limits := DefaultLimits()
+		limits.MaxPathBytes = allowance
+		r := &readTrace{ReaderAt: bytes.NewReader(image)}
+		img, err := Open(r, int64(len(image)), limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.reads = nil
+
+		_, err = img.Entries()
+
+		var limit *LimitError
+		if !errors.As(err, &limit) || limit.Limit != "path bytes" {
+			t.Fatalf("Entries() with %d path bytes = %v, want the path bytes limit", allowance, err)
+		}
+		refused, _, _ := strings.Cut(err.Error(), ": ")
+		e, ok := l.entries[refused]
+		if !ok {
+			t.Fatalf("Entries() with %d path bytes = %v, want the refused entry's path", allowance, err)
+		}
+		if e.Type != TypeSymlink {
+			continue
+		}
+		atSymlink++
+		target := e.ino.startBlk * blockSize
+		if e.ino.layout == layoutFlatInline {
+			target = e.ino.inlineOff
+		}
+		for _, read := range r.reads {
+			if read.offset < target+e.Size && read.offset+read.size > target {
+				t.Fatalf("with %d path bytes, %s was refused after its target was read at %d", allowance, refused, read.offset)
+			}
+		}
+	}
+	if atSymlink == 0 {
+		t.Fatal("no allowance was exhausted at a symlink")
+	}
+}
+
 func TestXattrNamespaces(t *testing.T) {
 	img, err := open(fixture(t, "xattr-namespaces"), DefaultLimits())
 	if err != nil {
@@ -637,7 +695,13 @@ func TestXattrNamespaces(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"/trusted": "trusted.overlay.opaque", "/security": "security.capability"}
+	want := map[string]string{
+		"/user":     "user.katl.tag",
+		"/trusted":  "trusted.overlay.opaque",
+		"/security": "security.capability",
+		"/acl":      "system.posix_acl_access",
+		"/acldir":   "system.posix_acl_default",
+	}
 	for _, entry := range entries {
 		if name, ok := want[entry.Path]; ok {
 			if len(entry.Xattrs) != 1 || entry.Xattrs[0] != name {
