@@ -257,7 +257,7 @@ func (r Reader) Read(ctx context.Context) Status {
 	if activationFailed {
 		health.ActivationFailure, health.Guided = activationFailure, true
 		if !activationReported {
-			health.Diagnostic = appendSentence(health.Diagnostic, r.ActivationGuidance())
+			health.Diagnostic = AppendSentence(health.Diagnostic, r.ActivationGuidance())
 		}
 	}
 	health = withRecoveryNetwork(health, r.Root)
@@ -313,29 +313,38 @@ func withRecoveryNetwork(health Status, root string) Status {
 	if health.State == Healthy {
 		health.State = Unhealthy
 	}
-	health.Diagnostic = appendSentence(health.Diagnostic, description)
+	health.Diagnostic = AppendSentence(health.Diagnostic, description)
 	return health
 }
 
-func appendSentence(diagnostic, sentence string) string {
+// AppendSentence joins two parts of a diagnostic, either of which may be empty.
+func AppendSentence(diagnostic, sentence string) string {
 	if diagnostic == "" {
 		return sentence
+	}
+	if sentence == "" {
+		return diagnostic
 	}
 	return diagnostic + ". " + sentence
 }
 
 // withLinkRecovery adds this boot's link reconfigurations, whatever their
-// outcome, so node status reports them even once the link is online.
+// outcome, so node status reports them even once the link is online. One not
+// recorded as successful goes first: its link may be why the node cannot be
+// reached, and the console may cut the end of a long diagnostic.
 func withLinkRecovery(diagnostic, root string) string {
 	records, err := linkrecovery.Read(filepath.Join(root, linkrecovery.Dir))
-	var summary string
 	if err != nil {
-		summary = err.Error()
-	} else {
-		summary = linkrecovery.Summary(records)
+		return AppendSentence(diagnostic, err.Error())
 	}
-	if summary == "" {
-		return diagnostic
+	var unconfirmed, reconfigured []linkrecovery.Record
+	for _, record := range records {
+		if record.Outcome == linkrecovery.Reconfigured {
+			reconfigured = append(reconfigured, record)
+		} else {
+			unconfirmed = append(unconfirmed, record)
+		}
 	}
-	return appendSentence(diagnostic, summary)
+	diagnostic = AppendSentence(linkrecovery.Summary(unconfirmed), diagnostic)
+	return AppendSentence(diagnostic, linkrecovery.Summary(reconfigured))
 }

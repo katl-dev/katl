@@ -15,6 +15,9 @@ const (
 	maximumHeight   = 256
 	wideLayoutWidth = 72
 	fieldWidth      = 18
+	// statusJournalRows holds the gap, heading, rule and three lines of the
+	// journal below the runtime status panes.
+	statusJournalRows = 7
 
 	styleReset Style = "\x1b[0m"
 	styleTitle Style = "\x1b[1;35m"
@@ -109,7 +112,20 @@ func (render *Renderer) paintCompact(snapshot *Snapshot) {
 func (render *Renderer) paintDashboard(snapshot *Snapshot, journal Journal) {
 	contentRect := Rect{Width: render.frame.Width, Height: render.frame.Height - 1}
 	alerts := activeAlerts(snapshot)
-	reservedAlerts := min(measureAlertRows(contentRect.Width, alerts), max(contentRect.Height-1, 0))
+	alertRows := measureAlertRows(contentRect.Width, alerts)
+	if snapshot.Mode == ModeRuntime && len(alerts) > 0 && alerts[0].fullText != "" {
+		// The node's identity, addresses and journal outrank the tail of an
+		// alert that can be read in full elsewhere. It gives up rows until the
+		// alerts fit beside them, or fit a third of a screen too small for
+		// both, but it keeps a quarter of the screen.
+		budget := max(contentRect.Height-measureRuntimeStatusRows(contentRect, snapshot)-statusJournalRows, contentRect.Height/3)
+		rows := measureAlertRows(contentRect.Width, alerts[:1])
+		if excess := min(alertRows-budget, rows-contentRect.Height/4); excess > 0 {
+			alerts[0].maxRows = rows - excess
+			alertRows -= excess
+		}
+	}
+	reservedAlerts := min(alertRows, max(contentRect.Height-1, 0))
 	normal := NewViewport(&render.frame, Rect{Y: contentRect.Y, Width: contentRect.Width, Height: contentRect.Height - reservedAlerts})
 	if snapshot.Mode == ModeRuntime {
 		render.writeRuntimeStatus(&normal, snapshot)
@@ -163,12 +179,22 @@ type alertSpec struct {
 	label string
 	value string
 	style Style
+	// fullText says where to read the whole value when the screen cuts it.
+	fullText string
+	// maxRows limits the alert to fewer rows than its value needs.
+	maxRows int
 }
 
 func activeAlerts(snapshot *Snapshot) []alertSpec {
 	alerts := make([]alertSpec, 0, 7)
 	if snapshot.BootHealth.Diagnostic != "" {
-		alerts = append(alerts, alertSpec{label: "Boot health", value: snapshot.BootHealth.Diagnostic, style: styleWarn})
+		fullText := "Full text: katlctl node status <node>"
+		// A node away from its configured address, as on its recovery network,
+		// answers only with --endpoint, and the text that says so may be cut.
+		if address := snapshot.ManagementAddress; address != "" {
+			fullText += "\nIf it cannot connect, add --endpoint " + address
+		}
+		alerts = append(alerts, alertSpec{label: "Boot health", value: snapshot.BootHealth.Diagnostic, style: styleWarn, fullText: fullText})
 	}
 	if strings.TrimSpace(snapshot.LastError) != "" {
 		alerts = append(alerts, alertSpec{label: "Error", value: snapshot.LastError, style: styleBad})
@@ -209,6 +235,13 @@ func measureAlertRows(width int, alerts []alertSpec) int {
 	return viewport.rowsUsed()
 }
 
+func measureRuntimeStatusRows(bounds Rect, snapshot *Snapshot) int {
+	scratch := Renderer{frame: newFrame(bounds.Width, bounds.Height)}
+	viewport := NewViewport(&scratch.frame, Rect{Width: bounds.Width, Height: bounds.Height})
+	scratch.writeRuntimeStatus(&viewport, snapshot)
+	return viewport.rowsUsed()
+}
+
 func writeAlerts(viewport *Viewport, alerts []alertSpec) {
 	for index, alert := range alerts {
 		if viewport.rowsRemaining() == 0 {
@@ -219,9 +252,21 @@ func writeAlerts(viewport *Viewport, alerts []alertSpec) {
 		measure := NewViewport(&frame, Rect{Width: viewport.bounds.Width, Height: maximumHeight})
 		writeField(&measure, alert.label, alert.value, alert.style)
 		height := min(max(measure.rowsUsed(), 1), max(viewport.rowsRemaining()-remainingAlerts, 1))
-		alertViewport := viewport.sub(Rect{Y: viewport.y, Width: viewport.bounds.Width, Height: height})
+		if alert.maxRows > 0 {
+			height = min(height, alert.maxRows)
+		}
+		pointerRows := 0
+		if alert.fullText != "" && height < measure.rowsUsed() {
+			if rows := measureAlertRows(viewport.bounds.Width, []alertSpec{{value: alert.fullText}}); rows < height {
+				pointerRows = rows
+			}
+		}
+		alertViewport := viewport.sub(Rect{Y: viewport.y, Width: viewport.bounds.Width, Height: height - pointerRows})
 		writeField(&alertViewport, alert.label, alert.value, alert.style)
 		viewport.advance(max(alertViewport.rowsUsed(), 1))
+		if pointerRows > 0 {
+			writeField(viewport, "", alert.fullText, alert.style)
+		}
 	}
 }
 

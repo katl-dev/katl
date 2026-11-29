@@ -675,6 +675,33 @@ func TestNodeStatusNamesFailedActivation(t *testing.T) {
 	}
 }
 
+// The console shows the boot health diagnostic beside a blocked boot move and,
+// when it cuts it, sends the reader to node status for the full text.
+func TestNodeStatusKeepsBootHealthWhenBootMoveBlocked(t *testing.T) {
+	for _, tc := range []struct {
+		name, unit, want string
+	}{
+		{name: "failed activation", unit: healthDependencyFailed + activationFailed, want: ". katl-boot-health.service did not run in this boot. Generation activation failed (katl-generation-activate.service)"},
+		{name: "healthy", unit: healthSucceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := knownGoodNode(t, tc.unit)
+			server.readManagementNetwork = func(context.Context) ([]byte, error) { return []byte(readyManagementLink), nil }
+			writeTestFile(t, filepath.Join(server.Root, "var/lib/katl/boot/move-intent.json"), "not a boot move intent")
+
+			report, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The blocked move leads: it refuses changes boot health may suggest.
+			blocked, rest, _ := strings.Cut(report.GetBootHealthDiagnostic(), "before retrying")
+			if !strings.HasPrefix(blocked, "boot move in progress: ") || !strings.HasPrefix(rest, tc.want) || tc.want == "" && rest != "" {
+				t.Fatalf("boot health diagnostic = %q, want the blocked boot move followed by %q", report.GetBootHealthDiagnostic(), tc.want)
+			}
+		})
+	}
+}
+
 // The recovery network keeps management reachable, but it is not the
 // generation's configuration, so it must never read as healthy.
 func TestNodeStatusRecoveryNetworkIsUnhealthy(t *testing.T) {
