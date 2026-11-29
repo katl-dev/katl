@@ -155,8 +155,8 @@ func TestExtensionSDKSelection(t *testing.T) {
 
 	// A development build has no tag to resolve.
 	if err := engine.sdk("git-1a2b3c4d").Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard); err == nil ||
-		!strings.Contains(err.Error(), extensionSDKEnv) || len(engine.resolved) != 0 {
-		t.Errorf("development build: error = %v, resolved %v; want a refusal naming %s", err, engine.resolved, extensionSDKEnv)
+		!strings.Contains(err.Error(), "--sdk") || len(engine.resolved) != 0 {
+		t.Errorf("development build: error = %v, resolved %v; want a refusal naming --sdk", err, engine.resolved)
 	}
 
 	sdk := engine.sdk("git-1a2b3c4d")
@@ -190,6 +190,30 @@ func TestSystemExtensionAuthorCommandsRefuseAPathName(t *testing.T) {
 		var out bytes.Buffer
 		if err := run(t.Context(), args, &out, &out); err == nil || !strings.Contains(err.Error(), "must be a name, not a path") {
 			t.Errorf("%v = %v, want a refusal", args, err)
+		}
+	}
+}
+
+// --sdk is consumed by katlctl: the SDK's argv stays the v1 contract, and only
+// a digest of the SDK repository is accepted, whatever the command.
+func TestSystemExtensionSDKFlag(t *testing.T) {
+	t.Setenv("KATLCTL_CONFIG", t.TempDir()+"/katlctl.yaml")
+	for _, verb := range []string{"new", "pin", "build"} {
+		var out bytes.Buffer
+		if err := run(t.Context(), []string{"system-extension", verb, "--help"}, &out, &out); err != nil || !strings.Contains(out.String(), "--sdk") {
+			t.Errorf("%s --help = %q, %v; want the --sdk flag", verb, out.String(), err)
+		}
+	}
+	for _, bad := range []string{
+		extensionsdk.Repository + ":2026.11.9",
+		extensionsdk.Repository + "@sha256:abc",
+		"example.test/other/image@" + sdkDigest,
+	} {
+		var out bytes.Buffer
+		args := []string{"system-extension", "new", "demo", "--sdk", bad}
+		if err := run(t.Context(), args, &out, &out); err == nil || !strings.Contains(err.Error(), "--sdk must name") {
+			// no engine is needed: the reference is refused before any engine call
+			t.Errorf("--sdk %q = %v, want a refusal", bad, err)
 		}
 	}
 }

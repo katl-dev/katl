@@ -144,8 +144,8 @@ running any of the extension's code. The commands start the extension SDK
 image of this katlctl's release, by its digest, with rootless podman or docker,
 and the container sees only the workspace. A katlctl and an SDK that declare
 different contracts refuse to run together; install the katlctl release that
-matches. A development build of katlctl has no published SDK: set
-`KATLCTL_EXTENSION_SDK=ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST`.
+matches. A development build of katlctl has no published SDK: pass
+`--sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST` on `new`, `pin` and `build`.
 
 ```sh
 katlctl system-extension new node-exporter

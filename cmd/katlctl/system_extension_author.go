@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 
@@ -27,8 +26,12 @@ func newSystemExtensionAuthorCommands(ctx context.Context, stdout, stderr io.Wri
 			if err != nil {
 				return err
 			}
-			return newExtensionSDK(workspace).Start(ctx, sdk, stdout, stderr)
+			image, _ := cmd.Flags().GetString("sdk")
+			return newExtensionSDK(workspace, image).Start(ctx, sdk, stdout, stderr)
 		}
+		// --sdk selects the image and is consumed here: it never reaches the SDK's argv.
+		command.Flags().String("sdk", "", "run this extension SDK image, "+extensionsdk.Repository+"@sha256:DIGEST, instead of the one of this katlctl's release")
+		command.Example = "katlctl system-extension " + command.Use + " --sdk " + extensionsdk.Repository + "@sha256:DIGEST"
 		return command
 	}
 
@@ -62,5 +65,6 @@ func newSystemExtensionAuthorCommands(ctx context.Context, stdout, stderr io.Wri
 	}
 }
 
-var sdkNote = fmt.Sprintf("The command runs in the extension SDK image of this katlctl's release, with podman or docker, and reads and\n"+
-	"writes only the current directory, which is the workspace. %s=%s@sha256:DIGEST selects another image.", extensionSDKEnv, extensionsdk.Repository)
+var sdkNote = "The command runs in the extension SDK image of this katlctl's release, with podman or docker, and reads and\n" +
+	"writes only the current directory, which is the workspace. A katlctl that is not a release, such as a development\n" +
+	"build, needs --sdk to name an image by digest."

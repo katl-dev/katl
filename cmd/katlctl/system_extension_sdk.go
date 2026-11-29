@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,12 +19,11 @@ import (
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
 
-// extensionSDKEnv names an SDK image by digest, for a katlctl whose own
-// version has no published SDK, such as a development build.
-const extensionSDKEnv = "KATLCTL_EXTENSION_SDK"
-
 // extensionSDKResolveTimeout bounds each registry request that resolves the SDK.
 const extensionSDKResolveTimeout = 30 * time.Second
+
+// sdkReference is the only form --sdk accepts: the SDK repository and a full digest.
+var sdkReference = regexp.MustCompile("^" + regexp.QuoteMeta(extensionsdk.Repository) + "@sha256:[0-9a-f]{64}$")
 
 // extensionSDK runs the extension SDK image for the author commands. Every
 // author command goes through the image, so a katlctl older or newer than
@@ -32,7 +32,7 @@ const extensionSDKResolveTimeout = 30 * time.Second
 type extensionSDK struct {
 	// version is katlctl's own release version, which names the SDK tag.
 	version string
-	// override is a full reference by digest that replaces the version.
+	// override is the --sdk reference by digest, which replaces the version.
 	override string
 	// workspace is the directory mounted at extensionsdk.Workspace.
 	workspace string
@@ -44,10 +44,10 @@ type extensionSDK struct {
 	run      func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error
 }
 
-func newExtensionSDK(workspace string) extensionSDK {
+func newExtensionSDK(workspace, override string) extensionSDK {
 	return extensionSDK{
 		version:   version,
-		override:  os.Getenv(extensionSDKEnv),
+		override:  override,
 		workspace: workspace,
 		uid:       os.Getuid(),
 		gid:       os.Getgid(),
@@ -106,15 +106,15 @@ func (s extensionSDK) engine() (string, error) {
 // the digest is what runs, so the image cannot change under a command.
 func (s extensionSDK) image(ctx context.Context) (string, error) {
 	if s.override != "" {
-		if !strings.HasPrefix(s.override, extensionsdk.Repository+"@sha256:") {
-			return "", fmt.Errorf("%s must name %s@sha256:DIGEST", extensionSDKEnv, extensionsdk.Repository)
+		if !sdkReference.MatchString(s.override) {
+			return "", fmt.Errorf("--sdk must name %s@sha256:DIGEST; a tag can move", extensionsdk.Repository)
 		}
 		return s.override, nil
 	}
 	parsed, err := releaseversion.Parse(s.version)
 	if err != nil || (!parsed.IsFinal() && parsed.Stage != releaseversion.Candidate) {
-		return "", fmt.Errorf("this katlctl (%s) is not a release, so it has no published extension SDK; set %s=%s@sha256:DIGEST to use one",
-			s.version, extensionSDKEnv, extensionsdk.Repository)
+		return "", fmt.Errorf("this katlctl (%s) is not a release, so it has no published extension SDK; pass --sdk %s@sha256:DIGEST to use one",
+			s.version, extensionsdk.Repository)
 	}
 	digest, err := s.resolve(ctx, extensionsdk.Repository+":"+s.version)
 	if err != nil {
