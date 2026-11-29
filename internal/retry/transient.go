@@ -23,7 +23,7 @@ import (
 //
 // Callers add only what is specific to their protocol, such as a registry 429.
 func Transient(err error) bool {
-	if err == nil || errors.Is(err, ErrInconclusive) || errors.Is(err, context.Canceled) {
+	if err == nil || errors.Is(err, ErrInconclusive) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	var dns *net.DNSError

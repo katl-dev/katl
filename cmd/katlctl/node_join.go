@@ -135,6 +135,7 @@ func runNodeJoin(ctx context.Context, opts nodeJoinOptions, stdout, stderr io.Wr
 // returns the context carrying the cluster's management credentials.
 func submitNodeJoin(ctx context.Context, opts nodeJoinOptions, inv inventory.Inventory, target inventory.Node, stderr io.Writer) (context.Context, cluster.Result, error) {
 	backoff := retry.NewBackoff(250*time.Millisecond, 5*time.Second)
+	reported := false
 	for {
 		coordinator, err := joinCoordinator(ctx, opts, inv, stderr)
 		if err != nil {
@@ -177,10 +178,16 @@ func submitNodeJoin(ctx context.Context, opts nodeJoinOptions, inv inventory.Inv
 		if err == nil {
 			return clusterCtx, joined, nil
 		}
-		if !cluster.JoinNotSubmitted(err) || !transport.ManagementNotAnswering(err) || retry.ContextError(ctx) != nil {
+		// Only a coordinator that stopped answering is waited for; a target that
+		// fails the same way stops the join, naming the target.
+		failed, notSubmitted := cluster.JoinNotSubmittedAt(err)
+		if !notSubmitted || failed != coordinator.Name || !transport.ManagementNotAnswering(err) || retry.ContextError(ctx) != nil {
 			return clusterCtx, joined, fmt.Errorf("join %s: %w; inspect 'katlctl node status %s --config %s' and retry node join", target.Name, err, target.Name, opts.configPath)
 		}
-		_, _ = fmt.Fprintf(stderr, "node join node=%s coordinator=%s status=waiting reason=%s\n", target.Name, coordinator.Name, coordinatorNotAnswering)
+		if !reported {
+			_, _ = fmt.Fprintf(stderr, "node join node=%s coordinator=%s status=waiting reason=%s\n", target.Name, coordinator.Name, coordinatorNotAnswering)
+			reported = true
+		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(backoff.Next()):

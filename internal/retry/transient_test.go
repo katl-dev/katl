@@ -37,6 +37,7 @@ func TestTransient(t *testing.T) {
 		"gRPC failed precondition": {err: grpcstatus.Error(codes.FailedPrecondition, "i/o timeout")},
 		"budget ended":             {err: fmt.Errorf("%w: %w", ErrInconclusive, io.EOF)},
 		"canceled":                 {err: context.Canceled},
+		"deadline":                 {err: fmt.Errorf("wait: %w", context.DeadlineExceeded)},
 		"plain error":              {err: errors.New("generation is not committed")},
 	} {
 		t.Run(name, func(t *testing.T) {

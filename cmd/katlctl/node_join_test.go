@@ -32,7 +32,8 @@ func TestNodeJoin(t *testing.T) {
 		noControlPlane, badCoordinator bool
 		// outage is how the coordinator fails until it answers: "check-eof" and
 		// "check-timeout" at its readiness check, "material-eof" at the join
-		// material request after the check passed, "credential" for good.
+		// material request after the check passed, "credential" and "target-eof"
+		// (the target drops the join readiness check) for good.
 		outage string
 	}{
 		{name: "control plane", role: inventory.RoleControlPlane},
@@ -43,6 +44,7 @@ func TestNodeJoin(t *testing.T) {
 		{name: "coordinator readiness check times out", role: inventory.RoleWorker, outage: "check-timeout"},
 		{name: "coordinator drops the join material request", role: inventory.RoleWorker, outage: "material-eof"},
 		{name: "coordinator credential failure", role: inventory.RoleWorker, outage: "credential"},
+		{name: "target drops the readiness check", role: inventory.RoleWorker, outage: "target-eof"},
 		{name: "no control plane", role: inventory.RoleWorker, noControlPlane: true},
 		{name: "explicit worker coordinator", role: inventory.RoleWorker, badCoordinator: true},
 		{name: "promoted worker with interrupted receipt", role: inventory.RoleWorker, receipt: true},
@@ -225,11 +227,11 @@ func TestNodeJoin(t *testing.T) {
 			joins := 0
 			runAgentNodeJoin = func(ctx context.Context, request cluster.Request, node string, deps cluster.AgentBootstrapDependencies) (cluster.Result, error) {
 				joins++
-				if test.outage == "material-eof" && joins == 1 {
+				if (test.outage == "material-eof" || test.outage == "target-eof") && joins == 1 {
 					// The coordinator answered the readiness check, then dropped the
 					// join material request, as an agent shutting down does.
 					return cluster.RunAgentNodeJoin(ctx, request, node, cluster.AgentBootstrapDependencies{
-						Connector: droppingJoinMaterialConnector{},
+						Connector: droppingJoinMaterialConnector{dropStatus: map[bool]string{true: "node-2"}[test.outage == "target-eof"]},
 						Actor:     deps.Actor,
 					})
 				}
@@ -324,6 +326,14 @@ func TestNodeJoin(t *testing.T) {
 				}
 				if joins != 0 {
 					t.Fatal("refused request attempted membership change")
+				}
+				return
+			}
+			if test.outage == "target-eof" {
+				err := run(t.Context(), args, &stdout, &stderr)
+				// The coordinator is ready, so waiting for it would never help.
+				if err == nil || !strings.Contains(err.Error(), "get node status from node-2") || strings.Contains(stderr.String(), "status=waiting") || strings.Count(stderr.String(), "status=started") != 1 || joins != 1 {
+					t.Errorf("a target that drops the readiness check must stop the join at once naming it: joins=%d error=%v stderr=%s", joins, err, &stderr)
 				}
 				return
 			}
@@ -430,18 +440,22 @@ func btoi(value bool) int {
 
 // droppingJoinMaterialConnector serves a coordinator that passes the readiness
 // check and then drops the join material request, and a target that is ready.
-type droppingJoinMaterialConnector struct{}
+type droppingJoinMaterialConnector struct{ dropStatus string }
 
-func (droppingJoinMaterialConnector) Connect(_ context.Context, node inventory.PlannedNode) (cluster.AgentConnection, error) {
-	return cluster.AgentConnection{Client: droppingJoinMaterialAgent{node: node}, Close: func() error { return nil }}, nil
+func (c droppingJoinMaterialConnector) Connect(_ context.Context, node inventory.PlannedNode) (cluster.AgentConnection, error) {
+	return cluster.AgentConnection{Client: droppingJoinMaterialAgent{node: node, dropStatus: node.Name == c.dropStatus}, Close: func() error { return nil }}, nil
 }
 
 type droppingJoinMaterialAgent struct {
 	cluster.AgentClient
-	node inventory.PlannedNode
+	node       inventory.PlannedNode
+	dropStatus bool
 }
 
 func (a droppingJoinMaterialAgent) GetNodeStatus(context.Context, *agentapi.GetNodeStatusRequest, ...grpc.CallOption) (*agentapi.NodeStatus, error) {
+	if a.dropStatus {
+		return nil, grpcstatus.Error(codes.Unavailable, "error reading from server: EOF")
+	}
 	return &agentapi.NodeStatus{
 		ApiVersion:              operation.APIVersion,
 		InventoryNodeName:       a.node.Name,

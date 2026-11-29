@@ -23,29 +23,35 @@ func TestRunAgentNodeJoinFailureClassification(t *testing.T) {
 	untrusted := grpcstatus.Error(codes.Unavailable, "transport: authentication handshake failed: x509: certificate signed by unknown authority")
 
 	for _, test := range []struct {
-		name                     string
-		coordinator, target      func(*fakeAgentClient)
-		wantBeforeJoin, wantWait bool
+		name                string
+		coordinator, target func(*fakeAgentClient)
+		wantWait            bool
+		wantFailedNode      string
 	}{
 		{
 			name:           "coordinator drops the readiness check",
 			coordinator:    func(c *fakeAgentClient) { c.statusErr = dropped },
-			wantBeforeJoin: true, wantWait: true,
+			wantFailedNode: "cp-1", wantWait: true,
 		},
 		{
 			name:           "coordinator drops the join material request",
 			coordinator:    func(c *fakeAgentClient) { c.createMaterialErr = dropped },
-			wantBeforeJoin: true, wantWait: true,
+			wantFailedNode: "cp-1", wantWait: true,
 		},
 		{
 			name:           "coordinator refuses its credentials at the join material request",
 			coordinator:    func(c *fakeAgentClient) { c.createMaterialErr = untrusted },
-			wantBeforeJoin: true, wantWait: false,
+			wantFailedNode: "cp-1", wantWait: false,
 		},
 		{
-			name:           "target drops the join submission",
-			target:         func(c *fakeAgentClient) { c.submitErr = dropped },
-			wantBeforeJoin: false, wantWait: false,
+			name:           "target drops the readiness check",
+			target:         func(c *fakeAgentClient) { c.statusErr = dropped },
+			wantFailedNode: "cp-2", wantWait: true,
+		},
+		{
+			name:     "target drops the join submission",
+			target:   func(c *fakeAgentClient) { c.submitErr = dropped },
+			wantWait: false,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -86,14 +92,14 @@ func TestRunAgentNodeJoinFailureClassification(t *testing.T) {
 			if err == nil {
 				t.Fatal("join succeeded")
 			}
-			if got := JoinNotSubmitted(err); got != test.wantBeforeJoin {
-				t.Errorf("JoinNotSubmitted = %t, want %t; error: %v", got, test.wantBeforeJoin, err)
+			if got, _ := JoinNotSubmittedAt(err); got != test.wantFailedNode {
+				t.Errorf("failed node before the join = %q, want %q; error: %v", got, test.wantFailedNode, err)
 			}
 			if got := transport.ManagementNotAnswering(err); got != test.wantWait {
 				t.Errorf("ManagementNotAnswering = %t, want %t; error: %v", got, test.wantWait, err)
 			}
 			var status interface{ GRPCStatus() *grpcstatus.Status }
-			if !errors.As(err, &status) && test.wantBeforeJoin {
+			if !errors.As(err, &status) && test.wantFailedNode != "" {
 				t.Errorf("error lost its gRPC status: %v", err)
 			}
 		})
@@ -104,12 +110,17 @@ func TestRunAgentNodeJoinFailureClassification(t *testing.T) {
 // cause stays available for classification.
 func TestRedactedErrorHidesSecretsAndKeepsCause(t *testing.T) {
 	cause := grpcstatus.Error(codes.Unavailable, "EOF while sending --token abcdef.0123456789abcdef")
-	err := fmt.Errorf("worker join material for cp-2: %w", redactedError{err: cause, beforeJoin: true})
+	err := fmt.Errorf("worker join material for cp-2: %w", redactedError{err: cause, node: "cp-1"})
 
 	if strings.Contains(err.Error(), "abcdef.0123456789abcdef") {
 		t.Fatalf("error exposes a bootstrap token: %v", err)
 	}
-	if !errors.Is(err, cause) || !JoinNotSubmitted(err) {
+	if !errors.Is(err, cause) || !notSubmitted(err) {
 		t.Fatalf("error lost its cause: %v", err)
 	}
+}
+
+func notSubmitted(err error) bool {
+	_, ok := JoinNotSubmittedAt(err)
+	return ok
 }
