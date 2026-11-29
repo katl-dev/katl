@@ -123,8 +123,8 @@ their reasons.
 Use --node to select one node before overriding its address with --endpoint.
 
 The command waits for each installation to finish, then for the node to come
-back from its first reboot and report healthy on its management address
-(port 9443). If the node does not answer within --timeout, the command fails
+back from its first reboot and report healthy on its management address.
+If the node does not answer within --timeout, the command fails
 and names the console and status checks to run next. Use --no-wait to return
 after the installer accepts the configuration.`,
 		Args: cobra.NoArgs,
