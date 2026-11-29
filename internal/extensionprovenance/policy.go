@@ -65,6 +65,16 @@ const githubRepositoryPrefix = "https://github.com/"
 
 var githubRepository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
 
+// Refusal reports why a selection admitted with record must not be used, or nil
+// if the policy accepts it. An invalid record is a proven failure, so every
+// policy refuses it.
+func (Policy) Refusal(record Record) error {
+	if record.Verdict != Invalid {
+		return nil
+	}
+	return fmt.Errorf("system extension %s@%s failed provenance verification: %s", record.Repository, record.OCIManifestDigest, record.Reason)
+}
+
 // IsZero reports whether p is the effective default policy, report with no
 // source overrides. Documents omit such a policy, so configuration that does
 // not use the field stays readable by releases that predate it.

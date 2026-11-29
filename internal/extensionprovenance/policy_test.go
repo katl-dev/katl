@@ -33,6 +33,28 @@ func TestDecide(t *testing.T) {
 	}
 }
 
+func TestRefusal(t *testing.T) {
+	record := Record{
+		Repository: "ghcr.io/example/extensions/tailscale", OCIManifestDigest: "sha256:" + strings.Repeat("a", 64),
+		Reason: "signature does not verify",
+	}
+	const refusal = "system extension ghcr.io/example/extensions/tailscale@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa failed provenance verification: signature does not verify"
+	for _, policy := range []Policy{{}, {Provenance: Report}, {Provenance: Required}} {
+		record.Verdict = Invalid
+		if err := policy.Refusal(record); err == nil || err.Error() != refusal {
+			t.Errorf("provenance %q refusal of an invalid record = %v, want %q", policy.Provenance, err, refusal)
+		}
+	}
+	for _, policy := range []Policy{{}, {Provenance: Report}} {
+		for _, verdict := range []Verdict{Verified, Unavailable, Unsigned, Inherited} {
+			record.Verdict = verdict
+			if err := policy.Refusal(record); err != nil {
+				t.Errorf("provenance %q refused a %s record: %v", policy.Provenance, verdict, err)
+			}
+		}
+	}
+}
+
 func TestPolicyDigest(t *testing.T) {
 	for _, tt := range []struct {
 		name   string

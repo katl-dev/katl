@@ -34,7 +34,8 @@ func VerifyEmbeddedSelection(data []byte, desired manifest.SystemExtension, targ
 }
 
 // ValidateAdmissions binds each supplied record to one resolved selection and
-// its effective policy. A missing record is permitted at this boundary.
+// its effective policy, and refuses a record that policy refuses. A missing
+// record is permitted at this boundary.
 func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.Record) error {
 	if len(records) == 0 {
 		return nil
@@ -64,6 +65,9 @@ func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.
 		}
 		if selected[record.Repository] != record.OCIManifestDigest || record.PolicyDigest != policyDigest {
 			return fmt.Errorf("systemExtensionAdmissions: record for %q with manifest digest %s and policy digest %s matches no selected extension under the effective policy", record.Repository, record.OCIManifestDigest, record.PolicyDigest)
+		}
+		if err := node.SystemExtensionPolicy.Refusal(record); err != nil {
+			return fmt.Errorf("systemExtensionAdmissions: %w", err)
 		}
 	}
 	return nil

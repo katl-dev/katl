@@ -77,7 +77,7 @@ func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
 	}
 }
 
-func TestPrepareRejectsUnboundExtensionAdmissions(t *testing.T) {
+func TestPrepareRejectsExtensionAdmissions(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		change  func(*extensionprovenance.Record)
@@ -91,6 +91,14 @@ func TestPrepareRejectsUnboundExtensionAdmissions(t *testing.T) {
 			r.Verdict, r.Writer.Role = extensionprovenance.Inherited, extensionprovenance.Node
 		}, "workstation-written", false},
 		{"release-owned", func(*extensionprovenance.Record) {}, "release-owned selection", true},
+		{"invalid", func(r *extensionprovenance.Record) {
+			data := []byte("attestation")
+			r.Verdict, r.Reason = extensionprovenance.Invalid, "signature does not verify"
+			r.Evidence = []extensionprovenance.Evidence{{
+				Digest: fmt.Sprintf("sha256:%x", sha256.Sum256(data)), MediaType: "application/json",
+				Class: extensionprovenance.Failed, Data: data,
+			}}
+		}, "failed provenance verification: signature does not verify", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, installed := explicitExtensionBase(t)
