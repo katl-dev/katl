@@ -3,6 +3,8 @@ package systemextensionbundle
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -81,7 +83,10 @@ func TestConfextOrderMatchesSystemd(t *testing.T) {
 	}
 }
 
-func TestInspectClassesAndClaims(t *testing.T) {
+// declaredBundle returns a bundle that declares everything its images provide,
+// and target facts that admit it.
+func declaredBundle(t *testing.T) (Bundle, map[string]io.ReaderAt, targetfacts.Facts) {
+	t.Helper()
 	sysext := inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
 		{name: "/usr/bin/demo", content: "#!/unavailable/must-never-run\n"},
@@ -104,6 +109,11 @@ func TestInspectClassesAndClaims(t *testing.T) {
 	bundle.Claims = []extensionfacts.Claim{{Kind: "cache-directory", Name: "demo-cache"}, {Kind: "containerd.runtime", Name: "runsc"}, {Kind: "state-directory", Name: "demo"}}
 
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: criRuntimePlugin}, BaseGroups: []string{"netdev"}}
+	return bundle, readers, facts
+}
+
+func TestInspectClassesAndClaims(t *testing.T) {
+	bundle, readers, facts := declaredBundle(t)
 	result, err := Inspect(bundle, readers, facts, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -334,5 +344,89 @@ func TestInspectContainerdHandlerShape(t *testing.T) {
 
 			expectInspection(t, err, test.want...)
 		})
+	}
+}
+
+func TestInspectRecord(t *testing.T) {
+	bundle, readers, facts := declaredBundle(t)
+
+	record, err := Inspect(bundle, readers, facts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if record.ArtifactKind != ABIArtifactKind {
+		t.Errorf("artifact kind = %q, want %q", record.ArtifactKind, ABIArtifactKind)
+	}
+	if got := record.ReleaseRecords.Sysext["ARCHITECTURE"]; got != "x86-64" {
+		t.Errorf("sysext release record ARCHITECTURE = %q", got)
+	}
+	if got := record.ReleaseRecords.Confext["CONFEXT_LEVEL"]; got != "1" {
+		t.Errorf("confext release record CONFEXT_LEVEL = %q", got)
+	}
+	images := make(map[string]extensionfacts.Image)
+	for _, image := range record.Images {
+		images[image.FileName] = image
+	}
+	if len(images) != 2 || images["demo.raw"].Class != "sysext" || images["demo-conf.raw"].Class != "confext" {
+		t.Fatalf("images = %+v, want demo.raw as sysext and demo-conf.raw as confext", record.Images)
+	}
+	for name, want := range map[string]pathinventory.Entry{
+		"usr":                           {Type: "directory"},
+		"usr/bin/demo":                  {Type: "file"},
+		"usr/lib/demo/defaults/current": {Type: "symlink", Target: "../value"},
+	} {
+		if got := images["demo.raw"].Paths[name]; got != want {
+			t.Errorf("sysext inventory[%q] = %+v, want %+v", name, got, want)
+		}
+	}
+	if got := images["demo-conf.raw"].Paths["etc/containerd/conf.d/50-demo.toml"]; got.Type != "file" {
+		t.Errorf("confext inventory lacks the containerd drop-in: %+v", got)
+	}
+	if _, rooted := images["demo.raw"].Paths["/usr"]; rooted {
+		t.Error("inventory paths must be relative to the image root")
+	}
+
+	// Digests are of the exact bytes the images carry, computed here from the
+	// literals the fixtures were built from.
+	hashOf := func(content string) string { sum := sha256.Sum256([]byte(content)); return hex.EncodeToString(sum[:]) }
+	wantHooked := []extensionfacts.HookedFile{
+		{Path: "etc/containerd/conf.d/50-demo.toml", SHA256: hashOf(runtimeDropIn("runsc", "runtime_type='io.containerd.runsc.v1'") + "\n[plugins.'" + criRuntimePlugin + "'.containerd.runtimes.runsc.options]\nTypeUrl='x'\n")},
+		{Path: "usr/lib/systemd/system/demo.service", SHA256: hashOf("[Service]\nUser=demo\nStateDirectory=demo\n")},
+		{Path: "usr/lib/systemd/system/demo.service.d/10-cache.conf", SHA256: hashOf("[Service]\nDynamicUser=yes\nCacheDirectory=demo-cache\nSupplementaryGroups=netdev\n")},
+	}
+	if !slices.Equal(record.HookedFiles, wantHooked) {
+		t.Errorf("hooked files = %+v, want %+v", record.HookedFiles, wantHooked)
+	}
+}
+
+func TestInspectRecordIgnoresTarget(t *testing.T) {
+	bundle, readers, facts := declaredBundle(t)
+	other := facts
+	other.BaseGroups = []string{"netdev", "wheel"}
+	other.BasePaths = pathinventory.Inventory{"usr/lib/unrelated": {Type: "file"}}
+	other.Policy = targetfacts.ExtensionPolicy()
+	other.Policy.ReservedHandlerNames = append(slices.Clone(other.Policy.ReservedHandlerNames), "unrelated")
+	other.Policy.ReservedStateDirectoryNames = append(slices.Clone(other.Policy.ReservedStateDirectoryNames), "unrelated")
+
+	first, err := Inspect(bundle, readers, facts, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := Inspect(bundle, readers, other, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstBytes, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondBytes, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(firstBytes, secondBytes) {
+		t.Fatalf("record depends on the target:\n%s\n%s", firstBytes, secondBytes)
 	}
 }

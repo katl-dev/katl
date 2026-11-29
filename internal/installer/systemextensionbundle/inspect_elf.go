@@ -15,6 +15,8 @@ import (
 )
 
 type elfObject struct {
+	// image is the file name of the image the object comes from.
+	image  string
 	shared bool
 	needed []string
 	// defined lists the symbols the object exports. unbound lists the

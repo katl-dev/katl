@@ -1,6 +1,8 @@
 package systemextensionbundle
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,27 +22,23 @@ import (
 
 const extensionABI = "katl-extension-1"
 
-// Inspection contains the requirements and claims established by static inspection.
-type Inspection struct {
-	Requires []extensionfacts.Requirement
-	Claims   []extensionfacts.Claim
-}
-
 // Inspect checks the exact, already verified payload readers of a decoded v3
 // bundle. Readers are keyed by descriptor filename. Plugins are absolute image
 // paths from the author recipe. All ELF files are inspected even without a recipe.
-func Inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts, plugins []string) (Inspection, error) {
+// The record depends only on the bundle. The target decides whether inspection
+// fails, never what it records.
+func Inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts, plugins []string) (extensionfacts.Record, error) {
 	result, _, err := inspect(bundle, payloads, target, plugins)
 	return result, err
 }
 
-func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts, plugins []string) (Inspection, *inspector, error) {
+func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts, plugins []string) (extensionfacts.Record, *inspector, error) {
 	if bundle.ArtifactKind != ABIArtifactKind {
-		return Inspection{}, nil, fmt.Errorf("image inspection requires a %s bundle", ABIArtifactKind)
+		return extensionfacts.Record{}, nil, fmt.Errorf("image inspection requires a %s bundle", ABIArtifactKind)
 	}
 	baseline, err := glibcabi.Baseline()
 	if err != nil {
-		return Inspection{}, nil, err
+		return extensionfacts.Record{}, nil, err
 	}
 
 	check := inspector{
@@ -95,12 +93,17 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 			check.reject("image inventory", descriptor.FileName, "payload is unavailable. Supply the declared image")
 			continue
 		}
-		check.image(reader, descriptor.SizeBytes, class, name, expected)
+		check.image(reader, descriptor.SizeBytes, class, descriptor.FileName, name, expected)
 	}
 	check.closure(plugins)
 	check.accounts()
-	result := check.requirements(bundle)
-	return result, &check, errors.Join(check.failures...)
+	record := extensionfacts.Record{ArtifactKind: bundle.ArtifactKind, ReleaseRecords: check.releaseRecords, Images: check.images}
+	check.requirements(bundle, &record)
+	check.elfSummary(&record)
+	slices.SortFunc(record.Images, func(a, b extensionfacts.Image) int { return strings.Compare(a.FileName, b.FileName) })
+	slices.SortFunc(check.hooked, func(a, b extensionfacts.HookedFile) int { return strings.Compare(a.Path, b.Path) })
+	record.HookedFiles = check.hooked
+	return record, &check, errors.Join(check.failures...)
 }
 
 type inspector struct {
@@ -119,6 +122,9 @@ type inspector struct {
 	sysext         map[string]extensionimage.Entry
 	elfBudget      int64
 	unitAccounts   map[string]*unitAccount
+	releaseRecords extensionfacts.ReleaseRecords
+	images         []extensionfacts.Image
+	hooked         []extensionfacts.HookedFile
 	// exportLookups counts the baseline export lookups that symbol binding makes.
 	exportLookups int
 }
@@ -161,7 +167,7 @@ func (i *inspector) exhausted(where string) bool {
 	return i.failureCounts[where] >= maxObjectFailures
 }
 
-func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.Class, name string, expected extensionrecord.Record) {
+func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.Class, fileName, name string, expected extensionrecord.Record) {
 	image, err := extensionimage.Open(reader, size, extensionimage.DefaultLimits())
 	if err != nil {
 		i.reject("image profile", name, "%v. Rebuild the image in the ADR-020 EROFS profile", err)
@@ -172,6 +178,12 @@ func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.
 		i.reject("image inventory", name, "%v. Rebuild the image in the ADR-020 EROFS profile", err)
 		return
 	}
+	inventory, err := image.Inventory()
+	if err != nil {
+		i.reject("image inventory", name, "%v. Rebuild the image in the ADR-020 EROFS profile", err)
+		return
+	}
+	i.images = append(i.images, extensionfacts.Image{FileName: fileName, Class: class, Paths: inventory})
 	records, err := extensionrecord.Path(class, name)
 	if err != nil {
 		i.reject("release record", name, "%v. Rebuild with the declared image name", err)
@@ -210,17 +222,21 @@ func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.
 				if err := extensionrecord.CheckV3(data, expected); err != nil {
 					i.reject("release record", p, "%v. Render the record from the manifest", err)
 				}
+				i.keepReleaseRecord(class, data)
 			}
 		case pathClass == "systemd.units":
 			if data, ok := i.metadata(image, entry); ok {
 				i.unit(p, data)
+				i.hook(p, data)
 			}
 		case pathClass == "containerd.runtime":
 			if data, ok := i.metadata(image, entry); ok {
 				i.containerd(p, data)
+				i.hook(p, data)
 			}
 		}
 		if object := i.readELF(image, entry); object != nil {
+			object.image = fileName
 			i.objects[p] = object
 		}
 	}
@@ -246,8 +262,7 @@ func (i *inspector) metadata(image *extensionimage.Image, entry extensionimage.E
 
 // ADR-020, Bundle contract, allows a stronger declaration than the image
 // needs. Match the derived facts with the same operand evaluator used on targets.
-func (i *inspector) requirements(bundle Bundle) Inspection {
-	result := Inspection{}
+func (i *inspector) requirements(bundle Bundle, result *extensionfacts.Record) {
 	add := func(kind, name, comparison, operand, where string, values []string) {
 		result.Requires = append(result.Requires, extensionfacts.Requirement{Kind: kind, Name: name, Comparison: comparison, Operand: json.RawMessage(operand)})
 		for _, declared := range bundle.Requires {
@@ -295,5 +310,34 @@ func (i *inspector) requirements(bundle Bundle) Inspection {
 			i.reject("unverified manifest claim", "manifest.claims", "%s/%s was not derived from the images. Remove the unsupported claim", claim.Kind, claim.Name)
 		}
 	}
-	return result
+}
+
+// keepReleaseRecord records the parsed release record of an image class.
+func (i *inspector) keepReleaseRecord(class extensionrecord.Class, data []byte) {
+	record, err := extensionrecord.Parse(data)
+	if err != nil {
+		return
+	}
+	switch class {
+	case extensionrecord.Sysext:
+		i.releaseRecords.Sysext = record
+	case extensionrecord.Confext:
+		i.releaseRecords.Confext = record
+	}
+}
+
+// hook records a file that an integration reads on the target.
+func (i *inspector) hook(p string, data []byte) {
+	sum := sha256.Sum256(data)
+	i.hooked = append(i.hooked, extensionfacts.HookedFile{Path: strings.TrimPrefix(p, "/"), SHA256: hex.EncodeToString(sum[:])})
+}
+
+// elfSummary records what the closure checks read of each ELF object. Needed
+// libraries are deduplicated because a dynamic table may repeat an entry.
+func (i *inspector) elfSummary(record *extensionfacts.Record) {
+	for _, p := range slices.Sorted(maps.Keys(i.objects)) {
+		object := i.objects[p]
+		needed := slices.Compact(slices.Sorted(slices.Values(object.needed)))
+		record.ELFObjects = append(record.ELFObjects, extensionfacts.ELFObject{Image: object.image, Path: strings.TrimPrefix(p, "/"), Shared: object.shared, Needed: needed})
+	}
 }
