@@ -66,6 +66,22 @@ func InstallBoot(ctx context.Context, request BootRequest) (BootResult, error) {
 	return result, nil
 }
 
+// BootMountPaths returns the mount points of the vfat boot partitions of plan
+// under prefix, the partitions InstallBoot writes the boot loader and boot
+// entries to.
+func BootMountPaths(plan DiskLayoutPlan, prefix string) []string {
+	if prefix == "" {
+		prefix = "/mnt/target"
+	}
+	var paths []string
+	for _, name := range []string{"esp", "xbootldr"} {
+		if partition, ok := findPartitionByName(plan.Partitions, name); ok {
+			paths = append(paths, targetPath(prefix, partition.MountPath))
+		}
+	}
+	return paths
+}
+
 func bootRef(plan DiskLayoutPlan, partition PartitionPlan, prefix string) (BootRef, error) {
 	uuid := plan.PartitionUUIDs[partition.GPTLabel]
 	if uuid == "" {
