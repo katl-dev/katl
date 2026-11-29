@@ -36,7 +36,10 @@ type extensionSDK struct {
 	override string
 	// workspace is the directory mounted at extensionsdk.Workspace.
 	workspace string
-	uid, gid  int
+	// target is the file mounted read-only at extensionsdk.Target, set only for
+	// a command that reads one.
+	target   string
+	uid, gid int
 
 	lookPath func(name string) (string, error)
 	resolve  func(ctx context.Context, tagReference string) (digest string, err error)
@@ -91,7 +94,13 @@ func (s extensionSDK) Start(ctx context.Context, command extensionsdk.Command, s
 	if err != nil {
 		return err
 	}
-	return s.run(ctx, engine, s.runArgs(user, image, command), stdout, stderr)
+	err = s.run(ctx, engine, s.runArgs(user, image, command), stdout, stderr)
+	// The SDK has already reported why it failed; name what exited.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.Exited() {
+		return fmt.Errorf("extension SDK %s exited with status %d", command.Verb, exit.ExitCode())
+	}
+	return err
 }
 
 // engine prefers podman, which runs rootless by default, over docker.
@@ -163,12 +172,17 @@ func (s extensionSDK) user(ctx context.Context, engine string) ([]string, error)
 	return []string{"--user", strconv.Itoa(s.uid) + ":" + strconv.Itoa(s.gid)}, nil
 }
 
-// runArgs is the engine's argv. The container sees only the workspace, has no
-// capabilities, and is removed when it exits. SELinux labels are disabled for
-// the run instead of relabeling the author's directory.
+// runArgs is the engine's argv. The container sees only the workspace and the
+// read-only target when one is set, has no capabilities, and is removed when it
+// exits. SELinux labels are disabled for the run instead of relabeling the
+// author's files.
 func (s extensionSDK) runArgs(user []string, image string, command extensionsdk.Command) []string {
 	args := []string{"run", "--rm", "--cap-drop=all", "--security-opt=no-new-privileges", "--security-opt=label=disable"}
 	args = append(args, user...)
-	args = append(args, "--volume", s.workspace+":"+extensionsdk.Workspace, "--workdir", extensionsdk.Workspace, image)
+	args = append(args, "--volume", s.workspace+":"+extensionsdk.Workspace)
+	if s.target != "" {
+		args = append(args, "--volume", s.target+":"+extensionsdk.Target+":ro")
+	}
+	args = append(args, "--workdir", extensionsdk.Workspace, image)
 	return append(args, command.Args()...)
 }

@@ -1,6 +1,7 @@
 // Command katl-extension-builder is the entrypoint of the extension SDK
-// image. It runs one author command, `new|pin|build NAME [VERSION]
-// [--reset-revision]`, against the workspace in the current directory.
+// image. It runs one author command, `new|pin|build|test NAME [VERSION]
+// [--reset-revision] [--output text|json]`, against the workspace in the
+// current directory.
 package main
 
 import (

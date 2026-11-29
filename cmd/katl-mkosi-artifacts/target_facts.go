@@ -54,11 +54,9 @@ func runPrepareRuntimeTargetFacts(args []string, cfg config) error {
 }
 
 func readPackedTargetFacts(artifact string) (targetfacts.Facts, error) {
-	cmd := exec.Command("unsquashfs", "-cat", artifact, targetfacts.RecordPath)
-	cmd.Stderr = os.Stderr
-	data, err := cmd.Output()
+	data, err := katlosimage.ReadMember(artifact, targetfacts.RecordPath)
 	if err != nil {
-		return targetfacts.Facts{}, fmt.Errorf("read target facts from %s: %w", artifact, err)
+		return targetfacts.Facts{}, fmt.Errorf("read target facts: %w", err)
 	}
 	return targetfacts.Decode(data)
 }

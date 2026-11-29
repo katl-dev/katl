@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/resourcetest"
 )
 
@@ -172,7 +173,7 @@ func TestRunPrepareMkosiRefreshAndStrict(t *testing.T) {
 		t.Fatalf("runtime package inventory should avoid querying the pruned root: %s", root)
 		return nil, nil
 	}
-	readKatlOSIndex = func(path string) (katlosIndex, error) {
+	readKatlOSIndex = func(path string) (katlosimage.Index, error) {
 		return katlosTestIndex(strings.Repeat("d", 64)), nil
 	}
 
@@ -369,9 +370,9 @@ func TestRunPrepareMkosiPartialRefreshPreservesUnselectedSets(t *testing.T) {
 	oldReadKatlOSIndex := readKatlOSIndex
 	t.Cleanup(func() { readKatlOSIndex = oldReadKatlOSIndex })
 	writeFile(t, filepath.Join(mkosiDir, "katlos-install-stale-x86_64.squashfs"), "stale")
-	readKatlOSIndex = func(path string) (katlosIndex, error) {
+	readKatlOSIndex = func(path string) (katlosimage.Index, error) {
 		t.Fatalf("partial Fedora refresh inspected unrelated KatlOS image: %s", path)
-		return katlosIndex{}, nil
+		return katlosimage.Index{}, nil
 	}
 	writeInstallerPackages(t, installerPackages, "systemd-0:259.7-1.fc44.x86_64")
 	partialArgs := append(append([]string(nil), baseArgs...), "--package-set", "installer-image")
@@ -617,7 +618,7 @@ func TestRunPrepareMkosiStrictIgnoresKatlOSComponentChecksumDrift(t *testing.T) 
 	}
 	writeFile(t, filepath.Join(mkosiDir, "katl-runtime-root.squashfs"), "runtime")
 	writeBuiltKatlOSImage(t, mkosiDir, "katlos-install-0.0.0-dev-x86_64.squashfs")
-	readKatlOSIndex = func(path string) (katlosIndex, error) {
+	readKatlOSIndex = func(path string) (katlosimage.Index, error) {
 		return katlosTestIndex(strings.Repeat("d", 64)), nil
 	}
 	manifestPath := filepath.Join(dir, "resource-manifest.json")
@@ -636,7 +637,7 @@ func TestRunPrepareMkosiStrictIgnoresKatlOSComponentChecksumDrift(t *testing.T) 
 	if err := run(args, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("prepare refresh error = %v", err)
 	}
-	readKatlOSIndex = func(path string) (katlosIndex, error) {
+	readKatlOSIndex = func(path string) (katlosimage.Index, error) {
 		return katlosTestIndex(strings.Repeat("e", 64)), nil
 	}
 	if err := run([]string{
@@ -676,7 +677,7 @@ func TestRunPrepareMkosiStrictRejectsKatlOSPackageVersionDrift(t *testing.T) {
 	}
 	writeFile(t, filepath.Join(mkosiDir, "katl-runtime-root.squashfs"), "runtime")
 	writeBuiltKatlOSImage(t, mkosiDir, "katlos-install-0.0.0-dev-x86_64.squashfs")
-	readKatlOSIndex = func(path string) (katlosIndex, error) {
+	readKatlOSIndex = func(path string) (katlosimage.Index, error) {
 		return katlosTestIndex(strings.Repeat("d", 64)), nil
 	}
 	manifestPath := filepath.Join(dir, "resource-manifest.json")
@@ -695,7 +696,7 @@ func TestRunPrepareMkosiStrictRejectsKatlOSPackageVersionDrift(t *testing.T) {
 	if err := run(args, &bytes.Buffer{}, &bytes.Buffer{}); err != nil {
 		t.Fatalf("prepare refresh error = %v", err)
 	}
-	readKatlOSIndex = func(path string) (katlosIndex, error) {
+	readKatlOSIndex = func(path string) (katlosimage.Index, error) {
 		index := katlosTestIndex(strings.Repeat("d", 64))
 		index.Components[0].Architecture = "aarch64"
 		return index, nil
@@ -914,12 +915,12 @@ func lockedPackageNEVRA(lock resourcetest.PackageLock, setName, packageName stri
 	return ""
 }
 
-func katlosTestIndex(runtimeSHA string) katlosIndex {
-	return katlosIndex{
+func katlosTestIndex(runtimeSHA string) katlosimage.Index {
+	return katlosimage.Index{
 		Version:      "0.0.0-dev",
 		BuildID:      "test",
 		Architecture: "x86_64",
-		Components: []katlosComponent{{
+		Components: []katlosimage.Component{{
 			Name:         "runtime-root",
 			Role:         "runtime-root",
 			SHA256:       runtimeSHA,

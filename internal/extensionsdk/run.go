@@ -39,8 +39,8 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "next: edit %s, then run `katlctl system-extension pin %s 1.0.0` and `katlctl system-extension build %s`\n",
-			filepath.Join(directory, extensionbuild.RecipeFile), c.Name, c.Name)
+		fmt.Fprintf(stdout, "next: edit %s, then run `katlctl system-extension pin %s 1.0.0`, `%s` and `%s --target IMAGE`\n",
+			filepath.Join(directory, extensionbuild.RecipeFile), c.Name, authorCommand("build", c), authorCommand("test", c))
 		return nil
 
 	case "pin":
@@ -77,8 +77,21 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "  architecture  %s\n", built.Architecture)
 		fmt.Fprintf(stdout, "  layout        %s (OCI layout)\n", built.Layout)
 		fmt.Fprintf(stdout, "  manifest      %s\n", built.ManifestDigest)
-		fmt.Fprintln(stdout, "  check         not run; the extension has not been checked against a target")
+		fmt.Fprintf(stdout, "  check         not run; run `%s --target IMAGE`\n", authorCommand("test", c))
 		return nil
+
+	case "test":
+		return check(ctx, directory, buildDirectory, Target, c, stdout)
 	}
 	return fmt.Errorf("unknown command %s", c.Verb)
+}
+
+// authorCommand is the command line that runs verb for the extension and
+// version c names. A new extension has no version to name yet.
+func authorCommand(verb string, c Command) string {
+	command := "katlctl system-extension " + verb + " " + c.Name
+	if c.Version != "" {
+		command += " " + c.Version
+	}
+	return command
 }

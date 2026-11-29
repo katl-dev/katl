@@ -24,7 +24,7 @@ func stubPrepareMkosi(t *testing.T) {
 		t.Fatalf("runtime package inventory should avoid querying the pruned root: %s", root)
 		return nil, nil
 	}
-	readKatlOSIndex = func(string) (katlosIndex, error) {
+	readKatlOSIndex = func(string) (katlosimage.Index, error) {
 		return katlosTestIndex(strings.Repeat("d", 64)), nil
 	}
 }

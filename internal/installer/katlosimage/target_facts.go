@@ -49,14 +49,20 @@ func (p Payload) TargetFacts() (*RuntimeTargetFacts, error) {
 	if err != nil {
 		return nil, err
 	}
+	return boundTargetFacts(data, p.Index, p.Runtime.SHA256)
+}
+
+// boundTargetFacts decodes the facts of runtime metadata and refuses facts
+// that describe another runtime than the image's.
+func boundTargetFacts(data []byte, index Index, runtimeSHA256 string) (*RuntimeTargetFacts, error) {
 	facts, err := decodeRuntimeMetadataFacts(data)
 	if err != nil || facts == nil {
 		return facts, err
 	}
-	if err := facts.Validate(p.Runtime.SHA256, p.Index.Architecture, p.Index.Flavour); err != nil {
+	if err := facts.Validate(runtimeSHA256, index.Architecture, index.Flavour); err != nil {
 		return nil, err
 	}
-	if release := p.Index.ExtensionRelease; release != nil && facts.Facts.Kernel.Release != release.Target.Kernel.Release {
+	if release := index.ExtensionRelease; release != nil && facts.Facts.Kernel.Release != release.Target.Kernel.Release {
 		return nil, fmt.Errorf("target facts: kernel release does not match the image target")
 	}
 	return facts, nil

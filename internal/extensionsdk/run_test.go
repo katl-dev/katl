@@ -16,9 +16,22 @@ import (
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
-// The author journey through the SDK's argv: scaffold, edit, pin, build.
-func TestAuthorJourney(t *testing.T) {
-	workstationtest.Tool(t, "mkfs.erofs")
+// runCommand runs the SDK's argv in the current workspace.
+func runCommand(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	command, err := Parse(args)
+	if err != nil {
+		return "", err
+	}
+	var out bytes.Buffer
+	err = Run(t.Context(), command, &out)
+	return out.String(), err
+}
+
+// scaffold creates the demo extension in a fresh workspace and points its recipe
+// at a source served locally. It returns the recipe and the source's digest.
+func scaffold(t *testing.T) (recipe, sourceSHA256 string) {
+	t.Helper()
 	t.Chdir(t.TempDir())
 
 	var compressed bytes.Buffer
@@ -44,52 +57,49 @@ func TestAuthorJourney(t *testing.T) {
 		}
 		w.Write(compressed.Bytes())
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 	digest := sha256.Sum256(compressed.Bytes())
 
-	var out bytes.Buffer
-	runCommand := func(args ...string) (string, error) {
-		out.Reset()
-		command, err := Parse(args)
-		if err != nil {
-			return "", err
-		}
-		err = Run(t.Context(), command, &out)
-		return out.String(), err
-	}
-
-	if _, err := runCommand("build", "../demo"); err == nil || !strings.Contains(err.Error(), "must be a name, not a path") {
-		t.Fatalf("build with a path = %v, want a refusal", err)
-	}
-	if output, err := runCommand("new", "demo"); err != nil || !strings.Contains(output, "created extensions/demo/recipe.yaml") {
+	if output, err := runCommand(t, "new", "demo"); err != nil || !strings.Contains(output, "created extensions/demo/recipe.yaml") {
 		t.Fatalf("new = %q, %v", output, err)
 	}
-	// Building the scaffold says which step is missing.
-	if _, err := runCommand("build", "demo"); err == nil || !strings.Contains(err.Error(), "katlctl system-extension pin demo 1.0.0") {
-		t.Fatalf("build before pin = %v, want the pin command to run", err)
-	}
-
 	recipePath := filepath.Join("extensions", "demo", "recipe.yaml")
-	recipe, err := os.ReadFile(recipePath)
+	scaffolded, err := os.ReadFile(recipePath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	edited := strings.Replace(string(recipe), "https://github.com/OWNER/REPOSITORY/releases/download/v${version}/demo-${version}-linux-${arch}.tar.gz",
+	edited := strings.Replace(string(scaffolded), "https://github.com/OWNER/REPOSITORY/releases/download/v${version}/demo-${version}-linux-${arch}.tar.gz",
 		server.URL+"/demo-${version}-linux-${arch}.tar.gz", 1)
 	if err := os.WriteFile(recipePath, []byte(edited), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	return edited, hex.EncodeToString(digest[:])
+}
 
-	output, err := runCommand("pin", "demo", "1.0.0")
-	if err != nil || !strings.Contains(output, "sha256:"+hex.EncodeToString(digest[:])) {
+// The author journey through the SDK's argv: scaffold, edit, pin, build.
+func TestAuthorJourney(t *testing.T) {
+	workstationtest.Tool(t, "mkfs.erofs")
+	edited, digest := scaffold(t)
+
+	if _, err := runCommand(t, "build", "../demo"); err == nil || !strings.Contains(err.Error(), "must be a name, not a path") {
+		t.Fatalf("build with a path = %v, want a refusal", err)
+	}
+	// Building before pinning says which step is missing.
+	if _, err := runCommand(t, "build", "demo"); err == nil || !strings.Contains(err.Error(), "katlctl system-extension pin demo 1.0.0") {
+		t.Fatalf("build before pin = %v, want the pin command to run", err)
+	}
+
+	recipePath := filepath.Join("extensions", "demo", "recipe.yaml")
+	output, err := runCommand(t, "pin", "demo", "1.0.0")
+	if err != nil || !strings.Contains(output, "sha256:"+digest) {
 		t.Fatalf("pin = %q, %v", output, err)
 	}
 	pinned, err := os.ReadFile(recipePath)
-	if err != nil || string(pinned) != strings.Replace(edited, `sha256: ""`, `sha256: "`+hex.EncodeToString(digest[:])+`"`, 1) {
+	if err != nil || string(pinned) != strings.Replace(edited, `sha256: ""`, `sha256: "`+digest+`"`, 1) {
 		t.Fatalf("recipe after pin = %q, %v", pinned, err)
 	}
 
-	output, err = runCommand("build", "demo")
+	output, err = runCommand(t, "build", "demo")
 	if err != nil {
 		t.Fatalf("build = %q, %v", output, err)
 	}
@@ -98,7 +108,7 @@ func TestAuthorJourney(t *testing.T) {
 		"version       1.0.0 (revision 1)",
 		"architecture  x86_64",
 		"layout        _build/extensions/demo/1.0.0-katl.1 (OCI layout)",
-		"not run; the extension has not been checked against a target",
+		"not run; run `katlctl system-extension test demo --target IMAGE`",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("build output lacks %q:\n%s", want, output)

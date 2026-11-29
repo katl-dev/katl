@@ -14,7 +14,7 @@ import (
 // ResolveStagingDirectory reads only the boot contract. The target planner
 // interprets the remaining image metadata before the source stages a trial.
 func ResolveStagingDirectory(ctx context.Context, root string, expected manifest.KatlosImage) (Payload, error) {
-	file, err := os.Open(filepath.Join(root, "katlos/image.json"))
+	file, err := os.Open(filepath.Join(root, IndexPath))
 	if err != nil {
 		return Payload{}, fmt.Errorf("open KatlOS image index: %w", err)
 	}
