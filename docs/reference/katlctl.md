@@ -173,10 +173,20 @@ run it.
 
 `build NAME [VERSION]` fetches the pinned sources, builds the
 images with the SDK's `mkfs.erofs`, and writes an OCI layout to
-`_build/extensions/NAME/VERSION-katl.REVISION`. It states the version entry,
-the architecture and the layout's path, and that the extension has not been
-checked against a target. A release refuses these bundles until one advertises
-the extension ABI `katl-extension-1`.
+`_build/extensions/NAME/VERSION-katl.REVISION`. The bundle declares the
+requirements and claims that bundle inspection derives from those images, so
+the recipe lists neither. The command states the version entry, the
+architecture and the layout's path, and that the extension has not been checked
+against a target. A release refuses these bundles until one advertises the
+extension ABI `katl-extension-1`.
+
+Content that inspection refuses fails the build with inspection's message, which
+names the offending path, and leaves any layout from an earlier build unchanged.
+`build` inspects against the base extension policy and cannot yet take a target,
+so it also refuses content that only a target's facts can judge: a containerd
+drop-in, which needs the target's CRI runtime plugin, and a unit that sets
+`SupplementaryGroups=`, or `Group=` without `DynamicUser=yes`, which needs the
+target's base groups.
 
 ## Cluster management secrets
 

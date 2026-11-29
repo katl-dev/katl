@@ -27,8 +27,6 @@ const (
 	// APIVersion and Kind identify a recipe.
 	APIVersion = "extensions.katl.dev/v1alpha1"
 	Kind       = "Extension"
-	// ABI is the extension ABI a recipe targets.
-	ABI = "katl-extension-1"
 	// RuntimeInterface is the runtime interface an extension's sysext
 	// declares as its SYSEXT_LEVEL.
 	RuntimeInterface = "katl-runtime-1"
@@ -99,8 +97,8 @@ func (r Recipe) validate() error {
 	if err := systemextensionbundle.ValidateID(r.Name); err != nil {
 		return err
 	}
-	if r.ABI != ABI {
-		return fmt.Errorf("abi must be %s, got %q", ABI, r.ABI)
+	if r.ABI != systemextensionbundle.ABI {
+		return fmt.Errorf("abi must be %s, got %q", systemextensionbundle.ABI, r.ABI)
 	}
 	if len(r.Versions) == 0 {
 		return errors.New("versions must list at least one entry")

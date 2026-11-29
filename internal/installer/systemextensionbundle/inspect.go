@@ -22,7 +22,21 @@ import (
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
-const extensionABI = "katl-extension-1"
+// ABI is the extension ABI that v3 bundles are built for and inspected against.
+const ABI = "katl-extension-1"
+
+// TargetFactsError is the error of an inspection in which a rule needed facts
+// that the target facts do not carry, so it could not judge the content. Its
+// text lists every failure of that inspection.
+type TargetFactsError struct {
+	// Missing names the absent facts.
+	Missing []string
+	err     error
+}
+
+func (e *TargetFactsError) Error() string { return e.err.Error() }
+
+func (e *TargetFactsError) Unwrap() error { return e.err }
 
 // Inspect checks the exact, already verified payload readers of a decoded v3
 // bundle. Readers are keyed by descriptor filename. Plugins are absolute image
@@ -83,10 +97,10 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 		switch descriptor.Role {
 		case SysextRole:
 			class = extensionrecord.Sysext
-			expected = extensionrecord.V3Sysext(level, architecture, extensionABI)
+			expected = extensionrecord.V3Sysext(level, architecture, ABI)
 		case ConfextRole:
 			class = extensionrecord.Confext
-			expected = extensionrecord.V3Confext(architecture, extensionABI)
+			expected = extensionrecord.V3Confext(architecture, ABI)
 		default:
 			continue
 		}
@@ -105,7 +119,11 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 	slices.SortFunc(record.Images, func(a, b extensionfacts.Image) int { return strings.Compare(a.FileName, b.FileName) })
 	slices.SortFunc(check.hooked, func(a, b extensionfacts.HookedFile) int { return strings.Compare(a.Path, b.Path) })
 	record.HookedFiles = check.hooked
-	return record, &check, errors.Join(check.failures...)
+	err = errors.Join(check.failures...)
+	if len(check.missingFacts) > 0 {
+		err = &TargetFactsError{Missing: check.missingFacts, err: err}
+	}
+	return record, &check, err
 }
 
 type inspector struct {
@@ -115,6 +133,7 @@ type inspector struct {
 	baseline       *glibcabi.Manifest
 	failures       []error
 	failureCounts  map[string]int
+	missingFacts   []string
 	budgetReported bool
 	classes        map[string]string
 	claims         map[extensionfacts.Claim]string
@@ -161,6 +180,14 @@ func (i *inspector) reject(rule, where, message string, args ...any) {
 	i.failures = append(i.failures, err)
 	if i.failureCounts[where] == maxObjectFailures {
 		i.failures = append(i.failures, fmt.Errorf("%s at %q: further errors are omitted. Fix the reported errors and inspect again", rule, where))
+	}
+}
+
+// lacks records that a rule needs a fact the target facts do not carry. The
+// rule still reports its own failure.
+func (i *inspector) lacks(fact string) {
+	if !slices.Contains(i.missingFacts, fact) {
+		i.missingFacts = append(i.missingFacts, fact)
 	}
 }
 
@@ -276,7 +303,7 @@ func (i *inspector) requirements(bundle Bundle, result *extensionfacts.Record) {
 		understated = true
 		i.reject("manifest understates requirements", where, "requires %s %s %s %s. Declare the image requirement", kind, name, comparison, operand)
 	}
-	add("abi", "", "equals", strconv.Quote(extensionABI), "manifest.requires", []string{extensionABI})
+	add("abi", "", "equals", strconv.Quote(ABI), "manifest.requires", []string{ABI})
 	for _, class := range slices.Sorted(maps.Keys(i.classes)) {
 		add("path-class", "", "provided", strconv.Quote(class), i.classes[class], []string{class})
 	}

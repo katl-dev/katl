@@ -16,7 +16,7 @@ const (
 	recipeTemplate = `apiVersion: ` + APIVersion + `
 kind: ` + Kind + `
 name: EXTENSION
-abi: ` + ABI + `
+abi: ` + systemextensionbundle.ABI + `
 install:
   - from: main
     path: EXTENSION-${version}-linux-${arch}/EXTENSION

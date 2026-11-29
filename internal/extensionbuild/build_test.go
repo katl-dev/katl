@@ -6,17 +6,22 @@ import (
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/extensionbuild"
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
@@ -198,7 +203,7 @@ func TestBuildWritesAV3Layout(t *testing.T) {
 	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/usr/bin/demo\n", 0o644)
 	w.write(t, "rootfs/usr/share/demo/note", "a note\n", 0o600)
 	w.write(t, "rootfs/etc/demo/demo.conf", "greeting=hello\n", 0o664)
-	if err := os.Symlink("../../share/demo/note", filepath.Join(w.directory, "rootfs/usr/share/demo/link")); err != nil {
+	if err := os.Symlink("./note", filepath.Join(w.directory, "rootfs/usr/share/demo/link")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -217,7 +222,7 @@ func TestBuildWritesAV3Layout(t *testing.T) {
 	bundle := resolved.Bundle
 	if bundle.ArtifactKind != systemextensionbundle.ABIArtifactKind || bundle.Name != "demo" ||
 		bundle.ArtifactVersion != "1.0.0-katl.3" || bundle.PayloadVersion != "1.0.0" ||
-		bundle.Architecture != "x86_64" || len(bundle.Requires) != 1 || bundle.Requires[0].Kind != "abi" {
+		bundle.Architecture != "x86_64" {
 		t.Errorf("bundle = %+v", bundle)
 	}
 	wantSysext := map[string]imageEntry{
@@ -234,7 +239,7 @@ func TestBuildWritesAV3Layout(t *testing.T) {
 		"/usr/share":                           {mode: 0o755},
 		"/usr/share/demo":                      {mode: 0o755},
 		"/usr/share/demo/note":                 {mode: 0o644, content: "a note\n"},
-		"/usr/share/demo/link":                 {mode: 0o777, content: "../../share/demo/note"},
+		"/usr/share/demo/link":                 {mode: 0o777, content: "./note"},
 	}
 	wantConfext := map[string]imageEntry{
 		"/":                        {mode: 0o755},
@@ -406,5 +411,137 @@ func TestBuildMakesTheSysextOnlyWithoutEtc(t *testing.T) {
 
 	if _, images := readImages(t, built); len(images) != 1 || images["demo.raw"] == nil {
 		t.Errorf("payloads = %v, want only demo.raw", images)
+	}
+}
+
+// requirementLines formats requirements for comparison without depending on
+// their order in the manifest.
+func requirementLines(requirements []extensionfacts.Requirement) []string {
+	var lines []string
+	for _, r := range requirements {
+		lines = append(lines, strings.TrimSpace(strings.Join([]string{r.Kind, r.Name, r.Comparison, string(r.Operand)}, " ")))
+	}
+	slices.Sort(lines)
+	return lines
+}
+
+func TestBuildDeclaresWhatInspectionDerives(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, demoInstall, demoVersions(main))
+	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/usr/bin/demo\nDynamicUser=yes\nStateDirectory=demo\n", 0o644)
+	w.write(t, "rootfs/usr/share/demo/note", "a note\n", 0o644)
+	w.write(t, "rootfs/etc/demo/demo.conf", "greeting=hello\n", 0o644)
+
+	built, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, _ := readImages(t, built)
+	payloads := map[string]io.ReaderAt{}
+	for _, payload := range resolved.Payloads {
+		payloads[payload.Descriptor.FileName] = bytes.NewReader(payload.Data)
+	}
+	if _, err := systemextensionbundle.Inspect(resolved.Bundle, payloads, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}, nil); err != nil {
+		t.Errorf("inspection refuses the built layout: %v", err)
+	}
+	wantRequires := []string{
+		`abi  equals "katl-extension-1"`,
+		`path-class  provided "core"`,
+		`path-class  provided "systemd.units"`,
+	}
+	if got := requirementLines(resolved.Bundle.Requires); !slices.Equal(got, wantRequires) {
+		t.Errorf("requires = %q, want %q", got, wantRequires)
+	}
+	wantClaims := []extensionfacts.Claim{{Kind: "state-directory", Name: "demo"}}
+	if !slices.Equal(resolved.Bundle.Claims, wantClaims) {
+		t.Errorf("claims = %v, want %v", resolved.Bundle.Claims, wantClaims)
+	}
+}
+
+func TestBuildRefusesWhatInspectionRefuses(t *testing.T) {
+	const unit = "rootfs/usr/lib/systemd/system/demo.service"
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, demoInstall, demoVersions(main))
+	refused := func(t *testing.T) {
+		t.Helper()
+		_, err := w.buildVersion(t, "1.0.0")
+		if err == nil {
+			t.Fatal("Build accepted a unit with a static account")
+		}
+		for _, want := range []string{"demo 1.0.0-katl.3 cannot be an extension", "User=demo needs a static account. Use DynamicUser=yes"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("Build = %v, want %q", err, want)
+			}
+		}
+		for _, unwanted := range []string{"understates", "not yet supported"} {
+			if strings.Contains(err.Error(), unwanted) {
+				t.Errorf("Build = %v, want no %q", err, unwanted)
+			}
+		}
+	}
+
+	w.write(t, unit, "[Service]\nExecStart=/usr/bin/demo\nUser=demo\n", 0o644)
+	refused(t)
+	layouts := filepath.Join(w.build, "extensions", "demo")
+	if entries, err := os.ReadDir(layouts); err != nil || len(entries) != 0 {
+		t.Errorf("refused build left %v, %v", entries, err)
+	}
+
+	// A refused rebuild keeps the layout that the last accepted build wrote.
+	w.write(t, unit, "[Service]\nExecStart=/usr/bin/demo\nDynamicUser=yes\n", 0o644)
+	accepted, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.write(t, unit, "[Service]\nExecStart=/usr/bin/demo\nUser=demo\n", 0o644)
+	refused(t)
+	readImages(t, accepted)
+	if entries, err := os.ReadDir(layouts); err != nil || len(entries) != 1 {
+		t.Errorf("refused rebuild left %v, %v; want only the accepted layout", entries, err)
+	}
+}
+
+func TestBuildRefusesWhatNeedsTargetFacts(t *testing.T) {
+	const unit = "rootfs/usr/lib/systemd/system/demo.service"
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	for _, test := range []struct{ name, file, content, missing string }{
+		{
+			name: "containerd drop-in", file: "rootfs/etc/containerd/conf.d/50-demo.toml",
+			content: "version = 3\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.demo]\n",
+			missing: "CRI runtime plugin",
+		},
+		{name: "base group", file: unit, content: "[Service]\nGroup=netdev\n", missing: "base groups"},
+		{name: "supplementary base group", file: unit, content: "[Service]\nDynamicUser=yes\nSupplementaryGroups=netdev\n", missing: "base groups"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+			w.recipe(t, demoInstall, demoVersions(main))
+			w.write(t, test.file, test.content, 0o644)
+
+			_, err := w.buildVersion(t, "1.0.0")
+
+			if err == nil {
+				t.Fatal("Build accepted content that only a target's facts can judge")
+			}
+			want := []string{
+				"needs the target's " + test.missing,
+				"building against a target is not yet supported",
+				strings.TrimPrefix(test.file, "rootfs"),
+			}
+			for _, want := range want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("Build = %v, want %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "understates") {
+				t.Errorf("Build = %v, want no understated declaration", err)
+			}
+			if _, err := os.Stat(filepath.Join(w.build, "extensions", "demo", "1.0.0-katl.3")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("refused build left a layout: %v", err)
+			}
+		})
 	}
 }

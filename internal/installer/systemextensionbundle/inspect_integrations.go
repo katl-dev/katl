@@ -23,6 +23,9 @@ func (i *inspector) containerd(name string, data []byte) {
 	if i.target.Interfaces.ContainerdConfig > 0 && version != i.target.Interfaces.ContainerdConfig {
 		i.reject("containerd.config", name, "version %d differs from the target's version %d. Use the target's configuration version", version, i.target.Interfaces.ContainerdConfig)
 	}
+	if i.target.Interfaces.ContainerdRuntimePlugin == "" {
+		i.lacks("CRI runtime plugin")
+	}
 	handlers, err := targetfacts.ContainerdRuntimeHandlers(config, i.target.Interfaces.ContainerdRuntimePlugin)
 	if err != nil {
 		i.reject("containerd.runtime", name, "%v. Declare only runtime handler tables the target's containerd reads", err)
@@ -149,15 +152,24 @@ func (i *inspector) accounts() {
 		if account.user != "" && !account.dynamic {
 			i.reject("systemd account", account.userPath, "User=%s needs a static account. Use DynamicUser=yes", account.user)
 		}
-		if account.group != "" && !account.dynamic && !slices.Contains(i.target.BaseGroups, account.group) {
+		if account.group != "" && !account.dynamic && !i.baseGroup(account.group) {
 			i.reject("systemd account", account.groupPath, "Group=%s is not provided by the target. Use a listed base group or DynamicUser=yes", account.group)
 		}
 		for _, group := range slices.Sorted(maps.Keys(account.supplementary)) {
-			if !slices.Contains(i.target.BaseGroups, group) {
+			if !i.baseGroup(group) {
 				i.reject("systemd account", account.supplementary[group], "SupplementaryGroups=%s is not provided by the target. Use a listed base group", group)
 			}
 		}
 	}
+}
+
+// baseGroup reports whether the target base provides group. Target facts that
+// list no groups cannot answer.
+func (i *inspector) baseGroup(group string) bool {
+	if len(i.target.BaseGroups) == 0 {
+		i.lacks("base groups")
+	}
+	return slices.Contains(i.target.BaseGroups, group)
 }
 
 func (i *inspector) claim(path string, claim extensionfacts.Claim, reserved []string) {
