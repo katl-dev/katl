@@ -24,34 +24,21 @@ func FirstInstallRuntimeVMConfig(base VMConfig) VMConfig {
 }
 
 func waitFirstInstallHealth(ctx context.Context, event SerialHookEvent) error {
+	if err := event.vm.CheckAgent(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	var guest *GuestControl
-	var lastErr error
-	for {
-		if guest == nil {
-			client, err := DialAgent(ctx, event.Plan.VSock.GuestCID, event.Plan.VSock.Port, event.Result.Artifacts.VSockTranscript)
-			lastErr = err
-			if err == nil {
-				defer client.Close()
-				guest = NewGuestControl(event.Result, client)
-			}
-		}
-		if guest != nil {
-			if err := guest.WaitBootComplete(ctx); err != nil {
-				return err
-			}
-			return checkFirstInstallHealth(ctx, guest)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for first-install boot completion: %w (last observation: %v)", ctx.Err(), lastErr)
-		case <-ticker.C:
-		}
+	client, err := DialAgent(ctx, event.Plan.VSock.GuestCID, event.Plan.VSock.Port, event.Result.Artifacts.VSockTranscript)
+	if err != nil {
+		return fmt.Errorf("connect vmtest agent: %w", err)
 	}
+	defer client.Close()
+	guest := NewGuestControl(event.Result, client)
+	if err := guest.WaitBootComplete(ctx); err != nil {
+		return err
+	}
+	return checkFirstInstallHealth(ctx, guest)
 }
 
 func checkFirstInstallHealth(ctx context.Context, guest *GuestControl) error {

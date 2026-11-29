@@ -104,7 +104,6 @@ func runManagementIdentityJourney(t *testing.T, scenarioName, command string) {
 	vm.Timeout = 10 * time.Minute
 	vm.VSock.Enabled = true
 	vm.Agent.RequireHealth = true
-	vm.Agent.Timeout = 30 * time.Second
 	vm.PreserveNVRAM = true
 	node, err := StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{
 		Name: "cp-1",

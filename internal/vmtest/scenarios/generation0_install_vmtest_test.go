@@ -253,7 +253,6 @@ func runThreeNodeGeneration0Install(t *testing.T, run threeNodeGeneration0Instal
 					},
 					Agent: vmtest.AgentControlConfig{
 						RequireHealth: true,
-						Timeout:       30 * time.Second,
 					},
 				},
 			},
@@ -373,7 +372,6 @@ func runThreeNodeGeneration0RerunProof(ctx context.Context, runner vmtest.Runner
 				Timeout: 8 * time.Minute,
 				Agent: vmtest.AgentControlConfig{
 					RequireHealth: true,
-					Timeout:       30 * time.Second,
 				},
 			},
 		},

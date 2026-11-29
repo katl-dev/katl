@@ -82,7 +82,6 @@ func TestInstalledRuntimeConfigApplyModesSmoke(t *testing.T) {
 	vm.Timeout = 35 * time.Minute
 	vm.VSock.Enabled = true
 	vm.Agent.RequireHealth = true
-	vm.Agent.Timeout = 30 * time.Second
 	vm.PreserveNVRAM = true
 	node, err := StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{
 		Name: "cp-1",
@@ -1291,33 +1290,30 @@ func runManagementNetworkFailureSmoke(t *testing.T, ctx context.Context, node *R
 	return guest, client
 }
 
+// discoverGuestBoot connects to the boot that replaces the one running at
+// cursor.
 func discoverGuestBoot(ctx context.Context, node *RunningInstalledRuntimeNode, previousBootID string, cursor int) (*AgentClient, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-	for {
-		var err error
-		cursor, err = node.handle.notify.waitForUnitActive(ctx, node.handle.done, "katl-vmtest-agent-ready.target", cursor)
+	var client *AgentClient
+	var bootID string
+	err := node.handle.awaitAgent(ctx, cursor, true, func(ctx context.Context) error {
+		candidate, err := DialAgent(ctx, node.VSock.GuestCID, node.VSock.Port, node.Result.Artifacts.VSockTranscript)
 		if err != nil {
-			return nil, "", fmt.Errorf("wait for guest agent readiness: %w", err)
+			return fmt.Errorf("connect to ready guest agent: %w", err)
 		}
-		client, err := DialAgent(ctx, node.VSock.GuestCID, node.VSock.Port, node.Result.Artifacts.VSockTranscript)
+		health, err := candidate.Health(ctx)
 		if err != nil {
-			return nil, "", fmt.Errorf("connect to ready guest agent: %w", err)
+			_ = candidate.Close()
+			return fmt.Errorf("read boot ID from ready guest agent: %w", err)
 		}
-		health, err := client.Health(ctx)
-		if err != nil {
-			_ = client.Close()
-			return nil, "", fmt.Errorf("read boot ID from ready guest agent: %w", err)
+		id := strings.TrimSpace(health.GetBootId())
+		if id == "" || id == previousBootID {
+			_ = candidate.Close()
+			return fmt.Errorf("ready guest agent reports boot ID %q after boot %q", id, previousBootID)
 		}
-		bootID := strings.TrimSpace(health.GetBootId())
-		if bootID != "" && bootID != previousBootID {
-			return client, bootID, nil
-		}
-		_ = client.Close()
-		if bootID == "" {
-			return nil, "", errors.New("ready guest agent returned an empty boot ID")
-		}
-	}
+		client, bootID = candidate, id
+		return nil
+	})
+	return client, bootID, err
 }
 
 func waitForManagementNetworkExpiryArm(t *testing.T, ctx context.Context, guest *GuestControl, bootID string) string {

@@ -181,7 +181,8 @@ func TestInstalledKubeadmAPISmokeCollectsDiagnosticsOnFailure(t *testing.T) {
 	var connects int
 
 	runner := VMRunner{
-		Executor: blockingVMExec{write: runtimeBootSignal},
+		Executor:     blockingVMExec{write: runtimeBootSignal},
+		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(_ context.Context, _ VSockPlan, _ string) (AgentHealthClient, error) {
 			t.Fatal("health connector should not be used by kubeadm smoke")
 			return nil, nil

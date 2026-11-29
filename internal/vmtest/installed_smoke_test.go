@@ -44,7 +44,6 @@ func TestFirstInstallTargetDiskFixtureContract(t *testing.T) {
 			},
 			Agent: AgentControlConfig{
 				RequireHealth: true,
-				Timeout:       30 * time.Second,
 			},
 		}),
 	}, VMRunner{})
@@ -309,7 +308,6 @@ func TestDirectRuntimeVMTestAgentSmoke(t *testing.T) {
 			},
 			Agent: AgentControlConfig{
 				RequireHealth: true,
-				Timeout:       20 * time.Second,
 			},
 		}
 		result = RunDirectRuntime(ctx, result, config, VMRunner{})

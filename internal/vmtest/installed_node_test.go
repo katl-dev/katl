@@ -41,7 +41,8 @@ func TestStartInstalledRuntimeNodeKeepsVMRunningWithNodeArtifacts(t *testing.T) 
 	vmConfig.Timeout = time.Minute
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62000}
 	runner := VMRunner{
-		Executor: longRunningVMExec{ready: runtimeBootSignal},
+		Executor:     longRunningVMExec{ready: runtimeBootSignal},
+		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(context.Context, VSockPlan, string) (AgentHealthClient, error) {
 			return fakeHealthClient{}, nil
 		},
@@ -173,7 +174,8 @@ printf ' 2099-01-01 00:00:00   `+mac+`   ipv4   `+address+`/24   cp-1   -\n'
 			}
 			return conn, err
 		},
-		Executor: longRunningVMExec{ready: runtimeBootSignal},
+		Executor:     longRunningVMExec{ready: runtimeBootSignal},
+		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(context.Context, VSockPlan, string) (AgentHealthClient, error) {
 			return fakeHealthClient{}, nil
 		},
@@ -240,7 +242,8 @@ func TestInstalledRuntimeNodeStopFailureRewritesDebugResult(t *testing.T) {
 	vmConfig.Timeout = time.Minute
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62002}
 	runner := VMRunner{
-		Executor: longRunningVMExec{ready: runtimeBootSignal},
+		Executor:     longRunningVMExec{ready: runtimeBootSignal},
+		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(context.Context, VSockPlan, string) (AgentHealthClient, error) {
 			return fakeHealthClient{}, nil
 		},
@@ -335,7 +338,8 @@ func TestStartInstalledRuntimeNodeWritesFailureResult(t *testing.T) {
 	vmConfig.Timeout = time.Minute
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62001}
 	runner := VMRunner{
-		Executor: failingVMExec{},
+		Executor:     failingVMExec{},
+		notifyListen: agentReadyNotify(t),
 		probe: probe{
 			lookPath: func(string) (string, error) { return "/usr/bin/virsh", nil },
 			stat:     os.Stat,
@@ -473,7 +477,8 @@ func TestStartInstalledRuntimeNodeWaitsForBootComplete(t *testing.T) {
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62003}
 	var settled atomic.Bool
 	runner := VMRunner{
-		Executor: longRunningVMExec{ready: runtimeBootSignal},
+		Executor:     longRunningVMExec{ready: runtimeBootSignal},
+		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(context.Context, VSockPlan, string) (AgentHealthClient, error) {
 			return fakeHealthClient{}, nil
 		},

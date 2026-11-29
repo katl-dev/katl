@@ -362,10 +362,10 @@ func TestVMRunnerChecksAgentAfterSerial(t *testing.T) {
 	config.VSock.Enabled = true
 	config.VSock.GuestCID = 4096
 	config.Agent.RequireHealth = true
-	config.Agent.Timeout = time.Second
 	checked := false
 	runner := VMRunner{
-		Executor: vmExec{write: "runtime ready"},
+		Executor:     vmExec{write: "runtime ready", waitForCancel: true},
+		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(_ context.Context, plan VSockPlan, transcript string) (AgentHealthClient, error) {
 			if plan.GuestCID != 4096 || plan.Port != DefaultAgentPort {
 				t.Fatalf("plan = %#v", plan)
@@ -391,54 +391,6 @@ func TestVMRunnerChecksAgentAfterSerial(t *testing.T) {
 	}
 	if !checked {
 		t.Fatal("agent health was not checked")
-	}
-}
-
-func TestAgentStartup(t *testing.T) {
-	unhealthy := errors.New("agent is unhealthy")
-	for _, tc := range []struct {
-		name          string
-		delay         time.Duration
-		timeout       time.Duration
-		parentTimeout time.Duration
-		healthErr     error
-		wantErr       error
-	}{
-		{name: "agent after early boot", delay: 12 * time.Second},
-		{name: "configured budget", delay: 2 * time.Second, timeout: 3 * time.Second},
-		{name: "configured deadline", delay: 2 * time.Second, timeout: time.Second, wantErr: context.DeadlineExceeded},
-		{name: "parent deadline", delay: 2 * time.Second, parentTimeout: time.Second, wantErr: context.DeadlineExceeded},
-		{name: "connected but unhealthy", healthErr: unhealthy, wantErr: unhealthy},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx := context.Background()
-				if tc.parentTimeout != 0 {
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, tc.parentTimeout)
-					defer cancel()
-				}
-				runner := VMRunner{AgentConnector: func(ctx context.Context, _ VSockPlan, _ string) (AgentHealthClient, error) {
-					if tc.delay > 0 {
-						timer := time.NewTimer(tc.delay)
-						defer timer.Stop()
-						select {
-						case <-ctx.Done():
-							return nil, ctx.Err()
-						case <-timer.C:
-						}
-					}
-					return fakeHealthClient{err: tc.healthErr}, nil
-				}}
-
-				err := runner.checkAgent(ctx, Result{VSock: VSockPlan{Enabled: true}}, VMConfig{
-					Agent: AgentControlConfig{RequireHealth: true, Timeout: tc.timeout},
-				})
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("startup error = %v, want %v", err, tc.wantErr)
-				}
-			})
-		})
 	}
 }
 

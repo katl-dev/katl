@@ -22,7 +22,8 @@ func TestDirectRuntimeBootsRuntimeRootSquashFS(t *testing.T) {
 	}
 	checked := false
 	runner := VMRunner{
-		Executor: vmExec{write: runtimeBootSignal},
+		Executor:     vmExec{write: runtimeBootSignal, waitForCancel: true},
+		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(_ context.Context, plan VSockPlan, transcript string) (AgentHealthClient, error) {
 			if plan.GuestCID == 0 || plan.Port != DefaultAgentPort {
 				t.Fatalf("vsock plan = %#v", plan)
@@ -48,7 +49,6 @@ func TestDirectRuntimeBootsRuntimeRootSquashFS(t *testing.T) {
 		VM: VMConfig{
 			Timeout:   time.Second,
 			VSock:     VSockConfig{GuestCID: 4096},
-			Agent:     AgentControlConfig{Timeout: time.Second},
 			Expect:    runtimeBootSignal,
 			Phase:     "caller-phase-is-overridden",
 			RAMMiB:    1024,

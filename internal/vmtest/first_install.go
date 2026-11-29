@@ -116,6 +116,8 @@ func RunFirstInstall(ctx context.Context, runner Runner, scenario Scenario, conf
 		config.Installer.Expect = installedSignal
 		config.Installer.VM.Expect = installedSignal
 		config.Installer.DiskFirst = true
+		// The installer boots the same domain first, and its PID 1 reports too.
+		config.Installer.VM.agentAfterReboot = true
 		if config.Installer.VM.SerialIdleTimeout == 0 {
 			config.Installer.VM.SerialIdleTimeout = -1
 		}

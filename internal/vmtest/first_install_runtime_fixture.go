@@ -397,7 +397,6 @@ func ProduceFirstInstallRuntimeFixture(ctx context.Context, contract FirstInstal
 		},
 		Agent: AgentControlConfig{
 			RequireHealth: true,
-			Timeout:       30 * time.Second,
 		},
 	}
 	installerVM, runtimeVM := firstInstallFixtureVMConfigs(vm)

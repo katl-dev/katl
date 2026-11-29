@@ -1137,6 +1137,7 @@ esac
 			DomainXMLFile: xmlPath,
 			PollInterval:  time.Millisecond,
 		},
+		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(_ context.Context, plan VSockPlan, _ string) (AgentHealthClient, error) {
 			dialed++
 			if plan.GuestCID != 4321 {
