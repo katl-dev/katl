@@ -68,6 +68,9 @@ the request. `--allow-pending-conflict` applies to every PR the request adds.
 Before the request, the command removes the footer `gh stack` appends to a PR
 body, which would otherwise reach the squash commit message.
 
+Before the request, the command also records on each PR it adds the head and
+base it queues, which `watch` uses to recognize the same change later.
+
 The request binds only the head of the top PR. If a PR joins the queue at a head
 other than the one the command admitted, the command removes the entries it
 added, comments on each PR, and exits with status 1. Run it again once the new
@@ -119,10 +122,10 @@ review is already recorded if its comment is still the newest review for
 that head. A subsequent verdict can supersede it.
 
 Stack admission requires an applicable approval for each risky parent, which
-covers the change that PR makes to its own base branch. For a PR based on
-another PR's branch, an approval recorded over a different base applies only if
-the diff over the current base is the same, so rewinding the base makes it
-stale.
+covers the change that PR makes to its own base branch. `plan` and admission
+accept an approval recorded over a base other than the PR's current one only if
+the diff over the current base is the same, so a rewound or retargeted base can
+make it stale under an unchanged head.
 Record selection considers comments from repository members and owners.
 A review can carry forward to another head
 when the PR diff has the same `git patch-id --stable` as the reviewed diff.
@@ -149,6 +152,33 @@ If a parent leaves the queue without merging, `watch` removes its queued
 descendants and reports the parent that caused each removal. Once the parent
 is fixed, run `katl-queue enqueue` on the highest of them to queue the stack
 again.
+
+Given the number of a PR in a native stack, `watch` also follows the open PRs
+below it. A merge below can remove the PRs above it from the queue with
+`merge_conflict` or `stack_invalidated`. The watch then waits for the queue to
+settle and for GitHub to retarget the lowest open PR to `main`, restacks the
+branches GitHub has not already rebased, force-pushing each with a lease, waits
+for their required checks, and queues them again as `enqueue` does. Run it from
+the Katl checkout, with permission to push those branches.
+
+The watch queues a stack again once for each `enqueue`, and records that on the
+PRs, so a restarted watch does not repeat it. It queues only the change each PR
+had when `enqueue` added it. It stops, reports why along with the `why` output,
+and leaves the stack to a new `enqueue` when:
+
+- a PR was removed for any other reason, such as failed checks, a timeout or a
+  manual dequeue;
+- no PR below the removed one merged or is merging, or one was closed without
+  merging;
+- the stack is removed again after the watch queued it;
+- a PR was not queued by `katl-queue enqueue`, or its change differs from the
+  one queued;
+- a restack conflicts, or `enqueue` refuses the stack;
+- a PR is removed for `merge_conflict` and was queued deeper in its stack than
+  the number of entries the queue builds at once. GitHub reports this limit as
+  a conflict, so queue the PR after those below it have merged.
+
+A watch started without PR numbers only reports.
 
 ### `why`
 

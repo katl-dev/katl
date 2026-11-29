@@ -43,7 +43,10 @@ Commands:
                     a PR waiting to join, accepting that the queue removes
                     whichever of the two joins second
   watch [PR...]     report queue state changes until the PRs merge or leave
-                    (default: everything queued or with auto-merge enabled)
+                    (default: everything queued or with auto-merge enabled);
+                    a PR given by number that is in a native stack is followed
+                    with the open PRs below it, which watch restacks and queues
+                    again, once per enqueue, when a merge below removes them
   watchd [--interval 60s] [--notify]
                     poll GitHub for registered watches and save their results
   wait PR [--timeout D]

@@ -38,6 +38,7 @@ func TestStateLabel(t *testing.T) {
 		{"removed from the queue", removed("failed_checks"), false, blockedEjected},
 		{"dequeued by hand", removed("manual"), false, blockedEjected},
 		{"removed for a merge conflict", removed("merge_conflict"), false, blockedConflict},
+		{"removed because its stack changed below it", removed("stack_invalidated"), false, blockedConflict},
 		{"nothing explains it", func(p *openPR) {}, false, blockedUnknown},
 		{"hand-set gate", func(p *openPR) { p.Labels = []string{blockedGate} }, false, blockedGate},
 		{"hand-set maintainer", func(p *openPR) { p.Labels = []string{blockedMaintainer} }, false, blockedMaintainer},
