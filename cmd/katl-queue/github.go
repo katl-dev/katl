@@ -281,6 +281,8 @@ const (
 
 	// planFields is what planning and autopilot read beyond prFields.
 	planFields = `id body isDraft isCrossRepository headRefName baseRefName createdAt
+  baseRef { target { oid } }
+  stack { number }
   author { login __typename }
   reviewDecision
   reviewRequests(first: 1) { totalCount }
@@ -393,15 +395,26 @@ type prResponse struct {
 	// read.
 	HeadChecks headCommits `json:"headChecks"`
 
-	ID                string    `json:"id"`
-	Body              string    `json:"body"`
-	IsDraft           bool      `json:"isDraft"`
-	IsCrossRepository bool      `json:"isCrossRepository"`
-	HeadRefName       string    `json:"headRefName"`
-	BaseRefName       string    `json:"baseRefName"`
-	CreatedAt         time.Time `json:"createdAt"`
-	ClosedAt          time.Time `json:"closedAt"`
-	Author            *struct {
+	ID                string `json:"id"`
+	Body              string `json:"body"`
+	IsDraft           bool   `json:"isDraft"`
+	IsCrossRepository bool   `json:"isCrossRepository"`
+	HeadRefName       string `json:"headRefName"`
+	BaseRefName       string `json:"baseRefName"`
+	// BaseRef is the base branch as it is now, nil once it is deleted. Its
+	// tip, unlike baseRefOid, follows the branch.
+	BaseRef *struct {
+		Target struct {
+			Oid string `json:"oid"`
+		} `json:"target"`
+	} `json:"baseRef"`
+	// Stack names the native stack the pull request is in.
+	Stack *struct {
+		Number int `json:"number"`
+	} `json:"stack"`
+	CreatedAt time.Time `json:"createdAt"`
+	ClosedAt  time.Time `json:"closedAt"`
+	Author    *struct {
 		Login    string `json:"login"`
 		Typename string `json:"__typename"`
 	} `json:"author"`
@@ -855,21 +868,25 @@ func (g *gh) pullRequestChecks(ctx context.Context, numbers []int) (map[int]chec
 	if len(numbers) == 0 {
 		return map[int]checkFailures{}, nil
 	}
-	var query strings.Builder
-	query.WriteString("query($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n")
-	for _, n := range numbers {
-		fmt.Fprintf(&query, "    pr%d: pullRequest(number: %d) { commits: %s }\n", n, n, headChecks(n))
-	}
-	query.WriteString("  }\n}\n")
-
-	raw, err := g.queryRaw(ctx, query.String())
+	raw, err := g.queryHeadCommits(ctx, numbers)
 	if err != nil {
 		return nil, err
 	}
 	return decodeCheckFailures(raw, numbers)
 }
 
-func decodeCheckFailures(raw []byte, numbers []int) (map[int]checkFailures, error) {
+// queryHeadCommits queries the checks on the latest commit of pull requests.
+func (g *gh) queryHeadCommits(ctx context.Context, numbers []int) ([]byte, error) {
+	var query strings.Builder
+	query.WriteString("query($owner: String!, $name: String!) {\n  repository(owner: $owner, name: $name) {\n")
+	for _, n := range numbers {
+		fmt.Fprintf(&query, "    pr%d: pullRequest(number: %d) { commits: %s }\n", n, n, headChecks(n))
+	}
+	query.WriteString("  }\n}\n")
+	return g.queryRaw(ctx, query.String())
+}
+
+func decodeHeadCommits(raw []byte, numbers []int) (map[int]headCommits, error) {
 	var resp struct {
 		Repository map[string]*struct {
 			Commits headCommits `json:"commits"`
@@ -878,14 +895,28 @@ func decodeCheckFailures(raw []byte, numbers []int) (map[int]checkFailures, erro
 	if err := decodeGraphQL(raw, &resp); err != nil {
 		return nil, err
 	}
+	out := map[int]headCommits{}
+	for _, n := range numbers {
+		if pr := resp.Repository[fmt.Sprintf("pr%d", n)]; pr != nil {
+			out[n] = pr.Commits
+		}
+	}
+	return out, nil
+}
+
+func decodeCheckFailures(raw []byte, numbers []int) (map[int]checkFailures, error) {
+	commits, err := decodeHeadCommits(raw, numbers)
+	if err != nil {
+		return nil, err
+	}
 
 	out := map[int]checkFailures{}
 	for _, n := range numbers {
-		pr := resp.Repository[fmt.Sprintf("pr%d", n)]
-		if pr == nil || len(pr.Commits.Nodes) == 0 || pr.Commits.Nodes[0].Commit.StatusCheckRollup == nil {
+		nodes := commits[n].Nodes
+		if len(nodes) == 0 || nodes[0].Commit.StatusCheckRollup == nil {
 			continue
 		}
-		required, optional := unsuccessfulChecks(pr.Commits.Nodes[0].Commit.StatusCheckRollup.Contexts.Nodes)
+		required, optional := unsuccessfulChecks(nodes[0].Commit.StatusCheckRollup.Contexts.Nodes)
 		// Planning counts only checks that ran to a failure, not cancelled ones.
 		ran := func(c failedCheck) bool { return c.Conclusion != "CANCELLED" }
 		var failures checkFailures

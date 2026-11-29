@@ -294,6 +294,10 @@ func planQueue(ctx context.Context, objects *scratchObjects, in planInput) (plan
 		case sim.clean():
 			p.Enqueue = append(p.Enqueue, c.Number)
 			chosen = append(chosen, queuedPR{Number: c.Number, Head: c.Head, Parents: parentNumbers(stack.open)})
+		case sim.ConflictWith == 0 && len(stack.open) > 0:
+			// Rebasing it onto the base branch alone would take it off its
+			// parent, so it is not marked for a rebase.
+			hold(heldPR{Reason: "conflicts with the base branch; restack it and the pull requests below it", Files: sim.Conflicts, Conflict: true})
 		case sim.ConflictWith == 0:
 			hold(heldPR{Reason: "conflicts with the base branch; rebase it", Files: sim.Conflicts, Rebase: true, Conflict: true})
 		default:

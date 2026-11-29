@@ -47,11 +47,13 @@ type action struct {
 	ID string
 	// Head and Branch identify what a rebase starts from, and the head a
 	// record or report is about.
-	Head     string
-	Branch   string
-	Detail   string
-	Parent   int
-	Upstream string
+	Head   string
+	Branch string
+	Detail string
+	Parent int
+	// Moved is the pull request whose head changed while its stack joined the
+	// queue, which a dequeue undoes.
+	Moved int
 	// Labels is the label change a label action makes.
 	Labels labelEdit
 	// Checks names the failing optional checks a report lists.
@@ -98,8 +100,7 @@ func planFor(ctx context.Context, objects *scratchObjects, w world, cands []cand
 // decide derives one autopilot pass from the world. It performs no side
 // effects, so a dry run is the same decision without applying it.
 //
-// Stack rebases follow a parent's merge. Conflict rebases apply to pull
-// requests the plan would otherwise enqueue.
+// Conflict rebases apply to pull requests the plan would otherwise enqueue.
 func decide(ctx context.Context, objects *scratchObjects, w world) (decision, error) {
 	var d decision
 
@@ -142,7 +143,6 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 	w.markStackWaits()
 
 	var cands []candidate
-	var restacking []heldPR
 	for _, pr := range w.PRs {
 		if !w.eligible(pr) || pr.InQueue {
 			continue
@@ -158,25 +158,6 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		if len(pr.OptionalFailed) > 0 && !pr.OptionalReported {
 			d.Actions = append(d.Actions, action{Kind: actionReport, Number: pr.Number, Head: pr.Head, Checks: pr.OptionalFailed, Detail: "optional checks failed: " + strings.Join(pr.OptionalFailed, ", ")})
 		}
-		ancestor, canRebase, err := mergedStackBase(ctx, objects, w.Stacks[pr.Number])
-		if err != nil {
-			return d, err
-		}
-		if ancestor.number != 0 {
-			reason := fmt.Sprintf("rebase after parent #%d merged", ancestor.number)
-			switch {
-			case !canRebase:
-				reason = "rebase manually because the merged parents have independent histories"
-			case pr.RebaseConflicted:
-				reason = "resolve the rebase conflict and push"
-			default:
-				d.Actions = append(d.Actions, action{Kind: actionRebase, Number: pr.Number, Head: pr.Head, Branch: pr.HeadRef, Upstream: ancestor.head,
-					Detail: reason})
-			}
-			restacking = append(restacking, heldPR{Number: pr.Number, Reason: reason})
-			continue
-		}
-
 		cands = append(cands, pr.candidate)
 	}
 
@@ -184,7 +165,6 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 	if d.Plan, err = planFor(ctx, objects, w, cands); err != nil {
 		return d, err
 	}
-	d.Plan.Held = append(d.Plan.Held, restacking...)
 	d.Conflicts = map[int]bool{}
 	for _, h := range d.Plan.Held {
 		pr := byNumber[h.Number]
@@ -250,7 +230,7 @@ type effects interface {
 	// Rebase rebases head onto the base branch and pushes the result with
 	// a lease on head. It reports the conflicted paths instead of pushing
 	// when the rebase does not apply cleanly.
-	Rebase(ctx context.Context, number int, branch, head, upstream string) (rebaseResult, error)
+	Rebase(ctx context.Context, number int, branch, head string) (rebaseResult, error)
 }
 
 // apply performs the actions in order. A failure on one pull request does
@@ -287,10 +267,16 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 		if a.Parent != 0 {
 			message = fmt.Sprintf("Dequeued by katl-queue because parent #%d is leaving or no longer queued ahead. Run katl-queue enqueue after the parent is queued again or has merged.", a.Parent)
 		}
-		if err := fx.Comment(ctx, a.Number, dequeueMarker(a.Head).String()+"\n"+message); err != nil {
-			return err
+		if a.Moved != 0 {
+			message = fmt.Sprintf("Dequeued by katl-queue because #%d joined the queue at a head other than the one admitted, so the entries added with it leave too. Run katl-queue enqueue again once the new head is ready.", a.Moved)
 		}
-		return fx.Dequeue(ctx, a.ID)
+		marked := fx.Comment(ctx, a.Number, dequeueMarker(a.Head).String()+"\n"+message)
+		// A head that was never admitted must not merge, so its stack leaves
+		// the queue even when the marker cannot be written.
+		if marked != nil && a.Moved == 0 {
+			return marked
+		}
+		return errors.Join(marked, fx.Dequeue(ctx, a.ID))
 	case actionDisable:
 		return fx.DisableAutoMerge(ctx, a.Number)
 	case actionLabel:
@@ -330,7 +316,7 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 }
 
 func applyRebase(ctx context.Context, fx effects, a action, out io.Writer) error {
-	res, err := fx.Rebase(ctx, a.Number, a.Branch, a.Head, a.Upstream)
+	res, err := fx.Rebase(ctx, a.Number, a.Branch, a.Head)
 	if err != nil {
 		return err
 	}
@@ -416,18 +402,8 @@ func (e ghEffects) Why(ctx context.Context, number int) (string, error) {
 	return out.String(), err
 }
 
-func (e ghEffects) Rebase(ctx context.Context, number int, branch, head, upstream string) (rebaseResult, error) {
-	if upstream != "" {
-		pr, err := e.g.pullRequest(ctx, number)
-		if err != nil {
-			return rebaseResult{}, err
-		}
-		if pr.State != "OPEN" || pr.IsInMergeQueue || pr.MergeQueueEntry != nil || pr.AutoMergeRequest != nil || pr.HeadRefOid != head ||
-			pr.IsDraft || pr.IsCrossRepository || pr.BaseRefName != e.baseBranch || pr.HeadRefName != branch {
-			return rebaseResult{}, fmt.Errorf("#%d changed before rebase; rerun autopilot", number)
-		}
-	}
-	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ(), baseBranch: e.baseBranch}.rebase(ctx, branch, head, e.base, upstream)
+func (e ghEffects) Rebase(ctx context.Context, _ int, branch, head string) (rebaseResult, error) {
+	return rebaser{local: e.local, remote: e.g.remoteURL(), auth: httpsCredential, env: os.Environ(), baseBranch: e.baseBranch}.rebase(ctx, branch, head, e.base, "")
 }
 
 // rebaser rebases a pull request branch in a throwaway repository, so the
