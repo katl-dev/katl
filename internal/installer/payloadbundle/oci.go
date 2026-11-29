@@ -18,7 +18,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -947,12 +946,17 @@ func copyContent(ctx context.Context, source fetcher, descriptor ocispec.Descrip
 			return copyContentAttempt(ctx, source, descriptor, destination, nil)
 		}
 
-		attemptCtx, progress, stop := watchLayerProgress(ctx, descriptor)
-		defer stop()
-		err := copyContentAttempt(attemptCtx, source, descriptor, destination, progress)
-		if cause := context.Cause(attemptCtx); errors.Is(cause, context.DeadlineExceeded) &&
-			!errors.Is(err, errContentDestination) && (errors.Is(err, context.Canceled) || retryableBundleRead(err)) {
-			return cause
+		var received int64
+		err := retry.AbortIdle(ctx, layerIdleTimeout, func(ctx context.Context, progress func()) error {
+			return copyContentAttempt(ctx, source, descriptor, destination, func(total int64) {
+				received = total
+				progress()
+			})
+		}, func(err error) bool {
+			return !errors.Is(err, errContentDestination) && (errors.Is(err, context.Canceled) || retryableBundleRead(err))
+		})
+		if errors.Is(err, retry.ErrIdle) {
+			return fmt.Errorf("OCI layer %s (%d of %d bytes received): %w", descriptor.Digest, received, descriptor.Size, err)
 		}
 		return err
 	})
@@ -1023,43 +1027,6 @@ func (body *contentBody) Read(p []byte) (int, error) {
 		return n, nil
 	}
 	return n, err
-}
-
-func watchLayerProgress(ctx context.Context, descriptor ocispec.Descriptor) (context.Context, func(int64), func()) {
-	ctx, cancel := context.WithCancelCause(ctx)
-	var mu sync.Mutex
-	var received int64
-	lastProgress := time.Now()
-	var timer *time.Timer
-
-	// Synchronize expiry with reads. A timer callback already in flight can
-	// rearm itself if bytes arrived since it was scheduled.
-	mu.Lock()
-	timer = time.AfterFunc(layerIdleTimeout, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if ctx.Err() != nil {
-			return
-		}
-		if remaining := layerIdleTimeout - time.Since(lastProgress); remaining > 0 {
-			timer.Reset(remaining)
-			return
-		}
-		cancel(fmt.Errorf("OCI layer %s timed out after %s without progress (%d of %d bytes received): %w",
-			descriptor.Digest, layerIdleTimeout, received, descriptor.Size, context.DeadlineExceeded))
-	})
-	mu.Unlock()
-	return ctx, func(bytes int64) {
-			mu.Lock()
-			lastProgress = time.Now()
-			received = bytes
-			mu.Unlock()
-		}, func() {
-			mu.Lock()
-			cancel(nil)
-			timer.Stop()
-			mu.Unlock()
-		}
 }
 
 var errContentDestination = errors.New("write OCI content")

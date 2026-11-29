@@ -16,14 +16,22 @@ import (
 
 // Transient reports whether err is a transport-level failure that a later
 // identical attempt can succeed past: a dropped, reset, refused or timed-out
-// connection, an HTTP/2 interruption, or a gRPC Unavailable that carries one.
+// connection, an HTTP/2 interruption, a gRPC Unavailable that carries one, or
+// an AbortIdle abort.
 // A node that is shutting down, rebooting or restarting its agent produces
 // these. Credential and authority failures, and failures of a budget that
 // ended, are not transient.
 //
 // Callers add only what is specific to their protocol, such as a registry 429.
 func Transient(err error) bool {
-	if err == nil || errors.Is(err, ErrInconclusive) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if err == nil || errors.Is(err, ErrInconclusive) || errors.Is(err, context.Canceled) {
+		return false
+	}
+	// An idle abort ends one attempt, not the caller's budget.
+	if errors.Is(err, ErrIdle) {
+		return true
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	var dns *net.DNSError
