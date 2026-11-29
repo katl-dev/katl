@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/linkrecovery"
 	"github.com/katl-dev/katl/internal/managementnetwork"
 )
@@ -40,6 +41,9 @@ const (
 	bootCompleteTarget      = "katl-boot-complete.target"
 	bootHealthSettledTarget = "katl-boot-health-settled.target"
 	volumesActivateUnit     = "katl-volumes-activate.service"
+	bootLinkWaitUnit        = "katl-boot-link-wait.service"
+
+	unfinishedDiagnostic = bootHealthUnit + " has not finished for this boot; inspect the units it requires"
 )
 
 // bootHealthRun is boot health's progress in the running boot. systemd unit
@@ -58,18 +62,21 @@ const (
 	// bootHealthRunSkipped means boot health's start job finished without
 	// running it, typically because a required unit failed.
 	bootHealthRunSkipped
+	// bootHealthRunWaiting means boot health exited and the success barrier is
+	// still queued behind the link wait.
+	bootHealthRunWaiting
 	bootHealthRunFailed
 	bootHealthRunSucceeded
 )
 
 // Volume activation is independent of the generation's boot health check.
 func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volumesFailed bool) {
-	output, err := r.systemctl(ctx, "show", bootHealthSettledTarget, bootHealthUnit, bootCompleteTarget, volumesActivateUnit, "--property=Id,LoadState,ActiveState,Job")
+	output, err := r.systemctl(ctx, "show", bootHealthSettledTarget, bootHealthUnit, bootCompleteTarget, volumesActivateUnit, bootLinkWaitUnit, "--property=Id,LoadState,ActiveState,Job")
 	if err != nil {
 		return bootHealthRunUnknown, false
 	}
 	units := systemdUnitProperties(output)
-	settled, health, complete := units[bootHealthSettledTarget], units[bootHealthUnit], units[bootCompleteTarget]
+	settled, health, complete, wait := units[bootHealthSettledTarget], units[bootHealthUnit], units[bootCompleteTarget], units[bootLinkWaitUnit]
 	volumesFailed = units[volumesActivateUnit]["ActiveState"] == "failed"
 	switch {
 	case settled["LoadState"] != "loaded":
@@ -84,6 +91,12 @@ func (r Reader) readBootHealthRun(ctx context.Context) (run bootHealthRun, volum
 		return bootHealthRunSucceeded, volumesFailed
 	case health["Job"] != "" || health["ActiveState"] == "activating":
 		return bootHealthRunStalled, volumesFailed
+	// Boot health exited without failing, so a queued success barrier is
+	// held by a unit that has not finished, whichever phase the wait unit is
+	// in when its own properties are read. A boot health that did not run
+	// has no barrier job because its failed dependency cancelled it.
+	case complete["Job"] != "" || wait["Job"] != "" || wait["ActiveState"] == "activating":
+		return bootHealthRunWaiting, volumesFailed
 	default:
 		return bootHealthRunSkipped, volumesFailed
 	}
@@ -136,6 +149,14 @@ func (r Reader) Read(ctx context.Context) Status {
 		return health
 	}
 	run, volumesFailed := r.readBootHealthRun(ctx)
+	var failedDependencies []string
+	var dependenciesRead bool
+	failedRequired := func() []string {
+		if !dependenciesRead {
+			failedDependencies, dependenciesRead = r.failedBootHealthDependencies(ctx), true
+		}
+		return failedDependencies
+	}
 	var diagnostics []string
 	if health.State == Failed || health.State == Unknown {
 		diagnostics = append(diagnostics, health.Diagnostic)
@@ -150,25 +171,55 @@ func (r Reader) Read(ctx context.Context) Status {
 		health.Diagnostic = "boot health is running for this boot"
 	case bootHealthRunStalled:
 		health.State = Pending
-		health.Diagnostic = bootHealthUnit + " has not finished for this boot; inspect the units it requires"
+		health.Diagnostic = unfinishedDiagnostic
 	}
 	if volumesFailed {
 		diagnostics = append(diagnostics, volumesActivateUnit+" failed in this boot, so volumes are unmounted. See the volume status and boot journal")
 	}
-	if run == bootHealthRunFailed || run == bootHealthRunSkipped {
+	// A wait is this boot's outcome only once boot health ran and passed; a
+	// failure of boot health or of a unit it requires reports as before.
+	waitReported := false
+	if wait, waited, err := generation.ReadLinkWait(r.Root); err == nil && waited && wait.State != generation.LinkWaitConfirmed &&
+		(run == bootHealthRunWaiting || run == bootHealthRunSkipped) && len(failedRequired()) == 0 {
+		waitReported = true
+		health.LinkWait, health.Guided = true, true
+		// Without a readable selection the text omits the next boot.
+		selection, _ := generation.ReadBootSelection(r.Root)
+		switch {
+		case wait.State == generation.LinkWaitWithdrawn:
+			health.State, health.Diagnostic = Unhealthy, wait.Describe(selection)
+		case run == bootHealthRunWaiting:
+			health.State, health.Diagnostic = Pending, wait.Describe(selection)
+		default:
+			health.State = Failed
+			health.Diagnostic = "the management-link wait stopped; inspect 'journalctl -b -u katl-boot-link-wait', then run 'katlctl node reboot <node>'"
+		}
+		diagnostics = append(diagnostics, health.Diagnostic)
+	}
+	if run == bootHealthRunWaiting && !waitReported {
+		// The barrier is queued behind the wait unit, which has not recorded
+		// this boot's wait yet. Boot health exited without failing, so it is
+		// unfinished unless a unit it requires failed: then it did not run.
+		if len(failedRequired()) == 0 {
+			health.State, health.Diagnostic = Pending, unfinishedDiagnostic
+		} else {
+			run = bootHealthRunSkipped
+		}
+	}
+	if !waitReported && (run == bootHealthRunFailed || run == bootHealthRunSkipped) {
 		unitDiagnostic := bootHealthUnit + " failed in this boot"
 		if run == bootHealthRunSkipped {
 			unitDiagnostic = bootHealthUnit + " did not run in this boot"
 		}
-		if failed := r.failedBootHealthDependencies(ctx); len(failed) > 0 {
+		if failed := failedRequired(); len(failed) > 0 {
 			unitDiagnostic += ". Required units failed: " + strings.Join(failed, ", ") + ". Run 'systemctl --failed' on the node"
 		} else {
 			unitDiagnostic += ". Inspect 'journalctl -b -u katl-boot-health' on the node"
 		}
 		diagnostics = append(diagnostics, unitDiagnostic+". Fix the cause, for example with 'katlctl cluster apply', then run 'katlctl node reboot <node>'")
 	}
-	if volumesFailed || run == bootHealthRunFailed || run == bootHealthRunSkipped {
-		health.State = Failed
+	if volumesFailed || !waitReported && (run == bootHealthRunFailed || run == bootHealthRunSkipped) {
+		health.State, health.Guided = Failed, false
 		health.Diagnostic = strings.Join(diagnostics, ". ")
 	}
 	if run == bootHealthRunSucceeded && health.State == Healthy {
@@ -188,6 +239,7 @@ func (r Reader) Read(ctx context.Context) Status {
 			health.State = Unhealthy
 			health.Diagnostic = "management network unavailable: " + reason +
 				". Check the link and the node's network configuration, then run 'katlctl node status <node>' again"
+			health.Guided = true
 		}
 	}
 	health.Diagnostic = withLinkRecovery(health.Diagnostic, r.Root)

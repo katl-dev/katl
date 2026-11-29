@@ -65,27 +65,40 @@ func (s *Server) validateHostUpgradePlan(ctx context.Context, req *agentapi.Host
 	if err != nil {
 		return fmt.Errorf("inspect Kubernetes node state: %w", err)
 	}
+	// A known-good source may not have passed this boot. Preserve the inactive
+	// slot until the generation that would replace it as fallback is healthy.
+	// A boot waiting for its management link is refused with the wait's own
+	// guidance, before the source check would advise a reinstall.
+	health := readHostUpgradeBootHealth(ctx, s.nodeBootHealth)
+	if health.LinkWait {
+		return hostUpgradeBootHealthError(health)
+	}
 	if err := katlosimage.ValidateHostUpgradeSource(previousSpec, previousStatus, kubernetesState.bootstrapped); err != nil {
 		return fmt.Errorf("%w; inspect the current generation, then recover it or wipe and reinstall this node before retrying the upgrade", err)
 	}
-	// A known-good source may not have passed this boot. Preserve the inactive
-	// slot until the generation that would replace it as fallback is healthy.
-	if err := requireHostUpgradeBootHealth(ctx, s.nodeBootHealth); err != nil {
+	if err := hostUpgradeBootHealthError(health); err != nil {
 		return err
 	}
 	return validateHostUpgradeBootEvidence(s.Root, currentID, previousSpec)
 }
 
 func requireHostUpgradeBootHealth(ctx context.Context, readHealth func(context.Context) boothealth.Status) error {
-	health := boothealth.Status{State: boothealth.Unknown, Diagnostic: "current boot health reader is unavailable"}
-	if readHealth != nil {
-		health = readHealth(ctx)
+	return hostUpgradeBootHealthError(readHostUpgradeBootHealth(ctx, readHealth))
+}
+
+func readHostUpgradeBootHealth(ctx context.Context, readHealth func(context.Context) boothealth.Status) boothealth.Status {
+	if readHealth == nil {
+		return boothealth.Status{State: boothealth.Unknown, Diagnostic: "current boot health reader is unavailable"}
 	}
+	return readHealth(ctx)
+}
+
+func hostUpgradeBootHealthError(health boothealth.Status) error {
 	if health.State == boothealth.Healthy {
 		return nil
 	}
 	message := fmt.Sprintf("cannot replace the inactive root slot until current boot health is confirmed: %s (%s)", health.State, health.Diagnostic)
-	if health.State != boothealth.Unhealthy {
+	if !health.Guided {
 		message += ". Run 'katlctl node status <node>', then repair with 'katlctl cluster apply' or 'katlctl node reboot <node>'"
 	}
 	return errors.New(message)

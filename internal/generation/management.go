@@ -164,11 +164,9 @@ func manualBootEligibility(result bootability, status GenerationStatus) error {
 }
 
 // selectedBoot builds a manual selection. Both modes arm the one-shot; a
-// persistent selection also becomes the default.
+// persistent selection also becomes the default. The caller refuses an
+// unsettled boot first.
 func selectedBoot(root string, selection BootSelectionRecord, request SelectRequest) (*bootMoveRequest, error) {
-	if err := unsettledBoot(selection, "selecting a generation"); err != nil {
-		return nil, err
-	}
 	spec, status, err := ReadGeneration(root, request.GenerationID)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("generation %q does not exist or is incomplete; list generations first", request.GenerationID)

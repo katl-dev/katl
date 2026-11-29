@@ -31,6 +31,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	cmdline := flags.String("cmdline", "/proc/cmdline", "kernel command line path")
 	result := flags.String("result", generation.BootHealthSuccess, "boot health result: success, failure, or timeout")
 	reason := flags.String("reason", "", "boot health transition reason")
+	awaitLink := flags.Bool("await-link", false, "wait on this boot for the management link that boot health is waiting for")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -49,9 +50,22 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	requestedResult := strings.TrimSpace(*result)
 	requestedReason := strings.TrimSpace(*reason)
+	if *awaitLink {
+		return awaitManagementLink(ctx, *root, commandLine, selected, requestedReason, stdout)
+	}
 
 	switch requestedResult {
 	case generation.BootHealthSuccess:
+		// Once a wait exists, the link-wait service owns this boot's outcome.
+		if wait, waited, err := readLinkWait(*root); err != nil {
+			return err
+		} else if waited {
+			if wait.Final() {
+				return endedWait(stdout, *root, wait)
+			}
+			printWaiting(stdout, *root, wait)
+			return nil
+		}
 		_, selectedStatus, err := generation.ReadGeneration(*root, selected)
 		if err != nil {
 			return err
@@ -59,6 +73,9 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		// A network outage cannot invalidate a generation already proven healthy.
 		if !generation.IsKnownGood(selectedStatus) {
 			if err := waitForManagementNetwork(ctx); err != nil {
+				if began, err := beginLinkWait(*root, commandLine, err, stdout); began || err != nil {
+					return err
+				}
 				failure := "management network unavailable: " + err.Error()
 				if errors.Is(err, errManagementDeadlineNotArmed) {
 					// Without its deadline the link check never ran, so the
@@ -78,6 +95,9 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		record, err := mover.ConfirmBoot(requestedReason)
 		if err != nil {
 			return err
+		}
+		if record.Superseded {
+			return reportSupersededWait(stdout, *root)
 		}
 		if record.ReportOnly {
 			// The deadline already failed this boot's trial; the failure stands.
@@ -166,6 +186,9 @@ func disarm(ctx context.Context) {
 type bootOwner interface {
 	ConfirmBoot(reason string) (generation.BootHealthResult, error)
 	FailTrial(reason string) (generation.BootHealthResult, error)
+	BeginLinkWait(reason string, links []string) (generation.LinkWait, bool, error)
+	UpdateLinkWait(reason string, links []string) (generation.LinkWait, error)
+	EndLinkWait(problem string) (generation.LinkWait, error)
 }
 
 var (
@@ -173,7 +196,144 @@ var (
 		return generation.NewBootMover(root, generation.BootMoverOptions{CommandLine: commandLine})
 	}
 	disarmBootTrial = deadline.DisarmBootTrial
+	readLinkWait    = generation.ReadLinkWait
 )
+
+// beginLinkWait asks the owner to let this boot wait for its management link
+// after the deadline expired with offline links. It reports false, leaving
+// the failure to the caller, when the expiry or the boot does not qualify.
+func beginLinkWait(root, commandLine string, cause error, stdout io.Writer) (bool, error) {
+	var expiry *managementExpiry
+	if !errors.As(cause, &expiry) || !expiry.waitable() {
+		return false, nil
+	}
+	mover, err := newBootOwner(root, commandLine)
+	if err != nil {
+		return false, err
+	}
+	wait, began, err := mover.BeginLinkWait(expiry.observation.Reason, expiry.observation.OfflineLinks)
+	if err != nil || !began {
+		return false, err
+	}
+	printWaiting(stdout, root, wait)
+	return true, nil
+}
+
+func printWaiting(stdout io.Writer, root string, wait generation.LinkWait) {
+	fmt.Fprintf(stdout, "katl-boot-health generation=%s result=waiting reason=%q\n", wait.GenerationID, describeLinkWait(root, wait))
+}
+
+// awaitManagementLink retries the management link while this boot waits for
+// it, one networkd observation per attempt and one retry deadline between
+// attempts. It returns once the owner confirmed or withdrew the wait.
+func awaitManagementLink(ctx context.Context, root, commandLine, selected, reason string, stdout io.Writer) error {
+	wait, waited, err := readLinkWait(root)
+	if err != nil || !waited {
+		return err
+	}
+	if wait.Final() {
+		return endedWait(stdout, root, wait)
+	}
+	mover, err := newBootOwner(root, commandLine)
+	if err != nil {
+		return err
+	}
+	lastReadError := ""
+	for {
+		observation, err := managementnetwork.Observe(ctx, readNetworkctlState)
+		switch {
+		case err != nil:
+			// An unreadable state is no evidence: the wait keeps its text.
+			if err.Error() != lastReadError {
+				fmt.Fprintf(os.Stderr, "waiting for management link: %v\n", err)
+				lastReadError = err.Error()
+			}
+			wait, err = mover.UpdateLinkWait("", nil)
+		case observation.Ready:
+			record, err := mover.ConfirmBoot(reason)
+			if err != nil {
+				return err
+			}
+			if record.Superseded {
+				return reportSupersededWait(stdout, root)
+			}
+			if err := markConfigApplyBootActive(root, selected, bootHealthClock()); err != nil {
+				return err
+			}
+			printResult(stdout, record)
+			return nil
+		default:
+			wait, err = mover.UpdateLinkWait(observation.Reason, observation.OfflineLinks)
+		}
+		if err != nil {
+			return err
+		}
+		if wait.Final() {
+			return endedWait(stdout, root, wait)
+		}
+		if err := waitForRetry(ctx); err != nil {
+			ended, endErr := mover.EndLinkWait("the management-link retry deadline failed: " + err.Error())
+			if endErr != nil {
+				return errors.Join(err, endErr)
+			}
+			return endedWait(stdout, root, ended)
+		}
+	}
+}
+
+func reportSupersededWait(stdout io.Writer, root string) error {
+	wait, waited, err := readLinkWait(root)
+	if err != nil {
+		return err
+	}
+	if !waited || !wait.Final() {
+		return errors.New("boot confirmation was superseded but the final management-link wait record is unavailable")
+	}
+	if wait.State == generation.LinkWaitConfirmed {
+		// Another invocation already confirmed this boot.
+		return nil
+	}
+	return endedWait(stdout, root, wait)
+}
+
+// endedWait reports a wait that ended on this boot. A withdrawn wait fails,
+// which releases the units ordered after katl-boot-complete.target.
+func endedWait(stdout io.Writer, root string, wait generation.LinkWait) error {
+	text := describeLinkWait(root, wait)
+	result := "success"
+	switch {
+	case wait.State == generation.LinkWaitConfirmed:
+	case wait.WithdrawnBy != "":
+		result = "superseded"
+	default:
+		result = generation.BootHealthFailure
+	}
+	fmt.Fprintf(stdout, "katl-boot-health generation=%s result=%s reason=%q\n", wait.GenerationID, result, text)
+	if wait.State == generation.LinkWaitConfirmed {
+		return nil
+	}
+	return errors.New(text)
+}
+
+func describeLinkWait(root string, wait generation.LinkWait) string {
+	// Without a readable selection the text omits the next boot.
+	selection, _ := generation.ReadBootSelection(root)
+	return wait.Describe(selection)
+}
+
+// waitForRetry waits for one management-link retry deadline.
+var waitForRetry = func(ctx context.Context) error {
+	retryCtx, stop, err := deadline.Arm(ctx, deadline.ManagementLinkRetry, "")
+	if err != nil {
+		return err
+	}
+	defer stop()
+	<-retryCtx.Done()
+	if cause := context.Cause(retryCtx); !errors.Is(cause, context.DeadlineExceeded) {
+		return cause
+	}
+	return nil
+}
 
 var errManagementDeadlineNotArmed = errors.New("management network deadline not armed")
 
@@ -186,22 +346,44 @@ var waitForManagementNetwork = func(ctx context.Context) error {
 	return awaitManagementNetwork(healthCtx)
 }
 
+// managementExpiry is an expired management deadline. observation is the last
+// completed read before the expiry, or nil when that read failed.
+type managementExpiry struct {
+	reason      string
+	observation *managementnetwork.Observation
+}
+
+func (e *managementExpiry) Error() string {
+	return "configured management network deadline expired: " + e.reason
+}
+
+// waitable reports whether the boot may wait for the link: the last attempt
+// completed and named the required links that are offline.
+func (e *managementExpiry) waitable() bool {
+	return e.observation != nil && !e.observation.Ready && len(e.observation.OfflineLinks) > 0
+}
+
 func awaitManagementNetwork(healthCtx context.Context) error {
 	backoff := managementnetwork.PollBackoff()
 	lastReason := "network state has not been observed"
+	var last *managementnetwork.Observation
 	for healthCtx.Err() == nil {
 		// A completed online observation wins even if the read's context expired.
-		ready, reason, err := managementnetwork.Ready(healthCtx, readNetworkctlState)
+		observation, err := managementnetwork.Observe(healthCtx, readNetworkctlState)
 		if err != nil {
+			// A read the deadline cut short is no attempt; the one before it
+			// is the last.
 			if healthCtx.Err() != nil {
 				break
 			}
-			lastReason = err.Error()
-		} else if ready {
+			lastReason, last = err.Error(), nil
+		} else if observation.Ready {
 			return nil
-		} else if lastReason != reason {
-			fmt.Fprintf(os.Stderr, "waiting for management network: %s\n", reason)
-			lastReason = reason
+		} else {
+			if lastReason != observation.Reason {
+				fmt.Fprintf(os.Stderr, "waiting for management network: %s\n", observation.Reason)
+			}
+			lastReason, last = observation.Reason, &observation
 		}
 		timer := time.NewTimer(backoff.Next())
 		select {
@@ -220,7 +402,7 @@ func awaitManagementNetwork(healthCtx context.Context) error {
 	} else if summary := linkrecovery.Summary(records); summary != "" {
 		lastReason += "; " + summary
 	}
-	return fmt.Errorf("configured management network deadline expired: %s", lastReason)
+	return &managementExpiry{reason: lastReason, observation: last}
 }
 
 var readNetworkctlState = managementnetwork.ReadState

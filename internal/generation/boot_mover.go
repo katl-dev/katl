@@ -374,6 +374,9 @@ func (m *BootMover) startMove(intent bootMoveIntent, mode reconcileMode) (bootMo
 	if err := persistedrecord.SyncFilesystem(rootedPathUnchecked(m.root, bootStateDir)); err != nil {
 		return bootMoveResult{}, fmt.Errorf("make node state durable before moving the boot target: %w", err)
 	}
+	if err := m.committing(intent.OperationID); err != nil {
+		return bootMoveResult{}, err
+	}
 	if err := m.recordDefaultOwner(*intent.DesiredDefault.GenerationID); err != nil {
 		return bootMoveResult{}, err
 	}
@@ -900,6 +903,11 @@ func (m *BootMover) complete(intent *bootMoveIntent, resolvingTrial bool, mode r
 	if err != nil {
 		return bootMoveResult{}, nil, err
 	}
+	// Reconciliation completes intents that an earlier attempt or process
+	// left, so every completion stamps the boot before its effects.
+	if err := m.committing(intent.OperationID); err != nil {
+		return bootMoveResult{}, nil, err
+	}
 	// The revision is checked before any step, so a conflicting writer
 	// leaves status, EFI and reboot eligibility untouched.
 	current, err := ReadBootSelection(m.root)
@@ -1371,7 +1379,12 @@ func (m *BootMover) Activate(id string) (ActivationPlan, ActivationOutcome, erro
 		if plan, err = ApplyActivation(m.root, record); err != nil {
 			return err
 		}
-		// A repeat activation keeps the failure this boot already decided.
+		// Reconciliation may have stamped a transition on this boot.
+		if boot, _, err = readCurrentBoot(m.root); err != nil {
+			return err
+		}
+		// A repeat activation keeps the failure and the transition this boot
+		// already recorded.
 		if boot.BootID != m.bootID || boot.GenerationID != running {
 			boot = currentBoot{GenerationID: running}
 		}
@@ -1407,6 +1420,13 @@ func (m *BootMover) observe(running string, firstActivation bool) (Record, error
 	}
 	observed.Revision = selection.Revision + 1
 	observed.UpdatedAt = m.timestamp()
+	// The first activation publishes what this boot booted, before any
+	// health result; a repeat publishes a change on a running boot.
+	if !firstActivation {
+		if err := m.committing("activate-" + m.bootID); err != nil {
+			return Record{}, err
+		}
+	}
 	if err := publishSelection(m.root, running, observed); err != nil {
 		return Record{}, fmt.Errorf("record booted generation: %w", err)
 	}
@@ -1508,30 +1528,72 @@ func (m *BootMover) ConfirmBoot(reason string) (BootHealthResult, error) {
 			health.ReportOnly = true
 			return err
 		}
+		// A wait is decided from the state before reconciliation, which could
+		// otherwise complete a competing move and hide it.
+		wait, waited, err := m.linkWaitOf(running)
+		if err != nil {
+			return err
+		}
+		decision := linkWaitConfirm
+		if waited {
+			if decision, err = m.decideLinkWaitConfirm(&wait, running); err != nil {
+				return err
+			}
+		}
 		reconciled, authority, err := m.reconcileLocked(reconcileFull)
 		if err != nil {
+			return err
+		}
+		if waited && decision == linkWaitConfirm && authority != nil {
+			// Only an imported legacy trial reaches here; it was never this
+			// wait's selection.
+			wait.State, wait.WithdrawnBy, wait.Problem = LinkWaitWithdrawn, *authority.Reboot.TrialID, ""
+			if err := writeLinkWait(m.root, wait); err != nil {
+				return err
+			}
+			decision = linkWaitSuperseded
+		}
+		if decision == linkWaitSuperseded {
+			health, err = m.healthResult(running, BootHealthSuccess)
+			health.Superseded = true
 			return err
 		}
 		selection, err := readOwnerSelection(m.root, running)
 		if err != nil {
 			return moveSelectionReadError(running, err)
 		}
-		promoted := false
-		if authority == nil || m.boundTrial(authority, running) {
+		// A published confirm promoted the running generation unless a later
+		// move replaced the default.
+		promoted := decision == linkWaitPublished && selection.DefaultGenerationID == running
+		if decision == linkWaitConfirm && (authority == nil || m.boundTrial(authority, running)) {
 			request, err := confirmedBoot(m.root, selection, running, m.commandLine, reason, m.timestamp())
 			if err != nil {
 				return err
 			}
 			if request != nil {
-				request.OperationID, request.Trial = "health-"+m.bootID, trialNone
+				request.OperationID, request.Trial = m.confirmOperationID(), trialNone
 				if authority != nil {
 					request.OperationID, request.Trial = "promote-"+*authority.Reboot.TrialID, trialPromote
 				}
 				request.OneShot = armedOneShot(request.Selection)
+				if waited && wait.State == LinkWaitWaiting {
+					// A crash from here on leaves the confirm to recover, never
+					// to start again over a move that superseded it.
+					wait.State = LinkWaitConfirming
+					if err := writeLinkWait(m.root, wait); err != nil {
+						return err
+					}
+				}
 				if _, err := m.moveLocked(*request, selection, authority, reconciled); err != nil {
 					return err
 				}
 				promoted = request.Selection.DefaultGenerationID == running
+			}
+		}
+		if waited {
+			wait.State = LinkWaitConfirmed
+			if err := writeLinkWait(m.root, wait); err != nil {
+				return err
 			}
 		}
 		if health, err = m.healthResult(running, BootHealthSuccess); err != nil {
@@ -1541,6 +1603,266 @@ func (m *BootMover) ConfirmBoot(reason string) (BootHealthResult, error) {
 		return nil
 	})
 	return health, err
+}
+
+// confirmOperationID is the operation that confirms this boot without a
+// trial, which is also the confirm a management-link wait makes.
+func (m *BootMover) confirmOperationID() string {
+	return "health-" + m.bootID
+}
+
+// committing records, before the first durable effect of an operation on this
+// boot, that the boot no longer runs the selection it booted with. It ends a
+// waiting management-link wait, whose confirm would publish over the commit.
+// The wait's own confirm is the one commit that leaves the wait alone. Stamping
+// first means a crash before the commit ends the wait with nothing committed.
+func (m *BootMover) committing(operationID string) error {
+	if operationID == m.confirmOperationID() {
+		return nil
+	}
+	running, err := m.runningGenerationID()
+	if err != nil {
+		return err
+	}
+	boot, _, err := readCurrentBoot(m.root)
+	if err != nil {
+		return err
+	}
+	if boot.BootID != m.bootID || boot.GenerationID != running {
+		boot = currentBoot{GenerationID: running, BootID: m.bootID}
+	}
+	boot.Transition = operationID
+	if err := writeCurrentBoot(m.root, boot); err != nil {
+		return err
+	}
+	return m.withdrawLinkWait(running, operationID, "")
+}
+
+// linkWaitOf returns this boot's wait for the running generation. A record
+// for another boot or generation is not this boot's wait.
+func (m *BootMover) linkWaitOf(running string) (LinkWait, bool, error) {
+	wait, present, err := readLinkWait(m.root)
+	if err != nil || !present || wait.BootID != m.bootID || wait.GenerationID != running {
+		return LinkWait{}, false, err
+	}
+	return wait, true, nil
+}
+
+// withdrawLinkWait ends a waiting wait, naming the operation or problem that
+// ended it. Any other state is left alone.
+func (m *BootMover) withdrawLinkWait(running, operationID, problem string) error {
+	wait, waited, err := m.linkWaitOf(running)
+	if err != nil || !waited || wait.State != LinkWaitWaiting {
+		return err
+	}
+	wait.State, wait.WithdrawnBy, wait.Problem = LinkWaitWithdrawn, operationID, problem
+	return writeLinkWait(m.root, wait)
+}
+
+// linkWaitInvalidation reports what ended a wait's claim on the selection it
+// observed: an outstanding move other than its own confirm, an operation
+// committed on this boot, or a changed revision. The revision is a second
+// check only, because a commit can leave it or the v1 content unchanged.
+func (m *BootMover) linkWaitInvalidation(wait LinkWait, running string, intent *bootMoveIntent) (operationID, problem string, err error) {
+	if intent != nil && intent.OperationID != wait.ConfirmOperationID {
+		return intent.OperationID, "", nil
+	}
+	boot, _, err := readCurrentBoot(m.root)
+	if err != nil {
+		return "", "", err
+	}
+	if boot.BootID == m.bootID && boot.Transition != "" {
+		return boot.Transition, "", nil
+	}
+	selection, err := readOwnerSelection(m.root, running)
+	if err != nil {
+		return "", "", moveSelectionReadError(running, err)
+	}
+	if selection.Revision != wait.Revision {
+		return "", fmt.Sprintf("the boot selection changed from revision %d to %d", wait.Revision, selection.Revision), nil
+	}
+	return "", "", nil
+}
+
+// linkWaitDecision is what a health success may do on a boot with a wait.
+type linkWaitDecision uint8
+
+const (
+	linkWaitConfirm    linkWaitDecision = iota // confirm the boot
+	linkWaitPublished                          // an earlier attempt of the wait's confirm published
+	linkWaitSuperseded                         // the wait ended without confirming
+)
+
+// decideLinkWaitConfirm checks the wait under the lock before reconciliation.
+// It withdraws a wait that a competing move or commit invalidated, and
+// recognises a confirm that an interrupted attempt already started or
+// published, which reconciliation then finishes without a new confirm.
+func (m *BootMover) decideLinkWaitConfirm(wait *LinkWait, running string) (linkWaitDecision, error) {
+	if wait.Final() {
+		return linkWaitSuperseded, nil
+	}
+	intent, err := readBootMoveIntent(m.root)
+	if err != nil {
+		return 0, err
+	}
+	if wait.State == LinkWaitConfirming {
+		if intent != nil && intent.OperationID == wait.ConfirmOperationID {
+			return linkWaitPublished, nil
+		}
+		if intent == nil {
+			_, status, err := m.readMoveGeneration(running)
+			if err != nil {
+				return 0, err
+			}
+			if carriesOperation(status, wait.ConfirmOperationID) {
+				return linkWaitPublished, nil
+			}
+		}
+	}
+	operationID, problem, err := m.linkWaitInvalidation(*wait, running, intent)
+	if err != nil || operationID == "" && problem == "" {
+		return linkWaitConfirm, err
+	}
+	wait.State, wait.WithdrawnBy, wait.Problem = LinkWaitWithdrawn, operationID, problem
+	return linkWaitSuperseded, writeLinkWait(m.root, *wait)
+}
+
+// BeginLinkWait records that this boot waits for its management link instead
+// of failing boot health. Only a boot that a late confirm cannot harm waits:
+// no move outstanding or committed on this boot, no trial, a generation that
+// has not passed boot health, and a selection whose confirm would make the
+// running generation the default. It reports false for any other boot, which
+// takes the failure path.
+func (m *BootMover) BeginLinkWait(reason string, links []string) (LinkWait, bool, error) {
+	var wait LinkWait
+	began := false
+	err := withBootStateLock(m.root, func() error {
+		running, err := m.runningGenerationID()
+		if err != nil {
+			return err
+		}
+		if _, waited, err := m.linkWaitOf(running); err != nil {
+			return err
+		} else if waited {
+			return fmt.Errorf("boot %s already recorded a management-link wait for generation %s", m.bootID, running)
+		}
+		onEntry, err := readBootMoveIntent(m.root)
+		if err != nil {
+			return err
+		}
+		_, authority, err := m.reconcileLocked(reconcileFull)
+		if err != nil {
+			return err
+		}
+		if onEntry != nil || authority != nil {
+			return nil
+		}
+		boot, _, err := readCurrentBoot(m.root)
+		if err != nil {
+			return err
+		}
+		if boot.BootID == m.bootID && (boot.Transition != "" || boot.FailedTrial != "") {
+			return nil
+		}
+		_, status, err := m.readMoveGeneration(running)
+		if err != nil {
+			return err
+		}
+		if IsKnownGood(status) || status.UnavailableReason != "" {
+			return nil
+		}
+		selection, err := readOwnerSelection(m.root, running)
+		if err != nil {
+			return moveSelectionReadError(running, err)
+		}
+		if selection.BootedGenerationID != running ||
+			(selection.DefaultGenerationID != running && !selection.IsPendingBootTarget(running)) ||
+			// A consumed manual selection: the late confirm would make an
+			// older menu-booted generation the default.
+			(selection.TargetBootGenerationID == running && !selection.PendingHealthValidation) {
+			return nil
+		}
+		request, err := confirmedBoot(m.root, selection, running, m.commandLine, "", m.timestamp())
+		if err != nil || request == nil || request.Selection.DefaultGenerationID != running {
+			return nil
+		}
+		wait = LinkWait{
+			BootID: m.bootID, GenerationID: running, Revision: selection.Revision,
+			ConfirmOperationID: m.confirmOperationID(), State: LinkWaitWaiting,
+			Reason: reason, Links: slices.Clone(links),
+		}
+		if err := writeLinkWait(m.root, wait); err != nil {
+			return err
+		}
+		began = true
+		return nil
+	})
+	return wait, began, err
+}
+
+// UpdateLinkWait validates this boot's wait on each retry and withdraws it
+// when a move or commit invalidated it, completing any outstanding move. A
+// waiting wait takes a non-empty reason and its links; empty arguments only
+// validate. The token never changes.
+func (m *BootMover) UpdateLinkWait(reason string, links []string) (LinkWait, error) {
+	var wait LinkWait
+	err := withBootStateLock(m.root, func() error {
+		running, err := m.runningGenerationID()
+		if err != nil {
+			return err
+		}
+		waited := false
+		if wait, waited, err = m.linkWaitOf(running); err != nil {
+			return err
+		} else if !waited {
+			return fmt.Errorf("boot %s recorded no management-link wait for generation %s", m.bootID, running)
+		}
+		if wait.State != LinkWaitWaiting {
+			return nil
+		}
+		intent, err := readBootMoveIntent(m.root)
+		if err != nil {
+			return err
+		}
+		operationID, problem, err := m.linkWaitInvalidation(wait, running, intent)
+		if err != nil {
+			return err
+		}
+		if operationID != "" || problem != "" {
+			wait.State, wait.WithdrawnBy, wait.Problem = LinkWaitWithdrawn, operationID, problem
+			if err := writeLinkWait(m.root, wait); err != nil {
+				return err
+			}
+			if intent != nil {
+				_, _, err = m.reconcileLocked(reconcileFull)
+			}
+			return err
+		}
+		if reason == "" || reason == wait.Reason && slices.Equal(links, wait.Links) {
+			return nil
+		}
+		wait.Reason, wait.Links = reason, slices.Clone(links)
+		return writeLinkWait(m.root, wait)
+	})
+	return wait, err
+}
+
+// EndLinkWait withdraws this boot's waiting wait for a problem that stops it,
+// such as a retry deadline that cannot be armed.
+func (m *BootMover) EndLinkWait(problem string) (LinkWait, error) {
+	var wait LinkWait
+	err := withBootStateLock(m.root, func() error {
+		running, err := m.runningGenerationID()
+		if err != nil {
+			return err
+		}
+		if err := m.withdrawLinkWait(running, "", problem); err != nil {
+			return err
+		}
+		wait, _, err = m.linkWaitOf(running)
+		return err
+	})
+	return wait, err
 }
 
 // TrialRequest arms a boot trial of a committed candidate. The caller has
@@ -1656,6 +1978,9 @@ func (m *BootMover) Select(ctx context.Context, request SelectRequest) error {
 		if authority != nil {
 			return nil, m.pendingTrialError(authority, "the generation selection")
 		}
+		if err := m.unsettledBoot(selection, "selecting a generation"); err != nil {
+			return nil, err
+		}
 		next, err := selectedBoot(m.root, selection, request)
 		if err != nil {
 			return nil, err
@@ -1688,6 +2013,12 @@ func (m *BootMover) InvalidateSlot(operationID, partitionUUID string) error {
 		request.OperationID = "invalidate-" + operationID
 		return request, nil
 	}, func(bootMoveResult) error {
+		if len(replaced) == 0 {
+			return nil
+		}
+		if err := m.committing("invalidate-" + operationID); err != nil {
+			return err
+		}
 		for _, spec := range replaced {
 			if err := removeEntries(m.root, spec); err != nil {
 				return err
@@ -1708,7 +2039,7 @@ func (m *BootMover) Remove(id string) error {
 		if authority != nil {
 			return nil, m.pendingTrialError(authority, "removing generations")
 		}
-		if err := unsettledBoot(selection, "removing generations"); err != nil {
+		if err := m.unsettledBoot(selection, "removing generations"); err != nil {
 			return nil, err
 		}
 		items, err := inspect(m.root, selection, true)
@@ -1729,6 +2060,10 @@ func (m *BootMover) Remove(id string) error {
 	}, func(bootMoveResult) error {
 		if target == nil {
 			return nil
+		}
+		// A generation that no pointer names is removed without a move.
+		if err := m.committing("remove-" + id); err != nil {
+			return err
 		}
 		return remove(m.root, *target)
 	})
@@ -1775,6 +2110,9 @@ func (m *BootMover) Prune(policy Retention, now time.Time) ([]string, error) {
 				continue
 			}
 			if _, err := m.moveLocked(*removedPointers(selection, item.Spec.GenerationID), selection, nil, reconciled); err != nil {
+				return err
+			}
+			if err := m.committing("remove-" + item.Spec.GenerationID); err != nil {
 				return err
 			}
 			if err := remove(m.root, item.Spec); err != nil {

@@ -88,6 +88,20 @@ link, `katl-boot-deadman.timer` is inactive, and `katl-boot-recovery.service`
 is failed with a journal line naming the running generation, the default, the
 next boot, and what to do next. Fix the cause, then run `katlctl node reboot`.
 
+A boot outside a trial whose only problem is a required management link that
+is not online waits for the link instead of failing. The console and journal
+show `katl-boot-health ... result=waiting` with the link and the action, and
+`katlctl node status` reports health `pending` with the same text. Connect the
+link or fix the switch port; at the next retry after systemd-networkd reports
+the link online, boot health passes on the same boot, without a reboot.
+`katlctl cluster apply` is refused with the same text until then. If an
+operation such as `katlctl cluster bootstrap` changes the boot selection
+during the wait, status reports `unhealthy` at once, names the operation and
+the generation that boots next, and a late link changes nothing. The
+`result=superseded` journal line appears at the next retry, up to 30 seconds
+later. Run `katlctl node reboot <node>`. If status reports that the wait stopped, inspect
+`journalctl -b -u katl-boot-link-wait` on the node, then reboot.
+
 If a failed trial has no usable fallback, Katl does not reboot and reports that
 recovery is required. Repair the cause and run `katlctl node reboot`; a healthy
 boot of the generation clears the state. Otherwise preserve the journal and use

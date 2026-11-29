@@ -2,6 +2,7 @@ package generation
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 )
 
@@ -17,7 +18,7 @@ func (m *BootMover) ValidateMutationBase(expected string) error {
 		if authority != nil {
 			return m.pendingTrialError(authority, "the configuration apply or upgrade")
 		}
-		if err := unsettledBoot(selection, "applying configuration or upgrading"); err != nil {
+		if err := m.unsettledBoot(selection, "applying configuration or upgrading"); err != nil {
 			return err
 		}
 		active := cmp.Or(selection.ActiveGenerationID, selection.BootedGenerationID, selection.DefaultGenerationID)
@@ -41,14 +42,24 @@ func (m *BootMover) ValidateMutationBase(expected string) error {
 }
 
 // unsettledBoot refuses action while boot health has not settled outside a
-// trial: required recovery, or a first boot not yet healthy. A pending trial
-// is the trial authority's to report, so callers check it first. Each refusal
-// names the command that settles it.
-func unsettledBoot(selection BootSelectionRecord, action string) error {
+// trial: required recovery, or a first boot not yet healthy, which a boot
+// waiting for its management link reports with the wait's own text. A pending
+// trial is the trial authority's to report, so callers check it first. Each
+// refusal names the command that settles it.
+func (m *BootMover) unsettledBoot(selection BootSelectionRecord, action string) error {
 	switch {
 	case selection.RecoveryRequired:
 		return fmt.Errorf("recovery is required: generation %s failed boot health and no fallback could be used. %s", selection.DefaultGenerationID, RecoveryGuidance)
 	case selection.PendingHealthValidation:
+		running, err := m.runningGenerationID()
+		if err != nil {
+			return err
+		}
+		if wait, waited, err := m.linkWaitOf(running); err != nil {
+			return err
+		} else if waited && wait.State != LinkWaitConfirmed {
+			return errors.New(wait.Describe(selection))
+		}
 		return fmt.Errorf("the first boot of generation %s is not yet healthy; see 'katlctl node status <node>', fix the cause, then run 'katlctl node reboot <node>' before %s", cmp.Or(selection.TargetBootGenerationID, selection.DefaultGenerationID), action)
 	}
 	return nil

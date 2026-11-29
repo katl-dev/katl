@@ -447,6 +447,15 @@ type fixedOwner struct{ result generation.BootHealthResult }
 
 func (o fixedOwner) ConfirmBoot(string) (generation.BootHealthResult, error) { return o.result, nil }
 func (o fixedOwner) FailTrial(string) (generation.BootHealthResult, error)   { return o.result, nil }
+func (o fixedOwner) BeginLinkWait(string, []string) (generation.LinkWait, bool, error) {
+	return generation.LinkWait{}, false, nil
+}
+func (o fixedOwner) UpdateLinkWait(string, []string) (generation.LinkWait, error) {
+	return generation.LinkWait{}, errors.New("fixed owner records no wait")
+}
+func (o fixedOwner) EndLinkWait(string) (generation.LinkWait, error) {
+	return generation.LinkWait{}, errors.New("fixed owner records no wait")
+}
 
 type testEFI struct{ entries efiboot.Entries }
 

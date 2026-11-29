@@ -24,7 +24,8 @@ type Kind string
 
 const (
 	ManagementLink      Kind = "management-link"
-	ManagementCarrier   Kind = "management-carrier" // grace before reconfiguring a link without carrier in networkd
+	ManagementLinkRetry Kind = "management-link-retry" // pace of retries while a boot waits for its management link
+	ManagementCarrier   Kind = "management-carrier"    // grace before reconfiguring a link without carrier in networkd
 	KubeletConfigHealth Kind = "kubelet-config-health"
 	ExtensionActivation Kind = "extension-activation"
 )

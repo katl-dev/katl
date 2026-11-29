@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/bootid"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
@@ -36,6 +37,9 @@ type BootHealthResult struct {
 	NextBootGeneration string
 	BootDefaultEntry   string
 	FallbackProblem    string
+	// Superseded reports that this boot's management-link wait ended before
+	// it could confirm, so the health success changed nothing.
+	Superseded bool
 }
 
 // currentBootPath records that activation has run since the kernel started.
@@ -50,6 +54,9 @@ type currentBoot struct {
 	// FailedTrial names the trial this boot failed, which no later health
 	// result of the same boot may promote.
 	FailedTrial string `json:"failedTrial,omitempty"`
+	// Transition names the last operation committed on this boot, which then
+	// no longer runs the selection it booted with.
+	Transition string `json:"transition,omitempty"`
 }
 
 // CurrentBootGeneration returns the generation that activation recorded for
@@ -81,6 +88,121 @@ func writeCurrentBoot(root string, boot currentBoot) error {
 	}
 	if err := persistedrecord.WriteFileAtomic(rootedPathUnchecked(root, currentBootPath), append(data, '\n'), 0o644); err != nil {
 		return fmt.Errorf("write current boot record: %w", err)
+	}
+	return nil
+}
+
+// linkWaitPath records this boot's wait for a missing management link. It
+// lives on /run, so it describes only the running boot.
+const linkWaitPath = "/run/katl/boot-health/link-wait"
+
+// LinkWaitState is the progress of a management-link wait. Confirmed and
+// withdrawn are final for the boot.
+type LinkWaitState string
+
+const (
+	LinkWaitWaiting    LinkWaitState = "waiting"
+	LinkWaitConfirming LinkWaitState = "confirming"
+	LinkWaitConfirmed  LinkWaitState = "confirmed"
+	LinkWaitWithdrawn  LinkWaitState = "withdrawn"
+)
+
+// LinkWait records a boot without a trial whose management link was missing
+// when boot health expired, so the boot waits for the link instead of
+// failing. BootMover writes it. The bootID, generationID, revision and
+// confirmOperationID fields are the wait's token and never change.
+type LinkWait struct {
+	BootID             string        `json:"bootID"`
+	GenerationID       string        `json:"generationID"`
+	Revision           uint64        `json:"revision"`
+	ConfirmOperationID string        `json:"confirmOperationID"`
+	State              LinkWaitState `json:"state"`
+	Reason             string        `json:"reason"`
+	Links              []string      `json:"links"`
+	// WithdrawnBy names the operation whose commit ended the wait.
+	WithdrawnBy string `json:"withdrawnBy,omitempty"`
+	// Problem says why the wait ended when no operation ended it.
+	Problem string `json:"problem,omitempty"`
+}
+
+// Final reports whether the wait has ended for this boot.
+func (w LinkWait) Final() bool {
+	return w.State == LinkWaitConfirmed || w.State == LinkWaitWithdrawn
+}
+
+// Describe is the only author of the wait's operator text. A withdrawn wait
+// names what ended it and the generation that selection boots next.
+func (w LinkWait) Describe(selection BootSelectionRecord) string {
+	link := "the management link"
+	if len(w.Links) > 0 {
+		link = "management link " + strings.Join(w.Links, ", ")
+	}
+	switch w.State {
+	case LinkWaitConfirmed:
+		return fmt.Sprintf("generation %s passed boot health on this boot once %s came online", w.GenerationID, link)
+	case LinkWaitWithdrawn:
+		cause := fmt.Sprintf("operation %s changed the boot selection while it waited for %s", w.WithdrawnBy, link)
+		if w.WithdrawnBy == "" {
+			cause = fmt.Sprintf("the wait for %s ended: %s", link, w.Problem)
+		}
+		text := fmt.Sprintf("generation %s was not confirmed on this boot: %s.", w.GenerationID, cause)
+		switch next := selection.NextBootGenerationID(); {
+		case next == "":
+		case next != w.GenerationID:
+			text += fmt.Sprintf(" Generation %s boots next.", next)
+		default:
+			text += fmt.Sprintf(" Generation %s boots next and checks the link again.", next)
+		}
+		return text + " Run 'katlctl node reboot <node>'"
+	default:
+		return "waiting for management link: " + w.Reason +
+			". Connect the link or check the switch port; boot health completes on this boot without a reboot"
+	}
+}
+
+// ReadLinkWait returns the running boot's management-link wait, reporting
+// false when this boot has none.
+func ReadLinkWait(root string) (LinkWait, bool, error) {
+	root = cleanRoot(root)
+	wait, present, err := readLinkWait(root)
+	if err != nil || !present {
+		return LinkWait{}, false, err
+	}
+	id, err := bootid.Read(root)
+	if err != nil {
+		return LinkWait{}, false, err
+	}
+	if wait.BootID != id {
+		return LinkWait{}, false, nil
+	}
+	return wait, true, nil
+}
+
+func readLinkWait(root string) (LinkWait, bool, error) {
+	data, err := os.ReadFile(rootedPathUnchecked(root, linkWaitPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return LinkWait{}, false, nil
+	}
+	if err != nil {
+		return LinkWait{}, false, fmt.Errorf("read management-link wait record: %w", err)
+	}
+	var wait LinkWait
+	if err := json.Unmarshal(data, &wait); err != nil {
+		return LinkWait{}, false, fmt.Errorf("decode management-link wait record: %w", err)
+	}
+	return wait, true, nil
+}
+
+func writeLinkWait(root string, wait LinkWait) error {
+	if wait.Links == nil {
+		wait.Links = []string{}
+	}
+	data, err := json.Marshal(wait)
+	if err != nil {
+		return fmt.Errorf("marshal management-link wait record: %w", err)
+	}
+	if err := persistedrecord.WriteFileAtomic(rootedPathUnchecked(root, linkWaitPath), append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write management-link wait record: %w", err)
 	}
 	return nil
 }

@@ -1190,12 +1190,14 @@ system-unit katl-boot-deadman.service
 system-unit katl-boot-deadman.timer
 system-unit katl-boot-health-settled.target
 system-unit katl-boot-health.service
+system-unit katl-boot-link-wait.service
 system-unit katl-boot-recovery.service
 system-unit katl-configured-units-check.service
 system-unit katl-deadline-expire@.service
 system-unit katl-deadline-extension-activation@.timer
 system-unit katl-deadline-kubelet-config-health@.timer
 system-unit katl-deadline-management-carrier@.timer
+system-unit katl-deadline-management-link-retry@.timer
 system-unit katl-deadline-management-link@.timer
 system-unit katl-console.service
 system-unit katl-endpoint-activate.service

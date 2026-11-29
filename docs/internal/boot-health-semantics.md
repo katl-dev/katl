@@ -436,6 +436,67 @@ then run `katlctl node reboot <node>`. Use `systemctl reboot`
 from the console if management is still unreachable. A repair that stages a
 new generation selects it for the next boot.
 
+## Waiting for a missing management link
+
+A boot without a bound trial has no fallback to move to, so failing it for a
+missing management link only leaves the node failed until someone reboots it.
+Such a boot waits for the link instead, on the same boot, when the 90-second
+management-link deadline expires and the last completed networkd observation
+names offline required links, including the case where none is routable. A
+read error at expiry, a snapshot with no link required for online, and a
+deadline that could not be armed still fail as before.
+
+The boot-state owner decides whether the boot may wait, under the boot-state
+lock and before reconciliation. The running generation must not be known-good
+or unavailable, no move intent may exist on entry, no operation may have
+committed on this boot, no trial may be bound or failed, and the selection must
+be one whose confirm makes the running generation the default; a consumed
+manual selection never waits. Any other boot takes the existing path: a bound
+trial fails through the trial authority and spends its one reboot, and a
+known-good generation stays report-only.
+
+The wait is a record on `/run/katl/boot-health/link-wait` with the boot ID,
+generation, selection revision and confirm operation ID, written once, and the
+states `waiting`, `confirming`, `confirmed` and `withdrawn`. Beginning,
+updating and withdrawing it write nothing durable; the single durable write on
+the waiting path is the confirm. Every commit on the boot calls the owner's
+commit hook under the lock before its first durable effect: it stamps the
+operation on the current-boot record and withdraws a waiting record. That
+covers every move, a completed intent, removal of an unreferenced generation,
+slot invalidation, and a repeat activation that publishes. The revision is a
+second check only, because a commit can leave the revision, or the v1
+content token, unchanged. A confirm interrupted after it started is recovered
+from its own intent or the status transition carrying its operation ID, and is
+never started again over a move that superseded it. A `confirmed` or
+`withdrawn` record ends every confirm for the rest of the boot.
+
+`katl-boot-health.service` runs once and exits successfully when it begins the
+wait, so `katl-boot-health-settled.target` settles and the agent admits
+mutations. `katl-boot-link-wait.service` then holds the
+`katl-boot-complete.target` start job: it makes one networkd observation per
+attempt and waits for one `katl-deadline-management-link-retry@.timer`
+instance, 30 seconds, between attempts. Once the link is online it confirms the
+boot through the owner and the target is reached on the same boot ID. When the
+wait is withdrawn the service fails, which fails the target's job and releases
+the units ordered after it, as a failed boot health does. The service has no
+`Restart=`; a killed wait is reported in node status with a reboot as the next
+step. `katl-boot-health.service` pulls the target with `Wants=`, which adds no
+ordering, so `multi-user.target` no longer waits for boot health to pass.
+`systemctl is-system-running` reports `starting` while the link wait holds
+the barrier and `multi-user.target` is active.
+`katl-boot-deadman.timer` is never armed on such a boot, and starting
+`katl-boot-recovery.service` or `katl-boot-deadman.service` by hand changes
+nothing.
+
+Node status reports `pending` with the offline link and the connect action
+while the wait holds the target, `unhealthy` with the operation that withdrew
+the wait and the generation that boots next, and `failed` when the wait
+stopped. Status reports a withdrawal as soon as the commit makes it; the
+wait unit logs `result=superseded` and fails at its next attempt, up to one
+retry period later. A failed boot-health run, a failed required unit and failed volumes
+report as before, whatever the record says. A configuration apply or host
+upgrade on a waiting boot is refused with the same text.
+
 ## Failed-trial recovery
 
 Katl automatically reboots once after a supported trial fails. A next-boot

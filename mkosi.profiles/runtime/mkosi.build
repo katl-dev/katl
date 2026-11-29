@@ -153,6 +153,8 @@ if [[ "$vmtest_image_support" == 1 ]]; then
         ./cmd/katl-vmtest-agent
     install -Dm0644 "$repo/internal/vmtest/image/90-vmtest-management-link.conf" \
         "$DESTDIR/usr/lib/systemd/system/katl-deadline-management-link@.timer.d/90-vmtest-management-link.conf"
+    install -Dm0644 "$repo/internal/vmtest/image/90-vmtest-management-link-retry.conf" \
+        "$DESTDIR/usr/lib/systemd/system/katl-deadline-management-link-retry@.timer.d/90-vmtest-disable.conf"
 fi
 
 CGO_ENABLED=0 \

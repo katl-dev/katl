@@ -42,6 +42,9 @@ type Observation struct {
 	// LinksWithCarrier lists required links that systemd-networkd reports
 	// with carrier, including links still waiting for an address.
 	LinksWithCarrier []string
+	// OfflineLinks lists the required links that keep the snapshot unready:
+	// each unready link, or every required link when none is routable.
+	OfflineLinks []string
 }
 
 // PollBackoff paces repeated reads of networkd state by every watcher of the
@@ -90,6 +93,7 @@ func observe(ctx context.Context, read func(context.Context) ([]byte, error), sy
 			observation.LinksWithCarrier = append(observation.LinksWithCarrier, link.Name)
 		}
 		if reason := link.unready(); reason != "" {
+			observation.OfflineLinks = append(observation.OfflineLinks, link.Name)
 			carrier := kernelCarrier(sysfs, link.Name)
 			reasons = append(reasons, fmt.Sprintf("%s (carrier: %s, address: %s) (kernel carrier: %s)",
 				reason, cmp.Or(link.CarrierState, "unknown"), cmp.Or(link.AddressState, "unknown"), carrier))
@@ -107,6 +111,7 @@ func observe(ctx context.Context, read func(context.Context) ([]byte, error), sy
 	case len(reasons) > 0:
 		observation.Reason = strings.Join(reasons, ". ")
 	case !routable:
+		observation.OfflineLinks = required
 		observation.Reason = "systemd-networkd reports no routable required link among " + strings.Join(required, ", ")
 	default:
 		observation.Ready = true

@@ -534,7 +534,8 @@ a unit finishes, the node has no SSH or management API, and Katl's
 To start an enabled unit later in boot, add native ordering in a drop-in. For
 example, `After=network-online.target` with `Wants=network-online.target`
 waits until networkd reports the network online, and
-`After=katl-boot-complete.target` waits until boot health has passed. Omit a
+`After=katl-boot-complete.target` waits until boot health has passed, which on
+a first boot can include waiting for a missing management link. Omit a
 unit from the list when it should not start at boot at all.
 
 A node's list replaces the defaults; `enabledUnits: []` clears inherited
