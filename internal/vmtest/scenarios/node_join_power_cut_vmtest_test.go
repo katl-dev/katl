@@ -19,9 +19,10 @@ import (
 )
 
 // TestInstalledRuntimeNodeJoinPowerCut cuts power to a node as soon as the
-// katlctl command that bootstrapped or joined it returns. The Kubernetes
-// state kubeadm and kubelet wrote must survive, because Katl flushes the
-// state partition before it reports the operation as complete.
+// katlctl command that bootstrapped it, joined it or applied a kubelet
+// configuration to it returns. The Kubernetes state kubeadm and kubelet wrote
+// must survive, because Katl flushes the state partition before it reports the
+// operation as complete.
 //
 // The worker join is the discriminating case: nothing runs on the node after
 // kubeadm join except Katl's own bookkeeping. The control-plane bootstrap is
@@ -155,11 +156,11 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 	if err != nil {
 		fatalf("read installed cluster source: %v", err)
 	}
-	cpConfig, err := writeNodeJoinPowerCutConfig(dir, "cp-only", source, bundle.Ref, "cp-1")
+	cpConfig, err := writeNodeJoinPowerCutConfig(dir, "cp-only", source, bundle.Ref, "", "", "cp-1")
 	if err != nil {
 		fatalf("write cp-only config: %v", err)
 	}
-	clusterConfig, err := writeNodeJoinPowerCutConfig(dir, "cp-and-worker", source, bundle.Ref, "cp-1", "worker-1")
+	clusterConfig, err := writeNodeJoinPowerCutConfig(dir, "cp-and-worker", source, bundle.Ref, "", "", "cp-1", "worker-1")
 	if err != nil {
 		fatalf("write two-node config: %v", err)
 	}
@@ -271,11 +272,8 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 	}); err != nil {
 		fatalf("katlctl node status worker-1 after join power cut: %v", err)
 	}
-	for _, path := range []string{"/var/lib/kubelet/config.yaml", "/etc/kubernetes/kubelet.conf", "/etc/kubernetes/pki/ca.crt"} {
-		out, err := guestOutput(ctx, workerNode, "stat", "-c", "%s", path)
-		if size, parseErr := strconv.Atoi(out); err != nil || parseErr != nil || size == 0 {
-			fatalf("worker-1 %s survived the power cut with size %q (error %v), want a non-empty file", path, out, err)
-		}
+	if err := assertKubernetesFilesPersisted(ctx, workerNode); err != nil {
+		fatalf("worker-1 after join power cut: %v", err)
 	}
 
 	stdout, stderr, err = runProofKatlctl(ctx, katlctl, dir, "join-repeat", "node", "join", "worker-1", "--config", clusterConfig, "-o", "json")
@@ -284,6 +282,12 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 	}
 	if got := joinResult(stdout); got != "unchanged" {
 		fatalf("repeated node join worker-1 result = %q, want \"unchanged\" for an already joined node; stdout:\n%s", got, stdout)
+	}
+
+	// Kubelet apply: power is cut as soon as a live kubelet configuration
+	// apply returns.
+	if err := runKubeletApplyPowerCut(ctx, repo, dir, katlctl, kubeconfigPath, source, bundle.Ref, cpAddress, workerAddress, &workerNode); err != nil {
+		fatalf("worker-1 kubelet apply power cut: %v", err)
 	}
 
 	// Layout: Kubernetes state lives on the state partition, not the ESP.
@@ -298,8 +302,9 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 }
 
 // writeNodeJoinPowerCutConfig writes a config bundle that lists only the named
-// nodes. The kubeadm input is the one the bootstrap journey uses.
-func writeNodeJoinPowerCutConfig(dir, label string, source configbundle.SourceConfig, bundleRef string, names ...string) (string, error) {
+// nodes. An empty kubeadm is the input the bootstrap journey uses. A non-empty
+// kubelet becomes the shared kubelet input of every listed node.
+func writeNodeJoinPowerCutConfig(dir, label string, source configbundle.SourceConfig, bundleRef, kubeadm, kubelet string, names ...string) (string, error) {
 	listed := source
 	listed.Spec.Nodes = nil
 	for _, node := range source.Spec.Nodes {
@@ -313,20 +318,28 @@ func writeNodeJoinPowerCutConfig(dir, label string, source configbundle.SourceCo
 		return "", fmt.Errorf("installed source does not describe all of %v", names)
 	}
 	listed.Spec.Kubernetes.Kubeadm = &configbundle.SourceKubeadmInput{ConfigFile: "kubeadm.yaml"}
+	if kubeadm == "" {
+		kubeadm = "apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nnetworking:\n  podSubnet: 10.244.0.0/16\n  serviceSubnet: 10.96.0.0/12\n---\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 110\nhealthzPort: 10248\n"
+	}
+	inputs := map[string]string{"kubeadm.yaml": kubeadm}
+	if kubelet != "" {
+		listed.Spec.Defaults.Kubernetes.Kubelet = &configbundle.SourceKubeletConfig{ConfigFile: "kubelet.yaml"}
+		inputs["kubelet.yaml"] = kubelet
+	}
 
 	data, err := yaml.Marshal(listed)
 	if err != nil {
 		return "", err
 	}
-	kubeadm := "apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nnetworking:\n  podSubnet: 10.244.0.0/16\n  serviceSubnet: 10.96.0.0/12\n---\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 110\nhealthzPort: 10248\n"
-	// The source names its kubeadm input relative to itself, so each config gets its own directory.
+	inputs["cluster.yaml"] = string(data)
+	// The source names its inputs relative to itself, so each config gets its own directory.
 	sourceDir := filepath.Join(dir, label)
 	if err := os.MkdirAll(sourceDir, 0o700); err != nil {
 		return "", err
 	}
 	sourcePath := filepath.Join(sourceDir, "cluster.yaml")
-	for path, content := range map[string][]byte{sourcePath: data, filepath.Join(sourceDir, "kubeadm.yaml"): []byte(kubeadm)} {
-		if err := os.WriteFile(path, content, 0o600); err != nil {
+	for name, content := range inputs {
+		if err := os.WriteFile(filepath.Join(sourceDir, name), []byte(content), 0o600); err != nil {
 			return "", err
 		}
 	}
@@ -421,6 +434,105 @@ func assertOperationRecordBooted(record operation.OperationRecord, booted string
 	}
 	if record.CandidateGenerationID == "" || record.CandidateGenerationID != booted {
 		return fmt.Errorf("operation %s candidate generation = %q, want the booted generation %q", record.OperationID, record.CandidateGenerationID, booted)
+	}
+	return nil
+}
+
+// assertKubernetesFilesPersisted requires the files kubeadm and kubelet wrote
+// to the node's state volume to be non-empty, which a write lost to a power
+// cut leaves them not to be.
+func assertKubernetesFilesPersisted(ctx context.Context, node vmtest.RunningInstalledRuntimeNode) error {
+	for _, path := range []string{"/var/lib/kubelet/config.yaml", "/etc/kubernetes/kubelet.conf", "/etc/kubernetes/pki/ca.crt"} {
+		out, err := guestOutput(ctx, node, "stat", "-c", "%s", path)
+		if size, parseErr := strconv.Atoi(out); err != nil || parseErr != nil || size == 0 {
+			return fmt.Errorf("%s survived the power cut with size %q (error %v), want a non-empty file", path, out, err)
+		}
+	}
+	return nil
+}
+
+// runKubeletApplyPowerCut applies a kubelet setting to both nodes and cuts
+// power to the worker as soon as the apply returns. The worker must come back
+// with kubelet running the setting the apply reported, read from the file on
+// its state volume and from the kubelet's own configuration endpoint.
+func runKubeletApplyPowerCut(ctx context.Context, repo, dir string, katlctl katlctlRunner, kubeconfigPath string, source configbundle.SourceConfig, bundleRef, cpAddress, workerAddress string, worker *vmtest.RunningInstalledRuntimeNode) error {
+	const nodeMaxPods = 111
+
+	// The shared base differs from the node setting, so the persisted value
+	// distinguishes the node's configuration from the base and from the old one.
+	live, err := kubectlOutput(ctx, kubeconfigPath, "-n", "kube-system", "get", "configmap", "kubeadm-config", "-o", "jsonpath={.data.ClusterConfiguration}")
+	if err != nil {
+		return fmt.Errorf("read live ClusterConfiguration: %w", err)
+	}
+	if err := retainClusterEndpoint(&source, live); err != nil {
+		return err
+	}
+	kubeadm := string(live) + "\n---\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 120\n"
+	kubelet := fmt.Sprintf("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: %d\n", nodeMaxPods)
+	config, err := writeNodeJoinPowerCutConfig(dir, "kubelet-apply", source, bundleRef, kubeadm, kubelet, "cp-1", "worker-1")
+	if err != nil {
+		return fmt.Errorf("write kubelet apply config: %w", err)
+	}
+
+	before, err := nodeBootID(ctx, *worker)
+	if err != nil {
+		return fmt.Errorf("read boot ID before apply: %w", err)
+	}
+	stdout, stderr, err := runProofKatlctl(ctx, katlctl, dir, "kubelet-apply", "cluster", "apply", "--config", config, "-o", "json")
+	cycled, cycleErr := worker.PowerCycle(ctx)
+	if err != nil {
+		return fmt.Errorf("katlctl cluster apply: %w\nstderr:\n%s", err, stderr)
+	}
+	if cycleErr != nil {
+		return fmt.Errorf("power cycle after apply: %w", cycleErr)
+	}
+	*worker = cycled
+
+	var report struct {
+		Result         string `json:"result"`
+		RebootRequired bool   `json:"rebootRequired"`
+	}
+	if err := json.Unmarshal(stdout, &report); err != nil || report.Result != "succeeded" || report.RebootRequired {
+		return fmt.Errorf("apply result is not a live success: %s", stdout)
+	}
+
+	if _, err := waitPowerCutBoot(ctx, *worker, before); err != nil {
+		return err
+	}
+	if err := stageNodeJoinPowerCutCNI(ctx, repo, *worker, cpAddress, workerAddress); err != nil {
+		return fmt.Errorf("stage worker-1 CNI: %w", err)
+	}
+	if _, err := waitForKubectlNodes(ctx, kubeconfigPath, filepath.Join(dir, "kubectl-after-kubelet-apply.txt"), 5*time.Minute, "node/cp-1", "node/worker-1"); err != nil {
+		return fmt.Errorf("nodes are not Ready after the power cut: %w", err)
+	}
+	if err := assertKubernetesFilesPersisted(ctx, *worker); err != nil {
+		return err
+	}
+
+	persisted, err := readNodeFile(ctx, *worker, "/var/lib/kubelet/config.yaml", 1<<20)
+	if err != nil {
+		return err
+	}
+	var kubeletFile struct {
+		MaxPods int `yaml:"maxPods"`
+	}
+	if err := yaml.Unmarshal(persisted, &kubeletFile); err != nil || kubeletFile.MaxPods != nodeMaxPods {
+		return fmt.Errorf("/var/lib/kubelet/config.yaml maxPods = %d (error %v), want %d", kubeletFile.MaxPods, err, nodeMaxPods)
+	}
+	if state, err := guestOutput(ctx, *worker, "systemctl", "is-active", "kubelet.service"); err != nil || state != "active" {
+		return fmt.Errorf("kubelet.service is %q after the power cut (error %v), want active", state, err)
+	}
+	configz, err := kubectlOutput(ctx, kubeconfigPath, "get", "--raw", "/api/v1/nodes/worker-1/proxy/configz")
+	if err != nil {
+		return fmt.Errorf("read worker-1 kubelet configuration: %w", err)
+	}
+	var running struct {
+		Kubelet struct {
+			MaxPods int `json:"maxPods"`
+		} `json:"kubeletconfig"`
+	}
+	if err := json.Unmarshal(configz, &running); err != nil || running.Kubelet.MaxPods != nodeMaxPods {
+		return fmt.Errorf("running kubelet maxPods = %d (error %v), want %d", running.Kubelet.MaxPods, err, nodeMaxPods)
 	}
 	return nil
 }

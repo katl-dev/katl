@@ -743,13 +743,24 @@ func runThreeControlPlaneReplacementProof(t *testing.T, ctx context.Context, smo
 		return nodes, fmt.Errorf("apply changed replacement membership: %s", afterApply.String())
 	}
 
+	bootBeforeJoin, err := nodeBootID(ctx, reinstalledCP3)
+	if err != nil {
+		return nodes, fmt.Errorf("read cp-3 boot ID before join: %w", err)
+	}
+	// Power is cut as soon as the join reports success, with no guest access in between.
 	var joinStdout, joinStderr bytes.Buffer
 	err = runKatlctlCommand(t, ctx, katlctl, katlRepoRoot(t), []string{"node", "join", "cp-3", "--config", configPath, "--output", "json"}, &joinStdout, &joinStderr)
+	cycled, cycleErr := reinstalledCP3.PowerCycle(ctx)
 	_ = os.WriteFile(filepath.Join(dir, "katlctl-node-join.stdout"), joinStdout.Bytes(), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, "katlctl-node-join.stderr"), joinStderr.Bytes(), 0o600)
 	if err != nil {
 		return nodes, fmt.Errorf("join replacement node: %w: %s", err, joinStderr.String())
 	}
+	if cycleErr != nil {
+		return nodes, fmt.Errorf("power cycle cp-3 after join: %w", cycleErr)
+	}
+	reinstalledCP3 = cycled
+	replacedNodes[2] = cycled
 	var joinReport struct {
 		Node   string `json:"node"`
 		Result string `json:"result"`
@@ -759,6 +770,32 @@ func runThreeControlPlaneReplacementProof(t *testing.T, ctx context.Context, smo
 	}
 	if joinReport.Result != "joined" || joinReport.Node != "cp-3" {
 		return nodes, fmt.Errorf("replacement join report = %#v", joinReport)
+	}
+
+	// Routes and forwarding are runtime state, so the node network fixture is
+	// staged again after the cut.
+	cp3Generation, err := waitPowerCutBoot(ctx, reinstalledCP3, bootBeforeJoin)
+	if err != nil {
+		return nodes, fmt.Errorf("cp-3 after join power cut: %w", err)
+	}
+	if _, cutRecord, err := collectOperationEvidence(ctx, reinstalledCP3, filepath.Join(dir, "cp-3-power-cut-operation"), "bootstrap-join-control-plane"); err != nil {
+		return nodes, fmt.Errorf("cp-3 bootstrap-join-control-plane record after power cut: %w", err)
+	} else if err := assertOperationRecordBooted(cutRecord, cp3Generation); err != nil {
+		return nodes, fmt.Errorf("cp-3 bootstrap-join-control-plane: %w", err)
+	}
+	if err := assertKubernetesFilesPersisted(ctx, reinstalledCP3); err != nil {
+		return nodes, fmt.Errorf("cp-3 after join power cut: %w", err)
+	}
+	if _, err := stageThreeControlPlaneCNIFixtures(ctx, katlRepoRoot(t), replacedNodes, addresses); err != nil {
+		return nodes, fmt.Errorf("stage CNI fixtures after join power cut: %w", err)
+	}
+	if err := waitNodeStatus(ctx, katlctl, dir, "cp-3-after-join", reinstalledCP3, func(status nodeStatusReport) error {
+		if status.Kubernetes == nil || status.Kubernetes.State != "ready" {
+			return fmt.Errorf("want Kubernetes state \"ready\", observed %+v", status.Kubernetes)
+		}
+		return nil
+	}); err != nil {
+		return nodes, fmt.Errorf("katlctl node status cp-3 after join power cut: %w", err)
 	}
 	if _, err := waitForKubectlNodes(ctx, kubeconfigPath, filepath.Join(dir, "kubectl-after-replacement.txt"), 5*time.Minute, "node/cp-1", "node/cp-2", "node/cp-3"); err != nil {
 		return nodes, fmt.Errorf("wait for replacement Kubernetes node: %w", err)
