@@ -541,9 +541,15 @@ func NewRepository(name string, client *http.Client, useDockerCredentials bool) 
 	return repository, nil
 }
 
+// ErrReferrerLimit reports that a referrer listing stopped because it had more
+// entries than the caller allows.
+var ErrReferrerLimit = errors.New("referrer limit exceeded")
+
 // ListReferrers returns a complete OCI listing, including the tag-schema
-// fallback where the registry does not support the referrers API.
-func ListReferrers(ctx context.Context, repository *remote.Repository, subject digest.Digest, artifactType string) ([]ocispec.Descriptor, error) {
+// fallback where the registry does not support the referrers API. It stops
+// paging once more than limit referrers have been listed and then returns the
+// first limit of them with ErrReferrerLimit.
+func ListReferrers(ctx context.Context, repository *remote.Repository, subject digest.Digest, artifactType string, limit int) ([]ocispec.Descriptor, error) {
 	ctx, cancel := context.WithTimeout(ctx, MetadataReadTimeout)
 	defer cancel()
 
@@ -553,9 +559,16 @@ func ListReferrers(ctx context.Context, repository *remote.Repository, subject d
 		descriptors = nil
 		return repository.Referrers(ctx, ocispec.Descriptor{Digest: subject}, artifactType, func(page []ocispec.Descriptor) error {
 			descriptors = append(descriptors, page...)
+			if len(descriptors) > limit {
+				descriptors = descriptors[:limit]
+				return ErrReferrerLimit
+			}
 			return nil
 		})
 	})
+	if errors.Is(err, ErrReferrerLimit) {
+		return descriptors, ErrReferrerLimit
+	}
 	if err != nil {
 		return nil, err
 	}

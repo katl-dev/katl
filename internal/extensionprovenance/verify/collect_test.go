@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -149,6 +150,10 @@ func TestCollectedAttestationWithStaleRoot(t *testing.T) {
 }
 
 func admitFromRegistry(t *testing.T, address string, client *http.Client, current bool, tags func() (map[string]string, error)) extensionprovenance.Record {
+	return admitWithLimits(t, address, client, defaultLimits, current, tags)
+}
+
+func admitWithLimits(t *testing.T, address string, client *http.Client, limits collectLimits, current bool, tags func() (map[string]string, error)) extensionprovenance.Record {
 	t.Helper()
 	repository, err := payloadbundle.NewRepository(address+"/owner/extension", client, false)
 	if err != nil {
@@ -157,7 +162,7 @@ func admitFromRegistry(t *testing.T, address string, client *http.Client, curren
 	repository.PlainHTTP = true
 	request := Request{Repository: fixture.Repository, ManifestDigest: fixture.ManifestDigest, ReleasedTags: tags}
 	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "v2026.11.10"}
-	record, _, err := collectAndAdmit(t.Context(), repository, request, writer, func() TrustRoot {
+	record, _, err := collectAndAdmit(t.Context(), repository, request, writer, limits, func() TrustRoot {
 		material, err := root.NewTrustedRootFromJSON(jsonFixture(t, "trusted-root"))
 		if err != nil {
 			t.Fatal(err)
@@ -230,5 +235,127 @@ func (registry *referrerRegistry) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		_, _ = w.Write(registry.bundle)
 	default:
 		http.NotFound(w, r)
+	}
+}
+
+func TestCollectionCaps(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		referrers  int
+		blobSize   int
+		limits     collectLimits
+		wantReason string
+		maxFetches int32
+	}{
+		{name: "referrers", referrers: 3 * maxReferrers, blobSize: 16, limits: defaultLimits, wantReason: "referrer cap", maxFetches: maxReferrers},
+		{name: "evidence bytes", referrers: 10, blobSize: 1000, limits: collectLimits{referrers: maxReferrers, evidenceBytes: 2500}, wantReason: "evidence byte cap", maxFetches: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry := newManyReferrers(t, test.referrers, test.blobSize)
+			server := httptest.NewServer(registry)
+			defer server.Close()
+
+			record := admitWithLimits(t, strings.TrimPrefix(server.URL, "http://"), server.Client(), test.limits, true, nil)
+
+			if record.Verdict != extensionprovenance.Unavailable || record.AttestationsListed || !strings.Contains(record.Reason, test.wantReason) {
+				t.Fatalf("verdict/listed = %s/%t, want unavailable/false naming %q: %s", record.Verdict, record.AttestationsListed, test.wantReason, record.Reason)
+			}
+			if got := registry.blobReads.Load(); got > test.maxFetches || got == 0 {
+				t.Fatalf("fetched %d bundles, want 1 to %d", got, test.maxFetches)
+			}
+			if got := registry.manifestReads.Load(); got > test.maxFetches+1 {
+				t.Fatalf("fetched %d referrer manifests, want at most %d", got, test.maxFetches+1)
+			}
+			if pages := registry.pages.Load(); test.name == "referrers" && pages >= int32(test.referrers/manyReferrersPage) {
+				t.Fatalf("listed %d pages, want paging to stop before the last", pages)
+			}
+			for _, evidence := range record.Evidence {
+				if evidence.Class == extensionprovenance.OutOfScope || len(evidence.Data) != 0 {
+					t.Fatalf("retained out-of-scope evidence %+v", evidence)
+				}
+			}
+		})
+	}
+}
+
+const manyReferrersPage = 16
+
+// manyReferrers serves count bundle-typed referrers of the fixture manifest,
+// each carrying a distinct unparseable blob, in pages of manyReferrersPage.
+type manyReferrers struct {
+	manifests     []ocispec.Descriptor
+	content       map[string][]byte
+	pages         atomic.Int32
+	manifestReads atomic.Int32
+	blobReads     atomic.Int32
+}
+
+func newManyReferrers(t *testing.T, count, blobSize int) *manyReferrers {
+	t.Helper()
+	registry := &manyReferrers{content: make(map[string][]byte)}
+	subject := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, Digest: digest.Digest(fixture.ManifestDigest)}
+	for i := range count {
+		blob := []byte(fmt.Sprintf("%0*d", blobSize, i))
+		layer := ocispec.Descriptor{MediaType: bundleArtifactType, Digest: digest.FromBytes(blob), Size: int64(len(blob))}
+		manifest, err := json.Marshal(ocispec.Manifest{
+			Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageManifest, ArtifactType: bundleArtifactType,
+			Subject: &subject, Config: ocispec.DescriptorEmptyJSON, Layers: []ocispec.Descriptor{layer},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		referrer := ocispec.Descriptor{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: bundleArtifactType, Digest: digest.FromBytes(manifest), Size: int64(len(manifest))}
+		registry.manifests = append(registry.manifests, referrer)
+		registry.content["manifests/"+referrer.Digest.String()] = manifest
+		registry.content["blobs/"+layer.Digest.String()] = blob
+	}
+	return registry
+}
+
+func (registry *manyReferrers) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	const prefix = "/v2/owner/extension/"
+	if r.URL.Path == prefix+"referrers/"+fixture.ManifestDigest {
+		registry.pages.Add(1)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		start := min(page*manyReferrersPage, len(registry.manifests))
+		end := min(start+manyReferrersPage, len(registry.manifests))
+		if end < len(registry.manifests) {
+			w.Header().Set("Link", fmt.Sprintf(`<%s?page=%d>; rel="next"`, r.URL.Path, page+1))
+		}
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+		_ = json.NewEncoder(w).Encode(ocispec.Index{
+			Versioned: specs.Versioned{SchemaVersion: 2}, MediaType: ocispec.MediaTypeImageIndex,
+			Manifests: registry.manifests[start:end],
+		})
+		return
+	}
+	key := strings.TrimPrefix(r.URL.Path, prefix)
+	data, ok := registry.content[key]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if strings.HasPrefix(key, "blobs/") {
+		registry.blobReads.Add(1)
+	} else {
+		registry.manifestReads.Add(1)
+		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+	}
+	_, _ = w.Write(data)
+}
+
+func TestAdmitReleasesOutOfScopeBytes(t *testing.T) {
+	noise := Attestation{Digest: digest.FromString("noise").String(), MediaType: bundleArtifactType, Data: []byte("not a bundle")}
+	attestations := []Attestation{noise}
+	request := Request{Repository: fixture.Repository, ManifestDigest: fixture.ManifestDigest}
+	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "v2026.11.10"}
+
+	record, _, err := admit(TrustRoot{Current: true}, request, attestations, true, writer)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if attestations[0].Data != nil || len(record.Evidence) != 0 {
+		t.Fatalf("out-of-scope bytes held = %t, evidence retained = %d", attestations[0].Data != nil, len(record.Evidence))
 	}
 }

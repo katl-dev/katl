@@ -3,6 +3,7 @@ package verify
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -23,6 +24,20 @@ const bundleArtifactType = "application/vnd.dev.sigstore.bundle.v0.3+json"
 // Allow for the action's 16 MiB predicate and the bundle's base64 envelope.
 const maxAttestationBytes = 32 << 20
 
+// A manifest that exceeds either cap yields an incomplete listing. The byte
+// cap bounds the bundle bytes held before classification.
+const (
+	maxReferrers     = 64
+	maxEvidenceBytes = 64 << 20
+)
+
+type collectLimits struct {
+	referrers     int
+	evidenceBytes int64
+}
+
+var defaultLimits = collectLimits{referrers: maxReferrers, evidenceBytes: maxEvidenceBytes}
+
 // CollectAndAdmit evaluates an already resolved manifest in the repository
 // named by ref, using the workstation's registry credentials when requested.
 func CollectAndAdmit(ctx context.Context, ref reference.Named, manifestDigest string, policy extensionprovenance.Policy, writer extensionprovenance.Writer, registryClient *http.Client, useDockerCredentials bool) (extensionprovenance.Record, []extensionprovenance.Source, error) {
@@ -41,63 +56,81 @@ func CollectAndAdmit(ctx context.Context, ref reference.Named, manifestDigest st
 			return releasedTags(ctx, http.DefaultClient, githubTagsURL, cacheDir)
 		},
 	}
-	return collectAndAdmit(ctx, repository, request, writer, func() TrustRoot {
+	return collectAndAdmit(ctx, repository, request, writer, defaultLimits, func() TrustRoot {
 		return loadTrustRoot(ctx, cacheDir, tuf.DefaultMirror, tuf.DefaultRoot(), http.DefaultClient)
 	})
 }
 
-func collectAndAdmit(ctx context.Context, repository *remote.Repository, request Request, writer extensionprovenance.Writer, loadRoot func() TrustRoot) (extensionprovenance.Record, []extensionprovenance.Source, error) {
-	attestations, listed := collectAttestations(ctx, repository, digest.Digest(request.ManifestDigest))
+func collectAndAdmit(ctx context.Context, repository *remote.Repository, request Request, writer extensionprovenance.Writer, limits collectLimits, loadRoot func() TrustRoot) (extensionprovenance.Record, []extensionprovenance.Source, error) {
+	attestations, listed, exceeded := collectAttestations(ctx, repository, digest.Digest(request.ManifestDigest), limits)
 	var trust TrustRoot
 	if len(attestations) > 0 {
 		trust = loadRoot()
 	}
-	return Admit(trust, request, attestations, listed, writer)
+	record, hints, err := admit(trust, request, attestations, listed, writer)
+	if err == nil && exceeded != "" {
+		record.Reason += "\n" + exceeded
+	}
+	return record, hints, err
 }
 
-func collectAttestations(ctx context.Context, repository *remote.Repository, subject digest.Digest) ([]Attestation, bool) {
-	referrers, err := payloadbundle.ListReferrers(ctx, repository, subject, bundleArtifactType)
-	if err != nil {
-		return nil, false
+// collectAttestations reports a non-empty exceeded reason, naming the cap,
+// when it stopped fetching at a limit.
+func collectAttestations(ctx context.Context, repository *remote.Repository, subject digest.Digest, limits collectLimits) (attestations []Attestation, listed bool, exceeded string) {
+	referrers, err := payloadbundle.ListReferrers(ctx, repository, subject, bundleArtifactType, limits.referrers)
+	if errors.Is(err, payloadbundle.ErrReferrerLimit) {
+		exceeded = fmt.Sprintf("referrer cap of %d bundle referrers exceeded", limits.referrers)
+	} else if err != nil {
+		return nil, false, ""
 	}
 
-	var attestations []Attestation
+	var held int64
 	for _, referrer := range referrers {
 		if referrer.ArtifactType != bundleArtifactType {
 			continue
 		}
 		if referrer.Digest.Validate() != nil || referrer.Digest.Algorithm() != digest.SHA256 {
 			// There is no usable evidence digest to retain for this listing entry.
-			return attestations, false
+			return attestations, false, exceeded
 		}
-		attestations = append(attestations, collectBundle(ctx, repository, subject, referrer))
+		attestation, overBudget := collectBundle(ctx, repository, subject, referrer, limits.evidenceBytes-held)
+		attestations = append(attestations, attestation)
+		held += int64(len(attestation.Data))
+		if overBudget {
+			return attestations, false, fmt.Sprintf("evidence byte cap of %d bytes exceeded", limits.evidenceBytes)
+		}
 	}
-	return attestations, true
+	return attestations, exceeded == "", exceeded
 }
 
-func collectBundle(ctx context.Context, repository *remote.Repository, subject digest.Digest, referrer ocispec.Descriptor) Attestation {
+// collectBundle reports overBudget, without fetching the bundle, when it would
+// not fit in the remaining byte budget.
+func collectBundle(ctx context.Context, repository *remote.Repository, subject digest.Digest, referrer ocispec.Descriptor, budget int64) (attestation Attestation, overBudget bool) {
 	// Until the manifest supplies a blob digest, retain the referrer digest
 	// so an unavailable manifest is represented as indeterminate evidence.
-	attestation := Attestation{Digest: referrer.Digest.String(), MediaType: bundleArtifactType}
+	attestation = Attestation{Digest: referrer.Digest.String(), MediaType: bundleArtifactType}
 	if referrer.MediaType != ocispec.MediaTypeImageManifest || referrer.Size > maxAttestationBytes {
-		return attestation
+		return attestation, false
 	}
 	data, err := payloadbundle.ReadContent(ctx, repository, referrer)
 	if err != nil {
-		return attestation
+		return attestation, false
 	}
 	var manifest ocispec.Manifest
 	if json.Unmarshal(data, &manifest) != nil || manifest.ArtifactType != bundleArtifactType ||
 		manifest.Subject == nil || manifest.Subject.Digest != subject || len(manifest.Layers) != 1 {
-		return attestation
+		return attestation, false
 	}
 	layer := manifest.Layers[0]
 	if layer.MediaType != bundleArtifactType || layer.Digest.Validate() != nil || layer.Digest.Algorithm() != digest.SHA256 {
-		return attestation
+		return attestation, false
 	}
 	attestation.Digest = layer.Digest.String()
 	if layer.Size > 0 && layer.Size <= maxAttestationBytes {
+		if layer.Size > budget {
+			return attestation, true
+		}
 		attestation.Data, _ = payloadbundle.ReadContent(ctx, repository, layer)
 	}
-	return attestation
+	return attestation, false
 }
