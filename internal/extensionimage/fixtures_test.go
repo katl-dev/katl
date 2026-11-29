@@ -93,6 +93,14 @@ var legacyTree = []node{
 	file("usr/payload", numbers(2000)),
 }
 
+var legacyTypesTree = []node{
+	dir("usr"), dir("usr/lib"),
+	file("usr/lib/payload", "payload\n"),
+	symlink("usr/lib/relative", "payload"),
+	symlink("usr/lib/absolute", "/usr/lib/payload"),
+	{path: "usr/lib/pipe", mode: os.ModeNamedPipe | 0o600},
+}
+
 func withXattr(tree []node) []node {
 	return append(append([]node{}, tree...), node{path: "usr/share/e0demo/tagged", mode: 0o644, content: "x\n", xattr: "user.katl.tag"})
 }
@@ -160,6 +168,7 @@ var fixtures = map[string]fixtureSpec{
 	"root":           {},
 	"hardlink":       {tree: hardlinkTree},
 	"legacy":         {tree: legacyTree},
+	"legacy-types":   {tree: legacyTypesTree},
 	"lz4":            {tree: sysextTree, args: []string{"-zlz4"}},
 	"zstd":           {tree: sysextTree, args: []string{"-zzstd"}},
 	"ztailpacking":   {tree: sysextTree, args: []string{"-zlz4hc", "-Eztailpacking"}},
@@ -229,6 +238,8 @@ func fixtureTar(t testing.TB, tree []node) *bytes.Buffer {
 			h.Typeflag, h.Linkname = tar.TypeLink, n.hardlink
 		case n.mode.IsDir():
 			h.Typeflag = tar.TypeDir
+		case n.mode&os.ModeNamedPipe != 0:
+			h.Typeflag = tar.TypeFifo
 		case n.mode&os.ModeSymlink != 0:
 			h.Typeflag, h.Linkname = tar.TypeSymlink, n.link
 		default:

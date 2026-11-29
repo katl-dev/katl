@@ -733,6 +733,11 @@ older installer, it is the running agent at its next apply or upgrade:
 - an admission record with the verdict `inherited`, described under
   [Inherited selections](#inherited-selections).
 
+An attachment with no extension entries, as a writer that holds only
+admissions writes it, holds no records: its selections are completed in the
+same way and the candidate keeps its admissions, but a v3 selection there is
+refused.
+
 A retained image that cannot be inspected stops the upgrade before staging
 and names the selection.
 
@@ -783,6 +788,17 @@ The decision needs a typed path inventory for every owner.
   writes. A legacy image whose partition table or root file system the
   reader rejects cannot be inventoried, cannot be selected together with a
   v3 bundle, and the plan says so. This path ends with legacy acceptance.
+
+  A legacy image is read under the v3 limits except those on image size and
+  expanded regular-file size, which equal the bundle acquisition bound,
+  because published legacy images exceed the v3 sizes and a node that runs
+  one has to be able to record it. The reader opens no file contents, so the
+  limits on inodes, paths, extended attributes and depth alone bound its
+  work. Only the legacy reader applies the larger sizes. It requires the
+  partitioned form, which the v3 reader refuses, so a v3 image cannot be read
+  under them whatever version its bundle states. A legacy root file system
+  larger than the bound, or an inspection step for legacy bundles that reads
+  file contents, requires revisiting these limits.
 
   Of the published BIRD tags, only `v3.4.0-katl.9` has been checked: its
   root file system meets the profile's superblock rule, and the reader's
