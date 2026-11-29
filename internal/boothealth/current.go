@@ -221,7 +221,7 @@ func (r Reader) Read(ctx context.Context) Status {
 			unitDiagnostic = bootHealthUnit + " did not run in this boot"
 		}
 		if activationFailed {
-			unitDiagnostic += ". " + r.activationGuidance()
+			unitDiagnostic += ". " + r.ActivationGuidance()
 			activationReported = true
 		} else if failed := failedRequired(); len(failed) > 0 {
 			unitDiagnostic += ". Required units failed: " + strings.Join(failed, ", ") + ". Run 'systemctl --failed' on the node" + repair
@@ -257,7 +257,7 @@ func (r Reader) Read(ctx context.Context) Status {
 	if activationFailed {
 		health.ActivationFailure, health.Guided = activationFailure, true
 		if !activationReported {
-			health.Diagnostic = appendSentence(health.Diagnostic, r.activationGuidance())
+			health.Diagnostic = appendSentence(health.Diagnostic, r.ActivationGuidance())
 		}
 	}
 	health = withRecoveryNetwork(health, r.Root)
@@ -265,15 +265,19 @@ func (r Reader) Read(ctx context.Context) Status {
 	return health
 }
 
-// activationGuidance follows a failed generation activation with the commands
+// ActivationGuidance follows a failed generation activation with the commands
 // that work then. katlctl cannot change a node whose boot selection record is
 // unreadable.
-func (r Reader) activationGuidance() string {
+func (r Reader) ActivationGuidance() string {
 	logs := activationFailure + ". Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. "
 	if _, err := generation.ReadBootSelection(r.Root); err != nil {
 		return logs + "While the boot selection record is unreadable, 'katlctl node status <node>' and 'katlctl node logs <node>' work, but katlctl cannot change, reboot or wipe the node"
 	}
-	return logs + "To recover, find an earlier healthy generation with 'katlctl node generations list <node>', run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'"
+	return logs + "While activation has failed, live changes, upgrades and bootstrap are refused; rerun a configuration change with '--mode next-boot'. " +
+		"To recover, run 'katlctl node generations list <node>'. If it lists an earlier healthy generation, run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'. " +
+		"Otherwise change the node's configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
+		"If the node has joined Kubernetes, which cluster apply refuses, or answers at an address other than its management.address, run 'katlctl config render-node --config cluster.yaml --node <node> --mode next-boot --desired-version \"$(date +%s)000000000\" > change.yaml' and 'katlctl node apply <node> --mode next-boot --config change.yaml --endpoint ADDRESS' in its place. " +
+		"A node whose first boot never became healthy refuses either change: fix the cause, then reboot it"
 }
 
 // withRecoveryNetwork reports that this boot's network configuration came from

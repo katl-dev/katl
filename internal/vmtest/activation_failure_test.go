@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/networkdconfig"
 	"github.com/katl-dev/katl/internal/recoverynetwork"
 	"github.com/katl-dev/katl/internal/retry"
@@ -79,6 +82,13 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	boot.generation = currentGenerationFromGuest(t, ctx, boot.guest)
 	waitGenerationPromotion(t, ctx, boot.guest, boot.generation)
 	boot.bootID = guestBootID(t, ctx, boot.client)
+	// A configuration change has to name the installed Kubernetes version.
+	installed, err := manifest.Decode(strings.NewReader(guestCommandOutput(t, ctx, boot.guest, "installed-intent",
+		"dd", "if=/var/lib/katl/install/manifest.json", "status=none")))
+	if err != nil || installed.Node.Bootstrap == nil {
+		t.Fatalf("read installed bootstrap intent: %v", err)
+	}
+	kubernetesVersion := installed.Node.Bootstrap.KubernetesVersion
 
 	// Baseline: a healthy boot has no recovery state, and its runtime networkd
 	// directory is what every later healthy boot must return to.
@@ -168,19 +178,88 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 			t.Fatalf("case B cluster apply error mentions %q: %v", unwanted, err)
 		}
 	}
-	boot.guestShell("case-b-unenroll", "rm "+kubeletConfigPath)
+	// A live apply would activate over the failed generation and make its
+	// candidate the default without a boot having verified it.
+	changes := t.TempDir()
+	// renderChange renders the changed cluster configuration for node apply.
+	renderChange := func(mode string) string {
+		changed := activationRecoveryCluster(t, clusterConfig, kubernetesVersion, "1")
+		rendered := runKatlctl(t, ctx, result, katlctl, "case-b-render-"+mode, "config", "render-node", "--config", changed, "--node", node.Name, "--mode", mode, "--desired-version", strconv.FormatInt(time.Now().Unix(), 10)+"000000000")
+		path := filepath.Join(changes, mode+".yaml")
+		if err := os.WriteFile(path, rendered, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	selectionBefore := bootSelectionFromGuest(t, ctx, boot.guest)
+	_, err = runKatlctlOutcome(t, ctx, result, katlctl, "case-b-live-apply", "node", "apply", node.Name, "--mode", "live", "--config", renderChange("live"), "--endpoint", endpoint.String())
+	if err == nil || !containsAll(err.Error(), "Generation activation failed", "--mode next-boot") {
+		t.Fatalf("case B live apply error = %v, want a refusal that names the failed activation and next-boot mode", err)
+	}
+	if got := bootSelectionFromGuest(t, ctx, boot.guest); got.DefaultGenerationID != selectionBefore.DefaultGenerationID || got.TargetBootGenerationID != selectionBefore.TargetBootGenerationID {
+		t.Fatalf("case B refused live apply changed the boot selection from %+v to %+v", selectionBefore, got)
+	}
 
-	writeGuestFile(t, ctx, boot.guest, tamperedPath, []byte(original), 0o644)
-	// The reboot that the diagnostic offers has to work while activation is
-	// failed.
-	boot.rebootBy(func() {
-		runKatlctl(t, ctx, result, katlctl, "case-b-reboot", "node", "reboot", node.Name, "--no-wait")
-	})
-	boot.requireRestored("case-b-restore", state.Files, baselineRuntimeFiles)
+	// The only generation is the failed one, so recovery stages a change for
+	// the next boot. A joined node stages it with node apply.
+	failed := boot.generation
+	runKatlctl(t, ctx, result, katlctl, "case-b-stage", "node", "apply", node.Name, "--mode", "next-boot", "--config", renderChange("next-boot"), "--endpoint", endpoint.String())
+	recovered := boot.stagedGeneration("case B node apply", failed)
+	boot.guestShell("case-b-unenroll", "rm "+kubeletConfigPath)
+	boot.recover("case-b-restore", recovered, state.Files, baselineRuntimeFiles)
+
+	// Case C: a node that has not joined Kubernetes stages its recovery with
+	// cluster apply.
+	writeGuestFile(t, ctx, boot.guest, "/var/lib/katl/generations/"+recovered+"/confext"+activationRecoveryPath, []byte("# tampered\n"), 0o644)
+	boot.reboot()
+	boot.requireActivationFailed("SHA-256 mismatch")
+	state = boot.recoveryState()
+	boot.requireManaged("case-c")
+	boot.awaitStatus("case-c-status", "failed")
+	runKatlctl(t, ctx, result, katlctl, "case-c-cluster-apply", "cluster", "apply", "--config", activationRecoveryCluster(t, clusterConfig, kubernetesVersion, "0"), "--node", node.Name, "--mode", "next-boot")
+	boot.recover("case-c-restore", boot.stagedGeneration("case C cluster apply", recovered), state.Files, baselineRuntimeFiles)
 
 	if err := run.Scenario.WriteResult(WorldStatusPassed, ""); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// activationRecoveryPath is the file that the recovery changes manage.
+const activationRecoveryPath = "/etc/sysctl.d/80-katl-vmtest-recovery.conf"
+
+// activationRecoveryCluster writes a copy of clusterConfig that declares
+// kubernetesVersion and sets forwarding in activationRecoveryPath, and returns
+// its path.
+func activationRecoveryCluster(t *testing.T, clusterConfig, kubernetesVersion, forwarding string) string {
+	t.Helper()
+	source, err := os.ReadFile(clusterConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const defaults = "  defaults:\n"
+	changed := strings.Replace(string(source), defaults, defaults+`    hostConfiguration:
+      fileSets:
+        recovery:
+          files:
+            - path: `+activationRecoveryPath+`
+              content: |
+                net.ipv4.ip_forward = `+forwarding+`
+`, 1)
+	if changed == string(source) {
+		t.Fatalf("%s has no spec.defaults to change", clusterConfig)
+	}
+	const versionKey = "  kubernetes:\n    version: "
+	head, rest, found := strings.Cut(changed, versionKey)
+	_, tail, terminated := strings.Cut(rest, "\n")
+	if !found || !terminated {
+		t.Fatalf("%s has no spec.kubernetes.version to change", clusterConfig)
+	}
+	changed = head + versionKey + kubernetesVersion + "\n" + tail
+	path := filepath.Join(filepath.Dir(clusterConfig), "cluster-recovery.yaml")
+	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // activationFailureBoot is the guest as seen in its current boot.
@@ -221,6 +300,29 @@ func (b *activationFailureBoot) rebootBy(request func()) {
 	}
 	b.client, b.bootID = client, bootID
 	b.guest = NewGuestControl(b.node.Result, client)
+}
+
+// stagedGeneration returns the generation that a change staged to replace
+// previous at the next boot.
+func (b *activationFailureBoot) stagedGeneration(change, previous string) string {
+	b.t.Helper()
+	staged := bootSelectionFromGuest(b.t, b.ctx, b.guest).TargetBootGenerationID
+	if staged == "" || staged == previous {
+		b.t.Fatalf("%s staged generation %q, want one that replaces %s", change, staged, previous)
+	}
+	return staged
+}
+
+// recover runs the reboot that the diagnostic offers, which has to work while
+// activation is failed, and requires a healthy boot of generationID.
+func (b *activationFailureBoot) recover(phase, generationID string, recoveryFiles, baseline []string) {
+	b.t.Helper()
+	b.generation = generationID
+	b.rebootBy(func() {
+		runKatlctl(b.t, b.ctx, b.result, b.katlctl, phase+"-reboot", "node", "reboot", b.node.Name, "--no-wait")
+	})
+	waitGenerationPromotion(b.t, b.ctx, b.guest, generationID)
+	b.requireRestored(phase, recoveryFiles, baseline)
 }
 
 func (b *activationFailureBoot) guestShell(name, script string) string {

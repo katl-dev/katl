@@ -604,6 +604,17 @@ selected generation is not taken as active: its configuration, including
 and `katlctl` refuses to change a node that has joined Kubernetes. It never
 reads the missing name as a rename.
 
+While activation has failed, the agent also refuses, at operation admission, to
+apply a configuration live, change kubeadm-managed configuration, upgrade
+Kubernetes or the host, or bootstrap or join Kubernetes: each would activate or
+build on a generation that no boot has verified, and a live apply would make its
+candidate the persistent default. It accepts a configuration change whose
+requested mode is next-boot, because the candidate becomes the default only after
+it boots healthy. Admission checks the requested mode, so an auto-mode request is
+refused even when it resolves to next boot. This rule does not cover selecting or
+removing generations, staging a host upgrade artifact, removing an etcd member,
+reboot, wipe, or reads.
+
 ### Recovery network
 
 Every generation merges at least one `.network` unit into `/etc/systemd/network`,

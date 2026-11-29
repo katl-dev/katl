@@ -622,7 +622,13 @@ func writeRecoveryNetworkState(t *testing.T, root, state string) {
 }
 
 func TestNodeStatusNamesFailedActivation(t *testing.T) {
-	const activationGuidance = "Generation activation failed (katl-generation-activate.service), so the selected generation's extensions and configuration are not active. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. To recover, find an earlier healthy generation with 'katlctl node generations list <node>', run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'"
+	const activationGuidance = "Generation activation failed (katl-generation-activate.service), so the selected generation's extensions and configuration are not active. " +
+		"Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. " +
+		"While activation has failed, live changes, upgrades and bootstrap are refused; rerun a configuration change with '--mode next-boot'. " +
+		"To recover, run 'katlctl node generations list <node>'. If it lists an earlier healthy generation, run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'. " +
+		"Otherwise change the node's configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
+		"If the node has joined Kubernetes, which cluster apply refuses, or answers at an address other than its management.address, run 'katlctl config render-node --config cluster.yaml --node <node> --mode next-boot --desired-version \"$(date +%s)000000000\" > change.yaml' and 'katlctl node apply <node> --mode next-boot --config change.yaml --endpoint ADDRESS' in its place. " +
+		"A node whose first boot never became healthy refuses either change: fix the cause, then reboot it"
 	const activationText = "katl-boot-health.service did not run in this boot. " + activationGuidance
 	const generationRecovery = "The node is on its recovery network: the network configuration of generation generation-0, applied without the rest of the generation"
 	for _, tc := range []struct {
@@ -656,11 +662,9 @@ func TestNodeStatusNamesFailedActivation(t *testing.T) {
 					t.Fatalf("boot health diagnostic = %q, want it to contain %q", report.GetBootHealthDiagnostic(), want)
 				}
 			}
-			// An enrolled node refuses cluster apply in this state.
-			for _, unwanted := range []string{"systemctl --failed", "katlctl cluster apply"} {
-				if strings.Contains(report.GetBootHealthDiagnostic(), unwanted) {
-					t.Fatalf("boot health diagnostic = %q, want no %q", report.GetBootHealthDiagnostic(), unwanted)
-				}
+			// No unit is inspected or repaired from a shell in this state.
+			if strings.Contains(report.GetBootHealthDiagnostic(), "systemctl --failed") {
+				t.Fatalf("boot health diagnostic = %q, want no shell command", report.GetBootHealthDiagnostic())
 			}
 		})
 	}

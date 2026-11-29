@@ -217,7 +217,11 @@ If the diagnostic says that the boot selection record is unreadable, stop here.
 has no login shell. KatlOS has no supported way to repair this record yet; this
 is tracked in #1352.
 
-Otherwise, continue:
+Otherwise, continue. While activation has failed, the node refuses live
+configuration changes, kubeadm configuration changes, host upgrades,
+Kubernetes upgrades, cluster bootstrap and node joins. It accepts a
+configuration change that requests `--mode next-boot`, and keeps that change
+only after it boots healthy.
 
 3. List the boot targets:
 
@@ -238,20 +242,43 @@ Otherwise, continue:
    katlctl node reboot cp-1 --config ./cluster.yaml
    ```
 
-If no earlier healthy generation is listed, `katlctl node reboot` runs
-activation of the same generation again, which succeeds only if the cause has
-gone.
+If no earlier healthy generation is listed, for example on a node that has only
+generation `0`, there is nothing to select. If the cause has already gone,
+`katlctl node reboot` alone is enough, because it runs activation of the same
+generation again. Otherwise change the node's configuration in `cluster.yaml`
+to remove the cause, stage the change for the next boot, and reboot:
+
+```sh
+katlctl cluster apply --config ./cluster.yaml --node cp-1 --mode next-boot
+katlctl node reboot cp-1 --config ./cluster.yaml
+```
+
+An unchanged configuration stages nothing.
 
 On a node that has joined Kubernetes, `katlctl cluster apply` refuses to change
 the node until a generation activates, and reports the activation failure. The
 node's name comes from that generation's configuration, so neither a rename nor
-a wipe is needed.
+a wipe is needed. To stage a change on such a node, render its configuration,
+apply the result to the node at its address, and reboot:
+
+```sh
+katlctl config render-node --config ./cluster.yaml --node cp-1 --mode next-boot \
+  --desired-version "$(date +%s)000000000" > change.yaml
+katlctl node apply --node cp-1 --endpoint 192.0.2.11 --mode next-boot --config ./change.yaml
+katlctl node reboot cp-1 --config ./cluster.yaml
+```
+
+A node whose first boot never became healthy refuses either change. Fix the
+cause, then run `katlctl node reboot`.
 
 If the status says the node is on DHCP because the generation's network
 configuration could not be verified, and the node normally uses a static
 address, read its current address from the status dashboard on the node's
 `tty1` console and pass it with `--endpoint ADDRESS` to each `katlctl node`
-command.
+command. `katlctl cluster apply` treats an address other than
+`management.address` as an address move, so change the configuration of a node
+in this state with `katlctl config render-node` and `katlctl node apply`, as for
+a joined node.
 
 The recovery network has these limits:
 
