@@ -99,7 +99,7 @@ Never put the re-check line on a first review: a risky change gets that review
 from the `design-review` tier. A re-check that finds new behavior beyond the
 findings ends there, and a new `design-review` spawn reviews it.
 
-The `autoCompactWindow` frontmatter of the Coordinator, orchestrator and Main definitions needs Claude Code v2.1.296 or later.
+The `autoCompactWindow` frontmatter of the Coordinator, orchestrator, Main and Engineer definitions needs Claude Code v2.1.296 or later.
 
 Commission an independent code review, from the design and review tier, only
 for a risky change as AGENTS.md defines it; that review gates auto-merge. Do
