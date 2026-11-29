@@ -26,6 +26,9 @@ type systemExtensionStatusReport struct {
 	Node                 string                            `json:"node"`
 	Extensions           []*agentapi.SystemExtensionStatus `json:"extensions"`
 	LegacyAcceptanceRule string                            `json:"legacyAcceptanceRule,omitempty"`
+	// Admissions is keyed by extension name.
+	Admissions    map[string]*extensionAdmissionReport `json:"admissions,omitempty"`
+	AdmissionNote string                               `json:"admissionNote,omitempty"`
 }
 
 const legacyExtensionRuleLabel = "Legacy extension acceptance rule"
@@ -242,9 +245,14 @@ func runSystemExtensionStatus(ctx context.Context, opts systemExtensionStatusOpt
 		}
 		extensions = filtered
 	}
+	admissions, err := readExtensionAdmissions(ctx, session, opts.target.clusterConfigPath, extensions, status.GetCurrentGenerationId())
+	if err != nil {
+		return err
+	}
 	report := systemExtensionStatusReport{
 		Node: node, Extensions: extensions, LegacyAcceptanceRule: status.GetLegacyExtensionAcceptanceRule(),
 	}
+	report.Admissions, report.AdmissionNote = admissions.Reports, admissions.Note
 	if opts.output == "json" {
 		return json.NewEncoder(stdout).Encode(report)
 	}
@@ -257,13 +265,20 @@ func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusRe
 		w.row(legacyExtensionRuleLabel + ": " + report.LegacyAcceptanceRule)
 		w.row()
 	}
-	w.row("NAME", "DESIRED", "STAGED", "ACTIVE", "COMPATIBILITY", "GENERATION", "REBOOT")
+	if report.AdmissionNote != "" {
+		w.row("Extension admissions: " + report.AdmissionNote)
+		w.row()
+	}
+	w.row("NAME", "DESIRED", "STAGED", "ACTIVE", "COMPATIBILITY", "ADMISSION", "GENERATION", "REBOOT")
 	for _, extension := range report.Extensions {
 		generationID := extension.GetObservedGenerationId()
 		if extension.GetRebootRequired() {
 			generationID = extension.GetObservedGenerationId() + " -> " + extension.GetDesiredGenerationId()
 		}
-		w.row(extension.GetName(), extension.GetDesiredState(), extension.GetStagingState(), extension.GetActivationState(), extension.GetCompatibility(), generationID, yesNo(extension.GetRebootRequired()))
+		w.row(extension.GetName(), extension.GetDesiredState(), extension.GetStagingState(), extension.GetActivationState(), extension.GetCompatibility(), admissionVerdict(report.Admissions[extension.GetName()]), generationID, yesNo(extension.GetRebootRequired()))
+		if admission := report.Admissions[extension.GetName()]; admission != nil {
+			w.row("", "admission", admission.describe())
+		}
 		if verbose && extension.GetSubmittedReference() != "" {
 			w.row("", "bundle", extension.GetSubmittedReference())
 			w.row("", "digests", fmt.Sprintf("oci=%s bundle=%s", extension.GetOciManifestDigest(), extension.GetBundleManifestDigest()))

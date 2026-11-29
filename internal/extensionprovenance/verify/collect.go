@@ -48,11 +48,28 @@ type admissionServices struct {
 	client    *http.Client
 }
 
+func workstationServices() admissionServices {
+	return admissionServices{tagsURL: githubTagsURL, tufMirror: tuf.DefaultMirror, tufRoot: tuf.DefaultRoot(), client: http.DefaultClient}
+}
+
+// lookups reads the trust root and released workflow tags from the services
+// through this workstation's cache.
+func (s admissionServices) lookups(ctx context.Context) Lookups {
+	cacheDir, _ := workstation.CacheDir(os.Getenv, os.UserCacheDir) // Lookups still work without a cache.
+	return Lookups{
+		TrustRoot: func() TrustRoot {
+			return loadTrustRoot(ctx, cacheDir, s.tufMirror, s.tufRoot, s.client)
+		},
+		ReleasedTags: func() (map[string]string, error) {
+			return releasedTags(ctx, s.client, s.tagsURL, cacheDir)
+		},
+	}
+}
+
 // CollectAndAdmit evaluates an already resolved manifest in the repository
 // named by ref, using the workstation's registry credentials when requested.
 func CollectAndAdmit(ctx context.Context, ref reference.Named, manifestDigest string, policy extensionprovenance.Policy, writer extensionprovenance.Writer, registryClient *http.Client, useDockerCredentials bool) (extensionprovenance.Record, []extensionprovenance.Source, error) {
-	services := admissionServices{tagsURL: githubTagsURL, tufMirror: tuf.DefaultMirror, tufRoot: tuf.DefaultRoot(), client: http.DefaultClient}
-	return collectAndAdmitFrom(ctx, services, ref, manifestDigest, policy, writer, registryClient, useDockerCredentials)
+	return collectAndAdmitFrom(ctx, workstationServices(), ref, manifestDigest, policy, writer, registryClient, useDockerCredentials)
 }
 
 func collectAndAdmitFrom(ctx context.Context, services admissionServices, ref reference.Named, manifestDigest string, policy extensionprovenance.Policy, writer extensionprovenance.Writer, registryClient *http.Client, useDockerCredentials bool) (extensionprovenance.Record, []extensionprovenance.Source, error) {
@@ -60,20 +77,13 @@ func collectAndAdmitFrom(ctx context.Context, services admissionServices, ref re
 	if subject.Validate() != nil || subject.Algorithm() != digest.SHA256 {
 		return extensionprovenance.Record{}, nil, fmt.Errorf("expected a SHA-256 manifest digest")
 	}
-	cacheDir, _ := workstation.CacheDir(os.Getenv, os.UserCacheDir) // Online collection still works without a cache.
 	repository, err := payloadbundle.NewRepository(ref.Name(), registryClient, useDockerCredentials)
 	if err != nil {
 		return extensionprovenance.Record{}, nil, err
 	}
-	request := Request{
-		Repository: ref.Name(), ManifestDigest: manifestDigest, Policy: policy,
-		ReleasedTags: func() (map[string]string, error) {
-			return releasedTags(ctx, services.client, services.tagsURL, cacheDir)
-		},
-	}
-	return collectAndAdmit(ctx, repository, request, writer, defaultLimits, func() TrustRoot {
-		return loadTrustRoot(ctx, cacheDir, services.tufMirror, services.tufRoot, services.client)
-	})
+	lookups := services.lookups(ctx)
+	request := Request{Repository: ref.Name(), ManifestDigest: manifestDigest, Policy: policy, ReleasedTags: lookups.ReleasedTags}
+	return collectAndAdmit(ctx, repository, request, writer, defaultLimits, lookups.TrustRoot)
 }
 
 func collectAndAdmit(ctx context.Context, repository *remote.Repository, request Request, writer extensionprovenance.Writer, limits collectLimits, loadRoot func() TrustRoot) (extensionprovenance.Record, []extensionprovenance.Source, error) {

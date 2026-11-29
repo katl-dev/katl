@@ -42,6 +42,7 @@ const (
 	KatlcAgent_RemoveGeneration_FullMethodName            = "/katl.agent.v1.KatlcAgent/RemoveGeneration"
 	KatlcAgent_BeginManagementTransition_FullMethodName   = "/katl.agent.v1.KatlcAgent/BeginManagementTransition"
 	KatlcAgent_ConfirmManagementTransition_FullMethodName = "/katl.agent.v1.KatlcAgent/ConfirmManagementTransition"
+	KatlcAgent_GetExtensionAdmissions_FullMethodName      = "/katl.agent.v1.KatlcAgent/GetExtensionAdmissions"
 )
 
 // KatlcAgentClient is the client API for KatlcAgent service.
@@ -77,6 +78,12 @@ type KatlcAgentClient interface {
 	// ConfirmManagementTransition commits the trial. It is accepted only over
 	// TLS with a client certificate from the trial's authority.
 	ConfirmManagementTransition(ctx context.Context, in *ConfirmManagementTransitionRequest, opts ...grpc.CallOption) (*ManagementTransition, error)
+	// GetExtensionAdmissions returns the extension admissions in a generation's
+	// extension records, or the current generation's when generation_id is
+	// empty, so that a workstation can verify them again. A generation without
+	// admissions answers an empty list; NotFound means the generation does not
+	// exist, and DataLoss that its extension records are damaged.
+	GetExtensionAdmissions(ctx context.Context, in *GetExtensionAdmissionsRequest, opts ...grpc.CallOption) (*ExtensionAdmissions, error)
 }
 
 type katlcAgentClient struct {
@@ -356,6 +363,16 @@ func (c *katlcAgentClient) ConfirmManagementTransition(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *katlcAgentClient) GetExtensionAdmissions(ctx context.Context, in *GetExtensionAdmissionsRequest, opts ...grpc.CallOption) (*ExtensionAdmissions, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExtensionAdmissions)
+	err := c.cc.Invoke(ctx, KatlcAgent_GetExtensionAdmissions_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // KatlcAgentServer is the server API for KatlcAgent service.
 // All implementations must embed UnimplementedKatlcAgentServer
 // for forward compatibility.
@@ -389,6 +406,12 @@ type KatlcAgentServer interface {
 	// ConfirmManagementTransition commits the trial. It is accepted only over
 	// TLS with a client certificate from the trial's authority.
 	ConfirmManagementTransition(context.Context, *ConfirmManagementTransitionRequest) (*ManagementTransition, error)
+	// GetExtensionAdmissions returns the extension admissions in a generation's
+	// extension records, or the current generation's when generation_id is
+	// empty, so that a workstation can verify them again. A generation without
+	// admissions answers an empty list; NotFound means the generation does not
+	// exist, and DataLoss that its extension records are damaged.
+	GetExtensionAdmissions(context.Context, *GetExtensionAdmissionsRequest) (*ExtensionAdmissions, error)
 	mustEmbedUnimplementedKatlcAgentServer()
 }
 
@@ -467,6 +490,9 @@ func (UnimplementedKatlcAgentServer) BeginManagementTransition(context.Context, 
 }
 func (UnimplementedKatlcAgentServer) ConfirmManagementTransition(context.Context, *ConfirmManagementTransitionRequest) (*ManagementTransition, error) {
 	return nil, status.Error(codes.Unimplemented, "method ConfirmManagementTransition not implemented")
+}
+func (UnimplementedKatlcAgentServer) GetExtensionAdmissions(context.Context, *GetExtensionAdmissionsRequest) (*ExtensionAdmissions, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetExtensionAdmissions not implemented")
 }
 func (UnimplementedKatlcAgentServer) mustEmbedUnimplementedKatlcAgentServer() {}
 func (UnimplementedKatlcAgentServer) testEmbeddedByValue()                    {}
@@ -864,6 +890,24 @@ func _KatlcAgent_ConfirmManagementTransition_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KatlcAgent_GetExtensionAdmissions_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetExtensionAdmissionsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KatlcAgentServer).GetExtensionAdmissions(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KatlcAgent_GetExtensionAdmissions_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KatlcAgentServer).GetExtensionAdmissions(ctx, req.(*GetExtensionAdmissionsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // KatlcAgent_ServiceDesc is the grpc.ServiceDesc for KatlcAgent service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -942,6 +986,10 @@ var KatlcAgent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ConfirmManagementTransition",
 			Handler:    _KatlcAgent_ConfirmManagementTransition_Handler,
+		},
+		{
+			MethodName: "GetExtensionAdmissions",
+			Handler:    _KatlcAgent_GetExtensionAdmissions_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

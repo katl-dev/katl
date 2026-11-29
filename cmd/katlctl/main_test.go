@@ -3241,6 +3241,9 @@ type fakeKatlcAgentClient struct {
 	generationList          *agentapi.ListGenerationsResponse
 	generationRequest       *agentapi.GetGenerationRequest
 	generationErr           error
+	admissions              *agentapi.ExtensionAdmissions
+	admissionsErr           error
+	admissionsRequest       *agentapi.GetExtensionAdmissionsRequest
 	operationStatus         *agentapi.OperationStatus
 	operationRequest        *agentapi.GetOperationRequest
 	operations              *agentapi.ListOperationsResponse
@@ -3512,6 +3515,14 @@ func (c *fakeKatlcAgentClient) WatchOperation(context.Context, *agentapi.WatchOp
 
 func (c *fakeKatlcAgentClient) ListGenerations(context.Context, *agentapi.ListGenerationsRequest, ...grpc.CallOption) (*agentapi.ListGenerationsResponse, error) {
 	return c.generationList, nil
+}
+
+func (c *fakeKatlcAgentClient) GetExtensionAdmissions(_ context.Context, req *agentapi.GetExtensionAdmissionsRequest, _ ...grpc.CallOption) (*agentapi.ExtensionAdmissions, error) {
+	c.admissionsRequest = req
+	if c.admissions == nil && c.admissionsErr == nil {
+		return &agentapi.ExtensionAdmissions{Records: []byte(`{"records":[]}`)}, nil
+	}
+	return c.admissions, c.admissionsErr
 }
 
 func (c *fakeKatlcAgentClient) GetGeneration(_ context.Context, req *agentapi.GetGenerationRequest, _ ...grpc.CallOption) (*agentapi.Generation, error) {
