@@ -19,6 +19,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/checkoutcheck"
 	"github.com/katl-dev/katl/internal/flavour"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
@@ -53,7 +54,7 @@ func runCommand(ctx context.Context, name string, args ...string) ([]byte, error
 
 func run(args []string, stdout, stderr io.Writer, call command) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
-		fmt.Fprintln(stdout, "usage: scripts/katl-release inspect RUN_ID\n       scripts/katl-release download RUN_ID DIRECTORY\n       scripts/katl-release verify [--branch] TAG COMMIT DIRECTORY\n       scripts/katl-release checksums DIRECTORY\n       scripts/katl-release equivalent BUNDLE FLAVOUR=SHA256SUMS...\n       scripts/katl-release regression VERSION COMMIT\n       scripts/katl-release next [--ref REF] [--dispatch COMMIT] [--retry REASON]\n       scripts/katl-release journeys VERSION\n       scripts/katl-release status VERSION\n       scripts/katl-release cut VERSION REVISION\n       scripts/katl-release cut-branch VERSION REVISION\n       scripts/katl-release release VERSION [--retry REASON]\n       scripts/katl-release wait VERSION\n       scripts/katl-release version VERSION\n       scripts/katl-release require-candidate VERSION\n       scripts/katl-release stable-tags [TAG...]\n       scripts/katl-release baseline-tag [FILE] < scripts/production-upgrade-baseline.txt\n       scripts/katl-release bundle-name VERSION COMMIT\n       scripts/katl-release draft VERSION COMMIT DIRECTORY\n       scripts/katl-release publish VERSION COMMIT DIRECTORY\n       scripts/katl-release confirm-final VERSION COMMIT DIGEST\n       scripts/katl-release tag-name VERSION\n       scripts/katl-release extension-bundles COMMIT\n       scripts/katl-release candidate-artifacts VERSION COMMIT RUN ATTEMPT\n       scripts/katl-release record VERSION building|failed|qualified [DIGEST]\n       "+mergeMilestoneUsage+"\n       scripts/katl-release check-checkout\n\nThe Release workflow publishes after successful VM qualification in GitHub Actions.")
+		fmt.Fprintln(stdout, "usage: scripts/katl-release inspect RUN_ID\n       scripts/katl-release download RUN_ID DIRECTORY\n       scripts/katl-release verify [--branch] TAG COMMIT DIRECTORY\n       scripts/katl-release checksums DIRECTORY\n       scripts/katl-release equivalent BUNDLE FLAVOUR=SHA256SUMS...\n       scripts/katl-release regression VERSION COMMIT\n       scripts/katl-release next [--ref REF] [--dispatch COMMIT] [--retry REASON]\n       scripts/katl-release journeys VERSION\n       scripts/katl-release status VERSION\n       scripts/katl-release cut VERSION REVISION\n       scripts/katl-release cut-branch VERSION REVISION\n       scripts/katl-release release VERSION [--retry REASON]\n       scripts/katl-release wait VERSION\n       scripts/katl-release version VERSION\n       scripts/katl-release require-candidate VERSION\n       scripts/katl-release stable-tags [TAG...]\n       scripts/katl-release baseline-tag [FILE] < scripts/production-upgrade-baseline.txt\n       scripts/katl-release bundle-name VERSION COMMIT\n       scripts/katl-release draft VERSION COMMIT DIRECTORY\n       scripts/katl-release publish VERSION COMMIT DIRECTORY\n       scripts/katl-release confirm-final VERSION COMMIT DIGEST\n       scripts/katl-release tag-name VERSION\n       scripts/katl-release extension-bundles COMMIT\n       scripts/katl-release push-extension-sdk VERSION COMMIT DIRECTORY\n       scripts/katl-release candidate-artifacts VERSION COMMIT RUN ATTEMPT\n       scripts/katl-release record VERSION building|failed|qualified [DIGEST]\n       "+mergeMilestoneUsage+"\n       scripts/katl-release check-checkout\n\nThe Release workflow publishes after successful VM qualification in GitHub Actions.")
 		return nil
 	}
 	if args[0] == "check-checkout" {
@@ -104,6 +105,12 @@ func run(args []string, stdout, stderr io.Writer, call command) error {
 		return candidateArtifacts(context.Background(), args[1:], stdout, newGitHubReader(call))
 	case "extension-bundles":
 		return extensionBundles(args[1:], stdout)
+	case "push-extension-sdk":
+		ctx := context.Background()
+		r := newGitHubReader(call)
+		return pushExtensionSDK(ctx, args[1:], stderr, r, func(ctx context.Context, directory, reference string) (payloadbundle.Published, error) {
+			return payloadbundle.PublishImage(ctx, directory, reference, r.registry, true)
+		})
 	}
 	if args[0] == "verify" {
 		return verify(args[1:], stderr, call)
@@ -382,7 +389,7 @@ func (p *provenance) verify(file, sourceRef, commit string) ([]byte, error) {
 			!api.auth && !api.network && (api.status == 0 || api.status == 404) {
 			failure = fmt.Errorf("%w: %w", errUnattested, failure)
 		}
-		return nil, fmt.Errorf("provenance verification failed for %s; check gh attestation verify and network access: %w", filepath.Base(file), failure)
+		return nil, fmt.Errorf("provenance verification failed for %s; check gh attestation verify and network access: %w", subjectName(file), failure)
 	}
 	return out, nil
 }
@@ -536,4 +543,13 @@ func requireQualified(dir string, flavours []string) error {
 		}
 	}
 	return nil
+}
+
+// subjectName names a verified subject in an error: a registry reference
+// verbatim, a file by its base name.
+func subjectName(subject string) string {
+	if strings.HasPrefix(subject, "oci://") {
+		return subject
+	}
+	return filepath.Base(subject)
 }

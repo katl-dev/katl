@@ -36,9 +36,7 @@ func newSystemExtensionCommand(ctx context.Context, stdout, stderr io.Writer) *c
 	cmd.AddCommand(newSystemExtensionInspectCommand(ctx, stdout, false))
 	cmd.AddCommand(newSystemExtensionInspectCommand(ctx, stdout, true))
 	cmd.AddCommand(newSystemExtensionPublishCommand(ctx, stdout))
-	cmd.AddCommand(newSystemExtensionNewCommand(stdout))
-	cmd.AddCommand(newSystemExtensionPinCommand(ctx, stdout))
-	cmd.AddCommand(newSystemExtensionBuildCommand(ctx, stdout))
+	cmd.AddCommand(newSystemExtensionAuthorCommands(ctx, stdout, stderr)...)
 	return cmd
 }
 

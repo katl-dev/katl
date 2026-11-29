@@ -743,7 +743,7 @@ func TestReleasePublicationOrder(t *testing.T) {
 		} else {
 			checks = append(checks, "require-candidate", "digest check")
 		}
-		commands := []string{"match-release-extensions", "katl-release draft", "publish-release-extensions", "katl-release publish"}
+		commands := []string{"match-release-extensions", "katl-release draft", "publish-release-extensions", "katl-release push-extension-sdk", `katl-release publish "`}
 		want := append(checks, commands...)
 
 		var got []string

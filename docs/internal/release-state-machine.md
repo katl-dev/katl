@@ -37,7 +37,7 @@ The decision takes these inputs for a version `V`.
 | Final release | The published GitHub release for `vV`, with its pre-release flag and assets. |
 | Active run | A run of `release.yml` on `release/V` whose status is `queued`, `in_progress`, `waiting` or `requested`, other than the run making the decision. A run that only waits for the concurrency group has status `pending` and does not count. If there are several, the oldest. |
 | Approval pending | The active run has a pending deployment to the `release` environment. |
-| Extension references | The extension bundle references that exist for version `V` in the registry: for each release extension recipe (`extensions/<name>/recipe.json`) at `H`, the tags of the recipe's repository that name the final `V` (not a candidate), each with the manifest digest it resolves to. Release publication pushes to the same repositories. The tags are read anonymously through the registry API, not the GitHub Packages API. A repository the registry does not know, one whose anonymous pull token the registry refuses, or one without such a tag, holds no reference; a refusal from the registry API after a token was issued, or a failed read, is a read failure. |
+| Extension references | The extension bundle references that exist for version `V` in the registry: for each release extension recipe (`extensions/<name>/recipe.json`) at `H`, the tags of the recipe's repository that name the final `V` (not a candidate), each with the manifest digest it resolves to. The extension SDK image counts too: its repository's tag `V`, which a candidate's tag `V-rc.N` is not. Release publication pushes to the same repositories. The tags are read anonymously through the registry API, not the GitHub Packages API. A repository the registry does not know, one whose anonymous pull token the registry refuses, or one without such a tag, holds no reference; a refusal from the registry API after a token was issued, or a failed read, is a read failure. |
 
 Tags of `V` with any other suffix are not inputs. The action neither reads nor
 refuses them.
@@ -234,7 +234,7 @@ the final's record on `C`.
 | 19 | `candidate-failed` | No final tag, a candidate exists, `H` is `C`, `p` is `building` or `failed`, and the retry reason is empty. `<url>` is the record's target. | `v<V>-rc.<N> did not qualify at <C>: <outcome> (<url>). Push a fix to release/<V>; the next dispatch then tags v<V>-rc.<K>. If the source is not at fault, dispatch again with a retry reason to rebuild v<V>-rc.<N>.` |
 | 20 | `candidate-retry` | No final tag, a candidate exists, `H` is `C`, `p` is `building` or `failed`, and there is a retry reason. | `retry-candidate`: rebuild and requalify `vV-rc.N` at `C` under the existing tag, then publish it. |
 | 21 | `candidate-incomplete` | No final tag, a candidate exists, `H` is `C`, `p` is `qualified`, no pre-release is published, and the retry reason is empty. | `resume-candidate`: publish the bytes of the recorded build attempt. Never rebuild. |
-| 22 | `extensions-already-published` | No final tag, `H` is `C`, `rc.N` is published, and an extension reference for `V` exists. A final build would produce different bytes and could not publish them, so the action refuses before building, whatever the final's record and the retry reason. | `Extension bundles for <V> are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon <V> and cut the next version.` |
+| 22 | `extensions-already-published` | No final tag, `H` is `C`, `rc.N` is published, and an extension reference or the SDK image tag `V` exists. A final build would produce different bytes and could not publish them, so the action refuses before building, whatever the final's record and the retry reason. | `Extension bundles for <V> or its extension SDK image ghcr.io/katl-dev/katl/extension-sdk:<V> are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon <V> and cut the next version.` |
 | 23 | `final-start` | No final tag, `H` is `C`, `rc.N` is published, the final has no record on `C`, and the retry reason is empty. | `final`: build and qualify `V` at `C`, wait for approval, then publish the tag and the release together. |
 | 24 | `final-failed` | No final tag, `H` is `C`, `rc.N` is published, `q` is `building` or `failed`, and the retry reason is empty. `<url>` is the final record's target. | `v<V> did not qualify at <C>: <outcome> (<url>). v<V>-rc.<N> is still green. If the source is at fault, push a fix to release/<V>; the next dispatch then tags v<V>-rc.<K>. Otherwise dispatch again with a retry reason to rebuild v<V>.` |
 | 25 | `final-retry` | No final tag, `H` is `C`, `rc.N` is published, `q` is `building` or `failed`, and there is a retry reason. | `retry-final`: as `final`, recording the reason. |
@@ -386,9 +386,9 @@ to publish.
 5. Every file has an attestation from the release build for `C` on
    `release/V`.
 6. The extension publication inputs of both flavours match the bundle.
-7. No extension reference for `V` exists in the registry. If one does, the
+7. No extension reference for `V` and no extension SDK image tagged `V` exists in the registry. If one does, the
    job fails with:
-   `Extension bundles for <V> are already published with different contents.
+   `Extension bundles for <V> or its extension SDK image ghcr.io/katl-dev/katl/extension-sdk:<V> are already published with different contents.
    Published bytes are never replaced. Have a repository administrator delete
    those package versions if no release uses them and dispatch again;
    otherwise abandon <V> and cut the next version.`
@@ -400,7 +400,7 @@ request that sets the tag `vV` and the target `C`; it then reads back the
 tag's commit and the published `SHA256SUMS`.
 
 Check 7 also runs before the final is built, as row 22: `next` refuses to
-start a final while any extension reference for `V` exists. Both fire when a
+start a final while any extension reference, or the extension SDK image tagged `V`, exists. Both fire when a
 reference exists before this attempt pushes one, which happens after an
 earlier final attempt failed between pushing the extension bundles and
 publishing the draft, or when a reference was created outside the action.

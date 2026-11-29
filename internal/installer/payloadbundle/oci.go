@@ -377,10 +377,86 @@ func PublishLayout(ctx context.Context, request FetchRequest) (Published, error)
 	return published, nil
 }
 
-func publishTarget(ctx context.Context, source oras.ReadOnlyTarget, descriptor ocispec.Descriptor, ref reference.Named, client *http.Client, useCredentials bool) (Published, error) {
+// ImageLayoutDigest returns the manifest digest of the one image in the OCI
+// layout at directory, which `podman save --format oci-dir` writes.
+func ImageLayoutDigest(directory string) (string, error) {
+	data, err := os.ReadFile(filepath.Join(directory, ocispec.ImageIndexFile))
+	if err != nil {
+		return "", err
+	}
+	var index ocispec.Index
+	if err := json.Unmarshal(data, &index); err != nil {
+		return "", fmt.Errorf("read %s of %s: %w", ocispec.ImageIndexFile, directory, err)
+	}
+	if len(index.Manifests) != 1 || !validDigest(index.Manifests[0].Digest.String()) {
+		return "", fmt.Errorf("OCI layout %s must hold exactly one image", directory)
+	}
+	return index.Manifests[0].Digest.String(), nil
+}
+
+// PublishImage publishes the one image of the OCI layout at directory under
+// the tag of ref, without interpreting the image. The tag stays immutable: a
+// tag that names another manifest is refused.
+func PublishImage(ctx context.Context, directory, ref string, client *http.Client, useCredentials bool) (Published, error) {
+	named, err := ParseReference(ref)
+	if err != nil {
+		return Published{}, err
+	}
+	if Tag(named) == "" || ManifestDigest(named) != "" {
+		return Published{}, fmt.Errorf("image reference %s must name a tag and no digest", ref)
+	}
+	digest, err := ImageLayoutDigest(directory)
+	if err != nil {
+		return Published{}, err
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return Published{}, err
+	}
+	defer root.Close()
+	source, err := oci.NewFromFS(ctx, root.FS())
+	if err != nil {
+		return Published{}, err
+	}
+	descriptor, err := source.Resolve(ctx, digest)
+	if err != nil {
+		return Published{}, err
+	}
+	return publishTarget(ctx, source, descriptor, named, client, useCredentials)
+}
+
+// ResolveTag resolves the tag of ref to its manifest digest, retrying
+// transient registry failures. The caller keeps the digest, not the tag.
+func ResolveTag(ctx context.Context, ref string, client *http.Client) (string, error) {
+	named, err := ParseReference(ref)
+	if err != nil {
+		return "", err
+	}
+	if Tag(named) == "" || ManifestDigest(named) != "" {
+		return "", fmt.Errorf("image reference %s must name a tag and no digest", ref)
+	}
+	repository, err := openRepository(named, client, true)
+	if err != nil {
+		return "", err
+	}
+	var descriptor ocispec.Descriptor
+	err = retryBundleRead(ctx, func(ctx context.Context) error {
+		var err error
+		descriptor, err = repository.Resolve(ctx, Tag(named))
+		return err
+	})
+	if err != nil {
+		return "", fmt.Errorf("resolve %s: %w", ref, err)
+	}
+	return descriptor.Digest.String(), nil
+}
+
+// openRepository opens the repository of ref with the shared registry
+// client: anonymous, or with the Docker credentials of the caller.
+func openRepository(ref reference.Named, client *http.Client, useCredentials bool) (*remote.Repository, error) {
 	repository, err := remote.NewRepository(ref.Name())
 	if err != nil {
-		return Published{}, fmt.Errorf("open OCI repository %s: %w", ref.Name(), err)
+		return nil, fmt.Errorf("open OCI repository %s: %w", ref.Name(), err)
 	}
 	if client == nil {
 		client = &http.Client{Timeout: 10 * time.Minute}
@@ -395,6 +471,14 @@ func publishTarget(ctx context.Context, source oras.ReadOnlyTarget, descriptor o
 		}
 	}
 	repository.Client = authClient
+	return repository, nil
+}
+
+func publishTarget(ctx context.Context, source oras.ReadOnlyTarget, descriptor ocispec.Descriptor, ref reference.Named, client *http.Client, useCredentials bool) (Published, error) {
+	repository, err := openRepository(ref, client, useCredentials)
+	if err != nil {
+		return Published{}, err
+	}
 
 	existing, err := repository.Resolve(ctx, Tag(ref))
 	switch {

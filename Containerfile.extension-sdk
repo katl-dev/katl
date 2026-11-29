@@ -1,0 +1,26 @@
+# The extension SDK image: the builder that every `katlctl system-extension`
+# author command and the reusable build workflow run. scripts/extension-sdk
+# builds it from a context that holds the statically linked builder and a copy
+# of the glibc ABI baseline.
+ARG FEDORA_RELEASE
+FROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}
+
+RUN dnf5 -y install \
+        ca-certificates \
+        erofs-utils \
+    && dnf5 clean all
+
+# The baseline must be a byte copy of internal/glibcabi/x86-64.tsv, whose
+# digest scripts/extension-sdk passes in.
+ARG BASELINE_SHA256
+COPY baseline/x86-64.tsv /usr/share/katl/extension-sdk/baseline/x86-64.tsv
+RUN echo "${BASELINE_SHA256}  /usr/share/katl/extension-sdk/baseline/x86-64.tsv" | sha256sum --check --strict -
+
+COPY katl-extension-builder /usr/bin/katl-extension-builder
+
+# The label names the argv and mount contract of internal/extensionsdk.
+LABEL dev.katl.extension-sdk.contract="1" \
+      org.opencontainers.image.source="https://github.com/katl-dev/katl"
+
+WORKDIR /workspace
+ENTRYPOINT ["/usr/bin/katl-extension-builder"]

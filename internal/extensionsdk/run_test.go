@@ -1,4 +1,4 @@
-package main
+package extensionsdk
 
 import (
 	"archive/tar"
@@ -16,12 +16,10 @@ import (
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
-// The author journey through the public commands: scaffold, edit, pin, build.
-func TestSystemExtensionAuthorJourney(t *testing.T) {
+// The author journey through the SDK's argv: scaffold, edit, pin, build.
+func TestAuthorJourney(t *testing.T) {
 	workstationtest.Tool(t, "mkfs.erofs")
-	t.Setenv("KATLCTL_CONFIG", filepath.Join(t.TempDir(), "katlctl.yaml"))
-	workspace := t.TempDir()
-	t.Chdir(workspace)
+	t.Chdir(t.TempDir())
 
 	var compressed bytes.Buffer
 	zw := gzip.NewWriter(&compressed)
@@ -52,18 +50,22 @@ func TestSystemExtensionAuthorJourney(t *testing.T) {
 	var out bytes.Buffer
 	runCommand := func(args ...string) (string, error) {
 		out.Reset()
-		err := run(t.Context(), args, &out, &out)
+		command, err := Parse(args)
+		if err != nil {
+			return "", err
+		}
+		err = Run(t.Context(), command, &out)
 		return out.String(), err
 	}
 
-	if _, err := runCommand("system-extension", "build", "../demo"); err == nil || !strings.Contains(err.Error(), "must be a name, not a path") {
+	if _, err := runCommand("build", "../demo"); err == nil || !strings.Contains(err.Error(), "must be a name, not a path") {
 		t.Fatalf("build with a path = %v, want a refusal", err)
 	}
-	if output, err := runCommand("system-extension", "new", "demo"); err != nil || !strings.Contains(output, "created extensions/demo/recipe.yaml") {
+	if output, err := runCommand("new", "demo"); err != nil || !strings.Contains(output, "created extensions/demo/recipe.yaml") {
 		t.Fatalf("new = %q, %v", output, err)
 	}
 	// Building the scaffold says which step is missing.
-	if _, err := runCommand("system-extension", "build", "demo"); err == nil || !strings.Contains(err.Error(), "katlctl system-extension pin demo 1.0.0") {
+	if _, err := runCommand("build", "demo"); err == nil || !strings.Contains(err.Error(), "katlctl system-extension pin demo 1.0.0") {
 		t.Fatalf("build before pin = %v, want the pin command to run", err)
 	}
 
@@ -78,7 +80,7 @@ func TestSystemExtensionAuthorJourney(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	output, err := runCommand("system-extension", "pin", "demo", "1.0.0")
+	output, err := runCommand("pin", "demo", "1.0.0")
 	if err != nil || !strings.Contains(output, "sha256:"+hex.EncodeToString(digest[:])) {
 		t.Fatalf("pin = %q, %v", output, err)
 	}
@@ -87,7 +89,7 @@ func TestSystemExtensionAuthorJourney(t *testing.T) {
 		t.Fatalf("recipe after pin = %q, %v", pinned, err)
 	}
 
-	output, err = runCommand("system-extension", "build", "demo")
+	output, err = runCommand("build", "demo")
 	if err != nil {
 		t.Fatalf("build = %q, %v", output, err)
 	}

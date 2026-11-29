@@ -140,7 +140,12 @@ supported instead of assuming nothing happened or immediately wiping the node.
 ## Build a system extension
 
 An extension author builds a bundle from a recipe, without root and without
-running any of the extension's code:
+running any of the extension's code. The commands start the extension SDK
+image of this katlctl's release, by its digest, with rootless podman or docker,
+and the container sees only the workspace. A katlctl and an SDK that declare
+different contracts refuse to run together; install the katlctl release that
+matches. A development build of katlctl has no published SDK: pass
+`--sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST` on `new`, `pin` and `build`.
 
 ```sh
 katlctl system-extension new node-exporter
@@ -167,7 +172,7 @@ revision to 1, for a new upstream version. It never prompts, so a workflow can
 run it.
 
 `build NAME [VERSION]` fetches the pinned sources, builds the
-images with `mkfs.erofs`, and writes an OCI layout to
+images with the SDK's `mkfs.erofs`, and writes an OCI layout to
 `_build/extensions/NAME/VERSION-katl.REVISION`. It states the version entry,
 the architecture and the layout's path, and that the extension has not been
 checked against a target. A release refuses these bundles until one advertises

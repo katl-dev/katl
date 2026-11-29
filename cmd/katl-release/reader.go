@@ -703,8 +703,11 @@ func (r *reader) approvalPending(ctx context.Context, runID int64) (bool, error)
 
 // extensions lists the references of the extension bundles published for the
 // final version: the release tags of the repository that each release
-// extension recipe at the commit names. Publication pushes to those
-// repositories, so this reads exactly where a final build would publish.
+// extension recipe at the commit names. It also lists the
+// extension SDK image's tag for the version. Publication pushes to those
+// repositories, and the SDK image is not reproducible, so a rebuilt final
+// could not replace either; this reads exactly where a final build would
+// publish.
 func (r *reader) extensions(ctx context.Context, version releaseversion.Version, commit string) ([]string, error) {
 	repositories, err := r.extensionRepositories(ctx, commit)
 	if err != nil {
@@ -712,13 +715,23 @@ func (r *reader) extensions(ctx context.Context, version releaseversion.Version,
 	}
 	var references []string
 	for _, repository := range repositories {
-		published, err := r.releaseTags(ctx, repository, version)
+		published, err := r.releaseTags(ctx, repository, func(tag string) bool {
+			return extensionrelease.IsReleaseTagOf(tag, version.String())
+		})
 		if err != nil {
 			return nil, err
 		}
 		references = append(references, published...)
 	}
-	return references, nil
+
+	// The SDK's tag is the version itself; its candidates' tags are not the final's.
+	sdk, err := r.releaseTags(ctx, releasestate.ExtensionSDK(commit).Repository, func(tag string) bool {
+		return tag == version.String()
+	})
+	if err != nil {
+		return nil, err
+	}
+	return append(references, sdk...), nil
 }
 
 // extensionRepositories reads the repositories of the release extension
@@ -758,11 +771,11 @@ func (r *reader) extensionRepositories(ctx context.Context, commit string) ([]st
 }
 
 // releaseTags lists the references of the repository's tags that belong to
-// the final version, each pinned by the manifest digest the tag resolves to.
+// the final version, as belongs decides, each pinned by the manifest digest the tag resolves to.
 // Extension packages are public, so the registry is read anonymously and
 // needs no GitHub token. A repository the registry does not know, or one it
 // refuses an anonymous pull token for, has published nothing.
-func (r *reader) releaseTags(ctx context.Context, name string, version releaseversion.Version) ([]string, error) {
+func (r *reader) releaseTags(ctx context.Context, name string, belongs func(tag string) bool) ([]string, error) {
 	repository, err := remote.NewRepository(name)
 	if err != nil {
 		return nil, fmt.Errorf("open extension repository %s: %w", name, err)
@@ -779,7 +792,7 @@ func (r *reader) releaseTags(ctx context.Context, name string, version releaseve
 		var tags []string
 		err := repository.Tags(ctx, "", func(page []string) error {
 			for _, tag := range page {
-				if extensionrelease.IsReleaseTagOf(tag, version.String()) {
+				if belongs(tag) {
 					tags = append(tags, tag)
 				}
 			}

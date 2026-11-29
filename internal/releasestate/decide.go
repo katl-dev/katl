@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionsdk"
 	"github.com/katl-dev/katl/internal/releaserecord"
 	"github.com/katl-dev/katl/internal/runstatus"
 )
@@ -260,7 +261,7 @@ func Decide(in Inputs) (Decision, error) {
 
 	// rc.N is published at the head.
 	if len(in.ExtensionReferences) > 0 {
-		return set(22, StateExtensionsAlreadyPublished, Refuse, "Extension bundles for %s are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon %s and cut the next version.", V, V), nil
+		return set(22, StateExtensionsAlreadyPublished, Refuse, "Extension bundles for %s or its extension SDK image %s:%s are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon %s and cut the next version.", V, extensionsdk.Repository, V, V), nil
 	}
 	buildFinal := func(reason string) { d.Version, d.Commit, d.Candidate, d.Reason = V, C, candidateVersion, reason }
 	switch {

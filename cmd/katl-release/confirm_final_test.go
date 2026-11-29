@@ -13,7 +13,7 @@ const finalFixtureDigest = "abcdef0123456789abcdef0123456789abcdef0123456789abcd
 // Confirming approval binds the final's qualified record to this attempt and
 // digest, and re-runs the rules for branch movement and existing extensions.
 func TestConfirmFinal(t *testing.T) {
-	const extensionsRefusal = "Extension bundles for 2026.12.1 are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon 2026.12.1 and cut the next version."
+	const extensionsRefusal = "Extension bundles for 2026.12.1 or its extension SDK image ghcr.io/katl-dev/katl/extension-sdk:2026.12.1 are already published with different contents. Published bytes are never replaced. Have a repository administrator delete those package versions if no release uses them and dispatch again; otherwise abandon 2026.12.1 and cut the next version."
 	for _, tc := range []struct {
 		name, attempt, digest, want string
 	}{

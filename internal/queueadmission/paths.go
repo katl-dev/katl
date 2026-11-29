@@ -43,7 +43,7 @@ var pathRows = []pathRow{
 		classReviewRequired, "builder image"},
 	{[]string{"cmd/katl-kernel-release/**", "internal/kernelrelease/**"},
 		classReviewRequired, "kernel lock"},
-	{[]string{"cmd/katl-release/**", "scripts/katl-release*"},
+	{[]string{"cmd/katl-release/**", "scripts/katl-release*", "Containerfile.extension-sdk", "scripts/extension-sdk"},
 		classReviewRequired, "release tooling"},
 	{[]string{"flake.lock"},
 		classReviewRequired, "toolchain inputs"},

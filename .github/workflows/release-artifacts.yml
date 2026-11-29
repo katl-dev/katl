@@ -209,6 +209,56 @@ jobs:
           retention-days: ${{ needs.identity.outputs.retention-days }}
           compression-level: 0
 
+  # The SDK image is built and attested here and pushed by the Release
+  # workflow's publish jobs, so a nightly or dispatched run publishes nothing.
+  # The attestation subject is the image manifest, which the publish job
+  # verifies before it pushes a byte.
+  extension-sdk:
+    name: Build extension SDK
+    needs: identity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go
+        timeout-minutes: 2
+      - name: Name the SDK image
+        timeout-minutes: 2
+        id: names
+        run: |
+          inventory="$(scripts/katl-release extension-bundles "$GITHUB_SHA")"
+          {
+            echo "artifact=$(jq -r '.sdk.name' <<< "$inventory")"
+            echo "repository=$(jq -r '.sdk.repository' <<< "$inventory")"
+          } >> "$GITHUB_OUTPUT"
+      - name: Build the SDK image
+        timeout-minutes: 20
+        id: image
+        run: scripts/extension-sdk build "$RUNNER_TEMP/extension-sdk" | tee -a "$GITHUB_OUTPUT"
+      - name: Attest the SDK image
+        timeout-minutes: 2
+        if: inputs.commit
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ steps.names.outputs.repository }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: false
+      - uses: actions/upload-artifact@v7
+        timeout-minutes: 10
+        with:
+          name: ${{ steps.names.outputs.artifact }}
+          path: ${{ runner.temp }}/extension-sdk
+          if-no-files-found: error
+          retention-days: ${{ needs.identity.outputs.retention-days }}
+          compression-level: 0
+
 
   qualification-standard:
     name: Production VM (standard)
@@ -268,6 +318,7 @@ jobs:
     needs:
       - identity
       - bundle
+      - extension-sdk
       - vmtests
       - qualification-standard
       - qualification-lts
@@ -283,6 +334,7 @@ jobs:
         env:
           UNIT: ${{ needs.unit.result }}
           BUNDLE: ${{ needs.bundle.result }}
+          SDK: ${{ needs.extension-sdk.result }}
           REGRESSION: ${{ needs.vmtests.result }}
           PRODUCTION_STANDARD: ${{ needs.qualification-standard.result }}
           PRODUCTION_LTS: ${{ needs.qualification-lts.result }}
@@ -290,6 +342,7 @@ jobs:
         run: |
           test "$UNIT" = success
           test "$BUNDLE" = success
+          test "$SDK" = success
           test "$REGRESSION" = success
           test "$PRODUCTION_STANDARD" = success
           test "$PRODUCTION_LTS" = success

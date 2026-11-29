@@ -342,8 +342,23 @@ scripts/katl-release extension-bundles "$GITHUB_SHA"
 
 Supply the full source commit SHA. The command prints JSON with a
 `bundles` array containing the flavour and artifact name for each set of
-extension publication inputs. The `pattern` field matches those names for
-the GitHub Actions download step.
+extension publication inputs, and an `sdk` object with the artifact name
+and registry repository of the extension SDK image. The `pattern` field
+matches those names for the GitHub Actions download step.
+
+### `push-extension-sdk`
+
+```sh
+scripts/katl-release push-extension-sdk VERSION COMMIT DIRECTORY
+```
+
+Push the extension SDK image of a release candidate or final version from
+the OCI layout in DIRECTORY, which the release build uploaded and attested.
+The command verifies the attestation of the layout's manifest against the
+release workflow for the version's branch and COMMIT before it pushes
+anything, pushes the image to the SDK repository under the tag VERSION, and
+then verifies the pushed `oci://` reference. It refuses to move a tag that
+names another image, and a repeated run reports the existing publication.
 
 ## Version grammar
 
