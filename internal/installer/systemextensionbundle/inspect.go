@@ -108,6 +108,8 @@ type inspector struct {
 	target         targetfacts.Facts
 	baseline       *glibcabi.Manifest
 	failures       []error
+	failureCounts  map[string]int
+	budgetReported bool
 	classes        map[string]string
 	claims         map[Claim]string
 	configVersion  int
@@ -120,8 +122,42 @@ type inspector struct {
 	exportLookups int
 }
 
+// maxObjectFailures bounds the errors reported for one object, whatever rules
+// it breaks.
+const maxObjectFailures = 16
+
+// reject is the only way the inspector reports a failure. Input that breaks a
+// rule many times must not cost memory or output in proportion, so it keeps at
+// most maxObjectFailures errors for each location and charges the text of
+// every error it keeps to the inspection budget. Loops over untrusted input
+// stop when exhausted reports that a location has no room left.
 func (i *inspector) reject(rule, where, message string, args ...any) {
-	i.failures = append(i.failures, fmt.Errorf("%s at %q: %s", rule, where, fmt.Sprintf(message, args...)))
+	if i.exhausted(where) {
+		return
+	}
+	if i.failureCounts == nil {
+		i.failureCounts = make(map[string]int)
+	}
+	i.failureCounts[where]++
+
+	err := fmt.Errorf("%s at %q: %s", rule, where, fmt.Sprintf(message, args...))
+	if budget := i.spendELF(len(err.Error())); budget != nil {
+		// Failing to charge an error is itself the failure to report.
+		if !i.budgetReported {
+			i.budgetReported = true
+			i.failures = append(i.failures, budget)
+		}
+		return
+	}
+	i.failures = append(i.failures, err)
+	if i.failureCounts[where] == maxObjectFailures {
+		i.failures = append(i.failures, fmt.Errorf("%s at %q: further errors are omitted. Fix the reported errors and inspect again", rule, where))
+	}
+}
+
+// exhausted reports whether reject has reached its limit for a location.
+func (i *inspector) exhausted(where string) bool {
+	return i.failureCounts[where] >= maxObjectFailures
 }
 
 func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.Class, name string, expected extensionrecord.Record) {

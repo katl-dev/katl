@@ -339,9 +339,9 @@ func TestInspectELFUnresolvedSymbolErrorsAreBounded(t *testing.T) {
 	var err error
 	allocated := totalAlloc(func() { err = inspectSynthetic(t, libraries) })
 
-	expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "not_in_glibc_00000000", fmt.Sprintf("and %d more", symbols-maxSymbolFailures))
-	if lines := strings.Count(err.Error(), "\n") + 1; lines > maxSymbolFailures+1 {
-		t.Errorf("%d unresolved symbols produced %d error lines, want at most %d", symbols, lines, maxSymbolFailures+1)
+	expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "not_in_glibc_00000000", "further errors are omitted")
+	if lines := strings.Count(err.Error(), "\n") + 1; lines > maxObjectFailures+1 {
+		t.Errorf("%d unresolved symbols produced %d error lines, want at most %d", symbols, lines, maxObjectFailures+1)
 	}
 	t.Logf("allocated %d bytes for %d unresolved symbols", allocated, symbols)
 	// The fixture and the symbol tables cost about 14 MiB; a message for each
@@ -519,7 +519,7 @@ func TestInspectELFBaselineLookupsAreBounded(t *testing.T) {
 		var err error
 		allocated := totalAlloc(func() { check, err = inspectSyntheticStats(t, map[string][]byte{"lib.so": object.build()}) })
 
-		expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, fmt.Sprintf("and %d more", symbols-maxSymbolFailures))
+		expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "further errors are omitted")
 		t.Logf("%d baseline lookups, %d bytes allocated", check.exportLookups, allocated)
 		// One baseline library is needed, so each symbol costs one lookup.
 		if check.exportLookups > symbols {
@@ -627,4 +627,94 @@ func TestSectionNameTableIsChargedOnce(t *testing.T) {
 	if parsed >= len(longName) {
 		t.Errorf("elf.NewFile charged %d bytes, so it read the %d byte name table again", parsed, len(longName))
 	}
+}
+
+// A dynamic table may name a library that the bundle lacks thousands of times,
+// or name thousands of missing libraries. An object reports each missing
+// library once and no more than maxObjectFailures errors.
+func TestInspectELFMissingLibraryErrorsAreBounded(t *testing.T) {
+	const neededEntries = 8000
+
+	t.Run("one name repeated in many objects", func(t *testing.T) {
+		const copies = 200
+		table, offsets := newStrtab("missing.so")
+		needed := make([]uint32, neededEntries)
+		for i := range needed {
+			needed[i] = offsets[0]
+		}
+		object := syntheticSharedObject{strtab: table, needed: needed}.build()
+		if len(object) < 120<<10 {
+			t.Fatalf("object is %d bytes, want about 128 KiB", len(object))
+		}
+		libraries := make(map[string][]byte, copies)
+		for i := range copies {
+			libraries[fmt.Sprintf("lib%03d.so", i)] = object
+		}
+
+		var err error
+		allocated := totalAlloc(func() { err = inspectSynthetic(t, libraries) })
+
+		expectInspection(t, err, `ELF library closure at "/usr/lib/demo/lib/lib000.so"`, `"missing.so" is unavailable`)
+		if lines := strings.Count(err.Error(), "\n") + 1; lines != copies {
+			t.Errorf("%d objects naming one missing library produced %d error lines, want %d", copies, lines, copies)
+		}
+		t.Logf("allocated %d bytes", allocated)
+		// Reading an object's dynamic tables costs about 2 MiB, so the bound is linear in the bundle. Naming each missing library once for every entry would cost about 5 MiB for each object.
+		const bound = copies * 3 << 20
+		if allocated > bound {
+			t.Errorf("allocated %d bytes, want at most %d", allocated, bound)
+		}
+	})
+
+	t.Run("many names in one object", func(t *testing.T) {
+		names := make([]string, neededEntries)
+		for i := range names {
+			names[i] = fmt.Sprintf("missing%05d.so", i)
+		}
+		table, offsets := newStrtab(names...)
+		libraries := map[string][]byte{"lib.so": syntheticSharedObject{strtab: table, needed: offsets}.build()}
+
+		err := inspectSynthetic(t, libraries)
+
+		expectInspection(t, err, `ELF library closure at "/usr/lib/demo/lib/lib.so"`, `"missing00000.so" is unavailable`, "further errors are omitted")
+		if lines := strings.Count(err.Error(), "\n") + 1; lines > maxObjectFailures+1 {
+			t.Errorf("%d missing libraries produced %d error lines, want at most %d", neededEntries, lines, maxObjectFailures+1)
+		}
+	})
+}
+
+// However an inspection fails, the errors it keeps stay within the budget that
+// bounds the rest of its work, and an object reports a bounded number of them.
+func TestInspectorFailuresAreBounded(t *testing.T) {
+	const budget, reports = 1 << 20, 1_000_000
+	message := strings.Repeat("x", 100)
+	retained := func(check *inspector) (total int) {
+		for _, failure := range check.failures {
+			total += len(failure.Error())
+		}
+		return total
+	}
+
+	t.Run("one object", func(t *testing.T) {
+		check := &inspector{elfBudget: budget}
+		for range reports {
+			check.reject("rule", "/usr/lib/demo/lib/lib.so", "%s", message)
+		}
+		if got := len(check.failures); got > maxObjectFailures+1 {
+			t.Errorf("%d reports kept %d errors, want at most %d", reports, got, maxObjectFailures+1)
+		}
+	})
+
+	t.Run("many objects", func(t *testing.T) {
+		check := &inspector{elfBudget: budget}
+		for n := range reports {
+			check.reject("rule", fmt.Sprintf("/usr/lib/demo/lib/lib%07d.so", n), "%s", message)
+		}
+		if got := retained(check); got > budget {
+			t.Errorf("%d reports kept %d bytes of errors, want at most the %d byte budget", reports, got, budget)
+		}
+		if err := errors.Join(check.failures...); !strings.Contains(err.Error(), errELFBudget.Error()) {
+			t.Errorf("dropping errors for the budget was not reported: %.200s", err)
+		}
+	})
 }

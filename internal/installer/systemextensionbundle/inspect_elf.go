@@ -31,6 +31,10 @@ type elfObject struct {
 type elfLinks struct {
 	baseline []string
 	bundled  []*elfObject
+	// invalid are entries that do not name a library, and missing are the
+	// plain names that neither the baseline nor the bundle provides.
+	invalid, missing []string
+	err              error
 }
 
 func (i *inspector) readELF(image *extensionimage.Image, entry extensionimage.Entry) *elfObject {
@@ -236,9 +240,6 @@ func runpathMatches(runpath, origin, libraryDir string) bool {
 	return false
 }
 
-// maxSymbolFailures bounds the errors a single object can add for its symbols.
-const maxSymbolFailures = 16
-
 // symbols checks the dynamic symbols of an object against the baseline and
 // records the symbols that it defines or binds without a version. A name is
 // copied only when it is kept or quoted, and every copy is charged to the
@@ -252,17 +253,14 @@ func (i *inspector) symbols(name string, tables *elfTables, needed []string, obj
 		neededSet[library] = true
 	}
 	order := tables.order
-	failures := 0
 	fail := func(rule, message string, args ...any) {
-		failures++
 		i.reject(rule, name, message, args...)
 	}
 	unbound := make(map[string]bool)
 	object.defined = make(map[string]struct{})
 	// Skip the null symbol at index zero.
 	for index := 1; index*elf.Sym64Size < len(tables.symbols); index++ {
-		if failures >= maxSymbolFailures {
-			i.reject("ELF symbols", name, "further symbol errors are omitted. Relink the object")
+		if i.exhausted(name) {
 			return
 		}
 		raw := tables.symbols[index*elf.Sym64Size:]
@@ -340,18 +338,16 @@ func (i *inspector) closure(plugins []string) {
 	// Checking each outgoing edge once covers grandchildren and cycles.
 	symbols := i.bundleSymbols()
 	for _, name := range slices.Sorted(maps.Keys(i.objects)) {
-		for _, dependency := range i.objects[name].needed {
-			if !plainSONAME(dependency) {
-				i.reject("ELF library closure", name, "dependency %q must be a plain SONAME. Relink the object", abbreviate(dependency))
-				continue
-			}
-			if i.baseline.HasSONAME(dependency) {
-				continue
-			}
-			library := i.libraryDir + "/" + dependency
-			if i.bundledLibrary(library) == nil {
-				i.reject("ELF library closure", name, "%q is unavailable. Bundle it at %q and relink", abbreviate(dependency), abbreviate(library))
-			}
+		links, err := i.links(i.objects[name])
+		if err != nil {
+			i.reject("ELF library closure", name, "%v. Reduce the bundle's libraries", err)
+			continue
+		}
+		for _, dependency := range links.invalid {
+			i.reject("ELF library closure", name, "dependency %q must be a plain SONAME. Relink the object", abbreviate(dependency))
+		}
+		for _, dependency := range links.missing {
+			i.reject("ELF library closure", name, "%q is unavailable. Bundle it at %q and relink", abbreviate(dependency), abbreviate(i.libraryDir+"/"+dependency))
 		}
 		i.bindSymbols(name, i.objects[name], symbols)
 	}
@@ -395,9 +391,10 @@ func (i *inspector) bindSymbols(name string, object *elfObject, symbols bundleSy
 	}
 	sonames := slices.Sorted(maps.Keys(baseline))
 
-	// Names are formatted only for the failures that are reported.
-	unresolved := 0
 	for _, symbol := range object.unbound {
+		if i.exhausted(name) {
+			return
+		}
 		if slices.ContainsFunc(symbols.definers[symbol], func(provider *elfObject) bool { return provider != object && resolution[provider] }) ||
 			slices.ContainsFunc(sonames, func(soname string) bool { return i.baselineExports(soname, symbol) }) {
 			continue
@@ -405,13 +402,7 @@ func (i *inspector) bindSymbols(name string, object *elfObject, symbols bundleSy
 		if _, ok := symbols.executables[symbol]; ok && object.shared {
 			continue
 		}
-		unresolved++
-		if unresolved <= maxSymbolFailures {
-			i.reject("ELF symbols", name, "%s is undefined and no bundled library or baseline export in its closure defines it. Link the defining library or remove the reference", abbreviate(symbol))
-		}
-	}
-	if unresolved > maxSymbolFailures {
-		i.reject("ELF symbols", name, "and %d more undefined symbols are omitted. Link the defining library or remove the references", unresolved-maxSymbolFailures)
+		i.reject("ELF symbols", name, "%s is undefined and no bundled library or baseline export in its closure defines it. Link the defining library or remove the reference", abbreviate(symbol))
 	}
 }
 
@@ -421,33 +412,33 @@ func (i *inspector) baselineExports(soname, symbol string) bool {
 	return i.baseline.HasExport(soname, symbol)
 }
 
-// links resolves the libraries that an object needs, once per object. The
-// result is charged to the inspection budget.
+// links resolves the libraries that an object needs, once per object, and is
+// the only resolver of its DT_NEEDED entries. The result is charged to the
+// inspection budget.
 func (i *inspector) links(object *elfObject) (*elfLinks, error) {
 	if object.links != nil {
-		return object.links, nil
+		return object.links, object.links.err
 	}
 	links := &elfLinks{}
 	object.links = links
 	seen := make(map[string]struct{})
 	libraries := make(map[*elfObject]struct{})
 	for _, dependency := range object.needed {
-		if _, ok := seen[dependency]; ok || !plainSONAME(dependency) {
+		if _, ok := seen[dependency]; ok {
 			continue
 		}
 		seen[dependency] = struct{}{}
-		if i.baseline.HasSONAME(dependency) {
-			if err := i.spendELF(linkOverhead); err != nil {
-				return links, err
-			}
+		if err := i.spendELF(linkOverhead); err != nil {
+			links.err = err
+			return links, err
+		}
+		if !plainSONAME(dependency) {
+			links.invalid = append(links.invalid, dependency)
+		} else if i.baseline.HasSONAME(dependency) {
 			links.baseline = append(links.baseline, dependency)
-		} else if library := i.bundledLibrary(i.libraryDir + "/" + dependency); library != nil {
-			if _, ok := libraries[library]; ok {
-				continue
-			}
-			if err := i.spendELF(linkOverhead); err != nil {
-				return links, err
-			}
+		} else if library := i.bundledLibrary(i.libraryDir + "/" + dependency); library == nil {
+			links.missing = append(links.missing, dependency)
+		} else if _, ok := libraries[library]; !ok {
 			libraries[library] = struct{}{}
 			links.bundled = append(links.bundled, library)
 		}
