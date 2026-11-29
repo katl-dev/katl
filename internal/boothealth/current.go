@@ -281,7 +281,7 @@ func (r Reader) ActivationGuidance() string {
 	if _, err := generation.ReadBootSelection(r.Root); err != nil {
 		return logs + "While the boot selection record is unreadable, 'katlctl node status <node>' and 'katlctl node logs <node>' work, but katlctl cannot change, reboot or wipe the node, so reinstall it (repairing the record in place is tracked in #1352). " +
 			"If it has joined Kubernetes, first remove a control plane's etcd member with 'katlctl cluster etcd members --config cluster.yaml --coordinator HEALTHY_NODE' and 'katlctl cluster etcd remove <node> --member-id ID --config cluster.yaml', and delete its Node object through the Kubernetes API. " +
-			"Then boot it from installer media and run 'katlctl install apply --config cluster.yaml --node <node>', which replaces its system disk; a node that had joined then needs 'katlctl node join <node> --config cluster.yaml'. " +
+			"Then boot it from installer media and run 'katlctl install apply --config cluster.yaml --node <node>', which replaces its system disk; a node that had joined then needs 'katlctl context save --config cluster.yaml' and 'katlctl node join <node> --config cluster.yaml'. " +
 			"For the only control plane, or when removal is refused because etcd would lose quorum, katlctl cannot keep the cluster (#1388). " +
 			rebuildLoss + ": " + rebuildSteps + ". Skip 'katlctl cluster wipe', which refuses while this node cannot report its current generation"
 	}
@@ -290,7 +290,7 @@ func (r Reader) ActivationGuidance() string {
 		"If the cause has gone, 'katlctl node reboot <node>' is enough. " +
 		"Otherwise, for a node that has not joined Kubernetes and answers at its management.address, change its configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
 		"katlctl has no supported way to change any other node, or one whose first boot never became healthy: reinstall it by booting installer media and running 'katlctl install apply --config cluster.yaml --node <node>'. " +
-		"First remove a node that has joined Kubernetes with 'katlctl node wipe <node> --config cluster.yaml --kubeconfig kubeconfig' ('--plan' previews it; add '--endpoint ADDRESS' at another address), and after the reinstall run 'katlctl node join <node> --config cluster.yaml'. " +
+		"First remove a node that has joined Kubernetes with 'katlctl node wipe <node> --config cluster.yaml --kubeconfig kubeconfig' ('--plan' previews it; add '--endpoint ADDRESS' at another address), and after the reinstall run 'katlctl context save --config cluster.yaml' and 'katlctl node join <node> --config cluster.yaml'. " +
 		"A control plane can be wiped only while the other control planes keep etcd quorum: katlctl refuses to wipe the only control plane, or one of two whose etcd member is down. " +
 		"If selecting an earlier generation or rebooting recovers the node, etcd regains quorum. Otherwise katlctl cannot keep the cluster (#1388). " +
 		rebuildLoss + ": run 'katlctl cluster wipe --config cluster.yaml --all' ('--plan' previews it), " + rebuildSteps + ". " +

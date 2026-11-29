@@ -293,12 +293,19 @@ katlctl node wipe worker-1 --config ./cluster.yaml \
   --kubeconfig ./kubeconfig
 ```
 
-Boot the installer on the powered-off machine, then install it and join it again:
+Boot the installer on the powered-off machine, then install it, record the new
+installation and join it again:
 
 ```sh
 katlctl install apply --config ./cluster.yaml --node worker-1
+katlctl context save --config ./cluster.yaml
 katlctl node join worker-1 --config ./cluster.yaml
 ```
+
+A configuration that uses mutual TLS without `spec.managementIdentity` takes
+node identities from the saved context, so `node join` refuses the new
+installation until `context save` records it. `context save` needs every
+configured node to answer.
 
 A control plane can be wiped only while etcd keeps quorum without it:
 
@@ -363,9 +370,11 @@ the second step. Then boot the node from installer media and install it:
 katlctl install apply --config ./cluster.yaml --node cp-1
 ```
 
-A node that had joined then joins again:
+A node that had joined then has its new installation recorded, for the reason
+given [above](#replace-a-node-that-has-joined-kubernetes), and joins again:
 
 ```sh
+katlctl context save --config ./cluster.yaml
 katlctl node join cp-1 --config ./cluster.yaml
 ```
 
