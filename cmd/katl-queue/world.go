@@ -86,6 +86,9 @@ type world struct {
 	Snapshot       queueSnapshot
 	Stacks         stacks
 	StackApprovals map[int]bool
+	// Unreviewed says, for a pull request that could join the queue, which
+	// review approval admission would still want from it.
+	Unreviewed map[int]string
 }
 
 // eligible reports whether katl-queue may manage the pull request. Release
@@ -256,13 +259,10 @@ func worldFrom(snap queueSnapshot, milestone string) world {
 				Closes:    n.ClosingIssuesReferences.numbers(),
 				AutoMerge: obs.AutoMerge,
 			},
-			ID: n.ID, Title: n.Title, HeadRef: n.HeadRefName, BaseRef: n.BaseRefName,
+			ID: n.ID, Title: n.Title, Author: n.author(), HeadRef: n.HeadRefName, BaseRef: n.BaseRefName,
 			Draft: n.IsDraft, Fork: n.IsCrossRepository, InQueue: obs.InQueue, Stacked: n.Stack != nil,
 			ReviewRequested:  n.ReviewRequests.TotalCount > 0,
 			ChangesRequested: n.ReviewDecision == "CHANGES_REQUESTED",
-		}
-		if n.Author != nil {
-			pr.Author = queueadmission.Author{Login: n.Author.Login, Bot: n.Author.Typename == "Bot"}
 		}
 		if n.Milestone != nil {
 			pr.Milestone = n.Milestone.Title
@@ -287,6 +287,14 @@ func worldFrom(snap queueSnapshot, milestone string) world {
 		w.PRs = append(w.PRs, pr)
 	}
 	return w
+}
+
+// author is who opened the pull request, or nobody if GitHub names no one.
+func (pr prResponse) author() queueadmission.Author {
+	if pr.Author == nil {
+		return queueadmission.Author{}
+	}
+	return queueadmission.Author{Login: pr.Author.Login, Bot: pr.Author.Typename == "Bot"}
 }
 
 // world reads the queue and open pull requests, and resolves each

@@ -106,7 +106,7 @@ func planFor(ctx context.Context, objects *scratchObjects, w world, cands []cand
 	for n, ref := range w.Refs {
 		refs[n] = ref
 	}
-	return planQueue(ctx, objects, planInput{Base: w.Base, Queue: stackQueue(w.Queue, w.Stacks), Candidates: cands, Refs: refs, Stacks: w.Stacks, StackApprovals: w.StackApprovals})
+	return planQueue(ctx, objects, planInput{Base: w.Base, Queue: stackQueue(w.Queue, w.Stacks), Candidates: cands, Refs: refs, Stacks: w.Stacks, StackApprovals: w.StackApprovals, Unreviewed: w.Unreviewed})
 }
 
 // decide derives one autopilot pass from the world. It performs no side
@@ -380,6 +380,12 @@ func (e ghEffects) Enqueue(ctx context.Context, number int, head string) error {
 // dequeueMutation removes the pull request whose node ID is $id from the merge
 // queue.
 const dequeueMutation = "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }"
+
+// dequeueCommand is the command that messages give to dequeue the pull request
+// whose node ID is id.
+func dequeueCommand(id string) string {
+	return fmt.Sprintf("gh api graphql -f id=%s -f query='%s'", id, dequeueMutation)
+}
 
 func (e ghEffects) Dequeue(ctx context.Context, id string) error {
 	_, err := e.g.api(ctx, "graphql", "-f", "id="+id, "-f", "query="+dequeueMutation)

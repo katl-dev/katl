@@ -12,6 +12,7 @@ import (
 // poll.
 type observation struct {
 	Number      int
+	ID          string
 	Title       string
 	Head        string
 	Merged      bool
@@ -21,7 +22,10 @@ type observation struct {
 	InQueue     bool
 	Position    int
 	QueueState  string
-	Removal     *removalEvent
+	// Edited is when the title or description last changed after the current
+	// queue entry was made, or zero.
+	Edited  time.Time
+	Removal *removalEvent
 	// FailedRequired lists the required checks that failed on the head,
 	// which keep the pull request out of the queue until the head changes.
 	FailedRequired []failedCheck
@@ -30,6 +34,7 @@ type observation struct {
 func observe(pr prResponse) observation {
 	obs := observation{
 		Number:         pr.Number,
+		ID:             pr.ID,
 		Title:          pr.Title,
 		Head:           pr.HeadRefOid,
 		Merged:         pr.Merged,
@@ -44,6 +49,7 @@ func observe(pr prResponse) observation {
 		obs.InQueue = true
 		obs.Position = pr.MergeQueueEntry.Position
 		obs.QueueState = pr.MergeQueueEntry.State
+		obs.Edited = pr.after(pr.MergeQueueEntry.EnqueuedAt)
 	}
 	if n := len(pr.TimelineItems.Nodes); n > 0 {
 		removal := pr.TimelineItems.Nodes[n-1]
@@ -88,7 +94,11 @@ func describe(o observation) []string {
 	case o.Closed:
 		return []string{fmt.Sprintf("#%d closed without merging", o.Number)}
 	case o.InQueue:
-		return []string{fmt.Sprintf("#%d %s at position %d", o.Number, o.QueueState, o.Position)}
+		lines := []string{fmt.Sprintf("#%d %s at position %d", o.Number, o.QueueState, o.Position)}
+		if !o.Edited.IsZero() {
+			lines = append(lines, editedLine(o.Number, o.ID, o.Edited))
+		}
+		return lines
 	case o.blocked():
 		return blockedLines(o)
 	case o.AutoMerge:
@@ -106,6 +116,15 @@ func blockedLines(o observation) []string {
 		lines = append(lines, fmt.Sprintf("#%d   %s %s %s", o.Number, strings.ToLower(check.Conclusion), check.Name, check.DetailsURL))
 	}
 	return lines
+}
+
+// editedLine reports a queued pull request whose title or description changed
+// after it was enqueued: GitHub composes the squash commit from the text the
+// pull request joined the queue with.
+func editedLine(number int, id string, edited time.Time) string {
+	return fmt.Sprintf("#%d title or description changed at %s, after it was enqueued, and the squash commit will not include the change; "+
+		"to include it, dequeue with: %s; then run: katl-queue enqueue %d (for a stack, its top pull request)",
+		number, edited.UTC().Format(time.RFC3339), dequeueCommand(id), number)
 }
 
 // transitions returns the lines watch prints for the change from prev to cur.
@@ -135,6 +154,9 @@ func transitions(prev, cur observation) []string {
 		lines = append(lines, fmt.Sprintf("#%d left the queue", n))
 	case !cur.InQueue && !cur.AutoMerge && prev.AutoMerge && !prev.InQueue:
 		lines = append(lines, fmt.Sprintf("#%d auto-merge disabled before it joined the queue", n))
+	}
+	if !cur.Edited.IsZero() && !cur.Edited.Equal(prev.Edited) {
+		lines = append(lines, editedLine(n, cur.ID, cur.Edited))
 	}
 	return lines
 }

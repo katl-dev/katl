@@ -32,7 +32,9 @@ import (
 const usage = `usage: katl-queue <command> [arguments]
 
 Commands:
-  status            list merge-queue entries and PRs waiting to join
+  status            list merge-queue entries and PRs waiting to join, and name
+                    queued PRs whose title or description changed after they
+                    were enqueued
   check PR          simulate merging PR over main and the queue ahead of it,
                     and against each PR waiting to join the queue, in either order
   enqueue PR [--allow-pending-conflict]
@@ -49,7 +51,9 @@ Commands:
                     (default: everything queued or with auto-merge enabled);
                     a PR given by number that is in a native stack is followed
                     with the open PRs below it, which watch restacks and queues
-                    again, once per enqueue, when a merge below removes them
+                    again, once per enqueue, when a merge below removes them;
+                    it names, as status does, a queued PR whose title or
+                    description changed after it was enqueued
   watchd [--interval 60s] [--notify]
                     poll GitHub for registered watches and save their results
   wait PR [--timeout D]
@@ -401,6 +405,11 @@ func status(ctx context.Context, g *gh, out io.Writer) error {
 				short(e.PullRequest.HeadRefOid), since(e.EnqueuedAt, now), e.PullRequest.Title)
 		}
 		w.Flush()
+		for _, e := range snap.Entries {
+			if edited := e.PullRequest.after(e.EnqueuedAt); !edited.IsZero() {
+				fmt.Fprintln(out, editedLine(e.PullRequest.Number, e.PullRequest.ID, edited))
+			}
+		}
 	}
 
 	if len(snap.Pending) > 0 {
@@ -464,6 +473,18 @@ func (g *gh) readQueue(ctx context.Context, snap queueSnapshot, known ...nativeS
 // non-empty refusal says why it cannot. Otherwise, if comparePending, admit
 // also reports the conflicts with pull requests waiting to join.
 func (r queueRead) admit(ctx context.Context, g *gh, pr prResponse, ahead []queuedPR, comparePending bool, out io.Writer) (refusal string, pending []pendingConflict, err error) {
+	// A pull request already in the queue is not being admitted.
+	if pr.MergeQueueEntry == nil {
+		owed, err := g.reviewOwed(ctx, r.objects, r.snap, pr.Number, pr.HeadRefOid)
+		if err != nil {
+			return "", nil, err
+		}
+		if owed != "" {
+			fmt.Fprintf(out, "#%d %s\n", pr.Number, owed)
+			return owed, nil, nil
+		}
+	}
+
 	queue := stackQueue(append(queueOf(r.snap), ahead...), r.graph)
 	approved, err := g.stackApprovals(ctx, r.objects, r.snap, queue, r.graph, []int{pr.Number})
 	if err != nil {

@@ -90,7 +90,7 @@ func submitStack(ctx context.Context, g *gh, numbers []int, out io.Writer) error
 	}
 	for i, pr := range prs {
 		if observe(pr).InQueue && (pr.BaseRefName != bases[i] || !slices.Contains(open, pr.Number)) {
-			return refuseSubmit(out, fmt.Sprintf("#%d is in the merge queue, and GitHub does not add a queued pull request to a stack; dequeue it with: gh api graphql -f id=%s -f query='%s'; then run stack submit again", pr.Number, pr.ID, dequeueMutation))
+			return refuseSubmit(out, fmt.Sprintf("#%d is in the merge queue, and GitHub does not add a queued pull request to a stack; dequeue it with: %s; then run stack submit again", pr.Number, dequeueCommand(pr.ID)))
 		}
 	}
 

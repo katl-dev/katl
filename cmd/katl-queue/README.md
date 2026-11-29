@@ -17,6 +17,15 @@ enabled that are waiting to enter. It also displays parent-to-child order
 for native GitHub stacks and updates the `blocked/dependency` label for
 children waiting on parents.
 
+A queued PR keeps the title and description it was enqueued with: a later
+change does not reach its squash commit. `status` and [`watch`](#watch) name
+each queued PR whose title or description changed after its current queue entry
+was made, with the commands that dequeue it and enqueue it again. For a PR in a
+stack, enqueue the top PR of the stack, because dequeuing a PR also removes the
+ones above it. A change made before the PR was enqueued, or before it was
+enqueued again, is not reported. `wait` and `watches` do not report these
+changes.
+
 ### `check`
 
 Run `katl-queue check 123` before queueing PR 123. The check fetches the
@@ -24,6 +33,10 @@ current base, queued heads, and PR head from GitHub, then simulates the
 merges with `git merge-tree` in a temporary object store. It leaves the
 checkout, branches, and refs untouched. It skips entries that already
 conflict with the queue ahead of them and refuses closed or merged PRs.
+
+A PR outside the queue whose paths require review is refused before the
+simulation, with status 1, unless a [recorded approval](#review) applies to
+it. The refusal says what is missing and names the command that records it.
 
 A conflict exits with status 1 and names the conflicting paths. If the PR
 conflicts with the base branch, rebase onto the reported `origin` branch.
@@ -83,6 +96,13 @@ it reports its position. Otherwise it enables auto-merge. GitHub admits the
 PR once its required checks pass. Use `status` or a watch to see whether
 admission has happened.
 
+A PR whose paths require review needs a [recorded approval](#review),
+whether or not it is stacked. The automation PRs that update the kernel pins
+or the mkosi builder lock need none. `autopilot` and a `watch` that queues a
+stack again are held to the same rule. A PR's own approval is not checked
+again once it is in the queue, and GitHub queues a PR whose auto-merge was
+enabled without `katl-queue` without checking it.
+
 A conflict with a PR waiting to join the queue also refuses. Rebase after
 that PR merges, or run `katl-queue enqueue 123 --allow-pending-conflict` to
 enable auto-merge anyway and accept that the queue removes whichever PR joins
@@ -100,8 +120,9 @@ on the heads it adds, printing what it waits for.
 The command exits with status 1 and queues nothing when a required check fails,
 a PR it would add conflicts, a PR in the prefix has a `Hold:` line or is not
 based on the branch of the PR below it, a PR below is a draft or was closed
-without merging, a risky PR below lacks a recorded approval, or GitHub refuses
-the request. `--allow-pending-conflict` applies to every PR the request adds.
+without merging, a PR it would add or one queued below lacks a recorded
+approval that its paths require, or GitHub refuses the request.
+`--allow-pending-conflict` applies to every PR the request adds.
 Before the request, the command removes the footer `gh stack` appends to a PR
 body, which would otherwise reach the squash commit message.
 
@@ -158,8 +179,9 @@ the file. Repeating a post for the same verdict file reports that the
 review is already recorded if its comment is still the newest review for
 that head. A subsequent verdict can supersede it.
 
-Stack admission requires an applicable approval for each risky parent, which
-covers the change that PR makes to its own base branch. `plan` and admission
+Admission requires an applicable approval for each PR whose paths require
+review, including each open parent of a stacked PR. The approval covers the
+change that PR makes to its own base branch. `plan` and admission
 accept an approval recorded over a base other than the PR's current one only if
 the diff over the current base is the same, so a rewound or retargeted base can
 make it stale under an unchanged head.
@@ -183,7 +205,8 @@ simulates it over the entries ahead of it and names the entry it conflicts
 with and the conflicting paths. A PR whose required checks failed on its head cannot
 join the queue until the head is fixed, so it settles with the failing checks
 and their links. When all watched PRs settle, the command exits with status 1
-if any failed to merge.
+if any failed to merge. The watch also names a queued PR
+[edited after it was enqueued](#status), when it first sees the edit.
 
 If a parent leaves the queue without merging, `watch` removes its queued
 descendants and reports the parent that caused each removal. Once the parent
@@ -284,8 +307,10 @@ older PRs first within each group.
 
 The planner holds PRs for a `Hold: REASON` line outside a code fence, unresolved
 dependencies, conflicts, failed required checks, and queue removals that
-require a new head. Dependencies come from GitHub blocked-by links on the PR
-or the issue it closes, and from `Depends on #N` in the PR body. Dependencies
+require a new head. It also holds a PR that lacks a required review approval,
+unless the PR is already on auto-merge. Dependencies come from GitHub
+blocked-by links on the PR or the issue it closes, and from `Depends on #N`
+in the PR body. Dependencies
 in other repositories hold the PR because the planner cannot check them.
 A dependency that resolves to a stack parent can be satisfied by that
 parent's queue entry.
