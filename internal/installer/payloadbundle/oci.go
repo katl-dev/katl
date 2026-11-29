@@ -435,7 +435,10 @@ func ResolveTag(ctx context.Context, ref string, client *http.Client) (string, e
 	if Tag(named) == "" || ManifestDigest(named) != "" {
 		return "", fmt.Errorf("image reference %s must name a tag and no digest", ref)
 	}
-	repository, err := openRepository(named, client, true)
+	if client == nil {
+		client = &http.Client{Timeout: MetadataReadTimeout}
+	}
+	repository, err := NewRepository(named.Name(), client, true)
 	if err != nil {
 		return "", err
 	}
@@ -451,31 +454,11 @@ func ResolveTag(ctx context.Context, ref string, client *http.Client) (string, e
 	return descriptor.Digest.String(), nil
 }
 
-// openRepository opens the repository of ref with the shared registry
-// client: anonymous, or with the Docker credentials of the caller.
-func openRepository(ref reference.Named, client *http.Client, useCredentials bool) (*remote.Repository, error) {
-	repository, err := remote.NewRepository(ref.Name())
-	if err != nil {
-		return nil, fmt.Errorf("open OCI repository %s: %w", ref.Name(), err)
-	}
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Minute}
-	}
-	authClient := &auth.Client{
-		Client: client,
-		Cache:  auth.NewCache(),
-	}
-	if useCredentials {
-		if credentialStore, storeErr := credentials.NewStoreFromDocker(credentials.StoreOptions{}); storeErr == nil {
-			authClient.Credential = credentialStore.Get
-		}
-	}
-	repository.Client = authClient
-	return repository, nil
-}
-
 func publishTarget(ctx context.Context, source oras.ReadOnlyTarget, descriptor ocispec.Descriptor, ref reference.Named, client *http.Client, useCredentials bool) (Published, error) {
-	repository, err := openRepository(ref, client, useCredentials)
+	if client == nil {
+		client = &http.Client{Timeout: MetadataReadTimeout}
+	}
+	repository, err := NewRepository(ref.Name(), client, useCredentials)
 	if err != nil {
 		return Published{}, err
 	}
@@ -540,6 +523,43 @@ func waitForPublishedTag(ctx context.Context, repository *remote.Repository, ref
 		return fmt.Errorf("verify published OCI tag %s (expected %s, last observation: %s): %w", ref, expected, lastObservation, err)
 	}
 	return fmt.Errorf("verify published OCI tag %s (expected %s): %w", ref, expected, err)
+}
+
+// NewRepository configures registry authentication consistently for OCI callers.
+func NewRepository(name string, client *http.Client, useDockerCredentials bool) (*remote.Repository, error) {
+	repository, err := remote.NewRepository(name)
+	if err != nil {
+		return nil, fmt.Errorf("open OCI repository %s: %w", name, err)
+	}
+	authClient := &auth.Client{Client: client, Cache: auth.NewCache()}
+	if useDockerCredentials {
+		if store, err := credentials.NewStoreFromDocker(credentials.StoreOptions{}); err == nil {
+			authClient.Credential = store.Get
+		}
+	}
+	repository.Client = authClient
+	return repository, nil
+}
+
+// ListReferrers returns a complete OCI listing, including the tag-schema
+// fallback where the registry does not support the referrers API.
+func ListReferrers(ctx context.Context, repository *remote.Repository, subject digest.Digest, artifactType string) ([]ocispec.Descriptor, error) {
+	ctx, cancel := context.WithTimeout(ctx, MetadataReadTimeout)
+	defer cancel()
+
+	var descriptors []ocispec.Descriptor
+	err := retryBundleRead(ctx, func(ctx context.Context) error {
+		// Restart from the first page after a transient failure.
+		descriptors = nil
+		return repository.Referrers(ctx, ocispec.Descriptor{Digest: subject}, artifactType, func(page []ocispec.Descriptor) error {
+			descriptors = append(descriptors, page...)
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return descriptors, nil
 }
 
 func retryableBundleRead(err error) bool {
@@ -700,17 +720,10 @@ func Fetch(ctx context.Context, request FetchRequest) (Fetched, error) {
 		}
 		return FetchTarget(ctx, store, pin, ref, request.ArtifactType, request.ConfigMediaType)
 	}
-	repository, err := remote.NewRepository(ref.Name())
+	repository, err := NewRepository(ref.Name(), request.Client, request.UseDockerCredentials)
 	if err != nil {
-		return Fetched{}, fmt.Errorf("open OCI repository %s: %w", ref.Name(), err)
+		return Fetched{}, err
 	}
-	authClient := &auth.Client{Client: request.Client, Cache: auth.NewCache()}
-	if request.UseDockerCredentials {
-		if store, storeErr := credentials.NewStoreFromDocker(credentials.StoreOptions{}); storeErr == nil {
-			authClient.Credential = store.Get
-		}
-	}
-	repository.Client = authClient
 	identifier := Tag(ref)
 	if ManifestDigest(ref) != "" {
 		identifier = ManifestDigest(ref)
