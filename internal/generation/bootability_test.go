@@ -289,14 +289,23 @@ func removeBootFixture(t *testing.T, path string) {
 	}
 }
 
-// testLoaderEntry is the content of a loader entry that names a UKI.
-const testLoaderEntry = "title KatlOS\nefi /EFI/katl/test.efi\n"
+// loaderEntryFixture renders the loader entry the spec's generation boots
+// through, using the production renderer.
+func loaderEntryFixture(t *testing.T, spec GenerationSpec) []byte {
+	t.Helper()
+	entry, err := RenderEntry(LoaderRequest{Record: RecordFromSplit(spec, GenerationStatus{}), MachineID: testMachineID})
+	if err != nil {
+		t.Fatalf("RenderEntry(%s) error = %v", spec.GenerationID, err)
+	}
+	return []byte(entry.Content)
+}
 
 // bootFixtureContent returns what a fixture stores at an ESP path: a valid
 // loader entry for the generation's entry, and the id for other artifacts.
-func bootFixtureContent(spec GenerationSpec, path, other string) []byte {
+func bootFixtureContent(t *testing.T, spec GenerationSpec, path, other string) []byte {
+	t.Helper()
 	if strings.HasSuffix(path, spec.Boot.LoaderEntryPath) {
-		return []byte(testLoaderEntry)
+		return loaderEntryFixture(t, spec)
 	}
 	return []byte(other)
 }

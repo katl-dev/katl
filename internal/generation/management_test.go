@@ -357,7 +357,7 @@ func managedFixture(t *testing.T, root, id, slot, version string, created time.T
 		}
 	}
 	for _, path := range paths {
-		writeBootFixture(t, rootedPathUnchecked(root, path), bootFixtureContent(spec, path, "artifact"))
+		writeBootFixture(t, rootedPathUnchecked(root, path), bootFixtureContent(t, spec, path, "artifact"))
 	}
 }
 
