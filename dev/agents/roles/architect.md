@@ -28,6 +28,8 @@ It names:
 ## Rules
 
 - Name no code you have not checked exists.
+- Every plan names its tests and the incorrect implementation each one
+  rejects. The Engineer returns a plan without them before any code is written.
 - List unresolved choices as questions to the Coordinator. Do not guess.
 - A design-review agent reviews the plan before implementation only when the
   change is risky.
