@@ -22,10 +22,10 @@ type observation struct {
 	InQueue     bool
 	Position    int
 	QueueState  string
-	// Edited is when the title or description last changed after the current
-	// queue entry was made, or zero.
-	Edited  time.Time
-	Removal *removalEvent
+	// StaleText is set while the queued squash commit lacks the title or
+	// description the pull request has now.
+	StaleText bool
+	Removal   *removalEvent
 	// FailedRequired lists the required checks that failed on the head,
 	// which keep the pull request out of the queue until the head changes.
 	FailedRequired []failedCheck
@@ -49,7 +49,7 @@ func observe(pr prResponse) observation {
 		obs.InQueue = true
 		obs.Position = pr.MergeQueueEntry.Position
 		obs.QueueState = pr.MergeQueueEntry.State
-		obs.Edited = pr.after(pr.MergeQueueEntry.EnqueuedAt)
+		obs.StaleText = pr.MergeQueueEntry.HeadCommit.lacks(pr.Number, pr.Title, pr.Body)
 	}
 	if n := len(pr.TimelineItems.Nodes); n > 0 {
 		removal := pr.TimelineItems.Nodes[n-1]
@@ -95,8 +95,8 @@ func describe(o observation) []string {
 		return []string{fmt.Sprintf("#%d closed without merging", o.Number)}
 	case o.InQueue:
 		lines := []string{fmt.Sprintf("#%d %s at position %d", o.Number, o.QueueState, o.Position)}
-		if !o.Edited.IsZero() {
-			lines = append(lines, editedLine(o.Number, o.ID, o.Edited))
+		if o.StaleText {
+			lines = append(lines, staleTextLine(o.Number, o.ID))
 		}
 		return lines
 	case o.blocked():
@@ -118,13 +118,12 @@ func blockedLines(o observation) []string {
 	return lines
 }
 
-// editedLine reports a queued pull request whose title or description changed
-// after it was enqueued: GitHub composes the squash commit from the text the
-// pull request joined the queue with.
-func editedLine(number int, id string, edited time.Time) string {
-	return fmt.Sprintf("#%d title or description changed at %s, after it was enqueued, and the squash commit will not include the change; "+
-		"to include it, dequeue with: %s; then run: katl-queue enqueue %d (for a stack, its top pull request)",
-		number, edited.UTC().Format(time.RFC3339), dequeueCommand(id), number)
+// staleTextLine reports a queued pull request whose squash commit lacks its
+// current title or description, and how to have the commit built again.
+func staleTextLine(number int, id string) string {
+	return fmt.Sprintf("#%d queued squash commit lacks the current title or description; "+
+		"to include the change, dequeue with: %s; then run: katl-queue enqueue %d (for a stack, its top pull request)",
+		number, dequeueCommand(id), number)
 }
 
 // transitions returns the lines watch prints for the change from prev to cur.
@@ -155,8 +154,8 @@ func transitions(prev, cur observation) []string {
 	case !cur.InQueue && !cur.AutoMerge && prev.AutoMerge && !prev.InQueue:
 		lines = append(lines, fmt.Sprintf("#%d auto-merge disabled before it joined the queue", n))
 	}
-	if !cur.Edited.IsZero() && !cur.Edited.Equal(prev.Edited) {
-		lines = append(lines, editedLine(n, cur.ID, cur.Edited))
+	if cur.StaleText && !prev.StaleText {
+		lines = append(lines, staleTextLine(n, cur.ID))
 	}
 	return lines
 }

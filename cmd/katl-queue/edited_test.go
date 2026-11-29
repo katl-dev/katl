@@ -3,52 +3,84 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// queuedEdit is a queued pull request as GitHub reports it. An empty time is
-// one GitHub does not report.
-type queuedEdit struct {
-	enqueued, edited, renamed string
+// The description of a pull request, and the squash commit message GitHub
+// writes for it: rewrapped, under the title and number.
+const (
+	oldBody = "The merge queue keeps the text of the commit it built, so this paragraph is long enough for GitHub to wrap it.\n\nRelease-Note: skip\n"
+	oldText = "queue: report stale text (#7)\n\nThe merge queue keeps the text of the commit it built, so this paragraph\nis long enough for GitHub to wrap it.\n\nRelease-Note: skip"
+	newBody = "The merge queue keeps the text of the commit it built, so this corrected paragraph is long enough for GitHub to wrap it.\n\nRelease-Note: skip\n"
+	newText = "queue: report stale text (#7)\n\nThe merge queue keeps the text of the commit it built, so this corrected\nparagraph is long enough for GitHub to wrap it.\n\nRelease-Note: skip"
+	title   = "queue: report stale text"
+)
+
+// queuedText is a queued pull request's title and description, and the message
+// of the commit the queue built for it, empty while it has built none.
+type queuedText struct {
+	title, body, commit string
 }
 
-func (q queuedEdit) editFields() string {
-	edited, renames := "null", ""
-	if q.edited != "" {
-		edited = `"` + q.edited + `"`
+func (q queuedText) headCommit(t *testing.T) string {
+	if q.commit == "" {
+		return "null"
 	}
-	if q.renamed != "" {
-		renames = `{"createdAt": "` + q.renamed + `"}`
-	}
-	return `"lastEditedAt": ` + edited + `, "renames": {"nodes": [` + renames + `]}`
+	return `{"message": ` + quoteJSON(t, q.commit) + `}`
 }
 
-var editReport = regexp.MustCompile(`^#(\d+) title or description changed at (\S+), after it was enqueued`)
+func quoteJSON(t *testing.T, s string) string {
+	t.Helper()
+	data, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
 
-func TestFollowReportsEditAfterEnqueue(t *testing.T) {
-	queued := func(q queuedEdit, removed string) string {
-		removal := ""
-		if removed != "" {
-			removal = `{"createdAt": "` + removed + `", "reason": "manual"}`
+var staleReport = regexp.MustCompile(`^#(\d+) queued squash commit lacks the current title or description`)
+
+// staleNumber returns the pull request a line reports as stale, after checking
+// that the line gives both commands that rebuild its commit.
+func staleNumber(t *testing.T, line string) (int, bool) {
+	t.Helper()
+	report := staleReport.FindStringSubmatch(line)
+	if report == nil {
+		return 0, false
+	}
+	for _, remedy := range []string{"dequeuePullRequest", "-f id=PR_" + report[1] + " ", "katl-queue enqueue " + report[1]} {
+		if !strings.Contains(line, remedy) {
+			t.Errorf("report lacks %q: %s", remedy, line)
 		}
-		return `{"number": 1398, "id": "PR_1398", "state": "OPEN", ` + q.editFields() + `,
-		  "mergeQueueEntry": {"position": 1, "state": "AWAITING_CHECKS", "enqueuedAt": "` + q.enqueued + `"},
-		  "timelineItems": {"nodes": [` + removal + `]}}`
 	}
-	merged := `{"number": 1398, "id": "PR_1398", "state": "MERGED", "merged": true,
-	  "mergeCommit": {"oid": "0764c7400000"}, "lastEditedAt": "2026-11-29T20:20:00Z",
-	  "timelineItems": {"nodes": []}}`
+	n, err := strconv.Atoi(report[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n, true
+}
 
-	const first, again = "2026-11-29T19:54:26Z", "2026-11-29T20:15:00Z"
-	edited := queuedEdit{enqueued: first, edited: "2026-11-29T20:07:42Z"}
-	requeued := queuedEdit{enqueued: again, edited: "2026-11-29T20:07:42Z"}
-	renamed := queuedEdit{enqueued: again, edited: "2026-11-29T20:07:42Z", renamed: "2026-11-29T20:20:00Z"}
+func TestFollowReportsStaleQueuedText(t *testing.T) {
+	queued := func(q queuedText, removed bool) string {
+		removal := ""
+		if removed {
+			removal = `{"createdAt": "2026-11-29T20:14:00Z", "reason": "manual"}`
+		}
+		enqueued := `{"position": 1, "state": "AWAITING_CHECKS", "headCommit": ` + q.headCommit(t) + `}`
+		return `{"number": 7, "id": "PR_7", "state": "OPEN", "title": ` + quoteJSON(t, q.title) + `, "body": ` + quoteJSON(t, q.body) + `,
+		  "mergeQueueEntry": ` + enqueued + `, "timelineItems": {"nodes": [` + removal + `]}}`
+	}
+	merged := `{"number": 7, "id": "PR_7", "state": "MERGED", "merged": true, "title": "a later title", "body": "a later description",
+	  "mergeCommit": {"oid": "0764c7400000"}, "timelineItems": {"nodes": []}}`
+
 	tests := []struct {
 		name  string
 		polls []string
@@ -57,28 +89,35 @@ func TestFollowReportsEditAfterEnqueue(t *testing.T) {
 		{
 			name: "edits while watched",
 			polls: []string{
-				queued(queuedEdit{enqueued: first, edited: "2026-11-29T19:19:42Z"}, ""),
-				queued(edited, ""),
-				queued(edited, ""),
-				queued(requeued, "2026-11-29T20:14:00Z"),
-				queued(renamed, "2026-11-29T20:14:00Z"),
+				queued(queuedText{title, oldBody, ""}, false),
+				// An edit before the queue builds the commit reaches it.
+				queued(queuedText{title, newBody, ""}, false),
+				queued(queuedText{title, newBody, newText}, false),
+				// An edit after that does not.
+				queued(queuedText{title, oldBody, newText}, false),
+				queued(queuedText{title, oldBody, newText}, false),
+				// Enqueuing again builds the commit from the edit.
+				queued(queuedText{title, oldBody, oldText}, true),
+				queued(queuedText{"queue: a new title", oldBody, oldText}, true),
 				merged,
 			},
 			want: []string{
-				"poll", "#1398 AWAITING_CHECKS at position 1",
-				"poll", "report #1398 2026-11-29T20:07:42Z",
+				"poll", "#7 AWAITING_CHECKS at position 1",
 				"poll",
-				"poll", "#1398 removed from the queue: manual",
-				"poll", "report #1398 2026-11-29T20:20:00Z",
-				"poll", "#1398 merged as 0764c7400000",
+				"poll",
+				"poll", "report #7",
+				"poll",
+				"poll", "#7 removed from the queue: manual",
+				"poll", "report #7",
+				"poll", "#7 merged as 0764c7400000",
 			},
 		},
 		{
-			name:  "edited before the watch started",
-			polls: []string{queued(edited, ""), merged},
+			name:  "stale before the watch started",
+			polls: []string{queued(queuedText{title, newBody, oldText}, false), merged},
 			want: []string{
-				"poll", "#1398 AWAITING_CHECKS at position 1", "report #1398 2026-11-29T20:07:42Z",
-				"poll", "#1398 merged as 0764c7400000",
+				"poll", "#7 AWAITING_CHECKS at position 1", "report #7",
+				"poll", "#7 merged as 0764c7400000",
 			},
 		},
 	}
@@ -95,27 +134,22 @@ func TestFollowReportsEditAfterEnqueue(t *testing.T) {
 				var resp struct {
 					Repository map[string]*prResponse `json:"repository"`
 				}
-				if err := decodeGraphQL([]byte(`{"data": {"repository": {"pr1398": `+polls[0]+`}}}`), &resp); err != nil {
+				if err := decodeGraphQL([]byte(`{"data": {"repository": {"pr7": `+polls[0]+`}}}`), &resp); err != nil {
 					t.Fatal(err)
 				}
 				polls = polls[1:]
-				return prsByNumber(resp.Repository, []int{1398})
+				return prsByNumber(resp.Repository, []int{7})
 			}
 
-			if err := follow(t.Context(), []int{1398}, poll, nil, nil, 0, &out, &errOut); err != nil {
+			if err := follow(t.Context(), []int{7}, poll, nil, nil, 0, &out, &errOut); err != nil {
 				t.Fatalf("follow() error = %v, stderr:\n%s", err, &errOut)
 			}
 
 			var got []string
 			for _, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
 				_, line, _ = strings.Cut(line, " ")
-				if report := editReport.FindStringSubmatch(line); report != nil {
-					for _, remedy := range []string{"dequeuePullRequest", "-f id=PR_1398 ", "katl-queue enqueue 1398"} {
-						if !strings.Contains(line, remedy) {
-							t.Errorf("report lacks %q: %s", remedy, line)
-						}
-					}
-					line = "report #" + report[1] + " " + report[2]
+				if n, ok := staleNumber(t, line); ok {
+					line = fmt.Sprintf("report #%d", n)
 				}
 				got = append(got, line)
 			}
@@ -126,21 +160,43 @@ func TestFollowReportsEditAfterEnqueue(t *testing.T) {
 	}
 }
 
-func TestStatusReportsEditAfterEnqueue(t *testing.T) {
-	const enqueued, before, after = "2026-11-29T19:54:26Z", "2026-11-29T19:19:42Z", "2026-11-29T20:07:42Z"
+func TestStatusReportsStaleQueuedText(t *testing.T) {
+	const coAuthor = "Co-authored-by: Build Bot <1234567+build-bot[bot]@users.noreply.github.com>"
+	// Each text is the description and the commit message after its title line.
+	tests := []struct {
+		name         string
+		body, commit string
+		subject      string
+		stale        bool
+	}{
+		{name: "no commit yet", body: "a description"},
+		{name: "rewrapped", body: oldBody, commit: strings.SplitN(oldText, "\n", 2)[1], subject: title},
+		{name: "web editor line endings", body: "one\r\n\r\ntwo\r\n", commit: "\none\n\ntwo", subject: title},
+		{name: "co-author added", body: "a description", commit: "\na description\n\n" + coAuthor, subject: title},
+		{name: "ruled off co-author added", body: "a description", commit: "\na description\n\n---------\n\n" + coAuthor, subject: title},
+		{name: "empty description", subject: title},
+		{name: "reworded", body: "a better description", commit: "\na description", subject: title, stale: true},
+		{name: "extended", body: "a description\n\nMore.", commit: "\na description", subject: title, stale: true},
+		{name: "shortened", body: "a description", commit: "\na description\n\nMore.", subject: title, stale: true},
+		{name: "added to an empty description", body: "a description", subject: title, stale: true},
+		{name: "retitled", body: "a description", commit: "\na description", subject: "queue: the old title", stale: true},
+	}
+
 	var entries []string
-	for i, q := range []queuedEdit{
-		{},
-		{edited: before},
-		{renamed: before},
-		{edited: after},
-		{renamed: after},
-		{edited: before, renamed: after},
-		{edited: after, renamed: before},
-	} {
+	var want []int
+	for i, tt := range tests {
 		n := i + 1
-		entries = append(entries, fmt.Sprintf(`{"position": %d, "state": "QUEUED", "enqueuedAt": %q,
-		  "pullRequest": {"id": "PR_%d", "number": %d, %s}}`, n, enqueued, n, n, q.editFields()))
+		var message string
+		if tt.subject != "" {
+			message = fmt.Sprintf("%s (#%d)\n%s", tt.subject, n, tt.commit)
+		}
+		q := queuedText{title, tt.body, message}
+		entries = append(entries, fmt.Sprintf(`{"position": %d, "state": "QUEUED", "headCommit": %s,
+		  "pullRequest": {"id": "PR_%d", "number": %d, "title": %s, "body": %s}}`,
+			n, q.headCommit(t), n, n, quoteJSON(t, q.title), quoteJSON(t, q.body)))
+		if tt.stale {
+			want = append(want, n)
+		}
 	}
 	snapshot := filepath.Join(t.TempDir(), "snapshot.json")
 	raw := `{"data": {"repository": {"defaultBranchRef": {"name": "main", "target": {"oid": "5500c3e330f3"}},
@@ -157,19 +213,17 @@ func TestStatusReportsEditAfterEnqueue(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var got []string
+	var got []int
 	for _, line := range strings.Split(out.String(), "\n") {
-		if report := editReport.FindStringSubmatch(line); report != nil {
-			for _, remedy := range []string{"dequeuePullRequest", "-f id=PR_" + report[1] + " ", "katl-queue enqueue " + report[1]} {
-				if !strings.Contains(line, remedy) {
-					t.Errorf("report lacks %q: %s", remedy, line)
-				}
-			}
-			got = append(got, "#"+report[1]+" "+report[2])
+		if n, ok := staleNumber(t, line); ok {
+			got = append(got, n)
 		}
 	}
-	want := []string{"#4 " + after, "#5 " + after, "#6 " + after, "#7 " + after}
 	if !slices.Equal(got, want) {
-		t.Errorf("status() reported %q, want %q; output:\n%s", got, want, &out)
+		var names []string
+		for _, n := range got {
+			names = append(names, tests[n-1].name)
+		}
+		t.Errorf("status() reported %v %q, want %v; output:\n%s", got, names, want, &out)
 	}
 }

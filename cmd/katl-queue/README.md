@@ -17,14 +17,15 @@ enabled that are waiting to enter. It also displays parent-to-child order
 for native GitHub stacks and updates the `blocked/dependency` label for
 children waiting on parents.
 
-A queued PR keeps the title and description it was enqueued with: a later
-change does not reach its squash commit. `status` and [`watch`](#watch) name
-each queued PR whose title or description changed after its current queue entry
-was made, with the commands that dequeue it and enqueue it again. For a PR in a
-stack, enqueue the top PR of the stack, because dequeuing a PR also removes the
-ones above it. A change made before the PR was enqueued, or before it was
-enqueued again, is not reported. `wait` and `watches` do not report these
-changes.
+The merge queue writes a PR's squash commit, from its title and description,
+when it builds that commit: on entering the queue, or later for an entry waiting
+beyond the queue's build limit. A change made after that does not reach the
+commit. `status` and [`watch`](#watch) name each queued PR whose commit lacks
+its current title or description, with the commands that dequeue it and enqueue
+it again. For a PR in a stack, enqueue the top PR of the stack, because
+dequeuing a PR also removes the ones above it. A change the commit already
+holds, or one made while the entry has no commit yet, is not reported. `wait`
+and `watches` do not report these changes.
 
 ### `check`
 
@@ -192,8 +193,8 @@ simulates it over the entries ahead of it and names the entry it conflicts
 with and the conflicting paths. A PR whose required checks failed on its head cannot
 join the queue until the head is fixed, so it settles with the failing checks
 and their links. When all watched PRs settle, the command exits with status 1
-if any failed to merge. The watch also names a queued PR
-[edited after it was enqueued](#status), when it first sees the edit.
+if any failed to merge. The watch also names a queued PR whose
+[squash commit lacks its current text](#status), when it first sees that.
 
 If a parent leaves the queue without merging, `watch` removes its queued
 descendants and reports the parent that caused each removal. Once the parent
