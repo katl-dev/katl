@@ -17,7 +17,9 @@
 # malformed limit, which it reports before the first attempt.
 # --deadline caps attempts and backoff at a shared deadline. With a stall
 # timeout, the command writes FILE and renames it to FILE.complete to stop
-# monitoring. FILE and its companion paths belong to this retry sequence.
+# monitoring. FILE and its companion paths belong to this retry sequence. An
+# attempt finds FILE as the one before it left it, so COMMAND can resume it;
+# only the companion paths are removed between attempts.
 set -euo pipefail
 
 if [[ "${1:-}" == --watch-file ]]; then
@@ -33,10 +35,13 @@ if [[ "${1:-}" == --watch-file ]]; then
             timer=
             bytes=$(stat -c %s -- "$file" 2>/dev/null) || bytes=0
             if ((bytes > previous)); then
-                previous=$bytes idle=0
+                idle=0
             else
                 idle=$((idle + 1))
             fi
+            # Growth is judged against the last sample, since the command may
+            # empty the file and start it again.
+            previous=$bytes
             if ((idle >= stall_seconds)) && [[ ! -e "$file.complete" ]]; then
                 touch -- "$file.stalled"
                 # Let GNU timeout signal the whole attempt and enforce its
@@ -126,7 +131,7 @@ for ((attempt = 1; ; attempt++)); do
         ((remaining >= limit)) || limit=$remaining
     fi
     if [[ -n "$stall_file" ]]; then
-        rm -f -- "$stall_file" "$stall_file.complete" "$stall_file.stalled"
+        rm -f -- "$stall_file.complete" "$stall_file.stalled"
     fi
     echo "$what, attempt $attempt/$attempts (limit ${limit}s${stall_seconds:+, stall window ${stall_seconds}s})" >&2
     started=$SECONDS

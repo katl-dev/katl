@@ -247,7 +247,8 @@ under a time limit, makes a bounded number of attempts with jittered
 exponential backoff, announces each retry as a workflow warning and the final
 failure, with its reason, as a workflow error, and reports a malformed attempt,
 timeout, kill-after or backoff override as a usage error before the first
-attempt.
+attempt. A caller that names a file to watch for stalls finds it on each
+attempt as the previous one left it, so the command can resume it.
 `.github/scripts/hosted-download`, `.github/scripts/hosted-apt-install`,
 `scripts/mkosi-builder` and the `.github/actions/setup-tools` action, which
 realises the flake's ci shell, call it. `hosted-apt-install` retries the index
@@ -270,24 +271,33 @@ checkouts.
 Every workflow downloads artifacts and release assets through
 `.github/scripts/hosted-download`, never `actions/download-artifact` or a direct
 `gh run download` or `gh release download`, so each download has a bounded
-attempt, retries and fits its step's budget; `TestWorkflowBudgets` enforces
-this. By name or pattern, each name selects its newest unexpired artifact in
-the run, ties going to the higher ID, which is the rule
+attempt, retries, is verified and fits its step's budget; `TestWorkflowBudgets`
+enforces this. By name or pattern, each name selects its newest unexpired
+artifact in the run, ties going to the higher ID, which is the rule
 `actions/download-artifact` applies, so a re-run attempt downloads its own
 artifacts rather than an earlier attempt's. A caller that must use a specific
 earlier attempt's artifact, such as a resumed release candidate, passes the
 artifact's ID with `--id`; the artifact must carry the expected name and
 belong to the given run. An ID that does not exist, has expired or names
-another artifact fails once, without retrying.
+another artifact fails once, without retrying. A release download takes a
+published release's assets; a draft release has no tag to find it by.
 
-Each artifact archive has its own retry sequence. An archive transfer aborts
-after `KATL_DOWNLOAD_STALL_SECONDS` seconds without byte growth (default 60),
-and the attempt log records the artifact name, ID, expected size, and bytes
-transferred. `KATL_DOWNLOAD_BUDGET_SECONDS` bounds selection, transfer, backoff,
-and extraction across all artifacts in one call (default 1170 seconds), with
-up to five additional seconds to kill an unresponsive command. A caller that
-downloads release assets uses `KATL_DOWNLOAD_ATTEMPT_SECONDS` (default 360)
-as its per-attempt limit.
+Each file, an artifact archive or a release asset, has its own retry sequence
+and is selected once, so every attempt asks for the same ID, size and `sha256`
+digest. A transfer aborts after `KATL_DOWNLOAD_STALL_SECONDS` seconds without
+byte growth (default 60), and the next attempt requests only the bytes still
+missing, so a slow or broken link does not start the file over. A complete file
+is used only when it matches the digest GitHub reports for it. A mismatch
+discards its bytes and fetches the file again, and a file for which GitHub
+reports no `sha256` digest fails the call before any transfer starts. The
+attempt log records the file's name, ID, expected size, and bytes transferred.
+Up to five release assets transfer at once, artifacts one at a time, and the
+destination receives files only after all of them are verified.
+
+`KATL_DOWNLOAD_BUDGET_SECONDS` bounds selection, transfers, retries and
+backoff across all files of one call (default 1170 seconds), with up to five
+additional seconds to kill an unresponsive command. Each file has up to six
+attempts within it.
 
 The CI **Production bundle** job uses a 90-second download budget and a
 20-second stall window for the two metadata artifacts. The release bundle

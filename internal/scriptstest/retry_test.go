@@ -15,8 +15,10 @@ import (
 // separates: retrying without a per-attempt limit, waiting on an attempt that
 // ignores SIGTERM, making more or fewer attempts than asked, retrying
 // silently, giving up without saying why, and passing a malformed override
-// through to arithmetic or to the command, or reporting it as a failed
-// attempt.
+// through to arithmetic or to the command, reporting it as a failed attempt,
+// removing a watched file between attempts, never stalling an attempt that
+// adds nothing to the file an earlier one left, and judging the growth of a
+// file that started over against its largest size.
 func TestRetry(t *testing.T) {
 	script := filepath.Join(repoRoot(t), "scripts", "retry")
 
@@ -92,6 +94,67 @@ esac
 		}
 		if !strings.Contains(stderr, "::error title=Fetch retry::fetch thing: attempt 3/3 exited 3 after ") || !strings.Contains(stderr, "; giving up; check the mirror\n") {
 			t.Errorf("final failure has no error annotation with its reason and hint:\n%s", stderr)
+		}
+	})
+
+	// A watched file carries an attempt's progress to the next one.
+	watched := func(t *testing.T, body string, args ...string) (string, error) {
+		t.Helper()
+		dir := t.TempDir()
+		command := writeFakeExecutable(t, dir, "attempt", `echo >> "$1/calls"
+call=$(wc -l < "$1/calls")
+file=$1/file
+`+body)
+		options := slices.Concat(limits[:4], args, []string{"--stall-file", filepath.Join(dir, "file"), "--title", "Fetch retry", "--what", "fetch thing", "--", command, dir})
+		output, err := exec.Command(script, options...).CombinedOutput()
+		return string(output), err
+	}
+
+	t.Run("leaves the watched file to the next attempt", func(t *testing.T) {
+		output, err := watched(t, `if ((call == 1)); then
+    printf ab > "$file"
+    exit 1
+fi
+[[ "$(cat "$file")" == ab ]] || exit 4
+printf cd >> "$file"
+mv "$file" "$file.complete"
+`, "--timeout", "10", "--stall-timeout", "5")
+		if err != nil {
+			t.Fatalf("the second attempt did not find the first one's bytes: %v\n%s", err, output)
+		}
+	})
+
+	// The second attempt empties the file once the monitor has seen it and
+	// then grows it slowly, for longer than the stall window and without ever
+	// reaching its earlier size.
+	t.Run("counts growth after the file starts over", func(t *testing.T) {
+		output, err := watched(t, `if ((call == 1)); then
+    printf '%0100d' 0 > "$file"
+    exit 1
+fi
+sleep 1.2
+: > "$file"
+for ((i = 0; i < 14; i++)); do
+    printf x >> "$file"
+    sleep 0.4
+done
+mv "$file" "$file.complete"
+`, "--attempts", "2", "--timeout", "30", "--stall-timeout", "3")
+		if err != nil {
+			t.Fatalf("a progressing attempt was aborted: %v\n%s", err, output)
+		}
+	})
+
+	// Bytes already there do not keep a resumed attempt alive.
+	t.Run("aborts an attempt that adds nothing to the file", func(t *testing.T) {
+		output, err := watched(t, `if ((call == 1)); then
+    printf ab > "$file"
+    exit 1
+fi
+exec sleep 60
+`, "--attempts", "2", "--timeout", "30", "--stall-timeout", "2")
+		if err == nil || !strings.Contains(output, "attempt 2/2 stalled for 2s") {
+			t.Fatalf("expected the idle attempt to stall: %v\n%s", err, output)
 		}
 	})
 
