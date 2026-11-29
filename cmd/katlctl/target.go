@@ -46,6 +46,10 @@ type managementTarget struct {
 	machineID    string
 	credentials  *managementidentity.ClientCredentials
 	observed     *transport.NodeIdentity
+	// identityMissing is set for a config bundle whose management identity is
+	// not on this workstation. Such a target has no credentials and must not be
+	// dialled.
+	identityMissing error
 }
 
 func addManagementTargetFlags(cmd *cobra.Command, opts *managementTargetOptions) {
@@ -63,7 +67,7 @@ func resolveManagementTarget(ctx context.Context, opts managementTargetOptions) 
 		return managementTarget{}, err
 	}
 	if configPath := strings.TrimSpace(opts.clusterConfigPath); configPath != "" {
-		resolved, err := resolveClusterConfigTopology(ctx, configPath)
+		resolved, err := resolveClusterConfig(ctx, configPath)
 		if err != nil {
 			return managementTarget{}, err
 		}
@@ -71,7 +75,15 @@ func resolveManagementTarget(ctx context.Context, opts managementTargetOptions) 
 		if err != nil {
 			return managementTarget{}, err
 		}
-		if enrolled, ok := enrolledTarget(ctx, strings.TrimSpace(opts.configPath), strings.TrimSpace(opts.contextName), resolved.ClusterName, target.nodeName); ok && target.credentials == nil {
+		target.identityMissing = resolved.identityMissing
+		// A context chosen on the command line takes effect even when the
+		// configuration's own identity already supplied credentials.
+		explicit := strings.TrimSpace(opts.configPath) != "" || strings.TrimSpace(opts.contextName) != ""
+		if enrolled, ok := enrolledTarget(ctx, strings.TrimSpace(opts.configPath), strings.TrimSpace(opts.contextName), resolved.ClusterName, target.nodeName); ok && (explicit || target.credentials == nil) {
+			if enrolled.credentials == nil {
+				enrolled.credentials = target.credentials
+				enrolled.identityMissing = target.identityMissing
+			}
 			target = enrolled
 		}
 		if !endpoint.IsZero() {
@@ -140,71 +152,97 @@ func readManagementInventory(path string) (inventory.Inventory, error) {
 }
 
 func resolveClusterConfigTopology(ctx context.Context, path string) (workstation.ResolvedTopology, error) {
+	config, err := resolveClusterConfig(ctx, path)
+	return config.ResolvedTopology, err
+}
+
+// clusterConfigTopology is a configuration's topology with the management
+// credentials managementClientForConfig supplies.
+type clusterConfigTopology struct {
+	workstation.ResolvedTopology
+	// identityMissing is that owner's not-exist error for a config bundle whose
+	// identity is not on this workstation. A bundle carries no workstation
+	// credentials by design, so the topology resolves without any and a caller
+	// that must not dial without them reads this. A ClusterConfig that names
+	// its secrets file fails instead, and the error names the file to restore.
+	identityMissing error
+}
+
+func resolveClusterConfig(ctx context.Context, path string) (clusterConfigTopology, error) {
 	inv, err := readManagementInventory(path)
 	if err != nil {
-		return workstation.ResolvedTopology{}, err
+		return clusterConfigTopology{}, err
 	}
 	resolved, err := workstation.ResolveTopology(workstation.ResolveRequest{ExplicitInventory: &inv})
 	if err != nil {
-		return workstation.ResolvedTopology{}, err
+		return clusterConfigTopology{}, err
 	}
 	data, err := os.ReadFile(strings.TrimSpace(path))
 	if err != nil {
-		return workstation.ResolvedTopology{}, fmt.Errorf("read --config %s: %w", path, err)
+		return clusterConfigTopology{}, fmt.Errorf("read --config %s: %w", path, err)
 	}
 	if source, sourceErr := configbundle.DecodeSource(bytes.NewReader(data)); sourceErr == nil {
 		resolved.ClusterName = strings.TrimSpace(source.Metadata.Name)
 		authentication, err := source.ManagementAuthentication()
 		if err != nil {
-			return workstation.ResolvedTopology{}, err
+			return clusterConfigTopology{}, err
 		}
 		if source.Spec.ManagementIdentity != "" || authentication == managementidentity.TrustedNetwork {
 			credentials, err := managementClientForConfig(path, source.Metadata.Name)
 			if err != nil {
-				return workstation.ResolvedTopology{}, err
+				return clusterConfigTopology{}, err
 			}
 			resolved.Management = &credentials
-			return resolved, nil
+			return clusterConfigTopology{ResolvedTopology: resolved}, nil
 		}
 		mergeEnrolledTopology(ctx, &resolved, "", "")
-		return withClusterManagement(resolved, func() (managementidentity.ClientCredentials, error) {
-			return managementClientForConfig(path, source.Metadata.Name)
-		})
+		config := clusterConfigTopology{ResolvedTopology: resolved}
+		if err := config.supplyManagement(path); err != nil {
+			return clusterConfigTopology{}, err
+		}
+		// Commands that never dial keep working from a ClusterConfig whose
+		// identity is not here, and a dial reports it. Only a bundle's missing
+		// identity is an expected state that a caller acts on.
+		config.identityMissing = nil
+		return config, nil
 	}
 	bundle, err := configbundle.ReadBundle(bytes.NewReader(data), "")
 	if err != nil {
-		return workstation.ResolvedTopology{}, fmt.Errorf("read --config %s: %w", path, err)
+		return clusterConfigTopology{}, fmt.Errorf("read --config %s: %w", path, err)
 	}
 	resolved.ClusterName = strings.TrimSpace(bundle.Manifest.ClusterName)
 	if bundle.Authentication == managementidentity.TrustedNetwork {
 		resolved.Management = &managementidentity.ClientCredentials{Authentication: managementidentity.TrustedNetwork}
-		return resolved, nil
+		return clusterConfigTopology{ResolvedTopology: resolved}, nil
 	}
+	// A saved context's enrolled credentials come first, as for every command.
+	// Without one, a fresh install has only the identity the cluster was
+	// created with.
 	mergeEnrolledTopology(ctx, &resolved, "", "")
-	return withClusterManagement(resolved, func() (managementidentity.ClientCredentials, error) {
-		return managementClientForConfig(path, resolved.ClusterName)
-	})
+	config := clusterConfigTopology{ResolvedTopology: resolved}
+	if err := config.supplyManagement(path); err != nil {
+		return clusterConfigTopology{}, err
+	}
+	return config, nil
 }
 
-// withClusterManagement gives an mTLS cluster the credentials of its
-// management identity when no enrolled context supplied any. A first install
-// has no enrolled context yet, and the identity created with the configuration
-// is what its nodes trust. Without that identity the topology stays usable for
-// commands that never dial; the dial reports the missing access and its remedy,
-// and waits end on it. An identity that exists but cannot be used fails here.
-func withClusterManagement(resolved workstation.ResolvedTopology, credentials func() (managementidentity.ClientCredentials, error)) (workstation.ResolvedTopology, error) {
-	if resolved.Management != nil {
-		return resolved, nil
+// supplyManagement gives a topology without enrolled credentials the ones
+// managementClientForConfig finds, and records its not-exist error instead of
+// failing on it. An identity that exists but cannot be used is an error.
+func (c *clusterConfigTopology) supplyManagement(path string) error {
+	if c.Management != nil {
+		return nil
 	}
-	client, err := credentials()
-	if errors.Is(err, os.ErrNotExist) {
-		return resolved, nil
+	credentials, err := managementClientForConfig(path, c.ClusterName)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		c.identityMissing = err
+	case err != nil:
+		return err
+	default:
+		c.Management = &credentials
 	}
-	if err != nil {
-		return workstation.ResolvedTopology{}, err
-	}
-	resolved.Management = &client
-	return resolved, nil
+	return nil
 }
 
 func mergeEnrolledTopology(ctx context.Context, resolved *workstation.ResolvedTopology, configPath, contextName string) {

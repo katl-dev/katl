@@ -3,9 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +24,8 @@ import (
 
 	"github.com/katl-dev/katl/internal/installer/handoff"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
+	"github.com/katl-dev/katl/internal/katlc/transport"
+	"github.com/katl-dev/katl/internal/managementidentity"
 )
 
 // rebootingInstaller serves a waiting installer that requests its reboot,
@@ -224,103 +229,260 @@ func installFirstBootAgent(t *testing.T, generation string) {
 	installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) { return firstBootClient(generation), nil })
 }
 
-// freshMTLSWorkstation is the operator's machine at the first install of a
-// default-mTLS cluster: the management identity created with the configuration
-// exists, and no context has been saved, because no node is enrolled yet.
-func freshMTLSWorkstation(t *testing.T) (sourcePath, bundlePath string) {
+// initCluster creates a default-mTLS cluster the way an operator does, with
+// `config init` and `config bundle`. The management identity lands in the
+// secrets file beside the configuration, and the bundle carries none.
+type initCluster struct {
+	sourcePath, bundlePath, secretsPath string
+}
+
+func newInitCluster(t *testing.T, dir string) initCluster {
+	t.Helper()
+	keyPath := filepath.Join(dir, "ssh.pub")
+	if err := os.WriteFile(keyPath, []byte(uxTestSSHKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cluster := initCluster{
+		sourcePath:  filepath.Join(dir, "cluster.yaml"),
+		bundlePath:  filepath.Join(dir, "cluster.katlcfg"),
+		secretsPath: filepath.Join(dir, defaultManagementSecrets),
+	}
+	steps := [][]string{
+		{"config", "init", cluster.sourcePath, "--management-authentication", "mtls", "--name", "lab", "--ssh-authorized-key", keyPath, "--node", "cp-1=control-plane,192.0.2.1,/dev/disk/by-id/test"},
+		{"config", "bundle", cluster.sourcePath, "--output", cluster.bundlePath},
+	}
+	for _, args := range steps {
+		var stderr bytes.Buffer
+		if err := run(context.Background(), args, io.Discard, &stderr); err != nil {
+			t.Fatalf("katlctl %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+		}
+	}
+	return cluster
+}
+
+// freshWorkstation is the operator's machine before any node is enrolled: an
+// empty saved-context file and a cluster made by config init.
+func freshWorkstation(t *testing.T) initCluster {
 	t.Helper()
 	dir := t.TempDir()
-	t.Setenv("KATLCTL_CONFIG", filepath.Join(dir, "katlctl.yaml"))
+	t.Setenv("KATLCTL_CONFIG", filepath.Join(dir, "context", "katlctl.yaml"))
 	t.Setenv("KATLCTL_CONFIG_DIR", "")
-	if _, _, err := ensureManagementIdentity("lab", io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	sourcePath = filepath.Join(dir, "cluster.yaml")
-	if err := os.WriteFile(sourcePath, []byte(configBundleSource()), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bundlePath = filepath.Join(dir, "cluster.katlcfg")
-	if err := run(context.Background(), []string{"config", "bundle", sourcePath, "--output", bundlePath}, io.Discard, io.Discard); err != nil {
-		t.Fatal(err)
-	}
-	return sourcePath, bundlePath
+	return newInitCluster(t, dir)
 }
 
-// installTransportClient answers every connection that the real dial path
-// opens, so credential resolution runs as it does against a node. It records
-// whether each connection carried transport credentials.
-func installTransportClient(t *testing.T, client agentapi.KatlcAgentClient) *atomic.Int32 {
+// mtlsAgent is a node's management server. It answers a dial only after a real
+// mutual TLS handshake with the credentials that the dial resolved, so a
+// credential from the wrong source, cluster or node name is refused as the
+// node would refuse it.
+type mtlsAgent struct {
+	attempts   atomic.Int32
+	handshakes atomic.Int32
+}
+
+// installMTLSAgent serves node with a server certificate issued from the
+// management secrets at secretsPath, and answers like a healthy first boot.
+// Dials go through the real credential resolution of dialKatlcAgentTCP.
+func installMTLSAgent(t *testing.T, secretsPath, node string, client agentapi.KatlcAgentClient) *mtlsAgent {
 	t.Helper()
-	var withCredentials atomic.Int32
+	identity, _, err := managementidentity.Read(secretsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issued, err := managementidentity.IssueNode(identity, node, time.Now().UTC(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverConfig, _, err := transport.ServerTLSConfigForNode(issued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// gRPC clients require the server to select h2.
+	serverConfig.NextProtos = []string{"h2"}
+	agent := &mtlsAgent{}
 	previous := dialKatlcAgentWithTransport
-	dialKatlcAgentWithTransport = func(_ context.Context, _, _ string, creds credentials.TransportCredentials) (katlcAgentConnection, error) {
-		if creds != nil {
-			withCredentials.Add(1)
+	dialKatlcAgentWithTransport = func(ctx context.Context, _, _ string, creds credentials.TransportCredentials) (katlcAgentConnection, error) {
+		agent.attempts.Add(1)
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return katlcAgentConnection{}, err
 		}
-		return katlcAgentConnection{Client: client, Close: func() error { return nil }}, nil
+		defer listener.Close()
+		serverDone := make(chan error, 1)
+		go func() {
+			conn, err := listener.Accept()
+			if err != nil {
+				serverDone <- err
+				return
+			}
+			server := tls.Server(conn, serverConfig)
+			serverDone <- server.HandshakeContext(ctx)
+			// The handshake outcome is all the test reads, so the server side can go.
+			_ = conn.Close()
+		}()
+		raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+		if err != nil {
+			return katlcAgentConnection{}, err
+		}
+		// gRPC takes the authority from the credentials' server name, the node's name.
+		secure, _, err := creds.ClientHandshake(ctx, creds.Info().ServerName, raw)
+		if err != nil {
+			_ = raw.Close()
+			return katlcAgentConnection{}, err
+		}
+		// A TLS 1.3 client finishes before the server has checked its certificate.
+		if err := <-serverDone; err != nil {
+			_ = secure.Close()
+			return katlcAgentConnection{}, err
+		}
+		agent.handshakes.Add(1)
+		return katlcAgentConnection{Client: client, Close: secure.Close}, nil
 	}
 	t.Cleanup(func() { dialKatlcAgentWithTransport = previous })
-	return &withCredentials
+	return agent
 }
 
-// A fresh install has no enrolled node to take management credentials from, so
-// the cluster's management identity must supply them. An implementation that
-// resolves credentials only from a saved context dials the rebooted node with
-// none, and the wait reports node-down until the timeout.
-func TestInstallApplyWaitsForFirstBootOfDefaultMTLSCluster(t *testing.T) {
-	for _, form := range []string{"source", "bundle"} {
-		t.Run(form, func(t *testing.T) {
-			sourcePath, bundlePath := freshMTLSWorkstation(t)
-			configPath := sourcePath
-			if form == "bundle" {
-				configPath = bundlePath
-			}
+// A config bundle carries no workstation credentials by design, so a first
+// install from one cannot check the node's boot. It must say so and what to do
+// next, succeed because the install did, and never dial without credentials,
+// which would ask the operator to import an identity they never lost.
+func TestInstallApplyFromBundleWithoutSavedContextDoesNotWait(t *testing.T) {
+	cluster := freshWorkstation(t)
+	installer := rebootingInstaller(t, "cp-1", "gen-0")
+	var dials atomic.Int32
+	installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+		dials.Add(1)
+		return nil, errors.New("dialled without credentials")
+	})
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), []string{"install", "apply", "--config", cluster.bundlePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
+
+	if err != nil {
+		t.Fatalf("run() error = %v, stderr=%s", err, stderr.String())
+	}
+	output := stdout.String() + stderr.String()
+	for _, want := range []string{"node cp-1 installed and rebooting into generation gen-0", "katlctl context save --config CLUSTER.yaml"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("output missing %q:\n%s", want, output)
+		}
+	}
+	for _, refuse := range []string{"identity import", "waiting for it to come back", "node-down"} {
+		if strings.Contains(output, refuse) {
+			t.Fatalf("output contains %q:\n%s", refuse, output)
+		}
+	}
+	if dials.Load() != 0 {
+		t.Fatalf("dialled the node %d times without credentials", dials.Load())
+	}
+}
+
+// The source configuration names its own secrets file, so its first install
+// waits for the node with exactly that identity. An implementation that dials
+// with any other credentials, or accepts any server certificate, is refused by
+// the node here as a real node would refuse it.
+func TestInstallApplyFromSourceWaitsWithItsOwnIdentity(t *testing.T) {
+	cluster := freshWorkstation(t)
+	other := newInitCluster(t, t.TempDir())
+	tests := []struct {
+		name        string
+		secretsPath string
+		node        string
+		wantHealthy bool
+	}{
+		{name: "node of this cluster", secretsPath: cluster.secretsPath, node: "cp-1", wantHealthy: true},
+		{name: "node of another cluster", secretsPath: other.secretsPath, node: "cp-1"},
+		{name: "another node of this cluster", secretsPath: cluster.secretsPath, node: "cp-2"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
 			installer := rebootingInstaller(t, "cp-1", "gen-0")
-			withCredentials := installTransportClient(t, firstBootClient("gen-0"))
+			agent := installMTLSAgent(t, test.secretsPath, test.node, firstBootClient("gen-0"))
 			fastBootHealthPolls(t)
 
-			var stdout, stderr bytes.Buffer
-			err := run(context.Background(), []string{"install", "apply", "--config", configPath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
+			var stderr bytes.Buffer
+			err := run(context.Background(), []string{"install", "apply", "--config", cluster.sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "1500ms"}, io.Discard, &stderr)
 
-			if err != nil {
-				t.Fatalf("run() error = %v, stderr=%s", err, stderr.String())
+			if test.wantHealthy {
+				if err != nil || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") || agent.handshakes.Load() == 0 {
+					t.Fatalf("run() error = %v after %d handshakes, stderr=%s", err, agent.handshakes.Load(), stderr.String())
+				}
+				return
 			}
-			if !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") || strings.Contains(stderr.String(), "node-down") {
-				t.Fatalf("stderr=%s", stderr.String())
+			if err == nil || !strings.Contains(err.Error(), "install finished, but node cp-1 did not return healthy") {
+				t.Fatalf("run() error = %v, want a stall for a node this identity does not match", err)
 			}
-			if withCredentials.Load() == 0 {
-				t.Fatal("the node was dialled without management credentials")
+			if agent.attempts.Load() == 0 || agent.handshakes.Load() != 0 {
+				t.Fatalf("%d attempts and %d handshakes, want attempts that were all refused", agent.attempts.Load(), agent.handshakes.Load())
 			}
 		})
 	}
 }
 
-// Without the cluster's management identity the node cannot be reached at all,
-// and the operator must be told how to restore it at once. An implementation
-// that logs node-down and keeps polling leaves the operator waiting out the
-// whole timeout.
-func TestInstallApplyStopsWithoutManagementIdentity(t *testing.T) {
-	_, bundlePath := freshMTLSWorkstation(t)
-	identityPath, err := managementIdentityPath("lab")
+// Once the cluster's context is saved from its source configuration, a bundle
+// reinstall gets its credentials from that saved context, because the bundle
+// has none of its own and its identity sits beside the source.
+func TestInstallApplyFromBundleWaitsWithSavedContext(t *testing.T) {
+	cluster := freshWorkstation(t)
+	agent := installMTLSAgent(t, cluster.secretsPath, "cp-1", firstBootClient("gen-0"))
+	if err := run(context.Background(), []string{"context", "save", "--config", cluster.sourcePath}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("context save: %v", err)
+	}
+	saved := agent.handshakes.Load()
+	installer := rebootingInstaller(t, "cp-1", "gen-0")
+	fastBootHealthPolls(t)
+
+	var stdout, stderr bytes.Buffer
+	err := run(context.Background(), []string{"install", "apply", "--config", cluster.bundlePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
+
+	if err != nil || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") || strings.Contains(stderr.String(), "context save") {
+		t.Fatalf("run() error = %v, stdout=%s stderr=%s", err, stdout.String(), stderr.String())
+	}
+	if agent.handshakes.Load() == saved {
+		t.Fatal("the wait did not complete a handshake with the saved credentials")
+	}
+}
+
+// A node enrolled only in a context file chosen on the command line keeps its
+// saved enrollment when the configuration's own identity supplies credentials.
+// An implementation that adopts the enrolled node only when no credentials are
+// resolved loses the enrollment and machine IDs.
+func TestManagementTargetAdoptsExplicitContextFile(t *testing.T) {
+	cluster := freshWorkstation(t)
+	installMTLSAgent(t, cluster.secretsPath, "cp-1", firstBootClient("gen-0"))
+	contextFile := filepath.Join(t.TempDir(), "other-katlctl.yaml")
+	if err := run(context.Background(), []string{"context", "save", "--config", cluster.sourcePath, "--context-file", contextFile}, io.Discard, io.Discard); err != nil {
+		t.Fatalf("context save: %v", err)
+	}
+
+	target, err := resolveManagementTarget(context.Background(), managementTargetOptions{clusterConfigPath: cluster.sourcePath, configPath: contextFile, nodeName: "cp-1"})
+
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(identityPath); err != nil {
+	if target.enrollmentID != "enrollment-machine-cp-1" || target.machineID != "machine-cp-1" || target.credentials == nil {
+		t.Fatalf("target = %+v, want the node enrolled in %s with credentials", target, contextFile)
+	}
+}
+
+// Without the cluster's secrets the source configuration cannot reach its
+// nodes at all, and the operator must be told which file to restore before the
+// installer is touched.
+func TestInstallApplyFromSourceWithoutSecretsNamesThem(t *testing.T) {
+	cluster := freshWorkstation(t)
+	if err := os.Remove(cluster.secretsPath); err != nil {
 		t.Fatal(err)
 	}
 	installer := rebootingInstaller(t, "cp-1", "gen-0")
-	installTransportClient(t, firstBootClient("gen-0"))
-	fastBootHealthPolls(t)
+	var dials atomic.Int32
+	installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+		dials.Add(1)
+		return nil, errors.New("unexpected dial")
+	})
 
-	var stderr bytes.Buffer
-	started := time.Now()
-	err = run(context.Background(), []string{"install", "apply", "--config", bundlePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "1m"}, io.Discard, &stderr)
+	err := run(context.Background(), []string{"install", "apply", "--config", cluster.sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "1m"}, io.Discard, io.Discard)
 
-	if err == nil || !strings.Contains(err.Error(), "install finished, but cannot check node cp-1") || !strings.Contains(err.Error(), "management identity import") {
-		t.Fatalf("run() error = %v", err)
-	}
-	if elapsed := time.Since(started); elapsed > 10*time.Second || strings.Contains(stderr.String(), "node-down") {
-		t.Fatalf("waited %s before reporting; stderr=%s", elapsed, stderr.String())
+	if err == nil || !strings.Contains(err.Error(), cluster.secretsPath) || dials.Load() != 0 {
+		t.Fatalf("run() error = %v after %d dials, want the secrets path %s", err, dials.Load(), cluster.secretsPath)
 	}
 }
 

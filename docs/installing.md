@@ -177,6 +177,12 @@ Katl then replaces the disk's partition layout, including the ESP that held
 the installer, installs its own boot loader, and reboots into generation 0
 without a firmware boot-order change.
 
+A bundle carries no workstation credentials, so on a first install this form
+does not wait for the node to come back. After it reboots, run
+`katlctl context save --config ./cluster.yaml` with the configuration the
+bundle was compiled from. Installing from `cluster.yaml` waits for the node and
+reports its first boot.
+
 ## Next steps
 
 After all nodes boot from their disks, follow

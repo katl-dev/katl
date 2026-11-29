@@ -68,7 +68,10 @@ type installHandoffReport struct {
 	ExternalWorker bool `json:"-"`
 	configPath     string
 	// awaitsBoot means the command goes on to wait for the node to come back.
-	awaitsBoot   bool
+	awaitsBoot bool
+	// unchecked means the node reboots but this configuration has no
+	// workstation credentials to check it with.
+	unchecked    bool
 	Skipped      bool                  `json:"skipped,omitempty"`
 	SkipReason   string                `json:"skipReason,omitempty"`
 	APIVersion   string                `json:"apiVersion"`
@@ -358,12 +361,25 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 		return "", nil, err
 	}
 	report.Handoff = status
-	report.awaitsBoot = status.InstallStatus.State == installstatus.StateRebootRequested
+	rebooting := status.InstallStatus.State == installstatus.StateRebootRequested
+	var target managementTarget
+	var targetErr error
+	if rebooting {
+		// The node is bound once, before the report says whether katlctl waits.
+		resolveCtx, cancel := context.WithTimeout(ctx, opts.timeout)
+		target, targetErr = resolveManagementTarget(resolveCtx, managementTargetOptions{clusterConfigPath: opts.configPath, nodeName: selected.Node.Name})
+		cancel()
+	}
+	report.unchecked = target.identityMissing != nil
+	report.awaitsBoot = rebooting && targetErr == nil && !report.unchecked
 	if err := writeInstallReport(stdout, opts.output, report); err != nil {
 		return "", nil, err
 	}
-	if report.awaitsBoot {
-		return "", &installedNode{name: selected.Node.Name, generationID: status.InstallStatus.InstalledGeneration}, nil
+	if targetErr != nil {
+		return "", nil, fmt.Errorf("install finished, but cannot find how to reach node %s: %w", selected.Node.Name, targetErr)
+	}
+	if rebooting {
+		return "", &installedNode{name: selected.Node.Name, generationID: status.InstallStatus.InstalledGeneration, target: target}, nil
 	}
 	if installFailed(status.InstallStatus.State) {
 		// Text output has already printed the failure and its remedy.
@@ -379,6 +395,7 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 type installedNode struct {
 	name         string
 	generationID string
+	target       managementTarget
 }
 
 // awaitInstalledNode waits for the installed node to answer on the management
@@ -388,12 +405,16 @@ func awaitInstalledNode(ctx context.Context, opts installApplyOptions, node inst
 	if node.generationID == "" {
 		return fmt.Errorf("installer did not report the installed generation of node %s; check it with 'katlctl node status %s --config %s'", node.name, node.name, opts.configPath)
 	}
+	target := node.target
+	// A config bundle carries no workstation credentials, and a node is never
+	// dialled without them: the wait ends here and the operator is told how to
+	// get access.
+	if target.identityMissing != nil {
+		fmt.Fprintf(stderr, "node %s installed and rebooting into generation %s; a config bundle carries no workstation credentials, so katlctl cannot check its boot. After it reboots, run 'katlctl context save --config CLUSTER.yaml' with the configuration this bundle was compiled from.\n", node.name, node.generationID)
+		return nil
+	}
 	waitCtx, cancel := context.WithTimeout(ctx, opts.timeout)
 	defer cancel()
-	target, err := resolveManagementTarget(waitCtx, managementTargetOptions{clusterConfigPath: opts.configPath, nodeName: node.name})
-	if err != nil {
-		return fmt.Errorf("install finished, but cannot find how to reach node %s: %w", node.name, err)
-	}
 	wait := bootWaitTarget{nodeName: node.name, endpoints: []string{target.endpoint.String()}, flags: " --config " + opts.configPath}
 	fmt.Fprintf(stderr, "Waiting up to %s for node %s to come back from the install reboot at %s...\n", opts.timeout, node.name, target.endpoint)
 	// A first boot has no earlier agent start to tell apart from.
@@ -957,6 +978,9 @@ func writeInstallReport(stdout io.Writer, output string, report installHandoffRe
 			rebootNext := "the node is rebooting. Check 'katlctl node status' with the same config, then"
 			if report.awaitsBoot {
 				rebootNext = "the node is rebooting and katlctl is waiting for it to come back. Once it is healthy,"
+			}
+			if report.unchecked {
+				rebootNext = "the node is rebooting and katlctl cannot check its boot with this bundle. After the context-save step below and once it is healthy,"
 			}
 			if report.ExternalWorker {
 				_, err := fmt.Fprintf(stdout, "Installation finished; %s run 'katlctl node join %s --config <cluster.yaml> --bootstrap-kubeconfig <worker-bootstrap.conf>'.\n", rebootNext, report.SelectedNode)
