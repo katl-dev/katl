@@ -90,6 +90,8 @@ require_scenario_result="${KATL_VMTEST_REQUIRE_SCENARIO_RESULT:-1}"
 auto_rebuild="${KATL_VMTEST_AUTO_REBUILD:-1}"
 artifact_set="${KATL_VMTEST_ARTIFACT_SET:-default}"
 keep_policy="${KATL_VMTEST_KEEP:-failed}"
+suite="${KATL_VMTEST_SUITE:-optional}"
+libvirt_wait_seconds="${KATL_VMTEST_LIBVIRT_WAIT_SECONDS:-30}"
 evidence_days="${KATL_VMTEST_EVIDENCE_DAYS:-14}"
 test_summary="$run_dir/test-summary.txt"
 debug_on_failure_policy="${KATL_VMTEST_DEBUG_ON_FAILURE:-auto}"
@@ -803,6 +805,15 @@ prepare_runtime_artifact_provenance() {
     )"
 }
 
+# libvirt_connects waits for the daemon to answer: a socket-activated libvirtd
+# that is exiting when idle refuses a connection that succeeds moments later.
+libvirt_connects() {
+    "$script_dir/retry" --attempts 10 --backoff 2 --timeout 10 \
+        --deadline "$((EPOCHSECONDS + libvirt_wait_seconds))" \
+        --title "libvirt connection" --what "connect to $libvirt_uri" \
+        -- "$virsh_bin" -c "$libvirt_uri" uri >/dev/null
+}
+
 probe_vm_capabilities() {
     if have_command "$image_tool"; then
         cap_image_tool="passed"
@@ -811,7 +822,7 @@ probe_vm_capabilities() {
         cap_image_tool="$(missing_status missing)"
     fi
 
-    if have_command "$virsh_bin" && "$virsh_bin" -c "$libvirt_uri" uri >/dev/null 2>&1; then
+    if have_command "$virsh_bin" && libvirt_connects; then
         cap_libvirt="passed"
     else
         missing_capabilities+=("libvirt")
@@ -1286,6 +1297,32 @@ validate_keep_policy() {
     esac
 }
 
+validate_suite() {
+    case "$suite" in
+        required | optional)
+            ;;
+        *)
+            setup_failures+=("invalid KATL_VMTEST_SUITE: $suite; use required or optional")
+            ;;
+    esac
+}
+
+# This is the one list of what a required suite cannot run without; callers
+# declare the suite and do not name capabilities.
+require_suite_capabilities() {
+    [[ "$suite" == required ]] || return 0
+    local capability status=0
+    for capability in "${missing_capabilities[@]}"; do
+        case "$capability" in
+            libvirt | libvirt-network | libvirt-storage-pool)
+                setup_failures+=("required vmtest suite is missing host capability $capability")
+                status=1
+                ;;
+        esac
+    done
+    return "$status"
+}
+
 validate_debug_on_failure_policy() {
     local value
     value="$(printf '%s' "$debug_on_failure_policy" | tr '[:upper:]' '[:lower:]')"
@@ -1514,6 +1551,7 @@ jq -n '{}' >"$lease_file"
 write_host_capabilities
 write_run_index "setup" "$@"
 validate_keep_policy
+validate_suite
 validate_stale_artifact_policy
 validate_current_artifact_inputs
 validate_network
@@ -1548,7 +1586,7 @@ write_world
 if [[ "${#missing_capabilities[@]}" -gt 0 ]]; then
     print_missing_capabilities "vmtest world has missing host capabilities"
 fi
-if ! acquire_vmtest_run_lease; then
+if ! require_suite_capabilities || ! acquire_vmtest_run_lease; then
     write_run_index "setup-failed" "$@"
     printf 'setup failed: %s\n' "${setup_failures[@]}" >&2
     if ! cleanup_run_dir "setup-failed"; then

@@ -320,8 +320,9 @@ SOURCE_DATE_EPOCH=315532800 exec "$@"
 
 // hosted-vmtest-run re-enters the job user through sudo to refresh its
 // groups. sudo replaces PATH with its secure_path, so the VM runner would
-// otherwise see the host's tools instead of the ci shell's.
-func TestHostedVMTestRunKeepsCallerPath(t *testing.T) {
+// otherwise see the host's tools instead of the ci shell's. The runner must
+// also see that the lane is a required suite.
+func TestHostedVMTestRunKeepsCallerPathAndRequiresSuite(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root runs scripts/vmtest-run without sudo")
 	}
@@ -339,22 +340,25 @@ func TestHostedVMTestRunKeepsCallerPath(t *testing.T) {
 	if err := os.Symlink(env, filepath.Join(securePath, "env")); err != nil {
 		t.Fatal(err)
 	}
-	// Model sudo's secure_path: options are accepted and PATH is replaced
-	// whether or not the environment is otherwise preserved.
+	// Model sudo's secure_path: PATH is replaced whether or not the environment
+	// is otherwise preserved, and the suite declaration only survives with it.
 	writeExecutable(t, filepath.Join(sudoDir, "sudo"), `#!/bin/sh
+preserve=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --preserve-env|--user=*) shift ;;
+        --preserve-env) preserve=1; shift ;;
+        --user=*) shift ;;
         *) break ;;
     esac
 done
+[ -n "$preserve" ] || unset KATL_VMTEST_SUITE
 PATH=`+securePath+` exec "$@"
 `)
 	tool := filepath.Join(shellDir, "katl-shell-tool")
 	writeExecutable(t, tool, "#!/bin/sh\n")
 	report := filepath.Join(dir, "report")
 	writeExecutable(t, filepath.Join(work, "scripts", "vmtest-run"),
-		"#!/usr/bin/env bash\nprintf '%s\\n' \"$(command -v katl-shell-tool)\" \"$*\" > \""+report+"\"\n")
+		"#!/usr/bin/env bash\nprintf '%s\\n' \"$(command -v katl-shell-tool)\" \"$*\" \"$KATL_VMTEST_SUITE\" > \""+report+"\"\n")
 
 	var hostDirs []string
 	for _, name := range []string{"bash", "id"} {
@@ -363,13 +367,13 @@ PATH=`+securePath+` exec "$@"
 	cmd := exec.Command(filepath.Join(repoRoot(t), ".github", "scripts", "hosted-vmtest-run"), "./internal/vmtest", "-run", "^TestX$")
 	cmd.Dir = work
 	path := strings.Join(append([]string{sudoDir, shellDir}, hostDirs...), string(os.PathListSeparator))
-	cmd.Env = append(os.Environ(), "PATH="+path)
+	cmd.Env = append(os.Environ(), "PATH="+path, "KATL_VMTEST_SUITE=optional")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("hosted-vmtest-run: %v\n%s", err, output)
 	}
 
 	got := strings.Split(strings.TrimSuffix(string(mustReadFile(t, report)), "\n"), "\n")
-	want := []string{tool, "./internal/vmtest -run ^TestX$"}
+	want := []string{tool, "./internal/vmtest -run ^TestX$", "required"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("vmtest-run under sudo saw %q, want %q", got, want)
 	}

@@ -209,6 +209,7 @@ func runFlavour(ctx context.Context, runner, id, kernel string, jobs []gateGroup
 			"KATL_MKOSI_LOCK_FD=3",
 			"KATL_VMTEST_CACHE_DIR="+cacheDir,
 			"KATL_VMTEST_RUN_ID="+runID,
+			"KATL_VMTEST_SUITE=required",
 		)
 		cmd.Stdout = summary
 		cmd.Stderr = stderr

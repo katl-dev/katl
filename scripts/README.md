@@ -327,6 +327,10 @@ or build holds it. Leave the build, cache and run identity overrides unset so
 the gate can allocate them. Gates build in a container; `KATL_CONTAINER_RUNTIME=direct`
 supports only `_build/mkosi`.
 
+Gate runs are required suites: a run ends `setup-failed` before `go test` if
+the libvirt connection, network or storage pool is missing. A plain run records
+the gap and runs Go; set `KATL_VMTEST_SUITE=required` to fail it instead.
+
 The combined summary lists the run IDs and test outcomes by flavour. If a group
 fails, the gate finishes the remaining groups and returns a failure. For each
 run ID, check the retained `test-summary.txt` for the tests the gate reports.
