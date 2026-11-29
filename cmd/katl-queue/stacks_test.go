@@ -28,10 +28,7 @@ func addQueueEntry(snap *queueSnapshot, pr prResponse) {
 	entry.PullRequest.Number, entry.PullRequest.ID, entry.PullRequest.HeadRefOid = pr.Number, pr.ID, pr.HeadRefOid
 	snap.Entries = append(snap.Entries, entry)
 	pr.IsInMergeQueue = true
-	pr.MergeQueueEntry = &struct {
-		Position int    `json:"position"`
-		State    string `json:"state"`
-	}{entry.Position, entry.State}
+	pr.MergeQueueEntry = &prQueueEntry{Position: entry.Position, State: entry.State, EnqueuedAt: entry.EnqueuedAt}
 	snap.PRs[slices.IndexFunc(snap.PRs, func(p prResponse) bool { return p.Number == pr.Number })] = pr
 }
 

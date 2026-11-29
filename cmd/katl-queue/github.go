@@ -236,7 +236,33 @@ type queueEntry struct {
 		Title                   string      `json:"title"`
 		HeadRefOid              string      `json:"headRefOid"`
 		ClosingIssuesReferences numberNodes `json:"closingIssuesReferences"`
+		textEdits
 	} `json:"pullRequest"`
+}
+
+// textEdits is when GitHub last recorded a change to a pull request's
+// description and to its title.
+type textEdits struct {
+	LastEditedAt time.Time `json:"lastEditedAt"`
+	Renames      struct {
+		Nodes []struct {
+			CreatedAt time.Time `json:"createdAt"`
+		} `json:"nodes"`
+	} `json:"renames"`
+}
+
+// after returns the time of the latest change made after t, or the zero time.
+func (e textEdits) after(t time.Time) time.Time {
+	latest := e.LastEditedAt
+	for _, rename := range e.Renames.Nodes {
+		if rename.CreatedAt.After(latest) {
+			latest = rename.CreatedAt
+		}
+	}
+	if !latest.After(t) {
+		return time.Time{}
+	}
+	return latest
 }
 
 // queueSnapshot is the merge queue for the default branch, the branch tip it
@@ -264,7 +290,11 @@ const (
 	prFields = `number title state headRefOid merged isInMergeQueue
   mergeCommit { oid }
   autoMergeRequest { enabledAt }
-  mergeQueueEntry { position state }`
+  mergeQueueEntry { position state enqueuedAt }`
+
+	// textEditFields selects textEdits.
+	textEditFields = `lastEditedAt
+  renames: timelineItems(last: 1, itemTypes: [RENAMED_TITLE_EVENT]) { nodes { ... on RenamedTitleEvent { createdAt } } }`
 
 	removalOpen = `timelineItems(last: 1, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) {
     nodes { ... on RemovedFromMergeQueueEvent { id createdAt reason actor { login }`
@@ -305,7 +335,8 @@ const snapshotQuery = `query($owner: String!, $name: String!) {
     mergeQueue {
       configuration { maximumEntriesToBuild }
       entries(first: 100) {
-        nodes { position state enqueuedAt pullRequest { id number title headRefOid closingIssuesReferences(first: 20) { nodes { number } } } }
+        nodes { position state enqueuedAt pullRequest { id number title headRefOid closingIssuesReferences(first: 20) { nodes { number } }
+          ` + textEditFields + ` } }
       }
     }
     pullRequests(states: OPEN, first: 100, after: %s, orderBy: {field: CREATED_AT, direction: ASC}) {
@@ -374,6 +405,13 @@ func (g *gh) snapshot(ctx context.Context) (queueSnapshot, error) {
 	return snap, nil
 }
 
+// prQueueEntry is a pull request's own view of its merge queue entry.
+type prQueueEntry struct {
+	Position   int       `json:"position"`
+	State      string    `json:"state"`
+	EnqueuedAt time.Time `json:"enqueuedAt"`
+}
+
 // prResponse is the per-PR state watch, why, planning and autopilot observe.
 // Which fields are set depends on the selection that read it.
 type prResponse struct {
@@ -389,10 +427,8 @@ type prResponse struct {
 	AutoMergeRequest *struct {
 		EnabledAt time.Time `json:"enabledAt"`
 	} `json:"autoMergeRequest"`
-	MergeQueueEntry *struct {
-		Position int    `json:"position"`
-		State    string `json:"state"`
-	} `json:"mergeQueueEntry"`
+	MergeQueueEntry *prQueueEntry `json:"mergeQueueEntry"`
+	textEdits
 	TimelineItems struct {
 		Nodes []removalEvent `json:"nodes"`
 	} `json:"timelineItems"`
@@ -499,7 +535,8 @@ type failedCheck struct {
 
 const prFragment = `fragment watched on PullRequest {
   ` + prFields + `
-  headRefName baseRefName isCrossRepository isDraft
+  id headRefName baseRefName isCrossRepository isDraft
+  ` + textEditFields + `
   ` + removalOpen + removalChecks + removalClose + `
 }`
 
