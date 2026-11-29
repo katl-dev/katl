@@ -49,6 +49,24 @@ func LayoutDirectory(buildDirectory, name string, entry Entry) string {
 	return filepath.Join(buildDirectory, "extensions", name, entry.Tag())
 }
 
+// ReadEntry reads the recipe in directory and selects the entry for version, as
+// Recipe.Entry does.
+func ReadEntry(directory, version string) (Recipe, Entry, error) {
+	data, err := os.ReadFile(filepath.Join(directory, RecipeFile))
+	if err != nil {
+		return Recipe{}, Entry{}, err
+	}
+	recipe, err := ParseRecipe(data)
+	if err != nil {
+		return Recipe{}, Entry{}, err
+	}
+	entry, err := recipe.Entry(version)
+	if err != nil {
+		return Recipe{}, Entry{}, err
+	}
+	return recipe, entry, nil
+}
+
 // Build fetches the entry's pinned sources, assembles the sysext, and the
 // confext when the extension has files under /etc, and writes the bundle as
 // an OCI layout. The bundle declares the requirements and claims that
@@ -56,15 +74,7 @@ func LayoutDirectory(buildDirectory, name string, entry Entry) string {
 // writes no layout. It needs mkfs.erofs and no privilege, and nothing it
 // fetches or unpacks is executed.
 func Build(ctx context.Context, request BuildRequest) (Built, error) {
-	data, err := os.ReadFile(filepath.Join(request.Directory, RecipeFile))
-	if err != nil {
-		return Built{}, err
-	}
-	recipe, err := ParseRecipe(data)
-	if err != nil {
-		return Built{}, err
-	}
-	entry, err := recipe.Entry(request.Version)
+	recipe, entry, err := ReadEntry(request.Directory, request.Version)
 	if err != nil {
 		return Built{}, err
 	}
