@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -23,9 +24,15 @@ func TestNodeJoin(t *testing.T) {
 		role                           inventory.SystemRole
 		resume, source, bundle         bool
 		promotion, receipt, superseded bool
+		recovering, timeout            bool
+		noControlPlane, badCoordinator bool
 	}{
 		{name: "control plane", role: inventory.RoleControlPlane},
 		{name: "worker", role: inventory.RoleWorker},
+		{name: "recovering coordinator", role: inventory.RoleWorker, recovering: true},
+		{name: "coordinator times out", role: inventory.RoleWorker, timeout: true},
+		{name: "no control plane", role: inventory.RoleWorker, noControlPlane: true},
+		{name: "explicit worker coordinator", role: inventory.RoleWorker, badCoordinator: true},
 		{name: "promoted worker with interrupted receipt", role: inventory.RoleWorker, receipt: true},
 		{name: "ready worker with pending promotion", role: inventory.RoleWorker, promotion: true},
 		{name: "superseded source with pending promotion", role: inventory.RoleWorker, promotion: true, superseded: true},
@@ -39,12 +46,16 @@ func TestNodeJoin(t *testing.T) {
 			if !test.source {
 				coordinatorAddress, targetAddress = "10.0.0.21", "10.0.0.22"
 			}
+			offlineRole := inventory.RoleControlPlane
+			if test.recovering || test.noControlPlane || test.badCoordinator {
+				offlineRole = inventory.RoleWorker
+			}
 			enrollments := []workstation.Node{
 				{Name: "cp-1", ManagementEndpoint: coordinatorAddress + ":9443", SystemRole: inventory.RoleControlPlane, EnrollmentID: "enrollment-cp-1", MachineID: "machine-cp-1"},
 				{Name: "node-2", ManagementEndpoint: targetAddress + ":9443", SystemRole: test.role, EnrollmentID: "enrollment-node-2", MachineID: "machine-node-2"},
 			}
 			if !test.source {
-				enrollments = append(enrollments, workstation.Node{Name: "offline", ManagementEndpoint: "192.0.2.99:9443", SystemRole: inventory.RoleControlPlane, EnrollmentID: "enrollment-offline", MachineID: "machine-offline"})
+				enrollments = append(enrollments, workstation.Node{Name: "offline", ManagementEndpoint: "192.0.2.99:9443", SystemRole: offlineRole, EnrollmentID: "enrollment-offline", MachineID: "machine-offline"})
 			}
 			writeTestEnrollmentContext(t, "lab", enrollments...)
 			if _, _, err := ensureManagementIdentity("lab", &bytes.Buffer{}); err != nil {
@@ -63,13 +74,16 @@ func TestNodeJoin(t *testing.T) {
         systemDisk:
           byID: /dev/disk/by-id/ata-node-2-root
     - name: offline
-      controlPlane: true
+      controlPlane: %t
       management:
         address: 192.0.2.99
       install:
         systemDisk:
           byID: /dev/disk/by-id/ata-offline-root
-`, test.role == inventory.RoleControlPlane)
+`, test.role == inventory.RoleControlPlane, offlineRole == inventory.RoleControlPlane)
+			if test.noControlPlane {
+				source = strings.Replace(source, "controlPlane: true", "controlPlane: false", 1)
+			}
 			if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -99,6 +113,32 @@ func TestNodeJoin(t *testing.T) {
 			coordinator := &fakeKatlcAgentClient{
 				nodeStatus: &agentapi.NodeStatus{MachineId: "machine-cp-1", CurrentGenerationId: "current", Kubernetes: &agentapi.KubernetesStatus{State: "ready", Role: "control-plane", NodeName: "cp-1", KubeletActive: true, ControlPlaneComponentsReady: true}},
 				generation: &agentapi.Generation{GenerationId: "current", CommitState: "committed", HealthState: "healthy", BootState: "good"},
+			}
+			coordinatorReads := 0
+			coordinator.onGetNodeStatus = func() {
+				coordinatorReads++
+				if test.recovering || test.timeout {
+					kubernetes := coordinator.nodeStatus.Kubernetes
+					kubernetes.KubeletActive = !test.recovering || coordinatorReads > 1
+					kubernetes.NodeReady = kubernetes.KubeletActive
+					kubernetes.ControlPlaneComponentsReady = test.recovering && coordinatorReads > 2
+					switch {
+					case !kubernetes.KubeletActive:
+						kubernetes.State = "waiting-for-kubelet"
+						kubernetes.FailureReason = "kubelet is not active"
+					case !kubernetes.ControlPlaneComponentsReady:
+						kubernetes.State = "waiting-for-control-plane"
+						kubernetes.FailureReason = "local Kubernetes API or control-plane pods are not ready"
+					default:
+						kubernetes.State, kubernetes.FailureReason = "ready", ""
+					}
+					coordinator.generation.CommitState = "trial"
+					coordinator.generation.HealthState = "unknown"
+					if coordinatorReads > 3 {
+						coordinator.generation.CommitState = "committed"
+						coordinator.generation.HealthState = "healthy"
+					}
+				}
 			}
 			target := &fakeKatlcAgentClient{
 				nodeStatus: &agentapi.NodeStatus{MachineId: "machine-node-2", CurrentGenerationId: "0", AgentStartId: "before", BootHealthState: "healthy", Kubernetes: &agentapi.KubernetesStatus{State: "not-configured"}},
@@ -148,6 +188,14 @@ func TestNodeJoin(t *testing.T) {
 						t.Fatal("completed/resuming join contacted a coordinator")
 					}
 					client = coordinator
+				case "192.0.2.99:9443":
+					if !test.timeout {
+						t.Fatalf("contacted unrelated endpoint %s", endpoint)
+					}
+					client = &fakeKatlcAgentClient{
+						nodeStatus: &agentapi.NodeStatus{MachineId: "machine-offline", CurrentGenerationId: "0", Kubernetes: &agentapi.KubernetesStatus{State: "not-configured"}},
+						generation: &agentapi.Generation{GenerationId: "0", CommitState: "committed", HealthState: "healthy"},
+					}
 				default:
 					t.Fatalf("contacted unrelated endpoint %s", endpoint)
 				}
@@ -158,6 +206,9 @@ func TestNodeJoin(t *testing.T) {
 				joins++
 				if test.resume || repeating {
 					t.Fatal("repeated membership transition")
+				}
+				if test.recovering && coordinatorReads <= 3 {
+					t.Fatal("join started before the coordinator's generation was committed and healthy")
 				}
 				if node != "node-2" || request.InitNode != "cp-1" || deps.Actor != "katlctl node join" {
 					t.Fatalf("join node=%s request=%+v actor=%s", node, request, deps.Actor)
@@ -207,8 +258,59 @@ func TestNodeJoin(t *testing.T) {
 
 			var stdout, stderr bytes.Buffer
 			args := []string{"node", "join", "node-2", "--config", path, "--output", "json"}
+			if test.timeout || test.noControlPlane || test.badCoordinator {
+				args = append(args, "--timeout", "1s")
+			}
+			if test.badCoordinator {
+				args = append(args, "--coordinator", "offline")
+			}
+			if test.timeout || test.noControlPlane || test.badCoordinator {
+				err := run(t.Context(), args, &stdout, &stderr)
+				want := []string{"must contain at least one control-plane node", "check the node roles in the cluster configuration"}
+				switch {
+				case test.timeout:
+					want = []string{
+						"cp-1: local Kubernetes API or control-plane pods are not ready",
+						"offline: Kubernetes is not configured on this control plane",
+						"katlctl node status cp-1 --config " + path,
+						"katlctl node status offline --config " + path,
+						"retry node join", "--coordinator",
+					}
+					if !errors.Is(err, context.DeadlineExceeded) || coordinatorReads < 2 || !strings.Contains(stderr.String(), "coordinator=cp-1 status=waiting") {
+						t.Errorf("expected a bounded wait with progress, got reads=%d error=%v stderr=%s", coordinatorReads, err, &stderr)
+					}
+				case test.badCoordinator:
+					want = []string{`--coordinator "offline" is not a control plane in --config`}
+				}
+				for _, part := range want {
+					if err == nil || !strings.Contains(err.Error(), part) {
+						t.Errorf("error = %v, want %q", err, part)
+					}
+				}
+				if !test.timeout && (errors.Is(err, context.DeadlineExceeded) || coordinatorReads != 0 || strings.Contains(stderr.String(), "status=waiting")) {
+					t.Errorf("invalid coordinator selection waited, reads=%d stderr=%s", coordinatorReads, &stderr)
+				}
+				if err != nil && strings.Contains(err.Error(), "katlctl cluster bootstrap") {
+					t.Errorf("join failure offers bootstrap instead of recovery: %v", err)
+				}
+				if joins != 0 {
+					t.Fatal("refused request attempted membership change")
+				}
+				return
+			}
 			if err := run(context.Background(), args, &stdout, &stderr); err != nil {
 				t.Fatalf("join: %v\n%s", err, stderr.String())
+			}
+			if test.recovering {
+				for _, reason := range []string{
+					"kubelet is not active",
+					"local Kubernetes API or control-plane pods are not ready",
+					"generation current commit state=trial health state=unknown",
+				} {
+					if !strings.Contains(stderr.String(), "node join node=node-2 coordinator=cp-1 status=waiting reason="+reason) {
+						t.Errorf("missing waiting progress for %q in %s", reason, &stderr)
+					}
+				}
 			}
 			if !strings.Contains(stdout.String(), `"result":"joined"`) {
 				t.Fatalf("report = %s", stdout.String())
@@ -238,7 +340,7 @@ func TestNodeJoin(t *testing.T) {
 
 func TestNodeJoinRefusals(t *testing.T) {
 	for _, test := range []struct{ name, state, health, next, want string }{
-		{name: "no existing cluster", state: "not-configured", health: "healthy", want: "no ready control plane"},
+		{name: "no existing cluster", state: "not-configured", health: "healthy", want: "no other control plane is configured"},
 		{name: "staged config", state: "not-configured", health: "healthy", next: "next", want: "reboot it before joining"},
 		{name: "unhealthy generation", state: "not-configured", health: "unhealthy", want: "healthy committed generation"},
 		{name: "configured but unhealthy", state: "waiting-for-kubelet", health: "healthy", want: "already configured but is not healthy"},

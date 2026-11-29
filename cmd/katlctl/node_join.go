@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -15,8 +16,11 @@ import (
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/retry"
 	"github.com/spf13/cobra"
 )
+
+const joinCoordinatorTimeout = 5 * time.Minute
 
 type nodeJoinOptions struct {
 	bootstrapKubeconfig                   string
@@ -28,9 +32,10 @@ func newNodeJoinCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Co
 	opts := nodeJoinOptions{timeout: 15 * time.Minute, output: "text"}
 	cmd := &cobra.Command{
 		Use: "join NODE", Short: "Join an installed node to an existing Kubernetes cluster",
-		Long: `Join one installed KatlOS node using the complete ClusterConfig and a ready
-control plane. The node's configured role determines whether it joins as a
-worker or control plane. Install the node with this config before joining it.
+		Long: `Join one installed KatlOS node using the complete ClusterConfig. The node's
+configured role determines whether it joins as a worker or control plane.
+Install the node with this config before joining it. A new join waits for an
+existing control plane to recover, within the command timeout.
 
 Repeating a completed join is a no-op. An interrupted join resumes its generation
 health checks, rebooting only if the joined generation still needs a trial boot.
@@ -53,7 +58,7 @@ networking. Never supply an administrator kubeconfig.`,
 	f := cmd.Flags()
 	f.StringVar(&opts.configPath, "config", "", "complete ClusterConfig YAML or Katl config bundle")
 	f.StringVar(&opts.node, "node", "", "node name (alternative to NODE)")
-	f.StringVar(&opts.coordinator, "coordinator", "", "ready control plane to coordinate the join (default: automatic)")
+	f.StringVar(&opts.coordinator, "coordinator", "", "existing control plane to coordinate the join (default: automatic)")
 	f.StringVar(&opts.bootstrapKubeconfig, "bootstrap-kubeconfig", "", "external worker: CA-pinned kubeconfig containing a restricted bootstrap token")
 	f.DurationVar(&opts.timeout, "timeout", opts.timeout, "time to wait for the join and node health")
 	addOutputFlag(cmd, &opts.output, opts.output, "text", "json")
@@ -393,43 +398,95 @@ func readJoinNode(ctx context.Context, configPath string, node inventory.Node) (
 }
 
 func joinCoordinator(ctx context.Context, opts nodeJoinOptions, inv inventory.Inventory, stderr io.Writer) (inventory.Node, error) {
-	var failures []string
+	var candidates []string
 	for _, node := range inv.Nodes {
-		if node.Name == opts.node || node.SystemRole != inventory.RoleControlPlane || opts.coordinator != "" && node.Name != opts.coordinator {
-			continue
+		if node.Name != opts.node && node.SystemRole == inventory.RoleControlPlane && (opts.coordinator == "" || node.Name == opts.coordinator) {
+			candidates = append(candidates, node.Name)
 		}
-		observed, err := refreshConfiguredManagement(ctx, opts.configPath, "", "", stderr, node.Name)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", node.Name, err))
-			continue
-		}
-		ctx = observed
-		refreshed, err := kubeadmConfigInventory(ctx, kubeadmControlPlaneConfigOptions{configPath: opts.configPath})
-		if err != nil {
-			return inventory.Node{}, err
-		}
-		index := slices.IndexFunc(refreshed.Nodes, func(candidate inventory.Node) bool { return candidate.Name == node.Name })
-		if index < 0 {
-			return inventory.Node{}, fmt.Errorf("coordinator %s disappeared from --config; restore the complete ClusterConfig and retry", node.Name)
-		}
-		node = refreshed.Nodes[index]
-		nodeState, err := readJoinNode(ctx, opts.configPath, node)
-		if err != nil {
-			failures = append(failures, fmt.Sprintf("%s: %v", node.Name, err))
-			continue
-		}
-		status, current := nodeState.status, nodeState.current
-		if err := validateClusterNodeLifecycle(node, status); err != nil {
-			failures = append(failures, err.Error())
-			continue
-		}
-		recovery := nodeUpgradeRecovery(status, nodeRecoveryRequirement{KubernetesConfigured: true})
-		if recovery.Ready && current.GetCommitState() == generation.CommitStateCommitted && current.GetHealthState() == generation.HealthStateHealthy {
-			return node, nil
-		}
-		failures = append(failures, node.Name+" is not a healthy ready control plane")
 	}
-	return inventory.Node{}, fmt.Errorf("no ready control plane can coordinate the join; use --coordinator to select a healthy existing control plane, or 'katlctl cluster bootstrap' for a new cluster: %s", strings.Join(failures, "; "))
+	if len(candidates) == 0 {
+		if opts.coordinator != "" {
+			return inventory.Node{}, fmt.Errorf("--coordinator %q is not a control plane in --config; choose an existing control plane from the configuration", opts.coordinator)
+		}
+		return inventory.Node{}, fmt.Errorf("no other control plane is configured to coordinate the join; use the complete ClusterConfig for the existing cluster")
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, joinCoordinatorTimeout)
+	defer cancel()
+	backoff := retry.NewBackoff(250*time.Millisecond, 5*time.Second)
+	reasons := make(map[string]string, len(candidates))
+	coordinator, err := retry.Await(ctx, &backoff, func(ctx context.Context) (inventory.Node, bool, error) {
+		waiting := false
+		for _, name := range candidates {
+			node, reason, recovering := observeJoinCoordinator(ctx, opts.configPath, name, stderr)
+			if err := retry.ContextError(ctx); err != nil {
+				return inventory.Node{}, false, err
+			}
+			if reason == "" {
+				return node, true, nil
+			}
+			if recovering && reason != reasons[name] {
+				_, _ = fmt.Fprintf(stderr, "node join node=%s coordinator=%s status=waiting reason=%s\n", opts.node, name, reason)
+			}
+			reasons[name] = reason
+			waiting = waiting || recovering
+		}
+		return inventory.Node{}, !waiting, nil
+	}, nil)
+	if coordinator.Name != "" {
+		return coordinator, nil
+	}
+
+	var failures, checks []string
+	for _, name := range candidates {
+		reason := firstNonEmpty(reasons[name], "readiness was not checked")
+		failures = append(failures, name+": "+reason)
+		checks = append(checks, fmt.Sprintf("'katlctl node status %s --config %s'", name, opts.configPath))
+	}
+	message := fmt.Sprintf("no ready control plane can coordinate the join: %s; check %s and retry node join, or pass --coordinator to select another existing control plane", strings.Join(failures, "; "), strings.Join(checks, ", "))
+	if errors.Is(err, context.DeadlineExceeded) {
+		return inventory.Node{}, fmt.Errorf("timed out waiting for a join coordinator: %w; %s", err, message)
+	}
+	if err != nil {
+		return inventory.Node{}, fmt.Errorf("waiting for a join coordinator: %w; %s", err, message)
+	}
+	return inventory.Node{}, errors.New(message)
+}
+
+func observeJoinCoordinator(ctx context.Context, configPath, name string, stderr io.Writer) (inventory.Node, string, bool) {
+	observed, err := refreshConfiguredManagement(ctx, configPath, "", "", stderr, name)
+	if err != nil {
+		return inventory.Node{}, err.Error(), false
+	}
+	refreshed, err := kubeadmConfigInventory(observed, kubeadmControlPlaneConfigOptions{configPath: configPath})
+	if err != nil {
+		return inventory.Node{}, err.Error(), false
+	}
+	index := slices.IndexFunc(refreshed.Nodes, func(candidate inventory.Node) bool { return candidate.Name == name })
+	if index < 0 || refreshed.Nodes[index].SystemRole != inventory.RoleControlPlane {
+		return inventory.Node{}, "no longer configured as a control plane; check the complete ClusterConfig", false
+	}
+	node := refreshed.Nodes[index]
+	nodeState, err := readJoinNode(observed, configPath, node)
+	if err != nil {
+		return inventory.Node{}, err.Error(), false
+	}
+	status, current := nodeState.status, nodeState.current
+	if err := validateClusterNodeLifecycle(node, status); err != nil {
+		return inventory.Node{}, err.Error(), false
+	}
+	recovery := nodeUpgradeRecovery(status, nodeRecoveryRequirement{KubernetesConfigured: true})
+	if !recovery.Ready {
+		if recovery.State == "not-configured" {
+			return inventory.Node{}, "Kubernetes is not configured on this control plane", false
+		}
+		return inventory.Node{}, recovery.Reason, true
+	}
+	if current.GetCommitState() != generation.CommitStateCommitted || current.GetHealthState() != generation.HealthStateHealthy {
+		return inventory.Node{}, fmt.Sprintf("generation %s commit state=%s health state=%s; need a committed, healthy generation",
+			firstNonEmpty(current.GetGenerationId(), "unknown"), firstNonEmpty(current.GetCommitState(), "unknown"), firstNonEmpty(current.GetHealthState(), "unknown")), true
+	}
+	return node, "", false
 }
 
 func finishNodeJoin(ctx context.Context, configPath string, node inventory.Node, requireReceipt bool, operationID string, progress io.Writer) error {
