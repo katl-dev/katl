@@ -691,9 +691,9 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 			t.Fatalf("fresh-bootstrap native kubelet input: %v", err)
 		}
 	}
-	// Power cuts run only in the bootstrap proof; the upgrade proof reuses this journey.
+	// Power cuts run only in the bootstrap proof; the other proofs reuse this journey.
 	var powerCutNode *vmtest.RunningInstalledRuntimeNode
-	if !proveUpgrade {
+	if proof == bootstrapProof {
 		powerCutNode = &cpNode
 	}
 	if err := runPreCNIClusterApply(t, ctx, smoke, contextPath, addresses, kubeconfigPath, kubernetesBundle, powerCutNode); err != nil {

@@ -173,33 +173,19 @@ func assertPowerCutRecovery(ctx context.Context, katlctl katlctlRunner, dir, lab
 
 	var lastErr error
 	for {
-		lastErr = nil
 		probe, probeCancel := context.WithTimeout(ctx, 20*time.Second)
 		stdout, stderr, err := runProofKatlctl(probe, katlctl, dir, label+"-status", "node", "status", node.Name, "-o", "json")
 		probeCancel()
-		// Waiting for the local Kubernetes API avoids the pre-CNI kubelet baseline
-		// race in #1086: an apply that starts as the API returns can record a Ready
-		// requirement this CNI-less node never meets. An operator is not required
-		// to wait here. Remove the wait once #1086 is fixed.
-		var status struct {
-			APIProxy struct {
-				LocalAPIEligible bool `json:"localAPIEligible"`
-			} `json:"apiProxy"`
-		}
-		switch {
-		case err != nil:
+		if err != nil {
 			lastErr = fmt.Errorf("%w: %s", err, stderr)
-		case json.Unmarshal(stdout, &status) != nil:
+		} else if !json.Valid(stdout) {
 			lastErr = fmt.Errorf("node status is not JSON: %s", stdout)
-		case !status.APIProxy.LocalAPIEligible:
-			lastErr = fmt.Errorf("local Kubernetes API is not eligible yet: %s", stdout)
-		}
-		if lastErr == nil {
+		} else {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			return "", fmt.Errorf("%s: node did not recover its management and local API after power cut: %w", label, lastErr)
+			return "", fmt.Errorf("%s: node did not recover its management after power cut: %w", label, lastErr)
 		case <-time.After(5 * time.Second):
 		}
 	}
