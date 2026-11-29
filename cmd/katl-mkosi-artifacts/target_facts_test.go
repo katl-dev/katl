@@ -31,10 +31,12 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 		name    string
 		flavour string
 		change  func(*testing.T, string)
+		handler string // a base handler beside crun, present when the facts are measured
 		want    string
 	}{
 		{name: "patch bumps", flavour: "standard"},
 		{name: "lts", flavour: "lts"},
+		{name: "second base handler", flavour: "standard", handler: "kata"},
 		{name: "systemd", flavour: "standard", change: func(t *testing.T, root string) {
 			if err := os.Rename(filepath.Join(root, shared+"262.2-3.fc45.so"), filepath.Join(root, shared+"263.1-1.fc45.so")); err != nil {
 				t.Fatal(err)
@@ -80,7 +82,11 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			work := t.TempDir()
-			root, cfg := prepareRuntimeFactsFixture(t, work, tt.flavour)
+			var extraHandlers []string
+			if tt.handler != "" {
+				extraHandlers = []string{tt.handler}
+			}
+			root, cfg := prepareRuntimeFactsFixture(t, work, tt.flavour, extraHandlers...)
 			if tt.change != nil {
 				tt.change(t, root)
 			}
@@ -117,7 +123,7 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 			}
 			wantPolicy := targetfacts.Policy{
 				ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
-				ReservedHandlerNames:        []string{"crun"},
+				ReservedHandlerNames:        append([]string{"crun"}, extraHandlers...),
 				ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
 				LegacyAcceptanceRule:        "none",
 			}
@@ -157,7 +163,7 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 	}
 }
 
-func prepareRuntimeFactsFixture(t *testing.T, work, flavour string) (string, config) {
+func prepareRuntimeFactsFixture(t *testing.T, work, flavour string, extraHandlers ...string) (string, config) {
 	t.Helper()
 	root := filepath.Join(work, "runtime")
 	release, builtIn, loadable, kernelConfig := "6.12.0", "virtio-net", "driver-standard.ko.zst", "y"
@@ -165,8 +171,12 @@ func prepareRuntimeFactsFixture(t *testing.T, work, flavour string) (string, con
 		release, builtIn, loadable, kernelConfig = "6.6.50", "virtio-blk", "driver-lts.ko.xz", "m"
 	}
 	moduleDir := "usr/lib/modules/" + release + "/"
+	containerdConfig := "# base\nversion = 4 # native\n[plugins]\nversion = 3\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.crun]\n"
+	for _, handler := range extraHandlers {
+		containerdConfig += "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes." + handler + "]\n"
+	}
 	for path, content := range map[string]string{
-		"etc/containerd/config.toml":                          "# base\nversion = 4 # native\n[plugins]\nversion = 3\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.crun]\n",
+		"etc/containerd/config.toml":                          containerdConfig,
 		"etc/group":                                           "target-only:x:121:\nroot:x:0:\n",
 		"usr/bin/containerd":                                  "\x00v2.3.8\x00containerd.task.v3.Task\x00containerd.task.v2.Task\x00containerd.task.v3.Task",
 		"usr/bin/containerd-shim-runc-v3":                     "",

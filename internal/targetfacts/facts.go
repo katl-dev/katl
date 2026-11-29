@@ -43,12 +43,12 @@ type Policy struct {
 }
 
 // ExtensionPolicy returns the ABI reserved names and the current release policy.
+// Containerd handler names are not listed here because Measure reads them from
+// the base configuration.
 func ExtensionPolicy() Policy {
 	return Policy{
 		// ADR-020 reserves the first component of provided and deferred integration paths.
-		ReservedExtensionIDs: []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
-		// The runtime's base containerd config and katl-state tmpfiles own these names.
-		ReservedHandlerNames:        []string{"crun"},
+		ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
 		ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
 		// ADR-020 assigns no transition rule before the first ABI-advertising release.
 		LegacyAcceptanceRule: "none",
@@ -147,7 +147,7 @@ func Measure(root string, excluded ...string) (Facts, error) {
 	if err != nil {
 		return Facts{}, err
 	}
-	runtimePlugin, err := ContainerdRuntimePlugin(tree.FS())
+	runtimePlugin, handlerNames, err := ContainerdBaseRuntimes(tree.FS())
 	if err != nil {
 		return Facts{}, err
 	}
@@ -164,6 +164,9 @@ func Measure(root string, excluded ...string) (Facts, error) {
 		return Facts{}, err
 	}
 
+	policy := ExtensionPolicy()
+	policy.ReservedHandlerNames = handlerNames
+
 	return Facts{
 		SchemaVersion: schemaVersion,
 		Architecture:  arch,
@@ -171,7 +174,7 @@ func Measure(root string, excluded ...string) (Facts, error) {
 		BaseGroups:    groups,
 		Kernel:        kernel,
 		BasePaths:     paths,
-		Policy:        ExtensionPolicy(),
+		Policy:        policy,
 	}, nil
 }
 
