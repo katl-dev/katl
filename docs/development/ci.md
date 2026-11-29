@@ -87,17 +87,25 @@ release branch ruleset waits for `CI (release)`
 ([release rulesets](release-rulesets.md)). A rerun replays the original
 event, so it keeps the name of the base it tested. After a pull request is
 retargeted onto a release branch it therefore has no `CI (release)` result:
-open release pull requests with `gh pr create --base release/...`, or close and
-reopen the pull request, or push a commit, after retargeting.
+open release pull requests with `gh pr create --base release/...`, or rebase and
+push after retargeting.
 
 A member of a native stack is planned and checked against the stack's base, the
-branch it will merge into, rather than the branch of the member below it. Adding
-a pull request to a stack, removing it or changing the stack's base starts no
-run, so close and reopen the pull request, or push a commit, afterwards. A new
-run on a member above the bottom can still reuse the test merge of the member
-below, made before the stack's base moved. To test such a member with newer
-changes from the base, close and reopen the stack's pull requests from the bottom
-up, or rebase the stack onto the base and push every branch.
+branch it will merge into, rather than the branch of the member below it.
+
+A pull request run fails unless it tested the branch the pull request merges into
+now: its checkout must be the test merge of the head into a commit of that
+branch. A member above the bottom of a stack into `main` is exempt from the
+checkout requirement, because its merge is made on the member below and the merge
+queue retests the result. Above the bottom of a stack into any other branch,
+release branches included, the run fails; open each change directly against that
+branch.
+
+Changing a pull request's base, adding it to a stack, removing it or changing the
+stack's base starts no run and leaves the earlier result on the head. Rebase onto
+the new base with `git rebase --force-rebase origin/<base>`, then push with
+`git push --force-with-lease`. Closing and reopening can reuse the test merge
+made on the earlier base, which the run then refuses.
 
 Every selected test must emit a Go JSON pass event. Labelled pull requests into
 main run the affected suites on both standard and LTS. Merge groups and release

@@ -21,7 +21,8 @@ permissions:
 # except a pull request into a release branch, which publishes "CI (release)".
 # A rerun replays the payload and so keeps its name, and the release ruleset
 # requires only "CI (release)". A pull request retargeted onto a release branch
-# therefore lacks that check until it is reopened or receives a commit.
+# therefore lacks that check until it receives a commit. Reopening it can reuse
+# the test merge made on the earlier base, which the Plan job refuses.
 #
 # Only a newer push to the same pull request supersedes a run. Merge-group
 # entries have unique refs, and every other trigger (push, dispatch) is
@@ -76,20 +77,43 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '
-            "vmtest=\(any(.labels[]; .name == "vmtest"))\nbase=\(.stack.base.ref // .base.ref)"' >> "$GITHUB_OUTPUT"
-      # A rerun replays the payload and its merge commit, which was made with the
-      # base at the time. If the pull request or its stack has been retargeted
-      # since, this run tested the wrong base and must not pass for the new one.
+            "vmtest=\(any(.labels[]; .name == "vmtest"))",
+            "base=\(.stack.base.ref // .base.ref)",
+            "upper=\(.stack != null and .base.ref != .stack.base.ref)"' >> "$GITHUB_OUTPUT"
+      # A passing run must have tested the tree that lands. The merge queue retests
+      # main, but a release branch has no queue, so this run is its only gate: the
+      # checkout must be the head merged into a commit of the target, which the
+      # strict up-to-date rule then makes the head's own tree. The branch names
+      # alone do not show that, because a rerun, or a reopen after a base change,
+      # can check out a merge made on the earlier base. The checkout above fetches
+      # every branch.
       - name: Require the tested base
         timeout-minutes: 2
         if: github.event_name == 'pull_request'
         env:
           TESTED_BASE: ${{ github.base_ref }}
           LIVE_BASE: ${{ steps.pr.outputs.base }}
+          UPPER: ${{ steps.pr.outputs.upper }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          fail() { echo "::error::$1"; exit 1; }
+          # A rebase that changes nothing leaves nothing to push, so force new commits.
+          advice="Rebase onto $LIVE_BASE with git rebase --force-rebase origin/$LIVE_BASE, then push with git push --force-with-lease."
           if [[ "$TESTED_BASE" != "$LIVE_BASE" ]]; then
-            echo "::error::This run tested $TESTED_BASE but the pull request now merges into $LIVE_BASE; close and reopen the pull request, or push a commit, to run CI against the new base."
-            exit 1
+            fail "This run tested $TESTED_BASE but the pull request now merges into $LIVE_BASE. $advice"
+          fi
+          # Above the bottom of a stack the test merge is made on the member below,
+          # which only the merge queue's retest makes safe.
+          if [[ "$UPPER" == true ]]; then
+            [[ "$LIVE_BASE" == main ]] && exit 0
+            fail "Only stacks into main may have pull requests above the bottom; open this change directly against $LIVE_BASE."
+          fi
+          read -r _ merged_into merged extra <<< "$(git rev-list --parents -n 1 HEAD)"
+          if [[ "$merged" != "$HEAD_SHA" || -n "$extra" ]]; then
+            fail "This run did not check out a test merge of $HEAD_SHA. $advice"
+          fi
+          if ! git merge-base --is-ancestor "$merged_into" "refs/remotes/origin/$LIVE_BASE"; then
+            fail "This run tested a merge into $merged_into, which is not on $LIVE_BASE. $advice"
           fi
       - name: Select validation
         timeout-minutes: 2
