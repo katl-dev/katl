@@ -212,6 +212,9 @@ func TestReadExtensionRecordsClassifiesAttachment(t *testing.T) {
 				attachment["extensions"].([]any)[0].(map[string]any)["ociManifestDigest"] = "sha256:short"
 			})
 		}},
+		{name: "unknown field at a supported recordVersion", damage: func(t *testing.T, _, dir string) {
+			rewriteAttachment(t, dir, func(attachment map[string]any) { attachment["addedByNewerWriter"] = true })
+		}},
 		{name: "not an envelope", damage: func(t *testing.T, _, dir string) {
 			if err := os.WriteFile(filepath.Join(dir, "extensions.json"), []byte("{}"), 0o644); err != nil {
 				t.Fatal(err)
@@ -249,8 +252,8 @@ func TestReadExtensionRecordsClassifiesAttachment(t *testing.T) {
 					t.Fatalf("ReadExtensionRecords() error = %v, want ErrUnsupportedRecord and not damage", err)
 				}
 			default:
-				if !errors.Is(err, ErrExtensionRecordsDamaged) {
-					t.Fatalf("ReadExtensionRecords() = %+v, %v; want damage", got, err)
+				if !errors.Is(err, ErrExtensionRecordsDamaged) || errors.Is(err, persistedrecord.ErrUnsupportedRecord) {
+					t.Fatalf("ReadExtensionRecords() = %+v, %v; want damage and not ErrUnsupportedRecord", got, err)
 				}
 			}
 			// The generation itself stays readable, so rollback never depends on its attachment.

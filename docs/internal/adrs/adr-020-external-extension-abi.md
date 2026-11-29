@@ -642,6 +642,10 @@ expected to hold:
 | 1 | A release that persists records but has no workstation admission | Kinds, requirements, claims, release records, inventories, hooked-file contents |
 | 2 | A release that advertises the ABI | Everything in format 1, and an admission record for every explicit selection |
 
+The attachment's schema is versioned by its envelope `recordVersion` under
+[ADR-008](adr-008-persisted-katlos-state-records.md) and `format` says what it
+holds, so a newer schema is unsupported, not damaged.
+
 Format 2 begins with the first release that advertises the ABI, which is
 also the first whose legacy rule is `accept-and-warn`. A release that
 contains the admission and enforcement code but does not yet advertise the
