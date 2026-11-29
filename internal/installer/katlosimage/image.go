@@ -39,7 +39,7 @@ const (
 	ComponentRuntimeUKI         = "runtime-uki"
 	ComponentKubernetes         = "kubernetes-sysext"
 	ComponentEndpointAdvertiser = "endpoint-advertiser-sysext"
-	EndpointAdvertiserName      = "endpoint-advertiser"
+	EndpointAdvertiserName      = generation.EndpointAdvertiserExtensionName
 )
 
 type Payload struct {

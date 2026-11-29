@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/imagemount"
+	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
 const IndexExtensionName = "zzzz-katl-module-indexes"
@@ -42,9 +43,11 @@ type ImageRequest struct {
 
 // PreparedIndexes owns a temporary, immutable image. Close it only after the
 // generation has copied and verified the image into its retained assets.
+// Inventory lists the paths the image contains.
 type PreparedIndexes struct {
 	Path      string
 	SHA256    string
+	Inventory pathinventory.Inventory
 	directory string
 }
 
@@ -73,24 +76,15 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 	if err != nil {
 		return PreparedIndexes{}, err
 	}
-	var mounts []string
-	var descriptors []*os.File
+	mounter, err := newImageMounter(ctx, work)
+	if err != nil {
+		return PreparedIndexes{}, errors.Join(err, os.RemoveAll(work))
+	}
 	defer func() {
-		// Detached mounts live only as long as their descriptors. They are never
-		// attached to the planner's namespace or exposed as block devices.
-		for _, descriptor := range descriptors {
-			resultErr = errors.Join(resultErr, descriptor.Close())
-		}
-		// Unmount in reverse order, even after cancellation. A failed unmount
-		// keeps its scratch directory intact rather than traversing a mount.
-		unmounted := true
-		for i := len(mounts) - 1; i >= 0; i-- {
-			if err := imagemount.DissectUnmount(imageCommands{}, mounts[i]); err != nil {
-				resultErr = errors.Join(resultErr, fmt.Errorf("unmount module input %s: %w", mounts[i], err))
-				unmounted = false
-			}
-		}
-		if !unmounted {
+		err := mounter.Close()
+		resultErr = errors.Join(resultErr, err)
+		// A retained mount keeps the scratch directory intact.
+		if imagemount.Retained(err) {
 			prepared = PreparedIndexes{}
 			return
 		}
@@ -98,34 +92,6 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 			resultErr = errors.Join(resultErr, os.RemoveAll(work))
 		}
 	}()
-	privileged, err := canMountImages()
-	if err != nil {
-		return PreparedIndexes{}, err
-	}
-
-	openImage := func(image Image, runtime bool) (string, error) {
-		if err := verifyImage(image, runtime); err != nil {
-			return "", err
-		}
-		if !privileged {
-			view, err := openServiceImage(ctx, "/run/systemd/io.systemd.MountFileSystem", image.Path)
-			if err != nil {
-				return "", fmt.Errorf("open module input %s through systemd-mountfsd: %w", image.Path, err)
-			}
-			descriptors = append(descriptors, view.descriptor)
-			return view.root, nil
-		}
-		path := filepath.Join(work, fmt.Sprintf("mount-%d", len(mounts)))
-		if err := os.Mkdir(path, 0o700); err != nil {
-			return "", err
-		}
-		mounts = append(mounts, path)
-		command := exec.CommandContext(ctx, "systemd-dissect", "--read-only", "--fsck=no", "--mount", "--mkdir", image.Path, path)
-		if output, err := command.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("mount module input %s: %w: %s", image.Path, err, output)
-		}
-		return path, nil
-	}
 	var selections []mountedBundle
 	hasModules := false
 	for _, bundle := range request.Bundles {
@@ -135,7 +101,7 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 		}
 		hasModules = hasModules || bundle.Contract != nil
 		for _, image := range bundle.Images {
-			root, err := openImage(image, false)
+			root, err := mounter.open(image, false)
 			if err != nil {
 				return PreparedIndexes{}, err
 			}
@@ -151,7 +117,7 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 		if request.Runtime.SHA256 != request.Target.RuntimeSHA256 {
 			return PreparedIndexes{}, fmt.Errorf("runtime image does not match the kernel target")
 		}
-		base, err = openImage(request.Runtime, true)
+		base, err = mounter.open(request.Runtime, true)
 		if err != nil {
 			return PreparedIndexes{}, err
 		}
@@ -185,6 +151,10 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 	if err := os.Remove(filepath.Join(layer, "lib")); err != nil {
 		return PreparedIndexes{}, err
 	}
+	inventory, err := pathinventory.Measure(os.DirFS(layer))
+	if err != nil {
+		return PreparedIndexes{}, fmt.Errorf("inventory module index layer: %w", err)
+	}
 	path := filepath.Join(work, IndexExtensionName+".raw")
 	command := exec.CommandContext(ctx, "mksquashfs", layer, path, "-noappend", "-all-root", "-no-xattrs", "-processors", "1", "-mkfs-time", "0", "-all-time", "0")
 	if output, err := command.CombinedOutput(); err != nil {
@@ -197,8 +167,36 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 	return PreparedIndexes{
 		Path:      path,
 		SHA256:    digest,
+		Inventory: inventory,
 		directory: work,
 	}, nil
+}
+
+// IndexInventory inventories a retained module index layer from the image
+// itself, after verifying that it still has digest.
+func IndexInventory(ctx context.Context, path, digest string) (inventory pathinventory.Inventory, resultErr error) {
+	work, err := os.MkdirTemp("", "kernel-index-")
+	if err != nil {
+		return nil, err
+	}
+	mounter, err := newImageMounter(ctx, work)
+	if err != nil {
+		return nil, errors.Join(err, os.RemoveAll(work))
+	}
+	defer func() {
+		err := mounter.Close()
+		if !imagemount.Retained(err) {
+			err = errors.Join(err, os.RemoveAll(work))
+		}
+		if resultErr = errors.Join(resultErr, err); resultErr != nil {
+			inventory = nil
+		}
+	}()
+	root, err := mounter.open(Image{Path: path, SHA256: digest}, false)
+	if err != nil {
+		return nil, err
+	}
+	return pathinventory.Measure(os.DirFS(root))
 }
 
 type imageCommands struct{}
