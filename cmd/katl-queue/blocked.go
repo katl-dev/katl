@@ -8,22 +8,49 @@ import (
 	"strings"
 )
 
-// The blocked/<reason> labels are the visible form of why an open pull
-// request is neither in the merge queue nor on auto-merge. katl-queue derives
-// them from the pull request's state, so they cannot drift from it.
+// Every open pull request katl-queue manages carries exactly one state label,
+// derived from its state by stateLabel so that the labels cannot drift from
+// it: labelAutomerge when it is queued or on auto-merge, and otherwise the
+// blocked/<reason> label that says why it is not.
 const (
+	labelAutomerge    = "automerge"
 	blockedReview     = "blocked/review"
 	blockedFixRound   = "blocked/fix-round"
 	blockedConflict   = "blocked/conflict"
 	blockedDependency = "blocked/dependency"
 	blockedGate       = "blocked/gate"
 	blockedMaintainer = "blocked/maintainer"
+	blockedChecks     = "blocked/checks"
+	blockedEjected    = "blocked/ejected"
+	blockedUnknown    = "blocked/unknown"
 
 	// legacyConflictLabel is the label blockedConflict replaced.
 	legacyConflictLabel = "needs-rebase"
+
+	// removalMergeConflict is the queue's removal reason for an entry that
+	// conflicts with the base branch or an entry ahead of it.
+	removalMergeConflict = "merge_conflict"
 )
 
-var blockedLabels = []string{blockedReview, blockedFixRound, blockedConflict, blockedDependency, blockedGate, blockedMaintainer}
+// stateLabelSpec is how a state label is created on the repository.
+type stateLabelSpec struct {
+	Name, Description, Color string
+}
+
+// stateLabelSpecs lists the labels stateLabel can return. The blocked/* ones
+// share a colour so that they read as one family.
+var stateLabelSpecs = []stateLabelSpec{
+	{labelAutomerge, "Auto-merge is on or the PR is in the merge queue", "0E8A16"},
+	{blockedReview, "Waits for an independent review before auto-merge", "D93F0B"},
+	{blockedFixRound, "A review or gate asked for changes; a fix round is in progress", "D93F0B"},
+	{blockedConflict, "Conflicts with main or a queued PR; waits for a rebase", "D93F0B"},
+	{blockedDependency, "Waits for another PR or issue, named in the body's Hold: line", "D93F0B"},
+	{blockedGate, "Waits for a required local gate, such as a VM test, before enqueueing", "D93F0B"},
+	{blockedMaintainer, "Waits for a maintainer decision, setting or precondition", "D93F0B"},
+	{blockedChecks, "A required check failed on the head; push a fix", "D93F0B"},
+	{blockedEjected, "Removed from the merge queue; push a new head or link the cause", "D93F0B"},
+	{blockedUnknown, "katl-queue cannot say why the PR is not on auto-merge; see its comment", "D93F0B"},
+}
 
 var (
 	// holdAfter is a hold that waits for another pull request or issue.
@@ -33,18 +60,27 @@ var (
 	holdMaintainer = regexp.MustCompile(`(?i)\bmaintainer\b`)
 )
 
-// blockedReason is the blocked/* label that names why the pull request
-// waits, or empty when its state names none. conflict is set when the pull
-// request conflicts with the base branch or a queued pull request.
+// stateLabel is the one state label the pull request carries. conflict is set
+// when it conflicts with the base branch or a queued pull request.
 //
-// A pull request waiting for a stack parent is dependent whatever else is
-// true. A declared hold decides alone: the author named what clears it, so the
-// state behind it says nothing more. A hold that names neither a dependency
-// nor a maintainer, such as one awaiting a gate, has no derived reason.
-func blockedReason(pr openPR, conflict bool) string {
+// The first state that applies decides, in this order. A pull request that is
+// queued, or on auto-merge with no failed required check, is labelAutomerge;
+// a failed check on an auto-merge pull request is shown as blocked/checks
+// because nothing else shows that it cannot join the queue. A pull request
+// waiting for a stack parent is dependent whatever else is true. A declared
+// hold decides alone: the author named what clears it, so the state behind it
+// says nothing more. Then come a review that requests changes, a failed
+// required check, a conflict, a review that is owed, and a removal from the
+// queue that no earlier state explains, which is a conflict when the queue
+// removed the entry for one.
+//
+// When nothing is derived, a blocked/gate or blocked/maintainer label a person
+// set stays, since only a person can know it to be true. Otherwise the reason
+// is unknown.
+func stateLabel(pr openPR, conflict bool) string {
 	switch {
-	case pr.InQueue || pr.AutoMerge:
-		return ""
+	case pr.InQueue || (pr.AutoMerge && !pr.ChecksFailed):
+		return labelAutomerge
 	case pr.StackWait:
 		return blockedDependency
 	case pr.Hold != "":
@@ -54,15 +90,34 @@ func blockedReason(pr openPR, conflict bool) string {
 		case holdMaintainer.MatchString(pr.Hold):
 			return blockedMaintainer
 		}
-		return ""
 	case pr.ChangesRequested:
 		return blockedFixRound
+	case pr.ChecksFailed:
+		return blockedChecks
 	case conflict:
 		return blockedConflict
 	case pr.ReviewRequested || pr.ReviewOwed:
 		return blockedReview
+	case pr.Removed && pr.Removal.Reason == removalMergeConflict:
+		return blockedConflict
+	case pr.Removed:
+		return blockedEjected
 	}
-	return ""
+	for _, l := range []string{blockedGate, blockedMaintainer} {
+		if slices.Contains(pr.Labels, l) {
+			return l
+		}
+	}
+	return blockedUnknown
+}
+
+// stateLabels lists the labels katl-queue sets and removes.
+func stateLabels() []string {
+	names := make([]string, len(stateLabelSpecs))
+	for i, s := range stateLabelSpecs {
+		names[i] = s.Name
+	}
+	return names
 }
 
 // labelEdit changes a pull request's labels.
@@ -84,28 +139,20 @@ func (e labelEdit) String() string {
 	return strings.Join(parts, " ")
 }
 
-// blockedEdit makes the pull request's blocked/* labels match blockedReason:
-// the derived label is added and every other one removed, along with the
-// legacy needs-rebase label. A pull request with no derived reason keeps
-// blocked/gate and blocked/maintainer, which only a person can know to be
-// true, unless it is queued or on auto-merge, where no blocked/* label is.
-func blockedEdit(pr openPR, conflict bool) labelEdit {
-	want := blockedReason(pr, conflict)
-	idle := pr.InQueue || pr.AutoMerge
+// stateEdit makes the pull request's state labels match stateLabel: the
+// derived label is added and every other one removed, along with the legacy
+// needs-rebase label. Labels that are not state labels stay.
+func stateEdit(pr openPR, conflict bool) labelEdit {
+	want := stateLabel(pr, conflict)
+	managed := stateLabels()
 
 	var e labelEdit
 	for _, l := range pr.Labels {
-		switch {
-		case l == want:
-		case l == legacyConflictLabel:
-			e.Remove = append(e.Remove, l)
-		case !slices.Contains(blockedLabels, l):
-		case want == "" && !idle && (l == blockedGate || l == blockedMaintainer):
-		default:
+		if l != want && (l == legacyConflictLabel || slices.Contains(managed, l)) {
 			e.Remove = append(e.Remove, l)
 		}
 	}
-	if want != "" && !slices.Contains(pr.Labels, want) {
+	if !slices.Contains(pr.Labels, want) {
 		e.Add = want
 	}
 	return e
@@ -121,7 +168,7 @@ func dependencyEdits(w world) []action {
 		if !w.eligible(pr) {
 			continue
 		}
-		want := blockedReason(pr, false) == blockedDependency
+		want := stateLabel(pr, false) == blockedDependency
 		has := slices.Contains(pr.Labels, blockedDependency)
 		var e labelEdit
 		switch {
@@ -138,14 +185,16 @@ func dependencyEdits(w world) []action {
 }
 
 // labelEdits lists the label changes for every pull request katl-queue
-// manages. conflicts holds the numbers of those that conflict.
-func labelEdits(w world, conflicts map[int]bool) []action {
+// manages. conflicts holds the numbers of those that conflict, and joining
+// those the same pass enqueues, which carry the label of a queued one.
+func labelEdits(w world, conflicts, joining map[int]bool) []action {
 	var actions []action
 	for _, pr := range w.PRs {
 		if !w.eligible(pr) {
 			continue
 		}
-		if e := blockedEdit(pr, conflicts[pr.Number]); !e.empty() {
+		pr.InQueue = pr.InQueue || joining[pr.Number]
+		if e := stateEdit(pr, conflicts[pr.Number]); !e.empty() {
 			actions = append(actions, action{Kind: actionLabel, Number: pr.Number, Labels: e, Detail: e.String()})
 		}
 	}
@@ -190,4 +239,15 @@ func numbersList(numbers []int) string {
 		parts = append(parts, fmt.Sprintf("#%d", n))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// unknownStateNote is the comment that goes with blocked/unknown. The label
+// is the only record that it was posted, so it is posted when the label is
+// added and not again while the label stays.
+func unknownStateNote(number int) string {
+	return fmt.Sprintf("katl-queue could not derive why this pull request is not on auto-merge, so it is labelled `%[1]s`. "+
+		"No hold, review, failed check, conflict or queue removal explains it. "+
+		"Run `katl-queue why %[2]d` to see what GitHub reports. "+
+		"If nothing blocks it, run `katl-queue enqueue %[2]d`. "+
+		"Otherwise add a `Hold:` line to the description that names what it waits for.", blockedUnknown, number)
 }

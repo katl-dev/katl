@@ -60,11 +60,22 @@ in
       notify = lib.mkEnableOption "desktop notifications for Katl watch results";
     };
 
+    labels = {
+      enable = lib.mkEnableOption "the Katl pull request state label timer";
+
+      interval = lib.mkOption {
+        type = lib.types.strMatching "[1-9][0-9]*(ms|s|m|h)";
+        default = "2m";
+        example = "5m";
+        description = "Time between label passes, as a positive whole number followed by ms, s, m, or h.";
+      };
+    };
+
     runner.enable = lib.mkEnableOption "the Katl delegated development scope";
   };
 
   config = lib.mkMerge [
-    (lib.mkIf (cfg.enable || cfg.watcher.enable) {
+    (lib.mkIf (cfg.enable || cfg.watcher.enable || cfg.labels.enable) {
       home.packages = [ queueFromCheckout ];
     })
     (lib.mkIf cfg.enable {
@@ -105,6 +116,26 @@ in
           Restart = "on-failure";
         };
         Install.WantedBy = [ "default.target" ];
+      };
+    })
+    (lib.mkIf cfg.labels.enable {
+      systemd.user.services.katl-queue-labels = {
+        Unit.Description = "Katl pull request state labels";
+        Service = {
+          Type = "oneshot";
+          ExecStart = "${lib.getExe queue} labels --apply";
+          UMask = "0077";
+        };
+      };
+
+      # The interval counts from the end of a pass, so slow passes never overlap.
+      systemd.user.timers.katl-queue-labels = {
+        Unit.Description = "Katl pull request state label timer";
+        Timer = {
+          OnStartupSec = "1m";
+          OnUnitInactiveSec = cfg.labels.interval;
+        };
+        Install.WantedBy = [ "timers.target" ];
       };
     })
     (lib.mkIf cfg.runner.enable {

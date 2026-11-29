@@ -250,6 +250,7 @@ func TestStackStatusLabel(t *testing.T) {
 	stackCheckout(t, f.repo)
 	calls := fakeGHCases(t, fmt.Sprintf(`
   *'defaultBranchRef'*) cat '%s' ;;
+  'label create blocked/dependency '*) ;;
   'pr edit 2 --add-label blocked/dependency --repo '*) ;;`, snapshotFile(t, snap)))
 
 	if err := status(t.Context(), newGH(), io.Discard); err != nil {
@@ -289,7 +290,7 @@ func TestStackRebaseAfterSquash(t *testing.T) {
 	if got := actionSummary(d); !slices.Equal(got, []string{"rebase #30"}) {
 		t.Fatalf("actions = %v, want only a rebase of the unqueued child", got)
 	}
-	rebase := d.Actions[0]
+	rebase := d.Actions[slices.IndexFunc(d.Actions, func(a action) bool { return a.Kind == actionRebase })]
 	if rebase.Upstream != parent.HeadRefOid {
 		t.Fatalf("cutoff = %s, want original parent head %s", rebase.Upstream, parent.HeadRefOid)
 	}

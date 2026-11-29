@@ -28,6 +28,9 @@ type openPR struct {
 	Author    queueadmission.Author
 	// Removal is the latest removal from the merge queue, if any.
 	Removal *removalEvent
+	// Removed is set when the latest removal still holds: no push is recorded
+	// after it and the head is the one it removed.
+	Removed bool
 	// RemovalHead is the head katl-queue recorded when it first observed
 	// Removal, or empty when it has not yet.
 	RemovalHead string
@@ -173,6 +176,7 @@ func (pr *openPR) settle(marks []queuemarker.Marker) {
 	}
 	held := queueadmission.Removal{HeadAtRemoval: pr.RemovalHead, PushedAfter: pr.PushedAfterRemoval}.InForce(pr.Head)
 	kind := pr.removalKind()
+	pr.Removed = pr.Removal != nil && held
 	pr.Ejected = kind == removalEjected && held
 	pr.Dequeued = kind == removalDequeued && held
 	pr.SelfDequeued = kind == removalSelf && held

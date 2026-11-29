@@ -66,6 +66,9 @@ type action struct {
 type decision struct {
 	Actions []action
 	Plan    plan
+	// Conflicts holds the pull requests that conflict with the base branch or
+	// a queued pull request.
+	Conflicts map[int]bool
 }
 
 // candidates lists the pull requests that could join the queue now.
@@ -182,10 +185,10 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		return d, err
 	}
 	d.Plan.Held = append(d.Plan.Held, restacking...)
-	conflicts := map[int]bool{}
+	d.Conflicts = map[int]bool{}
 	for _, h := range d.Plan.Held {
 		pr := byNumber[h.Number]
-		conflicts[h.Number] = h.Conflict
+		d.Conflicts[h.Number] = h.Conflict
 		if pr.AutoMerge && !h.Advisory && !h.Rebase {
 			d.Actions = append(d.Actions, action{Kind: actionDisable, Number: pr.Number, Detail: "held, so auto-merge must not queue it: " + h.Reason})
 		}
@@ -202,7 +205,11 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		}
 	}
 
-	d.Actions = append(d.Actions, labelEdits(w, conflicts)...)
+	joining := map[int]bool{}
+	for _, n := range d.Plan.Enqueue {
+		joining[n] = true
+	}
+	d.Actions = append(d.Actions, labelEdits(w, d.Conflicts, joining)...)
 
 	slices.SortStableFunc(d.Actions, func(a, b action) int {
 		return slices.Index(actionOrder, a.Kind) - slices.Index(actionOrder, b.Kind)
@@ -295,6 +302,9 @@ func applyOne(ctx context.Context, fx effects, a action, out io.Writer) error {
 			}
 		}
 		var errs []error
+		if a.Labels.Add == blockedUnknown {
+			errs = append(errs, fx.Comment(ctx, a.Number, unknownStateNote(a.Number)))
+		}
 		for _, l := range a.Labels.Remove {
 			errs = append(errs, fx.RemoveLabel(ctx, a.Number, l))
 		}
@@ -376,6 +386,13 @@ func (e ghEffects) DisableAutoMerge(ctx context.Context, number int) error {
 }
 
 func (e ghEffects) AddLabel(ctx context.Context, number int, label string) error {
+	// A state label may not exist yet on a new repository or after a rename.
+	if i := slices.IndexFunc(stateLabelSpecs, func(s stateLabelSpec) bool { return s.Name == label }); i >= 0 {
+		s := stateLabelSpecs[i]
+		if err := e.g.createLabel(ctx, s.Name, s.Description, s.Color); err != nil {
+			return err
+		}
+	}
 	_, err := runGH(ctx, append([]string{"pr", "edit", fmt.Sprint(number), "--add-label", label}, e.repoArgs()...)...)
 	return err
 }
@@ -585,7 +602,9 @@ func labelsPass(ctx context.Context, g *gh, milestone string, dryRun bool, out i
 	if err != nil {
 		return err
 	}
-	actions := slices.DeleteFunc(d.Actions, func(a action) bool { return a.Kind != actionLabel })
+	// Nothing enqueues the pull requests that autopilot would, so none carries
+	// the label of a queued one.
+	actions := labelEdits(w, d.Conflicts, nil)
 	if len(actions) == 0 {
 		fmt.Fprintln(out, "labels are current")
 	} else if err := perform(ctx, g, w, actions, dryRun, out); err != nil {

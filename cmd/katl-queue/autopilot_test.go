@@ -58,9 +58,14 @@ func (f decideFixture) decide(w world) decision {
 	return d
 }
 
+// actionSummary lists the actions other than label changes, which the label
+// tests check on their own.
 func actionSummary(d decision) []string {
 	var out []string
 	for _, a := range d.Actions {
+		if a.Kind == actionLabel {
+			continue
+		}
 		out = append(out, fmt.Sprintf("%s #%d", a.Kind, a.Number))
 	}
 	return out
@@ -142,9 +147,6 @@ func TestDecide(t *testing.T) {
 	want := []string{
 		"dequeue #20", // the queue marked it unmergeable
 		"explain #5",  // removal not yet reported
-		"label #2",    // conflicts with main
-		"label #3",    // its rebase conflicted
-		"label #13",   // conflicts with the queued #21
 		"rebase #2",   // conflicts with main
 		"enqueue #1",
 		"enqueue #4",
@@ -196,7 +198,7 @@ func TestDecideRebasesOnlyWhatItWouldEnqueue(t *testing.T) {
 	// #1 would be enqueued once it merges over main. The others are held for
 	// a reason a rebase does not change, and pushing to them would only
 	// disturb their author.
-	if want := []string{"explain #3", "label #1", "rebase #1"}; !slices.Equal(actionSummary(got), want) {
+	if want := []string{"explain #3", "rebase #1"}; !slices.Equal(actionSummary(got), want) {
 		t.Errorf("actions = %v, want %v", actionSummary(got), want)
 	}
 }
@@ -230,7 +232,7 @@ func TestDecideLeavesUnmanagedEntriesAlone(t *testing.T) {
 
 	got := f.decide(w)
 
-	if len(got.Actions) != 0 {
+	if len(actionSummary(got)) != 0 {
 		t.Errorf("actions = %v, want none for an entry outside the managed pull requests", actionSummary(got))
 	}
 }

@@ -61,8 +61,9 @@ Commands:
                     rebase held PRs, enqueue what merges cleanly, dequeue
                     unmergeable entries and explain ejections
   labels [--milestone M] [--apply]
-                    set each open PR's blocked/<reason> label from its state and
-                    remove stale ones; autopilot --apply does the same
+                    set each open PR's state label (automerge or blocked/<reason>)
+                    from its state and remove stale ones; autopilot --apply does
+                    the same
   prune-runs [--apply]
                     cancel CI runs of merge groups the queue no longer holds
   ci-cost [--since DATE] [--workflow NAME] [--limit N] [--json]
@@ -78,16 +79,22 @@ Commands:
 plan and autopilot only report unless given --apply, which needs --milestone.
 labels and prune-runs only report unless given --apply.
 
-A PR in the merge queue or on auto-merge has no blocked/* label. Any other open
-PR has at most one, the first that applies:
+A PR in the merge queue, or on auto-merge with no failed required check on its
+head, carries automerge. Any other open PR carries one blocked/<reason>, the
+first that applies:
   blocked/dependency  it waits for a stack parent, or its Hold: line reads "after #N"
   blocked/maintainer  its Hold: line names a maintainer
   blocked/fix-round   a review of its head requests changes
+  blocked/checks      a required check failed on its head
   blocked/conflict    it conflicts with main or a queued PR
   blocked/review      a review is requested, or its paths require one that is
                       not recorded for its head
-A Hold: line that names neither gives no label. blocked/gate and
-blocked/maintainer set by hand stay while no reason is derived.
+  blocked/ejected     the merge queue removed it, or someone dequeued it, and the
+                      head has not changed since
+  blocked/unknown     nothing above explains it; katl-queue comments on what to check
+A Hold: line that names neither dependency nor maintainer gives no reason of
+its own. blocked/gate and blocked/maintainer set by hand stay while no reason
+is derived.
 cache exits 1 when usage that remains exceeds a family budget or the alert
 threshold.
 

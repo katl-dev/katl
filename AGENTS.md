@@ -76,14 +76,17 @@ See the [development tool index](dev/README.md) for tool usage and setup.
 - Finish the scoped change and run the applicable formatting, unit, generated-asset, systemd, and VM gates. Complete or request focused review when risk warrants it. Recheck status, stage only scoped files, and commit with `git commit-wrapped`.
 - Deliver changes through ready-for-review pull requests. Use drafts only when explicitly requested. The PR title and description become the squash commit message. The orchestrator writes the description before enabling auto-merge and updates it after every fix round. Describe the final change and why it was made, include the root cause for defects, and use `Fixes #N` when the change closes an issue. Record gate results, reasons for skipped gates, reviews, and journey evidence in PR comments. Omit routine local-check inventories.
 - Write PR bodies as unwrapped Markdown: one line per paragraph or list item. Don't run them through a commit-message formatter or hard-wrap them; the squash commit takes the body as written.
-- Every open, ready-for-review PR must be in exactly one visible state:
-  - Auto-merge is on or the PR is in the merge queue. The PR carries no `blocked/*` label.
-  - The PR carries one `blocked/<reason>` label naming why it waits. `katl-queue` owns these labels: it derives the reason from the PR's state in `katl-queue autopilot --apply` and `katl-queue labels --apply`, sets it, and removes stale ones, so do not set or clear a derivable one by hand.
+- Every open, ready-for-review PR must carry exactly one visible state label:
+  - `automerge`: auto-merge is on or the PR is in the merge queue, and no required check has failed on its head.
+  - Otherwise one `blocked/<reason>` label names why the PR is not on auto-merge. `katl-queue` owns the `automerge` and `blocked/*` labels: it derives the state from the PR in `katl-queue autopilot --apply` and `katl-queue labels --apply`, creates a missing label, sets the one that applies, and removes stale ones, so do not set or clear a derivable one by hand. The Home Manager module runs `katl-queue labels --apply` from a timer with `programs.katl-dev.labels.enable`.
     - `blocked/review`: a review is requested, or the PR's paths require a review that is not recorded for its head.
     - `blocked/fix-round`: a review of the head requests changes.
+    - `blocked/checks`: a required check failed on the head, including on a PR whose auto-merge is on.
     - `blocked/conflict`: the PR conflicts with `main` or a queued PR and waits for a rebase.
     - `blocked/dependency`: the PR waits for a stack parent, or its body starts with `Hold: after #N (reason)`.
     - `blocked/maintainer`: the PR body starts with a `Hold:` that names the maintainer precondition. `katl-queue` also leaves a `blocked/maintainer` that you set by hand.
+    - `blocked/ejected`: the merge queue removed the PR, or someone dequeued it, and the head has not changed since. A removal for a merge conflict is `blocked/conflict`.
+    - `blocked/unknown`: `katl-queue` could not derive a reason and comments on the PR with what to check. Fix the PR or its description until a reason applies; do not leave the label in place.
     - `blocked/gate`: the PR waits for a required local gate, such as a VM test, before enqueueing. `katl-queue` cannot derive this one, so set it by hand and remove it when the gate passes.
   - A hold is a `Hold: <reason>` line at the start of the PR body, and auto-merge stays off until it clears. Every hold names the PR, issue or precondition that clears it. Do not use a hold to order the queue or to wait for host capacity: leave auto-merge on and let the queue order the PRs. Turning off auto-merge alone does not record a hold. Remove the `Hold:` line before enqueueing because the PR body becomes the squash commit message.
 - Record holds, owed journeys, pending re-enqueues, and review waits in GitHub using `Hold:` lines, labels, issue links, or requested reviews. The local state file only points to those records.

@@ -414,6 +414,9 @@ and hand-offs.
 
 For watcher settings and background waits, see the
 [katl-queue reference](../cmd/katl-queue/README.md#watchd).
+To keep every open PR labelled with its state without running a command, set
+`programs.katl-dev.labels.enable = true`; see
+[`labels`](../cmd/katl-queue/README.md#labels).
 
 Fast checks skip mkosi builds, libvirt/KVM setup, VM scenarios, and publishing.
 
