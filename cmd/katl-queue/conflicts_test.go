@@ -205,10 +205,7 @@ func TestExplainUnmergeable(t *testing.T) {
 func TestFollowExplainsUnmergeable(t *testing.T) {
 	queued := func(state, head string) prResponse {
 		pr := prResponse{Number: 920, State: "OPEN", HeadRefOid: head, IsInMergeQueue: true}
-		pr.MergeQueueEntry = &struct {
-			Position int    `json:"position"`
-			State    string `json:"state"`
-		}{Position: 2, State: state}
+		pr.MergeQueueEntry = &prQueueEntry{Position: 2, State: state}
 		return pr
 	}
 	polls := []prResponse{

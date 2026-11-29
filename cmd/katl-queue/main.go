@@ -32,7 +32,9 @@ import (
 const usage = `usage: katl-queue <command> [arguments]
 
 Commands:
-  status            list merge-queue entries and PRs waiting to join
+  status            list merge-queue entries and PRs waiting to join, and name
+                    queued PRs whose squash commit lacks their current title
+                    or description
   check PR          simulate merging PR over main and the queue ahead of it,
                     and against each PR waiting to join the queue, in either order
   enqueue PR [--allow-pending-conflict]
@@ -49,7 +51,9 @@ Commands:
                     (default: everything queued or with auto-merge enabled);
                     a PR given by number that is in a native stack is followed
                     with the open PRs below it, which watch restacks and queues
-                    again, once per enqueue, when a merge below removes them
+                    again, once per enqueue, when a merge below removes them;
+                    it names, as status does, a queued PR whose squash commit
+                    lacks its current title or description
   watchd [--interval 60s] [--notify]
                     poll GitHub for registered watches and save their results
   wait PR [--timeout D]
@@ -401,6 +405,11 @@ func status(ctx context.Context, g *gh, out io.Writer) error {
 				short(e.PullRequest.HeadRefOid), since(e.EnqueuedAt, now), e.PullRequest.Title)
 		}
 		w.Flush()
+		for _, e := range snap.Entries {
+			if pr := e.PullRequest; e.HeadCommit.lacks(pr.Number, pr.Title, pr.Body) {
+				fmt.Fprintln(out, staleTextLine(pr.Number, pr.ID))
+			}
+		}
 	}
 
 	if len(snap.Pending) > 0 {

@@ -227,16 +227,51 @@ func (n numberNodes) numbers() []int {
 }
 
 type queueEntry struct {
-	Position    int       `json:"position"`
-	State       string    `json:"state"`
-	EnqueuedAt  time.Time `json:"enqueuedAt"`
+	Position    int           `json:"position"`
+	State       string        `json:"state"`
+	EnqueuedAt  time.Time     `json:"enqueuedAt"`
+	HeadCommit  *queuedCommit `json:"headCommit"`
 	PullRequest struct {
 		ID                      string      `json:"id"`
 		Number                  int         `json:"number"`
 		Title                   string      `json:"title"`
+		Body                    string      `json:"body"`
 		HeadRefOid              string      `json:"headRefOid"`
 		ClosingIssuesReferences numberNodes `json:"closingIssuesReferences"`
 	} `json:"pullRequest"`
+}
+
+// queuedCommit is the squash commit the merge queue built for an entry, which
+// merging keeps. An entry waiting beyond the queue's build limit has none.
+type queuedCommit struct {
+	Message string `json:"message"`
+}
+
+// lacks reports whether the commit holds a different title or description than
+// the pull request has now. GitHub writes the message when it builds the commit:
+// the title and number on the first line, then the description, rewrapped, and
+// any co-authors.
+func (c *queuedCommit) lacks(number int, title, body string) bool {
+	if c == nil {
+		return false
+	}
+	subject, text, _ := strings.Cut(c.Message, "\n")
+	return !slices.Equal(strings.Fields(subject), strings.Fields(fmt.Sprintf("%s (#%d)", title, number))) ||
+		!slices.Equal(descriptionWords(text), descriptionWords(body))
+}
+
+// descriptionWords splits a description into words, leaving out the co-author
+// trailers, and the rule above them, that GitHub appends to a squash commit.
+func descriptionWords(text string) []string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	for len(lines) > 0 {
+		last := strings.ToLower(strings.TrimSpace(lines[len(lines)-1]))
+		if last != "" && last != "---------" && !strings.HasPrefix(last, "co-authored-by:") {
+			break
+		}
+		lines = lines[:len(lines)-1]
+	}
+	return strings.Fields(strings.Join(lines, "\n"))
 }
 
 // queueSnapshot is the merge queue for the default branch, the branch tip it
@@ -305,7 +340,7 @@ const snapshotQuery = `query($owner: String!, $name: String!) {
     mergeQueue {
       configuration { maximumEntriesToBuild }
       entries(first: 100) {
-        nodes { position state enqueuedAt pullRequest { id number title headRefOid closingIssuesReferences(first: 20) { nodes { number } } } }
+        nodes { position state enqueuedAt headCommit { message } pullRequest { id number title body headRefOid closingIssuesReferences(first: 20) { nodes { number } } } }
       }
     }
     pullRequests(states: OPEN, first: 100, after: %s, orderBy: {field: CREATED_AT, direction: ASC}) {
@@ -374,6 +409,13 @@ func (g *gh) snapshot(ctx context.Context) (queueSnapshot, error) {
 	return snap, nil
 }
 
+// prQueueEntry is a pull request's own view of its merge queue entry.
+type prQueueEntry struct {
+	Position   int           `json:"position"`
+	State      string        `json:"state"`
+	HeadCommit *queuedCommit `json:"headCommit"`
+}
+
 // prResponse is the per-PR state watch, why, planning and autopilot observe.
 // Which fields are set depends on the selection that read it.
 type prResponse struct {
@@ -389,11 +431,8 @@ type prResponse struct {
 	AutoMergeRequest *struct {
 		EnabledAt time.Time `json:"enabledAt"`
 	} `json:"autoMergeRequest"`
-	MergeQueueEntry *struct {
-		Position int    `json:"position"`
-		State    string `json:"state"`
-	} `json:"mergeQueueEntry"`
-	TimelineItems struct {
+	MergeQueueEntry *prQueueEntry `json:"mergeQueueEntry"`
+	TimelineItems   struct {
 		Nodes []removalEvent `json:"nodes"`
 	} `json:"timelineItems"`
 	// Pushes lists recent force-pushes and pushed commits.
@@ -499,7 +538,8 @@ type failedCheck struct {
 
 const prFragment = `fragment watched on PullRequest {
   ` + prFields + `
-  headRefName baseRefName isCrossRepository isDraft
+  id body headRefName baseRefName isCrossRepository isDraft
+  mergeQueueEntry { headCommit { message } }
   ` + removalOpen + removalChecks + removalClose + `
 }`
 
