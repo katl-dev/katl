@@ -1035,6 +1035,71 @@ func TestRenderBudgetsEachActiveAlert(t *testing.T) {
 	}
 }
 
+func TestLongBootHealthAlertLeavesNodeStatusAndJournal(t *testing.T) {
+	const (
+		opening = "Generation activation failed. Run 'katlctl node logs <node> --unit katl-generation-activate' to see why."
+		ending  = "final recovery step"
+		pointer = "katlctl node status <node>"
+	)
+	diagnostic := opening + " " + strings.Repeat("Then follow the next recovery step. ", 60) + ending
+	worker := Snapshot{
+		Mode:       ModeRuntime,
+		State:      installstatus.StateRuntimeFailedNeedsRepair,
+		Hostname:   "worker-1",
+		BootHealth: boothealth.Status{Diagnostic: diagnostic},
+		DisplayInterfaces: []NetworkInterface{
+			{Name: "enp1s0", Addresses: []string{"192.0.2.10/24"}},
+		},
+	}
+	controlPlane := worker
+	controlPlane.KubernetesConfigured = true
+	controlPlane.ControlPlane = true
+	controlPlane.ControlPlanePods = initialControlPlanePods(KubernetesPodNotRunning)
+	controlPlane.DisplayInterfaces = []NetworkInterface{
+		{Name: "enp1s0", Addresses: []string{"192.0.2.10/24"}},
+		{Name: "enp2s0", Addresses: []string{"198.51.100.10/24"}},
+		{Name: "enp3s0", Addresses: []string{"203.0.113.10/24"}},
+	}
+	degraded := controlPlane
+	degraded.KubernetesError = "read control plane pods: the local API endpoint refused the connection"
+	short := worker
+	short.BootHealth.Diagnostic = opening
+
+	journal := testJournal{[]byte("journal-newest")}
+	status := []string{"State:Needs repair", "Node:worker-1", "enp1s0: 192.0.2.10/24", "Kubelet:", "journal-newest"}
+	tests := []struct {
+		name          string
+		snapshot      Snapshot
+		width, height int
+		want          []string
+		cut           bool
+	}{
+		{name: "worker", snapshot: worker, width: 80, height: 25, want: status, cut: true},
+		{name: "control plane", snapshot: controlPlane, width: 80, height: 25, want: append([]string{
+			"198.51.100.10/24", "203.0.113.10/24", "API server:", "Controller:", "Scheduler:", "etcd:",
+		}, status...), cut: true},
+		{name: "later alert", snapshot: degraded, width: 80, height: 25, want: append([]string{degraded.KubernetesError}, status...), cut: true},
+		{name: "large console", snapshot: worker, width: 128, height: 60, want: append([]string{ending}, status...)},
+		{name: "short alert", snapshot: short, width: 80, height: 25, want: status},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got := string(renderDashboard(&test.snapshot, journal, test.width, test.height, false))
+			for _, want := range append([]string{"Boot health:" + opening}, test.want...) {
+				if !containsIgnoringLayout(got, want) {
+					t.Errorf("render missing %q:\n%s", want, got)
+				}
+			}
+			if cut := !containsIgnoringLayout(got, diagnostic) && test.snapshot.BootHealth.Diagnostic == diagnostic; cut != test.cut {
+				t.Errorf("diagnostic cut = %t, want %t:\n%s", cut, test.cut, got)
+			}
+			if pointed := containsIgnoringLayout(got, pointer); pointed != test.cut {
+				t.Errorf("points to node status = %t, want %t:\n%s", pointed, test.cut, got)
+			}
+		})
+	}
+}
+
 func TestRenderKatlOSHealthAndColour(t *testing.T) {
 	snapshot := Snapshot{
 		Mode:             ModeRuntime,
