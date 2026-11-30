@@ -380,7 +380,7 @@ func previousGenerationForActivation(root string, record Record) (string, error)
 
 func selectedKubernetesSysext(refs []ExtensionRef) (ExtensionRef, bool) {
 	for _, ref := range refs {
-		if ref.Name == "kubernetes" {
+		if ref.Name == KubernetesExtensionName {
 			return ref, true
 		}
 	}
@@ -455,12 +455,20 @@ func verifyFileSHA256(path string, want string) error {
 		return err
 	}
 	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
+	got, err := readerSHA256(file)
+	if err != nil {
 		return err
 	}
-	if got := hex.EncodeToString(hash.Sum(nil)); got != want {
+	if got != want {
 		return fmt.Errorf("SHA-256 mismatch")
 	}
 	return nil
+}
+
+func readerSHA256(r io.Reader) (string, error) {
+	hash := sha256.New()
+	if _, err := io.Copy(hash, r); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }

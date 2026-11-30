@@ -11,7 +11,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 )
 
-const KubernetesName = "kubernetes"
+const KubernetesName = generation.KubernetesExtensionName
 
 var minorVersionRE = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)
 

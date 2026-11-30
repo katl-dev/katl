@@ -79,10 +79,12 @@ type ExtensionEntry struct {
 // A writer that supplies it, even with no entries, states that the generation
 // has an attachment. Admissions are the provenance records of the selections
 // the operator admitted; one OCI manifest admitted at two repositories has two,
-// so they are a list of their own rather than a field of each entry.
+// so they are a list of their own rather than a field of each entry. Layers
+// inventory the Katl sysexts it selects, which no entry covers.
 type ExtensionRecords struct {
 	Extensions []ExtensionEntry
 	Admissions []extensionprovenance.Record
+	Layers     []LayerEntry
 }
 
 // AdmissionRecords returns the records of a writer that holds only admissions,
@@ -146,10 +148,11 @@ type extensionAttachment struct {
 	SpecDigest   string                       `json:"specDigest"`
 	Extensions   []ExtensionEntry             `json:"extensions"`
 	Admissions   []extensionprovenance.Record `json:"admissions,omitempty"`
+	Layers       []LayerEntry                 `json:"layers,omitempty"`
 }
 
 // marshalExtensionRecords encodes the attachment for the spec with specDigest.
-// Entries and admissions are sorted so equal records encode to equal bytes.
+// Its lists are sorted so equal records encode to equal bytes.
 func marshalExtensionRecords(generationID, specDigest string, records ExtensionRecords) ([]byte, error) {
 	entries := slices.Clone(records.Extensions)
 	for i := range entries {
@@ -158,7 +161,10 @@ func marshalExtensionRecords(generationID, specDigest string, records ExtensionR
 	slices.SortFunc(entries, func(a, b ExtensionEntry) int {
 		return strings.Compare(a.Repository+"\x00"+a.OCIManifestDigest, b.Repository+"\x00"+b.OCIManifestDigest)
 	})
-	attachment := extensionAttachment{Format: extensionRecordsFormat, GenerationID: generationID, SpecDigest: specDigest, Extensions: entries, Admissions: extensionprovenance.NewRecords(records.Admissions).Records}
+	layers := slices.SortedFunc(slices.Values(records.Layers), func(a, b LayerEntry) int {
+		return strings.Compare(a.Image.FileName, b.Image.FileName)
+	})
+	attachment := extensionAttachment{Format: extensionRecordsFormat, GenerationID: generationID, SpecDigest: specDigest, Extensions: entries, Admissions: extensionprovenance.NewRecords(records.Admissions).Records, Layers: layers}
 	if err := validateExtensionAttachment(attachment); err != nil {
 		return nil, err
 	}
@@ -169,6 +175,20 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 	if len(attachment.Admissions) > 0 {
 		if err := (extensionprovenance.Records{Records: attachment.Admissions}).Validate(extensionrelease.ValidateRepository); err != nil {
 			return fmt.Errorf("admissions: %w", err)
+		}
+	}
+	layers := make(map[string]bool, len(attachment.Layers))
+	for _, layer := range attachment.Layers {
+		name := layer.Image.FileName
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("layer file name is required")
+		}
+		if layers[name] {
+			return fmt.Errorf("duplicate layer %q", name)
+		}
+		layers[name] = true
+		if err := validateSHA256("layer "+name, layer.SHA256); err != nil {
+			return err
 		}
 	}
 	seen := make(map[string]bool, len(attachment.Extensions))
@@ -274,7 +294,7 @@ func ReadExtensionRecords(root string, generationID string) (*ExtensionRecords, 
 	if err := validateExtensionAttachment(attachment); err != nil {
 		return nil, damaged("%v", err)
 	}
-	return &ExtensionRecords{Extensions: attachment.Extensions, Admissions: attachment.Admissions}, nil
+	return &ExtensionRecords{Extensions: attachment.Extensions, Admissions: attachment.Admissions, Layers: attachment.Layers}, nil
 }
 
 // extensionRecordsMatch reports whether a published generation holds exactly

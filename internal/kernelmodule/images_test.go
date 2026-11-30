@@ -3,37 +3,21 @@ package kernelmodule
 import (
 	"bytes"
 	"context"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/pathinventory"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 func TestImageComposition(t *testing.T) {
-	if os.Getenv("KATL_TEST_IMAGE_MOUNTS") != "1" {
-		t.Skip("set KATL_TEST_IMAGE_MOUNTS=1 with image-mount privileges")
-	}
-	base, selection := compositionFixture(t)
-	writeModuleFile(t, base, "usr/lib/os-release", "ID=katlos\nSYSEXT_LEVEL=katl-runtime-1\n")
-	writeModuleFile(t, selection.Roots[0], "usr/lib/extension-release.d/extension-release.example", "ID=katlos\nSYSEXT_LEVEL=katl-runtime-1\n")
-	runtime := squashImage(t, base)
-	extension := squashImage(t, selection.Roots[0])
-	extension.Name = "example.raw"
-	selection.Contract.Target.RuntimeSHA256 = runtime.SHA256
+	requireImageMounts(t)
 
-	prepared, err := PrepareImages(context.Background(), ImageRequest{
-		Target:           selection.Contract.Target,
-		Runtime:          runtime,
-		RuntimeInterface: "katl-runtime-1",
-		Architecture:     "x86_64",
-		WorkDir:          t.TempDir(),
-		Bundles: []BundleImages{{
-			Name:     selection.Name,
-			Images:   []Image{extension},
-			Contract: selection.Contract,
-		}},
-	})
+	prepared, err := PrepareImages(context.Background(), compositionRequest(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,10 +45,64 @@ func TestImageComposition(t *testing.T) {
 	}
 }
 
-func TestImageCompositionFailureReleasesInputs(t *testing.T) {
-	if os.Getenv("KATL_TEST_IMAGE_MOUNTS") != "1" {
-		t.Skip("set KATL_TEST_IMAGE_MOUNTS=1 with image-mount privileges")
+func TestPrepareImagesInventoriesPackedLayer(t *testing.T) {
+	workstationtest.Tool(t, "mksquashfs")
+	workstationtest.Tool(t, "unsquashfs")
+	request := compositionRequest(t)
+	mounts := useFakeMounts(t)
+
+	prepared, err := PrepareImages(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
 	}
+	defer prepared.Close()
+
+	for _, path := range []string{
+		"usr/lib/modules/6.12.1/modules.dep",
+		"usr/lib/extension-release.d/extension-release." + IndexExtensionName,
+	} {
+		if got := prepared.Inventory[path].Type; got != pathinventory.File {
+			t.Errorf("inventory type of %s = %q, want a file", path, got)
+		}
+	}
+	// The composition tree's lib link and the module payload are not packed.
+	for _, path := range []string{"lib", "usr/lib/modules/6.12.1/extra/example.ko"} {
+		if _, ok := prepared.Inventory[path]; ok {
+			t.Errorf("inventory lists %s", path)
+		}
+	}
+	packed, err := IndexInventory(context.Background(), prepared.Path, prepared.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(packed, prepared.Inventory) {
+		t.Fatalf("packed image inventory = %v, prepared %v", packed, prepared.Inventory)
+	}
+	if len(mounts.mounted) != 0 {
+		t.Fatalf("images left mounted: %v", mounts.mounted)
+	}
+}
+
+func TestIndexInventoryMatchesPrepared(t *testing.T) {
+	requireImageMounts(t)
+	prepared, err := PrepareImages(context.Background(), compositionRequest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.Close()
+
+	mounted, err := IndexInventory(context.Background(), prepared.Path, prepared.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !maps.Equal(mounted, prepared.Inventory) {
+		t.Fatalf("mounted image inventory = %v, prepared %v", mounted, prepared.Inventory)
+	}
+}
+
+func TestImageCompositionFailureReleasesInputs(t *testing.T) {
+	requireImageMounts(t)
 	_, selection := compositionFixture(t)
 	writeModuleFile(t, selection.Roots[0], "usr/lib/extension-release.d/extension-release.example", "ID=other-os\nSYSEXT_LEVEL=other-interface\n")
 	extension := squashImage(t, selection.Roots[0])
@@ -92,6 +130,38 @@ func TestImageCompositionFailureReleasesInputs(t *testing.T) {
 	data, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil || strings.Contains(string(data), work) {
 		t.Fatalf("failed preparation retained a native source mount: %v", err)
+	}
+}
+
+func requireImageMounts(t *testing.T) {
+	t.Helper()
+	if os.Getenv("KATL_TEST_IMAGE_MOUNTS") != "1" {
+		t.Skip("set KATL_TEST_IMAGE_MOUNTS=1 with image-mount privileges")
+	}
+}
+
+// compositionRequest selects one compatible extension that supplies a module
+// absent from the runtime.
+func compositionRequest(t *testing.T) ImageRequest {
+	t.Helper()
+	base, selection := compositionFixture(t)
+	writeModuleFile(t, base, "usr/lib/os-release", "ID=katlos\nSYSEXT_LEVEL=katl-runtime-1\n")
+	writeModuleFile(t, selection.Roots[0], "usr/lib/extension-release.d/extension-release.example", "ID=katlos\nSYSEXT_LEVEL=katl-runtime-1\n")
+	runtime := squashImage(t, base)
+	extension := squashImage(t, selection.Roots[0])
+	extension.Name = "example.raw"
+	selection.Contract.Target.RuntimeSHA256 = runtime.SHA256
+	return ImageRequest{
+		Target:           selection.Contract.Target,
+		Runtime:          runtime,
+		RuntimeInterface: "katl-runtime-1",
+		Architecture:     "x86_64",
+		WorkDir:          t.TempDir(),
+		Bundles: []BundleImages{{
+			Name:     selection.Name,
+			Images:   []Image{extension},
+			Contract: selection.Contract,
+		}},
 	}
 }
 
