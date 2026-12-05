@@ -65,38 +65,21 @@ if [[ ! -d "$runtime_package_db" ]]; then
     exit 1
 fi
 
-builder_image_identity() {
-    local runtime="${KATL_CONTAINER_RUNTIME:-}"
-    local image="${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:fedora-$(scripts/fedora-release)-go-squashfs}"
-    if [[ -z "$runtime" ]]; then
-        if command -v podman >/dev/null 2>&1; then
-            runtime=podman
-        elif command -v docker >/dev/null 2>&1; then
-            runtime=docker
-        else
-            runtime=unavailable
-        fi
-    fi
-    case "$runtime" in
-        docker | podman)
-            "$runtime" image inspect --format '{{.Id}}' "$image" 2>/dev/null || printf '%s\n' "$image"
-            ;;
-        *)
-            printf '%s\n' "$runtime"
-            ;;
-    esac
-}
-
 list_cache_inputs() {
     {
         printf '%s\0' \
             Containerfile.mkosi \
             containers-policy.json \
+            flake.lock \
+            mkosi-builder.lock \
             go.mod \
             go.sum \
             scripts/build-kubernetes-sysext \
             scripts/fedora-release \
-            scripts/mkosi
+            scripts/mkosi \
+            scripts/mkosi-host \
+            scripts/mkosi-builder \
+            scripts/mkosi-shared-cache
         git -C "$repo_root" ls-files -z \
             cmd/katl-kubernetes-metadata \
             internal/installer/artifact/artifact.go \
@@ -114,8 +97,7 @@ cache_fingerprint() {
     local path digest
     digest="$({
         printf 'output=%s\n' "$output_name"
-        printf 'builder-image=%s\n' "${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:fedora-$(scripts/fedora-release)-go-squashfs}"
-        printf 'builder-image-identity=%s\n' "$(builder_image_identity)"
+        printf 'builder-identity=%s\n' "$(scripts/mkosi builder-identity)"
         printf 'KATL_BUILD_COMMIT=%s\n' "$build_commit"
         printf 'SOURCE_DATE_EPOCH=%s\n' "${SOURCE_DATE_EPOCH:-}"
         printf 'KATL_VERSION=%s\n' "${KATL_VERSION:-}"

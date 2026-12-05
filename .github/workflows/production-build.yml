@@ -40,20 +40,22 @@ env:
   GOTOOLCHAIN: auto
   KATL_ARCHITECTURE: x86_64
   KATL_BUILD_COMMIT: ${{ github.sha }}
-  KATL_CONTAINER_RUNTIME: docker
-  KATL_MKOSI_IMAGE: localhost/katl-mkosi-builder:go-squashfs
+  KATL_CONTAINER_RUNTIME: direct
   KATL_VMTEST_IMAGE_SUPPORT: "0"
 
 jobs:
   runtime:
     name: Build And Verify Runtime
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       mkosi-version: ${{ steps.mkosi-version.outputs.version }}
       extensions: ${{ steps.extensions.outputs.extensions }}
       extension-bundle: ${{ steps.extension-bundle.outputs.name }}
 
+    defaults:
+      run:
+        shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - name: Check out repository
         timeout-minutes: 2
@@ -72,15 +74,14 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
-      - name: Set up Go
-        timeout-minutes: 2
-        uses: ./.github/actions/setup-go
+      - name: Set up tools
+        timeout-minutes: 11
+        uses: ./.github/actions/setup-tools
 
       - &resolve-extension-bundle
         name: Resolve extension bundle for the selected flavour
         id: extension-bundle
         timeout-minutes: 2
-        shell: bash
         run: |
           inventory="$(scripts/katl-release extension-bundles "$GITHUB_SHA")"
           if ! name="$(jq -er --arg flavour "$KATL_FLAVOUR" '.bundles[] | select(.flavour == $flavour) | .name' <<< "$inventory")"; then
@@ -99,26 +100,20 @@ jobs:
       - name: Prepare pinned builder
         timeout-minutes: 3
         uses: ./.github/actions/mkosi-builder
-        with:
-          image: ${{ env.KATL_MKOSI_IMAGE }}
 
       - name: Build runtime
         timeout-minutes: 18
-        shell: bash
         run: scripts/mkosi build-runtime
 
       - name: Build endpoint advertiser sysext
         timeout-minutes: 2
-        shell: bash
         run: scripts/build-endpoint-advertiser-sysext
 
       - name: Resolve mkosi version
         timeout-minutes: 2
         id: mkosi-version
-        shell: bash
         run: |
-          version="$(docker run --rm "$KATL_MKOSI_IMAGE" mkosi --version)"
-          version="${version#mkosi }"
+          version="$(scripts/mkosi builder-version)"
           if [[ ! "$version" =~ ^[0-9]+([.][0-9]+)*$ ]]; then
             echo "unexpected mkosi version from builder: $version" >&2
             exit 1
@@ -127,16 +122,11 @@ jobs:
 
       - name: Verify runtime
         timeout-minutes: 2
-        shell: bash
         run: |
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" \
-            --workdir /work \
-            "$KATL_MKOSI_IMAGE" \
-            bash -euo pipefail -c '
-              scripts/check-runtime-root
-              scripts/check-runtime-boot-asset
-            '
+          scripts/mkosi box -- bash -euo pipefail -c '
+            scripts/check-runtime-root
+            scripts/check-runtime-boot-asset
+          '
 
       - name: Upload runtime build inputs
         timeout-minutes: 2
@@ -158,7 +148,6 @@ jobs:
       - name: Inventory release extensions
         timeout-minutes: 2
         id: extensions
-        shell: bash
         run: |
           inventory="$(go run ./cmd/katl-mkosi-artifacts inventory-release-extensions)"
           echo "extensions=$(jq -c .extension <<<"$inventory")" >> "$GITHUB_OUTPUT"
@@ -166,8 +155,11 @@ jobs:
   installer:
     name: Build And Verify Installer
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
 
+    defaults:
+      run:
+        shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - name: Check out repository
         timeout-minutes: 2
@@ -177,9 +169,9 @@ jobs:
 
       - *checkout-trace
 
-      - name: Set up Go
-        timeout-minutes: 2
-        uses: ./.github/actions/setup-go
+      - name: Set up tools
+        timeout-minutes: 11
+        uses: ./.github/actions/setup-tools
       - *resolve-extension-bundle
 
       - name: Restore image build caches
@@ -192,23 +184,15 @@ jobs:
       - name: Prepare pinned builder
         timeout-minutes: 3
         uses: ./.github/actions/mkosi-builder
-        with:
-          image: ${{ env.KATL_MKOSI_IMAGE }}
 
       - name: Build installer
         timeout-minutes: 11
-        shell: bash
         run: scripts/mkosi build-installer
 
       - name: Verify installer
         timeout-minutes: 2
-        shell: bash
         run: |
-          docker run --rm \
-            --volume "$GITHUB_WORKSPACE:/work" \
-            --workdir /work \
-            "$KATL_MKOSI_IMAGE" \
-            scripts/check-installer-image
+          scripts/mkosi box -- scripts/check-installer-image
 
       - name: Upload installer intermediates
         timeout-minutes: 2
@@ -243,18 +227,19 @@ jobs:
       matrix:
         extension: ${{ fromJSON(needs.runtime.outputs.extensions) }}
 
+    defaults:
+      run:
+        shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 2
         with:
           persist-credentials: false
       - *checkout-trace
-      - uses: ./.github/actions/setup-go
-        timeout-minutes: 2
+      - uses: ./.github/actions/setup-tools
+        timeout-minutes: 11
       - uses: ./.github/actions/mkosi-builder
         timeout-minutes: 5
-        with:
-          image: ${{ env.KATL_MKOSI_IMAGE }}
       - name: Download runtime build inputs
         timeout-minutes: 10
         env:
@@ -286,7 +271,7 @@ jobs:
     name: Assemble And Verify Katl Release
     needs: [runtime, extensions, installer]
     runs-on: ubuntu-24.04
-    timeout-minutes: 85
+    timeout-minutes: 95
     permissions:
       contents: read
       actions: read # hosted-download reads this run's build handoffs.
@@ -294,6 +279,9 @@ jobs:
       artifact: ${{ steps.names.outputs.artifact }}
       extension-bundles: ${{ steps.names.outputs.extension-bundles }}
 
+    defaults:
+      run:
+        shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - name: Check out repository
         timeout-minutes: 2
@@ -312,15 +300,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: ${{ inputs.retention-days }}
 
-      - name: Set up Go
-        timeout-minutes: 2
-        uses: ./.github/actions/setup-go
+      - name: Set up tools
+        timeout-minutes: 11
+        uses: ./.github/actions/setup-tools
 
       - name: Prepare pinned builder
         timeout-minutes: 2
         uses: ./.github/actions/mkosi-builder
-        with:
-          image: ${{ env.KATL_MKOSI_IMAGE }}
 
       - name: Download runtime build inputs
         timeout-minutes: 10
@@ -353,7 +339,6 @@ jobs:
 
       - name: Package install and upgrade images concurrently
         timeout-minutes: 9
-        shell: bash
         env:
           KATL_EXTENSION_RELEASE: _build/mkosi/release-extensions.json
         run: |
@@ -369,18 +354,13 @@ jobs:
 
       - name: Verify KatlOS images
         timeout-minutes: 2
-        shell: bash
         run: |
           scripts/check-katlos-install-image
           KATL_KATLOS_IMAGE_ROLE=upgrade scripts/check-katlos-install-image
           CGO_ENABLED=0 go test -c -o _build/extension-closure.test ./internal/installer/katlosimage
           for role in install upgrade; do
-            docker run --rm \
-              --volume "$GITHUB_WORKSPACE:/work" \
-              --workdir /work \
-              --env "KATL_TEST_KATLOS_IMAGE=/work/_build/mkosi/katlos-${role}-${KATL_VERSION}-${KATL_ARCHITECTURE}.squashfs" \
-              "$KATL_MKOSI_IMAGE" \
-              /work/_build/extension-closure.test \
+            KATL_TEST_KATLOS_IMAGE="_build/mkosi/katlos-${role}-${KATL_VERSION}-${KATL_ARCHITECTURE}.squashfs" \
+              scripts/mkosi box -- ./_build/extension-closure.test \
                 -test.run '^TestBuiltImage(ExtensionClosure|IndexReadableByBeta14)$' -test.count=1 -test.v
           done
 
@@ -394,14 +374,12 @@ jobs:
 
       - name: Build katlctl
         timeout-minutes: 2
-        shell: bash
         run: |
           scripts/katl-release-artifacts build-katlctl "$KATL_VERSION"
           scripts/katl-release-artifacts verify-katlctl "$KATL_VERSION"
 
       - name: Assemble and verify installer ISO
         timeout-minutes: 2
-        shell: bash
         run: |
           scripts/build-installer-iso >/dev/null
           go run ./cmd/katl-mkosi-artifacts write-installer-artifacts >/dev/null
@@ -409,7 +387,6 @@ jobs:
 
       - name: Record release build inputs
         timeout-minutes: 2
-        shell: bash
         env:
           MKOSI_VERSION: ${{ needs.runtime.outputs.mkosi-version }}
         run: |
@@ -425,7 +402,6 @@ jobs:
 
       - name: Stage supported publication artifacts
         timeout-minutes: 2
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/katl-release-artifacts stage "$KATL_VERSION" dist
@@ -433,7 +409,6 @@ jobs:
       - name: Resolve artifact names
         timeout-minutes: 2
         id: names
-        shell: bash
         env:
           EXTENSION_BUNDLE: ${{ needs.runtime.outputs.extension-bundle }}
         run: |
@@ -479,4 +454,5 @@ jobs:
       - name: Record disk margin
         timeout-minutes: 2
         if: always()
+        shell: bash
         run: df -h /
