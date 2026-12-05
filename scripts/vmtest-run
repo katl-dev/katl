@@ -1210,7 +1210,12 @@ uncommitted_digest() {
     local state
     state="$(
         git -C "$repo_root" diff HEAD
-        git -C "$repo_root" ls-files -z --others --exclude-standard | (cd "$repo_root" && xargs -0 -r sha256sum)
+        cd "$repo_root"
+        git ls-files -z --others --exclude-standard |
+            while IFS= read -r -d '' path; do
+                # Git lists a nested worktree as a directory entry.
+                [[ "$path" == */ ]] || sha256sum -- "$path"
+            done
     )" 2>/dev/null || return 0
     if [[ -n "$state" ]]; then
         printf '%s' "$state" | sha256sum | cut -d' ' -f1

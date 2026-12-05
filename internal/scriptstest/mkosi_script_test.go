@@ -425,7 +425,7 @@ func seedRuntimeCacheOutputs(t *testing.T, buildDir string) {
 func scriptRepoFixture(t *testing.T) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
-	cmd := exec.Command("bash", "-euo", "pipefail", "-c", `tar -C "$1" --exclude=./.git --exclude=./.jj --exclude=./.beads --exclude=./_build --exclude=./build -cf - . | tar -C "$2" -xf -`, "bash", repo, fixture)
+	cmd := exec.Command("bash", "-euo", "pipefail", "-c", `tar -C "$1" --exclude=./.git --exclude=./.jj --exclude=./.beads --exclude=./.claude/worktrees --exclude=./_build --exclude=./build -cf - . | tar -C "$2" -xf -`, "bash", repo, fixture)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("copy script test repository: %v\n%s", err, output)
 	}
