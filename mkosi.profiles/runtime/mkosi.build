@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-builddir="${BUILDDIR:-/tmp}"
 repo="${SRCDIR:-}"
 version="${KATL_VERSION:-0.0.0-dev}"
 vmtest_image_support="${KATL_VMTEST_IMAGE_SUPPORT:-0}"
@@ -46,10 +45,7 @@ case "$vmtest_image_support" in
 esac
 
 cd "$repo"
-gomodcache="${KATL_GOMODCACHE:-$repo/_build/go-mod}"
-mkdir -p "$gomodcache"
-GOCACHE="$builddir/go-build" GOMODCACHE="$gomodcache" \
-    go run ./cmd/katl-mkosi-artifacts export-kernel-inputs "$BUILDROOT" "$BUILDDIR" "$repo/_build/mkosi/katl-kernel-lock.json"
+go run ./cmd/katl-mkosi-artifacts export-kernel-inputs "$BUILDROOT" "$BUILDDIR" "${KATL_MKOSI_BUILD_DIR:?}/katl-kernel-lock.json"
 
 commit="${KATL_BUILD_COMMIT:-}"
 if [[ -z "$commit" ]]; then
@@ -64,8 +60,6 @@ fi
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \
@@ -76,8 +70,6 @@ go build \
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \
@@ -145,8 +137,6 @@ if [[ "$vmtest_image_support" == 1 ]]; then
     CGO_ENABLED=0 \
     GOOS=linux \
     GOARCH=amd64 \
-    GOCACHE="$builddir/go-build" \
-    GOMODCACHE="$gomodcache" \
     go build \
         -trimpath \
         -buildvcs=false \
@@ -162,8 +152,6 @@ fi
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \
@@ -174,8 +162,6 @@ go build \
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \
@@ -187,8 +173,6 @@ mkdir -p "$DESTDIR/usr/lib/systemd/system-generators"
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \
@@ -199,8 +183,6 @@ go build \
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \
@@ -211,8 +193,6 @@ go build \
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \
@@ -224,8 +204,6 @@ go build \
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \
@@ -236,8 +214,6 @@ go build \
 CGO_ENABLED=0 \
 GOOS=linux \
 GOARCH=amd64 \
-GOCACHE="$builddir/go-build" \
-GOMODCACHE="$gomodcache" \
 go build \
     -trimpath \
     -buildvcs=false \

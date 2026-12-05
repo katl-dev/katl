@@ -443,11 +443,6 @@ validate_current_artifact_inputs() {
     if [[ "$artifact_set" == none ]]; then
         return 0
     fi
-    # scripts/mkosi's direct mode writes some outputs to _build/mkosi and uses a
-    # workspace shared by every build directory.
-    if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct && "$(realpath -m -- "$mkosi_dir")" != "$(realpath -m -- "$repo_root/_build/mkosi")" ]]; then
-        setup_failures+=("KATL_CONTAINER_RUNTIME=direct is not supported with KATL_MKOSI_BUILD_DIR=$mkosi_dir; unset KATL_MKOSI_BUILD_DIR or use a container runtime")
-    fi
     local override
     for override in \
         KATL_MKOSI_ARTIFACT_INDEX KATL_INSTALL_MANIFEST \
