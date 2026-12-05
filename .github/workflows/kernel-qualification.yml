@@ -64,8 +64,7 @@ jobs:
     env:
       KATL_FLAVOUR: ${{ inputs.flavour }}
       KATL_MKOSI_BUILD_DIR: ${{ github.workspace }}/_build/mkosi
-      KATL_CONTAINER_RUNTIME: docker
-      KATL_MKOSI_IMAGE: localhost/katl-kernel-inputs:builder
+      KATL_CONTAINER_RUNTIME: direct
       KATL_VMTEST_IMAGE_SUPPORT: '0'
       KATL_BUILD_COMMIT: ${{ github.sha }}
       KATL_VMTEST_KVM: 'on'
@@ -113,8 +112,6 @@ jobs:
           flavour: ${{ inputs.flavour }}
       - uses: ./.github/actions/mkosi-builder
         timeout-minutes: 2
-        with:
-          image: ${{ env.KATL_MKOSI_IMAGE }}
       - name: Select the committed kernel lock
         timeout-minutes: 2
         run: |

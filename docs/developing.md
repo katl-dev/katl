@@ -35,7 +35,9 @@ Local builds and CI use the same commands and verification. CI discovers
 targets, and transfers the resulting immutable closures to image assembly.
 The workflow does not list individual drivers.
 
-Use the container builder required by `scripts/mkosi`. The host also needs Go,
+Use the tools from the development shell. To use the host builder that CI
+qualifies, set `KATL_CONTAINER_RUNTIME=direct` before running `scripts/mkosi`.
+The host also needs Go,
 `sudo`, `systemd-dissect`, `depmod`, and SquashFS tools. Image inspection uses
 `sudo` for read-only mounts and module-index composition; it does not load
 drivers into the host.
@@ -134,7 +136,8 @@ artifacts exercised by the public user journeys. Automated coverage must use
 the libvirt-backed runner so capability evidence, disk mutation boundaries,
 serial output, lifecycle, and cleanup are consistent.
 
-- Build tool: `mkosi 26`, run inside the project's containerized builder.
+- Build tool: the flake's mkosi and the Fedora tools pinned in
+  `mkosi-builder.lock`.
 - Base distribution: Fedora, chosen for current systemd and mkosi support.
 - Output format: a bootable `disk` image with systemd-boot/UKI support.
 - Output directory: `_build/mkosi/`.

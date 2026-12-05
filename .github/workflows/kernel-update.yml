@@ -33,26 +33,26 @@ jobs:
   capture:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 26
     outputs:
       fedora-release: ${{ steps.capture.outputs.fedora-release }}
       matches-base: ${{ steps.capture.outputs.matches-base }}
     env:
-      KATL_CONTAINER_RUNTIME: docker
-      KATL_MKOSI_IMAGE: localhost/katl-kernel-inputs:builder
+      KATL_CONTAINER_RUNTIME: direct
       KERNEL_RELEASE: ${{ inputs.kernel-release }}
       FEDORA_RELEASE: ${{ inputs.fedora-release }}
+    defaults:
+      run:
+        shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 2
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-go
-        timeout-minutes: 2
+      - uses: ./.github/actions/setup-tools
+        timeout-minutes: 11
       - uses: ./.github/actions/mkosi-builder
         timeout-minutes: 6
-        with:
-          image: ${{ env.KATL_MKOSI_IMAGE }}
       - name: Capture signed kernel RPMs once
         timeout-minutes: 2
         id: capture

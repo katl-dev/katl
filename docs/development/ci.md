@@ -165,8 +165,8 @@ and package-cache reuse.
 
 ## Builder image
 
-Image builds run mkosi inside the image built from `Containerfile.mkosi`.
-**Builder Image** publishes that image as
+The CI image jobs run the flake's mkosi on the host and take the Fedora
+tools from the image built from `Containerfile.mkosi`. **Builder Image** publishes that image as
 `ghcr.io/katl-dev/katl/mkosi-builder` and proposes its digest in
 `mkosi-builder.lock`; CI and `scripts/mkosi` pull exactly that digest.
 Builder Image is the only workflow that publishes this package; other
@@ -178,14 +178,16 @@ release from `mkosi.conf` and `HASH` is the first 16 hex digits of the SHA-256
 of `Containerfile.mkosi`. The builder is built with an empty context, so those
 two values are its only inputs. The committed digest is current when the lock's
 `tag` equals the checkout's content tag. A change to either input therefore
-makes the lock stale until a new image is published, and while it is stale
-every job builds `Containerfile.mkosi` itself, without a layer cache. When the
-lock is current, a CI job must run the pinned image, so that every job of a run
-uses the same builder: it makes three pull attempts of at most ten minutes
-each, with jittered exponential backoff, and then fails. Only a local
-`scripts/mkosi` run falls back to building the file, with a warning. Each job's
-summary records the reference it ran, whether it was pulled or built, and its
-digest; the shared VM image job also keeps the record in its evidence.
+makes the lock stale until a new image is published. During qualification,
+CI uses the container path to test a changed Containerfile until the matching
+pin reaches the repository. On a development host, the tools-tree command can
+build `Containerfile.mkosi` locally when the lock is stale.
+
+`.github/actions/mkosi-builder` unpacks the pinned digest and configures package
+downloads. The build enters a user namespace with the runner's subordinate
+UID and GID ranges through `scripts/mkosi-userns`. On GitHub-hosted Ubuntu, the
+setup grants AppArmor `userns` permission to the flake's `unshare` binary.
+The shared VM image job keeps the builder digest in its evidence.
 
 On a push to `main` that leaves the lock stale, **Builder Image** builds and
 pushes the content tag once, or reuses it when it already exists. The weekly
@@ -204,8 +206,8 @@ proposal stays open: the automation app's builder proposals are ordered by the
 workflow run that described them, and each older one gets a comment naming the
 newest, loses its branch and is closed. A rerun keeps its run's ID, so a rerun
 of an old run closes its own proposal rather than a newer one. A change to
-`Containerfile.mkosi` lands first with locally built builders, and the proposal
-follows its merge.
+`Containerfile.mkosi` lands with the existing container build, and the new pin
+qualifies through the host build path.
 
 GitHub creates a new container package as private. After the first
 publication, an organization owner must make the `katl/mkosi-builder` package

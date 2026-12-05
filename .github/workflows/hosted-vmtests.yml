@@ -159,7 +159,7 @@ jobs:
     outputs:
       mkosi-version: ${{ steps.builder.outputs.version }}
     env:
-      KATL_CONTAINER_RUNTIME: docker
+      KATL_CONTAINER_RUNTIME: ${{ inputs.ref != '' && 'docker' || 'direct' }}
       KATL_MKOSI_IMAGE: localhost/katl-mkosi-builder:go-squashfs
       KATL_BUILD_COMMIT: ${{ needs.plan.outputs.source }}
       KATL_VMTEST_IMAGE_SUPPORT: '1'
@@ -285,11 +285,15 @@ jobs:
       - name: Verify and stage Kubernetes bundle
         timeout-minutes: 2
         run: |
-          docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env KATL_KUBERNETES_MINOR --env KATL_KUBERNETES_PAYLOAD_VERSION \
-            --env KATL_KUBERNETES_KUBEADM_VERSION --env KATL_KUBERNETES_KUBELET_VERSION \
-            --env KATL_KUBERNETES_KUBECTL_VERSION --env KATL_KUBERNETES_CRITOOLS_VERSION \
-            "$KATL_MKOSI_IMAGE" scripts/check-kubernetes-sysext
+          if [[ "$KATL_CONTAINER_RUNTIME" == direct ]]; then
+            scripts/mkosi box -- scripts/check-kubernetes-sysext
+          else
+            docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
+              --env KATL_KUBERNETES_MINOR --env KATL_KUBERNETES_PAYLOAD_VERSION \
+              --env KATL_KUBERNETES_KUBEADM_VERSION --env KATL_KUBERNETES_KUBELET_VERSION \
+              --env KATL_KUBERNETES_KUBECTL_VERSION --env KATL_KUBERNETES_CRITOOLS_VERSION \
+              "$KATL_MKOSI_IMAGE" scripts/check-kubernetes-sysext
+          fi
           go run ./cmd/katl-publish-kubernetes-sysext --output-dir _build/kubernetes-bundle \
             > _build/hosted-evidence/kubernetes-bundle.txt
       - name: Package immutable test inputs
