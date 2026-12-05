@@ -279,8 +279,19 @@ jobs:
       - name: Build shared installer and lifecycle inputs
         timeout-minutes: 11
         run: |
-          .github/scripts/hosted-vmtest-measure build-install scripts/mkosi build-installer-iso
-          .github/scripts/hosted-vmtest-measure build-upgrade scripts/mkosi build-katlos-upgrade-image
+          if [[ "$KATL_CONTAINER_RUNTIME" == direct ]]; then
+            # Both images and their exported sidecars use the smoke-tested runtime.
+            .github/scripts/hosted-vmtest-measure build-endpoint-advertiser scripts/build-endpoint-advertiser-sysext
+            .github/scripts/hosted-vmtest-measure build-install scripts/build-katlos-install-image
+            KATL_KATLOS_IMAGE_ROLE=upgrade \
+              .github/scripts/hosted-vmtest-measure build-upgrade scripts/build-katlos-install-image
+            .github/scripts/hosted-vmtest-measure build-installer scripts/mkosi build-installer
+            .github/scripts/hosted-vmtest-measure build-iso scripts/build-installer-iso
+            go run ./cmd/katl-mkosi-artifacts write
+          else
+            .github/scripts/hosted-vmtest-measure build-install scripts/mkosi build-installer-iso
+            .github/scripts/hosted-vmtest-measure build-upgrade scripts/mkosi build-katlos-upgrade-image
+          fi
           .github/scripts/hosted-vmtest-measure build-kubernetes scripts/build-kubernetes-sysext
       - name: Verify and stage Kubernetes bundle
         timeout-minutes: 2

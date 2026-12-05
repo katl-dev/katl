@@ -10,6 +10,10 @@ version="${KATL_VERSION:-0.0.0-dev}"
 build_id="${KATL_BUILD_COMMIT:-${KATL_VERSION:-0.0.0-dev}}"
 architecture="${KATL_ARCHITECTURE:-$(uname -m)}"
 image_role="${KATL_KATLOS_IMAGE_ROLE:-install}"
+if [[ "$image_role" == upgrade ]]; then
+    # The CLI requires a four-digit version year for upgrade images.
+    version="${KATL_UPGRADE_VERSION:-${KATL_VERSION:-0000.0.0-dev.1}}"
+fi
 runtime_interface="${KATL_RUNTIME_INTERFACE:-katl-runtime-1}"
 output="${KATL_KATLOS_IMAGE:-$build_dir/katlos-${image_role}-${version}-${architecture}.squashfs}"
 work_root="${KATL_KATLOS_IMAGE_ROOT:-$build_dir/katlos-${image_role}-root}"

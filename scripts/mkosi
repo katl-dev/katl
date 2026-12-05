@@ -687,8 +687,11 @@ else
                 printf 'mkosi cache hit: katlos-install-image artifacts match the current repo\n' >&2
                 exit 0
             fi
-            "$repo_root/scripts/mkosi" build-runtime
-			"$repo_root/scripts/build-endpoint-advertiser-sysext"
+            # An extension release is bound to an already-built runtime.
+            if [[ -z "${KATL_EXTENSION_RELEASE:-}" ]]; then
+                "$repo_root/scripts/mkosi" build-runtime
+            fi
+            "$repo_root/scripts/build-endpoint-advertiser-sysext"
             "$repo_root/scripts/build-katlos-install-image" "$@"
             status=$?
             if [[ "$status" -eq 0 && $# -eq 0 ]]; then
@@ -698,11 +701,12 @@ else
             ;;
 		build-katlos-upgrade-image)
 			shift
-			"$repo_root/scripts/mkosi" build-runtime
+			# An extension release is bound to an already-built runtime.
+			if [[ -z "${KATL_EXTENSION_RELEASE:-}" ]]; then
+				"$repo_root/scripts/mkosi" build-runtime
+			fi
 			"$repo_root/scripts/build-endpoint-advertiser-sysext"
-			# Local upgrade images also need the CLI's four-digit version year.
 			KATL_KATLOS_IMAGE_ROLE=upgrade \
-				KATL_VERSION="${KATL_UPGRADE_VERSION:-${KATL_VERSION:-0000.0.0-dev.1}}" \
 				KATL_BUILD_COMMIT="$build_commit" \
 				"$repo_root/scripts/build-katlos-install-image" "$@"
 			exit $?
