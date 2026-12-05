@@ -1,6 +1,7 @@
 package scriptstest
 
 import (
+	"bufio"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 const (
@@ -23,7 +26,7 @@ const (
 func builderFixture(t *testing.T, release, containerfile string) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
-	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
+	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/mkosi-shared-cache": 0o644, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
 		path := filepath.Join(fixture, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -63,7 +66,7 @@ func runBuilder(t *testing.T, fixture string, env []string, args ...string) (str
 	t.Helper()
 	cmd := exec.Command(filepath.Join(fixture, "scripts", "mkosi-builder"), args...)
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), "GITHUB_ACTIONS=", "GITHUB_STEP_SUMMARY=")
+	cmd.Env = append(os.Environ(), "GITHUB_ACTIONS=", "GITHUB_STEP_SUMMARY=", "GIT_CEILING_DIRECTORIES="+filepath.Dir(fixture))
 	cmd.Env = append(cmd.Env, env...)
 	output, err := cmd.Output()
 	var exit *exec.ExitError
@@ -132,6 +135,119 @@ func TestBuilderLockIsCurrent(t *testing.T) {
 	if output, _ := runBuilder(t, fixture, nil, "tag"); output != contentTag("99", "FROM scratch\n")+"\n" {
 		t.Fatalf("tag = %q", output)
 	}
+}
+
+func TestBuilderToolsTree(t *testing.T) {
+	const containerfile = "FROM scratch\n"
+	fixture := builderFixture(t, "99", containerfile)
+	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+builderRepository+"@"+builderDigest+"\n")
+	bin := t.TempDir()
+	copies := filepath.Join(bin, "copies")
+	writeFakeExecutable(t, bin, "skopeo", `
+    [[ "$*" == *"docker://$EXPECTED_BUILDER"* ]] || exit 42
+    printf 'download\n' >> "$COPIES"
+`)
+	writeFakeExecutable(t, bin, "umoci", `
+    tree="${@: -1}"
+    mkdir -p "$tree/etc" "$tree/usr/bin"
+    touch "$tree/usr/bin/dnf5"
+    [[ "$EXPECTED_BUILDER" == *:cccc* ]] || chmod 0555 "$tree/usr/bin"
+    [[ -z "${FAIL_UNPACK:-}" ]]
+`)
+	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(fixture)}
+
+	// A failed unpack already wrote files. Neither caller may reuse them.
+	if output, exit := runBuilder(t, fixture, append(env, "FAIL_UNPACK=1"), "tools-tree"); exit == 0 || output != "" {
+		t.Fatalf("failed unpack returned %q, exit %d", output, exit)
+	}
+	makeCommand := func() *exec.Cmd {
+		cmd := exec.Command(filepath.Join(fixture, "scripts/mkosi-builder"), "tools-tree")
+		cmd.Env = append(append(os.Environ(), "GITHUB_ACTIONS="), env...)
+		return cmd
+	}
+	other := makeCommand()
+	var otherOutput, otherStderr strings.Builder
+	other.Stdout = &otherOutput
+	other.Stderr = &otherStderr
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	first := makeCommand()
+	var firstStderr strings.Builder
+	first.Stderr = &firstStderr
+	output, err := first.Output()
+	otherErr := other.Wait()
+	if err != nil || otherErr != nil || string(output) != otherOutput.String() {
+		t.Fatalf("concurrent requests returned %q, %v (%s) and %q, %v (%s)", output, err, &firstStderr, &otherOutput, otherErr, &otherStderr)
+	}
+
+	tree := strings.TrimSpace(string(output))
+	for _, path := range []string{"usr/bin/dnf5", "etc/resolv.conf"} {
+		if _, err := os.Stat(filepath.Join(tree, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := string(mustReadFile(t, copies)); got != "download\ndownload\n" {
+		t.Fatalf("downloads = %q, want one failed attempt and one shared successful attempt", got)
+	}
+
+	// A checkout using an old pin keeps its tree until its command exits.
+	leased := exec.Command(filepath.Join(fixture, "scripts/mkosi-builder"), "tools-tree", "--",
+		"bash", "-c", `printf '%s\n' "$KATL_MKOSI_TOOLS_TREE"; cat >/dev/null`)
+	leased.Env = append(os.Environ(), env...)
+	input, err := leased.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	stdout, err := leased.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leased.Start(); err != nil {
+		t.Fatal(err)
+	}
+	leasedTree, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(leasedTree) != tree {
+		t.Fatalf("leased tree = %q, %v, want %q", leasedTree, err, tree)
+	}
+
+	next := builderRepository + "@sha256:" + strings.Repeat("c", 64)
+	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+next+"\n")
+	nextEnv := append(env, "EXPECTED_BUILDER="+next)
+	if _, exit := runBuilder(t, fixture, nextEnv, "tools-tree"); exit != 0 {
+		t.Fatalf("replacement tree exited %d", exit)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "usr/bin/dnf5")); err != nil {
+		t.Fatalf("old tree while leased: %v", err)
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := leased.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	realRM := workstationtest.Tool(t, "rm")
+	writeFakeExecutable(t, bin, "rm", `
+    for path; do
+        if [[ "$path" == */.retired.* && -n "${INTERRUPT_RETIREMENT:-}" ]]; then
+            "$REAL_RM" -f -- "$path/usr/bin/dnf5"
+            exit 1
+        fi
+    done
+    exec "$REAL_RM" "$@"
+`)
+	nextEnv = append(nextEnv, "REAL_RM="+realRM, "INTERRUPT_RETIREMENT=1")
+	if _, exit := runBuilder(t, fixture, nextEnv, "tools-tree"); exit != 0 {
+		t.Fatalf("request for current tree during a retirement failure exited %d", exit)
+	}
+	if _, exit := runBuilder(t, fixture, nextEnv, "tools-tree"); exit != 0 {
+		t.Fatalf("a persistent retirement failure prevents reuse of the complete current tree, exit %d", exit)
+	}
+	if _, err := os.Stat(tree); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old tree after releasing lease: %v", err)
+	}
+
 }
 
 // fakeRuntime is a container runtime whose image store is a directory, so a
