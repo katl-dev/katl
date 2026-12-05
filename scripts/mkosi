@@ -819,7 +819,7 @@ if [[ "$runtime" == direct ]]; then
     fi
     extra_search_path="$(direct_tool_search_path)"
     set +e
-    mkosi --extra-search-path "$extra_search_path" "${direct_mkosi_storage_args[@]}" "${mkosi_env[@]}" "$@" 2>&1 | tee "$log"
+    "$repo_root/scripts/mkosi-userns" mkosi --extra-search-path "$extra_search_path" "${direct_mkosi_storage_args[@]}" "${mkosi_env[@]}" "$@" 2>&1 | tee "$log"
     status=${PIPESTATUS[0]}
     set -e
     if [[ "$status" -eq 0 && -n "$installer_package_set" ]]; then
