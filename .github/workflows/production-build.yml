@@ -359,7 +359,7 @@ jobs:
           KATL_KATLOS_IMAGE_ROLE=upgrade scripts/check-katlos-install-image
           CGO_ENABLED=0 go test -c -o _build/extension-closure.test ./internal/installer/katlosimage
           for role in install upgrade; do
-            KATL_TEST_KATLOS_IMAGE="$PWD/_build/mkosi/katlos-${role}-${KATL_VERSION}-${KATL_ARCHITECTURE}.squashfs" \
+            KATL_TEST_KATLOS_IMAGE="_build/mkosi/katlos-${role}-${KATL_VERSION}-${KATL_ARCHITECTURE}.squashfs" \
               scripts/mkosi box -- ./_build/extension-closure.test \
                 -test.run '^TestBuiltImage(ExtensionClosure|IndexReadableByBeta14)$' -test.count=1 -test.v
           done
