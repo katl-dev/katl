@@ -8,6 +8,10 @@
 #   mkosi-builder build RUNTIME NAME    build Containerfile.mkosi as NAME
 #   mkosi-builder prepare RUNTIME ALIAS make the builder available as ALIAS
 #   mkosi-builder publish push|refresh  build and push the image with docker
+#   mkosi-builder tools-tree [-- CMD...] print the tools tree or run CMD with it leased
+#
+# Use the command form for builds. A newer pin can retire the printed path
+# after the inspection command releases its lease.
 #
 # The content tag is fedora-RELEASE-HASH, where HASH is the first 16 hex
 # digits of the SHA-256 of Containerfile.mkosi and RELEASE comes from
@@ -27,9 +31,10 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="${KATL_REPO_ROOT:-$(dirname "$script_dir")}"
 repository=ghcr.io/katl-dev/katl/mkosi-builder
 lock_file="$repo_root/mkosi-builder.lock"
+policy_file="$repo_root/containers-policy.json"
 
 usage() {
-    sed -n '4,10s/^#   //p' "${BASH_SOURCE[0]}" | sed 's/^/usage: /' >&2
+    sed -n '4,11s/^#   //p' "${BASH_SOURCE[0]}" | sed 's/^/usage: /' >&2
     exit 2
 }
 
@@ -75,7 +80,7 @@ resolve_pin() {
 }
 
 signature_policy() {
-    [[ "$1" != podman ]] || printf '%s\n' --signature-policy "$repo_root/containers-policy.json"
+    [[ "$1" != podman ]] || printf '%s\n' --signature-policy "$policy_file"
 }
 
 build() {
@@ -111,11 +116,10 @@ warn() {
 # makes KATL_MKOSI_BUILDER_PULL_ATTEMPTS (default 3) attempts of at most
 # KATL_MKOSI_BUILDER_PULL_ATTEMPT_SECONDS (default 600) each, with backoff
 # from KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS (default 15). A local
-# developer gets one attempt, since the fallback is a local build.
+# developer gets one attempt to surface a registry failure promptly.
 pull_pinned() {
-    local runtime="$1" reference="$2" attempts=1
-    local -a policy
-    mapfile -t policy < <(signature_policy "$runtime")
+    local reference="$1" attempts=1
+    shift
     [[ "${GITHUB_ACTIONS:-}" != true ]] || attempts="${KATL_MKOSI_BUILDER_PULL_ATTEMPTS:-3}"
     "$script_dir/retry" \
         --attempts "$attempts" \
@@ -123,7 +127,7 @@ pull_pinned() {
         --backoff "${KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS:-15}" \
         --title 'mkosi builder' --what "pull $reference" \
         --hint 'make the package public or rerun once the registry is reachable' \
-        -- "$runtime" pull "${policy[@]}" "$reference" >&2
+        -- "$@" >&2
 }
 
 prepare() {
@@ -138,7 +142,10 @@ prepare() {
         source=pinned
         digest="${reference#*@}"
         local status=0
-        image_id "$runtime" "$reference" >/dev/null || pull_pinned "$runtime" "$reference" || status=$?
+        local -a policy
+        mapfile -t policy < <(signature_policy "$runtime")
+        image_id "$runtime" "$reference" >/dev/null ||
+            pull_pinned "$reference" "$runtime" pull "${policy[@]}" "$reference" || status=$?
         # scripts/retry has reported why the pull failed. A usage error is
         # never a reason to fall back. CI must run the pinned builder, so jobs
         # of one run agree and their evidence names it; only a developer may
@@ -173,6 +180,131 @@ prepare() {
     fi
     printf '%s\n' "$record"
 }
+
+remove_tools_tree() {
+    # OCI layers can contain read-only directories even after rootless unpack.
+    find "$1" -type d ! -perm -u+w -exec chmod u+w {} + &&
+        rm -rf -- "$1"
+}
+
+refresh_tools_resolver() {
+    local resolver tmp
+    # Refresh the host resolver atomically because tools trees outlive network
+    # changes. Prefer upstream nameservers over systemd-resolved's local stub.
+    resolver=/run/systemd/resolve/resolv.conf
+    [[ -r "$resolver" ]] || resolver=/etc/resolv.conf
+    tmp="$(mktemp "$1/etc/.resolv.XXXXXX")"
+    if ! cp -L -- "$resolver" "$tmp" || ! chmod 644 "$tmp" ||
+        ! mv -T -- "$tmp" "$1/etc/resolv.conf"; then
+        rm -f -- "$tmp"
+        exit 1
+    fi
+}
+
+tools_tree() (
+    local reference="" runtime="" archive_transport="" key tree stage="" lock lease old old_lease retired leftover
+    resolve_pin
+    if [[ -z "$reference" ]]; then
+        if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
+            echo "error: mkosi-builder.lock does not pin $(content_tag)" >&2
+            exit 1
+        fi
+        warn "mkosi-builder.lock does not pin $(content_tag); building Containerfile.mkosi locally"
+        if command -v podman >/dev/null; then
+            runtime=podman
+            archive_transport=oci-archive
+        elif command -v docker >/dev/null; then
+            runtime=docker
+            archive_transport=docker-archive
+        else
+            echo 'error: a local builder image requires podman or docker; use a checkout with a current mkosi-builder.lock for a runtime-free build' >&2
+            exit 1
+        fi
+        reference="localhost/katl-mkosi-builder:$(content_tag)"
+    fi
+
+    source "$repo_root/scripts/mkosi-shared-cache"
+    local trees="$shared_mkosi_cache/tools-trees"
+    mkdir -p "$trees"
+    # A caller waits for the complete tree, and a failed unpack never publishes
+    # its staging directory. The lock stays beside the trees it protects.
+    exec {lock}>"$trees/.lock"
+    if ! flock -n "$lock"; then
+        echo 'Waiting for another mkosi tools tree operation' >&2
+        flock "$lock"
+    fi
+    for leftover in "$trees"/.unpack.* "$trees"/.retired.*; do
+        if [[ -d "$leftover" ]] && ! remove_tools_tree "$leftover"; then
+            warn "could not release $leftover"
+        fi
+    done
+
+    if [[ -n "$runtime" ]]; then
+        if ! image_id "$runtime" "$reference" >/dev/null; then
+            build "$runtime" "$reference" >&2
+        fi
+        key="local-$(image_id "$runtime" "$reference")"
+        key="${key//:/-}"
+    else
+        key="${reference##*@sha256:}"
+    fi
+    tree="$trees/$key"
+    if [[ ! -d "$tree" ]]; then
+        stage="$(mktemp -d "$trees/.unpack.XXXXXX")"
+        trap 'remove_tools_tree "$stage"' EXIT
+        if [[ -n "$runtime" ]]; then
+            if [[ "$runtime" == podman ]]; then
+                podman save --format oci-archive --output "$stage/builder.tar" "$reference"
+            else
+                docker save --output "$stage/builder.tar" "$reference"
+            fi
+            skopeo --policy "$policy_file" copy "$archive_transport:$stage/builder.tar" "oci:$stage/oci:builder" >&2
+        else
+            pull_pinned "$reference" skopeo --policy "$policy_file" copy \
+                "docker://$reference" "oci:$stage/oci:builder"
+        fi
+        umoci raw unpack --rootless --image "$stage/oci:builder" "$stage/tools"
+        refresh_tools_resolver "$stage/tools"
+        chmod u+w -- "$stage/tools"
+        mv -T -- "$stage/tools" "$tree"
+    else
+        refresh_tools_resolver "$tree"
+    fi
+
+    # A build can keep using a previous pin while another worktree unpacks a
+    # different one. The global lock protects publication and opening leases.
+    exec {lease}>"$tree.lease"
+    flock -s "$lease"
+    for old in "$trees"/*; do
+        [[ -d "$old" && "$old" != "$tree" ]] || continue
+        exec {old_lease}>"$old.lease"
+        if flock -n "$old_lease"; then
+            # Retire the published name before touching its contents. An
+            # interrupted removal must never leave a partial tree reusable.
+            retired="$(mktemp -d "$trees/.retired.XXXXXX")"
+            mv -T -- "$old" "$retired"
+            rm -f -- "$old.lease"
+            if ! remove_tools_tree "$retired"; then
+                warn "could not release $retired"
+            fi
+        fi
+        exec {old_lease}>&-
+    done
+
+    if [[ -n "$stage" ]]; then
+        if ! remove_tools_tree "$stage"; then
+            warn "could not release $stage"
+        fi
+        trap - EXIT
+    fi
+    exec {lock}>&-
+    if [[ $# == 0 ]]; then
+        printf '%s\n' "$tree"
+    else
+        KATL_MKOSI_TOOLS_TREE="$tree" "$@"
+    fi
+
+)
 
 # Sets digest to the registry digest of REF and returns 0, or returns 1 when
 # the registry reports REF missing. It runs in the caller's shell so that a
@@ -273,6 +405,14 @@ case "${1:-}" in
     prepare)
         [[ $# -eq 3 ]] || usage
         prepare "$2" "$3"
+        ;;
+    tools-tree)
+        shift
+        if [[ $# -gt 0 ]]; then
+            [[ "$1" == -- && $# -gt 1 ]] || usage
+            shift
+        fi
+        tools_tree "$@"
         ;;
     *)
         usage

@@ -1,0 +1,7 @@
+# Sourced by scripts/mkosi and scripts/mkosi-builder with repo_root set.
+git_common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+shared_repo_root="$repo_root"
+if [[ "${git_common_dir##*/}" == .git ]]; then
+    shared_repo_root="${git_common_dir%/*}"
+fi
+shared_mkosi_cache="$shared_repo_root/_build/mkosi"
