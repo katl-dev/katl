@@ -115,7 +115,7 @@ jobs:
             echo '{"exists":false}' > release.json
           fi
           echo "exists=$(jq -r .exists release.json)" >> "$GITHUB_OUTPUT"
-      - name: Prepare the pinned Fedora tools tree
+      - name: Build package query environment
         timeout-minutes: 6
         if: steps.release.outputs.exists != 'true'
         uses: ./.github/actions/mkosi-builder
