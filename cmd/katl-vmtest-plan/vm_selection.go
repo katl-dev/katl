@@ -151,6 +151,8 @@ func sharedVMPath(name string) bool {
 		}
 	}
 	switch name {
+	case "scripts/mkosi-userns":
+		return true
 	case "go.mod", "go.sum", "Containerfile.mkosi", "mkosi-builder.lock", "containers-policy.json",
 		".github/scripts/hosted-apt-install", ".github/scripts/hosted-hermetic-setup",
 		".github/workflows/ci.yml", ".github/workflows/hosted-vmtests.yml",
