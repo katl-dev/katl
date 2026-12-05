@@ -153,6 +153,7 @@
           jq
           kmod
           kubectl
+          mkosi
           mtools
           openssh
           rpm
@@ -161,6 +162,7 @@
           squashfsTools
           systemd
           systemdUkify
+          umoci
           unzip
           util-linux
           xorriso

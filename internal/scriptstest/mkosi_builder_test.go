@@ -134,6 +134,60 @@ func TestBuilderLockIsCurrent(t *testing.T) {
 	}
 }
 
+func TestBuilderToolsTree(t *testing.T) {
+	const containerfile = "FROM scratch\n"
+	fixture := builderFixture(t, "99", containerfile)
+	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+builderRepository+"@"+builderDigest+"\n")
+	bin := t.TempDir()
+	copies := filepath.Join(bin, "copies")
+	writeFakeExecutable(t, bin, "skopeo", `
+    [[ "$*" == *"docker://$EXPECTED_BUILDER"* ]] || exit 42
+    printf 'download\n' >> "$COPIES"
+`)
+	writeFakeExecutable(t, bin, "umoci", `
+    tree="${@: -1}"
+    mkdir -p "$tree/etc" "$tree/usr/bin"
+    touch "$tree/usr/bin/dnf5"
+    [[ -z "${FAIL_UNPACK:-}" ]]
+`)
+	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest}
+
+	// A failed unpack already wrote files. Neither caller may reuse them.
+	if output, exit := runBuilder(t, fixture, append(env, "FAIL_UNPACK=1"), "tools-tree"); exit == 0 || output != "" {
+		t.Fatalf("failed unpack returned %q, exit %d", output, exit)
+	}
+	makeCommand := func() *exec.Cmd {
+		cmd := exec.Command(filepath.Join(fixture, "scripts/mkosi-builder"), "tools-tree")
+		cmd.Env = append(append(os.Environ(), "GITHUB_ACTIONS="), env...)
+		return cmd
+	}
+	other := makeCommand()
+	var otherOutput, otherStderr strings.Builder
+	other.Stdout = &otherOutput
+	other.Stderr = &otherStderr
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	first := makeCommand()
+	var firstStderr strings.Builder
+	first.Stderr = &firstStderr
+	output, err := first.Output()
+	otherErr := other.Wait()
+	if err != nil || otherErr != nil || string(output) != otherOutput.String() {
+		t.Fatalf("concurrent requests returned %q, %v (%s) and %q, %v (%s)", output, err, &firstStderr, &otherOutput, otherErr, &otherStderr)
+	}
+
+	tree := strings.TrimSpace(string(output))
+	for _, path := range []string{"usr/bin/dnf5", "etc/resolv.conf"} {
+		if _, err := os.Stat(filepath.Join(tree, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := string(mustReadFile(t, copies)); got != "download\ndownload\n" {
+		t.Fatalf("downloads = %q, want one failed attempt and one shared successful attempt", got)
+	}
+}
+
 // fakeRuntime is a container runtime whose image store is a directory, so a
 // test can observe which image each name resolves to.
 const fakeRuntime = `key() { printf '%s' "$1" | sha256sum | cut -c1-32; }
