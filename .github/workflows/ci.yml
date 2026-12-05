@@ -260,6 +260,9 @@ jobs:
       - name: Allow Bubblewrap user namespaces
         timeout-minutes: 2
         run: .github/scripts/hosted-hermetic-setup
+      - name: Verify the mkosi build namespace
+        timeout-minutes: 2
+        run: .github/scripts/hosted-hermetic-setup --mkosi
       - name: Run fast checks
         timeout-minutes: 10
         env:

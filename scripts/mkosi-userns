@@ -21,7 +21,7 @@ for map in uid gid; do
     awk -F: -v user="$user" -v uid="$uid" '
         $1 == user || $1 == uid { available = ($3 >= 65536); exit }
         END { exit !available }
-    ' "/etc/sub$map" || fail "configure a subordinate ${map^^} range of at least 65536 IDs for $user in /etc/sub$map"
+    ' "/etc/sub$map" || fail "configure the first subordinate ${map^^} range for $user to contain at least 65536 IDs in /etc/sub$map"
     command -v "new${map}map" >/dev/null ||
         fail "put the host's privileged new${map}map on PATH"
 done
