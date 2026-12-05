@@ -569,6 +569,7 @@ if [[ "${1:-}" == builder-version ]]; then
 fi
 
 kernel_profile=""
+needs_runtime_base=0
 case "${1:-build-installer}" in
     build-installer | build-installer-iso | installer-image)
         kernel_profile=installer-image
@@ -589,6 +590,9 @@ for ((argument_index=1; argument_index<=$#; argument_index++)); do
             ;;
     esac
     case "$selected_profile" in
+        endpoint-advertiser-sysext | kubernetes-sysext)
+            needs_runtime_base=1
+            ;;
         runtime | installer-image)
             if [[ -n "$kernel_profile" && "$kernel_profile" != "$selected_profile" ]]; then
                 echo 'error: kernel inputs require one runtime or installer-image profile' >&2
@@ -704,6 +708,15 @@ else
             fi
             ;;
     esac
+fi
+
+if [[ "$needs_runtime_base" == 1 ]]; then
+    if [[ "$runtime" == direct ]]; then
+        runtime_base="$build_dir"
+    else
+        runtime_base=/mkosi-build
+    fi
+    mkosi_env+=(--base-tree "$runtime_base/katl-runtime-root")
 fi
 
 if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then

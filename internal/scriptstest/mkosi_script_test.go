@@ -425,15 +425,20 @@ func seedRuntimeCacheOutputs(t *testing.T, buildDir string) {
 func scriptRepoFixture(t *testing.T) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
-	cmd := exec.Command("bash", "-euo", "pipefail", "-c", `tar -C "$1" --exclude=./.git --exclude=./.jj --exclude=./.beads --exclude=./.claude/worktrees --exclude=./_build --exclude=./build -cf - . | tar -C "$2" -xf -`, "bash", repo, fixture)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("copy script test repository: %v\n%s", err, output)
-	}
+	copyScriptRepo(t, repo, fixture)
 	seedKernelLocks(t, fixture)
 	if err := os.MkdirAll(filepath.Join(fixture, "mkosi.conf.d"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	return fixture
+}
+
+func copyScriptRepo(t *testing.T, repo, fixture string) {
+	t.Helper()
+	cmd := exec.Command("bash", "-euo", "pipefail", "-c", `tar -C "$1" --exclude=./.git --exclude=./.jj --exclude=./.beads --exclude=./.claude/worktrees --exclude=./_build --exclude=./build -cf - . | tar -C "$2" -xf -`, "bash", repo, fixture)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("copy script test repository: %v\n%s", err, output)
+	}
 }
 
 func writeTemporaryFile(t *testing.T, path string, content string) {
@@ -538,10 +543,7 @@ func TestMkosiWorktreeBuildsShareCacheSafely(t *testing.T) {
 	worktrees := []string{filepath.Join(root, "first"), filepath.Join(root, "second")}
 	for _, worktree := range worktrees {
 		runGit(t, checkout, "worktree", "add", "--quiet", "--detach", worktree)
-		copyRepo := exec.Command("bash", "-euo", "pipefail", "-c", `tar -C "$1" --exclude=./.git --exclude=./.jj --exclude=./.beads --exclude=./_build --exclude=./build -cf - . | tar -C "$2" -xf -`, "bash", repoRoot(t), worktree)
-		if output, err := copyRepo.CombinedOutput(); err != nil {
-			t.Fatalf("copy script test repository: %v\n%s", err, output)
-		}
+		copyScriptRepo(t, repoRoot(t), worktree)
 		seedKernelLocks(t, worktree)
 	}
 
