@@ -202,7 +202,7 @@ refresh_tools_resolver() {
 }
 
 tools_tree() (
-    local reference="" runtime="" archive_transport="" key tree stage lock lease old old_lease retired
+    local reference="" runtime="" archive_transport="" key tree stage="" lock lease old old_lease retired leftover
     resolve_pin
     if [[ -z "$reference" ]]; then
         if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
@@ -233,9 +233,9 @@ tools_tree() (
         echo 'Waiting for another mkosi tools tree operation' >&2
         flock "$lock"
     fi
-    for stage in "$trees"/.unpack.* "$trees"/.retired.*; do
-        if [[ -d "$stage" ]] && ! remove_tools_tree "$stage"; then
-            warn "could not release $stage"
+    for leftover in "$trees"/.unpack.* "$trees"/.retired.*; do
+        if [[ -d "$leftover" ]] && ! remove_tools_tree "$leftover"; then
+            warn "could not release $leftover"
         fi
     done
 
@@ -265,6 +265,7 @@ tools_tree() (
         fi
         umoci raw unpack --rootless --image "$stage/oci:builder" "$stage/tools"
         refresh_tools_resolver "$stage/tools"
+        chmod u+w -- "$stage/tools"
         mv -T -- "$stage/tools" "$tree"
     else
         refresh_tools_resolver "$tree"
@@ -290,8 +291,10 @@ tools_tree() (
         exec {old_lease}>&-
     done
 
-    if [[ -n "${stage:-}" && -d "$stage" ]]; then
-        remove_tools_tree "$stage"
+    if [[ -n "$stage" ]]; then
+        if ! remove_tools_tree "$stage"; then
+            warn "could not release $stage"
+        fi
         trap - EXIT
     fi
     exec {lock}>&-

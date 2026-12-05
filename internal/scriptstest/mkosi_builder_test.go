@@ -230,8 +230,8 @@ func TestBuilderToolsTree(t *testing.T) {
 	realRM := workstationtest.Tool(t, "rm")
 	writeFakeExecutable(t, bin, "rm", `
     for path; do
-        if [[ -f "$path/usr/bin/dnf5" && -n "${INTERRUPT_RETIREMENT:-}" ]]; then
-            "$REAL_RM" -- "$path/usr/bin/dnf5"
+        if [[ "$path" == */.retired.* && -n "${INTERRUPT_RETIREMENT:-}" ]]; then
+            "$REAL_RM" -f -- "$path/usr/bin/dnf5"
             exit 1
         fi
     done
@@ -240,6 +240,9 @@ func TestBuilderToolsTree(t *testing.T) {
 	nextEnv = append(nextEnv, "REAL_RM="+realRM, "INTERRUPT_RETIREMENT=1")
 	if _, exit := runBuilder(t, fixture, nextEnv, "tools-tree"); exit != 0 {
 		t.Fatalf("request for current tree during a retirement failure exited %d", exit)
+	}
+	if _, exit := runBuilder(t, fixture, nextEnv, "tools-tree"); exit != 0 {
+		t.Fatalf("a persistent retirement failure prevents reuse of the complete current tree, exit %d", exit)
 	}
 	if _, err := os.Stat(tree); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("old tree after releasing lease: %v", err)
