@@ -1,34 +1,53 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-probe() {
+probe_bwrap() {
     "$1" --unshare-user --dev-bind / / -- "$1" --unshare-user --dev-bind / / -- true
 }
 
-bwrap="$(realpath -- "$(command -v bwrap)")"
-if output="$(probe "$bwrap" 2>&1)"; then
-    printf 'hosted-hermetic-setup: %s runs nested user namespaces\n' "$bwrap"
-    exit 0
-fi
-restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
-if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted || ! -r "$restriction" || "$(<"$restriction")" != 1 ]]; then
-    printf 'Bubblewrap needs nested user namespaces on the test runner:\n%s\n' "$output" >&2
-    exit 1
-fi
-
 # An ephemeral Ubuntu runner can grant user namespaces to the ci shell's
-# Bubblewrap without changing the system restriction or the distro profile.
-# A Nix store path is immutable and no distro profile names it, so it is
-# profiled in place, and every later step in the shell resolves the same path.
-if [[ "$bwrap" != /nix/store/* ]]; then
-    printf 'hosted-hermetic-setup: %s is not the ci shell'\''s Bubblewrap; run this through .github/scripts/ci-shell\n' "$bwrap" >&2
-    exit 1
-fi
-sudo apparmor_parser -r <<EOF
+# binaries without changing the system restriction or distro profiles.
+# The profile binds to an immutable Nix store path.
+grant_userns() {
+    local name="$1" binary="$2" output="$3"
+    local restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+    if [[ "${RUNNER_ENVIRONMENT:-}" != github-hosted || ! -r "$restriction" || "$(<"$restriction")" != 1 ]]; then
+        printf 'hosted-hermetic-setup: %s needs user namespace support:\n%s\n' "$binary" "$output" >&2
+        return 1
+    fi
+    if [[ "$binary" != /nix/store/* ]]; then
+        printf 'hosted-hermetic-setup: %s must come from .github/scripts/ci-shell\n' "$binary" >&2
+        return 1
+    fi
+    sudo apparmor_parser -r <<EOF
 abi <abi/4.0>,
-profile katl-ci-bwrap $bwrap flags=(unconfined) {
+profile $name $binary flags=(unconfined) {
   userns,
 }
 EOF
-probe "$bwrap"
-printf 'hosted-hermetic-setup: granted nested user namespaces to %s\n' "$bwrap"
+    printf 'hosted-hermetic-setup: granted user namespaces to %s\n' "$binary"
+}
+
+case "${1:-}" in
+    '')
+        bwrap="$(realpath -- "$(command -v bwrap)")"
+        if ! output="$(probe_bwrap "$bwrap" 2>&1)"; then
+            grant_userns katl-ci-bwrap "$bwrap" "$output"
+            probe_bwrap "$bwrap"
+        fi
+        printf 'hosted-hermetic-setup: %s runs nested user namespaces\n' "$bwrap"
+        ;;
+    --mkosi)
+        unshare="$(realpath -- "$(command -v unshare)")"
+        repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+        if ! output="$("$repo_root/scripts/mkosi-userns" true 2>&1)"; then
+            grant_userns katl-ci-unshare "$unshare" "$output"
+            "$repo_root/scripts/mkosi-userns" true
+        fi
+        printf 'hosted-hermetic-setup: %s runs the mkosi build namespace\n' "$unshare"
+        ;;
+    *)
+        printf 'usage: hosted-hermetic-setup [--mkosi]\n' >&2
+        exit 2
+        ;;
+esac

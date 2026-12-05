@@ -118,6 +118,17 @@ journeys. Use libvirt tools such as `virsh` for manual inspection.
 
 ## Local artifacts and boot contract
 
+Host image builds and operations on their cache trees use
+`scripts/mkosi-userns COMMAND [ARGS...]`. Run it from the development shell on
+a host with subordinate UID and GID ranges for your account and the host's
+`newuidmap` and `newgidmap` on `PATH`. On Ubuntu hosts that restrict unprivileged
+user namespaces with AppArmor, grant `userns` to the development shell's
+`unshare` binary.
+
+If you sandbox a host build, enter the build namespace first. Start the
+sandbox inside that namespace without creating another user namespace, so the
+build can preserve the image's file ownership.
+
 Local builds produce the same release-shaped installer, KatlOS, and upgrade
 artifacts exercised by the public user journeys. Automated coverage must use
 the libvirt-backed runner so capability evidence, disk mutation boundaries,

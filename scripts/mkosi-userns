@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Enter the namespace used to build and manage mkosi trees.
+set -euo pipefail
+
+fail() {
+    printf 'mkosi-userns: %s\n' "$*" >&2
+    exit 1
+}
+
+[[ $# -gt 0 ]] || fail 'usage: scripts/mkosi-userns COMMAND [ARGS...]'
+[[ "$(awk '$1 == "NoNewPrivs:" { print $2 }' /proc/self/status)" == 0 ]] ||
+    fail 'start outside the sandbox, then put the sandbox inside the build namespace without unsharing the user namespace again'
+for map in uid gid; do
+    awk '$1 == 0 && $2 == 0 && $3 == 4294967295 { full = 1 } END { exit !full }' "/proc/self/${map}_map" ||
+        fail 'start outside the sandbox so the full subordinate ID range can be mapped'
+done
+
+user="$(id -un)"
+uid="$(id -u)"
+for map in uid gid; do
+    awk -F: -v user="$user" -v uid="$uid" '
+        $1 == user || $1 == uid { available = ($3 >= 65536); exit }
+        END { exit !available }
+    ' "/etc/sub$map" || fail "configure a subordinate ${map^^} range of at least 65536 IDs for $user in /etc/sub$map"
+    command -v "new${map}map" >/dev/null ||
+        fail "put the host's privileged new${map}map on PATH"
+done
+
+unshare_path="$(command -v unshare)" || fail 'enter the development shell to get unshare'
+unshare_path="$(realpath "$unshare_path")"
+exec "$unshare_path" --map-auto --map-root-user -- bash -c '
+    set -euo pipefail
+    unshare_path=$1
+    shift
+    for map in uid gid; do
+        if ! awk '\''
+            $1 == 0 && $3 == 1 { root = 1 }
+            $1 == 1 && $3 >= 65535 { subordinate = 1 }
+            END { exit !(root && subordinate) }
+        '\'' "/proc/self/${map}_map"; then
+            printf "mkosi-userns: incomplete subordinate %s mapping\n" "${map^^}" >&2
+            exit 1
+        fi
+    done
+    # mkosi mounts filesystems inside the user namespace. AppArmor may
+    # allow the mappings but deny this capability.
+    if ! "$unshare_path" --mount -- true; then
+        restriction=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+        if [[ -r "$restriction" && "$(<"$restriction")" == 1 ]]; then
+            printf "mkosi-userns: grant AppArmor userns permission to %s\n" "$unshare_path" >&2
+        else
+            printf "mkosi-userns: the build namespace needs permission to mount filesystems\n" >&2
+        fi
+        exit 1
+    fi
+    exec "$@"
+' bash "$unshare_path" "$@"
