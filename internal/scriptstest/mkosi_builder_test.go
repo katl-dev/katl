@@ -64,7 +64,7 @@ func runBuilder(t *testing.T, fixture string, env []string, args ...string) (str
 	t.Helper()
 	cmd := exec.Command(filepath.Join(fixture, "scripts", "mkosi-builder"), args...)
 	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), "GITHUB_ACTIONS=", "GITHUB_STEP_SUMMARY=")
+	cmd.Env = append(os.Environ(), "GITHUB_ACTIONS=", "GITHUB_STEP_SUMMARY=", "GIT_CEILING_DIRECTORIES="+filepath.Dir(fixture))
 	cmd.Env = append(cmd.Env, env...)
 	output, err := cmd.Output()
 	var exit *exec.ExitError
@@ -152,7 +152,7 @@ func TestBuilderToolsTree(t *testing.T) {
     [[ "$EXPECTED_BUILDER" == *:cccc* ]] || chmod 0555 "$tree/usr/bin"
     [[ -z "${FAIL_UNPACK:-}" ]]
 `)
-	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest}
+	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(fixture)}
 
 	// A failed unpack already wrote files. Neither caller may reuse them.
 	if output, exit := runBuilder(t, fixture, append(env, "FAIL_UNPACK=1"), "tools-tree"); exit == 0 || output != "" {
@@ -225,8 +225,22 @@ func TestBuilderToolsTree(t *testing.T) {
 	if err := leased.Wait(); err != nil {
 		t.Fatal(err)
 	}
+	realRM, err := exec.LookPath("rm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFakeExecutable(t, bin, "rm", `
+    for path; do
+        if [[ -f "$path/usr/bin/dnf5" && -n "${INTERRUPT_RETIREMENT:-}" ]]; then
+            "$REAL_RM" -- "$path/usr/bin/dnf5"
+            exit 1
+        fi
+    done
+    exec "$REAL_RM" "$@"
+`)
+	nextEnv = append(nextEnv, "REAL_RM="+realRM, "INTERRUPT_RETIREMENT=1")
 	if _, exit := runBuilder(t, fixture, nextEnv, "tools-tree"); exit != 0 {
-		t.Fatalf("tree reuse exited %d", exit)
+		t.Fatalf("request for current tree during a retirement failure exited %d", exit)
 	}
 	if _, err := os.Stat(tree); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("old tree after releasing lease: %v", err)

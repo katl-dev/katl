@@ -10,6 +10,9 @@
 #   mkosi-builder publish push|refresh  build and push the image with docker
 #   mkosi-builder tools-tree [-- CMD...] print the tools tree or run CMD with it leased
 #
+# Use the command form for builds. A newer pin can retire the printed path
+# after the inspection command releases its lease.
+#
 # The content tag is fedora-RELEASE-HASH, where HASH is the first 16 hex
 # digits of the SHA-256 of Containerfile.mkosi and RELEASE comes from
 # scripts/fedora-release. The build context is empty, so the Containerfile and
@@ -113,7 +116,7 @@ warn() {
 # makes KATL_MKOSI_BUILDER_PULL_ATTEMPTS (default 3) attempts of at most
 # KATL_MKOSI_BUILDER_PULL_ATTEMPT_SECONDS (default 600) each, with backoff
 # from KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS (default 15). A local
-# developer gets one attempt, since the fallback is a local build.
+# developer gets one attempt to surface a registry failure promptly.
 pull_pinned() {
     local reference="$1" attempts=1
     shift
@@ -180,8 +183,8 @@ prepare() {
 
 remove_tools_tree() {
     # OCI layers can contain read-only directories even after rootless unpack.
-    find "$1" -type d -exec chmod u+rwx {} \;
-    rm -rf -- "$1"
+    find "$1" -type d ! -perm -u+w -exec chmod u+w {} + &&
+        rm -rf -- "$1"
 }
 
 refresh_tools_resolver() {
@@ -199,7 +202,7 @@ refresh_tools_resolver() {
 }
 
 tools_tree() (
-    local reference="" runtime="" archive_transport="" key tree stage lock lease old old_lease
+    local reference="" runtime="" archive_transport="" key tree stage lock lease old old_lease retired
     resolve_pin
     if [[ -z "$reference" ]]; then
         if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
@@ -230,8 +233,10 @@ tools_tree() (
         echo 'Waiting for another mkosi tools tree operation' >&2
         flock "$lock"
     fi
-    for stage in "$trees"/.unpack.*; do
-        [[ ! -d "$stage" ]] || remove_tools_tree "$stage"
+    for stage in "$trees"/.unpack.* "$trees"/.retired.*; do
+        if [[ -d "$stage" ]] && ! remove_tools_tree "$stage"; then
+            warn "could not release $stage"
+        fi
     done
 
     if [[ -n "$runtime" ]]; then
@@ -273,8 +278,14 @@ tools_tree() (
         [[ -d "$old" && "$old" != "$tree" ]] || continue
         exec {old_lease}>"$old.lease"
         if flock -n "$old_lease"; then
-            remove_tools_tree "$old"
+            # Retire the published name before touching its contents. An
+            # interrupted removal must never leave a partial tree reusable.
+            retired="$(mktemp -d "$trees/.retired.XXXXXX")"
+            mv -T -- "$old" "$retired"
             rm -f -- "$old.lease"
+            if ! remove_tools_tree "$retired"; then
+                warn "could not release $retired"
+            fi
         fi
         exec {old_lease}>&-
     done
