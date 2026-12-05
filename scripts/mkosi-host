@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Orchestrate mkosi and its Fedora-tool steps inside the build namespace.
+set -euo pipefail
+
+tools_tree="$1"
+shift
+build_dir="${KATL_MKOSI_BUILD_DIR:?}"
+box=(mkosi --tools-tree "$tools_tree" box --)
+args=(
+    --tools-tree "$tools_tree"
+    --output-directory "$build_dir"
+    --workspace-directory "$KATL_MKOSI_WORKSPACE_DIR"
+    --cache-directory "$KATL_MKOSI_CACHE_DIR"
+    --package-cache-directory "$KATL_MKOSI_PACKAGE_CACHE_DIR"
+    --build-directory "$build_dir/builddir"
+    --build-sources "$GOCACHE:_build/go-cache,$GOMODCACHE:_build/go-mod,$build_dir:_build/mkosi-host-output"
+    --environment GOCACHE=/work/src/_build/go-cache
+    --environment GOMODCACHE=/work/src/_build/go-mod
+    --environment KATL_MKOSI_BUILD_DIR=/work/src/_build/mkosi-host-output
+)
+
+if [[ "$KATL_BUILD_RUNTIME_RPMS" == 1 ]]; then
+    "${box[@]}" scripts/mkosi-artifact-steps runtime-rpms "$KATL_MKOSI_PACKAGE_CACHE_DIR"
+    [[ "$KATL_RUNTIME_RPMS_ONLY" == 0 ]] || exit 0
+    args+=(--include "$build_dir/runtime-rpms/mkosi.conf")
+fi
+if [[ -n "$KATL_INSTALLER_PACKAGE_SET" ]]; then
+    rm -f "$KATL_INSTALLER_PACKAGE_SET"
+fi
+mkosi "${args[@]}" "$@"
+
+if [[ -n "$KATL_INSTALLER_PACKAGE_SET" || "$KATL_EMIT_RUNTIME_ARTIFACT" == 1 ]]; then
+    "${box[@]}" scripts/mkosi-artifact-steps finish "$KATL_MKOSI_CACHE_DIR"
+fi

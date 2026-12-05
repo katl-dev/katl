@@ -105,7 +105,7 @@ cache_input_matches_target() {
         *_test.go | docs/*)
             return 1
             ;;
-        mkosi.conf | mkosi.conf.d/* | mkosi.kernel-lts/* | kernels/* | packages/* | Containerfile.mkosi | mkosi-builder.lock | containers-policy.json | go.mod | go.sum | scripts/mkosi | scripts/mkosi-builder | scripts/retry | scripts/fedora-release)
+        mkosi.conf | mkosi.conf.d/* | mkosi.kernel-lts/* | kernels/* | packages/* | Containerfile.mkosi | mkosi-builder.lock | containers-policy.json | go.mod | go.sum | flake.lock | scripts/mkosi | scripts/mkosi-artifact-steps | scripts/mkosi-builder | scripts/mkosi-host | scripts/mkosi-shared-cache | scripts/mkosi-userns | scripts/retry | scripts/fedora-release)
             return 0
             ;;
         *.go)
@@ -227,7 +227,7 @@ builder_image_identity() {
             podman image inspect --format '{{.Id}}' "$image" 2>/dev/null || printf '%s\n' "$image"
             ;;
         direct)
-            printf 'direct\n'
+            printf '%s (%s)\n' "${tools_tree##*/}" "$(mkosi --version)"
             ;;
         *)
             printf '%s\n' "$image"
@@ -471,37 +471,6 @@ clear_installer_iso() {
         "$build_dir/katl-installer.iso.sha256"
 }
 
-write_installer_package_set() {
-    local output="$repo_root/_build/mkosi/katl-installer.packages.tsv"
-    local manifest="$build_dir/katl-installer.manifest"
-    # Matches the CacheKey that prepare_kernel_inputs includes.
-    local cache_root="$cache_dir/katl-installer-image-kernel-v1-$kernel_set_sha256.cache"
-    if [[ -f "$manifest" ]]; then
-        mkdir -p "$(dirname "$output")"
-        jq -r '
-            .packages[]
-            | select(.type == "rpm")
-            | [
-                .name,
-                (.version + (if .architecture == "" then "" else "." + .architecture end))
-            ]
-            | @tsv
-        ' "$manifest" | sort >"$output"
-        return
-    fi
-    if [[ ! -d "$cache_root/usr/lib/sysimage/rpm" ]]; then
-        echo "error: installer package manifest not found: $manifest" >&2
-        return 1
-    fi
-    mkdir -p "$(dirname "$output")"
-    rpm \
-        --root "$cache_root" \
-        --dbpath /usr/lib/sysimage/rpm \
-        -qa \
-        --queryformat "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n" \
-        | sort >"$output"
-}
-
 acquire_build_lock() {
     # A nested invocation inherits the open lock description and already holds it.
     if [[ -n "${KATL_MKOSI_LOCK_FD:-}" && "/proc/self/fd/$KATL_MKOSI_LOCK_FD" -ef "$build_lock" ]]; then
@@ -600,6 +569,7 @@ if [[ "${1:-}" == builder-version ]]; then
 fi
 
 kernel_profile=""
+needs_runtime_base=0
 case "${1:-build-installer}" in
     build-installer | build-installer-iso | installer-image)
         kernel_profile=installer-image
@@ -619,19 +589,32 @@ for ((argument_index=1; argument_index<=$#; argument_index++)); do
             selected_profile="${!next_index:-}"
             ;;
     esac
-    case "$selected_profile" in
-        runtime | installer-image)
-            if [[ -n "$kernel_profile" && "$kernel_profile" != "$selected_profile" ]]; then
-                echo 'error: kernel inputs require one runtime or installer-image profile' >&2
-                exit 2
-            fi
-            kernel_profile="$selected_profile"
-            ;;
-    esac
+    IFS=, read -r -a selected_profiles <<< "$selected_profile"
+    for profile in "${selected_profiles[@]}"; do
+        case "$profile" in
+            endpoint-advertiser-sysext | kubernetes-sysext)
+                needs_runtime_base=1
+                ;;
+            runtime | installer-image)
+                if [[ -n "$kernel_profile" && "$kernel_profile" != "$profile" ]]; then
+                    echo 'error: kernel inputs require one runtime or installer-image profile' >&2
+                    exit 2
+                fi
+                kernel_profile="$profile"
+                ;;
+        esac
+    done
 done
-if [[ "$runtime" == direct && "$kernel_profile" == runtime ]]; then
-    echo 'error: KATL_CONTAINER_RUNTIME=direct currently supports installer-image builds only' >&2
-    exit 1
+if [[ "$runtime" == direct ]]; then
+    if [[ -z "${KATL_MKOSI_TOOLS_TREE:-}" ]]; then
+        "$repo_root/scripts/mkosi-userns" true
+        exec "$repo_root/scripts/mkosi-builder" tools-tree -- "$repo_root/scripts/mkosi" "$@"
+    fi
+    tools_tree="$KATL_MKOSI_TOOLS_TREE"
+    go_caches="$(go env GOCACHE GOMODCACHE)"
+    mapfile -t host_go_caches <<< "$go_caches"
+    go_build_cache="${host_go_caches[0]}"
+    go_mod_cache="${host_go_caches[1]}"
 fi
 acquire_build_lock "$@"
 if [[ -n "$kernel_profile" ]]; then
@@ -730,6 +713,15 @@ else
     esac
 fi
 
+if [[ "$needs_runtime_base" == 1 ]]; then
+    if [[ "$runtime" == direct ]]; then
+        runtime_base="$build_dir"
+    else
+        runtime_base=/mkosi-build
+    fi
+    mkosi_env+=(--base-tree "$runtime_base/katl-runtime-root")
+fi
+
 if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
     seed_hex="$(
         printf 'katl-mkosi-v1\0%s\0%s\0' "$build_commit" "$*" |
@@ -767,72 +759,51 @@ if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
     run_flags+=(--env "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH")
 fi
 
-direct_tool_search_path() {
-    local tool
-    local path
-    local dir
-    local seen=""
-    local -a dirs=()
-    for tool in bash xargs dnf5 ukify; do
-        if ! path="$(command -v "$tool")"; then
-            echo "error: $tool is required for KATL_CONTAINER_RUNTIME=direct" >&2
-            return 1
-        fi
-        dir="$(dirname "$path")"
-        if [[ ":$seen:" == *":$dir:"* ]]; then
-            continue
-        fi
-        dirs+=("$dir")
-        seen="${seen:+$seen:}$dir"
-    done
-    local IFS=,
-    printf '%s\n' "${dirs[*]}"
-}
-
 if [[ "$runtime" == direct ]]; then
+    prepare_build_dirs
+    if [[ -n "${KATL_MKOSI_WORKSPACE_DIR:-}" ]]; then
+        workspace="$KATL_MKOSI_WORKSPACE_DIR"
+        mkdir -p "$workspace"
+    else
+        # mkosi rejects a workspace inside any BuildSources directory.
+        workspace="$(mktemp -d "${TMPDIR:-/tmp}/katl-mkosi-workspace.XXXXXX")"
+        trap 'rmdir -- "$workspace" || true' EXIT
+    fi
     if [[ -n "$installer_package_set" ]]; then
-        mkosi_installer_package_set="$repo_root/$installer_package_set"
-        mkosi_env+=(--environment "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set")
+        mkosi_installer_package_set="$build_dir/${installer_package_set##*/}"
         mkosi_env+=(--manifest-format json)
     fi
-    if [[ "$emit_runtime_artifact" == 1 || "$emit_installer_iso" == 1 ]]; then
-        echo "error: KATL_CONTAINER_RUNTIME=direct currently supports installer-image builds only" >&2
-        exit 1
-    fi
-    log="$(mktemp)"
-    trap 'rm -f "$log"' EXIT
-    prepare_build_dirs
-    direct_workspace="${KATL_MKOSI_WORKSPACE_DIR:-${TMPDIR:-/tmp}/katl-mkosi-workspace}"
-    mkdir -p "$direct_workspace"
-    direct_mkosi_storage_args=(
-        --workspace-directory "$direct_workspace"
-        --cache-directory "$cache_dir"
-        --package-cache-directory "$package_cache_dir"
-        --build-directory "$build_dir/builddir"
+    host_env=(
+        "PATH=/usr/bin:/usr/sbin:$PATH"
+        "HOME=$HOME"
+        "LANG=C.UTF-8"
+        "TERM=${TERM:-dumb}"
+        "GOCACHE=$go_build_cache"
+        "GOMODCACHE=$go_mod_cache"
+        "GOTOOLCHAIN=local"
+        "KATL_MKOSI_BUILD_DIR=$build_dir"
+        "KATL_MKOSI_CACHE_DIR=$cache_dir"
+        "KATL_MKOSI_PACKAGE_CACHE_DIR=$package_cache_dir"
+        "KATL_MKOSI_WORKSPACE_DIR=$workspace"
+        "KATL_FLAVOUR=$flavour"
+        "KATL_BUILD_COMMIT=$build_commit"
+        "KATL_VERSION=${KATL_VERSION:-0.0.0-dev}"
+        "KATL_VMTEST_IMAGE_SUPPORT=$vmtest_image_support"
+        "KATL_EMIT_RUNTIME_ARTIFACT=$emit_runtime_artifact"
+        "KATL_EMIT_INSTALLER_ISO=$emit_installer_iso"
+        "KATL_BUILD_RUNTIME_RPMS=$([[ "$kernel_profile" == runtime || "$runtime_rpms_only" == 1 ]] && echo 1 || echo 0)"
+        "KATL_RUNTIME_RPMS_ONLY=$runtime_rpms_only"
+        "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set"
     )
-    export GOCACHE="${GOCACHE:-$go_build_cache}"
-    export GOMODCACHE="${GOMODCACHE:-$go_mod_cache}"
-    export MKOSI_DNF="${MKOSI_DNF:-dnf5}"
-    export TMPDIR="${TMPDIR:-/tmp}"
-    if [[ -n "$installer_package_set" ]]; then
-        rm -f "$repo_root/$installer_package_set"
+    if [[ -n "$kernel_set_sha256" ]]; then
+        host_env+=("KATL_KERNEL_LOCK=$build_dir/kernel-rpms/records/$kernel_set_sha256.json")
     fi
-    extra_search_path="$(direct_tool_search_path)"
-    set +e
-    "$repo_root/scripts/mkosi-userns" mkosi --extra-search-path "$extra_search_path" "${direct_mkosi_storage_args[@]}" "${mkosi_env[@]}" "$@" 2>&1 | tee "$log"
-    status=${PIPESTATUS[0]}
-    set -e
-    if [[ "$status" -eq 0 && -n "$installer_package_set" ]]; then
-        write_installer_package_set || status=1
-    fi
-    if [[ "$status" -eq 0 && -n "$installer_package_set" ]]; then
-        GOCACHE="${GOCACHE:-$TMPDIR/katl-go-cache}" \
-            go run ./cmd/katl-mkosi-artifacts normalize-installer-firmware >/dev/null || status=1
-    fi
-    if [[ "$status" -eq 0 && -n "$installer_package_set" ]]; then
-        GOCACHE="${GOCACHE:-$TMPDIR/katl-go-cache}" \
-            go run ./cmd/katl-mkosi-artifacts write-installer-artifacts >/dev/null || status=1
-    fi
+    for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IMAGE_ROLE KATL_RUNTIME_INTERFACE KATL_EXTENSION_RELEASE; do
+        [[ ! -v "$name" ]] || host_env+=("$name=${!name}")
+    done
+    (cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
+    status=0
+    (cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/mkosi-host "$tools_tree" "${mkosi_env[@]}" "$@") || status=$?
     if [[ "$status" -eq 0 && -n "$cache_target" ]]; then
         store_target_cache "$cache_target" || status=1
     fi
@@ -849,9 +820,10 @@ run_flags+=(--volume "$go_build_cache:/work/_build/go-cache")
 run_flags+=(--volume "$cache_dir:/mkosi-cache")
 run_flags+=(--volume "$package_cache_dir:/mkosi-package-cache")
 
+mkosi_env+=(--environment GOCACHE=/work/src/_build/go-cache --environment GOMODCACHE=/work/src/_build/go-mod)
+mkosi_env+=(--environment KATL_MKOSI_BUILD_DIR=/work/src/_build/mkosi)
 if [[ -n "$installer_package_set" ]]; then
     mkosi_installer_package_set="/work/$installer_package_set"
-    mkosi_env+=(--environment "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set")
     mkosi_env+=(--manifest-format json)
 fi
 
@@ -899,10 +871,7 @@ set +e
     export GOMODCACHE=/work/_build/go-mod
     go mod download
     if [[ "$KATL_BUILD_RUNTIME_RPMS" == 1 ]]; then
-        go run ./cmd/katl-runtime-rpms \
-            --fedora-release "$(scripts/fedora-release)" \
-            --output /mkosi-build/runtime-rpms \
-            --cache /mkosi-package-cache/runtime-rpms || exit $?
+        KATL_MKOSI_BUILD_DIR=/mkosi-build scripts/mkosi-artifact-steps runtime-rpms /mkosi-package-cache || exit $?
         chown -R --reference=/mkosi-build /mkosi-build/runtime-rpms /mkosi-package-cache/runtime-rpms || exit $?
         if [[ "$KATL_RUNTIME_RPMS_ONLY" == 1 ]]; then exit 0; fi
         set -- --include /mkosi-build/runtime-rpms/mkosi.conf "$@"
@@ -912,230 +881,8 @@ set +e
     fi
     mkosi "$@" 2>&1 | tee "$log"
     status=${PIPESTATUS[0]}
-    mkosi_artifacts() {
-        go run ./cmd/katl-mkosi-artifacts "$@"
-    }
-    if [[ "$status" -eq 0 && -n "${KATL_INSTALLER_PACKAGE_SET:-}" ]]; then
-        installer_manifest=/mkosi-build/katl-installer.manifest
-        installer_cache_root=/mkosi-cache/katl-installer-image-kernel-v1-$(basename "${KATL_KERNEL_LOCK:-}" .json).cache
-        if [[ -f "$installer_manifest" ]]; then
-            if ! jq -r '\''
-                .packages[]
-                | select(.type == "rpm")
-                | [
-                    .name,
-                    (.version + (if .architecture == "" then "" else "." + .architecture end))
-                ]
-                | @tsv
-            '\'' "$installer_manifest" | sort >"$KATL_INSTALLER_PACKAGE_SET"; then
-                echo "error: record installer package set from $installer_manifest" >&2
-                status=1
-            fi
-        elif [[ ! -d "$installer_cache_root/usr/lib/sysimage/rpm" ]]; then
-            echo "error: installer package manifest not found: $installer_manifest" >&2
-            status=1
-        elif ! rpm \
-            --root "$installer_cache_root" \
-            --dbpath /usr/lib/sysimage/rpm \
-            -qa \
-            --queryformat "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n" \
-            | sort >"$KATL_INSTALLER_PACKAGE_SET"; then
-            echo "error: record installer package set" >&2
-            status=1
-        fi
-    fi
-    if [[ "$status" -eq 0 && -n "${KATL_INSTALLER_PACKAGE_SET:-}" ]]; then
-        if ! mkosi_artifacts normalize-installer-firmware >/dev/null; then
-            status=1
-        fi
-    fi
-    if [[ "$status" -eq 0 && "${KATL_EMIT_RUNTIME_ARTIFACT:-0}" == 1 ]]; then
-        root=_build/mkosi/katl-runtime-root
-        artifact=_build/mkosi/katl-runtime-root.squashfs
-        boot_artifact=_build/mkosi/katl-runtime.efi
-        if [[ ! -d "$root" ]]; then
-            echo "error: runtime root directory not found: $root" >&2
-            status=1
-        elif ! command -v mksquashfs >/dev/null 2>&1; then
-            echo "error: mksquashfs is required to package the runtime root" >&2
-            status=1
-        elif ! command -v ukify >/dev/null 2>&1; then
-            echo "error: ukify is required to package the runtime UKI" >&2
-            status=1
-        else
-            runtime_kernel=_build/mkosi/katl-runtime-root.vmlinuz
-            runtime_initrd=_build/mkosi/katl-runtime-root.initrd
-            rm -f "$artifact" "$artifact.sha256" "$artifact.json" "$boot_artifact" "$boot_artifact.sha256" "$boot_artifact.json" "$runtime_kernel" "$runtime_initrd"
-            kernel_dir=$(find "$root/boot" -type f -name linux -printf "%h\n" | sort | head -n 1)
-            if [[ -z "$kernel_dir" ]]; then
-                echo "error: runtime kernel not found under $root/boot" >&2
-                status=1
-            else
-                kernel_source="$kernel_dir/linux"
-                initrd_source="$kernel_dir/initrd"
-                kernel_version="$(basename "$kernel_dir")"
-                os_release="$root/usr/lib/os-release"
-                if [[ ! -f "$initrd_source" ]]; then
-                    echo "error: runtime initrd not found: $initrd_source" >&2
-                    status=1
-                elif [[ ! -f "$os_release" ]]; then
-                    echo "error: runtime os-release not found: $os_release" >&2
-                    status=1
-                elif ! cp --reflink=auto "$kernel_source" "$runtime_kernel" \
-                    || ! cp --reflink=auto "$initrd_source" "$runtime_initrd"; then
-                    echo "error: publish runtime direct-boot kernel and initrd" >&2
-                    status=1
-                else
-                    initrd_overlay=$(mktemp -d)
-                    initrd_early=$(mktemp)
-                    initrd_regular=$(mktemp)
-                    initrd_raw=$(mktemp)
-                    mkdir -p "$initrd_overlay/usr/lib64"
-                    if ! mkosi_artifacts split-initrd \
-                        --input "$runtime_initrd" \
-                        --early "$initrd_early" \
-                        --initramfs "$initrd_regular" >/dev/null; then
-                        echo "error: split runtime early microcode and normal initramfs" >&2
-                        status=1
-                    elif ! cp -a \
-                        "$root/usr/lib64/libseccomp.so.2" \
-                        "$root/usr/lib64/libseccomp.so.2."* \
-                        "$initrd_overlay/usr/lib64/"; then
-                        echo "error: stage runtime initrd libseccomp overlay" >&2
-                        status=1
-                    elif ! zstd -q -d -c "$initrd_regular" >"$initrd_raw"; then
-                        echo "error: decompress runtime initrd" >&2
-                        status=1
-                    elif ! (
-                        cd "$initrd_overlay"
-                        find . -print0 \
-                            | LC_ALL=C sort -z \
-                            | cpio --null --create --append --format=newc --owner=0:0 --reproducible --quiet --file="$initrd_raw"
-                    ); then
-                        echo "error: append runtime initrd libseccomp overlay" >&2
-                        status=1
-                    elif ! zstd -q --ultra -22 -f "$initrd_raw" -o "$initrd_regular"; then
-                        echo "error: recompress runtime initrd" >&2
-                        status=1
-                    elif ! mkosi_artifacts join-initrd \
-                        --early "$initrd_early" \
-                        --initramfs "$initrd_regular" \
-                        --output "$runtime_initrd" >/dev/null; then
-                        echo "error: restore runtime early microcode before normal initramfs" >&2
-                        status=1
-                    fi
-                    rm -rf "$initrd_overlay" "$initrd_early" "$initrd_regular" "$initrd_raw"
-                    ukify_args=(
-                        build
-                        --linux "$runtime_kernel"
-                        --initrd "$runtime_initrd"
-                        --os-release "@$os_release"
-                        --cmdline "rootfstype=squashfs ro"
-                        --uname "$kernel_version"
-                        --output "$boot_artifact"
-                    )
-                    if [[ -f /usr/lib/systemd/boot/efi/linuxx64.efi.stub ]]; then
-                        ukify_args+=(--stub /usr/lib/systemd/boot/efi/linuxx64.efi.stub)
-                    fi
-                    if [[ "$status" -eq 0 ]] && ! ukify "${ukify_args[@]}"; then
-                        status=1
-                    elif [[ "$status" -eq 0 ]] && ! mkosi_artifacts verify-uki-initrd \
-                        --uki "$boot_artifact" \
-                        --initrd "$runtime_initrd" >/dev/null; then
-                        status=1
-                    fi
-                fi
-            fi
-            if [[ "$status" -eq 0 ]]; then
-                runtime_packages=_build/mkosi/katl-runtime.packages.tsv
-                rm -f "$runtime_packages"
-                if ! rpm \
-                    --root "$(realpath "$root")" \
-                    --dbpath /usr/lib/sysimage/rpm \
-                    -qa \
-                    --queryformat "%{NAME}\t%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n" \
-                    | sort >"$runtime_packages"; then
-                    echo "error: record runtime package set" >&2
-                    status=1
-                fi
-            fi
-            if [[ "$status" -eq 0 ]]; then
-                # Keep package-manager state in the unpacked tree for mkosi
-                # package resolution, but exclude it from the runtime artifact.
-                rm -rf \
-                    "$root/boot" \
-                    "$root/buildroot" \
-                    "$root/etc/dnf" \
-                    "$root/etc/dracut.conf" \
-                    "$root/etc/dracut.conf.d" \
-                    "$root/usr/bin/dracut" \
-                    "$root/usr/bin/lsinitrd" \
-                    "$root/usr/lib/dracut" \
-                    "$root/var/lib/rpm-state"
-                rm -f \
-                    "$root/usr/lib/systemd/system"/dracut-*.service \
-                    "$root/usr/lib/systemd/system/initrd.target.wants"/dracut-*.service \
-                    "$root/usr/lib/systemd/system/sysinit.target.wants/dracut-shutdown.service"
-                find "$root/usr/lib/modules" -type f \( -name System.map -o -name vmlinuz \) -delete
-                if [[ "${KATL_VMTEST_IMAGE_SUPPORT:-0}" == 0 ]]; then
-                    rm -f "$root/usr/bin/ctr"
-                fi
-                component_args=(--root "$root" --packages "$runtime_packages" --lock /work/mkosi.profiles/runtime/components.lock)
-                if [[ "${KATL_VMTEST_IMAGE_SUPPORT:-0}" == 1 ]]; then
-                    component_args+=(--test-lock /work/internal/vmtest/image/components.lock)
-                fi
-                runtime_pack_exclusions=(usr/lib/sysimage/rpm usr/lib/sysimage/libdnf5 usr/share/dnf5)
-                if ! go run ./cmd/katl-runtime-components verify "${component_args[@]}"; then
-                    status=1
-                elif ! mkosi_artifacts prepare-runtime-target-facts "$root" "${runtime_pack_exclusions[@]}"; then
-                    status=1
-                elif ! mksquashfs "$root" "$artifact" \
-                    -noappend \
-                    -all-root \
-                    -comp zstd \
-                    -b 1M \
-                    -Xcompression-level 22 \
-                    -e "${runtime_pack_exclusions[@]}"; then
-                    status=1
-                elif ! sha256=$(mkosi_artifacts write-runtime-root --artifact "$artifact"); then
-                    status=1
-                elif ! mkosi_artifacts write-runtime-uki \
-                    --artifact "$boot_artifact" \
-                    --runtime-artifact "$artifact" \
-                    --runtime-sha256 "$sha256" \
-                    --kernel-version "$kernel_version" >/dev/null; then
-                    status=1
-                elif ! mkosi_artifacts bind-kernel-inputs; then
-                    status=1
-                fi
-            fi
-        fi
-    fi
-    if [[ "$status" -eq 0 && "${KATL_EMIT_RUNTIME_ARTIFACT:-0}" == 1 ]]; then
-        if ! mkosi_artifacts write-runtime-index >/dev/null; then
-            status=1
-        fi
-    fi
-    if [[ "$status" -eq 0 && "${KATL_EMIT_INSTALLER_ISO:-0}" == 1 ]]; then
-        iso=_build/mkosi/katl-installer.iso
-        rm -f "$iso" "$iso.sha256" "$iso.json"
-        # Pair verification must read metadata for the boot artifacts just built.
-        if ! mkosi_artifacts write-installer-artifacts >/dev/null; then
-            status=1
-        elif ! KATL_REPO_ROOT=/work KATL_INSTALLER_ISO="$iso" scripts/build-installer-iso >/dev/null; then
-            status=1
-        else
-            export KATL_INSTALLER_ISO="$iso"
-        fi
-    fi
-    if [[ "$status" -eq 0 && -n "${KATL_INSTALLER_PACKAGE_SET:-}" ]]; then
-        metadata_command=write-installer-artifacts
-        if [[ "${KATL_EMIT_INSTALLER_ISO:-0}" == 1 ]]; then
-            metadata_command=write
-        fi
-        if ! mkosi_artifacts "$metadata_command" >/dev/null; then
-            status=1
-        fi
+    if [[ "$status" -eq 0 ]]; then
+        KATL_MKOSI_BUILD_DIR="$PWD/_build/mkosi" scripts/mkosi-artifact-steps finish /mkosi-cache || status=$?
     fi
     if [[ -d _build/mkosi ]]; then
         # mkosi copies the cached tree with its directory modes intact.

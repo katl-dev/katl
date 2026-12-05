@@ -443,11 +443,6 @@ validate_current_artifact_inputs() {
     if [[ "$artifact_set" == none ]]; then
         return 0
     fi
-    # scripts/mkosi's direct mode writes some outputs to _build/mkosi and uses a
-    # workspace shared by every build directory.
-    if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct && "$(realpath -m -- "$mkosi_dir")" != "$(realpath -m -- "$repo_root/_build/mkosi")" ]]; then
-        setup_failures+=("KATL_CONTAINER_RUNTIME=direct is not supported with KATL_MKOSI_BUILD_DIR=$mkosi_dir; unset KATL_MKOSI_BUILD_DIR or use a container runtime")
-    fi
     local override
     for override in \
         KATL_MKOSI_ARTIFACT_INDEX KATL_INSTALL_MANIFEST \
@@ -1215,7 +1210,12 @@ uncommitted_digest() {
     local state
     state="$(
         git -C "$repo_root" diff HEAD
-        git -C "$repo_root" ls-files -z --others --exclude-standard | (cd "$repo_root" && xargs -0 -r sha256sum)
+        cd "$repo_root"
+        git ls-files -z --others --exclude-standard |
+            while IFS= read -r -d '' path; do
+                # Git lists a nested worktree as a directory entry.
+                [[ "$path" == */ ]] || sha256sum -- "$path"
+            done
     )" 2>/dev/null || return 0
     if [[ -n "$state" ]]; then
         printf '%s' "$state" | sha256sum | cut -d' ' -f1
