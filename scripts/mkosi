@@ -549,6 +549,15 @@ if [[ "$runtime" != direct ]]; then
     fi
 fi
 
+if [[ "${1:-}" == builder-identity ]]; then
+    [[ $# -eq 1 ]] || { echo 'error: builder-identity does not accept arguments' >&2; exit 2; }
+    if [[ "$runtime" == direct ]]; then
+        tools_tree="$("$repo_root/scripts/mkosi-builder" tools-tree)"
+    fi
+    builder_image_identity
+    exit 0
+fi
+
 if [[ "${1:-}" == builder-version ]]; then
     if [[ $# -ne 1 ]]; then
         echo "error: builder-version does not accept arguments" >&2
@@ -798,7 +807,9 @@ if [[ "$runtime" == direct ]]; then
     if [[ -n "$kernel_set_sha256" ]]; then
         host_env+=("KATL_KERNEL_LOCK=$build_dir/kernel-rpms/records/$kernel_set_sha256.json")
     fi
-    for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IMAGE_ROLE KATL_RUNTIME_INTERFACE KATL_EXTENSION_RELEASE; do
+    for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IMAGE_ROLE \
+        KATL_RUNTIME_INTERFACE KATL_EXTENSION_RELEASE KATL_TEST_KATLOS_IMAGE \
+        "${!KATL_KUBERNETES_@}"; do
         [[ ! -v "$name" ]] || host_env+=("$name=${!name}")
     done
     (cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
@@ -843,6 +854,10 @@ if [[ -n "$mkosi_installer_package_set" ]]; then
 else
     run_flags+=(--env "KATL_INSTALLER_PACKAGE_SET=")
 fi
+
+for name in KATL_ARCHITECTURE KATL_TEST_KATLOS_IMAGE "${!KATL_KUBERNETES_@}"; do
+    [[ ! -v "$name" ]] || run_flags+=(--env "$name=${!name}")
+done
 
 if [[ -t 0 && -t 1 ]]; then
     run_flags+=(--interactive --tty)

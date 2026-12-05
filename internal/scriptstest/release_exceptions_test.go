@@ -89,7 +89,6 @@ var releaseExceptions = []releaseException{
 	{workflowSite{productionWorkflowPath, "assemble", "Resolve artifact names"}, "gap", 935, "", []string{"shell"}},
 	{workflowSite{productionWorkflowPath, "assemble", "Stage supported publication artifacts"}, "gap", 992, "TestKatlReleaseArtifactStage, TestKatlReleaseArtifactNotes, TestKatlReleaseArtifactNotesSiblingRelease, TestKatlReleaseArtifactNotesAfterPromotion", []string{"version"}},
 	{workflowSite{productionWorkflowPath, "assemble", "Verify KatlOS images"}, "gap", 935, "", []string{"shell"}},
-	{workflowSite{productionWorkflowPath, "installer", "Verify installer"}, "gap", 935, "", []string{"shell"}},
 	{workflowSite{productionWorkflowPath, "runtime", "Resolve extension bundle for the selected flavour"}, "gap", 935, "", []string{"shell"}},
 	{workflowSite{productionWorkflowPath, "installer", "Resolve extension bundle for the selected flavour"}, "gap", 935, "", []string{"shell"}},
 	{workflowSite{productionWorkflowPath, "runtime", "Inventory release extensions"}, "gap", 935, "", []string{"shell"}},
