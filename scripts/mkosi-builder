@@ -8,7 +8,7 @@
 #   mkosi-builder build RUNTIME NAME    build Containerfile.mkosi as NAME
 #   mkosi-builder prepare RUNTIME ALIAS make the builder available as ALIAS
 #   mkosi-builder publish push|refresh  build and push the image with docker
-#   mkosi-builder tools-tree            unpack the builder and print the tools tree
+#   mkosi-builder tools-tree [-- CMD...] print the tools tree or run CMD with it leased
 #
 # The content tag is fedora-RELEASE-HASH, where HASH is the first 16 hex
 # digits of the SHA-256 of Containerfile.mkosi and RELEASE comes from
@@ -28,6 +28,7 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="${KATL_REPO_ROOT:-$(dirname "$script_dir")}"
 repository=ghcr.io/katl-dev/katl/mkosi-builder
 lock_file="$repo_root/mkosi-builder.lock"
+policy_file="$repo_root/containers-policy.json"
 
 usage() {
     sed -n '4,11s/^#   //p' "${BASH_SOURCE[0]}" | sed 's/^/usage: /' >&2
@@ -76,7 +77,7 @@ resolve_pin() {
 }
 
 signature_policy() {
-    [[ "$1" != podman ]] || printf '%s\n' --signature-policy "$repo_root/containers-policy.json"
+    [[ "$1" != podman ]] || printf '%s\n' --signature-policy "$policy_file"
 }
 
 build() {
@@ -177,8 +178,28 @@ prepare() {
     printf '%s\n' "$record"
 }
 
+remove_tools_tree() {
+    # OCI layers can contain read-only directories even after rootless unpack.
+    find "$1" -type d -exec chmod u+rwx {} \;
+    rm -rf -- "$1"
+}
+
+refresh_tools_resolver() {
+    local resolver tmp
+    # Refresh the host resolver atomically because tools trees outlive network
+    # changes. Prefer upstream nameservers over systemd-resolved's local stub.
+    resolver=/run/systemd/resolve/resolv.conf
+    [[ -r "$resolver" ]] || resolver=/etc/resolv.conf
+    tmp="$(mktemp "$1/etc/.resolv.XXXXXX")"
+    if ! cp -L -- "$resolver" "$tmp" || ! chmod 644 "$tmp" ||
+        ! mv -T -- "$tmp" "$1/etc/resolv.conf"; then
+        rm -f -- "$tmp"
+        exit 1
+    fi
+}
+
 tools_tree() (
-    local reference="" runtime="" archive_transport="" key tree stage lock resolver git_common
+    local reference="" runtime="" archive_transport="" key tree stage lock lease old old_lease
     resolve_pin
     if [[ -z "$reference" ]]; then
         if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
@@ -199,17 +220,19 @@ tools_tree() (
         reference="localhost/katl-mkosi-builder:$(content_tag)"
     fi
 
-    git_common="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-    local shared_repo_root="$repo_root"
-    if [[ "${git_common##*/}" == .git ]]; then
-        shared_repo_root="${git_common%/*}"
-    fi
-    local trees="$shared_repo_root/_build/mkosi/tools-trees"
+    source "$repo_root/scripts/mkosi-shared-cache"
+    local trees="$shared_mkosi_cache/tools-trees"
     mkdir -p "$trees"
     # A caller waits for the complete tree, and a failed unpack never publishes
     # its staging directory. The lock stays beside the trees it protects.
     exec {lock}>"$trees/.lock"
-    flock "$lock"
+    if ! flock -n "$lock"; then
+        echo 'Waiting for another mkosi tools tree operation' >&2
+        flock "$lock"
+    fi
+    for stage in "$trees"/.unpack.*; do
+        [[ ! -d "$stage" ]] || remove_tools_tree "$stage"
+    done
 
     if [[ -n "$runtime" ]]; then
         if ! image_id "$runtime" "$reference" >/dev/null; then
@@ -223,28 +246,50 @@ tools_tree() (
     tree="$trees/$key"
     if [[ ! -d "$tree" ]]; then
         stage="$(mktemp -d "$trees/.unpack.XXXXXX")"
-        trap 'rm -rf -- "$stage"' EXIT
+        trap 'remove_tools_tree "$stage"' EXIT
         if [[ -n "$runtime" ]]; then
             if [[ "$runtime" == podman ]]; then
                 podman save --format oci-archive --output "$stage/builder.tar" "$reference"
             else
                 docker save --output "$stage/builder.tar" "$reference"
             fi
-            skopeo --policy "$repo_root/containers-policy.json" copy "$archive_transport:$stage/builder.tar" "oci:$stage/oci:builder" >&2
+            skopeo --policy "$policy_file" copy "$archive_transport:$stage/builder.tar" "oci:$stage/oci:builder" >&2
         else
-            pull_pinned "$reference" skopeo --policy "$repo_root/containers-policy.json" copy \
+            pull_pinned "$reference" skopeo --policy "$policy_file" copy \
                 "docker://$reference" "oci:$stage/oci:builder"
         fi
         umoci raw unpack --rootless --image "$stage/oci:builder" "$stage/tools"
-        # Use upstream nameservers on hosts whose stub resolver only listens on
-        # loopback, which mkosi's network namespace cannot reach.
-        resolver=/run/systemd/resolve/resolv.conf
-        [[ -r "$resolver" ]] || resolver=/etc/resolv.conf
-        rm -f -- "$stage/tools/etc/resolv.conf"
-        cp -L -- "$resolver" "$stage/tools/etc/resolv.conf"
+        refresh_tools_resolver "$stage/tools"
         mv -T -- "$stage/tools" "$tree"
+    else
+        refresh_tools_resolver "$tree"
     fi
-    printf '%s\n' "$tree"
+
+    # A build can keep using a previous pin while another worktree unpacks a
+    # different one. The global lock protects publication and opening leases.
+    exec {lease}>"$tree.lease"
+    flock -s "$lease"
+    for old in "$trees"/*; do
+        [[ -d "$old" && "$old" != "$tree" ]] || continue
+        exec {old_lease}>"$old.lease"
+        if flock -n "$old_lease"; then
+            remove_tools_tree "$old"
+            rm -f -- "$old.lease"
+        fi
+        exec {old_lease}>&-
+    done
+
+    if [[ -n "${stage:-}" && -d "$stage" ]]; then
+        remove_tools_tree "$stage"
+        trap - EXIT
+    fi
+    exec {lock}>&-
+    if [[ $# == 0 ]]; then
+        printf '%s\n' "$tree"
+    else
+        KATL_MKOSI_TOOLS_TREE="$tree" "$@"
+    fi
+
 )
 
 # Sets digest to the registry digest of REF and returns 0, or returns 1 when
@@ -348,8 +393,12 @@ case "${1:-}" in
         prepare "$2" "$3"
         ;;
     tools-tree)
-        [[ $# -eq 1 ]] || usage
-        tools_tree
+        shift
+        if [[ $# -gt 0 ]]; then
+            [[ "$1" == -- && $# -gt 1 ]] || usage
+            shift
+        fi
+        tools_tree "$@"
         ;;
     *)
         usage

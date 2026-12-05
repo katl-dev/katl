@@ -2,11 +2,7 @@
 set -euo pipefail
 
 repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-git_common_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-shared_repo_root="$repo_root"
-if [[ "$(basename "$git_common_dir")" == .git ]]; then
-    shared_repo_root="$(dirname "$git_common_dir")"
-fi
+source "$repo_root/scripts/mkosi-shared-cache"
 fedora_release="$("$repo_root/scripts/fedora-release")"
 image="${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:fedora-${fedora_release}-go-squashfs}"
 runtime="${KATL_CONTAINER_RUNTIME:-}"
@@ -24,14 +20,14 @@ if [[ -n "${KATL_MKOSI_CACHE_DIR:-}" ]]; then
     cache_dir="$KATL_MKOSI_CACHE_DIR$flavour_suffix"
 else
     # Older wrappers recursively chmod the legacy cache directory after a build.
-    cache_dir="${KATL_MKOSI_BUILD_DIR:-$shared_repo_root/_build/mkosi}/image-cache$flavour_suffix"
+    cache_dir="${KATL_MKOSI_BUILD_DIR:-$shared_mkosi_cache}/image-cache$flavour_suffix"
 fi
 if [[ -n "${KATL_MKOSI_PACKAGE_CACHE_DIR:-}" ]]; then
     package_cache_dir="$KATL_MKOSI_PACKAGE_CACHE_DIR"
 elif [[ -n "${KATL_MKOSI_BUILD_DIR:-}" ]]; then
     package_cache_dir="$build_dir/package-cache"
 else
-    package_cache_dir="$shared_repo_root/_build/mkosi/package-cache"
+    package_cache_dir="$shared_mkosi_cache/package-cache"
 fi
 stamp_dir="$build_dir/.katl-stamps"
 # One lock guards the image cache, which checkouts share, and every build

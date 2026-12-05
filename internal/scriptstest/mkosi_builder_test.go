@@ -1,6 +1,7 @@
 package scriptstest
 
 import (
+	"bufio"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,7 +24,7 @@ const (
 func builderFixture(t *testing.T, release, containerfile string) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
-	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
+	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/mkosi-shared-cache": 0o644, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
 		path := filepath.Join(fixture, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -148,6 +149,7 @@ func TestBuilderToolsTree(t *testing.T) {
     tree="${@: -1}"
     mkdir -p "$tree/etc" "$tree/usr/bin"
     touch "$tree/usr/bin/dnf5"
+    [[ "$EXPECTED_BUILDER" == *:cccc* ]] || chmod 0555 "$tree/usr/bin"
     [[ -z "${FAIL_UNPACK:-}" ]]
 `)
 	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest}
@@ -186,6 +188,50 @@ func TestBuilderToolsTree(t *testing.T) {
 	if got := string(mustReadFile(t, copies)); got != "download\ndownload\n" {
 		t.Fatalf("downloads = %q, want one failed attempt and one shared successful attempt", got)
 	}
+
+	// A checkout using an old pin keeps its tree until its command exits.
+	leased := exec.Command(filepath.Join(fixture, "scripts/mkosi-builder"), "tools-tree", "--",
+		"bash", "-c", `printf '%s\n' "$KATL_MKOSI_TOOLS_TREE"; cat >/dev/null`)
+	leased.Env = append(os.Environ(), env...)
+	input, err := leased.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer input.Close()
+	stdout, err := leased.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := leased.Start(); err != nil {
+		t.Fatal(err)
+	}
+	leasedTree, err := bufio.NewReader(stdout).ReadString('\n')
+	if err != nil || strings.TrimSpace(leasedTree) != tree {
+		t.Fatalf("leased tree = %q, %v, want %q", leasedTree, err, tree)
+	}
+
+	next := builderRepository + "@sha256:" + strings.Repeat("c", 64)
+	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+next+"\n")
+	nextEnv := append(env, "EXPECTED_BUILDER="+next)
+	if _, exit := runBuilder(t, fixture, nextEnv, "tools-tree"); exit != 0 {
+		t.Fatalf("replacement tree exited %d", exit)
+	}
+	if _, err := os.Stat(filepath.Join(tree, "usr/bin/dnf5")); err != nil {
+		t.Fatalf("old tree while leased: %v", err)
+	}
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := leased.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, exit := runBuilder(t, fixture, nextEnv, "tools-tree"); exit != 0 {
+		t.Fatalf("tree reuse exited %d", exit)
+	}
+	if _, err := os.Stat(tree); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old tree after releasing lease: %v", err)
+	}
+
 }
 
 // fakeRuntime is a container runtime whose image store is a directory, so a
