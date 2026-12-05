@@ -22,7 +22,7 @@ import (
 
 func TestMkosiDirectRejectsSingleIDNamespace(t *testing.T) {
 	repo := repoRoot(t)
-	cmd := exec.Command("bwrap", "--unshare-user", "--dev-bind", "/", "/", "--",
+	cmd := exec.Command(workstationtest.Tool(t, "bwrap"), "--unshare-user", "--dev-bind", "/", "/", "--",
 		filepath.Join(repo, "scripts", "mkosi"), "build-runtime")
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), "KATL_CONTAINER_RUNTIME=direct", "KATL_MKOSI_TOOLS_TREE=")

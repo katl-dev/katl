@@ -149,8 +149,7 @@ func TestWriteAndPath(t *testing.T) {
 }
 
 func TestWriteInstallerArtifactsDoesNotRequireRuntime(t *testing.T) {
-	repo := testRepoRoot(t)
-	workDir := testWorkDir(t, repo)
+	workDir := t.TempDir()
 	installerUKI := writeTestFile(t, workDir, "installer.efi", "installer uki")
 	installerKernel := writeTestFile(t, workDir, "vmlinuz", "kernel")
 	installerInitrd := writeTestFile(t, workDir, "initrd", "initrd")
@@ -172,8 +171,10 @@ func TestWriteInstallerArtifactsDoesNotRequireRuntime(t *testing.T) {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
 	for _, artifact := range []string{installerUKI, installerKernel, installerInitrd} {
-		if _, err := os.Stat(artifact + ".json"); err != nil {
-			t.Errorf("installer metadata missing for %s: %v", artifact, err)
+		var metadata bootMetadata
+		readTestJSON(t, artifact+".json", &metadata)
+		if metadata.Path != filepath.Base(artifact) {
+			t.Errorf("installer metadata path = %q, want %q", metadata.Path, filepath.Base(artifact))
 		}
 		if _, err := os.Stat(artifact + ".sha256"); err != nil {
 			t.Errorf("installer checksum missing for %s: %v", artifact, err)

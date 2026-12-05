@@ -227,7 +227,7 @@ builder_image_identity() {
             podman image inspect --format '{{.Id}}' "$image" 2>/dev/null || printf '%s\n' "$image"
             ;;
         direct)
-            printf '%s (%s)\n' "$tools_tree" "$(mkosi --version)"
+            printf '%s (%s)\n' "${tools_tree##*/}" "$(mkosi --version)"
             ;;
         *)
             printf '%s\n' "$image"
@@ -589,18 +589,21 @@ for ((argument_index=1; argument_index<=$#; argument_index++)); do
             selected_profile="${!next_index:-}"
             ;;
     esac
-    case "$selected_profile" in
-        endpoint-advertiser-sysext | kubernetes-sysext)
-            needs_runtime_base=1
-            ;;
-        runtime | installer-image)
-            if [[ -n "$kernel_profile" && "$kernel_profile" != "$selected_profile" ]]; then
-                echo 'error: kernel inputs require one runtime or installer-image profile' >&2
-                exit 2
-            fi
-            kernel_profile="$selected_profile"
-            ;;
-    esac
+    IFS=, read -r -a selected_profiles <<< "$selected_profile"
+    for profile in "${selected_profiles[@]}"; do
+        case "$profile" in
+            endpoint-advertiser-sysext | kubernetes-sysext)
+                needs_runtime_base=1
+                ;;
+            runtime | installer-image)
+                if [[ -n "$kernel_profile" && "$kernel_profile" != "$profile" ]]; then
+                    echo 'error: kernel inputs require one runtime or installer-image profile' >&2
+                    exit 2
+                fi
+                kernel_profile="$profile"
+                ;;
+        esac
+    done
 done
 if [[ "$runtime" == direct ]]; then
     if [[ -z "${KATL_MKOSI_TOOLS_TREE:-}" ]]; then

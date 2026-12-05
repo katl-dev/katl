@@ -1495,7 +1495,7 @@ func writeBootMetadata(role, format, artifactPath, created string, cfg config) e
 		Version:                  cfg.Version,
 		BuildID:                  cfg.Generation,
 		Architecture:             cfg.Architecture,
-		Path:                     relPath(cfg.RepoRoot, artifactPath),
+		Path:                     filepath.Base(artifactPath),
 		SizeBytes:                size,
 		SHA256:                   digest,
 		Compression:              installerBootCompression(role),
