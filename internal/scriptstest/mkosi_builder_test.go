@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 const (
@@ -225,10 +227,7 @@ func TestBuilderToolsTree(t *testing.T) {
 	if err := leased.Wait(); err != nil {
 		t.Fatal(err)
 	}
-	realRM, err := exec.LookPath("rm")
-	if err != nil {
-		t.Fatal(err)
-	}
+	realRM := workstationtest.Tool(t, "rm")
 	writeFakeExecutable(t, bin, "rm", `
     for path; do
         if [[ -f "$path/usr/bin/dnf5" && -n "${INTERRUPT_RETIREMENT:-}" ]]; then
