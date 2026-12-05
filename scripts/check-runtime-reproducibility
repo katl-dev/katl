@@ -62,8 +62,12 @@ echo "Runtime reproducibility evidence in $KATL_MKOSI_BUILD_DIR"
 # Clear the incremental image with mkosi's forced clean. Use identical build
 # arguments for both runs because scripts/mkosi derives the seed from them.
 scripts/mkosi runtime -f clean
+manifest_script=/work/scripts/check-runtime-reproducibility
+if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct ]]; then
+    manifest_script="$repo_root/scripts/check-runtime-reproducibility"
+fi
 build=(scripts/mkosi runtime -f --environment KATL_RUNTIME_TREE_MANIFEST=1
-    --postoutput-script /work/scripts/check-runtime-reproducibility build)
+    --postoutput-script "$manifest_script" build)
 "${build[@]}" 2>&1 | tee "$KATL_MKOSI_BUILD_DIR/fresh.log"
 mv "$KATL_MKOSI_BUILD_DIR/$manifest" "$KATL_MKOSI_BUILD_DIR/fresh.tree"
 "${build[@]}" 2>&1 | tee "$KATL_MKOSI_BUILD_DIR/cached.log"

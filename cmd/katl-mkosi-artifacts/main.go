@@ -1486,10 +1486,6 @@ func writeBootMetadata(role, format, artifactPath, created string, cfg config) e
 	if err != nil {
 		return err
 	}
-	rel, err := artifactRel(cfg.RepoRoot, artifactPath)
-	if err != nil {
-		return err
-	}
 	metadata := bootMetadata{
 		APIVersion:               "katl.dev/v1alpha1",
 		Flavour:                  cfg.Flavour,
@@ -1499,7 +1495,7 @@ func writeBootMetadata(role, format, artifactPath, created string, cfg config) e
 		Version:                  cfg.Version,
 		BuildID:                  cfg.Generation,
 		Architecture:             cfg.Architecture,
-		Path:                     rel,
+		Path:                     filepath.Base(artifactPath),
 		SizeBytes:                size,
 		SHA256:                   digest,
 		Compression:              installerBootCompression(role),
@@ -1770,13 +1766,9 @@ func newEntry(kind, format, path, metadata, checksum, repoRoot string) (artifact
 	if err != nil {
 		return artifactEntry{}, err
 	}
-	rel, err := artifactRel(repoRoot, path)
-	if err != nil {
-		return artifactEntry{}, err
-	}
 	entry := artifactEntry{
 		Kind:      kind,
-		Path:      rel,
+		Path:      relPath(repoRoot, path),
 		Format:    format,
 		SizeBytes: size,
 		SHA256:    digest,
@@ -1950,17 +1942,6 @@ func absPath(repoRoot, path string) string {
 		return filepath.Clean(path)
 	}
 	return filepath.Join(repoRoot, path)
-}
-
-func artifactRel(repoRoot, path string) (string, error) {
-	rel, err := filepath.Rel(repoRoot, path)
-	if err != nil {
-		return "", fmt.Errorf("relativize artifact path %s: %w", path, err)
-	}
-	if rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || rel == ".." || filepath.IsAbs(rel) {
-		return "", fmt.Errorf("artifact path must be under repository root for local index: %s", path)
-	}
-	return filepath.ToSlash(rel), nil
 }
 
 func relPath(repoRoot, path string) string {

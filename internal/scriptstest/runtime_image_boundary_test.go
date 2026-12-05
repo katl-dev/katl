@@ -273,6 +273,7 @@ func runRuntimeBuild(t *testing.T, repo, bin, dest, support string) {
 		"BUILDROOT="+t.TempDir(),
 		"DESTDIR="+dest,
 		"SRCDIR="+repo,
+		"KATL_MKOSI_BUILD_DIR="+t.TempDir(),
 		"KATL_BUILD_COMMIT=test",
 		"KATL_VERSION=0.0.0-test",
 		"KATL_VMTEST_IMAGE_SUPPORT="+support,

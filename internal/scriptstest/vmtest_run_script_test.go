@@ -21,7 +21,7 @@ func TestVMTestArtifactOwnership(t *testing.T) {
 		{name: "relative canonical", directory: "_build/mkosi"},
 		{name: "canonical alias", directory: "alias"},
 		{name: "different build root", directory: "alternate"},
-		{name: "direct build root", directory: "alternate", runtime: "direct", rejected: true},
+		{name: "direct build root", directory: "alternate", runtime: "direct"},
 		{name: "direct canonical", directory: "canonical", runtime: "direct"},
 		{name: "installer output", override: "KATL_INSTALLER_ISO", rejected: true},
 		{name: "runtime boot output", override: "KATL_RUNTIME_UKI", rejected: true},
