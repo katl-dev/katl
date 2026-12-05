@@ -76,7 +76,7 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
@@ -89,19 +89,21 @@ jobs:
       artifact-metadata: write
     env:
       KATL_ARCHITECTURE: x86_64
-      KATL_CONTAINER_RUNTIME: docker
-      KATL_MKOSI_IMAGE: localhost/katl-mkosi-builder:go-squashfs
+      KATL_CONTAINER_RUNTIME: direct
       OCI_REPOSITORY: ghcr.io/katl-dev/kubernetes
       PAYLOAD_VERSION: ${{ matrix.release.payloadVersion }}
       KUBERNETES_RELEASE_URL: https://github.com/kubernetes/kubernetes/releases/tag/${{ matrix.release.payloadVersion }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
+    defaults:
+      run:
+        shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 2
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-go
-        timeout-minutes: 2
+      - uses: ./.github/actions/setup-tools
+        timeout-minutes: 11
       - name: Inspect published upstream release
         timeout-minutes: 2
         id: release
@@ -114,9 +116,9 @@ jobs:
           fi
           echo "exists=$(jq -r .exists release.json)" >> "$GITHUB_OUTPUT"
       - name: Build package query environment
-        timeout-minutes: 2
+        timeout-minutes: 6
         if: steps.release.outputs.exists != 'true'
-        run: docker build --build-arg "FEDORA_RELEASE=$(scripts/fedora-release)" --tag "$KATL_MKOSI_IMAGE" --file Containerfile.mkosi .
+        uses: ./.github/actions/mkosi-builder
       - name: Resolve locked candidate
         timeout-minutes: 2
         if: steps.release.outputs.exists != 'true'
@@ -188,12 +190,7 @@ jobs:
         timeout-minutes: 2
         if: steps.candidate.outputs.exists != 'true'
         run: |
-          docker run --rm --volume "$GITHUB_WORKSPACE:/work" --workdir /work \
-            --env KATL_ARCHITECTURE --env KATL_KUBERNETES_MINOR \
-            --env KATL_KUBERNETES_PAYLOAD_VERSION --env KATL_KUBERNETES_KUBEADM_VERSION \
-            --env KATL_KUBERNETES_KUBELET_VERSION --env KATL_KUBERNETES_KUBECTL_VERSION \
-            --env KATL_KUBERNETES_CRITOOLS_VERSION "$KATL_MKOSI_IMAGE" \
-            bash -euo pipefail -c 'scripts/check-runtime-root; scripts/check-kubernetes-sysext'
+          scripts/mkosi box -- bash -euo pipefail -c 'scripts/check-runtime-root; scripts/check-kubernetes-sysext'
       - name: Stage Kubernetes payload bundle
         timeout-minutes: 2
         if: steps.candidate.outputs.exists != 'true'

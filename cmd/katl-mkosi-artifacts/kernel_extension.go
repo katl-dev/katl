@@ -112,11 +112,7 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 		return err
 	}
 	buildDir := filepath.Dir(cfg.RuntimeRoot)
-	selectedBuildDir := os.Getenv("KATL_MKOSI_BUILD_DIR")
-	if selectedBuildDir == "" {
-		selectedBuildDir = filepath.Join(cfg.RepoRoot, "_build/mkosi")
-	}
-	if absPath(cfg.RepoRoot, selectedBuildDir) != buildDir {
+	if filepath.Dir(cfg.DefaultIndex) != buildDir {
 		return fmt.Errorf("runtime artifact must be in the selected KATL_MKOSI_BUILD_DIR")
 	}
 	inputArchive := filepath.Join(buildDir, kernelInputsFile)
@@ -138,13 +134,17 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 	if err != nil {
 		return err
 	}
+	basePath := baseDir
+	if os.Getenv("KATL_CONTAINER_RUNTIME") != "direct" {
+		basePath = filepath.Join("_build/mkosi", filepath.Base(baseDir))
+	}
 	defer func() {
 		if err := os.RemoveAll(baseDir); err == nil {
 			return
 		}
 		// Rootless extraction can create subordinate-UID directories. Clean
 		// only this private staging tree in the same namespace that created it.
-		cleanup := exec.Command(filepath.Join(cfg.RepoRoot, "scripts/mkosi"), "box", "--", "rm", "-rf", "--", filepath.Join("_build/mkosi", filepath.Base(baseDir)))
+		cleanup := exec.Command(filepath.Join(cfg.RepoRoot, "scripts/mkosi"), "box", "--", "rm", "-rf", "--", basePath)
 		cleanup.Dir = cfg.RepoRoot
 		cleanup.Stdout = stdout
 		cleanup.Stderr = stderr
@@ -166,7 +166,6 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 	if _, digest, err := fileInfo(filepath.Join(baseDir, "runtime.raw")); err != nil || digest != target.RuntimeSHA256 {
 		return fmt.Errorf("runtime changed while preparing the kernel extension build")
 	}
-	basePath := filepath.Join("_build/mkosi", filepath.Base(baseDir))
 	extract := exec.Command(filepath.Join(cfg.RepoRoot, "scripts/mkosi"), "box", "--",
 		"unsquashfs", "-no-progress", "-d", filepath.Join(basePath, "root"), filepath.Join(basePath, "runtime.raw"))
 	extract.Dir = cfg.RepoRoot

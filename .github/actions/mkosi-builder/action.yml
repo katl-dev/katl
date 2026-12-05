@@ -1,9 +1,9 @@
 name: Prepare mkosi builder
-description: Pull the builder that mkosi-builder.lock pins, or build Containerfile.mkosi when it pins none
+description: Prepare the toolchain pinned by mkosi-builder.lock
 inputs:
   image:
     description: Local image tag consumed by scripts/mkosi
-    required: true
+    required: false
 outputs:
   reference:
     description: Immutable image the job runs
@@ -22,6 +22,25 @@ runs:
       run: |
         mkdir -p mkosi.conf.d
         action_dir="${GITHUB_ACTION_PATH#"$GITHUB_WORKSPACE"/}"
+        dnf5=/usr/bin/dnf5
+        if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct ]]; then
+          pin_status=0
+          .github/scripts/ci-shell scripts/mkosi-builder pinned >/dev/null || pin_status=$?
+          case "$pin_status" in
+            0)
+              .github/scripts/ci-shell .github/scripts/hosted-hermetic-setup --mkosi
+              tools_tree="$(.github/scripts/ci-shell scripts/mkosi-builder tools-tree)"
+              dnf5="$tools_tree/usr/bin/dnf5"
+              ;;
+            1)
+              # Builder Image publishes changed Containerfiles after merge.
+              # Keep that bootstrap path available while qualifying host builds.
+              echo "KATL_CONTAINER_RUNTIME=docker" >> "$GITHUB_ENV"
+              echo "KATL_MKOSI_IMAGE=${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:go-squashfs}" >> "$GITHUB_ENV"
+              ;;
+            *) exit "$pin_status" ;;
+          esac
+        fi
         # Fetch metadata and RPMs from the same canonical repository.
         cat > mkosi.conf.d/ci-downloads.conf <<EOF
         [Distribution]
@@ -31,7 +50,7 @@ runs:
         SandboxTrees=.github/actions/mkosi-builder/sandbox
         # Keep the builder's DNF binary available behind the sandbox wrapper.
         SandboxTrees=$action_dir/dnf5:/usr/bin/dnf5
-        SandboxTrees=/usr/bin/dnf5:/usr/libexec/katl-dnf5
+        SandboxTrees=$dnf5:/usr/libexec/katl-dnf5
         EOF
     - id: builder
       shell: bash
@@ -43,7 +62,12 @@ runs:
       # The record also goes to the job summary as the job's builder evidence.
       run: |
         mkdir -p _build
-        "$GITHUB_ACTION_PATH/../../../scripts/mkosi-builder" prepare "${KATL_CONTAINER_RUNTIME:-docker}" "$IMAGE" \
-          > _build/mkosi-builder.txt
+        if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct ]]; then
+          reference="$(.github/scripts/ci-shell scripts/mkosi-builder pinned)"
+          printf 'reference=%s\nsource=pinned\ndigest=%s\n' "$reference" "${reference##*@}" > _build/mkosi-builder.txt
+        else
+          "$GITHUB_ACTION_PATH/../../../scripts/mkosi-builder" prepare "${KATL_CONTAINER_RUNTIME:-docker}" "${IMAGE:-${KATL_MKOSI_IMAGE:?local builder image alias missing}}" \
+            > _build/mkosi-builder.txt
+        fi
         cat _build/mkosi-builder.txt
         grep -E '^(reference|source|digest)=' _build/mkosi-builder.txt >> "$GITHUB_OUTPUT"
