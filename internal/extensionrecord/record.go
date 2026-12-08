@@ -21,6 +21,20 @@ const (
 	ConfextReleaseDirectory = "etc/extension-release.d"
 )
 
+// ClassOf returns the class whose hierarchies hold a root-relative path:
+// systemd merges /usr and /opt from a sysext and /etc from a confext. No class
+// holds a path outside them.
+func ClassOf(name string) (Class, bool) {
+	switch top, _, _ := strings.Cut(name, "/"); top {
+	case "usr", "opt":
+		return Sysext, true
+	case "etc":
+		return Confext, true
+	default:
+		return "", false
+	}
+}
+
 func Path(class Class, image string) (string, error) {
 	if !safeName(image) {
 		return "", fmt.Errorf("extension image name %q must be a safe basename", image)

@@ -197,7 +197,9 @@ whiteouts, and overlay extended attributes in either the `trusted.` or the
 
 Conflicts are evaluated over canonical, typed paths: each path is resolved
 through the target root's own directory symbolic links, and every entry has a
-type.
+type. An image entry that equals one of the target root's directory symbolic
+links in type and target is that link and is not a conflict; any other entry
+at such a path is compared with its own type.
 
 - Two owners that provide the same leaf conflict.
 - A non-directory at a path that is an ancestor of another owner's path
@@ -205,6 +207,12 @@ type.
 - Two owners that both provide the same directory do not conflict.
 - A path the target's base provides conflicts with any extension that
   provides it, by the same rules.
+
+On a target that states no legacy rule, a conflict in which a legacy bundle is
+an owner is shown in the plan, naming both owners and the path, and does not
+reject the selection. From the first target whose rule is `accept-and-warn`, it
+rejects the selection like any other conflict, and a host upgrade to that target
+fails preflight with it.
 
 Three exceptions are deliberate.
 
@@ -761,6 +769,11 @@ The decision takes:
 - the target facts and the inventory contents they bind;
 - the effective operator configuration for the candidate: the paths the
   operator's files provide and the claims derived from them.
+
+The operator's files are those whose paths the operator names: an extension
+entry's configuration files and drop-ins, host-configuration file sets, and
+`arbitrary-etc` files. They are checked against the extension layers and not
+against the base.
 
 It returns admission or the reasons for rejection. It evaluates requirements
 against facts, typed path conflicts across all owners with the base, the

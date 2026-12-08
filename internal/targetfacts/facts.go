@@ -56,6 +56,15 @@ type Policy struct {
 	LegacyAcceptanceRule        string   `json:"legacyAcceptanceRule"`
 }
 
+// legacyRuleNone is the rule of a release that states no transition rule.
+const legacyRuleNone = "none"
+
+// RefusesLegacyConflicts reports whether a path conflict that involves a legacy
+// bundle rejects the selection. A target that states no legacy rule only warns.
+func (p Policy) RefusesLegacyConflicts() bool {
+	return p.LegacyAcceptanceRule != "" && p.LegacyAcceptanceRule != legacyRuleNone
+}
+
 // ExtensionPolicy returns the ABI reserved names and the current release policy.
 // Containerd handler names are not listed here because Measure reads them from
 // the base configuration.
@@ -65,7 +74,7 @@ func ExtensionPolicy() Policy {
 		ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
 		ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
 		// ADR-020 assigns no transition rule before the first ABI-advertising release.
-		LegacyAcceptanceRule: "none",
+		LegacyAcceptanceRule: legacyRuleNone,
 	}
 }
 
