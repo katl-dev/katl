@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -156,10 +157,10 @@ func TestCollectedAttestationWithStaleRoot(t *testing.T) {
 }
 
 func admitFromRegistry(t *testing.T, address string, client *http.Client, current bool, tags func() (map[string]string, error)) extensionprovenance.Record {
-	return admitWithLimits(t, address, client, defaultLimits, current, tags)
+	return admitWithLimits(t, t.Context(), address, client, defaultLimits, current, tags)
 }
 
-func admitWithLimits(t *testing.T, address string, client *http.Client, limits collectLimits, current bool, tags func() (map[string]string, error)) extensionprovenance.Record {
+func admitWithLimits(t *testing.T, ctx context.Context, address string, client *http.Client, limits collectLimits, current bool, tags func() (map[string]string, error)) extensionprovenance.Record {
 	t.Helper()
 	repository, err := payloadbundle.NewRepository(address+"/owner/extension", client, false)
 	if err != nil {
@@ -168,7 +169,7 @@ func admitWithLimits(t *testing.T, address string, client *http.Client, limits c
 	repository.PlainHTTP = true
 	request := Request{Repository: fixture.Repository, ManifestDigest: fixture.ManifestDigest, ReleasedTags: tags}
 	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "v2026.11.10"}
-	record, _, err := collectAndAdmit(t.Context(), repository, request, writer, limits, func() TrustRoot {
+	record, _, err := collectAndAdmit(ctx, repository, request, writer, limits, func() TrustRoot {
 		material, err := root.NewTrustedRootFromJSON(jsonFixture(t, "trusted-root"))
 		if err != nil {
 			t.Fatal(err)
@@ -246,22 +247,25 @@ func (registry *referrerRegistry) ServeHTTP(w http.ResponseWriter, r *http.Reque
 
 func TestCollectionCaps(t *testing.T) {
 	for _, test := range []struct {
-		name       string
-		referrers  int
-		blobSize   int
-		limits     collectLimits
-		wantReason string
-		maxFetches int32
+		name          string
+		referrers     int
+		blobSize      int
+		evidenceBytes int64
+		wantReason    string
+		maxFetches    int32
 	}{
-		{name: "referrers", referrers: 3 * maxReferrers, blobSize: 16, limits: defaultLimits, wantReason: "referrer cap", maxFetches: maxReferrers},
-		{name: "evidence bytes", referrers: 10, blobSize: 1000, limits: collectLimits{referrers: maxReferrers, evidenceBytes: 2500}, wantReason: "evidence byte cap", maxFetches: 2},
+		{name: "referrers", referrers: 3 * maxReferrers, blobSize: 16, evidenceBytes: maxEvidenceBytes, wantReason: "referrer cap", maxFetches: maxReferrers},
+		{name: "evidence bytes", referrers: 10, blobSize: 1000, evidenceBytes: 2500, wantReason: "evidence byte cap", maxFetches: 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			registry := newManyReferrers(t, test.referrers, test.blobSize)
 			server := httptest.NewServer(registry)
 			defer server.Close()
 
-			record := admitWithLimits(t, strings.TrimPrefix(server.URL, "http://"), server.Client(), test.limits, true, nil)
+			limits := defaultLimits
+			limits.evidenceBytes = test.evidenceBytes
+
+			record := admitWithLimits(t, t.Context(), strings.TrimPrefix(server.URL, "http://"), server.Client(), limits, true, nil)
 
 			if record.Verdict != extensionprovenance.Unavailable || record.AttestationsListed || !strings.Contains(record.Reason, test.wantReason) {
 				t.Fatalf("verdict/listed = %s/%t, want unavailable/false naming %q: %s", record.Verdict, record.AttestationsListed, test.wantReason, record.Reason)
@@ -556,20 +560,12 @@ func TestUnfetchedReferrers(t *testing.T) {
 func TestReferrerManifestSlowSender(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		registry := newManyReferrers(t, 1, 16)
-		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			response := httptest.NewRecorder()
-			registry.ServeHTTP(response, r)
-			result := response.Result()
-			result.Request = r
-			result.ContentLength = int64(response.Body.Len())
-			if strings.Contains(r.URL.Path, "/manifests/") {
-				result.Body = &trickle{ctx: r.Context(), data: result.Body, interval: 59 * time.Second}
-			}
-			return result, nil
-		})}
+		client := slowClient(registry, 0, "/manifests/")
+		limits := defaultLimits
+		limits.deadline = 2 * payloadbundle.MetadataReadTimeout
 
 		start := time.Now()
-		record := admitFromRegistry(t, "registry.example", client, true, nil)
+		record := admitWithLimits(t, t.Context(), "registry.example", client, limits, true, nil)
 
 		if elapsed := time.Since(start); record.Verdict != extensionprovenance.Unavailable || elapsed > payloadbundle.MetadataReadTimeout {
 			t.Fatalf("verdict = %s after %s, want unavailable within %s: %s", record.Verdict, elapsed, payloadbundle.MetadataReadTimeout, record.Reason)
@@ -578,6 +574,111 @@ func TestReferrerManifestSlowSender(t *testing.T) {
 			t.Fatalf("fetched %d referrer manifests and %d bundles, want an abandoned manifest read only", manifests, blobs)
 		}
 	})
+}
+
+// Reads that keep making progress, or that each end within their own bounds,
+// must not hold collection open past its deadline. What was collected before the
+// deadline decides the verdict as it does for any incomplete listing.
+func TestCollectionDeadline(t *testing.T) {
+	const valid, failed, indeterminate = extensionprovenance.Valid, extensionprovenance.Failed, extensionprovenance.Indeterminate
+	for _, test := range []struct {
+		name    string
+		bundles []string      // fixtures in listing order; empty is an unrelated blob
+		trickle string        // which read of the last referrer never ends
+		pace    time.Duration // delay before every response
+		want    extensionprovenance.Verdict
+		classes []extensionprovenance.Class // retained evidence, sorted
+	}{
+		{name: "listing", bundles: []string{"valid"}, trickle: "referrers", want: extensionprovenance.Unavailable},
+		{name: "referrer manifest", bundles: []string{"valid"}, trickle: "manifests", want: extensionprovenance.Unavailable, classes: []extensionprovenance.Class{indeterminate}},
+		{name: "bundle", bundles: []string{"valid"}, trickle: "blobs", want: extensionprovenance.Unavailable, classes: []extensionprovenance.Class{indeterminate}},
+		{name: "after a valid attestation", bundles: []string{"valid", "valid"}, trickle: "blobs", want: extensionprovenance.Verified, classes: []extensionprovenance.Class{indeterminate, valid}},
+		{name: "after a failed attestation", bundles: []string{"bad-signature", "valid"}, trickle: "blobs", want: extensionprovenance.Invalid, classes: []extensionprovenance.Class{failed, indeterminate}},
+		{name: "after an unrelated attestation", bundles: []string{"", "valid"}, trickle: "manifests", want: extensionprovenance.Unavailable, classes: []extensionprovenance.Class{indeterminate}},
+		{name: "reads that each finish", bundles: []string{"valid", "valid", "valid"}, pace: collectionDeadline * 2 / 5, want: extensionprovenance.Unavailable, classes: []extensionprovenance.Class{indeterminate}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				registry := newManyReferrers(t, 0, 0)
+				last := make(map[string]string)
+				for i, name := range test.bundles {
+					// Trailing space gives each copy of a bundle its own digest.
+					blob := []byte("unrelated")
+					if name != "" {
+						blob = append(jsonFixture(t, name), strings.Repeat(" ", i)...)
+					}
+					last["manifests"] = registry.add(t, blob).Digest.String()
+					last["blobs"] = digest.FromBytes(blob).String()
+				}
+				trickled := ""
+				if test.trickle != "" {
+					trickled = "/" + test.trickle + "/" + last[test.trickle]
+				}
+
+				start := time.Now()
+				record := admitFromRegistry(t, "registry.example", slowClient(registry, test.pace, trickled), true, nil)
+
+				if elapsed := time.Since(start); elapsed > collectionDeadline {
+					t.Errorf("collection took %s, want at most %s", elapsed, collectionDeadline)
+				}
+				if record.Verdict != test.want || record.AttestationsListed {
+					t.Fatalf("verdict/listed = %s/%t, want %s/false: %s", record.Verdict, record.AttestationsListed, test.want, record.Reason)
+				}
+				if want := "collection deadline of 5m0s exceeded; a retry may help"; !strings.HasSuffix(record.Reason, "\n"+want) {
+					t.Errorf("reason does not end with %q: %s", want, record.Reason)
+				}
+				var classes []extensionprovenance.Class
+				for _, evidence := range record.Evidence {
+					classes = append(classes, evidence.Class)
+				}
+				slices.Sort(classes)
+				if !slices.Equal(classes, test.classes) {
+					t.Errorf("evidence classes = %v, want %v", classes, test.classes)
+				}
+			})
+		})
+	}
+}
+
+func TestCollectionEndedByCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := newManyReferrers(t, 1, 16)
+		ctx, cancel := context.WithTimeout(t.Context(), collectionDeadline/5)
+		defer cancel()
+
+		start := time.Now()
+		record := admitWithLimits(t, ctx, "registry.example", slowClient(registry, 0, "/blobs/"), defaultLimits, true, nil)
+
+		if elapsed := time.Since(start); elapsed > collectionDeadline/5 || record.Verdict != extensionprovenance.Unavailable {
+			t.Fatalf("verdict = %s after %s, want unavailable when the caller's context ends: %s", record.Verdict, elapsed, record.Reason)
+		}
+		if strings.Contains(record.Reason, "collection deadline") {
+			t.Fatalf("reason blames the collection deadline for the caller's: %s", record.Reason)
+		}
+	})
+}
+
+// slowClient serves registry in process, so that a test's bubble owns every
+// timer. Each response waits for pace, and the body of a request whose path
+// contains trickled then arrives a byte at a time.
+func slowClient(registry http.Handler, pace time.Duration, trickled string) *http.Client {
+	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		select {
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		case <-time.After(pace):
+		}
+		response := httptest.NewRecorder()
+		registry.ServeHTTP(response, r)
+		result := response.Result()
+		result.Request = r
+		result.ContentLength = int64(response.Body.Len())
+		if trickled != "" && strings.Contains(r.URL.Path, trickled) {
+			// Under the layer idle timeout, so only a deadline ends the read.
+			result.Body = &trickle{ctx: r.Context(), data: result.Body, interval: 59 * time.Second}
+		}
+		return result, nil
+	})}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
