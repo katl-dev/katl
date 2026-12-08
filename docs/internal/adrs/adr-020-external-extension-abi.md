@@ -404,7 +404,8 @@ winning file. Ownership is therefore per handler table:
 
 1. Among the base configuration and all extension-authored files, exactly
    one may define a given `plugins.'<plugin>'.containerd.runtimes.<name>`
-   table. A handler name that the target facts reserve for the base is
+   table. A handler compiled into the shipped containerd counts as a base
+   definition. A handler name that the target facts reserve for the base is
    rejected, and so is a handler that two extensions define.
 2. The extension-only restrictions apply to extension-authored files. An
    operator-supplied overlay may set any field containerd accepts, including

@@ -28,15 +28,17 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 	}
 	const shared = "usr/lib64/systemd/libsystemd-shared-"
 	tests := []struct {
-		name    string
-		flavour string
-		change  func(*testing.T, string)
-		handler string // a base handler beside crun, present when the facts are measured
-		want    string
+		name     string
+		flavour  string
+		change   func(*testing.T, string)
+		handler  string   // a base handler beside crun, present when the facts are measured
+		reserved []string // the reserved handler names of a root that passes
+		want     string
 	}{
-		{name: "patch bumps", flavour: "standard"},
-		{name: "lts", flavour: "lts"},
-		{name: "second base handler", flavour: "standard", handler: "kata"},
+		{name: "patch bumps", flavour: "standard", reserved: []string{"crun", "runc"}},
+		{name: "lts", flavour: "lts", reserved: []string{"crun", "runc"}},
+		{name: "second base handler", flavour: "standard", handler: "kata", reserved: []string{"crun", "kata", "runc"}},
+		{name: "base defines a compiled-in handler", flavour: "standard", handler: "runc", reserved: []string{"crun", "runc"}},
 		{name: "systemd", flavour: "standard", change: func(t *testing.T, root string) {
 			if err := os.Rename(filepath.Join(root, shared+"262.2-3.fc45.so"), filepath.Join(root, shared+"263.1-1.fc45.so")); err != nil {
 				t.Fatal(err)
@@ -123,7 +125,7 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 			}
 			wantPolicy := targetfacts.Policy{
 				ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
-				ReservedHandlerNames:        append([]string{"crun"}, extraHandlers...),
+				ReservedHandlerNames:        tt.reserved,
 				ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
 				LegacyAcceptanceRule:        "none",
 			}

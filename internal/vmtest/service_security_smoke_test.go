@@ -4,15 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/targetfacts"
+	"github.com/pelletier/go-toml/v2"
 )
 
 func TestInstalledRuntimeServiceSecuritySmoke(t *testing.T) {
@@ -151,6 +155,7 @@ func TestInstalledRuntimeServiceSecuritySmoke(t *testing.T) {
 	}
 
 	assertNftablesServiceScoped(t, ctx, guest)
+	assertContainerdHandlersReserved(t, ctx, guest)
 
 	node.Result.finish(StatusPassed, "", world.Runner.time())
 	if err := world.Runner.Write(scenario, node.Result); err != nil {
@@ -179,4 +184,44 @@ func assertNftablesServiceScoped(t *testing.T, ctx context.Context, guest *Guest
 		guestCommand(t, ctx, guest, "nftables-foreign-after-"+action, "systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--", "/usr/bin/nft", "list", "table", "ip", foreign)
 	}
 	guestCommand(t, ctx, guest, "nftables-foreign-cleanup", "systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--", "/usr/bin/nft", "delete", "table", "ip", foreign)
+}
+
+// An extension may not define a handler that the booted node's containerd
+// already has, so the shipped target facts reserve exactly those names.
+func assertContainerdHandlersReserved(t *testing.T, ctx context.Context, guest *GuestControl) {
+	t.Helper()
+	read := func(name string, argv ...string) []byte {
+		t.Helper()
+		record, err := guest.RunCommand(ctx, GuestCommandRequest{
+			Name: name,
+			Argv: append([]string{"systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--"}, argv...),
+			// The record carries the base path inventory.
+			StdoutLimit: 6 << 20,
+		})
+		if err != nil || record.StdoutTruncated {
+			t.Fatalf("%s: truncated=%t: %v", name, record.StdoutTruncated, err)
+		}
+		return []byte(readFile(t, record.Stdout))
+	}
+	facts, err := targetfacts.Decode(read("target-facts", "/usr/bin/cat", "/"+targetfacts.RecordPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The effective configuration includes the handlers compiled into containerd.
+	var dump struct {
+		Plugins map[string]struct {
+			Containerd struct {
+				Runtimes map[string]map[string]any
+			}
+		}
+	}
+	if err := toml.Unmarshal(read("containerd-config-dump", "/usr/bin/containerd", "config", "dump"), &dump); err != nil {
+		t.Fatal(err)
+	}
+	plugin := facts.Interfaces.ContainerdRuntimePlugin
+	handlers := slices.Sorted(maps.Keys(dump.Plugins[plugin].Containerd.Runtimes))
+	t.Logf("containerd runtime handlers under %s: %q", plugin, handlers)
+	if len(handlers) == 0 || !slices.Equal(handlers, facts.Policy.ReservedHandlerNames) {
+		t.Fatalf("containerd handlers under %q = %q, target facts reserve %q", plugin, handlers, facts.Policy.ReservedHandlerNames)
+	}
 }
