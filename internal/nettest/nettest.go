@@ -20,7 +20,14 @@ type Port struct {
 // ReservePort binds a loopback port without listening on it.
 func ReservePort(t *testing.T) *Port {
 	t.Helper()
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	// Darwin cannot set close-on-exec in socket(2). Hold the fork lock
+	// until the descriptor is protected from inheritance.
+	syscall.ForkLock.RLock()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
 	if err != nil {
 		t.Fatal(err)
 	}
