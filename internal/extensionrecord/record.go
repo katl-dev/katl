@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/katl-dev/katl/internal/systemdtext"
 )
@@ -15,8 +16,10 @@ import (
 type Class string
 
 const (
-	Sysext  Class = "sysext"
-	Confext Class = "confext"
+	Sysext      Class = "sysext"
+	Confext     Class = "confext"
+	SysextRole        = "systemd-sysext"
+	ConfextRole       = "systemd-confext"
 
 	ConfextReleaseDirectory = "etc/extension-release.d"
 )
@@ -29,6 +32,18 @@ func ClassOf(name string) (Class, bool) {
 	case "usr", "opt":
 		return Sysext, true
 	case "etc":
+		return Confext, true
+	default:
+		return "", false
+	}
+}
+
+// PayloadClass maps a system extension bundle payload role to its image class.
+func PayloadClass(role string) (Class, bool) {
+	switch role {
+	case SysextRole:
+		return Sysext, true
+	case ConfextRole:
 		return Confext, true
 	default:
 		return "", false
@@ -95,11 +110,31 @@ var fields = [...]Field{ID, VersionID, SysextLevel, SysextScope, ConfextLevel, C
 type Record map[Field]string
 
 func Parse(data []byte) (Record, error) {
+	return parse(data, false)
+}
+
+// ParseAll retains the complete release record for comparison with the
+// record the image supplies after activation.
+func ParseAll(data []byte) (Record, error) {
+	if !utf8.Valid(data) {
+		return nil, fmt.Errorf("release record must be UTF-8")
+	}
+	return parse(data, true)
+}
+
+func parse(data []byte, all bool) (Record, error) {
 	values := Record{}
 	for line := range systemdtext.Lines(string(data)) {
-		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
 		field := Field(key)
-		if !ok || !slices.Contains(fields[:], field) {
+		if all {
+			field = Field(strings.TrimSpace(key))
+		}
+		if !ok || field == "" || !all && !slices.Contains(fields[:], field) {
 			continue
 		}
 		value, err := releaseValue(strings.TrimSpace(value))

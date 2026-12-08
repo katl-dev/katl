@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
@@ -29,8 +30,8 @@ const (
 	ConfigMediaType    = "application/vnd.katl.system-extension.bundle.v1+json"
 	SysextMediaType    = "application/vnd.katl.sysext.raw.v1"
 	ConfextMediaType   = "application/vnd.katl.confext.raw.v1"
-	SysextRole         = "systemd-sysext"
-	ConfextRole        = "systemd-confext"
+	SysextRole         = extensionrecord.SysextRole
+	ConfextRole        = extensionrecord.ConfextRole
 )
 
 var ErrInvalidBundle = errors.New("invalid system extension bundle")

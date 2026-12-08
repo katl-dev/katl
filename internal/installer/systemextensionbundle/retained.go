@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
@@ -58,8 +59,8 @@ func RetainedRecord(selection manifest.SystemExtension, stored *generation.Exten
 }
 
 // LegacyRecord builds the record of a v1 or v2 selection from its verified
-// payload bytes, keyed by file name. The record holds the path inventory of each
-// image and no derived facts. Every payload must be a legacy partitioned image,
+// payload bytes, keyed by file name. It holds each image's path inventory and
+// release record. Every payload must be a legacy partitioned image,
 // so a v3 image is refused here.
 func LegacyRecord(selection manifest.SystemExtension, payloads map[string][]byte) (generation.ExtensionEntry, error) {
 	repository := selection.Repository()
@@ -77,15 +78,15 @@ func LegacyRecord(selection manifest.SystemExtension, payloads map[string][]byte
 		if !supplied {
 			return refuse(errors.New("no verified bytes were supplied"))
 		}
-		class, known := imageClass(payload.Role)
+		class, known := extensionrecord.PayloadClass(payload.Role)
 		if !known {
 			return refuse(fmt.Errorf("unsupported role %q", payload.Role))
 		}
-		paths, err := extensionimage.LegacyInventory(bytes.NewReader(data), int64(len(data)))
+		image, err := extensionimage.LegacyFacts(bytes.NewReader(data), int64(len(data)), payload.Name, class)
 		if err != nil {
 			return refuse(err)
 		}
-		images = append(images, extensionfacts.Image{FileName: payload.Name, Class: class, Paths: paths})
+		images = append(images, image)
 	}
 	sortImages(images)
 

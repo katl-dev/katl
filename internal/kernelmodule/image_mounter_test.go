@@ -16,10 +16,11 @@ import (
 func TestImageMounterSharedByBothPaths(t *testing.T) {
 	workstationtest.Tool(t, "mksquashfs")
 	workstationtest.Tool(t, "unsquashfs")
-	// The tree has no extension release record, so PrepareImages rejects it
-	// after mounting it, while IndexInventory accepts it.
+	// The tree has only the record named for the generated index, so
+	// PrepareImages rejects its use under another name after mounting it.
 	tree := t.TempDir()
 	writeModuleFile(t, tree, "usr/lib/modules/6.12.1/modules.dep", "")
+	writeModuleFile(t, tree, "usr/lib/extension-release.d/extension-release."+IndexExtensionName, "ID=katlos\n")
 	image := squashImage(t, tree)
 	image.Name = "example.raw"
 
@@ -47,8 +48,8 @@ func TestImageMounterSharedByBothPaths(t *testing.T) {
 			name: "inventory",
 			open: func(t *testing.T, image Image, scratch string) (bool, error) {
 				t.Setenv("TMPDIR", scratch)
-				inventory, err := IndexInventory(context.Background(), image.Path, image.SHA256)
-				return inventory != nil, err
+				facts, err := ReadIndexFacts(context.Background(), image.Path, image.SHA256, IndexExtensionName+".raw")
+				return facts.Paths != nil, err
 			},
 		},
 	}

@@ -430,15 +430,15 @@ func TestInspectRecord(t *testing.T) {
 	if record.ArtifactKind != ABIArtifactKind {
 		t.Errorf("artifact kind = %q, want %q", record.ArtifactKind, ABIArtifactKind)
 	}
-	if got := record.ReleaseRecords.Sysext["ARCHITECTURE"]; got != "x86-64" {
-		t.Errorf("sysext release record ARCHITECTURE = %q", got)
-	}
-	if got := record.ReleaseRecords.Confext["CONFEXT_LEVEL"]; got != "1" {
-		t.Errorf("confext release record CONFEXT_LEVEL = %q", got)
-	}
 	images := make(map[string]extensionfacts.Image)
 	for _, image := range record.Images {
 		images[image.FileName] = image
+	}
+	if got := images["demo.raw"].ReleaseRecord["ARCHITECTURE"]; got != "x86-64" {
+		t.Errorf("sysext release record ARCHITECTURE = %q", got)
+	}
+	if got := images["demo-conf.raw"].ReleaseRecord["CONFEXT_LEVEL"]; got != "1" {
+		t.Errorf("confext release record CONFEXT_LEVEL = %q", got)
 	}
 	if len(images) != 2 || images["demo.raw"].Class != "sysext" || images["demo-conf.raw"].Class != "confext" {
 		t.Fatalf("images = %+v, want demo.raw as sysext and demo-conf.raw as confext", record.Images)

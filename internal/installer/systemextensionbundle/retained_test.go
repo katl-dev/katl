@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/kernelmodule"
@@ -150,12 +151,19 @@ func TestRetainedRecordRequiresFullBinding(t *testing.T) {
 func TestRetainedRecordCompletesSelectionWithoutRecord(t *testing.T) {
 	selection := retainedSelection()
 	selection.Payloads = append(selection.Payloads, manifest.SystemExtensionPayloadRef{Name: "demo.confext.raw", Role: "systemd-confext", Digest: "sha256:" + strings.Repeat("4", 64)})
+	selection.Payloads = append(selection.Payloads, manifest.SystemExtensionPayloadRef{Name: "demo-alt.raw", Role: "systemd-sysext", Digest: "sha256:" + strings.Repeat("5", 64)})
 	payloads := map[string][]byte{
 		"demo.raw": legacyImage(t, []tarEntry{
 			{name: "/usr/bin/demo", content: "demo\n"},
 			{name: "/usr/lib/extension-release.d/extension-release.demo", content: "ID=katlos\n"},
 		}),
-		"demo.confext.raw": legacyImage(t, []tarEntry{{name: "/etc/demo.conf", content: "demo=1\n"}}),
+		"demo.confext.raw": legacyImage(t, []tarEntry{
+			{name: "/etc/demo.conf", content: "demo=1\n"},
+			{name: "/etc/extension-release.d/extension-release.demo.confext", content: "ID=katlos\nCONFEXT_LEVEL=1\n"},
+		}),
+		"demo-alt.raw": legacyImage(t, []tarEntry{
+			{name: "/usr/lib/extension-release.d/extension-release.demo-alt", content: "ID=katlos\nSYSEXT_ID=demo-alt\n"},
+		}),
 	}
 	for _, tc := range []struct {
 		name   string
@@ -183,13 +191,22 @@ func TestRetainedRecordCompletesSelectionWithoutRecord(t *testing.T) {
 				Payloads: []generation.ExtensionPayload{
 					{FileName: "demo.raw", Role: "systemd-sysext", SHA256: strings.Repeat("3", 64)},
 					{FileName: "demo.confext.raw", Role: "systemd-confext", SHA256: strings.Repeat("4", 64)},
+					{FileName: "demo-alt.raw", Role: "systemd-sysext", SHA256: strings.Repeat("5", 64)},
 				},
 				Record: extensionfacts.Record{ArtifactKind: tc.kind, Images: []extensionfacts.Image{
-					{FileName: "demo.confext.raw", Class: "confext", Paths: pathinventory.Inventory{
-						"etc":           {Type: "directory"},
-						"etc/demo.conf": {Type: "file"},
+					{FileName: "demo-alt.raw", Class: "sysext", ReleaseRecord: extensionrecord.Record{"ID": "katlos", "SYSEXT_ID": "demo-alt"}, Paths: pathinventory.Inventory{
+						"usr":                         {Type: "directory"},
+						"usr/lib":                     {Type: "directory"},
+						"usr/lib/extension-release.d": {Type: "directory"},
+						"usr/lib/extension-release.d/extension-release.demo-alt": {Type: "file"},
 					}},
-					{FileName: "demo.raw", Class: "sysext", Paths: pathinventory.Inventory{
+					{FileName: "demo.confext.raw", Class: "confext", ReleaseRecord: extensionrecord.Record{"ID": "katlos", "CONFEXT_LEVEL": "1"}, Paths: pathinventory.Inventory{
+						"etc":                     {Type: "directory"},
+						"etc/demo.conf":           {Type: "file"},
+						"etc/extension-release.d": {Type: "directory"},
+						"etc/extension-release.d/extension-release.demo.confext": {Type: "file"},
+					}},
+					{FileName: "demo.raw", Class: "sysext", ReleaseRecord: extensionrecord.Record{"ID": "katlos"}, Paths: pathinventory.Inventory{
 						"usr":                         {Type: "directory"},
 						"usr/bin":                     {Type: "directory"},
 						"usr/bin/demo":                {Type: "file"},

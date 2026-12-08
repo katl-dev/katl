@@ -173,9 +173,8 @@ func DefaultLimits() Limits {
 
 // legacyLimits returns the limits for the file system of a legacy image: the
 // default limits except in size, so that bundle acquisition admits no layer
-// too large to inspect. An inventory reads no regular file contents, so the
-// inode, path, xattr and depth limits alone bound its work. Only
-// LegacyInventory applies these limits.
+// too large to inspect. Regular file contents are read only for the one
+// release record, subject to the same metadata bound as newer images.
 func legacyLimits() Limits {
 	limits := DefaultLimits()
 	limits.MaxImageBytes = payloadbundle.MaxBundleBytes

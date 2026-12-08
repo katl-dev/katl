@@ -27,28 +27,20 @@ type Claim struct {
 
 // Record is everything inspection establishes about one bundle.
 type Record struct {
-	ArtifactKind   string         `json:"artifactKind"`
-	Requires       []Requirement  `json:"requires,omitempty"`
-	Claims         []Claim        `json:"claims,omitempty"`
-	ReleaseRecords ReleaseRecords `json:"releaseRecords"`
-	Images         []Image        `json:"images,omitempty"`
-	ELFObjects     []ELFObject    `json:"elfObjects,omitempty"`
-	HookedFiles    []HookedFile   `json:"hookedFiles,omitempty"`
+	ArtifactKind string        `json:"artifactKind"`
+	Requires     []Requirement `json:"requires,omitempty"`
+	Claims       []Claim       `json:"claims,omitempty"`
+	Images       []Image       `json:"images,omitempty"`
+	ELFObjects   []ELFObject   `json:"elfObjects,omitempty"`
+	HookedFiles  []HookedFile  `json:"hookedFiles,omitempty"`
 }
 
-// ReleaseRecords holds the extension release record of each image class. A
-// class the bundle has no image for is nil.
-type ReleaseRecords struct {
-	Sysext  extensionrecord.Record `json:"sysext,omitempty"`
-	Confext extensionrecord.Record `json:"confext,omitempty"`
-}
-
-// Image is the typed path inventory of one image. FileName is the payload's
-// activation file name.
+// Image records the contents of one image under its activation file name.
 type Image struct {
-	FileName string                  `json:"fileName"`
-	Class    extensionrecord.Class   `json:"class"`
-	Paths    pathinventory.Inventory `json:"paths"`
+	FileName      string                  `json:"fileName"`
+	Class         extensionrecord.Class   `json:"class"`
+	ReleaseRecord extensionrecord.Record  `json:"releaseRecord"`
+	Paths         pathinventory.Inventory `json:"paths"`
 }
 
 // ELFObject summarizes one ELF file of an image. Path is slash-separated and

@@ -3,8 +3,11 @@ package extensionimage
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
@@ -16,6 +19,10 @@ func (img *Image) Inventory() (pathinventory.Inventory, error) {
 	if err != nil {
 		return nil, err
 	}
+	return inventoryOf(entries)
+}
+
+func inventoryOf(entries []Entry) (pathinventory.Inventory, error) {
 	inventory := make(pathinventory.Inventory, len(entries))
 	for _, entry := range entries {
 		if entry.Path == "/" {
@@ -56,4 +63,61 @@ func LegacyInventory(r io.ReaderAt, size int64) (pathinventory.Inventory, error)
 		return nil, err
 	}
 	return image.Inventory()
+}
+
+// MaxMetadataBytes bounds the contents read from one extension metadata file.
+const MaxMetadataBytes = 1 << 20
+
+// LegacyFacts reads the inventory and the one record named for the image's
+// activation filename. All other file contents are left unread.
+func LegacyFacts(r io.ReaderAt, size int64, fileName string, class extensionrecord.Class) (extensionfacts.Image, error) {
+	name, err := extensionrecord.ImageName(fileName)
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	recordPath, err := extensionrecord.Path(class, name)
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	image, err := OpenLegacy(r, size, legacyLimits())
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	entries, err := image.Entries()
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	index := slices.IndexFunc(entries, func(entry Entry) bool { return entry.Path == "/"+recordPath })
+	if index < 0 {
+		return extensionfacts.Image{}, fmt.Errorf("missing release record %q", recordPath)
+	}
+	entry := entries[index]
+	data, err := image.ReadMetadata(entry)
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	record, err := extensionrecord.ParseAll(data)
+	if err != nil {
+		return extensionfacts.Image{}, fmt.Errorf("release record %q: %w", recordPath, err)
+	}
+	if len(record) == 0 {
+		return extensionfacts.Image{}, fmt.Errorf("release record %q has no recognized fields", recordPath)
+	}
+	paths, err := inventoryOf(entries)
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	return extensionfacts.Image{FileName: fileName, Class: class, Paths: paths, ReleaseRecord: record}, nil
+}
+
+// ReadMetadata reads a single regular file under the metadata size limit.
+func (img *Image) ReadMetadata(entry Entry) ([]byte, error) {
+	if entry.Size > MaxMetadataBytes {
+		return nil, &LimitError{Limit: "metadata size", Value: entry.Size, Max: MaxMetadataBytes}
+	}
+	reader, err := img.Open(entry)
+	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(reader)
 }

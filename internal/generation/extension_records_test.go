@@ -40,6 +40,7 @@ func testExtensionEntry(repository, oci, bundle, requiredClass string) Extension
 		Record: extensionfacts.Record{
 			ArtifactKind: "katl.system-extension.v3",
 			Requires:     []extensionfacts.Requirement{{Kind: "path-class", Comparison: "provided", Operand: json.RawMessage(`"` + requiredClass + `"`)}},
+			Images:       []extensionfacts.Image{testLayer(testSharedPayloadSHA, "demo.raw", kubeletPaths()).Image},
 		},
 	}
 }
@@ -210,6 +211,13 @@ func TestReadExtensionRecordsClassifiesAttachment(t *testing.T) {
 		{name: "invalid entry", damage: func(t *testing.T, _, dir string) {
 			rewriteAttachment(t, dir, func(attachment map[string]any) {
 				attachment["extensions"].([]any)[0].(map[string]any)["ociManifestDigest"] = "sha256:short"
+			})
+		}},
+		{name: "wrong image class for the payload role", damage: func(t *testing.T, _, dir string) {
+			rewriteAttachment(t, dir, func(attachment map[string]any) {
+				entry := attachment["extensions"].([]any)[0].(map[string]any)
+				record := entry["record"].(map[string]any)
+				record["images"].([]any)[0].(map[string]any)["class"] = "confext"
 			})
 		}},
 		{name: "not an envelope", damage: func(t *testing.T, _, dir string) {

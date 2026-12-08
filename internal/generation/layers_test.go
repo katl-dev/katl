@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/pathinventory"
@@ -33,6 +34,7 @@ func testLayer(sha, fileName string, paths pathinventory.Inventory) LayerEntry {
 	entry.Image.FileName = fileName
 	entry.Image.Class = extensionrecord.Sysext
 	entry.Image.Paths = paths
+	entry.Image.ReleaseRecord = extensionrecord.Record{extensionrecord.ID: "katlos", "SYSEXT_ID": "katl-kubernetes"}
 	return entry
 }
 
@@ -58,14 +60,19 @@ func kubeletImage(t *testing.T) []byte {
 	t.Helper()
 	var entries bytes.Buffer
 	writer := tar.NewWriter(&entries)
+	release := "ID=katlos\nSYSEXT_ID=katl-kubernetes\n"
 	for _, header := range []*tar.Header{
 		{Name: "usr", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "usr/bin", Typeflag: tar.TypeDir, Mode: 0o755},
 		{Name: "usr/bin/kubelet", Typeflag: tar.TypeReg, Mode: 0o755},
+		{Name: "usr/lib/extension-release.d/extension-release.katl-kubernetes", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(release))},
 	} {
 		if err := writer.WriteHeader(header); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err := writer.Write([]byte(release)); err != nil {
+		t.Fatal(err)
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
@@ -90,16 +97,19 @@ func kubeletImage(t *testing.T) []byte {
 
 func kubeletPaths() pathinventory.Inventory {
 	return pathinventory.Inventory{
-		"usr":             {Type: "directory"},
-		"usr/bin":         {Type: "directory"},
-		"usr/bin/kubelet": {Type: "file"},
+		"usr":                         {Type: "directory"},
+		"usr/bin":                     {Type: "directory"},
+		"usr/bin/kubelet":             {Type: "file"},
+		"usr/lib":                     {Type: "directory"},
+		"usr/lib/extension-release.d": {Type: "directory"},
+		"usr/lib/extension-release.d/extension-release.katl-kubernetes": {Type: "file"},
 	}
 }
 
-func refuseGeneratedMeasure(t *testing.T) func(string, string) (pathinventory.Inventory, error) {
-	return func(path, _ string) (pathinventory.Inventory, error) {
+func refuseGeneratedMeasure(t *testing.T) func(string, string, string) (extensionfacts.Image, error) {
+	return func(path, _, _ string) (extensionfacts.Image, error) {
 		t.Errorf("measured %s as a generated layer", path)
-		return nil, errors.New("unexpected measurement")
+		return extensionfacts.Image{}, errors.New("unexpected measurement")
 	}
 }
 
@@ -193,14 +203,14 @@ func TestRecordLayersMeasuresChangedImage(t *testing.T) {
 	}
 }
 
-func TestRecordLayersReusesOnlyPaths(t *testing.T) {
-	ref := layerRef("kubernetes", "katl-kubernetes.raw", strings.Repeat("a", 64))
+func TestRecordLayersMeasuresRenamedImage(t *testing.T) {
+	root := t.TempDir()
+	ref := writeLayerFile(t, root, layerRef("kubernetes", "katl-kubernetes.raw", ""), kubeletImage(t))
 	recorded := testLayer(ref.SHA256, "katl-kubernetes-v1.36.1.raw", kubeletPaths())
-	recorded.Image.Class = extensionrecord.Confext
+	recorded.Image.ReleaseRecord["SYSEXT_ID"] = "other"
 	previous := &ExtensionRecords{Layers: []LayerEntry{recorded}}
 
-	// The image is absent, so only the previous entry can supply its paths.
-	got, err := RecordLayers(t.TempDir(), []ExtensionRef{ref}, previous, nil, refuseGeneratedMeasure(t))
+	got, err := RecordLayers(root, []ExtensionRef{ref}, previous, nil, refuseGeneratedMeasure(t))
 	if err != nil {
 		t.Fatalf("RecordLayers() error = %v", err)
 	}
@@ -239,7 +249,8 @@ func TestRecordLayersPrefersGenerated(t *testing.T) {
 	ref := layerRef("zzzz-katl-module-indexes", "zzzz-katl-module-indexes.raw", strings.Repeat("a", 64))
 	paths := pathinventory.Inventory{"usr/lib/modules/6.12.0/modules.dep": {Type: "file"}}
 
-	got, err := RecordLayers(t.TempDir(), []ExtensionRef{ref}, nil, map[string]pathinventory.Inventory{ref.SHA256: paths}, refuseGeneratedMeasure(t))
+	prepared := testLayer(ref.SHA256, "zzzz-katl-module-indexes.raw", paths)
+	got, err := RecordLayers(t.TempDir(), []ExtensionRef{ref}, nil, map[string]extensionfacts.Image{ref.SHA256: prepared.Image}, refuseGeneratedMeasure(t))
 	if err != nil {
 		t.Fatalf("RecordLayers() error = %v", err)
 	}
@@ -253,11 +264,11 @@ func TestRecordLayersMeasuresInheritedIndex(t *testing.T) {
 	root := t.TempDir()
 	ref := layerRef("zzzz-katl-module-indexes", "zzzz-katl-module-indexes.raw", strings.Repeat("a", 64))
 	paths := pathinventory.Inventory{"usr/lib/modules/6.12.0/modules.dep": {Type: "file"}}
-	measure := func(path, sha string) (pathinventory.Inventory, error) {
-		if path != filepath.Join(root, ref.Path) || sha != ref.SHA256 {
-			return nil, errors.New("measured " + path + " with digest " + sha)
+	measure := func(path, sha, fileName string) (extensionfacts.Image, error) {
+		if path != filepath.Join(root, ref.Path) || sha != ref.SHA256 || fileName != "zzzz-katl-module-indexes.raw" {
+			return extensionfacts.Image{}, errors.New("measured " + path + " with digest " + sha)
 		}
-		return paths, nil
+		return testLayer(sha, fileName, paths).Image, nil
 	}
 
 	got, err := RecordLayers(root, []ExtensionRef{ref}, nil, nil, measure)

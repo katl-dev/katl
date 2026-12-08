@@ -9,7 +9,6 @@ import (
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/kernelmodule"
-	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
 // Names of the sysexts that Katl ships as images.
@@ -49,23 +48,23 @@ func KatlLayer(ref ExtensionRef) (LayerSource, bool) {
 	return 0, false
 }
 
-// RecordLayers returns the inventory of every Katl layer that refs selects.
-// Each comes from generated, keyed by image digest, then from the entry of
-// previous for the same digest, then from measuring the image at the ref's path
-// under root. measureGenerated measures a LayerGenerated image and must verify
-// it against sha256. previous is nil when no records can be reused.
-func RecordLayers(root string, refs []ExtensionRef, previous *ExtensionRecords, generated map[string]pathinventory.Inventory, measureGenerated func(path, sha256 string) (pathinventory.Inventory, error)) ([]LayerEntry, error) {
+// RecordLayers returns the facts of every selected Katl layer. The release
+// record is specific to the activation name, so reuse requires a matching name
+// as well as the image digest. A retained generated layer is measured from its
+// image, like a prebuilt layer.
+func RecordLayers(root string, refs []ExtensionRef, previous *ExtensionRecords, generated map[string]extensionfacts.Image, measureGenerated func(path, sha256, fileName string) (extensionfacts.Image, error)) ([]LayerEntry, error) {
 	var layers []LayerEntry
 	for _, ref := range refs {
 		source, ok := KatlLayer(ref)
 		if !ok {
 			continue
 		}
-		paths, known := generated[ref.SHA256]
-		if !known {
-			paths, known = previous.layerPaths(ref.SHA256)
+		fileName := filepath.Base(ref.ActivationPath)
+		facts := generated[ref.SHA256]
+		if facts.FileName != fileName || facts.Class != extensionrecord.Sysext {
+			facts = previous.layerFacts(ref.SHA256, fileName)
 		}
-		if !known {
+		if facts.FileName == "" {
 			path, err := rootedPath(root, ref.Path)
 			if err != nil {
 				return nil, fmt.Errorf("inventory %s: %w", ref.Name, err)
@@ -74,53 +73,52 @@ func RecordLayers(root string, refs []ExtensionRef, previous *ExtensionRecords, 
 			if source == LayerGenerated {
 				measure = measureGenerated
 			}
-			if paths, err = measure(path, ref.SHA256); err != nil {
+			if facts, err = measure(path, ref.SHA256, fileName); err != nil {
 				return nil, fmt.Errorf("inventory %s: %w", ref.Name, err)
 			}
 		}
-		layers = append(layers, LayerEntry{
-			SHA256: ref.SHA256,
-			Image:  extensionfacts.Image{FileName: filepath.Base(ref.ActivationPath), Class: extensionrecord.Sysext, Paths: paths},
-		})
+		if err := validateImageFacts(facts); err != nil {
+			return nil, fmt.Errorf("inventory %s: %w", ref.Name, err)
+		}
+		layers = append(layers, LayerEntry{SHA256: ref.SHA256, Image: facts})
 	}
 	return layers, nil
 }
 
-// layerPaths returns the recorded inventory of the layer image with digest.
-func (r *ExtensionRecords) layerPaths(digest string) (pathinventory.Inventory, bool) {
+func (r *ExtensionRecords) layerFacts(digest, fileName string) extensionfacts.Image {
 	if r == nil {
-		return nil, false
+		return extensionfacts.Image{}
 	}
 	for _, layer := range r.Layers {
-		if layer.SHA256 == digest {
-			return layer.Image.Paths, true
+		if layer.SHA256 == digest && layer.Image.FileName == fileName && layer.Image.Class == extensionrecord.Sysext {
+			return layer.Image
 		}
 	}
-	return nil, false
+	return extensionfacts.Image{}
 }
 
 // measureLayerImage inventories the image at path after verifying that it has
 // the recorded digest.
-func measureLayerImage(path, digest string) (pathinventory.Inventory, error) {
+func measureLayerImage(path, digest, fileName string) (extensionfacts.Image, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return extensionfacts.Image{}, err
 	}
 	defer file.Close()
 	got, err := readerSHA256(file)
 	if err != nil {
-		return nil, err
+		return extensionfacts.Image{}, err
 	}
 	if got != digest {
-		return nil, fmt.Errorf("digest %s does not match the recorded %s", got, digest)
+		return extensionfacts.Image{}, fmt.Errorf("digest %s does not match the recorded %s", got, digest)
 	}
 	info, err := file.Stat()
 	if err != nil {
-		return nil, err
+		return extensionfacts.Image{}, err
 	}
-	paths, err := extensionimage.LegacyInventory(file, info.Size())
+	facts, err := extensionimage.LegacyFacts(file, info.Size(), fileName, extensionrecord.Sysext)
 	if err != nil {
-		return nil, fmt.Errorf("%w. Rebuild the image", err)
+		return extensionfacts.Image{}, fmt.Errorf("%w. Rebuild the image", err)
 	}
-	return paths, nil
+	return facts, nil
 }

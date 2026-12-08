@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 )
@@ -186,8 +187,11 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 		if layers[name] {
 			return fmt.Errorf("duplicate layer %q", name)
 		}
-		if layer.Image.Paths == nil {
-			return fmt.Errorf("layer %q has no path inventory", name)
+		if layer.Image.Class != extensionrecord.Sysext {
+			return fmt.Errorf("layer %q must be a sysext", name)
+		}
+		if err := validateImageFacts(layer.Image); err != nil {
+			return fmt.Errorf("layer: %w", err)
 		}
 		layers[name] = true
 		if err := validateSHA256("layer "+name, layer.SHA256); err != nil {
@@ -208,15 +212,19 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 		if len(entry.Payloads) == 0 {
 			return fmt.Errorf("extension %s: payloads are required", entry.Repository)
 		}
-		names := make(map[string]bool, len(entry.Payloads))
+		names := make(map[string]extensionrecord.Class, len(entry.Payloads))
 		for _, payload := range entry.Payloads {
 			if strings.TrimSpace(payload.FileName) == "" || strings.TrimSpace(payload.Role) == "" {
 				return fmt.Errorf("extension %s: payload file name and role are required", entry.Repository)
 			}
-			if names[payload.FileName] {
+			if _, exists := names[payload.FileName]; exists {
 				return fmt.Errorf("extension %s: duplicate payload %q", entry.Repository, payload.FileName)
 			}
-			names[payload.FileName] = true
+			class, ok := extensionrecord.PayloadClass(payload.Role)
+			if !ok {
+				return fmt.Errorf("extension %s: payload %q has unknown role %q", entry.Repository, payload.FileName, payload.Role)
+			}
+			names[payload.FileName] = class
 			if err := validateSHA256("payload "+payload.FileName, payload.SHA256); err != nil {
 				return fmt.Errorf("extension %s: %w", entry.Repository, err)
 			}
@@ -224,11 +232,37 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 		if strings.TrimSpace(entry.Record.ArtifactKind) == "" {
 			return fmt.Errorf("extension %s: record artifact kind is required", entry.Repository)
 		}
+		for _, image := range entry.Record.Images {
+			class, exists := names[image.FileName]
+			if !exists {
+				return fmt.Errorf("extension %s: image %q has no matching payload", entry.Repository, image.FileName)
+			}
+			if image.Class != class {
+				return fmt.Errorf("extension %s: image %q has class %q, expected %q", entry.Repository, image.FileName, image.Class, class)
+			}
+			delete(names, image.FileName)
+			if err := validateImageFacts(image); err != nil {
+				return fmt.Errorf("extension %s: %w", entry.Repository, err)
+			}
+		}
+		if len(names) != 0 {
+			return fmt.Errorf("extension %s: a payload has no image record", entry.Repository)
+		}
 		key := entry.OCIManifestDigest + " " + entry.BundleManifestDigest
 		if seen[key] {
 			return fmt.Errorf("extension %s: duplicate binding %s", entry.Repository, key)
 		}
 		seen[key] = true
+	}
+	return nil
+}
+
+func validateImageFacts(image extensionfacts.Image) error {
+	if image.Paths == nil {
+		return fmt.Errorf("image %q has no path inventory", image.FileName)
+	}
+	if len(image.ReleaseRecord) == 0 {
+		return fmt.Errorf("image %q has no release record", image.FileName)
 	}
 	return nil
 }
