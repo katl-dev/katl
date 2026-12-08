@@ -277,7 +277,10 @@ func TestRecordLayersDamagedPreviousMeasures(t *testing.T) {
 	_, dir := writeTestGeneration(t, root, "previous", &ExtensionRecords{Layers: []LayerEntry{
 		testLayer(ref.SHA256, "katl-kubernetes.raw", pathinventory.Inventory{"usr/bin/recorded": {Type: "file"}}),
 	}})
-	rewriteAttachment(t, dir, func(attachment map[string]any) { attachment["generationID"] = "another" })
+	rewriteAttachment(t, dir, func(attachment map[string]any) {
+		layer := attachment["layers"].([]any)[0].(map[string]any)
+		delete(layer["image"].(map[string]any), "paths")
+	})
 	previous, err := ReadExtensionRecords(root, "previous")
 	if !errors.Is(err, ErrExtensionRecordsDamaged) {
 		t.Fatalf("ReadExtensionRecords() error = %v, want damaged", err)

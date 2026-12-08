@@ -186,6 +186,9 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 		if layers[name] {
 			return fmt.Errorf("duplicate layer %q", name)
 		}
+		if layer.Image.Paths == nil {
+			return fmt.Errorf("layer %q has no path inventory", name)
+		}
 		layers[name] = true
 		if err := validateSHA256("layer "+name, layer.SHA256); err != nil {
 			return err
