@@ -883,26 +883,21 @@ func viewerMarkers(comments []reviewrecord.Comment, viewer string) []queuemarker
 	return markers
 }
 
-// changedPaths lists the files a pull request changes. GitHub lists at most
-// 3000, so a list that long may be incomplete.
-func (g *gh) changedPaths(ctx context.Context, number int) (queueadmission.ChangedPaths, error) {
-	raw, err := g.read(ctx, "--paginate", "--slurp", fmt.Sprintf("%s/pulls/%d/files?per_page=100", g.repoPath(), number))
+// changedPaths compares the selected head and base. A rename affects both
+// paths, so review policy must see the deletion as well as the addition.
+func (g *gh) changedPaths(ctx context.Context, objects *scratchObjects, base, head string) (queueadmission.ChangedPaths, error) {
+	if err := objects.ensure(ctx, g.remoteURL(), base, head); err != nil {
+		return queueadmission.ChangedPaths{}, err
+	}
+	diff, err := objects.git(ctx, "diff", "--merge-base", "--name-only", "-z", "--no-renames", base, head, "--")
 	if err != nil {
 		return queueadmission.ChangedPaths{}, err
 	}
-	var pages [][]struct {
-		Filename string `json:"filename"`
+	paths := queueadmission.ChangedPaths{Complete: true}
+	if diff != "" {
+		paths.Files = strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00")
 	}
-	if err := decodeJSON(raw, &pages); err != nil {
-		return queueadmission.ChangedPaths{}, err
-	}
-	var files []string
-	for _, page := range pages {
-		for _, f := range page {
-			files = append(files, f.Filename)
-		}
-	}
-	return queueadmission.ChangedPaths{Files: files, Complete: len(files) < 3000}, nil
+	return paths, nil
 }
 
 // checkFailures names the checks failing on a pull request's latest commit.

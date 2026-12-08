@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"slices"
-	"strings"
 
 	"github.com/katl-dev/katl/internal/queueadmission"
 	"github.com/katl-dev/katl/internal/reviewrecord"
@@ -43,16 +42,22 @@ func (snap queueSnapshot) openHeads() []string {
 	return heads
 }
 
-// baseTip is the tip of the open pull request's own base branch. Without one
-// it is the queue's base, against which an approval of a stacked change does
-// not carry over.
+// baseTip is the tip of the open pull request's own base branch. If GitHub
+// omits that ref, the queue tip can only stand in for the default branch.
 func (snap queueSnapshot) baseTip(number int) string {
 	for _, pr := range snap.PRs {
-		if pr.Number == number && pr.BaseRef != nil {
+		if pr.Number != number {
+			continue
+		}
+		if pr.BaseRef != nil && pr.BaseRef.Target.Oid != "" {
 			return pr.BaseRef.Target.Oid
 		}
+		if pr.BaseRefName == snap.Branch {
+			return snap.BaseOid
+		}
+		break
 	}
-	return snap.BaseOid
+	return ""
 }
 
 // stackWait checks actual queue order. A parent that is not yet queued can
@@ -93,8 +98,8 @@ func (g *gh) patchIdentity(ctx context.Context, objects *scratchObjects) reviewr
 	}
 }
 
-// stackApprovals applies the existing path policy and recorded-review reader
-// to the parents in queue that could otherwise admit one of these children.
+// stackApprovals reads the review of each parent in queue that could otherwise
+// admit one of these children.
 func (g *gh) stackApprovals(ctx context.Context, objects *scratchObjects, snap queueSnapshot, queue []queuedPR, graph stacks, children []int) (map[int]bool, error) {
 	approved := map[int]bool{}
 	for _, child := range children {
@@ -105,35 +110,56 @@ func (g *gh) stackApprovals(ctx context.Context, objects *scratchObjects, snap q
 			if _, checked := approved[p.number]; checked {
 				continue
 			}
-			// A parent's own change is what its head adds to its own base.
-			base := snap.baseTip(p.number)
-			if err := objects.ensure(ctx, g.remoteURL(), base, p.head); err != nil {
-				return nil, err
-			}
-			diff, err := objects.git(ctx, "diff", "--merge-base", "--name-only", "-z", "--no-renames", base, p.head, "--")
+			owed, err := g.reviewOwed(ctx, objects, snap, p.number, p.head)
 			if err != nil {
 				return nil, err
 			}
-			paths := queueadmission.ChangedPaths{Complete: true}
-			if diff != "" {
-				paths.Files = strings.Split(strings.TrimSuffix(diff, "\x00"), "\x00")
-			}
-			approved[p.number] = true
-			if !paths.ReviewRequired() {
-				continue
-			}
-			comments, err := g.comments(ctx, p.number)
-			if err != nil {
-				return nil, err
-			}
-			record, match, err := reviewrecord.Select(comments, p.head, base, g.patchIdentity(ctx, objects))
-			if err != nil {
-				return nil, fmt.Errorf("read approval for parent #%d: %w", p.number, err)
-			}
-			approved[p.number] = queueadmission.Review{Match: match, Verdict: record.Verdict}.Approves()
+			approved[p.number] = owed == ""
 		}
 	}
 	return approved, nil
+}
+
+// reviewOwed says why the pull request may not be admitted at head for want of
+// a review approval, or nothing if it may: it needs none, or a recorded one
+// applies to what head adds to the pull request's own base branch.
+func (g *gh) reviewOwed(ctx context.Context, objects *scratchObjects, snap queueSnapshot, number int, head string) (string, error) {
+	base := snap.baseTip(number)
+	if base == "" || head == "" {
+		return "", fmt.Errorf("cannot assess review of #%d without its base and head commits", number)
+	}
+	paths, err := g.changedPaths(ctx, objects, base, head)
+	if err != nil {
+		return "", err
+	}
+	// A pull request the snapshot lacks has no author to exempt it.
+	var pr prResponse
+	if i := slices.IndexFunc(snap.PRs, func(p prResponse) bool { return p.Number == number }); i >= 0 {
+		pr = snap.PRs[i]
+	}
+	if !queueadmission.ReviewRequired(pr.author(), pr.HeadRefName, paths) {
+		return "", nil
+	}
+
+	comments, err := g.comments(ctx, number)
+	if err != nil {
+		return "", err
+	}
+	record, match, err := reviewrecord.Select(comments, head, base, g.patchIdentity(ctx, objects))
+	if err != nil {
+		return "", fmt.Errorf("read approval of #%d: %w", number, err)
+	}
+	if (queueadmission.Review{Match: match, Verdict: record.Verdict}).Approves() {
+		return "", nil
+	}
+	found := "the review that applies requests changes"
+	switch match {
+	case reviewrecord.Missing:
+		found = "none is recorded"
+	case reviewrecord.Stale:
+		found = "the newest record, of " + short(record.Head) + ", does not cover its current change"
+	}
+	return fmt.Sprintf("needs a recorded review approval of its head %s because its paths require review, and %s; post one with katl-queue review post %d verdict.json", short(head), found, number), nil
 }
 
 func stackQueue(queue []queuedPR, graph stacks) []queuedPR {
@@ -221,9 +247,24 @@ func (g *gh) stackWorld(ctx context.Context, w *world) (*scratchObjects, error) 
 		return nil, err
 	}
 	var children []int
+	w.Unreviewed = map[int]string{}
 	for _, pr := range w.PRs {
-		if w.eligible(pr) && !pr.InQueue {
-			children = append(children, pr.Number)
+		if !w.eligible(pr) || pr.InQueue {
+			continue
+		}
+		children = append(children, pr.Number)
+		// GitHub queues a pull request on auto-merge without katl-queue
+		// admitting it.
+		if pr.AutoMerge {
+			continue
+		}
+		owed, err := g.reviewOwed(ctx, objects, snap, pr.Number, pr.Head)
+		if err != nil {
+			objects.Close()
+			return nil, err
+		}
+		if owed != "" {
+			w.Unreviewed[pr.Number] = owed
 		}
 	}
 	w.StackApprovals, err = g.stackApprovals(ctx, objects, snap, queueOf(snap), w.Stacks, children)

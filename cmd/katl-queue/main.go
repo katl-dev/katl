@@ -473,6 +473,18 @@ func (g *gh) readQueue(ctx context.Context, snap queueSnapshot, known ...nativeS
 // non-empty refusal says why it cannot. Otherwise, if comparePending, admit
 // also reports the conflicts with pull requests waiting to join.
 func (r queueRead) admit(ctx context.Context, g *gh, pr prResponse, ahead []queuedPR, comparePending bool, out io.Writer) (refusal string, pending []pendingConflict, err error) {
+	// A pull request already in the queue is not being admitted.
+	if pr.MergeQueueEntry == nil {
+		owed, err := g.reviewOwed(ctx, r.objects, r.snap, pr.Number, pr.HeadRefOid)
+		if err != nil {
+			return "", nil, err
+		}
+		if owed != "" {
+			fmt.Fprintf(out, "#%d %s\n", pr.Number, owed)
+			return owed, nil, nil
+		}
+	}
+
 	queue := stackQueue(append(queueOf(r.snap), ahead...), r.graph)
 	approved, err := g.stackApprovals(ctx, r.objects, r.snap, queue, r.graph, []int{pr.Number})
 	if err != nil {
