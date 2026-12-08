@@ -3,6 +3,7 @@ package operatorconsole
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -18,6 +19,7 @@ import (
 	"github.com/katl-dev/katl/internal/efiboot"
 	"github.com/katl-dev/katl/internal/generation"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
+	"github.com/katl-dev/katl/internal/linkrecovery"
 )
 
 type testAddr string
@@ -1032,6 +1034,110 @@ func TestRenderBudgetsEachActiveAlert(t *testing.T) {
 		if !containsIgnoringLayout(got, label) {
 			t.Fatalf("budgeted alerts missing %q:\n%s", label, got)
 		}
+	}
+}
+
+func TestFailedActivationDashboard(t *testing.T) {
+	for _, tc := range []struct {
+		name, record, address string
+	}{
+		{name: "activation only", address: "192.0.2.10"},
+		{name: "activation with IPv6 endpoint", address: "2001:db8:1234:5678:1234:5678:1234:5678"},
+		{name: "failed link", record: "failed", address: "192.0.2.10"},
+		{name: "failed link without default route", record: "failed"},
+		{name: "unrecorded link", record: "attempted", address: "192.0.2.10"},
+		{name: "unrecorded link without default route", record: "attempted"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			now := time.Now()
+			testConsoleGeneration(t, root, "0", "2026.11.0", "", now)
+			if err := generation.WriteBootSelection(root, generation.BootSelectionRecord{
+				APIVersion: generation.APIVersion, Kind: generation.BootSelectionKind,
+				DefaultGenerationID: "0", BootedGenerationID: "0", UpdatedAt: now,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cmdline := filepath.Join(root, "proc", "cmdline")
+			if err := os.MkdirAll(filepath.Dir(cmdline), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(cmdline, []byte("katl.generation=0\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.record != "" {
+				dir := filepath.Join(root, linkrecovery.Dir)
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				record := linkrecovery.Record{Outcome: linkrecovery.Outcome(tc.record)}
+				if record.Outcome == linkrecovery.Failed {
+					record.Error = "networkctl reconfigure: exit status 1: Failed to reconfigure network interface enp1s0: Connection timed out"
+				}
+				data, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "enp1s0"), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reader := boothealth.Reader{
+				Root: root,
+				RunCommand: func(context.Context, []string) ([]byte, error) {
+					return []byte("Id=katl-boot-health-settled.target\nLoadState=loaded\nActiveState=active\n\n" +
+						"Id=katl-boot-health.service\nLoadState=loaded\nActiveState=inactive\n\n" +
+						"Id=katl-generation-activate.service\nLoadState=loaded\nActiveState=failed\n"), nil
+				},
+			}
+			const activationLogs = "katlctl node logs <node> --unit katl-generation-activate"
+			snapshot := Snapshot{
+				Mode:                 ModeRuntime,
+				State:                installstatus.StateRuntimeFailedNeedsRepair,
+				Hostname:             "cp-1",
+				ManagementAddress:    tc.address,
+				BootHealth:           reader.Read(t.Context()),
+				DisplayInterfaces:    []NetworkInterface{{Name: "enp1s0", Addresses: []string{"192.0.2.10/24"}}},
+				KubernetesConfigured: true,
+				ControlPlane:         true,
+				ControlPlanePods:     initialControlPlanePods(KubernetesPodUnknown),
+				KubernetesError:      "query control-plane containers: fork/exec /usr/bin/crictl: no such file or directory",
+			}
+			journal := testJournal{[]byte("journal-recent"), []byte("journal-newest")}
+			got := string(renderDashboard(&snapshot, journal, 80, 25, false))
+			want := []string{
+				"Node:cp-1", "State:Needs repair", "enp1s0:192.0.2.10/24",
+				"Kubelet:", "API server:", "Controller:", "Scheduler:", "etcd:",
+				"journal-recent", "journal-newest", snapshot.KubernetesError,
+				"Full text: katlctl node status <node>", "Generation activation failed",
+			}
+			if tc.record == "" {
+				want = append(want, activationLogs)
+			} else {
+				lead := "Required link enp1s0 could not be reconfigured"
+				if tc.record == "attempted" {
+					lead = "Required link enp1s0 reconfiguration result was not recorded"
+				}
+				want = append(want, "Boot health: "+lead,
+					"Inspect 'journalctl -b -u katl-link-recovery' on the node",
+					"If the link stays offline, run 'systemctl reboot' from a root shell on the node")
+			}
+			if tc.address != "" {
+				want = append(want, "If it cannot connect, add --endpoint "+tc.address)
+			} else if strings.Contains(got, "--endpoint") {
+				t.Errorf("console offers an endpoint without a default route:\n%s", got)
+			}
+			for _, text := range want {
+				if !containsIgnoringLayout(got, text) {
+					t.Errorf("80x25 console missing %q:\n%s", text, got)
+				}
+			}
+
+			wider := string(renderDashboard(&snapshot, journal, 100, 37, false))
+			if !containsIgnoringLayout(wider, activationLogs) {
+				t.Errorf("100x37 console missing activation log command:\n%s", wider)
+			}
+		})
 	}
 }
 

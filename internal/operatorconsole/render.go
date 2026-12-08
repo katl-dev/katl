@@ -257,15 +257,17 @@ func writeAlerts(viewport *Viewport, alerts []alertSpec) {
 		}
 		pointerRows := 0
 		if alert.fullText != "" && height < measure.rowsUsed() {
-			if rows := measureAlertRows(viewport.bounds.Width, []alertSpec{{value: alert.fullText}}); rows < height {
+			pointer := NewViewport(&frame, Rect{Width: viewport.bounds.Width, Height: maximumHeight})
+			rows := pointer.Write(alert.fullText, WrapOptions{WordWrap: true}).Rows
+			if rows < height {
 				pointerRows = rows
 			}
 		}
 		alertViewport := viewport.sub(Rect{Y: viewport.y, Width: viewport.bounds.Width, Height: height - pointerRows})
-		writeField(&alertViewport, alert.label, alert.value, alert.style)
+		writeFieldWrapped(&alertViewport, alert.label, alert.value, alert.style, pointerRows > 0)
 		viewport.advance(max(alertViewport.rowsUsed(), 1))
 		if pointerRows > 0 {
-			writeField(viewport, "", alert.fullText, alert.style)
+			viewport.Write(alert.fullText, WrapOptions{Style: alert.style, WordWrap: true})
 		}
 	}
 }
@@ -508,6 +510,10 @@ func writeRule(viewport *Viewport) {
 }
 
 func writeField(viewport *Viewport, label, value string, style Style) {
+	writeFieldWrapped(viewport, label, value, style, false)
+}
+
+func writeFieldWrapped(viewport *Viewport, label, value string, style Style, fullWidthContinuation bool) {
 	if viewport.rowsRemaining() == 0 {
 		viewport.markTruncated(style)
 		return
@@ -532,8 +538,12 @@ func writeField(viewport *Viewport, label, value string, style Style) {
 		labelView := viewport.sub(Rect{Y: viewport.y, Width: labelWidth, Height: 1})
 		labelView.Write(label+":", WrapOptions{})
 	}
-	valueView := viewport.sub(Rect{X: labelWidth, Y: viewport.y, Width: viewport.bounds.Width - labelWidth, Height: viewport.rowsRemaining()})
-	result := valueView.Write(value, WrapOptions{Style: style, WordWrap: true})
+	indent := labelWidth
+	if fullWidthContinuation {
+		indent = 0
+	}
+	valueView := viewport.sub(Rect{Y: viewport.y, Width: viewport.bounds.Width, Height: viewport.rowsRemaining()})
+	result := valueView.Write(value, WrapOptions{Style: style, WordWrap: true, FirstIndent: labelWidth, ContinuationIndent: indent})
 	viewport.advance(max(result.Rows, 1))
 }
 

@@ -46,20 +46,32 @@ const (
 	readError      = "Cannot read link recovery records: %w. " + inspectJournal
 )
 
-// nextStep follows an attempt whose success is not known. It matches the
-// next steps of other boot-health diagnostics.
-const nextStep = inspectJournal + ". If the link stays offline, reboot from the node's console with 'systemctl reboot'; 'katlctl node reboot <node>' works only while another management link reaches the node"
+const (
+	nextStep     = inspectJournal + ". If the link stays offline, run 'systemctl reboot' from a root shell on the node"
+	remoteReboot = "'katlctl node reboot <node>' works only while another management link reaches the node"
+)
 
-// String describes the record for an operator as a sentence, naming the link
-// once and ending with what to do next.
+// String describes the outcome and any action it needs.
 func (r Record) String() string {
+	lead, detail := r.Description()
+	if detail == "" {
+		return lead
+	}
+	return lead + ". " + detail
+}
+
+// Description gives the outcome and next step first. The detail can follow
+// other urgent diagnostics when the console can show only the beginning.
+func (r Record) Description() (lead, detail string) {
 	switch r.Outcome {
 	case Reconfigured:
-		return fmt.Sprintf("Required link %s was reconfigured once in this boot after %s. No action is needed while the node is healthy", r.Link, symptom)
+		return fmt.Sprintf("Required link %s was reconfigured once in this boot after %s. No action is needed while the node is healthy", r.Link, symptom), ""
 	case Failed:
-		return fmt.Sprintf("Required link %s could not be reconfigured after %s: %s. %s", r.Link, symptom, r.Error, nextStep)
+		return fmt.Sprintf("Required link %s could not be reconfigured. %s", r.Link, nextStep),
+			fmt.Sprintf("Link %s recovery was triggered after %s. Reconfiguration error: %s. %s", r.Link, symptom, r.Error, remoteReboot)
 	default:
-		return fmt.Sprintf("Required link %s reconfiguration was attempted once in this boot after %s; its result was not recorded. %s", r.Link, symptom, nextStep)
+		return fmt.Sprintf("Required link %s reconfiguration result was not recorded. %s", r.Link, nextStep),
+			fmt.Sprintf("Link %s recovery was attempted once in this boot after %s. %s", r.Link, symptom, remoteReboot)
 	}
 }
 
