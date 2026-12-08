@@ -74,6 +74,8 @@ type PathConflict struct {
 	// Winner names the owner whose entry takes effect. It is set only for a
 	// collision between two legacy bundled confexts, which never rejects.
 	Winner string
+	// OrderTied means multiple legacy confexts share the highest precedence.
+	OrderTied bool
 }
 
 func (c PathConflict) Error() string {
@@ -89,6 +91,8 @@ func (c PathConflict) Error() string {
 	outcome := "remove the selection or republish the bundle without the path"
 	if c.Winner != "" {
 		outcome = c.Winner + " takes effect"
+	} else if c.OrderTied {
+		outcome = "systemd's image order does not determine which entry takes effect"
 	}
 	return fmt.Sprintf("%s path %q conflicts with %s: %s; %s", c.Owner, "/"+c.Path, c.Other, reason, outcome)
 }
@@ -261,7 +265,7 @@ func mergedNames(base pathinventory.Inventory, owner PathOwner) map[string]strin
 		merged := mergedPath(base, owner.Paths, name)
 		// A copy of one of the base's directory links resolves as that link does.
 		if entry.Type == pathinventory.Symlink && base[merged] == entry &&
-			base[mergedPath(base, nil, merged+"/.")].Type == pathinventory.Directory {
+			mergedPath(base, nil, merged+"/.") != merged {
 			continue
 		}
 		if previous, ok := names[merged]; !ok || owner.Paths[previous].Type == pathinventory.Directory {
@@ -275,23 +279,37 @@ func mergedNames(base pathinventory.Inventory, owner PathOwner) map[string]strin
 // except where own, the inventory that provides name, replaces a link with
 // something else. Resolution stays within the root.
 func mergedPath(base, own pathinventory.Inventory, name string) string {
-	resolved := ""
-	for links := 0; ; {
+	links := 0
+	resolved, _ := resolveAncestors(base, own, "", name, &links, false)
+	return resolved
+}
+
+// A link target must be traversable, even if a later ".." would remove a
+// component that is missing or is not a directory.
+func resolveAncestors(base, own pathinventory.Inventory, resolved, name string, links *int, requiresDirectory bool) (string, bool) {
+	for {
 		part, rest, more := strings.Cut(name, "/")
 		next := path.Join("/", resolved, part)[1:]
 		if !more {
-			return next
+			return next, true
 		}
 		name = rest
-		if link, ok := base[next]; ok && link.Type == pathinventory.Symlink && links < maxPathLinks {
+		if link, ok := base[next]; ok && link.Type == pathinventory.Symlink && *links < maxPathLinks {
 			if entry, replaced := own[next]; !replaced || entry == link {
-				links++
+				(*links)++
+				parent := resolved
 				if path.IsAbs(link.Target) {
-					resolved = ""
+					parent = ""
 				}
-				name = strings.TrimPrefix(link.Target, "/") + "/" + rest
-				continue
+				target, traversable := resolveAncestors(base, own, parent, strings.TrimPrefix(link.Target, "/")+"/.", links, true)
+				if traversable {
+					resolved = target
+					continue
+				}
 			}
+		}
+		if requiresDirectory && part != "" && part != "." && part != ".." && base[next].Type != pathinventory.Directory {
+			return "", false
 		}
 		resolved = next
 	}
@@ -378,14 +396,14 @@ func (c *pathCheck) report(relation PathRelation, owner, other pathSide) {
 		}
 	}
 	// The operator's file is the higher side of a shared leaf.
-	if relation == PathShared && owner.layer.Kind == NodeConfigurationOwner {
+	if relation == PathShared && owner.layer.Kind == NodeConfigurationOwner && other.layer.Class == extensionrecord.Confext {
 		c.result.Replaced = append(c.result.Replaced, PathReplacement{Path: otherName, Owner: other.layer.Label, Image: other.layer.Image})
 		return
 	}
 
 	switch {
 	case owner.layer.legacyConfext() && other.layer.legacyConfext():
-		conflict.Winner = c.winner(owner, other)
+		conflict.Winner, conflict.OrderTied = c.winner(owner, other)
 		c.result.Warnings = append(c.result.Warnings, conflict)
 	case !c.legacyRefuses && (owner.layer.Kind == LegacyBundleOwner || other.layer.Kind == LegacyBundleOwner):
 		c.result.Warnings = append(c.result.Warnings, conflict)
@@ -397,7 +415,7 @@ func (c *pathCheck) report(relation PathRelation, owner, other pathSide) {
 // winner names the owner that takes effect where two legacy confexts collide:
 // the last in systemd's order of every legacy confext at the path, or the
 // operator's file above them all.
-func (c *pathCheck) winner(owner, other pathSide) string {
+func (c *pathCheck) winner(owner, other pathSide) (string, bool) {
 	top := owner.layer
 	candidates := []*pathLayer{other.layer}
 	if owner.merged == other.merged {
@@ -408,16 +426,23 @@ func (c *pathCheck) winner(owner, other pathSide) string {
 			}
 		}
 	}
+	tied := false
 	for _, layer := range candidates {
-		if cmp.Or(
+		order := cmp.Or(
 			cmp.Compare(layer.rank(), top.rank()),
 			systemdunit.CompareVersions(layer.order, top.order),
-			strings.Compare(layer.order, top.order),
-		) > 0 {
+		)
+		if order > 0 {
 			top = layer
+			tied = false
+		} else if order == 0 && layer != top && layer.order != top.order {
+			tied = true
 		}
 	}
-	return top.Label
+	if tied {
+		return "", true
+	}
+	return top.Label, false
 }
 
 func comparePathConflicts(a, b PathConflict) int {

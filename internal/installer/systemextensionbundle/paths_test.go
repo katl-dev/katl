@@ -202,6 +202,30 @@ func TestCheckPaths(t *testing.T) {
 			rejected: []error{below("a", "usr/l/z", baseLabel, "usr/l")},
 		},
 		{
+			name: "a dangling base link remains an ancestor",
+			base: measured("etc/tool->missing/../present", "etc/present/"),
+			owners: []PathOwner{
+				operator(bare("etc/tool/config")),
+				confextOwner(BundleOwner, "bundle", measured("etc/tool")),
+			},
+			rejected: []error{
+				shared("bundle", baseLabel, "etc/tool"),
+				below("operator", "etc/tool/config", "bundle", "etc/tool"),
+			},
+		},
+		{
+			name: "operator file conflicts with a sysext through a base directory link",
+			base: measured("etc/tool->/usr/lib/tool", "usr/lib/tool/"),
+			owners: []PathOwner{
+				operator(bare("etc/tool/settings")),
+				sysext(BundleOwner, "bundle", measured("usr/lib/tool/settings")),
+			},
+			rejected: []error{PathConflict{
+				Relation: PathShared, Owner: "operator", Path: "etc/tool/settings",
+				Other: "bundle", OtherPath: "usr/lib/tool/settings",
+			}},
+		},
+		{
 			name: "Katl layers are owners without layout rules",
 			base: base,
 			owners: []PathOwner{
@@ -311,6 +335,19 @@ func TestCheckPaths(t *testing.T) {
 				wins("c", shared("b", "a", "etc/x")),
 				wins("c", shared("b", "c", "etc/x")),
 			}},
+		},
+		{
+			name: "legacy confexts with equal version order have no known winner",
+			base: base,
+			owners: []PathOwner{
+				confextOwner(LegacyBundleOwner, "tool-1", measured("etc/tool.conf")),
+				confextOwner(LegacyBundleOwner, "tool-01", measured("etc/tool.conf")),
+			},
+			legacyRefuses: true,
+			want: PathResult{Warnings: []PathConflict{{
+				Relation: PathShared, Owner: "tool-01", Path: "etc/tool.conf",
+				Other: "tool-1", OtherPath: "etc/tool.conf", OrderTied: true,
+			}}},
 		},
 		{
 			name: "operator file tops colliding legacy confexts",
