@@ -202,7 +202,19 @@ generate_release_notes() {
     release_notes="$(release_guidance_file "$version")"
     if [[ -n "$release_notes" ]]; then
         printf '\n'
-        cat "$release_notes"
+        if [[ "$version" == *-alpha.* || "$version" == *-beta.* || "$version" == *-rc.* ]]; then
+            # The final tag does not exist yet when its guidance appears in a candidate.
+            local final_docs="]($repository_url/blob/v${version%%-*}/docs/"
+            local candidate_docs="]($repository_url/blob/$current_tag/docs/"
+            local line
+            local -a guidance
+            mapfile guidance < "$release_notes"
+            for line in "${guidance[@]}"; do
+                printf '%s' "${line//"$final_docs"/"$candidate_docs"}"
+            done
+        else
+            cat "$release_notes"
+        fi
     fi
 
     printf '\n## Verify\n\n'

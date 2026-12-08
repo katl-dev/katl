@@ -334,6 +334,13 @@ func TestKatlReleaseArtifactNotesIncludeVersionedUpgradeGuide(t *testing.T) {
 
 func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 	repo := repoRoot(t)
+	const otherLinks = "[Earlier release](https://github.com/katl-dev/katl/blob/v2026.11.9/docs/operations/upgrade-host.md)\n" +
+		"[External](https://example.com/?next=https://github.com/katl-dev/katl/blob/v2026.12.0/docs/operations/upgrade-host.md)\n" +
+		"[Source](https://github.com/katl-dev/katl/blob/v2026.12.0/scripts/katl-release-artifacts)\n" +
+		"`https://github.com/katl-dev/katl/blob/v2026.12.0/docs/operations/upgrade-host.md`\n"
+	const pinnedGuidance = "## Final guidance\n\n" +
+		"[Upgrade](https://github.com/katl-dev/katl/blob/v2026.12.0/docs/operations/upgrade-host.md#upgrade)\n" +
+		otherLinks
 
 	tests := []struct {
 		name    string
@@ -359,9 +366,9 @@ func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 			version: "2026.12.0",
 			files: map[string]string{
 				"next.md":      "## Pending guidance\n",
-				"2026.12.0.md": "## Published guidance\n",
+				"2026.12.0.md": pinnedGuidance,
 			},
-			want:   "## Published guidance",
+			want:   pinnedGuidance,
 			absent: []string{"## Pending guidance"},
 		},
 		{
@@ -380,9 +387,11 @@ func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 			version: "2026.12.0-rc.2",
 			files: map[string]string{
 				"next.md":      "## Pending guidance\n",
-				"2026.12.0.md": "## Final guidance\n",
+				"2026.12.0.md": pinnedGuidance,
 			},
-			want:   "## Final guidance",
+			want: "## Final guidance\n\n" +
+				"[Upgrade](https://github.com/katl-dev/katl/blob/v2026.12.0-rc.2/docs/operations/upgrade-host.md#upgrade)\n" +
+				otherLinks,
 			absent: []string{"## Pending guidance"},
 		},
 		{
@@ -390,6 +399,12 @@ func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 			version: "2026.12.0-rc.1",
 			files:   map[string]string{},
 			want:    "## Changes",
+		},
+		{
+			name:    "development version keeps pinned links",
+			version: "2026.12.0-dev.4",
+			files:   map[string]string{"2026.12.0.md": pinnedGuidance},
+			want:    pinnedGuidance,
 		},
 	}
 	for _, test := range tests {
