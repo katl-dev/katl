@@ -375,8 +375,10 @@ func scanPECOFFSectionsForExternalConfig(path string, values []string) error {
 			continue
 		}
 		out := filepath.Join(tmp, strings.TrimPrefix(section, "."))
-		if err := exec.Command("objcopy", "--dump-section", section+"="+out, path).Run(); err != nil {
-			return fmt.Errorf("dump generic installer artifact %s section %s: %w", path, section, err)
+		// Without an output file, objcopy rewrites the read-only input.
+		scratch := filepath.Join(tmp, "copy.efi")
+		if output, err := exec.Command("objcopy", "--only-section="+section, "--dump-section", section+"="+out, path, scratch).CombinedOutput(); err != nil {
+			return fmt.Errorf("dump generic installer artifact %s section %s: %w: %s", path, section, err, output)
 		}
 		if err := scanGenericInstallerArtifact(out, values); err != nil {
 			return fmt.Errorf("scan generic installer artifact %s section %s: %w", path, section, err)
