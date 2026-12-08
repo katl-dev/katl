@@ -199,8 +199,8 @@ func TestReadWaitQueuedWithoutRecord(t *testing.T) {
 	}
 }
 
-// The console may cut the end of a long diagnostic, so a reconfiguration not
-// recorded as successful leads it: its link may be why the node is unreachable.
+// One link's next step and the activation failure fit before the diagnostic
+// reaches the link's error, whose length is unbounded.
 func TestReadPlacesLinkRecovery(t *testing.T) {
 	const (
 		reconfigured = `{"outcome":"reconfigured"}`
@@ -215,15 +215,17 @@ func TestReadPlacesLinkRecovery(t *testing.T) {
 		follows []string
 	}{
 		{name: "failed", records: map[string]string{"enp1s0": failed},
-			leads: []string{"Required link enp1s0 could not be reconfigured"}},
+			leads:   []string{"Required link enp1s0 could not be reconfigured", "run 'systemctl reboot'"},
+			follows: []string{"access denied", "'katlctl node reboot <node>' works only while another management link reaches the node"}},
 		{name: "result not recorded", records: map[string]string{"enp1s0": ""},
-			leads: []string{"Required link enp1s0 reconfiguration was attempted"}},
+			leads:   []string{"Required link enp1s0 reconfiguration result was not recorded", "run 'systemctl reboot'"},
+			follows: []string{"Link enp1s0 recovery was attempted once in this boot"}},
 		{name: "reconfigured", records: map[string]string{"enp1s0": reconfigured},
 			follows: []string{"Required link enp1s0 was reconfigured"}},
 		// Records are read in link order, here the reverse of the order wanted.
 		{name: "mixed", records: map[string]string{"enp1s0": reconfigured, "enp2s0": failed, "enp3s0": ""},
-			leads:   []string{"Required link enp2s0 could not be reconfigured", "Required link enp3s0 reconfiguration was attempted"},
-			follows: []string{"Required link enp1s0 was reconfigured"}},
+			leads:   []string{"Required link enp2s0 could not be reconfigured"},
+			follows: []string{"access denied", "Required link enp3s0 reconfiguration result was not recorded", "Required link enp1s0 was reconfigured"}},
 		{name: "unreadable", records: map[string]string{"enp1s0": "{"},
 			follows: []string{"Cannot read link recovery records"}},
 	} {
