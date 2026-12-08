@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/imagemount"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/kernelmodule"
+	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
 type ModuleIndexRequest struct {
@@ -36,6 +37,15 @@ type PreparedModuleIndexes struct {
 
 func (p PreparedModuleIndexes) Close() error {
 	return p.image.Close()
+}
+
+// Generated returns the inventory of the prepared layer by its digest, for
+// generation.RecordLayers.
+func (p PreparedModuleIndexes) Generated() map[string]pathinventory.Inventory {
+	if p.image.Inventory == nil {
+		return nil
+	}
+	return map[string]pathinventory.Inventory{p.Ref.SHA256: p.image.Inventory}
 }
 
 func (p PreparedModuleIndexes) Materialize(root string) error {

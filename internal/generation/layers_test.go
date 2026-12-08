@@ -1,0 +1,297 @@
+package generation
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/katl/internal/extensionimage"
+	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/pathinventory"
+	"github.com/katl-dev/katl/internal/workstationtest"
+)
+
+func layerRef(name, fileName, sha string) ExtensionRef {
+	return ExtensionRef{
+		Name:           name,
+		Path:           "/var/lib/katl/generations/next/sysext/" + fileName,
+		ActivationPath: "/run/extensions/" + fileName,
+		SHA256:         sha,
+	}
+}
+
+func testLayer(sha, fileName string, paths pathinventory.Inventory) LayerEntry {
+	entry := LayerEntry{SHA256: sha}
+	entry.Image.FileName = fileName
+	entry.Image.Class = extensionrecord.Sysext
+	entry.Image.Paths = paths
+	return entry
+}
+
+// writeLayerFile stages data at the ref's path under root and returns the ref
+// bound to its digest.
+func writeLayerFile(t *testing.T, root string, ref ExtensionRef, data []byte) ExtensionRef {
+	t.Helper()
+	path := filepath.Join(root, ref.Path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	ref.SHA256 = hex.EncodeToString(sum[:])
+	return ref
+}
+
+// kubeletImage returns a Katl sysext image, a GPT disk whose root partition
+// holds an EROFS file system with usr/bin/kubelet.
+func kubeletImage(t *testing.T) []byte {
+	t.Helper()
+	var entries bytes.Buffer
+	writer := tar.NewWriter(&entries)
+	for _, header := range []*tar.Header{
+		{Name: "usr", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "usr/bin", Typeflag: tar.TypeDir, Mode: 0o755},
+		{Name: "usr/bin/kubelet", Typeflag: tar.TypeReg, Mode: 0o755},
+	} {
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "root.erofs")
+	if err := extensionimage.MakeImage(t.Context(), workstationtest.Tool(t, "mkfs.erofs"), path, &entries); err != nil {
+		t.Fatal(err)
+	}
+	filesystem, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sector, first = 4096, 16
+	last := first + int64(len(filesystem)+sector-1)/sector - 1
+	// The backup partition array and header follow the root partition.
+	disk := workstationtest.GPTImage(t, sector, last+6, []workstationtest.GPTPartition{
+		{Type: workstationtest.GPTRootX86_64, First: first, Last: uint64(last)},
+	}, nil)
+	copy(disk[first*sector:], filesystem)
+	return disk
+}
+
+func kubeletPaths() pathinventory.Inventory {
+	return pathinventory.Inventory{
+		"usr":             {Type: "directory"},
+		"usr/bin":         {Type: "directory"},
+		"usr/bin/kubelet": {Type: "file"},
+	}
+}
+
+func refuseGeneratedMeasure(t *testing.T) func(string, string) (pathinventory.Inventory, error) {
+	return func(path, _ string) (pathinventory.Inventory, error) {
+		t.Errorf("measured %s as a generated layer", path)
+		return nil, errors.New("unexpected measurement")
+	}
+}
+
+func TestExtensionRecordsLayersRoundTrip(t *testing.T) {
+	useWriterVersion(t, "2026.11.9")
+	root := t.TempDir()
+	kubernetes := testLayer(strings.Repeat("a", 64), "katl-kubernetes.raw", kubeletPaths())
+	advertiser := testLayer(strings.Repeat("b", 64), "katl-endpoint-advertiser.raw", pathinventory.Inventory{"usr/bin/advertise": {Type: "symlink", Target: "bird"}})
+
+	writeTestGeneration(t, root, "layers", &ExtensionRecords{Layers: []LayerEntry{kubernetes, advertiser}})
+	got, err := ReadExtensionRecords(root, "layers")
+	if err != nil {
+		t.Fatalf("ReadExtensionRecords() error = %v", err)
+	}
+
+	if want := []LayerEntry{advertiser, kubernetes}; !reflect.DeepEqual(got.Layers, want) {
+		t.Fatalf("Layers = %+v, want %+v sorted by file name", got.Layers, want)
+	}
+}
+
+func TestExtensionRecordsRefuseInvalidLayers(t *testing.T) {
+	useWriterVersion(t, "2026.11.9")
+	layer := testLayer(strings.Repeat("a", 64), "katl-kubernetes.raw", kubeletPaths())
+	for name, layers := range map[string][]LayerEntry{
+		"two layers with one file name": {layer, testLayer(strings.Repeat("b", 64), "katl-kubernetes.raw", kubeletPaths())},
+		"no file name":                  {testLayer(strings.Repeat("a", 64), "", kubeletPaths())},
+		"no digest":                     {testLayer("", "katl-kubernetes.raw", kubeletPaths())},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			spec := SpecFromRecord(abRecord(t, "refused", "root-a", "11111111-2222-3333-4444-555555555555", "0.1.0", "v1.36.1", time.Date(2026, 6, 10, 8, 0, 0, 0, time.UTC)))
+			status, err := NewGenerationStatus(spec, CommitStateCommitted, BootStateGood, HealthStateHealthy, time.Date(2026, 6, 10, 8, 5, 0, 0, time.UTC))
+			if err != nil {
+				t.Fatalf("NewGenerationStatus() error = %v", err)
+			}
+
+			if err := WriteGeneration(root, spec, status, &ExtensionRecords{Layers: layers}); err == nil {
+				t.Fatal("WriteGeneration() accepted the layers")
+			}
+		})
+	}
+}
+
+func TestKatlLayerClassifies(t *testing.T) {
+	for name, want := range map[string]LayerSource{
+		"kubernetes":               LayerImage,
+		"endpoint-advertiser":      LayerImage,
+		"zzzz-katl-module-indexes": LayerGenerated,
+	} {
+		if source, ok := KatlLayer(layerRef(name, name+".raw", "")); !ok || source != want {
+			t.Errorf("KatlLayer(%s) = %v, %v; want %v", name, source, ok, want)
+		}
+	}
+
+	// A bundle payload is named for its repository and file, whatever its
+	// bundle's form. RecordLayers must neither inventory one nor fail on an
+	// image that the reader refuses.
+	root := t.TempDir()
+	var bundles []ExtensionRef
+	for _, ref := range []ExtensionRef{
+		layerRef("ghcr.io/katl-dev/extensions/drbd#drbd.raw", "drbd.raw", ""),
+		layerRef("registry.example/ext/bird#bird.raw", "bird.raw", ""),
+		layerRef("registry.example/ext/v3#kubernetes.raw", "kubernetes.raw", ""),
+	} {
+		ref = writeLayerFile(t, root, ref, []byte("not an image: "+ref.Name))
+		if source, ok := KatlLayer(ref); ok {
+			t.Errorf("KatlLayer(%s) = %v, want no layer", ref.Name, source)
+		}
+		bundles = append(bundles, ref)
+	}
+	layers, err := RecordLayers(root, bundles, nil, nil, refuseGeneratedMeasure(t))
+	if err != nil || len(layers) != 0 {
+		t.Fatalf("RecordLayers(bundle payloads) = %+v, %v; want none", layers, err)
+	}
+}
+
+func TestRecordLayersMeasuresChangedImage(t *testing.T) {
+	root := t.TempDir()
+	ref := writeLayerFile(t, root, layerRef("kubernetes", "katl-kubernetes.raw", ""), kubeletImage(t))
+	previous := &ExtensionRecords{Layers: []LayerEntry{
+		testLayer(strings.Repeat("a", 64), "katl-kubernetes.raw", pathinventory.Inventory{"usr/bin/replaced": {Type: "file"}}),
+	}}
+
+	got, err := RecordLayers(root, []ExtensionRef{ref}, previous, nil, refuseGeneratedMeasure(t))
+	if err != nil {
+		t.Fatalf("RecordLayers() error = %v", err)
+	}
+
+	if want := []LayerEntry{testLayer(ref.SHA256, "katl-kubernetes.raw", kubeletPaths())}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecordLayers() = %+v, want %+v", got, want)
+	}
+}
+
+func TestRecordLayersReusesOnlyPaths(t *testing.T) {
+	ref := layerRef("kubernetes", "katl-kubernetes.raw", strings.Repeat("a", 64))
+	recorded := testLayer(ref.SHA256, "katl-kubernetes-v1.36.1.raw", kubeletPaths())
+	recorded.Image.Class = extensionrecord.Confext
+	previous := &ExtensionRecords{Layers: []LayerEntry{recorded}}
+
+	// The image is absent, so only the previous entry can supply its paths.
+	got, err := RecordLayers(t.TempDir(), []ExtensionRef{ref}, previous, nil, refuseGeneratedMeasure(t))
+	if err != nil {
+		t.Fatalf("RecordLayers() error = %v", err)
+	}
+
+	if want := []LayerEntry{testLayer(ref.SHA256, "katl-kubernetes.raw", kubeletPaths())}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecordLayers() = %+v, want %+v", got, want)
+	}
+}
+
+func TestRecordLayersRejectsDigestMismatch(t *testing.T) {
+	root := t.TempDir()
+	ref := writeLayerFile(t, root, layerRef("kubernetes", "katl-kubernetes.raw", ""), kubeletImage(t))
+	staged := ref.SHA256
+	ref.SHA256 = strings.Repeat("a", 64)
+
+	got, err := RecordLayers(root, []ExtensionRef{ref}, nil, nil, refuseGeneratedMeasure(t))
+
+	want := "inventory kubernetes: digest " + staged + " does not match the recorded " + ref.SHA256
+	if err == nil || err.Error() != want || got != nil {
+		t.Fatalf("RecordLayers() = %+v, %v; want error %q", got, err, want)
+	}
+}
+
+func TestRecordLayersRejectsUnreadableImage(t *testing.T) {
+	root := t.TempDir()
+	ref := writeLayerFile(t, root, layerRef("endpoint-advertiser", "katl-endpoint-advertiser.raw", ""), []byte("not an image"))
+
+	got, err := RecordLayers(root, []ExtensionRef{ref}, nil, nil, refuseGeneratedMeasure(t))
+
+	if err == nil || !strings.HasPrefix(err.Error(), "inventory endpoint-advertiser: ") || !strings.HasSuffix(err.Error(), ". Rebuild the image") || got != nil {
+		t.Fatalf("RecordLayers() = %+v, %v; want a refusal that says to rebuild the image", got, err)
+	}
+}
+
+func TestRecordLayersPrefersGenerated(t *testing.T) {
+	ref := layerRef("zzzz-katl-module-indexes", "zzzz-katl-module-indexes.raw", strings.Repeat("a", 64))
+	paths := pathinventory.Inventory{"usr/lib/modules/6.12.0/modules.dep": {Type: "file"}}
+
+	got, err := RecordLayers(t.TempDir(), []ExtensionRef{ref}, nil, map[string]pathinventory.Inventory{ref.SHA256: paths}, refuseGeneratedMeasure(t))
+	if err != nil {
+		t.Fatalf("RecordLayers() error = %v", err)
+	}
+
+	if want := []LayerEntry{testLayer(ref.SHA256, "zzzz-katl-module-indexes.raw", paths)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecordLayers() = %+v, want %+v", got, want)
+	}
+}
+
+func TestRecordLayersMeasuresInheritedIndex(t *testing.T) {
+	root := t.TempDir()
+	ref := layerRef("zzzz-katl-module-indexes", "zzzz-katl-module-indexes.raw", strings.Repeat("a", 64))
+	paths := pathinventory.Inventory{"usr/lib/modules/6.12.0/modules.dep": {Type: "file"}}
+	measure := func(path, sha string) (pathinventory.Inventory, error) {
+		if path != filepath.Join(root, ref.Path) || sha != ref.SHA256 {
+			return nil, errors.New("measured " + path + " with digest " + sha)
+		}
+		return paths, nil
+	}
+
+	got, err := RecordLayers(root, []ExtensionRef{ref}, nil, nil, measure)
+	if err != nil {
+		t.Fatalf("RecordLayers() error = %v", err)
+	}
+
+	if want := []LayerEntry{testLayer(ref.SHA256, "zzzz-katl-module-indexes.raw", paths)}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecordLayers() = %+v, want %+v", got, want)
+	}
+}
+
+func TestRecordLayersDamagedPreviousMeasures(t *testing.T) {
+	useWriterVersion(t, "2026.11.9")
+	root := t.TempDir()
+	ref := writeLayerFile(t, root, layerRef("kubernetes", "katl-kubernetes.raw", ""), kubeletImage(t))
+	_, dir := writeTestGeneration(t, root, "previous", &ExtensionRecords{Layers: []LayerEntry{
+		testLayer(ref.SHA256, "katl-kubernetes.raw", pathinventory.Inventory{"usr/bin/recorded": {Type: "file"}}),
+	}})
+	rewriteAttachment(t, dir, func(attachment map[string]any) {
+		layer := attachment["layers"].([]any)[0].(map[string]any)
+		delete(layer["image"].(map[string]any), "paths")
+	})
+	previous, err := ReadExtensionRecords(root, "previous")
+	if !errors.Is(err, ErrExtensionRecordsDamaged) {
+		t.Fatalf("ReadExtensionRecords() error = %v, want damaged", err)
+	}
+
+	got, err := RecordLayers(root, []ExtensionRef{ref}, previous, nil, refuseGeneratedMeasure(t))
+	if err != nil {
+		t.Fatalf("RecordLayers() error = %v", err)
+	}
+
+	if want := []LayerEntry{testLayer(ref.SHA256, "katl-kubernetes.raw", kubeletPaths())}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("RecordLayers() = %+v, want the measured %+v", got, want)
+	}
+}
