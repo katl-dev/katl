@@ -261,7 +261,7 @@ func (r Reader) Read(ctx context.Context) Status {
 		}
 	}
 	health = withRecoveryNetwork(health, r.Root)
-	health.Diagnostic = withLinkRecovery(health.Diagnostic, r.Root)
+	health.Diagnostic = withLinkRecovery(health.Diagnostic, r.Root, activationFailed)
 	return health
 }
 
@@ -332,7 +332,7 @@ func AppendSentence(diagnostic, sentence string) string {
 // outcome, so node status reports them even once the link is online. One not
 // recorded as successful goes first: its link may be why the node cannot be
 // reached, and the console may cut the end of a long diagnostic.
-func withLinkRecovery(diagnostic, root string) string {
+func withLinkRecovery(diagnostic, root string, activationFailed bool) string {
 	records, err := linkrecovery.Read(filepath.Join(root, linkrecovery.Dir))
 	if err != nil {
 		return AppendSentence(diagnostic, err.Error())
@@ -345,6 +345,15 @@ func withLinkRecovery(diagnostic, root string) string {
 			unconfirmed = append(unconfirmed, record)
 		}
 	}
-	diagnostic = AppendSentence(linkrecovery.Summary(unconfirmed), diagnostic)
+	if activationFailed && len(unconfirmed) > 0 {
+		// The first link's next step and the activation failure need to be
+		// visible before details such as the unbounded reconfigure error.
+		lead, detail := unconfirmed[0].Description()
+		diagnostic = AppendSentence(lead, diagnostic)
+		diagnostic = AppendSentence(diagnostic, detail)
+		diagnostic = AppendSentence(diagnostic, linkrecovery.Summary(unconfirmed[1:]))
+	} else {
+		diagnostic = AppendSentence(linkrecovery.Summary(unconfirmed), diagnostic)
+	}
 	return AppendSentence(diagnostic, linkrecovery.Summary(reconfigured))
 }
