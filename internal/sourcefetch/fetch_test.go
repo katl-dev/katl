@@ -158,3 +158,56 @@ func TestDigestHashesWithinLimitAndRetries(t *testing.T) {
 		t.Fatalf("oversized Digest error = %v, want the size limit", err)
 	}
 }
+
+func TestFetchUnpinnedReplacesDestinationOnlyWithAWholeBody(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		body         string
+		status       int
+		length       string
+		limit        int64
+		want         string
+		wantError    string
+		wantRequests int32
+	}{
+		{name: "new bytes", body: "abc", status: http.StatusOK, limit: 3, want: "abc", wantRequests: 1},
+		{name: "oversized body", body: "abc", status: http.StatusOK, limit: 2, want: "old", wantError: "exceeds 2 bytes", wantRequests: 1},
+		{name: "not found", status: http.StatusNotFound, limit: 3, want: "old", wantError: "404", wantRequests: 1},
+		{name: "truncated body", body: "ab", status: http.StatusOK, length: "3", limit: 3, want: "old", wantError: "unexpected EOF", wantRequests: 3},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				if test.length != "" {
+					w.Header().Set("Content-Length", test.length)
+				}
+				w.WriteHeader(test.status)
+				fmt.Fprint(w, test.body)
+			}))
+			defer server.Close()
+
+			dir := t.TempDir()
+			destination := filepath.Join(dir, "source")
+			if err := os.WriteFile(destination, []byte("old"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			err := sourcefetch.FetchUnpinned(t.Context(), server.Client(), server.URL, destination, test.limit)
+			if (err == nil) != (test.wantError == "") || err != nil && !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("fetch = %v, want %q", err, test.wantError)
+			}
+			if got := requests.Load(); got != test.wantRequests {
+				t.Fatalf("made %d requests, want %d", got, test.wantRequests)
+			}
+			data, err := os.ReadFile(destination)
+			if err != nil || string(data) != test.want {
+				t.Fatalf("source = %q, %v; want %s", data, err, test.want)
+			}
+			files, err := os.ReadDir(dir)
+			if err != nil || len(files) != 1 {
+				t.Fatalf("directory = %v, %v; want only the source", files, err)
+			}
+		})
+	}
+}

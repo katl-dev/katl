@@ -33,7 +33,7 @@ jobs:
   capture:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 26
+    timeout-minutes: 36
     outputs:
       fedora-release: ${{ steps.capture.outputs.fedora-release }}
       matches-base: ${{ steps.capture.outputs.matches-base }}
@@ -54,7 +54,7 @@ jobs:
       - uses: ./.github/actions/mkosi-builder
         timeout-minutes: 6
       - name: Capture signed kernel RPMs once
-        timeout-minutes: 2
+        timeout-minutes: 12
         id: capture
         run: |
           base_release="$(scripts/fedora-release)"

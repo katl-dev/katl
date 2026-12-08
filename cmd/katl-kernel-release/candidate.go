@@ -16,7 +16,14 @@ import (
 
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/kernelrelease"
+	"github.com/katl-dev/katl/internal/retry"
+	"github.com/katl-dev/katl/internal/sourcefetch"
 )
+
+// captureTimeout bounds the repository queries and downloads of one capture.
+// It stays below the capture step's budget in kernel-update.yml, so that a
+// slow capture fails with its own error.
+const captureTimeout = 10 * time.Minute
 
 func candidate(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("katl-kernel-release candidate", flag.ContinueOnError)
@@ -51,6 +58,8 @@ func candidate(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if *architecture != "x86_64" {
 		return fmt.Errorf("kernel inputs support x86_64")
 	}
+	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
+	defer cancel()
 	// Candidate resolution is the only place that queries moving repositories.
 	// Every subsequent build consumes the resulting retained byte identity.
 	query := []string{"--quiet", "--releasever=" + *fedora, "--forcearch=" + *architecture}
@@ -169,11 +178,18 @@ func candidate(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	return json.NewEncoder(stdout).Encode(lock)
 }
 
+// queryRPMs runs one repository query. dnf5 reports only an exit status, so
+// any failure is retried while ctx lasts.
 func queryRPMs(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "dnf5", args...)
-	cmd.Stderr = stderr
-	data, err := cmd.Output()
-	if err != nil {
+	var data []byte
+	backoff := retry.NewBackoff(time.Second, 5*time.Second)
+	if err := backoff.DoAttempts(ctx, 3, func(ctx context.Context) error {
+		cmd := exec.CommandContext(ctx, "dnf5", args...)
+		cmd.Stderr = stderr
+		var err error
+		data, err = cmd.Output()
+		return err
+	}, func(error) bool { return true }); err != nil {
 		return nil, fmt.Errorf("query kernel RPMs: %w", err)
 	}
 	rows := strings.TrimSpace(string(data))
@@ -192,35 +208,13 @@ func command(ctx context.Context, stderr io.Writer, name string, args ...string)
 	return nil
 }
 
+// download fetches an input that the caller authenticates by RPM signature or
+// takes as the signing key from its HTTPS origin.
 func download(ctx context.Context, url, destination string, limit int64) error {
 	if !strings.HasPrefix(url, "https://") {
 		return fmt.Errorf("kernel capture requires HTTPS origins")
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return err
-	}
-	response, err := (&http.Client{Timeout: 10 * time.Minute}).Do(request)
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		return fmt.Errorf("download %s: %s", url, response.Status)
-	}
-	file, err := os.OpenFile(destination, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	n, copyErr := io.Copy(file, io.LimitReader(response.Body, limit+1))
-	closeErr := file.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	if n > limit {
-		return fmt.Errorf("kernel input exceeds download bound")
-	}
-	return closeErr
+	return sourcefetch.FetchUnpinned(ctx, http.DefaultClient, url, destination, limit)
 }
 
 func rejectKernelDowngrade(ctx context.Context, path, release string) error {
