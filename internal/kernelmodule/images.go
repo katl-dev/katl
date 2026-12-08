@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/imagemount"
 	"github.com/katl-dev/katl/internal/pathinventory"
@@ -45,10 +46,11 @@ type ImageRequest struct {
 // generation has copied and verified the image into its retained assets.
 // Inventory lists the paths the image contains.
 type PreparedIndexes struct {
-	Path      string
-	SHA256    string
-	Inventory pathinventory.Inventory
-	directory string
+	Path          string
+	SHA256        string
+	Inventory     pathinventory.Inventory
+	ReleaseRecord extensionrecord.Record
+	directory     string
 }
 
 func (p PreparedIndexes) Close() error {
@@ -135,9 +137,10 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 	if err != nil {
 		return PreparedIndexes{}, err
 	}
-	release, err := (extensionrecord.Record{
+	record := extensionrecord.Record{
 		extensionrecord.ID: extensionrecord.KatlOS, extensionrecord.SysextLevel: request.RuntimeInterface, extensionrecord.Arch: architecture,
-	}).Render()
+	}
+	release, err := record.Render()
 	if err != nil {
 		return PreparedIndexes{}, err
 	}
@@ -165,23 +168,23 @@ func PrepareImages(ctx context.Context, request ImageRequest) (prepared Prepared
 		return PreparedIndexes{}, err
 	}
 	return PreparedIndexes{
-		Path:      path,
-		SHA256:    digest,
-		Inventory: inventory,
-		directory: work,
+		Path:          path,
+		SHA256:        digest,
+		Inventory:     inventory,
+		ReleaseRecord: record,
+		directory:     work,
 	}, nil
 }
 
-// IndexInventory inventories a retained module index layer from the image
-// itself, after verifying that it still has digest.
-func IndexInventory(ctx context.Context, path, digest string) (inventory pathinventory.Inventory, resultErr error) {
+// ReadIndexFacts measures a retained module-index image after verifying its digest.
+func ReadIndexFacts(ctx context.Context, path, digest, fileName string) (facts extensionfacts.Image, resultErr error) {
 	work, err := os.MkdirTemp("", "kernel-index-")
 	if err != nil {
-		return nil, err
+		return extensionfacts.Image{}, err
 	}
 	mounter, err := newImageMounter(ctx, work)
 	if err != nil {
-		return nil, errors.Join(err, os.RemoveAll(work))
+		return extensionfacts.Image{}, errors.Join(err, os.RemoveAll(work))
 	}
 	defer func() {
 		err := mounter.Close()
@@ -189,14 +192,26 @@ func IndexInventory(ctx context.Context, path, digest string) (inventory pathinv
 			err = errors.Join(err, os.RemoveAll(work))
 		}
 		if resultErr = errors.Join(resultErr, err); resultErr != nil {
-			inventory = nil
+			facts = extensionfacts.Image{}
 		}
 	}()
 	root, err := mounter.open(Image{Path: path, SHA256: digest}, false)
 	if err != nil {
-		return nil, err
+		return extensionfacts.Image{}, err
 	}
-	return pathinventory.Measure(os.DirFS(root))
+	paths, err := pathinventory.Measure(os.DirFS(root))
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	data, err := readExtensionRelease(root, fileName)
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	record, err := extensionrecord.ParseAll(data)
+	if err != nil {
+		return extensionfacts.Image{}, err
+	}
+	return extensionfacts.Image{FileName: fileName, Class: extensionrecord.Sysext, Paths: paths, ReleaseRecord: record}, nil
 }
 
 type imageCommands struct{}

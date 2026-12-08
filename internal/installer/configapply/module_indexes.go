@@ -8,12 +8,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/imagemount"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/kernelmodule"
-	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
 type ModuleIndexRequest struct {
@@ -39,13 +40,16 @@ func (p PreparedModuleIndexes) Close() error {
 	return p.image.Close()
 }
 
-// Generated returns the inventory of the prepared layer by its digest, for
+// Generated returns the facts of the prepared layer by its digest, for
 // generation.RecordLayers.
-func (p PreparedModuleIndexes) Generated() map[string]pathinventory.Inventory {
+func (p PreparedModuleIndexes) Generated() map[string]extensionfacts.Image {
 	if p.image.Inventory == nil {
 		return nil
 	}
-	return map[string]pathinventory.Inventory{p.Ref.SHA256: p.image.Inventory}
+	return map[string]extensionfacts.Image{p.Ref.SHA256: {
+		FileName: filepath.Base(p.Ref.ActivationPath), Class: extensionrecord.Sysext,
+		Paths: p.image.Inventory, ReleaseRecord: p.image.ReleaseRecord,
+	}}
 }
 
 func (p PreparedModuleIndexes) Materialize(root string) error {

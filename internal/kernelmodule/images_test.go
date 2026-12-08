@@ -71,11 +71,11 @@ func TestPrepareImagesInventoriesPackedLayer(t *testing.T) {
 			t.Errorf("inventory lists %s", path)
 		}
 	}
-	packed, err := IndexInventory(context.Background(), prepared.Path, prepared.SHA256)
+	packed, err := ReadIndexFacts(context.Background(), prepared.Path, prepared.SHA256, IndexExtensionName+".raw")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !maps.Equal(packed, prepared.Inventory) {
+	if !maps.Equal(packed.Paths, prepared.Inventory) || !maps.Equal(packed.ReleaseRecord, prepared.ReleaseRecord) {
 		t.Fatalf("packed image inventory = %v, prepared %v", packed, prepared.Inventory)
 	}
 	if len(mounts.mounted) != 0 {
@@ -91,12 +91,12 @@ func TestIndexInventoryMatchesPrepared(t *testing.T) {
 	}
 	defer prepared.Close()
 
-	mounted, err := IndexInventory(context.Background(), prepared.Path, prepared.SHA256)
+	mounted, err := ReadIndexFacts(context.Background(), prepared.Path, prepared.SHA256, IndexExtensionName+".raw")
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !maps.Equal(mounted, prepared.Inventory) {
+	if !maps.Equal(mounted.Paths, prepared.Inventory) || !maps.Equal(mounted.ReleaseRecord, prepared.ReleaseRecord) {
 		t.Fatalf("mounted image inventory = %v, prepared %v", mounted, prepared.Inventory)
 	}
 }

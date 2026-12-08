@@ -92,7 +92,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 			check.reject("image name", descriptor.FileName, "%v. Rebuild with the required image name", err)
 			continue
 		}
-		class, known := imageClass(descriptor.Role)
+		class, known := extensionrecord.PayloadClass(descriptor.Role)
 		if !known {
 			continue
 		}
@@ -109,7 +109,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 	}
 	check.closure(plugins)
 	check.accounts()
-	record := extensionfacts.Record{ArtifactKind: bundle.ArtifactKind, ReleaseRecords: check.releaseRecords, Images: check.images}
+	record := extensionfacts.Record{ArtifactKind: bundle.ArtifactKind, Images: check.images}
 	check.requirements(bundle, &record)
 	check.elfSummary(&record)
 	sortImages(record.Images)
@@ -120,17 +120,6 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 		err = &TargetFactsError{Missing: check.missingFacts, err: err}
 	}
 	return record, &check, err
-}
-
-// imageClass returns the class of the image that a payload role carries.
-func imageClass(role string) (extensionrecord.Class, bool) {
-	switch role {
-	case SysextRole:
-		return extensionrecord.Sysext, true
-	case ConfextRole:
-		return extensionrecord.Confext, true
-	}
-	return "", false
 }
 
 // sortImages orders the images of a record.
@@ -155,7 +144,6 @@ type inspector struct {
 	sysext         map[string]extensionimage.Entry
 	elfBudget      int64
 	unitAccounts   map[string]*unitAccount
-	releaseRecords extensionfacts.ReleaseRecords
 	images         []extensionfacts.Image
 	hooked         []extensionfacts.HookedFile
 	// exportLookups counts the baseline export lookups that symbol binding makes.
@@ -224,7 +212,7 @@ func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.
 		i.reject("image inventory", name, "%v. Rebuild the image in the ADR-020 EROFS profile", err)
 		return
 	}
-	i.images = append(i.images, extensionfacts.Image{FileName: fileName, Class: class, Paths: inventory})
+	facts := extensionfacts.Image{FileName: fileName, Class: class, Paths: inventory}
 	records, err := extensionrecord.Path(class, name)
 	if err != nil {
 		i.reject("release record", name, "%v. Rebuild with the declared image name", err)
@@ -262,8 +250,9 @@ func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.
 			if data, ok := i.metadata(image, entry); ok {
 				if err := extensionrecord.CheckV3(data, expected); err != nil {
 					i.reject("release record", p, "%v. Render the record from the manifest", err)
+				} else {
+					facts.ReleaseRecord = expected
 				}
-				i.keepReleaseRecord(class, data)
 			}
 		case pathClass == "systemd.units":
 			if data, ok := i.metadata(image, entry); ok {
@@ -281,21 +270,18 @@ func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.
 			i.objects[p] = object
 		}
 	}
+	i.images = append(i.images, facts)
 }
 
 func (i *inspector) metadata(image *extensionimage.Image, entry extensionimage.Entry) ([]byte, bool) {
-	const maxMetadata = 1 << 20
-	if entry.Size > maxMetadata {
-		i.reject("metadata size", entry.Path, "file exceeds %d bytes. Reduce the metadata size", maxMetadata)
-		return nil, false
-	}
-	reader, err := image.Open(entry)
+	data, err := image.ReadMetadata(entry)
 	if err == nil {
-		var data []byte
-		data, err = io.ReadAll(reader)
-		if err == nil {
-			return data, true
-		}
+		return data, true
+	}
+	var limit *extensionimage.LimitError
+	if errors.As(err, &limit) && limit.Limit == "metadata size" {
+		i.reject("metadata size", entry.Path, "file exceeds %d bytes. Reduce the metadata size", extensionimage.MaxMetadataBytes)
+		return nil, false
 	}
 	i.reject("metadata read", entry.Path, "%v. Rebuild the image", err)
 	return nil, false
@@ -361,20 +347,6 @@ func (i *inspector) requirements(bundle Bundle, result *extensionfacts.Record) {
 		if _, exists := i.claims[claim]; !exists {
 			i.reject("unverified manifest claim", "manifest.claims", "%s/%s was not derived from the images. Remove the unsupported claim", claim.Kind, claim.Name)
 		}
-	}
-}
-
-// keepReleaseRecord records the parsed release record of an image class.
-func (i *inspector) keepReleaseRecord(class extensionrecord.Class, data []byte) {
-	record, err := extensionrecord.Parse(data)
-	if err != nil {
-		return
-	}
-	switch class {
-	case extensionrecord.Sysext:
-		i.releaseRecords.Sysext = record
-	case extensionrecord.Confext:
-		i.releaseRecords.Confext = record
 	}
 }
 

@@ -102,6 +102,12 @@ func TestRenderRejectsUnsafeValues(t *testing.T) {
 	}
 }
 
+func TestParseAllRefusesInvalidUTF8(t *testing.T) {
+	if _, err := ParseAll([]byte("ID=katlos\nSYSEXT_ID=\xff\n")); err == nil {
+		t.Fatal("invalid UTF-8 would change during attachment serialization")
+	}
+}
+
 func TestParse(t *testing.T) {
 	data := "ID=other\n  ID=katlos  \nUNKNOWN='malformed\nCONFEXT_LEVEL='1'\nCONFEXT_SCOPE=\"system\"\nKATL_EXTENSION_ABI='katl-extension-1'\nSYSEXT_LEVEL=\n"
 	record, err := Parse([]byte(data))

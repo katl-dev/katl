@@ -32,18 +32,16 @@
               "name": "demo"
             }
           ],
-          "releaseRecords": {
-            "sysext": {
-              "ARCHITECTURE": "x86-64",
-              "ID": "_any",
-              "KATL_EXTENSION_ABI": "katl-extension-1",
-              "SYSEXT_LEVEL": "1"
-            }
-          },
           "images": [
             {
               "fileName": "demo.raw",
               "class": "sysext",
+              "releaseRecord": {
+                "ARCHITECTURE": "x86-64",
+                "ID": "_any",
+                "KATL_EXTENSION_ABI": "katl-extension-1",
+                "SYSEXT_LEVEL": "1"
+              },
               "paths": {
                 "usr": {
                   "type": "directory"
