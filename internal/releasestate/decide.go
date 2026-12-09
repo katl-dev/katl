@@ -37,11 +37,12 @@ func Actions() []Action {
 
 // RecordSummary is a trusted record as status reports it.
 type RecordSummary struct {
-	Tag    string
-	Commit string
-	Phase  Phase
-	Digest string
-	URL    string
+	Attempt runstatus.Attempt
+	Tag     string
+	Commit  string
+	Phase   Phase
+	Digest  string
+	URL     string
 }
 
 // Decision is the state of a version and the one step it allows.
@@ -290,5 +291,8 @@ func summary(in Inputs, record *trusted) *RecordSummary {
 	if record == nil {
 		return nil
 	}
-	return &RecordSummary{Tag: record.Tag, Commit: record.Commit, Phase: record.Phase, Digest: record.Digest, URL: record.Attempt.URL(in.Server, in.Repository)}
+	return &RecordSummary{
+		Attempt: record.Attempt, Tag: record.Tag, Commit: record.Commit, Phase: record.Phase,
+		Digest: record.Digest, URL: record.Attempt.URL(in.Server, in.Repository),
+	}
 }

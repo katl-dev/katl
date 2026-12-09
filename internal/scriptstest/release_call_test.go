@@ -165,6 +165,48 @@ func TestReleaseTriggerJobs(t *testing.T) {
 	}
 }
 
+func TestCalledReleaseCommitGateScheduling(t *testing.T) {
+	release, _ := readReleaseWorkflow(t)
+	artifacts, _ := readWorkflow(t, "release-artifacts.yml")
+	caller := release.Jobs["build"]
+	vmtests := artifacts.Jobs["vmtests"]
+	axes := matrixAxes(t, vmtests)
+	for _, tc := range []struct {
+		name, skipUnit, flavours, wantVMs string
+	}{
+		{"candidate or uncovered final", "false", "", `["standard","lts"]`},
+		{"fully covered final", "true", "[]", ""},
+		{"final missing LTS", "true", `["lts"]`, `["lts"]`},
+		{"final missing unit", "false", "[]", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := maps.Clone(releaseTriggers["call"])
+			ctx["needs.decide.outputs.skip-unit"] = tc.skipUnit
+			ctx["needs.decide.outputs.vm-flavours"] = tc.flavours
+			ctx["inputs.skip-unit"] = expandExpressions(t, caller.With["skip-unit"], ctx)
+			ctx["type:inputs.skip-unit"] = "boolean"
+			ctx["inputs.vm-flavours"] = expandExpressions(t, caller.With["vm-flavours"], ctx)
+
+			jobs := jobsRun(t, artifacts, ctx)
+			if got, want := slices.Contains(jobs, "unit"), tc.skipUnit == "false"; got != want {
+				t.Errorf("unit scheduled = %t, want %t", got, want)
+			}
+			var matrix string
+			if slices.Contains(jobs, "vmtests") {
+				matrix = expandExpressions(t, axes["flavour"].Value, ctx)
+			}
+			if matrix != tc.wantVMs {
+				t.Errorf("scheduled regression flavours = %q, want %q", matrix, tc.wantVMs)
+			}
+			for _, required := range []string{"build-standard", "build-lts", "qualification-standard", "qualification-lts", "qualified-bytes", "release-validation"} {
+				if !slices.Contains(jobs, required) {
+					t.Errorf("required job %s was skipped", required)
+				}
+			}
+		})
+	}
+}
+
 // The caller reads the bundle name, its checksum digest and the validation
 // verdict from job outputs that a step of a job on the called path sets.
 func TestReleaseCallContract(t *testing.T) {

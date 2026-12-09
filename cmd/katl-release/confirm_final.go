@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/katl-dev/katl/internal/releasestate"
+	"github.com/katl-dev/katl/internal/runstatus"
 )
 
 func confirmFinal(ctx context.Context, args []string, r *reader) error {
@@ -21,7 +22,7 @@ func confirmFinal(ctx context.Context, args []string, r *reader) error {
 	if err != nil {
 		return err
 	}
-	d, err := decide(ctx, r, attempt.ref, attempt.commit, "")
+	d, in, err := readDecision(ctx, r, attempt.ref, attempt.commit, "")
 	if err != nil {
 		return err
 	}
@@ -35,5 +36,5 @@ func confirmFinal(ctx context.Context, args []string, r *reader) error {
 	if record == nil || record.Phase != releasestate.Qualified || record.Digest != digest || record.URL != target {
 		return fmt.Errorf("this attempt has no qualified record for %s with digest %s. Dispatch the release action again.", version, digest)
 	}
-	return nil
+	return requireFinalCommitGates(d, in, runstatus.Attempt{Run: attempt.run.ID, Number: attempt.run.Attempt})
 }

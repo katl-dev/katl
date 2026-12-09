@@ -49,6 +49,8 @@ jobs:
       digest: ${{ steps.decision.outputs.digest }}
       attempt: ${{ steps.decision.outputs.attempt }}
       extension-bundles: ${{ steps.decision.outputs.extension-bundles }}
+      skip-unit: ${{ steps.decision.outputs.skip-unit }}
+      vm-flavours: ${{ steps.decision.outputs.vm-flavours }}
     steps:
       - &checkout
         uses: actions/checkout@v7
@@ -81,10 +83,12 @@ jobs:
           if [[ -n "$reason" ]]; then
             printf 'Retry reason: %s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
           fi
+          jq -r '.commit_gates.summary // empty' <<< "$decision" >> "$GITHUB_STEP_SUMMARY"
           extensions="$(scripts/katl-release extension-bundles "$commit")"
           delimiter="$(cat /proc/sys/kernel/random/uuid)"
           {
             jq -r 'to_entries[] | select(.key | IN("action", "state", "version", "commit", "candidate", "build_run", "build_attempt", "digest")) | "\(.key | gsub("_"; "-"))=\(.value)"' <<< "$decision"
+            jq -r '"skip-unit=\(.commit_gates.skip_unit // false)", "vm-flavours=\(.commit_gates.vm_flavours | if . == null then "" else tojson end)"' <<< "$decision"
             printf 'extension-bundles=%s\n' "$extensions"
             printf 'attempt=%s\nreason<<%s\n%s\n%s\n' "$GITHUB_RUN_ATTEMPT" "$delimiter" "$reason" "$delimiter"
           } >> "$GITHUB_OUTPUT"
@@ -141,6 +145,8 @@ jobs:
     with:
       version: ${{ needs.decide.outputs.version }}
       commit: ${{ needs.decide.outputs.commit }}
+      skip-unit: ${{ needs.decide.outputs.skip-unit == 'true' }}
+      vm-flavours: ${{ needs.decide.outputs.vm-flavours }}
     permissions:
       actions: read
       attestations: write

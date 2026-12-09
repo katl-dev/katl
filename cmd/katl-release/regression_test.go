@@ -430,7 +430,7 @@ func TestRequireVMRegressionWithCallerPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var response struct{ Jobs []ciJob }
+	var response struct{ Jobs []restJob }
 	if err := json.Unmarshal(payload, &response); err != nil {
 		t.Fatal(err)
 	}

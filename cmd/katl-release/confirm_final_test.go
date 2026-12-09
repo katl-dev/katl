@@ -18,6 +18,10 @@ func TestConfirmFinal(t *testing.T) {
 		name, attempt, digest, want string
 	}{
 		{name: "this attempt", attempt: "1", digest: finalFixtureDigest},
+		{name: "RC supplied every gate", attempt: "1", digest: finalFixtureDigest},
+		{name: "own attempt covers a lost RC gate", attempt: "1", digest: finalFixtureDigest},
+		{name: "lost RC gate was skipped locally", attempt: "1", digest: finalFixtureDigest, want: "no complete lts VM regression"},
+		{name: "unit evidence was lost", attempt: "1", digest: finalFixtureDigest, want: "no successful release unit tests"},
 		{name: "other attempt", attempt: "2", digest: finalFixtureDigest, want: "this attempt has no qualified record"},
 		{name: "other digest", attempt: "1", digest: strings.Repeat("1", 64), want: "this attempt has no qualified record"},
 		{name: "head moved", attempt: "1", digest: finalFixtureDigest,
@@ -26,7 +30,20 @@ func TestConfirmFinal(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, attestation := finalWorld(t)
+			rcJobs, finalJobs := releaseCommitJobs(7), releaseCommitJobs(8)
 			switch tc.name {
+			case "this attempt":
+				rcJobs = rcJobs[:1]
+			case "RC supplied every gate":
+				finalJobs = finalJobs[:1]
+			case "own attempt covers a lost RC gate":
+				rcJobs = omitReleaseJob(rcJobs, ltsScenarioJob)
+			case "lost RC gate was skipped locally":
+				rcJobs = omitReleaseJob(rcJobs, ltsScenarioJob)
+				finalJobs = finalJobs[:1]
+			case "unit evidence was lost":
+				rcJobs = omitReleaseJob(rcJobs, releaseUnitJob)
+				finalJobs = finalJobs[:1]
 			case "head moved":
 				moved := strings.Repeat("9", 40)
 				f.pages[repoPrefix+"git/matching-refs/heads/release/2026.12.1?per_page=100"] = []any{[]any{
@@ -36,6 +53,8 @@ func TestConfirmFinal(t *testing.T) {
 			case "extension exists":
 				f.registry.tags[registryPath(drbd9Repository)] = map[string]string{finalDRBD9Tag: finalDRBD9Digest}
 			}
+			setReleaseCommitJobs(f, 7, rcJobs, len(rcJobs))
+			setReleaseCommitJobs(f, 8, finalJobs, len(finalJobs))
 			t.Setenv("GITHUB_SERVER_URL", "https://github.com")
 			t.Setenv("GITHUB_REPOSITORY", "katl-dev/katl")
 			t.Setenv("GITHUB_REF", "refs/heads/release/2026.12.1")

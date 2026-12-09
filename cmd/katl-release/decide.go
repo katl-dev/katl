@@ -30,17 +30,18 @@ func newGitHubReader(call command) *reader {
 
 // nextDecision is what the decide job reads from katl-release next.
 type nextDecision struct {
-	Row          int    `json:"row"`
-	State        string `json:"state"`
-	Action       string `json:"action"`
-	Message      string `json:"message,omitempty"`
-	Version      string `json:"version,omitempty"`
-	Commit       string `json:"commit,omitempty"`
-	Candidate    string `json:"candidate,omitempty"`
-	Reason       string `json:"reason,omitempty"`
-	BuildRun     int64  `json:"build_run,omitempty"`
-	BuildAttempt int    `json:"build_attempt,omitempty"`
-	Digest       string `json:"digest,omitempty"`
+	Row          int          `json:"row"`
+	State        string       `json:"state"`
+	Action       string       `json:"action"`
+	Message      string       `json:"message,omitempty"`
+	Version      string       `json:"version,omitempty"`
+	Commit       string       `json:"commit,omitempty"`
+	Candidate    string       `json:"candidate,omitempty"`
+	Reason       string       `json:"reason,omitempty"`
+	BuildRun     int64        `json:"build_run,omitempty"`
+	BuildAttempt int          `json:"build_attempt,omitempty"`
+	Digest       string       `json:"digest,omitempty"`
+	CommitGates  *commitGates `json:"commit_gates,omitempty"`
 }
 
 // next decides the dispatched run's step and prints it as JSON. It exits
@@ -56,22 +57,33 @@ func next(ctx context.Context, args []string, stdout io.Writer, r *reader) error
 	if flags.NArg() != 0 || *ref == "" || *dispatch == "" {
 		return errors.New("usage: scripts/katl-release next [--ref REF] [--dispatch COMMIT] [--retry REASON]")
 	}
-	d, err := decide(ctx, r, *ref, *dispatch, *retryReason)
+	d, in, err := readDecision(ctx, r, *ref, *dispatch, *retryReason)
 	if err != nil {
 		return err
 	}
+	var gates *commitGates
+	if d.Action == releasestate.Final || d.Action == releasestate.RetryFinal {
+		selection := candidateGates(d, in)
+		gates = &selection
+	}
 	return json.NewEncoder(stdout).Encode(nextDecision{
 		Row: d.Row, State: d.State, Action: string(d.Action), Message: d.Message, Version: d.Version, Commit: d.Commit,
-		Candidate: d.Candidate, Reason: d.Reason, BuildRun: d.Build.Run, BuildAttempt: d.Build.Number, Digest: d.Digest,
+		Candidate: d.Candidate, Reason: d.Reason, BuildRun: d.Build.Run, BuildAttempt: d.Build.Number, Digest: d.Digest, CommitGates: gates,
 	})
 }
 
 func decide(ctx context.Context, r *reader, ref, dispatch, retryReason string) (releasestate.Decision, error) {
+	decision, _, err := readDecision(ctx, r, ref, dispatch, retryReason)
+	return decision, err
+}
+
+func readDecision(ctx context.Context, r *reader, ref, dispatch, retryReason string) (releasestate.Decision, releasestate.Inputs, error) {
 	in, err := r.Read(ctx, ref, dispatch, retryReason)
 	if err != nil {
-		return releasestate.Decision{}, fmt.Errorf("cannot read the release state, so nothing was decided: %w", err)
+		return releasestate.Decision{}, releasestate.Inputs{}, fmt.Errorf("cannot read the release state, so nothing was decided: %w", err)
 	}
-	return releasestate.Decide(in)
+	decision, err := releasestate.Decide(in)
+	return decision, in, err
 }
 
 // status prints what a dispatch on the version's branch would do now.
