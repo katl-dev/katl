@@ -302,6 +302,49 @@ removing a unit stops it without preventing other activation. See
 [Enabled units](../reference/cluster-config.md#enabled-units) for inheritance,
 removal, unit-file changes, and live-apply rollback.
 
+## Forward node journals
+
+Enable `systemd-journal-upload.service` to send each node's system journal,
+including entries recorded before Kubernetes starts, to a central receiver.
+The uploader is disabled by default. Set `URL=` to the receiver's journal
+ingest endpoint. The following example uses VictoriaLogs.
+
+```yaml
+spec:
+  defaults:
+    hostConfiguration:
+      enabledUnits:
+        - systemd-journal-upload.service
+      fileSets:
+        journal-upload:
+          files:
+            - path: /etc/systemd/journal-upload.conf.d/80-receiver.conf
+              content: |
+                [Upload]
+                URL=https://logs.example.com/insert/journald
+```
+
+KatlOS verifies the server certificate using its system CA bundle. For a
+private CA, add the public CA certificate as a readable PEM file in the file
+set and set `TrustedCertificateFile=` to its absolute path on the node. To
+apply changes to the PEM file live, give the file set an
+[`onChange.systemd` notification](../reference/cluster-config.md#host-configuration)
+for `systemd-journal-upload.service` with action `try-reload-or-restart`.
+
+Run `katlctl cluster apply --config ./cluster.yaml` to enable the uploader.
+Confirm entries from each node at the receiver. Applying a changed
+`journal-upload.conf.d` drop-in restarts a running uploader without rebooting
+the node. If uploads fail, inspect the service journal:
+
+```console
+katlctl node logs cp-1 --config ./cluster.yaml --unit systemd-journal-upload.service
+```
+
+The service stores its cursor in
+`/var/lib/systemd/journal-upload/state` on the node's persistent state
+partition. After the receiver returns, the uploader resumes with entries
+that the local journal still retains.
+
 ## Keep unwanted services stopped
 
 Use `hostConfiguration.maskedUnits` to stop unwanted services and prevent

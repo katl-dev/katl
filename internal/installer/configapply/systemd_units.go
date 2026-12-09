@@ -284,8 +284,9 @@ func changedUnit(filePath string) string {
 }
 
 var systemdComponentDropInUnits = map[string]string{
-	"/etc/systemd/journald.conf.d":  "systemd-journald.service",
-	"/etc/systemd/timesyncd.conf.d": "systemd-timesyncd.service",
+	"/etc/systemd/journal-upload.conf.d": "systemd-journal-upload.service",
+	"/etc/systemd/journald.conf.d":       "systemd-journald.service",
+	"/etc/systemd/timesyncd.conf.d":      "systemd-timesyncd.service",
 }
 
 func changedSystemdComponent(filePath string) string {

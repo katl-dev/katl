@@ -415,7 +415,7 @@ physical links.
 | Sysctl files directly under `/etc/sysctl.d` | Live when every changed key is an existing kernel parameter that Katl can restore and that no later file overrides; see [sysctl files](#sysctl-files). Otherwise next boot |
 | Udev rules | Live reload; Katl does not retrigger existing devices |
 | Unit definitions and drop-ins under `/etc/systemd/system` | Live; see [enabled units](#enabled-units) |
-| Supported systemd component drop-ins, such as `journald.conf.d` and `timesyncd.conf.d` | Live; Katl reloads or restarts an active consumer as appropriate |
+| Supported systemd component drop-ins, such as `journald.conf.d`, `journal-upload.conf.d`, and `timesyncd.conf.d` | Live; Katl reloads or restarts an active consumer as appropriate |
 | Module load, modprobe, and containerd overlays | Next boot |
 | Other permitted files | Next boot, unless Katl can derive their consumer or their set declares an `onChange` notification |
 
@@ -554,8 +554,8 @@ Put native unit definitions and drop-ins in file sets under
 `/etc/systemd/system`. Changes to a concrete unit or its drop-ins automatically
 reload systemd's configuration and restart that unit if it was running or is
 declared enabled. Katl also derives the consumer for supported native systemd
-component drop-ins, including `journald.conf.d` and `timesyncd.conf.d`, and
-reloads or restarts an active consumer as appropriate. Stopped, undeclared
+component drop-ins, including `journald.conf.d`, `journal-upload.conf.d`, and
+`timesyncd.conf.d`, and reloads or restarts an active consumer as appropriate. Stopped, undeclared
 units stay stopped. Removing a concrete unit's definition file stops the unit
 before the file disappears; if a vendor or template definition remains, Katl
 starts the unit again under it only when it was running. Configuration and unit changes in an extension also apply

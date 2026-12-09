@@ -273,6 +273,7 @@ func TestPlanHostConfigurationDerivesSystemdComponentNotification(t *testing.T) 
 	for _, tt := range []struct {
 		path, unit string
 	}{
+		{path: "/etc/systemd/journal-upload.conf.d/80-home-lab.conf", unit: "systemd-journal-upload.service"},
 		{path: "/etc/systemd/journald.conf.d/80-home-lab.conf", unit: "systemd-journald.service"},
 		{path: "/etc/systemd/timesyncd.conf.d/80-home-lab.conf", unit: "systemd-timesyncd.service"},
 	} {
