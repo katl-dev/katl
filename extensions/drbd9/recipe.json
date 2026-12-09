@@ -1,14 +1,14 @@
 {
-  "version": "9.3.4",
+  "version": "9.3.5",
   "repository": "ghcr.io/katl-dev/katl/extensions/drbd9",
   "sources": {
     "source": {
-      "url": "https://codeload.github.com/LINBIT/drbd/tar.gz/e59b287b199f7224468af85b68a10e83c68213f5",
-      "sha256": "b8dd7187235c5f718962db38782661625c806b10e0a14b9ea7982cbd3f71c3f7"
+      "url": "https://codeload.github.com/LINBIT/drbd/tar.gz/b85d6fd444480f63070f8003b288151af0a9eb11",
+      "sha256": "db9f050e58168a3195e7bf506ea0a4c348c7f6b0996e8ddd82fae2c1014ea7ca"
     },
     "headers": {
-      "url": "https://codeload.github.com/LINBIT/drbd-headers/tar.gz/778d527bdb01eb2d4fe86aea143b73c3294f119b",
-      "sha256": "2cd76a0d4a7f2919aef578489f3fc000262265a2c81826a98fa3dfb2e7cde305"
+      "url": "https://codeload.github.com/LINBIT/drbd-headers/tar.gz/121733a8eb97ee39889165cb7f070984bbe4971d",
+      "sha256": "afa9dc209a2bc75ebb75888e703829bb4b3ba8747fb29e44657156311993234c"
     }
   }
 }
