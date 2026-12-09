@@ -38,7 +38,7 @@ jobs:
   build:
     strategy:
       matrix:
-        extension: [gvisor]
+        extension: [gvisor, nut]
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
@@ -80,7 +80,7 @@ jobs:
     if: github.repository == 'katl-dev/katl' && github.event_name == 'push'
     strategy:
       matrix:
-        extension: [gvisor]
+        extension: [gvisor, nut]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:

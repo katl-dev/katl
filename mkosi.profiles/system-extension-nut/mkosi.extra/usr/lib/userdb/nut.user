@@ -1,0 +1,9 @@
+{
+    "userName": "nut",
+    "uid": 57,
+    "gid": 57,
+    "realName": "Network UPS Tools",
+    "homeDirectory": "/run/nut",
+    "shell": "/usr/bin/false",
+    "disposition": "system"
+}
