@@ -54,13 +54,22 @@ type Status struct {
 
 // Job is one job of a run attempt, in GitHub's listing order.
 type Job struct {
-	Name, Conclusion string
+	ID                       int64
+	Name, Status, Conclusion string
+	Commit                   string `json:"head_sha"`
+	Run                      int64  `json:"run_id"`
+	Attempt                  int    `json:"run_attempt"`
+	Steps                    []struct {
+		Name, Conclusion string
+	}
 }
 
 // Attempt is a run attempt that a status names.
 type Attempt struct {
 	Run  runstatus.Run
 	Jobs []Job
+	// JobsComplete records whether the paginated listing accounted for every job.
+	JobsComplete bool
 	// Artifacts are the names of the artifacts this attempt uploaded, not
 	// those of the run's other attempts.
 	Artifacts []string

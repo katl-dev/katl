@@ -228,51 +228,33 @@ func (r *reader) readCIJobs(ctx context.Context, runs []workflowRun, checkVM boo
 	return evidence
 }
 
-type ciJob struct {
-	Name       string `json:"name"`
-	Status     string `json:"status"`
-	Conclusion string `json:"conclusion"`
-	Steps      []struct {
-		Name       string `json:"name"`
-		Conclusion string `json:"conclusion"`
-	} `json:"steps"`
-}
-
 // ciJobs binds the job list to the attempt in the workflow run listing.
-// Looking up "latest" separately could read a re-run that started in between.
-func (r *reader) ciJobs(ctx context.Context, attempt runstatus.Attempt) ([]ciJob, error) {
+func (r *reader) ciJobs(ctx context.Context, attempt runstatus.Attempt) ([]restJob, error) {
 	if attempt.Run < 1 || attempt.Number < 1 {
 		return nil, fmt.Errorf("CI run did not identify its attempt: %s", attempt)
 	}
-	type jobsPage struct {
-		Total int     `json:"total_count"`
-		Jobs  []ciJob `json:"jobs"`
-	}
-	var jobs []ciJob
-	total, incomplete := -1, false
-	err := pages(ctx, r, runstatus.AttemptEndpoint(r.repository, attempt)+"/jobs?per_page=100", func(page jobsPage) {
-		incomplete = incomplete || page.Jobs == nil || (total >= 0 && page.Total != total)
-		total = page.Total
-		jobs = append(jobs, page.Jobs...)
-	})
+	jobs, complete, err := r.listAttemptJobs(ctx, attempt)
 	if err != nil {
 		return nil, err
 	}
-	// A completed attempt's job list does not change between pages.
-	if incomplete || total != len(jobs) {
+	if !complete {
 		return nil, fmt.Errorf("incomplete CI job list for run attempt %s", attempt)
 	}
 	return jobs, nil
 }
 
-func fastChecksConclusion(jobs []ciJob) (string, error) {
-	var found *ciJob
+func fastChecksConclusion(jobs []restJob) (string, error) {
+	return uniqueJobConclusion(jobs, fastChecksJob)
+}
+
+func uniqueJobConclusion(jobs []restJob, name string) (string, error) {
+	var found *restJob
 	for _, job := range jobs {
-		if job.Name != fastChecksJob {
+		if job.Name != name {
 			continue
 		}
 		if found != nil {
-			return "", errors.New("CI listed multiple Fast checks jobs in one attempt")
+			return "", fmt.Errorf("CI listed multiple %s jobs in one attempt", name)
 		}
 		found = &job
 	}
@@ -285,48 +267,62 @@ func fastChecksConclusion(jobs []ciJob) (string, error) {
 // requireVMRegression checks the complete job list of one attempt. Both
 // flavours must have a successful images job using the default Kubernetes
 // payload and at least one successful scenario.
-func requireVMRegression(jobs []ciJob, jobPrefix string) error {
+func requireVMRegression(jobs []restJob, jobPrefix string) error {
 	for _, kernelFlavour := range flavour.Supported() {
-		prefix := fmt.Sprintf(jobPrefix, kernelFlavour)
-		seen := make(map[string]bool)
-		scenarios := 0
-		for _, job := range jobs {
-			if job.Name == "" {
-				return errors.New("CI listed a job without a name")
-			}
-			called, ok := strings.CutPrefix(job.Name, prefix)
-			if !ok {
-				continue
-			}
-			if seen[called] {
-				return fmt.Errorf("CI listed multiple jobs named %q", job.Name)
-			}
-			seen[called] = true
-			if job.Conclusion != "success" || (job.Status != "" && job.Status != "completed") {
-				return fmt.Errorf("CI job %q concluded %q with status %q", job.Name, job.Conclusion, job.Status)
-			}
-			if strings.HasPrefix(called, vmScenarioPrefix) && called != vmScenarioPrefix {
-				scenarios++
-			}
-			if called != kubernetesCandJob {
-				continue
-			}
-			skipped := 0
-			for _, step := range job.Steps {
-				if step.Name != kubernetesCandStep {
-					continue
-				}
-				if step.Conclusion != "skipped" {
-					return fmt.Errorf("CI job %q ran %q", job.Name, kubernetesCandStep)
-				}
-				skipped++
-			}
-			if skipped != 1 {
-				return fmt.Errorf("CI job %q did not record exactly one skipped %q step", job.Name, kubernetesCandStep)
-			}
+		if err := requireVMFlavour(jobs, jobPrefix, kernelFlavour, nil); err != nil {
+			return err
 		}
-		if scenarios == 0 || !seen[kubernetesCandJob] {
-			return fmt.Errorf("CI did not run the %s VM images and scenarios", kernelFlavour)
+	}
+	return nil
+}
+
+// When scenarioJobs is set, the caller requires the complete default matrix
+// for this flavour. CI also accepts jobs selected by its merge-queue planner.
+func requireVMFlavour(jobs []restJob, jobPrefix, kernelFlavour string, scenarioJobs []string) error {
+	prefix := fmt.Sprintf(jobPrefix, kernelFlavour)
+	seen := make(map[string]bool)
+	scenarios := 0
+	for _, job := range jobs {
+		if job.Name == "" {
+			return errors.New("CI listed a job without a name")
+		}
+		called, ok := strings.CutPrefix(job.Name, prefix)
+		if !ok {
+			continue
+		}
+		if seen[called] {
+			return fmt.Errorf("CI listed multiple jobs named %q", job.Name)
+		}
+		seen[called] = true
+		if job.Conclusion != "success" || (job.Status != "" && job.Status != "completed") {
+			return fmt.Errorf("CI job %q concluded %q with status %q", job.Name, job.Conclusion, job.Status)
+		}
+		if strings.HasPrefix(called, vmScenarioPrefix) && called != vmScenarioPrefix {
+			scenarios++
+		}
+		if called != kubernetesCandJob {
+			continue
+		}
+		skipped := 0
+		for _, step := range job.Steps {
+			if step.Name != kubernetesCandStep {
+				continue
+			}
+			if step.Conclusion != "skipped" {
+				return fmt.Errorf("CI job %q ran %q", job.Name, kubernetesCandStep)
+			}
+			skipped++
+		}
+		if skipped != 1 {
+			return fmt.Errorf("CI job %q did not record exactly one skipped %q step", job.Name, kubernetesCandStep)
+		}
+	}
+	if scenarios == 0 || !seen[kubernetesCandJob] {
+		return fmt.Errorf("CI did not run the %s VM images and scenarios", kernelFlavour)
+	}
+	for _, name := range scenarioJobs {
+		if !seen[name] {
+			return fmt.Errorf("missing VM job %q", prefix+name)
 		}
 	}
 	return nil

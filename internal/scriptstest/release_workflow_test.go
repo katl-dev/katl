@@ -511,13 +511,24 @@ func TestReleaseValidation(t *testing.T) {
 		"PRODUCTION_LTS":      "qualification-lts",
 		"QUALIFIED":           "qualified-bytes",
 	}
+	var verdict workflowStep
 	for _, step := range workflow.Jobs["release-validation"].Steps {
+		if step.ID == "verdict" {
+			verdict = step
+		}
 		for name, job := range wiring {
 			if want := "${{ needs." + job + ".result }}"; step.Env[name] != want {
 				t.Errorf("%s = %q, want %q", name, step.Env[name], want)
 			}
 		}
 	}
+	expectations := func(ctx map[string]string) []string {
+		return []string{
+			"EXPECTED_UNIT=" + expandExpressions(t, verdict.Env["EXPECTED_UNIT"], ctx),
+			"EXPECTED_REGRESSION=" + expandExpressions(t, verdict.Env["EXPECTED_REGRESSION"], ctx),
+		}
+	}
+	defaults := expectations(nil)
 	for _, dependency := range []string{"UNIT", "BUNDLE", "SDK", "REGRESSION", "PRODUCTION_STANDARD", "PRODUCTION_LTS", "QUALIFIED"} {
 		for _, tc := range []struct {
 			state string
@@ -526,6 +537,7 @@ func TestReleaseValidation(t *testing.T) {
 			t.Run(dependency+"/"+tc.state, func(t *testing.T) {
 				command := exec.Command("bash", "-euo", "pipefail", "-c", strings.Join(scripts, "\n"))
 				command.Env = append(os.Environ(), "UNIT=success", "BUNDLE=success", "SDK=success", "REGRESSION=success", "PRODUCTION_STANDARD=success", "PRODUCTION_LTS=success", "QUALIFIED=success", dependency+"="+tc.state)
+				command.Env = append(command.Env, defaults...)
 				output, err := command.CombinedOutput()
 				if (err == nil) != tc.pass {
 					t.Fatalf("validation result = %v, want pass=%v: %s", err, tc.pass, output)
@@ -533,6 +545,33 @@ func TestReleaseValidation(t *testing.T) {
 			})
 		}
 	}
+	t.Run("covered gates", func(t *testing.T) {
+		covered := expectations(map[string]string{
+			"type:inputs.skip-unit": "boolean", "inputs.skip-unit": "true", "inputs.vm-flavours": "[]",
+		})
+		for _, tc := range []struct {
+			unit, regression string
+			pass             bool
+		}{
+			{"skipped", "skipped", true},
+			{"success", "skipped", false},
+			{"skipped", "success", false},
+			{"skipped", "failure", false},
+			{"cancelled", "skipped", false},
+		} {
+			t.Run(tc.unit+"/"+tc.regression, func(t *testing.T) {
+				command := exec.Command("bash", "-euo", "pipefail", "-c", strings.Join(scripts, "\n"))
+				command.Env = append(os.Environ(), "UNIT="+tc.unit, "REGRESSION="+tc.regression, "BUNDLE=success", "SDK=success",
+					"PRODUCTION_STANDARD=success", "PRODUCTION_LTS=success", "QUALIFIED=success")
+				command.Env = append(command.Env, covered...)
+				output, err := command.CombinedOutput()
+				if (err == nil) != tc.pass {
+					t.Fatalf("validation result = %v, want pass=%v: %s", err, tc.pass, output)
+				}
+			})
+		}
+	})
+
 }
 
 func workflowNames(t *testing.T) []string {

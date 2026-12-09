@@ -148,6 +148,12 @@ var releaseExceptions = []releaseException{
 	{workflowSite{artifactsWorkflowPath, "release-validation", "verdict"}, "gap", 989, "", []string{"reach", "shell"}},
 	{workflowSite{artifactsWorkflowPath, "unit", "Run fast checks"}, "gap", 989, "", []string{"reach"}},
 	{workflowSite{artifactsWorkflowPath, "vmtests", "(job)"}, "gap", 989, "", []string{"reach"}},
+	{workflowSite{artifactsWorkflowPath, "unit", "(job)"}, "release-only", 0, "TestCalledReleaseCommitGateScheduling", []string{"if inputs.skip-unit"}},
+	{workflowSite{artifactsWorkflowPath, "vmtests", "(job)"}, "release-only", 0, "TestCalledReleaseCommitGateScheduling", []string{"if inputs.vm-flavours"}},
+	{workflowSite{artifactsWorkflowPath, "release-validation", "verdict"}, "release-only", 0, "TestReleaseValidation", []string{
+		"env.EXPECTED_REGRESSION ${{ inputs.vm-flavours == '[]' && 'skipped' || 'success' }}",
+		"env.EXPECTED_UNIT ${{ inputs.skip-unit && 'skipped' || 'success' }}",
+	}},
 
 	// Release orchestration and operations that require real release authority.
 	{workflowSite{releasestate.ReleaseWorkflow, "(workflow)", "(workflow)"}, "gap", 991, "", []string{"concurrency.group github.ref"}},

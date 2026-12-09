@@ -406,13 +406,11 @@ func (r *reader) attempt(ctx context.Context, attempt runstatus.Attempt, in *rel
 		return err
 	}
 	read := releasestate.Attempt{Run: run}
-	jobs, err := r.jobs(ctx, attempt)
+	jobs, complete, err := r.listAttemptJobs(ctx, attempt)
 	if err != nil {
 		return err
 	}
-	for _, job := range jobs {
-		read.Jobs = append(read.Jobs, releasestate.Job{Name: job.Name, Conclusion: job.Conclusion})
-	}
+	read.Jobs, read.JobsComplete = jobs, complete
 	artifacts, err := r.attemptArtifacts(ctx, attempt, run.StartedAt)
 	if err != nil {
 		return err
@@ -631,20 +629,30 @@ type restRun struct {
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-type restJob struct {
-	ID                       int64
-	Name, Status, Conclusion string
-}
+type restJob = releasestate.Job
 
 func (r *reader) jobs(ctx context.Context, attempt runstatus.Attempt) ([]restJob, error) {
-	var jobs []restJob
-	type jobsPage struct {
-		Jobs []restJob `json:"jobs"`
-	}
-	err := pages(ctx, r, runstatus.AttemptEndpoint(r.repository, attempt)+"/jobs?per_page=100", func(page jobsPage) {
-		jobs = append(jobs, page.Jobs...)
-	})
+	jobs, _, err := r.listAttemptJobs(ctx, attempt)
 	return jobs, err
+}
+
+func (r *reader) listAttemptJobs(ctx context.Context, attempt runstatus.Attempt) ([]restJob, bool, error) {
+	type jobsPage struct {
+		Total *int      `json:"total_count"`
+		Jobs  []restJob `json:"jobs"`
+	}
+	var jobs []restJob
+	total, complete := -1, true
+	endpoint := runstatus.AttemptEndpoint(r.repository, attempt) + "/jobs?per_page=100"
+	err := pages(ctx, r, endpoint, func(page jobsPage) {
+		jobs = append(jobs, page.Jobs...)
+		if page.Total == nil || page.Jobs == nil || (total >= 0 && *page.Total != total) {
+			complete = false
+			return
+		}
+		total = *page.Total
+	})
+	return jobs, complete && total == len(jobs), err
 }
 
 func (r *reader) workflowRuns(ctx context.Context, workflow, branch, filter string) ([]restRun, error) {

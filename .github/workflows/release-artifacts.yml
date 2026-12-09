@@ -31,6 +31,13 @@ on:
         description: Full SHA of the commit to build; must equal github.sha
         type: string
         required: true
+      skip-unit:
+        description: Whether the selected candidate supplies the unit test evidence
+        type: boolean
+        default: false
+      vm-flavours:
+        description: JSON array of VM regression flavours to run. Empty input runs both.
+        type: string
     outputs:
       artifact:
         description: Name of the bundle artifact in the caller's run
@@ -61,6 +68,7 @@ env:
 jobs:
   unit:
     name: Release unit tests
+    if: "!inputs.skip-unit"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -83,6 +91,7 @@ jobs:
 
   vmtests:
     name: VM regression
+    if: inputs.vm-flavours != '[]'
     needs: identity
     permissions:
       contents: read
@@ -90,7 +99,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        flavour: [standard, lts]
+        flavour: ${{ fromJSON(inputs.vm-flavours || '["standard","lts"]') }}
     uses: ./.github/workflows/hosted-vmtests.yml
     with:
       flavour: ${{ matrix.flavour }}
@@ -347,17 +356,19 @@ jobs:
         timeout-minutes: 2
         env:
           UNIT: ${{ needs.unit.result }}
+          EXPECTED_UNIT: ${{ inputs.skip-unit && 'skipped' || 'success' }}
           BUNDLE: ${{ needs.bundle.result }}
           SDK: ${{ needs.extension-sdk.result }}
           REGRESSION: ${{ needs.vmtests.result }}
+          EXPECTED_REGRESSION: ${{ inputs.vm-flavours == '[]' && 'skipped' || 'success' }}
           PRODUCTION_STANDARD: ${{ needs.qualification-standard.result }}
           PRODUCTION_LTS: ${{ needs.qualification-lts.result }}
           QUALIFIED: ${{ needs.qualified-bytes.result }}
         run: |
-          test "$UNIT" = success
+          test "$UNIT" = "$EXPECTED_UNIT"
           test "$BUNDLE" = success
           test "$SDK" = success
-          test "$REGRESSION" = success
+          test "$REGRESSION" = "$EXPECTED_REGRESSION"
           test "$PRODUCTION_STANDARD" = success
           test "$PRODUCTION_LTS" = success
           test "$QUALIFIED" = success

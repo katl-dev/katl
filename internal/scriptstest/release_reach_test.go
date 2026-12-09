@@ -62,6 +62,8 @@ func releaseCoverageRuns() []map[string]string {
 		ctx["needs.decide.outputs.attempt"] = "1"
 		ctx["needs.decide.outputs.commit"] = calledCommit
 		ctx["needs.decide.outputs.version"] = "2026.12.1-rc.1"
+		ctx["needs.decide.outputs.skip-unit"] = "false"
+		ctx["needs.decide.outputs.vm-flavours"] = ""
 		switch action {
 		case releasestate.Final, releasestate.RetryFinal:
 			ctx["needs.decide.outputs.version"] = "2026.12.1"
@@ -73,6 +75,12 @@ func releaseCoverageRuns() []map[string]string {
 			ctx["inputs.retry"] = "transient build failure"
 		}
 		runs = append(runs, ctx)
+		if action == releasestate.Final || action == releasestate.RetryFinal {
+			reused := maps.Clone(ctx)
+			reused["needs.decide.outputs.skip-unit"] = "true"
+			reused["needs.decide.outputs.vm-flavours"] = "[]"
+			runs = append(runs, reused)
+		}
 
 		switch action {
 		case releasestate.Candidate, releasestate.RetryCandidate, releasestate.Final, releasestate.RetryFinal:

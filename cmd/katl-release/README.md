@@ -168,8 +168,9 @@ both flavours with the default Kubernetes payload. Then `vm_flavours` is `[]`
 and `evidence` is the merge-queue run URL. If the VM evidence is missing,
 incomplete, or unreadable, `decision` is `run`, `vm_flavours` is
 `["standard","lts"]`, `evidence` is an empty string, and stderr says why no
-VM evidence was taken. No workflow calls the command yet; every Release build
-repeats the VM regression lanes.
+VM evidence was taken. This command reports commit evidence from CI. The
+Release workflow uses the selected published candidate's recorded job results
+to cover commit gates for a same-commit final.
 
 ### `record`
 
@@ -286,7 +287,9 @@ scripts/katl-release confirm-final 2026.12.1 "$QUALIFIED_SHA" "$SHA256SUMS_DIGES
 
 After approval, the final **Publish** job checks that the state machine
 still selects this version and commit and that the qualified digest belongs
-to the current run attempt. If the branch moved or an extension reference
+to the current run attempt. The job also recalculates the candidate's
+unit and VM regression coverage and checks that this attempt passed any
+uncovered gates. If the branch moved or an extension reference
 already exists, the command reports the state machine's refusal.
 
 ### `draft`

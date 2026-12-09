@@ -9,6 +9,8 @@ import (
 	"os"
 	"path"
 	"strings"
+
+	"github.com/katl-dev/katl/internal/vmtestlane"
 )
 
 // group is a selectable set of tests. Lane names the CI job that runs it and
@@ -22,25 +24,7 @@ type group struct {
 	Seconds int    `json:"-"`
 }
 
-// lane is one VM job. Budget bounds the summed Seconds of its groups so no
-// lane becomes the serial tail of a merge group.
-type lane struct {
-	Name, Package string
-	Budget        int
-}
-
-const laneBudget = 900
-
-// lanes are the parallel VM jobs per kernel flavour. The two-node group is one
-// test that is longer than laneBudget, so its lane has a larger budget until
-// #1089 moves the power-cut journey out of that test.
-var lanes = []lane{
-	{"readdress", "./internal/vmtest/scenarios", laneBudget},
-	{"two-node", "./internal/vmtest/scenarios", 1100},
-	{"cluster", "./internal/vmtest/scenarios", laneBudget},
-	{"config", "./internal/vmtest", laneBudget},
-	{"lifecycle", "./internal/vmtest", laneBudget},
-}
+var lanes = vmtestlane.All()
 
 var groups = []group{
 	{"two-node", "./internal/vmtest/scenarios", "TestInstalledRuntimeTwoNodeOperationBackedBootstrapSmoke", "two-node", 915},

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/vmtestlane"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -180,7 +182,7 @@ var allLanes = []string{"readdress", "two-node", "cluster", "config", "lifecycle
 func TestLaneBalance(t *testing.T) {
 	seconds := map[string]int{}
 	for _, g := range groups {
-		if !slices.ContainsFunc(lanes, func(l lane) bool { return l.Name == g.Lane && l.Package == g.Package }) {
+		if !slices.ContainsFunc(lanes, func(l vmtestlane.Lane) bool { return l.Name == g.Lane && l.Package == g.Package }) {
 			t.Errorf("group %s names lane %q, which does not run package %s", g.Name, g.Lane, g.Package)
 		}
 		seconds[g.Lane] += g.Seconds

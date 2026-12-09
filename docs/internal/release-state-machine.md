@@ -344,9 +344,8 @@ that attempt's build. The
 candidate workflow establishes the rest before it writes `qualified`:
 
 - **Release validation** covers unit checks, the bundle, Production VM on
-  both flavours, the qualified-bytes comparison, and VM regression either
-  successful or skipped on the existing rule that the merge queue produced
-  this exact commit and ran every VM job of both flavours;
+  both flavours, the qualified-bytes comparison, and the complete VM
+  regression suite for both flavours;
 - every file of the bundle matches its `SHA256SUMS` and has an attestation
   from the release build for `C` on `release/V`.
 
@@ -359,9 +358,20 @@ After cutting `release/<version>`,
 [check the release credential](../../cmd/katl-release/README.md#check-the-release-credential)
 before dispatching a candidate or final release.
 
-The final rebuilds the bytes at the candidate's commit `C` because the
-bytes embed the version. The called build repeats the VM regression lanes
-for both flavours on every candidate and final.
+The final rebuilds both flavours at the candidate's commit `C` with the final
+version embedded in the bytes. It runs Production VM and the pre-reader
+upgrade on those artifacts, then compares the qualified bytes with the final
+bundle.
+
+The unit checks and hosted VM regression use the source commit and the
+default regression inputs. The final looks up the selected candidate's
+qualified run and attempt and credits each successful gate from that
+completed attempt at `C`. A flavour requires its plan and default-payload
+image build and every scenario job in the full plan. The final schedules
+its own jobs for each uncovered gate, including when the candidate's job
+evidence is missing, ambiguous, incomplete, or belongs to another commit
+or attempt. The run summary links to the candidate attempt and names the
+gates it covered.
 
 The final **Publish** job waits for approval in the `release`
 environment. The run summary shows the candidate, commit, checksums and
@@ -377,7 +387,10 @@ to publish.
    that moved during the approval wait fails here with row 3's message and
    nothing is published.
 2. The final's record is `qualified` and its target is this run attempt, so
-   the job publishes only what its own run built and validated.
+   the job publishes only what its own run built and validated. The publish
+   job recalculates the candidate's coverage using the same decision as
+   the initial dispatch. Every gate the candidate does not cover must have
+   succeeded in the final's own attempt.
 3. Every file of the bundle `katl-<V>-x86_64-<first 12 of C>` matches the
    bundle's `SHA256SUMS`, and the digest of that `SHA256SUMS` equals the
    record's digest.
