@@ -307,7 +307,8 @@ removal, unit-file changes, and live-apply rollback.
 Enable `systemd-journal-upload.service` to send each node's system journal,
 including entries recorded before Kubernetes starts, to a central receiver.
 The uploader is disabled by default. Set `URL=` to the receiver's journal
-ingest endpoint. The following example uses VictoriaLogs.
+ingest base URL, including the port before the path. The uploader appends
+`/upload` when it sends requests. The following example uses VictoriaLogs.
 
 ```yaml
 spec:
@@ -321,7 +322,7 @@ spec:
             - path: /etc/systemd/journal-upload.conf.d/80-receiver.conf
               content: |
                 [Upload]
-                URL=https://logs.example.com/insert/journald
+                URL=https://logs.example.com:443/insert/journald
 ```
 
 KatlOS verifies the server certificate using its system CA bundle. For a
