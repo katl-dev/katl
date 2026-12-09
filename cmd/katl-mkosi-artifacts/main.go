@@ -176,6 +176,8 @@ func run(args []string, stdout, stderr io.Writer, environ []string) error {
 		return runJoinInitrd(args, stdout, stderr, cfg)
 	case "verify-initrd":
 		return runVerifyInitrd(args, stdout, stderr, cfg)
+	case "fetch-source":
+		return runFetchSource(args)
 	case "extract-sysext":
 		return runExtractSysext(args)
 	case "verify-uki-initrd":
@@ -233,6 +235,8 @@ const usage = `Usage: katl-mkosi-artifacts [write [INDEX]]
        katl-mkosi-artifacts join-initrd --early PATH --initramfs PATH --output PATH
        katl-mkosi-artifacts verify-initrd --input PATH
        katl-mkosi-artifacts verify-uki-initrd --uki PATH [--initrd PATH]
+       katl-mkosi-artifacts fetch-source URL DESTINATION SHA256
+       katl-mkosi-artifacts extract-sysext IMAGE DIR
        katl-mkosi-artifacts verify-firmware-packages --kind installer|runtime --inventory PATH
        katl-mkosi-artifacts measure-glibc-baseline ROOT
        katl-mkosi-artifacts verify-glibc-baseline ROOT

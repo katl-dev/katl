@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# The caller runs from the Katl source root in a fresh build directory mounted
+# by scripts/mkosi. The archive is pinned to upstream's published SHA-512 and
+# the shared downloader verifies the same release bytes by SHA-256.
+destination=$1
+version=$2
+archive_sha512=2b64514cf5264c834fc502d3b1af654c6309ade687b562e4aba304d0969883fbdc9076f17fe09627dcccd4f822dd0f575d2ba3c596e2032fd7bbf256a44413fc
+archive_sha256=55b11b2b9f6155993d39663e8824e28fa861d314d948e288bb621be27ad70b73
+license_sha256=0fbab5c58efbdf6d31e8085214f2dd821659c03d73cff3ed2b08e98826ea1cd9
+archive_url="https://storage.googleapis.com/gvisor/releases/release/$version/x86_64/gvisor.tar.zstd"
+license_url="https://raw.githubusercontent.com/google/gvisor/release-$version/LICENSE"
+
+work=$(mktemp -d)
+trap 'find "$work" -depth -delete' EXIT
+go run ./cmd/katl-mkosi-artifacts fetch-source "$archive_url" "$work/gvisor.tar.zstd" "$archive_sha256"
+printf '%s  %s\n' "$archive_sha512" "$work/gvisor.tar.zstd" | sha512sum --check
+go run ./cmd/katl-mkosi-artifacts fetch-source "$license_url" "$work/LICENSE" "$license_sha256"
+
+# runsc resolves the executables in gvisor-bin relative to its own path.
+tar --zstd -xf "$work/gvisor.tar.zstd" -C "$work" --     containerd-shim-runsc-v1 runsc gvisor-bin
+install -Dm755 "$work/containerd-shim-runsc-v1" "$destination/usr/bin/containerd-shim-runsc-v1"
+install -Dm755 "$work/runsc" "$destination/usr/lib/gvisor/runsc"
+install -d "$destination/usr/lib/gvisor/gvisor-bin"
+install -m755 "$work"/gvisor-bin/* "$destination/usr/lib/gvisor/gvisor-bin/"
+install -Dm644 "$work/LICENSE" "$destination/usr/share/licenses/gvisor/LICENSE"

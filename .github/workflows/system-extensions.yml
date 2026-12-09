@@ -1,0 +1,133 @@
+name: System Extension Bundles
+
+on:
+  pull_request:
+    branches: [release/2026.11.9]
+    paths:
+      - .github/workflows/system-extensions.yml
+      - .github/actions/hosted-apt-install/**
+      - .github/actions/setup-go/**
+      - Containerfile.mkosi
+      - mkosi-builder.lock
+      - mkosi.conf
+      - mkosi.profiles/runtime/**
+      - mkosi.profiles/system-extension-*/**
+      - extensions/**
+      - cmd/katlctl/**
+      - cmd/katl-mkosi-artifacts/**
+      - internal/installer/payloadbundle/**
+      - internal/installer/systemextensionbundle/**
+      - internal/sourcefetch/**
+      - internal/sysextimage/**
+      - scripts/build-system-extension
+      - scripts/fedora-release
+      - scripts/mkosi
+      - scripts/mkosi-builder
+      - scripts/retry
+      - go.mod
+      - go.sum
+  push:
+    branches: [release/2026.11.9]
+    paths:
+      - extensions/*/extension.env
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        extension: [gvisor]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      EXTENSION: ${{ matrix.extension }}
+      KATL_CONTAINER_RUNTIME: docker
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-go
+        timeout-minutes: 2
+      - uses: ./.github/actions/hosted-apt-install
+        timeout-minutes: 5
+        with:
+          packages: erofs-utils zstd
+      - name: Build, verify and pack the legacy bundle
+        timeout-minutes: 25
+        run: |
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$GITHUB_SHA")"
+          export SOURCE_DATE_EPOCH
+          export KATL_BUILD_COMMIT="$GITHUB_SHA"
+          scripts/build-system-extension "$EXTENSION"
+          scripts/build-system-extension "$EXTENSION" --pack-only
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push'
+        timeout-minutes: 2
+        with:
+          name: legacy-extension-${{ matrix.extension }}-${{ github.sha }}
+          path: |
+            _build/mkosi/katl-${{ matrix.extension }}.raw
+            _build/mkosi/katl-${{ matrix.extension }}-conf.raw
+            _build/mkosi/katl-${{ matrix.extension }}.raw.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    if: github.repository == 'katl-dev/katl' && github.event_name == 'push'
+    strategy:
+      matrix:
+        extension: [gvisor]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    env:
+      EXTENSION: ${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check whether this version changed
+        id: version
+        timeout-minutes: 2
+        env:
+          PREVIOUS_SHA: ${{ github.event.before }}
+        run: |
+          changed="$(git diff --name-only "$PREVIOUS_SHA" "$GITHUB_SHA" -- "extensions/$EXTENSION/extension.env")"
+          if [[ -z "$changed" ]]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: ./.github/actions/setup-go
+        if: steps.version.outputs.publish == 'true'
+        timeout-minutes: 2
+      - name: Download the checked payloads
+        if: steps.version.outputs.publish == 'true'
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KATL_DOWNLOAD_BUDGET_SECONDS: 240
+        run: .github/scripts/hosted-download artifact "legacy-extension-$EXTENSION-$GITHUB_SHA" _build/mkosi
+      - uses: docker/login-action@v4
+        if: steps.version.outputs.publish == 'true'
+        timeout-minutes: 2
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the immutable bundle
+        if: steps.version.outputs.publish == 'true'
+        timeout-minutes: 5
+        run: |
+          SOURCE_DATE_EPOCH="$(git show -s --format=%ct "$GITHUB_SHA")"
+          export SOURCE_DATE_EPOCH
+          scripts/build-system-extension "$EXTENSION" --publish

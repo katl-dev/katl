@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+build_dir="${KATL_MKOSI_BUILD_DIR:-$repo_root/_build/mkosi}"
+name="${1:-}"
+mode="${2:-}"
+if [[ ! "$name" =~ ^[a-z0-9][a-z0-9-]*$ || ! "$mode" =~ ^(--pack-only|--publish)?$ || $# -gt 2 ]]; then
+    echo "usage: scripts/build-system-extension NAME [--pack-only|--publish]" >&2
+    exit 2
+fi
+cd "$repo_root"
+definition="extensions/$name"
+profile="system-extension-$name"
+if [[ ! -f "$definition/extension.env" || ! -f "mkosi.profiles/$profile/mkosi.conf" ]]; then
+    echo "error: system extension definition is incomplete: $definition" >&2
+    exit 1
+fi
+
+# shellcheck source=/dev/null
+source "$definition/extension.env"
+if [[ "$KATL_EXTENSION_NAME" != "$name" ]]; then
+    echo "error: extension definition name $KATL_EXTENSION_NAME does not match $name" >&2
+    exit 1
+fi
+
+sysext="katl-$name.raw"
+confext="katl-$name-conf.raw"
+payloads=("$sysext")
+bundle_args=(--sysext "$build_dir/$sysext")
+if [[ "${KATL_EXTENSION_CONFEXT:-0}" == 1 ]]; then
+    payloads+=("$confext")
+    bundle_args+=(--confext "$build_dir/$confext")
+fi
+
+mkdir -p "$build_dir"
+# Serialize verification and publication with replacement of these artifacts.
+exec {lock}>"$build_dir/.katl-system-extension-$name.lock"
+flock "$lock"
+
+if [[ "$mode" != "" ]]; then
+    (cd "$build_dir" && sha256sum --strict --check "$sysext.sha256")
+    created_at="$(date -u --date="@${SOURCE_DATE_EPOCH:?set SOURCE_DATE_EPOCH to the build commit timestamp}" '+%Y-%m-%dT%H:%M:%SZ')"
+    destination=("$mode")
+    if [[ "$mode" == --publish ]]; then
+        destination=(--ref "ghcr.io/katl-dev/katl/extensions/$name:$KATL_EXTENSION_ARTIFACT_VERSION")
+    fi
+    KATLCTL_CONFIG="$repo_root/_build/system-extension-katlctl.yaml" go run ./cmd/katlctl system-extension publish \
+        "${destination[@]}" \
+        --name "$name" \
+        --artifact-version "$KATL_EXTENSION_ARTIFACT_VERSION" \
+        --payload-version "$KATL_EXTENSION_PAYLOAD_VERSION" \
+        --architecture x86_64 \
+        --runtime-interface "$KATL_EXTENSION_RUNTIME_INTERFACE" \
+        --created-at "$created_at" \
+        "${bundle_args[@]}"
+    exit
+fi
+
+rm -f -- "$build_dir/$sysext.sha256"
+if [[ "${KATL_EXTENSION_BUILD_RUNTIME:-1}" == 1 ]]; then
+    scripts/mkosi build-runtime
+fi
+mkosi_args=()
+if [[ -x "$definition/prepare" ]]; then
+    # The builder mounts the checkout at /work regardless of the artifact
+    # directory. Keep the staged input path stable for mkosi's disk seed.
+    stage="_build/system-extensions/$name"
+    staged_tree="$stage/sysext"
+    mkdir -p "$stage"
+    exec {stage_lock}>"$stage/.lock"
+    flock "$stage_lock"
+    if [[ -d "$staged_tree" ]]; then
+        find "$staged_tree" -depth -delete
+    fi
+    mkdir -p "$staged_tree"
+    "$definition/prepare" "$staged_tree" "$KATL_EXTENSION_PAYLOAD_VERSION"
+    mkosi_args+=(--extra-tree "$staged_tree")
+fi
+scripts/mkosi --profile "$profile" "${mkosi_args[@]}" -f build
+if [[ "${KATL_EXTENSION_CONFEXT:-0}" == 1 ]]; then
+    scripts/mkosi --profile "$profile-conf" -f build
+fi
+
+work=$(mktemp -d)
+trap 'find "$work" -depth -delete' EXIT
+go run ./cmd/katl-mkosi-artifacts extract-sysext "$build_dir/$sysext" "$work/sysext"
+sysext_release="$work/sysext/usr/lib/extension-release.d/extension-release.${sysext%.raw}"
+grep -Fxq "ID=katlos" "$sysext_release"
+grep -Fxq "SYSEXT_LEVEL=$KATL_EXTENSION_RUNTIME_INTERFACE" "$sysext_release"
+grep -Fxq "ARCHITECTURE=x86-64" "$sysext_release"
+if [[ "${KATL_EXTENSION_CONFEXT:-0}" == 1 ]]; then
+    go run ./cmd/katl-mkosi-artifacts extract-sysext "$build_dir/$confext" "$work/confext"
+    confext_release="$work/confext/etc/extension-release.d/extension-release.${confext%.raw}"
+    grep -Fxq "ID=katlos" "$confext_release"
+    grep -Fxq "CONFEXT_LEVEL=1" "$confext_release"
+    grep -Fxq "ARCHITECTURE=x86-64" "$confext_release"
+fi
+if [[ -x "$definition/check" ]]; then
+    KATL_RUNTIME_ROOT="${KATL_RUNTIME_ROOT:-$build_dir/katl-runtime-root}" "$definition/check" "$work/sysext" "$work/confext"
+fi
+(cd "$build_dir" && sha256sum "${payloads[@]}" >"$sysext.sha256")
+printf 'system-extension: %s\nartifact-version: %s\npayload-version: %s\n' \
+    "$name" "$KATL_EXTENSION_ARTIFACT_VERSION" "$KATL_EXTENSION_PAYLOAD_VERSION"
