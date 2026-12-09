@@ -532,7 +532,13 @@ func TestReleaseBuildCall(t *testing.T) {
 	}
 	build := workflow.Jobs["build"]
 	requireNeeds(t, workflow, [][2]string{{"build", "decide"}, {"build", "start"}})
-	if want := (map[string]string{"version": "${{ needs.decide.outputs.version }}", "commit": "${{ needs.decide.outputs.commit }}"}); !maps.Equal(build.With, want) {
+	want := map[string]string{
+		"version":     "${{ needs.decide.outputs.version }}",
+		"commit":      "${{ needs.decide.outputs.commit }}",
+		"skip-unit":   "${{ needs.decide.outputs.skip-unit == 'true' }}",
+		"vm-flavours": "${{ needs.decide.outputs.vm-flavours }}",
+	}
+	if !maps.Equal(build.With, want) {
 		t.Errorf("build inputs = %v, want %v", build.With, want)
 	}
 	var permissions map[string]string
