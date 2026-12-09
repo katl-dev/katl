@@ -1,0 +1,5 @@
+binary_name = "/usr/lib/gvisor/runsc"
+
+[runsc_config]
+  platform = "systrap"
+  systemd-cgroup = "true"

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root="$(realpath "$1")"
+runtime="$(realpath "${KATL_RUNTIME_ROOT:?}")"
+
+# Resolve the packaged binaries with the same payload-before-runtime library
+# search order as the merged /usr, and reject dependencies on the builder.
+for binary in usr/bin/upsc usr/bin/upsd usr/bin/upsmon usr/libexec/nut/dummy-ups usr/libexec/nut/usbhid-ups usr/libexec/nut/snmp-ups; do
+    test -x "$root/$binary"
+    libraries="$("$runtime/usr/lib64/ld-linux-x86-64.so.2" --list --inhibit-cache \
+        --library-path "$root/usr/lib64:$runtime/usr/lib64" "$root/$binary")"
+    awk -v extension="$root/" -v base="$runtime/" '
+        $2 == "=>" && index($3, extension) != 1 && index($3, base) != 1 {
+            print "unexpected NUT dependency: " $0 > "/dev/stderr"
+            failed = 1
+        }
+        END { exit failed }
+    ' <<<"$libraries"
+done
+
+for path in etc/ups \
+    usr/lib/systemd/system-preset/80-mkosi-ssh.preset \
+    usr/lib/systemd/system-preset/nut-systemd.preset \
+    usr/lib/systemd/system-shutdown/nutshutdown \
+    usr/lib/systemd/system/nut-driver-enumerator.service \
+    usr/lib/systemd/system/ssh.socket usr/lib/systemd/system/ssh@.service \
+    usr/lib/sysusers.d/nut-common-sysusers.conf \
+    usr/lib/tmpfiles.d/freeipmi.conf usr/lib/udev/rules.d/62-nut-ipmipsu.rules; do
+    if [[ -e "$root/$path" || -L "$root/$path" ]]; then
+        printf 'unexpected NUT payload path: /%s\n' "$path" >&2
+        exit 1
+    fi
+done
+for path in usr/lib/tmpfiles.d/nut-common-tmpfiles.conf usr/lib/udev/rules.d/62-nut-usbups.rules \
+    usr/lib/userdb/57.user usr/lib/userdb/57.group usr/lib/userdb/nut:dialout.membership; do
+    test -s "$root/$path"
+done
+
+# Verify the units with the runtime's dependencies present in the test root.
+verify_root="$(mktemp -d)"
+trap 'rm -rf -- "$verify_root"' EXIT
+mkdir -p "$verify_root/usr/bin" "$verify_root/usr/lib"
+ln -s usr/bin "$verify_root/bin"
+cp -a "$runtime/usr/lib/systemd" "$verify_root/usr/lib/"
+cp -a "$root/usr/lib/systemd/." "$verify_root/usr/lib/systemd/"
+cp -L "$runtime/usr/bin/"{sh,kill,grep,systemd-tmpfiles,udevadm} "$verify_root/usr/bin/"
+cp "$root/usr/bin/"{upsd,upsmon} "$verify_root/usr/bin/"
+systemd-analyze verify --man=no --recursive-errors=no --root="$verify_root" \
+    nut-server.service nut-monitor.service nut-driver@verify.service nut-udev-settle.service

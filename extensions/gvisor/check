@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sysext=$1
+confext=$2
+definition=$(dirname "$0")
+
+test -x "$sysext/usr/bin/containerd-shim-runsc-v1"
+test -x "$sysext/usr/lib/gvisor/runsc"
+for sidecar in gvisor_sentry gvisor-proc-umounter gvisor-sentry-prewarmer checkpointgofer \
+    runsc-fd-parking runsc-metric-server runsc-netgofer; do
+    test -x "$sysext/usr/lib/gvisor/gvisor-bin/$sidecar"
+done
+test -s "$sysext/usr/share/licenses/gvisor/LICENSE"
+
+cmp "$definition/confext/etc/containerd/conf.d/50-gvisor.toml" "$confext/etc/containerd/conf.d/50-gvisor.toml"
+cmp "$definition/confext/etc/gvisor/runsc.toml" "$confext/etc/gvisor/runsc.toml"
+test ! -e "$confext/etc/containerd/config.toml"
