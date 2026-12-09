@@ -83,7 +83,17 @@ if [[ "${KATL_EXTENSION_CONFEXT:-0}" == 1 ]]; then
 fi
 
 work=$(mktemp -d)
-trap 'find "$work" -depth -delete' EXIT
+cleanup() {
+    local status=$?
+    # EROFS extraction preserves read-only directory modes. Make only the
+    # scratch directories writable so their contents can be removed.
+    if ! find "$work" -type d ! -perm -u+w -exec chmod u+w -- {} + ||
+        ! find "$work" -depth -delete; then
+        ((status != 0)) || status=1
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
 go run ./cmd/katl-mkosi-artifacts extract-sysext "$build_dir/$sysext" "$work/sysext"
 sysext_release="$work/sysext/usr/lib/extension-release.d/extension-release.${sysext%.raw}"
 grep -Fxq "ID=katlos" "$sysext_release"
