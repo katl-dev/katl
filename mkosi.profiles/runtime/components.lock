@@ -40,6 +40,7 @@ package fedora-repos
 package filesystem
 package findutils
 package fips-provider
+package firewalld-filesystem
 package fuse3-libs
 package gdbm
 package gdbm-libs
@@ -59,6 +60,7 @@ package gpg-pubkey
 package grep
 package gssproxy
 package gzip
+package info
 package inih
 package intel-gpu-firmware
 package iproute
@@ -94,6 +96,7 @@ package libbpf
 package libcap
 package libcap-ng
 package libcom_err
+package libcurl-minimal
 package libeconf
 package libedit
 package libev
@@ -111,6 +114,7 @@ package libkcapi-hasher
 package libkcapi-hmaccalc
 package libksba
 package liblastlog2
+package libmicrohttpd
 package libmnl
 package libmount
 package libnetfilter_conntrack
@@ -119,6 +123,7 @@ package libnetfilter_cttimeout
 package libnetfilter_queue
 package libnfnetlink
 package libnftnl
+package libnghttp2
 package libnl3
 package libnsl2
 package libnvme
@@ -188,6 +193,7 @@ package sqlite-libs
 package squashfs-tools
 package systemd
 package systemd-container
+package systemd-journal-remote
 package systemd-libs
 package systemd-networkd
 package systemd-resolved
@@ -990,6 +996,7 @@ program /usr/lib/systemd/systemd-import
 program /usr/lib/systemd/systemd-import-fs
 program /usr/lib/systemd/systemd-importd
 program /usr/lib/systemd/systemd-integritysetup
+program /usr/lib/systemd/systemd-journal-upload
 program /usr/lib/systemd/systemd-journald
 program /usr/lib/systemd/systemd-keyutil
 program /usr/lib/systemd/systemd-localed
@@ -1357,6 +1364,7 @@ system-unit systemd-importd.service
 system-unit systemd-importd.socket
 system-unit systemd-journal-catalog-update.service
 system-unit systemd-journal-flush.service
+system-unit systemd-journal-upload.service
 system-unit systemd-journalctl-metrics.socket
 system-unit systemd-journalctl-metrics@.service
 system-unit systemd-journalctl.socket

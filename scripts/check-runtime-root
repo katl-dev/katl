@@ -343,6 +343,19 @@ misses_path /etc/systemd/system/multi-user.target.wants/nftables.service
 misses_path /usr/lib/systemd/system/multi-user.target.wants/nftables.service
 links_to /etc/cni/net.d /var/lib/katl/kubernetes/cni/net.d
 
+has_path /usr/lib/systemd/systemd-journal-upload
+has_path /usr/lib/systemd/system/systemd-journal-upload.service
+has_path /usr/lib64/libcurl.so.4
+has_path /etc/ssl/certs/ca-certificates.crt
+misses_path /etc/systemd/system/multi-user.target.wants/systemd-journal-upload.service
+misses_path /usr/lib/systemd/system/multi-user.target.wants/systemd-journal-upload.service
+for listener in systemd-journal-remote systemd-journal-gatewayd; do
+    misses_path "/usr/lib/systemd/$listener"
+    misses_path "/usr/lib/systemd/system/$listener.service"
+    misses_path "/usr/lib/systemd/system/$listener.socket"
+    misses_path "/etc/systemd/system/sockets.target.wants/$listener.socket"
+done
+
 # Keep the root's symlinks and their targets together for the ELF check.
 runtime_root="$work/root"
 unsquashfs -no-progress -no-xattrs -d "$runtime_root" "$artifact" >/dev/null ||
