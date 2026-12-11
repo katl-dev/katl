@@ -14,15 +14,19 @@ successful operation, and saves what it removed. It accepts nothing else: any
 other journal damage stops with the files and cause, and changes nothing.
 
 > **Partly verified.** The installer media shell, the plan on a read-only
-> mount, the apply, repeating it, interrupting it and booting the installed
-> root were exercised in VMs on a build that contains the fix. Booting the
-> repaired node into its 2026.11.8 root and the Ready and cordon checks at the
-> end have not been run; treat them as unvalidated.
+> mount, the apply, repeating it, interrupting it, booting the installed root
+> and the rollback path were exercised in VMs on a build that contains the
+> fix. The rollback path ran on real releases: the 2026.11.8 to 2026.11.9
+> upgrade, repair from the media, booting the 2026.11.8 root and upgrading the
+> repaired node to this release. Those nodes had no Kubernetes, so the Ready and
+> cordon checks at the end have not been run; treat them as unvalidated.
 
 ## Before you start
 
 - Keep console or out-of-band access to the node and this release's installer
   media, which carries `katlc operations repair-journal`.
+- Do not boot the node into a 2026.11.9 root after the repair: it cannot read
+  the repaired journal and forks it again (see Apply step 5).
 - Do not retry the upgrade to 2026.11.9, which repeats the failure. Repair the
   node first, then upgrade to this release, which reads such journals and
   refuses to write past a damaged one.
@@ -32,7 +36,9 @@ other journal damage stops with the files and cause, and changes nothing.
 1. Power off the node and boot it from this release's installer media. The
    media carries `katlc`; the installer media of earlier releases does not. Open a
    shell on the installer, either on the console (`Ctrl+Alt+F2`) or over SSH from
-   your workstation, using the SSH key from `cluster.yaml`:
+   your workstation, with a private key that matches one of the node's authorized keys in `cluster.yaml`
+   (`spec.nodes[].access.ssh.authorizedKeys`, including keys set in `defaults`).
+   `katlctl install ssh` installs exactly those keys on the installer:
 
    ```sh
    katlctl install ssh --config ./cluster.yaml --node cp-1 --endpoint NODE_IP
@@ -152,6 +158,14 @@ it is, keep the plan output, and report it.
 
    If a 2026.11.9 root already booted and forked the journal again, boot the
    installer media and repeat this procedure from the plan.
+
+   **Limitation: a node whose only root is 2026.11.9.** Such a node has no
+   supported route after the repair. Booting that root re-forks the journal and
+   the agent crash-loops, and upgrading to this release needs a running agent.
+   This is unresolved ([#1541](https://github.com/katl-dev/katl/issues/1541)).
+   Stop before booting that root and keep the repaired state volume as it is.
+   If there is no other root, ask for help before reinstalling; a reinstall
+   discards the node's state.
 
 ## Check the node
 
