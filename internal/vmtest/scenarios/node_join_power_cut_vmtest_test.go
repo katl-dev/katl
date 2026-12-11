@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/katl/internal/bootstrap/readiness"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/retry"
 	"github.com/katl-dev/katl/internal/vmtest"
 	"gopkg.in/yaml.v3"
 )
@@ -503,8 +504,10 @@ func runKubeletApplyPowerCut(ctx context.Context, repo, dir string, katlctl katl
 	if err := yaml.Unmarshal(persisted, &kubeletFile); err != nil || kubeletFile.MaxPods != nodeMaxPods {
 		return fmt.Errorf("/var/lib/kubelet/config.yaml maxPods = %d (error %v), want %d", kubeletFile.MaxPods, err, nodeMaxPods)
 	}
-	if state, err := guestOutput(ctx, *worker, "systemctl", "is-active", "kubelet.service"); err != nil || state != "active" {
-		return fmt.Errorf("kubelet.service is %q after the power cut (error %v), want active", state, err)
+	if err := waitUnitActive(ctx, "kubelet.service", func(ctx context.Context) (string, error) {
+		return unitActiveState(ctx, *worker, "kubelet.service")
+	}); err != nil {
+		return fmt.Errorf("after the power cut: %w", err)
 	}
 	configz, err := kubectlOutput(ctx, kubeconfigPath, "get", "--raw", "/api/v1/nodes/worker-1/proxy/configz")
 	if err != nil {
@@ -594,6 +597,35 @@ func assertKubernetesStateLayout(ctx context.Context, node vmtest.RunningInstall
 	}
 	if esp == state {
 		return fmt.Errorf("/efi is on device %s, want a device different from the state partition", esp)
+	}
+	return nil
+}
+
+// unitActiveState returns what `systemctl is-active` prints for the unit.
+// It exits non-zero for every state but active, so the exit status is not an
+// error here; only a failure to run the command is.
+func unitActiveState(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, unit string) (string, error) {
+	result, err := runNodeCommand(ctx, node, []string{"systemctl", "is-active", unit}, 4<<10)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(result.Stdout)), nil
+}
+
+// waitUnitActive polls state until it reports active. A unit that is still
+// starting after a power cut reports activating, so only the deadline ends the
+// wait, and the error names the last state observed.
+func waitUnitActive(ctx context.Context, unit string, state func(context.Context) (string, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, powerCutRecovery)
+	defer cancel()
+
+	backoff := retry.NewBackoff(250*time.Millisecond, 2*time.Second)
+	last, err := retry.Await(ctx, &backoff, func(ctx context.Context) (string, bool, error) {
+		got, err := state(ctx)
+		return got, got == "active", err
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("%s is %q after %s, want active: %w", unit, last, powerCutRecovery, err)
 	}
 	return nil
 }
