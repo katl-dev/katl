@@ -127,14 +127,7 @@ LinkLocalAddressing=no
 		backoff := retry.NewBackoff(250*time.Millisecond, time.Second)
 		rendered, err := retry.Await(consoleCtx, &backoff, func(ctx context.Context) (string, bool, error) {
 			text := readGuestFile(t, ctx, guest, "/run/katl/console/rendered.txt")
-			compact := strings.Join(strings.Fields(text), "")
-			matches := strings.Contains(compact, "State:"+state)
-			if diagnostic {
-				matches = matches && containsAll(compact, "systemd-networkdreportsrequiredlink"+link+"notonline", "Checkthelinkandthenode'snetworkconfiguration")
-			} else {
-				matches = matches && !strings.Contains(compact, "Boothealth:")
-			}
-			return text, matches, nil
+			return text, requiredLinkConsoleMatches(text, state, link, diagnostic), nil
 		}, nil)
 		if err != nil {
 			t.Fatalf("%s: waiting for console state %s (link diagnostic=%t): %v\n%s", phase, state, diagnostic, err, rendered)
@@ -208,6 +201,28 @@ bootctl --no-pager list --json=short`)
 	if err := run.Scenario.WriteResult(WorldStatusPassed, ""); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// requiredLinkConsoleMatches reports whether the rendered console shows the
+// given state and, when diagnostic is set, the outage diagnostic for link.
+// Without diagnostic it requires that no outage diagnostic names link. Other
+// Boot health rows stay allowed: a one-time link recovery notice, for this or
+// another link, is not an outage.
+func requiredLinkConsoleMatches(rendered, state, link string, diagnostic bool) bool {
+	compact := strings.Join(strings.Fields(rendered), "")
+	if !strings.Contains(compact, "State:"+state) {
+		return false
+	}
+	if diagnostic {
+		return containsAll(compact, "systemd-networkdreportsrequiredlink"+link+"notonline", "Checkthelinkandthenode'snetworkconfiguration")
+	}
+	// These are the readiness reasons of internal/managementnetwork for link.
+	for _, outage := range []string{"notonline", "hasnocarrier", "lacksitsrequiredaddress"} {
+		if strings.Contains(compact, "requiredlink"+link+outage) {
+			return false
+		}
+	}
+	return true
 }
 
 func waitRequiredLinkCarrier(t *testing.T, ctx context.Context, guest *GuestControl, mac string, up bool) string {
