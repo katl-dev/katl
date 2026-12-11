@@ -228,7 +228,7 @@ katl.generation.config-apply-status   /var/lib/katl/generations/<id>/config-appl
 katl.boot.selection                   /var/lib/katl/boot/selection.json
 katl.install.status                   /var/lib/katl/install/status.json
 katl.operation.record                 /var/lib/katl/operations/<id>/record.json
-katl.operation.journal-event          /var/lib/katl/operations/<id>/journal/<seq>.<event>.json
+katl.operation.journal-event          /var/lib/katl/operations/<id>/journal/<seq>.json
 katl.cluster.intent                   /var/lib/katl/cluster/intent.json
 katl.config-request.decision          /var/lib/katl/config-requests/<source>/<version>.json
 ```

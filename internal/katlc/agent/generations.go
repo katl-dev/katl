@@ -51,22 +51,25 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
 	}
-	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId, OneShot: req.OneShot}, nil
+	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId, OneShot: req.OneShot, Warnings: s.obstructionWarnings()}, nil
 }
 
 // Persistent etcd manifests and data outlive host generations. A boot fallback
 // does not supply the evidence needed to authorize older Kubernetes tooling.
 func (s *Server) validateEtcdGeneration(generationID string) error {
-	ids, err := s.Store.OperationIDs()
+	inventory, err := s.Store.Inventory()
 	if err != nil {
 		return err
 	}
-	var latest operation.OperationRecord
-	for _, id := range ids {
-		record, err := s.Store.Read(id)
-		if err != nil {
-			return err
+	// An operation whose journal cannot be read may be an upgrade that migrated
+	// etcd data, so only a known unrelated kind lets the rollback proceed.
+	for _, obstruction := range inventory.Obstructed {
+		if obstruction.OperationKind == "" || obstruction.OperationKind == OperationKindKubeadmUpgrade {
+			return fmt.Errorf("the journal of operation %s is unreadable, so a kubeadm upgrade cannot be ruled out: %v; %s", obstruction.OperationID, obstruction.Cause, journalRepairNextStep)
 		}
+	}
+	var latest operation.OperationRecord
+	for _, record := range inventory.Records {
 		if record.OperationKind == OperationKindKubeadmUpgrade && record.ExternalMutationStarted && record.KubernetesSysextUpdate != nil && record.KubernetesSysextUpdate.UpgradeRole != "worker" && (latest.OperationID == "" || record.CreatedAt.After(latest.CreatedAt)) {
 			latest = record
 		}
@@ -154,6 +157,10 @@ func (s *Server) generationRetention() (generation.Retention, error) {
 func (s *Server) pruneGenerations(ctx context.Context) (bool, error) {
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
+	if err := s.requireNoObstruction(); err != nil {
+		// Pruning is background work; an unreadable operation may own a generation.
+		return false, nil
+	}
 	ids, err := s.activeOperationIDs()
 	if err != nil {
 		return false, err

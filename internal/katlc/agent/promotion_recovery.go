@@ -15,16 +15,13 @@ import (
 // promotion's external boot-default change. It never reruns workload mutation
 // or infers success from a stale operation phase.
 func (e *Executor) recoverLivePromotions(ctx context.Context, bootID string) ([]string, error) {
-	ids, err := e.Store.OperationIDs()
+	records, err := readableOperations(e.Store)
 	if err != nil {
 		return nil, err
 	}
 	var deferred []string
-	for _, id := range ids {
-		record, err := e.Store.Read(id)
-		if err != nil {
-			return nil, err
-		}
+	for _, record := range records {
+		id := record.OperationID
 		if record.Terminal || record.CandidateGenerationID == "" {
 			continue
 		}

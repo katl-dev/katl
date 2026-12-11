@@ -4454,6 +4454,80 @@ func (x *StageHostUpgradeArtifactRequest) GetExpectedCurrentGenerationId() strin
 	return ""
 }
 
+// PreflightHostUpgrade refuses, before an image is uploaded, what the upload
+// would refuse after receiving it. StageHostUpgradeArtifact stays the authority.
+type PreflightHostUpgradeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PreflightHostUpgradeRequest) Reset() {
+	*x = PreflightHostUpgradeRequest{}
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[45]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreflightHostUpgradeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreflightHostUpgradeRequest) ProtoMessage() {}
+
+func (x *PreflightHostUpgradeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[45]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreflightHostUpgradeRequest.ProtoReflect.Descriptor instead.
+func (*PreflightHostUpgradeRequest) Descriptor() ([]byte, []int) {
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{45}
+}
+
+type PreflightHostUpgradeResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PreflightHostUpgradeResult) Reset() {
+	*x = PreflightHostUpgradeResult{}
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PreflightHostUpgradeResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PreflightHostUpgradeResult) ProtoMessage() {}
+
+func (x *PreflightHostUpgradeResult) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PreflightHostUpgradeResult.ProtoReflect.Descriptor instead.
+func (*PreflightHostUpgradeResult) Descriptor() ([]byte, []int) {
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{46}
+}
+
 type HostUpgradeArtifactStaged struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	LocalRef      string                 `protobuf:"bytes,1,opt,name=local_ref,json=localRef,proto3" json:"local_ref,omitempty"`
@@ -4465,7 +4539,7 @@ type HostUpgradeArtifactStaged struct {
 
 func (x *HostUpgradeArtifactStaged) Reset() {
 	*x = HostUpgradeArtifactStaged{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[45]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4477,7 +4551,7 @@ func (x *HostUpgradeArtifactStaged) String() string {
 func (*HostUpgradeArtifactStaged) ProtoMessage() {}
 
 func (x *HostUpgradeArtifactStaged) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[45]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4490,7 +4564,7 @@ func (x *HostUpgradeArtifactStaged) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HostUpgradeArtifactStaged.ProtoReflect.Descriptor instead.
 func (*HostUpgradeArtifactStaged) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{45}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *HostUpgradeArtifactStaged) GetLocalRef() string {
@@ -4531,7 +4605,7 @@ type CreateWorkerJoinMaterialRequest struct {
 
 func (x *CreateWorkerJoinMaterialRequest) Reset() {
 	*x = CreateWorkerJoinMaterialRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[46]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4543,7 +4617,7 @@ func (x *CreateWorkerJoinMaterialRequest) String() string {
 func (*CreateWorkerJoinMaterialRequest) ProtoMessage() {}
 
 func (x *CreateWorkerJoinMaterialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[46]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4556,7 +4630,7 @@ func (x *CreateWorkerJoinMaterialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateWorkerJoinMaterialRequest.ProtoReflect.Descriptor instead.
 func (*CreateWorkerJoinMaterialRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{46}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *CreateWorkerJoinMaterialRequest) GetApiVersion() string {
@@ -4633,7 +4707,7 @@ type CreateWorkerJoinMaterialResponse struct {
 
 func (x *CreateWorkerJoinMaterialResponse) Reset() {
 	*x = CreateWorkerJoinMaterialResponse{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[47]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4645,7 +4719,7 @@ func (x *CreateWorkerJoinMaterialResponse) String() string {
 func (*CreateWorkerJoinMaterialResponse) ProtoMessage() {}
 
 func (x *CreateWorkerJoinMaterialResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[47]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4658,7 +4732,7 @@ func (x *CreateWorkerJoinMaterialResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateWorkerJoinMaterialResponse.ProtoReflect.Descriptor instead.
 func (*CreateWorkerJoinMaterialResponse) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{47}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *CreateWorkerJoinMaterialResponse) GetMaterialRef() string {
@@ -4697,7 +4771,7 @@ type OperationAccepted struct {
 
 func (x *OperationAccepted) Reset() {
 	*x = OperationAccepted{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[48]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4709,7 +4783,7 @@ func (x *OperationAccepted) String() string {
 func (*OperationAccepted) ProtoMessage() {}
 
 func (x *OperationAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[48]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4722,7 +4796,7 @@ func (x *OperationAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationAccepted.ProtoReflect.Descriptor instead.
 func (*OperationAccepted) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{48}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *OperationAccepted) GetOperationId() string {
@@ -4785,7 +4859,7 @@ type GetOperationRequest struct {
 
 func (x *GetOperationRequest) Reset() {
 	*x = GetOperationRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[49]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4797,7 +4871,7 @@ func (x *GetOperationRequest) String() string {
 func (*GetOperationRequest) ProtoMessage() {}
 
 func (x *GetOperationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[49]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4810,7 +4884,7 @@ func (x *GetOperationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetOperationRequest.ProtoReflect.Descriptor instead.
 func (*GetOperationRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{49}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *GetOperationRequest) GetOperationId() string {
@@ -4845,7 +4919,7 @@ type ListOperationsRequest struct {
 
 func (x *ListOperationsRequest) Reset() {
 	*x = ListOperationsRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[50]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4857,7 +4931,7 @@ func (x *ListOperationsRequest) String() string {
 func (*ListOperationsRequest) ProtoMessage() {}
 
 func (x *ListOperationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[50]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4870,7 +4944,7 @@ func (x *ListOperationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOperationsRequest.ProtoReflect.Descriptor instead.
 func (*ListOperationsRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{50}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *ListOperationsRequest) GetActiveOnly() bool {
@@ -4903,7 +4977,7 @@ type ListOperationsResponse struct {
 
 func (x *ListOperationsResponse) Reset() {
 	*x = ListOperationsResponse{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[51]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4915,7 +4989,7 @@ func (x *ListOperationsResponse) String() string {
 func (*ListOperationsResponse) ProtoMessage() {}
 
 func (x *ListOperationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[51]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4928,7 +5002,7 @@ func (x *ListOperationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOperationsResponse.ProtoReflect.Descriptor instead.
 func (*ListOperationsResponse) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{51}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *ListOperationsResponse) GetOperations() []*OperationStatus {
@@ -4978,7 +5052,7 @@ type OperationStatus struct {
 
 func (x *OperationStatus) Reset() {
 	*x = OperationStatus{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[52]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4990,7 +5064,7 @@ func (x *OperationStatus) String() string {
 func (*OperationStatus) ProtoMessage() {}
 
 func (x *OperationStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[52]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5003,7 +5077,7 @@ func (x *OperationStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationStatus.ProtoReflect.Descriptor instead.
 func (*OperationStatus) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{52}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *OperationStatus) GetOperationId() string {
@@ -5247,7 +5321,7 @@ type EtcdUpgradeEvidence struct {
 
 func (x *EtcdUpgradeEvidence) Reset() {
 	*x = EtcdUpgradeEvidence{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[53]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5259,7 +5333,7 @@ func (x *EtcdUpgradeEvidence) String() string {
 func (*EtcdUpgradeEvidence) ProtoMessage() {}
 
 func (x *EtcdUpgradeEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[53]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5272,7 +5346,7 @@ func (x *EtcdUpgradeEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EtcdUpgradeEvidence.ProtoReflect.Descriptor instead.
 func (*EtcdUpgradeEvidence) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{53}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *EtcdUpgradeEvidence) GetSourceImage() string {
@@ -5352,7 +5426,7 @@ type EtcdSnapshot struct {
 
 func (x *EtcdSnapshot) Reset() {
 	*x = EtcdSnapshot{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[54]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5364,7 +5438,7 @@ func (x *EtcdSnapshot) String() string {
 func (*EtcdSnapshot) ProtoMessage() {}
 
 func (x *EtcdSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[54]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5377,7 +5451,7 @@ func (x *EtcdSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EtcdSnapshot.ProtoReflect.Descriptor instead.
 func (*EtcdSnapshot) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{54}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *EtcdSnapshot) GetPath() string {
@@ -5438,7 +5512,7 @@ type EtcdObservation struct {
 
 func (x *EtcdObservation) Reset() {
 	*x = EtcdObservation{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[55]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5450,7 +5524,7 @@ func (x *EtcdObservation) String() string {
 func (*EtcdObservation) ProtoMessage() {}
 
 func (x *EtcdObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[55]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5463,7 +5537,7 @@ func (x *EtcdObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EtcdObservation.ProtoReflect.Descriptor instead.
 func (*EtcdObservation) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{55}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *EtcdObservation) GetObservedAt() string {
@@ -5545,7 +5619,7 @@ type EtcdMemberObservation struct {
 
 func (x *EtcdMemberObservation) Reset() {
 	*x = EtcdMemberObservation{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[56]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5557,7 +5631,7 @@ func (x *EtcdMemberObservation) String() string {
 func (*EtcdMemberObservation) ProtoMessage() {}
 
 func (x *EtcdMemberObservation) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[56]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5570,7 +5644,7 @@ func (x *EtcdMemberObservation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EtcdMemberObservation.ProtoReflect.Descriptor instead.
 func (*EtcdMemberObservation) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{56}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *EtcdMemberObservation) GetId() string {
@@ -5691,7 +5765,7 @@ type DiagnosticArtifact struct {
 
 func (x *DiagnosticArtifact) Reset() {
 	*x = DiagnosticArtifact{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[57]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5703,7 +5777,7 @@ func (x *DiagnosticArtifact) String() string {
 func (*DiagnosticArtifact) ProtoMessage() {}
 
 func (x *DiagnosticArtifact) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[57]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5716,7 +5790,7 @@ func (x *DiagnosticArtifact) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiagnosticArtifact.ProtoReflect.Descriptor instead.
 func (*DiagnosticArtifact) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{57}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *DiagnosticArtifact) GetArtifactId() string {
@@ -5771,7 +5845,7 @@ type OperationInvocation struct {
 
 func (x *OperationInvocation) Reset() {
 	*x = OperationInvocation{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[58]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5783,7 +5857,7 @@ func (x *OperationInvocation) String() string {
 func (*OperationInvocation) ProtoMessage() {}
 
 func (x *OperationInvocation) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[58]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5796,7 +5870,7 @@ func (x *OperationInvocation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationInvocation.ProtoReflect.Descriptor instead.
 func (*OperationInvocation) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{58}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *OperationInvocation) GetInvocationId() string {
@@ -5875,7 +5949,7 @@ type WatchOperationRequest struct {
 
 func (x *WatchOperationRequest) Reset() {
 	*x = WatchOperationRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[59]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5887,7 +5961,7 @@ func (x *WatchOperationRequest) String() string {
 func (*WatchOperationRequest) ProtoMessage() {}
 
 func (x *WatchOperationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[59]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5900,7 +5974,7 @@ func (x *WatchOperationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WatchOperationRequest.ProtoReflect.Descriptor instead.
 func (*WatchOperationRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{59}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *WatchOperationRequest) GetOperationId() string {
@@ -5953,7 +6027,7 @@ type OperationEvent struct {
 
 func (x *OperationEvent) Reset() {
 	*x = OperationEvent{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[60]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5965,7 +6039,7 @@ func (x *OperationEvent) String() string {
 func (*OperationEvent) ProtoMessage() {}
 
 func (x *OperationEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[60]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5978,7 +6052,7 @@ func (x *OperationEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationEvent.ProtoReflect.Descriptor instead.
 func (*OperationEvent) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{60}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *OperationEvent) GetOperationId() string {
@@ -6039,7 +6113,7 @@ type ListGenerationsRequest struct {
 
 func (x *ListGenerationsRequest) Reset() {
 	*x = ListGenerationsRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[61]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6051,7 +6125,7 @@ func (x *ListGenerationsRequest) String() string {
 func (*ListGenerationsRequest) ProtoMessage() {}
 
 func (x *ListGenerationsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[61]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6064,7 +6138,7 @@ func (x *ListGenerationsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGenerationsRequest.ProtoReflect.Descriptor instead.
 func (*ListGenerationsRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{61}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *ListGenerationsRequest) GetIncludeConfigApply() bool {
@@ -6088,7 +6162,7 @@ type ListGenerationsResponse struct {
 
 func (x *ListGenerationsResponse) Reset() {
 	*x = ListGenerationsResponse{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[62]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6100,7 +6174,7 @@ func (x *ListGenerationsResponse) String() string {
 func (*ListGenerationsResponse) ProtoMessage() {}
 
 func (x *ListGenerationsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[62]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6113,7 +6187,7 @@ func (x *ListGenerationsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListGenerationsResponse.ProtoReflect.Descriptor instead.
 func (*ListGenerationsResponse) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{62}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *ListGenerationsResponse) GetGenerations() []*Generation {
@@ -6168,7 +6242,7 @@ type GetGenerationRequest struct {
 
 func (x *GetGenerationRequest) Reset() {
 	*x = GetGenerationRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[63]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6180,7 +6254,7 @@ func (x *GetGenerationRequest) String() string {
 func (*GetGenerationRequest) ProtoMessage() {}
 
 func (x *GetGenerationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[63]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6193,7 +6267,7 @@ func (x *GetGenerationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetGenerationRequest.ProtoReflect.Descriptor instead.
 func (*GetGenerationRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{63}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *GetGenerationRequest) GetGenerationId() string {
@@ -6219,7 +6293,7 @@ type GetExtensionAdmissionsRequest struct {
 
 func (x *GetExtensionAdmissionsRequest) Reset() {
 	*x = GetExtensionAdmissionsRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[64]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6231,7 +6305,7 @@ func (x *GetExtensionAdmissionsRequest) String() string {
 func (*GetExtensionAdmissionsRequest) ProtoMessage() {}
 
 func (x *GetExtensionAdmissionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[64]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6244,7 +6318,7 @@ func (x *GetExtensionAdmissionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetExtensionAdmissionsRequest.ProtoReflect.Descriptor instead.
 func (*GetExtensionAdmissionsRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{64}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *GetExtensionAdmissionsRequest) GetGenerationId() string {
@@ -6266,7 +6340,7 @@ type ExtensionAdmissions struct {
 
 func (x *ExtensionAdmissions) Reset() {
 	*x = ExtensionAdmissions{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[65]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6278,7 +6352,7 @@ func (x *ExtensionAdmissions) String() string {
 func (*ExtensionAdmissions) ProtoMessage() {}
 
 func (x *ExtensionAdmissions) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[65]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6291,7 +6365,7 @@ func (x *ExtensionAdmissions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExtensionAdmissions.ProtoReflect.Descriptor instead.
 func (*ExtensionAdmissions) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{65}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *ExtensionAdmissions) GetGenerationId() string {
@@ -6334,7 +6408,7 @@ type Generation struct {
 
 func (x *Generation) Reset() {
 	*x = Generation{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[66]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6346,7 +6420,7 @@ func (x *Generation) String() string {
 func (*Generation) ProtoMessage() {}
 
 func (x *Generation) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[66]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6359,7 +6433,7 @@ func (x *Generation) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Generation.ProtoReflect.Descriptor instead.
 func (*Generation) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{66}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *Generation) GetGenerationId() string {
@@ -6503,7 +6577,7 @@ type ExtensionRelease struct {
 
 func (x *ExtensionRelease) Reset() {
 	*x = ExtensionRelease{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[67]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6515,7 +6589,7 @@ func (x *ExtensionRelease) String() string {
 func (*ExtensionRelease) ProtoMessage() {}
 
 func (x *ExtensionRelease) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[67]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6528,7 +6602,7 @@ func (x *ExtensionRelease) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExtensionRelease.ProtoReflect.Descriptor instead.
 func (*ExtensionRelease) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{67}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *ExtensionRelease) GetVersion() string {
@@ -6595,7 +6669,7 @@ type ExtensionRef struct {
 
 func (x *ExtensionRef) Reset() {
 	*x = ExtensionRef{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[68]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6607,7 +6681,7 @@ func (x *ExtensionRef) String() string {
 func (*ExtensionRef) ProtoMessage() {}
 
 func (x *ExtensionRef) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[68]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6620,7 +6694,7 @@ func (x *ExtensionRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExtensionRef.ProtoReflect.Descriptor instead.
 func (*ExtensionRef) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{68}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *ExtensionRef) GetName() string {
@@ -6684,7 +6758,7 @@ type GeneratedConfext struct {
 
 func (x *GeneratedConfext) Reset() {
 	*x = GeneratedConfext{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[69]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6696,7 +6770,7 @@ func (x *GeneratedConfext) String() string {
 func (*GeneratedConfext) ProtoMessage() {}
 
 func (x *GeneratedConfext) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[69]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6709,7 +6783,7 @@ func (x *GeneratedConfext) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneratedConfext.ProtoReflect.Descriptor instead.
 func (*GeneratedConfext) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{69}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *GeneratedConfext) GetName() string {
@@ -6760,7 +6834,7 @@ type ConfigApplyStatus struct {
 
 func (x *ConfigApplyStatus) Reset() {
 	*x = ConfigApplyStatus{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[70]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6772,7 +6846,7 @@ func (x *ConfigApplyStatus) String() string {
 func (*ConfigApplyStatus) ProtoMessage() {}
 
 func (x *ConfigApplyStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[70]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6785,7 +6859,7 @@ func (x *ConfigApplyStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigApplyStatus.ProtoReflect.Descriptor instead.
 func (*ConfigApplyStatus) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{70}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *ConfigApplyStatus) GetPhase() string {
@@ -6887,7 +6961,7 @@ type ConfigApplyDomainAction struct {
 
 func (x *ConfigApplyDomainAction) Reset() {
 	*x = ConfigApplyDomainAction{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[71]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6899,7 +6973,7 @@ func (x *ConfigApplyDomainAction) String() string {
 func (*ConfigApplyDomainAction) ProtoMessage() {}
 
 func (x *ConfigApplyDomainAction) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[71]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6912,7 +6986,7 @@ func (x *ConfigApplyDomainAction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigApplyDomainAction.ProtoReflect.Descriptor instead.
 func (*ConfigApplyDomainAction) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{71}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *ConfigApplyDomainAction) GetDomain() string {
@@ -6976,7 +7050,7 @@ type ConfigApplyEffect struct {
 
 func (x *ConfigApplyEffect) Reset() {
 	*x = ConfigApplyEffect{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[72]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6988,7 +7062,7 @@ func (x *ConfigApplyEffect) String() string {
 func (*ConfigApplyEffect) ProtoMessage() {}
 
 func (x *ConfigApplyEffect) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[72]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7001,7 +7075,7 @@ func (x *ConfigApplyEffect) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigApplyEffect.ProtoReflect.Descriptor instead.
 func (*ConfigApplyEffect) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{72}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ConfigApplyEffect) GetAction() string {
@@ -7048,7 +7122,7 @@ type RebootRequest struct {
 
 func (x *RebootRequest) Reset() {
 	*x = RebootRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[73]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7060,7 +7134,7 @@ func (x *RebootRequest) String() string {
 func (*RebootRequest) ProtoMessage() {}
 
 func (x *RebootRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[73]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7073,7 +7147,7 @@ func (x *RebootRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RebootRequest.ProtoReflect.Descriptor instead.
 func (*RebootRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{73}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *RebootRequest) GetApiVersion() string {
@@ -7136,13 +7210,14 @@ type RebootAccepted struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	Scheduled          bool                   `protobuf:"varint,1,opt,name=scheduled,proto3" json:"scheduled,omitempty"`
 	TargetGenerationId string                 `protobuf:"bytes,2,opt,name=target_generation_id,json=targetGenerationId,proto3" json:"target_generation_id,omitempty"`
+	Warnings           []string               `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *RebootAccepted) Reset() {
 	*x = RebootAccepted{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[74]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7154,7 +7229,7 @@ func (x *RebootAccepted) String() string {
 func (*RebootAccepted) ProtoMessage() {}
 
 func (x *RebootAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[74]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7167,7 +7242,7 @@ func (x *RebootAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RebootAccepted.ProtoReflect.Descriptor instead.
 func (*RebootAccepted) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{74}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *RebootAccepted) GetScheduled() bool {
@@ -7182,6 +7257,13 @@ func (x *RebootAccepted) GetTargetGenerationId() string {
 		return x.TargetGenerationId
 	}
 	return ""
+}
+
+func (x *RebootAccepted) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
 }
 
 type ShutdownRequest struct {
@@ -7199,7 +7281,7 @@ type ShutdownRequest struct {
 
 func (x *ShutdownRequest) Reset() {
 	*x = ShutdownRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[75]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7211,7 +7293,7 @@ func (x *ShutdownRequest) String() string {
 func (*ShutdownRequest) ProtoMessage() {}
 
 func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[75]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7224,7 +7306,7 @@ func (x *ShutdownRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownRequest.ProtoReflect.Descriptor instead.
 func (*ShutdownRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{75}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *ShutdownRequest) GetApiVersion() string {
@@ -7285,7 +7367,7 @@ type ShutdownAccepted struct {
 
 func (x *ShutdownAccepted) Reset() {
 	*x = ShutdownAccepted{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[76]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7297,7 +7379,7 @@ func (x *ShutdownAccepted) String() string {
 func (*ShutdownAccepted) ProtoMessage() {}
 
 func (x *ShutdownAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[76]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7310,7 +7392,7 @@ func (x *ShutdownAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShutdownAccepted.ProtoReflect.Descriptor instead.
 func (*ShutdownAccepted) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{76}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *ShutdownAccepted) GetScheduled() bool {
@@ -7334,7 +7416,7 @@ type GenerationMutationRequest struct {
 
 func (x *GenerationMutationRequest) Reset() {
 	*x = GenerationMutationRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[77]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7346,7 +7428,7 @@ func (x *GenerationMutationRequest) String() string {
 func (*GenerationMutationRequest) ProtoMessage() {}
 
 func (x *GenerationMutationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[77]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7359,7 +7441,7 @@ func (x *GenerationMutationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerationMutationRequest.ProtoReflect.Descriptor instead.
 func (*GenerationMutationRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{77}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *GenerationMutationRequest) GetGenerationId() string {
@@ -7408,13 +7490,14 @@ type GenerationMutationResult struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	GenerationId  string                 `protobuf:"bytes,1,opt,name=generation_id,json=generationId,proto3" json:"generation_id,omitempty"`
 	OneShot       bool                   `protobuf:"varint,2,opt,name=one_shot,json=oneShot,proto3" json:"one_shot,omitempty"`
+	Warnings      []string               `protobuf:"bytes,3,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *GenerationMutationResult) Reset() {
 	*x = GenerationMutationResult{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[78]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7426,7 +7509,7 @@ func (x *GenerationMutationResult) String() string {
 func (*GenerationMutationResult) ProtoMessage() {}
 
 func (x *GenerationMutationResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[78]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7439,7 +7522,7 @@ func (x *GenerationMutationResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerationMutationResult.ProtoReflect.Descriptor instead.
 func (*GenerationMutationResult) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{78}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *GenerationMutationResult) GetGenerationId() string {
@@ -7454,6 +7537,13 @@ func (x *GenerationMutationResult) GetOneShot() bool {
 		return x.OneShot
 	}
 	return false
+}
+
+func (x *GenerationMutationResult) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
+	}
+	return nil
 }
 
 type BeginManagementTransitionRequest struct {
@@ -7478,7 +7568,7 @@ type BeginManagementTransitionRequest struct {
 
 func (x *BeginManagementTransitionRequest) Reset() {
 	*x = BeginManagementTransitionRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[79]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7490,7 +7580,7 @@ func (x *BeginManagementTransitionRequest) String() string {
 func (*BeginManagementTransitionRequest) ProtoMessage() {}
 
 func (x *BeginManagementTransitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[79]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7503,7 +7593,7 @@ func (x *BeginManagementTransitionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginManagementTransitionRequest.ProtoReflect.Descriptor instead.
 func (*BeginManagementTransitionRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{79}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *BeginManagementTransitionRequest) GetApiVersion() string {
@@ -7601,7 +7691,7 @@ type ConfirmManagementTransitionRequest struct {
 
 func (x *ConfirmManagementTransitionRequest) Reset() {
 	*x = ConfirmManagementTransitionRequest{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[80]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7613,7 +7703,7 @@ func (x *ConfirmManagementTransitionRequest) String() string {
 func (*ConfirmManagementTransitionRequest) ProtoMessage() {}
 
 func (x *ConfirmManagementTransitionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[80]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7626,7 +7716,7 @@ func (x *ConfirmManagementTransitionRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ConfirmManagementTransitionRequest.ProtoReflect.Descriptor instead.
 func (*ConfirmManagementTransitionRequest) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{80}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *ConfirmManagementTransitionRequest) GetApiVersion() string {
@@ -7701,7 +7791,7 @@ type ManagementTransition struct {
 
 func (x *ManagementTransition) Reset() {
 	*x = ManagementTransition{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[81]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7713,7 +7803,7 @@ func (x *ManagementTransition) String() string {
 func (*ManagementTransition) ProtoMessage() {}
 
 func (x *ManagementTransition) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[81]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7726,7 +7816,7 @@ func (x *ManagementTransition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManagementTransition.ProtoReflect.Descriptor instead.
 func (*ManagementTransition) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{81}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *ManagementTransition) GetState() string {
@@ -7779,7 +7869,7 @@ type ManagementClientTrust struct {
 
 func (x *ManagementClientTrust) Reset() {
 	*x = ManagementClientTrust{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[82]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7791,7 +7881,7 @@ func (x *ManagementClientTrust) String() string {
 func (*ManagementClientTrust) ProtoMessage() {}
 
 func (x *ManagementClientTrust) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[82]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7804,7 +7894,7 @@ func (x *ManagementClientTrust) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ManagementClientTrust.ProtoReflect.Descriptor instead.
 func (*ManagementClientTrust) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{82}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ManagementClientTrust) GetAuthorities() []string {
@@ -8291,7 +8381,9 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x16expected_enrollment_id\x18\b \x01(\tR\x14expectedEnrollmentId\x12?\n" +
 	"\x1cexpected_inventory_node_name\x18\t \x01(\tR\x19expectedInventoryNodeName\x12C\n" +
 	"\x1eexpected_current_generation_id\x18\n" +
-	" \x01(\tR\x1bexpectedCurrentGenerationId\"o\n" +
+	" \x01(\tR\x1bexpectedCurrentGenerationId\"\x1d\n" +
+	"\x1bPreflightHostUpgradeRequest\"\x1c\n" +
+	"\x1aPreflightHostUpgradeResult\"o\n" +
 	"\x19HostUpgradeArtifactStaged\x12\x1b\n" +
 	"\tlocal_ref\x18\x01 \x01(\tR\blocalRef\x12\x16\n" +
 	"\x06sha256\x18\x02 \x01(\tR\x06sha256\x12\x1d\n" +
@@ -8567,10 +8659,11 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x14target_generation_id\x18\x05 \x01(\tR\x12targetGenerationId\x124\n" +
 	"\x16expected_enrollment_id\x18\x06 \x01(\tR\x14expectedEnrollmentId\x12?\n" +
 	"\x1cexpected_inventory_node_name\x18\a \x01(\tR\x19expectedInventoryNodeName\x12C\n" +
-	"\x1eexpected_current_generation_id\x18\b \x01(\tR\x1bexpectedCurrentGenerationId\"`\n" +
+	"\x1eexpected_current_generation_id\x18\b \x01(\tR\x1bexpectedCurrentGenerationId\"|\n" +
 	"\x0eRebootAccepted\x12\x1c\n" +
 	"\tscheduled\x18\x01 \x01(\bR\tscheduled\x120\n" +
-	"\x14target_generation_id\x18\x02 \x01(\tR\x12targetGenerationId\"\xc8\x02\n" +
+	"\x14target_generation_id\x18\x02 \x01(\tR\x12targetGenerationId\x12\x1a\n" +
+	"\bwarnings\x18\x03 \x03(\tR\bwarnings\"\xc8\x02\n" +
 	"\x0fShutdownRequest\x12\x1f\n" +
 	"\vapi_version\x18\x01 \x01(\tR\n" +
 	"apiVersion\x12\x12\n" +
@@ -8588,10 +8681,11 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x16expected_enrollment_id\x18\x03 \x01(\tR\x14expectedEnrollmentId\x12?\n" +
 	"\x1cexpected_inventory_node_name\x18\x04 \x01(\tR\x19expectedInventoryNodeName\x12.\n" +
 	"\x13expected_machine_id\x18\x05 \x01(\tR\x11expectedMachineId\x12C\n" +
-	"\x1eexpected_current_generation_id\x18\x06 \x01(\tR\x1bexpectedCurrentGenerationId\"Z\n" +
+	"\x1eexpected_current_generation_id\x18\x06 \x01(\tR\x1bexpectedCurrentGenerationId\"v\n" +
 	"\x18GenerationMutationResult\x12#\n" +
 	"\rgeneration_id\x18\x01 \x01(\tR\fgenerationId\x12\x19\n" +
-	"\bone_shot\x18\x02 \x01(\bR\aoneShot\"\xf6\x03\n" +
+	"\bone_shot\x18\x02 \x01(\bR\aoneShot\x12\x1a\n" +
+	"\bwarnings\x18\x03 \x03(\tR\bwarnings\"\xf6\x03\n" +
 	" BeginManagementTransitionRequest\x12\x1f\n" +
 	"\vapi_version\x18\x01 \x01(\tR\n" +
 	"apiVersion\x12\x12\n" +
@@ -8626,7 +8720,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x15ManagementClientTrust\x12 \n" +
 	"\vauthorities\x18\x01 \x03(\tR\vauthorities\x12\x19\n" +
 	"\btrial_id\x18\x02 \x01(\tR\atrialId\x12'\n" +
-	"\x0ftrial_authority\x18\x03 \x01(\tR\x0etrialAuthority2\xed\x11\n" +
+	"\x0ftrial_authority\x18\x03 \x01(\tR\x0etrialAuthority2\xdc\x12\n" +
 	"\n" +
 	"KatlcAgent\x12O\n" +
 	"\rGetNodeStatus\x12#.katl.agent.v1.GetNodeStatusRequest\x1a\x19.katl.agent.v1.NodeStatus\x12O\n" +
@@ -8639,7 +8733,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\bShutdown\x12\x1e.katl.agent.v1.ShutdownRequest\x1a\x1f.katl.agent.v1.ShutdownAccepted\x12]\n" +
 	"\x0eValidateConfig\x12$.katl.agent.v1.ValidateConfigRequest\x1a%.katl.agent.v1.ConfigValidationResult\x12Z\n" +
 	"\x0fApplyGeneration\x12%.katl.agent.v1.GenerationApplyRequest\x1a .katl.agent.v1.OperationAccepted\x12Z\n" +
-	"\x0fStageGeneration\x12%.katl.agent.v1.GenerationApplyRequest\x1a .katl.agent.v1.OperationAccepted\x12v\n" +
+	"\x0fStageGeneration\x12%.katl.agent.v1.GenerationApplyRequest\x1a .katl.agent.v1.OperationAccepted\x12m\n" +
+	"\x14PreflightHostUpgrade\x12*.katl.agent.v1.PreflightHostUpgradeRequest\x1a).katl.agent.v1.PreflightHostUpgradeResult\x12v\n" +
 	"\x18StageHostUpgradeArtifact\x12..katl.agent.v1.StageHostUpgradeArtifactRequest\x1a(.katl.agent.v1.HostUpgradeArtifactStaged(\x01\x12Z\n" +
 	"\x0fSubmitOperation\x12%.katl.agent.v1.SubmitOperationRequest\x1a .katl.agent.v1.OperationAccepted\x12{\n" +
 	"\x18CreateWorkerJoinMaterial\x12..katl.agent.v1.CreateWorkerJoinMaterialRequest\x1a/.katl.agent.v1.CreateWorkerJoinMaterialResponse\x12R\n" +
@@ -8666,7 +8761,7 @@ func file_internal_katlc_agentapi_agent_proto_rawDescGZIP() []byte {
 	return file_internal_katlc_agentapi_agent_proto_rawDescData
 }
 
-var file_internal_katlc_agentapi_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 84)
+var file_internal_katlc_agentapi_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 86)
 var file_internal_katlc_agentapi_agent_proto_goTypes = []any{
 	(*GetNodeStatusRequest)(nil),                      // 0: katl.agent.v1.GetNodeStatusRequest
 	(*GetKubeconfigRequest)(nil),                      // 1: katl.agent.v1.GetKubeconfigRequest
@@ -8713,45 +8808,47 @@ var file_internal_katlc_agentapi_agent_proto_goTypes = []any{
 	(*HostUpgradePreview)(nil),                        // 42: katl.agent.v1.HostUpgradePreview
 	(*HostUpgradeExtensionChange)(nil),                // 43: katl.agent.v1.HostUpgradeExtensionChange
 	(*StageHostUpgradeArtifactRequest)(nil),           // 44: katl.agent.v1.StageHostUpgradeArtifactRequest
-	(*HostUpgradeArtifactStaged)(nil),                 // 45: katl.agent.v1.HostUpgradeArtifactStaged
-	(*CreateWorkerJoinMaterialRequest)(nil),           // 46: katl.agent.v1.CreateWorkerJoinMaterialRequest
-	(*CreateWorkerJoinMaterialResponse)(nil),          // 47: katl.agent.v1.CreateWorkerJoinMaterialResponse
-	(*OperationAccepted)(nil),                         // 48: katl.agent.v1.OperationAccepted
-	(*GetOperationRequest)(nil),                       // 49: katl.agent.v1.GetOperationRequest
-	(*ListOperationsRequest)(nil),                     // 50: katl.agent.v1.ListOperationsRequest
-	(*ListOperationsResponse)(nil),                    // 51: katl.agent.v1.ListOperationsResponse
-	(*OperationStatus)(nil),                           // 52: katl.agent.v1.OperationStatus
-	(*EtcdUpgradeEvidence)(nil),                       // 53: katl.agent.v1.EtcdUpgradeEvidence
-	(*EtcdSnapshot)(nil),                              // 54: katl.agent.v1.EtcdSnapshot
-	(*EtcdObservation)(nil),                           // 55: katl.agent.v1.EtcdObservation
-	(*EtcdMemberObservation)(nil),                     // 56: katl.agent.v1.EtcdMemberObservation
-	(*DiagnosticArtifact)(nil),                        // 57: katl.agent.v1.DiagnosticArtifact
-	(*OperationInvocation)(nil),                       // 58: katl.agent.v1.OperationInvocation
-	(*WatchOperationRequest)(nil),                     // 59: katl.agent.v1.WatchOperationRequest
-	(*OperationEvent)(nil),                            // 60: katl.agent.v1.OperationEvent
-	(*ListGenerationsRequest)(nil),                    // 61: katl.agent.v1.ListGenerationsRequest
-	(*ListGenerationsResponse)(nil),                   // 62: katl.agent.v1.ListGenerationsResponse
-	(*GetGenerationRequest)(nil),                      // 63: katl.agent.v1.GetGenerationRequest
-	(*GetExtensionAdmissionsRequest)(nil),             // 64: katl.agent.v1.GetExtensionAdmissionsRequest
-	(*ExtensionAdmissions)(nil),                       // 65: katl.agent.v1.ExtensionAdmissions
-	(*Generation)(nil),                                // 66: katl.agent.v1.Generation
-	(*ExtensionRelease)(nil),                          // 67: katl.agent.v1.ExtensionRelease
-	(*ExtensionRef)(nil),                              // 68: katl.agent.v1.ExtensionRef
-	(*GeneratedConfext)(nil),                          // 69: katl.agent.v1.GeneratedConfext
-	(*ConfigApplyStatus)(nil),                         // 70: katl.agent.v1.ConfigApplyStatus
-	(*ConfigApplyDomainAction)(nil),                   // 71: katl.agent.v1.ConfigApplyDomainAction
-	(*ConfigApplyEffect)(nil),                         // 72: katl.agent.v1.ConfigApplyEffect
-	(*RebootRequest)(nil),                             // 73: katl.agent.v1.RebootRequest
-	(*RebootAccepted)(nil),                            // 74: katl.agent.v1.RebootAccepted
-	(*ShutdownRequest)(nil),                           // 75: katl.agent.v1.ShutdownRequest
-	(*ShutdownAccepted)(nil),                          // 76: katl.agent.v1.ShutdownAccepted
-	(*GenerationMutationRequest)(nil),                 // 77: katl.agent.v1.GenerationMutationRequest
-	(*GenerationMutationResult)(nil),                  // 78: katl.agent.v1.GenerationMutationResult
-	(*BeginManagementTransitionRequest)(nil),          // 79: katl.agent.v1.BeginManagementTransitionRequest
-	(*ConfirmManagementTransitionRequest)(nil),        // 80: katl.agent.v1.ConfirmManagementTransitionRequest
-	(*ManagementTransition)(nil),                      // 81: katl.agent.v1.ManagementTransition
-	(*ManagementClientTrust)(nil),                     // 82: katl.agent.v1.ManagementClientTrust
-	nil,                                               // 83: katl.agent.v1.ExtensionRelease.ExtensionsEntry
+	(*PreflightHostUpgradeRequest)(nil),               // 45: katl.agent.v1.PreflightHostUpgradeRequest
+	(*PreflightHostUpgradeResult)(nil),                // 46: katl.agent.v1.PreflightHostUpgradeResult
+	(*HostUpgradeArtifactStaged)(nil),                 // 47: katl.agent.v1.HostUpgradeArtifactStaged
+	(*CreateWorkerJoinMaterialRequest)(nil),           // 48: katl.agent.v1.CreateWorkerJoinMaterialRequest
+	(*CreateWorkerJoinMaterialResponse)(nil),          // 49: katl.agent.v1.CreateWorkerJoinMaterialResponse
+	(*OperationAccepted)(nil),                         // 50: katl.agent.v1.OperationAccepted
+	(*GetOperationRequest)(nil),                       // 51: katl.agent.v1.GetOperationRequest
+	(*ListOperationsRequest)(nil),                     // 52: katl.agent.v1.ListOperationsRequest
+	(*ListOperationsResponse)(nil),                    // 53: katl.agent.v1.ListOperationsResponse
+	(*OperationStatus)(nil),                           // 54: katl.agent.v1.OperationStatus
+	(*EtcdUpgradeEvidence)(nil),                       // 55: katl.agent.v1.EtcdUpgradeEvidence
+	(*EtcdSnapshot)(nil),                              // 56: katl.agent.v1.EtcdSnapshot
+	(*EtcdObservation)(nil),                           // 57: katl.agent.v1.EtcdObservation
+	(*EtcdMemberObservation)(nil),                     // 58: katl.agent.v1.EtcdMemberObservation
+	(*DiagnosticArtifact)(nil),                        // 59: katl.agent.v1.DiagnosticArtifact
+	(*OperationInvocation)(nil),                       // 60: katl.agent.v1.OperationInvocation
+	(*WatchOperationRequest)(nil),                     // 61: katl.agent.v1.WatchOperationRequest
+	(*OperationEvent)(nil),                            // 62: katl.agent.v1.OperationEvent
+	(*ListGenerationsRequest)(nil),                    // 63: katl.agent.v1.ListGenerationsRequest
+	(*ListGenerationsResponse)(nil),                   // 64: katl.agent.v1.ListGenerationsResponse
+	(*GetGenerationRequest)(nil),                      // 65: katl.agent.v1.GetGenerationRequest
+	(*GetExtensionAdmissionsRequest)(nil),             // 66: katl.agent.v1.GetExtensionAdmissionsRequest
+	(*ExtensionAdmissions)(nil),                       // 67: katl.agent.v1.ExtensionAdmissions
+	(*Generation)(nil),                                // 68: katl.agent.v1.Generation
+	(*ExtensionRelease)(nil),                          // 69: katl.agent.v1.ExtensionRelease
+	(*ExtensionRef)(nil),                              // 70: katl.agent.v1.ExtensionRef
+	(*GeneratedConfext)(nil),                          // 71: katl.agent.v1.GeneratedConfext
+	(*ConfigApplyStatus)(nil),                         // 72: katl.agent.v1.ConfigApplyStatus
+	(*ConfigApplyDomainAction)(nil),                   // 73: katl.agent.v1.ConfigApplyDomainAction
+	(*ConfigApplyEffect)(nil),                         // 74: katl.agent.v1.ConfigApplyEffect
+	(*RebootRequest)(nil),                             // 75: katl.agent.v1.RebootRequest
+	(*RebootAccepted)(nil),                            // 76: katl.agent.v1.RebootAccepted
+	(*ShutdownRequest)(nil),                           // 77: katl.agent.v1.ShutdownRequest
+	(*ShutdownAccepted)(nil),                          // 78: katl.agent.v1.ShutdownAccepted
+	(*GenerationMutationRequest)(nil),                 // 79: katl.agent.v1.GenerationMutationRequest
+	(*GenerationMutationResult)(nil),                  // 80: katl.agent.v1.GenerationMutationResult
+	(*BeginManagementTransitionRequest)(nil),          // 81: katl.agent.v1.BeginManagementTransitionRequest
+	(*ConfirmManagementTransitionRequest)(nil),        // 82: katl.agent.v1.ConfirmManagementTransitionRequest
+	(*ManagementTransition)(nil),                      // 83: katl.agent.v1.ManagementTransition
+	(*ManagementClientTrust)(nil),                     // 84: katl.agent.v1.ManagementClientTrust
+	nil,                                               // 85: katl.agent.v1.ExtensionRelease.ExtensionsEntry
 }
 var file_internal_katlc_agentapi_agent_proto_depIdxs = []int32{
 	18, // 0: katl.agent.v1.NodeStatus.control_plane_endpoint:type_name -> katl.agent.v1.ControlPlaneEndpointStatus
@@ -8760,8 +8857,8 @@ var file_internal_katlc_agentapi_agent_proto_depIdxs = []int32{
 	10, // 3: katl.agent.v1.NodeStatus.volumes:type_name -> katl.agent.v1.VolumeStatus
 	7,  // 4: katl.agent.v1.NodeStatus.api_proxy:type_name -> katl.agent.v1.APIProxyStatus
 	6,  // 5: katl.agent.v1.NodeStatus.management:type_name -> katl.agent.v1.ManagementStatus
-	81, // 6: katl.agent.v1.ManagementStatus.transition:type_name -> katl.agent.v1.ManagementTransition
-	82, // 7: katl.agent.v1.ManagementStatus.served_client_trust:type_name -> katl.agent.v1.ManagementClientTrust
+	83, // 6: katl.agent.v1.ManagementStatus.transition:type_name -> katl.agent.v1.ManagementTransition
+	84, // 7: katl.agent.v1.ManagementStatus.served_client_trust:type_name -> katl.agent.v1.ManagementClientTrust
 	8,  // 8: katl.agent.v1.APIProxyStatus.listeners:type_name -> katl.agent.v1.APIProxyListenerStatus
 	9,  // 9: katl.agent.v1.APIProxyStatus.backends:type_name -> katl.agent.v1.APIProxyBackendStatus
 	12, // 10: katl.agent.v1.SystemExtensionStatus.payloads:type_name -> katl.agent.v1.SystemExtensionPayloadStatus
@@ -8783,82 +8880,84 @@ var file_internal_katlc_agentapi_agent_proto_depIdxs = []int32{
 	32, // 26: katl.agent.v1.EtcdDefragPlan.members:type_name -> katl.agent.v1.EtcdMember
 	30, // 27: katl.agent.v1.EtcdSnapshotChunk.info:type_name -> katl.agent.v1.EtcdSnapshotInfo
 	32, // 28: katl.agent.v1.EtcdStatus.members:type_name -> katl.agent.v1.EtcdMember
-	55, // 29: katl.agent.v1.EtcdStatus.observation:type_name -> katl.agent.v1.EtcdObservation
-	67, // 30: katl.agent.v1.HostUpgradePreview.extension_release:type_name -> katl.agent.v1.ExtensionRelease
+	57, // 29: katl.agent.v1.EtcdStatus.observation:type_name -> katl.agent.v1.EtcdObservation
+	69, // 30: katl.agent.v1.HostUpgradePreview.extension_release:type_name -> katl.agent.v1.ExtensionRelease
 	43, // 31: katl.agent.v1.HostUpgradePreview.extensions:type_name -> katl.agent.v1.HostUpgradeExtensionChange
 	21, // 32: katl.agent.v1.CreateWorkerJoinMaterialResponse.worker_join_material:type_name -> katl.agent.v1.WorkerJoinMaterial
-	52, // 33: katl.agent.v1.OperationAccepted.initial_status:type_name -> katl.agent.v1.OperationStatus
+	54, // 33: katl.agent.v1.OperationAccepted.initial_status:type_name -> katl.agent.v1.OperationStatus
 	42, // 34: katl.agent.v1.OperationAccepted.host_upgrade_preview:type_name -> katl.agent.v1.HostUpgradePreview
-	52, // 35: katl.agent.v1.ListOperationsResponse.operations:type_name -> katl.agent.v1.OperationStatus
-	57, // 36: katl.agent.v1.OperationStatus.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
-	58, // 37: katl.agent.v1.OperationStatus.invocations:type_name -> katl.agent.v1.OperationInvocation
-	70, // 38: katl.agent.v1.OperationStatus.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
-	53, // 39: katl.agent.v1.OperationStatus.etcd_upgrade:type_name -> katl.agent.v1.EtcdUpgradeEvidence
-	54, // 40: katl.agent.v1.EtcdUpgradeEvidence.snapshot:type_name -> katl.agent.v1.EtcdSnapshot
-	55, // 41: katl.agent.v1.EtcdUpgradeEvidence.before:type_name -> katl.agent.v1.EtcdObservation
-	55, // 42: katl.agent.v1.EtcdUpgradeEvidence.pre_restart:type_name -> katl.agent.v1.EtcdObservation
-	55, // 43: katl.agent.v1.EtcdUpgradeEvidence.after:type_name -> katl.agent.v1.EtcdObservation
-	56, // 44: katl.agent.v1.EtcdObservation.members:type_name -> katl.agent.v1.EtcdMemberObservation
-	52, // 45: katl.agent.v1.OperationEvent.status:type_name -> katl.agent.v1.OperationStatus
-	57, // 46: katl.agent.v1.OperationEvent.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
-	66, // 47: katl.agent.v1.ListGenerationsResponse.generations:type_name -> katl.agent.v1.Generation
-	68, // 48: katl.agent.v1.Generation.sysexts:type_name -> katl.agent.v1.ExtensionRef
-	69, // 49: katl.agent.v1.Generation.confexts:type_name -> katl.agent.v1.GeneratedConfext
-	70, // 50: katl.agent.v1.Generation.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
-	67, // 51: katl.agent.v1.Generation.extension_release:type_name -> katl.agent.v1.ExtensionRelease
-	83, // 52: katl.agent.v1.ExtensionRelease.extensions:type_name -> katl.agent.v1.ExtensionRelease.ExtensionsEntry
-	71, // 53: katl.agent.v1.ConfigApplyStatus.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
-	72, // 54: katl.agent.v1.ConfigApplyDomainAction.effects:type_name -> katl.agent.v1.ConfigApplyEffect
+	54, // 35: katl.agent.v1.ListOperationsResponse.operations:type_name -> katl.agent.v1.OperationStatus
+	59, // 36: katl.agent.v1.OperationStatus.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
+	60, // 37: katl.agent.v1.OperationStatus.invocations:type_name -> katl.agent.v1.OperationInvocation
+	72, // 38: katl.agent.v1.OperationStatus.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
+	55, // 39: katl.agent.v1.OperationStatus.etcd_upgrade:type_name -> katl.agent.v1.EtcdUpgradeEvidence
+	56, // 40: katl.agent.v1.EtcdUpgradeEvidence.snapshot:type_name -> katl.agent.v1.EtcdSnapshot
+	57, // 41: katl.agent.v1.EtcdUpgradeEvidence.before:type_name -> katl.agent.v1.EtcdObservation
+	57, // 42: katl.agent.v1.EtcdUpgradeEvidence.pre_restart:type_name -> katl.agent.v1.EtcdObservation
+	57, // 43: katl.agent.v1.EtcdUpgradeEvidence.after:type_name -> katl.agent.v1.EtcdObservation
+	58, // 44: katl.agent.v1.EtcdObservation.members:type_name -> katl.agent.v1.EtcdMemberObservation
+	54, // 45: katl.agent.v1.OperationEvent.status:type_name -> katl.agent.v1.OperationStatus
+	59, // 46: katl.agent.v1.OperationEvent.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
+	68, // 47: katl.agent.v1.ListGenerationsResponse.generations:type_name -> katl.agent.v1.Generation
+	70, // 48: katl.agent.v1.Generation.sysexts:type_name -> katl.agent.v1.ExtensionRef
+	71, // 49: katl.agent.v1.Generation.confexts:type_name -> katl.agent.v1.GeneratedConfext
+	72, // 50: katl.agent.v1.Generation.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
+	69, // 51: katl.agent.v1.Generation.extension_release:type_name -> katl.agent.v1.ExtensionRelease
+	85, // 52: katl.agent.v1.ExtensionRelease.extensions:type_name -> katl.agent.v1.ExtensionRelease.ExtensionsEntry
+	73, // 53: katl.agent.v1.ConfigApplyStatus.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
+	74, // 54: katl.agent.v1.ConfigApplyDomainAction.effects:type_name -> katl.agent.v1.ConfigApplyEffect
 	0,  // 55: katl.agent.v1.KatlcAgent.GetNodeStatus:input_type -> katl.agent.v1.GetNodeStatusRequest
 	22, // 56: katl.agent.v1.KatlcAgent.GetEtcdStatus:input_type -> katl.agent.v1.GetEtcdStatusRequest
 	23, // 57: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:input_type -> katl.agent.v1.SaveEtcdSnapshotRequest
 	24, // 58: katl.agent.v1.KatlcAgent.DefragmentEtcd:input_type -> katl.agent.v1.DefragmentEtcdRequest
 	1,  // 59: katl.agent.v1.KatlcAgent.GetKubeconfig:input_type -> katl.agent.v1.GetKubeconfigRequest
 	3,  // 60: katl.agent.v1.KatlcAgent.ReadJournal:input_type -> katl.agent.v1.JournalRequest
-	73, // 61: katl.agent.v1.KatlcAgent.Reboot:input_type -> katl.agent.v1.RebootRequest
-	75, // 62: katl.agent.v1.KatlcAgent.Shutdown:input_type -> katl.agent.v1.ShutdownRequest
+	75, // 61: katl.agent.v1.KatlcAgent.Reboot:input_type -> katl.agent.v1.RebootRequest
+	77, // 62: katl.agent.v1.KatlcAgent.Shutdown:input_type -> katl.agent.v1.ShutdownRequest
 	34, // 63: katl.agent.v1.KatlcAgent.ValidateConfig:input_type -> katl.agent.v1.ValidateConfigRequest
 	36, // 64: katl.agent.v1.KatlcAgent.ApplyGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
 	36, // 65: katl.agent.v1.KatlcAgent.StageGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
-	44, // 66: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:input_type -> katl.agent.v1.StageHostUpgradeArtifactRequest
-	19, // 67: katl.agent.v1.KatlcAgent.SubmitOperation:input_type -> katl.agent.v1.SubmitOperationRequest
-	46, // 68: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:input_type -> katl.agent.v1.CreateWorkerJoinMaterialRequest
-	49, // 69: katl.agent.v1.KatlcAgent.GetOperation:input_type -> katl.agent.v1.GetOperationRequest
-	50, // 70: katl.agent.v1.KatlcAgent.ListOperations:input_type -> katl.agent.v1.ListOperationsRequest
-	59, // 71: katl.agent.v1.KatlcAgent.WatchOperation:input_type -> katl.agent.v1.WatchOperationRequest
-	61, // 72: katl.agent.v1.KatlcAgent.ListGenerations:input_type -> katl.agent.v1.ListGenerationsRequest
-	63, // 73: katl.agent.v1.KatlcAgent.GetGeneration:input_type -> katl.agent.v1.GetGenerationRequest
-	77, // 74: katl.agent.v1.KatlcAgent.SelectGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
-	77, // 75: katl.agent.v1.KatlcAgent.RemoveGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
-	79, // 76: katl.agent.v1.KatlcAgent.BeginManagementTransition:input_type -> katl.agent.v1.BeginManagementTransitionRequest
-	80, // 77: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:input_type -> katl.agent.v1.ConfirmManagementTransitionRequest
-	64, // 78: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:input_type -> katl.agent.v1.GetExtensionAdmissionsRequest
-	5,  // 79: katl.agent.v1.KatlcAgent.GetNodeStatus:output_type -> katl.agent.v1.NodeStatus
-	31, // 80: katl.agent.v1.KatlcAgent.GetEtcdStatus:output_type -> katl.agent.v1.EtcdStatus
-	29, // 81: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:output_type -> katl.agent.v1.EtcdSnapshotChunk
-	25, // 82: katl.agent.v1.KatlcAgent.DefragmentEtcd:output_type -> katl.agent.v1.EtcdDefragEvent
-	2,  // 83: katl.agent.v1.KatlcAgent.GetKubeconfig:output_type -> katl.agent.v1.KubeconfigResponse
-	4,  // 84: katl.agent.v1.KatlcAgent.ReadJournal:output_type -> katl.agent.v1.JournalEntry
-	74, // 85: katl.agent.v1.KatlcAgent.Reboot:output_type -> katl.agent.v1.RebootAccepted
-	76, // 86: katl.agent.v1.KatlcAgent.Shutdown:output_type -> katl.agent.v1.ShutdownAccepted
-	35, // 87: katl.agent.v1.KatlcAgent.ValidateConfig:output_type -> katl.agent.v1.ConfigValidationResult
-	48, // 88: katl.agent.v1.KatlcAgent.ApplyGeneration:output_type -> katl.agent.v1.OperationAccepted
-	48, // 89: katl.agent.v1.KatlcAgent.StageGeneration:output_type -> katl.agent.v1.OperationAccepted
-	45, // 90: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:output_type -> katl.agent.v1.HostUpgradeArtifactStaged
-	48, // 91: katl.agent.v1.KatlcAgent.SubmitOperation:output_type -> katl.agent.v1.OperationAccepted
-	47, // 92: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:output_type -> katl.agent.v1.CreateWorkerJoinMaterialResponse
-	52, // 93: katl.agent.v1.KatlcAgent.GetOperation:output_type -> katl.agent.v1.OperationStatus
-	51, // 94: katl.agent.v1.KatlcAgent.ListOperations:output_type -> katl.agent.v1.ListOperationsResponse
-	60, // 95: katl.agent.v1.KatlcAgent.WatchOperation:output_type -> katl.agent.v1.OperationEvent
-	62, // 96: katl.agent.v1.KatlcAgent.ListGenerations:output_type -> katl.agent.v1.ListGenerationsResponse
-	66, // 97: katl.agent.v1.KatlcAgent.GetGeneration:output_type -> katl.agent.v1.Generation
-	78, // 98: katl.agent.v1.KatlcAgent.SelectGeneration:output_type -> katl.agent.v1.GenerationMutationResult
-	78, // 99: katl.agent.v1.KatlcAgent.RemoveGeneration:output_type -> katl.agent.v1.GenerationMutationResult
-	81, // 100: katl.agent.v1.KatlcAgent.BeginManagementTransition:output_type -> katl.agent.v1.ManagementTransition
-	81, // 101: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:output_type -> katl.agent.v1.ManagementTransition
-	65, // 102: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:output_type -> katl.agent.v1.ExtensionAdmissions
-	79, // [79:103] is the sub-list for method output_type
-	55, // [55:79] is the sub-list for method input_type
+	45, // 66: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:input_type -> katl.agent.v1.PreflightHostUpgradeRequest
+	44, // 67: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:input_type -> katl.agent.v1.StageHostUpgradeArtifactRequest
+	19, // 68: katl.agent.v1.KatlcAgent.SubmitOperation:input_type -> katl.agent.v1.SubmitOperationRequest
+	48, // 69: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:input_type -> katl.agent.v1.CreateWorkerJoinMaterialRequest
+	51, // 70: katl.agent.v1.KatlcAgent.GetOperation:input_type -> katl.agent.v1.GetOperationRequest
+	52, // 71: katl.agent.v1.KatlcAgent.ListOperations:input_type -> katl.agent.v1.ListOperationsRequest
+	61, // 72: katl.agent.v1.KatlcAgent.WatchOperation:input_type -> katl.agent.v1.WatchOperationRequest
+	63, // 73: katl.agent.v1.KatlcAgent.ListGenerations:input_type -> katl.agent.v1.ListGenerationsRequest
+	65, // 74: katl.agent.v1.KatlcAgent.GetGeneration:input_type -> katl.agent.v1.GetGenerationRequest
+	79, // 75: katl.agent.v1.KatlcAgent.SelectGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
+	79, // 76: katl.agent.v1.KatlcAgent.RemoveGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
+	81, // 77: katl.agent.v1.KatlcAgent.BeginManagementTransition:input_type -> katl.agent.v1.BeginManagementTransitionRequest
+	82, // 78: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:input_type -> katl.agent.v1.ConfirmManagementTransitionRequest
+	66, // 79: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:input_type -> katl.agent.v1.GetExtensionAdmissionsRequest
+	5,  // 80: katl.agent.v1.KatlcAgent.GetNodeStatus:output_type -> katl.agent.v1.NodeStatus
+	31, // 81: katl.agent.v1.KatlcAgent.GetEtcdStatus:output_type -> katl.agent.v1.EtcdStatus
+	29, // 82: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:output_type -> katl.agent.v1.EtcdSnapshotChunk
+	25, // 83: katl.agent.v1.KatlcAgent.DefragmentEtcd:output_type -> katl.agent.v1.EtcdDefragEvent
+	2,  // 84: katl.agent.v1.KatlcAgent.GetKubeconfig:output_type -> katl.agent.v1.KubeconfigResponse
+	4,  // 85: katl.agent.v1.KatlcAgent.ReadJournal:output_type -> katl.agent.v1.JournalEntry
+	76, // 86: katl.agent.v1.KatlcAgent.Reboot:output_type -> katl.agent.v1.RebootAccepted
+	78, // 87: katl.agent.v1.KatlcAgent.Shutdown:output_type -> katl.agent.v1.ShutdownAccepted
+	35, // 88: katl.agent.v1.KatlcAgent.ValidateConfig:output_type -> katl.agent.v1.ConfigValidationResult
+	50, // 89: katl.agent.v1.KatlcAgent.ApplyGeneration:output_type -> katl.agent.v1.OperationAccepted
+	50, // 90: katl.agent.v1.KatlcAgent.StageGeneration:output_type -> katl.agent.v1.OperationAccepted
+	46, // 91: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:output_type -> katl.agent.v1.PreflightHostUpgradeResult
+	47, // 92: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:output_type -> katl.agent.v1.HostUpgradeArtifactStaged
+	50, // 93: katl.agent.v1.KatlcAgent.SubmitOperation:output_type -> katl.agent.v1.OperationAccepted
+	49, // 94: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:output_type -> katl.agent.v1.CreateWorkerJoinMaterialResponse
+	54, // 95: katl.agent.v1.KatlcAgent.GetOperation:output_type -> katl.agent.v1.OperationStatus
+	53, // 96: katl.agent.v1.KatlcAgent.ListOperations:output_type -> katl.agent.v1.ListOperationsResponse
+	62, // 97: katl.agent.v1.KatlcAgent.WatchOperation:output_type -> katl.agent.v1.OperationEvent
+	64, // 98: katl.agent.v1.KatlcAgent.ListGenerations:output_type -> katl.agent.v1.ListGenerationsResponse
+	68, // 99: katl.agent.v1.KatlcAgent.GetGeneration:output_type -> katl.agent.v1.Generation
+	80, // 100: katl.agent.v1.KatlcAgent.SelectGeneration:output_type -> katl.agent.v1.GenerationMutationResult
+	80, // 101: katl.agent.v1.KatlcAgent.RemoveGeneration:output_type -> katl.agent.v1.GenerationMutationResult
+	83, // 102: katl.agent.v1.KatlcAgent.BeginManagementTransition:output_type -> katl.agent.v1.ManagementTransition
+	83, // 103: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:output_type -> katl.agent.v1.ManagementTransition
+	67, // 104: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:output_type -> katl.agent.v1.ExtensionAdmissions
+	80, // [80:105] is the sub-list for method output_type
+	55, // [55:80] is the sub-list for method input_type
 	55, // [55:55] is the sub-list for extension type_name
 	55, // [55:55] is the sub-list for extension extendee
 	0,  // [0:55] is the sub-list for field type_name
@@ -8874,14 +8973,14 @@ func file_internal_katlc_agentapi_agent_proto_init() {
 		(*EtcdDefragEvent_Member)(nil),
 		(*EtcdDefragEvent_Alarm)(nil),
 	}
-	file_internal_katlc_agentapi_agent_proto_msgTypes[80].OneofWrappers = []any{}
+	file_internal_katlc_agentapi_agent_proto_msgTypes[82].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_katlc_agentapi_agent_proto_rawDesc), len(file_internal_katlc_agentapi_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   84,
+			NumMessages:   86,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

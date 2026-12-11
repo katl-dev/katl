@@ -16,6 +16,11 @@ import (
 
 var upgradeRebootPollInterval = 2 * time.Second
 
+// upgradeRebootSilence is how long a rebooted node may stay unanswered before
+// the wait says what to check, so that a node that cannot return is not met with
+// silence until the timeout.
+var upgradeRebootSilence = 2 * time.Minute
+
 type verifiedNodeBoot struct {
 	Status     *agentapi.NodeStatus
 	Generation *agentapi.Generation
@@ -92,7 +97,18 @@ type nodeRecoveryRequirement struct {
 	LocalAPIEligible bool
 }
 
-func requestNodeReboot(ctx context.Context, client agentapi.KatlcAgentClient, actor string, status *agentapi.NodeStatus, targetGeneration string) error {
+// writeWarnings prints what the agent warned about, each on its own line.
+func writeWarnings(w io.Writer, warnings []string) error {
+	for _, warning := range warnings {
+		if _, err := fmt.Fprintf(w, "Warning: %s\n", warning); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requestNodeReboot schedules the reboot and returns the agent's warnings about it.
+func requestNodeReboot(ctx context.Context, client agentapi.KatlcAgentClient, actor string, status *agentapi.NodeStatus, targetGeneration string) ([]string, error) {
 	accepted, err := client.Reboot(ctx, &agentapi.RebootRequest{
 		ApiVersion:                  generation.APIVersion,
 		Kind:                        "RebootRequest",
@@ -104,12 +120,12 @@ func requestNodeReboot(ctx context.Context, client agentapi.KatlcAgentClient, ac
 		TargetGenerationId:          strings.TrimSpace(targetGeneration),
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !accepted.GetScheduled() || accepted.GetTargetGenerationId() != strings.TrimSpace(targetGeneration) {
-		return fmt.Errorf("node did not schedule reboot into generation %s", targetGeneration)
+		return nil, fmt.Errorf("node did not schedule reboot into generation %s", targetGeneration)
 	}
-	return nil
+	return accepted.GetWarnings(), nil
 }
 
 // bootWaitTarget names where a rebooting node may answer. A node whose
@@ -122,6 +138,19 @@ type bootWaitTarget struct {
 	enrollmentID string
 	// flags address the node in recovery commands, such as " --config cluster.yaml".
 	flags string
+	// warnings are what the agent warned about when it scheduled the reboot.
+	// They explain a node that does not return.
+	warnings []string
+}
+
+// noReturnAdvice says what to check when the node has not answered from a new
+// boot, including what the agent warned about when it scheduled the reboot.
+func (target bootWaitTarget) noReturnAdvice() string {
+	advice := "check its console; if katlc-agent keeps restarting there, boot a generation whose agent starts from the boot menu"
+	if len(target.warnings) > 0 {
+		advice += ". " + strings.Join(target.warnings, ". ")
+	}
+	return advice
 }
 
 // command renders a katlctl node subcommand that addresses the waited node.
@@ -157,6 +186,8 @@ func waitNodeBootHealth(ctx context.Context, target bootWaitTarget, previousAgen
 	}
 	restarted := false
 	answered := false
+	waitStart := time.Now()
+	advised := false
 	lastRecovery := nodeRecovery{}
 	observed := verifiedNodeBoot{}
 	// probe reports done once the node answering at endpoint gives a terminal result.
@@ -258,6 +289,10 @@ func waitNodeBootHealth(ctx context.Context, target bootWaitTarget, previousAgen
 		if !answered && !restarted {
 			phase("node-down")
 		}
+		if !restarted && !advised && time.Since(waitStart) >= upgradeRebootSilence {
+			advised = true
+			_, _ = fmt.Fprintf(stderr, "%s node %s has not answered from a new boot yet: %s\n", progressPrefix, nodeName, target.noReturnAdvice())
+		}
 
 		timer := time.NewTimer(upgradeRebootPollInterval)
 		select {
@@ -270,7 +305,11 @@ func waitNodeBootHealth(ctx context.Context, target bootWaitTarget, previousAgen
 				reason := firstNonEmpty(strings.TrimSpace(observed.Status.GetBootHealthDiagnostic()), "boot health is "+firstNonEmpty(strings.TrimSpace(observed.Status.GetBootHealthState()), "not reported"))
 				return katlcAgentConnection{}, observed, fmt.Errorf("node %s did not finish boot health on generation %s: %s: %w; inspect it with %s and %s", nodeName, runningGeneration(observed.Status), reason, ctx.Err(), target.command("status"), target.command("logs"))
 			}
-			return katlcAgentConnection{}, observed, fmt.Errorf("node %s did not return healthy on generation %s: %w; it has not answered from a new boot, so check its console, then inspect it with %s", nodeName, targetGeneration, ctx.Err(), target.command("status"))
+			// The advice is already on the progress stream once the silence delay has passed.
+			if advised {
+				return katlcAgentConnection{}, observed, fmt.Errorf("node %s did not return healthy on generation %s: %w; inspect it with %s", nodeName, targetGeneration, ctx.Err(), target.command("status"))
+			}
+			return katlcAgentConnection{}, observed, fmt.Errorf("node %s did not return healthy on generation %s: %w; it has not answered from a new boot: %s, then inspect it with %s", nodeName, targetGeneration, ctx.Err(), target.noReturnAdvice(), target.command("status"))
 		case <-timer.C:
 		}
 	}

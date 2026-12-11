@@ -83,7 +83,7 @@ func (e *Executor) pruneUpgradeSnapshots() ([]string, error) {
 func (e *Executor) referencedUpgradeSnapshots() (map[string]bool, error) {
 	records, err := e.Store.List()
 	if err != nil {
-		return nil, err
+		return nil, WithRepairStep(err)
 	}
 	referenced := map[string]bool{}
 	for _, record := range records {

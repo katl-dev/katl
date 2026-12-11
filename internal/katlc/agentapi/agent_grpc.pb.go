@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             v7.34.1
-// source: agent.proto
+// source: internal/katlc/agentapi/agent.proto
 
 package agentapi
 
@@ -30,6 +30,7 @@ const (
 	KatlcAgent_ValidateConfig_FullMethodName              = "/katl.agent.v1.KatlcAgent/ValidateConfig"
 	KatlcAgent_ApplyGeneration_FullMethodName             = "/katl.agent.v1.KatlcAgent/ApplyGeneration"
 	KatlcAgent_StageGeneration_FullMethodName             = "/katl.agent.v1.KatlcAgent/StageGeneration"
+	KatlcAgent_PreflightHostUpgrade_FullMethodName        = "/katl.agent.v1.KatlcAgent/PreflightHostUpgrade"
 	KatlcAgent_StageHostUpgradeArtifact_FullMethodName    = "/katl.agent.v1.KatlcAgent/StageHostUpgradeArtifact"
 	KatlcAgent_SubmitOperation_FullMethodName             = "/katl.agent.v1.KatlcAgent/SubmitOperation"
 	KatlcAgent_CreateWorkerJoinMaterial_FullMethodName    = "/katl.agent.v1.KatlcAgent/CreateWorkerJoinMaterial"
@@ -62,6 +63,7 @@ type KatlcAgentClient interface {
 	ValidateConfig(ctx context.Context, in *ValidateConfigRequest, opts ...grpc.CallOption) (*ConfigValidationResult, error)
 	ApplyGeneration(ctx context.Context, in *GenerationApplyRequest, opts ...grpc.CallOption) (*OperationAccepted, error)
 	StageGeneration(ctx context.Context, in *GenerationApplyRequest, opts ...grpc.CallOption) (*OperationAccepted, error)
+	PreflightHostUpgrade(ctx context.Context, in *PreflightHostUpgradeRequest, opts ...grpc.CallOption) (*PreflightHostUpgradeResult, error)
 	StageHostUpgradeArtifact(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[StageHostUpgradeArtifactRequest, HostUpgradeArtifactStaged], error)
 	SubmitOperation(ctx context.Context, in *SubmitOperationRequest, opts ...grpc.CallOption) (*OperationAccepted, error)
 	CreateWorkerJoinMaterial(ctx context.Context, in *CreateWorkerJoinMaterialRequest, opts ...grpc.CallOption) (*CreateWorkerJoinMaterialResponse, error)
@@ -231,6 +233,16 @@ func (c *katlcAgentClient) StageGeneration(ctx context.Context, in *GenerationAp
 	return out, nil
 }
 
+func (c *katlcAgentClient) PreflightHostUpgrade(ctx context.Context, in *PreflightHostUpgradeRequest, opts ...grpc.CallOption) (*PreflightHostUpgradeResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PreflightHostUpgradeResult)
+	err := c.cc.Invoke(ctx, KatlcAgent_PreflightHostUpgrade_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *katlcAgentClient) StageHostUpgradeArtifact(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[StageHostUpgradeArtifactRequest, HostUpgradeArtifactStaged], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &KatlcAgent_ServiceDesc.Streams[3], KatlcAgent_StageHostUpgradeArtifact_FullMethodName, cOpts...)
@@ -390,6 +402,7 @@ type KatlcAgentServer interface {
 	ValidateConfig(context.Context, *ValidateConfigRequest) (*ConfigValidationResult, error)
 	ApplyGeneration(context.Context, *GenerationApplyRequest) (*OperationAccepted, error)
 	StageGeneration(context.Context, *GenerationApplyRequest) (*OperationAccepted, error)
+	PreflightHostUpgrade(context.Context, *PreflightHostUpgradeRequest) (*PreflightHostUpgradeResult, error)
 	StageHostUpgradeArtifact(grpc.ClientStreamingServer[StageHostUpgradeArtifactRequest, HostUpgradeArtifactStaged]) error
 	SubmitOperation(context.Context, *SubmitOperationRequest) (*OperationAccepted, error)
 	CreateWorkerJoinMaterial(context.Context, *CreateWorkerJoinMaterialRequest) (*CreateWorkerJoinMaterialResponse, error)
@@ -454,6 +467,9 @@ func (UnimplementedKatlcAgentServer) ApplyGeneration(context.Context, *Generatio
 }
 func (UnimplementedKatlcAgentServer) StageGeneration(context.Context, *GenerationApplyRequest) (*OperationAccepted, error) {
 	return nil, status.Error(codes.Unimplemented, "method StageGeneration not implemented")
+}
+func (UnimplementedKatlcAgentServer) PreflightHostUpgrade(context.Context, *PreflightHostUpgradeRequest) (*PreflightHostUpgradeResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method PreflightHostUpgrade not implemented")
 }
 func (UnimplementedKatlcAgentServer) StageHostUpgradeArtifact(grpc.ClientStreamingServer[StageHostUpgradeArtifactRequest, HostUpgradeArtifactStaged]) error {
 	return status.Error(codes.Unimplemented, "method StageHostUpgradeArtifact not implemented")
@@ -688,6 +704,24 @@ func _KatlcAgent_StageGeneration_Handler(srv interface{}, ctx context.Context, d
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KatlcAgentServer).StageGeneration(ctx, req.(*GenerationApplyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KatlcAgent_PreflightHostUpgrade_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PreflightHostUpgradeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KatlcAgentServer).PreflightHostUpgrade(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KatlcAgent_PreflightHostUpgrade_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KatlcAgentServer).PreflightHostUpgrade(ctx, req.(*PreflightHostUpgradeRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -948,6 +982,10 @@ var KatlcAgent_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KatlcAgent_StageGeneration_Handler,
 		},
 		{
+			MethodName: "PreflightHostUpgrade",
+			Handler:    _KatlcAgent_PreflightHostUpgrade_Handler,
+		},
+		{
 			MethodName: "SubmitOperation",
 			Handler:    _KatlcAgent_SubmitOperation_Handler,
 		},
@@ -1019,5 +1057,5 @@ var KatlcAgent_ServiceDesc = grpc.ServiceDesc{
 			ServerStreams: true,
 		},
 	},
-	Metadata: "agent.proto",
+	Metadata: "internal/katlc/agentapi/agent.proto",
 }

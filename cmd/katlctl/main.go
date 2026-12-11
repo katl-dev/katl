@@ -643,7 +643,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 		_ = writeHostUpgradeReport(stdout, opts.output, report)
 		return fmt.Errorf("staged host upgrade reports target generation %q, want %q before reboot", stagedGeneration, request.CandidateGenerationID)
 	}
-	if err := requestNodeReboot(ctx, conn.Client, opts.actor, stagedStatus, request.CandidateGenerationID); err != nil {
+	if _, err := requestNodeReboot(ctx, conn.Client, opts.actor, stagedStatus, request.CandidateGenerationID); err != nil {
 		report.Result = "staged"
 		_ = writeHostUpgradeReport(stdout, opts.output, report)
 		return fmt.Errorf("reboot node %s: %w", report.Node, err)
@@ -893,6 +893,17 @@ func stageHostUpgradeArtifact(ctx context.Context, client agentapi.KatlcAgentCli
 }
 
 func stageLocalUpgradeArtifact(ctx context.Context, client agentapi.KatlcAgentClient, upload localArtifactUpload, stderr io.Writer) (string, error) {
+	// The node refuses an upload that cannot continue only once it has received
+	// the image, so ask first. An agent without the preflight still refuses the
+	// upload itself.
+	if _, err := client.PreflightHostUpgrade(ctx, &agentapi.PreflightHostUpgradeRequest{}); err != nil {
+		if grpcstatus.Code(err) == codes.FailedPrecondition {
+			return "", fmt.Errorf("node refused the %s upgrade before upload: %s", upload.Label, grpcstatus.Convert(err).Message())
+		}
+		if grpcstatus.Code(err) != codes.Unimplemented {
+			return "", localArtifactStageError(upload.Label, err)
+		}
+	}
 	stream, err := client.StageHostUpgradeArtifact(ctx)
 	if err != nil {
 		return "", localArtifactStageError(upload.Label, err)

@@ -1,0 +1,160 @@
+{
+  "recordType": "katl.operation.journal-event",
+  "recordVersion": 1,
+  "payload": {
+    "apiVersion": "katl.dev/v1alpha1",
+    "kind": "OperationJournalEvent",
+    "sequence": 8,
+    "eventID": "kubelet-config-start",
+    "eventType": "pre-exec-mutation",
+    "record": {
+      "apiVersion": "katl.dev/v1alpha1",
+      "kind": "OperationRecord",
+      "schemaVersion": 1,
+      "operationID": "kubeadm-control-plane-config-20260930T221748Z-e493620dfa73",
+      "operationKind": "kubeadm-control-plane-config",
+      "scope": "kubeadm-state",
+      "clientRequestID": "cluster-config-1790806649254430716-kubelet-cp-1",
+      "actor": "katlctl cluster apply",
+      "expectedMachineID": "3f0c9a7e2b1d4c58a6e90f17d2b8c4e1",
+      "expectedCurrentGenerationID": "cluster-config-1790806649868722270",
+      "requestDigest": "ee9bec4f3572390e82cb54650866e44ecc30ee6c3596e315aed98371186f8b38",
+      "recordRevision": 8,
+      "latestJournalSeq": 8,
+      "phasePlan": [
+        "accepted",
+        "preflight-complete",
+        "kubelet-config-backup-complete",
+        "kubelet-config-running",
+        "kubelet-config-complete",
+        "kubelet-restart-running",
+        "post-kubelet-health-complete",
+        "record-operation-complete"
+      ],
+      "previousGenerationID": "cluster-config-1790806649868722270",
+      "kubeadmControlPlaneConfig": {
+        "component": "kubelet",
+        "rolloutID": "cluster-config-1790806649254430716-kubelet",
+        "nodePosition": 2,
+        "nodeCount": 3,
+        "coordinatorNode": "cp-2",
+        "nodeName": "cp-1",
+        "coordinatorUpload": false,
+        "nodeLocalKubelet": true,
+        "desiredGenerationID": "cluster-config-1790806649868722270",
+        "configName": "node-cp-1",
+        "configPath": "/etc/katl/kubeadm/node-cp-1/config.yaml",
+        "desiredConfigSHA256": "da68cf2da5c6e039b92309169d76b4526a527a0d89ff8a367007bf0254d4f56e",
+        "expectedLiveConfigSHA256": "",
+        "kubernetesPayloadVersion": "v1.37.1",
+        "kubernetesPayloadSHA256": "81ef499e2caa80bf1732e2997172ad4dfa68d442ab687f8c9765d407706a8fb2",
+        "supportedFieldDelta": null,
+        "snapshotRef": "",
+        "snapshotDigest": "",
+        "snapshotRevision": "",
+        "capturedMemberListDigest": "",
+        "sourceEtcdVersion": "",
+        "snapshotCreatedAt": "",
+        "snapshotStorageLocation": "",
+        "snapshotOperatorIdentity": "",
+        "configUploadRan": false,
+        "beforeKubeletConfigSHA256": "644b5b647896f59fa4407c7a270ccd90c8674ea850e7c427335816982774c8b1",
+        "originalNodeUnschedulable": false
+      },
+      "activationMode": "live",
+      "activationState": "pending",
+      "generationCommitState": "committed",
+      "phase": "kubelet-config-running",
+      "phaseIndex": 1,
+      "completedPhases": [
+        "preflight-kubelet-config-dry-run"
+      ],
+      "terminal": false,
+      "resourceLocks": [
+        "generation-state.lock",
+        "kubeadm-state.lock"
+      ],
+      "invocations": [
+        {
+          "invocationID": "preflight-kubelet-config-dry-run",
+          "bootID": "7c2e91d4-5b3a-4f60-8e1d-2a9c6b04f7d3",
+          "agentStartID": "agent-e8466934d704",
+          "executorAttemptID": "agent-e8466934d704",
+          "childProcess": [
+            "/usr/bin/kubeadm",
+            "upgrade",
+            "node",
+            "phase",
+            "kubelet-config",
+            "--patches",
+            "/etc/katl/kubeadm/node-cp-1/patches",
+            "--dry-run"
+          ],
+          "pid": 305118,
+          "startedAt": "2026-09-30T22:17:48.687114557Z",
+          "completedAt": "2026-09-30T22:17:49.149294166Z",
+          "result": "succeeded"
+        },
+        {
+          "invocationID": "kubelet-config",
+          "bootID": "7c2e91d4-5b3a-4f60-8e1d-2a9c6b04f7d3",
+          "agentStartID": "agent-e8466934d704",
+          "executorAttemptID": "agent-e8466934d704",
+          "childProcess": [
+            "/usr/bin/kubeadm",
+            "upgrade",
+            "node",
+            "phase",
+            "kubelet-config",
+            "--patches",
+            "/etc/katl/kubeadm/node-cp-1/patches"
+          ],
+          "startedAt": "2026-09-30T22:17:49.183232381Z",
+          "result": "started"
+        }
+      ],
+      "externalMutationStarted": true,
+      "preExecMutationMarkers": [
+        {
+          "markerID": "kubelet-config",
+          "invocationID": "kubelet-config",
+          "phase": "kubelet-config-running",
+          "tool": "kubeadm",
+          "argvDigest": "sha256:b37760afe22fddded58fb881ce54aa4d7febde9748bc9099aafc63da560258f2",
+          "expectedMutationScopes": [
+            "kubeadm-state",
+            "kubernetes-api"
+          ],
+          "markedAt": "2026-09-30T22:17:49.183232381Z"
+        }
+      ],
+      "mutationScopes": [
+        "kubeadm-state",
+        "kubernetes-api"
+      ],
+      "mutatingToolRan": false,
+      "diagnosticArtifacts": [
+        {
+          "artifactID": "preflight-kubelet-config-dry-run-stdout",
+          "path": "attachments/preflight-kubelet-config-dry-run-stdout.log",
+          "sha256": "942314ed2ad0aba041f8c643c9adf05472505a1c6d6c15ec962e3fb479693e54",
+          "redacted": true,
+          "createdAt": "2026-09-30T22:17:49.149294166Z"
+        },
+        {
+          "artifactID": "preflight-kubelet-config-dry-run-stderr",
+          "path": "attachments/preflight-kubelet-config-dry-run-stderr.log",
+          "sha256": "444aee07f4ac9d4af1657f9f81bba9d13b244aa9fcf1ce9c2403f7c2c72ce383",
+          "redacted": true,
+          "createdAt": "2026-09-30T22:17:49.149294166Z"
+        }
+      ],
+      "postMutationRollbackAllowed": false,
+      "recoveryRequired": false,
+      "nextAction": "run bounded kubeadm configuration phases",
+      "createdAt": "2026-09-30T22:17:48.68243398Z",
+      "updatedAt": "2026-09-30T22:17:49.183232381Z"
+    },
+    "createdAt": "2026-09-30T22:17:49.183232381Z"
+  }
+}

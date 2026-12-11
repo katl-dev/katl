@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -31,6 +32,16 @@ type stagedArtifactTarget struct {
 	suffix    string
 }
 
+// PreflightHostUpgrade lets a client learn of a refusal before it uploads an
+// image. StageHostUpgradeArtifact repeats the check under the submit lock, so
+// this answer is advisory.
+func (s *Server) PreflightHostUpgrade(context.Context, *agentapi.PreflightHostUpgradeRequest) (*agentapi.PreflightHostUpgradeResult, error) {
+	if err := s.requireNoObstruction(); err != nil {
+		return nil, err
+	}
+	return &agentapi.PreflightHostUpgradeResult{}, nil
+}
+
 func (s *Server) StageHostUpgradeArtifact(stream grpc.ClientStreamingServer[agentapi.StageHostUpgradeArtifactRequest, agentapi.HostUpgradeArtifactStaged]) error {
 	first, err := stream.Recv()
 	if errors.Is(err, io.EOF) {
@@ -46,6 +57,9 @@ func (s *Server) StageHostUpgradeArtifact(stream grpc.ClientStreamingServer[agen
 
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
+	if err := s.requireNoObstruction(); err != nil {
+		return err
+	}
 	active, err := s.activeOperationIDs()
 	if err != nil {
 		return status.Errorf(codes.Internal, "read operation locks: %v", err)

@@ -576,7 +576,7 @@ func finishNodeJoin(ctx context.Context, configPath string, node inventory.Node,
 		return err
 	}
 	// An uncommitted joined generation must finish its trial boot for promotion.
-	err = requestNodeReboot(ctx, conn.Client, "katlctl node join", status, current.GetGenerationId())
+	_, err = requestNodeReboot(ctx, conn.Client, "katlctl node join", status, current.GetGenerationId())
 	_ = conn.Close()
 	if err != nil {
 		return fmt.Errorf("reboot joined node %s: %w", node.Name, err)

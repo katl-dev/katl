@@ -2590,6 +2590,29 @@ func TestHostUpgradeUsesLegacyRequestThroughReboot(t *testing.T) {
 	}
 }
 
+// A client that preflights after sending the image, or that hides the node's
+// reason behind the upload error, fails here.
+func TestHostUpgradeLocalArtifactRefusedBeforeUpload(t *testing.T) {
+	artifact, _, _ := writeHostUpgradeArtifact(t, "2026.7.0-dev.12", "x86_64", 1<<20+17)
+	for _, plan := range []bool{false, true} {
+		fake := readyHostUpgradeClient()
+		fake.preflightErr = grpcstatus.Error(codes.FailedPrecondition, "the journal of operation op-1 is unreadable; repair it")
+		installKatlcDial(t, nil, fake)
+
+		args := []string{"node", "upgrade", "cp-1", "--artifact", artifact, "--config", writeClusterConfig(t), "--timeout", "1m"}
+		if plan {
+			args = append(args, "--plan")
+		}
+		err := run(context.Background(), args, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "the journal of operation op-1 is unreadable; repair it") || strings.Contains(err.Error(), "rpc error") {
+			t.Fatalf("plan=%v: run() error = %v, want the node's reason", plan, err)
+		}
+		if len(fake.stageArtifact) != 0 {
+			t.Fatalf("plan=%v: uploaded %d chunks before the refusal", plan, len(fake.stageArtifact))
+		}
+	}
+}
+
 func TestHostUpgradeUsesRuntimeArchitectureWithoutKubernetesExtension(t *testing.T) {
 	architecture, err := nodeArtifactArchitecture(&agentapi.Generation{RuntimeArchitecture: "amd64"})
 	if err != nil {
@@ -3258,6 +3281,8 @@ type fakeKatlcAgentClient struct {
 	onShutdown              func(*agentapi.ShutdownRequest)
 	stageArtifact           []*agentapi.StageHostUpgradeArtifactRequest
 	stageArtifactErr        error
+	preflightErr            error
+	rebootWarnings          []string
 	stageArtifactSendErr    error
 	stageArtifactCloseErr   error
 	stageArtifactCloseCalls int
@@ -3369,7 +3394,7 @@ func (c *fakeKatlcAgentClient) Reboot(_ context.Context, req *agentapi.RebootReq
 	if c.onReboot != nil {
 		c.onReboot(req)
 	}
-	return &agentapi.RebootAccepted{Scheduled: true, TargetGenerationId: req.TargetGenerationId}, nil
+	return &agentapi.RebootAccepted{Scheduled: true, TargetGenerationId: req.TargetGenerationId, Warnings: c.rebootWarnings}, nil
 }
 
 func (c *fakeKatlcAgentClient) Shutdown(_ context.Context, req *agentapi.ShutdownRequest, _ ...grpc.CallOption) (*agentapi.ShutdownAccepted, error) {
@@ -3396,6 +3421,13 @@ func (c *fakeKatlcAgentClient) ApplyGeneration(_ context.Context, req *agentapi.
 func (c *fakeKatlcAgentClient) StageGeneration(_ context.Context, req *agentapi.GenerationApplyRequest, _ ...grpc.CallOption) (*agentapi.OperationAccepted, error) {
 	c.stageRequest = req
 	return c.stageAccepted, nil
+}
+
+func (c *fakeKatlcAgentClient) PreflightHostUpgrade(context.Context, *agentapi.PreflightHostUpgradeRequest, ...grpc.CallOption) (*agentapi.PreflightHostUpgradeResult, error) {
+	if c.preflightErr != nil {
+		return nil, c.preflightErr
+	}
+	return &agentapi.PreflightHostUpgradeResult{}, nil
 }
 
 func (c *fakeKatlcAgentClient) StageHostUpgradeArtifact(context.Context, ...grpc.CallOption) (grpc.ClientStreamingClient[agentapi.StageHostUpgradeArtifactRequest, agentapi.HostUpgradeArtifactStaged], error) {

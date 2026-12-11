@@ -142,6 +142,9 @@ func AuditStartup(store operation.Store, now time.Time, deferred ...string) (ope
 	if err != nil {
 		return operation.ReconcileReport{}, err
 	}
+	for _, obstruction := range report.Obstructed {
+		logObstruction(obstruction)
+	}
 	for _, interrupted := range report.Operations {
 		if interrupted.StaleClass != operation.StalePostMutation && interrupted.StaleClass != operation.StaleAmbiguous {
 			continue
@@ -1464,18 +1467,14 @@ func liveAgentInvocation(invocation operation.InvocationRecord) bool {
 }
 
 func failAcceptedButNotStarted(store operation.Store, now time.Time, deferred ...string) error {
-	ids, err := store.OperationIDs()
+	records, err := readableOperations(store)
 	if err != nil {
 		return err
 	}
 	var cleanupErrors error
-	for _, id := range ids {
-		if slices.Contains(deferred, id) {
+	for _, record := range records {
+		if slices.Contains(deferred, record.OperationID) {
 			continue
-		}
-		record, err := store.Read(id)
-		if err != nil {
-			return err
 		}
 		if record.Terminal || record.ExecutorPlan == nil || record.ExternalMutationStarted || record.MutatingToolRan || len(record.PreExecMutationMarkers) > 0 || len(record.Invocations) > 0 {
 			continue

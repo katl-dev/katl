@@ -208,7 +208,7 @@ func (s *Server) Reboot(ctx context.Context, req *agentapi.RebootRequest) (*agen
 	if result.Err != nil || result.ExitStatus != 0 {
 		return nil, status.Errorf(codes.Internal, "schedule reboot: %s", inventory.Redact(toolFailure(result)))
 	}
-	return &agentapi.RebootAccepted{Scheduled: true, TargetGenerationId: target}, nil
+	return &agentapi.RebootAccepted{Scheduled: true, TargetGenerationId: target, Warnings: s.obstructionWarnings()}, nil
 }
 
 func (s *Server) checkRebootTarget(ctx context.Context, selection generation.BootSelectionRecord, target string, efiEntries efiboot.Entries, efiErr error) error {
@@ -377,10 +377,11 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 
 	// A join can start during the health probes. Read receipts after those
 	// probes so reported Kubernetes health cannot outrun its enrollment evidence.
-	records, err := s.Store.List()
+	inventory, err := s.Store.Inventory()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read node operation history: %v", err)
 	}
+	records := inventory.Records
 	ids := activeOperationIDs(records)
 	kubernetesStatus.Enrollment = kubernetesEnrollment(records)
 	return &agentapi.NodeStatus{
@@ -480,6 +481,9 @@ func (s *Server) CreateWorkerJoinMaterial(ctx context.Context, req *agentapi.Cre
 	}
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
+	if err := s.requireNoObstruction(); err != nil {
+		return nil, err
+	}
 	active, err := s.activeOperationIDs()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read operation locks: %v", err)
@@ -593,6 +597,9 @@ func (s *Server) acceptOperation(ctx context.Context, req *agentapi.SubmitOperat
 			return operation.OperationRecord{}, nil, status.Error(codes.AlreadyExists, "clientRequestID already used with a different requestDigest")
 		}
 		return operation.OperationRecord{}, s.acceptedFromRecord(existing), nil
+	}
+	if err := s.requireNoObstruction(); err != nil {
+		return operation.OperationRecord{}, nil, err
 	}
 	locks := resourceLocks(req.OperationKind)
 	if conflict, err := s.conflictingOperation(locks); err != nil {
@@ -861,7 +868,7 @@ func (s *Server) GetOperation(ctx context.Context, req *agentapi.GetOperationReq
 	}
 	record, err := s.Store.Read(req.OperationId)
 	if err != nil {
-		return nil, status.Errorf(codes.NotFound, "read operation: %v", err)
+		return nil, readOperationError(err)
 	}
 	if strings.TrimSpace(req.ExpectedRequestDigest) != "" && record.RequestDigest != req.ExpectedRequestDigest {
 		return nil, status.Error(codes.FailedPrecondition, "operation requestDigest does not match expectedRequestDigest")
@@ -895,10 +902,11 @@ func (s *Server) ListOperations(ctx context.Context, req *agentapi.ListOperation
 	if err != nil {
 		return nil, err
 	}
-	records, err := s.Store.List()
+	inventory, err := s.Store.Inventory()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "list operations: %v", err)
 	}
+	records := inventory.Records
 	limit := int(req.Limit)
 	if limit == 0 {
 		limit = 20
@@ -913,6 +921,15 @@ func (s *Server) ListOperations(ctx context.Context, req *agentapi.ListOperation
 			break
 		}
 	}
+	// An unreadable operation has no record to filter or order by, so it is
+	// listed after the readable ones, within the limit, unless only active
+	// operations were asked for.
+	for _, obstruction := range inventory.Obstructed {
+		if req.ActiveOnly || len(response.Operations) == limit {
+			break
+		}
+		response.Operations = append(response.Operations, obstructedOperationStatus(obstruction))
+	}
 	return response, nil
 }
 
@@ -922,7 +939,7 @@ func (s *Server) WatchOperation(req *agentapi.WatchOperationRequest, stream agen
 	}
 	record, err := s.Store.Read(req.OperationId)
 	if err != nil {
-		return status.Errorf(codes.NotFound, "read operation: %v", err)
+		return readOperationError(err)
 	}
 	if strings.TrimSpace(req.ExpectedRequestDigest) != "" && record.RequestDigest != req.ExpectedRequestDigest {
 		return status.Error(codes.FailedPrecondition, "operation requestDigest does not match expectedRequestDigest")
@@ -950,7 +967,7 @@ func (s *Server) WatchOperation(req *agentapi.WatchOperationRequest, stream agen
 	for {
 		events, err := s.Store.EventsAfter(req.OperationId, afterSeq)
 		if err != nil {
-			return status.Errorf(codes.NotFound, "read operation: %v", err)
+			return readOperationError(err)
 		}
 		for _, event := range events {
 			if err := stream.Send(s.operationEvent(event, options.Diagnostics)); err != nil {
@@ -1237,6 +1254,10 @@ func (s *Server) findClientRequest(clientRequestID string) (operation.OperationR
 	}
 	for _, id := range ids {
 		record, err := s.Store.Read(id)
+		var obstruction *operation.JournalError
+		if errors.As(err, &obstruction) {
+			continue
+		}
 		if err != nil {
 			return operation.OperationRecord{}, false, err
 		}
@@ -1245,6 +1266,16 @@ func (s *Server) findClientRequest(clientRequestID string) (operation.OperationR
 		}
 	}
 	return operation.OperationRecord{}, false, nil
+}
+
+// readOperationError maps a failed read of one operation: an obstructed journal
+// exists and needs repair, anything else is treated as not found.
+func readOperationError(err error) error {
+	var obstruction *operation.JournalError
+	if errors.As(err, &obstruction) {
+		return obstructionError(obstruction)
+	}
+	return status.Errorf(codes.NotFound, "read operation: %v", err)
 }
 
 func (s *Server) conflictingOperation(locks []string) (string, error) {
@@ -1272,12 +1303,16 @@ func (s *Server) conflictingOperation(locks []string) (string, error) {
 	return "", nil
 }
 
+// activeOperationIDs names the readable operations that hold locks. An
+// obstructed operation is not one of them, so recovery actions that do not
+// need exclusivity, such as reboot and rollback, still work; mutations that do
+// call requireNoObstruction.
 func (s *Server) activeOperationIDs() ([]string, error) {
-	records, err := s.Store.List()
+	inventory, err := s.Store.Inventory()
 	if err != nil {
 		return nil, err
 	}
-	return activeOperationIDs(records), nil
+	return activeOperationIDs(inventory.Records), nil
 }
 
 func activeOperationIDs(records []operation.OperationRecord) []string {

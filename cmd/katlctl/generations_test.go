@@ -21,7 +21,7 @@ type generationClient struct {
 func (c *generationClient) SelectGeneration(_ context.Context, r *agentapi.GenerationMutationRequest, _ ...grpc.CallOption) (*agentapi.GenerationMutationResult, error) {
 	c.request = r
 	c.action = "select"
-	return &agentapi.GenerationMutationResult{GenerationId: r.GenerationId, OneShot: r.OneShot}, nil
+	return &agentapi.GenerationMutationResult{GenerationId: r.GenerationId, OneShot: r.OneShot, Warnings: c.rebootWarnings}, nil
 }
 
 func (c *generationClient) RemoveGeneration(_ context.Context, r *agentapi.GenerationMutationRequest, _ ...grpc.CallOption) (*agentapi.GenerationMutationResult, error) {
@@ -118,5 +118,26 @@ func TestGenerationFailureReleasesSession(t *testing.T) {
 				t.Fatalf("session not released: closes=%d, context=%v", closed, requestCtx)
 			}
 		})
+	}
+}
+
+// Selecting a generation succeeds with an obstructed journal, so the warning
+// is the only place the operator learns of the risk of rolling back.
+func TestGenerationSelectPrintsAgentWarnings(t *testing.T) {
+	fake := &generationClient{fakeKatlcAgentClient: healthyHostClient("machine-a", "agent-a", "current")}
+	fake.rebootWarnings = []string{"the journal of operation op-1 is obstructed"}
+	installKatlcDial(t, nil, fake)
+
+	var out, errOut bytes.Buffer
+	args := []string{"node", "generations", "select", "previous", "--node", "node-a", "--endpoint", "node-a.test:9443"}
+	if err := run(t.Context(), args, &out, &errOut); err != nil {
+		t.Fatal(err)
+	}
+	// Reboot writes the same warning to stderr, so a warning on stdout would split one message across streams.
+	if !strings.Contains(out.String(), "selected for persistent default") || strings.Contains(out.String(), "Warning:") {
+		t.Fatalf("select stdout = %q, want the selection and no warning", out.String())
+	}
+	if !strings.Contains(errOut.String(), "Warning: the journal of operation op-1 is obstructed") {
+		t.Fatalf("select stderr = %q, want the warning", errOut.String())
 	}
 }

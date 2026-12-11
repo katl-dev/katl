@@ -299,6 +299,38 @@ func TestHostRebootTimesOutWhenAgentDoesNotRestart(t *testing.T) {
 	}
 }
 
+// The reboot of an obstructed node can strand it with an older agent that will
+// not start. The wait must say so before the timeout, and the timeout must name
+// the way out, instead of waiting in silence.
+func TestHostRebootAdvisesWhenNodeDoesNotReturn(t *testing.T) {
+	configPath := writeHostMutationContext(t, "machine-a")
+	fake := healthyHostClient("machine-a", "before", "generation-0")
+	fake.rebootWarnings = []string{"the journal of operation op-1 is obstructed; boot the installer media of a fixed KatlOS release"}
+	installKatlcDial(t, nil, fake)
+	oldInterval, oldSilence := upgradeRebootPollInterval, upgradeRebootSilence
+	upgradeRebootPollInterval, upgradeRebootSilence = time.Millisecond, 5*time.Millisecond
+	t.Cleanup(func() { upgradeRebootPollInterval, upgradeRebootSilence = oldInterval, oldSilence })
+
+	var stderr bytes.Buffer
+	err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "100ms"}, &bytes.Buffer{}, &stderr)
+	if err == nil {
+		t.Fatal("run() succeeded, want a timeout")
+	}
+	// The advice is printed once, after the silence delay; the timeout error
+	// stays short instead of repeating it.
+	for _, want := range []string{"check its console", "boot a generation whose agent starts"} {
+		if n := strings.Count(stderr.String()+err.Error(), want); n != 1 {
+			t.Errorf("%q appears %d times in progress and error, want once\nprogress: %s\nerror: %v", want, n, stderr.String(), err)
+		}
+	}
+	if !strings.Contains(stderr.String(), "has not answered from a new boot yet") {
+		t.Errorf("progress = %q, want the advice before the timeout", stderr.String())
+	}
+	if !strings.Contains(err.Error(), "did not return healthy") || !strings.Contains(err.Error(), "katlctl node status") {
+		t.Errorf("error = %v, want the timeout and the status command", err)
+	}
+}
+
 func TestHostShutdownWaitsForUnreachability(t *testing.T) {
 	for _, test := range []struct {
 		name      string

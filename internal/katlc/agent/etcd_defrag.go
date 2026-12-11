@@ -179,6 +179,9 @@ func (s *Server) etcdDefragGate(ctx context.Context, expectedClusterID string, r
 	if report.GetLeaderId() == "0" || findEtcdMember(report, report.GetLeaderId()) == nil {
 		return status.Error(codes.Unavailable, "etcd has no current leader; restore quorum before retrying")
 	}
+	if err := s.requireNoObstruction(); err != nil {
+		return err
+	}
 	active, err := s.activeOperationIDs()
 	if err != nil {
 		return status.Errorf(codes.Internal, "read operation locks: %v", err)
