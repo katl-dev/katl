@@ -1,13 +1,24 @@
 package vmtest
 
-import "testing"
+import (
+	"testing"
 
+	"github.com/katl-dev/katl/internal/managementnetwork"
+)
+
+// consoleRecoveryNoticeOnly is the rendered console of a run of
+// TestInstalledRuntimeRequiredLinkHealth that an earlier predicate wrongly
+// rejected: the node is healthy and shows a one-time recovery notice for the
+// primary link while the tested link enp7s0 is up. Trimmed from its failure
+// output.
 const consoleRecoveryNoticeOnly = `
 State:            Waiting for cluster  │State:            Waiting for cluster
                   bootstrap            │                  bootstrap
-Network:          enp1s0:              │Control plane:    api.katl.test:6443
-                  10.206.87.2/24
-                  enp7s0: 192.0.2.10/32│
+Node:             cp-1                 │Kubelet:          Not installed
+Network:          enp1s0:              │Next action:      From your workstation:
+                  10.206.87.2/24       │                  katlctl cluster
+                  enp7s0: 192.0.2.10/32│                  bootstrap --config
+                                       │                  <cluster.yaml>
 Boot health:      Required link enp1s0 was reconfigured once in this boot after
                   systemd-networkd reported no carrier while sysfs reported
                   carrier up. No action is needed while the node is healthy
@@ -58,6 +69,21 @@ func TestRequiredLinkConsoleMatches(t *testing.T) {
 				t.Fatalf("matches = %t, want %t", got, tt.want)
 			}
 		})
+	}
+
+	// Every readiness reason of the product names an outage of its link.
+	for _, reason := range []string{
+		managementnetwork.NotOnlineReason("enp7s0"),
+		managementnetwork.NoCarrierReason("enp7s0"),
+		managementnetwork.LacksAddressReason("enp7s0"),
+	} {
+		console := "State:            Waiting for cluster bootstrap\nBoot health:      " + reason + ".\n"
+		if requiredLinkConsoleMatches(console, bootstrap, "enp7s0", false) {
+			t.Fatalf("console with %q passed the no-outage predicate", reason)
+		}
+		if !requiredLinkConsoleMatches(console, bootstrap, "enp9s0", false) {
+			t.Fatalf("console with %q failed the predicate for another link", reason)
+		}
 	}
 
 	// An outage diagnostic about a different link must not count.

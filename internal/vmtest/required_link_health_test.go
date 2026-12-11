@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/managementnetwork"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
@@ -209,20 +210,29 @@ bootctl --no-pager list --json=short`)
 // Boot health rows stay allowed: a one-time link recovery notice, for this or
 // another link, is not an outage.
 func requiredLinkConsoleMatches(rendered, state, link string, diagnostic bool) bool {
-	compact := strings.Join(strings.Fields(rendered), "")
+	compact := compactText(rendered)
 	if !strings.Contains(compact, "State:"+state) {
 		return false
 	}
 	if diagnostic {
-		return containsAll(compact, "systemd-networkdreportsrequiredlink"+link+"notonline", "Checkthelinkandthenode'snetworkconfiguration")
+		return containsAll(compact, compactText(managementnetwork.NotOnlineReason(link)), "Checkthelinkandthenode'snetworkconfiguration")
 	}
-	// These are the readiness reasons of internal/managementnetwork for link.
-	for _, outage := range []string{"notonline", "hasnocarrier", "lacksitsrequiredaddress"} {
-		if strings.Contains(compact, "requiredlink"+link+outage) {
+	for _, reason := range []string{
+		managementnetwork.NotOnlineReason(link),
+		managementnetwork.NoCarrierReason(link),
+		managementnetwork.LacksAddressReason(link),
+	} {
+		if strings.Contains(compact, compactText(reason)) {
 			return false
 		}
 	}
 	return true
+}
+
+// compactText removes all whitespace so that console line wrapping does not
+// split a match.
+func compactText(text string) string {
+	return strings.Join(strings.Fields(text), "")
 }
 
 func waitRequiredLinkCarrier(t *testing.T, ctx context.Context, guest *GuestControl, mac string, up bool) string {
