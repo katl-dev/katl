@@ -120,7 +120,7 @@ exist on the state partition:
 | `/var/lib/katl/operations` | `root:root` | `0750` | Durable operation records, including deferred recovery and repair records |
 | `/var/lib/katl/operations/<id>/record.json` | `root:root` | `0600` | Recoverable snapshot of request, plan, status, scope, lifecycle state, and redacted diagnostics |
 | `/var/lib/katl/operations/<id>/journal` | `root:root` | `0700` | Append-only operation event journal used for crash recovery |
-| `/var/lib/katl/operations/<id>/journal/<seq>.<event-id>.json` | `root:root` | `0600` | One durable operation event |
+| `/var/lib/katl/operations/<id>/journal/<seq>.json` | `root:root` | `0600` | One durable operation event |
 | `/var/lib/katl/operations/<id>/attachments` | `root:root` | `0700` | Redacted diagnostic artifacts referenced by the operation record |
 | `/var/lib/katl/cluster` | `root:root` | `0750` | Katl-owned non-secret cluster intent namespace |
 | `/var/lib/katl/cluster/intent.json` | `root:root` | `0600` | Normalized generation 0 cluster intent used by later bootstrap/join operations; not kubeadm output or cluster secret backup |

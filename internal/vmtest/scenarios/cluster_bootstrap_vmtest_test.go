@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -3435,21 +3436,13 @@ func assertOperationBackedWorkerRecord(t *testing.T, record operation.OperationR
 
 func assertOperationJournalOrder(t *testing.T, evidenceDir string, events ...string) {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Join(evidenceDir, "operation-journal"))
+	ids, err := operationJournalEventIDs(filepath.Join(evidenceDir, "operation-journal"))
 	if err != nil {
 		t.Fatalf("read operation journal evidence: %v", err)
 	}
 	positions := make(map[string]int)
-	for i, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		for _, event := range events {
-			if strings.HasSuffix(name, "."+event+".json") {
-				positions[event] = i
-			}
-		}
+	for i, id := range ids {
+		positions[id] = i
 	}
 	last := -1
 	for _, event := range events {
@@ -3462,6 +3455,38 @@ func assertOperationJournalOrder(t *testing.T, evidenceDir string, events ...str
 		}
 		last = position
 	}
+}
+
+// operationJournalEventIDs returns the event IDs of the journal files in dir
+// in sequence order. Identity and sequence come from the decoded content, as
+// the operation store reads them, because the file name carries only the
+// sequence.
+func operationJournalEventIDs(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var events []operation.JournalEvent
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return nil, err
+		}
+		event, err := operation.DecodeJournalEvent(data)
+		if err != nil {
+			return nil, fmt.Errorf("decode %s: %w", entry.Name(), err)
+		}
+		events = append(events, event)
+	}
+	sort.Slice(events, func(i, j int) bool { return events[i].Sequence < events[j].Sequence })
+	ids := make([]string, 0, len(events))
+	for _, event := range events {
+		ids = append(ids, event.EventID)
+	}
+	return ids, nil
 }
 
 func phaseOrder(phases []string, wants ...string) bool {

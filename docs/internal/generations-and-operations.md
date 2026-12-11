@@ -360,7 +360,7 @@ manifests, kubelet state, and etcd state before deciding what to skip, rerun, or
 repair.
 
 All `OperationRecord` updates are journal-first. Katl writes
-`/var/lib/katl/operations/<id>/journal/<seq>.<event-id>.json`, fsyncs the file
+`/var/lib/katl/operations/<id>/journal/<seq>.json`, fsyncs the file
 and journal directory, then atomically replaces `record.json` as a recoverable
 snapshot and fsyncs the operation directory. Recovery ignores temporary files and
 rebuilds `record.json` from the highest valid journal sequence when the snapshot

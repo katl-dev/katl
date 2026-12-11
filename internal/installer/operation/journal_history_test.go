@@ -218,7 +218,7 @@ func TestStoreLeavesObstructedJournalUntouched(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				event, err := decodeJournalEvent(data)
+				event, err := DecodeJournalEvent(data)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -253,7 +253,7 @@ func TestStoreLeavesObstructedJournalUntouched(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				event, err := decodeJournalEvent(data)
+				event, err := DecodeJournalEvent(data)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -168,7 +168,7 @@ func TestStoreWritesGoldenAcceptedJournalEvent(t *testing.T) {
 	if !strings.Contains(string(got), `"recordType": "katl.operation.journal-event"`) || !strings.Contains(string(got), `"payload": {`) {
 		t.Fatalf("accepted event is not enveloped:\n%s", got)
 	}
-	gotEvent, err := decodeJournalEvent(got)
+	gotEvent, err := DecodeJournalEvent(got)
 	if err != nil {
 		t.Fatalf("decode accepted event: %v", err)
 	}

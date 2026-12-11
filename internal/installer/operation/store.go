@@ -1670,7 +1670,7 @@ func scanJournal(dir string) (journalScan, error) {
 			scan.undecodable = append(scan.undecodable, undecodableFile{name, err})
 			continue
 		}
-		event, err := decodeJournalEvent(data)
+		event, err := DecodeJournalEvent(data)
 		if err == nil && event.Sequence < 1 {
 			err = fmt.Errorf("event sequence %d is not positive", event.Sequence)
 		}
@@ -1788,7 +1788,9 @@ func decodeSnapshot(data []byte) (Snapshot, error) {
 	return snapshot, nil
 }
 
-func decodeJournalEvent(data []byte) (JournalEvent, error) {
+// DecodeJournalEvent decodes one published journal file. An event's identity
+// and sequence come from its content; the file name carries only the sequence.
+func DecodeJournalEvent(data []byte) (JournalEvent, error) {
 	if event, ok, err := decodeEnvelope[JournalEvent](data, RecordTypeJournal); ok {
 		return event, err
 	}
