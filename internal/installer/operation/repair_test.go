@@ -194,7 +194,7 @@ func TestApplyConvergesAfterInterruption(t *testing.T) {
 			if _, err := interrupted.apply(septemberOperationID); !errors.Is(err, crash) {
 				t.Fatalf("apply() error = %v, want the injected fault", err)
 			}
-			if _, err := os.Stat(filepath.Join(interrupted.evidenceDir(septemberOperationID), "repair.json")); err != nil {
+			if _, err := os.Stat(filepath.Join(interrupted.evidenceDir(septemberOperationID, forkSHA(t)), "repair.json")); err != nil {
 				t.Fatalf("evidence was not durable at %s: %v", point, err)
 			}
 
@@ -327,10 +327,13 @@ func TestApplyRefusesAHealthyJournalWithoutEvidence(t *testing.T) {
 func TestApplyOnAReadOnlyVolumeSaysToRemountIt(t *testing.T) {
 	repair := journalRepair{stateMount: "/mnt/katl-var"}
 	err := repair.lockError(&os.PathError{Op: "open", Path: "/mnt/katl-var/lib/katl/operations/.mutation.lock", Err: syscall.EROFS})
-	for _, want := range []string{"mounted read-only", "mount -o remount,rw /mnt/katl-var"} {
+	for _, want := range []string{"mounted read-only", "unmount the volume and mount it read-write again", "umount /mnt/katl-var", "mount /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("lock error = %v, want %q", err, want)
 		}
+	}
+	if strings.Contains(err.Error(), "remount,rw") {
+		t.Fatalf("lock error %v recommends remount,rw, which keeps a noload mount without journal replay", err)
 	}
 	if other := errors.New("busy"); repair.lockError(other) != other {
 		t.Fatal("an unrelated lock error was reworded")
@@ -377,5 +380,95 @@ func TestPlanNamesAlreadyRepairedAsApplyDoes(t *testing.T) {
 	}
 	if again.Status != RepairAlready || plan.Operations[0].Status != RepairAlready {
 		t.Fatalf("apply says %q, plan says %q; want both %q", again.Status, plan.Operations[0].Status, RepairAlready)
+	}
+}
+
+func forkSHA(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "september-fork", forkFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha256Hex(data)
+}
+
+// refork writes the fork again under the same file name with other content, as
+// a shipped agent does when it boots a repaired journal.
+func refork(t *testing.T, dir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "september-fork", forkFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := string(data) + "\n"
+	writeFile(t, filepath.Join(dir, "journal", forkFile), again)
+	return sha256Hex([]byte(again))
+}
+
+// A wrong implementation keys the saved evidence by operation ID alone, so the
+// second fork, which has the same name and other content, is refused.
+func TestApplyRepairsAReforkedJournalAndKeepsBothCopies(t *testing.T) {
+	repair, dir := repairVolume(t, false)
+	first, err := ApplyJournalRepair(repair.stateMount, septemberOperationID)
+	if err != nil || first.Status != RepairRepaired {
+		t.Fatalf("first apply = %+v, %v", first, err)
+	}
+	secondSHA := refork(t, dir)
+
+	plan, err := PlanJournalRepair(repair.stateMount)
+	if err != nil || len(plan.Operations) != 1 || plan.Operations[0].Status != RepairFork {
+		t.Fatalf("plan = %+v, %v; want the known fork", plan, err)
+	}
+	second, err := ApplyJournalRepair(repair.stateMount, septemberOperationID)
+	if err != nil || second.Status != RepairRepaired {
+		t.Fatalf("apply after the fork returned = %+v, %v; want repaired", second, err)
+	}
+
+	assertOriginalChain(t, repair, dir)
+	if second.Evidence == first.Evidence || second.Evidence != repair.evidenceDir(septemberOperationID, secondSHA) {
+		t.Fatalf("evidence %s and %s must be distinct and keyed by the entry hash", first.Evidence, second.Evidence)
+	}
+	for _, evidence := range []string{first.Evidence, second.Evidence} {
+		if _, err := os.Stat(filepath.Join(evidence, "removed", forkFile)); err != nil {
+			t.Fatalf("preserved copy missing: %v", err)
+		}
+	}
+	again, err := ApplyJournalRepair(repair.stateMount, septemberOperationID)
+	if err != nil || again.Status != RepairAlready {
+		t.Fatalf("repeat = %+v, %v; want already repaired", again, err)
+	}
+}
+
+func TestApplyConvergesAfterAnInterruptedRepairOfARefork(t *testing.T) {
+	// The record of the first repair is still valid after the second move, so
+	// the rerun has nothing left to rebuild there.
+	for point, want := range map[string]string{"after-preserve": RepairRepaired, "after-move": RepairAlready} {
+		t.Run(point, func(t *testing.T) {
+			repair, dir := repairVolume(t, false)
+			if _, err := ApplyJournalRepair(repair.stateMount, septemberOperationID); err != nil {
+				t.Fatal(err)
+			}
+			refork(t, dir)
+			crash := errors.New("crash at " + point)
+			interrupted := journalRepair{stateMount: repair.stateMount, fault: func(p string) error {
+				if p == point {
+					return crash
+				}
+				return nil
+			}}
+			if _, err := interrupted.apply(septemberOperationID); !errors.Is(err, crash) {
+				t.Fatalf("apply() error = %v, want the injected fault", err)
+			}
+
+			result, err := ApplyJournalRepair(repair.stateMount, septemberOperationID)
+			if err != nil || result.Status != want {
+				t.Fatalf("rerun = %+v, %v; want %s", result, err, want)
+			}
+			assertOriginalChain(t, repair, dir)
+			saved, err := repair.readEvidence(septemberOperationID)
+			if err != nil || len(saved) != 2 {
+				t.Fatalf("saved evidence = %v, %v; want both repairs", saved, err)
+			}
+		})
 	}
 }

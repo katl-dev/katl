@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/nodeidentity"
 )
 
@@ -116,10 +117,25 @@ func (r journalRepair) stateDir() string { return filepath.Join(r.stateMount, "l
 
 func (r journalRepair) store() Store { return Store{Root: filepath.Join(r.stateDir(), "operations")} }
 
-// evidenceDir lies beside the operation store, not in it, so the store never
-// enumerates it as an operation.
-func (r journalRepair) evidenceDir(operationID string) string {
-	return filepath.Join(r.stateDir(), "recovery-backups", "journal-fork-"+operationID)
+// evidenceDir is where the repair of one spurious entry is saved. The directory
+// is keyed by the operation and the entry's content hash, so a journal that
+// forks again after a repair, with a different entry, is repaired again and
+// keeps both copies. It lies beside the operation store, not in it, so the
+// store never enumerates it as an operation.
+func (r journalRepair) evidenceDir(operationID string, spuriousSHA256 string) string {
+	return filepath.Join(r.evidenceRoot(), evidencePrefix+operationID+"-"+spuriousSHA256[:12])
+}
+
+func (r journalRepair) evidenceRoot() string {
+	return filepath.Join(r.stateDir(), "recovery-backups")
+}
+
+const evidencePrefix = "journal-fork-"
+
+// savedEvidence is a repair that was preserved, with the directory holding it.
+type savedEvidence struct {
+	repairEvidence
+	dir string
 }
 
 func (r journalRepair) injectFault(point string) error {
@@ -173,7 +189,7 @@ func (r journalRepair) plan() (JournalRepairPlan, error) {
 func (r journalRepair) classify(node RepairNode, id string, dir string) (JournalRepairEntry, bool) {
 	_, readErr := readJournal(dir)
 	if readErr == nil {
-		if _, err := r.readEvidence(id); err != nil {
+		if saved, err := r.readEvidence(id); err != nil || len(saved) == 0 {
 			return JournalRepairEntry{}, false
 		}
 		return JournalRepairEntry{OperationID: id, Status: RepairAlready}, true
@@ -369,19 +385,25 @@ func (r journalRepair) apply(operationID string) (JournalRepairResult, error) {
 	return result, err
 }
 
+// ReadWriteAdvice tells what to do when the state volume is read-only.
+// mount -o remount,rw is not enough: a volume mounted with noload stays
+// without journal replay when it is remounted, so the volume is mounted again.
+func ReadWriteAdvice(mount string) string {
+	return fmt.Sprintf("unmount the volume and mount it read-write again so that its journal replays (cd /; umount %s; mount /dev/disk/by-partlabel/%s %s)", mount, disk.GPTLabelState, mount)
+}
+
 // lockError explains the failure to take the lock that apply takes first. The
 // lock file is created on demand, so a read-only state volume fails there,
 // before any check, and apply may leave an empty .mutation.lock behind.
 func (r journalRepair) lockError(err error) error {
 	if errors.Is(err, syscall.EROFS) {
-		return fmt.Errorf("the state volume at %s is mounted read-only; remount it read-write with mount -o remount,rw %s and run --apply again: %w", r.stateMount, r.stateMount, err)
+		return fmt.Errorf("the state volume at %s is mounted read-only; %s, then run --apply again: %w", r.stateMount, ReadWriteAdvice(r.stateMount), err)
 	}
 	return err
 }
 
 func (r journalRepair) applyLocked(store Store, node RepairNode, dir string, result *JournalRepairResult) error {
 	id := result.OperationID
-	result.Evidence = r.evidenceDir(id)
 
 	events, readErr := readJournal(dir)
 	if readErr == nil {
@@ -405,14 +427,16 @@ func (r journalRepair) applyLocked(store Store, node RepairNode, dir string, res
 		SpuriousSHA256: sha256Hex(data),
 		PreservedAt:    time.Now().UTC(),
 	}
-	if err := r.preserve(dir, evidence); err != nil {
+	evidenceDir := r.evidenceDir(id, evidence.SpuriousSHA256)
+	result.Evidence = evidenceDir
+	if err := r.preserve(dir, evidenceDir, evidence); err != nil {
 		return err
 	}
 	if err := r.injectFault("after-preserve"); err != nil {
 		return err
 	}
 
-	removed := filepath.Join(r.evidenceDir(id), "removed")
+	removed := filepath.Join(evidenceDir, "removed")
 	if err := ensureDirMode(removed, 0o700); err != nil {
 		return err
 	}
@@ -437,17 +461,26 @@ func (r journalRepair) applyLocked(store Store, node RepairNode, dir string, res
 
 // finish completes a repair whose journal is a healthy chain: it checks the
 // saved evidence, which proves the chain was repaired rather than never
-// forked, and rebuilds the projection when it does not match the journal.
+// forked, and rebuilds the projection when it does not match the journal. The
+// operation may have been repaired more than once; every saved entry must be
+// intact and the newest names the repair reported.
 func (r journalRepair) finish(store Store, node RepairNode, dir string, events []JournalEvent, result *JournalRepairResult) error {
-	evidence, err := r.readEvidence(result.OperationID)
+	saved, err := r.readEvidence(result.OperationID)
+	if err == nil && len(saved) == 0 {
+		err = errors.New("no repair evidence")
+	}
 	if err != nil {
 		return fmt.Errorf("operation %s has no known fork to repair and no saved repair evidence: %w", result.OperationID, err)
 	}
-	result.Spurious = evidence.Spurious
-	moved, err := os.ReadFile(filepath.Join(r.evidenceDir(result.OperationID), "removed", evidence.Spurious))
-	if err != nil || sha256Hex(moved) != evidence.SpuriousSHA256 {
-		return fmt.Errorf("repair evidence %s does not hold the removed entry %s intact", r.evidenceDir(result.OperationID), evidence.Spurious)
+	for _, evidence := range saved {
+		moved, err := os.ReadFile(filepath.Join(evidence.dir, "removed", evidence.Spurious))
+		if err != nil || sha256Hex(moved) != evidence.SpuriousSHA256 {
+			return fmt.Errorf("repair evidence %s does not hold the removed entry %s intact", evidence.dir, evidence.Spurious)
+		}
 	}
+	newest := saved[len(saved)-1]
+	result.Spurious = newest.Spurious
+	result.Evidence = newest.dir
 	if err := checkExpectedMachine(node, events); err != nil {
 		return err
 	}
@@ -470,10 +503,9 @@ func (r journalRepair) finish(store Store, node RepairNode, dir string, events [
 // entries, before anything changes. The evidence directory appears complete or
 // not at all: it is built beside its final name and renamed into place, so an
 // existing one is trusted once it names the same entry.
-func (r journalRepair) preserve(dir string, evidence repairEvidence) error {
-	final := r.evidenceDir(evidence.OperationID)
+func (r journalRepair) preserve(dir string, final string, evidence repairEvidence) error {
 	if _, err := os.Stat(final); err == nil {
-		saved, err := r.readEvidence(evidence.OperationID)
+		saved, err := readEvidenceDir(final, evidence.OperationID)
 		if err != nil {
 			return err
 		}
@@ -535,19 +567,49 @@ func copyOperationFiles(dir string, target string) error {
 	return nil
 }
 
-func (r journalRepair) readEvidence(operationID string) (repairEvidence, error) {
-	data, err := os.ReadFile(filepath.Join(r.evidenceDir(operationID), "repair.json"))
+// readEvidence returns the saved repairs of an operation, oldest first.
+func (r journalRepair) readEvidence(operationID string) ([]savedEvidence, error) {
+	entries, err := os.ReadDir(r.evidenceRoot())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return repairEvidence{}, err
+		return nil, err
+	}
+	var saved []savedEvidence
+	for _, entry := range entries {
+		name := entry.Name()
+		if !entry.IsDir() || !strings.HasPrefix(name, evidencePrefix+operationID+"-") || strings.HasSuffix(name, ".partial") {
+			continue
+		}
+		evidence, err := readEvidenceDir(filepath.Join(r.evidenceRoot(), name), operationID)
+		if errors.Is(err, errOtherOperation) {
+			continue // an operation whose ID extends this one
+		}
+		if err != nil {
+			return nil, err
+		}
+		saved = append(saved, evidence)
+	}
+	sort.Slice(saved, func(i, j int) bool { return saved[i].PreservedAt.Before(saved[j].PreservedAt) })
+	return saved, nil
+}
+
+var errOtherOperation = errors.New("evidence of another operation")
+
+func readEvidenceDir(dir string, operationID string) (savedEvidence, error) {
+	data, err := os.ReadFile(filepath.Join(dir, "repair.json"))
+	if err != nil {
+		return savedEvidence{}, err
 	}
 	var evidence repairEvidence
 	if err := json.Unmarshal(data, &evidence); err != nil {
-		return repairEvidence{}, fmt.Errorf("decode repair evidence for %s: %w", operationID, err)
+		return savedEvidence{}, fmt.Errorf("decode repair evidence %s: %w", dir, err)
 	}
 	if evidence.OperationID != operationID {
-		return repairEvidence{}, fmt.Errorf("repair evidence at %s names operation %q", r.evidenceDir(operationID), evidence.OperationID)
+		return savedEvidence{}, fmt.Errorf("%w: %s names operation %q", errOtherOperation, dir, evidence.OperationID)
 	}
-	return evidence, nil
+	return savedEvidence{repairEvidence: evidence, dir: dir}, nil
 }
 
 func sha256Hex(data []byte) string {

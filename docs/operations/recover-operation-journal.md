@@ -13,11 +13,11 @@ entries for one sequence. The repair removes that one entry, keeps the original
 successful operation, and saves what it removed. It accepts nothing else: any
 other journal damage stops with the files and cause, and changes nothing.
 
-> **Partly verified.** The command is covered by unit tests against a
-> sanitized copy of an affected journal. The Ready and cordon checks at the end,
-> and booting the repaired node back into its rolled-back 2026.11.8 or 2026.11.9
-> system, have not been run in a VM; treat them as unvalidated until that
-> journey is recorded.
+> **Partly verified.** The installer media shell, the plan on a read-only
+> mount, the apply, repeating it, interrupting it and booting the installed
+> root were exercised in VMs on a build that contains the fix. Booting the
+> repaired node into its 2026.11.8 root and the Ready and cordon checks at the
+> end have not been run; treat them as unvalidated.
 
 ## Before you start
 
@@ -31,10 +31,11 @@ other journal damage stops with the files and cause, and changes nothing.
 1. Power off the node and boot it from the installer media of a release that
    contains the fix. The media carries `katlc`; earlier media does not. Open a
    shell on the installer, either on the console (`Ctrl+Alt+F2`) or over SSH from
-   your workstation:
+   your workstation, using the SSH key from `cluster.yaml`:
 
    ```sh
    katlctl install ssh --config ./cluster.yaml --node cp-1 --endpoint NODE_IP
+   ssh root@NODE_IP
    ```
 
    The installer has no `tar`, `diff`, `cmp`, `jq` or `python`; this procedure
@@ -89,16 +90,19 @@ it is, keep the plan output, and report it.
 
 ## Apply the repair
 
-1. Remount the volume writable, only for this step. If you mounted it with
-   `noload`, unmount it and mount it again without `ro` and `noload` instead, so
-   that the journal replays before apply reads the files:
+1. Mount the volume read-write, only for this step. You mounted it with
+   `noload`, and `mount -o remount,rw` would keep it without journal replay, so
+   unmount it and mount it again without `ro` and `noload`. The ext4 journal
+   then replays before apply reads the files:
 
    ```sh
-   mount -o remount,rw /mnt/katl-var
+   cd /
+   umount /mnt/katl-var
+   mount /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
    ```
 
-   Apply on a read-only mount stops at once with an error that says to remount
-   the volume read-write. Even when it refuses, apply can leave an empty
+   Apply on a read-only mount stops at once with an error that says to unmount
+   the volume and mount it read-write again. Even when it refuses, apply can leave an empty
    `lib/katl/operations/.mutation.lock` on the volume; the agent creates the same
    file and ignores it.
 
@@ -111,14 +115,17 @@ it is, keep the plan output, and report it.
 
    Apply checks the node identity and the plan again under the node's locks.
    Before it changes anything it saves the operation's `record.json` and journal,
-   including both entries, under `lib/katl/recovery-backups/journal-fork-ID` on
-   the volume. It then moves only the extra entry into that directory, replays the
+   including both entries, under `lib/katl/recovery-backups/journal-fork-ID-HASH` on
+   the volume, where HASH is the start of the SHA-256 of the removed entry. It then moves only the extra entry into that directory, replays the
    original chain, and rebuilds `record.json`.
 
 3. If the command is interrupted, run the same command again. It recognises the
-   saved copy and finishes, or reports `already-repaired`.
-4. Repeat for every operation the plan listed. Then leave the volume, unmount it
-   and reboot into the installed system. Unmounting fails with "target is busy"
+   saved copy and finishes, or reports `already-repaired`. If the journal forks
+   again later, for example because a 2026.11.9 root booted (see below), run
+   the plan and apply again: the new entry is preserved in its own directory
+   and the earlier copy stays.
+4. Repeat for every operation the plan listed. Then leave the volume and unmount
+   it. Unmounting fails with "target is busy"
    while your shell is inside the mount:
 
    ```sh
@@ -128,10 +135,27 @@ it is, keep the plan output, and report it.
 
    To compare the volume before and after, use `sha256sum` on the files under
    `lib/katl/operations` and `lib/katl/recovery-backups`.
+5. Boot the node into a root that can read the repaired journal, and not into a
+   KatlOS 2026.11.9 root. The shipped 2026.11.9 agent cannot read this journal
+   at all: it stops at the transition from sequence 6 to 7, sees an operation
+   that looks stale and appends a second sequence 7, which forks the journal
+   again. Repair cannot prevent that. Boot the 2026.11.8 root, which is the
+   default generation after the rolled-back upgrade, or a release that contains
+   the fix. At the console, open the boot menu and pick the 2026.11.8 entry if
+   the default is another. Once the agent is up, check which generation runs and
+   make the right one the default:
+
+   ```sh
+   katlctl node generations list cp-1 --config ./cluster.yaml
+   katlctl node generations select GENERATION cp-1 --config ./cluster.yaml
+   ```
+
+   If a 2026.11.9 root already booted and forked the journal again, boot the
+   installer media and repeat this procedure from the plan.
 
 ## Check the node
 
-The node boots 2026.11.8 and the agent starts. Check the node and the original
+The node boots 2026.11.8 or a release with the fix, and the agent starts. Check the node and the original
 operation from your workstation:
 
 ```sh
@@ -149,7 +173,7 @@ conditions the failed upgrade can leave behind, separately:
   workloads that were pending have started. A node that reports `Ready` can
   still be cordoned.
 
-Keep `recovery-backups/journal-fork-ID` until the node has upgraded successfully
+Keep `recovery-backups/journal-fork-ID-HASH` until the node has upgraded successfully
 on a release that contains the fix.
 
 Retry the upgrade only with a release that contains the fix; see
