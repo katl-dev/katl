@@ -123,6 +123,24 @@ func (link networkctlLink) reportsNoCarrier() bool {
 	return link.CarrierState == "no-carrier" || link.OperationalState == "no-carrier"
 }
 
+// NotOnlineReason is the readiness reason for a required link that
+// systemd-networkd does not report online.
+func NotOnlineReason(link string) string {
+	return fmt.Sprintf("systemd-networkd reports required link %s not online", link)
+}
+
+// NoCarrierReason is the readiness reason for a required link without carrier
+// that systemd-networkd nevertheless reports online.
+func NoCarrierReason(link string) string {
+	return fmt.Sprintf("required link %s has no carrier although systemd-networkd reports it online", link)
+}
+
+// LacksAddressReason is the readiness reason for a required link without its
+// required address that systemd-networkd nevertheless reports online.
+func LacksAddressReason(link string) string {
+	return fmt.Sprintf("required link %s lacks its required address although systemd-networkd reports it online", link)
+}
+
 // unready names the first check the link fails, or returns "" when it is
 // ready. networkd's verdict comes first; Katl's own carrier and address checks
 // then apply to a link networkd reports online.
@@ -131,11 +149,11 @@ func (link networkctlLink) unready() string {
 	var reason string
 	switch {
 	case link.OnlineState != "online":
-		reason = fmt.Sprintf("systemd-networkd reports required link %s not online", link.Name)
+		reason = NotOnlineReason(link.Name)
 	case !link.meetsCarrierMinimum():
-		reason = fmt.Sprintf("required link %s has no carrier although systemd-networkd reports it online", link.Name)
+		reason = NoCarrierReason(link.Name)
 	case !addressReady:
-		reason = fmt.Sprintf("required link %s lacks its required address although systemd-networkd reports it online", link.Name)
+		reason = LacksAddressReason(link.Name)
 	default:
 		return ""
 	}
