@@ -1,0 +1,13 @@
+usr/bin/agetty
+usr/bin/katlc
+usr/bin/katlos-install
+usr/lib/systemd/system/autovt@tty2.service
+usr/lib/systemd/system/autovt@tty3.service
+usr/lib/systemd/system/getty.target
+usr/lib/systemd/system/getty@.service
+usr/lib/systemd/system/getty@tty1.service.d
+usr/lib/systemd/system/getty@tty1.service.d/10-katl-console.conf
+usr/lib/systemd/system/getty@tty1.service.d/autologin.conf
+usr/lib/systemd/system/getty@tty2.service.d
+usr/lib/systemd/system/getty@tty2.service.d/10-katl-autologin.conf
+usr/lib/systemd/system/getty@tty3.service

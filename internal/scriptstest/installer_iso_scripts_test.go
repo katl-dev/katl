@@ -182,37 +182,40 @@ func TestInstallerImageShipsRepairToolAndTTY2Shell(t *testing.T) {
 }
 
 // The installer image check must reject an image whose tty2 shell cannot
-// start. A wrong implementation checks only the autovt link and drop-in, which
-// leave tty2 blank when agetty or getty@.service is not in the image.
+// start, and must accept the real initrd listing even when it arrives through
+// a one-shot pipe, as check-installer-image passes it. Wrong implementations:
+// checking only the autovt link and drop-in leaves tty2 blank when agetty or
+// getty@.service is missing, and reading the list once per path finds a
+// drained pipe after the first path.
 func TestCheckInstallerShellRequiresGettyPieces(t *testing.T) {
-	all := []string{
+	sample := filepath.Join("testdata", "installer-shell", "initrd-list.txt")
+	script := filepath.Join(repoRoot(t), "scripts", "check-installer-shell")
+	// Piped like the image check does, with the sample in the cpio -it format.
+	check := func(omit string) (string, error) {
+		list := filepath.Join(t.TempDir(), "list")
+		var kept []string
+		for _, line := range strings.Split(strings.TrimSpace(string(mustReadFile(t, sample))), "\n") {
+			if line != omit {
+				kept = append(kept, line)
+			}
+		}
+		if err := os.WriteFile(list, []byte(strings.Join(kept, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		output, err := exec.Command("bash", "-c", `"$0" <(cat "$1")`, script, list).CombinedOutput()
+		return string(output), err
+	}
+
+	if output, err := check(""); err != nil {
+		t.Fatalf("real installer listing rejected: %v\n%s", err, output)
+	}
+	for _, missing := range []string{
 		"usr/bin/agetty",
 		"usr/lib/systemd/system/getty@.service",
 		"usr/lib/systemd/system/autovt@tty2.service",
 		"usr/lib/systemd/system/getty@tty2.service.d/10-katl-autologin.conf",
-		"usr/bin/katlc",
-	}
-	script := filepath.Join(repoRoot(t), "scripts", "check-installer-shell")
-	check := func(files []string) (string, error) {
-		list := filepath.Join(t.TempDir(), "list")
-		if err := os.WriteFile(list, []byte(strings.Join(files, "\n")+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		output, err := exec.Command(script, list).CombinedOutput()
-		return string(output), err
-	}
-
-	if output, err := check(all); err != nil {
-		t.Fatalf("complete shell rejected: %v\n%s", err, output)
-	}
-	for _, missing := range all[:4] {
-		var rest []string
-		for _, file := range all {
-			if file != missing {
-				rest = append(rest, file)
-			}
-		}
-		output, err := check(rest)
+	} {
+		output, err := check(missing)
 		if err == nil || !strings.Contains(output, "/"+missing) {
 			t.Errorf("image without %s accepted or unnamed: %v\n%s", missing, err, output)
 		}
