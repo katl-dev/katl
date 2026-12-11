@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/katl-dev/katl/internal/nodeidentity"
@@ -29,6 +30,9 @@ const (
 	RepairFork     = "fork"
 	RepairRefused  = "refused"
 	RepairRepaired = "repaired"
+	// RepairAlready is the status of an operation that an earlier apply
+	// repaired, in a plan and in an apply result alike.
+	RepairAlready = "already-repaired"
 )
 
 // RepairNode is the node the state volume belongs to.
@@ -41,7 +45,7 @@ type RepairNode struct {
 type JournalRepairEntry struct {
 	OperationID string
 	// Status is RepairFork for a known fork that apply accepts, RepairRefused
-	// for a journal obstruction that is anything else, and RepairRepaired for
+	// for a journal obstruction that is anything else, and RepairAlready for
 	// an operation with saved repair evidence.
 	Status   string
 	Sequence int
@@ -63,14 +67,12 @@ type JournalRepairResult struct {
 	Node        RepairNode
 	OperationID string
 	// Status is RepairRepaired when this call finished the repair and
-	// "already-repaired" when an earlier call had.
+	// RepairAlready when an earlier call had.
 	Status       string
 	Evidence     string
 	Spurious     string
 	SnapshotPath string
 }
-
-const repairAlready = "already-repaired"
 
 // PlanJournalRepair reports the operations on the state volume mounted at
 // stateMount whose journals carry the known fork. It writes nothing and takes
@@ -174,19 +176,15 @@ func (r journalRepair) classify(node RepairNode, id string, dir string) (Journal
 		if _, err := r.readEvidence(id); err != nil {
 			return JournalRepairEntry{}, false
 		}
-		return JournalRepairEntry{OperationID: id, Status: RepairRepaired}, true
+		return JournalRepairEntry{OperationID: id, Status: RepairAlready}, true
 	}
-	refused := JournalRepairEntry{OperationID: id, Status: RepairRefused, Cause: readErr.Error()}
-	var journalErr *JournalError
-	if errors.As(readErr, &journalErr) {
-		refused.Files = journalErr.Files
-	}
-	fork, err := findFork(id, dir)
-	if err == nil {
-		err = checkExpectedMachine(node, fork.events)
-	}
+	fork, err := checkFork(node, id, dir, readErr)
 	if err != nil {
-		refused.Cause = fmt.Sprintf("%v: not the known fork: %v", readErr, err)
+		refused := JournalRepairEntry{OperationID: id, Status: RepairRefused, Cause: err.Error()}
+		var journalErr *JournalError
+		if errors.As(readErr, &journalErr) {
+			refused.Files = journalErr.Files
+		}
 		return refused, true
 	}
 	return JournalRepairEntry{
@@ -197,6 +195,37 @@ func (r journalRepair) classify(node RepairNode, id string, dir string) (Journal
 		Spurious:    fork.spurious.name,
 	}, true
 }
+
+// checkFork finds the known fork in the unreadable journal of an operation and
+// checks it belongs to node. Its error is the one refusal message plan and
+// apply both show; it states the obstruction once, without the journal's own
+// wording of it.
+func checkFork(node RepairNode, id string, dir string, readErr error) (journalFork, error) {
+	fork, err := findFork(id, dir)
+	if err == nil {
+		err = checkExpectedMachine(node, fork.events)
+	}
+	if err != nil {
+		if errors.Is(err, errNoSingleFork) {
+			// The fork search says nothing of the obstruction it did not find.
+			err = fmt.Errorf("%w; the journal is obstructed at %s", err, briefCause(readErr))
+		}
+		return journalFork{}, fmt.Errorf("not the known fork: %w", err)
+	}
+	return fork, nil
+}
+
+// briefCause is a journal error without the operation ID and the "incomplete"
+// preamble that every message of the operation repeats.
+func briefCause(err error) string {
+	var journalErr *JournalError
+	if errors.As(err, &journalErr) {
+		return fmt.Sprintf("sequence %d: %v", journalErr.VerifiedSeq+1, journalErr.Cause)
+	}
+	return err.Error()
+}
+
+var errNoSingleFork = errors.New("want exactly one sequence claimed by exactly two files")
 
 // findFork accepts only the known fork: exactly one sequence claimed by two
 // files, one of which is the boot reconciliation entry derived from the common
@@ -222,7 +251,7 @@ func findFork(operationID string, dir string) (journalFork, error) {
 		}
 	}
 	if len(contested) != 1 || len(claims[contested[0]]) != 2 {
-		return journalFork{}, fmt.Errorf("want exactly one sequence claimed by exactly two files, found %d sequences claimed more than once", len(contested))
+		return journalFork{}, fmt.Errorf("%w: found %d sequences claimed more than once", errNoSingleFork, len(contested))
 	}
 	seq := contested[0]
 	pair := claims[seq]
@@ -232,7 +261,7 @@ func findFork(operationID string, dir string) (journalFork, error) {
 	}
 
 	var forks []journalFork
-	var causes []string
+	var causes []forkCause
 	for i, candidate := range pair {
 		rest := journalScan{}
 		for _, published := range scan.events {
@@ -242,23 +271,42 @@ func findFork(operationID string, dir string) (journalFork, error) {
 		}
 		events, err := verifyChain(operationID, rest)
 		if err != nil {
-			causes = append(causes, fmt.Sprintf("without %s: %v", candidate.name, err))
+			causes = append(causes, forkCause{candidate.name, "leaves a journal obstructed at " + briefCause(err)})
 			continue
 		}
 		if err := verifyReconcileEntry(candidate.event, events[seq-2].Record); err != nil {
-			causes = append(causes, fmt.Sprintf("%s: %v", candidate.name, err))
+			causes = append(causes, forkCause{candidate.name, fmt.Sprintf("is not the reconciliation: %v", err)})
 			continue
 		}
 		if last := events[len(events)-1].Record; !last.Terminal || last.Result != ResultSucceeded {
-			causes = append(causes, fmt.Sprintf("without %s the journal ends at sequence %d, not in terminal success", candidate.name, len(events)))
+			causes = append(causes, forkCause{candidate.name, fmt.Sprintf("leaves a journal that ends at sequence %d, not in terminal success", len(events))})
 			continue
 		}
 		forks = append(forks, journalFork{sequence: seq, original: pair[1-i], spurious: candidate, events: events})
 	}
 	if len(forks) != 1 {
-		return journalFork{}, fmt.Errorf("sequence %d is claimed by %s and %s, and neither is a single stale-ambiguous reconciliation of the other's predecessor (%s)", seq, pair[0].name, pair[1].name, strings.Join(causes, "; "))
+		return journalFork{}, fmt.Errorf("sequence %d is claimed by %s and %s, and removing neither gives a healthy chain ending in success: %s", seq, pair[0].name, pair[1].name, joinCauses(causes))
 	}
 	return forks[0], nil
+}
+
+// forkCause is why removing one of the two entries does not give the known
+// fork.
+type forkCause struct{ entry, reason string }
+
+// joinCauses states a reason once when both entries fail for it.
+func joinCauses(causes []forkCause) string {
+	if len(causes) == 0 {
+		return "removing either would do, so neither is the stale entry"
+	}
+	if len(causes) == 2 && causes[0].reason == causes[1].reason {
+		return "removing either " + causes[0].reason
+	}
+	parts := make([]string, len(causes))
+	for i, cause := range causes {
+		parts[i] = fmt.Sprintf("removing %s %s", cause.entry, cause.reason)
+	}
+	return strings.Join(parts, "; ")
 }
 
 // verifyReconcileEntry checks that entry is exactly what ReconcileBoot appends
@@ -305,7 +353,7 @@ func (r journalRepair) apply(operationID string) (JournalRepairResult, error) {
 	// the node, and the operation lock excludes every journal writer.
 	mutation, err := store.AcquireMutationLock()
 	if err != nil {
-		return JournalRepairResult{}, err
+		return JournalRepairResult{}, r.lockError(err)
 	}
 	defer mutation.Close()
 
@@ -321,6 +369,16 @@ func (r journalRepair) apply(operationID string) (JournalRepairResult, error) {
 	return result, err
 }
 
+// lockError explains the failure to take the lock that apply takes first. The
+// lock file is created on demand, so a read-only state volume fails there,
+// before any check, and apply may leave an empty .mutation.lock behind.
+func (r journalRepair) lockError(err error) error {
+	if errors.Is(err, syscall.EROFS) {
+		return fmt.Errorf("the state volume at %s is mounted read-only; remount it read-write with mount -o remount,rw %s and run --apply again: %w", r.stateMount, r.stateMount, err)
+	}
+	return err
+}
+
 func (r journalRepair) applyLocked(store Store, node RepairNode, dir string, result *JournalRepairResult) error {
 	id := result.OperationID
 	result.Evidence = r.evidenceDir(id)
@@ -330,12 +388,9 @@ func (r journalRepair) applyLocked(store Store, node RepairNode, dir string, res
 		return r.finish(store, node, dir, events, result)
 	}
 
-	fork, err := findFork(id, dir)
+	fork, err := checkFork(node, id, dir, readErr)
 	if err != nil {
-		return fmt.Errorf("refusing to repair %s: %v: not the known fork: %w", dir, readErr, err)
-	}
-	if err := checkExpectedMachine(node, fork.events); err != nil {
-		return fmt.Errorf("refusing to repair %s: %w", dir, err)
+		return fmt.Errorf("refusing to repair %s: %w", id, err)
 	}
 	spuriousPath := filepath.Join(dir, "journal", fork.spurious.name)
 	data, err := os.ReadFile(spuriousPath)
@@ -406,7 +461,7 @@ func (r journalRepair) finish(store Store, node RepairNode, dir string, events [
 		result.Status = RepairRepaired
 	}
 	if result.Status == "" {
-		result.Status = repairAlready
+		result.Status = RepairAlready
 	}
 	return nil
 }

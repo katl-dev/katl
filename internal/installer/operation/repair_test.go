@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -159,13 +160,13 @@ func TestApplyRestoresOriginalChainAndIsIdempotent(t *testing.T) {
 	if ids, err := repair.store().OperationIDs(); err != nil || len(ids) != 1 {
 		t.Fatalf("OperationIDs() = %v, %v; evidence must lie outside the enumerated operation root", ids, err)
 	}
-	if plan, err := PlanJournalRepair(repair.stateMount); err != nil || plan.Operations[0].Status != RepairRepaired {
+	if plan, err := PlanJournalRepair(repair.stateMount); err != nil || plan.Operations[0].Status != RepairAlready {
 		t.Fatalf("plan after apply = %+v, %v; want already repaired", plan, err)
 	}
 
 	before := readVolume(t, repair.stateMount)
 	again, err := ApplyJournalRepair(repair.stateMount, septemberOperationID)
-	if err != nil || again.Status != repairAlready {
+	if err != nil || again.Status != RepairAlready {
 		t.Fatalf("second apply = %+v, %v; want already repaired", again, err)
 	}
 	if after := readVolume(t, repair.stateMount); !reflect.DeepEqual(before, after) {
@@ -318,5 +319,63 @@ func TestApplyRefusesAHealthyJournalWithoutEvidence(t *testing.T) {
 	}
 	if after := readVolume(t, repair.stateMount); !reflect.DeepEqual(before, after) {
 		t.Fatal("apply changed a healthy volume")
+	}
+}
+
+// A wrong implementation passes the kernel's "read-only file system" through,
+// which does not tell an operator at a recovery shell what to do next.
+func TestApplyOnAReadOnlyVolumeSaysToRemountIt(t *testing.T) {
+	repair := journalRepair{stateMount: "/mnt/katl-var"}
+	err := repair.lockError(&os.PathError{Op: "open", Path: "/mnt/katl-var/lib/katl/operations/.mutation.lock", Err: syscall.EROFS})
+	for _, want := range []string{"mounted read-only", "mount -o remount,rw /mnt/katl-var"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("lock error = %v, want %q", err, want)
+		}
+	}
+	if other := errors.New("busy"); repair.lockError(other) != other {
+		t.Fatal("an unrelated lock error was reworded")
+	}
+}
+
+// A wrong implementation restates the obstruction in each layer that wraps it:
+// the journal's own message, the fork search and every candidate.
+func TestRefusalStatesEachFactOnce(t *testing.T) {
+	repair, dir := repairVolume(t, false)
+	if err := os.Remove(filepath.Join(dir, "journal", "00000000000000000012.kubelet-config-complete.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := PlanJournalRepair(repair.stateMount)
+	if err != nil || len(plan.Operations) != 1 {
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	_, applyErr := ApplyJournalRepair(repair.stateMount, septemberOperationID)
+	if applyErr == nil {
+		t.Fatal("apply accepted a journal with a missing entry")
+	}
+	for name, message := range map[string]string{"plan": plan.Operations[0].Cause, "apply": applyErr.Error()} {
+		for _, once := range []string{"missing, but sequence 17 exists", forkFile, originalSeven, septemberOperationID} {
+			if n := strings.Count(message, once); n > 1 {
+				t.Errorf("%s message states %q %d times: %s", name, once, n, message)
+			}
+		}
+	}
+}
+
+func TestPlanNamesAlreadyRepairedAsApplyDoes(t *testing.T) {
+	repair, _ := repairVolume(t, false)
+	if _, err := ApplyJournalRepair(repair.stateMount, septemberOperationID); err != nil {
+		t.Fatal(err)
+	}
+	again, err := ApplyJournalRepair(repair.stateMount, septemberOperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanJournalRepair(repair.stateMount)
+	if err != nil || len(plan.Operations) != 1 {
+		t.Fatalf("plan = %+v, %v", plan, err)
+	}
+	if again.Status != RepairAlready || plan.Operations[0].Status != RepairAlready {
+		t.Fatalf("apply says %q, plan says %q; want both %q", again.Status, plan.Operations[0].Status, RepairAlready)
 	}
 }

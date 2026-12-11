@@ -135,6 +135,7 @@ misses_path() {
 
 for path in \
     /usr/bin/katlos-install \
+    /usr/bin/katlc \
     /usr/bin/katl-console \
     /usr/bin/systemd-dissect \
     /usr/bin/mksquashfs \
@@ -142,6 +143,8 @@ for path in \
     /usr/bin/depmod \
     /usr/bin/modinfo \
     /usr/lib/systemd/system/katlos-install.service \
+    /usr/lib/systemd/system/autovt@tty2.service \
+    /usr/lib/systemd/system/getty@tty2.service.d/10-katl-autologin.conf \
     /usr/lib/systemd/system/katl-console.service \
     /usr/lib/systemd/system/katl-installer.target \
     /usr/lib/systemd/system/katl-input-apply.service \

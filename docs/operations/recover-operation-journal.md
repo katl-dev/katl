@@ -13,10 +13,11 @@ entries for one sequence. The repair removes that one entry, keeps the original
 successful operation, and saves what it removed. It accepts nothing else: any
 other journal damage stops with the files and cause, and changes nothing.
 
-> **Not yet verified in a VM.** The command is covered by unit tests against a
-> sanitized copy of an affected journal. No step of this procedure has been run
-> through `katlctl` against a `katldev` VM, so treat each step as unvalidated
-> until that journey is recorded.
+> **Partly verified.** The command is covered by unit tests against a
+> sanitized copy of an affected journal. The Ready and cordon checks at the end,
+> and booting the repaired node back into its rolled-back 2026.11.8 or 2026.11.9
+> system, have not been run in a VM; treat them as unvalidated until that
+> journey is recorded.
 
 ## Before you start
 
@@ -27,9 +28,18 @@ other journal damage stops with the files and cause, and changes nothing.
 
 ## Find and check the state volume
 
-1. Power off the node and boot it from the installer media. Open a shell on the
-   installer console (see [Troubleshoot KatlOS](troubleshoot.md)). The installed
-   agent is not running, so nothing else writes to the node's state.
+1. Power off the node and boot it from the installer media of a release that
+   contains the fix. The media carries `katlc`; earlier media does not. Open a
+   shell on the installer, either on the console (`Ctrl+Alt+F2`) or over SSH from
+   your workstation:
+
+   ```sh
+   katlctl install ssh --config ./cluster.yaml --node cp-1 --endpoint NODE_IP
+   ```
+
+   The installer has no `tar`, `diff`, `cmp`, `jq` or `python`; this procedure
+   needs none of them. The installed agent is not running, so nothing else
+   writes to the node's state.
 2. Identify the state volume. It holds the node's `/var` and is labelled
    `KATL_STATE`:
 
@@ -37,12 +47,19 @@ other journal damage stops with the files and cause, and changes nothing.
    lsblk -o NAME,PARTLABEL,SIZE,FSTYPE
    ```
 
-3. Mount it read-only:
+3. Mount it read-only. The volume is ext4, and a plain `ro` mount of an ext4
+   volume that was not shut down cleanly still replays its journal and writes to
+   the device. `noload` skips the replay, so the plan reads the volume without
+   changing it:
 
    ```sh
    mkdir -p /mnt/katl-var
-   mount -o ro /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
+   mount -o ro,noload /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
    ```
+
+   Because `noload` skips the replay, the plan can see files as they were before
+   an unclean shutdown. If the plan reports a problem you do not expect, unmount
+   the volume, mount it with `-o ro` and plan again.
 
    If the node has more than one disk, confirm the partition belongs to the
    node you are repairing before you continue.
@@ -57,12 +74,14 @@ katlc operations repair-journal --state-mount /mnt/katl-var --plan
 
 The plan prints the node name and machine ID it read from the volume. Check
 them against the node you meant to repair. For every operation with the known
-fork, it names the entry it keeps and the entry it removes, for example
+fork, it names the entry it keeps and the entry it removes, and prints the
+`--apply` command for that operation, for example
 `00000000000000000007.kubelet-config-backup-complete.json` and
 `00000000000000000007.boot-reconcile-stale-ambiguous.json`. These are the file
 names that older releases wrote (`<seq>.<eventID>.json`). Releases with the fix
 write `<seq>.json` and read entries by content, so the names on your node can
-differ from this example. The plan does not change anything.
+differ from this example. The plan does not change anything. An operation that
+an earlier apply repaired is listed as `already-repaired`.
 
 A journal with any other problem is listed as `not repairable` with its files
 and cause, and the command exits with an error. Stop there: leave the volume as
@@ -70,11 +89,18 @@ it is, keep the plan output, and report it.
 
 ## Apply the repair
 
-1. Remount the volume writable, only for this step:
+1. Remount the volume writable, only for this step. If you mounted it with
+   `noload`, unmount it and mount it again without `ro` and `noload` instead, so
+   that the journal replays before apply reads the files:
 
    ```sh
    mount -o remount,rw /mnt/katl-var
    ```
+
+   Apply on a read-only mount stops at once with an error that says to remount
+   the volume read-write. Even when it refuses, apply can leave an empty
+   `lib/katl/operations/.mutation.lock` on the volume; the agent creates the same
+   file and ignores it.
 
 2. Repair the operation the plan named:
 
@@ -91,12 +117,17 @@ it is, keep the plan output, and report it.
 
 3. If the command is interrupted, run the same command again. It recognises the
    saved copy and finishes, or reports `already-repaired`.
-4. Repeat for every operation the plan listed, then unmount and reboot into the
-   installed system:
+4. Repeat for every operation the plan listed. Then leave the volume, unmount it
+   and reboot into the installed system. Unmounting fails with "target is busy"
+   while your shell is inside the mount:
 
    ```sh
+   cd /
    umount /mnt/katl-var
    ```
+
+   To compare the volume before and after, use `sha256sum` on the files under
+   `lib/katl/operations` and `lib/katl/recovery-backups`.
 
 ## Check the node
 

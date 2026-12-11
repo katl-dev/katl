@@ -130,3 +130,53 @@ func writeKatlosImageSidecars(t *testing.T, image, version string) {
 		t.Fatal(err)
 	}
 }
+
+// The offline journal repair runbook runs katlc from installer media, and its
+// local shell is on tty2. An installer without either leaves the runbook
+// unusable on real hardware.
+func TestInstallerImageShipsRepairToolAndTTY2Shell(t *testing.T) {
+	repo := repoRoot(t)
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubMkosiGoBuilds(t, bin)
+
+	dest := t.TempDir()
+	build := exec.Command(filepath.Join(repo, "mkosi.profiles", "installer-image", "mkosi.build"))
+	build.Dir = repo
+	build.Env = append(
+		os.Environ(),
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"DESTDIR="+dest,
+		"SRCDIR="+repo,
+		"KATL_BUILD_COMMIT=test",
+		"KATL_VERSION=0.0.0-test",
+	)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("installer build failed: %v\n%s", err, output)
+	}
+	for binary, pkg := range map[string]string{
+		"katlos-install": "./cmd/katlos-install",
+		"katl-console":   "./cmd/katl-console",
+		"katlc":          "./cmd/katlc",
+	} {
+		got, err := os.ReadFile(filepath.Join(dest, "usr", "bin", binary))
+		if err != nil {
+			t.Errorf("installer image lacks /usr/bin/%s: %v", binary, err)
+			continue
+		}
+		if strings.TrimSpace(string(got)) != pkg {
+			t.Errorf("/usr/bin/%s was built from %q, want %s", binary, got, pkg)
+		}
+	}
+
+	system := filepath.Join(repo, "mkosi.profiles", "installer-image", "mkosi.extra", "usr", "lib", "systemd", "system")
+	if target, err := os.Readlink(filepath.Join(system, "autovt@tty2.service")); err != nil || target != "getty@tty2.service" {
+		t.Errorf("autovt@tty2.service = %q, %v; logind needs it to start the tty2 shell", target, err)
+	}
+	dropin := string(mustReadFile(t, filepath.Join(system, "getty@tty2.service.d", "10-katl-autologin.conf")))
+	if !strings.Contains(dropin, "--autologin root") {
+		t.Errorf("tty2 getty does not open a root shell:\n%s", dropin)
+	}
+}

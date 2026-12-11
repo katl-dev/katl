@@ -62,14 +62,18 @@ func printRepairPlan(stateMount string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	return writeRepairPlan(stdout, stateMount, plan)
+}
+
+func writeRepairPlan(stdout io.Writer, stateMount string, plan operation.JournalRepairPlan) error {
 	fmt.Fprintf(stdout, "node %s (%s)\n", plan.Node.Name, plan.Node.MachineID)
 	refused := 0
 	for _, entry := range plan.Operations {
 		switch entry.Status {
 		case operation.RepairFork:
-			fmt.Fprintf(stdout, "operation %s: known fork at sequence %d\n  keep   %s\n  remove %s\n", entry.OperationID, entry.Sequence, entry.Original, entry.Spurious)
-		case operation.RepairRepaired:
-			fmt.Fprintf(stdout, "operation %s: already repaired\n", entry.OperationID)
+			fmt.Fprintf(stdout, "operation %s: known fork at sequence %d\n  keep   %s\n  remove %s\n  repair with: katlc operations repair-journal --state-mount %s --operation %s --apply\n", entry.OperationID, entry.Sequence, entry.Original, entry.Spurious, stateMount, entry.OperationID)
+		case operation.RepairAlready:
+			fmt.Fprintf(stdout, "operation %s: %s\n", entry.OperationID, operation.RepairAlready)
 		default:
 			refused++
 			fmt.Fprintf(stdout, "operation %s: not repairable\n  files: %s\n  cause: %s\n", entry.OperationID, strings.Join(entry.Files, ", "), entry.Cause)
