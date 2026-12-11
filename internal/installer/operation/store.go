@@ -1,6 +1,7 @@
 package operation
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +21,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/persistedrecord"
+	"github.com/katl-dev/katl/internal/retry"
 )
 
 const (
@@ -744,38 +746,52 @@ func (s Store) Read(operationID string) (OperationRecord, error) {
 	return events[len(events)-1].Record, nil
 }
 
-// beforeLockedReread lets a test heal a transient gap between the lock-free
-// read and the locked re-read.
-var beforeLockedReread func()
+// beforeSettledReread lets a test heal a transient gap between the first read
+// and the settling re-read.
+var beforeSettledReread func()
 
-// readSettledJournal is the one lock-free read of a journal for callers that
-// report an obstruction. A writer publishes sequence N+1 and N+2 in turn, and
-// a large directory is listed over several reads, so a lock-free reader can
-// see N+2 without N+1 on a healthy journal. An obstruction is therefore
-// reported only when a second read under the operation lock, with no append in
-// flight, fails too.
+// settleDeadline bounds the second lock-free read of a journal that has no
+// lock file to wait on.
+const settleDeadline = 300 * time.Millisecond
+
+// readSettledJournal is the one read of a journal for callers that report an
+// obstruction. A writer publishes sequence N+1 and N+2 in turn, and a large
+// directory is listed over several reads, so a reader can see N+2 without
+// N+1 on a healthy journal. An obstruction is therefore reported only when a
+// re-read with no append in flight fails too. Reads never write: the re-read
+// waits on an existing lock file opened read-only, and without one it reads
+// again until a short deadline. It creates no file and changes no mode.
 func readSettledJournal(dir string) ([]JournalEvent, error) {
 	events, err := readJournal(dir)
 	var obstruction *JournalError
 	if !errors.As(err, &obstruction) {
 		return events, err
 	}
-	if beforeLockedReread != nil {
-		beforeLockedReread()
+	if beforeSettledReread != nil {
+		beforeSettledReread()
 	}
-	var settled []JournalEvent
-	_, lockedErr := withOperationLock(dir, false, func() (OperationRecord, error) {
-		var err error
-		settled, err = readJournal(dir)
-		return OperationRecord{}, err
-	})
-	if lockedErr != nil {
-		var lockedObstruction *JournalError
-		if errors.As(lockedErr, &lockedObstruction) {
-			return nil, lockedErr
+	if lock, openErr := os.Open(filepath.Join(dir, ".lock")); openErr == nil {
+		defer lock.Close()
+		if syscall.Flock(int(lock.Fd()), syscall.LOCK_SH) == nil {
+			defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+			return readJournal(dir)
 		}
-		// The lock could not be taken: report what the first read found.
-		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), settleDeadline)
+	defer cancel()
+	backoff := retry.NewBackoff(10*time.Millisecond, 100*time.Millisecond)
+	var settled []JournalEvent
+	lastErr := err
+	_ = backoff.Do(ctx, func(context.Context) error {
+		settled, lastErr = readJournal(dir)
+		return lastErr
+	}, func(err error) bool {
+		var journalErr *JournalError
+		return errors.As(err, &journalErr)
+	})
+	if lastErr != nil {
+		return nil, lastErr
 	}
 	return settled, nil
 }

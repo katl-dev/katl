@@ -611,33 +611,169 @@ func TestReadersReportObstructionOnlyAfterLockedReread(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { beforeLockedReread = nil })
+	t.Cleanup(func() { beforeSettledReread = nil })
 
 	hide()
-	beforeLockedReread = heal
+	beforeSettledReread = heal
 	record, err := store.Read(created.OperationID)
 	if err != nil || record.Phase != "run" {
 		t.Fatalf("Read() = %+v, %v, want the settled journal", record, err)
 	}
 
 	hide()
-	beforeLockedReread = heal
+	beforeSettledReread = heal
 	inventory, err := store.Inventory()
 	if err != nil || len(inventory.Obstructed) != 0 || len(inventory.Records) != 1 {
 		t.Fatalf("Inventory() = %+v, %v, want the operation readable", inventory, err)
 	}
 
 	hide()
-	beforeLockedReread = heal
+	beforeSettledReread = heal
 	if events, err := store.EventsAfter(created.OperationID, 0); err != nil || len(events) != 3 {
 		t.Fatalf("EventsAfter() = %d events, %v, want 3", len(events), err)
 	}
 
 	hide()
-	beforeLockedReread = nil
+	beforeSettledReread = nil
 	_, err = store.Read(created.OperationID)
 	var journalErr *JournalError
 	if !errors.As(err, &journalErr) || journalErr.VerifiedSeq != 1 {
 		t.Fatalf("Read() = %v, want the obstruction when the locked re-read fails too", err)
+	}
+}
+
+// fileStates lists every path under root with its mode and modification time,
+// so a test sees a created file, a chmod or a touched directory.
+func fileStates(t *testing.T, root string) map[string]string {
+	t.Helper()
+	states := map[string]string{}
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		states[path] = fmt.Sprintf("%v %d", info.Mode(), info.ModTime().UnixNano())
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return states
+}
+
+// Reading an obstructed journal must not create the lock file, change a mode or
+// touch a timestamp, because the repair runbook reads a state volume mounted
+// read-only. A wrong implementation settles the read under the writers' lock,
+// which creates .lock and chmods the operation directory.
+func TestReadersNeverWriteObstructedJournal(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		keepLock bool
+		readOnly bool
+	}{
+		{name: "existing lock", keepLock: true},
+		{name: "no lock"},
+		{name: "no lock on read-only directory", readOnly: true},
+		{name: "existing lock on read-only directory", keepLock: true, readOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := testStore(t)
+			created := mustCreate(t, store, "op-obstructed")
+			for i, phase := range []string{"prepare", "run"} {
+				if _, err := store.Update(created.OperationID, phase, "phase", func(record OperationRecord) (OperationRecord, error) {
+					record.Phase = phase
+					record.PhaseIndex = i + 1
+					return record, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := filepath.Join(store.Root, created.OperationID)
+			if err := os.Remove(filepath.Join(dir, "journal", journalFileName(2))); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.keepLock {
+				if err := os.Remove(filepath.Join(dir, ".lock")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.readOnly {
+				var dirs []string
+				if err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+					if err == nil && entry.IsDir() {
+						dirs = append(dirs, path)
+					}
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				for i := len(dirs) - 1; i >= 0; i-- {
+					if err := os.Chmod(dirs[i], 0o500); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Cleanup(func() {
+					for _, path := range dirs {
+						_ = os.Chmod(path, 0o700)
+					}
+				})
+			}
+			before := fileStates(t, dir)
+
+			var journalErr *JournalError
+			if _, err := store.Read(created.OperationID); !errors.As(err, &journalErr) {
+				t.Fatalf("Read() error = %v, want *JournalError", err)
+			}
+			if _, err := store.List(); !errors.As(err, &journalErr) {
+				t.Fatalf("List() error = %v, want *JournalError", err)
+			}
+			if _, err := store.EventsAfter(created.OperationID, 0); !errors.As(err, &journalErr) {
+				t.Fatalf("EventsAfter() error = %v, want *JournalError", err)
+			}
+			inventory, err := store.Inventory()
+			if err != nil || len(inventory.Obstructed) != 1 {
+				t.Fatalf("Inventory() = %+v, %v, want the operation obstructed", inventory, err)
+			}
+
+			if after := fileStates(t, dir); !reflect.DeepEqual(before, after) {
+				t.Fatalf("reads changed the operation directory:\nbefore %v\nafter  %v", before, after)
+			}
+		})
+	}
+}
+
+// With no lock file to wait on, the second read still heals a gap that closes
+// between the reads.
+func TestReadersSettleTransientGapWithoutLock(t *testing.T) {
+	store := testStore(t)
+	created := mustCreate(t, store, "op-no-lock")
+	if _, err := store.Update(created.OperationID, "prepare", "phase", func(record OperationRecord) (OperationRecord, error) {
+		record.Phase = "prepare"
+		return record, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(store.Root, created.OperationID)
+	if err := os.Remove(filepath.Join(dir, ".lock")); err != nil {
+		t.Fatal(err)
+	}
+	first := filepath.Join(dir, "journal", journalFileName(1))
+	hidden := filepath.Join(store.Root, "hidden-seq-1")
+	if err := os.Rename(first, hidden); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { beforeSettledReread = nil })
+	beforeSettledReread = func() {
+		if err := os.Rename(hidden, first); err != nil {
+			t.Error(err)
+		}
+	}
+
+	record, err := store.Read(created.OperationID)
+	if err != nil || record.Phase != "prepare" {
+		t.Fatalf("Read() = %+v, %v, want the settled journal", record, err)
 	}
 }
