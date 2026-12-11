@@ -59,8 +59,10 @@ The plan prints the node name and machine ID it read from the volume. Check
 them against the node you meant to repair. For every operation with the known
 fork, it names the entry it keeps and the entry it removes, for example
 `00000000000000000007.kubelet-config-backup-complete.json` and
-`00000000000000000007.boot-reconcile-stale-ambiguous.json`. The plan does not
-change anything.
+`00000000000000000007.boot-reconcile-stale-ambiguous.json`. These are the file
+names that older releases wrote (`<seq>.<eventID>.json`). Releases with the fix
+write `<seq>.json` and read entries by content, so the names on your node can
+differ from this example. The plan does not change anything.
 
 A journal with any other problem is listed as `not repairable` with its files
 and cause, and the command exits with an error. Stop there: leave the volume as
