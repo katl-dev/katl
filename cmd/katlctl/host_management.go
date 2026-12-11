@@ -320,8 +320,12 @@ func runHostReboot(ctx context.Context, opts hostRebootOptions, stdout, stderr i
 	}
 	previousAgentStart := status.GetAgentStartId()
 	recoveryRequirement := nodeRecoveryRequirementFor(status)
-	if err := requestNodeReboot(session.ctx, session.client, "katlctl node reboot", status, generationID); err != nil {
+	warnings, err := requestNodeReboot(session.ctx, session.client, "katlctl node reboot", status, generationID)
+	if err != nil {
 		return fmt.Errorf("schedule reboot for %s: %w", node, err)
+	}
+	if err := writeWarnings(stderr, warnings); err != nil {
+		return err
 	}
 	session.close()
 
@@ -329,7 +333,7 @@ func runHostReboot(ctx context.Context, opts hostRebootOptions, stdout, stderr i
 	if opts.noWait {
 		return writeHostReboot(stdout, opts.output, report)
 	}
-	wait := bootWaitTarget{nodeName: node, endpoints: []string{target.endpoint.String()}, machineID: status.GetMachineId(), enrollmentID: status.GetEnrollmentId(), flags: opts.target.guidanceFlags()}
+	wait := bootWaitTarget{nodeName: node, endpoints: []string{target.endpoint.String()}, machineID: status.GetMachineId(), enrollmentID: status.GetEnrollmentId(), flags: opts.target.guidanceFlags(), warnings: warnings}
 	if !desiredEndpoint.IsZero() {
 		wait.endpoints = []string{desiredEndpoint.String(), target.endpoint.String()}
 		_, _ = fmt.Fprintf(stderr, "Reboot scheduled for %s; waiting for KatlOS to return healthy at %s (or %s)...\n", node, desiredEndpoint, target.endpoint.String())

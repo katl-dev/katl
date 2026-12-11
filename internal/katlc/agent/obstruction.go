@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"fmt"
 	"log"
 	"strings"
+	"sync"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -13,8 +15,13 @@ import (
 
 // journalRepairNextStep is the one next step for an operation whose journal
 // cannot be read. The agent never repairs a journal itself: the repair runs on
-// the node from boot media, with the agent stopped.
-const journalRepairNextStep = "boot the node from KatlOS install media and run 'katlc operations repair-journal --plan', then follow the operation journal runbook in https://github.com/katl-dev/katl/issues/1530"
+// the node from installer media, with the agent stopped. Only the media of a
+// release that includes the repair command carries it.
+const journalRepairNextStep = "boot the installer media of a fixed KatlOS release and run `katlc operations repair-journal --plan`; see docs/operations/recover-operation-journal.md"
+
+// unknownOperationKind is the kind listed for an obstructed operation
+// whose first journal event cannot be read.
+const unknownOperationKind = "unknown"
 
 // resultJournalObstructed marks an operation that is listed without a record.
 const resultJournalObstructed = "journal-obstructed"
@@ -45,8 +52,13 @@ func (s *Server) requireNoObstruction() error {
 
 // obstructedOperationStatus lists an unreadable operation without a record.
 func obstructedOperationStatus(obstruction *operation.JournalError) *agentapi.OperationStatus {
+	kind := obstruction.OperationKind
+	if kind == "" {
+		kind = unknownOperationKind
+	}
 	return &agentapi.OperationStatus{
 		OperationId:      obstruction.OperationID,
+		OperationKind:    kind,
 		Phase:            resultJournalObstructed,
 		Terminal:         true,
 		Result:           resultJournalObstructed,
@@ -57,8 +69,31 @@ func obstructedOperationStatus(obstruction *operation.JournalError) *agentapi.Op
 	}
 }
 
-// logObstruction records an operation that startup skipped.
+// obstructionWarnings warns, for each obstructed operation, about what the
+// journal means for a reboot or rollback. Both stay possible, but an older
+// release's agent that reads the journal may refuse to start on it, and only the
+// repair from installer media recovers the node from that.
+func (s *Server) obstructionWarnings() []string {
+	inventory, err := s.Store.Inventory()
+	if err != nil {
+		return nil
+	}
+	warnings := make([]string, 0, len(inventory.Obstructed))
+	for _, obstruction := range inventory.Obstructed {
+		warnings = append(warnings, fmt.Sprintf("the journal of operation %s is obstructed and an older KatlOS release's agent may not start on it; if the node does not return after a reboot or rollback, %s", obstruction.OperationID, journalRepairNextStep))
+	}
+	return warnings
+}
+
+// loggedObstructions holds the operations logged since this process started,
+// so that each startup pass over the store reports one only once.
+var loggedObstructions sync.Map
+
+// logObstruction records an operation that startup skipped, once per start.
 func logObstruction(obstruction *operation.JournalError) {
+	if _, logged := loggedObstructions.LoadOrStore(obstruction.OperationID, struct{}{}); logged {
+		return
+	}
 	log.Printf("skipping operation %s: %v; %s", obstruction.OperationID, obstruction, journalRepairNextStep)
 }
 

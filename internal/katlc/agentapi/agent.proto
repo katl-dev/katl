@@ -18,6 +18,7 @@ service KatlcAgent {
   rpc ValidateConfig(ValidateConfigRequest) returns (ConfigValidationResult);
   rpc ApplyGeneration(GenerationApplyRequest) returns (OperationAccepted);
   rpc StageGeneration(GenerationApplyRequest) returns (OperationAccepted);
+  rpc PreflightHostUpgrade(PreflightHostUpgradeRequest) returns (PreflightHostUpgradeResult);
   rpc StageHostUpgradeArtifact(stream StageHostUpgradeArtifactRequest) returns (HostUpgradeArtifactStaged);
   rpc SubmitOperation(SubmitOperationRequest) returns (OperationAccepted);
   rpc CreateWorkerJoinMaterial(CreateWorkerJoinMaterialRequest) returns (CreateWorkerJoinMaterialResponse);
@@ -537,6 +538,12 @@ message StageHostUpgradeArtifactRequest {
   string expected_current_generation_id = 10;
 }
 
+// PreflightHostUpgrade refuses, before an image is uploaded, what the upload
+// would refuse after receiving it. StageHostUpgradeArtifact stays the authority.
+message PreflightHostUpgradeRequest {}
+
+message PreflightHostUpgradeResult {}
+
 message HostUpgradeArtifactStaged {
   string local_ref = 1;
   string sha256 = 2;
@@ -833,6 +840,7 @@ message RebootRequest {
 message RebootAccepted {
   bool scheduled = 1;
   string target_generation_id = 2;
+  repeated string warnings = 3;
 }
 
 message ShutdownRequest {
@@ -861,6 +869,7 @@ message GenerationMutationRequest {
 message GenerationMutationResult {
   string generation_id = 1;
   bool one_shot = 2;
+  repeated string warnings = 3;
 }
 
 message BeginManagementTransitionRequest {

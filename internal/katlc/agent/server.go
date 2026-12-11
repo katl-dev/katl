@@ -208,7 +208,7 @@ func (s *Server) Reboot(ctx context.Context, req *agentapi.RebootRequest) (*agen
 	if result.Err != nil || result.ExitStatus != 0 {
 		return nil, status.Errorf(codes.Internal, "schedule reboot: %s", inventory.Redact(toolFailure(result)))
 	}
-	return &agentapi.RebootAccepted{Scheduled: true, TargetGenerationId: target}, nil
+	return &agentapi.RebootAccepted{Scheduled: true, TargetGenerationId: target, Warnings: s.obstructionWarnings()}, nil
 }
 
 func (s *Server) checkRebootTarget(ctx context.Context, selection generation.BootSelectionRecord, target string, efiEntries efiboot.Entries, efiErr error) error {

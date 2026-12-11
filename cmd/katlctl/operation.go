@@ -149,7 +149,19 @@ func runOperationList(ctx context.Context, opts operationListOptions, stdout, st
 			}
 			w.row(status.GetOperationId(), status.GetOperationKind(), status.GetPhase(), result, status.GetUpdatedAt())
 		}
-		return w.flush()
+		if err := w.flush(); err != nil {
+			return err
+		}
+		// A recovery next step is the operator's way on, so it is not left to
+		// operations status.
+		for _, status := range response.GetOperations() {
+			if status.GetRecoveryRequired() && strings.TrimSpace(status.GetNextAction()) != "" {
+				if _, err := fmt.Fprintf(stdout, "Next step for %s: %s\n", status.GetOperationId(), status.GetNextAction()); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	return writeProtoJSON(stdout, "operations", response)
 }

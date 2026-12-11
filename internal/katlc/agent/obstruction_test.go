@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,6 +18,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/managementidentity"
@@ -166,6 +169,11 @@ func TestObstructedOperationIsAPerOperationError(t *testing.T) {
 	if marker == nil || marker.Result != resultJournalObstructed || !marker.RecoveryRequired || !strings.Contains(marker.FailureReason, obstructionFork) || marker.NextAction != journalRepairNextStep {
 		t.Fatalf("obstructed entry = %+v, want a marker with the journal error and next step", marker)
 	}
+	// The kind comes from the first journal event, which is readable; without
+	// one the entry says so instead of leaving the column empty.
+	if marker.OperationKind != "kubeadm-control-plane-config" {
+		t.Errorf("obstructed entry kind = %q, want the kind recorded by the first journal event", marker.OperationKind)
+	}
 	if listed["healthy-operation"] == nil {
 		t.Fatalf("ListOperations() = %v, want the healthy operation too", list.Operations)
 	}
@@ -205,7 +213,7 @@ func TestUpgradeRefusesWhileAnOperationIsObstructed(t *testing.T) {
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("StageHostUpgradeArtifact() code = %v (%v), want FailedPrecondition", status.Code(err), err)
 	}
-	for _, want := range []string{obstructedOperationID, "unreadable", "katlc operations repair-journal --plan"} {
+	for _, want := range []string{obstructedOperationID, "unreadable", "katlc operations repair-journal --plan", "installer media of a fixed KatlOS release", "docs/operations/recover-operation-journal.md"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("StageHostUpgradeArtifact() = %v, want %q", err, want)
 		}
@@ -278,5 +286,110 @@ func TestServeListensWithObstructedOperation(t *testing.T) {
 	}
 	if after := readForkedJournal(t, store); !reflect.DeepEqual(before, after) {
 		t.Fatalf("startup changed the obstructed journal: %v -> %v", before, after)
+	}
+}
+
+func TestObstructedOperationWithoutReadableFirstEventListsUnknownKind(t *testing.T) {
+	status := obstructedOperationStatus(&operation.JournalError{OperationID: "op-1", Cause: errors.New("unreadable")})
+	if status.OperationKind != unknownOperationKind {
+		t.Fatalf("kind = %q, want %q", status.OperationKind, unknownOperationKind)
+	}
+}
+
+// A refusal here lets katlctl stop before it uploads an image; a preflight that
+// passes while an operation is obstructed would upload first and refuse after.
+func TestPreflightHostUpgradeRefusesWhileAnOperationIsObstructed(t *testing.T) {
+	server := newTestServer(t)
+	if _, err := server.PreflightHostUpgrade(t.Context(), &agentapi.PreflightHostUpgradeRequest{}); err != nil {
+		t.Fatalf("PreflightHostUpgrade() = %v, want it to pass without an obstruction", err)
+	}
+	installForkedJournal(t, server.Store)
+
+	_, err := server.PreflightHostUpgrade(t.Context(), &agentapi.PreflightHostUpgradeRequest{})
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), obstructedOperationID) || !strings.Contains(err.Error(), journalRepairNextStep) {
+		t.Fatalf("PreflightHostUpgrade() = %v, want a refusal naming the operation and the repair step", err)
+	}
+}
+
+// Rollback and reboot keep working with an obstructed journal, so the warning
+// is the operator's only notice of the risk.
+func TestSelectGenerationWarnsOfObstructedOperation(t *testing.T) {
+	server, _ := knownGoodNode(t, healthSucceeded)
+	spec, _, err := generation.ReadGeneration(server.Root, "generation-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.GenerationID = "old"
+	spec.Confexts = nil
+	spec.Boot.LoaderEntryPath = "loader/entries/katl-old.conf"
+	state, err := generation.NewGenerationStatus(spec, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, spec.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.WriteGeneration(server.Root, spec, state, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeTestBootArtifacts(t, server.Root, spec)
+	request := &agentapi.GenerationMutationRequest{
+		GenerationId: "old", ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName,
+		ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
+	}
+
+	clean, err := server.SelectGeneration(t.Context(), request)
+	if err != nil || len(clean.Warnings) != 0 {
+		t.Fatalf("SelectGeneration() = %v, %v, want no warning without an obstruction", clean, err)
+	}
+	installForkedJournal(t, server.Store)
+	obstructed, err := server.SelectGeneration(t.Context(), request)
+	if err != nil {
+		t.Fatalf("SelectGeneration() with an obstructed operation = %v, want it to work", err)
+	}
+	assertObstructionWarning(t, obstructed.Warnings)
+}
+
+func TestRebootWarnsOfObstructedOperation(t *testing.T) {
+	server := failedOneShotBoot(t)
+	server.RunReboot = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
+	installForkedJournal(t, server.Store)
+
+	accepted, err := server.Reboot(t.Context(), &agentapi.RebootRequest{
+		ApiVersion: APIVersion, Kind: RebootRequestKind, Actor: "test", TargetGenerationId: "generation-0",
+	})
+	if err != nil || !accepted.GetScheduled() {
+		t.Fatalf("Reboot() = %v, %v, want it scheduled", accepted, err)
+	}
+	assertObstructionWarning(t, accepted.Warnings)
+}
+
+func assertObstructionWarning(t *testing.T, warnings []string) {
+	t.Helper()
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %q, want one for the obstructed operation", warnings)
+	}
+	for _, want := range []string{obstructedOperationID, "older KatlOS release's agent may not start", journalRepairNextStep} {
+		if !strings.Contains(warnings[0], want) {
+			t.Errorf("warning = %q, want %q", warnings[0], want)
+		}
+	}
+}
+
+func TestStartupLogsEachObstructedOperationOnce(t *testing.T) {
+	server := newTestServer(t)
+	installForkedJournal(t, server.Store)
+	loggedObstructions.Clear()
+	var output bytes.Buffer
+	log.SetOutput(&output)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := readableOperations(server.Store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := strings.Count(output.String(), "skipping operation "+obstructedOperationID); got != 1 {
+		t.Fatalf("logged %d times, want once per start:\n%s", got, &output)
 	}
 }

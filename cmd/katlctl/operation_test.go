@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -204,6 +205,28 @@ func TestOperationsListTargetsClusterConfigWithoutContext(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "ID") || client.operationsRequest == nil {
 		t.Fatalf("stdout=%q request=%#v", stdout.String(), client.operationsRequest)
+	}
+}
+
+// An obstructed operation is where an operator looks first, so the list names
+// the next step instead of leaving it to operations status.
+func TestOperationsListShowsKindAndNextStepOfObstructedOperation(t *testing.T) {
+	client := &fakeKatlcAgentClient{operations: &agentapi.ListOperationsResponse{Operations: []*agentapi.OperationStatus{
+		{OperationId: "op-ok", OperationKind: "host-upgrade", Phase: "done", Terminal: true, Result: "succeeded"},
+		{OperationId: "op-stuck", OperationKind: "unknown", Phase: "journal-obstructed", Terminal: true, Result: "journal-obstructed", RecoveryRequired: true, NextAction: "boot the installer media"},
+	}}}
+	installKatlcDial(t, nil, client)
+
+	var stdout bytes.Buffer
+	if err := run(context.Background(), []string{"operations", "list", "--config", writeClusterConfig(t)}, &stdout, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	out := stdout.String()
+	if !regexp.MustCompile(`op-stuck\s+unknown\s+journal-obstructed`).MatchString(out) {
+		t.Errorf("list = %q, want the kind in the obstructed row", out)
+	}
+	if !strings.Contains(out, "Next step for op-stuck: boot the installer media") || strings.Contains(out, "Next step for op-ok") {
+		t.Errorf("list = %q, want a next step for the obstructed operation only", out)
 	}
 }
 

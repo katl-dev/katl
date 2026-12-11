@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -29,6 +30,16 @@ type stagedArtifactTarget struct {
 	label     string
 	directory string
 	suffix    string
+}
+
+// PreflightHostUpgrade lets a client learn of a refusal before it uploads an
+// image. StageHostUpgradeArtifact repeats the check under the submit lock, so
+// this answer is advisory.
+func (s *Server) PreflightHostUpgrade(context.Context, *agentapi.PreflightHostUpgradeRequest) (*agentapi.PreflightHostUpgradeResult, error) {
+	if err := s.requireNoObstruction(); err != nil {
+		return nil, err
+	}
+	return &agentapi.PreflightHostUpgradeResult{}, nil
 }
 
 func (s *Server) StageHostUpgradeArtifact(stream grpc.ClientStreamingServer[agentapi.StageHostUpgradeArtifactRequest, agentapi.HostUpgradeArtifactStaged]) error {

@@ -1612,6 +1612,9 @@ func readSnapshot(path string, events []JournalEvent) (Snapshot, error) {
 // found for diagnosis.
 type JournalError struct {
 	OperationID string
+	// OperationKind is the kind recorded by the first journal event, empty when
+	// that event is not readable.
+	OperationKind string
 	// VerifiedSeq is the last sequence of the valid chain before the obstruction.
 	VerifiedSeq int
 	// Files are the published files at the first obstruction: the files claiming
@@ -1714,7 +1717,7 @@ func readJournal(operationDir string) ([]JournalEvent, error) {
 		}
 		sort.Strings(names)
 		fail := func(cause error) ([]JournalEvent, error) {
-			return nil, &JournalError{OperationID: operationID, VerifiedSeq: seq - 1, Files: names, Cause: cause}
+			return nil, &JournalError{OperationID: operationID, OperationKind: firstEventKind(events), VerifiedSeq: seq - 1, Files: names, Cause: cause}
 		}
 		switch len(published) {
 		case 0:
@@ -1740,9 +1743,16 @@ func readJournal(operationDir string) ([]JournalEvent, error) {
 		for _, u := range scan.undecodable {
 			names = append(names, u.name)
 		}
-		return nil, &JournalError{OperationID: operationID, VerifiedSeq: len(events), Files: names, Cause: scan.undecodable[0].cause}
+		return nil, &JournalError{OperationID: operationID, OperationKind: firstEventKind(events), VerifiedSeq: len(events), Files: names, Cause: scan.undecodable[0].cause}
 	}
 	return events, nil
+}
+
+func firstEventKind(verified []JournalEvent) string {
+	if len(verified) == 0 {
+		return ""
+	}
+	return verified[0].Record.OperationKind
 }
 
 func journalDigest(events []JournalEvent) (string, error) {

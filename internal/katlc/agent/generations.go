@@ -51,7 +51,7 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
 	}
-	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId, OneShot: req.OneShot}, nil
+	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId, OneShot: req.OneShot, Warnings: s.obstructionWarnings()}, nil
 }
 
 // Persistent etcd manifests and data outlive host generations. A boot fallback
