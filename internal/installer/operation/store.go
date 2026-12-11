@@ -737,7 +737,47 @@ func (s Store) Read(operationID string) (OperationRecord, error) {
 	if err != nil {
 		return OperationRecord{}, err
 	}
-	return s.readHead(dir)
+	events, err := readSettledJournal(dir)
+	if err != nil {
+		return OperationRecord{}, err
+	}
+	return events[len(events)-1].Record, nil
+}
+
+// beforeLockedReread lets a test heal a transient gap between the lock-free
+// read and the locked re-read.
+var beforeLockedReread func()
+
+// readSettledJournal is the one lock-free read of a journal for callers that
+// report an obstruction. A writer publishes sequence N+1 and N+2 in turn, and
+// a large directory is listed over several reads, so a lock-free reader can
+// see N+2 without N+1 on a healthy journal. An obstruction is therefore
+// reported only when a second read under the operation lock, with no append in
+// flight, fails too.
+func readSettledJournal(dir string) ([]JournalEvent, error) {
+	events, err := readJournal(dir)
+	var obstruction *JournalError
+	if !errors.As(err, &obstruction) {
+		return events, err
+	}
+	if beforeLockedReread != nil {
+		beforeLockedReread()
+	}
+	var settled []JournalEvent
+	_, lockedErr := withOperationLock(dir, false, func() (OperationRecord, error) {
+		var err error
+		settled, err = readJournal(dir)
+		return OperationRecord{}, err
+	})
+	if lockedErr != nil {
+		var lockedObstruction *JournalError
+		if errors.As(lockedErr, &lockedObstruction) {
+			return nil, lockedErr
+		}
+		// The lock could not be taken: report what the first read found.
+		return nil, err
+	}
+	return settled, nil
 }
 
 // readHead returns the head of the complete journal without touching the
@@ -818,7 +858,7 @@ func (s Store) EventsAfter(operationID string, afterSeq int) ([]JournalEvent, er
 	if err != nil {
 		return nil, err
 	}
-	events, err := readJournal(dir)
+	events, err := readSettledJournal(dir)
 	if err != nil {
 		return nil, err
 	}

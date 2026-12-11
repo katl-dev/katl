@@ -61,6 +61,13 @@ func (s *Server) validateEtcdGeneration(generationID string) error {
 	if err != nil {
 		return err
 	}
+	// An operation whose journal cannot be read may be an upgrade that migrated
+	// etcd data, so only a known unrelated kind lets the rollback proceed.
+	for _, obstruction := range inventory.Obstructed {
+		if obstruction.OperationKind == "" || obstruction.OperationKind == OperationKindKubeadmUpgrade {
+			return fmt.Errorf("the journal of operation %s is unreadable, so a kubeadm upgrade cannot be ruled out: %v; %s", obstruction.OperationID, obstruction.Cause, journalRepairNextStep)
+		}
+	}
 	var latest operation.OperationRecord
 	for _, record := range inventory.Records {
 		if record.OperationKind == OperationKindKubeadmUpgrade && record.ExternalMutationStarted && record.KubernetesSysextUpdate != nil && record.KubernetesSysextUpdate.UpgradeRole != "worker" && (latest.OperationID == "" || record.CreatedAt.After(latest.CreatedAt)) {

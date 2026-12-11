@@ -311,9 +311,10 @@ func TestPreflightHostUpgradeRefusesWhileAnOperationIsObstructed(t *testing.T) {
 	}
 }
 
-// Rollback and reboot keep working with an obstructed journal, so the warning
-// is the operator's only notice of the risk.
-func TestSelectGenerationWarnsOfObstructedOperation(t *testing.T) {
+// selectableOldGeneration returns a node with a committed older generation
+// and the request that selects it.
+func selectableOldGeneration(t *testing.T) (*testServer, *agentapi.GenerationMutationRequest) {
+	t.Helper()
 	server, _ := knownGoodNode(t, healthSucceeded)
 	spec, _, err := generation.ReadGeneration(server.Root, "generation-0")
 	if err != nil {
@@ -330,10 +331,16 @@ func TestSelectGenerationWarnsOfObstructedOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestBootArtifacts(t, server.Root, spec)
-	request := &agentapi.GenerationMutationRequest{
+	return server, &agentapi.GenerationMutationRequest{
 		GenerationId: "old", ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName,
 		ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
 	}
+}
+
+// Rollback and reboot keep working with an obstructed journal, so the warning
+// is the operator's only notice of the risk.
+func TestSelectGenerationWarnsOfObstructedOperation(t *testing.T) {
+	server, request := selectableOldGeneration(t)
 
 	clean, err := server.SelectGeneration(t.Context(), request)
 	if err != nil || len(clean.Warnings) != 0 {
@@ -391,5 +398,56 @@ func TestStartupLogsEachObstructedOperationOnce(t *testing.T) {
 	}
 	if got := strings.Count(output.String(), "skipping operation "+obstructedOperationID); got != 1 {
 		t.Fatalf("logged %d times, want once per start:\n%s", got, &output)
+	}
+}
+
+// Rollback to older Kubernetes tooling needs proof that no upgrade migrated
+// etcd data. A wrong implementation that ignores obstructed entries treats an
+// unreadable kubeadm-upgrade journal as no upgrade; one that refuses every
+// obstruction breaks the rollback that the control-plane-config fork must keep.
+func TestSelectGenerationRefusesObstructedKubeadmUpgrade(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		kind          string
+		firstReadable bool
+	}{
+		{name: "kubeadm upgrade", kind: OperationKindKubeadmUpgrade, firstReadable: true},
+		{name: "unknown kind", firstReadable: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server, request := selectableOldGeneration(t)
+			journal := filepath.Join(server.Store.Root, "obstructed-op", "journal")
+			if err := os.MkdirAll(journal, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tt.firstReadable {
+				now := time.Now().UTC()
+				if _, err := server.Store.Create(operation.OperationRecord{OperationID: "obstructed-op", OperationKind: tt.kind, Scope: "kubeadm-state", RequestDigest: strings.Repeat("b", 64), Phase: "etcd-rejoin", Terminal: true, Result: operation.ResultFailedNeedsRepair, CompletedAt: &now, RecoveryRequired: true, ExternalMutationStarted: true,
+					KubernetesSysextUpdate: &operation.KubernetesSysextUpdate{SourcePayloadVersion: "v1.36.1", TargetPayloadVersion: "v1.36.2", TargetSysextPath: "/var/lib/katl/artifacts/target.raw", TargetSysextSHA256: strings.Repeat("c", 64), CandidateGenerationID: "new-kubernetes", UpgradeRole: "apply"},
+					KubeadmUpgradeEvidence: &operation.KubeadmUpgradeEvidence{TargetKubeadmAccessMode: kubeadmAccessOperationPrivate, KubeletActivationGate: kubeletGateOperationReleased, KubeletGateState: "locked", SourceKubeletPolicy: "keep-running"},
+				}, "created", now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(journal, "00000000000000000002.json"), []byte("{"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := server.SelectGeneration(t.Context(), request)
+			if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "obstructed-op") || !strings.Contains(err.Error(), journalRepairNextStep) {
+				t.Fatalf("SelectGeneration() = %v, want a refusal naming the operation and the repair step", err)
+			}
+		})
+	}
+}
+
+func TestWithRepairStepNamesTheStepOnlyForObstructions(t *testing.T) {
+	obstruction := &operation.JournalError{OperationID: "op-1", Cause: errors.New("gap")}
+	if err := WithRepairStep(obstruction); !strings.Contains(err.Error(), "op-1") || !strings.Contains(err.Error(), journalRepairNextStep) || !errors.Is(err, obstruction) {
+		t.Fatalf("WithRepairStep(obstruction) = %v", err)
+	}
+	plain := errors.New("disk full")
+	if err := WithRepairStep(plain); err != plain {
+		t.Fatalf("WithRepairStep(plain) = %v, want it unchanged", err)
 	}
 }

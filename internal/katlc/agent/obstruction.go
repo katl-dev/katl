@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -30,6 +31,17 @@ const resultJournalObstructed = "journal-obstructed"
 // cannot be read.
 func obstructionError(obstruction *operation.JournalError) error {
 	return status.Errorf(codes.FailedPrecondition, "%v; %s", obstruction, journalRepairNextStep)
+}
+
+// WithRepairStep adds the repair next step to an error that reports an
+// obstructed journal, so every command that fails on one names the same step.
+// Other errors pass through unchanged.
+func WithRepairStep(err error) error {
+	var obstruction *operation.JournalError
+	if errors.As(err, &obstruction) {
+		return fmt.Errorf("%w; %s", err, journalRepairNextStep)
+	}
+	return err
 }
 
 // requireNoObstruction refuses a mutation that needs exclusivity while any

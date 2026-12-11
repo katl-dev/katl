@@ -580,3 +580,64 @@ func TestStoreLeavesForkedShippedJournalUntouched(t *testing.T) {
 		t.Fatalf("journal changed: %v -> %v", keys(before), keys(after))
 	}
 }
+
+// A lock-free reader can list sequence 3 before sequence 2 while an append is
+// in flight. A wrong implementation reports that gap as an obstruction on the
+// first read; the journal is healthy once the append settles.
+func TestReadersReportObstructionOnlyAfterLockedReread(t *testing.T) {
+	store := testStore(t)
+	created := mustCreate(t, store, "op-transient")
+	for i, phase := range []string{"prepare", "run"} {
+		if _, err := store.Update(created.OperationID, phase, "phase", func(record OperationRecord) (OperationRecord, error) {
+			record.Phase = phase
+			record.PhaseIndex = i + 1
+			return record, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	journalDir := filepath.Join(store.Root, created.OperationID, "journal")
+	second := filepath.Join(journalDir, journalFileName(2))
+	hidden := filepath.Join(store.Root, "hidden-seq-2")
+	hide := func() {
+		t.Helper()
+		if err := os.Rename(second, hidden); err != nil {
+			t.Fatal(err)
+		}
+	}
+	heal := func() {
+		t.Helper()
+		if err := os.Rename(hidden, second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { beforeLockedReread = nil })
+
+	hide()
+	beforeLockedReread = heal
+	record, err := store.Read(created.OperationID)
+	if err != nil || record.Phase != "run" {
+		t.Fatalf("Read() = %+v, %v, want the settled journal", record, err)
+	}
+
+	hide()
+	beforeLockedReread = heal
+	inventory, err := store.Inventory()
+	if err != nil || len(inventory.Obstructed) != 0 || len(inventory.Records) != 1 {
+		t.Fatalf("Inventory() = %+v, %v, want the operation readable", inventory, err)
+	}
+
+	hide()
+	beforeLockedReread = heal
+	if events, err := store.EventsAfter(created.OperationID, 0); err != nil || len(events) != 3 {
+		t.Fatalf("EventsAfter() = %d events, %v, want 3", len(events), err)
+	}
+
+	hide()
+	beforeLockedReread = nil
+	_, err = store.Read(created.OperationID)
+	var journalErr *JournalError
+	if !errors.As(err, &journalErr) || journalErr.VerifiedSeq != 1 {
+		t.Fatalf("Read() = %v, want the obstruction when the locked re-read fails too", err)
+	}
+}

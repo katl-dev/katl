@@ -775,7 +775,7 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 func (e *Executor) lastKubeadmConfigMutation(record operation.OperationRecord) (*operation.OperationRecord, error) {
 	records, err := e.Store.List()
 	if err != nil {
-		return nil, err
+		return nil, WithRepairStep(err)
 	}
 	for _, previous := range records {
 		if previous.OperationID == record.OperationID || previous.KubeadmControlPlaneConfig == nil || previous.KubeadmControlPlaneConfig.Component != record.KubeadmControlPlaneConfig.Component || !previous.ExternalMutationStarted {
@@ -789,7 +789,7 @@ func (e *Executor) lastKubeadmConfigMutation(record operation.OperationRecord) (
 func (e *Executor) lastSharedKubeletUpload(operationID string) (string, error) {
 	records, err := e.Store.List()
 	if err != nil {
-		return "", err
+		return "", WithRepairStep(err)
 	}
 	for _, previous := range records {
 		body := previous.KubeadmControlPlaneConfig

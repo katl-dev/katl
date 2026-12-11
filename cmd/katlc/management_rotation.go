@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/katlc/agent"
 	"github.com/katl-dev/katl/internal/nodeidentity"
 )
 
@@ -119,7 +120,7 @@ func refuseActiveNodeOperations(root string) error {
 	}
 	records, err := store.List()
 	if err != nil {
-		return fmt.Errorf("inspect node operations before credential rotation: %w", err)
+		return fmt.Errorf("inspect node operations before credential rotation: %w", agent.WithRepairStep(err))
 	}
 	for _, record := range records {
 		if !record.Terminal {
