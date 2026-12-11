@@ -365,6 +365,22 @@ func TestRefusalStatesEachFactOnce(t *testing.T) {
 	}
 }
 
+// A wrong implementation drops unreadable evidence from the plan, so plan
+// reports nothing to repair while apply refuses the same operation.
+func TestPlanAndApplyBothSurfaceUnreadableEvidenceOfAHealthyJournal(t *testing.T) {
+	repair, _ := repairVolume(t, true)
+	writeFile(t, filepath.Join(repair.evidenceRoot(), evidencePrefix+septemberOperationID+"-000000000000", "repair.json"), "not json")
+
+	_, planErr := PlanJournalRepair(repair.stateMount)
+	_, applyErr := ApplyJournalRepair(repair.stateMount, septemberOperationID)
+	if planErr == nil || applyErr == nil {
+		t.Fatalf("plan error %v, apply error %v; want both to refuse", planErr, applyErr)
+	}
+	if !strings.Contains(planErr.Error(), "decode repair evidence") || !strings.Contains(applyErr.Error(), "decode repair evidence") {
+		t.Fatalf("errors do not name the unreadable evidence:\nplan: %v\napply: %v", planErr, applyErr)
+	}
+}
+
 func TestPlanNamesAlreadyRepairedAsApplyDoes(t *testing.T) {
 	repair, _ := repairVolume(t, false)
 	if _, err := ApplyJournalRepair(repair.stateMount, septemberOperationID); err != nil {

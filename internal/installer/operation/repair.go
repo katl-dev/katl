@@ -177,7 +177,10 @@ func (r journalRepair) plan() (JournalRepairPlan, error) {
 		if err != nil {
 			return JournalRepairPlan{}, err
 		}
-		entry, ok := r.classify(node, id, dir)
+		entry, ok, err := r.classify(node, id, dir)
+		if err != nil {
+			return JournalRepairPlan{}, err
+		}
 		if ok {
 			plan.Operations = append(plan.Operations, entry)
 		}
@@ -186,13 +189,18 @@ func (r journalRepair) plan() (JournalRepairPlan, error) {
 }
 
 // classify reports an operation whose journal is not a plain healthy chain.
-func (r journalRepair) classify(node RepairNode, id string, dir string) (JournalRepairEntry, bool) {
+// Unreadable evidence of a healthy journal is an error, as it is for apply.
+func (r journalRepair) classify(node RepairNode, id string, dir string) (JournalRepairEntry, bool, error) {
 	_, readErr := readJournal(dir)
 	if readErr == nil {
-		if saved, err := r.readEvidence(id); err != nil || len(saved) == 0 {
-			return JournalRepairEntry{}, false
+		saved, err := r.readEvidence(id)
+		if err != nil {
+			return JournalRepairEntry{}, false, fmt.Errorf("operation %s: read saved repair evidence: %w", id, err)
 		}
-		return JournalRepairEntry{OperationID: id, Status: RepairAlready}, true
+		if len(saved) == 0 {
+			return JournalRepairEntry{}, false, nil
+		}
+		return JournalRepairEntry{OperationID: id, Status: RepairAlready}, true, nil
 	}
 	fork, err := checkFork(node, id, dir, readErr)
 	if err != nil {
@@ -201,7 +209,7 @@ func (r journalRepair) classify(node RepairNode, id string, dir string) (Journal
 		if errors.As(readErr, &journalErr) {
 			refused.Files = journalErr.Files
 		}
-		return refused, true
+		return refused, true, nil
 	}
 	return JournalRepairEntry{
 		OperationID: id,
@@ -209,7 +217,7 @@ func (r journalRepair) classify(node RepairNode, id string, dir string) (Journal
 		Sequence:    fork.sequence,
 		Original:    fork.original.name,
 		Spurious:    fork.spurious.name,
-	}, true
+	}, true, nil
 }
 
 // checkFork finds the known fork in the unreadable journal of an operation and

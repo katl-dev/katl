@@ -143,8 +143,6 @@ for path in \
     /usr/bin/depmod \
     /usr/bin/modinfo \
     /usr/lib/systemd/system/katlos-install.service \
-    /usr/lib/systemd/system/autovt@tty2.service \
-    /usr/lib/systemd/system/getty@tty2.service.d/10-katl-autologin.conf \
     /usr/lib/systemd/system/katl-console.service \
     /usr/lib/systemd/system/katl-installer.target \
     /usr/lib/systemd/system/katl-input-apply.service \
@@ -157,6 +155,9 @@ for path in \
 do
     has_path "$path"
 done
+
+"$repo_root/scripts/check-installer-shell" <(printf '%s\n' "$initrd_list") ||
+    fail "installer tty2 shell is incomplete"
 
 grep -Fxq 'Audit=keep' "$initrd_root/etc/systemd/journald.conf.d/10-katl-installer-console.conf" ||
     fail "installer journald turns on kernel auditing, whose records split console lines"

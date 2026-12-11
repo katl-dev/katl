@@ -180,3 +180,41 @@ func TestInstallerImageShipsRepairToolAndTTY2Shell(t *testing.T) {
 		t.Errorf("tty2 getty does not open a root shell:\n%s", dropin)
 	}
 }
+
+// The installer image check must reject an image whose tty2 shell cannot
+// start. A wrong implementation checks only the autovt link and drop-in, which
+// leave tty2 blank when agetty or getty@.service is not in the image.
+func TestCheckInstallerShellRequiresGettyPieces(t *testing.T) {
+	all := []string{
+		"usr/bin/agetty",
+		"usr/lib/systemd/system/getty@.service",
+		"usr/lib/systemd/system/autovt@tty2.service",
+		"usr/lib/systemd/system/getty@tty2.service.d/10-katl-autologin.conf",
+		"usr/bin/katlc",
+	}
+	script := filepath.Join(repoRoot(t), "scripts", "check-installer-shell")
+	check := func(files []string) (string, error) {
+		list := filepath.Join(t.TempDir(), "list")
+		if err := os.WriteFile(list, []byte(strings.Join(files, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		output, err := exec.Command(script, list).CombinedOutput()
+		return string(output), err
+	}
+
+	if output, err := check(all); err != nil {
+		t.Fatalf("complete shell rejected: %v\n%s", err, output)
+	}
+	for _, missing := range all[:4] {
+		var rest []string
+		for _, file := range all {
+			if file != missing {
+				rest = append(rest, file)
+			}
+		}
+		output, err := check(rest)
+		if err == nil || !strings.Contains(output, "/"+missing) {
+			t.Errorf("image without %s accepted or unnamed: %v\n%s", missing, err, output)
+		}
+	}
+}
