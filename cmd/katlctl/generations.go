@@ -115,7 +115,7 @@ func newGenerationsCommand(ctx context.Context, stdout io.Writer) *cobra.Command
 			if _, err = fmt.Fprintf(stdout, "Generation %s selected for %s. Reboot with katlctl node reboot.\n", id, mode); err != nil {
 				return err
 			}
-			return writeWarnings(stdout, result.GetWarnings())
+			return writeWarnings(command.ErrOrStderr(), result.GetWarnings())
 		}
 		addManagementTargetFlags(cmd, &targetOptions)
 		cmd.Flags().DurationVar(&timeout, "timeout", timeout, "management request timeout")

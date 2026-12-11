@@ -128,12 +128,16 @@ func TestGenerationSelectPrintsAgentWarnings(t *testing.T) {
 	fake.rebootWarnings = []string{"the journal of operation op-1 is obstructed"}
 	installKatlcDial(t, nil, fake)
 
-	var out bytes.Buffer
+	var out, errOut bytes.Buffer
 	args := []string{"node", "generations", "select", "previous", "--node", "node-a", "--endpoint", "node-a.test:9443"}
-	if err := run(t.Context(), args, &out, io.Discard); err != nil {
+	if err := run(t.Context(), args, &out, &errOut); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "selected for persistent default") || !strings.Contains(out.String(), "Warning: the journal of operation op-1 is obstructed") {
-		t.Fatalf("select output = %q, want the selection and the warning", out.String())
+	// Reboot writes the same warning to stderr, so a warning on stdout would split one message across streams.
+	if !strings.Contains(out.String(), "selected for persistent default") || strings.Contains(out.String(), "Warning:") {
+		t.Fatalf("select stdout = %q, want the selection and no warning", out.String())
+	}
+	if !strings.Contains(errOut.String(), "Warning: the journal of operation op-1 is obstructed") {
+		t.Fatalf("select stderr = %q, want the warning", errOut.String())
 	}
 }

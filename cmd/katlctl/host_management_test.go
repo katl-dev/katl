@@ -316,15 +316,18 @@ func TestHostRebootAdvisesWhenNodeDoesNotReturn(t *testing.T) {
 	if err == nil {
 		t.Fatal("run() succeeded, want a timeout")
 	}
-	for name, got := range map[string]string{"error": err.Error(), "progress": stderr.String()} {
-		for _, want := range []string{"check its console", "boot a generation whose agent starts", "op-1 is obstructed"} {
-			if !strings.Contains(got, want) {
-				t.Errorf("%s = %q, want %q", name, got, want)
-			}
+	// The advice is printed once, after the silence delay; the timeout error
+	// stays short instead of repeating it.
+	for _, want := range []string{"check its console", "boot a generation whose agent starts"} {
+		if n := strings.Count(stderr.String()+err.Error(), want); n != 1 {
+			t.Errorf("%q appears %d times in progress and error, want once\nprogress: %s\nerror: %v", want, n, stderr.String(), err)
 		}
 	}
 	if !strings.Contains(stderr.String(), "has not answered from a new boot yet") {
 		t.Errorf("progress = %q, want the advice before the timeout", stderr.String())
+	}
+	if !strings.Contains(err.Error(), "did not return healthy") || !strings.Contains(err.Error(), "katlctl node status") {
+		t.Errorf("error = %v, want the timeout and the status command", err)
 	}
 }
 

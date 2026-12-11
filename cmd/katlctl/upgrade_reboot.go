@@ -305,6 +305,10 @@ func waitNodeBootHealth(ctx context.Context, target bootWaitTarget, previousAgen
 				reason := firstNonEmpty(strings.TrimSpace(observed.Status.GetBootHealthDiagnostic()), "boot health is "+firstNonEmpty(strings.TrimSpace(observed.Status.GetBootHealthState()), "not reported"))
 				return katlcAgentConnection{}, observed, fmt.Errorf("node %s did not finish boot health on generation %s: %s: %w; inspect it with %s and %s", nodeName, runningGeneration(observed.Status), reason, ctx.Err(), target.command("status"), target.command("logs"))
 			}
+			// The advice is already on the progress stream once the silence delay has passed.
+			if advised {
+				return katlcAgentConnection{}, observed, fmt.Errorf("node %s did not return healthy on generation %s: %w; inspect it with %s", nodeName, targetGeneration, ctx.Err(), target.command("status"))
+			}
 			return katlcAgentConnection{}, observed, fmt.Errorf("node %s did not return healthy on generation %s: %w; it has not answered from a new boot: %s, then inspect it with %s", nodeName, targetGeneration, ctx.Err(), target.noReturnAdvice(), target.command("status"))
 		case <-timer.C:
 		}
