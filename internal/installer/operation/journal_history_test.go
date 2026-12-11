@@ -82,6 +82,7 @@ func TestStoreReadsShippedJournalAsRecorded(t *testing.T) {
 				}
 			}
 			journalBefore := readTree(t, dir)
+			treeBefore := readTree(t, dir)
 			delete(journalBefore, "record.json")
 
 			read, err := store.Read(septemberOperationID)
@@ -101,6 +102,9 @@ func TestStoreReadsShippedJournalAsRecorded(t *testing.T) {
 			after, err := store.EventsAfter(septemberOperationID, 5)
 			if err != nil || len(after) != 12 || after[1].EventType != "kubelet-config-backup-complete" {
 				t.Fatalf("EventsAfter() = %d events, %v", len(after), err)
+			}
+			if treeAfterReads := readTree(t, dir); !reflect.DeepEqual(treeBefore, treeAfterReads) {
+				t.Fatalf("reads changed the operation directory: %v -> %v", keys(treeBefore), keys(treeAfterReads))
 			}
 			report, err := store.ReconcileBoot(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC), "boot-1", nil)
 			if err != nil {
@@ -187,15 +191,15 @@ func TestStoreLeavesObstructedJournalUntouched(t *testing.T) {
 			wantFile:     journalFile(3, "garbled"),
 		},
 		{
-			name: "next sequence holds a well-formed event for another sequence",
+			name: "next file holds an event whose content claims another sequence",
 			obstruct: func(t *testing.T, journalDir string) {
-				data, err := os.ReadFile(filepath.Join(journalDir, journalFile(2, "phase")))
+				data, err := os.ReadFile(filepath.Join(journalDir, journalFileName(2)))
 				if err != nil {
 					t.Fatal(err)
 				}
 				writeFile(t, filepath.Join(journalDir, journalFile(3, "misnumbered")), string(data))
 			},
-			wantVerified: 2,
+			wantVerified: 1,
 			wantFile:     journalFile(3, "misnumbered"),
 		},
 		{
@@ -210,11 +214,22 @@ func TestStoreLeavesObstructedJournalUntouched(t *testing.T) {
 		{
 			name: "gap",
 			obstruct: func(t *testing.T, journalDir string) {
-				data, err := os.ReadFile(filepath.Join(journalDir, journalFile(2, "phase")))
+				data, err := os.ReadFile(filepath.Join(journalDir, journalFileName(2)))
 				if err != nil {
 					t.Fatal(err)
 				}
-				writeFile(t, filepath.Join(journalDir, journalFile(4, "later")), string(data))
+				event, err := decodeJournalEvent(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event.Sequence = 4
+				event.Record.LatestJournalSeq = 4
+				event.Record.RecordRevision = 4
+				later, err := marshalEnvelope(RecordTypeJournal, event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(journalDir, journalFile(4, "later")), string(later))
 			},
 			wantVerified: 2,
 			wantFile:     "no file",
@@ -222,7 +237,7 @@ func TestStoreLeavesObstructedJournalUntouched(t *testing.T) {
 		{
 			name: "duplicate sequence with another event id",
 			obstruct: func(t *testing.T, journalDir string) {
-				data, err := os.ReadFile(filepath.Join(journalDir, journalFile(2, "phase")))
+				data, err := os.ReadFile(filepath.Join(journalDir, journalFileName(2)))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -234,7 +249,7 @@ func TestStoreLeavesObstructedJournalUntouched(t *testing.T) {
 		{
 			name: "rejected transition",
 			obstruct: func(t *testing.T, journalDir string) {
-				data, err := os.ReadFile(filepath.Join(journalDir, journalFile(2, "phase")))
+				data, err := os.ReadFile(filepath.Join(journalDir, journalFileName(2)))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -385,47 +400,135 @@ func TestReconcileBootClassifiesTheHeadItUpdates(t *testing.T) {
 	}
 }
 
-func TestReadRepairsSnapshotOnlyUnderTheOperationLock(t *testing.T) {
+func TestStoreWritesSequenceOnlyJournalNames(t *testing.T) {
 	store := testStore(t)
-	created := mustCreate(t, store, "op-snapshot-repair")
-	dir := filepath.Join(store.Root, created.OperationID)
-	if err := os.Remove(filepath.Join(dir, "record.json")); err != nil {
+	created := mustCreate(t, store, "op-names")
+	if _, err := store.Update(created.OperationID, "phase", "phase", func(record OperationRecord) (OperationRecord, error) {
+		record.Phase = "prepare"
+		record.PhaseIndex = 1
+		return record, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(store.Root, created.OperationID, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	want := []string{"00000000000000000001.json", "00000000000000000002.json"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("journal files = %v, want %v", names, want)
+	}
+}
+
+// Two writers that reach the same sequence with different event IDs must not
+// both publish: readers refuse two files for one sequence.
+func TestStoreRefusesSecondEventForClaimedSequence(t *testing.T) {
+	next := func(store Store, id string) JournalEvent {
+		created := mustCreate(t, store, "op-"+id)
+		head := created
+		head.Phase = "prepare"
+		head.PhaseIndex = 1
+		head.RecordRevision = 2
+		head.LatestJournalSeq = 2
+		head.UpdatedAt = created.UpdatedAt.Add(time.Second)
+		return JournalEvent{APIVersion: APIVersion, Kind: EventKind, Sequence: 2, EventID: id, EventType: "phase", Record: head, CreatedAt: head.UpdatedAt}
+	}
+
+	t.Run("racing writers", func(t *testing.T) {
+		store := testStore(t)
+		first := next(store, "race")
+		dir := filepath.Join(store.Root, first.Record.OperationID)
+		second := first
+		second.EventID = "other"
+
+		errs := make(chan error, 2)
+		start := make(chan struct{})
+		for _, event := range []JournalEvent{first, second} {
+			go func() {
+				<-start
+				errs <- store.writeEventAndSnapshot(dir, event)
+			}()
+		}
+		close(start)
+		failures := 0
+		for range 2 {
+			if err := <-errs; err != nil {
+				failures++
+			}
+		}
+		if failures != 1 {
+			t.Fatalf("%d of 2 racing writers failed, want exactly 1", failures)
+		}
+		if _, err := store.Read(first.Record.OperationID); err != nil {
+			t.Fatalf("Read() after the race = %v, want one valid chain", err)
+		}
+	})
+
+	t.Run("differently named occupant", func(t *testing.T) {
+		store := testStore(t)
+		event := next(store, "new")
+		dir := filepath.Join(store.Root, event.Record.OperationID)
+		occupant := event
+		occupant.EventID = "shipped"
+		data, err := marshalEnvelope(RecordTypeJournal, occupant)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Shipped names, and any other name, claim the sequence by content.
+		writeFile(t, filepath.Join(dir, "journal", "00000000000000000002.shipped.json"), string(data))
+		before := readTree(t, dir)
+
+		err = store.writeEventAndSnapshot(dir, event)
+		if err == nil || !strings.Contains(err.Error(), "00000000000000000002.shipped.json") {
+			t.Fatalf("writeEventAndSnapshot() error = %v, want the occupant named", err)
+		}
+		if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+			t.Fatalf("a refused append changed the journal: %v -> %v", keys(before), keys(after))
+		}
+	})
+
+	t.Run("occupant named for another sequence", func(t *testing.T) {
+		store := testStore(t)
+		event := next(store, "new")
+		dir := filepath.Join(store.Root, event.Record.OperationID)
+		data, err := marshalEnvelope(RecordTypeJournal, event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dir, "journal", "00000000000000000009.elsewhere.json"), string(data))
+
+		if err := store.writeEventAndSnapshot(dir, event); err == nil {
+			t.Fatal("append succeeded although a file's content claims the sequence")
+		}
+	})
+}
+
+// Identity comes from the event's content: a file named for another sequence
+// takes the sequence it claims, and the chain reads as if it were named for it.
+func TestStoreJudgesJournalFilesByContent(t *testing.T) {
+	store := testStore(t)
+	created := mustCreate(t, store, "op-content")
+	updated, err := store.Update(created.OperationID, "phase", "phase", func(record OperationRecord) (OperationRecord, error) {
+		record.Phase = "prepare"
+		record.PhaseIndex = 1
+		return record, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	journalDir := filepath.Join(store.Root, created.OperationID, "journal")
+	if err := os.Rename(filepath.Join(journalDir, journalFileName(2)), filepath.Join(journalDir, "00000000000000000007.misnamed.json")); err != nil {
 		t.Fatal(err)
 	}
 
-	held := make(chan struct{})
-	release := make(chan struct{})
-	lockDone := make(chan struct{})
-	go func() {
-		defer close(lockDone)
-		_, _ = withOperationLock(dir, false, func() (OperationRecord, error) {
-			close(held)
-			<-release
-			return OperationRecord{}, nil
-		})
-	}()
-	<-held
-
-	readDone := make(chan error, 1)
-	go func() {
-		_, err := store.Read(created.OperationID)
-		readDone <- err
-	}()
-	select {
-	case err := <-readDone:
-		t.Fatalf("Read() returned while a writer held the lock: %v", err)
-	case <-time.After(100 * time.Millisecond):
+	read, err := store.Read(created.OperationID)
+	if err != nil || read.LatestJournalSeq != updated.LatestJournalSeq {
+		t.Fatalf("Read() = %+v, %v; want the head by content sequence", read, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "record.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("snapshot was repaired under a writer's lock: %v", err)
-	}
-
-	close(release)
-	<-lockDone
-	if err := <-readDone; err != nil {
-		t.Fatalf("Read() error = %v", err)
-	}
-	assertExists(t, filepath.Join(dir, "record.json"))
 }
 
 func keys(tree map[string]string) []string {

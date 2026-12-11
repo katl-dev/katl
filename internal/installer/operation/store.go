@@ -510,16 +510,29 @@ func (s Store) ReconcileBoot(now time.Time, bootID string, live LiveInvocationFu
 // seen, never overwritten by a stale classification. A terminal record never
 // changes again, so it needs no lock.
 func (s Store) reconcileOperation(id string, now time.Time, bootID string, live LiveInvocationFunc) (ReconciledOperation, error) {
-	record, err := s.Read(id)
+	dir, err := s.operationDir(id)
+	if err != nil {
+		return ReconciledOperation{}, err
+	}
+	// Boot reconciliation is the one reader that repairs a missing or stale
+	// snapshot, from the verified journal under the operation lock.
+	record, err := withOperationLock(dir, false, func() (OperationRecord, error) {
+		events, err := readJournal(dir)
+		if err != nil {
+			return OperationRecord{}, err
+		}
+		if _, err := readSnapshot(filepath.Join(dir, "record.json"), events); err != nil {
+			if err := s.writeSnapshot(dir, events); err != nil {
+				return OperationRecord{}, err
+			}
+		}
+		return events[len(events)-1].Record, nil
+	})
 	if err != nil {
 		return ReconciledOperation{}, err
 	}
 	class := StaleNotStale
 	if !record.Terminal {
-		dir, err := s.operationDir(id)
-		if err != nil {
-			return ReconciledOperation{}, err
-		}
 		record, err = withOperationLock(dir, false, func() (OperationRecord, error) {
 			head, err := s.readHead(dir)
 			if err != nil {
@@ -707,53 +720,26 @@ func (s Store) AddDiagnosticArtifact(operationID string, artifactID string, cont
 	return updated, nil
 }
 
-// Read returns the head of the complete journal. A journal with an
-// obstruction yields a *JournalError and nothing is written. A missing or stale
-// snapshot is rebuilt under the operation lock, from the journal as the lock
-// holder finds it, so a repair never replaces what a concurrent writer saw.
+// Read returns the head of the complete journal. It derives the record from
+// the verified journal and never writes: a missing, stale or corrupt snapshot
+// is ignored here and rewritten only by writers and ReconcileBoot. A journal
+// with an obstruction yields a *JournalError.
 func (s Store) Read(operationID string) (OperationRecord, error) {
 	dir, err := s.operationDir(operationID)
 	if err != nil {
 		return OperationRecord{}, err
 	}
-	record, valid, err := s.readHeadSnapshot(dir)
-	if err != nil || valid {
-		return record, err
-	}
-	return withOperationLock(dir, false, func() (OperationRecord, error) {
-		record, valid, err := s.readHeadSnapshot(dir)
-		if err != nil || valid {
-			return record, err
-		}
-		events, err := readJournal(dir)
-		if err != nil {
-			return OperationRecord{}, err
-		}
-		if err := s.writeSnapshot(dir, events); err != nil {
-			return OperationRecord{}, err
-		}
-		return events[len(events)-1].Record, nil
-	})
+	return s.readHead(dir)
 }
 
 // readHead returns the head of the complete journal without touching the
-// snapshot. The caller holds the operation lock.
+// snapshot. Writers call it under the operation lock.
 func (s Store) readHead(dir string) (OperationRecord, error) {
 	events, err := readJournal(dir)
 	if err != nil {
 		return OperationRecord{}, err
 	}
 	return events[len(events)-1].Record, nil
-}
-
-// readHeadSnapshot returns the journal head and whether record.json matches it.
-func (s Store) readHeadSnapshot(dir string) (OperationRecord, bool, error) {
-	events, err := readJournal(dir)
-	if err != nil {
-		return OperationRecord{}, false, err
-	}
-	_, err = readSnapshot(filepath.Join(dir, "record.json"), events)
-	return events[len(events)-1].Record, err == nil, nil
 }
 
 // List returns durable operation records with the most recently updated first.
@@ -867,12 +853,27 @@ func (s Store) writeEventAndSnapshot(dir string, event JournalEvent) error {
 		return err
 	}
 	journalDir := filepath.Join(dir, "journal")
-	name := fmt.Sprintf("%020d.%s.json", event.Sequence, event.EventID)
 	data, err := marshalEnvelope(RecordTypeJournal, event)
 	if err != nil {
 		return err
 	}
-	if err := writeFileNoReplace(filepath.Join(journalDir, name), data, 0o600, 0o700); err != nil {
+	if err := ensureDirMode(journalDir, 0o700); err != nil {
+		return err
+	}
+	// The name carries only the sequence, so two writers cannot both link it.
+	// A file published under another name, as shipped writers did, still
+	// claims its sequence by content and blocks this one, because readers
+	// refuse two files for one sequence.
+	scan, err := scanJournal(journalDir)
+	if err != nil {
+		return err
+	}
+	for _, published := range scan.events {
+		if published.event.Sequence == event.Sequence {
+			return fmt.Errorf("write operation journal event: sequence %d is already claimed by %s", event.Sequence, published.name)
+		}
+	}
+	if err := writeFileNoReplace(filepath.Join(journalDir, journalFileName(event.Sequence)), data, 0o600, 0o700); err != nil {
 		return fmt.Errorf("write operation journal event: %w", err)
 	}
 	events, err := readJournal(dir)
@@ -1571,7 +1572,8 @@ type JournalError struct {
 	OperationID string
 	// VerifiedSeq is the last sequence of the valid chain before the obstruction.
 	VerifiedSeq int
-	// Files are the published files at the first obstructed sequence; none for a gap.
+	// Files are the published files at the first obstruction: the files claiming
+	// the obstructed sequence, or the undecodable ones; none for a gap.
 	Files []string
 	Cause error
 }
@@ -1586,62 +1588,100 @@ func (e *JournalError) Error() string {
 
 func (e *JournalError) Unwrap() error { return e.Cause }
 
-// readJournal returns the complete chain of the operation's published journal
-// files, from sequence 1 through the highest occupied sequence. Every occupied
-// sequence takes part, whether or not its file decodes, so an unreadable
-// suffix, a gap, two files for one sequence or a rejected transition ends in a
-// *JournalError rather than a shorter journal. Unpublished temporary files
-// begin with a dot and are ignored. Entries are checked as history, with
-// validateTransition, because shipped writers issued claims that the current
-// ValidateTransition refuses.
-func readJournal(operationDir string) ([]JournalEvent, error) {
-	dir := filepath.Join(operationDir, "journal")
+// journalFileName is the name a journal event is published under. Readers
+// never parse it: identity comes from the event's own content, so the shipped
+// <seq>.<eventID>.json names read the same.
+func journalFileName(seq int) string {
+	return fmt.Sprintf("%020d.json", seq)
+}
+
+type publishedEvent struct {
+	name  string
+	event JournalEvent
+}
+
+type undecodableFile struct {
+	name  string
+	cause error
+}
+
+type journalScan struct {
+	events      []publishedEvent
+	undecodable []undecodableFile
+}
+
+// scanJournal decodes every published journal file. Unpublished temporary
+// files begin with a dot and are ignored.
+func scanJournal(dir string) (journalScan, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("read operation journal: %w", err)
+		return journalScan{}, fmt.Errorf("read operation journal: %w", err)
+	}
+	var scan journalScan
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			scan.undecodable = append(scan.undecodable, undecodableFile{name, err})
+			continue
+		}
+		event, err := decodeJournalEvent(data)
+		if err == nil && event.Sequence < 1 {
+			err = fmt.Errorf("event sequence %d is not positive", event.Sequence)
+		}
+		if err != nil {
+			scan.undecodable = append(scan.undecodable, undecodableFile{name, err})
+			continue
+		}
+		scan.events = append(scan.events, publishedEvent{name, event})
+	}
+	return scan, nil
+}
+
+// readJournal returns the complete chain of the operation's published journal
+// files, from sequence 1 through the highest sequence any file claims. A file
+// claims the sequence in its content, whatever its name. Every claim takes
+// part, so a gap, two files for one sequence, an undecodable file or a
+// rejected transition ends in a *JournalError rather than a shorter journal.
+// Entries are checked as history, with validateTransition, because shipped
+// writers issued claims that the current ValidateTransition refuses.
+func readJournal(operationDir string) ([]JournalEvent, error) {
+	scan, err := scanJournal(filepath.Join(operationDir, "journal"))
+	if err != nil {
+		return nil, err
 	}
 	operationID := filepath.Base(operationDir)
-	occupied := map[int][]string{}
+	claimed := map[int][]publishedEvent{}
 	highest := 0
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasPrefix(entry.Name(), ".") {
-			continue
-		}
-		seq, ok := journalSeq(entry.Name())
-		if !ok {
-			continue
-		}
-		occupied[seq] = append(occupied[seq], entry.Name())
-		highest = max(highest, seq)
+	for _, published := range scan.events {
+		claimed[published.event.Sequence] = append(claimed[published.event.Sequence], published)
+		highest = max(highest, published.event.Sequence)
 	}
-	if highest == 0 {
+	if highest == 0 && len(scan.undecodable) == 0 {
 		return nil, fmt.Errorf("operation %q has no valid journal events", operationID)
 	}
 	events := make([]JournalEvent, 0, highest)
 	for seq := 1; seq <= highest; seq++ {
-		names := occupied[seq]
+		published := claimed[seq]
+		names := make([]string, 0, len(published))
+		for _, p := range published {
+			names = append(names, p.name)
+		}
 		sort.Strings(names)
 		fail := func(cause error) ([]JournalEvent, error) {
 			return nil, &JournalError{OperationID: operationID, VerifiedSeq: seq - 1, Files: names, Cause: cause}
 		}
-		switch len(names) {
+		switch len(published) {
 		case 0:
 			return fail(fmt.Errorf("missing, but sequence %d exists", highest))
 		case 1:
 		default:
 			return fail(fmt.Errorf("duplicate journal sequence %d", seq))
 		}
-		data, err := os.ReadFile(filepath.Join(dir, names[0]))
-		if err != nil {
-			return fail(err)
-		}
-		event, err := decodeJournalEvent(data)
-		if err != nil {
-			return fail(err)
-		}
-		if event.Sequence != seq {
-			return fail(fmt.Errorf("event sequence %d does not match its filename", event.Sequence))
-		}
+		event := published[0].event
 		if err := ValidateEvent(event); err != nil {
 			return fail(err)
 		}
@@ -1652,19 +1692,15 @@ func readJournal(operationDir string) ([]JournalEvent, error) {
 		}
 		events = append(events, event)
 	}
+	if len(scan.undecodable) > 0 {
+		sort.Slice(scan.undecodable, func(i, j int) bool { return scan.undecodable[i].name < scan.undecodable[j].name })
+		names := make([]string, 0, len(scan.undecodable))
+		for _, u := range scan.undecodable {
+			names = append(names, u.name)
+		}
+		return nil, &JournalError{OperationID: operationID, VerifiedSeq: len(events), Files: names, Cause: scan.undecodable[0].cause}
+	}
 	return events, nil
-}
-
-func journalSeq(name string) (int, bool) {
-	prefix, _, ok := strings.Cut(name, ".")
-	if !ok {
-		return 0, false
-	}
-	seq, err := strconv.Atoi(prefix)
-	if err != nil || seq < 1 {
-		return 0, false
-	}
-	return seq, true
 }
 
 func journalDigest(events []JournalEvent) (string, error) {

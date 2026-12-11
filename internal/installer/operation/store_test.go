@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -31,8 +32,8 @@ func TestStoreCreatesAndUpdatesJournalFirstRecord(t *testing.T) {
 	}
 
 	dir := filepath.Join(store.Root, created.OperationID)
-	assertExists(t, filepath.Join(dir, "journal", "00000000000000000001.accepted.json"))
-	assertExists(t, filepath.Join(dir, "journal", "00000000000000000002.phase-prepare.json"))
+	assertExists(t, filepath.Join(dir, "journal", "00000000000000000001.json"))
+	assertExists(t, filepath.Join(dir, "journal", "00000000000000000002.json"))
 	assertExists(t, filepath.Join(dir, "record.json"))
 	assertDirMode(t, dir, 0o700)
 	assertDirMode(t, filepath.Join(dir, "journal"), 0o700)
@@ -160,7 +161,7 @@ func TestStoreRejectsBootstrapBundleRequestMutation(t *testing.T) {
 func TestStoreWritesGoldenAcceptedJournalEvent(t *testing.T) {
 	store := testStore(t)
 	created := mustCreate(t, store, "op-golden")
-	got, err := os.ReadFile(filepath.Join(store.Root, created.OperationID, "journal", "00000000000000000001.accepted.json"))
+	got, err := os.ReadFile(filepath.Join(store.Root, created.OperationID, "journal", "00000000000000000001.json"))
 	if err != nil {
 		t.Fatalf("read accepted event: %v", err)
 	}
@@ -199,7 +200,7 @@ func TestStoreRejectsUnsupportedEnvelopeVersion(t *testing.T) {
 	}
 }
 
-func TestStoreRebuildsMissingStaleAndDigestInvalidSnapshots(t *testing.T) {
+func TestStoreReadsNeverWriteAroundBadSnapshots(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		mutate func(string)
@@ -290,23 +291,29 @@ func TestStoreRebuildsMissingStaleAndDigestInvalidSnapshots(t *testing.T) {
 			dir := filepath.Join(store.Root, created.OperationID)
 			tt.mutate(dir)
 
+			before := readTree(t, dir)
+			_, snapshotErr := os.Stat(filepath.Join(dir, "record.json"))
+
 			read, err := store.Read(created.OperationID)
 			if err != nil {
 				t.Fatalf("Read() error = %v", err)
 			}
 			if read.LatestJournalSeq != updated.LatestJournalSeq || read.Phase != "prepare" {
-				t.Fatalf("rebuilt record = %#v, want %#v", read, updated)
+				t.Fatalf("Read() = %#v, want the journal head %#v", read, updated)
 			}
-			data, err := os.ReadFile(filepath.Join(dir, "record.json"))
-			if err != nil {
-				t.Fatalf("read rebuilt snapshot: %v", err)
+			listed, err := store.List()
+			if err != nil || len(listed) != 1 || listed[0].LatestJournalSeq != updated.LatestJournalSeq {
+				t.Fatalf("List() = %+v, %v", listed, err)
 			}
-			rebuilt, err := decodeSnapshot(data)
-			if err != nil {
-				t.Fatalf("decode rebuilt snapshot: %v", err)
+			if events, err := store.EventsAfter(created.OperationID, 0); err != nil || len(events) != 2 {
+				t.Fatalf("EventsAfter() = %d events, %v", len(events), err)
 			}
-			if rebuilt.LatestSeq != updated.LatestJournalSeq || rebuilt.JournalDigest == "" {
-				t.Fatalf("rebuilt snapshot = %#v", rebuilt)
+
+			if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+				t.Fatalf("reads changed the operation directory: %v -> %v", keys(before), keys(after))
+			}
+			if _, err := os.Stat(filepath.Join(dir, "record.json")); (err == nil) != (snapshotErr == nil) {
+				t.Fatalf("reads changed whether record.json exists: before %v, after %v", snapshotErr, err)
 			}
 		})
 	}
@@ -344,7 +351,7 @@ func TestStoreRejectsDuplicateValidJournalSequence(t *testing.T) {
 		t.Fatalf("Update() error = %v", err)
 	}
 	dir := filepath.Join(store.Root, created.OperationID, "journal")
-	data, err := os.ReadFile(filepath.Join(dir, "00000000000000000002.phase.json"))
+	data, err := os.ReadFile(filepath.Join(dir, "00000000000000000002.json"))
 	if err != nil {
 		t.Fatalf("read event: %v", err)
 	}
