@@ -496,60 +496,85 @@ func (s Store) ReconcileBoot(now time.Time, bootID string, live LiveInvocationFu
 		if slices.Contains(deferred, id) {
 			continue
 		}
-		record, err := s.Read(id)
+		reconciled, err := s.reconcileOperation(id, now, bootID, live)
 		if err != nil {
 			return ReconcileReport{}, fmt.Errorf("reconcile operation %s: %w", id, err)
 		}
-		class := ClassifyStale(record)
-		if class == StaleTerminal || hasLiveInvocation(record, bootID, live) {
-			class = StaleNotStale
-		} else {
-			record, err = s.reconcileStaleRecord(record, class, now)
-			if err != nil {
-				return ReconcileReport{}, fmt.Errorf("reconcile operation %s: %w", id, err)
-			}
-		}
-		report.Operations = append(report.Operations, ReconciledOperation{
-			OperationID:      record.OperationID,
-			OperationKind:    record.OperationKind,
-			Scope:            record.Scope,
-			StaleClass:       class,
-			RecoveryRequired: record.RecoveryRequired,
-			NextAction:       record.NextAction,
-			Result:           record.Result,
-		})
+		report.Operations = append(report.Operations, reconciled)
 	}
 	return report, nil
 }
 
-func (s Store) reconcileStaleRecord(record OperationRecord, class string, now time.Time) (OperationRecord, error) {
-	return s.Update(record.OperationID, "boot-reconcile-"+class, "boot-reconcile", func(next OperationRecord) (OperationRecord, error) {
-		next.Interruption = class
-		next.UpdatedAt = now.UTC()
-		switch class {
-		case StalePostMutation, StaleAmbiguous:
-			next.RecoveryRequired = true
-			next.Result = ResultFailedNeedsRepair
-			next.NextAction = "explicit repair or retry required"
-		case StaleHostOnly:
-			if canCompleteHostBookkeeping(next) {
-				completedAt := now.UTC()
-				next.Terminal = true
-				next.CompletedAt = &completedAt
-				next.Result = ResultSucceeded
-				next.NextAction = "idempotent host bookkeeping finalizer completed"
-			} else {
-				next.NextAction = "classified host-only; no automatic resume marker present"
-			}
-		case StalePreMutation:
-			next.NextAction = "resubmit operation request"
-		default:
-			next.RecoveryRequired = true
-			next.Result = ResultFailedNeedsRepair
-			next.NextAction = "manual inspection required"
+// reconcileOperation classifies the journal head it then updates: both happen
+// under the operation lock, so a writer that finishes the operation first is
+// seen, never overwritten by a stale classification. A terminal record never
+// changes again, so it needs no lock.
+func (s Store) reconcileOperation(id string, now time.Time, bootID string, live LiveInvocationFunc) (ReconciledOperation, error) {
+	record, err := s.Read(id)
+	if err != nil {
+		return ReconciledOperation{}, err
+	}
+	class := StaleNotStale
+	if !record.Terminal {
+		dir, err := s.operationDir(id)
+		if err != nil {
+			return ReconciledOperation{}, err
 		}
-		return next, nil
-	})
+		record, err = withOperationLock(dir, false, func() (OperationRecord, error) {
+			head, err := s.readHead(dir)
+			if err != nil {
+				return OperationRecord{}, err
+			}
+			class = ClassifyStale(head)
+			if class == StaleTerminal || hasLiveInvocation(head, bootID, live) {
+				class = StaleNotStale
+				return head, nil
+			}
+			return s.appendLocked(dir, head, "boot-reconcile-"+class, "boot-reconcile", func(next OperationRecord) (OperationRecord, error) {
+				return reconcileStaleRecord(next, class, now), nil
+			})
+		})
+		if err != nil {
+			return ReconciledOperation{}, err
+		}
+	}
+	return ReconciledOperation{
+		OperationID:      record.OperationID,
+		OperationKind:    record.OperationKind,
+		Scope:            record.Scope,
+		StaleClass:       class,
+		RecoveryRequired: record.RecoveryRequired,
+		NextAction:       record.NextAction,
+		Result:           record.Result,
+	}, nil
+}
+
+func reconcileStaleRecord(next OperationRecord, class string, now time.Time) OperationRecord {
+	next.Interruption = class
+	next.UpdatedAt = now.UTC()
+	switch class {
+	case StalePostMutation, StaleAmbiguous:
+		next.RecoveryRequired = true
+		next.Result = ResultFailedNeedsRepair
+		next.NextAction = "explicit repair or retry required"
+	case StaleHostOnly:
+		if canCompleteHostBookkeeping(next) {
+			completedAt := now.UTC()
+			next.Terminal = true
+			next.CompletedAt = &completedAt
+			next.Result = ResultSucceeded
+			next.NextAction = "idempotent host bookkeeping finalizer completed"
+		} else {
+			next.NextAction = "classified host-only; no automatic resume marker present"
+		}
+	case StalePreMutation:
+		next.NextAction = "resubmit operation request"
+	default:
+		next.RecoveryRequired = true
+		next.Result = ResultFailedNeedsRepair
+		next.NextAction = "manual inspection required"
+	}
+	return next
 }
 
 func (s Store) Update(operationID string, eventID string, eventType string, mutate func(OperationRecord) (OperationRecord, error)) (OperationRecord, error) {
@@ -558,40 +583,47 @@ func (s Store) Update(operationID string, eventID string, eventType string, muta
 		return OperationRecord{}, err
 	}
 	return withOperationLock(dir, false, func() (OperationRecord, error) {
-		current, err := s.Read(operationID)
+		current, err := s.readHead(dir)
 		if err != nil {
 			return OperationRecord{}, err
 		}
-		previous := cloneRecord(current)
-		next, err := mutate(cloneRecord(current))
-		if err != nil {
-			return OperationRecord{}, err
-		}
-		if err := ValidateTransition(previous, next); err != nil {
-			return OperationRecord{}, err
-		}
-		next.RecordRevision = previous.RecordRevision + 1
-		next.LatestJournalSeq = previous.LatestJournalSeq + 1
-		if next.UpdatedAt.IsZero() || !next.UpdatedAt.After(previous.UpdatedAt) {
-			next.UpdatedAt = time.Now().UTC()
-		}
-		if err := ValidateRecord(next); err != nil {
-			return OperationRecord{}, err
-		}
-		event := JournalEvent{
-			APIVersion: APIVersion,
-			Kind:       EventKind,
-			Sequence:   next.LatestJournalSeq,
-			EventID:    cleanEventID(eventID, eventType),
-			EventType:  strings.TrimSpace(eventType),
-			Record:     next,
-			CreatedAt:  next.UpdatedAt.UTC(),
-		}
-		if err := s.publish(dir, &previous, event); err != nil {
-			return OperationRecord{}, err
-		}
-		return next, nil
+		return s.appendLocked(dir, current, eventID, eventType, mutate)
 	})
+}
+
+// appendLocked appends the event that mutate derives from head, the verified
+// head of a complete journal read under the operation lock the caller holds.
+// Because the chain is complete, the next sequence is unoccupied.
+func (s Store) appendLocked(dir string, head OperationRecord, eventID string, eventType string, mutate func(OperationRecord) (OperationRecord, error)) (OperationRecord, error) {
+	previous := cloneRecord(head)
+	next, err := mutate(cloneRecord(head))
+	if err != nil {
+		return OperationRecord{}, err
+	}
+	if err := ValidateTransition(previous, next); err != nil {
+		return OperationRecord{}, err
+	}
+	next.RecordRevision = previous.RecordRevision + 1
+	next.LatestJournalSeq = previous.LatestJournalSeq + 1
+	if next.UpdatedAt.IsZero() || !next.UpdatedAt.After(previous.UpdatedAt) {
+		next.UpdatedAt = time.Now().UTC()
+	}
+	if err := ValidateRecord(next); err != nil {
+		return OperationRecord{}, err
+	}
+	event := JournalEvent{
+		APIVersion: APIVersion,
+		Kind:       EventKind,
+		Sequence:   next.LatestJournalSeq,
+		EventID:    cleanEventID(eventID, eventType),
+		EventType:  strings.TrimSpace(eventType),
+		Record:     next,
+		CreatedAt:  next.UpdatedAt.UTC(),
+	}
+	if err := s.publish(dir, &previous, event); err != nil {
+		return OperationRecord{}, err
+	}
+	return next, nil
 }
 
 func (s Store) AddPreExecMutationMarker(operationID string, marker PreExecMutationMarker) (OperationRecord, error) {
@@ -675,26 +707,53 @@ func (s Store) AddDiagnosticArtifact(operationID string, artifactID string, cont
 	return updated, nil
 }
 
+// Read returns the head of the complete journal. A journal with an
+// obstruction yields a *JournalError and nothing is written. A missing or stale
+// snapshot is rebuilt under the operation lock, from the journal as the lock
+// holder finds it, so a repair never replaces what a concurrent writer saw.
 func (s Store) Read(operationID string) (OperationRecord, error) {
 	dir, err := s.operationDir(operationID)
 	if err != nil {
 		return OperationRecord{}, err
 	}
-	events, err := readJournal(filepath.Join(dir, "journal"))
+	record, valid, err := s.readHeadSnapshot(dir)
+	if err != nil || valid {
+		return record, err
+	}
+	return withOperationLock(dir, false, func() (OperationRecord, error) {
+		record, valid, err := s.readHeadSnapshot(dir)
+		if err != nil || valid {
+			return record, err
+		}
+		events, err := readJournal(dir)
+		if err != nil {
+			return OperationRecord{}, err
+		}
+		if err := s.writeSnapshot(dir, events); err != nil {
+			return OperationRecord{}, err
+		}
+		return events[len(events)-1].Record, nil
+	})
+}
+
+// readHead returns the head of the complete journal without touching the
+// snapshot. The caller holds the operation lock.
+func (s Store) readHead(dir string) (OperationRecord, error) {
+	events, err := readJournal(dir)
 	if err != nil {
 		return OperationRecord{}, err
 	}
-	if len(events) == 0 {
-		return OperationRecord{}, fmt.Errorf("operation %q has no valid journal events", operationID)
+	return events[len(events)-1].Record, nil
+}
+
+// readHeadSnapshot returns the journal head and whether record.json matches it.
+func (s Store) readHeadSnapshot(dir string) (OperationRecord, bool, error) {
+	events, err := readJournal(dir)
+	if err != nil {
+		return OperationRecord{}, false, err
 	}
-	if snapshot, err := readSnapshot(filepath.Join(dir, "record.json"), events); err == nil {
-		return snapshot.Record, nil
-	}
-	record := events[len(events)-1].Record
-	if err := s.writeSnapshot(dir, events); err != nil {
-		return OperationRecord{}, err
-	}
-	return record, nil
+	_, err = readSnapshot(filepath.Join(dir, "record.json"), events)
+	return events[len(events)-1].Record, err == nil, nil
 }
 
 // List returns durable operation records with the most recently updated first.
@@ -731,7 +790,7 @@ func (s Store) EventsAfter(operationID string, afterSeq int) ([]JournalEvent, er
 	if err != nil {
 		return nil, err
 	}
-	events, err := readJournal(filepath.Join(dir, "journal"))
+	events, err := readJournal(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -816,7 +875,7 @@ func (s Store) writeEventAndSnapshot(dir string, event JournalEvent) error {
 	if err := writeFileNoReplace(filepath.Join(journalDir, name), data, 0o600, 0o700); err != nil {
 		return fmt.Errorf("write operation journal event: %w", err)
 	}
-	events, err := readJournal(journalDir)
+	events, err := readJournal(dir)
 	if err != nil {
 		return err
 	}
@@ -1081,7 +1140,27 @@ func validateRequestBodyConsistency(record OperationRecord) error {
 	return nil
 }
 
+// ValidateTransition validates a claim a writer is about to issue: the
+// invariants every journal entry obeys, plus the rules that bind new claims.
 func ValidateTransition(previous OperationRecord, next OperationRecord) error {
+	if err := validateTransition(previous, next); err != nil {
+		return err
+	}
+	completesPhase := len(next.CompletedPhases) > len(previous.CompletedPhases)
+	if completesPhase && next.Terminal && next.Result != ResultSucceeded {
+		return fmt.Errorf("a failed operation cannot complete a phase; record the completion before the failure")
+	}
+	if !completesPhase && outputEvidenceChanged(previous, next) {
+		return fmt.Errorf("operation output evidence changes only with a completed phase; record it with CompletePhase")
+	}
+	return nil
+}
+
+// validateTransition holds the invariants that every journal entry, shipped or
+// new, satisfies: identity, immutable request fields, monotonic mutation
+// evidence and terminal immutability. Reading history applies only these;
+// earlier writers issued claims that the rules in ValidateTransition reject.
+func validateTransition(previous OperationRecord, next OperationRecord) error {
 	if previous.OperationID != next.OperationID {
 		return fmt.Errorf("operation transition cannot change operationID")
 	}
@@ -1108,13 +1187,6 @@ func ValidateTransition(previous OperationRecord, next OperationRecord) error {
 	}
 	if !hasPrefix(next.CompletedPhases, previous.CompletedPhases) {
 		return fmt.Errorf("operation completedPhases must be append-only")
-	}
-	completesPhase := len(next.CompletedPhases) > len(previous.CompletedPhases)
-	if completesPhase && next.Terminal && next.Result != ResultSucceeded {
-		return fmt.Errorf("a failed operation cannot complete a phase; record the completion before the failure")
-	}
-	if !completesPhase && outputEvidenceChanged(previous, next) {
-		return fmt.Errorf("operation output evidence changes only with a completed phase; record it with CompletePhase")
 	}
 	if previous.ExternalMutationStarted && !next.ExternalMutationStarted {
 		return fmt.Errorf("operation externalMutationStarted cannot be cleared")
@@ -1492,54 +1564,91 @@ func readSnapshot(path string, events []JournalEvent) (Snapshot, error) {
 	return snapshot, nil
 }
 
-func readJournal(dir string) ([]JournalEvent, error) {
+// JournalError reports that the published journal is not one contiguous,
+// valid chain from sequence 1. Nothing has been written: the files stay as
+// found for diagnosis.
+type JournalError struct {
+	OperationID string
+	// VerifiedSeq is the last sequence of the valid chain before the obstruction.
+	VerifiedSeq int
+	// Files are the published files at the first obstructed sequence; none for a gap.
+	Files []string
+	Cause error
+}
+
+func (e *JournalError) Error() string {
+	files := "no file"
+	if len(e.Files) > 0 {
+		files = strings.Join(e.Files, ", ")
+	}
+	return fmt.Sprintf("operation %s journal is incomplete: verified through sequence %d, then sequence %d (%s): %v", e.OperationID, e.VerifiedSeq, e.VerifiedSeq+1, files, e.Cause)
+}
+
+func (e *JournalError) Unwrap() error { return e.Cause }
+
+// readJournal returns the complete chain of the operation's published journal
+// files, from sequence 1 through the highest occupied sequence. Every occupied
+// sequence takes part, whether or not its file decodes, so an unreadable
+// suffix, a gap, two files for one sequence or a rejected transition ends in a
+// *JournalError rather than a shorter journal. Unpublished temporary files
+// begin with a dot and are ignored. Entries are checked as history, with
+// validateTransition, because shipped writers issued claims that the current
+// ValidateTransition refuses.
+func readJournal(operationDir string) ([]JournalEvent, error) {
+	dir := filepath.Join(operationDir, "journal")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("read operation journal: %w", err)
 	}
-	var names []string
+	operationID := filepath.Base(operationDir)
+	occupied := map[int][]string{}
+	highest := 0
 	for _, entry := range entries {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
-		names = append(names, entry.Name())
-	}
-	sort.Strings(names)
-	events := make([]JournalEvent, 0, len(names))
-	seenSeq := map[int]string{}
-	for _, name := range names {
-		seq, ok := journalSeq(name)
+		seq, ok := journalSeq(entry.Name())
 		if !ok {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(dir, name))
+		occupied[seq] = append(occupied[seq], entry.Name())
+		highest = max(highest, seq)
+	}
+	if highest == 0 {
+		return nil, fmt.Errorf("operation %q has no valid journal events", operationID)
+	}
+	events := make([]JournalEvent, 0, highest)
+	for seq := 1; seq <= highest; seq++ {
+		names := occupied[seq]
+		sort.Strings(names)
+		fail := func(cause error) ([]JournalEvent, error) {
+			return nil, &JournalError{OperationID: operationID, VerifiedSeq: seq - 1, Files: names, Cause: cause}
+		}
+		switch len(names) {
+		case 0:
+			return fail(fmt.Errorf("missing, but sequence %d exists", highest))
+		case 1:
+		default:
+			return fail(fmt.Errorf("duplicate journal sequence %d", seq))
+		}
+		data, err := os.ReadFile(filepath.Join(dir, names[0]))
 		if err != nil {
-			continue
+			return fail(err)
 		}
 		event, err := decodeJournalEvent(data)
 		if err != nil {
-			continue
+			return fail(err)
 		}
 		if event.Sequence != seq {
-			continue
+			return fail(fmt.Errorf("event sequence %d does not match its filename", event.Sequence))
 		}
 		if err := ValidateEvent(event); err != nil {
-			continue
+			return fail(err)
 		}
-		if previousName, ok := seenSeq[event.Sequence]; ok {
-			return nil, fmt.Errorf("duplicate valid journal sequence %d in %s and %s", event.Sequence, previousName, name)
-		}
-		seenSeq[event.Sequence] = name
-		if len(events) > 0 {
-			prev := events[len(events)-1]
-			if event.Sequence != prev.Sequence+1 {
-				break
+		if seq > 1 {
+			if err := validateTransition(events[seq-2].Record, event.Record); err != nil {
+				return fail(err)
 			}
-			if err := ValidateTransition(prev.Record, event.Record); err != nil {
-				break
-			}
-		} else if event.Sequence != 1 {
-			break
 		}
 		events = append(events, event)
 	}

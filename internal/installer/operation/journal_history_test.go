@@ -1,0 +1,466 @@
+package operation
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+const septemberOperationID = "kubeadm-control-plane-config-20260930T221748Z-e493620dfa73"
+
+// copySeptemberJournal installs a sanitized copy of a journal that shipped
+// writers left on a node: the kubelet-config-backup-complete event at
+// sequence 7 records the backup digest and keeps the completed phases of
+// sequence 6, and sequence 17 is the terminal success. The current writer
+// refuses sequence 7. record.json is not copied: its recorded digest is a
+// placeholder, so tests write a snapshot through the store when they need one.
+func copySeptemberJournal(t *testing.T, store Store) []JournalEvent {
+	t.Helper()
+	journalDir := filepath.Join(store.Root, septemberOperationID, "journal")
+	entries, err := os.ReadDir(filepath.Join("testdata", "september", "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join("testdata", "september", "journal", entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(journalDir, entry.Name()), string(data))
+	}
+	events, err := readJournal(filepath.Join(store.Root, septemberOperationID))
+	if err != nil {
+		t.Fatalf("fixture journal is not readable as history: %v", err)
+	}
+	if len(events) != 17 || !events[16].Record.Terminal || events[16].Record.Result != ResultSucceeded {
+		t.Fatalf("fixture has %d events, terminal %v; want 17 ending in success", len(events), events[16].Record.Terminal)
+	}
+	if err := ValidateTransition(events[5].Record, events[6].Record); err == nil {
+		t.Fatal("fixture is wrong: the current writer accepts the sequence 7 event")
+	}
+	return events
+}
+
+// readTree returns the content of the journal and the snapshot, keyed by
+// path, so a test can compare history before and after an operation.
+func readTree(t *testing.T, operationDir string) map[string]string {
+	t.Helper()
+	tree := map[string]string{}
+	entries, err := os.ReadDir(filepath.Join(operationDir, "journal"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(operationDir, "journal", entry.Name()))
+		if err != nil {
+			tree["journal/"+entry.Name()] = "unreadable: " + err.Error()
+			continue
+		}
+		tree["journal/"+entry.Name()] = string(data)
+	}
+	if data, err := os.ReadFile(filepath.Join(operationDir, "record.json")); err == nil {
+		tree["record.json"] = string(data)
+	}
+	return tree
+}
+
+func TestStoreReadsShippedJournalAsRecorded(t *testing.T) {
+	for _, withSnapshot := range []bool{true, false} {
+		t.Run(fmt.Sprintf("snapshot=%v", withSnapshot), func(t *testing.T) {
+			store := testStore(t)
+			events := copySeptemberJournal(t, store)
+			dir := filepath.Join(store.Root, septemberOperationID)
+			if withSnapshot {
+				stale := events[:6]
+				if err := store.writeSnapshot(dir, stale); err != nil {
+					t.Fatal(err)
+				}
+			}
+			journalBefore := readTree(t, dir)
+			delete(journalBefore, "record.json")
+
+			read, err := store.Read(septemberOperationID)
+			if err != nil {
+				t.Fatalf("Read() error = %v", err)
+			}
+			if !read.Terminal || read.Result != ResultSucceeded || read.LatestJournalSeq != 17 {
+				t.Fatalf("Read() = terminal %v, result %q, seq %d; want the recorded terminal success at 17", read.Terminal, read.Result, read.LatestJournalSeq)
+			}
+			if !reflect.DeepEqual(read, events[16].Record) {
+				t.Fatalf("Read() replayed %+v, want the recorded head", read)
+			}
+			listed, err := store.List()
+			if err != nil || len(listed) != 1 || !listed[0].Terminal {
+				t.Fatalf("List() = %+v, %v", listed, err)
+			}
+			after, err := store.EventsAfter(septemberOperationID, 5)
+			if err != nil || len(after) != 12 || after[1].EventType != "kubelet-config-backup-complete" {
+				t.Fatalf("EventsAfter() = %d events, %v", len(after), err)
+			}
+			report, err := store.ReconcileBoot(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC), "boot-1", nil)
+			if err != nil {
+				t.Fatalf("ReconcileBoot() error = %v", err)
+			}
+			if len(report.Operations) != 1 || report.Operations[0].StaleClass != StaleNotStale || report.Operations[0].Result != ResultSucceeded {
+				t.Fatalf("report = %+v, want the terminal success left alone", report.Operations)
+			}
+
+			journalAfter := readTree(t, dir)
+			snapshot, ok := journalAfter["record.json"]
+			if !ok {
+				t.Fatal("record.json was not rebuilt from the complete chain")
+			}
+			if !strings.Contains(snapshot, `"latestJournalSeq": 17`) {
+				t.Fatalf("record.json does not carry the terminal head:\n%s", snapshot)
+			}
+			delete(journalAfter, "record.json")
+			if !reflect.DeepEqual(journalBefore, journalAfter) {
+				t.Fatalf("journal entries changed:\nbefore %v\nafter  %v", keys(journalBefore), keys(journalAfter))
+			}
+		})
+	}
+}
+
+func TestStoreRefusesEvidenceOnlyUpdateTheShippedJournalContains(t *testing.T) {
+	store := testStore(t)
+	record := baseRecord("op-evidence-only")
+	record.OperationKind = "kubeadm-control-plane-config"
+	record.KubeadmControlPlaneConfig = validControlPlaneConfigBody()
+	created, err := store.Create(record, "accepted", time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(store.Root, created.OperationID)
+	before := readTree(t, dir)
+
+	_, err = store.Update(created.OperationID, "kubelet-config-backup-complete", "kubelet-config-backup-complete", func(record OperationRecord) (OperationRecord, error) {
+		record.KubeadmControlPlaneConfig.BeforeKubeletConfigSHA256 = strings.Repeat("9", 64)
+		return record, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), "output evidence changes only with a completed phase") {
+		t.Fatalf("Update() error = %v, want the completed-phase rule", err)
+	}
+	if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+		t.Fatalf("a refused update changed history: %v -> %v", keys(before), keys(after))
+	}
+}
+
+func TestStoreIgnoresUnpublishedJournalTempFiles(t *testing.T) {
+	store := testStore(t)
+	created := mustCreate(t, store, "op-temp-file")
+	writeFile(t, filepath.Join(store.Root, created.OperationID, "journal", ".00000000000000000002.phase.json.tmp-123"), "{partial")
+
+	read, err := store.Read(created.OperationID)
+	if err != nil || read.LatestJournalSeq != 1 {
+		t.Fatalf("Read() = seq %d, %v; want the chain through 1", read.LatestJournalSeq, err)
+	}
+	updated, err := store.Update(created.OperationID, "phase", "phase", func(record OperationRecord) (OperationRecord, error) {
+		record.Phase = "prepare"
+		return record, nil
+	})
+	if err != nil || updated.LatestJournalSeq != 2 {
+		t.Fatalf("Update() = %+v, %v", updated, err)
+	}
+}
+
+func TestStoreLeavesObstructedJournalUntouched(t *testing.T) {
+	journalFile := func(seq int, id string) string {
+		return fmt.Sprintf("%020d.%s.json", seq, id)
+	}
+	for _, tt := range []struct {
+		name         string
+		obstruct     func(t *testing.T, journalDir string)
+		wantVerified int
+		wantFile     string
+	}{
+		{
+			name: "undecodable occupied next sequence",
+			obstruct: func(t *testing.T, journalDir string) {
+				writeFile(t, filepath.Join(journalDir, journalFile(3, "garbled")), "{bad-json")
+			},
+			wantVerified: 2,
+			wantFile:     journalFile(3, "garbled"),
+		},
+		{
+			name: "next sequence holds a well-formed event for another sequence",
+			obstruct: func(t *testing.T, journalDir string) {
+				data, err := os.ReadFile(filepath.Join(journalDir, journalFile(2, "phase")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(journalDir, journalFile(3, "misnumbered")), string(data))
+			},
+			wantVerified: 2,
+			wantFile:     journalFile(3, "misnumbered"),
+		},
+		{
+			name: "unreadable suffix after valid events",
+			obstruct: func(t *testing.T, journalDir string) {
+				writeFile(t, filepath.Join(journalDir, journalFile(3, "garbled")), "{bad-json")
+				writeFile(t, filepath.Join(journalDir, journalFile(4, "after")), "{bad-json")
+			},
+			wantVerified: 2,
+			wantFile:     journalFile(3, "garbled"),
+		},
+		{
+			name: "gap",
+			obstruct: func(t *testing.T, journalDir string) {
+				data, err := os.ReadFile(filepath.Join(journalDir, journalFile(2, "phase")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(journalDir, journalFile(4, "later")), string(data))
+			},
+			wantVerified: 2,
+			wantFile:     "no file",
+		},
+		{
+			name: "duplicate sequence with another event id",
+			obstruct: func(t *testing.T, journalDir string) {
+				data, err := os.ReadFile(filepath.Join(journalDir, journalFile(2, "phase")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(journalDir, journalFile(2, "boot-reconcile-ambiguous")), string(data))
+			},
+			wantVerified: 1,
+			wantFile:     journalFile(2, "boot-reconcile-ambiguous"),
+		},
+		{
+			name: "rejected transition",
+			obstruct: func(t *testing.T, journalDir string) {
+				data, err := os.ReadFile(filepath.Join(journalDir, journalFile(2, "phase")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				event, err := decodeJournalEvent(data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				event.Sequence = 3
+				event.Record.LatestJournalSeq = 3
+				event.Record.RecordRevision = 3
+				event.Record.ExpectedMachineID = "another-machine"
+				mutated, err := marshalEnvelope(RecordTypeJournal, event)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writeFile(t, filepath.Join(journalDir, journalFile(3, "retargeted")), string(mutated))
+			},
+			wantVerified: 2,
+			wantFile:     journalFile(3, "retargeted"),
+		},
+	} {
+		for _, withSnapshot := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/snapshot=%v", tt.name, withSnapshot), func(t *testing.T) {
+				store := testStore(t)
+				created := mustCreate(t, store, "op-obstructed")
+				if _, err := store.Update(created.OperationID, "phase", "phase", func(record OperationRecord) (OperationRecord, error) {
+					record.Phase = "prepare"
+					record.PhaseIndex = 1
+					return record, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				dir := filepath.Join(store.Root, created.OperationID)
+				tt.obstruct(t, filepath.Join(dir, "journal"))
+				if !withSnapshot {
+					if err := os.Remove(filepath.Join(dir, "record.json")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := readTree(t, dir)
+
+				requireJournalError := func(what string, err error) {
+					t.Helper()
+					var journalErr *JournalError
+					if !errors.As(err, &journalErr) {
+						t.Fatalf("%s error = %v, want *JournalError", what, err)
+					}
+					if journalErr.OperationID != created.OperationID || journalErr.VerifiedSeq != tt.wantVerified {
+						t.Fatalf("%s error = %+v, want operation %s verified through %d", what, journalErr, created.OperationID, tt.wantVerified)
+					}
+					if !strings.Contains(err.Error(), created.OperationID) || !strings.Contains(err.Error(), tt.wantFile) {
+						t.Fatalf("%s error = %q, want the operation and %q named", what, err, tt.wantFile)
+					}
+				}
+				now := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+				for range 2 {
+					_, err := store.ReconcileBoot(now, "boot-1", nil)
+					requireJournalError("ReconcileBoot()", err)
+				}
+				_, err := store.Read(created.OperationID)
+				requireJournalError("Read()", err)
+				_, err = store.List()
+				requireJournalError("List()", err)
+				_, err = store.Update(created.OperationID, "after", "phase", func(record OperationRecord) (OperationRecord, error) {
+					record.Phase = "run"
+					return record, nil
+				})
+				requireJournalError("Update()", err)
+				_, err = store.AddPreExecMutationMarker(created.OperationID, PreExecMutationMarker{
+					MarkerID: "marker", Tool: "kubeadm", ArgvDigest: "sha256:" + strings.Repeat("a", 64), MarkedAt: now,
+				})
+				requireJournalError("AddPreExecMutationMarker()", err)
+
+				if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+					t.Fatalf("an obstructed journal changed:\nbefore %v\nafter  %v", keys(before), keys(after))
+				}
+			})
+		}
+	}
+}
+
+// A writer that finishes the operation while boot reconciliation waits for the
+// lock must be seen: the class recorded by a reconcile event is the class of
+// the head that event was appended to.
+func TestReconcileBootClassifiesTheHeadItUpdates(t *testing.T) {
+	store := testStore(t)
+	created := mustCreate(t, store, "op-reconcile-race")
+	dir := filepath.Join(store.Root, created.OperationID)
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+	writerDone := make(chan error, 1)
+	go func() {
+		_, err := withOperationLock(dir, false, func() (OperationRecord, error) {
+			close(held)
+			<-release
+			head, err := store.readHead(dir)
+			if err != nil {
+				return OperationRecord{}, err
+			}
+			// The writer's marker moves the head from ambiguous to post-mutation.
+			return store.appendLocked(dir, head, "marker", "pre-exec-mutation", func(record OperationRecord) (OperationRecord, error) {
+				record.ExternalMutationStarted = true
+				return record, nil
+			})
+		})
+		writerDone <- err
+	}()
+	<-held
+
+	type result struct {
+		report ReconcileReport
+		err    error
+	}
+	reconciled := make(chan result, 1)
+	go func() {
+		report, err := store.ReconcileBoot(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC), "boot-1", nil)
+		reconciled <- result{report, err}
+	}()
+	// Give reconciliation time to read the head before the writer changes it.
+	// The assertions below hold whichever side runs first.
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	if err := <-writerDone; err != nil {
+		t.Fatalf("writer error = %v", err)
+	}
+	got := <-reconciled
+	if got.err != nil {
+		t.Fatalf("ReconcileBoot() error = %v", got.err)
+	}
+
+	events, err := readJournal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, event := range events {
+		if event.EventType != "boot-reconcile" {
+			continue
+		}
+		want := "boot-reconcile-" + ClassifyStale(events[i-1].Record)
+		if event.EventID != want {
+			t.Fatalf("event %d is %q but the head it updated classifies as %q", event.Sequence, event.EventID, want)
+		}
+	}
+	final := events[len(events)-1].Record
+	if got.report.Operations[0].StaleClass != StalePostMutation || final.Interruption != StalePostMutation {
+		t.Fatalf("report %+v, interruption %q; want the writer's post-mutation head classified", got.report.Operations, final.Interruption)
+	}
+}
+
+func TestReadRepairsSnapshotOnlyUnderTheOperationLock(t *testing.T) {
+	store := testStore(t)
+	created := mustCreate(t, store, "op-snapshot-repair")
+	dir := filepath.Join(store.Root, created.OperationID)
+	if err := os.Remove(filepath.Join(dir, "record.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	held := make(chan struct{})
+	release := make(chan struct{})
+	lockDone := make(chan struct{})
+	go func() {
+		defer close(lockDone)
+		_, _ = withOperationLock(dir, false, func() (OperationRecord, error) {
+			close(held)
+			<-release
+			return OperationRecord{}, nil
+		})
+	}()
+	<-held
+
+	readDone := make(chan error, 1)
+	go func() {
+		_, err := store.Read(created.OperationID)
+		readDone <- err
+	}()
+	select {
+	case err := <-readDone:
+		t.Fatalf("Read() returned while a writer held the lock: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if _, err := os.Stat(filepath.Join(dir, "record.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("snapshot was repaired under a writer's lock: %v", err)
+	}
+
+	close(release)
+	<-lockDone
+	if err := <-readDone; err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+	assertExists(t, filepath.Join(dir, "record.json"))
+}
+
+func keys(tree map[string]string) []string {
+	names := make([]string, 0, len(tree))
+	for name := range tree {
+		names = append(names, name)
+	}
+	return names
+}
+
+// The node's journal also holds the entry that boot reconciliation of the
+// failed upgrade wrote beside sequence 7.
+func TestStoreLeavesForkedShippedJournalUntouched(t *testing.T) {
+	store := testStore(t)
+	copySeptemberJournal(t, store)
+	dir := filepath.Join(store.Root, septemberOperationID)
+	fork := "00000000000000000007.boot-reconcile-stale-ambiguous.json"
+	data, err := os.ReadFile(filepath.Join("testdata", "september-fork", fork))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "journal", fork), string(data))
+	before := readTree(t, dir)
+
+	for range 2 {
+		_, err = store.ReconcileBoot(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC), "boot-1", nil)
+		var journalErr *JournalError
+		if !errors.As(err, &journalErr) || journalErr.VerifiedSeq != 6 || !strings.Contains(err.Error(), fork) {
+			t.Fatalf("ReconcileBoot() error = %v, want the conflict at sequence 7 named", err)
+		}
+	}
+	if _, err := store.Read(septemberOperationID); err == nil {
+		t.Fatal("Read() accepted a journal with two entries for sequence 7")
+	}
+	if after := readTree(t, dir); !reflect.DeepEqual(before, after) {
+		t.Fatalf("journal changed: %v -> %v", keys(before), keys(after))
+	}
+}

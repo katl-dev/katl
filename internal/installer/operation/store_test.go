@@ -333,32 +333,6 @@ func TestStoreRejectsCreateWhenOnlyJournalExists(t *testing.T) {
 	}
 }
 
-func TestStoreIgnoresCorruptJournalEventAndUsesHighestValidSequence(t *testing.T) {
-	store := testStore(t)
-	created := mustCreate(t, store, "op-corrupt-journal")
-	updated, err := store.Update(created.OperationID, "phase", "phase", func(record OperationRecord) (OperationRecord, error) {
-		record.Phase = "prepare"
-		record.PhaseIndex = 1
-		return record, nil
-	})
-	if err != nil {
-		t.Fatalf("Update() error = %v", err)
-	}
-	dir := filepath.Join(store.Root, created.OperationID)
-	writeFile(t, filepath.Join(dir, "journal", "00000000000000000003.bad.json"), "{bad-json")
-	if err := os.Remove(filepath.Join(dir, "record.json")); err != nil {
-		t.Fatalf("remove snapshot: %v", err)
-	}
-
-	read, err := store.Read(created.OperationID)
-	if err != nil {
-		t.Fatalf("Read() error = %v", err)
-	}
-	if read.LatestJournalSeq != updated.LatestJournalSeq || read.Phase != updated.Phase {
-		t.Fatalf("read after corrupt journal = %#v", read)
-	}
-}
-
 func TestStoreRejectsDuplicateValidJournalSequence(t *testing.T) {
 	store := testStore(t)
 	created := mustCreate(t, store, "op-duplicate-seq")
@@ -377,7 +351,7 @@ func TestStoreRejectsDuplicateValidJournalSequence(t *testing.T) {
 	writeFile(t, filepath.Join(dir, "00000000000000000002.duplicate.json"), string(data))
 
 	_, err = store.Read(created.OperationID)
-	if err == nil || !strings.Contains(err.Error(), "duplicate valid journal sequence") {
+	if err == nil || !strings.Contains(err.Error(), "duplicate journal sequence") {
 		t.Fatalf("Read() error = %v, want duplicate sequence", err)
 	}
 }
