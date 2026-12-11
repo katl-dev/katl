@@ -155,13 +155,10 @@ func assertBootstrapNodeMetadata(ctx context.Context, dir, kubeconfig string) er
 	for name, want := range bootstrapNodeMetadata {
 		// Bootstrap returns once kubeadm join succeeds; kubelet registers the
 		// Node asynchronously, and the pre-CNI Node is not yet Ready.
-		var data []byte
-		var err error
-		for deadline := time.Now().Add(3 * time.Minute); ; time.Sleep(2 * time.Second) {
-			if data, err = kubectlOutput(ctx, kubeconfig, "get", "node", name, "-o", "json"); err == nil || time.Now().After(deadline) {
-				break
-			}
-		}
+		data, err := vmtest.AwaitState(ctx, 3*time.Minute, 2*time.Second, func(ctx context.Context) ([]byte, bool, error) {
+			data, err := kubectlOutput(ctx, kubeconfig, "get", "node", name, "-o", "json")
+			return data, err == nil, err
+		})
 		if err != nil {
 			return err
 		}

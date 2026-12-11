@@ -11,19 +11,14 @@ import (
 // WaitBootComplete observes the current boot's promotion point. Persisted
 // generation health can still describe a previous boot before this target runs.
 func (g *GuestControl) WaitBootComplete(ctx context.Context) error {
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
+	_, err := AwaitState(ctx, 0, 250*time.Millisecond, func(ctx context.Context) (struct{}, bool, error) {
 		_, err := g.Systemctl(ctx, "is-active", "--quiet", "katl-boot-complete.target")
-		if err == nil {
-			return checkBootHealth(ctx, g)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for boot completion: %w (last observation: %v)", ctx.Err(), err)
-		case <-ticker.C:
-		}
+		return struct{}{}, err == nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("wait for boot completion: %w", err)
 	}
+	return checkBootHealth(ctx, g)
 }
 
 func checkBootHealth(ctx context.Context, guest *GuestControl) error {

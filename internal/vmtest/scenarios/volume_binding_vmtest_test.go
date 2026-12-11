@@ -274,42 +274,30 @@ func (j *volumeJourney) selectDataDisk(byID string) error {
 // waitManageable waits for a new boot whose boot health has settled, with
 // any verdict, and returns its boot ID.
 func (j *volumeJourney) waitManageable(ctx context.Context) (string, error) {
-	deadline, cancel := context.WithTimeout(ctx, 12*time.Minute)
-	defer cancel()
-	var last error
-	for {
+	boot, err := vmtest.AwaitState(ctx, 12*time.Minute, 5*time.Second, func(ctx context.Context) (string, bool, error) {
 		// systemctl is-active succeeds when any one of several units is active,
 		// so each unit is checked on its own.
-		boot, err := j.ssh(deadline, "systemctl is-active --quiet katl-boot-health-settled.target && systemctl is-active --quiet katlc-agent.service && cat /proc/sys/kernel/random/boot_id")
-		if err == nil && boot != j.boot {
-			j.boot = boot
-			return boot, nil
-		}
-		last = err
-		select {
-		case <-deadline.Done():
-			return "", fmt.Errorf("node did not settle boot health: %v", last)
-		case <-time.After(5 * time.Second):
-		}
+		boot, err := j.ssh(ctx, "systemctl is-active --quiet katl-boot-health-settled.target && systemctl is-active --quiet katlc-agent.service && cat /proc/sys/kernel/random/boot_id")
+		return boot, err == nil && boot != j.boot, err
+	})
+	if err != nil {
+		return "", fmt.Errorf("node did not settle boot health: %w", err)
 	}
+	j.boot = boot
+	return boot, nil
 }
 
 // requireMounted checks through the kernel's mount table that the data
 // volume is mounted.
 func (j *volumeJourney) requireMounted(ctx context.Context) error {
-	deadline, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	for {
-		source, err := j.ssh(deadline, "findmnt --noheadings --output SOURCE --mountpoint /var/mnt/data")
-		if err == nil && source != "" {
-			return nil
-		}
-		select {
-		case <-deadline.Done():
-			return fmt.Errorf("data volume is not mounted: %v", err)
-		case <-time.After(2 * time.Second):
-		}
+	_, err := vmtest.AwaitState(ctx, 2*time.Minute, 2*time.Second, func(ctx context.Context) (string, bool, error) {
+		source, err := j.ssh(ctx, "findmnt --noheadings --output SOURCE --mountpoint /var/mnt/data")
+		return source, err == nil && source != "", err
+	})
+	if err != nil {
+		return fmt.Errorf("data volume is not mounted: %w", err)
 	}
+	return nil
 }
 
 // requireUnmanagedVolume checks that the volume stayed unmounted because the

@@ -1223,29 +1223,22 @@ func TestPublishedKubernetesUpgradeVersion(t *testing.T) {
 type upgradeSnapshotEvidence struct{ Ref, Digest, Revision, CreatedAt, MemberListDigest, EtcdVersion, Location string }
 
 func createUpgradeSnapshotEvidence(ctx context.Context, node vmtest.RunningInstalledRuntimeNode) (upgradeSnapshotEvidence, error) {
-	deadline := time.Now().Add(2 * time.Minute)
-	var container *vmtestpb.CommandResult
-	var lastErr error
-	var id []string
-	for {
-		container, lastErr = runNodeCommand(ctx, node, []string{"crictl", "ps", "--state", "Running", "--name", "etcd", "-q"}, 16<<10)
-		if lastErr == nil && container.ExitStatus == 0 {
-			id = strings.Fields(string(container.Stdout))
-			if len(id) == 1 {
-				break
-			}
-			lastErr = fmt.Errorf("expected one running etcd container, got %q", container.Stdout)
-		} else {
-			lastErr = errors.Join(lastErr, commandErrorDetail(container))
+	id, err := vmtest.AwaitState(ctx, 2*time.Minute, 2*time.Second, func(ctx context.Context) ([]string, bool, error) {
+		container, err := runNodeCommand(ctx, node, []string{"crictl", "ps", "--state", "Running", "--name", "etcd", "-q"}, 16<<10)
+		if err != nil {
+			return nil, false, err
 		}
-		if time.Now().After(deadline) {
-			return upgradeSnapshotEvidence{}, fmt.Errorf("locate etcd container: %w", lastErr)
+		if container.ExitStatus != 0 {
+			return nil, false, commandErrorDetail(container)
 		}
-		select {
-		case <-ctx.Done():
-			return upgradeSnapshotEvidence{}, ctx.Err()
-		case <-time.After(2 * time.Second):
+		id := strings.Fields(string(container.Stdout))
+		if len(id) != 1 {
+			return nil, false, fmt.Errorf("expected one running etcd container, got %q", container.Stdout)
 		}
+		return id, true, nil
+	})
+	if err != nil {
+		return upgradeSnapshotEvidence{}, fmt.Errorf("locate etcd container: %w", err)
 	}
 	location := "/var/lib/etcd/katl-upgrade-v1361.db"
 	etcdArgs := []string{"crictl", "exec", id[0], "etcdctl", "--endpoints=https://127.0.0.1:2379", "--cacert=/etc/kubernetes/pki/etcd/ca.crt", "--cert=/etc/kubernetes/pki/etcd/healthcheck-client.crt", "--key=/etc/kubernetes/pki/etcd/healthcheck-client.key"}
@@ -1288,24 +1281,14 @@ func submitKubeadmUpgrade(ctx context.Context, nodeName, address string, request
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(20 * time.Minute)
-	for {
+	status, err := vmtest.AwaitState(ctx, 20*time.Minute, time.Second, func(ctx context.Context) (*agentapi.OperationStatus, bool, error) {
 		status, err := conn.Client.GetOperation(ctx, &agentapi.GetOperationRequest{OperationId: accepted.OperationId, ExpectedRequestDigest: accepted.RequestDigest, IncludeDiagnostics: "normal"})
-		if err != nil {
-			return nil, err
-		}
-		if status.Terminal {
-			return status, nil
-		}
-		if time.Now().After(deadline) {
-			return status, fmt.Errorf("operation %s did not finish before deadline", accepted.OperationId)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(time.Second):
-		}
+		return status, err == nil && status.Terminal, err
+	})
+	if err != nil {
+		return status, fmt.Errorf("operation %s did not finish before deadline: %w", accepted.OperationId, err)
 	}
+	return status, nil
 }
 
 func assertSuccessfulUpgradeStatus(status *agentapi.OperationStatus, candidate string) error {
@@ -1368,67 +1351,55 @@ func rebootIntoGeneration(ctx context.Context, node vmtest.RunningInstalledRunti
 	if result.ExitStatus != 0 {
 		return fmt.Errorf("schedule reboot: %w", commandErrorDetail(result))
 	}
-	deadline := time.Now().Add(5 * time.Minute)
-	for time.Now().Before(deadline) {
-		health, healthErr := withDirectAgent(ctx, node, 10*time.Second, func(opCtx context.Context, client *vmtest.AgentClient) (*vmtestpb.HealthResponse, error) {
+	_, err = vmtest.AwaitState(ctx, 5*time.Minute, 2*time.Second, func(ctx context.Context) (struct{}, bool, error) {
+		health, err := withDirectAgent(ctx, node, 10*time.Second, func(opCtx context.Context, client *vmtest.AgentClient) (*vmtestpb.HealthResponse, error) {
 			return client.Health(opCtx)
 		})
-		if healthErr == nil && strings.TrimSpace(health.BootId) != "" && strings.TrimSpace(health.BootId) != previousBootID {
-			data, readErr := readNodeFile(ctx, node, "/proc/cmdline", 64<<10)
-			if readErr == nil && strings.Contains(string(data), "katl.generation="+generationID) {
-				return nil
-			}
+		if err != nil {
+			return struct{}{}, false, err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
+		if bootID := strings.TrimSpace(health.BootId); bootID == "" || bootID == previousBootID {
+			return struct{}{}, false, fmt.Errorf("boot ID %q has not changed from %q", bootID, previousBootID)
 		}
+		data, err := readNodeFile(ctx, node, "/proc/cmdline", 64<<10)
+		if err != nil {
+			return struct{}{}, false, err
+		}
+		if !strings.Contains(string(data), "katl.generation="+generationID) {
+			return struct{}{}, false, fmt.Errorf("kernel command line is not generation %s: %s", generationID, bytes.TrimSpace(data))
+		}
+		return struct{}{}, true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("node %s did not boot generation %s: %w", node.Name, generationID, err)
 	}
-	return fmt.Errorf("node %s did not boot generation %s", node.Name, generationID)
+	return nil
 }
 
 func waitForBootstrapRuntimeAfterReboot(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, generationID string) error {
-	deadline := time.Now().Add(3 * time.Minute)
-	var last string
-	for {
+	_, err := vmtest.AwaitState(ctx, 3*time.Minute, 500*time.Millisecond, func(ctx context.Context) (struct{}, bool, error) {
 		result, err := runNodeCommand(ctx, node, []string{
 			"systemctl", "is-active", "kubelet.service", "containerd.service", "katlc-agent.service", "sshd.service",
 		}, 16<<10)
-		if err == nil && result.ExitStatus == 0 {
-			connector, err := vmtest.VMTestAgentConnector(vmtest.VMTestManagementClusterName)
-			if err != nil {
-				last = err.Error()
-				time.Sleep(500 * time.Millisecond)
-				continue
-			}
-			connector.DialTimeout = 5 * time.Second
-			connection, connectErr := connector.Connect(ctx, agentNode(node.Name, node.Result.IPAddress))
-			if connectErr == nil {
-				status, statusErr := connection.Client.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
-				_ = connection.Close()
-				if statusErr == nil && status.GetCurrentGenerationId() == generationID {
-					return nil
-				}
-				if statusErr != nil {
-					last = statusErr.Error()
-				} else {
-					last = fmt.Sprintf("current generation %q, want %q", status.GetCurrentGenerationId(), generationID)
-				}
-			}
-		} else if err != nil {
-			last = err.Error()
-		} else {
-			last = strings.TrimSpace(string(result.Stdout) + " " + string(result.Stderr))
+		if err != nil {
+			return struct{}{}, false, err
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if result.ExitStatus != 0 {
+			return struct{}{}, false, errors.New(strings.TrimSpace(string(result.Stdout) + " " + string(result.Stderr)))
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("Kubernetes services and generation did not become active: %s", last)
+		status, err := readAgentNodeStatus(ctx, node.Name, node.Result.IPAddress)
+		if err != nil {
+			return struct{}{}, false, err
 		}
-		time.Sleep(2 * time.Second)
+		if status.GetCurrentGenerationId() != generationID {
+			return struct{}{}, false, fmt.Errorf("current generation %q, want %q", status.GetCurrentGenerationId(), generationID)
+		}
+		return struct{}{}, true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("Kubernetes services and generation did not become active: %w", err)
 	}
+	return nil
 }
 
 func operationBackedVMConfigForRun(run operationBackedSmokeRun, network vmtest.VMNetworkConfig, cid uint32) vmtest.VMConfig {
@@ -2280,25 +2251,17 @@ func activateNodeCNIFixture(ctx context.Context, node vmtest.RunningInstalledRun
 		return fmt.Errorf("enable IPv4 forwarding: %s", commandErrorDetail(result))
 	}
 	route := []string{"ip", "route", "replace", fixture.PeerSubnet, "via", fixture.PeerAddress}
-	deadline := time.Now().Add(time.Minute)
-	for {
+	_, err := vmtest.AwaitState(ctx, time.Minute, time.Second, func(ctx context.Context) (struct{}, bool, error) {
 		result, err := runNodeCommand(ctx, node, route, 32<<10)
-		if err == nil && result.ExitStatus == 0 {
-			break
+		if err != nil {
+			return struct{}{}, false, err
 		}
-		if time.Now().After(deadline) {
-			if err != nil {
-				return err
-			}
-			return fmt.Errorf("%s: %s", strings.Join(route, " "), commandErrorDetail(result))
+		if result.ExitStatus != 0 {
+			return struct{}{}, false, fmt.Errorf("%s: %s", strings.Join(route, " "), commandErrorDetail(result))
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
-		}
-	}
-	return nil
+		return struct{}{}, true, nil
+	})
+	return err
 }
 
 type kubernetesImageCacheManifest struct {
@@ -2843,8 +2806,7 @@ func assertOperatorSSH(ctx context.Context, privateKey, address string) error {
 	if privateKey == "" || address == "" {
 		return fmt.Errorf("SSH private key and node address are required")
 	}
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
+	_, err := vmtest.AwaitState(ctx, 2*time.Minute, time.Second, func(ctx context.Context) (struct{}, bool, error) {
 		command := exec.CommandContext(
 			ctx, "ssh",
 			"-o", "BatchMode=yes",
@@ -2861,17 +2823,15 @@ func assertOperatorSSH(ctx context.Context, privateKey, address string) error {
 				"systemctl is-active --quiet katlc-agent.service",
 		)
 		output, err := command.CombinedOutput()
-		if err == nil {
-			return nil
+		if err != nil {
+			return struct{}{}, false, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("SSH login failed: %w: %s", err, strings.TrimSpace(string(output)))
-		}
-		time.Sleep(time.Second)
+		return struct{}{}, true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("SSH login failed: %w", err)
 	}
+	return nil
 }
 
 func assertControlPlaneDashboard(ctx context.Context, privateKey, address, version string) error {
@@ -2880,10 +2840,8 @@ func assertControlPlaneDashboard(ctx context.Context, privateKey, address, versi
 	if privateKey == "" || address == "" {
 		return fmt.Errorf("SSH private key and control-plane address are required")
 	}
-	deadline := time.Now().Add(time.Minute)
-	var lastOutput []byte
 	want := []string{"State:Controlplanehealthy", "/2nodesready", "APIserver:" + version + "(Healthy)", "Controller:" + version + "(Running)", "Scheduler:" + version + "(Running)"}
-	for {
+	_, err := vmtest.AwaitState(ctx, time.Minute, time.Second, func(ctx context.Context) (struct{}, bool, error) {
 		command := exec.CommandContext(
 			ctx, "ssh",
 			"-o", "BatchMode=yes",
@@ -2896,46 +2854,28 @@ func assertControlPlaneDashboard(ctx context.Context, privateKey, address, versi
 			"cat /run/katl/console/rendered.txt",
 		)
 		output, err := command.CombinedOutput()
-		lastOutput = output
-		if err == nil {
-			compact := strings.Join(strings.Fields(string(output)), "")
-			for _, text := range want {
-				if !strings.Contains(compact, text) {
-					err = fmt.Errorf("missing dashboard observation %q", text)
-					break
-				}
-			}
-			if err == nil {
-				return nil
+		if err != nil {
+			return struct{}{}, false, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
+		}
+		compact := strings.Join(strings.Fields(string(output)), "")
+		for _, text := range want {
+			if !strings.Contains(compact, text) {
+				return struct{}{}, false, fmt.Errorf("missing dashboard observation %q: %s", text, strings.TrimSpace(string(output)))
 			}
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("dashboard did not report healthy control-plane containers: %w: %s", err, strings.TrimSpace(string(lastOutput)))
-		}
-		time.Sleep(time.Second)
+		return struct{}{}, true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("dashboard did not report healthy control-plane containers: %w", err)
 	}
+	return nil
 }
 
 func readNodeFileWithRetry(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, path string, maxBytes uint32, timeout time.Duration) ([]byte, error) {
-	deadline := time.Now().Add(timeout)
-	var lastErr error
-	for {
+	return vmtest.AwaitState(ctx, timeout, 250*time.Millisecond, func(ctx context.Context) ([]byte, bool, error) {
 		data, err := readNodeFile(ctx, node, path, maxBytes)
-		if err == nil {
-			return data, nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		if time.Now().After(deadline) {
-			return nil, lastErr
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
+		return data, err == nil, err
+	})
 }
 
 func readNodeFile(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, path string, maxBytes uint32) ([]byte, error) {
@@ -3787,19 +3727,22 @@ func assertNodeAPIProxyAccess(t *testing.T, ctx context.Context, node vmtest.Run
 		t.Fatalf("%s API proxy config = %#v, want canonical %s and backend %s", node.Name, config, canonicalEndpoint, backendAddress)
 	}
 
-	deadline := time.Now().Add(time.Minute)
-	for {
-		statusData, readErr := readNodeFile(ctx, node, apiproxy.StatusPath, 256<<10)
+	if _, err := vmtest.AwaitState(ctx, time.Minute, 250*time.Millisecond, func(ctx context.Context) (apiproxy.Status, bool, error) {
+		statusData, err := readNodeFile(ctx, node, apiproxy.StatusPath, 256<<10)
+		if err != nil {
+			return apiproxy.Status{}, false, err
+		}
 		var status apiproxy.Status
-		decodeErr := json.Unmarshal(statusData, &status)
+		if err := json.Unmarshal(statusData, &status); err != nil {
+			return status, false, err
+		}
 		eligible := slices.ContainsFunc(status.Backends, func(backend apiproxy.BackendStatus) bool { return backend.Eligible })
-		if readErr == nil && decodeErr == nil && eligible && status.Canonical.Endpoint == canonicalEndpoint && status.Canonical.State == "unreachable" {
-			break
+		if !eligible || status.Canonical.Endpoint != canonicalEndpoint || status.Canonical.State != "unreachable" {
+			return status, false, fmt.Errorf("status = %#v", status)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s API proxy status did not show eligible local access and unreachable canonical endpoint: read=%v decode=%v status=%#v", node.Name, readErr, decodeErr, status)
-		}
-		time.Sleep(250 * time.Millisecond)
+		return status, true, nil
+	}); err != nil {
+		t.Fatalf("%s API proxy status did not show eligible local access and unreachable canonical endpoint: %v", node.Name, err)
 	}
 
 	paths := []string{"/etc/kubernetes/kubelet.conf"}
@@ -4079,39 +4022,32 @@ func collectKubectlDiagnosticsForFailure(ctx context.Context, initNode vmtest.Ru
 }
 
 func waitForKubectlNodes(ctx context.Context, kubeconfigPath, outputPath string, timeout time.Duration, wants ...string) ([]byte, error) {
-	waitCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	var last []byte
-	var lastErr error
-	for {
-		readyCmd := exec.CommandContext(waitCtx, selectedKubectl(), "--kubeconfig", kubeconfigPath, "wait", "--for=condition=Ready", "nodes", "--all", "--timeout=10s")
-		readyOutput, readyErr := readyCmd.CombinedOutput()
-		cmd := exec.CommandContext(waitCtx, selectedKubectl(), "--kubeconfig", kubeconfigPath, "get", "nodes", "-o", "name")
-		output, err := cmd.CombinedOutput()
+	_, err := vmtest.AwaitState(ctx, timeout, time.Second, func(ctx context.Context) (struct{}, bool, error) {
+		readyOutput, readyErr := exec.CommandContext(ctx, selectedKubectl(), "--kubeconfig", kubeconfigPath, "wait", "--for=condition=Ready", "nodes", "--all", "--timeout=10s").CombinedOutput()
+		output, err := exec.CommandContext(ctx, selectedKubectl(), "--kubeconfig", kubeconfigPath, "get", "nodes", "-o", "name").CombinedOutput()
 		if len(output) > 0 {
 			last = output
 			_ = os.WriteFile(outputPath, output, 0o644)
 		}
-		if err == nil && readyErr == nil && containsAllText(string(output), wants...) {
-			return output, nil
+		switch {
+		case readyErr != nil:
+			return struct{}{}, false, fmt.Errorf("nodes are not Ready: %s: %w", strings.TrimSpace(string(readyOutput)), readyErr)
+		case err != nil:
+			return struct{}{}, false, err
+		case !containsAllText(string(output), wants...):
+			return struct{}{}, false, fmt.Errorf("missing nodes: %s", strings.Join(missingText(string(output), wants...), ", "))
 		}
-		if readyErr != nil {
-			lastErr = fmt.Errorf("nodes are not Ready: %s: %w", strings.TrimSpace(string(readyOutput)), readyErr)
-		} else if err != nil {
-			lastErr = err
-		} else {
-			lastErr = fmt.Errorf("missing nodes: %s", strings.Join(missingText(string(output), wants...), ", "))
+		return struct{}{}, true, nil
+	})
+	if err != nil {
+		if len(last) == 0 {
+			last = []byte("\n")
+			_ = os.WriteFile(outputPath, last, 0o644)
 		}
-		select {
-		case <-waitCtx.Done():
-			if len(last) == 0 {
-				last = []byte("\n")
-				_ = os.WriteFile(outputPath, last, 0o644)
-			}
-			return last, fmt.Errorf("wait for Kubernetes nodes %s: %w", strings.Join(wants, ", "), lastErr)
-		case <-time.After(5 * time.Second):
-		}
+		return last, fmt.Errorf("wait for Kubernetes nodes %s: %w", strings.Join(wants, ", "), err)
 	}
+	return last, nil
 }
 
 func verifyKubernetesNodeOSImages(ctx context.Context, kubeconfigPath, outputPath, sshKey string, nodes []vmtest.RunningInstalledRuntimeNode, runtimeVersions map[string]string) error {

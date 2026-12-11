@@ -171,23 +171,19 @@ func assertPowerCutRecovery(ctx context.Context, katlctl katlctlRunner, dir, lab
 	ctx, cancel := context.WithTimeout(ctx, powerCutRecovery)
 	defer cancel()
 
-	var lastErr error
-	for {
-		probe, probeCancel := context.WithTimeout(ctx, 20*time.Second)
+	if _, err := vmtest.AwaitState(ctx, 0, 5*time.Second, func(ctx context.Context) (struct{}, bool, error) {
+		probe, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
 		stdout, stderr, err := runProofKatlctl(probe, katlctl, dir, label+"-status", "node", "status", node.Name, "-o", "json")
-		probeCancel()
 		if err != nil {
-			lastErr = fmt.Errorf("%w: %s", err, stderr)
-		} else if !json.Valid(stdout) {
-			lastErr = fmt.Errorf("node status is not JSON: %s", stdout)
-		} else {
-			break
+			return struct{}{}, false, fmt.Errorf("%w: %s", err, stderr)
 		}
-		select {
-		case <-ctx.Done():
-			return "", fmt.Errorf("%s: node did not recover its management after power cut: %w", label, lastErr)
-		case <-time.After(5 * time.Second):
+		if !json.Valid(stdout) {
+			return struct{}{}, false, fmt.Errorf("node status is not JSON: %s", stdout)
 		}
+		return struct{}{}, true, nil
+	}); err != nil {
+		return "", fmt.Errorf("%s: node did not recover its management after power cut: %w", label, err)
 	}
 
 	// Boot health must have passed on this boot, not only in the persisted record.
@@ -259,21 +255,16 @@ func assertPowerCutRecovery(ctx context.Context, katlctl katlctlRunner, dir, lab
 // dialNodeAgentUntil dials the node's vmtest agent until it answers, since the
 // guest may still be booting.
 func dialNodeAgentUntil(ctx context.Context, node vmtest.RunningInstalledRuntimeNode) (*vmtest.AgentClient, error) {
-	var lastErr error
-	for {
+	client, err := vmtest.AwaitState(ctx, 0, 2*time.Second, func(ctx context.Context) (*vmtest.AgentClient, bool, error) {
 		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
 		client, err := dialNodeAgent(dialCtx, node.VSock.GuestCID, node.VSock.Port, node.Result.Artifacts.VSockTranscript)
-		cancel()
-		if err == nil {
-			return client, nil
-		}
-		lastErr = err
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("vmtest agent did not answer after power cut: %w", lastErr)
-		case <-time.After(2 * time.Second):
-		}
+		return client, err == nil, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("vmtest agent did not answer after power cut: %w", err)
 	}
+	return client, nil
 }
 
 func nodeSysctl(ctx context.Context, node vmtest.RunningInstalledRuntimeNode) (string, error) {

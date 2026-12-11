@@ -329,22 +329,16 @@ func (j *enableMTLSJourney) interruptAfterTrialBegins(ctx context.Context, args 
 // waitReverted waits for the node to answer its trusted-network config again,
 // reporting the reverted trial.
 func (j *enableMTLSJourney) waitReverted(ctx context.Context, config string) error {
-	deadline, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-	var last error
-	for {
-		report, err := j.management(deadline, config)
-		if err == nil && report.matchesInstalledTrust("trusted-network", "") &&
-			report.Transition != nil && report.Transition.State == "reverted" {
-			return nil
-		}
-		last = fmt.Errorf("management %+v: %v", report, err)
-		select {
-		case <-deadline.Done():
-			return fmt.Errorf("the node did not return to trusted-network: %v", last)
-		case <-time.After(5 * time.Second):
-		}
+	report, err := vmtest.AwaitState(ctx, 3*time.Minute, 5*time.Second, func(ctx context.Context) (managementReport, bool, error) {
+		report, err := j.management(ctx, config)
+		matched := err == nil && report.matchesInstalledTrust("trusted-network", "") &&
+			report.Transition != nil && report.Transition.State == "reverted"
+		return report, matched, err
+	})
+	if err != nil {
+		return fmt.Errorf("the node did not return to trusted-network: management %+v: %w", report, err)
 	}
+	return nil
 }
 
 type managementReport struct {

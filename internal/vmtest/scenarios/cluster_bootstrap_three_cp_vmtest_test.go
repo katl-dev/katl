@@ -962,42 +962,22 @@ func etcdStatusMember(status *agentapi.EtcdStatus, name string) *agentapi.EtcdMe
 
 func waitForAgentKubernetesReady(ctx context.Context, nodes []vmtest.RunningInstalledRuntimeNode, addresses map[string]string, timeout time.Duration) error {
 	for _, node := range nodes {
-		deadline := time.Now().Add(timeout)
-		last := "Kubernetes status was not reported"
-		for {
-			connector, err := vmtest.VMTestAgentConnector(vmtest.VMTestManagementClusterName)
+		_, err := vmtest.AwaitState(ctx, timeout, 500*time.Millisecond, func(ctx context.Context) (struct{}, bool, error) {
+			status, err := readAgentNodeStatus(ctx, node.Name, addresses[node.Name])
 			if err != nil {
-				last = err.Error()
-				time.Sleep(500 * time.Millisecond)
-				continue
+				return struct{}{}, false, err
 			}
-			connector.DialTimeout = 5 * time.Second
-			connection, err := connector.Connect(ctx, agentNode(node.Name, addresses[node.Name]))
-			if err == nil {
-				status, statusErr := connection.Client.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
-				_ = connection.Close()
-				if statusErr == nil {
-					kubernetes := status.GetKubernetes()
-					if kubernetes != nil && kubernetes.GetState() == "ready" && kubernetes.GetKubeletActive() && kubernetes.GetNodeReady() && kubernetes.GetControlPlaneComponentsReady() {
-						break
-					}
-					if kubernetes != nil {
-						last = firstString(kubernetes.GetFailureReason(), kubernetes.GetState())
-					}
-				} else {
-					last = statusErr.Error()
-				}
-			} else {
-				last = err.Error()
+			kubernetes := status.GetKubernetes()
+			if kubernetes != nil && kubernetes.GetState() == "ready" && kubernetes.GetKubeletActive() && kubernetes.GetNodeReady() && kubernetes.GetControlPlaneComponentsReady() {
+				return struct{}{}, true, nil
 			}
-			if time.Now().After(deadline) {
-				return fmt.Errorf("%s did not report ready Kubernetes state: %s", node.Name, last)
+			if kubernetes == nil {
+				return struct{}{}, false, errors.New("Kubernetes status was not reported")
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(2 * time.Second):
-			}
+			return struct{}{}, false, errors.New(firstString(kubernetes.GetFailureReason(), kubernetes.GetState()))
+		})
+		if err != nil {
+			return fmt.Errorf("%s did not report ready Kubernetes state: %w", node.Name, err)
 		}
 	}
 	return nil
@@ -1219,24 +1199,13 @@ func kubeletOperationConfig(live []byte, maxPods int) ([]byte, error) {
 }
 
 func waitForKubectlOutputContains(ctx context.Context, kubeconfigPath string, timeout time.Duration, needle []byte, args ...string) ([]byte, error) {
-	deadline := time.Now().Add(timeout)
-	var last []byte
-	var lastErr error
-	for time.Now().Before(deadline) {
-		last, lastErr = kubectlOutput(ctx, kubeconfigPath, args...)
-		if lastErr == nil && bytes.Contains(last, needle) {
-			return last, nil
+	return vmtest.AwaitState(ctx, timeout, time.Second, func(ctx context.Context) ([]byte, bool, error) {
+		output, err := kubectlOutput(ctx, kubeconfigPath, args...)
+		if err == nil && !bytes.Contains(output, needle) {
+			err = fmt.Errorf("output did not contain %q", needle)
 		}
-		select {
-		case <-ctx.Done():
-			return last, ctx.Err()
-		case <-time.After(time.Second):
-		}
-	}
-	if lastErr != nil {
-		return last, lastErr
-	}
-	return last, fmt.Errorf("output did not contain %q before timeout", needle)
+		return output, err == nil, err
+	})
 }
 
 func controlPlaneProfilingConfig(live []byte) ([]byte, []string, error) {
@@ -1316,31 +1285,28 @@ func decodeGenerationApplyResult(data []byte, generationID string) error {
 }
 
 func waitForConfigGeneration(ctx context.Context, katlctl katlctlRunner, dir string, node vmtest.RunningInstalledRuntimeNode, address, generationID, configName string, healthy bool) error {
-	deadline := time.Now().Add(5 * time.Minute)
-	var last string
-	for time.Now().Before(deadline) {
+	_, err := vmtest.AwaitState(ctx, 5*time.Minute, time.Second, func(ctx context.Context) (struct{}, bool, error) {
 		stdout, stderr, err := runProofKatlctl(ctx, katlctl, dir, "status-"+node.Name, "node", "apply", "status", "--endpoint", net.JoinHostPort(address, "9443"), "--generation", generationID)
-		last = stderr
-		if err == nil {
-			var generation agentapi.Generation
-			if decodeErr := protojson.Unmarshal(stdout, &generation); decodeErr == nil {
-				ready := generation.CommitState == "committed"
-				if healthy {
-					ready = ready && generation.HealthState == "healthy"
-				}
-				if ready && generation.GetConfigApply().GetKubeadmActionRequired() && generation.GetConfigApply().GetSelectedKubeadmConfigName() == configName {
-					return nil
-				}
-				last = generation.String()
-			}
+		if err != nil {
+			return struct{}{}, false, fmt.Errorf("%w: %s", err, stderr)
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second):
+		var generation agentapi.Generation
+		if err := protojson.Unmarshal(stdout, &generation); err != nil {
+			return struct{}{}, false, fmt.Errorf("decode generation status: %w", err)
 		}
+		ready := generation.CommitState == "committed"
+		if healthy {
+			ready = ready && generation.HealthState == "healthy"
+		}
+		if ready && generation.GetConfigApply().GetKubeadmActionRequired() && generation.GetConfigApply().GetSelectedKubeadmConfigName() == configName {
+			return struct{}{}, true, nil
+		}
+		return struct{}{}, false, errors.New(generation.String())
+	})
+	if err != nil {
+		return fmt.Errorf("generation %s on %s did not become ready: %w", generationID, node.Name, err)
 	}
-	return fmt.Errorf("generation %s on %s did not become ready: %s", generationID, node.Name, last)
+	return nil
 }
 
 func kubectlOutput(ctx context.Context, kubeconfig string, args ...string) ([]byte, error) {
@@ -2141,42 +2107,36 @@ func runKubectlCapture(ctx context.Context, kubeconfigPath, outputPath string, a
 }
 
 func waitForHTTPText(ctx context.Context, url string, timeout time.Duration) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	client := http.Client{Timeout: 2 * time.Second}
-	var lastErr error
-	for {
+	text, err := vmtest.AwaitState(ctx, timeout, time.Second, func(ctx context.Context) (string, bool, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		resp, err := client.Do(req)
-		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			data, readErr := io.ReadAll(resp.Body)
-			_ = resp.Body.Close()
-			if readErr != nil {
-				return "", readErr
-			}
-			body := string(data)
-			if got := resp.Header.Get("X-Katl-VMTest-Gateway"); got != "envoy-gateway-fixture" {
-				lastErr = fmt.Errorf("gateway header %q", got)
-			} else if hostname := strings.TrimSpace(body); !strings.HasPrefix(hostname, "echo-") {
-				lastErr = fmt.Errorf("gateway response body %q does not look like an echo pod hostname", hostname)
-			} else {
-				return "X-Katl-VMTest-Gateway: " + got + "\n\n" + body, nil
-			}
-		} else if err == nil {
-			lastErr = fmt.Errorf("status %s", resp.Status)
-			_ = resp.Body.Close()
-		} else {
-			lastErr = err
+		if err != nil {
+			return "", false, err
 		}
-		select {
-		case <-ctx.Done():
-			return "", fmt.Errorf("GET %s did not succeed within %s: %w", url, timeout, lastErr)
-		case <-time.After(time.Second):
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", false, fmt.Errorf("status %s", resp.Status)
 		}
+		data, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return "", false, err
+		}
+		body := string(data)
+		if got := resp.Header.Get("X-Katl-VMTest-Gateway"); got != "envoy-gateway-fixture" {
+			return "", false, fmt.Errorf("gateway header %q", got)
+		} else if hostname := strings.TrimSpace(body); !strings.HasPrefix(hostname, "echo-") {
+			return "", false, fmt.Errorf("gateway response body %q does not look like an echo pod hostname", hostname)
+		}
+		return "X-Katl-VMTest-Gateway: " + resp.Header.Get("X-Katl-VMTest-Gateway") + "\n\n" + body, true, nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("GET %s did not succeed within %s: %w", url, timeout, err)
 	}
+	return text, nil
 }
 
 func releaseWorkloadDiagnosticPaths(dir string) map[string]string {
