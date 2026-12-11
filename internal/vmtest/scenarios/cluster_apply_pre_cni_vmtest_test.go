@@ -518,21 +518,19 @@ type configuredKubelet struct {
 }
 
 func waitForConfiguredKubelet(ctx context.Context, dir, label, privateKey, address, node, kubeconfig string, maxPods int, ready bool) (configuredKubelet, error) {
-	for attempt := 0; ; attempt++ {
+	attempt := 0
+	observed, err := vmtest.AwaitState(ctx, 0, time.Second, func(ctx context.Context) (configuredKubelet, bool, error) {
 		attemptLabel := fmt.Sprintf("%s-%d", label, attempt)
+		attempt++
 		observed, err := observeConfiguredKubelet(ctx, dir, attemptLabel, privateKey, address, node, kubeconfig, maxPods, ready)
-		if err == nil {
-			return observed, nil
+		if err != nil {
+			if writeErr := os.WriteFile(filepath.Join(dir, node+"-"+attemptLabel+"-observation-error.txt"), []byte(err.Error()+"\n"), 0o600); writeErr != nil {
+				return observed, false, writeErr
+			}
 		}
-		if writeErr := os.WriteFile(filepath.Join(dir, node+"-"+attemptLabel+"-observation-error.txt"), []byte(err.Error()+"\n"), 0o600); writeErr != nil {
-			return observed, writeErr
-		}
-		select {
-		case <-ctx.Done():
-			return observed, fmt.Errorf("%w (last observation: %v)", ctx.Err(), err)
-		case <-time.After(time.Second):
-		}
-	}
+		return observed, err == nil, err
+	})
+	return observed, err
 }
 
 // kubeletIdentity is the native kubelet process identity and configuration,

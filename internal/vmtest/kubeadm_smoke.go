@@ -182,25 +182,23 @@ func kubernetesProjectionSourceMatches(source string, projected string) bool {
 }
 
 func waitKubeadmReady(ctx context.Context, guest *GuestControl, plan KubeadmAPISmokePlan) error {
-	deadline := time.Now().Add(plan.ReadyTimeout)
-	var lastErr error
-	for {
+	return awaitKubeadmReadyTarget(ctx, guest, plan.ReadyTimeout, plan.ReadyPollInterval)
+}
+
+// awaitKubeadmReadyTarget starts katl-kubeadm-ready.target and waits for it to
+// be active.
+func awaitKubeadmReadyTarget(ctx context.Context, guest *GuestControl, timeout, poll time.Duration) error {
+	_, err := AwaitState(ctx, timeout, poll, func(ctx context.Context) (struct{}, bool, error) {
 		if _, err := guest.Systemctl(ctx, "start", "katl-kubeadm-ready.target"); err != nil {
-			lastErr = err
-		} else if _, err := guest.Systemctl(ctx, "is-active", "--quiet", "katl-kubeadm-ready.target"); err == nil {
-			return nil
-		} else {
-			lastErr = err
+			return struct{}{}, false, err
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("wait for katl-kubeadm-ready.target: %w", lastErr)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(plan.ReadyPollInterval):
-		}
+		_, err := guest.Systemctl(ctx, "is-active", "--quiet", "katl-kubeadm-ready.target")
+		return struct{}{}, err == nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("wait for katl-kubeadm-ready.target: %w", err)
 	}
+	return nil
 }
 
 func waitGuestRegistryDNS(ctx context.Context, guest *GuestControl, plan KubeadmAPISmokePlan) error {
@@ -212,27 +210,18 @@ func waitGuestRegistryDNS(ctx context.Context, guest *GuestControl, plan Kubeadm
 	if interval == 0 {
 		interval = 2 * time.Second
 	}
-	deadline := time.Now().Add(timeout)
-	var lastErr error
-	for {
-		if _, err := guest.RunCommand(ctx, GuestCommandRequest{
+	_, err := AwaitState(ctx, timeout, interval, func(ctx context.Context) (struct{}, bool, error) {
+		_, err := guest.RunCommand(ctx, GuestCommandRequest{
 			Name:    "registry-dns",
 			Argv:    []string{"getent", "hosts", "registry.k8s.io"},
 			Timeout: plan.CommandTimeout,
-		}); err == nil {
-			return nil
-		} else {
-			lastErr = err
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("wait for guest DNS resolution of registry.k8s.io: %w", lastErr)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(interval):
-		}
+		})
+		return struct{}{}, err == nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("wait for guest DNS resolution of registry.k8s.io: %w", err)
 	}
+	return nil
 }
 
 func waitKubeAPIServer(ctx context.Context, guest *GuestControl, plan KubeadmAPISmokePlan) error {
@@ -244,35 +233,28 @@ func waitKubeAPIServer(ctx context.Context, guest *GuestControl, plan KubeadmAPI
 	if interval == 0 {
 		interval = 2 * time.Second
 	}
-	deadline := time.Now().Add(timeout)
-	var lastErr error
-	for {
+	_, err := AwaitState(ctx, timeout, interval, func(ctx context.Context) (struct{}, bool, error) {
 		record, err := guest.RunCommand(ctx, GuestCommandRequest{
 			Name:    "kube-apiserver-running",
 			Argv:    []string{"crictl", "ps", "--name", "kube-apiserver", "--state", "Running", "-q"},
 			Timeout: plan.CommandTimeout,
 		})
-		if err == nil {
-			output, readErr := readCommandStdout(record)
-			if readErr != nil {
-				return readErr
-			}
-			if strings.TrimSpace(output) != "" {
-				return nil
-			}
-			lastErr = errors.New("kube-apiserver container is not running")
-		} else {
-			lastErr = err
+		if err != nil {
+			return struct{}{}, false, err
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("wait for kube-apiserver running: %w", lastErr)
+		output, err := readCommandStdout(record)
+		if err != nil {
+			return struct{}{}, false, err
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(interval):
+		if strings.TrimSpace(output) == "" {
+			return struct{}{}, false, errors.New("kube-apiserver container is not running")
 		}
+		return struct{}{}, true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("wait for kube-apiserver running: %w", err)
 	}
+	return nil
 }
 
 func normalizeKubeadmAPISmokePlan(plan KubeadmAPISmokePlan) KubeadmAPISmokePlan {

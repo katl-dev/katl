@@ -14,7 +14,6 @@ import (
 	"github.com/katl-dev/katl/internal/bootstrap/readiness"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/operation"
-	"github.com/katl-dev/katl/internal/retry"
 	"github.com/katl-dev/katl/internal/vmtest"
 	"gopkg.in/yaml.v3"
 )
@@ -536,32 +535,24 @@ type nodeStatusReport struct {
 
 // waitNodeStatus polls katlctl node status until accept returns nil.
 func waitNodeStatus(ctx context.Context, katlctl katlctlRunner, dir, label string, node vmtest.RunningInstalledRuntimeNode, accept func(nodeStatusReport) error) error {
-	ctx, cancel := context.WithTimeout(ctx, powerCutRecovery)
-	defer cancel()
-
-	var last error
-	for {
-		probe, probeCancel := context.WithTimeout(ctx, 20*time.Second)
+	_, err := vmtest.AwaitState(ctx, powerCutRecovery, 5*time.Second, func(ctx context.Context) (struct{}, bool, error) {
+		probe, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
 		stdout, stderr, err := runProofKatlctl(probe, katlctl, dir, label+"-status", "node", "status", node.Name, "-o", "json")
-		probeCancel()
-
+		if err != nil {
+			return struct{}{}, false, fmt.Errorf("%w: %s", err, stderr)
+		}
 		var status nodeStatusReport
-		switch {
-		case err != nil:
-			last = fmt.Errorf("%w: %s", err, stderr)
-		case json.Unmarshal(stdout, &status) != nil:
-			last = fmt.Errorf("node status is not JSON: %s", stdout)
-		default:
-			if last = accept(status); last == nil {
-				return nil
-			}
+		if json.Unmarshal(stdout, &status) != nil {
+			return struct{}{}, false, fmt.Errorf("node status is not JSON: %s", stdout)
 		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("not observed within %s: %w", powerCutRecovery, last)
-		case <-time.After(5 * time.Second):
-		}
+		err = accept(status)
+		return struct{}{}, err == nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("not observed within %s: %w", powerCutRecovery, err)
 	}
+	return nil
 }
 
 // assertKubernetesStateLayout requires the Kubernetes state directories, and
@@ -613,17 +604,14 @@ func unitActiveState(ctx context.Context, node vmtest.RunningInstalledRuntimeNod
 }
 
 // waitUnitActive polls state until it reports active. A unit that is still
-// starting after a power cut reports activating, so only the deadline ends the
-// wait, and the error names the last state observed.
+// starting after a power cut reports activating, and the agent may not answer
+// yet, so only the deadline ends the wait. The error names the last state
+// observed.
 func waitUnitActive(ctx context.Context, unit string, state func(context.Context) (string, error)) error {
-	ctx, cancel := context.WithTimeout(ctx, powerCutRecovery)
-	defer cancel()
-
-	backoff := retry.NewBackoff(250*time.Millisecond, 2*time.Second)
-	last, err := retry.Await(ctx, &backoff, func(ctx context.Context) (string, bool, error) {
+	last, err := vmtest.AwaitState(ctx, powerCutRecovery, 250*time.Millisecond, func(ctx context.Context) (string, bool, error) {
 		got, err := state(ctx)
 		return got, got == "active", err
-	}, nil)
+	})
 	if err != nil {
 		return fmt.Errorf("%s is %q after %s, want active: %w", unit, last, powerCutRecovery, err)
 	}

@@ -165,25 +165,19 @@ func waitManagementEndpoint(ctx context.Context, node string, endpoint netip.Add
 	if dial == nil {
 		dial = (&net.Dialer{}).DialContext
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	var lastErr error
-	for {
-		dialCtx, dialCancel := context.WithTimeout(ctx, 2*time.Second)
+	_, err := AwaitState(ctx, timeout, 250*time.Millisecond, func(ctx context.Context) (struct{}, bool, error) {
+		dialCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
 		conn, err := dial(dialCtx, "tcp", endpoint.String())
-		dialCancel()
-		if err == nil {
-			return conn.Close()
+		if err != nil {
+			return struct{}{}, false, err
 		}
-		lastErr = err
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%s did not accept management connections on %s: %w", node, endpoint, lastErr)
-		case <-ticker.C:
-		}
+		return struct{}{}, true, conn.Close()
+	})
+	if err != nil {
+		return fmt.Errorf("%s did not accept management connections on %s: %w", node, endpoint, err)
 	}
+	return nil
 }
 
 func PlannedInstalledRuntimeNodeResult(parent Result, name string) (Result, error) {

@@ -23,26 +23,14 @@ func WaitLibvirtLease(ctx context.Context, virsh, uri, network, mac string, time
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	ticker := time.NewTicker(500 * time.Millisecond)
-	defer ticker.Stop()
-	var lastErr error
-	for {
+	lease, err := AwaitState(ctx, timeout, 500*time.Millisecond, func(ctx context.Context) (LibvirtLease, bool, error) {
 		lease, err := DiscoverLibvirtLease(ctx, virsh, uri, network, mac)
-		if err == nil {
-			return lease, nil
-		}
-		lastErr = err
-		select {
-		case <-ctx.Done():
-			if lastErr != nil {
-				return LibvirtLease{}, fmt.Errorf("wait for libvirt lease for %s on %s: %w", mac, network, lastErr)
-			}
-			return LibvirtLease{}, ctx.Err()
-		case <-ticker.C:
-		}
+		return lease, err == nil, err
+	})
+	if err != nil {
+		return LibvirtLease{}, fmt.Errorf("wait for libvirt lease for %s on %s: %w", mac, network, err)
 	}
+	return lease, nil
 }
 
 func DiscoverLibvirtLease(ctx context.Context, virsh, uri, network, mac string) (LibvirtLease, error) {

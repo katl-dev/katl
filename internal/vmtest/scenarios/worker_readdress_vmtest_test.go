@@ -240,24 +240,15 @@ func writeWorkerReaddressConfig(smoke operationBackedSmokeRun, dir string, bundl
 }
 
 func waitForNodeInternalIP(ctx context.Context, kubeconfig, dir, node, address string, timeout time.Duration) error {
-	deadline := time.Now().Add(timeout)
-	var last []byte
-	for time.Now().Before(deadline) {
+	output, err := vmtest.AwaitState(ctx, timeout, 2*time.Second, func(ctx context.Context) ([]byte, bool, error) {
 		output, err := kubectlOutput(ctx, kubeconfig, "get", "node", node, "-o", `jsonpath={range .status.addresses[?(@.type=="InternalIP")]}{.address}{"\n"}{end}{range .status.conditions[?(@.type=="Ready")]}{.status}{end}`)
-		if err == nil {
-			last = output
-			fields := strings.Fields(string(output))
-			if len(fields) == 2 && fields[0] == address && fields[1] == "True" {
-				return os.WriteFile(filepath.Join(dir, node+"-internal-ip.txt"), output, 0o600)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
+		fields := strings.Fields(string(output))
+		return output, err == nil && len(fields) == 2 && fields[0] == address && fields[1] == "True", err
+	})
+	if err != nil {
+		return fmt.Errorf("node %s did not report Ready InternalIP %s: %w: %s", node, address, err, output)
 	}
-	return fmt.Errorf("node %s did not report Ready InternalIP %s: %s", node, address, last)
+	return os.WriteFile(filepath.Join(dir, node+"-internal-ip.txt"), output, 0o600)
 }
 
 func copyFile(source, target string) error {
@@ -435,8 +426,10 @@ func runWorkerDHCPReaddress(t *testing.T, ctx context.Context, smoke operationBa
 	if err := waitForNodeInternalIP(ctx, kubeconfig, dir, "worker-1", newAddress, 5*time.Minute); err != nil {
 		return err
 	}
-	if active, err := runNodeCommand(ctx, worker, []string{"systemctl", "is-active", "kubelet.service"}, 4<<10); err != nil || active.ExitStatus != 0 {
-		return fmt.Errorf("kubelet is not active after re-address: %v", err)
+	if err := waitUnitActive(ctx, "kubelet.service", func(ctx context.Context) (string, error) {
+		return unitActiveState(ctx, worker, "kubelet.service")
+	}); err != nil {
+		return fmt.Errorf("after re-address: %w", err)
 	}
 	// The API server reaches kubelet at the Node's reported address.
 	configz, err := kubectlOutput(ctx, kubeconfig, "get", "--raw", "/api/v1/nodes/worker-1/proxy/configz")

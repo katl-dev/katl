@@ -325,52 +325,41 @@ func (j *installerESPJourney) requireTargetDiskUnused(ctx context.Context) error
 }
 
 func (j *installerESPJourney) waitInstalledBoot(ctx context.Context, previousBoot string) (string, error) {
-	deadline, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	var last error
-	for {
-		boot, err := j.ssh(deadline, "systemctl is-active --quiet katl-boot-complete.target && systemctl is-active --quiet katlc-agent.service && cat /proc/sys/kernel/random/boot_id")
-		if err == nil && boot != previousBoot {
-			return boot, nil
-		}
-		last = err
-		select {
-		case <-deadline.Done():
-			return "", fmt.Errorf("installed system did not become ready: %v", last)
-		case <-time.After(5 * time.Second):
-		}
+	boot, err := vmtest.AwaitState(ctx, 10*time.Minute, 5*time.Second, func(ctx context.Context) (string, bool, error) {
+		boot, err := j.ssh(ctx, "systemctl is-active --quiet katl-boot-complete.target && systemctl is-active --quiet katlc-agent.service && cat /proc/sys/kernel/random/boot_id")
+		return boot, err == nil && boot != previousBoot, err
+	})
+	if err != nil {
+		return "", fmt.Errorf("installed system did not become ready: %w", err)
 	}
+	return boot, nil
 }
 
 // Boot health reports pending until its checks settle, so only a settled
 // health is a verdict.
 func (j *installerESPJourney) requireGeneration0(ctx context.Context, config string) error {
-	deadline, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	for {
-		output, err := j.cli(deadline, "node", "status", "cp-1", "--config", config, "--output", "json")
-		if err != nil {
-			return err
-		}
-		var status struct {
-			Health     string `json:"health"`
-			Generation string `json:"generation"`
-		}
-		if err := json.Unmarshal(output, &status); err != nil {
-			return fmt.Errorf("decode node status: %w: %s", err, output)
-		}
-		if status.Health != "pending" {
-			if !strings.EqualFold(status.Health, "ok") || status.Generation != "0" {
-				return fmt.Errorf("node status = health %q generation %q, want OK generation 0", status.Health, status.Generation)
-			}
-			return nil
-		}
-		select {
-		case <-deadline.Done():
-			return fmt.Errorf("node boot health stayed pending: %s", output)
-		case <-time.After(5 * time.Second):
-		}
+	var status struct {
+		Health     string `json:"health"`
+		Generation string `json:"generation"`
 	}
+	output, err := vmtest.AwaitState(ctx, 5*time.Minute, 5*time.Second, func(ctx context.Context) ([]byte, bool, error) {
+		output, err := j.cli(ctx, "node", "status", "cp-1", "--config", config, "--output", "json")
+		if err != nil {
+			return output, false, err
+		}
+		status.Health, status.Generation = "", ""
+		if err := json.Unmarshal(output, &status); err != nil {
+			return output, false, fmt.Errorf("decode node status: %w: %s", err, output)
+		}
+		return output, status.Health != "pending", nil
+	})
+	if err != nil {
+		return fmt.Errorf("node boot health stayed pending: %w: %s", err, output)
+	}
+	if !strings.EqualFold(status.Health, "ok") || status.Generation != "0" {
+		return fmt.Errorf("node status = health %q generation %q, want OK generation 0", status.Health, status.Generation)
+	}
+	return nil
 }
 
 func (j *installerESPJourney) requireRootOnNewLayout(ctx context.Context) error {

@@ -31,13 +31,18 @@ func TestWaitUnitActiveReportsLastStateOnDeadline(t *testing.T) {
 	}
 }
 
-func TestWaitUnitActiveStopsOnProbeError(t *testing.T) {
+func TestWaitUnitActiveOutlastsProbeErrors(t *testing.T) {
+	// Stopping at the first probe error fails a node whose agent is still
+	// coming back after the power cut.
 	calls := 0
 	err := waitUnitActive(context.Background(), "kubelet.service", func(context.Context) (string, error) {
 		calls++
-		return "", errors.New("agent unreachable")
+		if calls < 3 {
+			return "", errors.New("agent unreachable")
+		}
+		return "active", nil
 	})
-	if err == nil || calls != 1 {
-		t.Fatalf("waitUnitActive = %v after %d probes, want an immediate error", err, calls)
+	if err != nil || calls != 3 {
+		t.Fatalf("waitUnitActive = %v after %d probes, want success on the third", err, calls)
 	}
 }

@@ -83,25 +83,7 @@ func RunKubeadmReadySmoke(ctx context.Context, guest *GuestControl, plan Kubeadm
 }
 
 func waitKubeadmReadySmoke(ctx context.Context, guest *GuestControl, plan KubeadmReadySmokePlan) error {
-	deadline := time.Now().Add(plan.ReadyTimeout)
-	var lastErr error
-	for {
-		if _, err := guest.Systemctl(ctx, "start", "katl-kubeadm-ready.target"); err != nil {
-			lastErr = err
-		} else if _, err := guest.Systemctl(ctx, "is-active", "--quiet", "katl-kubeadm-ready.target"); err == nil {
-			return nil
-		} else {
-			lastErr = err
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("wait for katl-kubeadm-ready.target: %w", lastErr)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(plan.ReadyPollInterval):
-		}
-	}
+	return awaitKubeadmReadyTarget(ctx, guest, plan.ReadyTimeout, plan.ReadyPollInterval)
 }
 
 func normalizeKubeadmReadySmokePlan(plan KubeadmReadySmokePlan) KubeadmReadySmokePlan {
