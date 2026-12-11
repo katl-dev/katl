@@ -21,15 +21,16 @@ other journal damage stops with the files and cause, and changes nothing.
 
 ## Before you start
 
-- Keep console or out-of-band access to the node and the installer media of
-  the release you are repairing from.
-- Do not retry the upgrade until the node is repaired and a release that
-  contains the fix is available. Retrying to 2026.11.9 repeats the failure.
+- Keep console or out-of-band access to the node and this release's installer
+  media, which carries `katlc operations repair-journal`.
+- Do not retry the upgrade to 2026.11.9, which repeats the failure. Repair the
+  node first, then upgrade to this release, which reads such journals and
+  refuses to write past a damaged one.
 
 ## Find and check the state volume
 
-1. Power off the node and boot it from the installer media of a release that
-   contains the fix. The media carries `katlc`; earlier media does not. Open a
+1. Power off the node and boot it from this release's installer media. The
+   media carries `katlc`; the installer media of earlier releases does not. Open a
    shell on the installer, either on the console (`Ctrl+Alt+F2`) or over SSH from
    your workstation, using the SSH key from `cluster.yaml`:
 
@@ -79,8 +80,8 @@ fork, it names the entry it keeps and the entry it removes, and prints the
 `--apply` command for that operation, for example
 `00000000000000000007.kubelet-config-backup-complete.json` and
 `00000000000000000007.boot-reconcile-stale-ambiguous.json`. These are the file
-names that older releases wrote (`<seq>.<eventID>.json`). Releases with the fix
-write `<seq>.json` and read entries by content, so the names on your node can
+names that older releases wrote (`<seq>.<eventID>.json`). This release
+writes `<seq>.json` and reads entries by content, so the names on your node can
 differ from this example. The plan does not change anything. An operation that
 an earlier apply repaired is listed as `already-repaired`.
 
@@ -140,8 +141,7 @@ it is, keep the plan output, and report it.
    at all: it stops at the transition from sequence 6 to 7, sees an operation
    that looks stale and appends a second sequence 7, which forks the journal
    again. Repair cannot prevent that. Boot the 2026.11.8 root, which is the
-   default generation after the rolled-back upgrade, or a release that contains
-   the fix. At the console, open the boot menu and pick the 2026.11.8 entry if
+   default generation after the rolled-back upgrade, or upgrade to this release. At the console, open the boot menu and pick the 2026.11.8 entry if
    the default is another. Once the agent is up, check which generation runs and
    make the right one the default:
 
@@ -155,7 +155,7 @@ it is, keep the plan output, and report it.
 
 ## Check the node
 
-The node boots 2026.11.8 or a release with the fix, and the agent starts. Check the node and the original
+The node boots 2026.11.8 or this release, and the agent starts. Check the node and the original
 operation from your workstation:
 
 ```sh
@@ -174,7 +174,7 @@ conditions the failed upgrade can leave behind, separately:
   still be cordoned.
 
 Keep `recovery-backups/journal-fork-ID-HASH` until the node has upgraded successfully
-on a release that contains the fix.
+on this release.
 
-Retry the upgrade only with a release that contains the fix; see
+Upgrade the node to this release; see
 [Upgrade a KatlOS host](upgrade-host.md).
