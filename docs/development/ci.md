@@ -77,7 +77,8 @@ power-cut journey ([#1089](https://github.com/katl-dev/katl/issues/1089)).
 VM suites run in the merge queue, on a pull request into a `release/[0-9]*` series
 branch, and on any other pull request only while it carries the `vmtest` label.
 Pushes to `release/[0-9]*` branches run fast checks. A pull request without
-either runs fast checks, the Nix build, and any selected driver qualification.
+either runs fast checks, the `katlctl` Nix build and tests on x86-64 Linux and
+Apple Silicon macOS, and any selected driver qualification.
 Adding `vmtest` reruns the head commit's CI with the VM suites, cancelling a run
 still in progress; other labels do not affect CI. Pull requests from forks
 cannot be restarted this way, so push a commit instead. Add `vmtest` early in

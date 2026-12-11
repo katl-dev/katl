@@ -288,9 +288,18 @@ jobs:
           key: ${{ steps.tools.outputs.cache-key }}
 
   nix:
-    name: Nix katlctl
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    name: Nix katlctl (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The platforms katlctl ships for.
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-24.04
+          - system: aarch64-darwin
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 2
@@ -300,9 +309,9 @@ jobs:
       - name: Install Nix
         timeout-minutes: 2
         uses: ./.github/actions/install-nix
-      - name: Build katlctl flake package
-        timeout-minutes: 3
-        run: nix build --option builders '' .#katlctl --out-link _build/katlctl --print-build-logs
+      - name: Build and test katlctl flake package
+        timeout-minutes: 8
+        run: nix build --option builders '' ".#packages.${{ matrix.system }}.katlctl" --out-link _build/katlctl --print-build-logs
       - name: Verify packaged CLI and completions
         timeout-minutes: 2
         run: |
