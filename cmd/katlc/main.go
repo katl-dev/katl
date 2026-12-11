@@ -52,6 +52,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if args[0] == "kubeadm" {
 		return runKubeadm(ctx, args[1:], stdout, stderr)
 	}
+	if args[0] == "operations" {
+		return runOperations(args[1:], stdout, stderr)
+	}
 	if args[0] == "volumes" {
 		return runVolumes(ctx, args[1:], stderr)
 	}
@@ -70,6 +73,9 @@ Commands:
                           Abandon an unconfirmed management transition and
                           restore the installed management mode.
   kubeadm plan            Compare selected desired kubeadm input with read-only live state.
+  operations repair-journal --state-mount DIR (--plan | --operation ID --apply)
+                          Offline recovery of an operation journal forked by a
+                          failed upgrade boot; run from installer media.
   volumes check           Refuse when an active volume binding does not match the attached disks.
 
 `

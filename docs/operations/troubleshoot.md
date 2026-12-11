@@ -126,8 +126,12 @@ katlctl install ssh --config ./cluster.yaml --node cp-1
 ssh root@192.0.2.11
 ```
 
-The command uses only the selected node's configured public keys. From the
-installer environment collect:
+The command uses only the selected node's configured public keys. The
+installer media also opens a root shell without a password on `tty2`
+(`Ctrl+Alt+F2`), so the offline recovery procedures work without a network.
+This is accepted because the live media already offers root SSH on a trusted
+network to whoever holds the node's key. The shell exists only on the
+installer media, and no installed node has it. From the installer environment collect:
 
 ```sh
 journalctl -b -u katlos-install.service --no-pager

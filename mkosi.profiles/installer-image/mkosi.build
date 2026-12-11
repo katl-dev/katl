@@ -43,5 +43,15 @@ go build \
     -trimpath \
     -buildvcs=false \
     -ldflags="-s -w -X main.version=$version -X main.commit=$commit -X main.date=$date" \
+    -o "$DESTDIR/usr/bin/katlc" \
+    ./cmd/katlc
+
+CGO_ENABLED=0 \
+GOOS=linux \
+GOARCH=amd64 \
+go build \
+    -trimpath \
+    -buildvcs=false \
+    -ldflags="-s -w -X main.version=$version -X main.commit=$commit -X main.date=$date" \
     -o "$DESTDIR/usr/bin/katl-console" \
     ./cmd/katl-console

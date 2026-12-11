@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Checks that the installer initrd file list (cpio -it output, one path per
+# line, in a file or a pipe) carries what starts the tty2 root shell: the autovt link
+# and drop-in configure it, and agetty and getty@.service run it.
+set -euo pipefail
+
+# The list is read once into memory: callers pass a process substitution,
+# which a second grep would find already drained.
+files="$(cat "${1:?usage: check-installer-shell INITRD_FILE_LIST}")"
+
+for path in \
+    usr/bin/agetty \
+    usr/lib/systemd/system/getty@.service \
+    usr/lib/systemd/system/autovt@tty2.service \
+    usr/lib/systemd/system/getty@tty2.service.d/10-katl-autologin.conf
+do
+    grep -Fxq "$path" <<<"$files" || {
+        echo "error: installer tty2 shell cannot start: missing /$path" >&2
+        exit 1
+    }
+done

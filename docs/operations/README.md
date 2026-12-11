@@ -40,6 +40,8 @@ attention. To set up a new lab from the release ISO, start with
 
 - [Troubleshoot KatlOS](troubleshoot.md) to identify what failed and what you
   can safely retry.
+- [Recover a node whose agent cannot start](recover-operation-journal.md) to
+  repair an operation journal that a failed 2026.11.9 upgrade left forked.
 - [Wipe and reinstall](wipe-reinstall.md) to reinstall before bootstrap or
   deliberately discard a whole cluster.
 - [Understand generations](../concepts/generations.md) to see what a host

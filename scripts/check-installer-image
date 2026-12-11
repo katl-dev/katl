@@ -135,6 +135,7 @@ misses_path() {
 
 for path in \
     /usr/bin/katlos-install \
+    /usr/bin/katlc \
     /usr/bin/katl-console \
     /usr/bin/systemd-dissect \
     /usr/bin/mksquashfs \
@@ -154,6 +155,9 @@ for path in \
 do
     has_path "$path"
 done
+
+"$repo_root/scripts/check-installer-shell" <(printf '%s\n' "$initrd_list") ||
+    fail "installer tty2 shell is incomplete"
 
 grep -Fxq 'Audit=keep' "$initrd_root/etc/systemd/journald.conf.d/10-katl-installer-console.conf" ||
     fail "installer journald turns on kernel auditing, whose records split console lines"

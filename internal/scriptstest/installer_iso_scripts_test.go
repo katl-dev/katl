@@ -130,3 +130,94 @@ func writeKatlosImageSidecars(t *testing.T, image, version string) {
 		t.Fatal(err)
 	}
 }
+
+// The offline journal repair runbook runs katlc from installer media, and its
+// local shell is on tty2. An installer without either leaves the runbook
+// unusable on real hardware.
+func TestInstallerImageShipsRepairToolAndTTY2Shell(t *testing.T) {
+	repo := repoRoot(t)
+	bin := filepath.Join(t.TempDir(), "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	stubMkosiGoBuilds(t, bin)
+
+	dest := t.TempDir()
+	build := exec.Command(filepath.Join(repo, "mkosi.profiles", "installer-image", "mkosi.build"))
+	build.Dir = repo
+	build.Env = append(
+		os.Environ(),
+		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"DESTDIR="+dest,
+		"SRCDIR="+repo,
+		"KATL_BUILD_COMMIT=test",
+		"KATL_VERSION=0.0.0-test",
+	)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("installer build failed: %v\n%s", err, output)
+	}
+	for binary, pkg := range map[string]string{
+		"katlos-install": "./cmd/katlos-install",
+		"katl-console":   "./cmd/katl-console",
+		"katlc":          "./cmd/katlc",
+	} {
+		got, err := os.ReadFile(filepath.Join(dest, "usr", "bin", binary))
+		if err != nil {
+			t.Errorf("installer image lacks /usr/bin/%s: %v", binary, err)
+			continue
+		}
+		if strings.TrimSpace(string(got)) != pkg {
+			t.Errorf("/usr/bin/%s was built from %q, want %s", binary, got, pkg)
+		}
+	}
+
+	system := filepath.Join(repo, "mkosi.profiles", "installer-image", "mkosi.extra", "usr", "lib", "systemd", "system")
+	if target, err := os.Readlink(filepath.Join(system, "autovt@tty2.service")); err != nil || target != "getty@tty2.service" {
+		t.Errorf("autovt@tty2.service = %q, %v; logind needs it to start the tty2 shell", target, err)
+	}
+	dropin := string(mustReadFile(t, filepath.Join(system, "getty@tty2.service.d", "10-katl-autologin.conf")))
+	if !strings.Contains(dropin, "--autologin root") {
+		t.Errorf("tty2 getty does not open a root shell:\n%s", dropin)
+	}
+}
+
+// The installer image check must reject an image whose tty2 shell cannot
+// start, and must accept the real initrd listing even when it arrives through
+// a one-shot pipe, as check-installer-image passes it. Wrong implementations:
+// checking only the autovt link and drop-in leaves tty2 blank when agetty or
+// getty@.service is missing, and reading the list once per path finds a
+// drained pipe after the first path.
+func TestCheckInstallerShellRequiresGettyPieces(t *testing.T) {
+	sample := filepath.Join("testdata", "installer-shell", "initrd-list.txt")
+	script := filepath.Join(repoRoot(t), "scripts", "check-installer-shell")
+	// Piped like the image check does, with the sample in the cpio -it format.
+	check := func(omit string) (string, error) {
+		list := filepath.Join(t.TempDir(), "list")
+		var kept []string
+		for _, line := range strings.Split(strings.TrimSpace(string(mustReadFile(t, sample))), "\n") {
+			if line != omit {
+				kept = append(kept, line)
+			}
+		}
+		if err := os.WriteFile(list, []byte(strings.Join(kept, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		output, err := exec.Command("bash", "-c", `"$0" <(cat "$1")`, script, list).CombinedOutput()
+		return string(output), err
+	}
+
+	if output, err := check(""); err != nil {
+		t.Fatalf("real installer listing rejected: %v\n%s", err, output)
+	}
+	for _, missing := range []string{
+		"usr/bin/agetty",
+		"usr/lib/systemd/system/getty@.service",
+		"usr/lib/systemd/system/autovt@tty2.service",
+		"usr/lib/systemd/system/getty@tty2.service.d/10-katl-autologin.conf",
+	} {
+		output, err := check(missing)
+		if err == nil || !strings.Contains(output, "/"+missing) {
+			t.Errorf("image without %s accepted or unnamed: %v\n%s", missing, err, output)
+		}
+	}
+}

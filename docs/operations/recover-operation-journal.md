@@ -1,0 +1,194 @@
+# Recover a node whose agent cannot start
+
+Use this procedure when a node upgraded from KatlOS 2026.11.8 to 2026.11.9
+fails its trial boot, rolls back, and the Katl agent still does not start on
+2026.11.8. The console reports that `katl-boot-health.service` did not run
+because it requires `katlc-agent.service`, and the agent journal reports
+`duplicate valid journal sequence 7`.
+
+The cause is an extra entry in the operation journal of an older successful
+operation. The failed trial boot appended a boot-reconciliation entry beside the
+original entry for the same sequence, and both agents refuse a journal with two
+entries for one sequence. The repair removes that one entry, keeps the original
+successful operation, and saves what it removed. It accepts nothing else: any
+other journal damage stops with the files and cause, and changes nothing.
+
+> **Partly verified.** The installer media shell, the plan on a read-only
+> mount, the apply, repeating it, interrupting it, booting the installed root
+> and the rollback path were exercised in VMs on a build that contains the
+> fix. The rollback path ran on real releases: the 2026.11.8 to 2026.11.9
+> upgrade, repair from the media, booting the 2026.11.8 root and upgrading the
+> repaired node to this release. Those nodes had no Kubernetes, so the Ready and
+> cordon checks at the end have not been run; treat them as unvalidated.
+
+## Before you start
+
+- Keep console or out-of-band access to the node and this release's installer
+  media, which carries `katlc operations repair-journal`.
+- Do not boot the node into a 2026.11.9 root after the repair: it cannot read
+  the repaired journal and forks it again (see Apply step 5).
+- Do not retry the upgrade to 2026.11.9, which repeats the failure. Repair the
+  node first, then upgrade to this release, which reads such journals and
+  refuses to write past a damaged one.
+
+## Find and check the state volume
+
+1. Power off the node and boot it from this release's installer media. The
+   media carries `katlc`; the installer media of earlier releases does not. Open a
+   shell on the installer, either on the console (`Ctrl+Alt+F2`) or over SSH from
+   your workstation, with a private key that matches one of the node's authorized keys in `cluster.yaml`
+   (`spec.nodes[].access.ssh.authorizedKeys`, including keys set in `defaults`).
+   `katlctl install ssh` installs exactly those keys on the installer:
+
+   ```sh
+   katlctl install ssh --config ./cluster.yaml --node cp-1 --endpoint NODE_IP
+   ssh root@NODE_IP
+   ```
+
+   The installer has no `tar`, `diff`, `cmp`, `jq` or `python`; this procedure
+   needs none of them. The installed agent is not running, so nothing else
+   writes to the node's state.
+2. Identify the state volume. It holds the node's `/var` and is labelled
+   `KATL_STATE`:
+
+   ```sh
+   lsblk -o NAME,PARTLABEL,SIZE,FSTYPE
+   ```
+
+3. Mount it read-only. The volume is ext4, and a plain `ro` mount of an ext4
+   volume that was not shut down cleanly still replays its journal and writes to
+   the device. `noload` skips the replay, so the plan reads the volume without
+   changing it:
+
+   ```sh
+   mkdir -p /mnt/katl-var
+   mount -o ro,noload /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
+   ```
+
+   Because `noload` skips the replay, the plan can see files as they were before
+   an unclean shutdown. If the plan reports a problem you do not expect, unmount
+   the volume, mount it with `-o ro` and plan again.
+
+   If the node has more than one disk, confirm the partition belongs to the
+   node you are repairing before you continue.
+
+## Plan the repair
+
+Run the plan against the read-only mount:
+
+```sh
+katlc operations repair-journal --state-mount /mnt/katl-var --plan
+```
+
+The plan prints the node name and machine ID it read from the volume. Check
+them against the node you meant to repair. For every operation with the known
+fork, it names the entry it keeps and the entry it removes, and prints the
+`--apply` command for that operation, for example
+`00000000000000000007.kubelet-config-backup-complete.json` and
+`00000000000000000007.boot-reconcile-stale-ambiguous.json`. These are the file
+names that older releases wrote (`<seq>.<eventID>.json`). This release
+writes `<seq>.json` and reads entries by content, so the names on your node can
+differ from this example. The plan does not change anything. An operation that
+an earlier apply repaired is listed as `already-repaired`.
+
+A journal with any other problem is listed as `not repairable` with its files
+and cause, and the command exits with an error. Stop there: leave the volume as
+it is, keep the plan output, and report it.
+
+## Apply the repair
+
+1. Mount the volume read-write, only for this step. You mounted it with
+   `noload`, and `mount -o remount,rw` would keep it without journal replay, so
+   unmount it and mount it again without `ro` and `noload`. The ext4 journal
+   then replays before apply reads the files:
+
+   ```sh
+   cd /
+   umount /mnt/katl-var
+   mount /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
+   ```
+
+   Apply on a read-only mount stops at once with an error that says to unmount
+   the volume and mount it read-write again. Even when it refuses, apply can leave an empty
+   `lib/katl/operations/.mutation.lock` on the volume; the agent creates the same
+   file and ignores it.
+
+2. Repair the operation the plan named:
+
+   ```sh
+   katlc operations repair-journal --state-mount /mnt/katl-var \
+     --operation ID --apply
+   ```
+
+   Apply checks the node identity and the plan again under the node's locks.
+   Before it changes anything it saves the operation's `record.json` and journal,
+   including both entries, under `lib/katl/recovery-backups/journal-fork-ID-HASH` on
+   the volume, where HASH is the start of the SHA-256 of the removed entry. It then moves only the extra entry into that directory, replays the
+   original chain, and rebuilds `record.json`.
+
+3. If the command is interrupted, run the same command again. It recognises the
+   saved copy and finishes, or reports `already-repaired`. If the journal forks
+   again later, for example because a 2026.11.9 root booted (see below), run
+   the plan and apply again: the new entry is preserved in its own directory
+   and the earlier copy stays.
+4. Repeat for every operation the plan listed. Then leave the volume and unmount
+   it. Unmounting fails with "target is busy"
+   while your shell is inside the mount:
+
+   ```sh
+   cd /
+   umount /mnt/katl-var
+   ```
+
+   To compare the volume before and after, use `sha256sum` on the files under
+   `lib/katl/operations` and `lib/katl/recovery-backups`.
+5. Boot the node into a root that can read the repaired journal, and not into a
+   KatlOS 2026.11.9 root. The shipped 2026.11.9 agent cannot read this journal
+   at all: it stops at the transition from sequence 6 to 7, sees an operation
+   that looks stale and appends a second sequence 7, which forks the journal
+   again. Repair cannot prevent that. Boot the 2026.11.8 root, which is the
+   default generation after the rolled-back upgrade, or upgrade to this release. At the console, open the boot menu and pick the 2026.11.8 entry if
+   the default is another. Once the agent is up, check which generation runs and
+   make the right one the default:
+
+   ```sh
+   katlctl node generations list cp-1 --config ./cluster.yaml
+   katlctl node generations select GENERATION cp-1 --config ./cluster.yaml
+   ```
+
+   If a 2026.11.9 root already booted and forked the journal again, boot the
+   installer media and repeat this procedure from the plan.
+
+   **Limitation: a node whose only root is 2026.11.9.** Such a node has no
+   supported route after the repair. Booting that root re-forks the journal and
+   the agent crash-loops, and upgrading to this release needs a running agent.
+   This is unresolved ([#1541](https://github.com/katl-dev/katl/issues/1541)).
+   Stop before booting that root and keep the repaired state volume as it is.
+   If there is no other root, ask for help before reinstalling; a reinstall
+   discards the node's state.
+
+## Check the node
+
+The node boots 2026.11.8 or this release, and the agent starts. Check the node and the original
+operation from your workstation:
+
+```sh
+katlctl node status cp-1 --config ./cluster.yaml
+katlctl operations status ID --config ./cluster.yaml --node cp-1
+```
+
+The operation reports its original terminal success. Then check the two
+conditions the failed upgrade can leave behind, separately:
+
+- Readiness: `kubectl get node cp-1` reports `Ready`, and `katlctl node status`
+  reports a healthy generation.
+- Scheduling: the failed upgrade left the node cordoned. Uncordon it with
+  `kubectl uncordon cp-1` once you are satisfied, and check that the node-local
+  workloads that were pending have started. A node that reports `Ready` can
+  still be cordoned.
+
+Keep `recovery-backups/journal-fork-ID-HASH` until the node has upgraded successfully
+on this release.
+
+Upgrade the node to this release; see
+[Upgrade a KatlOS host](upgrade-host.md).
