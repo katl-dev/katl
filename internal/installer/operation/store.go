@@ -392,7 +392,10 @@ type ReconcileReport struct {
 	Kind       string                `json:"kind"`
 	Boot       bool                  `json:"boot"`
 	Operations []ReconciledOperation `json:"operations,omitempty"`
-	UpdatedAt  time.Time             `json:"updatedAt"`
+	// Obstructed are the operations skipped because their journal cannot be
+	// read. Reconciliation never appends to them.
+	Obstructed []*JournalError `json:"-"`
+	UpdatedAt  time.Time       `json:"updatedAt"`
 }
 
 type ReconciledOperation struct {
@@ -497,6 +500,11 @@ func (s Store) ReconcileBoot(now time.Time, bootID string, live LiveInvocationFu
 			continue
 		}
 		reconciled, err := s.reconcileOperation(id, now, bootID, live)
+		var obstruction *JournalError
+		if errors.As(err, &obstruction) {
+			report.Obstructed = append(report.Obstructed, obstruction)
+			continue
+		}
 		if err != nil {
 			return ReconcileReport{}, fmt.Errorf("reconcile operation %s: %w", id, err)
 		}
@@ -742,33 +750,67 @@ func (s Store) readHead(dir string) (OperationRecord, error) {
 	return events[len(events)-1].Record, nil
 }
 
-// List returns durable operation records with the most recently updated first.
-func (s Store) List() ([]OperationRecord, error) {
+// Inventory is every operation in the store, split by whether its journal can
+// be read. It is the one place that classifies an unreadable operation: a
+// journal obstruction belongs to its operation and never fails the others.
+type Inventory struct {
+	// Records are the readable operations, most recently updated first.
+	Records []OperationRecord
+	// Obstructed are the operations whose journal has an obstruction, by operation ID.
+	Obstructed []*JournalError
+}
+
+// Inventory reads every operation. A *JournalError is reported in Obstructed;
+// any other failure to read an operation fails the call.
+func (s Store) Inventory() (Inventory, error) {
 	entries, err := os.ReadDir(s.Root)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		return Inventory{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read operation store: %w", err)
+		return Inventory{}, fmt.Errorf("read operation store: %w", err)
 	}
-	records := make([]OperationRecord, 0, len(entries))
+	var inventory Inventory
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
 		record, err := s.Read(entry.Name())
-		if err != nil {
-			return nil, fmt.Errorf("read operation %q: %w", entry.Name(), err)
+		var obstruction *JournalError
+		if errors.As(err, &obstruction) {
+			inventory.Obstructed = append(inventory.Obstructed, obstruction)
+			continue
 		}
-		records = append(records, record)
+		if err != nil {
+			return Inventory{}, fmt.Errorf("read operation %q: %w", entry.Name(), err)
+		}
+		inventory.Records = append(inventory.Records, record)
 	}
-	sort.Slice(records, func(i, j int) bool {
+	sort.Slice(inventory.Records, func(i, j int) bool {
+		records := inventory.Records
 		if records[i].UpdatedAt.Equal(records[j].UpdatedAt) {
 			return records[i].OperationID < records[j].OperationID
 		}
 		return records[i].UpdatedAt.After(records[j].UpdatedAt)
 	})
-	return records, nil
+	sort.Slice(inventory.Obstructed, func(i, j int) bool {
+		return inventory.Obstructed[i].OperationID < inventory.Obstructed[j].OperationID
+	})
+	return inventory, nil
+}
+
+// List returns every operation record, most recently updated first, and fails
+// with the first *JournalError when any journal is obstructed. Callers that
+// must keep working past an obstructed operation use Inventory.
+func (s Store) List() ([]OperationRecord, error) {
+	inventory, err := s.Inventory()
+	if err != nil {
+		return nil, err
+	}
+	if len(inventory.Obstructed) > 0 {
+		return nil, inventory.Obstructed[0]
+	}
+	return inventory.Records, nil
 }
 
 func (s Store) EventsAfter(operationID string, afterSeq int) ([]JournalEvent, error) {

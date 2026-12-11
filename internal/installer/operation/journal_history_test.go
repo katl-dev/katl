@@ -306,8 +306,11 @@ func TestStoreLeavesObstructedJournalUntouched(t *testing.T) {
 				}
 				now := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 				for range 2 {
-					_, err := store.ReconcileBoot(now, "boot-1", nil)
-					requireJournalError("ReconcileBoot()", err)
+					report, err := store.ReconcileBoot(now, "boot-1", nil)
+					if err != nil || len(report.Obstructed) != 1 {
+						t.Fatalf("ReconcileBoot() = %+v, %v, want the obstruction reported and no failure", report, err)
+					}
+					requireJournalError("ReconcileBoot() obstruction", report.Obstructed[0])
 				}
 				_, err := store.Read(created.OperationID)
 				requireJournalError("Read()", err)
@@ -554,11 +557,21 @@ func TestStoreLeavesForkedShippedJournalUntouched(t *testing.T) {
 	before := readTree(t, dir)
 
 	for range 2 {
-		_, err = store.ReconcileBoot(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC), "boot-1", nil)
-		var journalErr *JournalError
-		if !errors.As(err, &journalErr) || journalErr.VerifiedSeq != 6 || !strings.Contains(err.Error(), fork) {
-			t.Fatalf("ReconcileBoot() error = %v, want the conflict at sequence 7 named", err)
+		report, err := store.ReconcileBoot(time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC), "boot-1", nil)
+		if err != nil {
+			t.Fatalf("ReconcileBoot() = %v, want the obstructed operation skipped", err)
 		}
+		if len(report.Obstructed) != 1 || report.Obstructed[0].VerifiedSeq != 6 || !strings.Contains(report.Obstructed[0].Error(), fork) {
+			t.Fatalf("ReconcileBoot() obstructed = %v, want the conflict at sequence 7 named", report.Obstructed)
+		}
+	}
+	inventory, err := store.Inventory()
+	if err != nil || len(inventory.Records) != 0 || len(inventory.Obstructed) != 1 || inventory.Obstructed[0].OperationID != septemberOperationID {
+		t.Fatalf("Inventory() = %+v, %v, want the operation reported as obstructed", inventory, err)
+	}
+	var journalErr *JournalError
+	if _, err := store.List(); !errors.As(err, &journalErr) {
+		t.Fatalf("List() error = %v, want *JournalError", err)
 	}
 	if _, err := store.Read(septemberOperationID); err == nil {
 		t.Fatal("Read() accepted a journal with two entries for sequence 7")

@@ -470,15 +470,11 @@ func (s *Server) kubernetesNodeState() (kubernetesNodeState, error) {
 
 func inspectKubernetesNodeState(root string, store operation.Store) (kubernetesNodeState, error) {
 	state := kubernetesNodeState{}
-	ids, err := store.OperationIDs()
+	inventory, err := store.Inventory()
 	if err != nil {
 		return state, err
 	}
-	for _, id := range ids {
-		record, err := store.Read(id)
-		if err != nil {
-			return state, err
-		}
+	for _, record := range inventory.Records {
 		if !kubeadmStateOperation(record.OperationKind) {
 			continue
 		}

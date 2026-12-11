@@ -57,16 +57,12 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 // Persistent etcd manifests and data outlive host generations. A boot fallback
 // does not supply the evidence needed to authorize older Kubernetes tooling.
 func (s *Server) validateEtcdGeneration(generationID string) error {
-	ids, err := s.Store.OperationIDs()
+	inventory, err := s.Store.Inventory()
 	if err != nil {
 		return err
 	}
 	var latest operation.OperationRecord
-	for _, id := range ids {
-		record, err := s.Store.Read(id)
-		if err != nil {
-			return err
-		}
+	for _, record := range inventory.Records {
 		if record.OperationKind == OperationKindKubeadmUpgrade && record.ExternalMutationStarted && record.KubernetesSysextUpdate != nil && record.KubernetesSysextUpdate.UpgradeRole != "worker" && (latest.OperationID == "" || record.CreatedAt.After(latest.CreatedAt)) {
 			latest = record
 		}
@@ -154,6 +150,10 @@ func (s *Server) generationRetention() (generation.Retention, error) {
 func (s *Server) pruneGenerations(ctx context.Context) (bool, error) {
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
+	if err := s.requireNoObstruction(); err != nil {
+		// Pruning is background work; an unreadable operation may own a generation.
+		return false, nil
+	}
 	ids, err := s.activeOperationIDs()
 	if err != nil {
 		return false, err

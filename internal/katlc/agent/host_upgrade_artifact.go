@@ -46,6 +46,9 @@ func (s *Server) StageHostUpgradeArtifact(stream grpc.ClientStreamingServer[agen
 
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
+	if err := s.requireNoObstruction(); err != nil {
+		return err
+	}
 	active, err := s.activeOperationIDs()
 	if err != nil {
 		return status.Errorf(codes.Internal, "read operation locks: %v", err)

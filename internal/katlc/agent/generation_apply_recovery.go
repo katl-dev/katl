@@ -21,15 +21,12 @@ func recoverInterruptedConfigApplies(mover *generation.BootMover, root string, s
 		return err
 	}
 	defer lock.Close()
-	ids, err := store.OperationIDs()
+	records, err := readableOperations(store)
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		record, err := store.Read(id)
-		if err != nil {
-			return err
-		}
+	for _, record := range records {
+		id := record.OperationID
 		if !interruptedConfigRender(record) {
 			continue
 		}

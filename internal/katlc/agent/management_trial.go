@@ -201,6 +201,9 @@ func (s *Server) BeginManagementTransition(ctx context.Context, req *agentapi.Be
 		return nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
 	defer lock.Close()
+	if err := s.requireNoObstruction(); err != nil {
+		return nil, err
+	}
 	active, err := s.activeOperationIDs()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read operation locks: %v", err)
