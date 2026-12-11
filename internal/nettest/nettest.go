@@ -2,11 +2,12 @@
 package nettest
 
 import (
+	"context"
 	"net"
-	"os"
-	"strconv"
 	"syscall"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // Port is a loopback TCP port that refuses connections until Listen is
@@ -14,48 +15,50 @@ import (
 // meantime, which closing and later re-binding a listener cannot guarantee.
 type Port struct {
 	Endpoint string
-	fd       int
 }
 
-// ReservePort binds a loopback port without listening on it.
+// ReservePort holds a loopback port without listening on it.
+//
+// A connected socket holds the port. A socket that is only bound would refuse
+// connections on Linux, but Darwin drops them and leaves the client to time
+// out. A connected socket matches only its own peer, so both kernels refuse
+// everyone else.
 func ReservePort(t *testing.T) *Port {
 	t.Helper()
-	// Darwin cannot set close-on-exec in socket(2). Hold the fork lock
-	// until the descriptor is protected from inheritance.
-	syscall.ForkLock.RLock()
-	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
-	if err == nil {
-		syscall.CloseOnExec(fd)
-	}
-	syscall.ForkLock.RUnlock()
+	// The peer stays open with the reservation: closing it would reset the
+	// connection that holds the port.
+	peer, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := &Port{fd: fd}
-	t.Cleanup(func() {
-		if port.fd >= 0 {
-			_ = syscall.Close(port.fd)
-		}
-	})
-	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
-		t.Fatal(err)
+	t.Cleanup(func() { _ = peer.Close() })
+	dialer := net.Dialer{
+		LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)},
+		Control:   sharePort,
 	}
-	name, err := syscall.Getsockname(fd)
+	held, err := dialer.Dial("tcp4", peer.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
-	port.Endpoint = net.JoinHostPort("127.0.0.1", strconv.Itoa(name.(*syscall.SockaddrInet4).Port))
-	return port
+	t.Cleanup(func() { _ = held.Close() })
+	return &Port{Endpoint: held.LocalAddr().String()}
 }
 
 // Listen starts accepting connections on the reserved port. It is safe to call
 // from any goroutine; the caller closes the listener.
 func (p *Port) Listen() (net.Listener, error) {
-	if err := syscall.Listen(p.fd, 128); err != nil {
-		return nil, err
+	config := net.ListenConfig{Control: sharePort}
+	return config.Listen(context.Background(), "tcp4", p.Endpoint)
+}
+
+// sharePort lets Listen bind the port while the reservation still holds it.
+// Both sockets must set the option, so an ordinary bind still fails.
+func sharePort(_, _ string, conn syscall.RawConn) error {
+	var optionErr error
+	if err := conn.Control(func(fd uintptr) {
+		optionErr = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+	}); err != nil {
+		return err
 	}
-	file := os.NewFile(uintptr(p.fd), p.Endpoint)
-	p.fd = -1
-	defer file.Close()
-	return net.FileListener(file)
+	return optionErr
 }
