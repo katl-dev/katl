@@ -263,7 +263,12 @@ func writeEnrollmentAtomic(path string, data []byte) error {
 }
 
 func ReadEnrollment(root string) (Enrollment, error) {
-	path := filepath.Join(filepath.Clean(strings.TrimSpace(root)), EnrollmentPath)
+	return ReadEnrollmentFile(filepath.Join(filepath.Clean(strings.TrimSpace(root)), EnrollmentPath))
+}
+
+// ReadEnrollmentFile reads the enrollment record at path, for callers that
+// hold the state volume rather than a runtime root.
+func ReadEnrollmentFile(path string) (Enrollment, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return Enrollment{}, fmt.Errorf("read enrollment identity: %w", err)
@@ -371,6 +376,15 @@ func cleanKeys(keys []string) ([]string, error) {
 		cleaned = append(cleaned, key)
 	}
 	return cleaned, nil
+}
+
+// ReadMachineIDFile reads the machine identity stored at path.
+func ReadMachineIDFile(path string) (string, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read machine-id: %w", err)
+	}
+	return ParseMachineID(string(data))
 }
 
 func ParseMachineID(machineID string) (string, error) {

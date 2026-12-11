@@ -1754,7 +1754,13 @@ func readJournal(operationDir string) ([]JournalEvent, error) {
 	if err != nil {
 		return nil, err
 	}
-	operationID := filepath.Base(operationDir)
+	return verifyChain(filepath.Base(operationDir), scan)
+}
+
+// verifyChain is the one chain reader: readJournal applies it to what is
+// published, and journal repair applies it to what would remain once a
+// candidate entry is omitted.
+func verifyChain(operationID string, scan journalScan) ([]JournalEvent, error) {
 	claimed := map[int][]publishedEvent{}
 	highest := 0
 	for _, published := range scan.events {

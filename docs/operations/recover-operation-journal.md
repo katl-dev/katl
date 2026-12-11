@@ -1,0 +1,123 @@
+# Recover a node whose agent cannot start
+
+Use this procedure when a node upgraded from KatlOS 2026.11.8 to 2026.11.9
+fails its trial boot, rolls back, and the Katl agent still does not start on
+2026.11.8. The console reports that `katl-boot-health.service` did not run
+because it requires `katlc-agent.service`, and the agent journal reports
+`duplicate valid journal sequence 7`.
+
+The cause is an extra entry in the operation journal of an older successful
+operation. The failed trial boot appended a boot-reconciliation entry beside the
+original entry for the same sequence, and both agents refuse a journal with two
+entries for one sequence. The repair removes that one entry, keeps the original
+successful operation, and saves what it removed. It accepts nothing else: any
+other journal damage stops with the files and cause, and changes nothing.
+
+> **Not yet verified in a VM.** The command is covered by unit tests against a
+> sanitized copy of an affected journal. No step of this procedure has been run
+> through `katlctl` against a `katldev` VM, so treat each step as unvalidated
+> until that journey is recorded.
+
+## Before you start
+
+- Keep console or out-of-band access to the node and the installer media of
+  the release you are repairing from.
+- Do not retry the upgrade until the node is repaired and a release that
+  contains the fix is available. Retrying to 2026.11.9 repeats the failure.
+
+## Find and check the state volume
+
+1. Power off the node and boot it from the installer media. Open a shell on the
+   installer console (see [Troubleshoot KatlOS](troubleshoot.md)). The installed
+   agent is not running, so nothing else writes to the node's state.
+2. Identify the state volume. It holds the node's `/var` and is labelled
+   `KATL_STATE`:
+
+   ```sh
+   lsblk -o NAME,PARTLABEL,SIZE,FSTYPE
+   ```
+
+3. Mount it read-only:
+
+   ```sh
+   mkdir -p /mnt/katl-var
+   mount -o ro /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
+   ```
+
+   If the node has more than one disk, confirm the partition belongs to the
+   node you are repairing before you continue.
+
+## Plan the repair
+
+Run the plan against the read-only mount:
+
+```sh
+katlc operations repair-journal --state-mount /mnt/katl-var --plan
+```
+
+The plan prints the node name and machine ID it read from the volume. Check
+them against the node you meant to repair. For every operation with the known
+fork, it names the entry it keeps and the entry it removes, for example
+`00000000000000000007.kubelet-config-backup-complete.json` and
+`00000000000000000007.boot-reconcile-stale-ambiguous.json`. The plan does not
+change anything.
+
+A journal with any other problem is listed as `not repairable` with its files
+and cause, and the command exits with an error. Stop there: leave the volume as
+it is, keep the plan output, and report it.
+
+## Apply the repair
+
+1. Remount the volume writable, only for this step:
+
+   ```sh
+   mount -o remount,rw /mnt/katl-var
+   ```
+
+2. Repair the operation the plan named:
+
+   ```sh
+   katlc operations repair-journal --state-mount /mnt/katl-var \
+     --operation ID --apply
+   ```
+
+   Apply checks the node identity and the plan again under the node's locks.
+   Before it changes anything it saves the operation's `record.json` and journal,
+   including both entries, under `lib/katl/recovery-backups/journal-fork-ID` on
+   the volume. It then moves only the extra entry into that directory, replays the
+   original chain, and rebuilds `record.json`.
+
+3. If the command is interrupted, run the same command again. It recognises the
+   saved copy and finishes, or reports `already-repaired`.
+4. Repeat for every operation the plan listed, then unmount and reboot into the
+   installed system:
+
+   ```sh
+   umount /mnt/katl-var
+   ```
+
+## Check the node
+
+The node boots 2026.11.8 and the agent starts. Check the node and the original
+operation from your workstation:
+
+```sh
+katlctl node status cp-1 --config ./cluster.yaml
+katlctl operations status ID --config ./cluster.yaml --node cp-1
+```
+
+The operation reports its original terminal success. Then check the two
+conditions the failed upgrade can leave behind, separately:
+
+- Readiness: `kubectl get node cp-1` reports `Ready`, and `katlctl node status`
+  reports a healthy generation.
+- Scheduling: the failed upgrade left the node cordoned. Uncordon it with
+  `kubectl uncordon cp-1` once you are satisfied, and check that the node-local
+  workloads that were pending have started. A node that reports `Ready` can
+  still be cordoned.
+
+Keep `recovery-backups/journal-fork-ID` until the node has upgraded successfully
+on a release that contains the fix.
+
+Retry the upgrade only with a release that contains the fix; see
+[Upgrade a KatlOS host](upgrade-host.md).
