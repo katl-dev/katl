@@ -64,7 +64,7 @@ func configPlanChanges(result *agentapi.ConfigValidationResult) []configPlanChan
 		// Agents before per-domain actions report only the changed domains.
 		for _, domain := range result.GetChangedDomains() {
 			action := &agentapi.ConfigApplyDomainAction{Domain: domain}
-			if kubernetesOperationDomain(domain) {
+			if configapply.KubeadmOperationDomain(domain) {
 				action.Action = "kubeadm-operation-required"
 			}
 			actions = append(actions, action)
@@ -94,24 +94,17 @@ func configPlanChanges(result *agentapi.ConfigValidationResult) []configPlanChan
 	return changes
 }
 
-// kubernetesOperationDomain reports whether the domain is applied by a kubeadm
-// component operation, which needs the committed generation that carries its
-// input.
-func kubernetesOperationDomain(domain string) bool {
-	return domain == configapply.DomainKubeadmConfig || domain == configapply.DomainSelectedKubeadmConfig
-}
-
 // splitPlanSteps numbers the steps of a next-boot plan that also changes
 // Kubernetes configuration. The host part is staged now. The kubeadm component
 // operations run from the committed generation, so they wait for the rerun
 // after the reboot.
 func splitPlanSteps(changes []configPlanChange, acceptedMode string) {
-	if acceptedMode != generation.ApplyModeNextBoot || !slices.ContainsFunc(changes, func(c configPlanChange) bool { return kubernetesOperationDomain(c.Domain) }) {
+	if acceptedMode != generation.ApplyModeNextBoot || !slices.ContainsFunc(changes, func(c configPlanChange) bool { return configapply.KubeadmOperationDomain(c.Domain) }) {
 		return
 	}
 	for i := range changes {
 		changes[i].Step = 1
-		if kubernetesOperationDomain(changes[i].Domain) {
+		if configapply.KubeadmOperationDomain(changes[i].Domain) {
 			changes[i].Step = 2
 		}
 	}
@@ -137,7 +130,7 @@ func writeConfigPlanChanges(w io.Writer, changes []configPlanChange) error {
 		marker := ""
 		switch change.Step {
 		case 1:
-			marker = "  [step 1: staged now]"
+			marker = "  [step 1: stage for next boot]"
 		case 2:
 			marker = "  [step 2: after the reboot, on the next apply]"
 		}

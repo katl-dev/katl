@@ -167,6 +167,12 @@ func changedDomainsWith(changes []Change, domain string) []string {
 	return out
 }
 
+// KubeadmOperationDomain reports whether the kubeadm component operation, not
+// the host configuration apply, applies the domain.
+func KubeadmOperationDomain(domain string) bool {
+	return domain == DomainKubeadmConfig || domain == DomainSelectedKubeadmConfig
+}
+
 func domainActions(acceptedMode string, domains []string, changes ...Change) []generation.ConfigApplyDomainAction {
 	details := make(map[string]Change, len(changes))
 	for _, change := range changes {
@@ -184,7 +190,7 @@ func domainActions(acceptedMode string, domains []string, changes ...Change) []g
 			action.Effects = append([]generation.ConfigApplyEffect(nil), change.Effects...)
 			action.Diagnostic = change.Message
 		}
-		if domain == DomainKubeadmConfig || domain == DomainSelectedKubeadmConfig {
+		if KubeadmOperationDomain(domain) {
 			action.Action = "kubeadm-operation-required"
 			action.Diagnostic = "desired kubeadm input activated; live state and any required kubelet restart belong to the kubeadm component operation"
 			action.Status = generation.ConfigApplyActionSkipped

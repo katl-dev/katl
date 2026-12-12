@@ -205,7 +205,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 		components = map[string]bool{"kubelet": true}
 	}
 	if opts.plan {
-		return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Result: "planned", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath})
+		return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Result: "planned", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
 	}
 	for _, component := range []string{"control-plane", "kubelet", "kube-proxy"} {
 		if !components[component] {
@@ -252,7 +252,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 			return err
 		}
 	}
-	return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Kubernetes: results, Result: "succeeded", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath})
+	return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Kubernetes: results, Result: "succeeded", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
 }
 
 type clusterConfigNodePlan struct {
@@ -261,8 +261,7 @@ type clusterConfigNodePlan struct {
 	NoChanges      bool     `json:"noChanges"`
 	ChangedDomains []string `json:"changedDomains,omitempty"`
 	Diagnostics    []string `json:"diagnostics,omitempty"`
-	// Changes lists every planned change by domain group; a refused plan
-	// marks the conflicting ones.
+	// Changes lists every planned change by domain group.
 	Changes []configPlanChange `json:"changes,omitempty"`
 }
 
@@ -276,6 +275,9 @@ type clusterApplyReport struct {
 	NextAction     string                     `json:"nextAction,omitempty"`
 	AddressChange  *clusterApplyAddressChange `json:"addressChange,omitempty"`
 	configPath     string
+	// selectedNodes are the --node values the operator gave, repeated in the
+	// commands the output suggests.
+	selectedNodes []string
 }
 
 func writeClusterApplyReport(stdout io.Writer, format string, report clusterApplyReport) error {
@@ -316,7 +318,7 @@ func writeClusterApplyReport(stdout io.Writer, format string, report clusterAppl
 	}
 	if report.Result == "planned" {
 		if pendingKubernetes(report.NodePlans) {
-			if _, err := fmt.Fprintf(stdout, "Applying stages step 1 for the next boot. After 'katlctl node reboot NODE --config %s', rerunning 'katlctl cluster apply --config %s' applies step 2.\n", report.configPath, report.configPath); err != nil {
+			if _, err := fmt.Fprintf(stdout, "Applying stages step 1 for the next boot. After 'katlctl node reboot NODE --config %s', rerunning 'katlctl cluster apply --config %s%s' applies step 2.\n", report.configPath, report.configPath, nodeFlags(report.selectedNodes)); err != nil {
 				return err
 			}
 		}
@@ -342,6 +344,14 @@ func writeClusterApplyReport(stdout io.Writer, format string, report clusterAppl
 	return err
 }
 
+func nodeFlags(nodes []string) string {
+	var flags strings.Builder
+	for _, node := range nodes {
+		flags.WriteString(" --node " + node)
+	}
+	return flags.String()
+}
+
 // writeStagedGuidance names the commands that finish a staged apply. Nothing
 // reboots until the operator runs them.
 func writeStagedGuidance(stdout io.Writer, report clusterApplyReport) error {
@@ -357,7 +367,7 @@ func writeStagedGuidance(stdout io.Writer, report clusterApplyReport) error {
 			return err
 		}
 	}
-	_, err := fmt.Fprintf(stdout, "  katlctl cluster apply --config %s\n", report.configPath)
+	_, err := fmt.Fprintf(stdout, "  katlctl cluster apply --config %s%s\n", report.configPath, nodeFlags(report.selectedNodes))
 	return err
 }
 
