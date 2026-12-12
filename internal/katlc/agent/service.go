@@ -77,6 +77,11 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 		log.Printf("recover interrupted configuration apply: %v", err)
 	}
 
+	if err := tightenKubeadmInputModes(root); err != nil {
+		// Modes only; management stays available.
+		log.Printf("restrict stored kubeadm input: %v", err)
+	}
+
 	agentServer.Dispatcher = dispatcher
 	maintenanceCtx, stopMaintenance := context.WithCancel(ctx)
 	maintenanceDone := make(chan struct{})
