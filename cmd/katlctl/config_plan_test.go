@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -63,10 +64,10 @@ func TestClusterApplyPlanSplitsMixedChangeIntoSteps(t *testing.T) {
 		if strings.Contains(out.String(), "SECRET-VALUE") {
 			t.Fatalf("%s: plan leaked diagnostic text", format)
 		}
+		if strings.Contains(strings.ToLower(out.String()), "staged") {
+			t.Fatalf("%s: plan claims staging:\n%s", format, out.String())
+		}
 		if format == "text" {
-			if strings.Contains(strings.ToLower(out.String()), "staged") {
-				t.Fatalf("plan claims staging:\n%s", out.String())
-			}
 			for _, want := range []string{"/etc/sysctl.d/50-x.conf", "/etc/chrony/old.conf", "added", "removed", "restart chronyd.service",
 				"host-configuration (next-boot)  [step 1: stage for next boot]", "kubeadm-config (kubeadm component operation)  [step 2: after the reboot, on the next apply]", "katlctl node reboot NODE"} {
 				if !strings.Contains(out.String(), want) {
@@ -82,6 +83,9 @@ func TestClusterApplyPlanSplitsMixedChangeIntoSteps(t *testing.T) {
 		steps := map[string]int{}
 		for _, change := range report.NodePlans[0].Changes {
 			steps[change.Domain] = change.Step
+		}
+		if !reflect.DeepEqual(report.NextBootNodes, []string{"cp-1"}) {
+			t.Fatalf("nextBootNodes = %#v", report.NextBootNodes)
 		}
 		if report.Result != "planned" || steps["host-configuration"] != 1 || steps["kubeadm-config"] != 2 {
 			t.Fatalf("report %#v", report)
