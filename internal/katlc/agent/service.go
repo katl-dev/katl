@@ -43,6 +43,7 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 	if root == "" {
 		root = "/"
 	}
+	runStartupRepairs(root)
 	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
 	if err != nil {
 		return err
@@ -75,11 +76,6 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 		// Keep management available so an operator can inspect and repair the
 		// interrupted operation; its resource locks still block mutation.
 		log.Printf("recover interrupted configuration apply: %v", err)
-	}
-
-	if err := tightenKubeadmInputModes(root); err != nil {
-		// Modes only; management stays available.
-		log.Printf("restrict stored kubeadm input: %v", err)
 	}
 
 	agentServer.Dispatcher = dispatcher

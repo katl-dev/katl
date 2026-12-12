@@ -70,6 +70,27 @@ func TestTightenKubeadmInputModes(t *testing.T) {
 	assertMode(t, outside, 0o644)
 }
 
+// A repair that fails on a dangling symlink, or follows it, leaves later
+// files at 0644. A walk-time vanish itself cannot be staged here; the handling
+// of ErrNotExist is reviewed in the code.
+func TestTightenKubeadmInputModesPassesDanglingSymlink(t *testing.T) {
+	root := t.TempDir()
+	tree := filepath.Join(root, "var/lib/katl/cluster/kubeadm/control-plane")
+	if err := os.MkdirAll(tree, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "gone"), filepath.Join(tree, "a-dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tree, "z-config.yaml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := tightenKubeadmInputModes(root); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(t, filepath.Join(tree, "z-config.yaml"), 0o600)
+}
+
 func TestTightenKubeadmInputModesWithoutStoredInput(t *testing.T) {
 	if err := tightenKubeadmInputModes(t.TempDir()); err != nil {
 		t.Fatalf("node without kubeadm input: %v", err)
