@@ -182,7 +182,11 @@ func ValidateSourceFile(path string) error {
 	if err != nil {
 		return err
 	}
-	source, err = resolveHostConfigurationSources(filepath.Dir(path), source)
+	files, err := newSourceFiles(filepath.Dir(path), source)
+	if err != nil {
+		return err
+	}
+	source, err = resolveHostConfigurationSources(files, source)
 	if err != nil {
 		return err
 	}

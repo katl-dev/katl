@@ -383,36 +383,91 @@ func TestResolveSecretFilesAgreesWithCompiledDescriptor(t *testing.T) {
 	}
 }
 
-// Rejects a compiler that lets a secret file source also be packaged as
-// ordinary content: each form would copy the canary into the bundle.
+// Rejects an implementation that compares source path text: each case names
+// the secret file through a different spelling or alias of a file the bundle
+// also packages, and the canary must never reach the archive.
 func TestCompileRejectsSecretSourceThatBundleAlsoPackages(t *testing.T) {
 	const canary = "overlap-canary-9f3a"
-	secret := "    hostConfiguration:\n      secretFiles:\n        db:\n          files:\n            - name: key\n              source:\n                file: keys/tls.key\n"
+	kubeadmConfig := "apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\n# " + canary + "\nnetworking:\n  podSubnet: 10.244.0.0/16\n"
+	kubeletConfig := "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\n# " + canary + "\nshutdownGracePeriod: 45s\n"
+	patch := "metadata:\n  labels:\n    katl.dev/profile: " + canary + "\n"
+	secretAt := func(file string) string {
+		return "    hostConfiguration:\n      secretFiles:\n        db:\n          files:\n            - name: key\n              source:\n                file: " + file + "\n"
+	}
+	fileSet := func(set string) func(string) string {
+		return func(src string) string {
+			return strings.Replace(src, "      fileSets:\n", "      fileSets:\n"+set, 1)
+		}
+	}
+	directory := fileSet("        keys:\n          directory: keys\n          destination: /etc/keys\n")
+	kubeadm := func(configFile, patchesDir string) func(string) string {
+		return func(src string) string {
+			k := "    version: v1.36.1\n    kubeadm:\n      configFile: " + configFile
+			if patchesDir != "" {
+				k += "\n      patchesDir: " + patchesDir
+			}
+			return strings.Replace(src, "    version: v1.36.1", k, 1)
+		}
+	}
+	kubelet := func(configFile string) func(string) string {
+		return func(src string) string {
+			return strings.Replace(src, "  defaults:\n", "  defaults:\n    kubernetes:\n      kubelet:\n        configFile: "+configFile+"\n", 1)
+		}
+	}
+	link := func(oldname, newname string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			t.Helper()
+			if err := os.Symlink(oldname, filepath.Join(root, newname)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hardLink := func(oldname, newname string) func(*testing.T, string) {
+		return func(t *testing.T, root string) {
+			t.Helper()
+			if err := os.Link(filepath.Join(root, oldname), filepath.Join(root, newname)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	tests := []struct {
-		name     string
-		fileSets string
-		want     string
+		name   string
+		files  map[string]string
+		layout func(*testing.T, string)
+		secret string
+		wrap   func(string) string
+		want   string
 	}{
-		{
-			name:     "file set directory",
-			fileSets: "        keys:\n          directory: keys\n          destination: /etc/keys\n",
-			want:     "keys/tls.key",
-		},
-		{
-			name:     "identical file set source",
-			fileSets: "        keys:\n          files:\n            - path: /etc/keys/tls.key\n              source: keys/tls.key\n",
-			want:     "keys/tls.key",
-		},
+		{name: "file set directory", files: map[string]string{"keys/tls.key": canary}, secret: "keys/tls.key", wrap: directory, want: "secret file source"},
+		{name: "dot-prefixed secret below directory", files: map[string]string{"keys/tls.key": canary}, secret: "./keys/tls.key", wrap: directory, want: "secret file source"},
+		{name: "identical file set source", files: map[string]string{"keys/tls.key": canary}, secret: "keys/tls.key", want: "secret file source",
+			wrap: fileSet("        keys:\n          files:\n            - path: /etc/keys/tls.key\n              source: keys/tls.key\n")},
+		{name: "secret through symlinked directory", files: map[string]string{"keys/tls.key": canary}, layout: link("keys", "link"), secret: "link/tls.key", wrap: directory, want: "symbolic link"},
+		{name: "secret is symlinked file", files: map[string]string{"keys/tls.key": canary}, layout: link("keys/tls.key", "alias.key"), secret: "alias.key", wrap: directory, want: "symbolic link"},
+		{name: "secret is hard link of directory member", files: map[string]string{"keys/tls.key": canary}, layout: hardLink("keys/tls.key", "alias.key"), secret: "alias.key", wrap: directory, want: "secret file source"},
+		{name: "directory member is hard link of secret", files: map[string]string{"secret.key": canary, "keys/other.conf": "ok"}, layout: hardLink("secret.key", "keys/tls.key"), secret: "secret.key", wrap: directory, want: "secret file source"},
+		{name: "kubeadm config", files: map[string]string{"kubeadm.yaml": kubeadmConfig}, secret: "kubeadm.yaml", wrap: kubeadm("./kubeadm.yaml", ""), want: "secret file source"},
+		{name: "kubeadm config hard link", files: map[string]string{"kubeadm.yaml": kubeadmConfig}, layout: hardLink("kubeadm.yaml", "alias.yaml"), secret: "alias.yaml", wrap: kubeadm("kubeadm.yaml", ""), want: "secret file source"},
+		{name: "kubeadm patch", files: map[string]string{"kubeadm.yaml": kubeadmConfig, "patches/kube-apiserver0+merge.yaml": patch}, secret: "patches/kube-apiserver0+merge.yaml", wrap: kubeadm("kubeadm.yaml", "patches/"), want: "secret file source"},
+		{name: "kubeadm patch below symlinked parent", files: map[string]string{"kubeadm.yaml": kubeadmConfig, "real/patches/kube-apiserver0+merge.yaml": patch}, layout: link("real", "link"), secret: "real/patches/kube-apiserver0+merge.yaml", wrap: kubeadm("kubeadm.yaml", "link/patches"), want: "secret file source"},
+		{name: "kubeadm patch hard link", files: map[string]string{"kubeadm.yaml": kubeadmConfig, "patches/kube-apiserver0+merge.yaml": patch}, layout: hardLink("patches/kube-apiserver0+merge.yaml", "alias.yaml"), secret: "alias.yaml", wrap: kubeadm("kubeadm.yaml", "patches"), want: "secret file source"},
+		{name: "kubelet config", files: map[string]string{"kubelet.yaml": kubeletConfig}, secret: "kubelet.yaml", wrap: kubelet("./kubelet.yaml"), want: "secret file source"},
+		{name: "kubelet config hard link", files: map[string]string{"kubelet.yaml": kubeletConfig}, layout: hardLink("kubelet.yaml", "alias.yaml"), secret: "alias.yaml", wrap: kubelet("kubelet.yaml"), want: "secret file source"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
-			writeFile(t, filepath.Join(root, "keys", "tls.key"), canary)
+			for name, content := range tt.files {
+				writeFile(t, filepath.Join(root, name), content)
+			}
+			if tt.layout != nil {
+				tt.layout(t, root)
+			}
 			path := filepath.Join(root, "cluster.yaml")
-			writeFile(t, path, strings.Replace(secretSource(secret), "      fileSets:\n", "      fileSets:\n"+tt.fileSets, 1))
+			writeFile(t, path, tt.wrap(secretSource(secretAt(tt.secret))))
 			archive, _, err := BuildArchive(BuildRequest{SourcePath: path})
-			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "fileSets") || !strings.Contains(err.Error(), "secretFiles") {
-				t.Fatalf("BuildArchive() error = %v, want overlap naming both entries", err)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("BuildArchive() error = %v, want %q", err, tt.want)
 			}
 			if bytes.Contains(archive, []byte(canary)) {
 				t.Fatal("bundle holds the canary")
@@ -421,6 +476,8 @@ func TestCompileRejectsSecretSourceThatBundleAlsoPackages(t *testing.T) {
 	}
 
 	t.Run("extension source", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "keys", "tls.key"), canary)
 		source := SourceConfig{Spec: SourceSpec{Defaults: SourceNodeLayer{
 			HostConfiguration: SourceHostConfiguration{SecretFiles: supplied(map[string]SourceHostConfigurationSecretSet{
 				"db": {Files: []SourceHostConfigurationSecretFile{{Name: "key", Source: SourceHostConfigurationSecretSource{File: "keys/tls.key"}}}},
@@ -429,9 +486,13 @@ func TestCompileRejectsSecretSourceThatBundleAlsoPackages(t *testing.T) {
 				Files: []manifest.HostConfigurationFile{{Path: "/etc/ext/key", Source: "./keys/tls.key"}},
 			}}}),
 		}}}
-		_, err := resolveHostConfigurationSources(t.TempDir(), source)
-		if err == nil || !strings.Contains(err.Error(), "systemExtensions") || !strings.Contains(err.Error(), "secretFiles") {
-			t.Fatalf("error = %v, want overlap naming both entries", err)
+		files, err := newSourceFiles(root, source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = resolveHostConfigurationSources(files, source)
+		if err == nil || !strings.Contains(err.Error(), "secret file source") {
+			t.Fatalf("error = %v, want secret file source refusal", err)
 		}
 	})
 }
@@ -458,5 +519,25 @@ func TestValidateSourceFileChecksSecretFileReferences(t *testing.T) {
 				t.Errorf("mode reported a second time as a number: %v", err)
 			}
 		})
+	}
+}
+
+// Rejects a resolver that validates only the merged layers: the node's absent
+// set removes the defaults set before validation, yet compile rejects the
+// absent declaration that lists files, so the resolver must as well.
+func TestResolveSecretFilesRejectsWhatCompileRejects(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "keys", "tls.key"), "x")
+	path := filepath.Join(root, "cluster.yaml")
+	node := "      controlPlane: true\n      hostConfiguration:\n        secretFiles:\n          db:\n            state: absent\n            files:\n              - name: key\n                source:\n                  env: DB_PASSWORD\n"
+	writeFile(t, path, strings.Replace(secretSource(secretDefaults), "      controlPlane: true\n", node, 1))
+
+	_, _, buildErr := BuildArchive(BuildRequest{SourcePath: path})
+	if buildErr == nil {
+		t.Fatal("BuildArchive() accepted an absent set that lists files")
+	}
+	_, err := ResolveSecretFiles(path, "cp-1", lookupFrom(map[string]string{"DB_PASSWORD": "v"}))
+	if err == nil {
+		t.Fatal("ResolveSecretFiles() accepted what BuildArchive rejects")
 	}
 }

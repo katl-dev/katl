@@ -26,8 +26,8 @@ func validateHostDirectory(set SourceHostConfigurationFileSet) error {
 	return nil
 }
 
-func expandHostDirectory(root, directory, destination string) ([]manifest.HostConfigurationFile, error) {
-	source, err := hostSourcePath(root, directory)
+func expandHostDirectory(sources sourceFiles, directory, destination string) ([]manifest.HostConfigurationFile, error) {
+	source, err := hostSourcePath(sources.root, directory)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +49,7 @@ func expandHostDirectory(root, directory, destination string) ([]manifest.HostCo
 		if err != nil {
 			return err
 		}
-		data, err := readHostConfigurationSource(root, filepath.Join(directory, relative))
+		data, err := sources.read(filepath.Join(directory, relative))
 		if err != nil {
 			return err
 		}

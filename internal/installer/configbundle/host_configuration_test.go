@@ -31,7 +31,11 @@ func TestResolveHostConfigurationSourcesEmbedsContent(t *testing.T) {
 	source := SourceConfig{Spec: SourceSpec{Defaults: SourceNodeLayer{
 		HostConfiguration: SourceHostConfiguration{FileSets: supplied(fileSets)},
 	}}}
-	resolved, err := resolveHostConfigurationSources(root, source)
+	files, err := newSourceFiles(root, source)
+	if err != nil {
+		t.Fatalf("newSourceFiles() error = %v", err)
+	}
+	resolved, err := resolveHostConfigurationSources(files, source)
 	if err != nil {
 		t.Fatalf("resolveHostConfigurationSources() error = %v", err)
 	}

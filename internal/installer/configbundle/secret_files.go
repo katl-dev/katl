@@ -2,12 +2,13 @@ package configbundle
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
-	"strings"
 
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
@@ -62,10 +63,6 @@ func ResolveSecretFiles(clusterConfigPath, node string, lookup func(string) (str
 		return nil, fmt.Errorf("resolve ClusterConfig source root: %w", err)
 	}
 
-	if err := rejectSecretSourceOverlap(source); err != nil {
-		return nil, err
-	}
-
 	index := -1
 	for i := range source.Spec.Nodes {
 		if source.Spec.Nodes[i].Name == node {
@@ -81,6 +78,16 @@ func ResolveSecretFiles(clusterConfigPath, node string, lookup func(string) (str
 	}
 	sets, _ := layer.HostConfiguration.SecretFiles.Get()
 	field := sourceNodePath(source.Spec.Nodes[index], index) + ".hostConfiguration"
+	// Compile validates each layer as written, so a declaration the merge
+	// discards, such as an absent set that lists files, is still rejected.
+	for layerField, config := range map[string]SourceHostConfiguration{
+		"spec.defaults.hostConfiguration": source.Spec.Defaults.HostConfiguration,
+		field:                             source.Spec.Nodes[index].HostConfiguration,
+	} {
+		if err := validateSourceHostConfiguration(layerField, SourceHostConfiguration{SecretFiles: config.SecretFiles}); err != nil {
+			return nil, err
+		}
+	}
 	if err := validateSourceHostConfiguration(field, SourceHostConfiguration{SecretFiles: supplied(sets)}); err != nil {
 		return nil, err
 	}
@@ -174,88 +181,86 @@ func validateSourceSecretReferences(field string, sets map[string]SourceHostConf
 	return errs
 }
 
-// rejectSecretSourceOverlap fails when a secret file source is also a path the
-// bundle packages as ordinary content: a file set directory or file, an
-// extension file or drop-in, or a kubeadm or kubelet input. Overlap would copy
-// the secret into the bundle.
-func rejectSecretSourceOverlap(source SourceConfig) error {
-	type entry struct{ where, path string }
-	var secrets, packaged, packagedDirs []entry
-	clean := func(p string) string { return filepath.Clean(strings.TrimSpace(p)) }
+// sourceFiles reads the files a bundle packages from the ClusterConfig source
+// root. Every packaged member is read through it, and it refuses a member that
+// is the same file as a secret file source, so a path alias, a symbolic link
+// or a hard link cannot copy a secret into the bundle.
+type sourceFiles struct {
+	root    string
+	secrets []secretSourceFile
+}
 
-	collect := func(field string, config SourceHostConfiguration) {
-		secretSets, _ := config.SecretFiles.Get()
-		for _, name := range sortedMapKeys(secretSets) {
-			for i, file := range secretSets[name].Files {
-				if file.Source.File != "" {
-					secrets = append(secrets, entry{fmt.Sprintf("%s.secretFiles[%q].files[%d].source.file", field, name, i), clean(file.Source.File)})
-				}
-			}
-		}
-		fileSets, _ := config.FileSets.Get()
-		for _, name := range sortedMapKeys(fileSets) {
-			set := fileSets[name]
-			if set.Directory != "" {
-				packagedDirs = append(packagedDirs, entry{fmt.Sprintf("%s.fileSets[%q].directory", field, name), clean(set.Directory)})
-			}
-			for i, file := range set.Files {
-				if strings.TrimSpace(file.Source) != "" {
-					packaged = append(packaged, entry{fmt.Sprintf("%s.fileSets[%q].files[%d].source", field, name, i), clean(file.Source)})
-				}
-			}
-		}
-	}
-	collectExtensions := func(field string, extensions Optional[[]SourceSystemExtension]) {
-		values, _ := extensions.Get()
-		for i, extension := range values {
-			for j, file := range extension.Configuration.Files {
-				if strings.TrimSpace(file.Source) != "" {
-					packaged = append(packaged, entry{fmt.Sprintf("%s[%d].configuration.files[%d].source", field, i, j), clean(file.Source)})
-				}
-			}
-			for j, unit := range extension.Units {
-				for k, dropIn := range unit.DropIns {
-					if strings.TrimSpace(dropIn.Source) != "" {
-						packaged = append(packaged, entry{fmt.Sprintf("%s[%d].units[%d].dropIns[%d].source", field, i, j, k), clean(dropIn.Source)})
-					}
-				}
-			}
-		}
-	}
-	collectKubernetes := func(field string, kubelet *SourceKubeletConfig) {
-		if kubelet != nil && strings.TrimSpace(kubelet.ConfigFile) != "" {
-			packaged = append(packaged, entry{field + ".kubernetes.kubelet.configFile", clean(kubelet.ConfigFile)})
-		}
-	}
+type secretSourceFile struct {
+	where string
+	info  os.FileInfo
+}
 
-	collect("spec.defaults.hostConfiguration", source.Spec.Defaults.HostConfiguration)
-	collectExtensions("spec.defaults.systemExtensions", source.Spec.Defaults.SystemExtensions)
-	collectKubernetes("spec.defaults", source.Spec.Defaults.Kubernetes.Kubelet)
+// newSourceFiles resolves every secret file source in source below sourceRoot.
+// A secret source that does not exist yet has no identity to protect, so it is
+// skipped; its other defects are reported by validation and by the resolver.
+func newSourceFiles(sourceRoot string, source SourceConfig) (sourceFiles, error) {
+	root, err := filepath.EvalSymlinks(sourceRoot)
+	if err != nil {
+		return sourceFiles{}, fmt.Errorf("resolve ClusterConfig source root: %w", err)
+	}
+	files := sourceFiles{root: root}
+
+	add := func(field string, config SourceHostConfiguration) error {
+		sets, _ := config.SecretFiles.Get()
+		for _, name := range sortedMapKeys(sets) {
+			for i, file := range sets[name].Files {
+				if file.Source.File == "" {
+					continue
+				}
+				where := fmt.Sprintf("%s.secretFiles[%q].files[%d].source.file", field, name, i)
+				path, err := hostSourcePath(root, file.Source.File)
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return fmt.Errorf("%s: %w", where, err)
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					continue
+				}
+				files.secrets = append(files.secrets, secretSourceFile{where, info})
+			}
+		}
+		return nil
+	}
+	if err := add("spec.defaults.hostConfiguration", source.Spec.Defaults.HostConfiguration); err != nil {
+		return sourceFiles{}, err
+	}
 	for i, node := range source.Spec.Nodes {
-		path := sourceNodePath(node, i)
-		collect(path+".hostConfiguration", node.HostConfiguration)
-		collectExtensions(path+".systemExtensions", node.SystemExtensions)
-		collectKubernetes(path, node.Kubernetes.Kubelet)
-	}
-	if kubeadm := source.Spec.Kubernetes.Kubeadm; kubeadm != nil {
-		if strings.TrimSpace(kubeadm.ConfigFile) != "" {
-			packaged = append(packaged, entry{"spec.kubernetes.kubeadm.configFile", clean(kubeadm.ConfigFile)})
-		}
-		if strings.TrimSpace(kubeadm.PatchesDir) != "" {
-			packagedDirs = append(packagedDirs, entry{"spec.kubernetes.kubeadm.patchesDir", clean(kubeadm.PatchesDir)})
+		if err := add(sourceNodePath(node, i)+".hostConfiguration", node.HostConfiguration); err != nil {
+			return sourceFiles{}, err
 		}
 	}
+	return files, nil
+}
 
-	for _, secret := range secrets {
-		for _, other := range packaged {
-			if secret.path == other.path {
-				return fmt.Errorf("%s %q is also packaged into the bundle by %s; keep secret files out of file sets and other bundled inputs", secret.where, secret.path, other.where)
-			}
-		}
-		for _, dir := range packagedDirs {
-			if strings.HasPrefix(secret.path, dir.path+string(filepath.Separator)) {
-				return fmt.Errorf("%s %q is below %s %q, which the bundle packages; move the secret file outside that directory", secret.where, secret.path, dir.where, dir.path)
-			}
+// read returns the content of a source-relative bundle member.
+func (f sourceFiles) read(source string) ([]byte, error) {
+	candidate, err := hostSourcePath(f.root, source)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.refuseSecret(source, candidate); err != nil {
+		return nil, err
+	}
+	return readHostConfigurationSource(f.root, source)
+}
+
+// refuseSecret fails when the file at path is a secret file source.
+func (f sourceFiles) refuseSecret(name, path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil // the reader reports unreadable members
+	}
+	for _, secret := range f.secrets {
+		if os.SameFile(info, secret.info) {
+			return fmt.Errorf("%q is the secret file source %s, which the bundle must not package; keep secret files out of file sets and other bundled inputs", name, secret.where)
 		}
 	}
 	return nil
