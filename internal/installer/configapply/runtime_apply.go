@@ -1104,7 +1104,7 @@ func endpointVIPImpact(current, desired controlplaneendpoint.Config) EndpointVIP
 
 func (request TrustedBundleRequest) kubeadmActionRequired(changes []Change) generation.KubeadmActionRequired {
 	for _, change := range changes {
-		if change.Domain == DomainKubeadmConfig || change.Domain == DomainSelectedKubeadmConfig {
+		if KubeadmOperationDomain(change.Domain) {
 			previous := request.CurrentManifest.Node.Kubernetes.Kubeadm.ConfigRef
 			selected := previous
 			for _, overlay := range []NodeOverlay{request.ClusterDefaults, request.SystemRoleOverrides[request.CurrentManifest.Node.SystemRole], request.NodeOverrides[request.NodeName]} {

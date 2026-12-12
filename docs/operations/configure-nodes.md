@@ -191,8 +191,14 @@ If `spec.kubernetes.kubeadm` changes, cluster apply validates every selected
 node before mutation and then reconciles every affected Kubernetes component
 online. A Kubernetes configuration change never falls back to next-boot
 application or requires a host reboot itself. If the same apply also stages host
-changes for the next boot on a selected node, Katl skips the Kubernetes phases
-until you reboot the staged nodes and rerun apply.
+changes for the next boot on a selected node, apply stages the host part,
+reports that the Kubernetes changes are pending and skips the Kubernetes phases,
+because they run from the committed generation. Reboot the staged nodes with
+`katlctl node reboot NODE --config cluster.yaml`, then rerun
+`katlctl cluster apply --config cluster.yaml`; the rerun applies the Kubernetes
+changes. `katlctl cluster apply --plan` shows both steps and which changes
+belong to each. You do not edit the configuration between the steps, and nothing
+reboots unless you run the reboot command.
 
 Resolved `kubernetes.kubelet.configFile` changes use kubeadm's node-local patch
 path. Set a shared reference under `spec.defaults` and override it on individual
