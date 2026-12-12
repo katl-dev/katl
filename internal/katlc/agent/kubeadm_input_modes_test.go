@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -70,25 +72,31 @@ func TestTightenKubeadmInputModes(t *testing.T) {
 	assertMode(t, outside, 0o644)
 }
 
-// A repair that fails on a dangling symlink, or follows it, leaves later
-// files at 0644. A walk-time vanish itself cannot be staged here; the handling
-// of ErrNotExist is reviewed in the code.
-func TestTightenKubeadmInputModesPassesDanglingSymlink(t *testing.T) {
-	root := t.TempDir()
-	tree := filepath.Join(root, "var/lib/katl/cluster/kubeadm/control-plane")
-	if err := os.MkdirAll(tree, 0o755); err != nil {
+// A repair that treats an entry vanishing between listing and restricting it
+// as a failure ends the walk and leaves the remaining entries at 0644.
+func TestTightenEntrySkipsVanishedEntry(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(root, "gone"), filepath.Join(tree, "a-dangling")); err != nil {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tree, "z-config.yaml"), []byte("x"), 0o644); err != nil {
+	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
 	}
-	if err := tightenKubeadmInputModes(root); err != nil {
-		t.Fatal(err)
+
+	if err := tightenEntry(file, entries[0], nil); err != nil {
+		t.Fatalf("entry removed after listing: %v", err)
 	}
-	assertMode(t, filepath.Join(tree, "z-config.yaml"), 0o600)
+	if err := tightenEntry(file, nil, &fs.PathError{Op: "lstat", Path: file, Err: os.ErrNotExist}); err != nil {
+		t.Fatalf("entry that cannot be read: %v", err)
+	}
+	if err := tightenEntry(file, nil, errors.New("input/output error")); err == nil {
+		t.Fatal("read failure was ignored")
+	}
 }
 
 func TestTightenKubeadmInputModesWithoutStoredInput(t *testing.T) {

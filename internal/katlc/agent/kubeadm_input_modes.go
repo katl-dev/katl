@@ -24,36 +24,39 @@ func tightenKubeadmInputModes(root string) error {
 	}
 	var errs []error
 	for _, tree := range append(roots, stored...) {
-		err := filepath.WalkDir(tree, func(path string, entry fs.DirEntry, err error) error {
-			if errors.Is(err, os.ErrNotExist) {
-				// A vanished entry, or a node without this tree, needs no repair.
-				return nil
-			}
-			if err != nil {
-				return err
-			}
-			want := kubeadmconfig.StoredFileMode
-			switch {
-			case entry.IsDir():
-				want = kubeadmconfig.StoredDirMode
-			case !entry.Type().IsRegular():
-				return nil
-			}
-			info, err := entry.Info()
-			if err != nil || info.Mode().Perm() == want {
-				if errors.Is(err, os.ErrNotExist) {
-					return nil
-				}
-				return err
-			}
-			if err := os.Chmod(path, want); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			return nil
-		})
-		if err != nil {
+		if err := filepath.WalkDir(tree, tightenEntry); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// tightenEntry restricts one entry of a kubeadm input tree. An entry that is
+// missing, or vanishes before it is restricted, needs no repair and does not
+// end the walk.
+func tightenEntry(path string, entry fs.DirEntry, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	want := kubeadmconfig.StoredFileMode
+	switch {
+	case entry.IsDir():
+		want = kubeadmconfig.StoredDirMode
+	case !entry.Type().IsRegular():
+		return nil
+	}
+	info, err := entry.Info()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || info.Mode().Perm() == want {
+		return err
+	}
+	if err := os.Chmod(path, want); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
