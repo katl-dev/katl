@@ -51,6 +51,9 @@ type Bundle struct {
 	Manifest       BundleManifest
 	Digest         string
 	Authentication managementidentity.Authentication
+	// SecretFiles reports that the compiled source declares secret file sets,
+	// whose content a bundle cannot carry.
+	SecretFiles bool
 }
 
 func ReadBundleFile(path, expectedDigest string) (Bundle, error) {
@@ -93,7 +96,7 @@ func ReadBundle(reader io.Reader, expectedDigest string) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, fmt.Errorf("config bundle records no management authentication; rebuild it from its cluster.yaml with `katlctl config bundle`")
 	}
-	return Bundle{Manifest: bundle, Digest: bundleDigest, Authentication: mode}, nil
+	return Bundle{Manifest: bundle, Digest: bundleDigest, Authentication: mode, SecretFiles: source.DeclaresSecretFiles()}, nil
 }
 
 func ReadSelectedNodeFile(path string, options ReadOptions) (SelectedNodeMaterial, error) {

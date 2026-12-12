@@ -156,6 +156,25 @@ type SourceHostConfiguration struct {
 	PreservedNetdevs Optional[[]string]                                  `yaml:"preservedNetdevs,omitempty" json:"preservedNetdevs,omitzero"`
 	Sysfs            Optional[[]SourceHostConfigurationSysfsSetting]     `yaml:"sysfs,omitempty" json:"sysfs,omitzero"`
 	FileSets         Optional[map[string]SourceHostConfigurationFileSet] `yaml:"fileSets,omitempty" json:"fileSets,omitzero"`
+	// SecretFiles keeps source references only: it is never resolved into the
+	// bundle, so no bundle member or digest holds secret content.
+	SecretFiles Optional[map[string]SourceHostConfigurationSecretSet] `yaml:"secretFiles,omitempty" json:"secretFiles,omitzero"`
+}
+
+type SourceHostConfigurationSecretSet struct {
+	State string                              `yaml:"state,omitempty" json:"state,omitempty"`
+	Files []SourceHostConfigurationSecretFile `yaml:"files,omitempty" json:"files,omitempty"`
+}
+
+type SourceHostConfigurationSecretFile struct {
+	Name   string                              `yaml:"name" json:"name"`
+	Source SourceHostConfigurationSecretSource `yaml:"source" json:"source"`
+	Mode   string                              `yaml:"mode,omitempty" json:"mode,omitempty"`
+}
+
+type SourceHostConfigurationSecretSource struct {
+	Env  string `yaml:"env,omitempty" json:"env,omitempty"`
+	File string `yaml:"file,omitempty" json:"file,omitempty"`
 }
 
 type SourceHostConfigurationSysfsSetting struct {

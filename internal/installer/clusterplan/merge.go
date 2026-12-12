@@ -122,7 +122,7 @@ func mergeSystemExtensions(base, next []manifest.SystemExtension) ([]manifest.Sy
 }
 
 func mergeHostConfiguration(base, next manifest.HostConfiguration) (manifest.HostConfiguration, error) {
-	if len(base.Sets) == 0 && len(next.Sets) == 0 && base.Sysfs == nil && next.Sysfs == nil && base.MaskedUnits == nil && next.MaskedUnits == nil && base.EnabledUnits == nil && next.EnabledUnits == nil && base.PreservedNetdevs == nil && next.PreservedNetdevs == nil {
+	if len(base.Sets) == 0 && len(next.Sets) == 0 && base.Sysfs == nil && next.Sysfs == nil && base.MaskedUnits == nil && next.MaskedUnits == nil && base.EnabledUnits == nil && next.EnabledUnits == nil && base.PreservedNetdevs == nil && next.PreservedNetdevs == nil && len(base.SecretFiles) == 0 && len(next.SecretFiles) == 0 {
 		return manifest.HostConfiguration{}, nil
 	}
 	sets := make(map[string]manifest.HostConfigurationSet, len(base.Sets)+len(next.Sets))
@@ -138,6 +138,19 @@ func mergeHostConfiguration(base, next manifest.HostConfiguration) (manifest.Hos
 			continue
 		}
 		sets[name] = set
+	}
+	secretFiles := make(map[string]manifest.HostConfigurationSecretSet, len(base.SecretFiles)+len(next.SecretFiles))
+	for name, set := range base.SecretFiles {
+		if strings.TrimSpace(set.State) != manifest.HostConfigurationAbsent {
+			secretFiles[name] = set
+		}
+	}
+	for name, set := range next.SecretFiles {
+		if strings.TrimSpace(set.State) == manifest.HostConfigurationAbsent {
+			delete(secretFiles, name)
+			continue
+		}
+		secretFiles[name] = set
 	}
 	sysfs := slices.Clone(base.Sysfs)
 	if next.Sysfs != nil {
@@ -155,7 +168,7 @@ func mergeHostConfiguration(base, next manifest.HostConfiguration) (manifest.Hos
 	if next.PreservedNetdevs != nil {
 		preservedNetdevs = slices.Clone(next.PreservedNetdevs)
 	}
-	out := manifest.NormalizeHostConfiguration(manifest.HostConfiguration{EnabledUnits: enabledUnits, MaskedUnits: maskedUnits, PreservedNetdevs: preservedNetdevs, Sysfs: sysfs, Sets: sets})
+	out := manifest.NormalizeHostConfiguration(manifest.HostConfiguration{EnabledUnits: enabledUnits, MaskedUnits: maskedUnits, PreservedNetdevs: preservedNetdevs, Sysfs: sysfs, Sets: sets, SecretFiles: secretFiles})
 	if err := manifest.ValidateHostConfiguration(out, false); err != nil {
 		return manifest.HostConfiguration{}, fmt.Errorf("hostConfiguration: %w", err)
 	}

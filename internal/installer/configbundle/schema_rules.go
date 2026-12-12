@@ -128,6 +128,20 @@ func sourceSchemaFieldRule(t reflect.Type, field string) schemaFieldRule {
 		return description("Netdevs that keep plain networkd behaviour: Katl does not delete them when their .netdev is removed. A node list replaces defaults; an empty list clears inherited entries.")
 	case "configbundle.SourceHostConfiguration.fileSets":
 		return mapRule("Named native /etc file sets; an empty node map clears inherited sets.", dnsLabelPattern)
+	case "configbundle.SourceHostConfiguration.secretFiles":
+		return mapRule("Named persistent secret file sets read on the workstation and provisioned to /run/katl/secret-files. A node map replaces a default set of the same name. Not yet usable for submission (#1534).", dnsLabelPattern)
+	case "configbundle.SourceHostConfigurationSecretSet.state":
+		return enumRule("Whether Katl provisions or removes this named secret file set.", "present", "", "present", "absent")
+	case "configbundle.SourceHostConfigurationSecretSet.files":
+		return description("Files owned by this set when present.")
+	case "configbundle.SourceHostConfigurationSecretFile.name":
+		return stringRule("File name below the set directory: lower-case DNS label characters, '.' and '_'.", `^[a-z0-9](?:[-a-z0-9._]*[a-z0-9])?$`, 1, 63)
+	case "configbundle.SourceHostConfigurationSecretFile.mode":
+		return enumRule("File mode.", "0400", "", "0400", "0600")
+	case "configbundle.SourceHostConfigurationSecretSource.env":
+		return stringRule("Workstation environment variable holding the content. Exactly one of env or file.", `^[A-Z_][A-Z0-9_]*$`, 1, 0)
+	case "configbundle.SourceHostConfigurationSecretSource.file":
+		return stringRule("Path relative to the ClusterConfig source root holding the content. Exactly one of env or file.", "", 1, 0)
 	case "configbundle.SourceHostConfigurationSysfsSetting.path":
 		return stringRule("Normalized writable path or glob below /sys.", `^/sys/`, 6, 0)
 	case "configbundle.SourceHostConfigurationSysfsSetting.value":

@@ -43,6 +43,7 @@ const (
 var localRefRE = regexp.MustCompile(`^[A-Za-z0-9._+-]+(/[A-Za-z0-9._+-]+)*$`)
 var (
 	labelDNSPattern       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	secretFileNamePattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9._]*[a-z0-9])?$`)
 	labelNamePattern      = regexp.MustCompile(`^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$`)
 	bootstrapTokenPattern = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
 )
@@ -139,14 +140,17 @@ type HostConfiguration struct {
 	PreservedNetdevs []string                        `json:"preservedNetdevs,omitempty" yaml:"preservedNetdevs,omitempty"`
 	Sysfs            []HostConfigurationSysfsSetting `json:"sysfs,omitempty" yaml:"sysfs,omitempty"`
 	Sets             map[string]HostConfigurationSet `json:"sets,omitempty" yaml:"sets,omitempty"`
+	// SecretFiles declares the persistent secret file sets a generation uses.
+	// It holds names and modes only: content never enters a manifest.
+	SecretFiles map[string]HostConfigurationSecretSet `json:"secretFiles,omitempty" yaml:"secretFiles,omitempty"`
 }
 
 func (config HostConfiguration) IsZero() bool {
-	return len(config.EnabledUnits) == 0 && len(config.MaskedUnits) == 0 && len(config.PreservedNetdevs) == 0 && len(config.Sysfs) == 0 && len(config.Sets) == 0
+	return len(config.EnabledUnits) == 0 && len(config.MaskedUnits) == 0 && len(config.PreservedNetdevs) == 0 && len(config.Sysfs) == 0 && len(config.Sets) == 0 && len(config.SecretFiles) == 0
 }
 
 func NormalizeHostConfiguration(config HostConfiguration) HostConfiguration {
-	if len(config.EnabledUnits) == 0 && len(config.MaskedUnits) == 0 && len(config.PreservedNetdevs) == 0 && config.Sysfs == nil && len(config.Sets) == 0 {
+	if len(config.EnabledUnits) == 0 && len(config.MaskedUnits) == 0 && len(config.PreservedNetdevs) == 0 && config.Sysfs == nil && len(config.Sets) == 0 && len(config.SecretFiles) == 0 {
 		return HostConfiguration{}
 	}
 	sysfs := slices.Clone(config.Sysfs)
@@ -182,13 +186,31 @@ func NormalizeHostConfiguration(config HostConfiguration) HostConfiguration {
 	if len(sets) == 0 {
 		sets = nil
 	}
+	secretFiles := make(map[string]HostConfigurationSecretSet, len(config.SecretFiles))
+	for name, set := range config.SecretFiles {
+		if strings.TrimSpace(set.State) == HostConfigurationAbsent {
+			continue
+		}
+		set.State = HostConfigurationPresent
+		set.Files = slices.Clone(set.Files)
+		for i := range set.Files {
+			if set.Files[i].Mode == 0 {
+				set.Files[i].Mode = SecretFileDefaultMode
+			}
+		}
+		sort.Slice(set.Files, func(i, j int) bool { return set.Files[i].Name < set.Files[j].Name })
+		secretFiles[name] = set
+	}
+	if len(secretFiles) == 0 {
+		secretFiles = nil
+	}
 	maskedUnits := append([]string(nil), config.MaskedUnits...)
 	slices.Sort(maskedUnits)
 	enabledUnits := append([]string(nil), config.EnabledUnits...)
 	slices.Sort(enabledUnits)
 	preservedNetdevs := append([]string(nil), config.PreservedNetdevs...)
 	slices.Sort(preservedNetdevs)
-	return HostConfiguration{EnabledUnits: enabledUnits, MaskedUnits: maskedUnits, PreservedNetdevs: preservedNetdevs, Sysfs: sysfs, Sets: sets}
+	return HostConfiguration{EnabledUnits: enabledUnits, MaskedUnits: maskedUnits, PreservedNetdevs: preservedNetdevs, Sysfs: sysfs, Sets: sets, SecretFiles: secretFiles}
 }
 
 type HostConfigurationSysfsSetting struct {
@@ -201,6 +223,25 @@ type HostConfigurationSet struct {
 	Files  []HostConfigurationFile        `json:"files,omitempty" yaml:"files,omitempty"`
 	Notify HostConfigurationNotifications `json:"notify,omitempty,omitzero" yaml:"notify,omitempty"`
 }
+
+// HostConfigurationSecretSet is the compiled descriptor of a secret file set.
+type HostConfigurationSecretSet struct {
+	State string                        `json:"state,omitempty" yaml:"state,omitempty"`
+	Files []HostConfigurationSecretFile `json:"files,omitempty" yaml:"files,omitempty"`
+}
+
+type HostConfigurationSecretFile struct {
+	Name string `json:"name" yaml:"name"`
+	Mode uint32 `json:"mode,omitempty" yaml:"mode,omitempty"`
+}
+
+const (
+	SecretFileDefaultMode = 0o400
+	// MaxSecretFileBytes and MaxSecretFilesNodeBytes bound one file and one
+	// node's secret content.
+	MaxSecretFileBytes      = 64 << 10
+	MaxSecretFilesNodeBytes = 1 << 20
+)
 
 type HostConfigurationFile struct {
 	Path    string  `json:"path" yaml:"path"`
@@ -1061,6 +1102,49 @@ func ValidateHostConfiguration(config HostConfiguration, allowSource bool) error
 	}
 	if totalBytes > MaxHostConfigurationTotalBytes {
 		return fmt.Errorf("file content exceeds the %d-byte host configuration limit", MaxHostConfigurationTotalBytes)
+	}
+	return validateSecretFileSets(config.SecretFiles)
+}
+
+func validateSecretFileSets(sets map[string]HostConfigurationSecretSet) error {
+	names := make([]string, 0, len(sets))
+	for name := range sets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if len(name) > 63 || !labelDNSPattern.MatchString(name) {
+			return fmt.Errorf("secretFiles[%q] name must be a lowercase DNS label of 63 characters or fewer", name)
+		}
+		set := sets[name]
+		switch state := strings.TrimSpace(set.State); state {
+		case "", HostConfigurationPresent:
+			if len(set.Files) == 0 {
+				return fmt.Errorf("secretFiles[%q].files must not be empty", name)
+			}
+		case HostConfigurationAbsent:
+			if len(set.Files) != 0 {
+				return fmt.Errorf("secretFiles[%q] with state absent must not declare files", name)
+			}
+		default:
+			return fmt.Errorf("secretFiles[%q].state %q is unsupported", name, set.State)
+		}
+		seen := make(map[string]struct{}, len(set.Files))
+		for i, file := range set.Files {
+			field := fmt.Sprintf("secretFiles[%q].files[%d]", name, i)
+			if len(file.Name) > 63 || !secretFileNamePattern.MatchString(file.Name) {
+				return fmt.Errorf("%s.name %q must be 63 characters or fewer of lowercase letters, digits, '-', '.' and '_', starting and ending with a letter or digit", field, file.Name)
+			}
+			if _, exists := seen[file.Name]; exists {
+				return fmt.Errorf("%s.name %q duplicates another file in the set", field, file.Name)
+			}
+			seen[file.Name] = struct{}{}
+			switch file.Mode {
+			case 0, 0o400, 0o600:
+			default:
+				return fmt.Errorf("%s.mode %#o is unsupported; use 0400 or 0600", field, file.Mode)
+			}
+		}
 	}
 	return nil
 }
