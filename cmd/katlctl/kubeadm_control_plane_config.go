@@ -205,7 +205,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 		components = map[string]bool{"kubelet": true}
 	}
 	if opts.plan {
-		return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Result: "planned", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
+		return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Result: "planned", RebootRequired: len(stagedNodes) > 0, NextBootNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
 	}
 	for _, component := range []string{"control-plane", "kubelet", "kube-proxy"} {
 		if !components[component] {
@@ -266,15 +266,18 @@ type clusterConfigNodePlan struct {
 }
 
 type clusterApplyReport struct {
-	Nodes          int                        `json:"nodes"`
-	NodePlans      []clusterConfigNodePlan    `json:"nodePlans"`
-	Kubernetes     map[string]any             `json:"kubernetes,omitempty"`
-	Result         string                     `json:"result"`
-	RebootRequired bool                       `json:"rebootRequired,omitempty"`
-	StagedNodes    []string                   `json:"stagedNodes,omitempty"`
-	NextAction     string                     `json:"nextAction,omitempty"`
-	AddressChange  *clusterApplyAddressChange `json:"addressChange,omitempty"`
-	configPath     string
+	Nodes          int                     `json:"nodes"`
+	NodePlans      []clusterConfigNodePlan `json:"nodePlans"`
+	Kubernetes     map[string]any          `json:"kubernetes,omitempty"`
+	Result         string                  `json:"result"`
+	RebootRequired bool                    `json:"rebootRequired,omitempty"`
+	// StagedNodes is set only after an apply staged them; a plan lists the
+	// nodes it would stage in NextBootNodes.
+	StagedNodes   []string                   `json:"stagedNodes,omitempty"`
+	NextBootNodes []string                   `json:"nextBootNodes,omitempty"`
+	NextAction    string                     `json:"nextAction,omitempty"`
+	AddressChange *clusterApplyAddressChange `json:"addressChange,omitempty"`
+	configPath    string
 	// selectedNodes are the --node values the operator gave, repeated in the
 	// commands the output suggests.
 	selectedNodes []string
