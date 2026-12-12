@@ -381,10 +381,6 @@ func compileSource(request BuildRequest, deferExtensions bool) (compiledSource, 
 	if sourcePath == "" {
 		return compiledSource{}, fmt.Errorf("source path is required")
 	}
-	sourcePath, err := filepath.Abs(sourcePath)
-	if err != nil {
-		return compiledSource{}, fmt.Errorf("resolve source path: %w", err)
-	}
 	sourceData, err := os.ReadFile(sourcePath)
 	if err != nil {
 		return compiledSource{}, fmt.Errorf("read source config: %w", err)
