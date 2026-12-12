@@ -111,14 +111,25 @@ func ResolveSecretFiles(clusterConfigPath, node string, lookup func(string) (str
 }
 
 func readSecretSource(root string, source SourceHostConfigurationSecretSource, lookup func(string) (string, bool)) ([]byte, error) {
+	var data []byte
 	if source.Env != "" {
 		value, _ := lookup(source.Env)
-		if value == "" {
+		data = []byte(value)
+	} else {
+		var err error
+		if data, err = readHostConfigurationSource(root, source.File); err != nil {
+			return nil, err
+		}
+	}
+	// An empty secret is almost always a failed provider command, so it fails
+	// closed for both source kinds.
+	if len(data) == 0 {
+		if source.Env != "" {
 			return nil, fmt.Errorf("environment variable %s is unset or empty", source.Env)
 		}
-		return []byte(value), nil
+		return nil, fmt.Errorf("file %q is empty", source.File)
 	}
-	return readHostConfigurationSource(root, source.File)
+	return data, nil
 }
 
 // validateSourceSecretReferences checks what the manifest descriptor cannot:

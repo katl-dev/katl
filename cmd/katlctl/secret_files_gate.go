@@ -16,12 +16,19 @@ import (
 // preRun lifts it.
 var errSecretFilesUnsupported = errors.New("secret files are not supported by this katlctl yet (#1534)")
 
-// secretFileSubmitters are the commands that send --config to a node.
-var secretFileSubmitters = map[string]bool{
-	"katlctl install apply":     true,
-	"katlctl cluster apply":     true,
-	"katlctl cluster bootstrap": true,
-	"katlctl node join":         true,
+// submitsConfig lists the commands that send the configuration, or a rendering
+// of it, to a node. TestConfigCommandsAreClassified fails for any command with
+// a --config flag that is neither here nor in its list of commands that do not
+// submit, so a new command cannot skip the gate unnoticed.
+var submitsConfig = map[string]bool{
+	"katlctl cluster apply":       true,
+	"katlctl cluster bootstrap":   true,
+	"katlctl config render-node":  true,
+	"katlctl install apply":       true,
+	"katlctl node apply":          true,
+	"katlctl node apply validate": true,
+	"katlctl node join":           true,
+	"katlctl node upgrade":        true,
 }
 
 func preRun(command *cobra.Command, args []string) error {
@@ -34,7 +41,7 @@ func preRun(command *cobra.Command, args []string) error {
 // refuseSecretFiles runs before the command contacts any node. A config that
 // cannot be read is left to the command, which reports it.
 func refuseSecretFiles(command *cobra.Command) error {
-	if !secretFileSubmitters[command.CommandPath()] {
+	if !submitsConfig[command.CommandPath()] {
 		return nil
 	}
 	flag := command.Flags().Lookup("config")

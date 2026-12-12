@@ -194,6 +194,12 @@ func TestResolveSecretFilesRejectsInvalidInput(t *testing.T) {
 			want: []string{`"key"`, "symbolic link"},
 		},
 		{
+			name:  "empty file (accepts the output of a failed provider command)",
+			files: "- name: key\n              source:\n                file: keys/empty\n",
+			setup: func(root string) { writeFile(t, filepath.Join(root, "keys", "empty"), "") },
+			want:  []string{`"key"`, "keys/empty", "empty"},
+		},
+		{
 			name:  "both env and file (picks one silently)",
 			files: "- name: key\n              source:\n                env: A\n                file: keys/ok\n",
 			env:   map[string]string{"A": "x"},

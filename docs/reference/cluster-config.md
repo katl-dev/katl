@@ -588,7 +588,7 @@ template units.
 
 ### Secret files
 
-Not yet usable for submission (#1534): `katlctl config validate` and `katlctl config bundle` accept `hostConfiguration.secretFiles`, but `katlctl install apply`, `cluster apply`, `cluster bootstrap` and `node join` refuse a configuration that declares it with `secret files are not supported by this katlctl yet (#1534)`.
+Not yet usable for submission (#1534): `katlctl config validate` and `katlctl config bundle` accept `hostConfiguration.secretFiles`, but every command that sends the configuration to a node (`install apply`, `cluster apply`, `cluster bootstrap`, `node join`, `node apply`, `node upgrade` and `config render-node`) refuses a configuration that declares it with `secret files are not supported by this katlctl yet (#1534)`.
 
 `hostConfiguration.secretFiles` follows the merge rules of `fileSets`: it may appear under `spec.defaults` or on a node, sets are keyed by name, a node set replaces a default set of the same name, and `state: absent` removes an inherited set. Each file reads its content from the workstation, from exactly one of an environment variable or a file:
 
