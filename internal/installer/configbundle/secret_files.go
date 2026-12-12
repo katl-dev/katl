@@ -107,16 +107,9 @@ func ResolveSecretFiles(clusterConfigPath, node string, lookup func(string) (str
 		lowered := lowerSecretSet(sets[name])
 		for i, file := range sets[name].Files {
 			where := fmt.Sprintf("%s.secretFiles[%q] file %q", field, name, file.Name)
-			content, err := readSecretSource(root, file.Source, lookup)
+			content, err := readSecretSource(root, file.Source, lookup, node, &total)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", where, err)
-			}
-			if len(content) > manifest.MaxSecretFileBytes {
-				return nil, fmt.Errorf("%s: content exceeds %d bytes", where, manifest.MaxSecretFileBytes)
-			}
-			total += len(content)
-			if total > manifest.MaxSecretFilesNodeBytes {
-				return nil, fmt.Errorf("%s: node %q secret files exceed %d bytes", where, node, manifest.MaxSecretFilesNodeBytes)
 			}
 			set.Files = append(set.Files, SecretFile{Name: file.Name, Mode: lowered.Files[i].Mode, Content: content})
 		}
@@ -125,7 +118,10 @@ func ResolveSecretFiles(clusterConfigPath, node string, lookup func(string) (str
 	return out, nil
 }
 
-func readSecretSource(root string, source SourceHostConfigurationSecretSource, lookup func(string) (string, bool)) ([]byte, error) {
+// readSecretSource is the one reader of a secret source, shared by submission
+// and validate. It owns the size caps: total accumulates the bytes read for
+// node so the per-node cap applies across its files.
+func readSecretSource(root string, source SourceHostConfigurationSecretSource, lookup func(string) (string, bool), node string, total *int) ([]byte, error) {
 	var data []byte
 	if source.Env != "" {
 		value, _ := lookup(source.Env)
@@ -144,7 +140,36 @@ func readSecretSource(root string, source SourceHostConfigurationSecretSource, l
 		}
 		return nil, fmt.Errorf("file %q is empty", source.File)
 	}
+	if len(data) > manifest.MaxSecretFileBytes {
+		return nil, fmt.Errorf("content exceeds %d bytes", manifest.MaxSecretFileBytes)
+	}
+	*total += len(data)
+	if *total > manifest.MaxSecretFilesNodeBytes {
+		return nil, fmt.Errorf("node %q secret files exceed %d bytes", node, manifest.MaxSecretFilesNodeBytes)
+	}
 	return data, nil
+}
+
+// CheckSecretSources reports every secret file source of the ClusterConfig at
+// path that submission could not read. It is separate from ValidateSourceFile
+// because only a command that submits, or validate, needs the sources present.
+func CheckSecretSources(path string, lookup func(string) (string, bool)) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read source config: %w", err)
+	}
+	source, err := DecodeSource(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	if source, err = normalizeSource(source); err != nil {
+		return err
+	}
+	root, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("resolve ClusterConfig source root: %w", err)
+	}
+	return checkSecretSources(root, source, lookup)
 }
 
 // checkSecretSources reports every secret file source that submission could not
@@ -159,9 +184,10 @@ func checkSecretSources(root string, source SourceConfig, lookup func(string) (s
 		}
 		sets, _ := layer.HostConfiguration.SecretFiles.Get()
 		field := sourceNodePath(node, i) + ".hostConfiguration"
+		total := 0
 		for _, name := range sortedMapKeys(sets) {
 			for j, file := range sets[name].Files {
-				if _, err := readSecretSource(root, file.Source, lookup); err != nil {
+				if _, err := readSecretSource(root, file.Source, lookup, node.Name, &total); err != nil {
 					errs = append(errs, fmt.Errorf("%s.secretFiles[%q].files[%d].source: %w; provide the secret or change the source before submitting", field, name, j, err))
 				}
 			}

@@ -186,6 +186,13 @@ no escape, no symlinks. Variables must be named `[A-Z_][A-Z0-9_]*`. An unset or
 empty variable, a missing file, or content larger than 64 KiB per file or 1 MiB
 per node is an error before any node is changed.
 
+`katlctl config validate` reads every source of every node's effective
+configuration, applying the same readers and size caps as submission, and
+discards the bytes: it proves availability only, so a validate that passes
+means submission will not fail on a source. Bytes are therefore read at validate
+and at submission. `config add-node` edits the file and submits nothing, so it
+does not read sources and succeeds with an unset variable.
+
 Secret content is opaque. Katl does not template it. Composition of several
 values belongs to the provider tool, such as `op inject`, `vault agent`
 templates or SOPS, whose output `katlctl` reads as one variable or file. Sprout

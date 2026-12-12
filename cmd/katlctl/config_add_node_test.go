@@ -447,3 +447,31 @@ func TestConfigAddNodeWithoutHardwareIdentity(t *testing.T) {
 		})
 	}
 }
+
+// Rejects add-node that needs secret sources: it edits the file and submits
+// nothing, so an unset variable must not stop it, while validate still reports it.
+func TestConfigAddNodeIgnoresUnavailableSecretSources(t *testing.T) {
+	t.Setenv("KATL_TEST_SECRET", "")
+	os.Unsetenv("KATL_TEST_SECRET")
+	config := strings.Replace(addNodeIndentedConfig, "    defaults:\n", `    defaults:
+        hostConfiguration:
+            secretFiles:
+                db:
+                    files:
+                        - name: password
+                          source:
+                              env: KATL_TEST_SECRET
+`, 1)
+	installer := addNodeInstaller(t, handoff.HandoffWaiting)
+	path := writeAddNodeConfig(t, config)
+
+	args := []string{"config", "add-node", path, "--installer", installer}
+	if err := run(context.Background(), args, io.Discard, io.Discard); err != nil {
+		t.Fatalf("add-node error = %v", err)
+	}
+
+	err := run(context.Background(), []string{"config", "validate", path}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "KATL_TEST_SECRET") {
+		t.Fatalf("validate error = %v, want the unset variable", err)
+	}
+}

@@ -2280,6 +2280,11 @@ func runConfigValidate(sourcePath, output string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
+	// Only validate needs the sources present; add-node edits the file and
+	// submits nothing.
+	if err := configbundle.CheckSecretSources(sourcePath, os.LookupEnv); err != nil {
+		return err
+	}
 	nodes := make([]configValidationNode, 0, len(result.Plan.Nodes))
 	for _, node := range result.Plan.Nodes {
 		nodes = append(nodes, configValidationNode{
