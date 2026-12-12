@@ -297,7 +297,7 @@ jobs:
           - system: x86_64-linux
             runner: ubuntu-24.04
           - system: aarch64-darwin
-            runner: macos-15
+            runner: macos-26
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 16
     steps:
