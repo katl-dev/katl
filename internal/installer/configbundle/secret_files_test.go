@@ -585,3 +585,82 @@ func TestValidateSourceFileRefusesSecretSourceOverlappingKubeadmInputs(t *testin
 		})
 	}
 }
+
+// Rejects a validate that checks only that a file source exists, or only that
+// an environment variable is declared: each unavailable source must fail with
+// its field path and name, and never with the secret content of another.
+func TestValidateSourceFileReportsUnavailableSecretSources(t *testing.T) {
+	const envCanary, fileCanary = "env-canary-9f2c", "file-canary-71ab"
+	tests := []struct {
+		name  string
+		env   map[string]string
+		files map[string]string
+		want  []string
+	}{
+		{"unset env", map[string]string{}, map[string]string{"keys/tls.key": fileCanary}, []string{`secretFiles["db"].files[0].source`, "DB_PASSWORD", "unset or empty"}},
+		{"empty env", map[string]string{"DB_PASSWORD": ""}, map[string]string{"keys/tls.key": fileCanary}, []string{"DB_PASSWORD", "unset or empty"}},
+		{"missing file", map[string]string{"DB_PASSWORD": envCanary}, nil, []string{`secretFiles["db"].files[1].source`, "keys/tls.key"}},
+		{"empty file", map[string]string{"DB_PASSWORD": envCanary}, map[string]string{"keys/tls.key": ""}, []string{"keys/tls.key", "is empty"}},
+		{"directory", map[string]string{"DB_PASSWORD": envCanary}, map[string]string{"keys/tls.key/x": "y"}, []string{"keys/tls.key", "regular file"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range tt.files {
+				writeFile(t, filepath.Join(root, name), content)
+			}
+			for name, value := range tt.env {
+				t.Setenv(name, value)
+			}
+			if _, ok := tt.env["DB_PASSWORD"]; !ok {
+				t.Setenv("DB_PASSWORD", "")
+				os.Unsetenv("DB_PASSWORD")
+			}
+			path := filepath.Join(root, "cluster.yaml")
+			writeFile(t, path, secretSource(secretDefaults))
+
+			err := ValidateSourceFile(path)
+			if err == nil {
+				t.Fatal("ValidateSourceFile() accepted an unavailable secret source")
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want %q", err, want)
+				}
+			}
+			if err2 := ValidateSourceFile(path); err2 == nil || err2.Error() != err.Error() {
+				t.Errorf("repeated validate differs: %v vs %v", err2, err)
+			}
+			for _, canary := range []string{envCanary, fileCanary} {
+				if strings.Contains(err.Error(), canary) {
+					t.Errorf("error leaks secret content %q: %v", canary, err)
+				}
+			}
+		})
+	}
+}
+
+// Rejects a validate that checks the layers as written instead of each node's
+// effective configuration: the node replaces the unavailable defaults source,
+// so submission never reads it.
+func TestValidateSourceFileAcceptsAvailableSecretSources(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "keys", "tls.key"), "k")
+	t.Setenv("DB_PASSWORD", "p")
+	path := filepath.Join(root, "cluster.yaml")
+	writeFile(t, path, secretSource(secretDefaults))
+	if err := ValidateSourceFile(path); err != nil {
+		t.Fatalf("ValidateSourceFile() error = %v", err)
+	}
+
+	os.Unsetenv("DB_PASSWORD")
+	t.Setenv("OTHER", "o")
+	override := "      hostConfiguration:\n        secretFiles:\n          db:\n            files:\n              - name: password\n                source:\n                  env: OTHER\n"
+	config := secretSource(secretDefaults)
+	config = strings.Replace(config, "      controlPlane: true\n", "      controlPlane: true\n"+override, 1)
+	config = strings.Replace(config, "    - name: worker-1\n", "    - name: worker-1\n"+override, 1)
+	writeFile(t, path, config)
+	if err := ValidateSourceFile(path); err != nil {
+		t.Fatalf("ValidateSourceFile() with node override error = %v", err)
+	}
+}

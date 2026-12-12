@@ -203,8 +203,10 @@ func ValidateSourceFile(path string) error {
 	if err != nil {
 		return err
 	}
-	_, _, err = resolveNodeKubeletConfigs(files, source, kubeadmConfigs)
-	return err
+	if _, _, err = resolveNodeKubeletConfigs(files, source, kubeadmConfigs); err != nil {
+		return err
+	}
+	return checkSecretSources(files.root, source, os.LookupEnv)
 }
 
 func validateSourceData(data []byte) error {

@@ -147,6 +147,29 @@ func readSecretSource(root string, source SourceHostConfigurationSecretSource, l
 	return data, nil
 }
 
+// checkSecretSources reports every secret file source that submission could not
+// read, using the reader that submission uses. It keeps no content: each read
+// proves availability and is dropped.
+func checkSecretSources(root string, source SourceConfig, lookup func(string) (string, bool)) error {
+	var errs []error
+	for i, node := range source.Spec.Nodes {
+		layer, err := mergeSourceNodeLayer(source.Spec.Defaults, sourceNodeLayer(node))
+		if err != nil {
+			return err
+		}
+		sets, _ := layer.HostConfiguration.SecretFiles.Get()
+		field := sourceNodePath(node, i) + ".hostConfiguration"
+		for _, name := range sortedMapKeys(sets) {
+			for j, file := range sets[name].Files {
+				if _, err := readSecretSource(root, file.Source, lookup); err != nil {
+					errs = append(errs, fmt.Errorf("%s.secretFiles[%q].files[%d].source: %w; provide the secret or change the source before submitting", field, name, j, err))
+				}
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // validateSourceSecretReferences checks what the manifest descriptor cannot:
 // the source of each file and its textual mode.
 func validateSourceSecretReferences(field string, sets map[string]SourceHostConfigurationSecretSet) []error {
