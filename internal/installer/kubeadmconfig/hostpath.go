@@ -32,6 +32,7 @@ var deniedHostPathPrefixes = []string{
 	"/boot",
 	"/efi",
 	"/run",
+	"/var/run",
 	"/tmp",
 	"/var/lib/katl/generations",
 	"/var/lib/katl/kubernetes",
@@ -52,6 +53,9 @@ func ValidateHostPaths(node *yaml.Node, secretFileSets []string) error {
 // context-specific values before the denial list applies, or reject them
 // with its own error.
 func validateHostPaths(node *yaml.Node, secretFileSets []string, exempt func(path []string, value string) (bool, error)) error {
+	if err := rejectYAMLIndirection(node); err != nil {
+		return err
+	}
 	allowed := secretFileScalars(node, nil, secretFileSets, map[*yaml.Node]bool{})
 	return walkYAML(node, nil, func(path []string, scalar *yaml.Node) error {
 		value := strings.TrimSpace(scalar.Value)
@@ -68,6 +72,41 @@ func validateHostPaths(node *yaml.Node, secretFileSets []string, exempt func(pat
 		}
 		return deniedHostPath(value)
 	})
+}
+
+// rejectYAMLIndirection refuses anchors, aliases, merge keys and duplicate
+// keys. The walk below checks scalar values in place, so an alias could
+// supply a denied path or a merge key could supply readOnly from elsewhere,
+// and a duplicate readOnly key leaves the effective value to the YAML decoder.
+func rejectYAMLIndirection(node *yaml.Node) error {
+	if node == nil {
+		return nil
+	}
+	if node.Kind == yaml.AliasNode || node.Anchor != "" {
+		return fmt.Errorf("YAML anchors and aliases are not supported in kubeadm input (line %d)", node.Line)
+	}
+	if node.Kind == yaml.MappingNode {
+		seen := map[string]bool{}
+		for i := 0; i+1 < len(node.Content); i += 2 {
+			key := node.Content[i]
+			if err := rejectYAMLIndirection(key); err != nil {
+				return err
+			}
+			if key.Tag == "!!merge" || key.Value == "<<" {
+				return fmt.Errorf("YAML merge keys are not supported in kubeadm input (line %d)", key.Line)
+			}
+			if seen[key.Value] {
+				return fmt.Errorf("duplicate key %q in kubeadm input (line %d)", key.Value, key.Line)
+			}
+			seen[key.Value] = true
+		}
+	}
+	for _, child := range node.Content {
+		if err := rejectYAMLIndirection(child); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // deniedHostPath returns an error naming the path and the reason when the

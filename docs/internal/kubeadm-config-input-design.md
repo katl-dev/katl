@@ -210,6 +210,7 @@ immutable, or kubeadm-output paths. Denied host paths include:
 /boot
 /efi
 /run
+/var/run
 /tmp
 /var/lib/katl/generations
 /var/lib/katl/kubernetes
@@ -219,7 +220,10 @@ immutable, or kubeadm-output paths. Denied host paths include:
 
 `kubeadmconfig.ValidateHostPaths` owns this list, and the config compiler, the
 patch checks and the live plan all call it. Cleaning the path first means a
-`..` element cannot reach a denied path.
+`..` element cannot reach a denied path. The check refuses YAML anchors,
+aliases, merge keys and duplicate keys in kubeadm input and patches, because
+they would let a value or a `readOnly` setting come from somewhere the check
+does not read.
 
 `/run` is denied except for secret-file sets (ADR-021). A path at or below
 `/run/katl/secret-files/<set>` is accepted only when `<set>` is declared for

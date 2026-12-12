@@ -253,6 +253,29 @@ nodeRegistration:
 	}
 }
 
+// The plan path once scanned every scalar, so aliases resolved by the YAML
+// decoder were not a gap there; a walk that skips alias nodes regresses it.
+func TestPlanRejectsAliasedHostPath(t *testing.T) {
+	plan, err := PlanDesiredLive(Request{
+		FS: desiredFS(`apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+nodeRegistration:
+  kubeletExtraArgs:
+    - name: tls-private-key-file
+      value: &p /etc/kubernetes/pki/x
+    - name: other
+      value: *p
+`),
+		ConfigPath: "/etc/katl/kubeadm/control-plane/config.yaml",
+	})
+	if err != nil {
+		t.Fatalf("PlanDesiredLive() error = %v", err)
+	}
+	if plan.Classification != UnsupportedManualIntervention {
+		t.Fatalf("classification = %s, want %s", plan.Classification, UnsupportedManualIntervention)
+	}
+}
+
 func TestPlanReadsPatchDigests(t *testing.T) {
 	fsys := desiredFS(initConfig())
 	fsys["etc/katl/kubeadm/control-plane/patches/kube-apiserver0+merge.yaml"] = &fstest.MapFile{

@@ -147,6 +147,38 @@ apiServer:
 			doc:     "apiServer:\n  extraVolumes:\n    - name: a\n      hostPath: /run/katl/secret-files/enc\n      mountPath: /etc/kubernetes/pki\n      readOnly: true\n",
 			want:    "host path /etc/kubernetes/pki is denied",
 		},
+		{
+			name:    "writable volume under /var/run",
+			rejects: "denies /run but not its /var/run symlink alias",
+			sets:    []string{"enc"},
+			doc:     volumeDoc(volume, "/var/run/katl/secret-files/enc", "/var/run/katl/secret-files/enc", "readOnly: false"),
+			want:    "host path /var/run/katl/secret-files/enc is denied",
+		},
+		{
+			name:    "alias supplies a denied host path",
+			rejects: "walks only literal scalars and never follows aliases",
+			doc:     "a: &p /etc/kubernetes\nvolumes:\n  - hostPath: *p\n",
+			want:    "anchors and aliases are not supported",
+		},
+		{
+			name:    "anchored mapping key",
+			rejects: "skips mapping keys when scanning for denied paths",
+			doc:     "&p /run/x: y\n",
+			want:    "anchors and aliases are not supported",
+		},
+		{
+			name:    "merge key",
+			rejects: "ignores << merges that import hostPath or readOnly",
+			doc:     "base:\n  readOnly: true\nvol:\n  <<: {hostPath: /usr}\n",
+			want:    "merge keys are not supported",
+		},
+		{
+			name:    "duplicate readOnly key",
+			rejects: "uses the first readOnly while the decoder uses the last",
+			sets:    []string{"enc"},
+			doc:     "apiServer:\n  extraVolumes:\n    - hostPath: /run/katl/secret-files/enc\n      readOnly: true\n      readOnly: false\n",
+			want:    "duplicate key \"readOnly\"",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
