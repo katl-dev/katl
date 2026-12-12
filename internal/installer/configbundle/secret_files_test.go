@@ -541,3 +541,47 @@ func TestResolveSecretFilesRejectsWhatCompileRejects(t *testing.T) {
 		t.Fatal("ResolveSecretFiles() accepted what BuildArchive rejects")
 	}
 }
+
+// Rejects a validate that stops before resolving kubeadm and kubelet inputs:
+// it accepts a secret file source that compile refuses because the same file
+// is a kubeadm patch or the kubelet config.
+func TestValidateSourceFileRefusesSecretSourceOverlappingKubeadmInputs(t *testing.T) {
+	kubeadmConfig := "apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nnetworking:\n  podSubnet: 10.244.0.0/16\n"
+	kubeletConfig := "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nshutdownGracePeriod: 45s\n"
+	patch := "metadata:\n  labels:\n    katl.dev/profile: x\n"
+	tests := []struct {
+		name   string
+		files  map[string]string
+		secret string
+		wrap   func(string) string
+	}{
+		{name: "kubeadm patch", files: map[string]string{"kubeadm.yaml": kubeadmConfig, "patches/kube-apiserver0+merge.yaml": patch}, secret: "patches/kube-apiserver0+merge.yaml",
+			wrap: func(src string) string {
+				return strings.Replace(src, "    version: v1.36.1", "    version: v1.36.1\n    kubeadm:\n      configFile: kubeadm.yaml\n      patchesDir: patches", 1)
+			}},
+		{name: "kubelet config", files: map[string]string{"kubelet.yaml": kubeletConfig}, secret: "kubelet.yaml",
+			wrap: func(src string) string {
+				return strings.Replace(src, "  defaults:\n", "  defaults:\n    kubernetes:\n      kubelet:\n        configFile: kubelet.yaml\n", 1)
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range tt.files {
+				writeFile(t, filepath.Join(root, name), content)
+			}
+			secrets := "    hostConfiguration:\n      secretFiles:\n        db:\n          files:\n            - name: key\n              source:\n                file: " + tt.secret + "\n"
+			path := filepath.Join(root, "cluster.yaml")
+			writeFile(t, path, tt.wrap(secretSource(secrets)))
+
+			_, _, buildErr := BuildArchive(BuildRequest{SourcePath: path})
+			if buildErr == nil {
+				t.Fatal("BuildArchive() accepted the overlap")
+			}
+			err := ValidateSourceFile(path)
+			if err == nil || !strings.Contains(err.Error(), "secret file source") {
+				t.Fatalf("ValidateSourceFile() error = %v, want secret file source refusal", err)
+			}
+		})
+	}
+}

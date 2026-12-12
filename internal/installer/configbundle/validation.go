@@ -194,7 +194,17 @@ func ValidateSourceFile(path string) error {
 	if err != nil {
 		return err
 	}
-	return validateResolvedSourceNodes(source)
+	if err := validateResolvedSourceNodes(source); err != nil {
+		return err
+	}
+	// Compile resolves kubeadm and kubelet inputs through these functions, which
+	// also refuse secret file sources, so validate reports the same errors.
+	kubeadmConfigs, _, err := resolveKubeadmConfigs(files, source.Spec.Kubernetes.Kubeadm, selectedKubernetesVersion(source))
+	if err != nil {
+		return err
+	}
+	_, _, err = resolveNodeKubeletConfigs(files, source, kubeadmConfigs)
+	return err
 }
 
 func validateSourceData(data []byte) error {
