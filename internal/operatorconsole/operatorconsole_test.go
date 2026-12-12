@@ -1192,7 +1192,7 @@ func TestLongBootHealthAlertLeavesNodeStatusAndJournal(t *testing.T) {
 		}, status...), cut: true, endpoint: true},
 		{name: "wider console", snapshot: controlPlane, width: 100, height: 37, want: status, cut: true, endpoint: true},
 		{name: "later alert", snapshot: degraded, width: 80, height: 25, want: append([]string{degraded.KubernetesError}, status...), cut: true, endpoint: true},
-		{name: "large console", snapshot: worker, width: 128, height: 60, want: append([]string{ending}, status...)},
+		{name: "large console", snapshot: worker, width: 128, height: 90, want: append([]string{ending}, status...)},
 		{name: "short alert", snapshot: short, width: 80, height: 25, want: status},
 	}
 	for _, test := range tests {
@@ -1365,12 +1365,28 @@ func lineIndexContaining(lines []string, value string) int {
 	return -1
 }
 
+// containsIgnoringLayout reports whether want appears in the rendered text
+// once wrapping, indentation and the pane divider are ignored. Text wrapped in
+// a pane reads as one stream, so each pane is searched separately from the
+// text beside it.
 func containsIgnoringLayout(value, want string) bool {
 	normalize := func(input string) string {
 		replacer := strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "", "│", "")
 		return replacer.Replace(input)
 	}
-	return strings.Contains(normalize(value), normalize(want))
+	var left, right strings.Builder
+	for line := range strings.SplitSeq(value, "\n") {
+		before, after, split := strings.Cut(line, "│")
+		if !split {
+			before, after = line, line
+		}
+		left.WriteString(before + "\n")
+		right.WriteString(after + "\n")
+	}
+	want = normalize(want)
+	return strings.Contains(normalize(value), want) ||
+		strings.Contains(normalize(left.String()), want) ||
+		strings.Contains(normalize(right.String()), want)
 }
 
 func TestRenderRebootHidesRedundantProgress(t *testing.T) {
@@ -1767,7 +1783,7 @@ func TestWidePaneDividerIsPaintedAfterBoundedContent(t *testing.T) {
 		ControlPlaneEndpoint: strings.Repeat("api.control-plane.example.test:", 12) + "6443",
 		ControlPlanePods:     initialControlPlanePods(KubernetesPodRunning),
 	}
-	renderer.writeRuntimeStatus(&content, &snapshot)
+	renderer.writeRuntimeStatus(&content, &snapshot, nil)
 	divider := (content.bounds.Width - 1) / 2
 	for row := 0; row < content.rowsUsed(); row++ {
 		want := "│"
@@ -1915,4 +1931,45 @@ func renderDashboard(snapshot *Snapshot, journal Journal, width, height int, col
 	target := NewRenderTarget(make([]byte, RenderCapacity(width, height)), width, height)
 	renderer := NewRenderer(target, color)
 	return renderer.Render(snapshot, journal)
+}
+
+// A full-width alert row, or one a pane clips instead of wrapping, crosses the
+// divider into the other pane and hides part of the message.
+func TestRuntimeAlertsWrapWithinTheirPane(t *testing.T) {
+	const (
+		width, height = 100, 30
+		unbroken      = 70
+	)
+	snapshot := Snapshot{
+		Mode:                 ModeRuntime,
+		State:                installstatus.StateRuntimeFailedNeedsRepair,
+		Hostname:             "cp-1",
+		KubernetesConfigured: true,
+		ControlPlane:         true,
+		ControlPlanePods:     initialControlPlanePods(KubernetesPodUnknown),
+		LastError:            strings.Repeat("The node could not apply the requested change. ", 4),
+		KubernetesError:      strings.Repeat("Q", unbroken),
+	}
+	got := string(renderDashboard(&snapshot, testJournal{[]byte("journal-newest")}, width, height, false))
+
+	divider := (width - 1) / 2
+	paneRows := 0
+	for line := range strings.Lines(got) {
+		runes := []rune(strings.TrimRight(line, "\n"))
+		if len(runes) > width {
+			t.Errorf("line has %d cells, want at most %d: %q", len(runes), width, line)
+		}
+		if strings.HasPrefix(line, "Journal") {
+			break
+		}
+		if paneRows++; paneRows > 2 && (len(runes) <= divider || runes[divider] != '│') {
+			t.Errorf("pane row %d does not keep the divider at column %d: %q", paneRows, divider, line)
+		}
+	}
+	if count := strings.Count(got, "Q"); count != unbroken {
+		t.Errorf("unbroken error shows %d of %d characters:\n%s", count, unbroken, got)
+	}
+	if !containsIgnoringLayout(got, snapshot.LastError) {
+		t.Errorf("multi-word error is cut:\n%s", got)
+	}
 }

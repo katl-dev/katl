@@ -112,23 +112,37 @@ func (render *Renderer) paintCompact(snapshot *Snapshot) {
 func (render *Renderer) paintDashboard(snapshot *Snapshot, journal Journal) {
 	contentRect := Rect{Width: render.frame.Width, Height: render.frame.Height - 1}
 	alerts := activeAlerts(snapshot)
-	alertRows := measureAlertRows(contentRect.Width, alerts)
+	// A split runtime layout writes each alert under the pane it describes, so
+	// it wraps at that pane's width. Every other layout writes the alerts as
+	// full-width rows below the status.
+	split := snapshot.Mode == ModeRuntime && contentRect.Width >= wideLayoutWidth
+	paneWidth := (contentRect.Width - 1) / 2
 	if snapshot.Mode == ModeRuntime && len(alerts) > 0 && alerts[0].fullText != "" {
 		// The node's identity, addresses and journal outrank the tail of an
 		// alert that can be read in full elsewhere. It gives up rows until the
 		// alerts fit beside them, or fit a third of a screen too small for
 		// both, but it keeps a quarter of the screen.
-		budget := max(contentRect.Height-measureRuntimeStatusRows(contentRect, snapshot)-statusJournalRows, contentRect.Height/3)
-		rows := measureAlertRows(contentRect.Width, alerts[:1])
+		statusRows, nodeRows := measureRuntimeStatusRows(contentRect, snapshot)
+		width, column := contentRect.Width, alerts
+		if split {
+			width, column = paneWidth, paneAlerts(alerts, false)
+		} else {
+			nodeRows = statusRows
+		}
+		budget := max(contentRect.Height-nodeRows-statusJournalRows, statusRows-nodeRows+contentRect.Height/3)
+		alertRows := measureAlertRows(width, column)
+		rows := measureAlertRows(width, alerts[:1])
 		if excess := min(alertRows-budget, rows-contentRect.Height/4); excess > 0 {
 			alerts[0].maxRows = rows - excess
-			alertRows -= excess
 		}
 	}
-	reservedAlerts := min(alertRows, max(contentRect.Height-1, 0))
+	reservedAlerts := 0
+	if !split {
+		reservedAlerts = min(measureAlertRows(contentRect.Width, alerts), max(contentRect.Height-1, 0))
+	}
 	normal := NewViewport(&render.frame, Rect{Y: contentRect.Y, Width: contentRect.Width, Height: contentRect.Height - reservedAlerts})
 	if snapshot.Mode == ModeRuntime {
-		render.writeRuntimeStatus(&normal, snapshot)
+		render.writeRuntimeStatus(&normal, snapshot, alerts)
 	} else {
 		writeInstallerStatus(&normal, snapshot)
 	}
@@ -146,7 +160,9 @@ func (render *Renderer) paintDashboard(snapshot *Snapshot, journal Journal) {
 
 	content := NewViewport(&render.frame, contentRect)
 	content.advance(normal.rowsUsed())
-	writeAlerts(&content, alerts)
+	if !split {
+		writeAlerts(&content, alerts)
+	}
 	dividerStart := content.y
 	if content.rowsRemaining() > 1 {
 		content.advance(1)
@@ -154,9 +170,9 @@ func (render *Renderer) paintDashboard(snapshot *Snapshot, journal Journal) {
 	if content.rowsRemaining() > 0 {
 		headingStart := content.y
 		writeHeading(&content, "Journal")
-		if snapshot.Mode == ModeRuntime && content.bounds.Width >= wideLayoutWidth && content.y-headingStart == 2 {
-			dividerX := (content.bounds.Width - 1) / 2
-			// Extend through the gap and heading, never through full-width alerts.
+		if split && content.y-headingStart == 2 {
+			dividerX := paneWidth
+			// Extend through the gap and heading.
 			for row := dividerStart; row < content.y-1; row++ {
 				render.frame.setGlyph(dividerX, content.bounds.Y+row, "│", 1, styleDim)
 			}
@@ -181,6 +197,8 @@ type alertSpec struct {
 	style Style
 	// fullText says where to read the whole value when the screen cuts it.
 	fullText string
+	// kubernetes places the alert under the Kubernetes pane of a split layout.
+	kubernetes bool
 	// maxRows limits the alert to fewer rows than its value needs.
 	maxRows int
 }
@@ -217,9 +235,20 @@ func activeAlerts(snapshot *Snapshot) []alertSpec {
 		alerts = append(alerts, alertSpec{label: "Boot recovery", value: "No next target for current generation " + current, style: styleWarn})
 	}
 	if snapshot.KubernetesError != "" {
-		alerts = append(alerts, alertSpec{label: "Kubernetes status", value: snapshot.KubernetesError, style: styleWarn})
+		alerts = append(alerts, alertSpec{label: "Kubernetes status", value: snapshot.KubernetesError, style: styleWarn, kubernetes: true})
 	}
 	return alerts
+}
+
+// paneAlerts selects the alerts written under the Kubernetes or the Node pane.
+func paneAlerts(alerts []alertSpec, kubernetes bool) []alertSpec {
+	var selected []alertSpec
+	for _, alert := range alerts {
+		if alert.kubernetes == kubernetes {
+			selected = append(selected, alert)
+		}
+	}
+	return selected
 }
 
 func measureAlertRows(width int, alerts []alertSpec) int {
@@ -227,19 +256,27 @@ func measureAlertRows(width int, alerts []alertSpec) int {
 		return 0
 	}
 	width, _ = renderDimensions(width, 1)
-	frame := Frame{Width: width, Height: maximumHeight}
-	viewport := NewViewport(&frame, Rect{Width: width, Height: maximumHeight})
+	rows := 0
 	for _, alert := range alerts {
+		frame := Frame{Width: width, Height: maximumHeight}
+		viewport := NewViewport(&frame, Rect{Width: width, Height: maximumHeight})
 		writeField(&viewport, alert.label, alert.value, alert.style)
+		if alert.maxRows > 0 {
+			rows += min(viewport.rowsUsed(), alert.maxRows)
+		} else {
+			rows += viewport.rowsUsed()
+		}
 	}
-	return viewport.rowsUsed()
+	return rows
 }
 
-func measureRuntimeStatusRows(bounds Rect, snapshot *Snapshot) int {
+// measureRuntimeStatusRows returns the rows the status panes use and the rows
+// the Node pane uses by itself.
+func measureRuntimeStatusRows(bounds Rect, snapshot *Snapshot) (total, node int) {
 	scratch := Renderer{frame: newFrame(bounds.Width, bounds.Height)}
 	viewport := NewViewport(&scratch.frame, Rect{Width: bounds.Width, Height: bounds.Height})
-	scratch.writeRuntimeStatus(&viewport, snapshot)
-	return viewport.rowsUsed()
+	node = scratch.writeRuntimeStatus(&viewport, snapshot, nil)
+	return viewport.rowsUsed(), node
 }
 
 func writeAlerts(viewport *Viewport, alerts []alertSpec) {
@@ -311,7 +348,10 @@ type paneField struct {
 	style Style
 }
 
-func (render *Renderer) writeRuntimeStatus(content *Viewport, snapshot *Snapshot) {
+// writeRuntimeStatus writes the Node and Kubernetes panes. A split layout also
+// writes the alerts under their panes; a stacked layout leaves them to the
+// caller. It returns the rows the Node pane uses before its alerts.
+func (render *Renderer) writeRuntimeStatus(content *Viewport, snapshot *Snapshot, alerts []alertSpec) int {
 	model := NewDashboardModel(snapshot)
 	var hostStorage [3 + maxDisplayInterfaces + 1]paneField
 	host := hostStorage[:0]
@@ -363,8 +403,9 @@ func (render *Renderer) writeRuntimeStatus(content *Viewport, snapshot *Snapshot
 	}
 	if content.bounds.Width < wideLayoutWidth {
 		writePane(content, "Node", host)
+		nodeRows := content.rowsUsed()
 		writePane(content, kubernetesTitle, kubernetes)
-		return
+		return nodeRows
 	}
 
 	start := content.y
@@ -374,6 +415,9 @@ func (render *Renderer) writeRuntimeStatus(content *Viewport, snapshot *Snapshot
 	right := content.sub(Rect{X: dividerX + 1, Y: start, Width: content.bounds.Width - dividerX - 1, Height: paneHeight})
 	writePane(&left, "Node", host)
 	writePane(&right, kubernetesTitle, kubernetes)
+	nodeRows := left.rowsUsed()
+	writeAlerts(&left, paneAlerts(alerts, false))
+	writeAlerts(&right, paneAlerts(alerts, true))
 	used := max(left.rowsUsed(), right.rowsUsed())
 	content.advance(used)
 	// Decorations are painted after pane content. Even malformed input cannot
@@ -386,6 +430,7 @@ func (render *Renderer) writeRuntimeStatus(content *Viewport, snapshot *Snapshot
 		}
 		render.frame.setGlyph(content.bounds.X+dividerX, content.bounds.Y+start+offset, glyph, 1, styleDim)
 	}
+	return nodeRows
 }
 
 func appendNetworkPaneFields(fields []paneField, network []NetworkInterface, additional int) []paneField {
