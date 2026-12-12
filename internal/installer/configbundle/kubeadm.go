@@ -107,7 +107,7 @@ func resolveNodeKubeletConfigs(files sourceFiles, source SourceConfig, base map[
 			}
 			ref := nodeKubeadmConfigRef(node.Name)
 			content = append([]byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: JoinConfiguration\nnodeRegistration:\n  criSocket: unix:///run/containerd/containerd.sock\n---\n"), content...)
-			plan, err := kubeadmconfig.PlanFromRenderedFiles(ref, []kubeadmconfig.File{{SourcePath: configFile, RenderPath: kubeadmconfig.ConfigPath(ref), Content: content, Mode: 0o644}})
+			plan, err := kubeadmconfig.PlanFromRenderedFiles(ref, []kubeadmconfig.File{{SourcePath: configFile, RenderPath: kubeadmconfig.ConfigPath(ref), Content: content}})
 			if err != nil {
 				return nil, nil, fmt.Errorf("%s: %w", field, err)
 			}
@@ -187,7 +187,6 @@ func kubeadmPlanWithNodeKubeletConfig(base kubeadmconfig.Plan, name, sourcePath 
 		SourcePath: base.Config.SourcePath,
 		RenderPath: kubeadmconfig.ConfigPath(name),
 		Content:    content,
-		Mode:       0o644,
 	}}
 	for _, existing := range base.Patches {
 		rel, err := base.PatchRelativePath(existing)
@@ -204,7 +203,6 @@ func kubeadmPlanWithNodeKubeletConfig(base kubeadmconfig.Plan, name, sourcePath 
 		SourcePath: sourcePath,
 		RenderPath: kubeadmconfig.PatchesDir(name) + "/10-node/kubeletconfiguration+merge.yaml",
 		Content:    patch,
-		Mode:       0o644,
 	})
 	plan, err := kubeadmconfig.PlanFromRenderedFiles(name, files)
 	if err != nil {
@@ -293,7 +291,6 @@ func splitKubeadmPlans(input kubeadmconfig.Plan, kubernetesVersion string) (map[
 			SourcePath: input.Config.SourcePath,
 			RenderPath: kubeadmconfig.ConfigPath(role.name),
 			Content:    content,
-			Mode:       0o644,
 		}}
 		files = append(files, patches...)
 		plan, err := kubeadmconfig.PlanFromRenderedFiles(role.name, files)

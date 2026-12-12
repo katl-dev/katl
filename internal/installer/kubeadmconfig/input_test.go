@@ -39,8 +39,10 @@ func TestInputFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	config := plan.Config
+	config.Mode = 0o600
 	want := []File{
-		plan.Config,
+		config,
 		{RenderPath: "/etc/katl/kubeadm/control-plane/katl-input.json", Content: []byte(`{"nodeLocalKubelet":true,"sharedKubeletBase":true}`), Mode: 0o600},
 	}
 	if !reflect.DeepEqual(files, want) {

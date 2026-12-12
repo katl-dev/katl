@@ -1184,7 +1184,6 @@ func defaultKubeadmConfigs(kubernetesVersion string) (map[string]kubeadmconfig.P
 		plan, err := kubeadmconfig.PlanFromRenderedFiles(role.name, []kubeadmconfig.File{{
 			RenderPath: kubeadmconfig.ConfigPath(role.name),
 			Content:    content,
-			Mode:       0o644,
 		}})
 		if err != nil {
 			return nil, fmt.Errorf("select internal kubeadm profile %s: %w", role.name, err)

@@ -306,7 +306,6 @@ func mergeInlineKubeadmConfigs(installed map[string]kubeadmconfig.Plan, inline m
 		files := []kubeadmconfig.File{{
 			RenderPath: kubeadmconfig.ConfigPath(name),
 			Content:    []byte(input.Config),
-			Mode:       0o644,
 		}}
 		patchNames := make([]string, 0, len(input.Patches))
 		for patchName := range input.Patches {
@@ -324,7 +323,6 @@ func mergeInlineKubeadmConfigs(installed map[string]kubeadmconfig.Plan, inline m
 			files = append(files, kubeadmconfig.File{
 				RenderPath: filepath.ToSlash(filepath.Join(kubeadmconfig.PatchesDir(name), patchName)),
 				Content:    []byte(input.Patches[patchName]),
-				Mode:       0o644,
 			})
 		}
 		plan, err := kubeadmconfig.PlanFromRenderedFiles(name, files)

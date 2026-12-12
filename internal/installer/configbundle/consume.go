@@ -474,7 +474,6 @@ func selectedKubeadmConfigs(archive ociArchive, node NodeRecord) (map[string]kub
 		filesByRef[ref] = append(filesByRef[ref], kubeadmconfig.File{
 			RenderPath: kubeadmconfig.InputDir(ref) + "/" + filepath.ToSlash(rel),
 			Content:    data,
-			Mode:       0o644,
 		})
 	}
 	configs := make(map[string]kubeadmconfig.Plan, len(filesByRef))

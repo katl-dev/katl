@@ -48,7 +48,7 @@ func (p Plan) InputFiles() ([]File, error) {
 	}
 	return append(files, File{
 		RenderPath: filepath.Join(inputRoot, p.Name, inputMetadataFile),
-		Content:    data, Mode: 0o600,
+		Content:    data, Mode: StoredFileMode,
 	}), nil
 }
 

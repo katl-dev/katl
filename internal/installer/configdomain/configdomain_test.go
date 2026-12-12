@@ -66,6 +66,9 @@ func TestNativeEtcFilesRendersKnownDomains(t *testing.T) {
 			t.Fatalf("files[%d].Path = %q, want %q", i, files[i].Path, path)
 		}
 		wantMode := os.FileMode(0o644)
+		if strings.HasPrefix(path, "/etc/katl/kubeadm/") {
+			wantMode = 0o600
+		}
 		if files[i].Mode != wantMode || files[i].UID != 0 || files[i].GID != 0 {
 			t.Fatalf("files[%d] mode/owner = %04o %d:%d", i, files[i].Mode, files[i].UID, files[i].GID)
 		}
