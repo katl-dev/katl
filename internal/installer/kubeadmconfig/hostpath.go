@@ -74,13 +74,17 @@ func validateHostPaths(node *yaml.Node, secretFileSets []string, exempt func(pat
 	})
 }
 
-// rejectYAMLIndirection refuses anchors, aliases, merge keys and duplicate
-// keys. The walk below checks scalar values in place, so an alias could
+// rejectYAMLIndirection refuses anchors, aliases, merge keys, explicit tags
+// (a !!binary value would decode to a path the text scan never saw) and
+// duplicate keys. The walk below checks scalar values in place, so an alias could
 // supply a denied path or a merge key could supply readOnly from elsewhere,
 // and a duplicate readOnly key leaves the effective value to the YAML decoder.
 func rejectYAMLIndirection(node *yaml.Node) error {
 	if node == nil {
 		return nil
+	}
+	if node.Style&yaml.TaggedStyle != 0 {
+		return fmt.Errorf("explicit YAML tags are not supported in kubeadm input (line %d)", node.Line)
 	}
 	if node.Kind == yaml.AliasNode || node.Anchor != "" {
 		return fmt.Errorf("YAML anchors and aliases are not supported in kubeadm input (line %d)", node.Line)

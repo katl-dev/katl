@@ -261,9 +261,9 @@ func TestPlanRejectsAliasedHostPath(t *testing.T) {
 kind: InitConfiguration
 nodeRegistration:
   kubeletExtraArgs:
+    - name: node-ip
+      value: &p 10.0.0.1
     - name: tls-private-key-file
-      value: &p /etc/kubernetes/pki/x
-    - name: other
       value: *p
 `),
 		ConfigPath: "/etc/katl/kubeadm/control-plane/config.yaml",
@@ -273,6 +273,15 @@ nodeRegistration:
 	}
 	if plan.Classification != UnsupportedManualIntervention {
 		t.Fatalf("classification = %s, want %s", plan.Classification, UnsupportedManualIntervention)
+	}
+}
+
+// validatePatch once decoded only the first document of a patch file; a
+// denied path in a later document passed.
+func TestValidatePatchChecksEveryDocument(t *testing.T) {
+	err := validatePatch([]byte("a: b\n---\nhostPath: /etc/shadow\n"))
+	if err == nil || !strings.Contains(err.Error(), "/etc/shadow") {
+		t.Fatalf("validatePatch() error = %v, want denied /etc/shadow", err)
 	}
 }
 

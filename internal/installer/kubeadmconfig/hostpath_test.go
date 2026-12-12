@@ -173,6 +173,18 @@ apiServer:
 			want:    "merge keys are not supported",
 		},
 		{
+			name:    "binary scalar encoding a denied path",
+			rejects: "scans the base64 text and lets the decoder produce /etc/shadow",
+			doc:     "volumes:\n  - hostPath: !!binary L2V0Yy9zaGFkb3c=\n",
+			want:    "explicit YAML tags are not supported",
+		},
+		{
+			name:    "custom tag on a collection",
+			rejects: "rejects only well-known tags",
+			doc:     "volumes: !custom\n  - hostPath: /tmp/x\n",
+			want:    "explicit YAML tags are not supported",
+		},
+		{
 			name:    "duplicate readOnly key",
 			rejects: "uses the first readOnly while the decoder uses the last",
 			sets:    []string{"enc"},

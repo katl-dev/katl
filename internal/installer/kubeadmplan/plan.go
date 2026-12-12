@@ -397,11 +397,19 @@ func documentScalar(data []byte, key string) string {
 }
 
 func validatePatch(data []byte) error {
-	var node yaml.Node
-	if err := yaml.Unmarshal(data, &node); err != nil {
-		return fmt.Errorf("parse patch YAML: %w", err)
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	for index := 1; ; index++ {
+		var node yaml.Node
+		if err := decoder.Decode(&node); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return fmt.Errorf("parse patch YAML document %d: %w", index, err)
+		}
+		if err := validateHostPaths(&node); err != nil {
+			return err
+		}
 	}
-	return validateHostPaths(&node)
 }
 
 // validateHostPaths applies the host-path policy owned by kubeadmconfig. No
