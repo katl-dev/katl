@@ -199,7 +199,12 @@ type secretSourceFile struct {
 // A secret source that does not exist yet has no identity to protect, so it is
 // skipped; its other defects are reported by validation and by the resolver.
 func newSourceFiles(sourceRoot string, source SourceConfig) (sourceFiles, error) {
-	root, err := filepath.EvalSymlinks(sourceRoot)
+	// Every consumer of root, including kubeadm resolution, needs an absolute
+	// path, so validate and compile share this one derivation.
+	root, err := filepath.Abs(sourceRoot)
+	if err == nil {
+		root, err = filepath.EvalSymlinks(root)
+	}
 	if err != nil {
 		return sourceFiles{}, fmt.Errorf("resolve ClusterConfig source root: %w", err)
 	}
