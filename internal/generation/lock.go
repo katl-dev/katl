@@ -25,3 +25,13 @@ func withStateLock(dir string, action func() error) error {
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	return action()
 }
+
+// WithGenerationLock runs action under the state lock that serializes changes
+// to one generation's records.
+func WithGenerationLock(root, generationID string, action func() error) error {
+	dir, err := GenerationDir(root, generationID)
+	if err != nil {
+		return err
+	}
+	return withStateLock(dir, action)
+}
