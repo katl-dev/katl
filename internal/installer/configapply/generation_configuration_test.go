@@ -188,7 +188,6 @@ func TestGenerationConfigurationSize(t *testing.T) {
 				plan.Patches = []kubeadmconfig.File{{
 					RenderPath: "/etc/katl/kubeadm/control-plane/patches/kube-apiserver+merge.yaml",
 					Content:    []byte("metadata:\n  annotations:\n    katl.test/example: retained\n"),
-					Mode:       0o600,
 				}}
 				value.Kubeadm = nodeInput(t, plan)
 			}
@@ -234,7 +233,6 @@ func configurationKubeadm(t *testing.T, name string) kubeadmconfig.Plan {
 	plan, err := kubeadmconfig.PlanFromRenderedFiles("control-plane", []kubeadmconfig.File{{
 		RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml",
 		Content:    []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\nnodeRegistration:\n  name: " + name + "\n"),
-		Mode:       0o644,
 	}})
 	if err != nil {
 		t.Fatal(err)

@@ -143,7 +143,7 @@ func frozenConfigurationSnapshot(t *testing.T) (string, string) {
 	ref := configuration.Manifest.Node.Kubernetes.Kubeadm.ConfigRef
 	plan, err := kubeadmconfig.PlanFromRenderedFiles(ref, []kubeadmconfig.File{{
 		RenderPath: "/etc/katl/kubeadm/" + ref + "/config.yaml",
-		Content:    []byte("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 117\n"), Mode: 0o644,
+		Content:    []byte("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 117\n"),
 	}})
 	if err != nil {
 		t.Fatal(err)

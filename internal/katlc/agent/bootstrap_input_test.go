@@ -279,8 +279,8 @@ func publishBootstrapInput(t *testing.T, root, role, ref, profile string, shared
 	}
 	base += "---\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 110\nhealthzPort: 10248\n"
 	selected, err := kubeadmconfig.PlanFromRenderedFiles(ref, []kubeadmconfig.File{
-		{RenderPath: "/etc/katl/kubeadm/" + ref + "/config.yaml", Content: []byte(base), Mode: 0o644},
-		{RenderPath: "/etc/katl/kubeadm/" + ref + "/patches/kubeletconfiguration+json.json", Content: []byte(`[{"op":"test","path":"/maxPods","value":110},{"op":"replace","path":"/maxPods","value":112}]`), Mode: 0o644},
+		{RenderPath: "/etc/katl/kubeadm/" + ref + "/config.yaml", Content: []byte(base)},
+		{RenderPath: "/etc/katl/kubeadm/" + ref + "/patches/kubeletconfiguration+json.json", Content: []byte(`[{"op":"test","path":"/maxPods","value":110},{"op":"replace","path":"/maxPods","value":112}]`)},
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -97,7 +97,7 @@ func TestBootstrapInitConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if file.Path != BootstrapInitConfigPath || file.Mode != 0o600 {
+	if file.Path != BootstrapInitConfigPath || file.Mode != StoredFileMode {
 		t.Fatalf("file = %s mode %#o", file.Path, file.Mode)
 	}
 	for _, want := range []string{

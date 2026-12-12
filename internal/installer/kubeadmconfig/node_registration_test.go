@@ -179,7 +179,7 @@ apiServer:
 apiVersion: kubeadm.k8s.io/v1beta4
 kind: ClusterConfiguration
 `
-	plan, err := PlanFromRenderedFiles("control-plane", []File{{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte(config), Mode: 0o644}})
+	plan, err := PlanFromRenderedFiles("control-plane", []File{{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte(config)}})
 	if err != nil {
 		t.Fatal(err)
 	}

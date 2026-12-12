@@ -2510,7 +2510,6 @@ func TestConfigApplyBasePrefersDesiredKubeadmInput(t *testing.T) {
 	plan, err := kubeadmconfig.PlanFromRenderedFiles(ref, []kubeadmconfig.File{{
 		RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml",
 		Content:    []byte(desired),
-		Mode:       0o644,
 	}})
 	if err != nil {
 		t.Fatal(err)

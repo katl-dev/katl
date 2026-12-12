@@ -1699,7 +1699,6 @@ func bootstrapRuntimeKubeadmConfigs(role string) map[string]kubeadmconfig.Plan {
 			Config: kubeadmconfig.File{
 				RenderPath: "/etc/katl/kubeadm/default/config.yaml",
 				Content:    []byte(content),
-				Mode:       0o644,
 			},
 			Documents: documents,
 		},

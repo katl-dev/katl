@@ -1455,7 +1455,6 @@ func kubeadmPlan(name string) kubeadmconfig.Plan {
 				"kubernetesVersion: v1.36.1",
 				"",
 			}, "\n")),
-			Mode: 0o644,
 		},
 		Documents: []kubeadmconfig.Document{
 			{APIVersion: "kubeadm.k8s.io/v1beta4", Kind: "InitConfiguration"},

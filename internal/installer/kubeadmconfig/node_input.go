@@ -104,8 +104,6 @@ func SameSharedConfig(previous, desired Plan) bool {
 		previousContent := strings.TrimSuffix(previousFiles[i].Content, "\n")
 		desiredContent := strings.TrimSuffix(desiredFiles[i].Content, "\n")
 		previousFiles[i].Content, desiredFiles[i].Content = "", ""
-		// Inputs stored before they became root-only differ in mode alone.
-		previousFiles[i].Mode, desiredFiles[i].Mode = 0, 0
 		if previousContent != desiredContent || !reflect.DeepEqual(previousFiles[i], desiredFiles[i]) {
 			return false
 		}
@@ -124,5 +122,5 @@ func (i NodeInput) BootstrapInitConfig(endpoint, vip string) (confext.NativeEtcF
 	if err != nil {
 		return confext.NativeEtcFile{}, err
 	}
-	return confext.NativeEtcFile{Path: BootstrapInitConfigPath, Content: string(content), Mode: 0o600}, nil
+	return confext.NativeEtcFile{Path: BootstrapInitConfigPath, Content: string(content), Mode: StoredFileMode}, nil
 }

@@ -239,13 +239,3 @@ func TestSameSharedConfigIgnoresOptionalTerminalNewline(t *testing.T) {
 		t.Fatal("terminal newline counted as a kubeadm change")
 	}
 }
-
-func TestSameSharedConfigIgnoresStoredMode(t *testing.T) {
-	a := testPlan(t, sharedControlPlane)
-	b := testPlan(t, sharedControlPlane)
-	a.Config.Mode = 0o644
-	b.Config.Mode = 0o600
-	if !SameSharedConfig(a, b) {
-		t.Fatal("tightening the stored input mode counted as a kubeadm change")
-	}
-}

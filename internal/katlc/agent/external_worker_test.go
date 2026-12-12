@@ -37,7 +37,7 @@ func externalWorkerRequest(t *testing.T, server *testServer, executor *Executor)
 		t.Fatal(err)
 	}
 	configuration.Manifest.Node.Kubernetes.External = true
-	input, err := kubeadmconfig.PlanFromRenderedFiles("default", []kubeadmconfig.File{{RenderPath: "/etc/katl/kubeadm/default/config.yaml", Mode: 0o644, Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: JoinConfiguration\n---\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nclusterDNS: [10.43.0.10]\nclusterDomain: external.internal\n")}})
+	input, err := kubeadmconfig.PlanFromRenderedFiles("default", []kubeadmconfig.File{{RenderPath: "/etc/katl/kubeadm/default/config.yaml", Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: JoinConfiguration\n---\napiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nclusterDNS: [10.43.0.10]\nclusterDomain: external.internal\n")}})
 	if err != nil {
 		t.Fatal(err)
 	}
