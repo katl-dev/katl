@@ -318,7 +318,7 @@ func writeClusterKubeadmInput(root string, intent ClusterIntent, input kubeadmco
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("replace stored kubeadm input directory: %w", err)
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := os.MkdirAll(dir, kubeadmconfig.StoredDirMode); err != nil {
 		return fmt.Errorf("create stored kubeadm input directory: %w", err)
 	}
 	files, err := input.InputFiles()
@@ -339,14 +339,10 @@ func writeStoredKubeadmFile(dir string, ref string, file kubeadmconfig.File) err
 		return err
 	}
 	target := filepath.Join(dir, rel)
-	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), kubeadmconfig.StoredDirMode); err != nil {
 		return fmt.Errorf("create stored kubeadm input parent: %w", err)
 	}
-	mode := file.Mode.Perm()
-	if mode == 0 {
-		mode = 0o644
-	}
-	if err := os.WriteFile(target, file.Content, mode); err != nil {
+	if err := os.WriteFile(target, file.Content, kubeadmconfig.StoredFileMode); err != nil {
 		return fmt.Errorf("write stored kubeadm input %s: %w", rel, err)
 	}
 	return nil

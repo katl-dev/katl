@@ -1020,7 +1020,7 @@ func (e *Executor) cloneCandidateConfext(previousID, candidateID string, refs []
 		}
 	}
 	candidateLogical := filepath.ToSlash(filepath.Join(generation.GenerationRecordsDir, candidateID, "confext"))
-	if err := os.CopyFS(rootedRuntimePath(e.Root, candidateLogical), os.DirFS(rootedRuntimePath(e.Root, previousLogical))); err != nil {
+	if err := copyUpgradeTree(rootedRuntimePath(e.Root, previousLogical), rootedRuntimePath(e.Root, candidateLogical)); err != nil {
 		return fmt.Errorf("inherit confext for candidate generation %s: %w", candidateID, err)
 	}
 	return nil

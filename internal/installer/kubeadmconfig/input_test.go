@@ -41,7 +41,7 @@ func TestInputFiles(t *testing.T) {
 	}
 	want := []File{
 		plan.Config,
-		{RenderPath: "/etc/katl/kubeadm/control-plane/katl-input.json", Content: []byte(`{"nodeLocalKubelet":true,"sharedKubeletBase":true}`), Mode: 0o644},
+		{RenderPath: "/etc/katl/kubeadm/control-plane/katl-input.json", Content: []byte(`{"nodeLocalKubelet":true,"sharedKubeletBase":true}`), Mode: 0o600},
 	}
 	if !reflect.DeepEqual(files, want) {
 		t.Fatalf("persisted inputs = %+v, want %+v", files, want)
@@ -99,5 +99,18 @@ func TestInputDigest(t *testing.T) {
 			t.Fatalf("ownership %v did not distinguish input identity: %q, %v", ownership, digest, err)
 		}
 		seen[digest] = true
+	}
+}
+
+// Nodes store the digest of inputs saved at 0644 and recompute it from files
+// they read back, so tightening the stored mode must not change the digest.
+func TestInputDigestIgnoresFileMode(t *testing.T) {
+	plan := Plan{
+		Name:   "control-plane",
+		Config: File{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n"), Mode: 0o600},
+	}
+	digest, err := plan.InputDigest()
+	if err != nil || digest != "06fc237a564fdbd0ef82567e1f98349f7102bea05dcc2ac5cf83c362eedfb29b" {
+		t.Fatalf("digest of root-only input = %q, error = %v", digest, err)
 	}
 }

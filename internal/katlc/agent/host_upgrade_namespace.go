@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
@@ -278,7 +279,10 @@ func copyUpgradeTreeBounded(source, target string, remaining *uint64) error {
 			if err != nil {
 				return err
 			}
-			return os.MkdirAll(to, info.Mode().Perm())
+			if err := os.MkdirAll(to, info.Mode().Perm()); err != nil {
+				return err
+			}
+			return preserveTreeMetadata(to, info)
 		}
 		if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 			return err
@@ -288,7 +292,14 @@ func copyUpgradeTreeBounded(source, target string, remaining *uint64) error {
 			if err != nil {
 				return err
 			}
-			return os.Symlink(link, to)
+			if err := os.Symlink(link, to); err != nil {
+				return err
+			}
+			info, err := entry.Info()
+			if err != nil {
+				return err
+			}
+			return preserveOwner(to, info)
 		}
 		info, err := entry.Info()
 		if err != nil {
@@ -309,8 +320,24 @@ func copyUpgradeTreeBounded(source, target string, remaining *uint64) error {
 		}
 		// Confext directory digests include file mode, so snapshot and
 		// publication must preserve it exactly.
-		return os.Chmod(to, info.Mode().Perm())
+		return preserveTreeMetadata(to, info)
 	})
+}
+
+// preserveTreeMetadata gives a copied file or directory the source's mode
+// regardless of the umask, and its ownership.
+func preserveTreeMetadata(path string, info fs.FileInfo) error {
+	if err := os.Chmod(path, info.Mode().Perm()); err != nil {
+		return err
+	}
+	return preserveOwner(path, info)
+}
+
+func preserveOwner(path string, info fs.FileInfo) error {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return os.Lchown(path, int(stat.Uid), int(stat.Gid))
+	}
+	return nil
 }
 
 func copyUpgradeReference(sourceRoot, targetRoot, absolute string, copied map[string]bool, remaining *uint64) error {

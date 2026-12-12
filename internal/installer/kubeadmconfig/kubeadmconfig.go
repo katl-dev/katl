@@ -135,7 +135,7 @@ func Resolve(request ResolveRequest) (Plan, error) {
 			SourcePath: configSource,
 			RenderPath: renderBase + "/config.yaml",
 			Content:    configData,
-			Mode:       0o644,
+			Mode:       0o600,
 		},
 		Patches:   patches,
 		Documents: documents,
@@ -157,7 +157,7 @@ func PlanFromRenderedFiles(name string, files []File) (Plan, error) {
 			config = file
 			config.RenderPath = renderPath
 			if config.Mode == 0 {
-				config.Mode = 0o644
+				config.Mode = 0o600
 			}
 			continue
 		}
@@ -165,7 +165,7 @@ func PlanFromRenderedFiles(name string, files []File) (Plan, error) {
 			patch := file
 			patch.RenderPath = renderPath
 			if patch.Mode == 0 {
-				patch.Mode = 0o644
+				patch.Mode = 0o600
 			}
 			if err := validatePatchYAML(filepath.Base(renderPath), patch.Content, nil); err != nil {
 				return Plan{}, fmt.Errorf("patch %q: %w", strings.TrimPrefix(renderPath, patchesRenderDir+"/"), err)
@@ -509,7 +509,7 @@ func resolvePatches(repoRoot, patchesDir, renderDir string) ([]File, error) {
 			SourcePath: path,
 			RenderPath: renderDir + "/" + rel,
 			Content:    data,
-			Mode:       0o644,
+			Mode:       0o600,
 		})
 		return nil
 	})
