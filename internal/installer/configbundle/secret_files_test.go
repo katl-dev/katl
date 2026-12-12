@@ -2,6 +2,7 @@ package configbundle
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,6 +26,15 @@ const secretDefaults = `    hostConfiguration:
 
 func secretSource(secretFiles string) string {
 	return strings.Replace(validSourceConfig(), "    hostConfiguration:\n", secretFiles, 1)
+}
+
+// validateWithSources is what `katlctl config validate` runs: the source
+// checks plus the availability of every secret source.
+func validateWithSources(path string) error {
+	if err := ValidateSourceFile(path); err != nil {
+		return err
+	}
+	return CheckSecretSources(path, os.LookupEnv)
 }
 
 func lookupFrom(values map[string]string) func(string) (string, bool) {
@@ -584,4 +594,131 @@ func TestValidateSourceFileRefusesSecretSourceOverlappingKubeadmInputs(t *testin
 			}
 		})
 	}
+}
+
+// Rejects a validate that checks only that a file source exists, or only that
+// an environment variable is declared: each unavailable source must fail with
+// its field path and name, and never with the secret content of another.
+func TestValidateSourceFileReportsUnavailableSecretSources(t *testing.T) {
+	const envCanary, fileCanary = "env-canary-9f2c", "file-canary-71ab"
+	tests := []struct {
+		name  string
+		env   map[string]string
+		files map[string]string
+		want  []string
+	}{
+		{"unset env", map[string]string{}, map[string]string{"keys/tls.key": fileCanary}, []string{`secretFiles["db"].files[0].source`, "DB_PASSWORD", "unset or empty"}},
+		{"empty env", map[string]string{"DB_PASSWORD": ""}, map[string]string{"keys/tls.key": fileCanary}, []string{"DB_PASSWORD", "unset or empty"}},
+		{"missing file", map[string]string{"DB_PASSWORD": envCanary}, nil, []string{`secretFiles["db"].files[1].source`, "keys/tls.key"}},
+		{"empty file", map[string]string{"DB_PASSWORD": envCanary}, map[string]string{"keys/tls.key": ""}, []string{"keys/tls.key", "is empty"}},
+		{"directory", map[string]string{"DB_PASSWORD": envCanary}, map[string]string{"keys/tls.key/x": "y"}, []string{"keys/tls.key", "regular file"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			for name, content := range tt.files {
+				writeFile(t, filepath.Join(root, name), content)
+			}
+			for name, value := range tt.env {
+				t.Setenv(name, value)
+			}
+			if _, ok := tt.env["DB_PASSWORD"]; !ok {
+				t.Setenv("DB_PASSWORD", "")
+				os.Unsetenv("DB_PASSWORD")
+			}
+			path := filepath.Join(root, "cluster.yaml")
+			writeFile(t, path, secretSource(secretDefaults))
+
+			err := validateWithSources(path)
+			if err == nil {
+				t.Fatal("ValidateSourceFile() accepted an unavailable secret source")
+			}
+			for _, want := range append(tt.want, "provide the secret or change the source before submitting") {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("error = %v, want %q", err, want)
+				}
+			}
+			if err2 := validateWithSources(path); err2 == nil || err2.Error() != err.Error() {
+				t.Errorf("repeated validate differs: %v vs %v", err2, err)
+			}
+			for _, canary := range []string{envCanary, fileCanary} {
+				if strings.Contains(err.Error(), canary) {
+					t.Errorf("error leaks secret content %q: %v", canary, err)
+				}
+			}
+		})
+	}
+}
+
+// Rejects a validate that checks the layers as written instead of each node's
+// effective configuration: the node replaces the unavailable defaults source,
+// so submission never reads it.
+func TestValidateSourceFileAcceptsAvailableSecretSources(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "keys", "tls.key"), "k")
+	t.Setenv("DB_PASSWORD", "p")
+	path := filepath.Join(root, "cluster.yaml")
+	writeFile(t, path, secretSource(secretDefaults))
+	if err := validateWithSources(path); err != nil {
+		t.Fatalf("ValidateSourceFile() error = %v", err)
+	}
+
+	os.Unsetenv("DB_PASSWORD")
+	t.Setenv("OTHER", "o")
+	override := "      hostConfiguration:\n        secretFiles:\n          db:\n            files:\n              - name: password\n                source:\n                  env: OTHER\n"
+	config := secretSource(secretDefaults)
+	config = strings.Replace(config, "      controlPlane: true\n", "      controlPlane: true\n"+override, 1)
+	config = strings.Replace(config, "    - name: worker-1\n", "    - name: worker-1\n"+override, 1)
+	writeFile(t, path, config)
+	if err := validateWithSources(path); err != nil {
+		t.Fatalf("ValidateSourceFile() with node override error = %v", err)
+	}
+}
+
+// Rejects a validate that stops at the first unavailable source: both the unset
+// variable and the missing file must be reported in one run.
+func TestCheckSecretSourcesReportsEverySource(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "cluster.yaml")
+	writeFile(t, path, secretSource(secretDefaults))
+	err := CheckSecretSources(path, lookupFrom(nil))
+	if err == nil {
+		t.Fatal("CheckSecretSources() accepted unavailable sources")
+	}
+	for _, want := range []string{"DB_PASSWORD", "keys/tls.key", "files[0]", "files[1]"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+	}
+}
+
+// Rejects a validate that skips the size caps submission enforces, which would
+// pass a configuration whose submission then fails.
+func TestCheckSecretSourcesAppliesSizeCaps(t *testing.T) {
+	t.Run("one file over the per-file cap", func(t *testing.T) {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "keys", "tls.key"), strings.Repeat("k", 100<<10))
+		path := filepath.Join(root, "cluster.yaml")
+		writeFile(t, path, secretSource(secretDefaults))
+		err := CheckSecretSources(path, lookupFrom(map[string]string{"DB_PASSWORD": "p"}))
+		if err == nil || !strings.Contains(err.Error(), "exceeds 65536 bytes") {
+			t.Fatalf("CheckSecretSources() error = %v, want the per-file cap", err)
+		}
+	})
+	t.Run("files over the node total", func(t *testing.T) {
+		root := t.TempDir()
+		var files strings.Builder
+		files.WriteString("    hostConfiguration:\n      secretFiles:\n        db:\n          files:\n")
+		for i := range 17 {
+			name := fmt.Sprintf("k%d", i)
+			writeFile(t, filepath.Join(root, name), strings.Repeat("k", 64<<10))
+			files.WriteString(fmt.Sprintf("            - name: %s\n              source:\n                file: %s\n", name, name))
+		}
+		path := filepath.Join(root, "cluster.yaml")
+		writeFile(t, path, secretSource(files.String()))
+		err := CheckSecretSources(path, lookupFrom(nil))
+		if err == nil || !strings.Contains(err.Error(), "secret files exceed 1048576 bytes") {
+			t.Fatalf("CheckSecretSources() error = %v, want the node total cap", err)
+		}
+	})
 }
