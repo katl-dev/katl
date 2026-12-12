@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/resourcetest"
+	"github.com/katl-dev/katl/internal/retry"
 	"github.com/katl-dev/katl/internal/rpmdir"
 	"github.com/katl-dev/katl/internal/sourcefetch"
 	"github.com/katl-dev/katl/internal/targetfacts"
@@ -284,7 +287,7 @@ func buildRPM(repo, work, name string, s source, fedora string, configVersion in
 		if err := command(work, "git", "init", "--quiet", directory); err != nil {
 			return err
 		}
-		if err := command(directory, "git", "fetch", "--depth=1", "https://github.com/containerd/containerd.git", "refs/tags/"+s.Version); err != nil {
+		if err := fetchContainerd(directory, s.Version); err != nil {
 			return err
 		}
 		commit, err := exec.Command("git", "-C", directory, "rev-parse", "FETCH_HEAD^{commit}").Output()
@@ -315,6 +318,50 @@ func buildRPM(repo, work, name string, s source, fedora string, configVersion in
 	}
 	args = append(args, filepath.Join(repo, "packages", name, name+".spec"))
 	return command(repo, "rpmbuild", args...)
+}
+
+// fetchContainerd repeats the shallow fetch, which is safe in a directory that
+// holds only the fetched tag, until it succeeds or the deadline ends.
+func fetchContainerd(directory, version string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	backoff := retry.NewBackoff(5*time.Second, time.Minute)
+	return backoff.DoAttempts(ctx, 5, func(ctx context.Context) error {
+		var stderr bytes.Buffer
+		cmd := exec.CommandContext(ctx, "git", "fetch", "--depth=1", "https://github.com/containerd/containerd.git", "refs/tags/"+version)
+		cmd.Dir, cmd.Stdout, cmd.Stderr = directory, os.Stdout, io.MultiWriter(os.Stderr, &stderr)
+		if err := cmd.Run(); err != nil {
+			return &gitError{err: err, stderr: stderr.String()}
+		}
+		return nil
+	}, func(err error) bool {
+		var failure *gitError
+		return errors.As(err, &failure) && failure.transient()
+	})
+}
+
+type gitError struct {
+	err    error
+	stderr string
+}
+
+func (e *gitError) Error() string { return e.err.Error() }
+func (e *gitError) Unwrap() error { return e.err }
+
+// transient reports whether the failed fetch can succeed when repeated. A 403
+// from github.com on a public repository is its rate limit; a missing tag, a
+// credential refusal or a local failure is permanent.
+func (e *gitError) transient() bool {
+	for _, text := range []string{
+		"error: 403", "error: 429", "error: 500", "error: 502", "error: 503", "error: 504",
+		"Could not resolve host", "Connection reset", "Connection timed out", "Failed to connect",
+		"RPC failed", "early EOF", "The remote end hung up", "Operation too slow", "GnuTLS recv error",
+	} {
+		if strings.Contains(e.stderr, text) {
+			return true
+		}
+	}
+	return false
 }
 
 func command(directory, name string, args ...string) error {

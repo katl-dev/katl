@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +143,27 @@ func TestPublishRPMsStableTimes(t *testing.T) {
 		if !a.ModTime().Equal(b.ModTime()) {
 			t.Errorf("%s modification time differs between copies: %v vs %v", name, a.ModTime(), b.ModTime())
 		}
+	}
+}
+
+func TestGitFetchTransience(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stderr string
+		want   bool
+	}{
+		"rate limit":    {"fatal: unable to access 'https://github.com/containerd/containerd.git/': The requested URL returned error: 403", true},
+		"server error":  {"fatal: unable to access 'x': The requested URL returned error: 503", true},
+		"dns":           {"fatal: unable to access 'x': Could not resolve host: github.com", true},
+		"stalled":       {"fatal: unable to access 'x': Operation too slow. Less than 1 bytes/sec transferred", true},
+		"missing tag":   {"fatal: couldn't find remote ref refs/tags/v9", false},
+		"not found":     {"fatal: unable to access 'x': The requested URL returned error: 404", false},
+		"unauthorized":  {"fatal: unable to access 'x': The requested URL returned error: 401", false},
+		"local failure": {"fatal: not a git repository", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if got := (&gitError{err: errors.New("exit status 128"), stderr: tc.stderr}).transient(); got != tc.want {
+				t.Fatalf("transient = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
