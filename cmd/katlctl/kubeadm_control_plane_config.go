@@ -186,7 +186,6 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 	preBootstrap := false
 	var stagedNodes []string
 	var nodePlans []clusterConfigNodePlan
-	var refusal error
 	if strings.TrimSpace(opts.configPath) != "" {
 		activated, err := activateClusterConfig(ctx, opts, inv.Nodes)
 		if err != nil {
@@ -197,7 +196,6 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 		preBootstrap = activated.preBootstrap
 		stagedNodes = activated.stagedNodes
 		nodePlans = activated.nodePlans
-		refusal = activated.refusal
 	} else if strings.TrimSpace(opts.generationID) == "" {
 		return fmt.Errorf("--generation is required with --inventory")
 	}
@@ -207,12 +205,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 		components = map[string]bool{"kubelet": true}
 	}
 	if opts.plan {
-		result := "planned"
-		if refusal != nil {
-			result = "refused"
-		}
-		reportErr := writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Result: result, RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath})
-		return errors.Join(reportErr, refusal)
+		return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Result: "planned", RebootRequired: len(stagedNodes) > 0, NextBootNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
 	}
 	for _, component := range []string{"control-plane", "kubelet", "kube-proxy"} {
 		if !components[component] {
@@ -259,7 +252,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 			return err
 		}
 	}
-	return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Kubernetes: results, Result: "succeeded", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath})
+	return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Kubernetes: results, Result: "succeeded", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
 }
 
 type clusterConfigNodePlan struct {
@@ -268,22 +261,26 @@ type clusterConfigNodePlan struct {
 	NoChanges      bool     `json:"noChanges"`
 	ChangedDomains []string `json:"changedDomains,omitempty"`
 	Diagnostics    []string `json:"diagnostics,omitempty"`
-	// Changes lists every planned change by domain group; a refused plan
-	// marks the conflicting ones.
+	// Changes lists every planned change by domain group.
 	Changes []configPlanChange `json:"changes,omitempty"`
-	Refusal string             `json:"refusal,omitempty"`
 }
 
 type clusterApplyReport struct {
-	Nodes          int                        `json:"nodes"`
-	NodePlans      []clusterConfigNodePlan    `json:"nodePlans"`
-	Kubernetes     map[string]any             `json:"kubernetes,omitempty"`
-	Result         string                     `json:"result"`
-	RebootRequired bool                       `json:"rebootRequired,omitempty"`
-	StagedNodes    []string                   `json:"stagedNodes,omitempty"`
-	NextAction     string                     `json:"nextAction,omitempty"`
-	AddressChange  *clusterApplyAddressChange `json:"addressChange,omitempty"`
-	configPath     string
+	Nodes          int                     `json:"nodes"`
+	NodePlans      []clusterConfigNodePlan `json:"nodePlans"`
+	Kubernetes     map[string]any          `json:"kubernetes,omitempty"`
+	Result         string                  `json:"result"`
+	RebootRequired bool                    `json:"rebootRequired,omitempty"`
+	// StagedNodes is set only after an apply staged them; a plan lists the
+	// nodes it would stage in NextBootNodes.
+	StagedNodes   []string                   `json:"stagedNodes,omitempty"`
+	NextBootNodes []string                   `json:"nextBootNodes,omitempty"`
+	NextAction    string                     `json:"nextAction,omitempty"`
+	AddressChange *clusterApplyAddressChange `json:"addressChange,omitempty"`
+	configPath    string
+	// selectedNodes are the --node values the operator gave, repeated in the
+	// commands the output suggests.
+	selectedNodes []string
 }
 
 func writeClusterApplyReport(stdout io.Writer, format string, report clusterApplyReport) error {
@@ -323,6 +320,11 @@ func writeClusterApplyReport(stdout io.Writer, format string, report clusterAppl
 		}
 	}
 	if report.Result == "planned" {
+		if pendingKubernetes(report.NodePlans) {
+			if _, err := fmt.Fprintf(stdout, "Applying stages step 1 for the next boot. After 'katlctl node reboot NODE --config %s', rerunning 'katlctl cluster apply --config %s%s' applies step 2.\n", report.configPath, report.configPath, nodeFlags(report.selectedNodes)); err != nil {
+				return err
+			}
+		}
 		_, err := fmt.Fprintln(stdout, "Plan complete; no operations accepted. Run without --plan to apply.")
 		return err
 	}
@@ -339,10 +341,36 @@ func writeClusterApplyReport(stdout io.Writer, format string, report clusterAppl
 		return err
 	}
 	if report.RebootRequired {
-		_, err := fmt.Fprintf(stdout, "Configuration staged. Reboot %s with 'katlctl node reboot NODE --config CONFIG', then rerun cluster apply.\n", strings.Join(report.StagedNodes, ", "))
-		return err
+		return writeStagedGuidance(stdout, report)
 	}
 	_, err := fmt.Fprintf(stdout, "Configuration applied to %d node(s).\n", report.Nodes)
+	return err
+}
+
+func nodeFlags(nodes []string) string {
+	var flags strings.Builder
+	for _, node := range nodes {
+		flags.WriteString(" --node " + node)
+	}
+	return flags.String()
+}
+
+// writeStagedGuidance names the commands that finish a staged apply. Nothing
+// reboots until the operator runs them.
+func writeStagedGuidance(stdout io.Writer, report clusterApplyReport) error {
+	if pendingKubernetes(report.NodePlans) {
+		if _, err := fmt.Fprintf(stdout, "Host configuration is staged for the next boot on %s. Kubernetes configuration changes are pending and run after the reboot.\nNext:\n", strings.Join(report.StagedNodes, ", ")); err != nil {
+			return err
+		}
+	} else if _, err := fmt.Fprintf(stdout, "Configuration is staged for the next boot on %s.\nNext:\n", strings.Join(report.StagedNodes, ", ")); err != nil {
+		return err
+	}
+	for _, node := range report.StagedNodes {
+		if _, err := fmt.Fprintf(stdout, "  katlctl node reboot %s --config %s\n", node, report.configPath); err != nil {
+			return err
+		}
+	}
+	_, err := fmt.Fprintf(stdout, "  katlctl cluster apply --config %s%s\n", report.configPath, nodeFlags(report.selectedNodes))
 	return err
 }
 
@@ -591,7 +619,6 @@ func selectConfigNodes(nodes []inventory.Node, names []string) ([]inventory.Node
 
 type activatedClusterConfig struct {
 	nodePlans    []clusterConfigNodePlan
-	refusal      error
 	generations  map[string]string
 	components   map[string]bool
 	preBootstrap bool
@@ -654,7 +681,6 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 		diagnostics       []string
 		components        []string
 		changes           []configPlanChange
-		refusal           error
 	}
 	selected, err := selectConfigNodes(nodes, opts.selectedNodes)
 	if err != nil {
@@ -777,7 +803,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 			}
 		}
 		input.diagnostics = slices.Clone(validation.Diagnostics)
-		input.changes = configPlanChanges(validation.GetDomainActions(), validation.AcceptedApplyMode)
+		input.changes = configPlanChanges(validation)
 		for _, diagnostic := range input.diagnostics {
 			if err := clusterApplyProgress(opts.progress, "node=%s warning=%s", node.Name, diagnostic); err != nil {
 				_ = conn.Close()
@@ -797,13 +823,6 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 			result[node.Name] = status.CurrentGenerationId
 			if err := clusterApplyProgress(opts.progress, "phase=node-config node=%s status=unchanged", node.Name); err != nil {
 				return activatedClusterConfig{}, err
-			}
-			continue
-		}
-		if validation.AcceptedApplyMode == generation.ApplyModeNextBoot && containsKubernetesConfigDomain(validation.ChangedDomains) {
-			input.refusal = markPlanConflict(node.Name, input.changes, opts.configPath)
-			if !opts.plan {
-				return activatedClusterConfig{}, input.refusal
 			}
 			continue
 		}
@@ -884,13 +903,8 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	}
 	var stagedNodes []string
 	var nodePlans []clusterConfigNodePlan
-	var refusals []error
 	for _, input := range prepared {
 		nodePlans = append(nodePlans, clusterConfigNodePlan{Node: input.node.Name, ApplyMode: input.acceptedApplyMode, NoChanges: input.noChanges, ChangedDomains: input.changedDomains, Diagnostics: input.diagnostics, Changes: input.changes})
-		if input.refusal != nil {
-			nodePlans[len(nodePlans)-1].Refusal = input.refusal.Error()
-			refusals = append(refusals, input.refusal)
-		}
 		if input.acceptedApplyMode == generation.ApplyModeNextBoot {
 			stagedNodes = append(stagedNodes, input.node.Name)
 		}
@@ -898,7 +912,6 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	sort.Strings(stagedNodes)
 	return activatedClusterConfig{
 		nodePlans:    nodePlans,
-		refusal:      errors.Join(refusals...),
 		generations:  result,
 		components:   components,
 		preBootstrap: preBootstrap,
@@ -953,16 +966,6 @@ func clusterConfigRejection(node string, validation *agentapi.ConfigValidationRe
 		return configCompatibilityDiagnostic(diagnostics)
 	}
 	return configCompatibilityDiagnostic(failure + "; " + diagnostics)
-}
-
-func containsKubernetesConfigDomain(domains []string) bool {
-	for _, domain := range domains {
-		switch domain {
-		case configapply.DomainKubeadmConfig, configapply.DomainSelectedKubeadmConfig:
-			return true
-		}
-	}
-	return false
 }
 
 func clusterApplyProgress(w io.Writer, format string, args ...any) error {

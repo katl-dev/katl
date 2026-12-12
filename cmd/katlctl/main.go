@@ -753,7 +753,11 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 		if err := w.flush(); err != nil {
 			return err
 		}
-		if changes := configPlanChanges(report.Plan.GetDomainActions(), generation.ApplyModeNextBoot); len(changes) > 0 {
+		if changes := configPlanChanges(&agentapi.ConfigValidationResult{
+			AcceptedApplyMode: generation.ApplyModeNextBoot,
+			DomainActions:     report.Plan.GetDomainActions(),
+			ChangedDomains:    report.Plan.ChangedDomains,
+		}); len(changes) > 0 {
 			if _, err := fmt.Fprintln(stdout, "Configuration changes:"); err != nil {
 				return err
 			}
@@ -2706,7 +2710,15 @@ func runConfigApply(ctx context.Context, opts configApplyOptions, stdout, stderr
 			for _, diagnostic := range result.Diagnostics {
 				fmt.Fprintf(stdout, "- %s\n", diagnostic)
 			}
-			return writeConfigPlanChanges(stdout, configPlanChanges(result.GetDomainActions(), result.AcceptedApplyMode))
+			changes := configPlanChanges(result)
+			if err := writeConfigPlanChanges(stdout, changes); err != nil {
+				return err
+			}
+			if slices.ContainsFunc(changes, func(c configPlanChange) bool { return c.Step == 2 }) {
+				_, err := fmt.Fprintf(stdout, "Step 2 is applied by 'katlctl cluster apply --config CLUSTER_CONFIG --node %s' after the reboot.\n", opts.nodeConfig.nodeName)
+				return err
+			}
+			return nil
 		}
 		publicResult := proto.Clone(result).(*agentapi.ConfigValidationResult)
 		publicResult.RequestDigest = ""

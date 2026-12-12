@@ -3,9 +3,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 )
@@ -13,13 +15,15 @@ import (
 // configPlanChange is one planned configuration change as the operator sees it.
 // It carries names and change kinds only, never file contents or secret values.
 type configPlanChange struct {
-	Group    string           `json:"group"`
-	Domain   string           `json:"domain"`
-	Apply    string           `json:"apply"`
-	Sets     []string         `json:"sets,omitempty"`
-	Paths    []configPlanPath `json:"paths,omitempty"`
-	Effects  []string         `json:"effects,omitempty"`
-	Conflict bool             `json:"conflict,omitempty"`
+	Group   string           `json:"group"`
+	Domain  string           `json:"domain"`
+	Apply   string           `json:"apply"`
+	Sets    []string         `json:"sets,omitempty"`
+	Paths   []configPlanPath `json:"paths,omitempty"`
+	Effects []string         `json:"effects,omitempty"`
+	// Step is 1 for what this apply stages and 2 for what the rerun after the
+	// reboot applies. It is zero when the plan is a single step.
+	Step int `json:"step,omitempty"`
 }
 
 type configPlanPath struct {
@@ -49,10 +53,23 @@ func planGroup(domain string) string {
 	return planGroupOther
 }
 
-// configPlanChanges renders the planner's per-domain actions. acceptedMode is
+// configPlanChanges renders the planner's per-domain actions, or the changed
+// domains when the agent reports no actions. acceptedMode is
 // the node's overall apply mode; a kubeadm domain applies through a separate
 // component operation whatever that mode is.
-func configPlanChanges(actions []*agentapi.ConfigApplyDomainAction, acceptedMode string) []configPlanChange {
+func configPlanChanges(result *agentapi.ConfigValidationResult) []configPlanChange {
+	acceptedMode := result.GetAcceptedApplyMode()
+	actions := result.GetDomainActions()
+	if len(actions) == 0 {
+		// Agents before per-domain actions report only the changed domains.
+		for _, domain := range result.GetChangedDomains() {
+			action := &agentapi.ConfigApplyDomainAction{Domain: domain}
+			if configapply.KubeadmOperationDomain(domain) {
+				action.Action = "kubeadm-operation-required"
+			}
+			actions = append(actions, action)
+		}
+	}
 	changes := make([]configPlanChange, 0, len(actions))
 	for _, action := range actions {
 		change := configPlanChange{
@@ -73,31 +90,32 @@ func configPlanChanges(actions []*agentapi.ConfigApplyDomainAction, acceptedMode
 		changes = append(changes, change)
 	}
 	sort.SliceStable(changes, func(i, j int) bool { return changes[i].Group < changes[j].Group })
+	splitPlanSteps(changes, acceptedMode)
 	return changes
 }
 
-// markPlanConflict flags the changes that make the node refuse a next-boot
-// plan: Kubernetes configuration cannot be applied online beside a staged
-// change. It returns the refusal, which names the conflicting changes and the
-// commands that stage them separately.
-func markPlanConflict(node string, changes []configPlanChange, configPath string) error {
-	var host, kube []string
+// splitPlanSteps numbers the steps of a next-boot plan that also changes
+// Kubernetes configuration. The host part is staged now. The kubeadm component
+// operations run from the committed generation, so they wait for the rerun
+// after the reboot.
+func splitPlanSteps(changes []configPlanChange, acceptedMode string) {
+	if acceptedMode != generation.ApplyModeNextBoot || !slices.ContainsFunc(changes, func(c configPlanChange) bool { return configapply.KubeadmOperationDomain(c.Domain) }) {
+		return
+	}
 	for i := range changes {
-		switch changes[i].Group {
-		case planGroupKubernetes:
-			if changes[i].Domain == configapply.DomainKubeadmConfig || changes[i].Domain == configapply.DomainSelectedKubeadmConfig {
-				changes[i].Conflict = true
-				kube = append(kube, changes[i].Domain)
-			}
-		default:
-			changes[i].Conflict = true
-			host = append(host, changes[i].Domain)
+		changes[i].Step = 1
+		if configapply.KubeadmOperationDomain(changes[i].Domain) {
+			changes[i].Step = 2
 		}
 	}
-	return fmt.Errorf("node %s requires next-boot mode for %s, which cannot be applied together with Kubernetes configuration (%s). "+
-		"Stage them separately: remove the Kubernetes configuration edits from %s, run 'katlctl cluster apply --config %s --node %s --mode next-boot', "+
-		"reboot with 'katlctl node reboot %s --config %s', then restore the Kubernetes configuration edits and run 'katlctl cluster apply --config %s --node %s'",
-		node, strings.Join(host, ", "), strings.Join(kube, ", "), configPath, configPath, node, node, configPath, configPath, node)
+}
+
+// pendingKubernetes reports whether any change waits for the rerun after the
+// reboot.
+func pendingKubernetes(plans []clusterConfigNodePlan) bool {
+	return slices.ContainsFunc(plans, func(plan clusterConfigNodePlan) bool {
+		return slices.ContainsFunc(plan.Changes, func(c configPlanChange) bool { return c.Step == 2 })
+	})
 }
 
 func writeConfigPlanChanges(w io.Writer, changes []configPlanChange) error {
@@ -110,8 +128,11 @@ func writeConfigPlanChanges(w io.Writer, changes []configPlanChange) error {
 			}
 		}
 		marker := ""
-		if change.Conflict {
-			marker = "  [conflict: staged changes and Kubernetes configuration cannot apply together]"
+		switch change.Step {
+		case 1:
+			marker = "  [step 1: stage for next boot]"
+		case 2:
+			marker = "  [step 2: after the reboot, on the next apply]"
 		}
 		if _, err := fmt.Fprintf(w, "    %s (%s)%s\n", change.Domain, change.Apply, marker); err != nil {
 			return err
