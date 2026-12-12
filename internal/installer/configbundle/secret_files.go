@@ -50,17 +50,17 @@ func (source SourceConfig) DeclaresSecretFiles() bool {
 // from below the ClusterConfig's directory. It fails before returning any
 // content unless every source is valid, so nothing is sent on a partial read.
 func ResolveSecretFiles(clusterConfigPath, node string, lookup func(string) (string, bool)) ([]SecretFileSet, error) {
-	data, err := os.ReadFile(clusterConfigPath)
+	clusterConfigPath, data, err := readSourceConfig(clusterConfigPath)
 	if err != nil {
-		return nil, fmt.Errorf("read source config: %w", err)
+		return nil, err
 	}
 	source, err := DecodeSource(bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}
-	root, err := filepath.EvalSymlinks(filepath.Dir(clusterConfigPath))
+	root, err := sourceRoot(clusterConfigPath)
 	if err != nil {
-		return nil, fmt.Errorf("resolve ClusterConfig source root: %w", err)
+		return nil, err
 	}
 
 	index := -1
@@ -154,9 +154,9 @@ func readSecretSource(root string, source SourceHostConfigurationSecretSource, l
 // path that submission could not read. It is separate from ValidateSourceFile
 // because only a command that submits, or validate, needs the sources present.
 func CheckSecretSources(path string, lookup func(string) (string, bool)) error {
-	data, err := os.ReadFile(path)
+	path, data, err := readSourceConfig(path)
 	if err != nil {
-		return fmt.Errorf("read source config: %w", err)
+		return err
 	}
 	source, err := DecodeSource(bytes.NewReader(data))
 	if err != nil {
@@ -165,9 +165,9 @@ func CheckSecretSources(path string, lookup func(string) (string, bool)) error {
 	if source, err = normalizeSource(source); err != nil {
 		return err
 	}
-	root, err := filepath.EvalSymlinks(filepath.Dir(path))
+	root, err := sourceRoot(path)
 	if err != nil {
-		return fmt.Errorf("resolve ClusterConfig source root: %w", err)
+		return err
 	}
 	return checkSecretSources(root, source, lookup)
 }
@@ -244,13 +244,40 @@ type secretSourceFile struct {
 	info  os.FileInfo
 }
 
-// newSourceFiles resolves every secret file source in source below sourceRoot.
+// readSourceConfig reads the ClusterConfig at path. The returned path is
+// absolute and lexically cleaned, and is the one newSourceFiles takes its root
+// from, so the file read and the root cannot come from different paths.
+func readSourceConfig(path string) (string, []byte, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolve source path: %w", err)
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return "", nil, fmt.Errorf("read source config: %w", err)
+	}
+	return abs, data, nil
+}
+
+// sourceRoot is the resolved directory of the ClusterConfig at configPath, from
+// readSourceConfig. Every consumer of the root, including kubeadm resolution,
+// needs an absolute path, so validate, compile and secret resolution share it.
+func sourceRoot(configPath string) (string, error) {
+	root, err := filepath.EvalSymlinks(filepath.Dir(configPath))
+	if err != nil {
+		return "", fmt.Errorf("resolve ClusterConfig source root: %w", err)
+	}
+	return root, nil
+}
+
+// newSourceFiles resolves every secret file source in source below the
+// directory of the ClusterConfig at configPath, from readSourceConfig.
 // A secret source that does not exist yet has no identity to protect, so it is
 // skipped; its other defects are reported by validation and by the resolver.
-func newSourceFiles(sourceRoot string, source SourceConfig) (sourceFiles, error) {
-	root, err := filepath.EvalSymlinks(sourceRoot)
+func newSourceFiles(configPath string, source SourceConfig) (sourceFiles, error) {
+	root, err := sourceRoot(configPath)
 	if err != nil {
-		return sourceFiles{}, fmt.Errorf("resolve ClusterConfig source root: %w", err)
+		return sourceFiles{}, err
 	}
 	files := sourceFiles{root: root}
 

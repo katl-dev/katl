@@ -31,7 +31,7 @@ func TestResolveHostConfigurationSourcesEmbedsContent(t *testing.T) {
 	source := SourceConfig{Spec: SourceSpec{Defaults: SourceNodeLayer{
 		HostConfiguration: SourceHostConfiguration{FileSets: supplied(fileSets)},
 	}}}
-	files, err := newSourceFiles(root, source)
+	files, err := newSourceFiles(filepath.Join(root, "cluster.yaml"), source)
 	if err != nil {
 		t.Fatalf("newSourceFiles() error = %v", err)
 	}

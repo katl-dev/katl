@@ -55,3 +55,35 @@ func TestKubeletPatchPaths(t *testing.T) {
 		t.Fatal("moving native patch changed ordering but not source identity")
 	}
 }
+
+// Rejects a validate entry point that needs an absolute source path once the
+// config references a kubeadm file.
+func TestValidateSourceFileAcceptsRelativePathWithKubeadmConfig(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "kubeadm.yaml"), "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 110\n")
+	source := strings.Replace(validSourceConfig(), "    version: v1.36.1", "    version: v1.36.1\n    kubeadm:\n      configFile: ./kubeadm.yaml", 1)
+	writeFile(t, filepath.Join(dir, "cluster.yaml"), source)
+	t.Chdir(dir)
+
+	if err := ValidateSourceFile("cluster.yaml"); err != nil {
+		t.Fatalf("ValidateSourceFile(relative) = %v", err)
+	}
+}
+
+// Rejects reading a different ClusterConfig than the one whose directory is the
+// source root: link/../cluster.yaml names the file beside link's parent
+// lexically, not the one beside link's target.
+func TestValidateSourceFileReadsLexicalPathThroughSymlink(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "kubeadm.yaml"), "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 110\n")
+	source := strings.Replace(validSourceConfig(), "    version: v1.36.1", "    version: v1.36.1\n    kubeadm:\n      configFile: ./kubeadm.yaml", 1)
+	writeFile(t, filepath.Join(dir, "cluster.yaml"), source)
+	writeFile(t, filepath.Join(dir, "other", "deep", "cluster.yaml"), "not: a cluster config\n")
+	if err := os.Symlink(filepath.Join(dir, "other", "deep"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ValidateSourceFile(dir + "/link/../cluster.yaml"); err != nil {
+		t.Fatalf("ValidateSourceFile(link/../cluster.yaml) = %v", err)
+	}
+}
