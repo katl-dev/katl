@@ -91,6 +91,7 @@ func writeControlPlaneConfigState(t *testing.T, root string, local bool) string 
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeKubeadmConfigFixture(t, root, "generation-0", "control-plane", config, nil)
 	if err := os.WriteFile(filepath.Join(root, "etc/katl/node.json"), []byte(fmt.Sprintf(`{"kubeadm":{"configRef":"control-plane","nodeLocalKubelet":%t}}`, local)), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -481,6 +482,66 @@ func TestExecuteKubeadmControlPlaneConfigNoChangeIsIdempotent(t *testing.T) {
 	}
 	if err := executor.Execute(context.Background(), retry); err == nil || !strings.Contains(err.Error(), "inspect retained manifests") {
 		t.Fatalf("unresolved mutation was hidden by a matching shared config: %v", err)
+	}
+}
+
+// A live Kubernetes upgrade stages a generation naming the new version while the
+// running boot's /etc/katl/kubeadm keeps the old one until reboot. Re-applying the
+// unchanged configuration must compare the staged generation's input, not the
+// booted copy, and so complete as a no-op.
+func TestExecuteKubeadmControlPlaneConfigIgnoresStaleBootedInput(t *testing.T) {
+	root := t.TempDir()
+	writeKubeletStartup(t, root)
+	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const template = "apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nclusterName: katl\nkubernetesVersion: %s\n"
+	liveConfig := fmt.Sprintf(template, "v1.36.2")
+	staleBooted := fmt.Sprintf(template, "v1.36.1")
+	path := filepath.Join(root, "etc/katl/kubeadm/control-plane/config.yaml")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(staleBooted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeControlPlaneManifests(t, root)
+	body := controlPlaneConfigFromProto(validControlPlaneConfigRequest())
+	body.KubernetesPayloadVersion = "v1.36.2"
+	body.KubernetesPayloadSHA256 = strings.Repeat("c", 64)
+	writeKubeadmConfigFixture(t, root, body.DesiredGenerationID, "control-plane", liveConfig, nil)
+	body.DesiredConfigSHA256, _ = kubeadmplan.CanonicalClusterConfigurationSHA256([]byte(liveConfig))
+	record, err := store.Create(operation.OperationRecord{OperationID: "cp-config-stale-boot", OperationKind: OperationKindKubeadmControlPlaneConfig, Scope: "kubeadm-state", RequestDigest: strings.Repeat("b", 64), Phase: "accepted", KubeadmControlPlaneConfig: &body}, "accepted", time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := NewExecutor(root, store, "agent-start")
+	executor.Async = false
+	executor.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+		if result, ok := healthyControlPlaneProbe(argv); ok {
+			return result
+		}
+		if result, ok := readyKubeletHealthProbe(argv); ok {
+			return result
+		}
+		if previewControlPlaneTestManifests(t, root, argv, nil) {
+			return ToolResult{}
+		}
+		if slices.Contains(argv, "jsonpath={.data.ClusterConfiguration}") {
+			return ToolResult{Stdout: []byte(liveConfig)}
+		}
+		t.Fatalf("unexpected mutating command %v", argv)
+		return ToolResult{}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := executor.Execute(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := store.Read(record.OperationID)
+	if err != nil || !completed.Terminal || completed.Result != operation.ResultSucceeded || completed.MutatingToolRan {
+		t.Fatalf("completed = %#v, err = %v", completed, err)
 	}
 }
 
@@ -1236,6 +1297,7 @@ func TestExecuteKubeProxyConfigUpdatesAddonOnline(t *testing.T) {
 	if err := os.WriteFile(desiredPath, []byte(desiredConfig), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeKubeadmConfigFixture(t, root, "gen-2", "control-plane", desiredConfig, nil)
 	body := controlPlaneConfigFromProto(validControlPlaneConfigRequest())
 	body.NodeCount = 1
 	body.NodePosition = 1
@@ -1268,7 +1330,7 @@ func TestExecuteKubeProxyConfigUpdatesAddonOnline(t *testing.T) {
 			}
 			return ToolResult{Stdout: []byte("apiVersion: kubeproxy.config.k8s.io/v1alpha1\nkind: KubeProxyConfiguration\nmode: " + mode + "\n")}
 		}
-		if reflect.DeepEqual(argv, []string{"/usr/bin/kubeadm", "init", "phase", "addon", "kube-proxy", "--config", "/etc/katl/kubeadm/control-plane/config.yaml"}) {
+		if reflect.DeepEqual(argv, []string{"/usr/bin/kubeadm", "init", "phase", "addon", "kube-proxy", "--config", "/var/lib/katl/operations/kube-proxy-config-1/selected-kubeadm.yaml"}) {
 			updated = true
 		}
 		return ToolResult{}
@@ -1278,8 +1340,8 @@ func TestExecuteKubeProxyConfigUpdatesAddonOnline(t *testing.T) {
 	}
 	want := [][]string{
 		{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "-n", "kube-system", "get", "configmap", "kube-proxy", "-o", "jsonpath={.data.config\\.conf}"},
-		{"/usr/bin/kubeadm", "config", "validate", "--config", "/etc/katl/kubeadm/control-plane/config.yaml"},
-		{"/usr/bin/kubeadm", "init", "phase", "addon", "kube-proxy", "--config", "/etc/katl/kubeadm/control-plane/config.yaml"},
+		{"/usr/bin/kubeadm", "config", "validate", "--config", "/var/lib/katl/operations/kube-proxy-config-1/selected-kubeadm.yaml"},
+		{"/usr/bin/kubeadm", "init", "phase", "addon", "kube-proxy", "--config", "/var/lib/katl/operations/kube-proxy-config-1/selected-kubeadm.yaml"},
 		{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "-n", "kube-system", "get", "configmap", "kube-proxy", "-o", "jsonpath={.data.config\\.conf}"},
 		{"/usr/bin/kubectl", "--kubeconfig", "/etc/kubernetes/admin.conf", "-n", "kube-system", "rollout", "status", "daemonset/kube-proxy", "--timeout=5m"},
 	}
