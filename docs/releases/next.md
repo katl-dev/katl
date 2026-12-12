@@ -19,5 +19,9 @@ to combine it with a next-boot host change. Upgrades with this release store
 the target version and do not have the problem. To clear it on a node that
 was upgraded earlier, run one `katlctl cluster apply` with the configuration
 unchanged and `spec.kubernetes.version` set to the version the cluster runs,
-and let that apply finish before you stage host changes. The apply stores the
-current input, and later applies plan only the changes you make.
+and let that apply finish before you stage host changes. The apply writes the
+current input into a new generation and runs its Kubernetes steps from that
+generation's input, not from the running boot's `/etc/katl/kubeadm`, so it
+completes without a reboot. Later applies plan only the changes you make, and
+an apply that follows a Kubernetes upgrade before the next reboot does the
+same.

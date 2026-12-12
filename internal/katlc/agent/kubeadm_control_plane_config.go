@@ -165,7 +165,7 @@ func (s *Server) validateKubeadmControlPlaneConfigState(req *agentapi.SubmitOper
 	if strings.TrimSpace(req.ExpectedCurrentGenerationId) != body.DesiredGenerationID {
 		return body, fmt.Errorf("desired generation must equal expected active generation")
 	}
-	data, err := os.ReadFile(rootedRuntimePath(s.Root, body.ConfigPath))
+	data, err := readSelectedKubeadmConfig(s.Root, &body)
 	if err != nil {
 		return body, fmt.Errorf("read selected kubeadm config: %w", err)
 	}
@@ -251,6 +251,24 @@ func (e *Executor) desiredEndpointVIP(generationID string) (string, error) {
 	return vip, err
 }
 
+// readSelectedKubeadmConfig returns the kubeadm configuration owned by the
+// generation the request targets. The running boot's /etc/katl/kubeadm is not
+// authoritative: a live Kubernetes upgrade stages a newer generation whose
+// input names the new version, and the booted copy keeps the old one until
+// the next boot.
+func readSelectedKubeadmConfig(root string, request *operation.KubeadmControlPlaneConfig) ([]byte, error) {
+	configuration, err := configapply.ReadGenerationConfiguration(root, request.DesiredGenerationID)
+	if err != nil {
+		return nil, fmt.Errorf("read generation %s kubeadm input: %w", request.DesiredGenerationID, err)
+	}
+	ref := configuration.Manifest.Node.Kubernetes.Kubeadm.ConfigRef
+	plan := configuration.Kubeadm.Plan()
+	if ref == "" || configuration.Kubeadm.Name() != ref || ref != request.ConfigName || plan.Config.RenderPath != request.ConfigPath {
+		return nil, fmt.Errorf("generation %s does not own kubeadm config %q", request.DesiredGenerationID, request.ConfigName)
+	}
+	return plan.Config.Content, nil
+}
+
 func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record operation.OperationRecord) error {
 	request := record.KubeadmControlPlaneConfig
 	if request.Component == "kube-proxy" {
@@ -259,7 +277,7 @@ func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record 
 	if request.Component == "kubelet" {
 		return e.executeKubeletConfig(ctx, record)
 	}
-	desired, err := os.ReadFile(rootedRuntimePath(e.Root, request.ConfigPath))
+	desired, _, err := e.selectedKubeadmConfig(record.OperationID, request)
 	if err != nil {
 		return e.failControlPlaneConfig(record, "preflight", err)
 	}
@@ -407,7 +425,21 @@ func (e *Executor) executeKubeadmControlPlaneConfig(ctx context.Context, record 
 }
 
 func (e *Executor) writeEffectiveControlPlaneConfig(operationID string, data []byte) (string, error) {
-	const name = "effective-kubeadm.yaml"
+	return e.writeOperationFile(operationID, "effective-kubeadm.yaml", data)
+}
+
+// selectedKubeadmConfig returns the kubeadm configuration of the generation
+// the operation targets, with the path of a copy that kubeadm can read.
+func (e *Executor) selectedKubeadmConfig(operationID string, request *operation.KubeadmControlPlaneConfig) ([]byte, string, error) {
+	data, err := readSelectedKubeadmConfig(e.Root, request)
+	if err != nil {
+		return nil, "", err
+	}
+	path, err := e.writeOperationFile(operationID, "selected-kubeadm.yaml", data)
+	return data, path, err
+}
+
+func (e *Executor) writeOperationFile(operationID, name string, data []byte) (string, error) {
 	path := filepath.Join(e.Store.Root, operationID, name)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return "", err
@@ -504,7 +536,7 @@ func (e *Executor) rolloutControlPlaneManifests(ctx context.Context, record oper
 
 func (e *Executor) executeKubeProxyConfig(ctx context.Context, record operation.OperationRecord) error {
 	request := record.KubeadmControlPlaneConfig
-	desired, err := os.ReadFile(rootedRuntimePath(e.Root, request.ConfigPath))
+	desired, configPath, err := e.selectedKubeadmConfig(record.OperationID, request)
 	if err != nil {
 		return e.failControlPlaneConfig(record, "preflight", err)
 	}
@@ -522,8 +554,8 @@ func (e *Executor) executeKubeProxyConfig(ctx context.Context, record operation.
 	if kubeadmplan.KubeProxyConfigurationContains(liveBefore.Stdout, desired) == nil {
 		return e.completeUnchangedKubeadmConfig(ctx, record)
 	}
-	argv := []string{"/usr/bin/kubeadm", "init", "phase", "addon", "kube-proxy", "--config", request.ConfigPath}
-	if err := e.runControlPlaneConfigCommand(ctx, record, "preflight-kube-proxy-config-validate", []string{"/usr/bin/kubeadm", "config", "validate", "--config", request.ConfigPath}, false); err != nil {
+	argv := []string{"/usr/bin/kubeadm", "init", "phase", "addon", "kube-proxy", "--config", configPath}
+	if err := e.runControlPlaneConfigCommand(ctx, record, "preflight-kube-proxy-config-validate", []string{"/usr/bin/kubeadm", "config", "validate", "--config", configPath}, false); err != nil {
 		return err
 	}
 	if _, err := e.update(record.OperationID, "preflight-complete", "preflight-complete", func(current operation.OperationRecord) (operation.OperationRecord, error) {
@@ -571,7 +603,7 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 	if err := validateSharedKubeletBase(e.Root, request); err != nil {
 		return e.failControlPlaneConfig(record, "preflight", err)
 	}
-	desired, err := os.ReadFile(rootedRuntimePath(e.Root, request.ConfigPath))
+	desired, configPath, err := e.selectedKubeadmConfig(record.OperationID, request)
 	if err != nil {
 		return e.failControlPlaneConfig(record, "preflight", err)
 	}
@@ -624,7 +656,7 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 	if uploadNeeded {
 		// Only upload consumes the selected file; local refresh validates through
 		// native upgrade preview without requiring bootstrap join credentials.
-		if err := e.runControlPlaneConfigCommand(ctx, record, "preflight-kubelet-config-validate", []string{"/usr/bin/kubeadm", "config", "validate", "--config", request.ConfigPath}, false); err != nil {
+		if err := e.runControlPlaneConfigCommand(ctx, record, "preflight-kubelet-config-validate", []string{"/usr/bin/kubeadm", "config", "validate", "--config", configPath}, false); err != nil {
 			return err
 		}
 	}
@@ -636,7 +668,7 @@ func (e *Executor) executeKubeletConfig(ctx context.Context, record operation.Op
 		return err
 	}
 	if uploadNeeded {
-		argv := []string{"/usr/bin/kubeadm", "init", "phase", "upload-config", "kubelet", "--config", request.ConfigPath}
+		argv := []string{"/usr/bin/kubeadm", "init", "phase", "upload-config", "kubelet", "--config", configPath}
 		if err := e.runControlPlaneConfigCommand(ctx, record, "kubelet-config-upload-running", argv, true); err != nil {
 			return err
 		}

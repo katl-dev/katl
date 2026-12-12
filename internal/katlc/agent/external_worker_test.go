@@ -425,6 +425,7 @@ func TestExternalWorkerKubeletConfig(t *testing.T) {
 	desired := "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nclusterDNS: [10.96.0.10]\nclusterDomain: cluster.local\nmaxPods: 87\n"
 	writeTestFile(t, filepath.Join(root, "etc/katl/kubeadm/worker/config.yaml"), desired)
 	writeTestFile(t, filepath.Join(root, "var/lib/kubelet/config.yaml"), "apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nmaxPods: 110\n")
+	writeKubeadmConfigFixture(t, root, "gen-2", "worker", desired, nil)
 	body := controlPlaneConfigFromProto(validControlPlaneConfigRequest())
 	body.ExternalWorker, body.CoordinatorUpload = true, false
 	body.Component, body.CoordinatorNode, body.NodeName = "kubelet", "", "worker-1"
