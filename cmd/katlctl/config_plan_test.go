@@ -12,6 +12,8 @@ import (
 
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func planFixture(t *testing.T, validate *agentapi.ConfigValidationResult) (*fakeKatlcAgentClient, string) {
@@ -62,8 +64,11 @@ func TestClusterApplyPlanSplitsMixedChangeIntoSteps(t *testing.T) {
 			t.Fatalf("%s: plan leaked diagnostic text", format)
 		}
 		if format == "text" {
+			if strings.Contains(strings.ToLower(out.String()), "staged") {
+				t.Fatalf("plan claims staging:\n%s", out.String())
+			}
 			for _, want := range []string{"/etc/sysctl.d/50-x.conf", "/etc/chrony/old.conf", "added", "removed", "restart chronyd.service",
-				"host-configuration (next-boot)  [step 1: staged now]", "kubeadm-config (kubeadm component operation)  [step 2: after the reboot, on the next apply]", "katlctl node reboot NODE"} {
+				"host-configuration (next-boot)  [step 1: stage for next boot]", "kubeadm-config (kubeadm component operation)  [step 2: after the reboot, on the next apply]", "katlctl node reboot NODE"} {
 				if !strings.Contains(out.String(), want) {
 					t.Fatalf("text plan lacks %q:\n%s", want, out.String())
 				}
@@ -108,7 +113,7 @@ func TestClusterApplyMixedChangeWithoutDomainActions(t *testing.T) {
 			t.Fatalf("plan lacks %q:\n%s", want, plan.String())
 		}
 	}
-	if strings.Contains(plan.String(), "staged for the next boot") || len(fake.submitRequests) != 0 {
+	if strings.Contains(strings.ToLower(plan.String()), "staged") || len(fake.submitRequests) != 0 {
 		t.Fatalf("plan claims or performs staging:\n%s", plan.String())
 	}
 
@@ -168,6 +173,84 @@ func TestClusterApplyStagesMixedChangeAndDefersKubernetes(t *testing.T) {
 	}
 	if !strings.Contains(progress.String(), "component=control-plane status=skipped reason=node-config-reboot-required") {
 		t.Fatalf("progress lacks skipped component:\n%s", progress.String())
+	}
+}
+
+// A mixed apply limited with --node tells the operator to rerun with the same
+// --node. It rejects guidance that widens step 2 to every node.
+func TestClusterApplyGuidanceKeepsNodeSelection(t *testing.T) {
+	fake, path := planFixture(t, mixedNextBootPlan())
+	fake.submitAccepted = &agentapi.OperationAccepted{OperationId: "stage-cp-1", RequestDigest: strings.Repeat("e", 64)}
+	fake.operationStatus = &agentapi.OperationStatus{OperationId: "stage-cp-1", CandidateGenerationId: "generation-1", Terminal: true, Result: operation.ResultSucceeded}
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if want := "katlctl cluster apply --config " + path + " --node cp-1\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("guidance lacks %q:\n%s", want, out.String())
+	}
+}
+
+// After the reboot commits the staged generation the rerun reports no host
+// changes and runs the Kubernetes component operations. It rejects a rerun that
+// stops after the host comparison.
+func TestClusterApplyRerunAfterRebootRunsComponents(t *testing.T) {
+	fake, path := planFixture(t, &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", NoChanges: true})
+	fake.submitAccepted = &agentapi.OperationAccepted{OperationId: "op-cp-1", RequestDigest: strings.Repeat("e", 64)}
+	fake.operationStatus = &agentapi.OperationStatus{OperationId: "op-cp-1", CandidateGenerationId: "generation-1", Terminal: true, Result: operation.ResultSucceeded}
+	fake.nodeStatus.CurrentGenerationId = "generation-1"
+	fake.nodeStatus.Kubernetes = &agentapi.KubernetesStatus{State: "ready", NodeName: "cp-1"}
+	fake.generation = &agentapi.Generation{GenerationId: "generation-1", CommitState: "committed", HealthState: "healthy", ConfigApply: &agentapi.ConfigApplyStatus{SelectedKubeadmConfigName: "control-plane"}, Sysexts: []*agentapi.ExtensionRef{{Name: "kubernetes", PayloadVersion: "v1.36.1", Sha256: strings.Repeat("c", 64)}}}
+	var out, progress bytes.Buffer
+	if err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1"}, &out, &progress); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(progress.String(), "component=control-plane status=started") || strings.Contains(progress.String(), "reboot-required") {
+		t.Fatalf("components did not run:\n%s", progress.String())
+	}
+	for _, request := range fake.submitRequests {
+		if request.OperationKind == "generation-stage" {
+			t.Fatalf("rerun staged host configuration again: %#v", request)
+		}
+	}
+}
+
+// A repeat before the reboot is refused by the node while its boot trial is
+// pending. The operator sees that refusal and nothing is submitted. It rejects
+// a client that swallows the error or submits a second stage.
+func TestClusterApplyRepeatBeforeRebootReportsPendingTrial(t *testing.T) {
+	fake, path := planFixture(t, mixedNextBootPlan())
+	fake.validateErr = status.Error(codes.FailedPrecondition, "a boot trial of generation generation-1 is pending; run 'katlctl node reboot <node>' to try it, then retry apply once boot health has decided it")
+	for _, args := range [][]string{
+		{"cluster", "apply", "--config", path, "--node", "cp-1"},
+		{"cluster", "apply", "--config", path, "--node", "cp-1", "--plan"},
+	} {
+		err := run(context.Background(), args, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "boot trial of generation generation-1 is pending") || !strings.Contains(err.Error(), "katlctl node reboot") {
+			t.Fatalf("%v: error = %v", args, err)
+		}
+	}
+	if len(fake.submitRequests) != 0 {
+		t.Fatalf("submitted %#v", fake.submitRequests)
+	}
+}
+
+// node apply --plan names the command that runs step 2, because node apply
+// never runs the kubeadm component operations.
+func TestNodeApplyPlanNamesStepTwoCommand(t *testing.T) {
+	contextPath := writeEnrollmentContext(t)
+	changePath := filepath.Join(t.TempDir(), "change.yaml")
+	if err := os.WriteFile(changePath, []byte("apiVersion: katl.dev/v1alpha1\nkind: NodeConfigurationChange\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeKatlcAgentClient{nodeStatus: enrolledStatus("cp-1", "enrollment-cp-1", "machine-cp-1"), validateResult: mixedNextBootPlan()}
+	installKatlcDial(t, nil, fake)
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"node", "apply", "--plan", "--context-file", contextPath, "--node", "cp-1", "--config", changePath}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if want := "katlctl cluster apply --config CLUSTER_CONFIG --node cp-1"; !strings.Contains(out.String(), want) {
+		t.Fatalf("plan lacks %q:\n%s", want, out.String())
 	}
 }
 

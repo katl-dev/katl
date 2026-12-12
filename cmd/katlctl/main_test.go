@@ -3250,6 +3250,7 @@ type fakeKatlcAgentClient struct {
 	stageRequest            *agentapi.GenerationApplyRequest
 	applyRequest            *agentapi.GenerationApplyRequest
 	validateResult          *agentapi.ConfigValidationResult
+	validateErr             error
 	validateRequest         *agentapi.ValidateConfigRequest
 	submitRequest           *agentapi.SubmitOperationRequest
 	submitRequests          []*agentapi.SubmitOperationRequest
@@ -3407,6 +3408,9 @@ func (c *fakeKatlcAgentClient) Shutdown(_ context.Context, req *agentapi.Shutdow
 
 func (c *fakeKatlcAgentClient) ValidateConfig(_ context.Context, req *agentapi.ValidateConfigRequest, _ ...grpc.CallOption) (*agentapi.ConfigValidationResult, error) {
 	c.validateRequest = req
+	if c.validateErr != nil {
+		return nil, c.validateErr
+	}
 	return c.validateResult, nil
 }
 

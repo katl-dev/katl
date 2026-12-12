@@ -2688,7 +2688,15 @@ func runConfigApply(ctx context.Context, opts configApplyOptions, stdout, stderr
 			for _, diagnostic := range result.Diagnostics {
 				fmt.Fprintf(stdout, "- %s\n", diagnostic)
 			}
-			return writeConfigPlanChanges(stdout, configPlanChanges(result))
+			changes := configPlanChanges(result)
+			if err := writeConfigPlanChanges(stdout, changes); err != nil {
+				return err
+			}
+			if slices.ContainsFunc(changes, func(c configPlanChange) bool { return c.Step == 2 }) {
+				_, err := fmt.Fprintf(stdout, "Step 2 is applied by 'katlctl cluster apply --config CLUSTER_CONFIG --node %s' after the reboot.\n", opts.nodeConfig.nodeName)
+				return err
+			}
+			return nil
 		}
 		publicResult := proto.Clone(result).(*agentapi.ConfigValidationResult)
 		publicResult.RequestDigest = ""
