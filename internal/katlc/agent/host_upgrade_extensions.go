@@ -24,6 +24,8 @@ type hostExtensionPlan struct {
 	replace    []string
 	sysexts    []generation.ExtensionRef
 	confexts   []generation.ExtensionRef
+	// actions are the planner's per-domain changes of the combined configuration.
+	actions []generation.ConfigApplyDomainAction
 }
 
 func planHostExtensions(ctx context.Context, current manifest.Manifest, payload katlosimage.Payload, candidate string, fetch func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)) (hostExtensionPlan, error) {

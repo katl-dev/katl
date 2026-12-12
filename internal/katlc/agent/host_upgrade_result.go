@@ -15,20 +15,21 @@ import (
 // fields bind the opaque input, boot selection, and candidate tree. Changed
 // domains are target-owned, informational plan output.
 type preparedUpgradeResult struct {
-	Version               int      `json:"version"`
-	OperationID           string   `json:"operationID"`
-	SourceGenerationID    string   `json:"sourceGenerationID"`
-	CandidateGenerationID string   `json:"candidateGenerationID"`
-	ImageSHA256           string   `json:"imageSHA256"`
-	ConfigurationSHA256   string   `json:"configurationSHA256,omitempty"`
-	RuntimeVersion        string   `json:"runtimeVersion"`
-	RuntimeArtifactSHA256 string   `json:"runtimeArtifactSHA256"`
-	RootSlot              string   `json:"rootSlot"`
-	RootPartitionUUID     string   `json:"rootPartitionUUID"`
-	UKIPath               string   `json:"ukiPath"`
-	LoaderEntryPath       string   `json:"loaderEntryPath"`
-	CandidateSHA256       string   `json:"candidateSHA256"`
-	ChangedDomains        []string `json:"changedDomains,omitempty"`
+	Version               int                                  `json:"version"`
+	OperationID           string                               `json:"operationID"`
+	SourceGenerationID    string                               `json:"sourceGenerationID"`
+	CandidateGenerationID string                               `json:"candidateGenerationID"`
+	ImageSHA256           string                               `json:"imageSHA256"`
+	ConfigurationSHA256   string                               `json:"configurationSHA256,omitempty"`
+	RuntimeVersion        string                               `json:"runtimeVersion"`
+	RuntimeArtifactSHA256 string                               `json:"runtimeArtifactSHA256"`
+	RootSlot              string                               `json:"rootSlot"`
+	RootPartitionUUID     string                               `json:"rootPartitionUUID"`
+	UKIPath               string                               `json:"ukiPath"`
+	LoaderEntryPath       string                               `json:"loaderEntryPath"`
+	CandidateSHA256       string                               `json:"candidateSHA256"`
+	ChangedDomains        []string                             `json:"changedDomains,omitempty"`
+	DomainActions         []generation.ConfigApplyDomainAction `json:"domainActions,omitempty"`
 }
 
 const preparedUpgradeResultVersion = 1
@@ -37,7 +38,7 @@ func preparedUpgradeResultPath(root, candidate string) string {
 	return filepath.Join(runtimeRoot(root), "var/lib/katl/upgrade-handoffs", candidate, "prepare-result.json")
 }
 
-func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, spec generation.GenerationSpec, changedDomains []string) error {
+func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, spec generation.GenerationSpec, changedDomains []string, actions []generation.ConfigApplyDomainAction) error {
 	dir, err := generation.GenerationDir(root, handoff.CandidateGenerationID)
 	if err != nil {
 		return err
@@ -53,7 +54,7 @@ func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, 
 		RuntimeArtifactSHA256: spec.Root.RuntimeArtifactSHA256,
 		RootSlot:              handoff.RootSlot, RootPartitionUUID: handoff.RootPartitionUUID,
 		UKIPath: handoff.UKIPath, LoaderEntryPath: handoff.LoaderEntryPath,
-		CandidateSHA256: digest, ChangedDomains: changedDomains,
+		CandidateSHA256: digest, ChangedDomains: changedDomains, DomainActions: actions,
 	}
 	data, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {

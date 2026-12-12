@@ -144,3 +144,42 @@ func TestNodeApplyPlanListsChanges(t *testing.T) {
 		}
 	}
 }
+
+// node upgrade --plan lists the combined configuration's paths through the
+// shared renderer and never prints diagnostic text. It rejects a preview that
+// shows domain names only.
+func TestHostUpgradePlanListsConfigurationChanges(t *testing.T) {
+	var out bytes.Buffer
+	err := writeHostUpgradeReport(&out, "text", hostUpgradeReport{
+		Result: "planned", Node: "cp-1", Version: "1", Flavour: "standard",
+		Plan: &agentapi.HostUpgradePreview{
+			Version: "1", ChangedDomains: []string{"host-configuration"},
+			DomainActions: []*agentapi.ConfigApplyDomainAction{{
+				Domain: "host-configuration", Paths: []string{"/etc/new.conf"},
+				PathKinds: map[string]string{"/etc/new.conf": "added"}, Diagnostic: "SECRET-VALUE",
+			}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"/etc/new.conf", "added", "host configuration:"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("lacks %q:\n%s", want, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "SECRET-VALUE") {
+		t.Fatal("plan leaked diagnostic text")
+	}
+}
+
+// The wipe plan says what it destroys and keeps, not only which nodes.
+func TestWipePlanTextListsWipedAndPreservedState(t *testing.T) {
+	var out bytes.Buffer
+	if err := printWipeText(&out, wipeClusterReport{Plan: true, WipedState: []string{"boot artifacts"}, PreservedState: []string{"data volumes"}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Wipes: boot artifacts") || !strings.Contains(out.String(), "Preserves: data volumes") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
