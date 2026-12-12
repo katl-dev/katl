@@ -66,15 +66,20 @@ func TestHostUpgradePlanShowsRefusedConfiguration(t *testing.T) {
 			fake.nodeStatus.SupportedOperationKinds = append(fake.nodeStatus.SupportedOperationKinds, "host-upgrade-handoff")
 			fake.upgradePreview = &agentapi.HostUpgradePreview{
 				Version: "2026.7.0-dev.13", Refusal: "--apply-config cannot combine kubeadm-config with an OS upgrade",
-				ChangedDomains: []string{"host-configuration", "kubeadm-config"},
+				ChangedDomains: []string{"host-configuration", "kubeadm-config", "kernel-command-line"},
+				// The node names what it refused. The kernel command line is a
+				// change the client would not carry, yet the node did not refuse
+				// it, so the client must not mark it.
+				RefusedDomains: []string{"kubeadm-config"},
 				DomainActions: []*agentapi.ConfigApplyDomainAction{
 					{Domain: "host-configuration", Paths: []string{"/etc/new.conf"}, PathKinds: map[string]string{"/etc/new.conf": "added"}},
 					{Domain: "kubeadm-config", Paths: []string{"/etc/kubeadm.yaml"}, PathKinds: map[string]string{"/etc/kubeadm.yaml": "changed"}},
+					{Domain: "kernel-command-line", Paths: []string{"/etc/cmdline"}, PathKinds: map[string]string{"/etc/cmdline": "changed"}},
 				},
 			}
 			installKatlcDial(t, func(string) {}, fake)
 			config := writeClusterConfig(t)
-			args := []string{"node", "upgrade", "cp-1", "--version", "2026.7.0-dev.13", "--config", config, "--apply-config"}
+			args := []string{"node", "upgrade", "cp-1", "--version", "2026.7.0-dev.13", "--config", config, "--apply-config", "--endpoint", "10.0.0.7", "--flavour", "lts", "--timeout", "5m"}
 			if plan {
 				args = append(args, "--plan")
 			}
@@ -85,12 +90,19 @@ func TestHostUpgradePlanShowsRefusedConfiguration(t *testing.T) {
 			if err == nil {
 				t.Fatal("a refused configuration succeeded")
 			}
-			for _, want := range []string{"kubeadm-config", "katlctl node upgrade cp-1 --config " + config + " --version 2026.7.0-dev.13", "katlctl cluster apply --config " + config + " --node cp-1"} {
+			upgradeCmd := "katlctl node upgrade cp-1 --config " + config + " --endpoint 10.0.0.7 --flavour lts --timeout 5m0s"
+			upgradeCmd += " --version 2026.7.0-dev.13"
+			for _, want := range []string{"kubeadm-config", upgradeCmd, "katlctl cluster apply --node cp-1 --config " + config + " --endpoint 10.0.0.7"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("error lacks %q: %v", want, err)
 				}
 			}
-			if strings.Contains(err.Error(), "host-configuration") {
+			for _, unwanted := range []string{"--plan", "--apply-config"} {
+				if strings.Contains(err.Error(), unwanted) {
+					t.Fatalf("next command keeps %s: %v", unwanted, err)
+				}
+			}
+			if strings.Contains(err.Error(), "host-configuration") || strings.Contains(err.Error(), "kernel-command-line") {
 				t.Fatalf("error names a change the upgrade carries: %v", err)
 			}
 			shown := stdout.String()

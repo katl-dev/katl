@@ -22,13 +22,21 @@ import (
 type upgradeConfigRefusal struct {
 	message string
 	domains []string
+	// refused are the changed domains the upgrade cannot carry.
+	refused []string
 	actions []generation.ConfigApplyDomainAction
 }
 
 func (r *upgradeConfigRefusal) Error() string { return r.message }
 
 func refuseUpgradeConfig(result configapply.TrustedBundleResult, message string) *upgradeConfigRefusal {
-	return &upgradeConfigRefusal{message: message, domains: result.Plan.Decision.ChangedDomains, actions: result.Plan.Status.DomainActions}
+	refusal := &upgradeConfigRefusal{message: message, domains: result.Plan.Decision.ChangedDomains, actions: result.Plan.Status.DomainActions}
+	for _, domain := range refusal.domains {
+		if !configapply.HostUpgradeCarriesDomain(domain) {
+			refusal.refused = append(refusal.refused, domain)
+		}
+	}
+	return refusal
 }
 
 func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document string, payload katlosimage.Payload) (hostExtensionPlan, []confext.NativeEtcFile, []string, error) {

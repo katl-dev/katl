@@ -330,6 +330,10 @@ type hostUpgradeOptions struct {
 	plan            bool
 	waitTimeout     time.Duration
 	output          string
+	// separateUpgrade and separateApply are the arguments of the commands that
+	// upgrade without --apply-config and then apply the configuration. They keep
+	// the flags the invocation set.
+	separateUpgrade, separateApply []string
 }
 
 type hostUpgradeReport struct {
@@ -393,6 +397,7 @@ Use --version VERSION for a published release, or --artifact for an upgrade imag
 					}
 				}
 			}
+			opts.separateUpgrade, opts.separateApply = separateUpgradeArgs(command.Flags(), opts)
 			return runHostUpgrade(ctx, opts, stdout, stderr)
 		},
 	}
@@ -777,7 +782,7 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 			return err
 		}
 		changes := configPlanChanges(&agentapi.ConfigValidationResult{AcceptedApplyMode: generation.ApplyModeNextBoot, DomainActions: report.Plan.GetDomainActions()})
-		markUpgradeConflicts(changes)
+		markUpgradeConflicts(changes, report.Plan.GetRefusedDomains())
 		return writeConfigPlanChanges(stdout, changes)
 	}
 	if report.Result == operation.ResultSucceeded {

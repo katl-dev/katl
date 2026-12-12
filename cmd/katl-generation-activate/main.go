@@ -50,7 +50,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		if *generationID == "" || *preflightSource == "" || *preflightOperation == "" {
 			return fmt.Errorf("experimental preflight requires generation, source, and operation ID")
 		}
-		spec, err := agent.PreflightHostUpgrade(context.Background(), *root, *preflightImage, *generationID, *preflightSource, *preflightOperation, *preflightConfig)
+		spec, err := agent.PreflightHostUpgrade(context.Background(), *root, *preflightImage, *generationID, *preflightSource, *preflightOperation, *preflightConfig, os.Getenv(agent.ReportRefusalEnv) != "")
 		if err != nil {
 			return fmt.Errorf("target preflight: %w", err)
 		}

@@ -526,6 +526,8 @@ message HostUpgradePreview {
   // refusal is why the upgrade would refuse the requested configuration. The
   // other fields then describe the configuration that was refused.
   string refusal = 11;
+  // refused_domains are the changed domains an OS upgrade cannot carry.
+  repeated string refused_domains = 12;
 }
 
 message HostUpgradeExtensionChange {

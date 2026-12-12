@@ -32,7 +32,8 @@ type preparedUpgradeResult struct {
 	DomainActions         []generation.ConfigApplyDomainAction `json:"domainActions,omitempty"`
 	// Refusal is set instead of a candidate when the target refused the
 	// configuration. The domains and actions then describe what it refused.
-	Refusal string `json:"refusal,omitempty"`
+	Refusal        string   `json:"refusal,omitempty"`
+	RefusedDomains []string `json:"refusedDomains,omitempty"`
 }
 
 const preparedUpgradeResultVersion = 1
@@ -76,7 +77,7 @@ func writeRefusedUpgradeResult(root string, handoff generation.UpgradeHandoff, p
 		RuntimeArtifactSHA256: payload.Runtime.SHA256,
 		RootSlot:              handoff.RootSlot, RootPartitionUUID: handoff.RootPartitionUUID,
 		UKIPath: handoff.UKIPath, LoaderEntryPath: handoff.LoaderEntryPath,
-		ChangedDomains: refusal.domains, DomainActions: refusal.actions, Refusal: refusal.message,
+		ChangedDomains: refusal.domains, DomainActions: refusal.actions, Refusal: refusal.message, RefusedDomains: refusal.refused,
 	}
 	data, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {

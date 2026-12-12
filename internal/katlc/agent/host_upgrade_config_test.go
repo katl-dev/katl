@@ -118,6 +118,9 @@ func TestUpgradeConfigRejectsPrebootChanges(t *testing.T) {
 	if !errors.As(err, &refusal) || !slices.Contains(refusal.domains, configapply.DomainKernelCommandLine) {
 		t.Fatalf("refusal = %#v, want it to carry the planned domains for a dry run", refusal)
 	}
+	if !slices.Equal(refusal.refused, []string{configapply.DomainKernelCommandLine}) {
+		t.Fatalf("refused = %v, want only the domain the upgrade cannot carry", refusal.refused)
+	}
 	planned := false
 	for _, action := range refusal.actions {
 		planned = planned || action.Domain == configapply.DomainKernelCommandLine

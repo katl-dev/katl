@@ -4203,9 +4203,11 @@ type HostUpgradePreview struct {
 	DomainActions    []*ConfigApplyDomainAction    `protobuf:"bytes,10,rep,name=domain_actions,json=domainActions,proto3" json:"domain_actions,omitempty"`
 	// refusal is why the upgrade would refuse the requested configuration. The
 	// other fields then describe the configuration that was refused.
-	Refusal       string `protobuf:"bytes,11,opt,name=refusal,proto3" json:"refusal,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Refusal string `protobuf:"bytes,11,opt,name=refusal,proto3" json:"refusal,omitempty"`
+	// refused_domains are the changed domains an OS upgrade cannot carry.
+	RefusedDomains []string `protobuf:"bytes,12,rep,name=refused_domains,json=refusedDomains,proto3" json:"refused_domains,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *HostUpgradePreview) Reset() {
@@ -4313,6 +4315,13 @@ func (x *HostUpgradePreview) GetRefusal() string {
 		return x.Refusal
 	}
 	return ""
+}
+
+func (x *HostUpgradePreview) GetRefusedDomains() []string {
+	if x != nil {
+		return x.RefusedDomains
+	}
+	return nil
 }
 
 type HostUpgradeExtensionChange struct {
@@ -8398,7 +8407,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\vconfig_yaml\x18\x06 \x01(\tR\n" +
 	"configYaml\x12.\n" +
 	"\x13resolve_target_only\x18\a \x01(\bR\x11resolveTargetOnly\x12%\n" +
-	"\x0ereport_refusal\x18\b \x01(\bR\rreportRefusal\"\x99\x04\n" +
+	"\x0ereport_refusal\x18\b \x01(\bR\rreportRefusal\"\xc2\x04\n" +
 	"\x12HostUpgradePreview\x12!\n" +
 	"\fimage_sha256\x18\x01 \x01(\tR\vimageSha256\x12(\n" +
 	"\x10image_size_bytes\x18\x02 \x01(\x04R\x0eimageSizeBytes\x12)\n" +
@@ -8414,7 +8423,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"no_changes\x18\t \x01(\bR\tnoChanges\x12M\n" +
 	"\x0edomain_actions\x18\n" +
 	" \x03(\v2&.katl.agent.v1.ConfigApplyDomainActionR\rdomainActions\x12\x18\n" +
-	"\arefusal\x18\v \x01(\tR\arefusal\"q\n" +
+	"\arefusal\x18\v \x01(\tR\arefusal\x12'\n" +
+	"\x0frefused_domains\x18\f \x03(\tR\x0erefusedDomains\"q\n" +
 	"\x1aHostUpgradeExtensionChange\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
 	"\x0fprevious_digest\x18\x02 \x01(\tR\x0epreviousDigest\x12\x16\n" +
