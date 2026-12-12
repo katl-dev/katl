@@ -43,6 +43,7 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 	if root == "" {
 		root = "/"
 	}
+	runStartupRepairs(root)
 	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
 	if err != nil {
 		return err
