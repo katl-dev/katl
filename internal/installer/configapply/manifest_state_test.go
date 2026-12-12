@@ -1,12 +1,15 @@
 package configapply
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/managementidentity"
 )
 
 func TestGenerationManifestRoundTrip(t *testing.T) {
@@ -66,5 +69,40 @@ func TestReadEffectiveGenerationManifestInheritsRuntimeUpgradeConfiguration(t *t
 	}
 	if source != "generation-config" || got.Node.Identity.Hostname != want.Node.Identity.Hostname {
 		t.Fatalf("effective manifest = source %q node %#v, want source generation-config node %#v", source, got.Node, want.Node)
+	}
+}
+
+const (
+	currentKeyBody = "CURRENTKEYBODY"
+	staleKeyBody   = "STALEKEYBODY"
+)
+
+func credentialedManifest(keyBody string) manifest.Manifest {
+	value := baseManifest()
+	value.Node.Identity.Management = manifest.ManagementIdentity{
+		Authentication:    managementidentity.MutualTLS,
+		CACertificate:     "ca",
+		ServerCertificate: "cert",
+		ServerPrivateKey:  "-----BEGIN PRIVATE KEY-----\n" + keyBody + "\n-----END PRIVATE KEY-----\n",
+	}
+	return value
+}
+
+// Rejects a writer that persists the credentials a caller passes in.
+func TestWriteGenerationManifestOmitsManagementBlock(t *testing.T) {
+	root := t.TempDir()
+	if err := WriteGenerationManifest(root, "1", credentialedManifest(currentKeyBody)); err != nil {
+		t.Fatal(err)
+	}
+	path, err := GenerationManifestPath(root, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(currentKeyBody)) || bytes.Contains(data, []byte("management")) {
+		t.Fatalf("generation manifest keeps management material:\n%s", data)
 	}
 }

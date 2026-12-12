@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1130,7 +1129,7 @@ func installedExtraMounts(install *Context) ([]generation.ExtraMountRequest, err
 }
 
 func writeInstalledManifest(targetRoot, generationID string, installManifest manifest.Manifest) error {
-	data, err := json.MarshalIndent(installManifest, "", "  ")
+	data, err := manifest.Persist(installManifest).Encode()
 	if err != nil {
 		return fmt.Errorf("encode install manifest: %w", err)
 	}
@@ -1139,7 +1138,7 @@ func writeInstalledManifest(targetRoot, generationID string, installManifest man
 		filepath.Join(filepath.Clean(targetRoot), "var/lib/katl/generations", generationID, "manifest.json"),
 	}
 	for _, target := range targets {
-		if err := persistedrecord.WriteFileAtomic(target, append(data, '\n'), 0o644); err != nil {
+		if err := persistedrecord.WriteFileAtomic(target, data, 0o644); err != nil {
 			return fmt.Errorf("write install manifest: %w", err)
 		}
 	}
