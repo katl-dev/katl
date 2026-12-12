@@ -247,11 +247,6 @@ jobs:
           KATL_DOWNLOAD_BUDGET_SECONDS: 570
           RUNTIME_INPUTS: katl-runtime-${{ inputs.flavour }}-${{ github.sha }}
         run: .github/scripts/hosted-download artifact "$RUNTIME_INPUTS" _build/mkosi
-      - name: Install module inspection tools
-        timeout-minutes: 9
-        uses: ./.github/actions/hosted-apt-install
-        with:
-          packages: systemd-container kmod squashfs-tools
 
       - name: Build and verify release recipe
         timeout-minutes: 15
@@ -315,12 +310,6 @@ jobs:
           KATL_DOWNLOAD_BUDGET_SECONDS: 570
           RUNTIME_INPUTS: katl-runtime-${{ inputs.flavour }}-${{ github.sha }}
         run: .github/scripts/hosted-download artifact "$RUNTIME_INPUTS" _build/mkosi
-
-      - name: Install assembly tools
-        timeout-minutes: 9
-        uses: ./.github/actions/hosted-apt-install
-        with:
-          packages: systemd-container kmod squashfs-tools dosfstools mtools xorriso
 
       - name: Download release extension closures
         timeout-minutes: 10
