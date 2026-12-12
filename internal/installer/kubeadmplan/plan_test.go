@@ -232,6 +232,27 @@ nodeRegistration:
 	}
 }
 
+// The plan path once omitted the credential and PAM entries that the config
+// path denied; a plan-time check with its own shorter list would accept this.
+func TestPlanDeniesHostPathsTheConfigPathDenies(t *testing.T) {
+	plan, err := PlanDesiredLive(Request{
+		FS: desiredFS(`apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+nodeRegistration:
+  kubeletExtraArgs:
+    - name: tls-private-key-file
+      value: /etc/shadow
+`),
+		ConfigPath: "/etc/katl/kubeadm/control-plane/config.yaml",
+	})
+	if err != nil {
+		t.Fatalf("PlanDesiredLive() error = %v", err)
+	}
+	if plan.Classification != UnsupportedManualIntervention {
+		t.Fatalf("classification = %s, want %s", plan.Classification, UnsupportedManualIntervention)
+	}
+}
+
 func TestPlanReadsPatchDigests(t *testing.T) {
 	fsys := desiredFS(initConfig())
 	fsys["etc/katl/kubeadm/control-plane/patches/kube-apiserver0+merge.yaml"] = &fstest.MapFile{

@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"gopkg.in/yaml.v3"
 )
 
@@ -403,53 +404,13 @@ func validatePatch(data []byte) error {
 	return validateHostPaths(&node)
 }
 
+// validateHostPaths applies the host-path policy owned by kubeadmconfig. No
+// secret-file sets are declared at plan time yet.
 func validateHostPaths(node *yaml.Node) error {
-	for _, value := range scalarValues(node) {
-		if strings.HasPrefix(value, "/") && deniedHostPath(value) {
-			return fmt.Errorf("%w: host path %s", ErrUnsupportedManual, value)
-		}
+	if err := kubeadmconfig.ValidateHostPaths(node, nil); err != nil {
+		return fmt.Errorf("%w: %v", ErrUnsupportedManual, err)
 	}
 	return nil
-}
-
-func deniedHostPath(value string) bool {
-	cleaned := path.Clean(value)
-	denied := []string{
-		"/etc/kubernetes",
-		"/usr",
-		"/boot",
-		"/efi",
-		"/run",
-		"/tmp",
-		"/var/lib/katl/generations",
-		"/var/lib/katl/kubernetes",
-		"/var/lib/containerd",
-		"/var/lib/kubelet",
-	}
-	for _, prefix := range denied {
-		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-func scalarValues(node *yaml.Node) []string {
-	if node == nil {
-		return nil
-	}
-	var values []string
-	var walk func(*yaml.Node)
-	walk = func(current *yaml.Node) {
-		if current.Kind == yaml.ScalarNode {
-			values = append(values, current.Value)
-		}
-		for _, child := range current.Content {
-			walk(child)
-		}
-	}
-	walk(node)
-	return values
 }
 
 func normalizeYAML(node *yaml.Node) ([]byte, error) {

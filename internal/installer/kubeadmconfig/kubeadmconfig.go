@@ -167,7 +167,7 @@ func PlanFromRenderedFiles(name string, files []File) (Plan, error) {
 			if patch.Mode == 0 {
 				patch.Mode = 0o644
 			}
-			if err := validatePatchYAML(filepath.Base(renderPath), patch.Content); err != nil {
+			if err := validatePatchYAML(filepath.Base(renderPath), patch.Content, nil); err != nil {
 				return Plan{}, fmt.Errorf("patch %q: %w", strings.TrimPrefix(renderPath, patchesRenderDir+"/"), err)
 			}
 			patches = append(patches, patch)
@@ -360,7 +360,7 @@ func validateKubeadmYAML(data []byte, patchesRenderDir string) ([]Document, erro
 		if !allowedDocument(apiVersion, kind) {
 			return nil, fmt.Errorf("unsupported kubeadm YAML document %d: apiVersion=%q kind=%q", index+1, apiVersion, kind)
 		}
-		if err := validateYAMLPaths(&node, patchesRenderDir, kind); err != nil {
+		if err := validateYAMLPaths(&node, patchesRenderDir, kind, nil); err != nil {
 			return nil, fmt.Errorf("kubeadm YAML document %d: %w", index+1, err)
 		}
 		documents = append(documents, Document{
@@ -436,27 +436,18 @@ func allowedDocument(apiVersion, kind string) bool {
 	return false
 }
 
-func validateYAMLPaths(node *yaml.Node, patchesRenderDir, kind string) error {
-	return walkYAML(node, nil, func(path []string, value string) error {
-		if value == "" {
-			return nil
-		}
+func validateYAMLPaths(node *yaml.Node, patchesRenderDir, kind string, secretFileSets []string) error {
+	return validateHostPaths(node, secretFileSets, func(path []string, value string) (bool, error) {
 		if len(path) >= 2 && path[len(path)-2] == "patches" && path[len(path)-1] == "directory" {
 			if value != patchesRenderDir {
-				return fmt.Errorf("patches.directory must be %s, got %s", patchesRenderDir, value)
+				return true, fmt.Errorf("patches.directory must be %s, got %s", patchesRenderDir, value)
 			}
-			return nil
+			return true, nil
 		}
 		if len(path) == 1 && path[0] == "certificatesDir" && value == "/etc/kubernetes/pki" {
-			return nil
+			return true, nil
 		}
-		if kind == "KubeletConfiguration" && allowedKubeletHostPath(path, value) {
-			return nil
-		}
-		if strings.HasPrefix(value, "/") && deniedHostPath(value) {
-			return fmt.Errorf("host path %s is denied", value)
-		}
-		return nil
+		return kind == "KubeletConfiguration" && allowedKubeletHostPath(path, value), nil
 	})
 }
 
@@ -468,67 +459,6 @@ func allowedKubeletHostPath(path []string, value string) bool {
 		"volumePluginDir":                  KubeletVolumePluginDir,
 	}
 	return allowed[strings.Join(path, ".")] == value
-}
-
-func walkYAML(node *yaml.Node, path []string, visit func(path []string, value string) error) error {
-	switch node.Kind {
-	case yaml.DocumentNode:
-		for _, child := range node.Content {
-			if err := walkYAML(child, path, visit); err != nil {
-				return err
-			}
-		}
-	case yaml.MappingNode:
-		for i := 0; i+1 < len(node.Content); i += 2 {
-			key := node.Content[i].Value
-			if err := walkYAML(node.Content[i+1], append(path, key), visit); err != nil {
-				return err
-			}
-		}
-	case yaml.SequenceNode:
-		for _, child := range node.Content {
-			if err := walkYAML(child, path, visit); err != nil {
-				return err
-			}
-		}
-	case yaml.ScalarNode:
-		return visit(path, strings.TrimSpace(node.Value))
-	}
-	return nil
-}
-
-func deniedHostPath(path string) bool {
-	path = filepath.Clean(path)
-	for _, denied := range deniedHostPathPrefixes() {
-		if path == denied || strings.HasPrefix(path, denied+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-func deniedHostPathPrefixes() []string {
-	return []string{
-		"/etc/kubernetes",
-		"/etc/passwd",
-		"/etc/shadow",
-		"/etc/group",
-		"/etc/gshadow",
-		"/etc/sudoers",
-		"/etc/sudoers.d",
-		"/etc/pam.d",
-		"/etc/security",
-		"/etc/ssh",
-		"/usr",
-		"/boot",
-		"/efi",
-		"/run",
-		"/tmp",
-		"/var/lib/katl/generations",
-		"/var/lib/katl/kubernetes",
-		"/var/lib/containerd",
-		"/var/lib/kubelet",
-	}
 }
 
 func resolvePatches(repoRoot, patchesDir, renderDir string) ([]File, error) {
@@ -571,7 +501,7 @@ func resolvePatches(repoRoot, patchesDir, renderDir string) ([]File, error) {
 		if err != nil {
 			return err
 		}
-		if err := validatePatchYAML(filepath.Base(path), data); err != nil {
+		if err := validatePatchYAML(filepath.Base(path), data, nil); err != nil {
 			return fmt.Errorf("patch %q: %w", rel, err)
 		}
 		rel = filepath.ToSlash(filepath.Clean(rel))
@@ -592,7 +522,7 @@ func resolvePatches(repoRoot, patchesDir, renderDir string) ([]File, error) {
 	return patches, nil
 }
 
-func validatePatchYAML(name string, data []byte) error {
+func validatePatchYAML(name string, data []byte, secretFileSets []string) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	for index := 0; ; index++ {
 		var node yaml.Node
@@ -606,14 +536,8 @@ func validatePatchYAML(name string, data []byte) error {
 		if emptyDocument(&node) {
 			continue
 		}
-		if err := walkYAML(&node, nil, func(path []string, value string) error {
-			if strings.HasPrefix(name, "kubeletconfiguration") && allowedKubeletHostPath(path, value) {
-				return nil
-			}
-			if strings.HasPrefix(value, "/") && deniedHostPath(value) {
-				return fmt.Errorf("host path %s is denied", value)
-			}
-			return nil
+		if err := validateHostPaths(&node, secretFileSets, func(path []string, value string) (bool, error) {
+			return strings.HasPrefix(name, "kubeletconfiguration") && allowedKubeletHostPath(path, value), nil
 		}); err != nil {
 			return fmt.Errorf("patch YAML document %d: %w", index+1, err)
 		}
