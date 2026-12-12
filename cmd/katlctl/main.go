@@ -2688,7 +2688,7 @@ func runConfigApply(ctx context.Context, opts configApplyOptions, stdout, stderr
 			for _, diagnostic := range result.Diagnostics {
 				fmt.Fprintf(stdout, "- %s\n", diagnostic)
 			}
-			return nil
+			return writeConfigPlanChanges(stdout, configPlanChanges(result.GetDomainActions(), result.AcceptedApplyMode))
 		}
 		publicResult := proto.Clone(result).(*agentapi.ConfigValidationResult)
 		publicResult.RequestDigest = ""

@@ -411,6 +411,8 @@ message ConfigValidationResult {
   repeated string required_volume_rebinds = 13;
   // Warnings on a no-change result; accepted changes carry theirs in diagnostics.
   repeated string warnings = 14;
+  // What the change would do per domain; empty when nothing changes.
+  repeated ConfigApplyDomainAction domain_actions = 15;
 }
 
 message GenerationApplyRequest {
@@ -817,6 +819,8 @@ message ConfigApplyDomainAction {
   repeated string paths = 5;
   repeated ConfigApplyEffect effects = 6;
   string diagnostic = 7;
+  // How each of paths changes: added, changed or removed.
+  map<string, string> path_kinds = 8;
 }
 
 message ConfigApplyEffect {

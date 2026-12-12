@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1076,6 +1077,7 @@ func (a *domainAccumulator) changes(overlays ...NodeOverlay) []Change {
 			change.LivePreflightOK = a.hostConfiguration.Live
 			change.Sets = slices.Clone(a.hostConfiguration.Sets)
 			change.Paths = slices.Clone(a.hostConfiguration.Paths)
+			change.PathKinds = maps.Clone(a.hostConfiguration.PathKinds)
 			change.Message = a.hostConfiguration.Message
 			change.Warnings = slices.Clone(a.hostConfiguration.warnings)
 			change.Effects = slices.Clone(a.hostConfiguration.Effects)

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -246,6 +247,7 @@ func (s *Server) ValidateConfig(ctx context.Context, req *agentapi.ValidateConfi
 		ChangedDomains:        append([]string(nil), plan.Plan.Decision.ChangedDomains...),
 		Diagnostics:           slices.Clone(plan.Plan.Decision.Warnings),
 		RequiredVolumeRebinds: volumePlan.requiredRebinds,
+		DomainActions:         configApplyDomainActionsToProto(plan.Plan.Status.DomainActions),
 	}, nil
 }
 
@@ -454,6 +456,7 @@ func configApplyDomainActionsToProto(actions []generation.ConfigApplyDomainActio
 			Status:     action.Status,
 			Sets:       append([]string(nil), action.Sets...),
 			Paths:      append([]string(nil), action.Paths...),
+			PathKinds:  maps.Clone(action.PathKinds),
 			Diagnostic: generation.RedactConfigApplyMessage(action.Diagnostic),
 		}
 		for _, effect := range action.Effects {

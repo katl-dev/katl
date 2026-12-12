@@ -59,6 +59,7 @@ type Change struct {
 	EndpointVIPImpact *EndpointVIPImpact
 	Sets              []string
 	Paths             []string
+	PathKinds         map[string]string
 	Effects           []generation.ConfigApplyEffect
 	Message           string
 	Warnings          []string

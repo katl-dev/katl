@@ -17,12 +17,15 @@ import (
 )
 
 type HostConfigurationChangePlan struct {
-	Live     bool
-	Sets     []string
-	Paths    []string
-	Effects  []generation.ConfigApplyEffect
-	Message  string
-	warnings []string
+	Live  bool
+	Sets  []string
+	Paths []string
+	// PathKinds maps each of Paths to how the change affects it: added,
+	// changed or removed.
+	PathKinds map[string]string
+	Effects   []generation.ConfigApplyEffect
+	Message   string
+	warnings  []string
 	// nextBootNotices explain staged changes that the next boot will not
 	// apply as written.
 	nextBootNotices        []string
@@ -57,6 +60,24 @@ func sortedStringUnion[A any](left, right map[string]A) []string {
 	return keys
 }
 
+// addPath records a changed path and, from whether it exists before and after
+// the change, how it changed. Masking a unit creates a link, so a mask is an
+// addition.
+func (p *HostConfigurationChangePlan) addPath(path string, before, after bool) {
+	p.Paths = append(p.Paths, path)
+	if p.PathKinds == nil {
+		p.PathKinds = map[string]string{}
+	}
+	switch {
+	case before && after:
+		p.PathKinds[path] = generation.PathChanged
+	case after:
+		p.PathKinds[path] = generation.PathAdded
+	default:
+		p.PathKinds[path] = generation.PathRemoved
+	}
+}
+
 // planHostConfigurationChange classifies a host configuration change. Sysctl
 // eligibility also depends on the sysctl.d files and kernel parameters below
 // root, the running host's root directory.
@@ -68,8 +89,11 @@ func planHostConfigurationChange(current, desired manifest.HostConfiguration, ro
 	notifications := make(map[string]string)
 	plan.unitsToEnable = unitDifference(desired.EnabledUnits, current.EnabledUnits)
 	plan.unitsToDisable = unitDifference(current.EnabledUnits, desired.EnabledUnits)
-	for _, unit := range slices.Concat(plan.unitsToEnable, plan.unitsToDisable) {
-		plan.Paths = append(plan.Paths, "systemd:"+unit)
+	for _, unit := range plan.unitsToEnable {
+		plan.addPath("systemd:"+unit, false, true)
+	}
+	for _, unit := range plan.unitsToDisable {
+		plan.addPath("systemd:"+unit, true, false)
 	}
 	udevReload := false
 	networkdReload := false
@@ -79,13 +103,13 @@ func planHostConfigurationChange(current, desired manifest.HostConfiguration, ro
 	for _, unit := range desired.MaskedUnits {
 		if !slices.Contains(current.MaskedUnits, unit) {
 			plan.unitsToStop = append(plan.unitsToStop, unit)
-			plan.Paths = append(plan.Paths, "/etc/systemd/system/"+unit)
+			plan.addPath("/etc/systemd/system/"+unit, false, true)
 			systemdReload = true
 		}
 	}
 	for _, unit := range current.MaskedUnits {
 		if !slices.Contains(desired.MaskedUnits, unit) {
-			plan.Paths = append(plan.Paths, "/etc/systemd/system/"+unit)
+			plan.addPath("/etc/systemd/system/"+unit, true, false)
 			systemdReload = true
 		}
 	}
@@ -101,7 +125,7 @@ func planHostConfigurationChange(current, desired manifest.HostConfiguration, ro
 		if beforeExists == afterExists && before == after {
 			continue
 		}
-		plan.Paths = append(plan.Paths, name)
+		plan.addPath(name, beforeExists, afterExists)
 		if stagedReason == "" {
 			stagedReason = "sysfs configuration applies and verifies on next boot"
 		}
@@ -146,7 +170,7 @@ func planHostConfigurationChange(current, desired manifest.HostConfiguration, ro
 			continue
 		}
 		runtimeFilesChanged = true
-		plan.Paths = append(plan.Paths, filePath)
+		plan.addPath(filePath, beforeExists, afterExists)
 		unit := changedUnit(filePath)
 		component := changedSystemdComponent(filePath)
 		switch {

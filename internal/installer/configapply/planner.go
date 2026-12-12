@@ -2,6 +2,7 @@ package configapply
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -179,6 +180,7 @@ func domainActions(acceptedMode string, domains []string, changes ...Change) []g
 		if change, ok := details[domain]; ok {
 			action.Sets = append([]string(nil), change.Sets...)
 			action.Paths = append([]string(nil), change.Paths...)
+			action.PathKinds = maps.Clone(change.PathKinds)
 			action.Effects = append([]generation.ConfigApplyEffect(nil), change.Effects...)
 			action.Diagnostic = change.Message
 		}
