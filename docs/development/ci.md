@@ -413,12 +413,22 @@ Ubuntu archive, and a slow mirror (84.6 kB/s took 5 minutes 29 seconds in the
 #1286 merge group) outlasts any step budget that a retry can shorten. The
 `hosted-apt-install` action, which every caller of
 `.github/scripts/hosted-apt-install` uses, restores the downloaded `.deb`
-archives from the `apt-archives` cache family, keyed by the package set and the
-runner image version, and points apt at them. apt checks each restored archive
-against the current index and downloads again whatever is stale or damaged, so
-a stale or empty cache costs only the retried, budgeted download. The index
-update still reaches the archive, because the archives must match it. The
-scheduled run's `images` job saves the cache once per runner image.
+archives from the `apt-archives` cache family and points apt at them. apt
+checks each restored archive against the current index and downloads again
+whatever is stale or damaged, so a stale or empty cache costs only the retried,
+budgeted download. The index update still reaches the archive, because the
+archives must match it.
+
+An entry's key is the package set followed by a digest of the archives it
+holds, which the action computes after the install, once apt has dropped the
+archives the index no longer offers. No key is known before the install, so a
+job restores the newest entry for its package set. When Ubuntu publishes an
+update, or a runner image needs other dependencies, the archives and their
+digest change, and the scheduled run's `images` job saves them under a new key.
+Until then, a job downloads only the replaced archives. Keying the entry by the
+package names and the runner image instead would leave every job after an
+archive update downloading the updated packages, until the runner image
+changed.
 
 Alternatives considered: a prebuilt runner image holds the packages without a
 download, which is the prepared ARC runner path and needs infrastructure that a

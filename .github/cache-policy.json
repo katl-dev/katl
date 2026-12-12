@@ -44,7 +44,7 @@
       "name": "apt-archives",
       "key_prefix": "apt-",
       "contents": "Ubuntu package archives for the hosted VM host's libvirt and QEMU packages",
-      "key_inputs": ["steps.cache.outputs.digest", "steps.cache.outputs.image"],
+      "key_inputs": ["steps.cache.outputs.digest", "steps.archives.outputs.contents"],
       "savers": [{"workflow": "hosted-vmtests.yml", "job": "images"}],
       "budget_bytes": 100000000,
       "max_generations": 2
