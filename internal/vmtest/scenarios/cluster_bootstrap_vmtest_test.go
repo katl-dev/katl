@@ -35,6 +35,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/operatorconsole/consoletest"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 	"github.com/katl-dev/katl/internal/sysextimage"
 	"github.com/katl-dev/katl/internal/vmtest"
@@ -2858,9 +2859,8 @@ func assertControlPlaneDashboard(ctx context.Context, privateKey, address, versi
 		if err != nil {
 			return struct{}{}, false, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 		}
-		compact := strings.Join(strings.Fields(string(output)), "")
 		for _, text := range want {
-			if !strings.Contains(compact, text) {
+			if !consoletest.Contains(string(output), text) {
 				return struct{}{}, false, fmt.Errorf("missing dashboard observation %q: %s", text, strings.TrimSpace(string(output)))
 			}
 		}

@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/katl/internal/boothealth"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/operatorconsole/consoletest"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
@@ -217,22 +218,20 @@ done`)
 		t.Fatalf("katl-boot-recovery.service logged in this boot:\n%s", text)
 	}
 	assertDeadmanTimerInactive(t, ctx, guest, "waiting-deadman")
-	waitConsole := func(phase string, matches func(compact string) bool) {
+	waitConsole := func(phase string, wants ...string) {
 		t.Helper()
 		consoleCtx, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
 		backoff := retry.NewBackoff(250*time.Millisecond, time.Second)
 		rendered, err := retry.Await(consoleCtx, &backoff, func(ctx context.Context) (string, bool, error) {
 			text := readGuestFile(t, ctx, guest, "/run/katl/console/rendered.txt")
-			return text, matches(strings.Join(strings.Fields(text), "")), nil
+			return text, consoletest.Contains(text, wants...), nil
 		}, nil)
 		if err != nil {
 			t.Fatalf("%s: console state: %v\n%s", phase, err, rendered)
 		}
 	}
-	waitConsole("console-waiting", func(compact string) bool {
-		return containsAll(compact, "Boothealthpending", "waitingformanagementlink", link)
-	})
+	waitConsole("console-waiting", "Boot health pending", "waiting for management link", link)
 	assertUnchanged("waiting")
 
 	// 4. The first retry runs on the production schedule; later ones are the

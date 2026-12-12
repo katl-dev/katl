@@ -9,6 +9,7 @@ import (
 	"time"
 
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
+	"github.com/katl-dev/katl/internal/operatorconsole/consoletest"
 )
 
 func TestParseInstallerService(t *testing.T) {
@@ -173,7 +174,7 @@ func TestRenderInstallerService(t *testing.T) {
 			collector.Collect(&snapshot)
 			got := string(renderDashboard(&snapshot, nil, 100, 24, false))
 			for _, want := range test.want {
-				if !containsIgnoringLayout(got, want) {
+				if !consoletest.Contains(got, want) {
 					t.Errorf("render missing %q:\n%s", want, got)
 				}
 			}

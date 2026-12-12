@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
 	"github.com/katl-dev/katl/internal/linkrecovery"
+	"github.com/katl-dev/katl/internal/operatorconsole/consoletest"
 )
 
 type testAddr string
@@ -160,7 +161,7 @@ func TestCollectorCuratesManagementNetwork(t *testing.T) {
 	}
 	rendered := string(renderDashboard(&snapshot, nil, 80, 24, false))
 	for _, want := range []string{"SSH:root@192.0.2.10", "+1address", "+2interfaces"} {
-		if !containsIgnoringLayout(rendered, want) {
+		if !consoletest.Contains(rendered, want) {
 			t.Fatalf("network render missing %q:\n%s", want, rendered)
 		}
 	}
@@ -222,7 +223,7 @@ func TestCollectorSurfacesCorruptHandoff(t *testing.T) {
 		t.Fatalf("corrupt handoff snapshot = %#v", snapshot)
 	}
 	rendered := string(renderDashboard(&snapshot, nil, 80, 18, false))
-	if !containsIgnoringLayout(rendered, "Handoffread:installerhandoffisunreadable") {
+	if !consoletest.Contains(rendered, "Handoffread:installerhandoffisunreadable") {
 		t.Fatalf("corrupt handoff not visible:\n%s", rendered)
 	}
 }
@@ -251,7 +252,7 @@ func TestCollectorDoesNotPresentBinaryVersionForCorruptGeneration(t *testing.T) 
 		t.Fatalf("corrupt generation snapshot = %#v", snapshot)
 	}
 	rendered := string(renderDashboard(&snapshot, nil, 80, 20, false))
-	if strings.Contains(rendered, "console-binary-version") || !containsIgnoringLayout(rendered, "Generationread:generationmetadataisunavailable") || !strings.Contains(rendered, "Unknown") {
+	if strings.Contains(rendered, "console-binary-version") || !consoletest.Contains(rendered, "Generationread:generationmetadataisunavailable") || !strings.Contains(rendered, "Unknown") {
 		t.Fatalf("corrupt generation presentation:\n%s", rendered)
 	}
 }
@@ -277,7 +278,7 @@ func TestCollectorMarksStaleInstallingState(t *testing.T) {
 		t.Fatalf("stale snapshot = %#v", snapshot)
 	}
 	rendered := string(renderDashboard(&snapshot, nil, 80, 18, false))
-	if strings.Contains(rendered, "Installing") || !containsIgnoringLayout(rendered, "Unknown(stalestatus)") || !containsIgnoringLayout(rendered, "Statusstale:") {
+	if strings.Contains(rendered, "Installing") || !consoletest.Contains(rendered, "Unknown(stalestatus)") || !consoletest.Contains(rendered, "Statusstale:") {
 		t.Fatalf("stale state presentation:\n%s", rendered)
 	}
 }
@@ -515,7 +516,7 @@ func TestConsoleReportsRequiredLinkRecovery(t *testing.T) {
 	collector.Collect(&snapshot)
 	loss := string(renderDashboard(&snapshot, nil, 80, 25, false))
 	for _, want := range []string{"State:Unhealthy", "systemd-networkdreportsrequiredlinkmanagement0notonline", "Checkthelinkandthenode'snetworkconfiguration"} {
-		if !containsIgnoringLayout(loss, want) {
+		if !consoletest.Contains(loss, want) {
 			t.Fatalf("console during required link loss lacks %q:\n%s", want, loss)
 		}
 	}
@@ -523,7 +524,7 @@ func TestConsoleReportsRequiredLinkRecovery(t *testing.T) {
 	link = `{"Interfaces":[{"Name":"management0","NetworkFile":"lan.network","RequiredForOnline":true,"OnlineState":"online","OperationalState":"routable","CarrierState":"carrier","AddressState":"routable"}]}`
 	collector.Collect(&snapshot)
 	recovered := string(renderDashboard(&snapshot, nil, 80, 25, false))
-	if !containsIgnoringLayout(recovered, "State:Healthy") || containsIgnoringLayout(recovered, "Boothealth:") {
+	if !consoletest.Contains(recovered, "State:Healthy") || consoletest.Contains(recovered, "Boothealth:") {
 		t.Fatalf("console after required link recovery:\n%s", recovered)
 	}
 }
@@ -567,7 +568,7 @@ func TestCollectorReportsLiveBootstrapCandidateBeforeReboot(t *testing.T) {
 	}
 	rendered := string(renderDashboard(&snapshot, nil, 80, 20, false))
 	for _, want := range []string{"KatlOS:2026.7.0-alpha.16", "Kubelet:v1.36.1", "Configured"} {
-		if !containsIgnoringLayout(rendered, want) {
+		if !consoletest.Contains(rendered, want) {
 			t.Fatalf("render missing %q:\n%s", want, rendered)
 		}
 	}
@@ -653,7 +654,7 @@ func TestBootstrappedDashboardWithReadOnlyBootState(t *testing.T) {
 			collector.Collect(&snapshot)
 			rendered := string(renderDashboard(&snapshot, nil, 80, 24, false))
 			for _, want := range []string{"State:Controlplanehealthy", "/2nodesready", "APIserver:v1.36.1(Healthy)", "Controller:v1.36.1(Running)", "Scheduler:v1.36.1(Running)"} {
-				if !containsIgnoringLayout(rendered, want) {
+				if !consoletest.Contains(rendered, want) {
 					t.Fatalf("missing dashboard observation %q:\n%s", want, rendered)
 				}
 			}
@@ -687,7 +688,7 @@ func TestDashboardBootRecoveryAlert(t *testing.T) {
 			}
 
 			rendered := string(renderDashboard(&snapshot, nil, 80, 24, false))
-			if got := containsIgnoringLayout(rendered, "Boot recovery:No next target for current generation 0"); got != tc.want {
+			if got := consoletest.Contains(rendered, "Boot recovery:No next target for current generation 0"); got != tc.want {
 				t.Fatalf("recovery alert present = %t, want %t:\n%s", got, tc.want, rendered)
 			}
 		})
@@ -827,7 +828,7 @@ func TestCollectorExposesControlPlaneProbeFailure(t *testing.T) {
 		t.Fatalf("Kubernetes error = %q", snapshot.KubernetesError)
 	}
 	rendered := string(renderDashboard(&snapshot, nil, 80, 24, false))
-	if !containsIgnoringLayout(rendered, "Kubernetes status:exit status 1") {
+	if !consoletest.Contains(rendered, "Kubernetes status:exit status 1") {
 		t.Fatalf("render does not expose probe failure:\n%s", rendered)
 	}
 }
@@ -913,7 +914,7 @@ func TestRenderInstallerDashboard(t *testing.T) {
 		"installing root",
 		"Ctrl+Alt+F2:console|SSHdisabled",
 	} {
-		if !containsIgnoringLayout(got, want) {
+		if !consoletest.Contains(got, want) {
 			t.Errorf("render missing %q:\n%s", want, got)
 		}
 	}
@@ -940,7 +941,7 @@ func TestRenderInstallerCommandUsesHandoffURLWithoutIPv4(t *testing.T) {
 	}
 	got := string(renderDashboard(&snapshot, nil, 100, 18, false))
 	want := "Run:katlctlconfiginitcluster.yaml--installerhttp://[2001:db8::10]:8080"
-	if !containsIgnoringLayout(got, want) {
+	if !consoletest.Contains(got, want) {
 		t.Fatalf("render missing %q:\n%s", want, got)
 	}
 }
@@ -965,7 +966,7 @@ func TestRenderInstallerCommandPreservesCanonicalEndpoint(t *testing.T) {
 			}
 			got := string(renderDashboard(&snapshot, nil, 100, 18, false))
 			want := "Run:katlctlconfiginitcluster.yaml--installer" + test.want
-			if !containsIgnoringLayout(got, want) {
+			if !consoletest.Contains(got, want) {
 				t.Fatalf("render missing %q:\n%s", want, got)
 			}
 		})
@@ -990,7 +991,7 @@ func TestRenderRuntimeFailure(t *testing.T) {
 	}
 	got := string(renderDashboard(&snapshot, nil, 80, 20, false))
 	for _, want := range []string{"Node", "Kubernetes", "Needsrepair", "Unavailable", "KatlOS:2026.7.0-alpha.9", "Kubelet:v1.36.1", "Error:", "boothealthcheckfailed", "SSH:root@192.0.2.20"} {
-		if !containsIgnoringLayout(got, want) {
+		if !consoletest.Contains(got, want) {
 			t.Errorf("render missing %q:\n%s", want, got)
 		}
 	}
@@ -1015,7 +1016,7 @@ func TestRenderReservesFailureAndRecoveryAtShortHeight(t *testing.T) {
 	}
 	got := string(renderDashboard(&snapshot, testJournal{[]byte("journal noise")}, 40, minimumHeight, false))
 	for _, want := range []string{"Installationfailed", "Error:diskwritefailed", "Nextaction:bootrecoverymedia", "…"} {
-		if !containsIgnoringLayout(got, want) {
+		if !consoletest.Contains(got, want) {
 			t.Fatalf("short failure render missing %q:\n%s", want, got)
 		}
 	}
@@ -1031,7 +1032,7 @@ func TestRenderBudgetsEachActiveAlert(t *testing.T) {
 	}
 	got := string(renderDashboard(&snapshot, nil, 40, minimumHeight, false))
 	for _, label := range []string{"Error:", "Nextaction:", "Statusread:"} {
-		if !containsIgnoringLayout(got, label) {
+		if !consoletest.Contains(got, label) {
 			t.Fatalf("budgeted alerts missing %q:\n%s", label, got)
 		}
 	}
@@ -1128,13 +1129,13 @@ func TestFailedActivationDashboard(t *testing.T) {
 				t.Errorf("console offers an endpoint without a default route:\n%s", got)
 			}
 			for _, text := range want {
-				if !containsIgnoringLayout(got, text) {
+				if !consoletest.Contains(got, text) {
 					t.Errorf("80x25 console missing %q:\n%s", text, got)
 				}
 			}
 
 			wider := string(renderDashboard(&snapshot, journal, 100, 37, false))
-			if !containsIgnoringLayout(wider, activationLogs) {
+			if !consoletest.Contains(wider, activationLogs) {
 				t.Errorf("100x37 console missing activation log command:\n%s", wider)
 			}
 		})
@@ -1192,24 +1193,24 @@ func TestLongBootHealthAlertLeavesNodeStatusAndJournal(t *testing.T) {
 		}, status...), cut: true, endpoint: true},
 		{name: "wider console", snapshot: controlPlane, width: 100, height: 37, want: status, cut: true, endpoint: true},
 		{name: "later alert", snapshot: degraded, width: 80, height: 25, want: append([]string{degraded.KubernetesError}, status...), cut: true, endpoint: true},
-		{name: "large console", snapshot: worker, width: 128, height: 60, want: append([]string{ending}, status...)},
+		{name: "large console", snapshot: worker, width: 128, height: 90, want: append([]string{ending}, status...)},
 		{name: "short alert", snapshot: short, width: 80, height: 25, want: status},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got := string(renderDashboard(&test.snapshot, journal, test.width, test.height, false))
 			for _, want := range append([]string{"Boot health:" + opening}, test.want...) {
-				if !containsIgnoringLayout(got, want) {
+				if !consoletest.Contains(got, want) {
 					t.Errorf("render missing %q:\n%s", want, got)
 				}
 			}
-			if cut := !containsIgnoringLayout(got, diagnostic) && test.snapshot.BootHealth.Diagnostic == diagnostic; cut != test.cut {
+			if cut := !consoletest.Contains(got, diagnostic) && test.snapshot.BootHealth.Diagnostic == diagnostic; cut != test.cut {
 				t.Errorf("diagnostic cut = %t, want %t:\n%s", cut, test.cut, got)
 			}
-			if pointed := containsIgnoringLayout(got, pointer); pointed != test.cut {
+			if pointed := consoletest.Contains(got, pointer); pointed != test.cut {
 				t.Errorf("points to node status = %t, want %t:\n%s", pointed, test.cut, got)
 			}
-			if named := containsIgnoringLayout(got, endpoint); named != test.endpoint {
+			if named := consoletest.Contains(got, endpoint); named != test.endpoint {
 				t.Errorf("names the node's current address = %t, want %t:\n%s", named, test.endpoint, got)
 			}
 			if !test.endpoint && strings.Contains(got, "--endpoint") {
@@ -1231,7 +1232,7 @@ func TestRenderKatlOSHealthAndColour(t *testing.T) {
 	}
 	plain := string(renderDashboard(&snapshot, nil, 80, 15, false))
 	for _, want := range []string{"KatlOS", "Node", "State:Healthy", "KatlOS:2026.7.0-beta.4", "Journal"} {
-		if !containsIgnoringLayout(plain, want) {
+		if !consoletest.Contains(plain, want) {
 			t.Fatalf("plain render missing %q:\n%s", want, plain)
 		}
 	}
@@ -1275,7 +1276,7 @@ func TestRenderRuntimeUsesNestedStatusAndJournalPanes(t *testing.T) {
 		t.Fatalf("missing state row:\n%s", got)
 	}
 	stateRow := lines[stateIndex]
-	if !containsIgnoringLayout(stateRow, "State:Healthy") || !containsIgnoringLayout(stateRow, "│State:Controlplanerunning") {
+	if !consoletest.Contains(stateRow, "State:Healthy") || !consoletest.Contains(stateRow, "│State:Controlplanerunning") {
 		t.Fatalf("split state row = %q", stateRow)
 	}
 	versionIndex := lineIndexContaining(lines, "Node:")
@@ -1283,11 +1284,11 @@ func TestRenderRuntimeUsesNestedStatusAndJournalPanes(t *testing.T) {
 		t.Fatalf("missing node/version row:\n%s", got)
 	}
 	versionRow := lines[versionIndex]
-	if !containsIgnoringLayout(versionRow, "Node:cp-1") || !containsIgnoringLayout(versionRow, "│Kubelet:v1.36.1") {
+	if !consoletest.Contains(versionRow, "Node:cp-1") || !consoletest.Contains(versionRow, "│Kubelet:v1.36.1") {
 		t.Fatalf("split version row = %q", versionRow)
 	}
 	for _, want := range []string{"Controlplane:172.31.250.1:6443", "APIserver:Running", "Controller:Running", "Scheduler:Running", "etcd:Running"} {
-		if !containsIgnoringLayout(got, want) {
+		if !consoletest.Contains(got, want) {
 			t.Fatalf("control-plane pane missing %q:\n%s", want, got)
 		}
 	}
@@ -1331,7 +1332,7 @@ func TestRenderRuntimeStacksPanesAtNarrowWidths(t *testing.T) {
 		t.Fatalf("unexpected stacked pane order:\n%s", plain)
 	}
 	for _, value := range []string{hostname, "2026.7.0-alpha.12-with-a-long-build-identifier", version} {
-		if !containsIgnoringLayout(plain, value) {
+		if !consoletest.Contains(plain, value) {
 			t.Fatalf("wrapped panes lost %q:\n%s", value, plain)
 		}
 	}
@@ -1363,14 +1364,6 @@ func lineIndexContaining(lines []string, value string) int {
 		}
 	}
 	return -1
-}
-
-func containsIgnoringLayout(value, want string) bool {
-	normalize := func(input string) string {
-		replacer := strings.NewReplacer(" ", "", "\t", "", "\r", "", "\n", "", "│", "")
-		return replacer.Replace(input)
-	}
-	return strings.Contains(normalize(value), normalize(want))
 }
 
 func TestRenderRebootHidesRedundantProgress(t *testing.T) {
@@ -1470,7 +1463,7 @@ func TestRenderCompactPrioritizesRecoveryGuidance(t *testing.T) {
 				"Handoff read:handoff unreadable",
 				"Generation read:generation unreadable",
 			} {
-				if !containsIgnoringLayout(got, want) {
+				if !consoletest.Contains(got, want) {
 					t.Fatalf("compact render missing %q:\n%s", want, got)
 				}
 			}
@@ -1486,7 +1479,7 @@ func TestRenderVeryNarrowCompactShowsRecoveryText(t *testing.T) {
 	}
 	got := string(renderDashboard(&snapshot, nil, 20, 8, false))
 	for _, want := range []string{"Error:disk write failed", "Next action:boot recovery media"} {
-		if !containsIgnoringLayout(got, want) {
+		if !consoletest.Contains(got, want) {
 			t.Fatalf("very narrow compact render missing %q:\n%s", want, got)
 		}
 	}
@@ -1561,7 +1554,7 @@ func TestDividerSkipsAlerts(t *testing.T) {
 	message := strings.Repeat("storage failure ", 10)
 	snapshot := Snapshot{Mode: ModeRuntime, LastError: message}
 	got := string(renderDashboard(&snapshot, nil, 80, 40, false))
-	if !containsIgnoringLayout(got, "Error:"+message) {
+	if !consoletest.Contains(got, "Error:"+message) {
 		t.Fatalf("divider overwrote the full-width error:\n%s", got)
 	}
 }
@@ -1767,7 +1760,7 @@ func TestWidePaneDividerIsPaintedAfterBoundedContent(t *testing.T) {
 		ControlPlaneEndpoint: strings.Repeat("api.control-plane.example.test:", 12) + "6443",
 		ControlPlanePods:     initialControlPlanePods(KubernetesPodRunning),
 	}
-	renderer.writeRuntimeStatus(&content, &snapshot)
+	renderer.writeRuntimeStatus(&content, &snapshot, nil)
 	divider := (content.bounds.Width - 1) / 2
 	for row := 0; row < content.rowsUsed(); row++ {
 		want := "│"
@@ -1915,4 +1908,45 @@ func renderDashboard(snapshot *Snapshot, journal Journal, width, height int, col
 	target := NewRenderTarget(make([]byte, RenderCapacity(width, height)), width, height)
 	renderer := NewRenderer(target, color)
 	return renderer.Render(snapshot, journal)
+}
+
+// A full-width alert row, or one a pane clips instead of wrapping, crosses the
+// divider into the other pane and hides part of the message.
+func TestRuntimeAlertsWrapWithinTheirPane(t *testing.T) {
+	const (
+		width, height = 100, 30
+		unbroken      = 70
+	)
+	snapshot := Snapshot{
+		Mode:                 ModeRuntime,
+		State:                installstatus.StateRuntimeFailedNeedsRepair,
+		Hostname:             "cp-1",
+		KubernetesConfigured: true,
+		ControlPlane:         true,
+		ControlPlanePods:     initialControlPlanePods(KubernetesPodUnknown),
+		LastError:            strings.Repeat("The node could not apply the requested change. ", 4),
+		KubernetesError:      strings.Repeat("Q", unbroken),
+	}
+	got := string(renderDashboard(&snapshot, testJournal{[]byte("journal-newest")}, width, height, false))
+
+	divider := (width - 1) / 2
+	paneRows := 0
+	for line := range strings.Lines(got) {
+		runes := []rune(strings.TrimRight(line, "\n"))
+		if len(runes) > width {
+			t.Errorf("line has %d cells, want at most %d: %q", len(runes), width, line)
+		}
+		if strings.HasPrefix(line, "Journal") {
+			break
+		}
+		if paneRows++; paneRows > 2 && (len(runes) <= divider || runes[divider] != '│') {
+			t.Errorf("pane row %d does not keep the divider at column %d: %q", paneRows, divider, line)
+		}
+	}
+	if count := strings.Count(got, "Q"); count != unbroken {
+		t.Errorf("unbroken error shows %d of %d characters:\n%s", count, unbroken, got)
+	}
+	if !consoletest.Contains(got, snapshot.LastError) {
+		t.Errorf("multi-word error is cut:\n%s", got)
+	}
 }
