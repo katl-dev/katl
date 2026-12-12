@@ -167,7 +167,7 @@ func readInstalledManifest(root string) (manifest.Manifest, error) {
 		return manifest.Manifest{}, fmt.Errorf("open installed manifest: %w", err)
 	}
 	defer file.Close()
-	value, err := manifest.Decode(file)
+	value, err := manifest.DecodePersisted(file)
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("decode installed manifest: %w", err)
 	}

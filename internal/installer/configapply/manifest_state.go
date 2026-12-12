@@ -1,7 +1,6 @@
 package configapply
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,14 +29,11 @@ func WriteGenerationManifest(root, generationID string, value manifest.Manifest)
 }
 
 func generationManifestFile(value manifest.Manifest) (configurationFile, error) {
-	if err := manifest.Validate(value); err != nil {
-		return configurationFile{}, fmt.Errorf("validate generation manifest: %w", err)
-	}
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := manifest.Persist(value).Encode()
 	if err != nil {
 		return configurationFile{}, fmt.Errorf("encode generation manifest: %w", err)
 	}
-	return configurationFile{path: generationManifestName, content: append(data, '\n'), mode: 0o644}, nil
+	return configurationFile{path: generationManifestName, content: data, mode: 0o644}, nil
 }
 
 func ReadGenerationManifest(root, generationID string) (manifest.Manifest, error) {
@@ -50,7 +46,7 @@ func ReadGenerationManifest(root, generationID string) (manifest.Manifest, error
 		return manifest.Manifest{}, fmt.Errorf("open generation manifest: %w", err)
 	}
 	defer file.Close()
-	value, err := manifest.Decode(file)
+	value, err := manifest.DecodePersisted(file)
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("decode generation manifest: %w", err)
 	}
