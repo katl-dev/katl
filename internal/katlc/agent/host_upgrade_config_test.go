@@ -30,12 +30,21 @@ func TestUpgradeConfigIsPreparedOffline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, files, domains, err := executor.planUpgradeConfig(context.Background(), "candidate", configApplyLiveYAML(), payload)
+	plan, files, domains, err := executor.planUpgradeConfig(context.Background(), "candidate", configApplyLiveYAML(), payload)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !slices.Contains(domains, configapply.DomainHostConfiguration) {
 		t.Fatalf("changed domains = %v", domains)
+	}
+	hostPaths := 0
+	for _, action := range plan.actions {
+		if action.Domain == configapply.DomainHostConfiguration {
+			hostPaths = len(action.Paths)
+		}
+	}
+	if hostPaths == 0 {
+		t.Fatalf("plan actions = %#v, want host configuration paths for the upgrade preview", plan.actions)
 	}
 	found := false
 	for _, file := range files {

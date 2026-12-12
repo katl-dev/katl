@@ -754,7 +754,16 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 			w.row("Host configuration", "effective", strings.Join(report.Plan.ChangedDomains, ", "))
 		}
 		w.row("Activation", "", "one reboot")
-		return w.flush()
+		if err := w.flush(); err != nil {
+			return err
+		}
+		if changes := configPlanChanges(report.Plan.GetDomainActions(), generation.ApplyModeNextBoot); len(changes) > 0 {
+			if _, err := fmt.Fprintln(stdout, "Configuration changes:"); err != nil {
+				return err
+			}
+			return writeConfigPlanChanges(stdout, changes)
+		}
+		return nil
 	}
 	if report.Result == operation.ResultSucceeded {
 		kubernetes := ""
@@ -1991,6 +2000,14 @@ func printWipeText(stdout io.Writer, report wipeClusterReport) error {
 	}
 	if err := w.flush(); err != nil {
 		return err
+	}
+	if report.Plan {
+		if len(report.WipedState) > 0 {
+			fmt.Fprintf(stdout, "Wipes: %s\n", strings.Join(report.WipedState, "; "))
+		}
+		if len(report.PreservedState) > 0 {
+			fmt.Fprintf(stdout, "Preserves: %s\n", strings.Join(report.PreservedState, "; "))
+		}
 	}
 	for _, refusal := range report.Refusals {
 		fmt.Fprintf(stdout, "Refused: %s\n", refusal)

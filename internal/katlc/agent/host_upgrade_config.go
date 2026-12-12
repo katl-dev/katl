@@ -78,6 +78,7 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 		desired:    result.Manifest.Node.SystemExtensions,
 		materials:  request.SystemExtensionPayloads,
 		admissions: request.SystemExtensionAdmissions,
+		actions:    result.Plan.Status.DomainActions,
 	}
 	for _, selected := range base.CurrentManifest.Node.SystemExtensions {
 		for _, old := range selected.Payloads {

@@ -40,7 +40,7 @@ func TestPreparedUpgradeResultAcceptsOpaqueCandidate(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePreparedUpgradeResult(root, handoff, spec, nil); err != nil {
+	if err := writePreparedUpgradeResult(root, handoff, spec, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	resultData, err := os.ReadFile(resultPath)
@@ -76,7 +76,7 @@ func TestPreparedUpgradeResultRejectsChangedBootAndCandidate(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePreparedUpgradeResult(root, handoff, spec, nil); err != nil {
+	if err := writePreparedUpgradeResult(root, handoff, spec, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(resultPath)
@@ -134,7 +134,7 @@ func TestPreparedUpgradeResultBindsConfiguration(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePreparedUpgradeResult(root, handoff, spec, []string{"host-configuration"}); err != nil {
+	if err := writePreparedUpgradeResult(root, handoff, spec, []string{"host-configuration"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(resultPath)

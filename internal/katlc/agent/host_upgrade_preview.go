@@ -105,6 +105,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 			ImageSha256: payload.ImageSHA256, ImageSizeBytes: payload.ImageSizeBytes,
 			PreviousVersion: previous.RuntimeVersion, Version: payload.Index.Version,
 			ChangedDomains: prepared.result.ChangedDomains,
+			DomainActions:  configApplyDomainActionsToProto(prepared.result.DomainActions),
 		}, nil
 	}
 	resolve := executor.ResolveHostUpgrade
@@ -165,6 +166,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 	}
 	preview = &agentapi.HostUpgradePreview{
 		ChangedDomains:   prepared.domains,
+		DomainActions:    configApplyDomainActionsToProto(prepared.extensions.actions),
 		ImageSha256:      payload.ImageSHA256,
 		ImageSizeBytes:   payload.ImageSizeBytes,
 		PreviousVersion:  prepared.previous.RuntimeVersion,

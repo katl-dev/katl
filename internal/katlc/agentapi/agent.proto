@@ -519,6 +519,7 @@ message HostUpgradePreview {
   repeated HostUpgradeExtensionChange extensions = 7;
   repeated string changed_domains = 8;
   bool no_changes = 9;
+  repeated ConfigApplyDomainAction domain_actions = 10;
 }
 
 message HostUpgradeExtensionChange {
