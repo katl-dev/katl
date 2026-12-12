@@ -86,6 +86,8 @@ func hostToolSetup(step workflowStep) string {
 	switch {
 	case action == "actions/setup-go" || strings.HasSuffix(action, "/.github/actions/setup-go"):
 		return "uses " + step.Uses + "; the ci shell provides Go"
+	case usesAction(step, ".github/actions/hosted-apt-install"):
+		return "uses " + step.Uses + "; the ci shell provides tools"
 	case aptInstall.MatchString(step.Run):
 		return "installs packages with apt; the ci shell provides tools"
 	}
@@ -173,6 +175,31 @@ func TestToolJobsUseCIShell(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A ci shell job gets tools from outside the shell whether apt runs in a step's
+// script or behind the hosted-apt-install action; the VM host action, which
+// installs only host services, is not such a step.
+func TestHostToolSetup(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		step workflowStep
+		want bool
+	}{
+		{"apt-get in a script", workflowStep{Run: "sudo apt-get install -y xorriso"}, true},
+		{"apt install in a script", workflowStep{Run: "sudo apt install xorriso"}, true},
+		{"hosted-apt-install action", workflowStep{Uses: "./.github/actions/hosted-apt-install"}, true},
+		{"workflow revision's hosted-apt-install action", workflowStep{Uses: "./_build/workflow-actions/.github/actions/hosted-apt-install"}, true},
+		{"setup-go", workflowStep{Uses: "actions/setup-go@v6"}, true},
+		{"VM host action", workflowStep{Uses: "./.github/actions/hosted-vmtest"}, false},
+		{"ci shell tool", workflowStep{Run: "xorriso -version"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := hostToolSetup(tc.step); (got != "") != tc.want {
+				t.Errorf("hostToolSetup = %q, want a problem: %v", got, tc.want)
+			}
+		})
+	}
 }
 
 // setup-tools resolves its local actions, scripts and shell in the source
