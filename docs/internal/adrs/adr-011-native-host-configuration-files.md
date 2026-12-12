@@ -268,7 +268,8 @@ User-authored secrets are not supported in the initial file-set API. Config
 bundles, generation artifacts, plans, and retained source input are not a
 general secret store. A later secret reference and materialization contract may
 write a permitted service configuration path without placing secret bytes in
-ClusterConfig, but it is a separate decision.
+ClusterConfig, but it is a separate decision. [ADR-021](adr-021-persistent-secret-files.md)
+makes that decision.
 
 ## Upgrade Collision Handling
 
