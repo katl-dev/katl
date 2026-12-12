@@ -81,6 +81,49 @@ func TestNodeProgramsExcludeSigstore(t *testing.T) {
 	}
 }
 
+// TestKatlctlExcludesTestAndDevelopmentPackages keeps VM test support and
+// development tooling out of the released workstation binary.
+func TestKatlctlExcludesTestAndDevelopmentPackages(t *testing.T) {
+	root := repoRoot(t)
+	forbidden := []string{
+		"internal/automationpr",
+		"internal/checkoutcheck",
+		"internal/devclean",
+		"internal/gittest",
+		"internal/gotestlog",
+		"internal/nettest",
+		"internal/queueadmission",
+		"internal/queuemarker",
+		"internal/resourcetest",
+		"internal/reviewrecord",
+		"internal/scriptstest",
+		"internal/vmtest",
+		"internal/workstationtest",
+	}
+
+	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-buildvcs=false", "./cmd/katlctl")
+	cmd.Dir = root
+	output, err := cmd.Output()
+	if err != nil {
+		if failure, ok := err.(*exec.ExitError); ok {
+			t.Fatalf("go list katlctl dependencies: %v\n%s", err, failure.Stderr)
+		}
+		t.Fatal(err)
+	}
+	const module = "github.com/katl-dev/katl/"
+	for _, pkg := range strings.Fields(string(output)) {
+		rel, ok := strings.CutPrefix(pkg, module)
+		if !ok {
+			continue
+		}
+		for _, prefix := range forbidden {
+			if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
+				t.Errorf("katlctl depends on %s; release binaries must not link test or development packages", pkg)
+			}
+		}
+	}
+}
+
 func TestRuntimeSysctlOwnership(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join(repoRoot(t), "mkosi.profiles", "runtime", "mkosi.extra", "usr", "lib", "sysctl.d", "*.conf"))
 	if err != nil {
