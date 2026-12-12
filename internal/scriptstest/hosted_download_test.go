@@ -580,9 +580,10 @@ type fakeArtifact struct {
 // sends a fragment and fails, "truncated" sends a fragment and succeeds,
 // "dropped" sends the rest and then fails, "corrupt" sends the rest with its
 // first byte changed, "corrupt-partial" sends a changed fragment and fails,
-// "slow" drips it out, "stall" hangs, and "stalled-partial" hangs after
-// writing a fragment. "deaf" also ignores SIGTERM, so only SIGKILL ends it.
-// "whole" ignores the range. "error" answers HTTP 500 with a body, and
+// "slow N" drips a byte every half second until N seconds have passed by the
+// clock and then sends the rest, "stall" hangs, and "stalled-partial" hangs
+// after writing a fragment. "deaf" also ignores SIGTERM, so only SIGKILL ends
+// it. "whole" ignores the range. "error" answers HTTP 500 with a body, and
 // "gone" answers HTTP 410.
 type downloadWorld struct {
 	dir string
@@ -657,12 +658,19 @@ transfer() {
     changed() { printf '\001'; tail -c +"$((offset + 2))" "$file"; }
     case "$op" in
         ok) rest ;;
-        slow)
-            for ((i = 0; i < 8; i++)); do
-                dd if="$file" bs=1 skip="$((offset + i))" count=1 status=none
-                sleep 0.3
+        slow\ *)
+            # The clock, not a count of sleeps, ends the drip, so a loaded
+            # host sends fewer bytes in the same time rather than taking
+            # longer than the budgets the plan was written for.
+            local now=${EPOCHREALTIME//[!0-9]/} sent=0
+            local end=$((now + ${op#slow } * 1000000))
+            while ((now < end)); do
+                dd if="$file" bs=1 skip="$((offset + sent))" count=1 status=none
+                sent=$((sent + 1))
+                sleep 0.5
+                now=${EPOCHREALTIME//[!0-9]/}
             done
-            tail -c +"$((offset + 9))" "$file" ;;
+            tail -c +"$((offset + sent + 1))" "$file" ;;
         stalled-partial) fragment; exec sleep 60 ;;
         partial) fragment; echo 'unexpected EOF' >&2; exit 1 ;;
         truncated) fragment ;;
@@ -838,7 +846,8 @@ func TestHostedDownloadProgress(t *testing.T) {
 
 	t.Run("keeps a progressing transfer beyond the old attempt limit", func(t *testing.T) {
 		w := newDownloadWorld(t, 42, inputs)
-		log, err := w.run(t, []string{"slow", "slow"}, "artifact", "inputs-abc", "out")
+		// The transfer lasts twice the stall window.
+		log, err := w.run(t, []string{"slow 4", "slow 4"}, "artifact", "inputs-abc", "out")
 		if err != nil {
 			t.Fatalf("download failed: %v\n%s", err, log)
 		}
@@ -880,10 +889,15 @@ func TestHostedDownloadProgress(t *testing.T) {
 	t.Run("bounds a progressing batch with one overall budget", func(t *testing.T) {
 		lts := fakeArtifact{ID: 100, Name: "inputs-lts", Files: completeFiles}
 		w := newDownloadWorld(t, 42, inputs, lts)
-		writeArtifact(t, w.dir, "plan", "slow\nslow\n")
+		// The budget ends in its last whole second, and an attempt's limit
+		// rounds up to the next one, so it ends 11 to 13 seconds in. The first
+		// archive leaves a loaded host more than five seconds to finish. The
+		// second would fit a fresh budget of its own but never what is left,
+		// since a loaded host only delays its end beyond 14 seconds.
+		writeArtifact(t, w.dir, "plan", "slow 5\nslow 9\n")
 		log, err := runStepIn(w, `"$DOWNLOAD" artifacts "inputs-*" out`,
 			"DOWNLOAD="+filepath.Join(repoRoot(t), ".github", "scripts", "hosted-download"),
-			"KATL_DOWNLOAD_BUDGET_SECONDS=4")
+			"KATL_DOWNLOAD_BUDGET_SECONDS=12")
 		if err == nil || !strings.Contains(string(log), "overall time budget exhausted") {
 			t.Fatalf("expected the overall budget to abort the batch: %v\n%s", err, log)
 		}
@@ -1086,7 +1100,7 @@ func TestHostedDownloadRelease(t *testing.T) {
 		w.publish(t, "v1.0.0", assets(7)...)
 		writeArtifact(t, w.dir, "plan-70", "gone\n")
 		for id := 71; id < 77; id++ {
-			writeArtifact(t, w.dir, fmt.Sprintf("plan-%d", id), "slow\n")
+			writeArtifact(t, w.dir, fmt.Sprintf("plan-%d", id), "slow 4\n")
 		}
 		stderr, err := w.run(t, nil, args...)
 		if err == nil || !strings.Contains(stderr, "asset 70 is missing or has expired") {
@@ -1103,7 +1117,7 @@ func TestHostedDownloadRelease(t *testing.T) {
 	t.Run("bounds every asset with one overall budget", func(t *testing.T) {
 		w := newDownloadWorld(t, 42)
 		w.publish(t, "v1.0.0", assets(6)...)
-		stderr, err := w.runWith(t, []string{"KATL_DOWNLOAD_BUDGET_SECONDS=4"}, slices.Repeat([]string{"slow"}, 6), args...)
+		stderr, err := w.runWith(t, []string{"KATL_DOWNLOAD_BUDGET_SECONDS=4"}, slices.Repeat([]string{"slow 4"}, 6), args...)
 		if err == nil || !strings.Contains(stderr, "overall time budget exhausted") {
 			t.Fatalf("expected the overall budget to abort the release: %v\n%s", err, stderr)
 		}
