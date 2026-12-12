@@ -210,12 +210,28 @@ immutable, or kubeadm-output paths. Denied host paths include:
 /boot
 /efi
 /run
+/var/run
 /tmp
 /var/lib/katl/generations
 /var/lib/katl/kubernetes
 /var/lib/containerd
 /var/lib/kubelet
 ```
+
+`kubeadmconfig.ValidateHostPaths` owns this list, and the config compiler, the
+patch checks and the live plan all call it. Cleaning the path first means a
+`..` element cannot reach a denied path. The check refuses YAML anchors,
+aliases, merge keys and duplicate keys in kubeadm input and patches, because
+they would let a value or a `readOnly` setting come from somewhere the check
+does not read.
+
+`/run` is denied except for secret-file sets (ADR-021). A path at or below
+`/run/katl/secret-files/<set>` is accepted only when `<set>` is declared for
+the node, written without `..`, and used as the `hostPath` or `mountPath` of a
+volume with `readOnly: true` or as the value of a control-plane component's
+`extraArgs` entry. Writable volumes, the `/run/katl/secret-files` directory
+itself, undeclared sets, kubelet arguments and every other `/run` path stay
+denied. Callers declare no sets yet.
 
 Kubeadm may create output under `/etc/kubernetes` at runtime. Katl-generated
 confext must not pre-create or overwrite that output.

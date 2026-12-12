@@ -232,6 +232,59 @@ nodeRegistration:
 	}
 }
 
+// The plan path once omitted the credential and PAM entries that the config
+// path denied; a plan-time check with its own shorter list would accept this.
+func TestPlanDeniesHostPathsTheConfigPathDenies(t *testing.T) {
+	plan, err := PlanDesiredLive(Request{
+		FS: desiredFS(`apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+nodeRegistration:
+  kubeletExtraArgs:
+    - name: tls-private-key-file
+      value: /etc/shadow
+`),
+		ConfigPath: "/etc/katl/kubeadm/control-plane/config.yaml",
+	})
+	if err != nil {
+		t.Fatalf("PlanDesiredLive() error = %v", err)
+	}
+	if plan.Classification != UnsupportedManualIntervention {
+		t.Fatalf("classification = %s, want %s", plan.Classification, UnsupportedManualIntervention)
+	}
+}
+
+// The plan path once scanned every scalar, so aliases resolved by the YAML
+// decoder were not a gap there; a walk that skips alias nodes regresses it.
+func TestPlanRejectsAliasedHostPath(t *testing.T) {
+	plan, err := PlanDesiredLive(Request{
+		FS: desiredFS(`apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+nodeRegistration:
+  kubeletExtraArgs:
+    - name: node-ip
+      value: &p 10.0.0.1
+    - name: tls-private-key-file
+      value: *p
+`),
+		ConfigPath: "/etc/katl/kubeadm/control-plane/config.yaml",
+	})
+	if err != nil {
+		t.Fatalf("PlanDesiredLive() error = %v", err)
+	}
+	if plan.Classification != UnsupportedManualIntervention {
+		t.Fatalf("classification = %s, want %s", plan.Classification, UnsupportedManualIntervention)
+	}
+}
+
+// validatePatch once decoded only the first document of a patch file; a
+// denied path in a later document passed.
+func TestValidatePatchChecksEveryDocument(t *testing.T) {
+	err := validatePatch([]byte("a: b\n---\nhostPath: /etc/shadow\n"))
+	if err == nil || !strings.Contains(err.Error(), "/etc/shadow") {
+		t.Fatalf("validatePatch() error = %v, want denied /etc/shadow", err)
+	}
+}
+
 func TestPlanReadsPatchDigests(t *testing.T) {
 	fsys := desiredFS(initConfig())
 	fsys["etc/katl/kubeadm/control-plane/patches/kube-apiserver0+merge.yaml"] = &fstest.MapFile{
