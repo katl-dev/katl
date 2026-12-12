@@ -123,7 +123,14 @@ func TestRecoveryBootMoveStatusWithoutTarget(t *testing.T) {
 		t.Errorf("console current=%q next=%q error=%q", snapshot.CurrentSoftware.Generation, snapshot.NextBootSoftware.Generation, snapshot.GenerationError)
 	}
 	renderer := operatorconsole.NewRenderer(operatorconsole.NewRenderTarget(nil, 80, 24), false)
-	if rendered := string(renderer.Render(&snapshot, nil)); !strings.Contains(rendered, "Boot recovery:") || !strings.Contains(rendered, "No next target for current generation generation-0") {
+	// The alert wraps inside the Node pane, so read that pane as running text.
+	rendered := string(renderer.Render(&snapshot, nil))
+	var node []string
+	for line := range strings.Lines(rendered) {
+		before, _, _ := strings.Cut(line, "│")
+		node = append(node, strings.Fields(before)...)
+	}
+	if text := strings.Join(node, " "); !strings.Contains(text, "Boot recovery: No next target for current generation generation-0") {
 		t.Errorf("console did not display the missing boot target:\n%s", rendered)
 	}
 }
