@@ -112,6 +112,15 @@ validate host configuration on selected nodes without accepting operations.
 Kubernetes component readiness is checked during execution. A plan does not
 reserve the observed state.
 
+`cluster apply --plan` and `node apply --plan` list, for each node, every change
+by group (host configuration, Kubernetes, extensions, other), with each path
+marked added, changed or removed and how the change applies. Plans show names
+and change kinds, never file contents or secret values. When a node would
+refuse the plan because staged changes and Kubernetes configuration cannot
+apply together, the plan still lists the changes, marks the conflicting ones,
+and the error gives the commands that stage them separately. `--output json`
+carries the same list.
+
 `cluster apply --mode auto` applies safe live changes and stages changes needing
 a reboot. `--mode live` refuses reboot-requiring changes; `--mode next-boot`
 stages host changes. When any selected node stages host changes for the next

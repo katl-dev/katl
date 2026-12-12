@@ -72,12 +72,21 @@ type ConfigApplyStatusRequest struct {
 	UpdatedAt          time.Time
 }
 
+// How a config apply changes a path.
+const (
+	PathAdded   = "added"
+	PathChanged = "changed"
+	PathRemoved = "removed"
+)
+
 type ConfigApplyDomainAction struct {
-	Domain     string              `json:"domain"`
-	Action     string              `json:"action"`
-	Status     string              `json:"status"`
-	Sets       []string            `json:"sets,omitempty"`
-	Paths      []string            `json:"paths,omitempty"`
+	Domain string   `json:"domain"`
+	Action string   `json:"action"`
+	Status string   `json:"status"`
+	Sets   []string `json:"sets,omitempty"`
+	Paths  []string `json:"paths,omitempty"`
+	// PathKinds maps each of Paths to PathAdded, PathChanged or PathRemoved.
+	PathKinds  map[string]string   `json:"pathKinds,omitempty"`
 	Effects    []ConfigApplyEffect `json:"effects,omitempty"`
 	Diagnostic string              `json:"diagnostic,omitempty"`
 }

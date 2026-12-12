@@ -2185,6 +2185,42 @@ func TestValidateConfigPlansAndDigestStagesGeneration(t *testing.T) {
 	}
 }
 
+// The validation result must carry what each domain would change, so that
+// --plan can show it without re-deriving the planner's classification.
+func TestValidateConfigReturnsDomainActionsWithPathKinds(t *testing.T) {
+	server := newTestServer(t)
+	writeConfigApplyBaseState(t, server.Root)
+	result, err := server.ValidateConfig(context.Background(), &agentapi.ValidateConfigRequest{
+		ApiVersion:            APIVersion,
+		Kind:                  "ValidateConfigRequest",
+		ClientRequestId:       "req-plan-actions",
+		Actor:                 "test-actor",
+		ExpectedMachineId:     "0123456789abcdef0123456789abcdef",
+		ApplyMode:             generation.ApplyModeNextBoot,
+		CandidateGenerationId: "generation-2",
+		ConfigYaml:            configApplyYAML(generation.ApplyModeNextBoot),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var host *agentapi.ConfigApplyDomainAction
+	for _, action := range result.GetDomainActions() {
+		if action.GetDomain() == configapply.DomainHostConfiguration {
+			host = action
+		}
+	}
+	if host == nil || len(host.GetPaths()) == 0 {
+		t.Fatalf("domain actions = %+v, want host configuration paths", result.GetDomainActions())
+	}
+	for _, path := range host.GetPaths() {
+		switch host.GetPathKinds()[path] {
+		case generation.PathAdded, generation.PathChanged, generation.PathRemoved:
+		default:
+			t.Fatalf("path %s has kind %q", path, host.GetPathKinds()[path])
+		}
+	}
+}
+
 func TestValidateConfigAutoLiveDigestMatchesConcreteSubmit(t *testing.T) {
 	server := newTestServer(t)
 	writeConfigApplyBaseState(t, server.Root)

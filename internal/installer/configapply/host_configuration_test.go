@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
 
@@ -421,5 +422,23 @@ func TestUnmaskDoesNotStartUnit(t *testing.T) {
 	}
 	if len(plan.Commands) == 0 {
 		t.Fatal("unmask must refresh systemd")
+	}
+}
+
+// Each changed path reports whether it was added, changed or removed. It
+// rejects a planner that lists paths without their kind, or that calls every
+// path changed.
+func TestPlanHostConfigurationReportsPathKinds(t *testing.T) {
+	current := testHostConfiguration("old", "/etc/old.conf", "a\n")
+	desired := testHostConfiguration("new", "/etc/new.conf", "b\n")
+	plan := planHostConfigurationChange(current, desired, t.TempDir())
+	if plan.PathKinds["/etc/old.conf"] != generation.PathRemoved || plan.PathKinds["/etc/new.conf"] != generation.PathAdded {
+		t.Fatalf("kinds = %v", plan.PathKinds)
+	}
+
+	edited := testHostConfiguration("old", "/etc/old.conf", "c\n")
+	plan = planHostConfigurationChange(current, edited, t.TempDir())
+	if plan.PathKinds["/etc/old.conf"] != generation.PathChanged {
+		t.Fatalf("kinds = %v", plan.PathKinds)
 	}
 }
