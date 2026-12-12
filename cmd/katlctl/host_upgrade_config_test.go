@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -59,8 +61,19 @@ func TestHostUpgradeCombinedPlan(t *testing.T) {
 // shows what would change, which changes cannot ride an OS upgrade, and the
 // commands that apply the two separately. The refusal must not start an upgrade.
 func TestHostUpgradePlanShowsRefusedConfiguration(t *testing.T) {
-	for _, plan := range []bool{true, false} {
-		t.Run(map[bool]string{true: "plan", false: "upgrade"}[plan], func(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		plan     bool
+		nodeArgs []string
+	}{
+		{"plan", true, []string{"cp-1"}},
+		{"upgrade", false, []string{"cp-1"}},
+		// The node comes from the one-node configuration, so the printed
+		// commands must name it.
+		{"plan without NODE", true, nil},
+	} {
+		plan := tc.plan
+		t.Run(tc.name, func(t *testing.T) {
 			fake := readyHostUpgradeClient()
 			fake.nodeStatus.InventoryNodeName = "cp-1"
 			fake.nodeStatus.SupportedOperationKinds = append(fake.nodeStatus.SupportedOperationKinds, "host-upgrade-handoff")
@@ -79,7 +92,8 @@ func TestHostUpgradePlanShowsRefusedConfiguration(t *testing.T) {
 			}
 			installKatlcDial(t, func(string) {}, fake)
 			config := writeClusterConfig(t)
-			args := []string{"node", "upgrade", "cp-1", "--version", "2026.7.0-dev.13", "--config", config, "--apply-config", "--endpoint", "10.0.0.7", "--flavour", "lts", "--timeout", "5m"}
+			args := append([]string{"node", "upgrade"}, tc.nodeArgs...)
+			args = append(args, "--version", "2026.7.0-dev.13", "--config", config, "--apply-config", "--endpoint", "10.0.0.7", "--flavour", "lts", "--timeout", "5m")
 			if plan {
 				args = append(args, "--plan")
 			}
@@ -97,6 +111,11 @@ func TestHostUpgradePlanShowsRefusedConfiguration(t *testing.T) {
 					t.Fatalf("error lacks %q: %v", want, err)
 				}
 			}
+			var refusal *refusalError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("error is not a refusal: %v", err)
+			}
+			assertCommandsParse(t, refusal.remedy.commands(), "cp-1")
 			for _, unwanted := range []string{"--plan", "--apply-config"} {
 				if strings.Contains(err.Error(), unwanted) {
 					t.Fatalf("next command keeps %s: %v", unwanted, err)
@@ -131,5 +150,62 @@ func TestHostUpgradePlanShowsRefusedConfiguration(t *testing.T) {
 				t.Fatal("a refused configuration rebooted the node")
 			}
 		})
+	}
+}
+
+// Every printed command must parse against the command it names, with the node
+// the invocation resolved, so a refusal never sends the reader to 'unknown flag'.
+func assertCommandsParse(t *testing.T, commands [][]string, node string) {
+	t.Helper()
+	if len(commands) != 2 {
+		t.Fatalf("printed %d commands, want the upgrade and the apply", len(commands))
+	}
+	root := newKatlctlCommand(context.Background(), io.Discard, io.Discard)
+	for _, argv := range commands {
+		if argv[0] != "katlctl" {
+			argv = append([]string{"katlctl"}, argv...)
+		}
+		command, rest, err := root.Find(argv[1:])
+		if err != nil {
+			t.Fatalf("%v: %v", argv, err)
+		}
+		if err := command.ParseFlags(rest); err != nil {
+			t.Fatalf("katlctl %s rejects its printed arguments: %v", strings.Join(argv[1:], " "), err)
+		}
+		if got, _ := command.Flags().GetString("node"); command.Name() == "upgrade" && got != "" {
+			t.Fatalf("%v: unexpected --node", argv)
+		}
+		if !strings.Contains(" "+strings.Join(argv, " ")+" ", " "+node+" ") {
+			t.Fatalf("%v does not name node %q", argv, node)
+		}
+	}
+}
+
+// The apply command forwards the invocation flags it accepts and drops the
+// ones it rejects, whatever the upgrade command defines.
+func TestSeparateUpgradeArgsMatchTheApplyCommand(t *testing.T) {
+	upgrade := newHostUpgradeCommand(context.Background(), io.Discard, io.Discard)
+	if err := upgrade.ParseFlags([]string{
+		"--version", "2026.7.0", "--config", "c.yaml", "--context", "home", "--context-file", "ctx.json",
+		"--endpoint", "10.0.0.7", "--flavour", "lts", "--apply-config", "--plan",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	applyCmd := newClusterApplyCommand(context.Background(), io.Discard, io.Discard)
+
+	upgradeFlags, applyFlags := separateUpgradeArgs(upgrade.Flags(), applyCmd.Flags(), hostUpgradeOptions{})
+
+	commands := [][]string{
+		append([]string{"katlctl", "node", "upgrade", "cp-1"}, upgradeFlags...),
+		append([]string{"katlctl", "cluster", "apply", "--node", "cp-1"}, applyFlags...),
+	}
+	assertCommandsParse(t, commands, "cp-1")
+	for _, dropped := range []string{"--context", "--context-file", "--flavour"} {
+		if slices.Contains(applyFlags, dropped) {
+			t.Fatalf("apply keeps %s: %v", dropped, applyFlags)
+		}
+	}
+	if !slices.Contains(applyFlags, "--config") || !slices.Contains(applyFlags, "--endpoint") {
+		t.Fatalf("apply lost a flag it accepts: %v", applyFlags)
 	}
 }

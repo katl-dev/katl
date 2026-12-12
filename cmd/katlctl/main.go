@@ -330,9 +330,9 @@ type hostUpgradeOptions struct {
 	plan            bool
 	waitTimeout     time.Duration
 	output          string
-	// separateUpgrade and separateApply are the arguments of the commands that
+	// separateUpgrade and separateApply are the flags of the commands that
 	// upgrade without --apply-config and then apply the configuration. They keep
-	// the flags the invocation set.
+	// the flags the invocation set that each command accepts.
 	separateUpgrade, separateApply []string
 }
 
@@ -397,7 +397,7 @@ Use --version VERSION for a published release, or --artifact for an upgrade imag
 					}
 				}
 			}
-			opts.separateUpgrade, opts.separateApply = separateUpgradeArgs(command.Flags(), opts)
+			opts.separateUpgrade, opts.separateApply = separateUpgradeArgs(command.Flags(), newClusterApplyCommand(ctx, io.Discard, io.Discard).Flags(), opts)
 			return runHostUpgrade(ctx, opts, stdout, stderr)
 		},
 	}
@@ -603,7 +603,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 		report.Node = target.endpoint.String()
 	}
 	if prepared.GetHostUpgradePreview().GetRefusal() != "" {
-		return refuseHostUpgradeConfig(report, opts, stdout, stderr)
+		return refuseHostUpgradeConfig(report, firstNonEmpty(target.nodeName, status.GetInventoryNodeName()), opts, stdout, stderr)
 	}
 	if opts.plan {
 		return writeHostUpgradeReport(stdout, opts.output, report)

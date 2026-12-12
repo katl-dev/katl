@@ -125,9 +125,7 @@ func (e *Executor) prepareUpgradeInNamespace(ctx context.Context, payload katlos
 	if configPath != "" {
 		args = append(args, "--prepare-upgrade-config="+configPath)
 	}
-	if reportRefusal {
-		args = append([]string{"--setenv=" + ReportRefusalEnv + "=1"}, args...)
-	}
+	args = append(refusalSetenv(reportRefusal), args...)
 	command := exec.CommandContext(ctx, "systemd-run", args...)
 	output, err := command.CombinedOutput()
 	if err != nil {

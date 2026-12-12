@@ -21,6 +21,21 @@ import (
 // ignores the variable, and a source that does not set it gets the failure.
 const ReportRefusalEnv = "KATL_REPORT_REFUSAL"
 
+// refusalSetenv is the systemd-run argument that asks the target planner to
+// report a refusal, or nil when the source did not ask.
+func refusalSetenv(report bool) []string {
+	if !report {
+		return nil
+	}
+	return []string{"--setenv=" + ReportRefusalEnv + "=1"}
+}
+
+// ReportRefusalRequested reports whether the planner's environment, read
+// through getenv, asks for a refusal as a result.
+func ReportRefusalRequested(getenv func(string) string) bool {
+	return getenv(ReportRefusalEnv) != ""
+}
+
 // reportableRefusal returns the refusal in err when the caller asked for
 // refusals as results. Any other caller, including a released source, keeps
 // the failed preparation.

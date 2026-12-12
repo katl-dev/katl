@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
@@ -44,5 +45,21 @@ func TestWantsRefusalReportIsDryRunOnly(t *testing.T) {
 				t.Fatalf("wantsRefusalReport = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The variable the source sets must be the one the target reads: a source that
+// asks sets the target's request, and one that does not leaves it unset.
+func TestReportRefusalReachesTarget(t *testing.T) {
+	for _, asked := range []bool{true, false} {
+		env := map[string]string{}
+		for _, arg := range refusalSetenv(asked) {
+			name, value, _ := strings.Cut(strings.TrimPrefix(arg, "--setenv="), "=")
+			env[name] = value
+		}
+
+		if got := ReportRefusalRequested(func(name string) string { return env[name] }); got != asked {
+			t.Fatalf("source asked = %v, target saw %v", asked, got)
+		}
 	}
 }

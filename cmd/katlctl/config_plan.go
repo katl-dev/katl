@@ -9,6 +9,7 @@ import (
 
 	"github.com/spf13/pflag"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 )
@@ -176,8 +177,9 @@ func markUpgradeConflicts(changes []configPlanChange, refused []string) {
 
 // refuseHostUpgradeConfig reports an upgrade whose configuration the node
 // refused, with the planned changes, and returns the refusal. It names the
-// commands that apply the OS upgrade and the configuration separately.
-func refuseHostUpgradeConfig(report hostUpgradeReport, opts hostUpgradeOptions, stdout, stderr io.Writer) error {
+// commands that apply the OS upgrade and the configuration separately to node,
+// the node the invocation resolved.
+func refuseHostUpgradeConfig(report hostUpgradeReport, node string, opts hostUpgradeOptions, stdout, stderr io.Writer) error {
 	report.Result = "refused"
 	out := stdout
 	if !opts.plan {
@@ -186,9 +188,11 @@ func refuseHostUpgradeConfig(report hostUpgradeReport, opts hostUpgradeOptions, 
 	if err := writeHostUpgradeReport(out, opts.output, report); err != nil {
 		return err
 	}
+	upgrade := append([]string{"node", "upgrade", node}, opts.separateUpgrade...)
+	apply := append([]string{"cluster", "apply", "--node", node}, opts.separateApply...)
 	r := remedy{
 		scope: "Upgrade the OS without the configuration, then apply the configuration",
-		steps: []remedyStep{commandStep(opts.separateUpgrade...), commandStep(opts.separateApply...)},
+		steps: []remedyStep{commandStep(upgrade...), commandStep(apply...)},
 	}
 	return &refusalError{
 		remedy: r,
@@ -197,14 +201,12 @@ func refuseHostUpgradeConfig(report hostUpgradeReport, opts hostUpgradeOptions, 
 	}
 }
 
-// separateUpgradeArgs returns the arguments of the two commands that replace
-// 'node upgrade --apply-config': the upgrade with the flags this invocation
-// set, minus the ones that select the combined plan, and the apply for the same
-// node and target.
-func separateUpgradeArgs(set *pflag.FlagSet, opts hostUpgradeOptions) (upgrade, apply []string) {
-	node := opts.target.nodeName
-	upgrade = []string{"node", "upgrade", node}
-	apply = []string{"cluster", "apply", "--node", node}
+// separateUpgradeArgs returns the flags of the two commands that replace
+// 'node upgrade --apply-config', without their node: the upgrade keeps the
+// flags this invocation set except the ones that select the combined plan, and
+// the apply keeps those that cluster apply (applyFlags) also defines, so the
+// printed command never carries a flag the target command rejects.
+func separateUpgradeArgs(set, applyFlags *pflag.FlagSet, opts hostUpgradeOptions) (upgrade, apply []string) {
 	set.Visit(func(flag *pflag.Flag) {
 		args := []string{"--" + flag.Name}
 		if flag.Value.Type() != "bool" {
@@ -212,11 +214,11 @@ func separateUpgradeArgs(set *pflag.FlagSet, opts hostUpgradeOptions) (upgrade, 
 		}
 		switch flag.Name {
 		case "apply-config", "plan", "node", "version":
-		case "config", "context", "context-file", "endpoint":
-			upgrade = append(upgrade, args...)
+			return
+		}
+		upgrade = append(upgrade, args...)
+		if applyFlags.Lookup(flag.Name) != nil {
 			apply = append(apply, args...)
-		default:
-			upgrade = append(upgrade, args...)
 		}
 	})
 	// A positional VERSION is not a flag.
