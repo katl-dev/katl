@@ -1056,6 +1056,9 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 			return fmt.Errorf("%s live-promoted generation is not current and healthy: current=%s candidate=%s bootHealth=%s diagnostic=%q", item.Name, nodeStatus.GetCurrentGenerationId(), record.CandidateGenerationID, nodeStatus.GetBootHealthState(), nodeStatus.GetBootHealthDiagnostic())
 		}
 	}
+	if err := verifyApplyAfterKubernetesUpgrade(ctx, katlctl, evidenceDir, configPath, 2); err != nil {
+		return err
+	}
 	return verifyEtcdSnapshotDownload(ctx, katlctl, repoRoot, configPath, evidenceDir, cpNode)
 }
 

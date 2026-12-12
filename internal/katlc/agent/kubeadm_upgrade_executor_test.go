@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
 	"github.com/katl-dev/katl/internal/installer/configapply"
+	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"google.golang.org/protobuf/proto"
@@ -128,6 +129,9 @@ func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 			t.Fatalf("candidate confext %s mode = %04o, want %04o", name, got, want)
 		}
 	}
+	if data, err := os.ReadFile(filepath.Join(root, "var/lib/katl/generations/gen1/confext/etc/katl/kubeadm/default/config.yaml")); err != nil || !strings.Contains(string(data), "kubernetesVersion: v1.36.2") || strings.Contains(string(data), "v1.36.1") {
+		t.Fatalf("candidate rendered kubeadm input = %q, %v", data, err)
+	}
 	if digest, err := generation.DigestDirectory(filepath.Join(root, "var/lib/katl/generations/gen1/confext")); err != nil || digest != spec.Confexts[0].SHA256 {
 		t.Fatalf("candidate confext digest = %q, %v, want recorded %q", digest, err, spec.Confexts[0].SHA256)
 	}
@@ -158,7 +162,7 @@ func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("candidate depends on configuration ancestry: %v", err)
 	}
-	if got := string(configuration.Kubeadm.Plan().Config.Content); got != "apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n---\napiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\n" {
+	if got := string(configuration.Kubeadm.Plan().Config.Content); got != "apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n---\napiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nkubernetesVersion: v1.36.2\n" {
 		t.Fatalf("candidate lost desired kubeadm input: %s", got)
 	}
 }
@@ -1011,6 +1015,14 @@ func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, 
 			t.Fatal(err)
 		}
 	}
+	// The generated confext carries the rendered kubeadm input of the node.
+	kubeadmFile := filepath.Join(confextPath, "etc/katl/kubeadm/default/config.yaml")
+	if err := os.MkdirAll(filepath.Dir(kubeadmFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(kubeadmFile, withKubernetesVersion(bootstrapRuntimeKubeadmConfigs("control-plane")["default"], "v1.36.1").Config.Content, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	confextSHA, err := generation.DigestDirectory(confextPath)
 	if err != nil {
 		t.Fatal(err)
@@ -1069,8 +1081,11 @@ func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, 
 	writeTestBootArtifacts(t, root, previous)
 	configuration := validVolumeStatusManifest()
 	configuration.Node.Kubernetes.Kubeadm.ConfigRef = "default"
+	if role != "worker" {
+		configuration.Node.SystemRole = "control-plane"
+	}
 	if err := configapply.WriteGenerationConfiguration(root, previous.GenerationID, configapply.GenerationConfiguration{
-		Manifest: configuration, Kubeadm: testNodeInput(t, bootstrapRuntimeKubeadmConfigs("control-plane")["default"]),
+		Manifest: configuration, Kubeadm: testNodeInput(t, withKubernetesVersion(bootstrapRuntimeKubeadmConfigs("control-plane")["default"], "v1.36.1")),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1182,4 +1197,76 @@ func newUpgradeExecutor(root string, store operation.Store) *Executor {
 	}
 
 	return executor
+}
+
+func withKubernetesVersion(plan kubeadmconfig.Plan, version string) kubeadmconfig.Plan {
+	plan.Config.Content = []byte(strings.Replace(string(plan.Config.Content), "kind: ClusterConfiguration\n", "kind: ClusterConfiguration\nkubernetesVersion: "+version+"\n", 1))
+	return plan
+}
+
+// Rejects an upgrade that stages the candidate with the source version in its
+// kubeadm input: the next apply would plan a kubeadm-config change the operator
+// did not make, and refuse to stage a host change in next-boot mode with it.
+func TestUpgradedGenerationPlansHostOnlyApplyWithoutKubeadmChange(t *testing.T) {
+	root, store, record, now := kubeadmUpgradeFixture(t, "apply")
+	executor := newUpgradeExecutor(root, store)
+	executor.Async = false
+	executor.Now = func() time.Time { return now.Add(time.Minute) }
+	executor.WaitBeforeKubeadm = func(context.Context, time.Duration) error { return nil }
+	mover, _ := newBootMover(t, root, "boot-1", "gen0")
+	executor.BootMover = mover
+	var commands [][]string
+	executor.RunTool = successfulUpgradeTool(&commands)
+	if err := executor.Execute(context.Background(), record); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	base, err := configApplyBase(root, "", "gen2", func() time.Time { return now.Add(time.Hour) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The operator's kubeadm config names the version the cluster runs now.
+	change := `
+apiVersion: katl.dev/v1alpha1
+kind: NodeConfigurationChange
+metadata:
+  sourceID: operator
+  desiredVersion: "2"
+apply:
+  mode: next-boot
+spec:
+  kubeadmConfigs:
+    default:
+      config: |
+        apiVersion: kubeadm.k8s.io/v1beta4
+        kind: InitConfiguration
+        ---
+        apiVersion: kubeadm.k8s.io/v1beta4
+        kind: ClusterConfiguration
+        kubernetesVersion: v1.36.2
+  clusterDefaults:
+    kubernetes:
+      address: ` + base.CurrentManifest.Node.Kubernetes.Address + `
+      kubeadm:
+        configRef: default
+    hostConfiguration:
+      enabledUnits:
+        - chronyd.service
+`
+	request, err := configapply.DecodeNodeConfigurationChange(strings.NewReader(change), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := configapply.PlanTrustedBundle(request)
+	if err != nil {
+		t.Fatalf("PlanTrustedBundle() error = %v", err)
+	}
+
+	decision := result.Plan.Decision
+	if slices.Contains(decision.ChangedDomains, configapply.DomainKubeadmConfig) {
+		t.Fatalf("changed domains = %v, want no %s", decision.ChangedDomains, configapply.DomainKubeadmConfig)
+	}
+	if decision.AcceptedMode != generation.ApplyModeNextBoot || len(decision.ChangedDomains) == 0 {
+		t.Fatalf("decision = %+v, want a next-boot plan with the host change", decision)
+	}
 }
