@@ -192,7 +192,7 @@ func readGenerationInput[T any](root, id, kind string, read func(string) (T, err
 }
 
 func readInstalledManifest(root string) (manifest.Manifest, error) {
-	file, err := os.Open(filepath.Join(root, "var/lib/katl/install/manifest.json"))
+	file, err := os.Open(filepath.Join(root, installedManifestPath))
 	if err != nil {
 		return manifest.Manifest{}, fmt.Errorf("open installed manifest: %w", err)
 	}
