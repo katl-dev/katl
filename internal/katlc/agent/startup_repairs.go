@@ -13,6 +13,7 @@ type startupRepair struct {
 // startupRepairs run in this order before the agent opens its operation store.
 var startupRepairs = []startupRepair{
 	{"restrict stored kubeadm input", tightenKubeadmInputModes},
+	{"remove management credentials from persisted manifests", repairPersistedManifests},
 }
 
 // runStartupRepairs is the one place that decides when repairs run and how a

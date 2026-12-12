@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -135,5 +137,54 @@ func TestServeNotifiesReadyOnceListening(t *testing.T) {
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Serve() error = %v, want context cancellation", err)
+	}
+}
+
+// Rejects a repair that runs after the listener is ready, which would leave the
+// credentials readable while the agent already serves.
+func TestServeRepairsPersistedManifestsBeforeReady(t *testing.T) {
+	root := t.TempDir()
+	identity, err := managementidentity.Generate(managementidentity.GenerateOptions{ClusterName: "test", Now: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, _, err := managementidentity.EnsureNode(&identity, "node-a", time.Now().UTC(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nodeidentity.WriteManagementIdentity(root, "node-a", managementidentity.NodeCredentials{
+		CACertificate: node.CACertificate, ServerCertificate: node.ServerCertificate, ServerPrivateKey: node.ServerPrivateKey,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "var/lib/katl/generations/1/manifest.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"node":{"identity":{"hostname":"cp-1","management":{"serverPrivateKey":"SECRETKEYBODY"}}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	atReady := make(chan []byte, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serve(ctx, ServeConfig{Root: root, Listen: "tcp://127.0.0.1:0", Dispatcher: &shutdownTestDispatcher{called: make(chan struct{})}}, func(net.Addr) error {
+			data, _ := os.ReadFile(path)
+			atReady <- data
+			return nil
+		})
+	}()
+
+	data := <-atReady
+	cancel()
+	<-done
+	if strings.Contains(string(data), "SECRETKEYBODY") || strings.Contains(string(data), "management") {
+		t.Fatalf("manifest was not repaired before the agent became ready:\n%s", data)
+	}
+	if !strings.Contains(string(data), "cp-1") {
+		t.Fatalf("repair dropped unrelated fields:\n%s", data)
 	}
 }

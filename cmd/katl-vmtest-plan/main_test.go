@@ -150,6 +150,7 @@ func fullMatrixTests() map[string][]string {
 			"TestInstalledRuntimeSysupdateRootUKITransfer",
 			"TestInstalledRuntimeManagementRotationSmoke",
 			"TestManagementIdentityRecovery",
+			"TestInstalledRuntimePersistedManifestsOmitManagementKey",
 		},
 	}
 }

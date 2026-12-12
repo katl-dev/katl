@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,5 +86,29 @@ func TestStartupRepairsContinueAfterFailure(t *testing.T) {
 
 	if len(ran) != 2 || ran[0] != "first" || ran[1] != "second" {
 		t.Fatalf("repairs run = %v, want first then second", ran)
+	}
+}
+
+// An agent whose registry lacks the manifest repair leaves credentials stored
+// by earlier versions on disk although the repair itself works.
+func TestStartupRepairsRemoveManagementCredentialsFromManifests(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "var/lib/katl/install/manifest.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := `{"node":{"identity":{"hostname":"cp-1","management":{"serverPrivateKey":"SECRETKEYBODY"}}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	runStartupRepairs(root)
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "SECRETKEYBODY") || strings.Contains(string(data), "management") {
+		t.Fatalf("registered repairs left the management block:\n%s", data)
 	}
 }
