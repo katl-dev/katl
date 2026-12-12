@@ -496,7 +496,7 @@ func TestCompileRejectsSecretSourceThatBundleAlsoPackages(t *testing.T) {
 				Files: []manifest.HostConfigurationFile{{Path: "/etc/ext/key", Source: "./keys/tls.key"}},
 			}}}),
 		}}}
-		files, err := newSourceFiles(root, source)
+		files, err := newSourceFiles(filepath.Join(root, "cluster.yaml"), source)
 		if err != nil {
 			t.Fatal(err)
 		}

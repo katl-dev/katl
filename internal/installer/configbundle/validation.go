@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"reflect"
 	"regexp"
 	"sort"
@@ -171,9 +169,9 @@ func parentValidationPath(path string) string {
 // ValidateSourceFile reports every independent source and semantic error that
 // can be determined without resolving external artifacts.
 func ValidateSourceFile(path string) error {
-	data, err := os.ReadFile(path)
+	path, data, err := readSourceConfig(path)
 	if err != nil {
-		return fmt.Errorf("read source config: %w", err)
+		return err
 	}
 	if err := validateSourceData(data); err != nil {
 		return err
@@ -182,7 +180,7 @@ func ValidateSourceFile(path string) error {
 	if err != nil {
 		return err
 	}
-	files, err := newSourceFiles(filepath.Dir(path), source)
+	files, err := newSourceFiles(path, source)
 	if err != nil {
 		return err
 	}
