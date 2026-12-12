@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
+	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 )
 
 func TestHostUpgradeCombinedPlan(t *testing.T) {
@@ -50,5 +52,72 @@ func TestHostUpgradeCombinedPlan(t *testing.T) {
 	}
 	if len(fake.rebootRequests) != 0 {
 		t.Fatal("plan rebooted the node")
+	}
+}
+
+// A node that refuses the configuration still answers a plan, and the plan
+// shows what would change, which changes cannot ride an OS upgrade, and the
+// commands that apply the two separately. The refusal must not start an upgrade.
+func TestHostUpgradePlanShowsRefusedConfiguration(t *testing.T) {
+	for _, plan := range []bool{true, false} {
+		t.Run(map[bool]string{true: "plan", false: "upgrade"}[plan], func(t *testing.T) {
+			fake := readyHostUpgradeClient()
+			fake.nodeStatus.InventoryNodeName = "cp-1"
+			fake.nodeStatus.SupportedOperationKinds = append(fake.nodeStatus.SupportedOperationKinds, "host-upgrade-handoff")
+			fake.upgradePreview = &agentapi.HostUpgradePreview{
+				Version: "2026.7.0-dev.13", Refusal: "--apply-config cannot combine kubeadm-config with an OS upgrade",
+				ChangedDomains: []string{"host-configuration", "kubeadm-config"},
+				DomainActions: []*agentapi.ConfigApplyDomainAction{
+					{Domain: "host-configuration", Paths: []string{"/etc/new.conf"}, PathKinds: map[string]string{"/etc/new.conf": "added"}},
+					{Domain: "kubeadm-config", Paths: []string{"/etc/kubeadm.yaml"}, PathKinds: map[string]string{"/etc/kubeadm.yaml": "changed"}},
+				},
+			}
+			installKatlcDial(t, func(string) {}, fake)
+			config := writeClusterConfig(t)
+			args := []string{"node", "upgrade", "cp-1", "--version", "2026.7.0-dev.13", "--config", config, "--apply-config"}
+			if plan {
+				args = append(args, "--plan")
+			}
+
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), args, &stdout, &stderr)
+
+			if err == nil {
+				t.Fatal("a refused configuration succeeded")
+			}
+			for _, want := range []string{"kubeadm-config", "katlctl node upgrade cp-1 --config " + config + " --version 2026.7.0-dev.13", "katlctl cluster apply --config " + config + " --node cp-1"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error lacks %q: %v", want, err)
+				}
+			}
+			if strings.Contains(err.Error(), "host-configuration") {
+				t.Fatalf("error names a change the upgrade carries: %v", err)
+			}
+			shown := stdout.String()
+			if !plan {
+				shown = stderr.String()
+			}
+			for _, want := range []string{"cannot upgrade", "/etc/new.conf", "/etc/kubeadm.yaml"} {
+				if !strings.Contains(shown, want) {
+					t.Fatalf("plan lacks %q:\n%s", want, shown)
+				}
+			}
+			for _, line := range strings.Split(shown, "\n") {
+				if conflict := strings.Contains(line, "[conflict"); conflict != strings.Contains(line, "kubeadm-config (") {
+					t.Fatalf("conflict marker on the wrong change: %q\n%s", line, shown)
+				}
+			}
+			if !fake.submitRequests[0].HostUpgrade.ReportRefusal {
+				t.Fatal("the request did not ask for the refusal as a plan")
+			}
+			for _, request := range fake.submitRequests {
+				if !request.DryRun {
+					t.Fatal("a refused configuration submitted a mutation")
+				}
+			}
+			if len(fake.rebootRequests) != 0 {
+				t.Fatal("a refused configuration rebooted the node")
+			}
+		})
 	}
 }

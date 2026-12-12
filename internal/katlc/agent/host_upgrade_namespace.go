@@ -140,6 +140,9 @@ func (e *Executor) prepareUpgradeInNamespace(ctx context.Context, payload katlos
 	if err != nil {
 		return preparedUpgrade{}, err
 	}
+	if result.Refusal != "" {
+		return preparedUpgrade{}, &upgradeConfigRefusal{message: result.Refusal, domains: result.ChangedDomains, actions: result.DomainActions}
+	}
 	p.result = result
 	ok = true
 	return p, nil

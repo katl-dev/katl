@@ -30,6 +30,9 @@ type preparedUpgradeResult struct {
 	CandidateSHA256       string                               `json:"candidateSHA256"`
 	ChangedDomains        []string                             `json:"changedDomains,omitempty"`
 	DomainActions         []generation.ConfigApplyDomainAction `json:"domainActions,omitempty"`
+	// Refusal is set instead of a candidate when the target refused the
+	// configuration. The domains and actions then describe what it refused.
+	Refusal string `json:"refusal,omitempty"`
 }
 
 const preparedUpgradeResultVersion = 1
@@ -63,6 +66,25 @@ func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, 
 	return os.WriteFile(preparedUpgradeResultPath(root, handoff.CandidateGenerationID), append(data, '\n'), 0o600)
 }
 
+// writeRefusedUpgradeResult records that the target refused the configuration.
+// No candidate exists, so the result binds only the verified inputs.
+func writeRefusedUpgradeResult(root string, handoff generation.UpgradeHandoff, payload katlosimage.Payload, refusal *upgradeConfigRefusal) error {
+	result := preparedUpgradeResult{
+		Version: preparedUpgradeResultVersion, OperationID: handoff.OperationID,
+		SourceGenerationID: handoff.SourceGenerationID, CandidateGenerationID: handoff.CandidateGenerationID,
+		ImageSHA256: handoff.ImageSHA256, ConfigurationSHA256: handoff.ConfigurationSHA256, RuntimeVersion: payload.Index.Version,
+		RuntimeArtifactSHA256: payload.Runtime.SHA256,
+		RootSlot:              handoff.RootSlot, RootPartitionUUID: handoff.RootPartitionUUID,
+		UKIPath: handoff.UKIPath, LoaderEntryPath: handoff.LoaderEntryPath,
+		ChangedDomains: refusal.domains, DomainActions: refusal.actions, Refusal: refusal.message,
+	}
+	data, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(preparedUpgradeResultPath(root, handoff.CandidateGenerationID), append(data, '\n'), 0o600)
+}
+
 func readPreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, payload katlosimage.Payload) (preparedUpgradeResult, error) {
 	data, err := os.ReadFile(preparedUpgradeResultPath(root, handoff.CandidateGenerationID))
 	if err != nil {
@@ -80,6 +102,9 @@ func readPreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, p
 		result.RootSlot != handoff.RootSlot || !strings.EqualFold(result.RootPartitionUUID, handoff.RootPartitionUUID) ||
 		result.UKIPath != handoff.UKIPath || result.LoaderEntryPath != handoff.LoaderEntryPath {
 		return preparedUpgradeResult{}, fmt.Errorf("target preparation result changed the verified boot contract")
+	}
+	if result.Refusal != "" {
+		return result, nil
 	}
 	if len(result.CandidateSHA256) != 64 {
 		return preparedUpgradeResult{}, fmt.Errorf("target preparation result has no candidate digest")

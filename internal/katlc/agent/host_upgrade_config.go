@@ -17,6 +17,20 @@ import (
 	"github.com/katl-dev/katl/internal/kernelcmdline"
 )
 
+// upgradeConfigRefusal is a configuration an OS upgrade cannot carry. It keeps
+// what the planner computed so a dry run can still show the planned changes.
+type upgradeConfigRefusal struct {
+	message string
+	domains []string
+	actions []generation.ConfigApplyDomainAction
+}
+
+func (r *upgradeConfigRefusal) Error() string { return r.message }
+
+func refuseUpgradeConfig(result configapply.TrustedBundleResult, message string) *upgradeConfigRefusal {
+	return &upgradeConfigRefusal{message: message, domains: result.Plan.Decision.ChangedDomains, actions: result.Plan.Status.DomainActions}
+}
+
 func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document string, payload katlosimage.Payload) (hostExtensionPlan, []confext.NativeEtcFile, []string, error) {
 	base, err := configApplyBase(e.Root, "", candidate, e.clock)
 	if err != nil {
@@ -58,15 +72,12 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 		return hostExtensionPlan{}, nil, nil, fmt.Errorf("combined host configuration: %w", err)
 	}
 	for _, domain := range result.Plan.Decision.ChangedDomains {
-		switch domain {
-		case configapply.DomainGenerationRetention, configapply.DomainSSHOperatorAccess,
-			configapply.DomainSystemExtensions, configapply.DomainSystemExtensionAdmission, configapply.DomainHostConfiguration,
-			configapply.DomainModulesLoad, configapply.DomainTmpfiles,
-			configapply.DomainResolved, configapply.DomainAPIProxy:
-		case configapply.DomainKernelCommandLine:
-			return hostExtensionPlan{}, nil, nil, fmt.Errorf("--apply-config cannot change the kernel command line during an OS upgrade; upgrade without --apply-config first, then apply the configuration separately")
+		switch {
+		case configapply.HostUpgradeCarriesDomain(domain):
+		case domain == configapply.DomainKernelCommandLine:
+			return hostExtensionPlan{}, nil, nil, refuseUpgradeConfig(result, "--apply-config cannot change the kernel command line during an OS upgrade; upgrade without --apply-config first, then apply the configuration separately")
 		default:
-			return hostExtensionPlan{}, nil, nil, fmt.Errorf("--apply-config cannot combine %s with an OS upgrade; use the configuration, Kubernetes, or storage workflow separately", domain)
+			return hostExtensionPlan{}, nil, nil, refuseUpgradeConfig(result, fmt.Sprintf("--apply-config cannot combine %s with an OS upgrade; use the configuration, Kubernetes, or storage workflow separately", domain))
 		}
 	}
 	if _, err := confext.ValidateNativeEtcBundle("", result.Files); err != nil {

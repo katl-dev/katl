@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -112,5 +113,16 @@ func TestUpgradeConfigRejectsPrebootChanges(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "upgrade without --apply-config first") {
 		t.Fatalf("preboot change error = %v", err)
+	}
+	var refusal *upgradeConfigRefusal
+	if !errors.As(err, &refusal) || !slices.Contains(refusal.domains, configapply.DomainKernelCommandLine) {
+		t.Fatalf("refusal = %#v, want it to carry the planned domains for a dry run", refusal)
+	}
+	planned := false
+	for _, action := range refusal.actions {
+		planned = planned || action.Domain == configapply.DomainKernelCommandLine
+	}
+	if !planned {
+		t.Fatalf("refusal actions = %#v, want the kernel command line action", refusal.actions)
 	}
 }

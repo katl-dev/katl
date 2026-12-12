@@ -24,12 +24,19 @@ type configPlanChange struct {
 	// Step is 1 for what this apply stages and 2 for what the rerun after the
 	// reboot applies. It is zero when the plan is a single step.
 	Step int `json:"step,omitempty"`
+	// Conflict marks a change the node refuses to carry in an OS upgrade.
+	Conflict bool `json:"conflict,omitempty"`
 }
 
 type configPlanPath struct {
 	Path string `json:"path"`
 	Kind string `json:"kind"`
 }
+
+const (
+	// osUpgradeConflict explains why a change marked Conflict cannot proceed.
+	osUpgradeConflict = "cannot apply during an OS upgrade"
+)
 
 const (
 	planGroupHost       = "host configuration"
@@ -128,10 +135,12 @@ func writeConfigPlanChanges(w io.Writer, changes []configPlanChange) error {
 			}
 		}
 		marker := ""
-		switch change.Step {
-		case 1:
+		switch {
+		case change.Conflict:
+			marker = "  [conflict: " + osUpgradeConflict + "]"
+		case change.Step == 1:
 			marker = "  [step 1: stage for next boot]"
-		case 2:
+		case change.Step == 2:
 			marker = "  [step 2: after the reboot, on the next apply]"
 		}
 		if _, err := fmt.Fprintf(w, "    %s (%s)%s\n", change.Domain, change.Apply, marker); err != nil {
@@ -154,4 +163,37 @@ func writeConfigPlanChanges(w io.Writer, changes []configPlanChange) error {
 		}
 	}
 	return nil
+}
+
+// markUpgradeConflicts flags the changes an OS upgrade cannot carry and returns
+// their domains.
+func markUpgradeConflicts(changes []configPlanChange) []string {
+	var domains []string
+	for i := range changes {
+		if !configapply.HostUpgradeCarriesDomain(changes[i].Domain) {
+			changes[i].Conflict = true
+			domains = append(domains, changes[i].Domain)
+		}
+	}
+	return domains
+}
+
+// refuseHostUpgradeConfig reports an upgrade whose configuration the node
+// refused, with the planned changes, and returns the refusal. It names the
+// commands that apply the OS upgrade and the configuration separately.
+func refuseHostUpgradeConfig(report hostUpgradeReport, opts hostUpgradeOptions, stdout, stderr io.Writer) error {
+	report.Result = "refused"
+	out := stdout
+	if !opts.plan {
+		out = stderr
+	}
+	conflicts := markUpgradeConflicts(configPlanChanges(&agentapi.ConfigValidationResult{AcceptedApplyMode: generation.ApplyModeNextBoot, DomainActions: report.Plan.GetDomainActions()}))
+	if err := writeHostUpgradeReport(out, opts.output, report); err != nil {
+		return err
+	}
+	config := opts.target.clusterConfigPath
+	return fmt.Errorf("node %s cannot apply %s during an OS upgrade. "+
+		"Upgrade without --apply-config with 'katlctl node upgrade %s --config %s --version %s', "+
+		"then apply the configuration with 'katlctl cluster apply --config %s --node %s'",
+		report.Node, strings.Join(conflicts, ", "), report.Node, config, opts.version, config, report.Node)
 }

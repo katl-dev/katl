@@ -54,6 +54,10 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		if err != nil {
 			return fmt.Errorf("target preflight: %w", err)
 		}
+		if spec.GenerationID == "" {
+			fmt.Fprintln(stdout, "target preparation refused the configuration")
+			return nil
+		}
 		fmt.Fprintf(stdout, "target preparation generation=%s version=%s sysexts=%d confexts=%d\n", spec.GenerationID, spec.RuntimeVersion, len(spec.Sysexts), len(spec.Confexts))
 		return nil
 	}

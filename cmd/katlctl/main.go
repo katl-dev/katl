@@ -550,6 +550,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 			return err
 		}
 		submit.HostUpgrade.ConfigYaml = string(document)
+		submit.HostUpgrade.ReportRefusal = true
 	}
 	useHandoff := slices.Contains(status.GetSupportedOperationKinds(), "host-upgrade-handoff")
 	useV2Kind := slices.Contains(status.GetSupportedOperationKinds(), "host-upgrade-v2")
@@ -595,6 +596,9 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 	report.DeferredChecks = false
 	if report.Node == "" {
 		report.Node = target.endpoint.String()
+	}
+	if prepared.GetHostUpgradePreview().GetRefusal() != "" {
+		return refuseHostUpgradeConfig(report, opts, stdout, stderr)
 	}
 	if opts.plan {
 		return writeHostUpgradeReport(stdout, opts.output, report)
@@ -764,6 +768,17 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 			return writeConfigPlanChanges(stdout, changes)
 		}
 		return nil
+	}
+	if report.Result == "refused" {
+		if _, err := fmt.Fprintf(stdout, "%s cannot upgrade to %s %s with --apply-config\n", report.Node, label, report.Version); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(stdout, "Configuration changes:"); err != nil {
+			return err
+		}
+		changes := configPlanChanges(&agentapi.ConfigValidationResult{AcceptedApplyMode: generation.ApplyModeNextBoot, DomainActions: report.Plan.GetDomainActions()})
+		markUpgradeConflicts(changes)
+		return writeConfigPlanChanges(stdout, changes)
 	}
 	if report.Result == operation.ResultSucceeded {
 		kubernetes := ""

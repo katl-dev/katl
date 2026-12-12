@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,6 +50,12 @@ func PreflightHostUpgrade(ctx context.Context, root, imageRoot, candidate, sourc
 		HostUpgradeRequest: &operation.HostUpgrade{CandidateGenerationID: candidate, ConfigYAML: config},
 	}
 	prepared, err := executor.planHostUpgradeWithHandoff(ctx, record, payload, true)
+	var refusal *upgradeConfigRefusal
+	if errors.As(err, &refusal) {
+		// The refusal is a result, not a failed preparation, so the source can
+		// show the planned changes. Only the source decides whether it is fatal.
+		return generation.GenerationSpec{}, writeRefusedUpgradeResult(root, handoff, payload, refusal)
+	}
 	if err != nil {
 		return generation.GenerationSpec{}, err
 	}

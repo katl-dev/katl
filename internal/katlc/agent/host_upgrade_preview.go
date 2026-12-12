@@ -98,6 +98,16 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 			handoff.ConfigurationSHA256 = hostUpgradeConfigurationDigest(request.ConfigYAML)
 		}
 		prepared, err = executor.prepareUpgradeInNamespace(ctx, payload, handoff, request.ConfigYAML)
+		var refusal *upgradeConfigRefusal
+		if errors.As(err, &refusal) && req.DryRun && req.HostUpgrade.GetReportRefusal() {
+			return &agentapi.HostUpgradePreview{
+				ImageSha256: payload.ImageSHA256, ImageSizeBytes: payload.ImageSizeBytes,
+				PreviousVersion: previous.RuntimeVersion, Version: payload.Index.Version,
+				ChangedDomains: refusal.domains,
+				DomainActions:  configApplyDomainActionsToProto(refusal.actions),
+				Refusal:        refusal.message,
+			}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
