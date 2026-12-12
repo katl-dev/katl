@@ -181,7 +181,7 @@ func TestResolveSecretFilesRejectsInvalidInput(t *testing.T) {
 		{
 			name:  "escaping path (skips the source-root rules)",
 			files: "- name: key\n              source:\n                file: ../outside\n",
-			want:  []string{`"key"`, "../outside"},
+			want:  []string{"../outside", "non-escaping"},
 		},
 		{
 			name:  "symlinked file (follows links out of the root)",
@@ -307,5 +307,156 @@ func TestResolveSecretFilesRejectsUnknownNode(t *testing.T) {
 	writeFile(t, path, secretSource(secretDefaults))
 	if _, err := ResolveSecretFiles(path, "nope", lookupFrom(nil)); err == nil || !strings.Contains(err.Error(), `"nope"`) {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+// Rejects a resolver that derives its own set list: it must agree with the
+// compiled descriptor when a default set is absent, a node removes a default
+// set, or a node clears all inherited sets with an empty map.
+func TestResolveSecretFilesAgreesWithCompiledDescriptor(t *testing.T) {
+	const nodeAnchor = "      controlPlane: true\n"
+	tests := []struct {
+		name     string
+		defaults string
+		node     string
+		want     []string
+	}{
+		{
+			name:     "default set absent, node silent",
+			defaults: "    hostConfiguration:\n      secretFiles:\n        old:\n          state: absent\n        db:\n          files:\n            - name: password\n              source:\n                env: DB_PASSWORD\n",
+			want:     []string{"db"},
+		},
+		{
+			name:     "only an absent default set",
+			defaults: "    hostConfiguration:\n      secretFiles:\n        old:\n          state: absent\n",
+			want:     nil,
+		},
+		{
+			name:     "node removes default set",
+			defaults: secretDefaults,
+			node:     "      hostConfiguration:\n        secretFiles:\n          db:\n            state: absent\n",
+			want:     nil,
+		},
+		{
+			name:     "node clears with empty map",
+			defaults: secretDefaults,
+			node:     "      hostConfiguration:\n        secretFiles: {}\n",
+			want:     nil,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "keys", "tls.key"), "key")
+			t.Setenv("DB_PASSWORD", "pw")
+			source := secretSource(tt.defaults)
+			if tt.node != "" {
+				source = strings.Replace(source, nodeAnchor, nodeAnchor+tt.node, 1)
+			}
+			path := filepath.Join(root, "cluster.yaml")
+			writeFile(t, path, source)
+
+			archive, _, err := BuildArchive(BuildRequest{SourcePath: path})
+			if err != nil {
+				t.Fatal(err)
+			}
+			selected, err := ReadSelectedNode(bytes.NewReader(archive), ReadOptions{NodeName: "cp-1", AllowMissingKatlosImage: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			descriptor := selected.InstallManifest.Node.HostConfiguration.SecretFiles
+			sets, err := ResolveSecretFiles(path, "cp-1", os.LookupEnv)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, set := range sets {
+				got = append(got, set.Name)
+				if _, ok := descriptor[set.Name]; !ok || len(descriptor[set.Name].Files) != len(set.Files) {
+					t.Errorf("resolver set %q is not in the descriptor %#v", set.Name, descriptor)
+				}
+			}
+			if len(got) != len(descriptor) || strings.Join(got, ",") != strings.Join(tt.want, ",") {
+				t.Errorf("resolver sets = %v, descriptor = %#v, want %v", got, descriptor, tt.want)
+			}
+		})
+	}
+}
+
+// Rejects a compiler that lets a secret file source also be packaged as
+// ordinary content: each form would copy the canary into the bundle.
+func TestCompileRejectsSecretSourceThatBundleAlsoPackages(t *testing.T) {
+	const canary = "overlap-canary-9f3a"
+	secret := "    hostConfiguration:\n      secretFiles:\n        db:\n          files:\n            - name: key\n              source:\n                file: keys/tls.key\n"
+	tests := []struct {
+		name     string
+		fileSets string
+		want     string
+	}{
+		{
+			name:     "file set directory",
+			fileSets: "        keys:\n          directory: keys\n          destination: /etc/keys\n",
+			want:     "keys/tls.key",
+		},
+		{
+			name:     "identical file set source",
+			fileSets: "        keys:\n          files:\n            - path: /etc/keys/tls.key\n              source: keys/tls.key\n",
+			want:     "keys/tls.key",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFile(t, filepath.Join(root, "keys", "tls.key"), canary)
+			path := filepath.Join(root, "cluster.yaml")
+			writeFile(t, path, strings.Replace(secretSource(secret), "      fileSets:\n", "      fileSets:\n"+tt.fileSets, 1))
+			archive, _, err := BuildArchive(BuildRequest{SourcePath: path})
+			if err == nil || !strings.Contains(err.Error(), tt.want) || !strings.Contains(err.Error(), "fileSets") || !strings.Contains(err.Error(), "secretFiles") {
+				t.Fatalf("BuildArchive() error = %v, want overlap naming both entries", err)
+			}
+			if bytes.Contains(archive, []byte(canary)) {
+				t.Fatal("bundle holds the canary")
+			}
+		})
+	}
+
+	t.Run("extension source", func(t *testing.T) {
+		source := SourceConfig{Spec: SourceSpec{Defaults: SourceNodeLayer{
+			HostConfiguration: SourceHostConfiguration{SecretFiles: supplied(map[string]SourceHostConfigurationSecretSet{
+				"db": {Files: []SourceHostConfigurationSecretFile{{Name: "key", Source: SourceHostConfigurationSecretSource{File: "keys/tls.key"}}}},
+			})},
+			SystemExtensions: supplied([]SourceSystemExtension{{Configuration: manifest.SystemExtensionConfiguration{
+				Files: []manifest.HostConfigurationFile{{Path: "/etc/ext/key", Source: "./keys/tls.key"}},
+			}}}),
+		}}}
+		_, err := resolveHostConfigurationSources(t.TempDir(), source)
+		if err == nil || !strings.Contains(err.Error(), "systemExtensions") || !strings.Contains(err.Error(), "secretFiles") {
+			t.Fatalf("error = %v, want overlap naming both entries", err)
+		}
+	})
+}
+
+// Rejects a validation path that reports an unsupported mode twice, and one
+// that leaves absolute and escaping secret paths to the resolver.
+func TestValidateSourceFileChecksSecretFileReferences(t *testing.T) {
+	tests := []struct {
+		name, field, want string
+	}{
+		{"mode", "              source:\n                env: A\n              mode: \"0644\"\n", "0644"},
+		{"absolute path", "              source:\n                file: /etc/shadow\n", "relative"},
+		{"escaping path", "              source:\n                file: ../x\n", "non-escaping"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cluster.yaml")
+			writeFile(t, path, secretSource("    hostConfiguration:\n      secretFiles:\n        db:\n          files:\n            - name: key\n"+tt.field))
+			err := ValidateSourceFile(path)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("ValidateSourceFile() error = %v, want %q", err, tt.want)
+			}
+			if strings.Contains(err.Error(), "037777777777") || strings.Contains(err.Error(), "0xffffffff") {
+				t.Errorf("mode reported a second time as a number: %v", err)
+			}
+		})
 	}
 }

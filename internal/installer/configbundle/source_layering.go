@@ -3,7 +3,6 @@ package configbundle
 import (
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"sort"
 	"strings"
@@ -113,14 +112,15 @@ func mergeSourceHostConfiguration(base, next SourceHostConfiguration) SourceHost
 
 func mergeSourceSecretFiles(base, next Optional[map[string]SourceHostConfigurationSecretSet]) Optional[map[string]SourceHostConfigurationSecretSet] {
 	nextSets, ok := next.Get()
-	if !ok {
-		return base
-	}
-	if len(nextSets) == 0 {
+	if ok && len(nextSets) == 0 {
 		return supplied(map[string]SourceHostConfigurationSecretSet{})
 	}
+	baseSets, baseOK := base.Get()
+	if !ok && !baseOK {
+		return base
+	}
+	// An inherited absent set is dropped even when the next layer says nothing.
 	sets := map[string]SourceHostConfigurationSecretSet{}
-	baseSets, _ := base.Get()
 	for name, set := range baseSets {
 		if strings.TrimSpace(set.State) != manifest.HostConfigurationAbsent {
 			sets[name] = cloneSourceSecretSet(set)
@@ -397,12 +397,11 @@ func lowerHostConfiguration(config SourceHostConfiguration) manifest.HostConfigu
 	return manifest.HostConfiguration{EnabledUnits: slices.Clone(config.EnabledUnits.Value()), MaskedUnits: slices.Clone(config.MaskedUnits.Value()), PreservedNetdevs: slices.Clone(config.PreservedNetdevs.Value()), Sysfs: sysfs, Sets: sets, SecretFiles: secretFiles}
 }
 
-// lowerSecretSet drops source references: nodes never resolve them. An
-// unrecognised mode lowers to a value validation rejects.
+// lowerSecretSet drops source references: nodes never resolve them.
 func lowerSecretSet(set SourceHostConfigurationSecretSet) manifest.HostConfigurationSecretSet {
 	out := manifest.HostConfigurationSecretSet{State: set.State}
 	for _, file := range set.Files {
-		mode := uint32(math.MaxUint32)
+		var mode uint32 // source validation reports an unsupported mode
 		switch file.Mode {
 		case "", "0400":
 			mode = 0o400

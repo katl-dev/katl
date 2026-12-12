@@ -975,6 +975,9 @@ func normalizeSourceIssues(source SourceConfig) (SourceConfig, []error) {
 }
 
 func resolveHostConfigurationSources(sourceRoot string, source SourceConfig) (SourceConfig, error) {
+	if err := rejectSecretSourceOverlap(source); err != nil {
+		return SourceConfig{}, err
+	}
 	root, err := filepath.EvalSymlinks(sourceRoot)
 	if err != nil {
 		return SourceConfig{}, fmt.Errorf("resolve ClusterConfig source root: %w", err)
@@ -1084,7 +1087,9 @@ func sourceNodePath(node SourceNode, index int) string {
 	return fmt.Sprintf("spec.nodes[%d]", index)
 }
 
-func hostSourcePath(sourceRoot, source string) (string, error) {
+// cleanHostSourcePath applies the lexical source-root rules: relative,
+// normalized and non-escaping.
+func cleanHostSourcePath(source string) (string, error) {
 	if filepath.IsAbs(source) {
 		return "", fmt.Errorf("%q must be relative to the ClusterConfig source root", source)
 	}
@@ -1095,6 +1100,14 @@ func hostSourcePath(sourceRoot, source string) (string, error) {
 	}
 	if normalizedSource != cleaned || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%q must be a normalized, non-escaping relative path", source)
+	}
+	return cleaned, nil
+}
+
+func hostSourcePath(sourceRoot, source string) (string, error) {
+	cleaned, err := cleanHostSourcePath(source)
+	if err != nil {
+		return "", err
 	}
 	candidate := filepath.Join(sourceRoot, cleaned)
 	relative, err := filepath.Rel(sourceRoot, candidate)
