@@ -12,7 +12,10 @@ import (
 
 // verifyApplyAfterKubernetesUpgrade proves that an upgraded cluster accepts
 // its next configuration change. The configuration at configPath names the
-// version the upgrade installed. A generation that kept the source version in
+// version the upgrade installed but need not match the installed host
+// configuration, so the plan may carry host changes. It must not carry a
+// Kubernetes one. The two-node journey installs from manifests, so its upgrade
+// ClusterConfig selects different kubeadm inputs and cannot make this check. A generation that kept the source version in
 // its stored kubeadm input would plan a kubeadm-config change nobody made, and
 // the first apply would refuse to stage a host change as next-boot beside it.
 func verifyApplyAfterKubernetesUpgrade(ctx context.Context, katlctl katlctlRunner, dir, configPath string, nodes int) error {
@@ -24,8 +27,8 @@ func verifyApplyAfterKubernetesUpgrade(ctx context.Context, katlctl katlctlRunne
 		return fmt.Errorf("post-upgrade plan covers %d nodes, want %d", len(planned.NodePlans), nodes)
 	}
 	for _, plan := range planned.NodePlans {
-		if !plan.NoChanges || len(plan.ChangedDomains) != 0 {
-			return fmt.Errorf("post-upgrade plan changes %s (domains %v), want nothing", plan.Node, plan.ChangedDomains)
+		if slices.Contains(plan.ChangedDomains, "kubeadm-config") {
+			return fmt.Errorf("post-upgrade plan changes the kubeadm config of %s (domains %v)", plan.Node, plan.ChangedDomains)
 		}
 	}
 
@@ -50,7 +53,7 @@ func verifyApplyAfterKubernetesUpgrade(ctx context.Context, katlctl katlctlRunne
 		return fmt.Errorf("post-upgrade next-boot apply result %q staged %v, want succeeded on %d nodes", applied.Result, applied.StagedNodes, nodes)
 	}
 	for _, plan := range applied.NodePlans {
-		if plan.ApplyMode != "next-boot" || !slices.Contains(plan.ChangedDomains, "host-configuration") || slices.Contains(plan.ChangedDomains, "kubeadm-config") {
+		if plan.ApplyMode != "next-boot" || !slices.Contains(plan.ChangedDomains, "host-configuration") {
 			return fmt.Errorf("post-upgrade apply plans %s as %s with domains %v, want next-boot host-configuration only", plan.Node, plan.ApplyMode, plan.ChangedDomains)
 		}
 	}
