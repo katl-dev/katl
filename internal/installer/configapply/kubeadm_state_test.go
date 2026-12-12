@@ -123,3 +123,50 @@ func TestKubeadmInputOwnership(t *testing.T) {
 		t.Fatalf("legacy input gained shared-base proof: %#v, %v", got, err)
 	}
 }
+
+// Kubeadm input may carry bootstrap tokens or certificate keys, so the stored
+// copy must be readable by root only. An implementation that keeps the plan's
+// 0644 file mode or the persisted-record 0755 directories fails this.
+func TestGenerationKubeadmInputIsPrivateToRoot(t *testing.T) {
+	root := t.TempDir()
+	config := []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\nbootstrapTokens:\n- token: abcdef.0123456789abcdef\n")
+	patch := []byte("spec:\n  containers: []\n")
+	plan, err := kubeadmconfig.PlanFromRenderedFiles("control-plane", []kubeadmconfig.File{
+		{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: config},
+		{RenderPath: "/etc/katl/kubeadm/control-plane/patches/kube-apiserver+json.yaml", Content: patch},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteGenerationKubeadmConfig(root, "gen0", nodeInput(t, plan)); err != nil {
+		t.Fatal(err)
+	}
+
+	base := filepath.Join(root, "var/lib/katl/generations/gen0", generationKubeadmInputDir)
+	files := 0
+	err = filepath.WalkDir(base, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		want := os.FileMode(0o600)
+		if entry.IsDir() {
+			want = 0o700
+		} else {
+			files++
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("%s mode = %04o, want %04o", path, info.Mode().Perm(), want)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files != 2 {
+		t.Fatalf("stored kubeadm input files = %d, want config and patch", files)
+	}
+}

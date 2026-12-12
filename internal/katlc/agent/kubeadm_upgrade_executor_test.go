@@ -117,6 +117,20 @@ func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(root, "var/lib/katl/generations/gen1/confext/etc/systemd/network/20-node.network")); err != nil || !strings.Contains(string(data), "DHCP=yes") {
 		t.Fatalf("candidate inherited confext = %q, %v", data, err)
 	}
+	// A candidate confext that widens an operator file's mode would also
+	// widen it in /etc after activation, and no longer matches its recorded digest.
+	for name, want := range map[string]os.FileMode{"etc/katl/private.conf": 0o600, "etc/katl/group.conf": 0o640, "etc/systemd/network/20-node.network": 0o644} {
+		info, err := os.Stat(filepath.Join(root, "var/lib/katl/generations/gen1/confext", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Fatalf("candidate confext %s mode = %04o, want %04o", name, got, want)
+		}
+	}
+	if digest, err := generation.DigestDirectory(filepath.Join(root, "var/lib/katl/generations/gen1/confext")); err != nil || digest != spec.Confexts[0].SHA256 {
+		t.Fatalf("candidate confext digest = %q, %v, want recorded %q", digest, err, spec.Confexts[0].SHA256)
+	}
 	if len(spec.Sysexts) != 2 || spec.Sysexts[1].Name != "endpoint-advertiser" || spec.Sysexts[1].Path != "/var/lib/katl/generations/gen1/sysext/endpoint-advertiser.raw" {
 		t.Fatalf("candidate inherited sysext refs = %+v", spec.Sysexts)
 	}
@@ -984,6 +998,18 @@ func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, 
 	}
 	if err := os.WriteFile(filepath.Join(confextPath, "etc/systemd/network/20-node.network"), []byte("[Network]\nDHCP=yes\n"), 0o644); err != nil {
 		t.Fatal(err)
+	}
+	// Operator host configuration files may be restricted to root or its group.
+	for name, mode := range map[string]os.FileMode{"etc/katl/private.conf": 0o600, "etc/katl/group.conf": 0o640} {
+		if err := os.MkdirAll(filepath.Join(confextPath, filepath.Dir(name)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(confextPath, name), []byte("operator content\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(confextPath, name), mode); err != nil {
+			t.Fatal(err)
+		}
 	}
 	confextSHA, err := generation.DigestDirectory(confextPath)
 	if err != nil {

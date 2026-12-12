@@ -2037,3 +2037,38 @@ func TestBuildArchiveRejectsSystemDiskChosenByDefaults(t *testing.T) {
 		t.Fatalf("BuildArchive() error = %v, want refusal of a defaults-only system disk", err)
 	}
 }
+
+// Bundle descriptors carry no file mode, so every rendered and persisted copy
+// of kubeadm input takes the root-only mode. An implementation that keeps a
+// 0644 literal on the consume path fails this.
+func TestSelectedKubeadmConfigsAreRootOnly(t *testing.T) {
+	data := []byte(defaultKubeadmJoinConfig())
+	digest := digestBytes(data)
+	node := NodeRecord{
+		Name: "worker-1",
+		KubeadmInputs: []Descriptor{{
+			Role: "kubeadm-input", Node: "worker-1", Digest: digest, SizeBytes: len(data),
+			FileName:    "nodes/worker-1/kubernetes/kubeadm/config.yaml",
+			Annotations: map[string]string{"dev.katl.kubeadm.resolved-id": "worker"},
+		}},
+	}
+	configs, err := selectedKubeadmConfigs(ociArchive{blobs: map[string][]byte{digest: data}}, node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan := configs["worker"]
+	files, err := plan.InputFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if file.Mode != 0o600 {
+			t.Errorf("persisted input %s mode = %04o, want 0600", file.RenderPath, file.Mode)
+		}
+	}
+	for _, file := range plan.NativeEtcFiles() {
+		if file.Mode != 0o600 {
+			t.Errorf("rendered file %s mode = %04o, want 0600", file.Path, file.Mode)
+		}
+	}
+}

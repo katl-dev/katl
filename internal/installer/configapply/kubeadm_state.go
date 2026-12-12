@@ -39,11 +39,7 @@ func generationKubeadmFiles(input kubeadmconfig.NodeInput) ([]configurationFile,
 		if err != nil {
 			return nil, err
 		}
-		mode := file.Mode.Perm()
-		if mode == 0 {
-			mode = 0o644
-		}
-		result = append(result, configurationFile{path: filepath.Join(generationKubeadmInputDir, ref, rel), content: file.Content, mode: mode})
+		result = append(result, configurationFile{path: filepath.Join(generationKubeadmInputDir, ref, rel), content: file.Content, mode: kubeadmconfig.StoredFileMode, dirMode: kubeadmconfig.StoredDirMode})
 	}
 	return result, nil
 }
@@ -177,7 +173,7 @@ func readKubeadmInputFiles(base, ref string) ([]kubeadmconfig.File, error) {
 		files = append(files, kubeadmconfig.File{
 			RenderPath: filepath.ToSlash(filepath.Join(kubeadmconfig.InputDir(ref), rel)),
 			Content:    content,
-			Mode:       info.Mode().Perm(),
+			Mode:       kubeadmconfig.StoredFileMode,
 		})
 		return nil
 	}); err != nil {

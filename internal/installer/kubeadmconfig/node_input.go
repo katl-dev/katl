@@ -103,8 +103,9 @@ func SameSharedConfig(previous, desired Plan) bool {
 	for i := range previousFiles {
 		previousContent := strings.TrimSuffix(previousFiles[i].Content, "\n")
 		desiredContent := strings.TrimSuffix(desiredFiles[i].Content, "\n")
-		previousFiles[i].Content = ""
-		desiredFiles[i].Content = ""
+		previousFiles[i].Content, desiredFiles[i].Content = "", ""
+		// Inputs stored before they became root-only differ in mode alone.
+		previousFiles[i].Mode, desiredFiles[i].Mode = 0, 0
 		if previousContent != desiredContent || !reflect.DeepEqual(previousFiles[i], desiredFiles[i]) {
 			return false
 		}

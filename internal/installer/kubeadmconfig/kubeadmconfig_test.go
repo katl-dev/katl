@@ -32,6 +32,12 @@ func TestResolveAcceptsInitConfigAndPatches(t *testing.T) {
 	if plan.Config.RenderPath != "/etc/katl/kubeadm/control-plane/config.yaml" {
 		t.Fatalf("config render path = %q", plan.Config.RenderPath)
 	}
+	// Kubeadm config can hold bootstrap tokens and certificate keys.
+	for _, file := range plan.NativeEtcFiles() {
+		if file.Mode != 0o600 {
+			t.Fatalf("%s mode = %04o, want 0600", file.Path, file.Mode)
+		}
+	}
 	if len(plan.Patches) != 1 || plan.Patches[0].RenderPath != "/etc/katl/kubeadm/control-plane/patches/kube-apiserver0+merge.yaml" {
 		t.Fatalf("patches = %#v", plan.Patches)
 	}

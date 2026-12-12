@@ -135,7 +135,7 @@ func Resolve(request ResolveRequest) (Plan, error) {
 			SourcePath: configSource,
 			RenderPath: renderBase + "/config.yaml",
 			Content:    configData,
-			Mode:       0o644,
+			Mode:       StoredFileMode,
 		},
 		Patches:   patches,
 		Documents: documents,
@@ -156,17 +156,13 @@ func PlanFromRenderedFiles(name string, files []File) (Plan, error) {
 		if renderPath == configPath {
 			config = file
 			config.RenderPath = renderPath
-			if config.Mode == 0 {
-				config.Mode = 0o644
-			}
+			config.Mode = StoredFileMode
 			continue
 		}
 		if strings.HasPrefix(renderPath, patchesRenderDir+"/") {
 			patch := file
 			patch.RenderPath = renderPath
-			if patch.Mode == 0 {
-				patch.Mode = 0o644
-			}
+			patch.Mode = StoredFileMode
 			if err := validatePatchYAML(filepath.Base(renderPath), patch.Content, nil); err != nil {
 				return Plan{}, fmt.Errorf("patch %q: %w", strings.TrimPrefix(renderPath, patchesRenderDir+"/"), err)
 			}
@@ -198,7 +194,7 @@ func (p Plan) NativeEtcFiles() []confext.NativeEtcFile {
 	files = append(files, confext.NativeEtcFile{
 		Path:    p.Config.RenderPath,
 		Content: string(p.Config.Content),
-		Mode:    p.Config.Mode,
+		Mode:    StoredFileMode,
 		UID:     0,
 		GID:     0,
 	})
@@ -206,7 +202,7 @@ func (p Plan) NativeEtcFiles() []confext.NativeEtcFile {
 		files = append(files, confext.NativeEtcFile{
 			Path:    patch.RenderPath,
 			Content: string(patch.Content),
-			Mode:    patch.Mode,
+			Mode:    StoredFileMode,
 			UID:     0,
 			GID:     0,
 		})
@@ -509,7 +505,7 @@ func resolvePatches(repoRoot, patchesDir, renderDir string) ([]File, error) {
 			SourcePath: path,
 			RenderPath: renderDir + "/" + rel,
 			Content:    data,
-			Mode:       0o644,
+			Mode:       StoredFileMode,
 		})
 		return nil
 	})

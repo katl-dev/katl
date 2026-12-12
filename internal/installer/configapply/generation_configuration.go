@@ -28,6 +28,9 @@ type configurationFile struct {
 	path    string
 	content []byte
 	mode    os.FileMode
+	// dirMode, when set, is the mode of every directory the file needs below
+	// the generation directory.
+	dirMode os.FileMode
 }
 
 // SizeBytes returns the serialized file bytes written when materializing this
@@ -121,8 +124,35 @@ func writeConfigurationFiles(root, id string, files []configurationFile) error {
 		return err
 	}
 	for _, file := range files {
+		if file.dirMode != 0 {
+			if err := makeDirs(dir, filepath.Dir(file.path), file.dirMode); err != nil {
+				return fmt.Errorf("write generation configuration %s: %w", file.path, err)
+			}
+		}
 		if err := persistedrecord.WriteFileAtomic(filepath.Join(dir, file.path), file.content, file.mode); err != nil {
 			return fmt.Errorf("write generation configuration %s: %w", file.path, err)
+		}
+	}
+	return nil
+}
+
+// makeDirs creates each directory of rel below base with exactly mode,
+// whatever the umask or a previous attempt left.
+func makeDirs(base, rel string, mode os.FileMode) error {
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		return err
+	}
+	current := base
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		if part == "." || part == "" {
+			continue
+		}
+		current = filepath.Join(current, part)
+		if err := os.Mkdir(current, mode); err != nil && !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if err := os.Chmod(current, mode); err != nil {
+			return err
 		}
 	}
 	return nil

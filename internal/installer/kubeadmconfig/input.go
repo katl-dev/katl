@@ -5,10 +5,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 )
 
 const inputMetadataFile = "katl-input.json"
+
+// Kubeadm input can carry bootstrap tokens and certificate keys, so persisted
+// copies are readable by root only.
+const (
+	StoredFileMode fs.FileMode = 0o600
+	StoredDirMode  fs.FileMode = 0o700
+)
 
 type inputMetadata struct {
 	NodeLocalKubelet  bool `json:"nodeLocalKubelet,omitempty"`
@@ -40,7 +48,7 @@ func (p Plan) InputFiles() ([]File, error) {
 	}
 	return append(files, File{
 		RenderPath: filepath.Join(inputRoot, p.Name, inputMetadataFile),
-		Content:    data, Mode: 0o644,
+		Content:    data, Mode: StoredFileMode,
 	}), nil
 }
 
@@ -88,7 +96,9 @@ func (p Plan) InputDigest() (string, error) {
 		} else if filepath.Base(file.RenderPath) == inputMetadataFile && filepath.Dir(file.RenderPath) == filepath.Dir(p.Config.RenderPath) {
 			kind = "metadata"
 		}
-		fmt.Fprintf(digest, "%s\x00%s\x00%#o\x00", kind, file.RenderPath, file.Mode)
+		// Digests recorded for installed nodes cover mode 0644. The mode is a
+		// storage property, so it stays out of the identity of the input.
+		fmt.Fprintf(digest, "%s\x00%s\x00%#o\x00", kind, file.RenderPath, fs.FileMode(0o644))
 		digest.Write(file.Content)
 		digest.Write([]byte{0})
 	}
