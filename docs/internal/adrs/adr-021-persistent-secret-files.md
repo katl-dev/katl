@@ -1,6 +1,6 @@
 # ADR-021: Secret files are a node-local encrypted store outside generations
 
-Status: proposed.
+Status: accepted.
 
 Date: 2026-12-12.
 
