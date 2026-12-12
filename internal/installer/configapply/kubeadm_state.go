@@ -173,7 +173,6 @@ func readKubeadmInputFiles(base, ref string) ([]kubeadmconfig.File, error) {
 		files = append(files, kubeadmconfig.File{
 			RenderPath: filepath.ToSlash(filepath.Join(kubeadmconfig.InputDir(ref), rel)),
 			Content:    content,
-			Mode:       kubeadmconfig.StoredFileMode,
 		})
 		return nil
 	}); err != nil {

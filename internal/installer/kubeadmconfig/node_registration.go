@@ -172,7 +172,6 @@ func withDocuments(plan Plan, documents []map[string]any, purpose string) (Plan,
 		SourcePath: plan.Config.SourcePath,
 		RenderPath: plan.Config.RenderPath,
 		Content:    content,
-		Mode:       plan.Config.Mode,
 	}}
 	for _, patch := range plan.Patches {
 		copy := patch

@@ -19,7 +19,6 @@ func TestGenerationKubeadmConfigFollowsGenerationAncestry(t *testing.T) {
 	plan, err := kubeadmconfig.PlanFromRenderedFiles("control-plane", []kubeadmconfig.File{{
 		RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml",
 		Content:    []byte(want),
-		Mode:       0o644,
 	}})
 	if err != nil {
 		t.Fatal(err)

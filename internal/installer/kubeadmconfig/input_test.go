@@ -33,17 +33,15 @@ func TestSharedKubeletBase(t *testing.T) {
 func TestInputFiles(t *testing.T) {
 	plan := Plan{
 		Name: "control-plane", NodeLocalKubelet: true, SharedKubeletBase: true,
-		Config: File{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n"), Mode: 0o644},
+		Config: File{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n")},
 	}
 	files, err := plan.InputFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := plan.Config
-	config.Mode = 0o600
 	want := []File{
-		config,
-		{RenderPath: "/etc/katl/kubeadm/control-plane/katl-input.json", Content: []byte(`{"nodeLocalKubelet":true,"sharedKubeletBase":true}`), Mode: 0o600},
+		plan.Config,
+		{RenderPath: "/etc/katl/kubeadm/control-plane/katl-input.json", Content: []byte(`{"nodeLocalKubelet":true,"sharedKubeletBase":true}`)},
 	}
 	if !reflect.DeepEqual(files, want) {
 		t.Fatalf("persisted inputs = %+v, want %+v", files, want)
@@ -86,7 +84,7 @@ func TestInputOwnership(t *testing.T) {
 func TestInputDigest(t *testing.T) {
 	plan := Plan{
 		Name:   "control-plane",
-		Config: File{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n"), Mode: 0o644},
+		Config: File{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n")},
 	}
 	digest, err := plan.InputDigest()
 	// Previously installed native-only intent must remain readable unchanged.
@@ -109,7 +107,7 @@ func TestInputDigest(t *testing.T) {
 func TestInputDigestIgnoresFileMode(t *testing.T) {
 	plan := Plan{
 		Name:   "control-plane",
-		Config: File{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n"), Mode: 0o600},
+		Config: File{RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml", Content: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n")},
 	}
 	digest, err := plan.InputDigest()
 	if err != nil || digest != "06fc237a564fdbd0ef82567e1f98349f7102bea05dcc2ac5cf83c362eedfb29b" {

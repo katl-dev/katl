@@ -2057,15 +2057,6 @@ func TestSelectedKubeadmConfigsAreRootOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := configs["worker"]
-	files, err := plan.InputFiles()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, file := range files {
-		if file.Mode != 0o600 {
-			t.Errorf("persisted input %s mode = %04o, want 0600", file.RenderPath, file.Mode)
-		}
-	}
 	for _, file := range plan.NativeEtcFiles() {
 		if file.Mode != 0o600 {
 			t.Errorf("rendered file %s mode = %04o, want 0600", file.Path, file.Mode)

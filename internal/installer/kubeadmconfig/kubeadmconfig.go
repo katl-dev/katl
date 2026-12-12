@@ -59,7 +59,6 @@ type File struct {
 	SourcePath string
 	RenderPath string
 	Content    []byte
-	Mode       fs.FileMode
 }
 
 // PatchRelativePath preserves native kubeadm's directory ordering while keeping
@@ -135,7 +134,6 @@ func Resolve(request ResolveRequest) (Plan, error) {
 			SourcePath: configSource,
 			RenderPath: renderBase + "/config.yaml",
 			Content:    configData,
-			Mode:       StoredFileMode,
 		},
 		Patches:   patches,
 		Documents: documents,
@@ -156,13 +154,11 @@ func PlanFromRenderedFiles(name string, files []File) (Plan, error) {
 		if renderPath == configPath {
 			config = file
 			config.RenderPath = renderPath
-			config.Mode = StoredFileMode
 			continue
 		}
 		if strings.HasPrefix(renderPath, patchesRenderDir+"/") {
 			patch := file
 			patch.RenderPath = renderPath
-			patch.Mode = StoredFileMode
 			if err := validatePatchYAML(filepath.Base(renderPath), patch.Content, nil); err != nil {
 				return Plan{}, fmt.Errorf("patch %q: %w", strings.TrimPrefix(renderPath, patchesRenderDir+"/"), err)
 			}
@@ -505,7 +501,6 @@ func resolvePatches(repoRoot, patchesDir, renderDir string) ([]File, error) {
 			SourcePath: path,
 			RenderPath: renderDir + "/" + rel,
 			Content:    data,
-			Mode:       StoredFileMode,
 		})
 		return nil
 	})

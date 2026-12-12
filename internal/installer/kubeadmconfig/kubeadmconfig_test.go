@@ -78,12 +78,10 @@ func TestPlanFromRenderedFilesReconstructsStoredInput(t *testing.T) {
 		{
 			RenderPath: "/etc/katl/kubeadm/control-plane/patches/kube-apiserver0+merge.yaml",
 			Content:    []byte("spec:\n  containers: []\n"),
-			Mode:       0o640,
 		},
 		{
 			RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml",
 			Content:    []byte(initConfig()),
-			Mode:       0o600,
 		},
 	})
 	if err != nil {
@@ -132,12 +130,10 @@ func TestPlanFromRenderedFilesRejectsUnsafePatch(t *testing.T) {
 		{
 			RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml",
 			Content:    []byte(initConfig()),
-			Mode:       0o600,
 		},
 		{
 			RenderPath: "/etc/katl/kubeadm/control-plane/patches/kube-apiserver0+merge.yaml",
 			Content:    []byte("apiVersion: v1\nkind: Pod\nspec:\n  volumes:\n    - name: host\n      hostPath:\n        path: /etc/kubernetes\n"),
-			Mode:       0o640,
 		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "host path /etc/kubernetes is denied") {

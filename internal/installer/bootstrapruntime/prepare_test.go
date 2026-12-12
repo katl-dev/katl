@@ -428,7 +428,7 @@ func TestPreparePreservesConfiguration(t *testing.T) {
 	}
 	oldInput, err := kubeadmconfig.PlanFromRenderedFiles("control-plane", []kubeadmconfig.File{{
 		RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml",
-		Content:    []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\nnodeRegistration:\n  name: obsolete\n"), Mode: 0o644,
+		Content:    []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\nnodeRegistration:\n  name: obsolete\n"),
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -708,11 +708,7 @@ func fixtureKubeadmInput(root, ref string) (kubeadmconfig.Plan, error) {
 		if err != nil {
 			return err
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		files = append(files, kubeadmconfig.File{RenderPath: filepath.Join("/etc/katl/kubeadm", ref, relative), Content: content, Mode: info.Mode().Perm()})
+		files = append(files, kubeadmconfig.File{RenderPath: filepath.Join("/etc/katl/kubeadm", ref, relative), Content: content})
 		return nil
 	}); err != nil {
 		return kubeadmconfig.Plan{}, err

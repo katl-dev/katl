@@ -849,7 +849,6 @@ func validKubeadmConfigs(version string) map[string]kubeadmconfig.Plan {
 			Config: kubeadmconfig.File{
 				RenderPath: "/etc/katl/kubeadm/control-plane/config.yaml",
 				Content:    []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n---\napiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nkubernetesVersion: " + version + "\n"),
-				Mode:       0o644,
 			},
 			Documents: []kubeadmconfig.Document{{APIVersion: "kubeadm.k8s.io/v1beta4", Kind: "InitConfiguration"}, {APIVersion: "kubeadm.k8s.io/v1beta4", Kind: "ClusterConfiguration", KubernetesVersion: version}},
 		},
@@ -858,7 +857,6 @@ func validKubeadmConfigs(version string) map[string]kubeadmconfig.Plan {
 			Config: kubeadmconfig.File{
 				RenderPath: "/etc/katl/kubeadm/worker/config.yaml",
 				Content:    []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: JoinConfiguration\n"),
-				Mode:       0o644,
 			},
 			Documents: []kubeadmconfig.Document{{APIVersion: "kubeadm.k8s.io/v1beta4", Kind: "JoinConfiguration"}},
 		},
