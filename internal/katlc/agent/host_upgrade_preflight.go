@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,10 +16,41 @@ import (
 	"github.com/katl-dev/katl/internal/installer/operation"
 )
 
+// ReportRefusalEnv is set in the target planner's environment when the source
+// wants a refused configuration recorded as a result. A target that predates it
+// ignores the variable, and a source that does not set it gets the failure.
+const ReportRefusalEnv = "KATL_REPORT_REFUSAL"
+
+// refusalSetenv is the systemd-run argument that asks the target planner to
+// report a refusal, or nil when the source did not ask.
+func refusalSetenv(report bool) []string {
+	if !report {
+		return nil
+	}
+	return []string{"--setenv=" + ReportRefusalEnv + "=1"}
+}
+
+// ReportRefusalRequested reports whether the planner's environment, read
+// through getenv, asks for a refusal as a result.
+func ReportRefusalRequested(getenv func(string) string) bool {
+	return getenv(ReportRefusalEnv) != ""
+}
+
+// reportableRefusal returns the refusal in err when the caller asked for
+// refusals as results. Any other caller, including a released source, keeps
+// the failed preparation.
+func reportableRefusal(report bool, err error) *upgradeConfigRefusal {
+	var refusal *upgradeConfigRefusal
+	if report && errors.As(err, &refusal) {
+		return refusal
+	}
+	return nil
+}
+
 // PreflightHostUpgrade runs target-owned generation planning against a private
 // source snapshot. The caller mounts the verified image before sandboxing this
 // process, so target code needs neither mount privileges nor device access.
-func PreflightHostUpgrade(ctx context.Context, root, imageRoot, candidate, source, operationID, configPath string) (generation.GenerationSpec, error) {
+func PreflightHostUpgrade(ctx context.Context, root, imageRoot, candidate, source, operationID, configPath string, reportRefusal bool) (generation.GenerationSpec, error) {
 	payload, err := katlosimage.ResolveDirectory(ctx, imageRoot, manifest.KatlosImage{Role: katlosimage.RoleUpgrade})
 	if err != nil {
 		return generation.GenerationSpec{}, err
@@ -49,6 +81,9 @@ func PreflightHostUpgrade(ctx context.Context, root, imageRoot, candidate, sourc
 		HostUpgradeRequest: &operation.HostUpgrade{CandidateGenerationID: candidate, ConfigYAML: config},
 	}
 	prepared, err := executor.planHostUpgradeWithHandoff(ctx, record, payload, true)
+	if refusal := reportableRefusal(reportRefusal, err); refusal != nil {
+		return generation.GenerationSpec{}, writeRefusedUpgradeResult(root, handoff, payload, refusal)
+	}
 	if err != nil {
 		return generation.GenerationSpec{}, err
 	}

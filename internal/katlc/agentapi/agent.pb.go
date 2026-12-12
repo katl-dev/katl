@@ -4096,8 +4096,11 @@ type HostUpgradeOperationRequest struct {
 	CandidateGenerationId string                 `protobuf:"bytes,5,opt,name=candidate_generation_id,json=candidateGenerationId,proto3" json:"candidate_generation_id,omitempty"`
 	ConfigYaml            string                 `protobuf:"bytes,6,opt,name=config_yaml,json=configYaml,proto3" json:"config_yaml,omitempty"`
 	ResolveTargetOnly     bool                   `protobuf:"varint,7,opt,name=resolve_target_only,json=resolveTargetOnly,proto3" json:"resolve_target_only,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// report_refusal asks a dry run to answer a refused configuration with a
+	// preview that carries the refusal, instead of failing the request.
+	ReportRefusal bool `protobuf:"varint,8,opt,name=report_refusal,json=reportRefusal,proto3" json:"report_refusal,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HostUpgradeOperationRequest) Reset() {
@@ -4179,6 +4182,13 @@ func (x *HostUpgradeOperationRequest) GetResolveTargetOnly() bool {
 	return false
 }
 
+func (x *HostUpgradeOperationRequest) GetReportRefusal() bool {
+	if x != nil {
+		return x.ReportRefusal
+	}
+	return false
+}
+
 type HostUpgradePreview struct {
 	state            protoimpl.MessageState        `protogen:"open.v1"`
 	ImageSha256      string                        `protobuf:"bytes,1,opt,name=image_sha256,json=imageSha256,proto3" json:"image_sha256,omitempty"`
@@ -4191,8 +4201,13 @@ type HostUpgradePreview struct {
 	ChangedDomains   []string                      `protobuf:"bytes,8,rep,name=changed_domains,json=changedDomains,proto3" json:"changed_domains,omitempty"`
 	NoChanges        bool                          `protobuf:"varint,9,opt,name=no_changes,json=noChanges,proto3" json:"no_changes,omitempty"`
 	DomainActions    []*ConfigApplyDomainAction    `protobuf:"bytes,10,rep,name=domain_actions,json=domainActions,proto3" json:"domain_actions,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// refusal is why the upgrade would refuse the requested configuration. The
+	// other fields then describe the configuration that was refused.
+	Refusal string `protobuf:"bytes,11,opt,name=refusal,proto3" json:"refusal,omitempty"`
+	// refused_domains are the changed domains an OS upgrade cannot carry.
+	RefusedDomains []string `protobuf:"bytes,12,rep,name=refused_domains,json=refusedDomains,proto3" json:"refused_domains,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *HostUpgradePreview) Reset() {
@@ -4291,6 +4306,20 @@ func (x *HostUpgradePreview) GetNoChanges() bool {
 func (x *HostUpgradePreview) GetDomainActions() []*ConfigApplyDomainAction {
 	if x != nil {
 		return x.DomainActions
+	}
+	return nil
+}
+
+func (x *HostUpgradePreview) GetRefusal() string {
+	if x != nil {
+		return x.Refusal
+	}
+	return ""
+}
+
+func (x *HostUpgradePreview) GetRefusedDomains() []string {
+	if x != nil {
+		return x.RefusedDomains
 	}
 	return nil
 }
@@ -8368,7 +8397,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"resetScope\x120\n" +
 	"\x14target_generation_id\x18\x03 \x01(\tR\x12targetGenerationId\x128\n" +
 	"\x18discard_cluster_identity\x18\x04 \x01(\bR\x16discardClusterIdentity\x12#\n" +
-	"\rwipe_surfaces\x18\x05 \x03(\tR\fwipeSurfaces\"\xb8\x02\n" +
+	"\rwipe_surfaces\x18\x05 \x03(\tR\fwipeSurfaces\"\xdf\x02\n" +
 	"\x1bHostUpgradeOperationRequest\x12\x1b\n" +
 	"\timage_url\x18\x01 \x01(\tR\bimageUrl\x12&\n" +
 	"\x0fimage_local_ref\x18\x02 \x01(\tR\rimageLocalRef\x12!\n" +
@@ -8377,7 +8406,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x17candidate_generation_id\x18\x05 \x01(\tR\x15candidateGenerationId\x12\x1f\n" +
 	"\vconfig_yaml\x18\x06 \x01(\tR\n" +
 	"configYaml\x12.\n" +
-	"\x13resolve_target_only\x18\a \x01(\bR\x11resolveTargetOnly\"\xff\x03\n" +
+	"\x13resolve_target_only\x18\a \x01(\bR\x11resolveTargetOnly\x12%\n" +
+	"\x0ereport_refusal\x18\b \x01(\bR\rreportRefusal\"\xc2\x04\n" +
 	"\x12HostUpgradePreview\x12!\n" +
 	"\fimage_sha256\x18\x01 \x01(\tR\vimageSha256\x12(\n" +
 	"\x10image_size_bytes\x18\x02 \x01(\x04R\x0eimageSizeBytes\x12)\n" +
@@ -8392,7 +8422,9 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\n" +
 	"no_changes\x18\t \x01(\bR\tnoChanges\x12M\n" +
 	"\x0edomain_actions\x18\n" +
-	" \x03(\v2&.katl.agent.v1.ConfigApplyDomainActionR\rdomainActions\"q\n" +
+	" \x03(\v2&.katl.agent.v1.ConfigApplyDomainActionR\rdomainActions\x12\x18\n" +
+	"\arefusal\x18\v \x01(\tR\arefusal\x12'\n" +
+	"\x0frefused_domains\x18\f \x03(\tR\x0erefusedDomains\"q\n" +
 	"\x1aHostUpgradeExtensionChange\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
 	"\x0fprevious_digest\x18\x02 \x01(\tR\x0epreviousDigest\x12\x16\n" +

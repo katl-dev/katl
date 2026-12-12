@@ -198,6 +198,18 @@ func endpointVIPImpactMessage(impact EndpointVIPImpact) string {
 	return ""
 }
 
+// HostUpgradeCarriesDomain reports whether an OS upgrade can stage a change to
+// domain with the new generation. Other domains apply through their own
+// workflow, and kernel-command-line is refused with its own guidance.
+func HostUpgradeCarriesDomain(domain string) bool {
+	switch domain {
+	case DomainGenerationRetention, DomainSSHOperatorAccess, DomainSystemExtensions, DomainSystemExtensionAdmission,
+		DomainHostConfiguration, DomainModulesLoad, DomainTmpfiles, DomainResolved, DomainAPIProxy:
+		return true
+	}
+	return false
+}
+
 func DomainClassification(domain string) string {
 	policy, ok := domainPolicies[strings.TrimSpace(domain)]
 	if !ok {

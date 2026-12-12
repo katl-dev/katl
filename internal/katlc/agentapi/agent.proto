@@ -507,6 +507,9 @@ message HostUpgradeOperationRequest {
   string candidate_generation_id = 5;
   string config_yaml = 6;
   bool resolve_target_only = 7;
+  // report_refusal asks a dry run to answer a refused configuration with a
+  // preview that carries the refusal, instead of failing the request.
+  bool report_refusal = 8;
 }
 
 message HostUpgradePreview {
@@ -520,6 +523,11 @@ message HostUpgradePreview {
   repeated string changed_domains = 8;
   bool no_changes = 9;
   repeated ConfigApplyDomainAction domain_actions = 10;
+  // refusal is why the upgrade would refuse the requested configuration. The
+  // other fields then describe the configuration that was refused.
+  string refusal = 11;
+  // refused_domains are the changed domains an OS upgrade cannot carry.
+  repeated string refused_domains = 12;
 }
 
 message HostUpgradeExtensionChange {

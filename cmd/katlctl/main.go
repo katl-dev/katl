@@ -330,6 +330,10 @@ type hostUpgradeOptions struct {
 	plan            bool
 	waitTimeout     time.Duration
 	output          string
+	// separateUpgrade and separateApply are the flags of the commands that
+	// upgrade without --apply-config and then apply the configuration. They keep
+	// the flags the invocation set that each command accepts.
+	separateUpgrade, separateApply []string
 }
 
 type hostUpgradeReport struct {
@@ -393,6 +397,7 @@ Use --version VERSION for a published release, or --artifact for an upgrade imag
 					}
 				}
 			}
+			opts.separateUpgrade, opts.separateApply = separateUpgradeArgs(command.Flags(), newClusterApplyCommand(ctx, io.Discard, io.Discard).Flags(), opts)
 			return runHostUpgrade(ctx, opts, stdout, stderr)
 		},
 	}
@@ -550,6 +555,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 			return err
 		}
 		submit.HostUpgrade.ConfigYaml = string(document)
+		submit.HostUpgrade.ReportRefusal = true
 	}
 	useHandoff := slices.Contains(status.GetSupportedOperationKinds(), "host-upgrade-handoff")
 	useV2Kind := slices.Contains(status.GetSupportedOperationKinds(), "host-upgrade-v2")
@@ -595,6 +601,9 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 	report.DeferredChecks = false
 	if report.Node == "" {
 		report.Node = target.endpoint.String()
+	}
+	if prepared.GetHostUpgradePreview().GetRefusal() != "" {
+		return refuseHostUpgradeConfig(report, firstNonEmpty(target.nodeName, status.GetInventoryNodeName()), opts, stdout, stderr)
 	}
 	if opts.plan {
 		return writeHostUpgradeReport(stdout, opts.output, report)
@@ -764,6 +773,17 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 			return writeConfigPlanChanges(stdout, changes)
 		}
 		return nil
+	}
+	if report.Result == "refused" {
+		if _, err := fmt.Fprintf(stdout, "%s cannot upgrade to %s %s with --apply-config\n", report.Node, label, report.Version); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintln(stdout, "Configuration changes:"); err != nil {
+			return err
+		}
+		changes := configPlanChanges(&agentapi.ConfigValidationResult{AcceptedApplyMode: generation.ApplyModeNextBoot, DomainActions: report.Plan.GetDomainActions()})
+		markUpgradeConflicts(changes, report.Plan.GetRefusedDomains())
+		return writeConfigPlanChanges(stdout, changes)
 	}
 	if report.Result == operation.ResultSucceeded {
 		kubernetes := ""

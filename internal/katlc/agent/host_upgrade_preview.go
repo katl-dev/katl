@@ -97,7 +97,20 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		if request.ConfigYAML != "" {
 			handoff.ConfigurationSHA256 = hostUpgradeConfigurationDigest(request.ConfigYAML)
 		}
-		prepared, err = executor.prepareUpgradeInNamespace(ctx, payload, handoff, request.ConfigYAML)
+		// Only a dry run can answer a refusal with a preview. Acceptance of the
+		// same configuration must keep failing.
+		reportRefusal := wantsRefusalReport(req)
+		prepared, err = executor.prepareUpgradeInNamespace(ctx, payload, handoff, request.ConfigYAML, reportRefusal)
+		if refusal := reportableRefusal(reportRefusal, err); refusal != nil {
+			return &agentapi.HostUpgradePreview{
+				ImageSha256: payload.ImageSHA256, ImageSizeBytes: payload.ImageSizeBytes,
+				PreviousVersion: previous.RuntimeVersion, Version: payload.Index.Version,
+				ChangedDomains: refusal.domains,
+				DomainActions:  configApplyDomainActionsToProto(refusal.actions),
+				Refusal:        refusal.message,
+				RefusedDomains: refusal.refused,
+			}, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -216,4 +229,10 @@ func (e *Executor) activeHostUpgradeImage(payload katlosimage.Payload, configYAM
 	}
 	// The operation that committed this generation owns its complete image identity.
 	return record.HostUpgradeRequest.ImageSHA256 == payload.ImageSHA256 && record.HostUpgradeRequest.ImageSizeBytes == payload.ImageSizeBytes
+}
+
+// wantsRefusalReport reports whether the request asks for a refused
+// configuration as a preview. A request that can mutate never does.
+func wantsRefusalReport(req *agentapi.SubmitOperationRequest) bool {
+	return req.DryRun && req.HostUpgrade.GetReportRefusal()
 }

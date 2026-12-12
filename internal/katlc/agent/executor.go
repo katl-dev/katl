@@ -291,7 +291,10 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 		runCtx, cancel := context.WithTimeout(ctx, hostUpgradeOperationTimeout)
 		defer cancel()
 		if record.OperationKind == operationKindHostUpgradeHandoff {
-			return e.executeHostUpgradeHandoff(runCtx, record, e.resolveHostUpgradeOpaque, e.prepareUpgradeInNamespace)
+			return e.executeHostUpgradeHandoff(runCtx, record, e.resolveHostUpgradeOpaque,
+				func(ctx context.Context, payload katlosimage.Payload, handoff generation.UpgradeHandoff, config string) (preparedUpgrade, error) {
+					return e.prepareUpgradeInNamespace(ctx, payload, handoff, config, false)
+				})
 		}
 		return e.executeHostUpgrade(runCtx, record)
 	}

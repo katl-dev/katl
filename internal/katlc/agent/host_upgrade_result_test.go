@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,4 +170,40 @@ func resultTestInputs(spec generation.GenerationSpec) (generation.UpgradeHandoff
 	}
 	payload := katlosimage.Payload{Index: katlosimage.Index{Version: spec.RuntimeVersion}, Runtime: katlosimage.Component{SHA256: spec.Root.RuntimeArtifactSHA256}}
 	return handoff, payload
+}
+
+// A refused configuration leaves no candidate. The source reads the refusal and
+// the planned changes, and still rejects a result bound to different inputs.
+func TestPreparedUpgradeResultCarriesRefusalWithoutCandidate(t *testing.T) {
+	root := t.TempDir()
+	writeResetGenerationZero(t, root)
+	spec, _, err := generation.ReadGeneration(root, "0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handoff, payload := resultTestInputs(spec)
+	resultPath := preparedUpgradeResultPath(root, "0")
+	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	refusal := &upgradeConfigRefusal{
+		message: "refused", domains: []string{"kubeadm-config"},
+		actions: []generation.ConfigApplyDomainAction{{Domain: "kubeadm-config"}},
+	}
+	if err := writeRefusedUpgradeResult(root, handoff, payload, refusal); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := readPreparedUpgradeResult(root, handoff, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Refusal != "refused" || !slices.Equal(result.ChangedDomains, []string{"kubeadm-config"}) || len(result.DomainActions) != 1 {
+		t.Fatalf("result = %#v", result)
+	}
+
+	handoff.RootSlot = "root-b"
+	if _, err := readPreparedUpgradeResult(root, handoff, payload); err == nil || !strings.Contains(err.Error(), "boot contract") {
+		t.Fatalf("refusal bound to other inputs: error = %v", err)
+	}
 }

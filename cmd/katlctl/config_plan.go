@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/spf13/pflag"
+
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
@@ -24,12 +26,19 @@ type configPlanChange struct {
 	// Step is 1 for what this apply stages and 2 for what the rerun after the
 	// reboot applies. It is zero when the plan is a single step.
 	Step int `json:"step,omitempty"`
+	// Conflict marks a change the node refuses to carry in an OS upgrade.
+	Conflict bool `json:"conflict,omitempty"`
 }
 
 type configPlanPath struct {
 	Path string `json:"path"`
 	Kind string `json:"kind"`
 }
+
+const (
+	// osUpgradeConflict explains why a change marked Conflict cannot proceed.
+	osUpgradeConflict = "cannot apply during an OS upgrade"
+)
 
 const (
 	planGroupHost       = "host configuration"
@@ -128,10 +137,12 @@ func writeConfigPlanChanges(w io.Writer, changes []configPlanChange) error {
 			}
 		}
 		marker := ""
-		switch change.Step {
-		case 1:
+		switch {
+		case change.Conflict:
+			marker = "  [conflict: " + osUpgradeConflict + "]"
+		case change.Step == 1:
 			marker = "  [step 1: stage for next boot]"
-		case 2:
+		case change.Step == 2:
 			marker = "  [step 2: after the reboot, on the next apply]"
 		}
 		if _, err := fmt.Fprintf(w, "    %s (%s)%s\n", change.Domain, change.Apply, marker); err != nil {
@@ -154,4 +165,65 @@ func writeConfigPlanChanges(w io.Writer, changes []configPlanChange) error {
 		}
 	}
 	return nil
+}
+
+// markUpgradeConflicts flags the changes the node refused to carry in an OS
+// upgrade. The node names them, so they cannot disagree with its planner.
+func markUpgradeConflicts(changes []configPlanChange, refused []string) {
+	for i := range changes {
+		changes[i].Conflict = slices.Contains(refused, changes[i].Domain)
+	}
+}
+
+// refuseHostUpgradeConfig reports an upgrade whose configuration the node
+// refused, with the planned changes, and returns the refusal. It names the
+// commands that apply the OS upgrade and the configuration separately to node,
+// the node the invocation resolved.
+func refuseHostUpgradeConfig(report hostUpgradeReport, node string, opts hostUpgradeOptions, stdout, stderr io.Writer) error {
+	report.Result = "refused"
+	out := stdout
+	if !opts.plan {
+		out = stderr
+	}
+	if err := writeHostUpgradeReport(out, opts.output, report); err != nil {
+		return err
+	}
+	upgrade := append([]string{"node", "upgrade", node}, opts.separateUpgrade...)
+	apply := append([]string{"cluster", "apply", "--node", node}, opts.separateApply...)
+	r := remedy{
+		scope: "Upgrade the OS without the configuration, then apply the configuration",
+		steps: []remedyStep{commandStep(upgrade...), commandStep(apply...)},
+	}
+	return &refusalError{
+		remedy: r,
+		message: fmt.Sprintf("node %s cannot apply %s during an OS upgrade. %s",
+			report.Node, strings.Join(report.Plan.GetRefusedDomains(), ", "), r),
+	}
+}
+
+// separateUpgradeArgs returns the flags of the two commands that replace
+// 'node upgrade --apply-config', without their node: the upgrade keeps the
+// flags this invocation set except the ones that select the combined plan, and
+// the apply keeps those that cluster apply (applyFlags) also defines, so the
+// printed command never carries a flag the target command rejects.
+func separateUpgradeArgs(set, applyFlags *pflag.FlagSet, opts hostUpgradeOptions) (upgrade, apply []string) {
+	set.Visit(func(flag *pflag.Flag) {
+		args := []string{"--" + flag.Name}
+		if flag.Value.Type() != "bool" {
+			args = append(args, flag.Value.String())
+		}
+		switch flag.Name {
+		case "apply-config", "plan", "node", "version":
+			return
+		}
+		upgrade = append(upgrade, args...)
+		if applyFlags.Lookup(flag.Name) != nil {
+			apply = append(apply, args...)
+		}
+	})
+	// A positional VERSION is not a flag.
+	if opts.artifact == "" && opts.version != "" {
+		upgrade = append(upgrade, "--version", opts.version)
+	}
+	return upgrade, apply
 }
