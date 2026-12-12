@@ -5,9 +5,12 @@ set -euo pipefail
 #   Installs PACKAGE... from the Ubuntu archive. KATL_APT_ARCHIVES names a
 #   directory to use as apt's download cache instead of the system one.
 # hosted-apt-install --cache-outputs PACKAGE...
-#   Writes the action outputs that key the archive directory's cache: its
-#   path, a digest of the package set and the runner image version.
-[[ $# -gt 0 ]] || { echo 'usage: hosted-apt-install [--cache-outputs] PACKAGE...' >&2; exit 2; }
+#   Writes the action outputs that locate the archive directory's cache before
+#   it is restored: its path and a digest of the package set.
+# hosted-apt-install --archive-outputs
+#   Writes a digest of the archives in KATL_APT_ARCHIVES, which completes the
+#   key of the cache entry that holds exactly those archives.
+[[ $# -gt 0 ]] || { echo 'usage: hosted-apt-install [--cache-outputs] PACKAGE... | --archive-outputs' >&2; exit 2; }
 
 if [[ "$1" == --cache-outputs ]]; then
     shift
@@ -16,8 +19,24 @@ if [[ "$1" == --cache-outputs ]]; then
     {
         echo "dir=${RUNNER_TEMP:?}/apt-archives"
         echo "digest=$digest"
-        echo "image=${ImageVersion:-unversioned}"
     } >> "${GITHUB_OUTPUT:?}"
+    exit 0
+fi
+
+# The digest covers each archive's name and bytes, so an archive update or a
+# re-downloaded damaged file names a new entry. apt's partial downloads and
+# lock are not archives. A directory that no restore or download created
+# holds no archives.
+if [[ "$1" == --archive-outputs ]]; then
+    [[ $# -eq 1 ]] || { echo 'usage: hosted-apt-install --archive-outputs' >&2; exit 2; }
+    archives=${KATL_APT_ARCHIVES:?}
+    contents=$(
+        if [[ -d "$archives" ]]; then
+            cd -- "$archives"
+            find . -maxdepth 1 -type f -name '*.deb' -printf '%f\0' | LC_ALL=C sort -z | xargs -0r sha256sum --
+        fi | sha256sum | cut -c1-16
+    )
+    echo "contents=$contents" >> "${GITHUB_OUTPUT:?}"
     exit 0
 fi
 
@@ -89,3 +108,8 @@ network_phase() {
 network_phase 60 'apt-get update' -o APT::Update::Error-Mode=any update -qq
 network_phase 150 "download packages: $*" install -y --no-install-recommends --download-only "$@"
 sudo apt-get "${apt_options[@]}" install -y --no-install-recommends "$@"
+# Drop restored archives that the index no longer offers, so a saved entry
+# holds only what an install from the current index uses.
+if [[ -n "${KATL_APT_ARCHIVES:-}" ]]; then
+    sudo apt-get "${apt_options[@]}" autoclean -qq
+fi

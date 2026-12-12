@@ -1,10 +1,12 @@
 name: Install hosted packages
 description: >-
   Install packages from the Ubuntu archive on a hosted runner. The downloaded
-  archives are restored from the apt-archives cache family for this package set
-  and runner image, so a restored cache leaves only the index update on the
-  network. Only the job that the cache policy names saves the archives, from
-  the directory and key this action reports.
+  archives are restored from the newest apt-archives cache entry for this
+  package set, so a restored cache leaves only the index update and any
+  archives the index has since replaced on the network. An entry's key names
+  the archives it holds, so after an archive update the saver's next run
+  stores a new entry. Only the job that the cache policy names saves the
+  archives, from the directory and key this action reports.
 inputs:
   packages:
     description: Space-separated package names
@@ -14,11 +16,11 @@ outputs:
     description: Directory that holds the downloaded archives
     value: ${{ steps.cache.outputs.dir }}
   key:
-    description: Primary apt archive cache key
-    value: ${{ steps.restore.outputs.cache-primary-key }}
+    description: Cache key that names the archives the directory holds after the install
+    value: apt-${{ steps.cache.outputs.digest }}-${{ runner.os }}-${{ steps.archives.outputs.contents }}
   hit:
-    description: Whether the apt archive cache key matched exactly
-    value: ${{ steps.restore.outputs.cache-hit }}
+    description: Whether the restored entry already held exactly these archives
+    value: ${{ endsWith(steps.restore.outputs.cache-matched-key, format('-{0}', steps.archives.outputs.contents)) }}
 runs:
   using: composite
   steps:
@@ -28,16 +30,16 @@ runs:
       env:
         PACKAGES: ${{ inputs.packages }}
       run: .github/scripts/hosted-apt-install --cache-outputs $PACKAGES
-    # A restore that fails costs a download, not the job. A restore key from an
-    # earlier runner image still saves the downloads that image's archives
-    # share with this one.
+    # No entry's key is known before the install, so the prefix restores the
+    # newest entry for this package set, whichever runner image or archive
+    # versions saved it. A restore that fails costs a download, not the job.
     - name: Restore apt archives
       id: restore
       continue-on-error: true
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.cache.outputs.dir }}/*.deb
-        key: apt-${{ steps.cache.outputs.digest }}-${{ runner.os }}-${{ steps.cache.outputs.image }}
+        key: apt-${{ steps.cache.outputs.digest }}-${{ runner.os }}-
         restore-keys: apt-${{ steps.cache.outputs.digest }}-${{ runner.os }}-
     - name: Install packages
       shell: bash
@@ -45,3 +47,9 @@ runs:
         PACKAGES: ${{ inputs.packages }}
         KATL_APT_ARCHIVES: ${{ steps.cache.outputs.dir }}
       run: .github/scripts/hosted-apt-install $PACKAGES
+    - name: Name the installed archives
+      id: archives
+      shell: bash
+      env:
+        KATL_APT_ARCHIVES: ${{ steps.cache.outputs.dir }}
+      run: .github/scripts/hosted-apt-install --archive-outputs

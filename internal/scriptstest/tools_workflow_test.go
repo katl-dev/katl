@@ -596,37 +596,90 @@ IN_CI_SHELL=ci-shell exec "$@"
 	}
 }
 
-// The apt archive cache is exactly as specific as what it holds: a different
-// package set or runner image must not restore another's archives as an exact
-// hit, and the same inputs must name the same cache.
+// The apt archive cache's prefix is exactly as specific as the package set:
+// another set must not restore these archives, and the same set must find
+// them.
 func TestHostedAptInstallCacheOutputs(t *testing.T) {
-	script := filepath.Join(repoRoot(t), ".github", "scripts", "hosted-apt-install")
-	outputs := func(image string, packages ...string) string {
-		t.Helper()
-		file := filepath.Join(t.TempDir(), "output")
-		cmd := exec.Command(script, append([]string{"--cache-outputs"}, packages...)...)
-		cmd.Env = append(os.Environ(), "GITHUB_OUTPUT="+file, "RUNNER_TEMP=/runner/tmp", "RUNNER_OS=Linux", "ImageVersion="+image)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %s", err, out)
-		}
-		data, err := os.ReadFile(file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(data)
+	base := hostedAptOutputs(t, nil, "--cache-outputs", "acl", "ovmf")
+	if again := hostedAptOutputs(t, nil, "--cache-outputs", "acl", "ovmf"); again != base {
+		t.Errorf("same package set names different caches:\n%s\n%s", base, again)
 	}
-
-	base := outputs("20260101.1", "acl", "ovmf")
-	if again := outputs("20260101.1", "acl", "ovmf"); again != base {
-		t.Errorf("same inputs name different caches:\n%s\n%s", base, again)
-	}
-	if other := outputs("20260101.1", "acl", "ovmf", "dnsmasq-base"); other == base {
+	if other := hostedAptOutputs(t, nil, "--cache-outputs", "acl", "ovmf", "dnsmasq-base"); other == base {
 		t.Errorf("another package set names the same cache:\n%s", base)
-	}
-	if other := outputs("20260102.1", "acl", "ovmf"); other == base || !strings.Contains(other, "image=20260102.1") {
-		t.Errorf("another runner image names the same cache:\n%s", other)
 	}
 	if !strings.Contains(base, "dir=/runner/tmp/") {
 		t.Errorf("archive directory is not under the runner temp directory:\n%s", base)
 	}
+}
+
+// An apt archive cache entry is named by the archives it holds, so an archive
+// update, or a damaged archive apt downloaded again, saves a new entry instead
+// of leaving the stale one as an exact hit. apt's partial downloads and lock
+// are not part of the entry.
+func TestHostedAptInstallArchiveOutputs(t *testing.T) {
+	archives := func(t *testing.T, files map[string]string) []string {
+		t.Helper()
+		dir := t.TempDir()
+		for name, content := range files {
+			path := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return []string{"KATL_APT_ARCHIVES=" + dir}
+	}
+	contents := func(t *testing.T, env []string) string {
+		t.Helper()
+		return hostedAptOutputs(t, env, "--archive-outputs")
+	}
+
+	held := map[string]string{"qemu-utils_1.19_amd64.deb": "qemu", "ovmf_2024_all.deb": "ovmf"}
+	base := contents(t, archives(t, held))
+	if !strings.HasPrefix(base, "contents=") {
+		t.Fatalf("outputs %q name no contents", base)
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		same  bool
+	}{
+		{"same archives", map[string]string{"ovmf_2024_all.deb": "ovmf", "qemu-utils_1.19_amd64.deb": "qemu"}, true},
+		{"partial download and lock", map[string]string{"qemu-utils_1.19_amd64.deb": "qemu", "ovmf_2024_all.deb": "ovmf", "partial/qemu-utils_1.20_amd64.deb": "q", "lock": ""}, true},
+		{"updated archive", map[string]string{"qemu-utils_1.20_amd64.deb": "qemu", "ovmf_2024_all.deb": "ovmf"}, false},
+		{"archive with other bytes", map[string]string{"qemu-utils_1.19_amd64.deb": "damaged", "ovmf_2024_all.deb": "ovmf"}, false},
+		{"another archive", map[string]string{"qemu-utils_1.19_amd64.deb": "qemu", "ovmf_2024_all.deb": "ovmf", "acl_2.3_amd64.deb": "acl"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := contents(t, archives(t, tc.files)); (got == base) != tc.same {
+				t.Errorf("contents %q for %v, held archives %q; want same: %v", got, tc.files, base, tc.same)
+			}
+		})
+	}
+
+	t.Run("missing directory", func(t *testing.T) {
+		missing := contents(t, []string{"KATL_APT_ARCHIVES=" + filepath.Join(t.TempDir(), "absent")})
+		if empty := contents(t, archives(t, nil)); missing != empty {
+			t.Errorf("missing directory names %q, empty one %q; want the same", missing, empty)
+		}
+	})
+}
+
+// hostedAptOutputs runs hosted-apt-install with ARGS and returns what it wrote
+// to GITHUB_OUTPUT.
+func hostedAptOutputs(t *testing.T, env []string, args ...string) string {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "output")
+	cmd := exec.Command(filepath.Join(repoRoot(t), ".github", "scripts", "hosted-apt-install"), args...)
+	cmd.Env = append(append(os.Environ(), "GITHUB_OUTPUT="+file, "RUNNER_TEMP=/runner/tmp", "RUNNER_OS=Linux"), env...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }

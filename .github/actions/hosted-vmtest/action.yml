@@ -12,10 +12,10 @@ outputs:
     description: Directory that holds the downloaded host package archives; empty on a prepared runner
     value: ${{ steps.apt.outputs.dir }}
   apt-key:
-    description: Primary host package archive cache key
+    description: Cache key that names the host package archives the job holds
     value: ${{ steps.apt.outputs.key }}
   apt-hit:
-    description: Whether the host package archive cache key matched exactly
+    description: Whether the restored cache entry already held exactly those archives
     value: ${{ steps.apt.outputs.hit }}
 runs:
   using: composite
