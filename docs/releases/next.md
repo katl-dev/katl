@@ -9,3 +9,15 @@ node from this release's installer media and follow
 This release also reads such journals and refuses to write past a damaged one,
 so a node that runs it does not repeat the failure. Do not retry the upgrade to
 2026.11.9 on a node you have not repaired, and upgrade to this release instead.
+
+## Clear a spurious kubeadm configuration change on nodes upgraded earlier
+
+A node whose Kubernetes was upgraded with an earlier release keeps the old
+`kubernetesVersion` in its stored kubeadm input, so every `katlctl cluster
+apply` plans a kubeadm configuration change that you did not make, and refuses
+to combine it with a next-boot host change. Upgrades with this release store
+the target version and do not have the problem. To clear it on a node that
+was upgraded earlier, run one `katlctl cluster apply` with the configuration
+unchanged and `spec.kubernetes.version` set to the version the cluster runs,
+and let that apply finish before you stage host changes. The apply stores the
+current input, and later applies plan only the changes you make.

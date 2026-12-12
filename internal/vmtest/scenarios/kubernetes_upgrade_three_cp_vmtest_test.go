@@ -101,7 +101,7 @@ func runThreeControlPlaneUpgradeProof(t *testing.T, ctx context.Context, result 
 	if err := json.Unmarshal(stdout, &repeated); err != nil || len(repeated.Nodes) != 0 {
 		return fmt.Errorf("completed rollout was not a no-op: %s: %v", stdout, err)
 	}
-	return nil
+	return verifyApplyAfterKubernetesUpgrade(ctx, katlctl, dir, configPath, len(nodes))
 }
 
 func writeThreeControlPlaneUpgradeInput(ctx context.Context, dir string, nodes []vmtest.RunningInstalledRuntimeNode, addresses map[string]string, endpoint, targetVersion string) (string, string, error) {

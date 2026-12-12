@@ -1,6 +1,7 @@
 package kubeadmconfig
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -67,6 +68,48 @@ func (i NodeInput) InputDigest() (string, error) { return i.plan.InputDigest() }
 
 // NativeEtcFiles returns the input's native files, verbatim.
 func (i NodeInput) NativeEtcFiles() []confext.NativeEtcFile { return i.plan.NativeEtcFiles() }
+
+// WithKubernetesVersion returns the input with ClusterConfiguration's
+// kubernetesVersion set to version. An input without a ClusterConfiguration,
+// such as a worker's, is returned unchanged.
+func (i NodeInput) WithKubernetesVersion(version string) (NodeInput, error) {
+	documents, err := decodeDocuments(i.plan.Config.Content)
+	if err != nil {
+		return NodeInput{}, fmt.Errorf("decode KubeadmConfig %q for Kubernetes version: %w", i.plan.Name, err)
+	}
+	if !setClusterKubernetesVersion(documents, version) {
+		return i, nil
+	}
+	plan, err := withDocuments(i.plan, documents, "for Kubernetes version")
+	if err != nil {
+		return NodeInput{}, err
+	}
+	return NodeInput{plan: plan}, nil
+}
+
+// SetKubernetesVersion is WithKubernetesVersion for the bytes of a rendered
+// kubeadm config file, such as the copy in a generated confext.
+func SetKubernetesVersion(content []byte, version string) ([]byte, error) {
+	documents, err := decodeDocuments(content)
+	if err != nil {
+		return nil, err
+	}
+	if !setClusterKubernetesVersion(documents, version) {
+		return content, nil
+	}
+	return encodeDocuments(documents)
+}
+
+func setClusterKubernetesVersion(documents []map[string]any, version string) bool {
+	found := false
+	for _, document := range documents {
+		if kind, _ := document["kind"].(string); kind == "ClusterConfiguration" {
+			document["kubernetesVersion"] = version
+			found = true
+		}
+	}
+	return found
+}
 
 // SameKubeadmConfig reports whether two inputs configure kubeadm alike.
 //

@@ -239,3 +239,39 @@ func TestSameSharedConfigIgnoresOptionalTerminalNewline(t *testing.T) {
 		t.Fatal("terminal newline counted as a kubeadm change")
 	}
 }
+
+// An implementation that replaced the whole input, or only the first document,
+// would drop the node's registration or leave the version at the old value.
+func TestWithKubernetesVersionChangesOnlyTheClusterVersion(t *testing.T) {
+	input, err := ForNode(testPlan(t, sharedControlPlane), testNode("10.0.0.21", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded, err := input.WithKubernetesVersion("v1.36.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := string(upgraded.Plan().Config.Content)
+	if !strings.Contains(got, "kubernetesVersion: v1.36.2") || strings.Contains(got, "v1.36.1") {
+		t.Fatalf("version not replaced:\n%s", got)
+	}
+	if !strings.Contains(got, "advertiseAddress: 10.0.0.21") {
+		t.Fatalf("registration lost:\n%s", got)
+	}
+	if len(upgraded.Plan().Patches) != 1 {
+		t.Fatalf("patches = %v", upgraded.Plan().Patches)
+	}
+	if !input.SameKubeadmConfig(input) || input.SameKubeadmConfig(upgraded) {
+		t.Fatal("a changed version must be a kubeadm configuration change")
+	}
+}
+
+func TestSetKubernetesVersionLeavesWorkerConfigAlone(t *testing.T) {
+	const worker = "apiVersion: kubeadm.k8s.io/v1beta4\nkind: JoinConfiguration\n"
+	got, err := SetKubernetesVersion([]byte(worker), "v1.36.2")
+	if err != nil || string(got) != worker {
+		t.Fatalf("SetKubernetesVersion() = %q, %v", got, err)
+	}
+}
