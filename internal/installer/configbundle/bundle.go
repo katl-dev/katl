@@ -156,6 +156,25 @@ type SourceHostConfiguration struct {
 	PreservedNetdevs Optional[[]string]                                  `yaml:"preservedNetdevs,omitempty" json:"preservedNetdevs,omitzero"`
 	Sysfs            Optional[[]SourceHostConfigurationSysfsSetting]     `yaml:"sysfs,omitempty" json:"sysfs,omitzero"`
 	FileSets         Optional[map[string]SourceHostConfigurationFileSet] `yaml:"fileSets,omitempty" json:"fileSets,omitzero"`
+	// SecretFiles keeps source references only: it is never resolved into the
+	// bundle, so no bundle member or digest holds secret content.
+	SecretFiles Optional[map[string]SourceHostConfigurationSecretSet] `yaml:"secretFiles,omitempty" json:"secretFiles,omitzero"`
+}
+
+type SourceHostConfigurationSecretSet struct {
+	State string                              `yaml:"state,omitempty" json:"state,omitempty"`
+	Files []SourceHostConfigurationSecretFile `yaml:"files,omitempty" json:"files,omitempty"`
+}
+
+type SourceHostConfigurationSecretFile struct {
+	Name   string                              `yaml:"name" json:"name"`
+	Source SourceHostConfigurationSecretSource `yaml:"source" json:"source"`
+	Mode   string                              `yaml:"mode,omitempty" json:"mode,omitempty"`
+}
+
+type SourceHostConfigurationSecretSource struct {
+	Env  string `yaml:"env,omitempty" json:"env,omitempty"`
+	File string `yaml:"file,omitempty" json:"file,omitempty"`
 }
 
 type SourceHostConfigurationSysfsSetting struct {
@@ -378,7 +397,11 @@ func compileSource(request BuildRequest, deferExtensions bool) (compiledSource, 
 	if err != nil {
 		return compiledSource{}, err
 	}
-	source, err = resolveHostConfigurationSources(filepath.Dir(sourcePath), source)
+	files, err := newSourceFiles(filepath.Dir(sourcePath), source)
+	if err != nil {
+		return compiledSource{}, err
+	}
+	source, err = resolveHostConfigurationSources(files, source)
 	if err != nil {
 		return compiledSource{}, err
 	}
@@ -408,11 +431,11 @@ func compileSource(request BuildRequest, deferExtensions bool) (compiledSource, 
 	if err != nil {
 		return compiledSource{}, err
 	}
-	kubeadmConfigs, kubeadmSourceInputs, err := resolveKubeadmConfigs(filepath.Dir(sourcePath), source.Spec.Kubernetes.Kubeadm, selectedKubernetesVersion(source))
+	kubeadmConfigs, kubeadmSourceInputs, err := resolveKubeadmConfigs(files, source.Spec.Kubernetes.Kubeadm, selectedKubernetesVersion(source))
 	if err != nil {
 		return compiledSource{}, err
 	}
-	kubeadmConfigs, nodeKubeletInputs, err := resolveNodeKubeletConfigs(filepath.Dir(sourcePath), source, kubeadmConfigs)
+	kubeadmConfigs, nodeKubeletInputs, err := resolveNodeKubeletConfigs(files, source, kubeadmConfigs)
 	if err != nil {
 		return compiledSource{}, err
 	}
@@ -955,11 +978,7 @@ func normalizeSourceIssues(source SourceConfig) (SourceConfig, []error) {
 	return source, errs
 }
 
-func resolveHostConfigurationSources(sourceRoot string, source SourceConfig) (SourceConfig, error) {
-	root, err := filepath.EvalSymlinks(sourceRoot)
-	if err != nil {
-		return SourceConfig{}, fmt.Errorf("resolve ClusterConfig source root: %w", err)
-	}
+func resolveHostConfigurationSources(files sourceFiles, source SourceConfig) (SourceConfig, error) {
 	resolve := func(field string, config *SourceHostConfiguration) error {
 		fileSets, ok := config.FileSets.Get()
 		if !ok {
@@ -974,7 +993,7 @@ func resolveHostConfigurationSources(sourceRoot string, source SourceConfig) (So
 		for _, setName := range setNames {
 			set := fileSets[setName]
 			if set.Directory != "" {
-				files, err := expandHostDirectory(root, set.Directory, set.Destination)
+				files, err := expandHostDirectory(files, set.Directory, set.Destination)
 				if err != nil {
 					return fmt.Errorf("%s.fileSets[%q]: %w", field, setName, err)
 				}
@@ -986,7 +1005,7 @@ func resolveHostConfigurationSources(sourceRoot string, source SourceConfig) (So
 				if strings.TrimSpace(file.Source) == "" {
 					continue
 				}
-				data, err := readHostConfigurationSource(root, file.Source)
+				data, err := files.read(file.Source)
 				if err != nil {
 					return fmt.Errorf("%s.fileSets[%q].files[%d].source: %w", field, setName, i, err)
 				}
@@ -1020,7 +1039,7 @@ func resolveHostConfigurationSources(sourceRoot string, source SourceConfig) (So
 				if strings.TrimSpace(file.Source) == "" {
 					continue
 				}
-				data, err := readHostConfigurationSource(root, file.Source)
+				data, err := files.read(file.Source)
 				if err != nil {
 					return fmt.Errorf("%s[%d].configuration.files[%d].source: %w", field, i, j, err)
 				}
@@ -1034,7 +1053,7 @@ func resolveHostConfigurationSources(sourceRoot string, source SourceConfig) (So
 					if strings.TrimSpace(dropIn.Source) == "" {
 						continue
 					}
-					data, err := readHostConfigurationSource(root, dropIn.Source)
+					data, err := files.read(dropIn.Source)
 					if err != nil {
 						return fmt.Errorf("%s[%d].units[%d].dropIns[%d].source: %w", field, i, j, k, err)
 					}
@@ -1065,7 +1084,9 @@ func sourceNodePath(node SourceNode, index int) string {
 	return fmt.Sprintf("spec.nodes[%d]", index)
 }
 
-func hostSourcePath(sourceRoot, source string) (string, error) {
+// cleanHostSourcePath applies the lexical source-root rules: relative,
+// normalized and non-escaping.
+func cleanHostSourcePath(source string) (string, error) {
 	if filepath.IsAbs(source) {
 		return "", fmt.Errorf("%q must be relative to the ClusterConfig source root", source)
 	}
@@ -1076,6 +1097,14 @@ func hostSourcePath(sourceRoot, source string) (string, error) {
 	}
 	if normalizedSource != cleaned || cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("%q must be a normalized, non-escaping relative path", source)
+	}
+	return cleaned, nil
+}
+
+func hostSourcePath(sourceRoot, source string) (string, error) {
+	cleaned, err := cleanHostSourcePath(source)
+	if err != nil {
+		return "", err
 	}
 	candidate := filepath.Join(sourceRoot, cleaned)
 	relative, err := filepath.Rel(sourceRoot, candidate)

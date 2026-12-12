@@ -25,6 +25,7 @@ and "—" means the field has no default.
 | `spec.defaults.access.ssh.authorizedKeys` | SSH authorized keys; each node needs at least one | — | Next boot |
 | `spec.defaults.kernel.commandLine` | [Operator kernel arguments](#kernel-arguments) | — | Next boot |
 | `spec.defaults.hostConfiguration.fileSets` | [Native host files](#file-sets) | — | Depends on the [file type](#apply-behavior-by-file-type) |
+| `spec.defaults.hostConfiguration.secretFiles` | [Persistent secret files](#secret-files); not yet usable for submission (#1534) | — | Refused by every command that sends the configuration to a node |
 | `spec.defaults.hostConfiguration.enabledUnits` | [Units to enable and start](#enabled-units) | — | Live |
 | `spec.defaults.hostConfiguration.maskedUnits` | [Units to mask](#masked-units) | — | Live |
 | `spec.defaults.hostConfiguration.preservedNetdevs` | [Netdevs left to plain networkd behavior](#virtual-network-devices) | — | Live |
@@ -584,6 +585,32 @@ normal activation behavior without starting it as part of the apply. Also mask
 triggering socket, timer, or path units when you want to suppress those
 activation attempts. Use concrete unit names, including an instance name for
 template units.
+
+### Secret files
+
+Not yet usable for submission (#1534): `katlctl config validate` and `katlctl config bundle` accept `hostConfiguration.secretFiles`, but every command that sends the configuration to a node (`install apply`, `cluster apply`, `cluster bootstrap`, `node join`, `node apply`, `node upgrade` and `config render-node`) refuses a configuration that declares it with `secret files are not supported by this katlctl yet (#1534)`.
+
+`hostConfiguration.secretFiles` follows the merge rules of `fileSets`: it may appear under `spec.defaults` or on a node, sets are keyed by name, a node set replaces a default set of the same name, and `state: absent` removes an inherited set. Each file reads its content from the workstation, from exactly one of an environment variable or a file:
+
+```yaml
+spec:
+  defaults:
+    hostConfiguration:
+      secretFiles:
+        database:
+          files:
+            - name: password
+              source:
+                env: DB_PASSWORD
+            - name: tls.key
+              source:
+                file: secrets/tls.key
+              mode: "0600"
+```
+
+Set names are lower-case DNS labels; file names use the same characters plus `.` and `_`. `mode` is `"0400"` (default) or `"0600"`. Variable names match `[A-Z_][A-Z0-9_]*`, and an unset or empty variable is an error. A `file` source is relative to the ClusterConfig directory, must not escape it or traverse a symbolic link, and is read like a [file set](#file-sets) source. A file is at most 64 KiB and a node's files together at most 1 MiB.
+
+The compiled configuration bundle records only set names, file names and modes, and the source references. It never contains the content, and the source digest does not change when only the content changes.
 
 ## Kernel arguments
 

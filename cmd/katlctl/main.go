@@ -120,7 +120,7 @@ shortcut for management commands, not a requirement. New clusters use mTLS
 management; trusted-network is opt-in. Run any command with --help for examples and flags.`,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
-		PersistentPreRunE: validateCommandFlags,
+		PersistentPreRunE: preRun,
 		RunE: func(command *cobra.Command, _ []string) error {
 			return command.Help()
 		},

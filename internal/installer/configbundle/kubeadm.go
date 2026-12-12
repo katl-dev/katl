@@ -28,7 +28,7 @@ type kubeadmSourceInput struct {
 	Content []byte
 }
 
-func resolveKubeadmConfigs(sourceRoot string, input *SourceKubeadmInput, kubernetesVersion string) (map[string]kubeadmconfig.Plan, []kubeadmSourceInput, error) {
+func resolveKubeadmConfigs(files sourceFiles, input *SourceKubeadmInput, kubernetesVersion string) (map[string]kubeadmconfig.Plan, []kubeadmSourceInput, error) {
 	if input == nil {
 		configs, err := defaultKubeadmConfigs(kubernetesVersion)
 		return configs, nil, err
@@ -39,7 +39,7 @@ func resolveKubeadmConfigs(sourceRoot string, input *SourceKubeadmInput, kuberne
 		return nil, nil, fmt.Errorf("spec.kubernetes.kubeadm.configFile is required")
 	}
 	resolved, err := kubeadmconfig.Resolve(kubeadmconfig.ResolveRequest{
-		RepoRoot: filepath.Clean(sourceRoot),
+		RepoRoot: filepath.Clean(files.root),
 		Object: kubeadmconfig.Object{
 			APIVersion: kubeadmconfig.APIVersion,
 			Kind:       kubeadmconfig.Kind,
@@ -54,13 +54,20 @@ func resolveKubeadmConfigs(sourceRoot string, input *SourceKubeadmInput, kuberne
 	if err != nil {
 		return nil, nil, fmt.Errorf("spec.kubernetes.kubeadm: %w", err)
 	}
+	// kubeadmconfig reads these itself, so the same identity check applies to
+	// what it returns.
+	for _, file := range append([]kubeadmconfig.File{resolved.Config}, resolved.Patches...) {
+		if err := files.refuseSecret(file.SourcePath, file.SourcePath); err != nil {
+			return nil, nil, fmt.Errorf("spec.kubernetes.kubeadm: %w", err)
+		}
+	}
 	plans, err := splitKubeadmPlans(resolved, kubernetesVersion)
 	if err != nil {
 		return nil, nil, err
 	}
 	inputs := []kubeadmSourceInput{{Name: configFile, Content: resolved.Config.Content}}
 	for _, patch := range resolved.Patches {
-		rel, err := filepath.Rel(filepath.Join(sourceRoot, patchesDir), patch.SourcePath)
+		rel, err := filepath.Rel(filepath.Join(files.root, patchesDir), patch.SourcePath)
 		if err != nil || !filepath.IsLocal(rel) {
 			return nil, nil, fmt.Errorf("invalid kubeadm patch source %q", patch.SourcePath)
 		}
@@ -72,7 +79,7 @@ func resolveKubeadmConfigs(sourceRoot string, input *SourceKubeadmInput, kuberne
 	return plans, inputs, nil
 }
 
-func resolveNodeKubeletConfigs(sourceRoot string, source SourceConfig, base map[string]kubeadmconfig.Plan) (map[string]kubeadmconfig.Plan, []kubeadmSourceInput, error) {
+func resolveNodeKubeletConfigs(files sourceFiles, source SourceConfig, base map[string]kubeadmconfig.Plan) (map[string]kubeadmconfig.Plan, []kubeadmSourceInput, error) {
 	configs := make(map[string]kubeadmconfig.Plan, len(base)+len(source.Spec.Nodes))
 	for name, plan := range base {
 		configs[name] = plan
@@ -89,7 +96,7 @@ func resolveNodeKubeletConfigs(sourceRoot string, source SourceConfig, base map[
 			continue
 		}
 		configFile := strings.TrimSpace(kubelet.ConfigFile)
-		data, err := readHostConfigurationSource(sourceRoot, configFile)
+		data, err := files.read(configFile)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", field, err)
 		}

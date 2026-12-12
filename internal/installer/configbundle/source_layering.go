@@ -82,6 +82,7 @@ func mergeSourceHostConfiguration(base, next SourceHostConfiguration) SourceHost
 	if sysfs, ok := next.Sysfs.Get(); ok {
 		out.Sysfs = supplied(slices.Clone(sysfs))
 	}
+	out.SecretFiles = mergeSourceSecretFiles(out.SecretFiles, next.SecretFiles)
 	nextSets, ok := next.FileSets.Get()
 	if !ok {
 		return out
@@ -107,6 +108,37 @@ func mergeSourceHostConfiguration(base, next SourceHostConfiguration) SourceHost
 	}
 	out.FileSets = supplied(sets)
 	return out
+}
+
+func mergeSourceSecretFiles(base, next Optional[map[string]SourceHostConfigurationSecretSet]) Optional[map[string]SourceHostConfigurationSecretSet] {
+	nextSets, ok := next.Get()
+	if ok && len(nextSets) == 0 {
+		return supplied(map[string]SourceHostConfigurationSecretSet{})
+	}
+	baseSets, baseOK := base.Get()
+	if !ok && !baseOK {
+		return base
+	}
+	// An inherited absent set is dropped even when the next layer says nothing.
+	sets := map[string]SourceHostConfigurationSecretSet{}
+	for name, set := range baseSets {
+		if strings.TrimSpace(set.State) != manifest.HostConfigurationAbsent {
+			sets[name] = cloneSourceSecretSet(set)
+		}
+	}
+	for name, set := range nextSets {
+		if strings.TrimSpace(set.State) == manifest.HostConfigurationAbsent {
+			delete(sets, name)
+			continue
+		}
+		sets[name] = cloneSourceSecretSet(set)
+	}
+	return supplied(sets)
+}
+
+func cloneSourceSecretSet(set SourceHostConfigurationSecretSet) SourceHostConfigurationSecretSet {
+	set.Files = slices.Clone(set.Files)
+	return set
 }
 
 func mergeSourceSystemExtensions(base, next Optional[[]SourceSystemExtension]) (Optional[[]SourceSystemExtension], error) {
@@ -355,7 +387,30 @@ func lowerHostConfiguration(config SourceHostConfiguration) manifest.HostConfigu
 			}
 		}
 	}
-	return manifest.HostConfiguration{EnabledUnits: slices.Clone(config.EnabledUnits.Value()), MaskedUnits: slices.Clone(config.MaskedUnits.Value()), PreservedNetdevs: slices.Clone(config.PreservedNetdevs.Value()), Sysfs: sysfs, Sets: sets}
+	var secretFiles map[string]manifest.HostConfigurationSecretSet
+	if sourceSets, ok := config.SecretFiles.Get(); ok {
+		secretFiles = make(map[string]manifest.HostConfigurationSecretSet, len(sourceSets))
+		for name, set := range sourceSets {
+			secretFiles[name] = lowerSecretSet(set)
+		}
+	}
+	return manifest.HostConfiguration{EnabledUnits: slices.Clone(config.EnabledUnits.Value()), MaskedUnits: slices.Clone(config.MaskedUnits.Value()), PreservedNetdevs: slices.Clone(config.PreservedNetdevs.Value()), Sysfs: sysfs, Sets: sets, SecretFiles: secretFiles}
+}
+
+// lowerSecretSet drops source references: nodes never resolve them.
+func lowerSecretSet(set SourceHostConfigurationSecretSet) manifest.HostConfigurationSecretSet {
+	out := manifest.HostConfigurationSecretSet{State: set.State}
+	for _, file := range set.Files {
+		var mode uint32 // source validation reports an unsupported mode
+		switch file.Mode {
+		case "", "0400":
+			mode = 0o400
+		case "0600":
+			mode = 0o600
+		}
+		out.Files = append(out.Files, manifest.HostConfigurationSecretFile{Name: file.Name, Mode: mode})
+	}
+	return out
 }
 
 func lowerDiskSelector(selector *SourceDiskSelector) *manifest.DiskSelector {
@@ -615,6 +670,8 @@ func validateSourceHostConfiguration(field string, config SourceHostConfiguratio
 		// Directory contents are validated as ordinary files after source expansion.
 		delete(lowered.Sets, name)
 	}
+	secretSets, _ := config.SecretFiles.Get()
+	errs = append(errs, validateSourceSecretReferences(field, secretSets)...)
 	for i, setting := range lowered.Sysfs {
 		if err := manifest.ValidateHostConfiguration(manifest.HostConfiguration{Sysfs: []manifest.HostConfigurationSysfsSetting{setting}}, true); err != nil {
 			message := strings.Replace(publicHostConfigurationMessage(err.Error()), "sysfs[0]", fmt.Sprintf("sysfs[%d]", i), 1)
@@ -729,6 +786,13 @@ func cloneSourceHostConfiguration(config SourceHostConfiguration) SourceHostConf
 			sets[name] = cloneSourceHostConfigurationFileSet(set)
 		}
 		out.FileSets = supplied(sets)
+	}
+	if secretSets, ok := config.SecretFiles.Get(); ok {
+		sets := maps.Clone(secretSets)
+		for name, set := range sets {
+			sets[name] = cloneSourceSecretSet(set)
+		}
+		out.SecretFiles = supplied(sets)
 	}
 	return out
 }

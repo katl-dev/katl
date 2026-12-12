@@ -236,6 +236,12 @@ func nodeProvenance(node SourceNode, resolved SourceNodeLayer, base string) []Fi
 		_, fromNode := nodeSets[name]
 		choose(fmt.Sprintf("hostConfiguration.fileSets[%q]", name), nodeSetsSet && fromNode)
 	}
+	resolvedSecrets, _ := resolved.HostConfiguration.SecretFiles.Get()
+	nodeSecrets, _ := node.HostConfiguration.SecretFiles.Get()
+	for _, name := range sortedMapKeys(resolvedSecrets) {
+		_, fromNode := nodeSecrets[name]
+		choose(fmt.Sprintf("hostConfiguration.secretFiles[%q]", name), fromNode)
+	}
 	resolvedExtensions, _ := resolved.SystemExtensions.Get()
 	nodeExtensions, nodeExtensionsSet := node.SystemExtensions.Get()
 	for _, extension := range resolvedExtensions {
@@ -532,6 +538,7 @@ func DiffNodeResolutions(before, after NodeResolution) (ConfigDiff, error) {
 	add(base+".hostConfiguration.preservedNetdevs", before.Effective.HostConfiguration.PreservedNetdevs.Value(), after.Effective.HostConfiguration.PreservedNetdevs.Value())
 	add(base+".hostConfiguration.enabledUnits", before.Effective.HostConfiguration.EnabledUnits.Value(), after.Effective.HostConfiguration.EnabledUnits.Value())
 	diffNamedMaps(&diff, base+".hostConfiguration.fileSets", before.Effective.HostConfiguration.FileSets.Value(), after.Effective.HostConfiguration.FileSets.Value())
+	diffNamedMaps(&diff, base+".hostConfiguration.secretFiles", before.Effective.HostConfiguration.SecretFiles.Value(), after.Effective.HostConfiguration.SecretFiles.Value())
 	diffRepositoryExtensions(&diff, base+".systemExtensions", before.Effective.SystemExtensions.Value(), after.Effective.SystemExtensions.Value())
 	add(base+".install.systemDisk", before.Effective.Install.SystemDisk, after.Effective.Install.SystemDisk)
 	diffNamedVolumes(&diff, base+".storage.volumes", before.Effective.Storage.Volumes.Value(), after.Effective.Storage.Volumes.Value())
