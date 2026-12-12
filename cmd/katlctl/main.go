@@ -42,8 +42,6 @@ import (
 	"github.com/katl-dev/katl/internal/kubernetesidentity"
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"github.com/katl-dev/katl/internal/releaseversion"
-	"github.com/katl-dev/katl/internal/vmtest"
-	vmtestpb "github.com/katl-dev/katl/internal/vmtest/proto"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -60,11 +58,9 @@ var (
 )
 
 var (
-	runBootstrap                                         = cluster.Run
 	runAgentBootstrap                                    = cluster.RunAgentBootstrap
 	runAgentWorkerJoin                                   = cluster.RunAgentWorkerJoin
 	runAgentNodeJoin                                     = cluster.RunAgentNodeJoin
-	dialVMTestAgent                                      = vmtest.DialAgent
 	dialKatlcAgent                                       = dialKatlcAgentTCP
 	operatorKubectlRunner   cluster.KubectlCommandRunner = execWipeNodeKubectlRunner{}
 	newWipeClusterConnector                              = func() cluster.AgentConnector {
@@ -3085,7 +3081,6 @@ type clusterBootstrapOptions struct {
 	kubeconfigOut                          string
 	overwriteKubeconfig                    bool
 	dryRun                                 bool
-	vmtestTranscriptDir                    string
 	bootstrapManifestPaths                 stringList
 	bootstrapPreWaitValues                 stringList
 	bootstrapWaitValues                    stringList
@@ -3135,8 +3130,7 @@ runs afterwards. These flags can be repeated.`,
 	cmd.MarkFlagsMutuallyExclusive("plan", "dry-run")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", opts.timeout, "overall bootstrap and readiness timeout")
 	addOutputFlag(cmd, &opts.output, opts.output, "text", "json")
-	cmd.Flags().StringVar(&opts.vmtestTranscriptDir, "vmtest-transcript-dir", "", "directory for per-node vmtest agent transcript artifacts")
-	for _, name := range []string{"control-plane-endpoint", "join-worker", "kubernetes-bundle", "vmtest-transcript-dir"} {
+	for _, name := range []string{"control-plane-endpoint", "join-worker", "kubernetes-bundle"} {
 		cmd.Flags().Lookup(name).Hidden = true
 	}
 	cmd.Flags().Var(&opts.addresses, "node-address", "node address override in node=address form")
@@ -3250,9 +3244,6 @@ func runClusterBootstrap(ctx context.Context, opts clusterBootstrapOptions, stdo
 		request.KubernetesIdentityFingerprint = info.Fingerprint
 	}
 	if strings.TrimSpace(opts.joinWorker) != "" {
-		if strings.TrimSpace(opts.vmtestTranscriptDir) != "" {
-			return fmt.Errorf("--join-worker requires katlc agent transport")
-		}
 		deps := agentBootstrapDependencies(clusterName)
 		deps.Progress = bootstrapProgressWriter(stderr, opts.verbose)
 		result, err := runAgentWorkerJoin(ctx, request, strings.TrimSpace(opts.joinWorker), deps)
@@ -3261,14 +3252,9 @@ func runClusterBootstrap(ctx context.Context, opts clusterBootstrapOptions, stdo
 		}
 		return explainKubeconfigExists(err, opts.kubeconfigOut)
 	}
-	var result cluster.Result
-	if strings.TrimSpace(opts.vmtestTranscriptDir) != "" {
-		result, err = runBootstrap(ctx, request, bootstrapDependencies(opts.vmtestTranscriptDir))
-	} else {
-		deps := agentBootstrapDependencies(clusterName)
-		deps.Progress = bootstrapProgressWriter(stderr, opts.verbose)
-		result, err = runAgentBootstrap(ctx, request, deps)
-	}
+	deps := agentBootstrapDependencies(clusterName)
+	deps.Progress = bootstrapProgressWriter(stderr, opts.verbose)
+	result, err := runAgentBootstrap(ctx, request, deps)
 	if outputErr := writeBootstrapResult(stdout, opts.output, result); outputErr != nil && err == nil {
 		return outputErr
 	}
@@ -3391,15 +3377,6 @@ func bootstrapInventory(ctx context.Context, opts clusterBootstrapOptions, stder
 		inv.Nodes[index].MachineID = enrolled.machineID
 	}
 	return inv, clusterName, nil
-}
-
-func bootstrapDependencies(vmtestTranscriptDir string) cluster.Dependencies {
-	transport := vmtestAgentTransport{TranscriptDir: strings.TrimSpace(vmtestTranscriptDir)}
-	return cluster.Dependencies{
-		ReadinessChecker: readiness.Checker{Agent: transport},
-		NodeRunner:       cluster.TransportRunner{Transport: transport},
-		BootstrapRunner:  cluster.KubectlBootstrapRunner{},
-	}
 }
 
 func managementAgentConnector(clusterName string) cluster.TCPAgentConnector {
@@ -3800,134 +3777,4 @@ func validateWaitResourceTarget(name string) error {
 		return fmt.Errorf("target must be kind/name")
 	}
 	return nil
-}
-
-type vmtestAgentTransport struct {
-	TranscriptDir string
-}
-
-func (t vmtestAgentTransport) RunCommand(ctx context.Context, node inventory.PlannedNode, req readiness.CommandRequest) (readiness.CommandResult, error) {
-	client, err := t.dialNodeAgent(ctx, node)
-	if err != nil {
-		return readiness.CommandResult{}, err
-	}
-	defer client.Close()
-	if req.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
-		defer cancel()
-	}
-	result, err := client.RunCommand(ctx, &vmtestpb.RunCommandRequest{
-		Argv:            req.Argv,
-		StdoutLimit:     req.StdoutLimit,
-		StderrLimit:     req.StderrLimit,
-		SensitiveOutput: req.SensitiveOutput,
-	})
-	if err != nil {
-		return readiness.CommandResult{}, err
-	}
-	return readiness.CommandResult{
-		ExitStatus:      result.ExitStatus,
-		Stdout:          string(result.Stdout),
-		Stderr:          string(result.Stderr),
-		StdoutTruncated: result.StdoutTruncated,
-		StderrTruncated: result.StderrTruncated,
-	}, nil
-}
-
-func (t vmtestAgentTransport) ReadFile(ctx context.Context, node inventory.PlannedNode, req readiness.FileRequest) (readiness.FileResult, error) {
-	client, err := t.dialNodeAgent(ctx, node)
-	if err != nil {
-		return readiness.FileResult{}, err
-	}
-	defer client.Close()
-	if req.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
-		defer cancel()
-	}
-	result, err := client.ReadFile(ctx, &vmtestpb.ReadFileRequest{
-		Path:      req.Path,
-		MaxBytes:  req.MaxBytes,
-		Sensitive: req.Sensitive,
-	})
-	if err != nil {
-		return readiness.FileResult{}, err
-	}
-	return readiness.FileResult{
-		Content:   result.Content,
-		Truncated: result.Truncated,
-		Redaction: result.Redaction,
-	}, nil
-}
-
-func (t vmtestAgentTransport) WriteFile(ctx context.Context, node inventory.PlannedNode, req readiness.WriteFileRequest) (readiness.WriteFileResult, error) {
-	client, err := t.dialNodeAgent(ctx, node)
-	if err != nil {
-		return readiness.WriteFileResult{}, err
-	}
-	defer client.Close()
-	if req.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
-		defer cancel()
-	}
-	result, err := client.WriteFile(ctx, &vmtestpb.WriteFileRequest{
-		Path:      req.Path,
-		Content:   req.Content,
-		Mode:      req.Mode,
-		Sensitive: req.Sensitive,
-	})
-	if err != nil {
-		return readiness.WriteFileResult{}, err
-	}
-	return readiness.WriteFileResult{
-		SizeBytes: result.SizeBytes,
-		Redaction: result.Redaction,
-	}, nil
-}
-
-func (t vmtestAgentTransport) dialNodeAgent(ctx context.Context, node inventory.PlannedNode) (*vmtest.AgentClient, error) {
-	if node.Access.Method != "agent" {
-		return nil, fmt.Errorf("node %q access method %q is not supported by vmtest agent transport", node.Name, node.Access.Method)
-	}
-	cid, port, err := parseVSockCredentialRef(node.Access.CredentialRef)
-	if err != nil {
-		return nil, fmt.Errorf("node %q agent credentialRef: %w", node.Name, err)
-	}
-	return dialVMTestAgent(ctx, cid, port, t.transcriptPath(node))
-}
-
-func (t vmtestAgentTransport) transcriptPath(node inventory.PlannedNode) string {
-	if t.TranscriptDir == "" {
-		return ""
-	}
-	return filepath.Join(t.TranscriptDir, node.Name+".jsonl")
-}
-
-func parseVSockCredentialRef(value string) (uint32, uint32, error) {
-	parts := strings.Split(strings.TrimSpace(value), ":")
-	if len(parts) != 3 || parts[0] != "vsock" {
-		return 0, 0, fmt.Errorf("expected vsock:<cid>:<port>")
-	}
-	cid, err := parseUint32(parts[1], "cid")
-	if err != nil {
-		return 0, 0, err
-	}
-	port, err := parseUint32(parts[2], "port")
-	if err != nil {
-		return 0, 0, err
-	}
-	return cid, port, nil
-}
-
-func parseUint32(value, name string) (uint32, error) {
-	parsed, err := strconv.ParseUint(value, 10, 32)
-	if err != nil {
-		return 0, fmt.Errorf("%s must be a uint32: %w", name, err)
-	}
-	if parsed == 0 {
-		return 0, fmt.Errorf("%s must be non-zero", name)
-	}
-	return uint32(parsed), nil
 }
