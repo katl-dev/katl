@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 )
 
@@ -32,12 +33,8 @@ func planFixture(t *testing.T, validate *agentapi.ConfigValidationResult) (*fake
 	return fake, path
 }
 
-// A plan refused for mixing staged host changes with Kubernetes configuration
-// must still list the changes, mark the conflict and name the way out. It
-// rejects an implementation that returns the bare refusal before reporting,
-// and one that prints diagnostic text, which can carry values.
-func TestClusterApplyPlanRefusalListsConflictingChanges(t *testing.T) {
-	fake, path := planFixture(t, &agentapi.ConfigValidationResult{
+func mixedNextBootPlan() *agentapi.ConfigValidationResult {
+	return &agentapi.ConfigValidationResult{
 		Accepted: true, AcceptedApplyMode: "next-boot",
 		ChangedDomains: []string{"host-configuration", "kubeadm-config"},
 		DomainActions: []*agentapi.ConfigApplyDomainAction{
@@ -47,23 +44,26 @@ func TestClusterApplyPlanRefusalListsConflictingChanges(t *testing.T) {
 				Effects:    []*agentapi.ConfigApplyEffect{{Action: "restart", Target: "chronyd.service", Diagnostic: "SECRET-VALUE-1234"}}},
 			{Domain: "kubeadm-config", Action: "kubeadm-operation-required"},
 		},
-	})
+	}
+}
+
+// A plan that mixes staged host changes with Kubernetes configuration must
+// succeed and show both steps with the changes that belong to each. It rejects
+// an implementation that still refuses the plan, one that leaves the steps
+// unassigned, and one that prints diagnostic text, which can carry values.
+func TestClusterApplyPlanSplitsMixedChangeIntoSteps(t *testing.T) {
+	fake, path := planFixture(t, mixedNextBootPlan())
 	for _, format := range []string{"text", "json"} {
 		var out bytes.Buffer
-		err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1", "--plan", "-o", format}, &out, io.Discard)
-		if err == nil {
-			t.Fatalf("%s: refused plan returned success", format)
+		if err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1", "--plan", "-o", format}, &out, io.Discard); err != nil {
+			t.Fatalf("%s: mixed plan failed: %v", format, err)
 		}
-		for _, want := range []string{"host-configuration", "kubeadm-config", "--mode next-boot", "katlctl node reboot cp-1"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("%s: refusal lacks %q: %v", format, want, err)
-			}
-		}
-		if strings.Contains(out.String(), "SECRET-VALUE") || strings.Contains(err.Error(), "SECRET-VALUE") {
+		if strings.Contains(out.String(), "SECRET-VALUE") {
 			t.Fatalf("%s: plan leaked diagnostic text", format)
 		}
 		if format == "text" {
-			for _, want := range []string{"/etc/sysctl.d/50-x.conf", "/etc/chrony/old.conf", "added", "removed", "restart chronyd.service", "conflict"} {
+			for _, want := range []string{"/etc/sysctl.d/50-x.conf", "/etc/chrony/old.conf", "added", "removed", "restart chronyd.service",
+				"host-configuration (next-boot)  [step 1: staged now]", "kubeadm-config (kubeadm component operation)  [step 2: after the reboot, on the next apply]", "katlctl node reboot NODE"} {
 				if !strings.Contains(out.String(), want) {
 					t.Fatalf("text plan lacks %q:\n%s", want, out.String())
 				}
@@ -74,19 +74,12 @@ func TestClusterApplyPlanRefusalListsConflictingChanges(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 			t.Fatalf("json plan: %v\n%s", err, out.String())
 		}
-		if report.Result != "refused" || len(report.NodePlans) != 1 || report.NodePlans[0].Refusal == "" {
-			t.Fatalf("report %#v", report)
-		}
-		kinds := map[string]string{}
-		conflicts := map[string]bool{}
+		steps := map[string]int{}
 		for _, change := range report.NodePlans[0].Changes {
-			conflicts[change.Domain] = change.Conflict
-			for _, p := range change.Paths {
-				kinds[p.Path] = p.Kind
-			}
+			steps[change.Domain] = change.Step
 		}
-		if kinds["/etc/sysctl.d/50-x.conf"] != "added" || kinds["/etc/chrony/old.conf"] != "removed" || !conflicts["host-configuration"] || !conflicts["kubeadm-config"] {
-			t.Fatalf("changes %#v", report.NodePlans[0].Changes)
+		if report.Result != "planned" || steps["host-configuration"] != 1 || steps["kubeadm-config"] != 2 {
+			t.Fatalf("report %#v", report)
 		}
 	}
 	if fake.submitRequest != nil || fake.stageRequest != nil || fake.applyRequest != nil {
@@ -94,23 +87,87 @@ func TestClusterApplyPlanRefusalListsConflictingChanges(t *testing.T) {
 	}
 }
 
-// The same refusal outside --plan must stay an error that carries the detail,
-// and must not mutate the node.
-func TestClusterApplyRefusalNamesChanges(t *testing.T) {
-	fake, path := planFixture(t, &agentapi.ConfigValidationResult{
-		Accepted: true, AcceptedApplyMode: "next-boot",
-		ChangedDomains: []string{"host-configuration", "kubeadm-config"},
-		DomainActions: []*agentapi.ConfigApplyDomainAction{
-			{Domain: "host-configuration", Action: "native-host-configuration-boot-apply"},
-			{Domain: "kubeadm-config", Action: "kubeadm-operation-required"},
-		},
-	})
-	err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1"}, io.Discard, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "kubeadm-config") || !strings.Contains(err.Error(), "host-configuration") {
-		t.Fatalf("refusal does not name changes: %v", err)
+// An agent that reports only changed domains, as v2026.11.9 agents do, still
+// gets both steps and complete reboot guidance; --plan never claims anything
+// was staged. It rejects deriving the steps from per-domain actions alone,
+// which leaves such a node with empty change lists and guidance that omits the
+// pending Kubernetes changes.
+func TestClusterApplyMixedChangeWithoutDomainActions(t *testing.T) {
+	result := mixedNextBootPlan()
+	result.DomainActions = nil
+	fake, path := planFixture(t, result)
+	fake.submitAccepted = &agentapi.OperationAccepted{OperationId: "stage-cp-1", RequestDigest: strings.Repeat("e", 64)}
+	fake.operationStatus = &agentapi.OperationStatus{OperationId: "stage-cp-1", CandidateGenerationId: "generation-1", Terminal: true, Result: operation.ResultSucceeded}
+
+	var plan bytes.Buffer
+	if err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1", "--plan"}, &plan, io.Discard); err != nil {
+		t.Fatal(err)
 	}
-	if fake.submitRequest != nil || fake.stageRequest != nil || fake.applyRequest != nil {
-		t.Fatal("refused apply mutated node")
+	for _, want := range []string{"host-configuration (next-boot)  [step 1", "kubeadm-config (kubeadm component operation)  [step 2"} {
+		if !strings.Contains(plan.String(), want) {
+			t.Fatalf("plan lacks %q:\n%s", want, plan.String())
+		}
+	}
+	if strings.Contains(plan.String(), "staged for the next boot") || len(fake.submitRequests) != 0 {
+		t.Fatalf("plan claims or performs staging:\n%s", plan.String())
+	}
+
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1"}, &out, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Kubernetes configuration changes are pending") || strings.Contains(out.String(), "for ,") || strings.Contains(out.String(), "()") {
+		t.Fatalf("guidance:\n%s", out.String())
+	}
+}
+
+// A single-step plan carries no step numbers: a staged change without
+// Kubernetes configuration, and a live change with it. It rejects numbering
+// every plan.
+func TestClusterApplyPlanNumbersStepsOnlyWhenKubernetesWaits(t *testing.T) {
+	for name, tt := range map[string]struct {
+		mode    string
+		domains []string
+	}{
+		"host only":       {"next-boot", []string{"host-configuration"}},
+		"live kubernetes": {"live", []string{"kubeadm-config"}},
+	} {
+		var actions []*agentapi.ConfigApplyDomainAction
+		for _, domain := range tt.domains {
+			actions = append(actions, &agentapi.ConfigApplyDomainAction{Domain: domain})
+		}
+		for _, change := range configPlanChanges(&agentapi.ConfigValidationResult{AcceptedApplyMode: tt.mode, DomainActions: actions}) {
+			if change.Step != 0 {
+				t.Fatalf("%s: %s step = %d, want none", name, change.Domain, change.Step)
+			}
+		}
+	}
+}
+
+// Applying a mixed change stages the host part only: the kubeadm component
+// operations run from the committed generation, so none runs before the
+// reboot. The output names the commands that finish the change. It rejects an
+// implementation that refuses, one that runs the Kubernetes operations against
+// the uncommitted generation, and one that omits the reboot guidance.
+func TestClusterApplyStagesMixedChangeAndDefersKubernetes(t *testing.T) {
+	fake, path := planFixture(t, mixedNextBootPlan())
+	fake.submitAccepted = &agentapi.OperationAccepted{OperationId: "stage-cp-1", RequestDigest: strings.Repeat("e", 64)}
+	fake.operationStatus = &agentapi.OperationStatus{OperationId: "stage-cp-1", CandidateGenerationId: "generation-1", Terminal: true, Result: operation.ResultSucceeded}
+	var out, progress bytes.Buffer
+	if err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1"}, &out, &progress); err != nil {
+		t.Fatalf("mixed apply failed: %v", err)
+	}
+	if len(fake.submitRequests) != 1 || fake.submitRequests[0].OperationKind != "generation-stage" {
+		t.Fatalf("submitted %#v, want one generation-stage", fake.submitRequests)
+	}
+	for _, want := range []string{"Kubernetes configuration changes are pending and run after the reboot",
+		"katlctl node reboot cp-1 --config " + path, "katlctl cluster apply --config " + path} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+	if !strings.Contains(progress.String(), "component=control-plane status=skipped reason=node-config-reboot-required") {
+		t.Fatalf("progress lacks skipped component:\n%s", progress.String())
 	}
 }
 
@@ -129,10 +186,10 @@ func TestClusterApplyPlanNoChangesSaysSo(t *testing.T) {
 
 // node apply --plan renders through the same renderer.
 func TestNodeApplyPlanListsChanges(t *testing.T) {
-	changes := configPlanChanges([]*agentapi.ConfigApplyDomainAction{
+	changes := configPlanChanges(&agentapi.ConfigValidationResult{AcceptedApplyMode: "next-boot", DomainActions: []*agentapi.ConfigApplyDomainAction{
 		{Domain: "system-extensions", Action: "stage-next-boot"},
 		{Domain: "host-configuration", Paths: []string{"/etc/a"}, PathKinds: map[string]string{"/etc/a": "changed"}},
-	}, "next-boot")
+	}})
 	var out bytes.Buffer
 	if err := writeConfigPlanChanges(&out, changes); err != nil {
 		t.Fatal(err)
