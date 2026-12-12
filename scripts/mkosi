@@ -764,6 +764,8 @@ run_flags=(
     --env "KATL_VMTEST_IMAGE_SUPPORT=$vmtest_image_support"
     --env "KATL_BUILD_RUNTIME_RPMS=$([[ "$kernel_profile" == runtime || "$runtime_rpms_only" == 1 ]] && echo 1 || echo 0)"
     --env "KATL_RUNTIME_RPMS_ONLY=$runtime_rpms_only"
+    --env GIT_HTTP_LOW_SPEED_LIMIT
+    --env GIT_HTTP_LOW_SPEED_TIME
 )
 if [[ -n "$kernel_set_sha256" ]]; then
     run_flags+=(--env "KATL_KERNEL_LOCK=/work/_build/mkosi/kernel-rpms/records/$kernel_set_sha256.json")
