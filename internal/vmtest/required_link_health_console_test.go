@@ -47,8 +47,32 @@ Boot health:      Required link enp1s0 was reconfigured once in this boot after
                   systemd-networkd reports required link enp7s0 not online.
 `
 
+// consoleOutageInPane is the rendered console of a run in which the outage
+// diagnostic wraps inside the Node pane beside the Kubernetes pane, so its
+// rows interleave with the other pane's. Trimmed from its failure output.
+const consoleOutageInPane = `
+State:            Unhealthy            │State:            Waiting for cluster
+Node:             cp-1                 │                  bootstrap
+KatlOS:           0.0.0-dev            │Kubelet:          Not installed
+Network:          enp1s0:              │Next action:      From your workstation:
+                  10.200.149.2/24      │                  katlctl cluster
+Boot health:      management network   │                  bootstrap --config
+                  unavailable:         │                  <cluster.yaml>
+                  systemd-networkd     │Control plane:    api.katl.test:6443
+                  reports required link│API server:       Not started
+                  enp7s0 not online    │Controller:       Not started
+                  (carrier: no-carrier,│Scheduler:        Not started
+                  address: off) (kernel│etcd:             Not started
+                  carrier: down). Check│
+                  the link and the     │
+                  node's network       │
+                  configuration, then  │
+                  run 'katlctl node    │
+                  status <node>' again │
+`
+
 func TestRequiredLinkConsoleMatches(t *testing.T) {
-	const bootstrap = "Waitingforclusterbootstrap"
+	const bootstrap = "Waiting for cluster bootstrap"
 	tests := []struct {
 		name       string
 		console    string
@@ -61,6 +85,8 @@ func TestRequiredLinkConsoleMatches(t *testing.T) {
 		{"outage of the tested link fails", consoleOutageWithRecovery, bootstrap, false, false},
 		{"outage state fails", consoleOutage, bootstrap, false, false},
 		{"outage diagnostic matches", consoleOutage, "Unhealthy", true, true},
+		{"outage diagnostic wrapped in its pane matches", consoleOutageInPane, "Unhealthy", true, true},
+		{"outage diagnostic wrapped in its pane fails", consoleOutageInPane, "Unhealthy", false, false},
 		{"recovery notice is not the outage diagnostic", consoleRecoveryNoticeOnly, bootstrap, true, false},
 	}
 	for _, tt := range tests {

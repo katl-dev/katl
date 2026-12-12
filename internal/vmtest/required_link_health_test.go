@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/managementnetwork"
+	"github.com/katl-dev/katl/internal/operatorconsole/consoletest"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
@@ -134,7 +135,7 @@ LinkLocalAddressing=no
 			t.Fatalf("%s: waiting for console state %s (link diagnostic=%t): %v\n%s", phase, state, diagnostic, err, rendered)
 		}
 	}
-	waitConsole("carrier-up", "Waitingforclusterbootstrap", false)
+	waitConsole("carrier-up", "Waiting for cluster bootstrap", false)
 
 	bootID := guestBootID(t, ctx, client)
 	const selectionPath = "/var/lib/katl/boot/selection.json"
@@ -184,7 +185,7 @@ bootctl --no-pager list --json=short`)
 	}
 	waitOnline()
 	waitStatus("carrier-restored", "OK")
-	waitConsole("carrier-restored", "Waitingforclusterbootstrap", false)
+	waitConsole("carrier-restored", "Waiting for cluster bootstrap", false)
 	assertBootUnchanged("efi-after-recovery")
 
 	guestCommand(t, ctx, guest, "remove-required-link-address", "ip", "address", "del", address, "dev", link)
@@ -210,29 +211,22 @@ bootctl --no-pager list --json=short`)
 // Boot health rows stay allowed: a one-time link recovery notice, for this or
 // another link, is not an outage.
 func requiredLinkConsoleMatches(rendered, state, link string, diagnostic bool) bool {
-	compact := compactText(rendered)
-	if !strings.Contains(compact, "State:"+state) {
+	if !consoletest.Contains(rendered, "State: "+state) {
 		return false
 	}
 	if diagnostic {
-		return containsAll(compact, compactText(managementnetwork.NotOnlineReason(link)), "Checkthelinkandthenode'snetworkconfiguration")
+		return consoletest.Contains(rendered, managementnetwork.NotOnlineReason(link), "Check the link and the node's network configuration")
 	}
 	for _, reason := range []string{
 		managementnetwork.NotOnlineReason(link),
 		managementnetwork.NoCarrierReason(link),
 		managementnetwork.LacksAddressReason(link),
 	} {
-		if strings.Contains(compact, compactText(reason)) {
+		if consoletest.Contains(rendered, reason) {
 			return false
 		}
 	}
 	return true
-}
-
-// compactText removes all whitespace so that console line wrapping does not
-// split a match.
-func compactText(text string) string {
-	return strings.Join(strings.Fields(text), "")
 }
 
 func waitRequiredLinkCarrier(t *testing.T, ctx context.Context, guest *GuestControl, mac string, up bool) string {
