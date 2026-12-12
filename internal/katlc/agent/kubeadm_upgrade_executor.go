@@ -23,8 +23,10 @@ import (
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
+	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 	"gopkg.in/yaml.v3"
 )
 
@@ -958,11 +960,19 @@ func (e *Executor) stageKubernetesCandidate(previous generation.GenerationSpec, 
 		TargetKubeadmAccessMode: kubeadmAccessOperationPrivate,
 		KubeletActivationGate:   kubeletGateOperationReleased,
 	}
+	spec.Confexts = slices.Clone(previous.Confexts)
 	if err := e.cloneCandidateConfext(previous.GenerationID, request.CandidateGenerationID, spec.Confexts); err != nil {
 		return generation.ExtensionRef{}, err
 	}
 	for i := range spec.Confexts {
 		spec.Confexts[i].Path = filepath.ToSlash(filepath.Join(generation.GenerationRecordsDir, request.CandidateGenerationID, "confext"))
+	}
+	configuration, err := configapply.ReadGenerationConfiguration(e.Root, previous.GenerationID)
+	if err != nil {
+		return generation.ExtensionRef{}, err
+	}
+	if err := e.recordTargetKubernetesVersion(&configuration, spec.Confexts, request.TargetPayloadVersion); err != nil {
+		return generation.ExtensionRef{}, err
 	}
 	spec.CreatedAt = e.clock()
 	status, err := generation.NewGenerationStatus(spec, generation.CommitStateCandidate, generation.BootStatePending, generation.HealthStateUnknown, e.clock())
@@ -972,14 +982,55 @@ func (e *Executor) stageKubernetesCandidate(previous generation.GenerationSpec, 
 	if err := generation.WriteGeneration(e.Root, spec, status, nil); err != nil {
 		return generation.ExtensionRef{}, fmt.Errorf("write candidate generation %s (%s): %w", request.CandidateGenerationID, dir, err)
 	}
-	configuration, err := configapply.ReadGenerationConfiguration(e.Root, previous.GenerationID)
-	if err != nil {
-		return generation.ExtensionRef{}, err
-	}
 	if err := configapply.WriteGenerationConfiguration(e.Root, request.CandidateGenerationID, configuration); err != nil {
 		return generation.ExtensionRef{}, err
 	}
 	return ref, nil
+}
+
+// recordTargetKubernetesVersion makes the candidate's kubeadm input, in its
+// stored form and in its generated confext, name the version the upgrade
+// installs. A cluster apply compares its desired configuration with this
+// input, so keeping the source version would plan a kubeadm change nobody made.
+// Editing a confext file changes its directory digest, so the digest is
+// recorded again.
+func (e *Executor) recordTargetKubernetesVersion(configuration *configapply.GenerationConfiguration, confexts []generation.GeneratedConfext, version string) error {
+	if configuration.Kubeadm.IsZero() {
+		return nil
+	}
+	input, err := configuration.Kubeadm.WithKubernetesVersion(version)
+	if err != nil {
+		return err
+	}
+	configuration.Kubeadm = input
+	for i, ref := range confexts {
+		if !generation.IsGeneratedConfextName(ref.Name) {
+			continue
+		}
+		dir := rootedRuntimePath(e.Root, ref.Path)
+		path := filepath.Join(dir, input.Plan().Config.RenderPath)
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if content, err = kubeadmconfig.SetKubernetesVersion(content, version); err != nil {
+			return fmt.Errorf("set Kubernetes version in confext %s: %w", ref.Name, err)
+		}
+		if err := persistedrecord.WriteFileAtomic(path, content, info.Mode().Perm()); err != nil {
+			return err
+		}
+		if confexts[i].SHA256, err = generation.DigestDirectory(dir); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (e *Executor) inheritCandidateExtensionRefs(previousID, candidateID, subdir string, refs []generation.ExtensionRef, skipName string) ([]generation.ExtensionRef, error) {
