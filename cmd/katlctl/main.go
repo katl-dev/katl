@@ -753,7 +753,11 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 		if err := w.flush(); err != nil {
 			return err
 		}
-		if changes := configPlanChanges(report.Plan.GetDomainActions(), generation.ApplyModeNextBoot); len(changes) > 0 {
+		if changes := configPlanChanges(&agentapi.ConfigValidationResult{
+			AcceptedApplyMode: generation.ApplyModeNextBoot,
+			DomainActions:     report.Plan.GetDomainActions(),
+			ChangedDomains:    report.Plan.ChangedDomains,
+		}); len(changes) > 0 {
 			if _, err := fmt.Fprintln(stdout, "Configuration changes:"); err != nil {
 				return err
 			}
