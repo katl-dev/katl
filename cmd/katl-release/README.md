@@ -29,7 +29,7 @@ scripts/katl-release cut 2026.12.1 main
 Supply a complete final version such as `2026.12.1` and a revision reachable
 from `main`. The command resolves the revision on GitHub, prints the commit,
 and checks for an existing release branch and tags. If the branch already
-points to the selected commit, the command exits successfully, even after the
+points to the selected commit, the branch step is complete, even after the
 version has been tagged.
 
 For a new cut, the command dispatches **Cut release** on `main`, prints the
@@ -37,12 +37,56 @@ run URL, follows the job, and verifies the branch head before printing the
 `release` command. If the run fails, the command reports the failed job and
 the run URL.
 
+After the branch exists, including on a repeat cut, the command rotates the
+milestones, so the work tracked in the rolling `next-release` milestone
+becomes the release's milestone:
+
+1. If `v<version>` is closed, the command stops.
+2. If `v<version>` does not exist, the command renames the one open
+   `next-release` milestone to it. Linked issues keep their milestone as
+   history. If neither milestone exists, create `next-release` and rerun.
+3. If no open `next-release` exists, the command creates one.
+4. The command moves open issues and PRs of `v<version>` that lack the
+   `release-blocker` label to `next-release`. Blockers and the notes pull
+   request below stay.
+
+Each step reads the current state first and prints one line per action. The
+rename also writes a `Rotation: moving open work to next-release.` line to the
+milestone description, and the finished rotation replaces it with
+`Rotation: open work moved to next-release.` A repeat cut leaves work added
+afterwards where it is, and resumes an unfinished rotation. If `v<version>` and
+`next-release` both exist and the description has neither line, for example
+because it was replaced, the command moves nothing and says which line to add.
+
+When the branch carries a notes commit, `cut` also opens a pull request of that
+change to `main` from `release-notes/<version>` and enables auto-merge pinned to
+its head, so the next release starts from an empty `next.md`. The pull request
+joins `v<version>`, which therefore cannot close before `main` has the notes.
+The command reads whether `main` has the notes from
+`docs/releases/<version>.md` at its tip, so it opens no pull request when
+`main` already has them and opens a new one when an earlier pull request was
+closed without merging. After a failure, rerun the same `cut` command to
+resume.
+
 ### `cut-branch`
 
 The **Cut release** workflow builds `katl-release` from the checkout without
 any restored cache and runs `katl-release cut-branch VERSION REVISION` with a
 full commit SHA. It uses the same checks, creates the branch if needed, and
-reads it back. Use `cut` to start the workflow from a checkout.
+reads it back. It does not rotate milestones or open pull requests, because the
+workflow token cannot. Use `cut` to start the workflow from a checkout.
+
+When `docs/releases/next.md` holds guidance at the revision, the branch starts
+one notes commit above it. That commit moves the guidance to
+`docs/releases/<version>.md` and empties `next.md`, so the candidate and the
+final build the same commit. Without guidance, the branch starts at the
+revision. The command refuses guidance beside an existing
+`docs/releases/<version>.md` before any write. A branch at the revision, or at
+its notes commit, counts as cut, as does a later head whose first commit
+above the revision is that notes commit, or any later head when the revision
+had no guidance. The notes commit must hold the revision's guidance as
+`docs/releases/<version>.md`. A branch at the revision while `next.md` holds
+guidance there, and any other head, is refused.
 
 ### `journeys`
 
@@ -429,32 +473,51 @@ once into a temporary `katl-release-*` directory outside the bundle and removes
 it when the check finishes. The GitHub workflow publishes after its
 validation gates pass.
 
-## Merge an unshipped version milestone
+## Close and merge milestones
+
+### `close-milestone`
+
+```sh
+scripts/katl-release close-milestone 2026.12.1
+```
+
+Run this after the release is published. The command refuses while the
+GitHub release for `v2026.12.1` is unpublished or while the milestone still
+has open issues or PRs, which it lists, or while `main` lacks the
+`docs/releases/<version>.md` that the release branch carries. Otherwise it
+closes the milestone.
+On a milestone that is already closed, it reports so and succeeds.
 
 ### `merge-milestone`
 
 Use `merge-milestone` once the release team has confirmed that a version
-will not ship. Pass both final versions without the `v` prefix. The
-following version must be later and have an open milestone. The source
-milestone description must link to its plan issue, titled
-`plan: v<version> scope and priorities`.
+will not ship. Pass one final version without the `v` prefix. Its open work
+moves to the open `next-release` milestone. If the source milestone
+description links a plan issue titled `plan: v<version> scope and priorities`,
+that issue must be closed, and the command comments on it. Without a linked
+plan, the command skips the plan checks and the comment. The command also
+closes an open notes pull request of the version, with one comment. If `main`
+already has `docs/releases/<version>.md`, it opens a pull request from
+`release-notes-fold/<version>` with auto-merge that moves those notes back
+into `next.md`, ahead of any guidance already there. A fold branch left on an
+older tip of `main` is refused and must be deleted.
 
 ```sh
-scripts/katl-release merge-milestone 2026.12.1 2026.12.2
+scripts/katl-release merge-milestone 2026.12.1
 ```
 
 The preview lists the open issues and PRs to move, the plan issue to
-comment on, and the milestone to close. A published final release prevents
-the merge. A published candidate is compatible with abandoning its final
-version. The command refuses, before any write, while the plan issue is
-open; close it as not planned, then rerun.
+comment on if there is one, and the milestone to close. A published final
+release prevents the merge. A published candidate is compatible with
+abandoning its final version. The command refuses, before any write, while
+the plan issue is open; close it as not planned, then rerun.
 
 ```sh
-scripts/katl-release merge-milestone --apply 2026.12.1 2026.12.2
+scripts/katl-release merge-milestone --apply 2026.12.1
 ```
 
 Apply requires GitHub write access to issues and pull requests. Each move
-preserves labels, and closed work stays in the source milestone. The command
-comments once on the source plan issue with a link to the following
-milestone, then closes the source. If a write fails, rerun the same command
-to finish. [Release agent procedure](../../dev/agents/roles/release.md#merge-an-unshipped-milestone)
+preserves labels, and closed work stays in the source milestone. With a plan
+issue, the command comments once with a link to `next-release`. It then
+closes the source. If a write fails, rerun the same command to finish.
+[Release agent procedure](../../dev/agents/roles/release.md#merge-an-unshipped-milestone)

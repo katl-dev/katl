@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/katl-dev/katl/internal/automationpr"
 	"io"
 	"net"
 	"net/http"
@@ -137,6 +138,9 @@ type reader struct {
 	provenance *provenance
 	// self is the run making the decision, excluded from the active runs.
 	self int64
+	// gh runs the gh commands of the shared automation code; nil means gh
+	// itself.
+	gh automationpr.Runner
 	// delay is the first retry delay; zero means the default.
 	delay time.Duration
 	// registry is the HTTP client for extension repositories; nil means one

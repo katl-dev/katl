@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/automationpr"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
@@ -36,110 +37,173 @@ func cut(ctx context.Context, args []string, stdout, stderr io.Writer, r *reader
 		}
 	}
 	fmt.Fprintf(stdout, "Source: %s\n", commit)
-	already, err := checkCut(ctx, r, version, commit)
+	head, err := checkCut(ctx, r, version, commit)
 	if err != nil {
 		return err
 	}
 	branch := releasestate.Branch(version)
-	if already {
-		fmt.Fprintf(stdout, "%s is already cut at %s.\n", branch, commit)
+	fresh := head.SHA == ""
+	if !fresh {
+		fmt.Fprintf(stdout, "%s is already cut at %s.\n", branch, head.SHA)
+	} else {
+		if inWorkflow {
+			head, err = createReleaseBranch(ctx, r, version, commit)
+		} else {
+			head, err = dispatchCut(ctx, r, call, version, commit, stdout, stderr)
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "%s exists at %s.\n", branch, head.SHA)
+	}
+	if inWorkflow {
 		return nil
 	}
 
-	if inWorkflow {
-		if err := createReleaseBranch(ctx, r, call, version, commit); err != nil {
-			return err
-		}
-	} else {
-		if err := dispatchCut(ctx, r, call, version, commit, stdout, stderr); err != nil {
-			return err
+	// The workflow's App token cannot edit milestones or open pull
+	// requests, so the local cut does both, on a repeat cut too.
+	write := func(ctx context.Context, name string, args ...string) ([]byte, error) { return call(name, args...) }
+	if err := rotateMilestones(ctx, stdout, r, write, version); err != nil {
+		return fmt.Errorf("%w\nRun scripts/katl-release cut %s %s to resume", err, version, commit)
+	}
+	if head.Notes != "" {
+		if err := ensureNotesPR(ctx, stdout, r, write, version, head.Notes); err != nil {
+			return fmt.Errorf("%w\nRun scripts/katl-release cut %s %s to resume", err, version, commit)
 		}
 	}
-	fmt.Fprintf(stdout, "%s exists at %s.\n", branch, commit)
-	if !inWorkflow {
+	if fresh {
 		fmt.Fprintf(stdout, "Next: scripts/katl-release release %s\n", version)
 	}
 	return nil
 }
 
-// checkCut returns whether the branch already exists at the selected commit,
-// or an error when this version and commit cannot be used for a cut.
-func checkCut(ctx context.Context, r *reader, version releaseversion.Version, commit string) (bool, error) {
+// cutHead is the release branch of a cut: its head, and the notes commit
+// that is the head or one of its ancestors, if the cut made one.
+type cutHead struct{ SHA, Notes string }
+
+// checkCut returns the release branch when it is already cut from the
+// selected commit, with an empty SHA when it does not exist. It returns an
+// error when this version and commit cannot be used for a cut.
+func checkCut(ctx context.Context, r *reader, version releaseversion.Version, commit string) (cutHead, error) {
 	landed, err := r.isAncestor(ctx, commit, "main")
 	if notFound(err) {
-		return false, fmt.Errorf("commit %s could not be found on GitHub. Choose a commit from main: %w", commit, err)
+		return cutHead{}, fmt.Errorf("commit %s could not be found on GitHub. Choose a commit from main: %w", commit, err)
 	}
 	if err != nil {
-		return false, err
+		return cutHead{}, err
 	}
 	if !landed {
-		return false, fmt.Errorf("%s is not reachable from main. Choose a commit from main", commit)
+		return cutHead{}, fmt.Errorf("%s is not reachable from main. Choose a commit from main", commit)
 	}
 
 	// A repeat cut at the branch's commit stays complete after tagging.
-	already, err := cutBranchExists(ctx, r, version, commit)
-	if already || err != nil {
-		return already, err
+	head, err := cutBranchHead(ctx, r, version, commit)
+	if head.SHA != "" || err != nil {
+		return head, err
 	}
 
 	tags, err := r.refs(ctx, "tags/"+version.Tag())
 	if err != nil {
-		return false, err
+		return cutHead{}, err
 	}
 	for _, ref := range tags {
 		tag := strings.TrimPrefix(ref.Ref, "refs/tags/")
 		if releasestate.IsVersionTag(version, tag) {
-			return false, fmt.Errorf("tag %s already exists for %s. Choose the next version", tag, version)
+			return cutHead{}, fmt.Errorf("tag %s already exists for %s. Choose the next version", tag, version)
 		}
 	}
-	return false, nil
+	return cutHead{}, nil
 }
 
-func cutBranchExists(ctx context.Context, r *reader, version releaseversion.Version, commit string) (bool, error) {
+// cutBranchHead reads the release branch. The branch is a cut of commit when
+// it is commit itself, or a descendant of it: one whose first commit above
+// commit is the notes commit, or any descendant when commit had no guidance
+// and the cut made no notes commit. A cut at a commit with guidance must have
+// a notes commit, so a branch without one is refused. It returns an empty SHA
+// when the branch does not exist.
+func cutBranchHead(ctx context.Context, r *reader, version releaseversion.Version, commit string) (cutHead, error) {
 	head, err := r.refCommit(ctx, releasestate.Ref(version))
 	if err != nil || head == "" {
-		return false, err
+		return cutHead{}, err
 	}
-	if head != commit {
-		return false, fmt.Errorf("%s exists at %s, but the requested commit is %s. Choose the next version",
-			releasestate.Branch(version), head, commit)
+	guidance, _, err := r.fileAt(ctx, nextNotesFile, commit)
+	if err != nil {
+		return cutHead{}, err
 	}
-	return true, nil
+	pending := strings.TrimSpace(string(guidance)) != ""
+	if head == commit {
+		if pending {
+			return cutHead{}, fmt.Errorf("%s exists at %s, but %s holds guidance there that a cut moves into a notes commit. Delete the branch and cut again",
+				releasestate.Branch(version), commit, nextNotesFile)
+		}
+		return cutHead{SHA: head}, nil
+	}
+
+	first, err := r.firstCommitAfter(ctx, commit, head)
+	if err != nil {
+		return cutHead{}, err
+	}
+	if first != "" {
+		notes, err := r.isNotesCommit(ctx, version, commit, first)
+		if err != nil {
+			return cutHead{}, err
+		}
+		if notes {
+			return cutHead{SHA: head, Notes: first}, nil
+		}
+		if !pending {
+			return cutHead{SHA: head}, nil
+		}
+	}
+	return cutHead{}, fmt.Errorf("%s exists at %s, but the requested commit is %s. Choose the next version",
+		releasestate.Branch(version), head, commit)
 }
 
 // awaitCutBranch reads the release branch after a write that creates it until
-// the branch shows or readbackWait passes. A branch at another commit is
-// refused at once.
-func awaitCutBranch(ctx context.Context, r *reader, version releaseversion.Version, commit string) (bool, error) {
-	exists, err := awaitReadback(ctx, r, func(ctx context.Context) (bool, bool, error) {
-		exists, err := cutBranchExists(ctx, r, version, commit)
-		return exists, exists, err
+// the branch shows or readbackWait passes. It returns an empty SHA if the
+// branch did not show. A branch at another commit is refused at once.
+func awaitCutBranch(ctx context.Context, r *reader, version releaseversion.Version, commit string) (cutHead, error) {
+	head, err := awaitReadback(ctx, r, func(ctx context.Context) (cutHead, bool, error) {
+		head, err := cutBranchHead(ctx, r, version, commit)
+		return head, head.SHA != "", err
 	}, nil)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return false, nil
+		return cutHead{}, nil
 	}
-	return exists, err
+	return head, err
 }
 
-func createReleaseBranch(ctx context.Context, r *reader, call command, version releaseversion.Version, commit string) error {
-	endpoint := r.repo("git/refs")
-	_, writeErr := call("gh", "api", "--method", "POST", endpoint, "-f", "ref="+releasestate.Ref(version), "-f", "sha="+commit)
+// createReleaseBranch creates the release branch for the workflow and returns
+// its head. The branch starts at commit, or at one notes commit on top of it
+// when next.md holds the guidance for this release.
+func createReleaseBranch(ctx context.Context, r *reader, version releaseversion.Version, commit string) (cutHead, error) {
+	target := commit
+	notes, err := r.pendingNotes(ctx, version, commit)
+	if err != nil {
+		return cutHead{}, err
+	}
+	if notes != nil {
+		if target, err = createNotesCommit(ctx, r, version, commit, notes); err != nil {
+			return cutHead{}, err
+		}
+	}
+
+	writeErr := automationpr.CreateRef(ctx, r.runner(), r.repository, releasestate.Ref(version), target)
 	// A concurrent cut or a lost response can leave the ref in place. Check
 	// the actual ref after the single create request, including on error. A
 	// refused request is checked once; an accepted one waits for the ref.
-	read := cutBranchExists
+	read := cutBranchHead
 	if writeErr == nil {
 		read = awaitCutBranch
 	}
-	exists, err := read(ctx, r, version, commit)
-	if !exists && writeErr != nil {
-		writeErr = ghFailure("create "+releasestate.Ref(version), writeErr, stderrOf(writeErr))
-		return errors.Join(writeErr, err)
+	head, err := read(ctx, r, version, commit)
+	if head.SHA == "" && writeErr != nil {
+		return cutHead{}, errors.Join(fmt.Errorf("create %s: %w", releasestate.Ref(version), writeErr), err)
 	}
-	if err == nil && !exists {
-		return fmt.Errorf("GitHub did not return %s after creating it. Inspect the run before retrying", releasestate.Ref(version))
+	if err == nil && head.SHA == "" {
+		return cutHead{}, fmt.Errorf("GitHub did not return %s after creating it. Inspect the run before retrying", releasestate.Ref(version))
 	}
-	return err
+	return head, err
 }
 
 // cutDispatch names the workflow as GitHub does, which is the title of a run
@@ -149,29 +213,29 @@ func cutDispatch(version releaseversion.Version, commit string) workflowDispatch
 		title: fmt.Sprintf("Cut release %s at %s", version, commit)}
 }
 
-func dispatchCut(ctx context.Context, r *reader, call command, version releaseversion.Version, commit string, stdout, stderr io.Writer) error {
+func dispatchCut(ctx context.Context, r *reader, call command, version releaseversion.Version, commit string, stdout, stderr io.Writer) (cutHead, error) {
 	target := cutDispatch(version, commit)
 	inputs := []string{"-f", "version=" + version.String(), "-f", "revision=" + commit}
 	const recovery = "Check the Cut release runs in GitHub Actions before dispatching again."
 	selected, err := dispatchWorkflow(ctx, r, call, target, inputs, recovery, recovery)
 	if err != nil {
-		return err
+		return cutHead{}, err
 	}
 	run, jobs, err := followWorkflow(ctx, r, target.name, "", selected, stdout, stderr)
 	if err != nil {
-		return fmt.Errorf("follow Cut release run %s: %w", selected.HTMLURL, err)
+		return cutHead{}, fmt.Errorf("follow Cut release run %s: %w", selected.HTMLURL, err)
 	}
 	if run.Conclusion != "success" {
-		return workflowFailure(target.name, run, jobs)
+		return cutHead{}, workflowFailure(target.name, run, jobs)
 	}
 
-	exists, err := awaitCutBranch(ctx, r, version, commit)
+	head, err := awaitCutBranch(ctx, r, version, commit)
 	if err != nil {
-		return fmt.Errorf("Cut release run %s succeeded, but %w", run.HTMLURL, err)
+		return cutHead{}, fmt.Errorf("Cut release run %s succeeded, but %w", run.HTMLURL, err)
 	}
-	if !exists {
-		return fmt.Errorf("Cut release run %s succeeded, but %s is missing. Inspect the run before retrying",
+	if head.SHA == "" {
+		return cutHead{}, fmt.Errorf("Cut release run %s succeeded, but %s is missing. Inspect the run before retrying",
 			run.HTMLURL, releasestate.Branch(version))
 	}
-	return nil
+	return head, nil
 }

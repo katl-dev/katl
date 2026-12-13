@@ -7,12 +7,44 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
+
+// Runner runs gh with args and feeds input to its standard input. A nil
+// Runner means ExecGH. A caller supplies its own to classify failures, retry
+// idempotent calls or observe them in a test.
+type Runner func(ctx context.Context, input []byte, args ...string) ([]byte, error)
+
+// ExecGH runs the gh command. A failure wraps the *exec.ExitError, whose
+// Stderr holds gh's diagnostics.
+func ExecGH(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Stdin = bytes.NewReader(input)
+	var diagnostics bytes.Buffer
+	cmd.Stderr = &diagnostics
+	data, err := cmd.Output()
+	if err != nil {
+		if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+			exit.Stderr = diagnostics.Bytes()
+		}
+		return nil, fmt.Errorf("%w: %s", err, diagnostics.String())
+	}
+	return data, nil
+}
+
+// File is one path of a commit. A deleted file has no content, and a file
+// with no content that is not deleted is empty.
+type File struct {
+	Path    string
+	Content []byte
+	Delete  bool
+}
 
 // Proposal is one file written on top of a base commit.
 type Proposal struct {
@@ -22,9 +54,82 @@ type Proposal struct {
 	Message    string
 	Path       string
 	Content    []byte
+	// Also holds further files of the same commit.
+	Also []File
 	// Matches returns an error when an existing branch carries different
 	// content at Path, so that branch is preserved rather than reused.
 	Matches func(existing []byte) error
+	// ExactBase makes an existing branch be used as it is, and only when its
+	// head is one commit on Base. The branch is never advanced by merging
+	// Base into it.
+	ExactBase bool
+	// Run runs gh; nil means ExecGH.
+	Run Runner
+}
+
+func (p Proposal) runner() Runner {
+	if p.Run == nil {
+		return ExecGH
+	}
+	return p.Run
+}
+
+// Commit creates the commit of p on top of p.Base and returns its SHA,
+// without a branch. Creating it again only makes another unreferenced commit.
+func Commit(ctx context.Context, p Proposal) (string, error) {
+	run, api := p.runner(), "repos/"+p.Repository
+	var parent struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if _, err := gh(ctx, run, "GET", api+"/git/commits/"+p.Base, nil, &parent); err != nil {
+		return "", err
+	}
+	files := slices.Concat([]File{{Path: p.Path, Content: p.Content}}, p.Also)
+	if p.Path == "" {
+		files = p.Also
+	}
+	var entries []map[string]any
+	for _, f := range files {
+		entry := map[string]any{"path": f.Path, "mode": "100644", "type": "blob"}
+		switch {
+		case f.Delete:
+			entry["sha"] = nil
+		case len(f.Content) == 0:
+			// A tree entry has no empty inline content, so an empty file is
+			// a blob.
+			var blob struct {
+				SHA string `json:"sha"`
+			}
+			if _, err := gh(ctx, run, "POST", api+"/git/blobs", map[string]string{"content": "", "encoding": "utf-8"}, &blob); err != nil {
+				return "", err
+			}
+			entry["sha"] = blob.SHA
+		default:
+			entry["content"] = string(f.Content)
+		}
+		entries = append(entries, entry)
+	}
+	var tree struct {
+		SHA string `json:"sha"`
+	}
+	if _, err := gh(ctx, run, "POST", api+"/git/trees", map[string]any{"base_tree": parent.Tree.SHA, "tree": entries}, &tree); err != nil {
+		return "", err
+	}
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	if _, err := gh(ctx, run, "POST", api+"/git/commits", map[string]any{"message": p.Message, "tree": tree.SHA, "parents": []string{p.Base}}, &commit); err != nil {
+		return "", err
+	}
+	return commit.SHA, nil
+}
+
+// CreateRef creates a branch or tag ref at sha. It fails if the ref exists.
+func CreateRef(ctx context.Context, run Runner, repository, ref, sha string) error {
+	_, err := gh(ctx, run, "POST", "repos/"+repository+"/git/refs", map[string]string{"ref": ref, "sha": sha}, nil)
+	return err
 }
 
 // Publish creates Branch with one commit on Base that writes Path, or, when
@@ -32,24 +137,38 @@ type Proposal struct {
 // It never force-updates or recreates a branch, because reviewers and CI may
 // be looking at it. It returns the branch head to qualify.
 func Publish(ctx context.Context, p Proposal) (string, error) {
-	api := "repos/" + p.Repository
+	run, api := p.runner(), "repos/"+p.Repository
 	var existing struct {
 		Object struct {
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	_, err := gh(ctx, "GET", api+"/git/ref/heads/"+p.Branch, nil, &existing)
+	_, err := gh(ctx, run, "GET", api+"/git/ref/heads/"+p.Branch, nil, &existing)
 	if err == nil {
-		if _, err := gh(ctx, "POST", api+"/merges", map[string]string{"base": p.Branch, "head": p.Base}, nil); err != nil {
-			return "", err
-		}
-		if _, err := gh(ctx, "GET", api+"/git/ref/heads/"+p.Branch, nil, &existing); err != nil {
-			return "", err
+		if p.ExactBase {
+			var head struct {
+				Parents []struct {
+					SHA string `json:"sha"`
+				} `json:"parents"`
+			}
+			if _, err := gh(ctx, run, "GET", api+"/git/commits/"+existing.Object.SHA, nil, &head); err != nil {
+				return "", err
+			}
+			if len(head.Parents) != 1 || head.Parents[0].SHA != p.Base {
+				return "", fmt.Errorf("branch %s is not one commit on %s; delete it and rerun", p.Branch, p.Base)
+			}
+		} else {
+			if _, err := gh(ctx, run, "POST", api+"/merges", map[string]string{"base": p.Branch, "head": p.Base}, nil); err != nil {
+				return "", err
+			}
+			if _, err := gh(ctx, run, "GET", api+"/git/ref/heads/"+p.Branch, nil, &existing); err != nil {
+				return "", err
+			}
 		}
 		var file struct {
 			Content string `json:"content"`
 		}
-		if _, err := gh(ctx, "GET", api+"/contents/"+p.Path+"?ref="+existing.Object.SHA, nil, &file); err != nil {
+		if _, err := gh(ctx, run, "GET", api+"/contents/"+p.Path+"?ref="+existing.Object.SHA, nil, &file); err != nil {
 			return "", err
 		}
 		data, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
@@ -65,34 +184,17 @@ func Publish(ctx context.Context, p Proposal) (string, error) {
 		return "", err
 	}
 
-	var parent struct {
-		Tree struct {
-			SHA string `json:"sha"`
-		} `json:"tree"`
-	}
-	if _, err := gh(ctx, "GET", api+"/git/commits/"+p.Base, nil, &parent); err != nil {
+	commit, err := Commit(ctx, p)
+	if err != nil {
 		return "", err
 	}
-	entries := []map[string]string{{"path": p.Path, "mode": "100644", "type": "blob", "content": string(p.Content)}}
-	var tree struct {
-		SHA string `json:"sha"`
-	}
-	if _, err := gh(ctx, "POST", api+"/git/trees", map[string]any{"base_tree": parent.Tree.SHA, "tree": entries}, &tree); err != nil {
+	if err := CreateRef(ctx, run, p.Repository, "refs/heads/"+p.Branch, commit); err != nil {
 		return "", err
 	}
-	var commit struct {
-		SHA string `json:"sha"`
-	}
-	if _, err := gh(ctx, "POST", api+"/git/commits", map[string]any{"message": p.Message, "tree": tree.SHA, "parents": []string{p.Base}}, &commit); err != nil {
-		return "", err
-	}
-	if _, err := gh(ctx, "POST", api+"/git/refs", map[string]string{"ref": "refs/heads/" + p.Branch, "sha": commit.SHA}, nil); err != nil {
-		return "", err
-	}
-	return commit.SHA, nil
+	return commit, nil
 }
 
-func gh(ctx context.Context, method, endpoint string, input, output any) ([]byte, error) {
+func gh(ctx context.Context, run Runner, method, endpoint string, input, output any) ([]byte, error) {
 	args := []string{"api", "--method", method, endpoint}
 	var body []byte
 	if input != nil {
@@ -103,13 +205,9 @@ func gh(ctx context.Context, method, endpoint string, input, output any) ([]byte
 		}
 		args = append(args, "--input", "-")
 	}
-	cmd := exec.CommandContext(ctx, "gh", args...)
-	cmd.Stdin = bytes.NewReader(body)
-	var diagnostics bytes.Buffer
-	cmd.Stderr = &diagnostics
-	data, err := cmd.Output()
+	data, err := run(ctx, body, args...)
 	if err != nil {
-		return nil, fmt.Errorf("GitHub %s %s: %w: %s", method, endpoint, err, diagnostics.String())
+		return nil, fmt.Errorf("GitHub %s %s: %w", method, endpoint, err)
 	}
 	if output != nil && len(bytes.TrimSpace(data)) != 0 {
 		if err := json.Unmarshal(data, output); err != nil {
@@ -119,11 +217,38 @@ func gh(ctx context.Context, method, endpoint string, input, output any) ([]byte
 	return data, nil
 }
 
+// Pull is a pull request that OpenPull opened.
+type Pull struct {
+	Number int    `json:"number"`
+	URL    string `json:"html_url"`
+	Head   struct {
+		SHA string `json:"sha"`
+	} `json:"head"`
+}
+
+// OpenPull opens a pull request from branch to base.
+func OpenPull(ctx context.Context, run Runner, repository, branch, base, title, body string) (Pull, error) {
+	var pr Pull
+	_, err := gh(ctx, run, "POST", "repos/"+repository+"/pulls", map[string]string{"title": title, "head": branch, "base": base, "body": body}, &pr)
+	return pr, err
+}
+
+// EnableAutoMerge turns on auto-merge for a pull request, pinned to head so a
+// push after the decision is not merged unreviewed. Enabling it again is
+// harmless.
+func EnableAutoMerge(ctx context.Context, run Runner, repository string, number int, head string) error {
+	if run == nil {
+		run = ExecGH
+	}
+	_, err := run(ctx, nil, "pr", "merge", strconv.Itoa(number), "--auto", "--match-head-commit", head, "--repo", repository)
+	return err
+}
+
 // pageSize is the largest page GitHub's list endpoints return.
 const pageSize = 100
 
 // list fetches every page of a GitHub list endpoint.
-func list[T any](ctx context.Context, endpoint string) ([]T, error) {
+func list[T any](ctx context.Context, run Runner, endpoint string) ([]T, error) {
 	separator := "?"
 	if strings.Contains(endpoint, "?") {
 		separator = "&"
@@ -131,7 +256,7 @@ func list[T any](ctx context.Context, endpoint string) ([]T, error) {
 	var all []T
 	for page := 1; ; page++ {
 		var items []T
-		if _, err := gh(ctx, "GET", fmt.Sprintf("%s%sper_page=%d&page=%d", endpoint, separator, pageSize, page), nil, &items); err != nil {
+		if _, err := gh(ctx, run, "GET", fmt.Sprintf("%s%sper_page=%d&page=%d", endpoint, separator, pageSize, page), nil, &items); err != nil {
 			return nil, err
 		}
 		all = append(all, items...)
@@ -171,7 +296,7 @@ type pull struct {
 // next run to finish. It returns the numbers it closed.
 func Supersede(ctx context.Context, repository, prefix, branch, author string, run int64) ([]int, error) {
 	api := "repos/" + repository
-	pulls, err := list[pull](ctx, api+"/pulls?state=open")
+	pulls, err := list[pull](ctx, ExecGH, api+"/pulls?state=open")
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +357,7 @@ func closeProposal(ctx context.Context, api, author string, p pull, comment stri
 		User struct {
 			Login string `json:"login"`
 		} `json:"user"`
-	}](ctx, fmt.Sprintf("%s/issues/%d/comments", api, p.Number))
+	}](ctx, ExecGH, fmt.Sprintf("%s/issues/%d/comments", api, p.Number))
 	if err != nil {
 		return err
 	}
@@ -241,16 +366,16 @@ func closeProposal(ctx context.Context, api, author string, p pull, comment stri
 		commented = commented || (c.User.Login == author && c.Body == comment)
 	}
 	if !commented {
-		if _, err := gh(ctx, "POST", fmt.Sprintf("%s/issues/%d/comments", api, p.Number), map[string]string{"body": comment}, nil); err != nil {
+		if _, err := gh(ctx, ExecGH, "POST", fmt.Sprintf("%s/issues/%d/comments", api, p.Number), map[string]string{"body": comment}, nil); err != nil {
 			return err
 		}
 	}
 	// A branch that is already gone answers 422 (or 404); either way the
 	// proposal no longer has one.
-	if _, err := gh(ctx, "DELETE", api+"/git/refs/heads/"+p.Head.Ref, nil, nil); err != nil &&
+	if _, err := gh(ctx, ExecGH, "DELETE", api+"/git/refs/heads/"+p.Head.Ref, nil, nil); err != nil &&
 		!strings.Contains(err.Error(), "HTTP 422") && !strings.Contains(err.Error(), "HTTP 404") {
 		return err
 	}
-	_, err = gh(ctx, "PATCH", fmt.Sprintf("%s/pulls/%d", api, p.Number), map[string]string{"state": "closed"}, nil)
+	_, err = gh(ctx, ExecGH, "PATCH", fmt.Sprintf("%s/pulls/%d", api, p.Number), map[string]string{"state": "closed"}, nil)
 	return err
 }

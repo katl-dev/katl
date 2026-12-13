@@ -401,6 +401,15 @@ func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 			want:    "## Changes",
 		},
 		{
+			name:    "empty next adds no guidance",
+			version: "2026.12.1-rc.1",
+			files:   map[string]string{"next.md": "\n"},
+			want:    "## Changes",
+			// Rendering the empty file would add a second blank line
+			// before the next section.
+			absent: []string{"\n\n\n"},
+		},
+		{
 			name:    "development version keeps pinned links",
 			version: "2026.12.0-dev.4",
 			files:   map[string]string{"2026.12.0.md": pinnedGuidance},

@@ -160,6 +160,10 @@ func readerWorld(t *testing.T) *fakeGitHub {
 
 func newTestReader(f *fakeGitHub) *reader {
 	r := &reader{server: "https://github.com", repository: "katl-dev/katl", read: f.read, delay: time.Millisecond}
+	// A test that expects the shared automation code to run sets its own gh.
+	r.gh = func(context.Context, []byte, ...string) ([]byte, error) {
+		return nil, errors.New("fixture reached write")
+	}
 	if f.registry != nil {
 		r.registry = &http.Client{Transport: f.registry}
 	}

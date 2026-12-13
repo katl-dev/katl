@@ -138,11 +138,13 @@ stable_tag_precedes() {
 
 # Prints the guidance file for a version: the published <version>.md, else the
 # final release's <base>.md so a prerelease renders what its final release will,
-# else the pending next.md. Prints nothing when none exists.
+# else the pending next.md. Prints nothing when none exists. An empty file holds
+# no guidance, so it does not count: the cut leaves an empty next.md on main.
 release_guidance_file() {
     local version="$1" candidate
     for candidate in "$version" "${version%%-*}" next; do
-        if [[ -f "$repo_root/docs/releases/$candidate.md" ]]; then
+        if [[ -f "$repo_root/docs/releases/$candidate.md" ]] &&
+            grep -q '[^[:space:]]' "$repo_root/docs/releases/$candidate.md"; then
             printf '%s\n' "$repo_root/docs/releases/$candidate.md"
             return 0
         fi

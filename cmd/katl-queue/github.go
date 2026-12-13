@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/automationpr"
 	"github.com/katl-dev/katl/internal/queueadmission"
 	"github.com/katl-dev/katl/internal/queuemarker"
 	"github.com/katl-dev/katl/internal/retry"
@@ -601,8 +602,9 @@ func (r removalEvent) failedChecks() []failedCheck {
 }
 
 func (g *gh) enableAutoMerge(ctx context.Context, number int, head string) error {
-	_, err := runGH(ctx, "pr", "merge", fmt.Sprint(number), "--auto", "--match-head-commit", head, "--repo", g.repo())
-	return err
+	return automationpr.EnableAutoMerge(ctx, func(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+		return runGHWithInput(ctx, string(input), args...)
+	}, g.repo(), number, head)
 }
 
 func (g *gh) failedRunLog(ctx context.Context, runID int64) ([]byte, error) {

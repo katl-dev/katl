@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -20,22 +21,36 @@ import (
 )
 
 const (
-	cutVersion = "2026.12.1"
-	cutCommit  = "1111111111111111111111111111111111111111"
-	movedMain  = "2222222222222222222222222222222222222222"
-	cutCompare = repoPrefix + "compare/" + cutCommit + "...main?per_page=1"
-	cutRuns    = repoPrefix + "actions/workflows/cut-release.yml/runs?branch=main&event=workflow_dispatch&per_page=100"
-	cutRun     = repoPrefix + "actions/runs/9"
-	cutRunURL  = followURL + "9"
+	cutVersion  = "2026.12.1"
+	cutCommit   = "1111111111111111111111111111111111111111"
+	movedMain   = "2222222222222222222222222222222222222222"
+	otherParent = "9999999999999999999999999999999999999999"
+	cutCompare  = repoPrefix + "compare/" + cutCommit + "...main?per_page=1"
+	cutRuns     = repoPrefix + "actions/workflows/cut-release.yml/runs?branch=main&event=workflow_dispatch&per_page=100"
+	cutRun      = repoPrefix + "actions/runs/9"
+	cutRunURL   = followURL + "9"
 )
 
+const (
+	cutNotes      = repoPrefix + "contents/docs/releases/next.md?ref=" + cutCommit
+	cutMilestones = repoPrefix + "milestones?state=all&per_page=100"
+)
+
+// cutWorld is a repository whose commit has no pending guidance and whose
+// milestone for the cut version is already closed, so a cut makes no
+// milestone writes.
 func cutWorld(t *testing.T) *fakeGitHub {
 	return &fakeGitHub{t: t, failures: map[string][]error{}, responses: map[string]any{
 		cutCompare: map[string]string{"status": "identical"},
+		cutNotes:   &apiError{status: 404, text: "gh: Not Found (HTTP 404)"},
+		// A branch at movedMain is another commit's, not a cut of cutCommit.
+		cutCompare[:len(cutCompare)-len(cutCommit+"...main?per_page=1")] + cutCommit + "..." + movedMain + "?per_page=1": map[string]string{"status": "diverged"},
 	}, pages: map[string][]any{
-		followTags:   {[]any{map[string]string{"ref": "refs/tags/v2026.12.10"}}},
-		followBranch: {[]any{map[string]string{"ref": "refs/heads/release/2026.12.10"}}},
-		cutRuns:      {runList()},
+		notesPulls:    {[]any{}},
+		cutMilestones: {[]any{map[string]any{"number": 7, "title": "v2026.12.1", "state": "closed"}}},
+		followTags:    {[]any{map[string]string{"ref": "refs/tags/v2026.12.10"}}},
+		followBranch:  {[]any{map[string]string{"ref": "refs/heads/release/2026.12.10"}}},
+		cutRuns:       {runList()},
 	}}
 }
 
@@ -151,11 +166,14 @@ func TestCutBranchWrite(t *testing.T) {
 					}
 					return f.read(ctx, endpoint, page, accept)
 				}
-				call := func(name string, args ...string) ([]byte, error) {
-					want := []string{"gh", "api", "--method", "POST", "repos/katl-dev/katl/git/refs",
-						"-f", "ref=refs/heads/release/2026.12.1", "-f", "sha=" + cutCommit}
-					if got := append([]string{name}, args...); !slices.Equal(got, want) {
-						t.Fatalf("create = %q, want %q", got, want)
+				r.gh = func(_ context.Context, input []byte, args ...string) ([]byte, error) {
+					want := []string{"api", "--method", "POST", "repos/katl-dev/katl/git/refs", "--input", "-"}
+					if !slices.Equal(args, want) {
+						t.Fatalf("create = %q, want %q", args, want)
+					}
+					var body struct{ Ref, SHA string }
+					if err := json.Unmarshal(input, &body); err != nil || body.Ref != "refs/heads/release/2026.12.1" || body.SHA != cutCommit {
+						t.Fatalf("create body = %s, %v", input, err)
 					}
 					if created {
 						t.Fatal("created the ref twice")
@@ -165,7 +183,7 @@ func TestCutBranchWrite(t *testing.T) {
 				}
 
 				start := time.Now()
-				err := cut(t.Context(), []string{"cut-branch", cutVersion, cutCommit}, io.Discard, io.Discard, r, call)
+				err := cut(t.Context(), []string{"cut-branch", cutVersion, cutCommit}, io.Discard, io.Discard, r, noGitHubWrite(t))
 				elapsed := time.Since(start)
 
 				switch {

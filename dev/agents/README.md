@@ -239,29 +239,35 @@ blockers, and any explicit maintainer authority with the
 [Release brief template](briefs/release.md). The orchestrator does not take
 the Release role; it keeps delivery and its queue cycle running on `main`.
 
-Scope each version in its own milestone before work begins. After final
-publication, the Planner creates and scopes the following version's
-milestone if it has not already been opened for post-cut intake. Follow
-the [Planner's milestone rules](roles/planner.md#main-milestones).
+Work for the next release lives in the open `next-release` milestone. The cut
+renames it to `v<version>`, creates a new `next-release` and moves the open
+non-blockers into it, so delivery after the cut starts in the new milestone.
+Follow the [Planner's milestone rules](roles/planner.md#main-milestones).
 
-1. Confirm that the planned version has an open `v<version>` milestone and
-   record it and its Release agent in the checkpoint. Merge every release
-   blocker into `main`. While the last blockers are in
+1. Record the planned version and its Release agent in the checkpoint. Merge
+   every release blocker into `main`. While the last blockers are in
    the queue, dispatch a non-publishing candidate from `main` and fix what
    it finds, so that the release-only jobs have run on current inputs before
    the cut.
 2. Fetch `origin/main` at the cut and run
-   `scripts/katl-release cut VERSION REVISION` with that exact SHA. After it
+   `scripts/katl-release cut VERSION REVISION` with that exact SHA. The
+   release branch gets a notes commit that moves `docs/releases/next.md` to
+   `<version>.md`, and the command opens a PR with auto-merge that makes the
+   same move on `main`. It then rotates the milestones. After it
    confirms the branch head,
    [check the release credential](../../cmd/katl-release/README.md#check-the-release-credential)
    before dispatching a candidate or final release. Start candidate
    qualification from the release branch, never from `main`.
-3. Open two issues in the milestone, `Tag v<version>-rc.1` and `Tag v<version>`.
+3. Open two issues in the `v<version>` milestone, `Tag v<version>-rc.1` and
+   `Tag v<version>`.
 4. From then on, the Release agent owns admission to the milestone as release
    coordinator and admits almost nothing under the
    [release admission rule](roles/release.md#release-admission-rule).
 5. When the final release is published, record the pending washup and its
-   Release agent in the checkpoint, then close the milestone.
+   Release agent in the checkpoint, then run
+   `scripts/katl-release close-milestone VERSION`. It refuses while the
+   milestone has open issues or PRs, so close the tag issues and move or
+   close anything left first.
 6. The Coordinator runs the [washup](roles/washup.md) with the Release agent
    and decides how its findings change the plans and the next release before
    the usual hand-off. Keep the washup in the checkpoint until the hand-off
@@ -270,11 +276,7 @@ the [Planner's milestone rules](roles/planner.md#main-milestones).
 If a version will not ship, follow the
 [milestone merge procedure](roles/release.md#merge-an-unshipped-milestone).
 
-Creating the tag issues and preparing the release-notes file are manual. The
-cut automation and server-side branch creation must check for the existing
-version milestone and use it for the tag issues.
-[#777](https://github.com/katl-dev/katl/issues/777)
-[#878](https://github.com/katl-dev/katl/issues/878)
+Creating the tag issues is manual.
 
 Existing series branches such as `release/2026.11.x` remain in use only for
 releases already cut on them.
@@ -313,8 +315,7 @@ and closable. Every role that files or triages issues follows these rules.
 - Group a category, such as recurring flakes, with a label rather than an
   umbrella issue. File each member as its own issue.
 - Version milestones hold only the work a release needs. Plan every
-  `priority: p1` issue into the next or the following version milestone,
-  except theme work: an issue with a `theme:` label carries no milestone,
+  `priority: p1` issue into `next-release`, except theme work: an issue with a `theme:` label carries no milestone,
   its theme team does it as soon as it can, and it ships in the next release
   after it merges. `Planned:` milestones and Backlog hold p2 and below, so
   lower a p1 that neither version will take.
