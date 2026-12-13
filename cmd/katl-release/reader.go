@@ -147,8 +147,12 @@ type reader struct {
 const readAttempts = 6
 
 func (r *reader) get(ctx context.Context, endpoint string, paginate bool, accept string) ([]byte, error) {
+	return r.getWhere(ctx, endpoint, paginate, accept, transient)
+}
+
+func (r *reader) getWhere(ctx context.Context, endpoint string, paginate bool, accept string, retryable func(error) bool) ([]byte, error) {
 	var body []byte
-	err := r.retry(ctx, func(ctx context.Context) error {
+	err := r.retryWhere(ctx, retryable, func(ctx context.Context) error {
 		var err error
 		body, err = r.read(ctx, endpoint, paginate, accept)
 		return err
@@ -158,8 +162,20 @@ func (r *reader) get(ctx context.Context, endpoint string, paginate bool, accept
 
 // retry runs one read with backoff while it fails transiently.
 func (r *reader) retry(ctx context.Context, read func(context.Context) error) error {
+	return r.retryWhere(ctx, transient, read)
+}
+
+func (r *reader) retryWhere(ctx context.Context, retryable func(error) bool, read func(context.Context) error) error {
 	backoff := r.backoff()
-	return backoff.DoAttempts(ctx, readAttempts, read, transient)
+	return backoff.DoAttempts(ctx, readAttempts, read, retryable)
+}
+
+// transientOrUnseen also retries a 404. GitHub's read replicas can lag behind
+// the write that created a resource, so the sub-resource of a run or attempt
+// that an earlier read returned may answer 404 for a short while.
+func transientOrUnseen(err error) bool {
+	var api *apiError
+	return transient(err) || (errors.As(err, &api) && api.status == http.StatusNotFound)
 }
 
 func (r *reader) backoff() retry.Backoff {
@@ -193,7 +209,12 @@ func (r *reader) compare(ctx context.Context, base, head string) (string, error)
 // pages reads every page of a list endpoint; each page decodes into page,
 // and collect receives it.
 func pages[T any](ctx context.Context, r *reader, endpoint string, collect func(T)) error {
-	body, err := r.get(ctx, endpoint, true, "")
+	return pagesWhere(ctx, r, endpoint, transient, collect)
+}
+
+// pagesWhere is pages with its own classification of retryable failures.
+func pagesWhere[T any](ctx context.Context, r *reader, endpoint string, retryable func(error) bool, collect func(T)) error {
+	body, err := r.getWhere(ctx, endpoint, true, "", retryable)
 	if err != nil {
 		return err
 	}
@@ -457,7 +478,7 @@ func (r *reader) attemptArtifacts(ctx context.Context, attempt runstatus.Attempt
 	type artifactsPage struct {
 		Artifacts []attemptArtifact `json:"artifacts"`
 	}
-	err = pages(ctx, r, r.repo(fmt.Sprintf("actions/runs/%d/artifacts?per_page=100", attempt.Run)), func(page artifactsPage) {
+	err = pagesWhere(ctx, r, r.repo(fmt.Sprintf("actions/runs/%d/artifacts?per_page=100", attempt.Run)), transientOrUnseen, func(page artifactsPage) {
 		for _, artifact := range page.Artifacts {
 			if artifact.WorkflowRun.ID == attempt.Run && !artifact.CreatedAt.Before(startedAt) &&
 				(until.IsZero() || artifact.CreatedAt.Before(until)) {
@@ -644,7 +665,7 @@ func (r *reader) listAttemptJobs(ctx context.Context, attempt runstatus.Attempt)
 	var jobs []restJob
 	total, complete := -1, true
 	endpoint := runstatus.AttemptEndpoint(r.repository, attempt) + "/jobs?per_page=100"
-	err := pages(ctx, r, endpoint, func(page jobsPage) {
+	err := pagesWhere(ctx, r, endpoint, transientOrUnseen, func(page jobsPage) {
 		jobs = append(jobs, page.Jobs...)
 		if page.Total == nil || page.Jobs == nil || (total >= 0 && *page.Total != total) {
 			complete = false
