@@ -223,6 +223,27 @@ func TestReaderRetriesRateLimit(t *testing.T) {
 	}
 }
 
+// GitHub's replicas can answer 404 for the jobs of a run attempt that an
+// earlier read returned. The jobs read waits for them, while a 404 on another
+// read still fails the decision.
+func TestReaderRetriesJobsOfObservedAttempt(t *testing.T) {
+	f := readerWorld(t)
+	jobs := repoPrefix + "actions/runs/5/attempts/1/jobs?per_page=100"
+	f.failures[jobs] = []error{&apiError{status: 404, text: "gh: Not Found (HTTP 404)"}, &apiError{status: 404, text: "gh: Not Found (HTTP 404)"}}
+	f.pages[jobs] = []any{map[string]any{"total_count": 0, "jobs": []any{}}}
+	r := newTestReader(f)
+
+	got, err := r.jobs(context.Background(), runstatus.Attempt{Run: 5, Number: 1})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("jobs = %v, %v; want the empty list after the 404s clear", got, err)
+	}
+
+	f.failures[repoPrefix+"releases?per_page=100"] = []error{&apiError{status: 404, text: "gh: Not Found (HTTP 404)"}}
+	if _, err := r.get(context.Background(), repoPrefix+"releases?per_page=100", true, ""); err == nil {
+		t.Fatal("a 404 outside the attempt's resources was retried")
+	}
+}
+
 // TestReaderAncestry reads a tag one commit behind the head and one ahead of
 // it. GitHub's compare answers relative to its base, so a query with base and
 // head swapped reads the opposite answer.
