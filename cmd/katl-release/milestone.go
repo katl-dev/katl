@@ -7,14 +7,20 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/katl-dev/katl/internal/releaseversion"
 )
 
-const mergeMilestoneUsage = "scripts/katl-release merge-milestone [--apply] VERSION FOLLOWING_VERSION"
+const (
+	mergeMilestoneUsage = "scripts/katl-release merge-milestone [--apply] VERSION"
+	// nextMilestone is the rolling milestone that collects work for the
+	// next release until a cut renames it.
+	nextMilestone = "next-release"
+	// blockerLabel keeps an item in the milestone of the release it blocks.
+	blockerLabel = "release-blocker"
+)
 
 type versionMilestone struct {
 	Number      int    `json:"number"`
@@ -29,12 +35,19 @@ type milestoneItem struct {
 	State       string    `json:"state"`
 	Title       string    `json:"title"`
 	PullRequest *struct{} `json:"pull_request"`
+	Labels      []struct{ Name string }
+}
+
+func (i milestoneItem) blocksRelease() bool {
+	return slices.ContainsFunc(i.Labels, func(l struct{ Name string }) bool { return l.Name == blockerLabel })
 }
 
 type milestoneMerge struct {
 	source, target versionMilestone
 	items          []milestoneItem
 	plan           int
+	// late says which items added to the source during the merge may stay.
+	late           func(milestoneItem) bool
 	comments       string
 	pendingComment string
 }
@@ -50,24 +63,15 @@ func mergeMilestone(ctx context.Context, args []string, stdout, stderr io.Writer
 		}
 		return err
 	}
-	if flags.NArg() != 2 {
+	if flags.NArg() != 1 {
 		return errors.New("usage: " + mergeMilestoneUsage)
 	}
-
-	versions := make([]releaseversion.Version, 2)
-	for i, arg := range flags.Args() {
-		v, err := validateVersion(arg)
-		if err != nil {
-			return err
-		}
-		if !v.IsFinal() {
-			return fmt.Errorf("%s must be a final version", arg)
-		}
-		versions[i] = v
+	from, err := validateVersion(flags.Arg(0))
+	if err != nil {
+		return err
 	}
-	from, to := versions[0], versions[1]
-	if compareFinal(to, from) <= 0 {
-		return fmt.Errorf("following version %s must be later than %s", to, from)
+	if !from.IsFinal() {
+		return fmt.Errorf("%s must be a final version", flags.Arg(0))
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -80,44 +84,69 @@ func mergeMilestone(ctx context.Context, args []string, stdout, stderr io.Writer
 		return fmt.Errorf("%s is already published at %s", from.Tag(), published.HTMLURL)
 	}
 
-	source, target, err := r.milestonesForMerge(ctx, from.Tag(), to.Tag())
+	all, err := r.milestones(ctx)
 	if err != nil {
 		return err
 	}
-	planIssue, err := r.milestonePlanIssue(ctx, source)
+	source, err := versionMilestoneNamed(all, from.Tag())
+	if err != nil {
+		return err
+	}
+	// A plan issue is optional. A source that links none merges without a
+	// plan comment.
+	planIssue, hasPlan, err := r.milestonePlanIssue(ctx, source)
 	if err != nil {
 		return err
 	}
 	plan := planIssue.Number
-	comments := r.repo(fmt.Sprintf("issues/%d/comments", plan))
-	prefix := fmt.Sprintf("Milestone %s was merged forward into ", source.Title)
-	comment := fmt.Sprintf("%s[%s](%s). Follow that milestone for the remaining work.", prefix, target.Title, target.URL)
-	var commented, differentTarget bool
-	if err := pages(ctx, r, comments+"?per_page=100", func(page []struct{ Body string }) {
-		for _, c := range page {
-			commented = commented || c.Body == comment
-			differentTarget = differentTarget || (strings.HasPrefix(c.Body, prefix) && c.Body != comment)
+	var comments, comment string
+	var commented bool
+	if hasPlan {
+		comments = r.repo(fmt.Sprintf("issues/%d/comments", plan))
+		prefix := fmt.Sprintf("Milestone %s was merged forward into ", source.Title)
+		if err := pages(ctx, r, comments+"?per_page=100", func(page []struct{ Body string }) {
+			for _, c := range page {
+				commented = commented || strings.HasPrefix(c.Body, prefix)
+			}
+		}); err != nil {
+			return err
 		}
-	}); err != nil {
-		return err
-	}
-	if differentTarget {
-		return fmt.Errorf("%s already records a merge into a different milestone on plan issue #%d", source.Title, plan)
-	}
-	if source.State == "closed" {
-		if !commented {
-			return fmt.Errorf("%s is already closed without a record of this merge on plan issue #%d", source.Title, plan)
+		if source.State == "closed" {
+			if !commented {
+				return fmt.Errorf("%s is already closed without a record of this merge on plan issue #%d", source.Title, plan)
+			}
+			fmt.Fprintf(stdout, "%s is already merged into %s (plan issue #%d).\n", source.Title, nextMilestone, plan)
+			return nil
 		}
-		fmt.Fprintf(stdout, "%s is already merged into %s (plan issue #%d).\n", source.Title, target.Title, plan)
+		// The abandoned version's own release issues must not move into
+		// the next milestone, so the merge waits until they are closed.
+		if planIssue.State != "closed" {
+			return fmt.Errorf("%s still has an open release issue: issue #%d %q; close each as not planned, then rerun", source.Title, plan, planIssue.Title)
+		}
+	} else if source.State == "closed" {
+		fmt.Fprintf(stdout, "%s is already merged into %s.\n", source.Title, nextMilestone)
 		return nil
 	}
-	// The abandoned version's own release issues must not move into the
-	// following milestone, so the merge waits until they are closed.
-	if planIssue.State != "closed" {
-		return fmt.Errorf("%s still has an open release issue: issue #%d %q; close each as not planned, then rerun", source.Title, plan, planIssue.Title)
-	}
 
+	target, err := openNextMilestone(all)
+	if err != nil {
+		return err
+	}
+	if target.URL == "" {
+		return fmt.Errorf("GitHub returned no URL for %s", nextMilestone)
+	}
+	comment = fmt.Sprintf("Milestone %s was merged forward into [%s](%s). Follow that milestone for the remaining work.", source.Title, target.Title, target.URL)
+
+	// The version's notes pull request and any main change from it are
+	// undone before its work moves, so a failure here resumes at this step.
+	if err := foldNotesBack(ctx, stdout, r, call, from, *apply); err != nil {
+		return fmt.Errorf("%w\nRun scripts/katl-release merge-milestone --apply %s to resume", err, from)
+	}
 	items, err := r.openMilestoneItems(ctx, source.Number)
+	if err != nil {
+		return err
+	}
+	notes, err := r.notesPRs(ctx, from)
 	if err != nil {
 		return err
 	}
@@ -125,55 +154,85 @@ func mergeMilestone(ctx context.Context, args []string, stdout, stderr io.Writer
 		for _, item := range items {
 			fmt.Fprintf(stdout, "Would move %s to %s.\n", item, target.Title)
 		}
-		if !commented {
+		if hasPlan && !commented {
 			fmt.Fprintf(stdout, "Would comment on plan issue #%d.\n", plan)
 		}
 		fmt.Fprintf(stdout, "Would close %s.\n", source.Title)
 		return nil
 	}
 
-	merge := milestoneMerge{source: source, target: target, items: items, plan: plan, comments: comments}
-	if !commented {
+	merge := milestoneMerge{source: source, target: target, items: items, plan: plan, comments: comments,
+		late: func(item milestoneItem) bool {
+			return item.blocksRelease() || item.PullRequest != nil && slices.ContainsFunc(notes, func(pr notesPR) bool { return pr.Number == item.Number })
+		}}
+	if hasPlan && !commented {
 		merge.pendingComment = comment
 	}
 	if err := merge.apply(ctx, stdout, r, call); err != nil {
-		return fmt.Errorf("%w\nRun scripts/katl-release merge-milestone --apply %s %s to resume", err, from, to)
+		return fmt.Errorf("%w\nRun scripts/katl-release merge-milestone --apply %s to resume", err, from)
 	}
 	return nil
 }
 
-func (r *reader) milestonesForMerge(ctx context.Context, from, to string) (source, target versionMilestone, err error) {
-	var sources, targets []versionMilestone
-	err = pages(ctx, r, r.repo("milestones?state=all&per_page=100"), func(page []versionMilestone) {
-		for _, m := range page {
-			switch m.Title {
-			case from:
-				sources = append(sources, m)
-			case to:
-				targets = append(targets, m)
-			}
-		}
+// milestones lists every milestone, open and closed.
+func (r *reader) milestones(ctx context.Context) ([]versionMilestone, error) {
+	var all []versionMilestone
+	err := pages(ctx, r, r.repo("milestones?state=all&per_page=100"), func(page []versionMilestone) {
+		all = append(all, page...)
 	})
-	if err != nil {
-		return source, target, err
-	}
-	if len(sources) != 1 || sources[0].Number <= 0 {
-		return source, target, fmt.Errorf("expected one source milestone named %s", from)
-	}
-	if len(targets) != 1 || targets[0].Number <= 0 || targets[0].URL == "" {
-		return source, target, fmt.Errorf("expected one following milestone named %s; create it before merging", to)
-	}
-	source, target = sources[0], targets[0]
-	if source.State != "open" && source.State != "closed" {
-		return source, target, fmt.Errorf("GitHub returned an unknown state for %s", from)
-	}
-	if source.State == "open" && target.State != "open" {
-		return source, target, fmt.Errorf("following milestone %s must be open", to)
-	}
-	return source, target, nil
+	return all, err
 }
 
-func (r *reader) milestonePlanIssue(ctx context.Context, source versionMilestone) (milestoneItem, error) {
+// versionMilestoneNamed returns the one milestone titled title.
+func versionMilestoneNamed(all []versionMilestone, title string) (versionMilestone, error) {
+	m, found, err := findMilestone(all, title)
+	if err == nil && !found {
+		err = fmt.Errorf("expected one milestone named %s", title)
+	}
+	return m, err
+}
+
+// findMilestone returns the milestone titled title, if there is exactly one.
+func findMilestone(all []versionMilestone, title string) (versionMilestone, bool, error) {
+	var found []versionMilestone
+	for _, m := range all {
+		if m.Title == title {
+			found = append(found, m)
+		}
+	}
+	switch {
+	case len(found) == 0:
+		return versionMilestone{}, false, nil
+	case len(found) > 1 || found[0].Number <= 0:
+		return versionMilestone{}, false, fmt.Errorf("expected one milestone named %s", title)
+	case found[0].State != "open" && found[0].State != "closed":
+		return versionMilestone{}, false, fmt.Errorf("GitHub returned an unknown state for %s", title)
+	}
+	return found[0], true, nil
+}
+
+// openNextMilestones returns the open next-release milestones.
+func openNextMilestones(all []versionMilestone) []versionMilestone {
+	var open []versionMilestone
+	for _, m := range all {
+		if m.Title == nextMilestone && m.State == "open" {
+			open = append(open, m)
+		}
+	}
+	return open
+}
+
+func openNextMilestone(all []versionMilestone) (versionMilestone, error) {
+	open := openNextMilestones(all)
+	if len(open) != 1 || open[0].Number <= 0 {
+		return versionMilestone{}, fmt.Errorf("expected one open milestone named %s; create it before merging", nextMilestone)
+	}
+	return open[0], nil
+}
+
+// milestonePlanIssue returns the plan issue the source description links,
+// and whether it links one.
+func (r *reader) milestonePlanIssue(ctx context.Context, source versionMilestone) (milestoneItem, bool, error) {
 	// The source description carries the plan's identity.
 	prefix := r.server + "/" + r.repository + "/issues/"
 	link := regexp.MustCompile(regexp.QuoteMeta(prefix) + `([1-9][0-9]*)(?:[[:space:])>.,]|$)`)
@@ -181,28 +240,25 @@ func (r *reader) milestonePlanIssue(ctx context.Context, source versionMilestone
 	for _, match := range link.FindAllStringSubmatch(source.Description, -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
-			return plan, err
+			return plan, false, err
 		}
 		if number == plan.Number {
 			continue
 		}
 		var issue milestoneItem
 		if err := r.decode(ctx, r.repo(fmt.Sprintf("issues/%d", number)), &issue); err != nil {
-			return plan, err
+			return plan, false, err
 		}
 		if issue.PullRequest != nil || issue.Title != "plan: "+source.Title+" scope and priorities" {
 			continue
 		}
 		if plan.Number != 0 {
-			return plan, fmt.Errorf("%s links multiple plan issues", source.Title)
+			return plan, false, fmt.Errorf("%s links multiple plan issues", source.Title)
 		}
 		issue.Number = number
 		plan = issue
 	}
-	if plan.Number == 0 {
-		return plan, fmt.Errorf("link the plan issue titled %q in the %s milestone description", "plan: "+source.Title+" scope and priorities", source.Title)
-	}
-	return plan, nil
+	return plan, plan.Number != 0, nil
 }
 
 func (i milestoneItem) String() string {
@@ -225,41 +281,7 @@ func (r *reader) openMilestoneItems(ctx context.Context, number int) ([]mileston
 }
 
 func (m milestoneMerge) apply(ctx context.Context, stdout io.Writer, r *reader, call func(context.Context, string, ...string) ([]byte, error)) error {
-	// Read all pages before moving anything, because each move changes the
-	// pagination of the source. Send only the milestone field. Setting the
-	// same milestone again is idempotent, so a move is retried like a read.
-	for _, item := range m.items {
-		err := r.retry(ctx, func(ctx context.Context) error {
-			_, err := writeGitHub(ctx, call, "PATCH", r.repo(fmt.Sprintf("issues/%d", item.Number)), "-F", fmt.Sprintf("milestone=%d", m.target.Number))
-			return err
-		})
-		if err != nil {
-			return fmt.Errorf("move %s: %w", item, err)
-		}
-		fmt.Fprintf(stdout, "Moved %s to %s.\n", item, m.target.Title)
-	}
-	// GitHub can still list an item it has just moved. An item this merge
-	// did not move is refused at once.
-	moved := map[int]bool{}
-	for _, item := range m.items {
-		moved[item.Number] = true
-	}
-	remaining, err := awaitReadback(ctx, r, func(ctx context.Context) ([]milestoneItem, bool, error) {
-		remaining, err := r.openMilestoneItems(ctx, m.source.Number)
-		if err != nil {
-			return remaining, false, err
-		}
-		for _, item := range remaining {
-			if !moved[item.Number] {
-				return remaining, false, fmt.Errorf("%s still has %d open items, including %s", m.source.Title, len(remaining), item)
-			}
-		}
-		return remaining, len(remaining) == 0, nil
-	}, nil)
-	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return fmt.Errorf("%s still lists %d moved items as open after %s", m.source.Title, len(remaining), readbackWait)
-	}
-	if err != nil {
+	if err := moveMilestoneItems(ctx, stdout, r, call, m.source, m.target, m.items, nil, m.late); err != nil {
 		return err
 	}
 	if m.pendingComment != "" {
@@ -275,4 +297,53 @@ func (m milestoneMerge) apply(ctx context.Context, stdout io.Writer, r *reader, 
 	}
 	fmt.Fprintf(stdout, "Closed %s.\n", m.source.Title)
 	return nil
+}
+
+// moveMilestoneItems moves the open items of source to target, except those
+// for which stays is true, and waits until the source no longer lists a moved
+// item. An item that appears in the source meanwhile is refused unless late
+// accepts it. It is the one mover for merging and for rotating a milestone.
+func moveMilestoneItems(ctx context.Context, stdout io.Writer, r *reader, call ctxWrite, source, target versionMilestone, items []milestoneItem, stays, late func(milestoneItem) bool) error {
+	if stays == nil {
+		stays = func(milestoneItem) bool { return false }
+	}
+	if late == nil {
+		late = func(milestoneItem) bool { return false }
+	}
+	// Read all pages before moving anything, because each move changes the
+	// pagination of the source. Send only the milestone field. Setting the
+	// same milestone again is idempotent, so a move is retried like a read.
+	moved := map[int]bool{}
+	for _, item := range items {
+		if stays(item) {
+			continue
+		}
+		if _, err := r.writeRetry(ctx, call, "PATCH", r.repo(fmt.Sprintf("issues/%d", item.Number)), "-F", fmt.Sprintf("milestone=%d", target.Number)); err != nil {
+			return fmt.Errorf("move %s: %w", item, err)
+		}
+		moved[item.Number] = true
+		fmt.Fprintf(stdout, "Moved %s to %s.\n", item, target.Title)
+	}
+	// GitHub can still list an item it has just moved. An item this run did
+	// not move and does not keep is refused at once.
+	remaining, err := awaitReadback(ctx, r, func(ctx context.Context) ([]milestoneItem, bool, error) {
+		remaining, err := r.openMilestoneItems(ctx, source.Number)
+		if err != nil {
+			return remaining, false, err
+		}
+		var listedMoved []milestoneItem
+		for _, item := range remaining {
+			switch {
+			case moved[item.Number]:
+				listedMoved = append(listedMoved, item)
+			case !stays(item) && !late(item):
+				return remaining, false, fmt.Errorf("%s still has %d open items, including %s", source.Title, len(remaining), item)
+			}
+		}
+		return listedMoved, len(listedMoved) == 0, nil
+	}, nil)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return fmt.Errorf("%s still lists %d moved items as open after %s", source.Title, len(remaining), readbackWait)
+	}
+	return err
 }

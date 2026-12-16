@@ -17,14 +17,15 @@ to cut the branch and track blockers. Triage findings through final
 publication under the
 [release admission rule](../../dev/agents/roles/release.md#release-admission-rule).
 
-1. Confirm that the planned final version is unused and has an open
-   `v<version>` milestone, then merge the intended changes and their
-   required checks. Use canonical `YYYY.M.PATCH` for the final version.
+1. Confirm that the planned final version is unused, then merge the intended
+   changes and their required checks. Their issues and PRs are in the open
+   `next-release` milestone. Use canonical `YYYY.M.PATCH` for the final version.
    Versions with `-alpha.N`, `-beta.N`, or `-rc.N` receive GitHub's
    prerelease designation.
 2. Add or update `docs/releases/next.md` when operators need upgrade
    instructions, required actions, compatibility notices, known limitations, or
-   recovery guidance. The `Release-Note` trailers carried from PR bodies into
+   recovery guidance. Merge the notes to `main` before the cut; the cut moves
+   them to the version's file. The `Release-Note` trailers carried from PR bodies into
    squash commits supply the release entries. The notes append guidance from
    the first file that exists among `docs/releases/VERSION.md`,
    `docs/releases/BASE.md` for a prerelease's final version BASE, and `next.md`. A
@@ -41,12 +42,31 @@ publication under the
    scripts/katl-release cut 2026.12.1 main
    ```
 
+   If `docs/releases/next.md` holds guidance at that commit, the branch gets
+   one more commit on top of it that renames `next.md` to
+   `docs/releases/2026.12.1.md` and leaves an empty `next.md`. The candidate
+   and the final both build that commit, so the final reuses the candidate's
+   workflow runs. Because it is not a merge-queue commit, no earlier VM regression
+   evidence covers it, so the first candidate runs the VM regression itself. A release without guidance branches
+   at the selected commit.
+
    The **Cut release** workflow creates the branch in the `release-cut`
    environment. The command follows the run and verifies the resulting branch
    head. The release branch creation ruleset,
    `.github/rulesets/release-branch-creation.json`, enforces this path: only
    the App that the workflow uses can create release branches. See the
    [release rulesets](release-rulesets.md).
+
+   Once the branch exists, `cut` rotates the milestones. It renames
+   `next-release` to `v2026.12.1`, which keeps every linked issue and PR on
+   the release milestone as history, creates a new `next-release`, and moves
+   the open items without the `release-blocker` label into it. Open
+   `release-blocker` items stay in `v2026.12.1`. When the branch carries a
+   notes commit, `cut` also opens a PR from `release-notes/2026.12.1` with
+   auto-merge, so `main` receives the same move and its `next.md` starts
+   empty for the next release. If `next.md` on `main` gained guidance after the cut, that PR conflicts; resolve it by keeping that new guidance in `next.md` and the cut guidance in `VERSION.md`. If a GitHub write fails,
+   rerun the same `cut` command: each step checks what exists and finishes
+   only what is missing.
 
    After the cut, check the journey gate. It takes the previous final release
    from `scripts/production-upgrade-baseline.txt` on the release branch
@@ -92,9 +112,22 @@ publication under the
 6. After the final release is published, open a small PR against `main` to set
    `scripts/production-upgrade-baseline.txt` to the published stable tag,
    including its `v` prefix. This sets the source release for Production VM
-   upgrades and release notes. In the same PR, move `docs/releases/next.md` to
-   `docs/releases/VERSION.md` if it exists to keep the published guidance for
-   that tag.
+   upgrades and release notes. Then close the release milestone.
+
+   ```sh
+   scripts/katl-release close-milestone 2026.12.1
+   ```
+
+   The command refuses until the final release is published and the
+   milestone holds no open issue or PR, so move or close the `Tag` issues and
+   any admitted fixes first. Closed milestones stay linked to their issues as
+   the record of what each release held.
+
+Guidance that you find after the cut belongs in `docs/releases/VERSION.md`,
+not `next.md`, because the notes read the version file first. Make the change
+on the release branch through a backport PR, which creates the file when the
+cut found no guidance, and then cherry-pick that commit onto `main` through a
+PR. Do not add it to `main`'s `next.md`, or the next release repeats it.
 
 The nightly schedule of `release-artifacts.yml` builds and qualifies a
 development version of `main`, and a manual dispatch with `version` builds and

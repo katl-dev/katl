@@ -48,26 +48,32 @@ with the candidate ETA in the checkpoint.
 Follow the [release lifecycle](../README.md#release-lifecycle) for the
 milestone's initial scope, ownership, and closure.
 
+### Close a published milestone
+
+After final publication, close or move every open item in `v<version>`, then
+run `scripts/katl-release close-milestone VERSION`. It refuses until the final
+release is published and the milestone has no open issue or PR. Closed items
+stay in the milestone as the record of the release.
+
 ### Merge an unshipped milestone
 
 When the Coordinator confirms a version will not ship, make sure its
-publication work has stopped and the Planner has opened the following
-version's milestone. Close the source version's plan issue and its
-`Tag v<version>-rc.N` and `Tag v<version>` issues as not planned, so
-they do not move with the open work. Preview the move, then apply it
-once you have reviewed the listed issues and PRs.
+publication work has stopped. Close the source version's plan issue, if it has
+one, and its `Tag v<version>-rc.N` and `Tag v<version>` issues as not
+planned, so they do not move with the open work. Preview the move into
+`next-release`, then apply it once you have reviewed the listed issues and PRs.
 
 ```sh
-scripts/katl-release merge-milestone 2026.12.1 2026.12.2
-scripts/katl-release merge-milestone --apply 2026.12.1 2026.12.2
+scripts/katl-release merge-milestone 2026.12.1
+scripts/katl-release merge-milestone --apply 2026.12.1
 ```
 
 The command moves open items with their labels, keeps closed items in
-the source milestone, comments on its plan issue, and closes the source
-milestone. Run it from one session. If an apply is interrupted, rerun
+the source milestone, comments on its plan issue if it has one, and closes the
+source milestone. Run it from one session. If an apply is interrupted, rerun
 it with the same versions to finish. See the
 [`merge-milestone` reference](../../../cmd/katl-release/README.md#merge-milestone)
-for the required plan link and refusal conditions.
+for the refusal conditions.
 
 ### Release admission rule
 
@@ -97,7 +103,6 @@ preserve the first failure's evidence. Keep the scratchpad for small,
 transient files and use the
 [evidence store](../README.md#retain-investigation-evidence) for retained
 evidence over about 100 MB.
-Before the cut, put every flake in the current version's milestone as
+Before the cut, put every flake in `next-release` as
 priority work. Flakes are exempt from the tight-scope rule because they
-slow development. After the cut, put flakes in the following version's
-milestone. The frozen milestone never admits flakes.
+slow development. After the cut, put flakes in `next-release`. The frozen milestone never admits flakes.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -377,5 +378,116 @@ func TestSupersede(t *testing.T) {
 				t.Fatalf("closed %v", matches)
 			}
 		})
+	}
+}
+
+// recorder is a Runner that records every call and answers by endpoint.
+type recorder struct {
+	calls   []string
+	bodies  map[string]map[string]any
+	answers map[string]string
+}
+
+func newRecorder(answers map[string]string) *recorder {
+	return &recorder{bodies: map[string]map[string]any{}, answers: answers}
+}
+
+func (r *recorder) run(_ context.Context, input []byte, args ...string) ([]byte, error) {
+	key := strings.Join(args[:min(len(args), 4)], " ")
+	r.calls = append(r.calls, key)
+	if input != nil {
+		var body map[string]any
+		if err := json.Unmarshal(input, &body); err != nil {
+			return nil, err
+		}
+		r.bodies[key] = body
+	}
+	if answer, ok := r.answers[key]; ok {
+		return []byte(answer), nil
+	}
+	return nil, errors.New("unexpected call " + key)
+}
+
+// A commit can write several files, delete one and write an empty one, in one
+// tree on the base's tree.
+func TestCommitFilesAndDeletes(t *testing.T) {
+	const api = "api --method %s repos/example/katl/"
+	rec := newRecorder(map[string]string{
+		fmt.Sprintf(api, "GET") + "git/commits/" + strings.Repeat("a", 40): `{"tree":{"sha":"base-tree"}}`,
+		fmt.Sprintf(api, "POST") + "git/blobs":                             `{"sha":"empty-blob"}`,
+		fmt.Sprintf(api, "POST") + "git/trees":                             `{"sha":"new-tree"}`,
+		fmt.Sprintf(api, "POST") + "git/commits":                           `{"sha":"new-commit"}`,
+	})
+	p := proposal("kept\n")
+	p.Run = rec.run
+	p.Also = []File{{Path: "dir/empty"}, {Path: "dir/gone", Delete: true}}
+
+	commit, err := Commit(context.Background(), p)
+	if err != nil || commit != "new-commit" {
+		t.Fatalf("commit = %q, %v", commit, err)
+	}
+	var entries []any
+	for key, body := range rec.bodies {
+		if strings.HasSuffix(key, "git/trees") {
+			entries = body["tree"].([]any)
+		}
+	}
+	file, empty, gone := entries[0].(map[string]any), entries[1].(map[string]any), entries[2].(map[string]any)
+	if len(entries) != 3 || file["content"] != "kept\n" || empty["sha"] != "empty-blob" || empty["content"] != nil ||
+		gone["path"] != "dir/gone" || gone["sha"] != nil || gone["content"] != nil {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if slices.ContainsFunc(rec.calls, func(c string) bool { return strings.HasSuffix(c, "git/refs") }) {
+		t.Fatal("Commit created a ref")
+	}
+}
+
+// With ExactBase an existing branch is used as it is when it is one commit on
+// the base, and refused when the base moved; it is never advanced by a merge.
+func TestPublishExactBase(t *testing.T) {
+	const api = "api --method %s repos/example/katl/"
+	for _, tc := range []struct {
+		name, parent, want string
+	}{
+		{"current base", strings.Repeat("a", 40), ""},
+		{"moved base", strings.Repeat("b", 40), "is not one commit on"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := newRecorder(map[string]string{
+				fmt.Sprintf(api, "GET") + "git/ref/heads/automation/test-1": `{"object":{"sha":"head"}}`,
+				fmt.Sprintf(api, "GET") + "git/commits/head":                `{"parents":[{"sha":"` + tc.parent + `"}]}`,
+				fmt.Sprintf(api, "GET") + "contents/dir/file.lock?ref=head": fmt.Sprintf(`{"content":%q}`, base64.StdEncoding.EncodeToString([]byte("pin\n"))),
+			})
+			p := proposal("pin\n")
+			p.Run, p.ExactBase = rec.run, true
+
+			head, err := Publish(context.Background(), p)
+			if tc.want == "" {
+				if err != nil || head != "head" {
+					t.Fatalf("publish = %q, %v", head, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("publish = %v, want %q", err, tc.want)
+			}
+			if slices.ContainsFunc(rec.calls, func(c string) bool { return strings.Contains(c, "POST") }) {
+				t.Fatalf("calls = %q, want no writes", rec.calls)
+			}
+		})
+	}
+}
+
+// Auto-merge is pinned to the head the caller decided on.
+func TestEnableAutoMergePinsHead(t *testing.T) {
+	var got []string
+	run := func(_ context.Context, input []byte, args ...string) ([]byte, error) {
+		got = args
+		return nil, nil
+	}
+	if err := EnableAutoMerge(context.Background(), run, "example/katl", 7, "abc"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"pr", "merge", "7", "--auto", "--match-head-commit", "abc", "--repo", "example/katl"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("args = %q, want %q", got, want)
 	}
 }

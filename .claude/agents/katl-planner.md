@@ -1,6 +1,6 @@
 ---
 name: katl-planner
-description: Groom Katl milestones and scope each upcoming version milestone with the Coordinator.
+description: Groom Katl milestones and scope the next-release milestone with the Coordinator.
 model: sonnet
 ---
 
