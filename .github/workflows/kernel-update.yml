@@ -214,6 +214,8 @@ jobs:
     if: needs.propose.outputs.changed == 'true'
     needs: [capture, propose]
     runs-on: ubuntu-24.04
+    outputs:
+      number: ${{ steps.proposal.outputs.number }}
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 2
@@ -238,20 +240,15 @@ jobs:
           permission-pull-requests: write
       - name: Describe the proposal
         timeout-minutes: 2
-        env:
-          PROPOSED_COMMIT: ${{ needs.propose.outputs.commit }}
         run: |
+          kernel_release="$(jq -er '.kernelRelease' "_build/kernel-locks/$KATL_FLAVOUR/$KATL_FLAVOUR.json")"
           {
-            echo 'Select retained kernel RPMs for reproducible runtime, installer, and extension builds.'
-            echo
-            jq -r '"- **\(.flavour):** `\(.kernelRelease)`"' "_build/kernel-locks/$KATL_FLAVOUR/$KATL_FLAVOUR.json"
-            echo
-            printf 'Signed RPMs for `%s` were captured and retained by [Kernel Updates](%s/%s/actions/runs/%s).\n' \
-              "$PROPOSED_COMMIT" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
-            echo
-            echo 'CI requires driver qualification (extension composition and the production DRBD tests) on this pull request and again in the merge queue, where the boot, lifecycle, and cluster VM tests also run, before merge. NVIDIA hardware behavior requires separate hardware qualification.'
+            printf 'Update `%s` to `%s` with signed RPMs from [Kernel Updates](%s/%s/actions/runs/%s).\n\n' \
+              "$KATL_FLAVOUR" "$kernel_release" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+            printf 'Release-Note: kernel: update %s to %s\n' "$KATL_FLAVOUR" "$kernel_release"
           } > body.md
       - name: Open the proposal for CI
+        id: proposal
         timeout-minutes: 2
         uses: ./.github/actions/automation-pull-request
         with:
@@ -260,3 +257,13 @@ jobs:
           commit: ${{ needs.propose.outputs.commit }}
           title: 'kernel: update retained ${{ inputs.flavour }} kernel inputs'
           body-file: body.md
+
+  auto-merge:
+    needs: [propose, pull-request]
+    uses: ./.github/workflows/kernel-automerge.yml
+    with:
+      branch: ${{ needs.propose.outputs.branch }}
+      commit: ${{ needs.propose.outputs.commit }}
+      pull-request: ${{ needs.pull-request.outputs.number }}
+    secrets:
+      KATL_AUTOMATION_PRIVATE_KEY: ${{ secrets.KATL_AUTOMATION_PRIVATE_KEY }}

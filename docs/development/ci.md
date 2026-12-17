@@ -444,12 +444,18 @@ For the affected flavour, it builds both boot artifacts and every release
 extension, verifies module composition, and exercises production DRBD upgrade,
 replication, and removal. The merge queue also runs the regression lanes.
 
-After pull-request CI succeeds, **Merge Qualified Automation** enables native auto-merge only
-for the unchanged, same-repository, App-authored, kernel-lock-only revision. It
-does the same for a builder proposal that changes only `mkosi-builder.lock`
-or a release follow-up that changes only `scripts/production-upgrade-baseline.txt`.
-Branch protection controls the merge. These virtual machines do not qualify
-NVIDIA hardware.
+**Kernel Updates** calls **Auto-merge Automation** after opening the PR. The
+shared workflow enables native auto-merge for the captured revision when the
+PR is App-authored, comes from the same repository, and changes only kernel
+locks. Required checks must pass for GitHub to admit it to the merge queue.
+The same workflow enables auto-merge after pull-request CI for builder and
+upgrade-baseline proposals. These virtual machines do not qualify NVIDIA
+hardware.
+
+The shared workflow uses GitHub metadata and calls `gh` directly, so the job
+that holds the promotion App token runs without a source checkout. Trusted
+release tooling already running Go uses `automationpr.EnableAutoMerge` for the
+same head-pinned GitHub operation.
 
 Install an automation GitHub App on this repository with **Contents** and
 **Pull requests** write access, and **Checks** and **Actions** read access. Set

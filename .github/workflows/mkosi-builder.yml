@@ -5,7 +5,7 @@ name: Builder Image
 # or dispatched refresh rebuilds on the current Fedora packages under a dated
 # tag. Either way, the new digest reaches builds through a katl-bot pull
 # request from automation/mkosi-builder-*. After CI qualifies the revision,
-# Merge Qualified Automation verifies the author and checks that only
+# Auto-merge Automation verifies the author and checks that only
 # mkosi-builder.lock changed, then uses the App token to enable auto-merge.
 # The merge queue tests the pin with the code that uses it.
 on:
