@@ -3,64 +3,64 @@
   "fedoraRelease": "45",
   "architecture": "x86_64",
   "flavour": "standard",
-  "kernelRelease": "7.3.6-300.fc45.x86_64",
+  "kernelRelease": "7.3.9-300.fc45.x86_64",
   "packages": [
     {
       "name": "kernel-core",
-      "nevra": "kernel-core-0:7.3.6-300.fc45.x86_64",
-      "sourceURL": "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/k/kernel-core-7.3.6-300.fc45.x86_64.rpm",
+      "nevra": "kernel-core-0:7.3.9-300.fc45.x86_64",
+      "sourceURL": "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/k/kernel-core-7.3.9-300.fc45.x86_64.rpm",
       "role": "runtime",
       "mediaType": "application/x-rpm",
-      "digest": "sha256:200785548c68458accc5b64b16ee201f395147acbbe17989f33b51335201d6b3",
-      "sizeBytes": 22169389,
-      "fileName": "kernel-core-7.3.6-300.fc45.x86_64.rpm",
+      "digest": "sha256:b69283c26ed2af34c9d08ab478311a5127a2c97978ee7e4b3d6fbf179faa2505",
+      "sizeBytes": 22199325,
+      "fileName": "kernel-core-7.3.9-300.fc45.x86_64.rpm",
       "annotations": {
         "dev.katl.bundle.role": "runtime",
-        "org.opencontainers.image.title": "payload/kernel-core-7.3.6-300.fc45.x86_64.rpm"
+        "org.opencontainers.image.title": "payload/kernel-core-7.3.9-300.fc45.x86_64.rpm"
       }
     },
     {
       "name": "kernel-modules",
-      "nevra": "kernel-modules-0:7.3.6-300.fc45.x86_64",
-      "sourceURL": "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/k/kernel-modules-7.3.6-300.fc45.x86_64.rpm",
+      "nevra": "kernel-modules-0:7.3.9-300.fc45.x86_64",
+      "sourceURL": "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/k/kernel-modules-7.3.9-300.fc45.x86_64.rpm",
       "role": "runtime",
       "mediaType": "application/x-rpm",
-      "digest": "sha256:5628457c1e058d9da92aaf1858b7456bfbcafcc7c5a92a7edf034bc7aed51888",
-      "sizeBytes": 86355861,
-      "fileName": "kernel-modules-7.3.6-300.fc45.x86_64.rpm",
+      "digest": "sha256:76a66a7f6fc8fc1a6ec95d4f5593b1459307c23bfdbe1dfe4353665e20af9c5c",
+      "sizeBytes": 86374641,
+      "fileName": "kernel-modules-7.3.9-300.fc45.x86_64.rpm",
       "annotations": {
         "dev.katl.bundle.role": "runtime",
-        "org.opencontainers.image.title": "payload/kernel-modules-7.3.6-300.fc45.x86_64.rpm"
+        "org.opencontainers.image.title": "payload/kernel-modules-7.3.9-300.fc45.x86_64.rpm"
       }
     },
     {
       "name": "kernel-modules-core",
-      "nevra": "kernel-modules-core-0:7.3.6-300.fc45.x86_64",
-      "sourceURL": "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/k/kernel-modules-core-7.3.6-300.fc45.x86_64.rpm",
+      "nevra": "kernel-modules-core-0:7.3.9-300.fc45.x86_64",
+      "sourceURL": "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/k/kernel-modules-core-7.3.9-300.fc45.x86_64.rpm",
       "role": "runtime",
       "mediaType": "application/x-rpm",
-      "digest": "sha256:d98b213a3dc0889798739a637878cff43d8ebfdd40fa08c83910889a8c7baaf1",
-      "sizeBytes": 56644989,
-      "fileName": "kernel-modules-core-7.3.6-300.fc45.x86_64.rpm",
+      "digest": "sha256:1a6855cfbba1ae5e8d7e930e62bc507d4597f9cfce9291ca08a75f447cde9dbf",
+      "sizeBytes": 56664493,
+      "fileName": "kernel-modules-core-7.3.9-300.fc45.x86_64.rpm",
       "annotations": {
         "dev.katl.bundle.role": "runtime",
-        "org.opencontainers.image.title": "payload/kernel-modules-core-7.3.6-300.fc45.x86_64.rpm"
+        "org.opencontainers.image.title": "payload/kernel-modules-core-7.3.9-300.fc45.x86_64.rpm"
       }
     },
     {
       "name": "kernel-devel",
-      "nevra": "kernel-devel-0:7.3.6-300.fc45.x86_64",
-      "sourceURL": "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/k/kernel-devel-7.3.6-300.fc45.x86_64.rpm",
+      "nevra": "kernel-devel-0:7.3.9-300.fc45.x86_64",
+      "sourceURL": "https://dl.fedoraproject.org/pub/fedora/linux/updates/45/Everything/x86_64/Packages/k/kernel-devel-7.3.9-300.fc45.x86_64.rpm",
       "role": "build",
       "mediaType": "application/x-rpm",
-      "digest": "sha256:7b78618384afb3bd544258f01fd221df92bfc0c446b3b61ee34857d14769910c",
-      "sizeBytes": 60763401,
-      "fileName": "kernel-devel-7.3.6-300.fc45.x86_64.rpm",
+      "digest": "sha256:13169f6ff833a3cba57b3c6426280629ec001e7a7919f1b42ed1dcb505481e09",
+      "sizeBytes": 60773373,
+      "fileName": "kernel-devel-7.3.9-300.fc45.x86_64.rpm",
       "annotations": {
         "dev.katl.bundle.role": "build",
-        "org.opencontainers.image.title": "payload/kernel-devel-7.3.6-300.fc45.x86_64.rpm"
+        "org.opencontainers.image.title": "payload/kernel-devel-7.3.9-300.fc45.x86_64.rpm"
       }
     }
   ],
-  "reference": "ghcr.io/katl-dev/katl/kernel-inputs@sha256:e4c2cfb66070406ad2318b788f100f41db6d8fc74fc5f659628789b70ef18341"
+  "reference": "ghcr.io/katl-dev/katl/kernel-inputs@sha256:558f3db94aa1dd06c64842d72c23f5b716c74f1c68d3feba5603aa1c3cd8c5a3"
 }
