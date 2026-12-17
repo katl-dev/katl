@@ -444,7 +444,7 @@ For the affected flavour, it builds both boot artifacts and every release
 extension, verifies module composition, and exercises production DRBD upgrade,
 replication, and removal. The merge queue also runs the regression lanes.
 
-**Kernel Updates** calls **Auto-merge Automation** after opening the PR. The
+**Kernel Updates** calls **Merge Qualified Automation** after opening the PR. The
 shared workflow enables native auto-merge for the captured revision when the
 PR is App-authored, comes from the same repository, and changes only kernel
 locks. Required checks must pass for GitHub to admit it to the merge queue.

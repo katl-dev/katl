@@ -1,4 +1,4 @@
-name: Auto-merge Automation
+name: Merge Qualified Automation
 
 on:
   workflow_call:
