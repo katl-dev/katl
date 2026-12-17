@@ -446,7 +446,8 @@ replication, and removal. The merge queue also runs the regression lanes.
 
 After pull-request CI succeeds, **Merge Qualified Automation** enables native auto-merge only
 for the unchanged, same-repository, App-authored, kernel-lock-only revision. It
-does the same for a builder proposal that changes only `mkosi-builder.lock`.
+does the same for a builder proposal that changes only `mkosi-builder.lock`
+or a release follow-up that changes only `scripts/production-upgrade-baseline.txt`.
 Branch protection controls the merge. These virtual machines do not qualify
 NVIDIA hardware.
 

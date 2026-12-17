@@ -1,0 +1,91 @@
+name: Release Follow-up
+
+on:
+  release:
+    types: [published]
+  issues:
+    types: [closed, demilestoned]
+  pull_request_target:
+    types: [closed, demilestoned]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published final KatlOS tag, for example v2026.12.1
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  baseline:
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    concurrency:
+      group: upgrade-baseline-${{ github.event.release.tag_name || inputs.tag }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        timeout-minutes: 2
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        timeout-minutes: 2
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/create-github-app-token@v3
+        timeout-minutes: 2
+        id: app-token
+        with:
+          client-id: ${{ vars.KATL_AUTOMATION_CLIENT_ID }}
+          private-key: ${{ secrets.KATL_AUTOMATION_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Propose the production upgrade baseline
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: scripts/katl-release propose-upgrade-baseline "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  milestone:
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      startsWith(github.event.milestone.title || github.event.issue.milestone.title || github.event.pull_request.milestone.title, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # Only trusted main code runs, including when a pull request event starts the job.
+      - uses: actions/checkout@v7
+        timeout-minutes: 2
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        timeout-minutes: 2
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Close the completed release milestone
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag || github.event.milestone.title || github.event.issue.milestone.title || github.event.pull_request.milestone.title }}
+        run: scripts/katl-release close-milestone --if-ready "${TAG#v}" | tee -a "$GITHUB_STEP_SUMMARY"

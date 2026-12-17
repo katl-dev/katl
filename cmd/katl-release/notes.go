@@ -168,11 +168,11 @@ type notesPR struct {
 	Head      struct{ SHA string }
 }
 
-// branchPRs lists the pull requests, in any state, from a branch.
+// branchPRs lists the pull requests to main, in any state, from a branch.
 func (r *reader) branchPRs(ctx context.Context, branch string) ([]notesPR, error) {
 	owner, _, _ := strings.Cut(r.repository, "/")
 	var prs []notesPR
-	err := pages(ctx, r, r.repo("pulls?head="+owner+":"+branch+"&state=all&per_page=100"), func(page []notesPR) {
+	err := pages(ctx, r, r.repo("pulls?head="+owner+":"+branch+"&base=main&state=all&per_page=100"), func(page []notesPR) {
 		prs = append(prs, page...)
 	})
 	return prs, err
@@ -199,18 +199,14 @@ func (r *reader) notesOnMain(ctx context.Context, version releaseversion.Version
 	return exists && string(onMain) == string(notes), err
 }
 
-// requireNotesOnMain refuses while main lacks the notes of the release.
-func (r *reader) requireNotesOnMain(ctx context.Context, version releaseversion.Version) error {
+// releaseNotesOnMain checks the notes of a cut release. Earlier releases
+// without a release branch have no branch notes to fold into main.
+func (r *reader) releaseNotesOnMain(ctx context.Context, version releaseversion.Version) (bool, error) {
 	head, err := r.refCommit(ctx, releasestate.Ref(version))
 	if err != nil || head == "" {
-		return err
+		return head == "" && err == nil, err
 	}
-	onMain, err := r.notesOnMain(ctx, version, head)
-	if err != nil || onMain {
-		return err
-	}
-	return fmt.Errorf("main does not have %s from %s. Run scripts/katl-release cut %s REVISION to open or restore the notes pull request, merge it, then rerun",
-		versionNotesFile(version), releasestate.Branch(version), version)
+	return r.notesOnMain(ctx, version, head)
 }
 
 // prSpec is a pull request to main from a branch holding one commit.
@@ -222,11 +218,13 @@ type prSpec struct {
 	publish func(context.Context) (string, error)
 	// milestone is the open milestone the PR joins; "" joins none.
 	milestone string
+	labels    string
+	autoMerge bool
 }
 
 // ensureBranchPR makes sure an open or merged pull request from spec.branch
-// to main exists, with its labels and milestone, and that auto-merge is on for
-// an open one. A pull request closed without merging does not count: a new one
+// to main exists, with its labels, milestone and requested auto-merge. A pull
+// request closed without merging does not count: a new one
 // is opened from the same branch. Each step reads the current state first, so
 // a rerun resumes.
 func ensureBranchPR(ctx context.Context, stdout io.Writer, r *reader, write ctxWrite, spec prSpec) error {
@@ -263,16 +261,17 @@ func ensureBranchPR(ctx context.Context, stdout io.Writer, r *reader, write ctxW
 		return nil
 	}
 
-	var labels []string
-	for _, label := range strings.Split(notesPRLabels, ",") {
-		labels = append(labels, "-f", "labels[]="+label)
-	}
-	if _, err := r.writeRetry(ctx, write, "POST", r.repo(fmt.Sprintf("issues/%d/labels", pr.Number)), labels...); err != nil {
-		return fmt.Errorf("label %s: %w", pr.URL, err)
+	if spec.labels != "" {
+		var labels []string
+		for _, label := range strings.Split(spec.labels, ",") {
+			labels = append(labels, "-f", "labels[]="+label)
+		}
+		if _, err := r.writeRetry(ctx, write, "POST", r.repo(fmt.Sprintf("issues/%d/labels", pr.Number)), labels...); err != nil {
+			return fmt.Errorf("label %s: %w", pr.URL, err)
+		}
 	}
 	if spec.milestone != "" {
-		// The PR stays in the release's milestone, which cannot close before
-		// main has the notes. Rotation leaves it there.
+		// Keep release work visible on the milestone until its PR merges.
 		all, err := r.milestones(ctx)
 		if err != nil {
 			return err
@@ -286,10 +285,12 @@ func ensureBranchPR(ctx context.Context, stdout io.Writer, r *reader, write ctxW
 			fmt.Fprintf(stdout, "Moved PR #%d to %s.\n", pr.Number, m.Title)
 		}
 	}
-	if err := automationpr.EnableAutoMerge(ctx, r.runner(), r.repository, pr.Number, pr.Head.SHA); err != nil {
-		return fmt.Errorf("enable auto-merge on %s: %w", pr.URL, err)
+	if spec.autoMerge {
+		if err := automationpr.EnableAutoMerge(ctx, r.runner(), r.repository, pr.Number, pr.Head.SHA); err != nil {
+			return fmt.Errorf("enable auto-merge on %s: %w", pr.URL, err)
+		}
+		fmt.Fprintf(stdout, "Auto-merge is on for %s.\n", pr.URL)
 	}
-	fmt.Fprintf(stdout, "Auto-merge is on for %s.\n", pr.URL)
 	return nil
 }
 
@@ -327,6 +328,8 @@ func ensureNotesPR(ctx context.Context, stdout io.Writer, r *reader, write ctxWr
 			return head, nil
 		},
 		milestone: version.Tag(),
+		labels:    notesPRLabels,
+		autoMerge: true,
 	})
 }
 
@@ -395,6 +398,8 @@ func foldNotesBack(ctx context.Context, stdout io.Writer, r *reader, write ctxWr
 				},
 			})
 		},
+		labels:    notesPRLabels,
+		autoMerge: true,
 	})
 }
 

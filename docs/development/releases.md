@@ -109,19 +109,22 @@ publication under the
    It rebuilds the final version at the candidate's commit, and its publish
    job waits for approval in the `release` environment before it publishes the
    final release and its tag.
-6. After the final release is published, open a small PR against `main` to set
-   `scripts/production-upgrade-baseline.txt` to the published stable tag,
-   including its `v` prefix. This sets the source release for Production VM
-   upgrades and release notes. Then close the release milestone.
+6. **Release Follow-up** opens a PR against `main` to set
+   `scripts/production-upgrade-baseline.txt` to the published stable tag.
+   This sets the source release for Production VM upgrades, release notes,
+   and the journey gate. CI and the merge queue qualify the PR. The follow-up
+   closes the milestone once main has the baseline and the release notes and
+   every issue and PR in the milestone is closed or moved. Close or move any
+   remaining `Tag` issues and admitted fixes as usual.
 
    ```sh
-   scripts/katl-release close-milestone 2026.12.1
+   gh workflow run release-follow-up.yml --ref main -f tag=v2026.12.1
    ```
 
-   The command refuses until the final release is published and the
-   milestone holds no open issue or PR, so move or close the `Tag` issues and
-   any admitted fixes first. Closed milestones stay linked to their issues as
-   the record of what each release held.
+   Dispatch the follow-up again if it failed or needs another check after
+   milestone work moves. It checks the published release and the current
+   state of main before writing. Closed milestones stay linked to their issues
+   as the record of what each release held.
 
 Guidance that you find after the cut belongs in `docs/releases/VERSION.md`,
 not `next.md`, because the notes read the version file first. Make the change

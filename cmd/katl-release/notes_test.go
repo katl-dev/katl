@@ -25,8 +25,8 @@ const (
 	cutVersionNotes = repoPrefix + "contents/" + notesVersion + "?ref=" + cutCommit
 	notesBranchRefs = repoPrefix + "git/matching-refs/heads/release-notes/2026.12.1?per_page=100"
 	foldBranchRefs  = repoPrefix + "git/matching-refs/heads/release-notes-fold/2026.12.1?per_page=100"
-	foldPulls       = repoPrefix + "pulls?head=katl-dev:release-notes-fold/2026.12.1&state=all&per_page=100"
-	notesPulls      = repoPrefix + "pulls?head=katl-dev:release-notes/2026.12.1&state=all&per_page=100"
+	foldPulls       = repoPrefix + "pulls?head=katl-dev:release-notes-fold/2026.12.1&base=main&state=all&per_page=100"
+	notesPulls      = repoPrefix + "pulls?head=katl-dev:release-notes/2026.12.1&base=main&state=all&per_page=100"
 	mainRefs        = repoPrefix + "git/matching-refs/heads/main?per_page=100"
 )
 

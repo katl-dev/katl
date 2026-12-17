@@ -3,7 +3,7 @@ name: Merge Qualified Automation
 on:
   workflow_run:
     workflows: [CI]
-    branches: [automation/kernels-**, automation/mkosi-builder-**]
+    branches: [automation/kernels-**, automation/mkosi-builder-**, automation/upgrade-baseline-**]
     types: [completed]
 
 permissions:
@@ -16,7 +16,13 @@ concurrency:
 
 jobs:
   merge:
-    if: (startsWith(github.event.workflow_run.head_branch, 'automation/kernels-') || startsWith(github.event.workflow_run.head_branch, 'automation/mkosi-builder-')) && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_repository.full_name == github.repository
+    if: >-
+      (startsWith(github.event.workflow_run.head_branch, 'automation/kernels-') ||
+       startsWith(github.event.workflow_run.head_branch, 'automation/mkosi-builder-') ||
+       startsWith(github.event.workflow_run.head_branch, 'automation/upgrade-baseline-')) &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -44,6 +50,7 @@ jobs:
           case "$BRANCH" in
             automation/kernels-*) allowed='^kernels/fedora-[0-9]+/x86_64/(standard|lts)\.json$' limit=2 ;;
             automation/mkosi-builder-*) allowed='^mkosi-builder\.lock$' limit=1 ;;
+            automation/upgrade-baseline-*) allowed='^scripts/production-upgrade-baseline\.txt$' limit=1 ;;
             *) exit 1 ;;
           esac
           proposal="$(gh pr list --head "$BRANCH" --base main --state open --limit 1 --json number,headRefOid,author,isCrossRepository,state --jq '.[0]')"

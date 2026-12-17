@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
 
@@ -116,17 +117,29 @@ func rotateMilestones(ctx context.Context, stdout io.Writer, r *reader, call ctx
 }
 
 // closeMilestone closes the milestone of a published release once it has no
-// open work.
+// open work. A follow-up event may arrive while work remains, so --if-ready
+// reports the pending condition and waits for a later event.
 func closeMilestone(ctx context.Context, args []string, stdout io.Writer, r *reader, call func(context.Context, string, ...string) ([]byte, error)) error {
+	ifReady := len(args) > 0 && args[0] == "--if-ready"
+	if ifReady {
+		args = args[1:]
+	}
 	if len(args) != 1 {
-		return errors.New("usage: scripts/katl-release close-milestone VERSION")
+		return errors.New("usage: scripts/katl-release close-milestone [--if-ready] VERSION")
+	}
+	pending := func(err error) error {
+		if ifReady {
+			fmt.Fprintln(stdout, err)
+			return nil
+		}
+		return err
 	}
 	version, err := validateVersion(args[0])
 	if err != nil {
-		return err
+		return pending(err)
 	}
 	if !version.IsFinal() {
-		return fmt.Errorf("%s must be a final version", args[0])
+		return pending(fmt.Errorf("%s must be a final version", args[0]))
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -135,19 +148,19 @@ func closeMilestone(ctx context.Context, args []string, stdout io.Writer, r *rea
 	if err != nil {
 		return err
 	}
-	if published == nil {
-		return fmt.Errorf("%s is not published; close its milestone after the release is published", version.Tag())
+	if published == nil || published.Prerelease {
+		return pending(fmt.Errorf("%s is not published as a final release. Close its milestone after final publication", version.Tag()))
 	}
 	all, err := r.milestones(ctx)
 	if err != nil {
 		return err
 	}
-	if err := r.requireNotesOnMain(ctx, version); err != nil {
-		return err
-	}
-	milestone, err := versionMilestoneNamed(all, version.Tag())
+	milestone, found, err := findMilestone(all, version.Tag())
 	if err != nil {
 		return err
+	}
+	if !found {
+		return pending(fmt.Errorf("expected one milestone named %s", version.Tag()))
 	}
 	if milestone.State == "closed" {
 		fmt.Fprintf(stdout, "%s is already closed.\n", milestone.Title)
@@ -162,9 +175,26 @@ func closeMilestone(ctx context.Context, args []string, stdout io.Writer, r *rea
 		for _, item := range items {
 			lines = append(lines, fmt.Sprintf("%s %q", item, item.Title))
 		}
-		return fmt.Errorf("%s still has open work: %s. Close it or move it to %s, then rerun", milestone.Title, strings.Join(lines, ", "), nextMilestone)
+		return pending(fmt.Errorf("%s still has open work: %s. Close it or move it to %s, then rerun", milestone.Title, strings.Join(lines, ", "), nextMilestone))
 	}
-	if _, err := writeGitHub(ctx, call, "PATCH", r.repo(fmt.Sprintf("milestones/%d", milestone.Number)), "-f", "state=closed"); err != nil {
+	if ifReady {
+		_, pin, err := r.mainUpgradeBaseline(ctx)
+		if err != nil {
+			return err
+		}
+		if compareFinal(pin, version) < 0 {
+			return pending(fmt.Errorf("Main's production upgrade baseline is %s. Wait for it to reach %s", pin.Tag(), version.Tag()))
+		}
+	}
+	onMain, err := r.releaseNotesOnMain(ctx, version)
+	if err != nil {
+		return err
+	}
+	if !onMain {
+		return pending(fmt.Errorf("main does not have %s from %s. Run scripts/katl-release cut %s REVISION to open or restore the notes pull request, merge it, then rerun",
+			versionNotesFile(version), releasestate.Branch(version), version))
+	}
+	if _, err := r.writeRetry(ctx, call, "PATCH", r.repo(fmt.Sprintf("milestones/%d", milestone.Number)), "-f", "state=closed"); err != nil {
 		return fmt.Errorf("close %s: %w", milestone.Title, err)
 	}
 	fmt.Fprintf(stdout, "Closed %s.\n", milestone.Title)
