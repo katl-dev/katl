@@ -238,7 +238,7 @@ func (f *milestoneFixture) run(args ...string) (string, error) {
 func (f *milestoneFixture) read(_ context.Context, endpoint string, paginate bool, accept string) ([]byte, error) {
 	path := strings.TrimPrefix(endpoint, "repos/example/katl/")
 	switch path {
-	case "pulls?head=example:release-notes/2026.12.9&state=all&per_page=100":
+	case "pulls?head=example:release-notes/2026.12.9&base=main&state=all&per_page=100":
 		return json.Marshal([]any{f.notesPRs})
 	case "issues/60/comments?per_page=100":
 		return json.Marshal([]any{[]any{}})

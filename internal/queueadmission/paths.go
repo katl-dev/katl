@@ -99,6 +99,7 @@ var automationBranches = []struct {
 }{
 	{"automation/kernels-", regexp.MustCompile(`^kernels/fedora-[0-9]+/x86_64/(standard|lts)\.json$`)},
 	{"automation/mkosi-builder-", regexp.MustCompile(`^mkosi-builder\.lock$`)},
+	{"automation/upgrade-baseline-", regexp.MustCompile(`^scripts/production-upgrade-baseline\.txt$`)},
 }
 
 // automationPaths reports whether headRef is an automation branch and every

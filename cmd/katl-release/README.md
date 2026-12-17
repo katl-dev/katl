@@ -475,6 +475,15 @@ validation gates pass.
 
 ## Close and merge milestones
 
+### `propose-upgrade-baseline`
+
+**Release Follow-up** runs `scripts/katl-release propose-upgrade-baseline TAG`
+with the automation App token after final publication. It opens or resumes the
+version's baseline PR on `main`, where the standard automation promotion and
+merge queue qualify it. An equal or newer pin requires no PR. To retry the
+follow-up independently of publication, dispatch `release-follow-up.yml` on
+`main` with the published tag.
+
 ### `close-milestone`
 
 ```sh
@@ -487,6 +496,9 @@ has open issues or PRs, which it lists, or while `main` lacks the
 `docs/releases/<version>.md` that the release branch carries. Otherwise it
 closes the milestone.
 On a milestone that is already closed, it reports so and succeeds.
+**Release Follow-up** passes `--if-ready` for publication and milestone item
+events. That mode also waits for the production upgrade baseline to reach at
+least the released version, and reports pending conditions without failing.
 
 ### `merge-milestone`
 

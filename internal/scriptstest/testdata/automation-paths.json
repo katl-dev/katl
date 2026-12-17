@@ -4,5 +4,7 @@
   {"name": "builder pin", "branch": "automation/mkosi-builder-test", "file": "mkosi-builder.lock", "accepted": true},
   {"name": "builder branch with a kernel lock", "branch": "automation/mkosi-builder-test", "file": "kernels/fedora-44/x86_64/standard.json", "accepted": false},
   {"name": "kernel branch with the builder pin", "branch": "automation/kernels-test", "file": "mkosi-builder.lock", "accepted": false},
+  {"name": "production upgrade baseline", "branch": "automation/upgrade-baseline-2026.12.1", "file": "scripts/production-upgrade-baseline.txt", "accepted": true},
+  {"name": "baseline branch with an unrelated file", "branch": "automation/upgrade-baseline-2026.12.1", "file": "scripts/katl-release", "accepted": false},
   {"name": "other automation branch", "branch": "automation/other-test", "file": "mkosi-builder.lock", "accepted": false}
 ]

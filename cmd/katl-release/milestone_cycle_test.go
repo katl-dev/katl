@@ -342,7 +342,7 @@ type closeWorld struct {
 	files map[string]string
 }
 
-func (w *closeWorld) run() (string, error) {
+func (w *closeWorld) run(options ...string) (string, error) {
 	r := newTestReader(w.f)
 	r.read = func(ctx context.Context, endpoint string, paginate bool, accept string) ([]byte, error) {
 		switch endpoint {
@@ -365,7 +365,7 @@ func (w *closeWorld) run() (string, error) {
 		return w.f.read(ctx, endpoint, paginate, accept)
 	}
 	var out strings.Builder
-	err := closeMilestone(context.Background(), []string{"2026.12.1"}, &out, r, func(_ context.Context, name string, args ...string) ([]byte, error) {
+	err := closeMilestone(context.Background(), append(options, "2026.12.1"), &out, r, func(_ context.Context, name string, args ...string) ([]byte, error) {
 		w.writes = append(w.writes, strings.Join(args, " "))
 		if args[3] != repoPrefix+"milestones/7" || args[4] != "-f" || args[5] != "state=closed" {
 			w.t.Fatalf("unexpected write %s %q", name, args)
@@ -374,6 +374,41 @@ func (w *closeWorld) run() (string, error) {
 		return nil, nil
 	})
 	return out.String(), err
+}
+
+func TestMilestoneFollowUpWaitsUntilReady(t *testing.T) {
+	// Publication can arrive before the baseline PR merges, and its merge
+	// can arrive before another item is cleared. Neither should close the
+	// milestone. The next event once all conditions hold closes it once.
+	f := baselineWorld(t, "v2026.12.0", restRelease{ID: 5, TagName: baselineTagForTest})
+	f.cutBranch(movedMain)
+	w := &closeWorld{t: t, f: f, state: "open", published: true}
+
+	checkPending := func(want string) {
+		t.Helper()
+		out, err := w.run("--if-ready")
+		if err != nil || !strings.Contains(out, want) || w.state != "open" || len(w.writes) != 0 {
+			t.Fatalf("follow-up = %q, %v, state %s, writes %v", out, err, w.state, w.writes)
+		}
+	}
+
+	checkPending("Wait for it to reach v2026.12.1")
+	f.raw[mainPinPath] = []byte("v2026.12.2\n")
+	w.open = []map[string]any{{"number": 42, "state": "open", "title": "finish tag verification"}}
+	checkPending("still has open work")
+	w.open = nil
+	w.files = map[string]string{movedMain: guidance}
+	checkPending("main does not have docs/releases/2026.12.1.md")
+
+	w.files[cutCommit] = guidance
+	for range 2 {
+		if _, err := w.run("--if-ready"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if w.state != "closed" || len(w.writes) != 1 {
+		t.Fatalf("final state %s, writes %v", w.state, w.writes)
+	}
 }
 
 func TestCloseMilestone(t *testing.T) {
