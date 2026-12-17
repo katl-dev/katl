@@ -6,9 +6,9 @@ if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct ]]; then
     cd "$repo_root"
     exec scripts/mkosi box -- bash -c '
         set -euo pipefail
-        cache="$(mktemp -d)"
-        trap "rm -rf -- \"\$cache\"" EXIT
-        dnf5 --setopt="system_cachedir=$cache" --setopt="logdir=$cache" "$@"
+        scratch="$(mktemp -d)"
+        trap "rm -rf -- \"\$scratch\"" EXIT
+        scripts/dnf5-repoquery "$scratch" "$@"
     ' bash "$@"
 fi
 

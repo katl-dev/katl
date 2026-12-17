@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -48,8 +49,9 @@ func TestCandidateOrigins(t *testing.T) {
 
 			output := t.TempDir()
 			args := []string{"candidate", "--fedora-release", "44", "--kernel-release", "7.2.11-200.fc44.x86_64", "--output", output}
-			if err := run(context.Background(), args, io.Discard, io.Discard); err != nil {
-				t.Fatal(err)
+			var stderr bytes.Buffer
+			if err := run(context.Background(), args, io.Discard, &stderr); err != nil {
+				t.Fatalf("candidate: %v\n%s", err, stderr.String())
 			}
 
 			lock, err := kernelrelease.Read(filepath.Join(output, "lock.json"))
@@ -151,10 +153,30 @@ func TestCandidateFailures(t *testing.T) {
 // PATH, and returns the file that gains a line for each repository query.
 func fakeCaptureTools(t *testing.T) string {
 	t.Helper()
+	t.Chdir("../..")
 	bin := t.TempDir()
 	commands := map[string]string{
 		"dnf5": `#!/usr/bin/env bash
 set -eu
+# Model a box where DNF cannot write to the system paths.
+cache=
+system_cache=
+log=
+persist=
+for arg; do
+  case "$arg" in
+    --setopt=cachedir=*) cache="${arg#*=cachedir=}" ;;
+    --setopt=system_cachedir=*) system_cache="${arg#*=system_cachedir=}" ;;
+    --setopt=logdir=*) log="${arg#*=logdir=}" ;;
+    --setopt=persistdir=*) persist="${arg#*=persistdir=}" ;;
+  esac
+done
+if [[ ! -d "$cache" || ! -d "$system_cache" || ! -d "$log" || ! -d "$persist" ]]; then
+  echo "cannot write DNF repository state to system paths" >&2
+  exit 1
+fi
+touch "$cache/metadata" "$system_cache/metadata" "$log/dnf5.log" "$persist/repos"
+
 echo query >> "$KATL_TEST_QUERIES"
 if (( $(wc -l < "$KATL_TEST_QUERIES") <= ${KATL_TEST_FAILED_QUERIES:-0} )); then
   exit 1

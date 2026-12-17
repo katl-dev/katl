@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+scratch="${1:?repository query requires a private working directory}"
+shift
+# mkosi box can see namespace UID 0 without write access to host /var.
+exec dnf5 \
+    --setopt="cachedir=$scratch" --setopt="system_cachedir=$scratch" \
+    --setopt="logdir=$scratch" --setopt="persistdir=$scratch" "$@"
