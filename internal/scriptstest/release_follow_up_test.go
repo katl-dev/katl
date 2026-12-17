@@ -14,8 +14,13 @@ func TestReleaseFollowUpRoutesEvents(t *testing.T) {
 	if err := workflow.On.Decode(&triggers); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(triggers["release"].Types, "published") {
-		t.Fatal("final publication cannot start the follow-up")
+	if release := triggers["release"].Types; !slices.Equal(release, []string{"published"}) {
+		t.Fatalf("release triggers = %v, want only published", release)
+	}
+	for _, event := range []string{"create", "push"} {
+		if _, exists := triggers[event]; exists {
+			t.Fatalf("a bare tag must not start follow-up through %s", event)
+		}
 	}
 	for _, event := range []string{"issues", "pull_request_target"} {
 		if types := triggers[event].Types; !slices.Contains(types, "closed") || !slices.Contains(types, "demilestoned") {

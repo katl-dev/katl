@@ -844,9 +844,8 @@ func tagStarts(t *testing.T, on yaml.Node) bool {
 	return false
 }
 
-// No workflow starts on a tag, so a stray tag runs nothing and only a
-// dispatched Release run publishes. A workflow that must start on a tag needs
-// an entry in tagStarted.
+// A stray tag runs nothing and only a dispatched Release run publishes. A
+// workflow that must react to publication needs an entry in tagStarted.
 func TestNoWorkflowStartsOnTags(t *testing.T) {
 	parse := func(text string) workflowFile {
 		t.Helper()
@@ -889,7 +888,10 @@ jobs:
 		t.Error("the legacy tag workflow does not start on a tag")
 	}
 
-	tagStarted := map[string]bool{}
+	tagStarted := map[string]bool{
+		// A finished publication starts follow-up. A bare tag cannot.
+		"release-follow-up.yml": true,
+	}
 	allWorkflows(t, func(file string, workflow workflowFile) {
 		if tagStarts(t, workflow.On) && !tagStarted[file] {
 			t.Errorf("%s starts on a tag push, create or release event", file)

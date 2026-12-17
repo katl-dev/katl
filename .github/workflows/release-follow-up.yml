@@ -34,7 +34,7 @@ jobs:
       group: upgrade-baseline-${{ github.event.release.tag_name || inputs.tag }}
       cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 13
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 2
