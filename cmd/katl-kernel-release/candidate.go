@@ -60,6 +60,11 @@ func candidate(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 	ctx, cancel := context.WithTimeout(ctx, captureTimeout)
 	defer cancel()
+	dnfScratch, err := os.MkdirTemp("", "katl-kernel-dnf-")
+	if err != nil {
+		return fmt.Errorf("create temporary kernel repository state: %w", err)
+	}
+	defer os.RemoveAll(dnfScratch)
 	// Candidate resolution is the only place that queries moving repositories.
 	// Every subsequent build consumes the resulting retained byte identity.
 	query := []string{"--quiet", "--releasever=" + *fedora, "--forcearch=" + *architecture}
@@ -73,7 +78,7 @@ func candidate(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	if *release != "" {
 		selector += "-" + *release
 	}
-	rows, err := queryRPMs(ctx, append(query, "repoquery", "--latest-limit=1", "--arch="+*architecture, "--queryformat=%{name}\t%{full_nevra}\t%{version}-%{release}.%{arch}\t%{location}\n", selector), stderr)
+	rows, err := queryRPMs(ctx, dnfScratch, append(query, "repoquery", "--latest-limit=1", "--arch="+*architecture, "--queryformat=%{name}\t%{full_nevra}\t%{version}-%{release}.%{arch}\t%{location}\n", selector), stderr)
 	if err != nil {
 		return err
 	}
@@ -123,7 +128,7 @@ func candidate(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 	for i, name := range names {
 		selector := name + "-" + set.KernelRelease
-		rows, err := queryRPMs(ctx, append(query, "repoquery", "--arch="+*architecture, "--queryformat=%{name}\t%{full_nevra}\t%{location}\t%{repoid}\n", selector), stderr)
+		rows, err := queryRPMs(ctx, dnfScratch, append(query, "repoquery", "--arch="+*architecture, "--queryformat=%{name}\t%{full_nevra}\t%{location}\t%{repoid}\n", selector), stderr)
 		if err != nil {
 			return err
 		}
@@ -180,11 +185,11 @@ func candidate(ctx context.Context, args []string, stdout, stderr io.Writer) err
 
 // queryRPMs runs one repository query. dnf5 reports only an exit status, so
 // any failure is retried while ctx lasts.
-func queryRPMs(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
+func queryRPMs(ctx context.Context, scratch string, args []string, stderr io.Writer) ([]string, error) {
 	var data []byte
 	backoff := retry.NewBackoff(time.Second, 5*time.Second)
 	if err := backoff.DoAttempts(ctx, 3, func(ctx context.Context) error {
-		cmd := exec.CommandContext(ctx, "dnf5", args...)
+		cmd := exec.CommandContext(ctx, "scripts/dnf5-repoquery", append([]string{scratch}, args...)...)
 		cmd.Stderr = stderr
 		var err error
 		data, err = cmd.Output()
