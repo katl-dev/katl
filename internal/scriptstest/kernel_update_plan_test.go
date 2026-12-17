@@ -16,9 +16,13 @@ type kernelWorkflow struct {
 }
 
 type kernelWorkflowJob struct {
-	If    string
-	Needs any
-	Steps []struct {
+	If      string
+	Needs   any
+	Uses    string
+	With    map[string]string
+	Outputs map[string]string
+	Steps   []struct {
+		ID   string
 		Uses string
 		Run  string
 		With map[string]string
@@ -230,6 +234,19 @@ func TestKernelUpdateOrder(t *testing.T) {
 	}
 	if !strings.Contains(workflow.Jobs[propose].If, "needs."+capture+".outputs.matches-base == 'true'") {
 		t.Fatal("a different Fedora base can create a qualification proposal")
+	}
+	autoMerge := workflow.Jobs["auto-merge"]
+	if autoMerge.Uses != "./.github/workflows/kernel-automerge.yml" || !depends("auto-merge", "pull-request") ||
+		autoMerge.With["branch"] != "${{ needs."+propose+".outputs.branch }}" ||
+		autoMerge.With["commit"] != "${{ needs."+propose+".outputs.commit }}" ||
+		autoMerge.With["pull-request"] != "${{ needs.pull-request.outputs.number }}" {
+		t.Fatal("auto-merge must receive the exact proposal after its PR is opened")
+	}
+	pullRequest := workflow.Jobs["pull-request"]
+	opener := pullRequest.Steps[len(pullRequest.Steps)-1]
+	if opener.Uses != "./.github/actions/automation-pull-request" ||
+		pullRequest.Outputs["number"] != "${{ steps."+opener.ID+".outputs.number }}" {
+		t.Fatal("the PR job must pass the opened PR number to auto-merge")
 	}
 	verifiedLock := false
 	for name, job := range workflow.Jobs {

@@ -74,9 +74,6 @@ func TestAutomationParity(t *testing.T) {
 	}
 	for _, b := range automationBranches {
 		fromTable = append(fromTable, branch{b.prefix, b.allowed.String()})
-		if !strings.Contains(string(workflow), b.prefix+"**") {
-			t.Errorf("workflow trigger does not list %s**", b.prefix)
-		}
 	}
 	if !slices.Equal(fromWorkflow, fromTable) {
 		t.Fatalf("workflow allowlist %q, table %q", fromWorkflow, fromTable)

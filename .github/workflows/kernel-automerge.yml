@@ -1,9 +1,23 @@
 name: Merge Qualified Automation
 
 on:
+  workflow_call:
+    inputs:
+      branch:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+      pull-request:
+        required: true
+        type: string
+    secrets:
+      KATL_AUTOMATION_PRIVATE_KEY:
+        required: true
   workflow_run:
     workflows: [CI]
-    branches: [automation/kernels-**, automation/mkosi-builder-**, automation/upgrade-baseline-**]
+    branches: [automation/mkosi-builder-**, automation/upgrade-baseline-**]
     types: [completed]
 
 permissions:
@@ -11,18 +25,20 @@ permissions:
 
 # Serialises promotion per automation branch; never cancelled.
 concurrency:
-  group: automation-promotion-${{ github.event.workflow_run.head_branch }}
+  group: automation-promotion-${{ inputs.branch || github.event.workflow_run.head_branch }}
   cancel-in-progress: false
 
 jobs:
   merge:
     if: >-
-      (startsWith(github.event.workflow_run.head_branch, 'automation/kernels-') ||
-       startsWith(github.event.workflow_run.head_branch, 'automation/mkosi-builder-') ||
-       startsWith(github.event.workflow_run.head_branch, 'automation/upgrade-baseline-')) &&
-      github.event.workflow_run.event == 'pull_request' &&
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      (github.ref == 'refs/heads/main' && inputs.commit != '' && inputs.pull-request != '' &&
+       startsWith(inputs.branch, 'automation/kernels-')) ||
+      (github.event_name == 'workflow_run' &&
+       (startsWith(github.event.workflow_run.head_branch, 'automation/mkosi-builder-') ||
+        startsWith(github.event.workflow_run.head_branch, 'automation/upgrade-baseline-')) &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -37,14 +53,15 @@ jobs:
           permission-checks: read
           permission-actions: read
       # Never check out or execute the proposal in this privileged workflow.
-      - name: Enable auto-merge for the qualified automation-only revision
+      - name: Enable auto-merge for the automation proposal
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           EXPECTED_AUTHOR: app/${{ steps.app-token.outputs.app-slug }}
-          BRANCH: ${{ github.event.workflow_run.head_branch }}
-          QUALIFIED_SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ inputs.branch || github.event.workflow_run.head_branch }}
+          EXPECTED_SHA: ${{ inputs.commit || github.event.workflow_run.head_sha }}
+          PULL_REQUEST: ${{ inputs.pull-request }}
         run: |
           # Each automation branch may change only the files it owns.
           case "$BRANCH" in
@@ -53,16 +70,24 @@ jobs:
             automation/upgrade-baseline-*) allowed='^scripts/production-upgrade-baseline\.txt$' limit=1 ;;
             *) exit 1 ;;
           esac
-          proposal="$(gh pr list --head "$BRANCH" --base main --state open --limit 1 --json number,headRefOid,author,isCrossRepository,state --jq '.[0]')"
-          [[ "$(jq -r '.headRefOid' <<< "$proposal")" == "$QUALIFIED_SHA" ]] || exit 0
+          # A caller that just opened a PR supplies its number because the
+          # branch listing may not include that PR yet.
+          number="$PULL_REQUEST"
+          if [[ -z "$number" ]]; then
+            number="$(gh pr list --head "$BRANCH" --base main --state open --limit 1 --json number --jq '.[0].number // empty')"
+            [[ -n "$number" ]] || exit 0
+          fi
+          [[ "$number" =~ ^[1-9][0-9]*$ ]]
+          proposal="$(gh pr view "$number" --json baseRefName,headRefName,headRefOid,author,isCrossRepository,state,changedFiles,files)"
+          [[ "$(jq -r '.headRefOid' <<< "$proposal")" == "$EXPECTED_SHA" ]] || exit 0
+          [[ "$(jq -r '.baseRefName' <<< "$proposal")" == main ]] || exit 0
+          [[ "$(jq -r '.headRefName' <<< "$proposal")" == "$BRANCH" ]] || exit 0
           [[ "$(jq -r '.author.login' <<< "$proposal")" == "$EXPECTED_AUTHOR" ]]
           [[ "$(jq -r '.isCrossRepository' <<< "$proposal")" == false ]]
           [[ "$(jq -r .state <<< "$proposal")" == OPEN ]] || exit 0
-          number="$(jq -r .number <<< "$proposal")"
-          gh pr view "$number" --json changedFiles,files > files.json
-          jq -e --argjson limit "$limit" '.changedFiles > 0 and .changedFiles <= $limit and .changedFiles == (.files | length)' files.json
+          jq -e --argjson limit "$limit" '.changedFiles > 0 and .changedFiles <= $limit and .changedFiles == (.files | length)' <<< "$proposal"
           while IFS= read -r file; do
             [[ "$file" =~ $allowed ]]
-          done < <(jq -r '.files[].path' files.json)
+          done < <(jq -r '.files[].path' <<< "$proposal")
           # Native required checks and the merge queue control the merge.
-          gh pr merge "$number" --auto --squash --match-head-commit "$QUALIFIED_SHA"
+          gh pr merge "$number" --auto --squash --match-head-commit "$EXPECTED_SHA"
