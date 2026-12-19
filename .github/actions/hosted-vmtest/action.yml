@@ -93,7 +93,9 @@ runs:
         docker info > _build/hosted-evidence/docker.txt
         {
           ls -l /dev/kvm /dev/vhost-vsock /dev/net/tun
-          grep -H . /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested 2>/dev/null || echo 'nested KVM: no kvm_intel or kvm_amd module'
+          for nested in /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested; do
+            if [[ -r $nested ]]; then echo "$nested: $(<"$nested")"; fi
+          done
           virsh -c qemu:///system uri
           virsh -c qemu:///system net-info default
           virsh -c qemu:///system pool-info default

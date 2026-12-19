@@ -135,10 +135,12 @@ func checkBootOrder(ctx context.Context, handle *VMHandle) error {
 	}
 }
 
-// checkGuestNestedKVM checks that a KVM guest on a host with nested KVM loads
-// the host's KVM vendor module, which it can only do when the host CPU is
-// passed through: libvirt's default qemu64 model hides VMX and SVM. /dev/kvm
-// alone proves nothing, because the guest creates it as a static device node.
+// checkGuestNestedKVM checks that a KVM guest on a host with nested KVM can
+// load the host's KVM vendor module, which the module allows only when the
+// guest CPU has usable VMX or SVM: libvirt's default qemu64 model hides them,
+// so the check needs the host CPU passed through. /dev/kvm alone proves
+// nothing, because the guest creates it as a static device node, and waiting
+// for udev's autoload would race the check, so it loads the module itself.
 // Other hosts cannot give a guest KVM, so the check does not apply to them.
 func checkGuestNestedKVM(ctx context.Context, handle *VMHandle) error {
 	module := hostNestedKVMModule()
@@ -150,13 +152,28 @@ func checkGuestNestedKVM(ctx context.Context, handle *VMHandle) error {
 		return err
 	}
 	defer client.Close()
-	if _, err := NewGuestControl(handle.Result, client).RunCommand(ctx, GuestCommandRequest{
+	guest := NewGuestControl(handle.Result, client)
+	_, err = guest.RunCommand(ctx, GuestCommandRequest{
 		Name: "nested-kvm",
-		Argv: []string{"test", "-d", "/sys/module/" + module},
-	}); err != nil {
-		return fmt.Errorf("guest did not load %s on a host with nested KVM: %w", module, err)
+		Argv: []string{"modprobe", module},
+	})
+	if err == nil {
+		return nil
 	}
-	return nil
+
+	// The kernel's KVM messages say why, such as missing VMX features.
+	reason := err.Error()
+	record, journalErr := guest.RunCommand(ctx, GuestCommandRequest{
+		Name:         "nested-kvm-kernel-log",
+		Argv:         []string{"journalctl", "-k", "-b", "--no-pager", "-o", "cat", "--grep", "kvm"},
+		AllowFailure: true,
+	})
+	if journalErr == nil {
+		if log, readErr := os.ReadFile(record.Stdout); readErr == nil && len(log) > 0 {
+			reason += "; guest kernel: " + strings.Join(strings.Fields(string(log)), " ")
+		}
+	}
+	return fmt.Errorf("guest cannot load %s on a host with nested KVM: %s", module, reason)
 }
 
 // hostNestedKVMModule names the host's KVM vendor module when it has nested
