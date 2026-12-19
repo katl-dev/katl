@@ -1,15 +1,18 @@
 # ADR-022: Userspace extensions are activated by mounting each at its prefix
 
-Status: proposed.
+Status: accepted.
 
 Date: 2026-12-19.
 
-This document proposes a design and decides nothing yet. It records the
-direction, the evidence it rests on and the questions that are still open, so
-that the extension contract in
-[ADR-020](adr-020-external-extension-abi.md) can be checked against it before
-the ABI is advertised. Nothing here changes what an extension image may
-contain. It depends on ADR-020's private prefix and named entries.
+This ADR decides how a release activates userspace extensions once it stops
+merging them. It specifies behavior to implement, and acceptance does not
+establish its availability: the first release that advertises the extension
+ABI still merges. The [open questions](#open-questions) are settled, and
+recorded here, before implementation starts.
+
+Nothing here changes what an extension image may contain. The design depends
+on the private prefix and the named entries of
+[ADR-020](adr-020-external-extension-abi.md).
 
 ## Context
 
@@ -44,7 +47,7 @@ starts a runtime's shim for each sandbox, runs a CNI plugin for each pod
 network, and an operator runs commands from a shell. A mechanism that makes
 an extension visible only to its own units cannot serve them.
 
-## Proposed decision
+## Decision
 
 1. A release mounts each userspace extension's image read-only at a
    location Katl owns, exposes the extension's private prefix as a symbolic
@@ -317,8 +320,8 @@ hand.
   firmware from the new prefix. It ran when started through a wrapper that
   passes the path.
 - The base image had to provide `/opt/katl`. The prototype mounted a
-  temporary file system over `/opt` to stand in for the link this document
-  proposes.
+  temporary file system over `/opt` to stand in for the link this ADR
+  specifies.
 
 Not observed: the LTS kernel, a containerd restart with the images merged,
 and an update of Kata Containers to a newer release under a running pod.
@@ -341,3 +344,9 @@ active, so status and boot health rely on Katl's own observation.
 
 The first release that advertises the ABI does not include this. It merges
 extensions built to the same layout and applies a change at the next boot.
+
+## Follow-up
+
+- Settle the open questions and implement mounted activation, starting with
+  the Kubernetes payload
+  ([#1686](https://github.com/katl-dev/katl/issues/1686)).
