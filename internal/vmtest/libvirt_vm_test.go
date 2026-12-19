@@ -71,6 +71,7 @@ func TestVMPlan(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<domain type="kvm">`,
+		`<cpu mode="host-passthrough" check="none" migratable="off"></cpu>`,
 		`<metadata>`,
 		`<vmtest xmlns="https://katlos.io/xmlns/vmtest/1">katl/vmtest</vmtest>`,
 		`<name>katl-run-1</name>`,
@@ -350,6 +351,11 @@ func TestVMPrepare(t *testing.T) {
 	}
 	if !strings.Contains(string(domainXML), `<domain type="qemu">`) {
 		t.Fatalf("domain XML = %s", domainXML)
+	}
+	// TCG rejects host-passthrough, so a software-emulated guest keeps
+	// libvirt's default CPU.
+	if strings.Contains(string(domainXML), "<cpu") {
+		t.Fatalf("TCG domain XML sets a CPU mode:\n%s", domainXML)
 	}
 }
 

@@ -46,6 +46,16 @@ runs:
         # A provider kernel may compile these drivers in without shipping module metadata.
         if [[ ! -c /dev/vhost-vsock ]]; then sudo modprobe vhost_vsock; fi
         if [[ ! -c /dev/net/tun ]]; then sudo modprobe tun; fi
+        # Guests get the host CPU, so nested KVM gives them their own /dev/kvm.
+        # Reloading the module is safe here because no VM runs yet.
+        for module in kvm_intel kvm_amd; do
+          nested=/sys/module/$module/parameters/nested
+          [[ -r $nested ]] || continue
+          case $(<"$nested") in
+            Y | 1) ;;
+            *) sudo modprobe -r "$module" && sudo modprobe "$module" nested=1 ;;
+          esac
+        done
         sudo usermod -aG kvm "$(id -un)"
         sudo setfacl -m "u:$(id -un):rw" /dev/kvm /dev/vhost-vsock
         # Generated NVRAM belongs to the workflow user; use that identity for QEMU too.
@@ -83,6 +93,7 @@ runs:
         docker info > _build/hosted-evidence/docker.txt
         {
           ls -l /dev/kvm /dev/vhost-vsock /dev/net/tun
+          grep -H . /sys/module/kvm_intel/parameters/nested /sys/module/kvm_amd/parameters/nested 2>/dev/null || echo 'nested KVM: no kvm_intel or kvm_amd module'
           virsh -c qemu:///system uri
           virsh -c qemu:///system net-info default
           virsh -c qemu:///system pool-info default

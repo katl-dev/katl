@@ -68,6 +68,10 @@ to one node in a fresh world.
 | `katldev world reset`, `katldev installer reset` | Prepare the installer ISO, delete the world's VMs and disks, and boot fresh installers. |
 | `katldev world remove` | Delete the world's VMs, disks, and networks without starting new VMs. |
 
+With KVM, each VM gets the host CPU, so on a host with nested KVM enabled
+the nodes have their own `/dev/kvm` for workloads such as Kata Containers.
+A VM defined before this keeps its CPU model until `katldev world reset`.
+
 Start from a fresh checkout world, then follow the printed install command
 after the installer API is ready. For an additional VM, follow the printed
 `katlctl config add-node` command, then the install and join steps it gives.
