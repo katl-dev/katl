@@ -23,6 +23,12 @@ extension image may contain only paths that belong to a named path class,
 every dependency on the runtime is a typed requirement, and a node rejects a
 bundle whose requirements it cannot evaluate or its target does not provide.
 
+An extension's content lives under one private prefix, and it reaches the
+host through named entries: commands, units, runtime handlers and plugins.
+The contract promises the prefix and those names. It does not promise how a
+release activates an extension or when a change takes effect, so a release
+can change its activation without a new ABI version.
+
 The ABI is carried by Katl metadata. The native systemd token
 `SYSEXT_LEVEL=katl-runtime-1` does not change. It is the native merge token of
 the glibc x86-64 runtime family and carries no other promise.
@@ -111,7 +117,7 @@ are distributed in the SDK and compiled into every inspector.
 
 ### Library closure
 
-Bundled libraries live flat in `/usr/lib/<id>/lib`. Every dynamic executable
+Bundled libraries live flat in `/opt/katl/<id>/lib`. Every dynamic executable
 and every bundled shared object carries a `RUNPATH` to that directory
 relative to `$ORIGIN`, because `RUNPATH` applies only to the object that
 carries it. A static executable carries none. `DT_RPATH` is rejected. A
@@ -142,8 +148,7 @@ An id is invalid when:
   component of every integration path, provided or deferred, such as
   `containerd`, `systemd`, `udev`, `dbus-1`, `cni`, `cdi`, `firmware`,
   `sysctl.d`, `modules-load.d` and `extension-release.d`;
-- the target's base path inventory contains `/etc/<id>`, `/usr/lib/<id>`,
-  `/usr/share/<id>` or `/opt/<id>`.
+- the target's base path inventory contains `/etc/<id>` or `/opt/katl/<id>`.
 
 The third rule is evaluated against each target, so an id that a later
 release's base comes to use is rejected on that release, at plan, with the
@@ -151,16 +156,27 @@ conflicting path named.
 
 ### Layout
 
+An extension's private prefix is `/opt/katl/<id>`. Its programs, bundled
+libraries, data and license texts live under the prefix, and its files refer
+to its own content only by paths under it. Outside the prefix an image holds
+configuration, named entries and its release record.
+
+The prefix is under `/opt` so that more than one activation can deliver it.
+systemd-sysext merges `/usr` and `/opt`, so a release that merges provides
+it, and a release that mounts each extension can provide it as an entry of
+`/opt/katl`. Private content under `/usr` could reach a node only by being
+merged.
+
 An image may contain only paths in these classes. Each path is validated in
 its own image class: a sysext carries paths under `/usr` and `/opt`, a
 confext paths under `/etc`.
 
 | Class | Paths | In the first ABI version |
 | --- | --- | --- |
-| `core` | sysext: `/usr/bin/*`, `/usr/lib/<id>/**`, `/usr/share/<id>/**`, `/usr/share/licenses/<id>/**`, `/opt/<id>/**`, and the image's own release record. confext: `/etc/<id>/**` and the image's own release record | Provided |
+| `core` | sysext: `/opt/katl/<id>/**`, command entries at `/usr/bin/*`, and the image's own release record. confext: `/etc/<id>/**` and the image's own release record | Provided |
 | `systemd.units` | Unit files under `/usr/lib/systemd/system` and drop-ins for the extension's own units | Provided |
 | `containerd.runtime` | `/etc/containerd/conf.d/50-<id>.toml` | Provided |
-| `cni.plugin` | `/usr/libexec/cni/*` | Provided |
+| `cni.plugin` | Plugin entries at `/usr/libexec/cni/*` | Provided |
 | `dbus.system` | D-Bus system policy and activation files | Not provided |
 | `udev.rules` | `/usr/lib/udev/rules.d/*` | Not provided |
 | `firmware` | `/usr/lib/firmware/**` | Not provided |
@@ -168,8 +184,8 @@ confext paths under `/etc`.
 | `cdi` | CDI specification files | Not provided |
 
 Classes are disjoint. A path is classified by the integration class that
-matches it before `core` is considered, and the reserved-name rule keeps a
-private prefix from covering an integration path. A path with hook semantics
+matches it before `core` is considered, and the reserved-name rule keeps
+`/etc/<id>` from covering an integration path. A path with hook semantics
 always passes its scoped validator; it can never be admitted as private
 content.
 
@@ -187,11 +203,44 @@ existing protection of `/etc/extension-release.d` gains one exception: a
 confext's own release record, as a regular file.
 
 Entry types are restricted. An image contains directories, regular files and
-symbolic links. A symbolic link is allowed only inside the extension's
-private prefix, must be relative, and must resolve inside that prefix.
-Devices, sockets, FIFOs, set-user-ID and set-group-ID modes, overlay
+symbolic links. A symbolic link inside the private prefix must be relative
+and must resolve inside that prefix. A command entry and a plugin entry are
+the only symbolic links outside it, and [Named entries](#named-entries)
+defines them. Devices, sockets, FIFOs, set-user-ID and set-group-ID modes, overlay
 whiteouts, and overlay extended attributes in either the `trusted.` or the
 `user.` namespace are rejected.
+
+### Named entries
+
+A named entry is how an extension offers something to the host. The contract
+is the name. The directory in which the host finds an entry is not part of
+the contract, and a release may change it.
+
+| Entry | In the image | Contract |
+| --- | --- | --- |
+| Command | `/usr/bin/<name>`, a relative symbolic link that resolves to an executable regular file under the private prefix | `<name>` is found on the default executable search path of the service manager and of a login session |
+| Unit | A unit file in the `systemd.units` class | The unit is loaded under its name |
+| Runtime handler | A handler table in the `containerd.runtime` file | containerd offers the handler under its name |
+| Runtime shim | A command entry with the name containerd derives from the handler's runtime type, such as `containerd-shim-runsc-v1` | containerd finds the shim under that name on its own search path |
+| CNI plugin | `/usr/libexec/cni/<name>`, a relative symbolic link that resolves to an executable regular file under the private prefix | containerd finds the plugin under `<name>` |
+
+A regular file at a command or plugin path is rejected.
+
+An extension refers to its own programs by their paths under the prefix and
+never through an entry, because an entry's location can change and the
+prefix cannot.
+
+- A unit's `Exec*=` settings name the extension's programs by their paths
+  under the prefix. A unit that names one of its image's own command entries
+  is rejected.
+- A handler's options name the extension's programs and files by their
+  paths under the prefix, and so does a `runtime_path`.
+- Configuration under `/etc/<id>/` names the extension's helper programs and
+  data by their paths under the prefix.
+
+An extension does not refer to another extension's prefix or entries. A
+dependency on another extension is the `extension` requirement, which no
+target evaluates yet.
 
 ### Path conflicts
 
@@ -376,14 +425,33 @@ recorded payload and configuration and nothing else.
 
 ### Activation ordering
 
-An extension payload change takes effect on the next boot. The sysext and
-confext of a bundle activate and roll back in one generation.
+The sysext and confext of a bundle activate and roll back in one generation.
 
-Both images are merged before `sysinit.target`, and therefore before
+At boot an extension is active before `sysinit.target`, and therefore before
 containerd, networkd, sshd, the management agent and the kubelet. Nothing
-that runs before the merge is part of the contract. That excludes the initrd,
-local file system mounts, udev coldplug, and the early sysctl, module-load
-and sysusers passes. No reload or restart hook is added to a base service.
+that runs before activation is part of the contract. That excludes the
+initrd, local file system mounts, udev coldplug, and the early sysctl,
+module-load and sysusers passes. No reload or restart hook is added to a
+base service.
+
+How a release activates an extension, and when a change to a selected
+extension takes effect, are properties of the release and not of the ABI. A
+release that merges both images with systemd-sysext and systemd-confext
+applies a payload change at the next boot, and the first release that
+advertises the ABI does so. A later release may provide each extension's
+prefix and entries by another means and apply a change on a running node.
+
+Under any activation an extension may rely on the following and on nothing
+else about activation:
+
+- While the extension is selected and active, its content is at its private
+  prefix and its named entries resolve.
+- One payload of an extension is active at a time. After a change, every new
+  lookup of a path under the prefix resolves to the new payload.
+- Its units may be stopped before a payload change and started after it.
+- A process started from an earlier payload may keep running after a change.
+  It keeps the files it already has open, and a path it opens afterwards
+  resolves to the new payload.
 
 ### Integration hooks
 
@@ -399,6 +467,20 @@ defines its handlers under, `io.containerd.cri.v1.runtime` for configuration
 version 4, and the target facts record it. A top-level `[runtimes.<name>]`
 table is refused because containerd does not read it. Each handler name
 becomes a `containerd.runtime/<name>` claim.
+
+A handler that uses a shim its extension ships provides that shim as a
+command entry, under the name containerd derives from the handler's
+`runtime_type`: `containerd-shim-runsc-v1` for `io.containerd.runsc.v1`.
+When containerd restarts, it reloads a container whose state records no shim
+path by resolving that name on its search path. A runtime that serves
+several containers from one shim leaves such state, and without the entry
+its containers are lost at every restart of containerd. The derived name
+must be a command entry of the image or a program in the target's base path
+inventory, and a handler that satisfies neither is rejected.
+
+A handler may also set `runtime_path`. The path must name an executable
+regular file under the image's private prefix, and any other value is
+rejected.
 
 containerd reads its imports in file-name order and merges them field by
 field: when two files set fields of the same handler table, every field
@@ -1437,6 +1519,26 @@ decides its value, and the boot owner does not act on a bundled fragment.
 Native files with a scoped validator keep one owner and derive the claim
 from the bytes that have the effect.
 
+### Private content under `/usr`
+
+Private directories under `/usr/lib/<id>` and `/usr/share/<id>`, and regular
+files in `/usr/bin`, follow the layout of a distribution package. Such
+content can reach a node only by being merged into `/usr`, and systemd-sysext
+replaces a merged set by unmerging every image before it merges the new set.
+A change to one extension on a running node then removes the content of
+every extension for a moment, the Kubernetes payload included. Narrowing the
+layout needs a new ABI version, so allowing these paths in the first version
+would bind every later release to the merge. A prefix under `/opt` is merged
+by the first release and can be mounted by a later one.
+
+### A prefix chosen at activation
+
+An extension that does not know its prefix could be placed anywhere. Its
+units, its handler file and its configuration name its programs by absolute
+path, so Katl would have to rewrite them at activation, and a unit file
+would no longer be a native one. Software that compiles its prefix in could
+not be shipped without a rebuild that removes it.
+
 ### Verify signatures on the node
 
 The workstation already sets the node's configuration, including the trust
@@ -1471,6 +1573,11 @@ path including a host upgrade that fetches nothing.
 The first ABI version is narrow. Software that needs D-Bus policy, udev
 rules, firmware or bundled sysctl settings cannot be built for it until the
 corresponding path class is provided.
+
+Software whose build fixes its installation prefix is built for the
+extension's private prefix, or is started through a wrapper that passes it
+its paths. A static program that takes its paths from configuration is
+placed under the prefix as it is.
 
 Bundled libraries are not updated by a KatlOS upgrade. Extension publishers
 own those rebuilds, and persistent state is not rolled back with an
@@ -1508,3 +1615,9 @@ verification dependency; the node agent does not.
   extension payloads at install without holding them in memory
   ([#1674](https://github.com/katl-dev/katl/issues/1674)), as
   [Payload size](#payload-size) decides.
+- Narrow the inspector, the builder and the scaffold to the private prefix
+  and the named entries before the ABI is advertised
+  ([#1683](https://github.com/katl-dev/katl/issues/1683)).
+- Design activation that provides each extension's prefix by mounting its
+  image, so that one extension changes on a running node. It needs no change
+  to what an image may contain.
