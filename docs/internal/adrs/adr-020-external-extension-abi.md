@@ -221,6 +221,7 @@ the contract, and a release may change it.
 | Command | `/usr/bin/<name>`, a relative symbolic link that resolves to an executable regular file under the private prefix | `<name>` is found on the default executable search path of the service manager and of a login session |
 | Unit | A unit file in the `systemd.units` class | The unit is loaded under its name |
 | Runtime handler | A handler table in the `containerd.runtime` file | containerd offers the handler under its name |
+| Runtime shim | A command entry with the name containerd derives from the handler's runtime type, such as `containerd-shim-runsc-v1` | containerd finds the shim under that name on its own search path |
 | CNI plugin | `/usr/libexec/cni/<name>`, a relative symbolic link that resolves to an executable regular file under the private prefix | containerd finds the plugin under `<name>` |
 
 A regular file at a command or plugin path is rejected.
@@ -232,8 +233,8 @@ prefix cannot.
 - A unit's `Exec*=` settings name the extension's programs by their paths
   under the prefix. A unit that names one of its image's own command entries
   is rejected.
-- A handler that uses a shim its extension ships names that shim by its path
-  under the prefix, as [Integration hooks](#integration-hooks) requires.
+- A handler's options name the extension's programs and files by their
+  paths under the prefix, and so does a `runtime_path`.
 - Configuration under `/etc/<id>/` names the extension's helper programs and
   data by their paths under the prefix.
 
@@ -467,13 +468,19 @@ version 4, and the target facts record it. A top-level `[runtimes.<name>]`
 table is refused because containerd does not read it. Each handler name
 becomes a `containerd.runtime/<name>` claim.
 
-A handler that uses a shim its extension ships sets `runtime_path` to the
-shim's path under the private prefix, and that path names an executable
-regular file in the image. A `runtime_path` outside the prefix is rejected.
-When a handler gives only a runtime type, containerd finds the shim by name
-on its search path and keeps that result until it restarts, so an
-extension's shim is never left to that lookup. A handler without
-`runtime_path` uses a shim that the base provides.
+A handler that uses a shim its extension ships provides that shim as a
+command entry, under the name containerd derives from the handler's
+`runtime_type`: `containerd-shim-runsc-v1` for `io.containerd.runsc.v1`.
+When containerd restarts, it reloads a container whose state records no shim
+path by resolving that name on its search path. A runtime that serves
+several containers from one shim leaves such state, and without the entry
+its containers are lost at every restart of containerd. The derived name
+must be a command entry of the image or a program in the target's base path
+inventory, and a handler that satisfies neither is rejected.
+
+A handler may also set `runtime_path`. The path must name an executable
+regular file under the image's private prefix, and any other value is
+rejected.
 
 containerd reads its imports in file-name order and merges them field by
 field: when two files set fields of the same handler table, every field
@@ -1568,8 +1575,9 @@ rules, firmware or bundled sysctl settings cannot be built for it until the
 corresponding path class is provided.
 
 Software whose build fixes its installation prefix is built for the
-extension's private prefix, not for `/usr`. A static program is placed under
-the prefix as it is.
+extension's private prefix, or is started through a wrapper that passes it
+its paths. A static program that takes its paths from configuration is
+placed under the prefix as it is.
 
 Bundled libraries are not updated by a KatlOS upgrade. Extension publishers
 own those rebuilds, and persistent state is not rolled back with an
