@@ -99,6 +99,7 @@ handler files and operator overrides do not change with the version.
 | --- | --- | --- |
 | Unit | Copies the unit file and its drop-ins into `/run/systemd/system` and reloads the service manager | The extension's units restart |
 | Command | A link in a directory Katl owns on the default search path, pointing at the prefix path | None; the link follows the prefix |
+| Runtime shim | A command, in a directory that containerd's own search path includes | None; the link follows the prefix |
 | Runtime handler | The extension's `containerd.runtime` file, as today | containerd restarts when a handler table is added, changed or removed |
 | CNI plugin | A link in a directory Katl owns that containerd's `bin_dirs` lists | None; containerd looks a plugin up for each invocation |
 | Configuration | `/etc/<id>/` from the confext, with operator files above it, as today | The extension's units restart |
@@ -110,6 +111,17 @@ yields to `/etc/systemd/system`, so operator drop-ins keep applying.
 
 An entry points at the prefix path and not at the mount, so the one rename
 that replaces the payload also redirects every command and plugin.
+
+The command directory has to be on containerd's search path as well as on a
+login session's. containerd reloads some containers after a restart by
+resolving their shim by name, as ADR-020's integration hooks describe, and
+its unit searches `/usr/local/bin` and `/usr/bin` only.
+
+Configuration that must match a payload belongs under the prefix, where the
+rename replaces it together with the payload. `/etc/<id>/` holds what an
+operator may override. It changes with a confext refresh, which is a
+separate step from the rename, so for a moment a new payload can meet the
+previous `/etc/<id>/`.
 
 ### Boot
 
@@ -154,15 +166,24 @@ The rules for runtimes follow from how containerd behaves.
 - containerd reads handler tables only when it starts, so adding, changing
   or removing one needs a restart. The restart stops only the daemon: its
   unit kills the main process alone, the shims keep running, and containerd
-  reconnects to them from their state directories.
-- A sandbox records the path of the shim that started it. When containerd
-  restarts and that path no longer exists, it deletes the sandbox's state
-  and leaves its processes running unmanaged. Removing a runtime while one
-  of its sandboxes exists is therefore refused.
+  reconnects to them from their state directories. On the prototype node the
+  CRI socket was unavailable for about 0.2 seconds, the node stayed ready,
+  and no container restarted under crun, Kata Containers or gVisor.
+- That holds for gVisor only while its shim is found by name. With the shim
+  reachable only by its prefix path, every gVisor container exited when
+  containerd restarted, which is why ADR-020 makes the shim a command entry.
+- When containerd restarts and a sandbox's shim cannot be resolved, it
+  deletes the sandbox's state and leaves its processes running unmanaged. On
+  the prototype node the pods then reported unknown, and restoring the
+  runtime started the workloads a second time beside the orphans, which had
+  to be killed by hand. Removing a runtime while one of its sandboxes exists
+  is therefore refused.
 - A sandbox can outlive the payload it started from, and a runtime may read
   its payload again later. gVisor's shim reads the path of `runsc` each time
-  a container is created. An update therefore waits by default while a
-  sandbox of that handler exists.
+  a container is created. On the prototype node a sandbox started by one
+  gVisor release created and ran containers with the next release's `runsc`.
+  One pair of releases is not a promise by the runtime, so an update waits
+  by default while a sandbox of that handler exists.
 
 The restart of containerd is the same step that
 [#1649](https://github.com/katl-dev/katl/issues/1649) needs for operator
@@ -245,18 +266,19 @@ own digest.
 
 ## Open questions
 
-- Whether a gVisor sandbox tolerates a newer `runsc` under the shim that
-  started it. If it does, an update need not wait for sandboxes to end.
-- Which directory Katl owns on the default search path. Storage drivers that
-  enter the host's namespaces search the conventional directories with their
-  own search path, so the directory has to be one of those.
+- Whether a runtime states that a running sandbox tolerates a newer payload.
+  If one does, its update need not wait for sandboxes to end.
+- Which directory Katl owns for commands. It has to be on containerd's
+  search path, and storage drivers that enter the host's namespaces search
+  the conventional directories with their own search path. Shipping
+  `/usr/local/bin` in the base image as a link to a directory under
+  `/run/katl` satisfies both; the prototype instead extended containerd's
+  search path with a drop-in.
 - How an extension's `/etc` content is delivered. Keeping the confext keeps
   the unmerge and merge of `/etc` on every change, which configuration apply
   already has; the alternative is to copy it into Katl's generated layer.
 - Whether Katl mounts the images itself or writes native mount units.
 - How an operator applies an update at once to a runtime that has sandboxes.
-- How long containerd is unavailable in a restart and whether the node
-  reports not ready.
 - How an extension provides a file that other software reads at a fixed
   `/etc` path outside `/etc/<id>/`.
 
@@ -277,10 +299,29 @@ Read from source, not observed on a node:
   Containers' release compiles the prefix `/opt/kata` in and names every
   path in its configuration.
 
-A prototype that runs gVisor and Kata Containers from the prefix layout,
-under the merge and under a mount with a link, is recorded on
-[#1683](https://github.com/katl-dev/katl/issues/1683). This document is
-revised with its results before it is proposed for acceptance.
+Observed on one node, in a prototype recorded on
+[#1683](https://github.com/katl-dev/katl/issues/1683): KatlOS v2026.12.1 on
+the standard kernel, with gVisor 20261123.2 and 20261214.0 and Kata
+Containers 4.5.0 and 4.4.0, each built to the `/opt/katl/<id>` layout by
+hand.
+
+- Both runtimes ran pods from the prefix under today's merge, and the same
+  images ran them unchanged from a mount with a prefix link once the merge
+  was removed.
+- Replacing the prefix link under running pods left those pods running and
+  reachable. A new pod used the new payload. The old mount was busy while
+  the old pods ran and unmounted after they were deleted.
+- The results for a containerd restart, a removal and gVisor's version
+  mismatch are stated with the rules above.
+- Kata Containers' QEMU has its data path compiled in and did not find its
+  firmware from the new prefix. It ran when started through a wrapper that
+  passes the path.
+- The base image had to provide `/opt/katl`. The prototype mounted a
+  temporary file system over `/opt` to stand in for the link this document
+  proposes.
+
+Not observed: the LTS kernel, a containerd restart with the images merged,
+and an update of Kata Containers to a newer release under a running pod.
 
 A survey of 59 userspace extensions published for another node operating
 system found 21 that fit this model as built and 7 that need a build for the
