@@ -230,7 +230,12 @@ func (g gitRunner) bindRegistration(ctx context.Context, abs, commonDir string) 
 	if err != nil {
 		return fmt.Errorf("%s: cannot read the registration %s points to: %w", abs, adminDir, err)
 	}
-	owner, err := resolve(filepath.Dir(strings.TrimSpace(string(back))))
+	// Git and jj may record the path relative to the registration directory.
+	named := strings.TrimSpace(string(back))
+	if !filepath.IsAbs(named) {
+		named = filepath.Join(adminDir, named)
+	}
+	owner, err := resolve(filepath.Dir(named))
 	if err != nil || owner != abs {
 		return fmt.Errorf("%s: its .git points to the worktree registration %s, which belongs to %s; it may be a copy of another worktree's .git, so remove it yourself", abs, adminDir, owner)
 	}

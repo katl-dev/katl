@@ -159,6 +159,49 @@ func TestCheckWorktreeAccepts(t *testing.T) {
 	})
 }
 
+func TestCheckWorktreeRelativeRegistration(t *testing.T) {
+	// Git permits, and jj and `worktree add --relative-paths` write, a
+	// registration whose gitdir is relative to the registration directory.
+	addRelative := func(f *fixture, branch string) (wt, registration string) {
+		wt = filepath.Join(f.root, "wt-"+branch)
+		f.git(f.repo, "worktree", "add", "--quiet", "--relative-paths", "-b", branch, wt, "main")
+		return wt, filepath.Join(f.repo, ".git", "worktrees", "wt-"+branch)
+	}
+
+	t.Run("accepts a registration that names its worktree by a relative path", func(t *testing.T) {
+		f := newFixture(t)
+		wt, registration := addRelative(f, "feature")
+		f.git(wt, "push", "--quiet", "origin", "feature")
+		named, err := os.ReadFile(filepath.Join(registration, "gitdir"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.IsAbs(strings.TrimSpace(string(named))) {
+			t.Fatalf("registration gitdir %q is absolute; the test needs a relative one", named)
+		}
+
+		if _, err := f.check(wt); err != nil {
+			t.Fatalf("CheckWorktree() = %v; want a relative registration that names the worktree accepted", err)
+		}
+	})
+
+	t.Run("refuses a .git copied from another worktree with a relative registration", func(t *testing.T) {
+		f := newFixture(t)
+		live, _ := addRelative(f, "live")
+		stale, _ := addRelative(f, "stale")
+		f.git(live, "push", "--quiet", "origin", "live")
+		gitFile, err := os.ReadFile(filepath.Join(live, ".git"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stale, ".git"), gitFile, 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		f.refused(stale, "belongs to "+live)
+	})
+}
+
 func TestCheckWorktreeKeepsBranchNotOnItsRemote(t *testing.T) {
 	f := newFixture(t)
 	wt := f.worktree("feature")
