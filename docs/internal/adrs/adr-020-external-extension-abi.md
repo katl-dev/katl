@@ -439,7 +439,8 @@ extension takes effect, are properties of the release and not of the ABI. A
 release that merges both images with systemd-sysext and systemd-confext
 applies a payload change at the next boot, and the first release that
 advertises the ABI does so. A later release may provide each extension's
-prefix and entries by another means and apply a change on a running node.
+prefix and entries by another means and apply a change on a running node;
+[ADR-022](adr-022-mounted-extension-activation.md) decides how.
 
 Under any activation an extension may rely on the following and on nothing
 else about activation:
@@ -1618,6 +1619,8 @@ verification dependency; the node agent does not.
 - Narrow the inspector, the builder and the scaffold to the private prefix
   and the named entries before the ABI is advertised
   ([#1683](https://github.com/katl-dev/katl/issues/1683)).
-- Design activation that provides each extension's prefix by mounting its
-  image, so that one extension changes on a running node. It needs no change
-  to what an image may contain.
+- Implement activation that provides each extension's prefix by mounting
+  its image, so that one extension changes on a running node, as
+  [ADR-022](adr-022-mounted-extension-activation.md) decides
+  ([#1686](https://github.com/katl-dev/katl/issues/1686)). It needs no
+  change to what an image may contain.
