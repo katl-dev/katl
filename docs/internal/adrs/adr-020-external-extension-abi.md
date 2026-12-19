@@ -249,7 +249,7 @@ The superblock is constrained as follows.
 | Incompatible flags | None. Any bit is rejected by name, or by value when unknown |
 | Zero fields | Extension slots, available compression algorithms, extra devices, directory block bits, extended-attribute prefix count and the packed inode |
 | Checksum | Verified when `sb_csum` is set |
-| Size | The block count fits the file and the image-size limit; the inode count fits the inode limit |
+| Size | The block count fits the file; the inode count fits the inode limit |
 
 Some encodings carry no superblock flag, so an inspector also requires:
 
@@ -270,9 +270,12 @@ Some encodings carry no superblock flag, so an inspector also requires:
   `system.posix_acl_access` or `system.posix_acl_default`;
 - a symbolic link's target to be 1 to 4095 bytes with no NUL.
 
-Image size, inode count, expanded size and directory depth are bounded. One
-inventory-wide budget covers bytes read for extended attributes and the names
-retained for the inventory.
+Inspection bounds its own work and not the payload. Inode count and directory
+depth are bounded, one inventory-wide budget covers bytes read for extended
+attributes and the names retained for the inventory, and the bytes read from
+ELF objects are budgeted. Image size and file data size have no limit: the
+reader addresses the image by offset, so its work does not grow with either.
+[Payload size](#payload-size) gives the rule.
 
 The extension builder ([#1158](https://github.com/katl-dev/katl/issues/1158))
 and the conformance fixtures build images from a normalised entry stream
@@ -825,17 +828,11 @@ The decision needs a typed path inventory for every owner.
   v3 bundle, and the plan says so. For bundles, this path ends with legacy
   acceptance.
 
-  A legacy image is read under the v3 limits except those on image size and
-  expanded regular-file size, which equal the bundle acquisition bound,
-  because published legacy images exceed the v3 sizes and a node that runs
-  one has to be able to record it. The reader opens only the image's own
-  release record under the v3 metadata size limit. The limits on inodes,
-  paths, extended attributes and depth bound the rest of its work. Only the
-  legacy reader applies the larger sizes. It requires the
-  partitioned form, which the v3 reader refuses, so a v3 image cannot be read
-  under them whatever version its bundle states. A legacy root file system
-  larger than the bound, or an inspection step that reads additional file
-  contents, requires revisiting these limits.
+  A legacy image is read under the same limits as a v3 image. The reader
+  opens only the image's own release record under the metadata size limit,
+  and the limits on inodes, paths, extended attributes and depth bound the
+  rest of its work. An inspection step that reads additional file contents
+  requires revisiting these limits.
 
   Of the published BIRD tags, only `v3.4.0-katl.9` has been checked: its
   root file system meets the profile's superblock rule, and the reader's
@@ -869,17 +866,43 @@ extension active only when every image of its bundle passed.
 
 A read-only plan bounds its work on unvetted bytes. Katl fetches the OCI
 manifest and configuration object under size limits, validates the custom
-manifest, enforces layer count and aggregate size from the descriptors,
-checks admission, and only then streams the layers. Inspection of a v3 image
-reads names, links, modes and ELF headers under limits on image size, inode
-count, expanded size and directory depth, and reads each directory once. The
-numeric values of these limits are not set here; the image reader's delivery
-sets them. It executes no payload code and needs no mount, on a
-workstation or a node.
+manifest, enforces the layer count from the descriptors, checks admission,
+and only then streams the layers. Inspection of a v3 image reads names,
+links, modes and ELF headers under limits on inode count and directory depth
+and under its read budgets, and reads each directory once. The numeric values
+of these limits are not set here; the image reader's delivery sets them. It
+executes no payload code and needs no mount, on a workstation or a node.
 
 Path conflicts with the base use the target's path inventory, so a node with
 extensions already merged and an upgrade whose target is not booted are
 evaluated in the same way.
+
+### Payload size
+
+As a general principle, Katl does not bound what its users do with it. A
+limit is an exception, and it names the resource it protects. A fixed limit
+on payload size protects nothing that a check against the space available
+does not protect better, so no constant bounds the size of an extension
+image, of a file in it, of a bundle's payload layers or of a source archive.
+
+- **Declared size.** Each layer's descriptor states its size. The plan
+  reports the total for each bundle, and a fetch reads no more than the
+  declared bytes and verifies their digest.
+- **Space.** Before it streams a layer, Katl compares the declared total with
+  the space available where the bytes will be stored, on the workstation or
+  the node. A bundle that does not fit is refused before anything is
+  fetched, and the refusal names the bundle, its size and the space
+  available.
+- **Transport.** Install, apply and host upgrade admit the same sizes. A path
+  that carries payload bytes streams them to storage and holds no payload in
+  memory. At install, the workstation fetches a bundle once, keeps it, and
+  transfers its layers to the installer, which writes them to the target
+  disk. The installer can instead fetch a layer by digest from the registry.
+
+The limits that remain bound work that grows with unvetted metadata and not
+with the payload: the manifest and configuration objects, the layer count,
+inodes, directory depth, path and extended-attribute bytes, the metadata
+files that are read whole, and the bytes read from ELF objects.
 
 ## Build and provenance
 
@@ -1479,3 +1502,9 @@ verification dependency; the node agent does not.
   timing against the merge has been measured.
 - Track applying a bundle from a private registry as separate work. Public
   registries are the supported path for the first release.
+- Remove the fixed limits on image size, expanded size, bundle size and
+  source size and add the check against available space
+  ([#1678](https://github.com/katl-dev/katl/issues/1678)), and deliver
+  extension payloads at install without holding them in memory
+  ([#1674](https://github.com/katl-dev/katl/issues/1674)), as
+  [Payload size](#payload-size) decides.
