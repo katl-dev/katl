@@ -1646,6 +1646,7 @@ type domainXML struct {
 	Metadata domainMetadata `xml:"metadata"`
 	Memory   domainMemory   `xml:"memory"`
 	VCPU     int            `xml:"vcpu"`
+	CPU      *domainCPU     `xml:"cpu,omitempty"`
 	OS       domainOS       `xml:"os"`
 	Sysinfo  *domainSysinfo `xml:"sysinfo,omitempty"`
 	Features domainFeatures `xml:"features"`
@@ -1659,6 +1660,16 @@ type domainXML struct {
 type domainSysinfo struct {
 	Type       string   `xml:"type,attr"`
 	OEMStrings []string `xml:"oemStrings>entry"`
+}
+
+// domainCPU passes the host CPU through to a KVM guest, so the guest has the
+// host's instruction set and, where the host enables nested KVM, its own
+// /dev/kvm for workloads such as Kata Containers. Without it libvirt presents
+// qemu64, which hides VMX and SVM. TCG cannot pass the host CPU through.
+type domainCPU struct {
+	Mode       string `xml:"mode,attr"`
+	Check      string `xml:"check,attr"`
+	Migratable string `xml:"migratable,attr"`
 }
 
 type domainSMBIOS struct {
@@ -2017,6 +2028,9 @@ func libvirtDomainXML(domain libvirtDomain) (string, error) {
 				Target: domainConsoleTarget{Type: "serial", Port: 0},
 			},
 		},
+	}
+	if domain.Accel == "kvm" {
+		doc.CPU = &domainCPU{Mode: "host-passthrough", Check: "none", Migratable: "off"}
 	}
 	if domain.Kernel != "" {
 		doc.OS.Kernel = domain.Kernel
