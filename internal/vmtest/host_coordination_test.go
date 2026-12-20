@@ -53,9 +53,17 @@ func TestVMTestRunSharesHostCoordination(t *testing.T) {
 	child := filepath.Join(tmp, "coordination-child")
 	writeExecutable(t, child, "#!/usr/bin/env bash\nexec \"$KATL_COORDINATION_BINARY\" -test.run='^TestHostCoordinationProcess$' -test.v\n")
 
-	cmd := exec.Command(filepath.Join(repo, "scripts", "vmtest-run"), "./internal/vmtest", "-run", "^TestHostCoordination$")
+	// The run needs no build, so it must not take the mkosi build lock. A fake
+	// storage root makes a run that takes it visible without touching the
+	// lock of the real root, which another worktree's build can hold.
+	storageRoot := filepath.Join(tmp, "storage")
+	devstorage := filepath.Join(tmp, "katl-devstorage")
+	writeExecutable(t, devstorage, "#!/usr/bin/env bash\nprintf '%s\\n' \""+storageRoot+"\"\n")
+
+	cmd := exec.Command(filepath.Join(repo, "scripts", "vmtest-run"), "--artifact-set=none", "./internal/vmtest", "-run", "^TestHostCoordination$")
 	cmd.Dir = repo
 	cmd.Env = appendHostEnv(os.Environ(), host,
+		"KATL_DEVSTORAGE="+devstorage,
 		"KATL_VMTEST_GO="+fakeGo,
 		"KATL_FAKE_GO_ARGS="+filepath.Join(tmp, "go-args.txt"),
 		"KATL_FAKE_CHILD="+child,
@@ -73,6 +81,9 @@ func TestVMTestRunSharesHostCoordination(t *testing.T) {
 		t.Fatalf("vmtest-run failed: %v\n%s\ngo-test.log:\n%s", err, output, log)
 	}
 
+	if _, err := os.Stat(filepath.Join(storageRoot, "mkosi", ".katl-mkosi.lock")); err == nil {
+		t.Error("the run took the mkosi build lock, so it waits behind unrelated builds")
+	}
 	for _, path := range []string{
 		filepath.Join(AdmissionDir(), "probe-run-coordination"),
 		filepath.Join(runLeaseDir(), "probe-run-coordination"),
