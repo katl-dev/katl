@@ -146,6 +146,29 @@ func TestPublishRPMsStableTimes(t *testing.T) {
 	}
 }
 
+// A spec, Go toolchain or revision change at one upstream version rebuilds an
+// RPM under the same file name, and mkosi's cache manifest must tell it apart.
+func TestPublishRPMsChangedBuildTimes(t *testing.T) {
+	published := func(content string) time.Time {
+		set := t.TempDir()
+		if err := os.WriteFile(filepath.Join(set, "containerd.rpm"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		destination := t.TempDir()
+		if err := publishRPMs(set, destination, buildRecord{Packages: map[string]string{"containerd.rpm": ""}}); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(filepath.Join(destination, "containerd.rpm"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.ModTime()
+	}
+	if published("go1.26.8").Equal(published("go1.26.9")) {
+		t.Error("a rebuilt RPM carries the modification time of the one it replaces")
+	}
+}
+
 func TestGitFetchTransience(t *testing.T) {
 	for name, tc := range map[string]struct {
 		stderr string
