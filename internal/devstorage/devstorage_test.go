@@ -472,6 +472,12 @@ func TestFailedSeedTreeLeavesNothingAtTheDestination(t *testing.T) {
 		dir := t.TempDir()
 		src := filepath.Join(dir, "src")
 		write(t, filepath.Join(src, "a", "file"), []byte("file"), 0o644)
+		// The copy of a read-only directory is read-only too, and the clean-up
+		// of the half-built tree must still remove it.
+		if err := os.Chmod(filepath.Join(src, "a"), 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(filepath.Join(src, "a"), 0o755) })
 		if err := syscall.Mkfifo(filepath.Join(src, "z-fifo"), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -510,6 +516,123 @@ func TestFailedSeedTreeKeepsAnExistingTree(t *testing.T) {
 			t.Fatalf("existing tree changed: %q", got)
 		}
 	})
+}
+
+func TestSeedTreeNeverResolvesTheDestinationAgainstTheWorkingDirectory(t *testing.T) {
+	eachBackend(t, func(t *testing.T, s store) {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "src", "file"), []byte("file"), 0o644)
+		write(t, filepath.Join(dir, "dst", "previous"), []byte("previous"), 0o644)
+		t.Chdir(dir)
+
+		// Relative, empty and unclean destinations name a directory by where
+		// the caller stands, so each is refused whether or not it exists.
+		for _, dst := range []string{"dst", "new", "", ".", "dst/sub/.."} {
+			if err := s.SeedTree("src", dst); err == nil {
+				t.Errorf("SeedTree to %q succeeded", dst)
+			}
+		}
+
+		if got := names(t, dir); !slices.Equal(got, []string{"dst", "src"}) {
+			t.Fatalf("working directory holds %v, want only dst and src", got)
+		}
+		if got := read(t, filepath.Join(dir, "dst", "previous")); string(got) != "previous" {
+			t.Fatal("a refused seed changed the existing destination")
+		}
+	})
+}
+
+func TestCopyFailsWhenTheSourceShrinksWhileItIsCopied(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	write(t, src, []byte("0123456789"), 0o644)
+	in, err := os.Open(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := os.Create(filepath.Join(dir, "out"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+
+	// The size was read before the source shrank.
+	if err := copyInto(out, in, 4096); err == nil {
+		t.Fatal("copyInto reported success for a file that is shorter than it was")
+	}
+}
+
+// release.go decides by the real path, which only a mount can tell apart from a
+// link, so these cases run in a private mount namespace.
+const mountHelperEnv = "KATL_DEVSTORAGE_MOUNT_HELPER"
+
+func TestReleaseRefusesMountsReachedThroughSymbolicLinks(t *testing.T) {
+	if dir := os.Getenv(mountHelperEnv); dir != "" {
+		releaseMountsHelper(t, dir)
+		return
+	}
+	unshare, err := exec.LookPath("unshare")
+	if err != nil {
+		t.Skip("unshare is not available")
+	}
+	if err := exec.Command(unshare, "-rm", "true").Run(); err != nil {
+		t.Skipf("unprivileged mount namespaces unavailable: %v", err)
+	}
+	dir := t.TempDir()
+
+	cmd := exec.Command(unshare, "-rm", os.Args[0], "-test.run=^TestReleaseRefusesMountsReachedThroughSymbolicLinks$", "-test.v")
+	cmd.Env = append(os.Environ(), mountHelperEnv+"="+dir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	// A helper that skips still exits 0, so its own PASS line shows it ran.
+	if !strings.Contains(string(out), "--- PASS: TestReleaseRefusesMountsReachedThroughSymbolicLinks") || strings.Contains(string(out), "SKIP") {
+		t.Skipf("the mount helper did not run to a pass:\n%s", out)
+	}
+}
+
+func releaseMountsHelper(t *testing.T, dir string) {
+	real := filepath.Join(dir, "real")
+	mounted := filepath.Join(real, "tree", "mounted")
+	if err := os.MkdirAll(mounted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mount("tmpfs", mounted, "tmpfs", 0, ""); err != nil {
+		t.Skipf("cannot mount in this namespace: %v", err)
+	}
+	write(t, filepath.Join(mounted, "precious"), []byte("precious"), 0o644)
+	write(t, filepath.Join(real, "tree", "plain"), []byte("plain"), 0o644)
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+
+	// The mount table names /real/tree/mounted, never the path through link.
+	for _, path := range []string{filepath.Join(link, "tree"), filepath.Join(link, "tree", "mounted")} {
+		if err := Release(path); err == nil || !strings.Contains(err.Error(), "mounted filesystems") {
+			t.Errorf("Release(%s) = %v, want a refusal naming the mount", path, err)
+		}
+	}
+	if got := read(t, filepath.Join(mounted, "precious")); string(got) != "precious" {
+		t.Fatal("Release deleted the contents of a mounted filesystem")
+	}
+
+	// A mount made after the mount table was read has another device, and the
+	// removal stops at it.
+	root := filepath.Join(real, "tree")
+	info, err := os.Lstat(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	removeTree(root, info.Sys().(*syscall.Stat_t).Dev)
+	if got := read(t, filepath.Join(mounted, "precious")); string(got) != "precious" {
+		t.Fatal("removeTree crossed onto another device")
+	}
+	if _, err := os.Lstat(filepath.Join(root, "plain")); err == nil {
+		t.Fatal("removeTree left a file on its own device")
+	}
 }
 
 func TestReleaseRemovesReadOnlyDirectoriesAndLeavesWhatSymbolicLinksPointAt(t *testing.T) {

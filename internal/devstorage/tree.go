@@ -1,6 +1,7 @@
 package devstorage
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -13,7 +14,9 @@ import (
 // kept as subvolumes. Where src is a btrfs subvolume it is snapshotted, which
 // costs the same whatever its size; otherwise each file is cloned or copied.
 // An existing dst is replaced once the new tree is complete, so a failure
-// leaves nothing new at dst.
+// leaves nothing new at dst and no half-built tree beside it. dst is a clean
+// absolute path, as for Release, because replacing it removes the tree that is
+// there; a relative path is never resolved against the working directory.
 //
 // Entries that are neither regular files, directories nor symbolic links are
 // refused. Ownership is set only where it differs from the caller's, so a
@@ -25,7 +28,10 @@ func SeedTree(src, dst string) error {
 
 // SeedTree is the operation of the same name for this backend.
 func (s store) SeedTree(src, dst string) error {
-	src, dst = filepath.Clean(src), filepath.Clean(dst)
+	if !filepath.IsAbs(dst) || filepath.Clean(dst) != dst || filepath.Dir(dst) == dst {
+		return fmt.Errorf("refusing to seed %q: not a clean absolute path below the filesystem root", dst)
+	}
+	src = filepath.Clean(src)
 	info, err := os.Stat(src)
 	if err != nil {
 		return err
@@ -39,20 +45,23 @@ func (s store) SeedTree(src, dst string) error {
 
 	building := tempName(dst, "seed")
 	if err := s.seed(src, building, map[inode]string{}); err != nil {
-		_ = Release(building)
-		return err
+		return abandon(building, err)
 	}
 	if _, err := os.Lstat(dst); err == nil {
 		if err := Release(dst); err != nil {
-			_ = Release(building)
-			return err
+			return abandon(building, err)
 		}
 	}
 	if err := os.Rename(building, dst); err != nil {
-		_ = Release(building)
-		return err
+		return abandon(building, err)
 	}
 	return nil
+}
+
+// abandon removes the half-built tree and returns err, joined with the reason
+// the tree could not be removed.
+func abandon(building string, err error) error {
+	return errors.Join(err, Release(building))
 }
 
 // inode identifies a file for hard link detection.

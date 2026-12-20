@@ -72,13 +72,12 @@ func run(args []string, stdout io.Writer) error {
 		if len(operands) == 0 {
 			return usageError(usage)
 		}
+		// Operands go to Release as given. Making them absolute would turn
+		// an empty operand, or one that cleans to a parent, into the working
+		// directory.
 		var errs []error
 		for _, dir := range operands {
-			abs, err := filepath.Abs(dir)
-			if err != nil {
-				return err
-			}
-			errs = append(errs, devstorage.Release(abs))
+			errs = append(errs, devstorage.Release(dir))
 		}
 		return errors.Join(errs...)
 	default:
@@ -87,9 +86,11 @@ func run(args []string, stdout io.Writer) error {
 	return nil
 }
 
-// clone copies like cp -a: a file shares its blocks where it can, a symbolic
-// link stays a link, and a directory becomes an equal tree. With one source
-// dst is the new path; with several it is a directory that receives them.
+// clone copies like cp -aH: a file shares its blocks where it can, a directory
+// becomes an equal tree that keeps the symbolic links inside it, and a
+// symbolic link named as a source is followed, as the plain cp calls it
+// replaces did. With one source dst is the new path; with several it is a
+// directory that receives them.
 func clone(sources []string, dst string) error {
 	if len(sources) == 1 {
 		if info, err := os.Stat(dst); err != nil || !info.IsDir() {
@@ -109,20 +110,20 @@ func clone(sources []string, dst string) error {
 }
 
 func cloneEntry(src, dst string) error {
-	info, err := os.Lstat(src)
+	info, err := os.Stat(src)
 	if err != nil {
 		return err
 	}
-	switch {
-	case info.IsDir():
-		return devstorage.SeedTree(src, dst)
-	case info.Mode()&os.ModeSymlink != 0:
-		target, err := os.Readlink(src)
-		if err != nil {
-			return err
-		}
-		return os.Symlink(target, dst)
-	default:
+	if !info.IsDir() {
 		return devstorage.CloneFile(src, dst, info.Mode().Perm())
 	}
+	// Seeding a tree replaces what is at dst, so dst must name it exactly.
+	if dst == "" || filepath.Clean(dst) != dst {
+		return fmt.Errorf("refusing to seed %q: not a clean path", dst)
+	}
+	abs, err := filepath.Abs(dst)
+	if err != nil {
+		return err
+	}
+	return devstorage.SeedTree(src, abs)
 }

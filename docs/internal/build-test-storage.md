@@ -104,7 +104,7 @@ ${TMPDIR:-/tmp}/katl-vmtest/<run-id>/    working data of a run
 
 Other directories under `_build` (`katldev`, `katlctl`, `katl-queue`, `test-fixtures` and the rest) are unchanged.
 
-The issue text proposed private checked-out caches under each output directory. They go under `<root>/mkosi/checkouts` instead, because then seeding and publishing never cross the root's filesystem: the backend selected for the root applies to every check-out and check-in, and check-in publishes by rename without risking `EXDEV`. mkosi reads a cache from one place and its workspace from another, so it does not need the two to be beside each other.
+The issue text proposed private checked-out caches under each output directory. They go under `<root>/mkosi/checkouts` instead, because then seeding and publishing never cross the root's filesystem: the filesystem of the root serves every check-out and check-in, and check-in publishes by rename without risking `EXDEV`. mkosi reads a cache from one place and its workspace from another, so it does not need the two to be beside each other.
 
 Go caches have no directory in the root. Tooling uses the `GOCACHE` and `GOMODCACHE` that `go env` reports, as `scripts/hermetic` and the host build path already do, and passes the same two into image builds. A runner that wants them inside a seeded root sets those standard variables to directories in it.
 
@@ -158,7 +158,7 @@ The operations, with their contracts. Every operation that creates a destination
 | `SeedTree(src, dst)` | `dst` is a tree equal to `src`, including nested subvolumes, ownership, modes, symbolic links and hard links |
 | `Release(dir)` | `dir` and everything under it on the same filesystem are gone, including read-only snapshots, nested subvolumes, read-only directories and files owned by subordinate IDs; it refuses a tree that holds a mount point |
 | `CheckOut(kind)` / `CheckIn(checkout)` | a build's private mkosi caches, described under Locking |
-| `SeedRoot(src, dst)` | creates a root from another: snapshot where the backend has one, clone where it can, empty otherwise |
+| `SeedRoot(src, dst)` | creates a root from another: snapshot where the filesystem allows one, clone where it can, empty otherwise |
 | `Touch(dir)` / `Collect()` | records a directory's last use, and releases what the lifecycle rules say has expired |
 
 The command mirrors these as subcommands (`clone`, `pin`, `release`, `seed-root`, `checkout`, `checkin`, `collect`, and `root` to print the resolved root). Exact flags and messages belong to the implementation plan of #1487.
@@ -167,7 +167,7 @@ Callers never test for a filesystem, a mount option or a tool version, and no co
 
 ### Backends
 
-**Decided.** Each operation tries the native mechanism of the filesystem it runs on and falls back to the copy column when that mechanism fails, so no backend is selected or persisted and a moved or copied root never carries a stale choice. A failed clone or snapshot creates nothing, which makes the attempt itself the probe; contract tests select the copy column directly. Each operation's meaning per backend:
+**Decided.** Each operation tries the native mechanism of the filesystem it runs on and falls back to the copy column when that mechanism fails, so no backend is selected or persisted and a moved or copied root never carries a stale choice. A failed clone or snapshot creates nothing, which makes the attempt itself the probe; contract tests select the copy column directly. The cost of deciding per operation is that the owner does not know in advance which column an operation will use, so `SeedTree` cannot report whether a seed is cheap and `CheckOut` (#1489) cannot ask before it seeds. How `CheckOut` decides between a private seed and the shared directories is therefore open: it needs either a query of the filesystem type that the owner also uses for its own attempts, or a rule that seeds privately everywhere and accepts the copy cost on filesystems without clones. #1489 settles it. Each operation's meaning per backend:
 
 | Operation | btrfs snapshot | reflink (XFS, ZFS with block cloning, btrfs without subvolume support) | copy (ext4 and the rest) |
 | --- | --- | --- | --- |
@@ -203,11 +203,11 @@ The storage owner runs `SeedTree`, `Release`, `CheckOut`, `CheckIn` and `SeedRoo
 - **The cache lock**, at `<root>/mkosi/lock`, is held only to check out and check in, never while a build runs.
 - **The tools lock and leases** keep their current design under `<root>/tools`.
 
-A build checks the caches out before mkosi starts. With a backend that can seed a tree, check-out creates `<root>/mkosi/checkouts/<id>`, takes the cache lock, seeds the image and package caches into it with `SeedTree`, and releases the lock; with a snapshot backend this takes milliseconds. The build holds the checkout's own lock file for its lifetime, so a collector can tell a live checkout from a killed build's. mkosi then runs against the private caches with no lock, so builds in any number of worktrees run at once.
+A build checks the caches out before mkosi starts. Where seeding a tree is cheap, check-out creates `<root>/mkosi/checkouts/<id>`, takes the cache lock, seeds the image and package caches into it with `SeedTree`, and releases the lock; with a snapshot this takes milliseconds. The build holds the checkout's own lock file for its lifetime, so a collector can tell a live checkout from a killed build's. mkosi then runs against the private caches with no lock, so builds in any number of worktrees run at once.
 
 Check-in takes the cache lock briefly and publishes what the build changed. A new or replaced image cache tree is moved into the shared cache by rename, replacing the older entry, and the checkout is released. A build that changed nothing publishes nothing. Two builds that produced the same cache entry both hold a valid one, and the later rename wins. A failed build publishes nothing.
 
-Where the backend cannot seed a tree cheaply, check-out returns the shared directories themselves and keeps the cache lock until check-in, which is what every build does today. A build that finds the lock held waits with a message naming the holder, as `scripts/mkosi` does now. Callers do not see the difference, and hosted CI, which runs one build per runner, loses nothing.
+Where seeding a tree is not cheap, check-out returns the shared directories themselves and keeps the cache lock until check-in, which is what every build does today. A build that finds the lock held waits with a message naming the holder, as `scripts/mkosi` does now. Callers do not see the difference, and hosted CI, which runs one build per runner, loses nothing.
 
 **Open.** How check-in merges the package cache when two builds refreshed repository metadata differently, and whether the private package cache should instead be discarded and only the image cache published. #1489 settles it with its implementation and records the reason. Until it does, the starting behaviour is to publish package files the shared cache lacks and keep the shared metadata.
 

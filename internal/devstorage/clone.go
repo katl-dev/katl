@@ -126,7 +126,7 @@ func copyInto(out, in *os.File, size int64) error {
 			return err
 		}
 		if start < 0 {
-			return nil
+			break
 		}
 		for at := start; at < end; {
 			n, err := in.ReadAt(buf[:min(int64(len(buf)), end-at)], at)
@@ -137,14 +137,20 @@ func copyInto(out, in *os.File, size int64) error {
 				at += int64(n)
 			}
 			if errors.Is(err, io.EOF) {
-				// The source shrank while it was copied.
-				return nil
+				return fmt.Errorf("%s shrank while it was copied", in.Name())
 			}
 			if err != nil {
 				return err
 			}
 		}
 		offset = end
+	}
+	// A source that shrank leaves a hole where data was, and the copy would
+	// pass for a complete file padded with zeros.
+	if info, err := in.Stat(); err != nil {
+		return err
+	} else if info.Size() != size {
+		return fmt.Errorf("%s changed size from %d to %d bytes while it was copied", in.Name(), size, info.Size())
 	}
 	return nil
 }

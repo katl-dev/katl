@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // LeftoverError reports that Release left entries behind.
@@ -32,6 +33,14 @@ const maxLeftovers = 5
 // filesystem mounted there, and succeeds only when dir is gone. A directory
 // that does not exist is already released.
 //
+// Release names the directory by a clean absolute path and never resolves a
+// relative one against the working directory, which would turn an empty or
+// dot-dot operand into the directory the caller stands in. Symbolic links in
+// the parents of dir are resolved before anything is checked or removed,
+// because the mount table names real paths and a link would hide a mount
+// from it. A removal never descends into a directory on another device unless
+// it is a nested subvolume of the same btrfs filesystem.
+//
 // Release runs in the caller's user namespace, so it cannot remove files that
 // belong to IDs the caller does not map. It reports those as a
 // *LeftoverError; the build namespace of scripts/mkosi-userns maps them.
@@ -49,31 +58,46 @@ func Release(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("refusing to remove %s: not a directory", dir)
 	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return fmt.Errorf("refusing to remove %s: %w", dir, err)
+	}
+	real := filepath.Join(parent, filepath.Base(dir))
 	mountinfo, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
 		return fmt.Errorf("refusing to remove %s: cannot read the mount table to check for mounted filesystems: %w", dir, err)
 	}
-	if mounts := mountsUnder(string(mountinfo), dir); len(mounts) > 0 {
+	if mounts := mountsUnder(string(mountinfo), real); len(mounts) > 0 {
 		return fmt.Errorf("refusing to remove %s: it holds mounted filesystems whose contents would be deleted: %s; unmount them with umount <path> and run the command again", dir, strings.Join(mounts, ", "))
 	}
 
-	removeTree(dir)
+	removeTree(real, info.Sys().(*syscall.Stat_t).Dev)
 	// The result is judged by looking at the filesystem, never by what the
 	// removals reported.
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Lstat(real); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return &LeftoverError{Root: dir, Paths: leftovers(dir)}
+	return &LeftoverError{Root: dir, Paths: leftovers(real)}
 }
 
-// removeTree deletes path and what is below it. Failures are ignored: what
-// stays is reported by the final check.
-func removeTree(path string) {
+// removeTree deletes path and what is below it, which is on the device dev.
+// Failures are ignored: what stays is reported by the final check.
+func removeTree(path string, dev uint64) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return
 	}
 	if info.IsDir() {
+		// A mount that the mount table check missed, such as one made after
+		// it, has another device, and removing its contents deletes the
+		// mounted filesystem's data. Subvolumes of one btrfs filesystem have
+		// devices of their own and are the one crossing allowed.
+		if got := info.Sys().(*syscall.Stat_t).Dev; got != dev {
+			if !isSubvolume(path) || !sameFilesystem(path, filepath.Dir(path)) {
+				return
+			}
+			dev = got
+		}
 		if isSubvolume(path) {
 			// A read-only snapshot refuses every change, including its own
 			// deletion.
@@ -89,7 +113,7 @@ func removeTree(path string) {
 			return
 		}
 		for _, entry := range list {
-			removeTree(filepath.Join(path, entry.Name()))
+			removeTree(filepath.Join(path, entry.Name()), dev)
 		}
 	}
 	_ = os.Remove(path)

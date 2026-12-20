@@ -59,6 +59,16 @@ func isSubvolume(path string) bool {
 	return st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Ino == btrfsFirstInode
 }
 
+// sameFilesystem reports whether a and b are on one filesystem, which the
+// subvolumes of a btrfs filesystem are although their device numbers differ.
+func sameFilesystem(a, b string) bool {
+	var first, second unix.Statfs_t
+	if unix.Statfs(a, &first) != nil || unix.Statfs(b, &second) != nil {
+		return false
+	}
+	return first.Type == second.Type && first.Fsid == second.Fsid
+}
+
 // parentAndName splits path and checks that its last element fits an ioctl
 // argument of limit bytes.
 func parentAndName(path string, limit int) (string, string, error) {
