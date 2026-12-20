@@ -26,7 +26,7 @@ const (
 func builderFixture(t *testing.T, release, containerfile string) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
-	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/katl-devstorage": 0o755, "scripts/mkosi-shared-cache": 0o644, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
+	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/katl-devstorage": 0o755, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
 		path := filepath.Join(fixture, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -35,6 +35,7 @@ func builderFixture(t *testing.T, release, containerfile string) string {
 			t.Fatal(err)
 		}
 	}
+	runGit(t, fixture, "init", "--quiet")
 	writeBuilderInputs(t, fixture, release, containerfile)
 	return fixture
 }
@@ -182,6 +183,10 @@ func TestBuilderToolsTree(t *testing.T) {
 	}
 
 	tree := strings.TrimSpace(string(output))
+	// Tools trees live in the storage root, which every worktree shares.
+	if want := filepath.Join(fixture, ".git", "katl-dev", "tools"); filepath.Dir(tree) != want {
+		t.Fatalf("tools tree %s is not directly under %s", tree, want)
+	}
 	for _, path := range []string{"usr/bin/dnf5", "etc/resolv.conf"} {
 		if _, err := os.Stat(filepath.Join(tree, path)); err != nil {
 			t.Fatal(err)
@@ -663,7 +668,10 @@ func TestBuilderToolsTreeKeepsItsStatusWhenTheStagingTreeCannotBeReleased(t *tes
 	fixture := builderFixture(t, "99", containerfile)
 	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+builderRepository+"@"+builderDigest+"\n")
 	_, env := toolsTreeEnv(t, "docker", "GITHUB_ACTIONS=true", "KATL_MKOSI_BUILDER_PULL_ATTEMPTS=three")
-	failing := writeFakeExecutable(t, t.TempDir(), "katl-devstorage", "exit 1\n")
+	// Only releasing fails: the tools tree still needs a storage root.
+	failing := writeFakeExecutable(t, t.TempDir(), "katl-devstorage", `[[ "$1" != root ]] || { echo `+shellQuote(filepath.Join(t.TempDir(), "root"))+`; exit 0; }
+exit 1
+`)
 
 	cmd := exec.Command(filepath.Join(fixture, "scripts", "mkosi-builder"), "tools-tree")
 	cmd.Dir = t.TempDir()

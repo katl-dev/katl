@@ -508,6 +508,45 @@ func TestWorktreeRemoveDeregisters(t *testing.T) {
 	}
 }
 
+// The storage root lives in the Git common directory so that every worktree
+// shares it, and removing one worktree must leave it for the others. A removal
+// that cleared the common directory, or a root kept in the worktree's _build,
+// would take the caches with it.
+func TestWorktreeRemoveLeavesTheStorageRoot(t *testing.T) {
+	f := newFixture(t)
+	wt := f.worktree("feature")
+	f.git(wt, "push", "--quiet", "origin", "feature")
+	cache := filepath.Join(f.repo, ".git", "katl-dev", "mkosi", "package-cache", "kept.rpm")
+	if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cache, []byte("rpm"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	built := filepath.Join(wt, "_build", "mkosi", "output")
+	if err := os.MkdirAll(filepath.Dir(built), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(built, []byte("image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := f.check(wt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := got.Remove(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Fatalf("the worktree survives: %v", err)
+	}
+	if data, err := os.ReadFile(cache); err != nil || string(data) != "rpm" {
+		t.Fatalf("the shared cache did not survive: %q, %v", data, err)
+	}
+}
+
 func TestWorktreeKeepsBranchThatMoved(t *testing.T) {
 	f := newFixture(t)
 	wt := f.worktree("feature")

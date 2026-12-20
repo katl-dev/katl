@@ -2,7 +2,6 @@
 set -euo pipefail
 
 repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-source "$repo_root/scripts/mkosi-shared-cache"
 build_commit="${KATL_BUILD_COMMIT:-${KATL_VERSION:-0.0.0-dev}}"
 flavour="${KATL_FLAVOUR:-standard}"
 case "$flavour" in
@@ -13,23 +12,14 @@ export KATL_FLAVOUR="$flavour"
 flavour_suffix=""
 [[ "$flavour" == standard ]] || flavour_suffix="-$flavour"
 build_dir="${KATL_MKOSI_BUILD_DIR:-$repo_root/_build/mkosi}"
-if [[ -n "${KATL_MKOSI_CACHE_DIR:-}" ]]; then
-    cache_dir="$KATL_MKOSI_CACHE_DIR$flavour_suffix"
-else
-    # Older wrappers recursively chmod the legacy cache directory after a build.
-    cache_dir="${KATL_MKOSI_BUILD_DIR:-$shared_mkosi_cache}/image-cache$flavour_suffix"
-fi
-if [[ -n "${KATL_MKOSI_PACKAGE_CACHE_DIR:-}" ]]; then
-    package_cache_dir="$KATL_MKOSI_PACKAGE_CACHE_DIR"
-elif [[ -n "${KATL_MKOSI_BUILD_DIR:-}" ]]; then
-    package_cache_dir="$build_dir/package-cache"
-else
-    package_cache_dir="$shared_mkosi_cache/package-cache"
-fi
+# The caches belong to the storage root every worktree of a checkout shares.
+mkosi_storage="$(cd "$repo_root" && "$repo_root/scripts/katl-devstorage" root)/mkosi"
+cache_dir="$mkosi_storage/image-cache$flavour_suffix"
+package_cache_dir="$mkosi_storage/package-cache"
 stamp_dir="$build_dir/.katl-stamps"
-# One lock guards the image cache, which checkouts share, and every build
-# directory that uses it. mkosi replaces its cache in place without locking.
-build_lock="$(dirname "$cache_dir")/.katl-mkosi.lock"
+# One lock guards the caches, which every worktree shares, and every build
+# directory that uses them. mkosi replaces its cache in place without locking.
+build_lock="$mkosi_storage/.katl-mkosi.lock"
 build_lock_timeout=5400
 
 acquire_build_lock() {
@@ -66,8 +56,6 @@ if [[ "${1:-}" == with-lock ]]; then
 fi
 
 fedora_release="$("$repo_root/scripts/fedora-release")"
-go_mod_cache="${KATL_GO_MOD_CACHE:-$repo_root/_build/go-mod}"
-go_build_cache="${KATL_GO_BUILD_CACHE:-$repo_root/_build/go-cache}"
 mkosi_env=(--environment "KATL_FLAVOUR=$flavour" --environment "KATL_BUILD_COMMIT=$build_commit")
 kernel_set_sha256=""
 if [[ -n "${KATL_VERSION:-}" ]]; then
@@ -120,7 +108,7 @@ cache_input_matches_target() {
         *_test.go | docs/*)
             return 1
             ;;
-        mkosi.conf | mkosi.conf.d/* | mkosi.kernel-lts/* | kernels/* | packages/* | Containerfile.mkosi | mkosi-builder.lock | containers-policy.json | go.mod | go.sum | flake.lock | scripts/mkosi | scripts/mkosi-artifact-steps | scripts/mkosi-builder | scripts/mkosi-host | scripts/mkosi-shared-cache | scripts/mkosi-userns | scripts/katl-devstorage | scripts/retry | scripts/fedora-release)
+        mkosi.conf | mkosi.conf.d/* | mkosi.kernel-lts/* | kernels/* | packages/* | Containerfile.mkosi | mkosi-builder.lock | containers-policy.json | go.mod | go.sum | flake.lock | scripts/mkosi | scripts/mkosi-artifact-steps | scripts/mkosi-builder | scripts/mkosi-host | scripts/mkosi-userns | scripts/katl-devstorage | scripts/retry | scripts/fedora-release)
             return 0
             ;;
         *.go)
@@ -685,8 +673,6 @@ host_env=(
     "GOMODCACHE=$go_mod_cache"
     "GOTOOLCHAIN=local"
     "KATL_MKOSI_BUILD_DIR=$build_dir"
-    "KATL_MKOSI_CACHE_DIR=$cache_dir"
-    "KATL_MKOSI_PACKAGE_CACHE_DIR=$package_cache_dir"
     "KATL_MKOSI_WORKSPACE_DIR=$workspace"
     "KATL_FLAVOUR=$flavour"
     "KATL_BUILD_COMMIT=$build_commit"
@@ -708,7 +694,7 @@ for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IM
 done
 (cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
 status=0
-(cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/mkosi-host "$tools_tree" "${mkosi_env[@]}" "$@") || status=$?
+(cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/mkosi-host "$tools_tree" "$cache_dir" "$package_cache_dir" "${mkosi_env[@]}" "$@") || status=$?
 if [[ "$status" -eq 0 && -n "$cache_target" ]]; then
     store_target_cache "$cache_target" || status=1
 fi

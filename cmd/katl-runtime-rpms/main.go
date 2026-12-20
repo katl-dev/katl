@@ -55,7 +55,7 @@ func run(args []string) error {
 	flags := flag.NewFlagSet("katl-runtime-rpms", flag.ContinueOnError)
 	repo := flags.String("repo", ".", "repository containing packages/")
 	output := flags.String("output", "_build/mkosi/runtime-rpms", "RPM and mkosi configuration output")
-	cache := flags.String("cache", "_build/mkosi/package-cache/runtime-rpms", "verified RPM cache")
+	cache := flags.String("cache", "", "verified RPM cache, inside the package cache of the storage root")
 	fedora := flags.String("fedora-release", "", "Fedora release used by the builder")
 	inventory := flags.String("inventory", "", "verify an installed RPM inventory instead of building")
 	if err := flags.Parse(args); err != nil {
@@ -65,9 +65,14 @@ func run(args []string) error {
 		return fmt.Errorf("--fedora-release is required; no positional arguments are accepted")
 	}
 	var err error
-	for _, path := range []*string{repo, output, cache} {
+	for _, path := range []*string{repo, output} {
 		*path, err = filepath.Abs(*path)
 		if err != nil {
+			return err
+		}
+	}
+	if *cache != "" {
+		if *cache, err = filepath.Abs(*cache); err != nil {
 			return err
 		}
 	}
@@ -81,6 +86,9 @@ func run(args []string) error {
 	}
 	if *inventory != "" {
 		return verifyInventory(*inventory, sources, *fedora)
+	}
+	if *cache == "" {
+		return errors.New("--cache is required to build the RPMs")
 	}
 	configVersion, err := targetfacts.ContainerdConfigVersion(os.DirFS(filepath.Join(*repo, "mkosi.profiles", "runtime", "mkosi.extra")))
 	if err != nil {

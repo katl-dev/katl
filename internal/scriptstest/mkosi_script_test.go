@@ -38,8 +38,8 @@ func TestMkosiRejectsSingleIDNamespace(t *testing.T) {
 // fakeHostBuild lets scripts/mkosi in repo run its host path without a user
 // namespace, a tools tree or a real mkosi, none of which a unit test can have
 // inside the hermetic sandbox. scripts/mkosi-userns runs its command as is,
-// scripts/mkosi-host becomes host, which receives the tools tree and mkosi
-// arguments in the environment scripts/mkosi gives it, and a mkosi on PATH
+// scripts/mkosi-host becomes host, which receives the tools tree, the image
+// cache and the package cache as its first three arguments, and a mkosi on PATH
 // answers --version. The returned environment selects that tools tree and PATH.
 func fakeHostBuild(t *testing.T, repo, bin, host string) []string {
 	t.Helper()
@@ -65,7 +65,7 @@ func TestMkosiPreservesCachedTreeModes(t *testing.T) {
 	buildDir := filepath.Join(repo, "_build", "mkosi")
 	stubMkosiGoBuilds(t, bin)
 	env := fakeHostBuild(t, repo, bin, `
-cache="$KATL_MKOSI_CACHE_DIR"
+cache="$2"
 tree="$cache/runtime.cache"
 if [[ ! -d "$tree" ]]; then
   mkdir -p "$tree/usr/lib64" "$tree/root"
@@ -75,7 +75,7 @@ fi
 cp -a "$tree" "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 `)
 	env = append(gittest.Env(os.Environ(), repo), env...)
-	env = append(env, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_CACHE_DIR=", "KATL_MKOSI_PACKAGE_CACHE_DIR=", "KATL_MKOSI_LOCK_FD=")
+	env = append(env, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=")
 
 	for _, phase := range []string{"fresh", "cached"} {
 		cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "-f", "build")
@@ -415,11 +415,22 @@ func scriptRepoFixture(t *testing.T) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
 	copyScriptRepo(t, repo, fixture)
+	runGit(t, fixture, "init", "--quiet")
+	useBuiltDevStorage(t, fixture)
 	seedKernelLocks(t, fixture)
 	if err := os.MkdirAll(filepath.Join(fixture, "mkosi.conf.d"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	return fixture
+}
+
+// useBuiltDevStorage makes the copy of scripts/katl-devstorage in dir run a
+// prebuilt binary: the PATH of a build under test holds a stub go that would
+// otherwise stand in for the one that builds the owner.
+func useBuiltDevStorage(t *testing.T, dir string) {
+	t.Helper()
+	binary := buildCommand(t, t.TempDir(), "katl-devstorage")
+	writeFakeExecutable(t, filepath.Join(dir, "scripts"), "katl-devstorage", `exec `+shellQuote(binary)+` "$@"`+"\n")
 }
 
 func copyScriptRepo(t *testing.T, repo, fixture string) {
@@ -452,7 +463,7 @@ func TestMkosiFlavourInvalidatesArtifacts(t *testing.T) {
 	buildDir, bin := filepath.Join(tmp, "build"), filepath.Join(tmp, "bin")
 	stubMkosiGoBuilds(t, bin)
 	calls := filepath.Join(tmp, "calls")
-	env := fakeHostBuild(t, repo, bin, `printf '%s %s\n' "$KATL_FLAVOUR" "$KATL_MKOSI_CACHE_DIR" >> `+shellQuote(calls))
+	env := fakeHostBuild(t, repo, bin, `printf '%s %s\n' "$KATL_FLAVOUR" "$2" >> `+shellQuote(calls))
 	seedRuntimeCacheOutputs(t, buildDir)
 	env = append(os.Environ(), append(env, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_BUILD_COMMIT=flavour-test", "KATL_VERSION=2026.9.0-dev.1")...)
 	for _, step := range []struct {
@@ -480,11 +491,12 @@ func TestMkosiFlavourInvalidatesArtifacts(t *testing.T) {
 		t.Fatalf("workspace configuration change did not rebuild: calls=%d", len(runs))
 	}
 	// Each flavour builds in its own image cache, so one never reuses the other's packages.
+	caches := filepath.Join(repo, ".git", "katl-dev", "mkosi")
 	want := []string{
-		"standard " + filepath.Join(buildDir, "image-cache"),
-		"lts " + filepath.Join(buildDir, "image-cache-lts"),
-		"standard " + filepath.Join(buildDir, "image-cache"),
-		"standard " + filepath.Join(buildDir, "image-cache"),
+		"standard " + filepath.Join(caches, "image-cache"),
+		"lts " + filepath.Join(caches, "image-cache-lts"),
+		"standard " + filepath.Join(caches, "image-cache"),
+		"standard " + filepath.Join(caches, "image-cache"),
 	}
 	if strings.Join(runs, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("builder runs (flavour, cache) = %q, want %q", runs, want)
@@ -506,6 +518,7 @@ func TestMkosiWorktreeBuildsShareCacheSafely(t *testing.T) {
 	for _, worktree := range worktrees {
 		runGit(t, checkout, "worktree", "add", "--quiet", "--detach", worktree)
 		copyScriptRepo(t, repoRoot(t), worktree)
+		useBuiltDevStorage(t, worktree)
 		seedKernelLocks(t, worktree)
 	}
 
@@ -523,7 +536,7 @@ func TestMkosiWorktreeBuildsShareCacheSafely(t *testing.T) {
 	for i, worktree := range worktrees {
 		// Each worktree's builder installs its own package set. The builder
 		// runs in a cleared environment, so the set is part of its script.
-		hostEnv := fakeHostBuild(t, worktree, bin, `cache="$KATL_MKOSI_CACHE_DIR"
+		hostEnv := fakeHostBuild(t, worktree, bin, `cache="$2"
 tree="$cache/fake.cache"
 rm -rf "$tree"
 mkdir -p "$tree"
@@ -536,7 +549,7 @@ cp -a "$tree" "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 `)
 		env := gittest.Env(os.Environ(), worktree)
 		env = append(env, hostEnv...)
-		env = append(env, "KATL_MKOSI_BUILD_DIR=", "KATL_MKOSI_CACHE_DIR=", "KATL_MKOSI_LOCK_FD=", "TMPDIR="+tmp)
+		env = append(env, "KATL_MKOSI_BUILD_DIR=", "KATL_MKOSI_LOCK_FD=", "TMPDIR="+tmp)
 		cmd := exec.Command(filepath.Join(worktree, "scripts", "mkosi"), "runtime")
 		cmd.Dir, cmd.Env = worktree, env
 		builds.Add(1)
@@ -564,6 +577,59 @@ cp -a "$tree" "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 		if strings.Join(got, " ") != strings.Join(want, " ") {
 			t.Fatalf("%s image root holds %v, want its own package set %v", worktree, got, want)
 		}
+	}
+}
+
+// Every worktree of a checkout builds against the caches in one storage root,
+// whether the output directory is the default or one a gate names, and
+// KATL_DEV_CACHE moves them. Wrong implementations this separates: a root per
+// worktree, and caches that follow KATL_MKOSI_BUILD_DIR.
+func TestMkosiCachesLiveInTheSharedStorageRoot(t *testing.T) {
+	root, tmp := t.TempDir(), t.TempDir()
+	checkout := filepath.Join(root, "main")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, checkout, "init", "--quiet")
+	runGit(t, checkout, "commit", "--quiet", "--allow-empty", "-m", "fixture")
+	bin := filepath.Join(tmp, "bin")
+	stubMkosiGoBuilds(t, bin)
+	calls := filepath.Join(tmp, "calls")
+
+	build := func(worktree, outputs, devCache string) string {
+		t.Helper()
+		hostEnv := fakeHostBuild(t, worktree, bin, `printf '%s %s\n' "$2" "$3" > `+shellQuote(calls)+"\nrm -rf \"$KATL_MKOSI_BUILD_DIR/katl-runtime-root\"\nmkdir \"$KATL_MKOSI_BUILD_DIR/katl-runtime-root\"\n")
+		env := append(gittest.Env(os.Environ(), worktree), hostEnv...)
+		env = append(env, "KATL_MKOSI_BUILD_DIR="+outputs, "KATL_DEV_CACHE="+devCache, "KATL_MKOSI_LOCK_FD=", "TMPDIR="+tmp)
+		cmd := exec.Command(filepath.Join(worktree, "scripts", "mkosi"), "runtime")
+		cmd.Dir, cmd.Env = worktree, env
+		if output, err := runInGroup(t, cmd, scriptTimeout); err != nil {
+			t.Fatalf("scripts/mkosi runtime in %s: %v\n%s", worktree, err, output)
+		}
+		return strings.TrimSpace(string(mustReadFile(t, calls)))
+	}
+	worktrees := []string{filepath.Join(root, "first"), filepath.Join(root, "second")}
+	for _, worktree := range worktrees {
+		runGit(t, checkout, "worktree", "add", "--quiet", "--detach", worktree)
+		copyScriptRepo(t, repoRoot(t), worktree)
+		useBuiltDevStorage(t, worktree)
+		seedKernelLocks(t, worktree)
+	}
+
+	shared := filepath.Join(checkout, ".git", "katl-dev", "mkosi")
+	want := filepath.Join(shared, "image-cache") + " " + filepath.Join(shared, "package-cache")
+	for _, worktree := range worktrees {
+		for _, outputs := range []string{"", filepath.Join(worktree, "_build", "gate", "standard", "mkosi")} {
+			if got := build(worktree, outputs, ""); got != want {
+				t.Errorf("caches of %s with outputs %q = %q, want %q", worktree, outputs, got, want)
+			}
+		}
+	}
+
+	moved := filepath.Join(root, "moved")
+	want = filepath.Join(moved, "mkosi", "image-cache") + " " + filepath.Join(moved, "mkosi", "package-cache")
+	if got := build(worktrees[0], "", moved); got != want {
+		t.Errorf("caches with KATL_DEV_CACHE = %q, want %q", got, want)
 	}
 }
 
@@ -632,7 +698,7 @@ func TestMkosiNestedBuildsReuseLock(t *testing.T) {
 func TestMkosiWithLockHoldsTheLockForTheCommand(t *testing.T) {
 	repo, tmp := scriptRepoFixture(t), t.TempDir()
 	buildDir := filepath.Join(tmp, "build")
-	lock := filepath.Join(buildDir, ".katl-mkosi.lock")
+	lock := filepath.Join(repo, ".git", "katl-dev", "mkosi", ".katl-mkosi.lock")
 	env := append(os.Environ(), "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=", "TMPDIR="+tmp)
 	probe := `
 set -euo pipefail

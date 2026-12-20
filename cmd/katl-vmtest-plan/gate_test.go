@@ -147,7 +147,7 @@ func TestAffectedGate(t *testing.T) {
 		"./internal/vmtest/scenarios\t^(TestExternalWorkerJoin)$\n" +
 		"./internal/vmtest\t^(TestInstalledRuntimeRequiredLinkHealth|TestInstalledRuntimeConfigApplyModesSmoke|TestInstalledRuntimeServiceSecuritySmoke|TestInstalledRuntimeCarrierRecovery|TestInstalledRuntimeLinkRecovery|TestInstalledRuntimeActivationFailureKeepsManagement)$\n"
 	for _, kernel := range []string{"standard", "lts"} {
-		build, _, err := gateDirs(kernel)
+		build, err := gateBuildDir(kernel)
 		if err != nil {
 			t.Fatal(err)
 		}

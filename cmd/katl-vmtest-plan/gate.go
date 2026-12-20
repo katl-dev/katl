@@ -48,7 +48,7 @@ func runGate(args []string, stdout, stderr io.Writer) error {
 		}
 		selected = append(selected, normalized)
 	}
-	for _, name := range []string{"KATL_VMTEST_RUN_ID", "KATL_VMTEST_RUN_DIR", "KATL_VMTEST_LIBVIRT_DOMAIN_PREFIX", "KATL_MKOSI_BUILD_DIR", "KATL_MKOSI_CACHE_DIR", "KATL_VMTEST_CACHE_DIR"} {
+	for _, name := range []string{"KATL_VMTEST_RUN_ID", "KATL_VMTEST_RUN_DIR", "KATL_VMTEST_LIBVIRT_DOMAIN_PREFIX", "KATL_MKOSI_BUILD_DIR"} {
 		if os.Getenv(name) != "" {
 			return fmt.Errorf("unset %s to let the gate allocate paths and identities", name)
 		}
@@ -130,21 +130,21 @@ func affectedGateGroups() ([]gateGroup, error) {
 	return jobs, nil
 }
 
-// gateDirs are the directories a flavour's runs own. Both lie outside
-// _build/vmtest, whose fixture cache the default runner walks, and the fixture
-// cache is per flavour because installed-runtime fixtures have one slot per
-// node name.
-func gateDirs(kernel string) (build, cache string, err error) {
+// gateBuildDir is the output directory a flavour's runs own. It lies outside
+// _build/mkosi, and the runner derives the flavour's fixture cache from it as
+// the sibling vmtest directory, so installed-runtime fixtures, which have one
+// slot per node name, never share a cache between flavours.
+func gateBuildDir(kernel string) (string, error) {
 	root, err := filepath.Abs(filepath.Join("_build", "gate", kernel))
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	return filepath.Join(root, "mkosi"), filepath.Join(root, "vmtest"), nil
+	return filepath.Join(root, "mkosi"), nil
 }
 
 func runFlavour(ctx context.Context, runner, id, kernel string, jobs []gateGroup, summary, stderr io.Writer) error {
 	fmt.Fprintf(summary, "%s gate %s\n", kernel, id)
-	buildDir, cacheDir, err := gateDirs(kernel)
+	buildDir, err := gateBuildDir(kernel)
 	if err != nil {
 		return err
 	}
@@ -167,7 +167,6 @@ func runFlavour(ctx context.Context, runner, id, kernel string, jobs []gateGroup
 		cmd.Env = append(os.Environ(),
 			"KATL_FLAVOUR="+kernel,
 			"KATL_MKOSI_BUILD_DIR="+buildDir,
-			"KATL_VMTEST_CACHE_DIR="+cacheDir,
 			"KATL_VMTEST_RUN_ID="+runID,
 			"KATL_VMTEST_SUITE=required",
 		)

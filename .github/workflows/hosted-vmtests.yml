@@ -184,11 +184,15 @@ jobs:
           persist-credentials: false
           # Fetch blobs in the retried fetch, not in the unretried checkout.
           filter: blob:limit=1g
-          # The builder action runs scripts/mkosi-builder from this checkout.
+          # The builder and cache actions run scripts/mkosi-builder and
+          # scripts/katl-devstorage from this checkout, and the latter builds
+          # the storage owner.
           sparse-checkout: |
             .github/actions/setup-tools
             .github/actions/image-caches
             .github/actions/mkosi-builder
+            cmd/katl-devstorage
+            internal/devstorage
             scripts
       - *checkout-trace
       - name: Set up tools from the workflow revision
@@ -313,16 +317,9 @@ jobs:
           name: hosted-vmtest-${{ env.KATL_FLAVOUR }}-producer-evidence-${{ github.run_id }}
           path: ${{ steps.diagnostics.outputs.upload-dir }}
           retention-days: 3
-      # This job is the only saver of the image build caches, and only on
-      # scheduled runs: it builds every image, so its caches hold what every
-      # restorer needs. The Go cache is flavour-independent; standard saves it.
-      - name: Save container Go cache
-        timeout-minutes: 2
-        if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && env.KATL_FLAVOUR == 'standard' && always() && steps.runtime.outcome == 'success' && steps.caches.outcome == 'success' && steps.caches.outputs.go-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ steps.caches.outputs.go-paths }}
-          key: ${{ steps.caches.outputs.go-key }}
+      # This job is the only saver of the RPM cache, and only on scheduled
+      # runs: it builds every image, so the cache holds what every restorer
+      # needs.
       - name: Save mkosi RPM cache
         timeout-minutes: 2
         if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && always() && steps.runtime.outcome == 'success' && steps.caches.outcome == 'success' && steps.caches.outputs.rpm-hit != 'true'

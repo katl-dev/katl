@@ -14,26 +14,22 @@ The requirements are recorded in #1486 and are not repeated here. In short: one 
 
 ### Where data lives
 
-`scripts/mkosi-shared-cache` derives `shared_repo_root` from the Git common directory: when the common directory is a `.git` directory, the shared root is the checkout that contains it, otherwise the current worktree. `shared_mkosi_cache` is `<shared_repo_root>/_build/mkosi`, so the main checkout's own build directory doubles as the cache that every linked worktree shares. A bare repository with worktrees gets no sharing.
+`devstorage.Root()` resolves the storage root, `scripts/katl-devstorage root` prints it, and no script derives it a second way (#1488). `scripts/mkosi` and `scripts/mkosi-builder` resolve their directories as follows:
 
-`scripts/mkosi` resolves its directories as follows:
+| Data | Location |
+| --- | --- |
+| outputs | `$KATL_MKOSI_BUILD_DIR`, otherwise `<worktree>/_build/mkosi` |
+| image cache | `<root>/mkosi/image-cache[-lts]` |
+| package cache | `<root>/mkosi/package-cache` |
+| build lock | `<root>/mkosi/.katl-mkosi.lock` |
+| tools trees | `<root>/tools/<digest>` |
+| mkosi build directory | `<outputs>/builddir` |
+| workspace | `mktemp -d ${TMPDIR:-/tmp}/katl-mkosi-workspace.XXXXXX` |
+| Go caches | `go env GOMODCACHE`, `go env GOCACHE` |
 
-| Data | Plain build | With `KATL_MKOSI_BUILD_DIR` (every gate) |
-| --- | --- | --- |
-| outputs | `<worktree>/_build/mkosi` | `$KATL_MKOSI_BUILD_DIR` |
-| image cache | `<shared>/_build/mkosi/image-cache[-lts]` | `$KATL_MKOSI_BUILD_DIR/image-cache[-lts]` |
-| package cache | `<shared>/_build/mkosi/package-cache` | `$KATL_MKOSI_BUILD_DIR/package-cache` |
-| build lock | `<shared>/_build/mkosi/.katl-mkosi.lock` | `$KATL_MKOSI_BUILD_DIR/.katl-mkosi.lock` |
-| tools trees | `<shared>/_build/mkosi/tools-trees/<digest>` | the same |
-| mkosi build directory | `<outputs>/builddir` | the same |
-| workspace, container path | `<outputs>/workspace` | the same |
-| workspace, host path | `mktemp -d ${TMPDIR:-/tmp}/katl-mkosi-workspace.XXXXXX` | the same |
-| Go caches, container path | `<worktree>/_build/go-mod`, `<worktree>/_build/go-cache` | the same |
-| Go caches, host path | `go env GOMODCACHE`, `go env GOCACHE` | the same |
+`scripts/mkosi` hands the two mkosi caches to `scripts/mkosi-host` as arguments. `KATL_MKOSI_BUILD_DIR` selects the output directory only, so a gate's builds share the caches with every other build of the checkout. `mkosi.conf` and three profiles also name a workspace, but the command line overrides them.
 
-`KATL_MKOSI_CACHE_DIR`, `KATL_MKOSI_PACKAGE_CACHE_DIR`, `KATL_GO_MOD_CACHE` and `KATL_GO_BUILD_CACHE` override individual rows. Setting `KATL_MKOSI_BUILD_DIR` makes both mkosi caches private to that directory, which is why every gate's first build starts from nothing. `mkosi.conf` and three profiles also name a workspace, but the command line overrides them.
-
-`cmd/katl-vmtest-plan/gate.go` gives each flavour `_build/gate/<flavour>/mkosi` for outputs and `_build/gate/<flavour>/vmtest` for the fixture cache. A plain `scripts/vmtest-run` uses `_build/mkosi` and `_build/vmtest`. Every run writes its working data to `${TMPDIR:-/tmp}/katl-vmtest/<run-id>` and its evidence record to the evidence store entry `vmtest/<run-id>`, which `katl-dev-evidence` expires.
+`cmd/katl-vmtest-plan/gate.go` gives each flavour `_build/gate/<flavour>/mkosi` for outputs, and `scripts/vmtest-run` derives the fixture cache as the `vmtest` directory beside the output directory: `_build/gate/<flavour>/vmtest` for a gate and `_build/vmtest` for a plain run. Every run writes its working data to `${TMPDIR:-/tmp}/katl-vmtest/<run-id>` and its evidence record to the evidence store entry `vmtest/<run-id>`, which `katl-dev-evidence` expires.
 
 ### Where builds execute
 
@@ -41,7 +37,7 @@ One build path exists (#1498). It runs the flake's mkosi in the full subordinate
 
 ### Locking
 
-One lock beside the image cache serves two purposes: it serialises use of mkosi's caches, which mkosi itself does not lock, and it keeps other builds out of the output directory while a build writes it. A plain build takes the checkout-wide lock in the main checkout, so plain builds in all worktrees of a checkout run one after another. `scripts/vmtest-run` takes the lock through `scripts/mkosi with-lock` before its first build, so its builds inherit it through `KATL_MKOSI_LOCK_FD`, and releases it once every artifact is pinned and verified against its sidecar digest, before the first VM starts. A gate runs one such job per test group, so it no longer holds a lock between jobs. Every scenario reads pinned artifacts only (#1493). `katldev` builds run under `scripts/mkosi with-lock` as well and release it after the VMs start from the ISO they hashed. Until #1489 splits the output lock from the cache lock, the lock file is `.katl-mkosi.lock` beside the image cache. The tools trees have their own lock and per-tree shared leases; `scripts/mkosi-builder` retires a superseded tree once no build holds its lease.
+One lock in the storage root serves two purposes: it serialises use of mkosi's caches, which mkosi itself does not lock, and it keeps other builds out of the output directory while a build writes it. Every build takes it, gate builds included, so builds in all worktrees of a checkout run one after another. `scripts/vmtest-run` takes the lock through `scripts/mkosi with-lock` before its first build, so its builds inherit it through `KATL_MKOSI_LOCK_FD`, and releases it once every artifact is pinned and verified against its sidecar digest, before the first VM starts. A gate runs one such job per test group, so it no longer holds a lock between jobs. Every scenario reads pinned artifacts only (#1493). `katldev` builds run under `scripts/mkosi with-lock` as well and release it after the VMs start from the ISO they hashed. Until #1489 splits the output lock from the cache lock, the lock file is `.katl-mkosi.lock` beside the image cache in the root. The tools trees have their own lock and per-tree shared leases; `scripts/mkosi-builder` retires a superseded tree once no build holds its lease.
 
 ### Copy sites
 
@@ -70,7 +66,7 @@ Where both ends of an `io.Copy` are files, Go uses `copy_file_range`, which may 
 
 **Decided.** The root is `$KATL_DEV_CACHE` when set. Otherwise it is `katl-dev` inside the checkout's Git common directory (`git rev-parse --path-format=absolute --git-common-dir`), so every worktree of a checkout, including the worktrees of a bare repository, resolves the same root with no configuration.
 
-The default sits in the Git common directory rather than in the user's cache directory keyed by the checkout, for three reasons. Seeding a build's private caches from the root and publishing them back are cheap only on one filesystem, and a checkout's common directory almost always shares a filesystem with its worktrees, while `~/.cache` is often a separate mount or tmpfs. The root's lifetime follows the checkout's, so deleting a checkout leaves no orphaned key for a collector to find. `scripts/hermetic` already binds the common directory writable, so sandboxed jobs reach the root with no new bind. The cost is that tens of gigabytes live inside `.git`; Git ignores the directory, and a host that wants it elsewhere sets `KATL_DEV_CACHE`. The root replaces `shared_repo_root`, which today puts the same data in the main checkout's `_build/mkosi`.
+The default sits in the Git common directory rather than in the user's cache directory keyed by the checkout, for three reasons. Seeding a build's private caches from the root and publishing them back are cheap only on one filesystem, and a checkout's common directory almost always shares a filesystem with its worktrees, while `~/.cache` is often a separate mount or tmpfs. The root's lifetime follows the checkout's, so deleting a checkout leaves no orphaned key for a collector to find. `scripts/hermetic` already binds the common directory writable, so sandboxed jobs reach the root with no new bind. The cost is that tens of gigabytes live inside `.git`; Git ignores the directory, and a host that wants it elsewhere sets `KATL_DEV_CACHE`. The root replaced `shared_repo_root`, which put the same data in the main checkout's `_build/mkosi`.
 
 The storage owner creates the root as a btrfs subvolume where the backend can, so a runner can seed from it by snapshot and a host's snapshots of the enclosing subvolume do not carry cache data.
 
@@ -242,7 +238,7 @@ VM disks stay qcow2 overlays, which are copy-on-write on every filesystem. The i
 
 ## Configuration
 
-**Decided.** `KATL_DEV_CACHE` is the only variable that relocates storage, and no variable, flag or host setting turns a filesystem feature on or off. Every existing storage variable has the fate below. The issue stated that only `KATL_MKOSI_BUILD_DIR` has callers outside tests; that is not so: `scripts/mkosi` sets three mkosi variables for `scripts/mkosi-host`, and the gate sets `KATL_VMTEST_CACHE_DIR`. Those are internal hand-offs between Katl's own scripts, which is why they can go without affecting a user.
+**Decided and implemented** by #1488, except the workspace (#1490) and the checked-out caches (#1489): until #1489, `scripts/mkosi-host` receives the shared caches in the root as its arguments. `KATL_DEV_CACHE` is the only variable that relocates storage, and no variable, flag or host setting turns a filesystem feature on or off. Every existing storage variable has the fate below. The issue stated that only `KATL_MKOSI_BUILD_DIR` has callers outside tests; that is not so: `scripts/mkosi` sets three mkosi variables for `scripts/mkosi-host`, and the gate sets `KATL_VMTEST_CACHE_DIR`. Those are internal hand-offs between Katl's own scripts, which is why they can go without affecting a user.
 
 | Variable | Current use | Fate |
 | --- | --- | --- |
@@ -260,9 +256,9 @@ VM disks stay qcow2 overlays, which are copy-on-write on every filesystem. The i
 | `KATL_VMTEST_RUN_DIR` | places the run directory | stays; it is the run directory, not a cache |
 | `KATL_VMTEST_EVIDENCE_DAYS` | evidence age in `scripts/vmtest-run` | removed (#1500) |
 
-The Go cache defaults hard-coded in `scripts/check-installer-image`, `scripts/check-runtime-boot-asset` and `scripts/check-runtime-root` (`GOCACHE=${GOCACHE:-$repo_root/_build/go-cache}`) go with the variables, so those scripts use `go env` like everything else. The `mkosi.build` scripts already take their Go caches from the environment the wrapper passes; none hard-codes `$BUILDDIR/go-build` any more.
+The Go cache defaults that were hard-coded in `scripts/check-installer-image`, `scripts/check-runtime-boot-asset` and `scripts/check-runtime-root` (`GOCACHE=${GOCACHE:-$repo_root/_build/go-cache}`) went with the variables, so those scripts use `go env` like everything else. The `mkosi.build` scripts already take their Go caches from the environment the wrapper passes; none hard-codes `$BUILDDIR/go-build` any more.
 
-CI restores `_build/go-mod`, `_build/go-cache` and `_build/mkosi/package-cache` through `.github/actions/image-caches`. Every workflow that uses it except `hosted-vmtests.yml` with an explicit `ref` already builds on the host path, which reads the host `go env` caches, so the restored container Go cache is dead there today. When the paths move, the package cache path moves to `<root>/mkosi/package-cache` and the container Go cache restore is removed, in the same change and in step with #881.
+CI restores only the package cache, at `<root>/mkosi/package-cache`, through `.github/actions/image-caches`, which asks the action's own copy of `scripts/katl-devstorage` for the root. The container Go cache restore, save and cache-policy family are gone, in step with #881: every build reads the host `go env` caches. A source revision named by `ref` in `hosted-vmtests.yml` that predates the root builds with its own cache paths and so starts without the restored package cache.
 
 ## Copy site fates
 

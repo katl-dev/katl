@@ -54,7 +54,6 @@ cd "$repo_root"
 mkdir -p _build
 export KATL_MKOSI_BUILD_DIR
 KATL_MKOSI_BUILD_DIR="$(mktemp -d "$repo_root/_build/runtime-reproducibility.XXXXXX")"
-unset KATL_MKOSI_CACHE_DIR
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}"
 echo "Runtime reproducibility evidence in $KATL_MKOSI_BUILD_DIR"

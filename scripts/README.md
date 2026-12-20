@@ -232,16 +232,17 @@ nix develop --option builders '' -c scripts/check-runtime-reproducibility
 ```
 
 The check uses the HEAD commit time as `SOURCE_DATE_EPOCH` unless you set it.
-It clears the incremental image cache in a dedicated directory under `_build`,
-builds the runtime root twice with identical arguments, and verifies that the
-second build reuses the first build's cache. A difference in file contents,
+It writes its outputs to a dedicated directory under `_build`, clears the
+checkout's incremental runtime image cache in the shared storage root, builds
+the runtime root twice with identical arguments, and verifies that the second
+build reuses the first build's cache. A difference in file contents,
 paths, modes, numeric owners, modification times, or link targets fails the
 check and prints a diff. The printed directory holds both manifests, both build
 logs, and the build outputs.
 
-The wrapper uses `image-cache` for its default incremental cache. If you set
-`KATL_MKOSI_CACHE_DIR` to a cache used by an older wrapper, use a fresh directory
-or run `scripts/mkosi runtime -f clean` before rebuilding the runtime there.
+The wrapper keeps its incremental image and package caches in the storage
+root, `katl-dev` in the Git common directory, which every worktree of the checkout
+shares. Set `KATL_DEV_CACHE` to an absolute path to keep the root elsewhere.
 
 ## `vmtest-run`
 

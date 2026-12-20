@@ -34,8 +34,7 @@ need stat
 size="$(stat -c %s "$artifact")"
 sha256="$(sha256sum "$artifact" | awk '{print $1}')"
 package_sha="$(sha256sum "$packages" | awk '{print $1}')"
-firmware_report="$(GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
-    go run "$repo_root/cmd/katl-mkosi-artifacts" verify-uki-initrd \
+firmware_report="$(go run "$repo_root/cmd/katl-mkosi-artifacts" verify-uki-initrd \
     --uki "$artifact" \
     --initrd "$initrd")" ||
     fail "runtime UKI early CPU microcode verification failed"
