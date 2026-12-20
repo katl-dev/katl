@@ -322,7 +322,7 @@ jobs:
       # needs.
       - name: Save mkosi RPM cache
         timeout-minutes: 2
-        if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && always() && steps.runtime.outcome == 'success' && steps.caches.outcome == 'success' && steps.caches.outputs.rpm-hit != 'true'
+        if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && always() && steps.runtime.outcome == 'success' && steps.caches.outcome == 'success' && steps.caches.outputs.rpm-key != '' && steps.caches.outputs.rpm-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ steps.caches.outputs.rpm-path }}

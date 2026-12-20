@@ -21,23 +21,31 @@ runs:
   using: composite
   steps:
     # The action's own copy of the storage owner names the root the build uses.
+    # The caches are an optimisation, so a failed resolution warns and leaves
+    # the path empty, which skips the restore and the caller's save, and never
+    # fails the job.
     - name: Resolve cache paths
       id: paths
-      shell: bash
+      shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
       run: |
-        root="$("$GITHUB_ACTION_PATH/../../../scripts/katl-devstorage" root)"
-        echo "rpm=$root/mkosi/package-cache" >> "$GITHUB_OUTPUT"
+        if root="$("$GITHUB_ACTION_PATH/../../../scripts/katl-devstorage" root)"; then
+          echo "rpm=$root/mkosi/package-cache" >> "$GITHUB_OUTPUT"
+        else
+          msg="the RPM cache is disabled: katl-devstorage could not resolve the storage root"
+          echo "::warning title=Image build cache::$msg"
+          echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+        fi
     # The week bounds how far the RPM cache falls behind the moving Fedora
     # repositories before a fresh generation starts.
     - name: Resolve cache week
       id: week
-      shell: bash
+      shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
       run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
     # The RPM set follows the Fedora release (in mkosi.conf), the flavour's
     # kernel lock and the mkosi package configuration.
     - name: Resolve RPM cache inputs
       id: packages
-      shell: bash
+      shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
       env:
         FLAVOUR: ${{ inputs.flavour }}
       run: |
@@ -54,6 +62,7 @@ runs:
     # repositories no longer select do not carry forward.
     - name: Restore mkosi RPM cache
       id: rpm
+      if: steps.paths.outputs.rpm != ''
       continue-on-error: true
       uses: actions/cache/restore@v6
       with:

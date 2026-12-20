@@ -177,6 +177,41 @@ func TestToolJobsUseCIShell(t *testing.T) {
 	})
 }
 
+// The image cache action resolves its paths with the repository's Go code, so
+// every one of its steps runs in the ci shell like the jobs that call it; a
+// composite step does not inherit the job's default shell.
+func TestImageCachesRunInCIShell(t *testing.T) {
+	steps := readActionSteps(t, ".github/actions/image-caches")
+	if problems := stepsOutsideCIShell(steps); len(problems) > 0 {
+		t.Error(strings.Join(problems, "\n"))
+	}
+}
+
+// A step in plain bash would see the runner image's Go instead of the pinned
+// toolchain, so it must be reported, however the shell is spelled.
+func TestStepsOutsideCIShell(t *testing.T) {
+	steps := []workflowStep{
+		{Name: "shared", Run: "true", Shell: ciShellRun},
+		{Name: "plain", Run: "true", Shell: "bash"},
+		{Name: "none", Run: "true"},
+		{Name: "restore", Uses: "actions/cache/restore@v6"},
+	}
+	got := stepsOutsideCIShell(steps)
+	if len(got) != 2 || !strings.Contains(got[0], "plain") || !strings.Contains(got[1], "none") {
+		t.Errorf("stepsOutsideCIShell = %q, want the plain and none steps", got)
+	}
+}
+
+func stepsOutsideCIShell(steps []workflowStep) []string {
+	var problems []string
+	for _, step := range steps {
+		if step.Run != "" && step.Shell != ciShellRun {
+			problems = append(problems, "step "+step.Name+" runs with shell "+step.Shell+", want "+ciShellRun)
+		}
+	}
+	return problems
+}
+
 // A ci shell job gets tools from outside the shell whether apt runs in a step's
 // script or behind the hosted-apt-install action; the VM host action, which
 // installs only host services, is not such a step.
