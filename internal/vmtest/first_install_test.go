@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/installer/handoff"
 )
 
@@ -684,7 +685,7 @@ func TestFirstInstallUsesInstalledESPExtractor(t *testing.T) {
 		UseInstalledESP: true,
 		ESPExtractor: func(_ context.Context, disk DiskPlan, outputDir string) (string, error) {
 			extractedDisk = disk
-			if err := copyDir(sourceESP, outputDir); err != nil {
+			if err := devstorage.SeedTree(sourceESP, outputDir); err != nil {
 				return "", err
 			}
 			return outputDir, nil

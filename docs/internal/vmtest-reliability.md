@@ -31,13 +31,11 @@ The harness's recurring failures came from a few design choices rather than isol
 
 `scripts/mkosi` owns building. It holds one exclusive lock for its whole invocation, covering the checkout's build directory and the mkosi caches shared across worktrees. Because the builder owns the lock, `scripts/vmtest-run` and `katldev` cannot disagree about it. `scripts/mkosi` publishes every artifact by writing a temporary file and renaming it into place, and never writes into an existing artifact. A build that ends with an expected artifact missing fails and names it. [Build and test storage](build-test-storage.md) supersedes this lock: it splits it into an output lock per output directory and a cache lock held only to check caches out and in.
 
-Each run pins its artifacts before its first VM starts. `katl-resource-lock prepare-mkosi`, which already records digests, places them in `<run>/artifacts` and makes them read-only. It currently tries these methods in order:
+Each run pins its artifacts before its first VM starts. `katl-resource-lock prepare-mkosi`, which already records digests, places them in `<run>/artifacts` through the storage owner (`devstorage.Pin`) and makes them read-only. The owner tries these methods in order:
 
-1. **Hardlink**, when the run directory is on the same filesystem as `_build/mkosi`. This is safe only because the builder publishes by rename: a later build replaces the directory entry, and the pinned inode keeps the bytes the run bound.
-2. **Clone** with the `FICLONE` ioctl, on filesystems that support copy-on-write clones.
+1. **Clone** with the `FICLONE` ioctl, on filesystems that support copy-on-write clones. A clone is immune to a later in-place write to the build output.
+2. **Hardlink**, when the run directory is on the same filesystem as `_build/mkosi`. This is safe only because the builder publishes by rename: a later build replaces the directory entry, and the pinned inode keeps the bytes the run bound.
 3. **Full copy** in any other case.
-
-The storage design changes the order to clone, then hard link, then copy, and moves pinning into the storage owner (#1487). A clone is immune to a later in-place write to the build output, which a hard link is not.
 
 A hard link shares its inode with the build output and keeps that file's mode. A clone or copy is made read-only. Install runs pin the installer, runtime, KatlOS install and upgrade images, Kubernetes base and upgrade sysexts, and the default DRBD tools image. The upgrade builder publishes metadata naming the output and its digest, which the pinning command checks against the pinned bytes. Runtime-only runs pin the runtime kernel, initrd and root. The run holds the output lock from its first build until the pin is verified against every sidecar digest, so a build cannot publish between them.
 

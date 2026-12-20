@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 )
@@ -651,7 +652,7 @@ func copyOrRejectStaleFile(src, dst, sha string, mode os.FileMode) error {
 	if src == dst {
 		return nil
 	}
-	if err := copyRequiredFile(src, dst, mode); err != nil {
+	if err := devstorage.CloneFile(src, dst, mode); err != nil {
 		return err
 	}
 	got, err := fileSHA256(dst)
@@ -683,7 +684,7 @@ func copyOrRejectStaleTree(src, dst, sha string) error {
 	if src == dst {
 		return nil
 	}
-	if err := copyDir(src, dst); err != nil {
+	if err := devstorage.SeedTree(src, dst); err != nil {
 		return err
 	}
 	got, err := espTreeSHA256(dst)

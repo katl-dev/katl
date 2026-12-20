@@ -17,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"github.com/katl-dev/katl/internal/vmtest"
 )
@@ -141,7 +142,7 @@ func (j *enableMTLSJourney) migrate(ctx context.Context) error {
 	if err := os.MkdirAll(filepath.Dir(trustedConfig), 0o700); err != nil {
 		return err
 	}
-	if err := copyFile(config, trustedConfig); err != nil {
+	if err := devstorage.CloneFile(config, trustedConfig, 0o600); err != nil {
 		return err
 	}
 	agentPID, err := j.ssh(ctx, "systemctl show --property=MainPID --value katlc-agent.service")

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/generation"
 )
 
@@ -361,7 +362,7 @@ func TestInstalledRuntimeAcceptsRelativeFixturePaths(t *testing.T) {
 		t.Fatalf("write disk: %v", err)
 	}
 	esp := filepath.Join(fixtureDir, "esp")
-	if err := copyDir(espFixture(t), esp); err != nil {
+	if err := devstorage.SeedTree(espFixture(t), esp); err != nil {
 		t.Fatalf("copy ESP: %v", err)
 	}
 	metadata := filepath.Join(fixtureDir, "node.json")
