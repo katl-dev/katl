@@ -71,6 +71,9 @@ func newBuildKubernetesCommand(ctx context.Context, stdout, stderr io.Writer) *c
 			if err != nil {
 				return err
 			}
+			if err := holdBuildOutputs(repoRoot); err != nil {
+				return err
+			}
 			built, err := buildKubernetesUpgrade(ctx, repoRoot, version, stderr, runBuildCommand)
 			if err != nil {
 				return err
@@ -92,6 +95,9 @@ func newBuildUpgradeCommand(ctx context.Context, stdout, stderr io.Writer) *cobr
 		RunE: func(_ *cobra.Command, _ []string) error {
 			repoRoot, err := repositoryRoot()
 			if err != nil {
+				return err
+			}
+			if err := holdBuildOutputs(repoRoot); err != nil {
 				return err
 			}
 			version, err = resolveKatlOSBuildVersion(repoRoot, version)
@@ -120,6 +126,9 @@ func newBuildISOCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Co
 		RunE: func(_ *cobra.Command, _ []string) error {
 			repoRoot, err := repositoryRoot()
 			if err != nil {
+				return err
+			}
+			if err := holdBuildOutputs(repoRoot); err != nil {
 				return err
 			}
 			version, err = resolveKatlOSBuildVersion(repoRoot, version)

@@ -65,8 +65,8 @@ func TestDirectRuntimeBootsRuntimeRootSquashFS(t *testing.T) {
 	}
 	domainXML := readDomainXML(t, result)
 	for _, want := range []string{
-		"<kernel>" + filepath.Join(root, "katl-runtime-root", "boot", "fedora", "6.12.0", "linux") + "</kernel>",
-		"<initrd>" + filepath.Join(root, "katl-runtime-root", "boot", "fedora", "6.12.0", "initrd") + "</initrd>",
+		"<kernel>" + filepath.Join(root, "katl-runtime-root.vmlinuz") + "</kernel>",
+		"<initrd>" + filepath.Join(root, "katl-runtime-root.initrd") + "</initrd>",
 		`<source file="` + runtimeRoot + `"></source>`,
 		"root=/dev/vda",
 		"rootfstype=squashfs",
@@ -126,6 +126,29 @@ func TestDirectRuntimeUsesPublishedSplitBootArtifacts(t *testing.T) {
 	}
 }
 
+// The unpacked root tree of a build is not pinned, so a run that has only the
+// squashfs and the tree must not boot from the tree.
+func TestDirectRuntimeIgnoresUnpinnedRootTree(t *testing.T) {
+	root := t.TempDir()
+	runtimeRoot := filepath.Join(root, "katl-runtime-root.squashfs")
+	for path, content := range map[string]string{
+		runtimeRoot: "runtime",
+		filepath.Join(root, "katl-runtime-root", "boot", "fedora", "6.12.0", "linux"):  "kernel",
+		filepath.Join(root, "katl-runtime-root", "boot", "fedora", "6.12.0", "initrd"): "initrd",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if kernel, initrd, err := discoverDirectRuntimeBootFiles(runtimeRoot); err == nil {
+		t.Fatalf("discoverDirectRuntimeBootFiles() = %q, %q; want an error without pinned boot files", kernel, initrd)
+	}
+}
+
 func TestDirectRuntimeAddsDebugShellOptionWhenEnabled(t *testing.T) {
 	t.Setenv("KATL_VMTEST_DEBUG_ON_FAILURE", "1")
 	root := t.TempDir()
@@ -165,8 +188,8 @@ func writeDirectRuntimeFixture(t *testing.T, root string) string {
 	runtimeRoot := filepath.Join(root, "katl-runtime-root.squashfs")
 	for path, content := range map[string]string{
 		runtimeRoot: "runtime",
-		filepath.Join(root, "katl-runtime-root", "boot", "fedora", "6.12.0", "linux"):  "kernel",
-		filepath.Join(root, "katl-runtime-root", "boot", "fedora", "6.12.0", "initrd"): "initrd",
+		filepath.Join(root, "katl-runtime-root.vmlinuz"): "kernel",
+		filepath.Join(root, "katl-runtime-root.initrd"):  "initrd",
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatalf("MkdirAll(%s) error = %v", filepath.Dir(path), err)

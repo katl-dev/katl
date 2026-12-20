@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -37,6 +38,8 @@ func pinTestBuild(t *testing.T) (mkosiDir string) {
 	mkosiDir = filepath.Join(dir, "_build", "mkosi")
 	writeFile(t, filepath.Join(mkosiDir, "katl-runtime-root.squashfs"), "runtime-v1")
 	writeFile(t, filepath.Join(mkosiDir, "katl-runtime.efi"), "runtime-uki-v1")
+	writeFile(t, filepath.Join(mkosiDir, "katl-runtime-root.vmlinuz"), "runtime-kernel-v1")
+	writeFile(t, filepath.Join(mkosiDir, "katl-runtime-root.initrd"), "runtime-initrd-v1")
 	writeFile(t, filepath.Join(mkosiDir, "katl-kubernetes.raw"), "kubernetes-v1")
 	writeFile(t, filepath.Join(mkosiDir, "katl-kubernetes-upgrade.raw"), "kubernetes-upgrade-target")
 	writeFile(t, filepath.Join(mkosiDir, "katl-kubernetes-upgrade-source.raw"), "kubernetes-upgrade-source")
@@ -311,29 +314,72 @@ func TestPrepareMkosiRejectsOutputsFromTwoBuilds(t *testing.T) {
 	}
 }
 
-// Where a hard link is impossible the run takes its own bytes, which a later
-// in-place write to the source must not reach.
-func TestCloneOrCopyIsIndependentOfSource(t *testing.T) {
-	dir := t.TempDir()
-	src, dst := filepath.Join(dir, "src"), filepath.Join(dir, "dst")
-	writeFile(t, src, "original")
+// A pinned file that does not match the digest its build recorded beside it
+// comes from another build. The manifest digest is computed from the pinned
+// bytes, so only the sidecar can tell.
+func TestPrepareMkosiRejectsOutputThatDiffersFromItsSidecar(t *testing.T) {
+	for _, tc := range []struct {
+		name, sidecar, content string
+	}{
+		{name: "checksum file", sidecar: "katl-installer.iso.sha256", content: sha256Hex("iso-v0") + "  katl-installer.iso\n"},
+		{name: "metadata", sidecar: "katl-kubernetes-upgrade.raw.json", content: `{"sha256":"` + sha256Hex("kubernetes-upgrade-v0") + `"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubPrepareMkosi(t)
+			mkosiDir := pinTestBuild(t)
+			writeFile(t, filepath.Join(mkosiDir, tc.sidecar), tc.content)
 
-	if err := cloneOrCopy(src, dst, 0o644); err != nil {
-		t.Fatal(err)
+			_, err := prepareMkosiPinned(t, mkosiDir, filepath.Join(t.TempDir(), "artifacts"))
+
+			if err == nil || !strings.Contains(err.Error(), tc.sidecar) || !strings.Contains(err.Error(), "rerun") {
+				t.Fatalf("prepare-mkosi error = %v, want the mismatched sidecar named with a rerun hint", err)
+			}
+		})
 	}
-	if err := os.WriteFile(src, []byte("changed!"), 0o644); err != nil {
-		t.Fatal(err)
+}
+
+func TestPrepareMkosiAcceptsOutputsThatMatchTheirSidecars(t *testing.T) {
+	stubPrepareMkosi(t)
+	mkosiDir := pinTestBuild(t)
+	writeFile(t, filepath.Join(mkosiDir, "katl-installer.iso.sha256"), sha256Hex("iso-v1")+"  katl-installer.iso\n")
+	writeFile(t, filepath.Join(mkosiDir, "katl-kubernetes-upgrade.raw.json"), `{"sha256":"`+sha256Hex("kubernetes-upgrade-target")+`"}`)
+
+	if _, err := prepareMkosiPinned(t, mkosiDir, filepath.Join(t.TempDir(), "artifacts")); err != nil {
+		t.Fatalf("prepare-mkosi error = %v", err)
+	}
+}
+
+// A runtime-only run pins what it boots, the runtime kernel and initrd
+// included, and nothing from an earlier install build.
+func TestPrepareMkosiPinsRuntimeArtifacts(t *testing.T) {
+	stubPrepareMkosi(t)
+	mkosiDir := pinTestBuild(t)
+	pinDir := filepath.Join(t.TempDir(), "artifacts")
+
+	manifest, err := prepareMkosiPinned(t, mkosiDir, pinDir, "--artifact-set", "runtime")
+	if err != nil {
+		t.Fatalf("prepare-mkosi error = %v", err)
 	}
 
-	got, err := os.ReadFile(dst)
-	if err != nil || string(got) != "original" {
-		t.Fatalf("copy = %q, %v; want the original bytes", got, err)
+	var names []string
+	for _, artifact := range manifest.Artifacts {
+		names = append(names, artifact.Name)
+		if filepath.Dir(artifact.Path) != pinDir {
+			t.Errorf("artifact %s recorded at %s, want a path under the pin directory", artifact.Name, artifact.Path)
+		}
 	}
-	if info, err := os.Stat(dst); err != nil || info.Mode().Perm()&0o222 != 0 {
-		t.Fatalf("copy mode = %v, %v; want read-only", info.Mode(), err)
+	slices.Sort(names)
+	if want := []string{"runtime-initrd", "runtime-kernel", "runtime-root", "runtime-uki"}; !slices.Equal(names, want) {
+		t.Fatalf("recorded artifacts = %v, want %v", names, want)
 	}
-	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
-		t.Fatalf("directory has %d entries, want only src and dst", len(entries))
+	for _, name := range []string{"katl-installer.iso", "katl-kubernetes.raw", "katlos-install-0.0.0-dev-x86_64.squashfs"} {
+		if _, err := os.Stat(filepath.Join(pinDir, name)); err == nil {
+			t.Errorf("%s was pinned for a runtime-only run", name)
+		}
+	}
+	kernel := artifactNamed(t, manifest, "runtime-kernel")
+	if got, err := os.ReadFile(kernel.Path); err != nil || string(got) != "runtime-kernel-v1" {
+		t.Fatalf("pinned runtime kernel = %q, %v", got, err)
 	}
 }
 

@@ -74,7 +74,7 @@ func planDirectRuntimeWorldRun(world World, name, repo string, kvm KVMPolicy) (d
 func resolveDirectRuntimeWorldInput(world World, repo string, input directRuntimeWorldInput) (directRuntimeWorldInput, error) {
 	if input.RuntimeRoot == "" {
 		for _, artifact := range world.Artifacts {
-			if artifact.Kind == "runtime-root" {
+			if artifact.Name == "runtime-root" {
 				input.RuntimeRoot = artifact.Path
 				return input, nil
 			}

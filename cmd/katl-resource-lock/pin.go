@@ -4,14 +4,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 
-	"golang.org/x/sys/unix"
-
+	"github.com/katl-dev/katl/internal/artifactpin"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/resourcetest"
 )
@@ -20,25 +18,47 @@ type mkosiOutput struct {
 	name string
 	kind string
 	file string
+	// runtime marks the outputs a runtime-only run boots.
+	runtime bool
 }
 
 // Fixed-name outputs share one list for pinning and provenance.
 var mkosiOutputs = []mkosiOutput{
-	{"installer-uki", "uki", "katl-installer.efi"},
-	{"installer-kernel", "linux-kernel", "katl-installer.vmlinuz"},
-	{"installer-initrd", "initrd", "katl-installer.initrd"},
-	{"installer-iso", "iso", "katl-installer.iso"},
-	{"runtime-uki", "uki", "katl-runtime.efi"},
-	{"runtime-root", "squashfs", "katl-runtime-root.squashfs"},
-	{"kubernetes-sysext", "sysext", "katl-kubernetes.raw"},
-	{"kubernetes-upgrade-sysext", "sysext", "katl-kubernetes-upgrade.raw"},
-	{"kubernetes-upgrade-source-sysext", "sysext", "katl-kubernetes-upgrade-source.raw"},
-	{"drbd-tools", "disk", "katl-vmtest-drbd-tools.raw"},
+	{"installer-uki", "uki", "katl-installer.efi", false},
+	{"installer-kernel", "linux-kernel", "katl-installer.vmlinuz", false},
+	{"installer-initrd", "initrd", "katl-installer.initrd", false},
+	{"installer-iso", "iso", "katl-installer.iso", false},
+	{"runtime-uki", "uki", "katl-runtime.efi", true},
+	{"runtime-root", "squashfs", "katl-runtime-root.squashfs", true},
+	// The direct runtime boot reads the kernel and initrd beside the root.
+	{"runtime-kernel", "linux-kernel", "katl-runtime-root.vmlinuz", true},
+	{"runtime-initrd", "initrd", "katl-runtime-root.initrd", true},
+	{"kubernetes-sysext", "sysext", "katl-kubernetes.raw", false},
+	{"kubernetes-upgrade-sysext", "sysext", "katl-kubernetes-upgrade.raw", false},
+	{"kubernetes-upgrade-source-sysext", "sysext", "katl-kubernetes-upgrade-source.raw", false},
+	{"drbd-tools", "disk", "katl-vmtest-drbd-tools.raw", false},
 }
 
 var pinnedMkosiFiles = []string{
 	"katl-installer.packages.tsv",
 	"katl-runtime.packages.tsv",
+}
+
+// artifactSet selects what a run pins. A runtime-only run boots the runtime
+// outputs alone, so the install image and the other outputs, which may be
+// stale, stay out of its pin.
+type artifactSet string
+
+const (
+	installArtifacts artifactSet = "install"
+	runtimeArtifacts artifactSet = "runtime"
+)
+
+func (set artifactSet) outputs() []mkosiOutput {
+	if set != runtimeArtifacts {
+		return mkosiOutputs
+	}
+	return slices.DeleteFunc(slices.Clone(mkosiOutputs), func(output mkosiOutput) bool { return !output.runtime })
 }
 
 // pinMkosiOutputs binds the fixed outputs and the indexed install image to
@@ -47,21 +67,23 @@ var pinnedMkosiFiles = []string{
 // link is not possible, a clone or a copy gives the run its own bytes.
 //
 // The pinned artifact index names the pinned files by absolute path.
-func pinMkosiOutputs(mkosiDir, pinDir string) error {
+func pinMkosiOutputs(mkosiDir, pinDir string, set artifactSet) error {
 	if err := os.MkdirAll(pinDir, 0o755); err != nil {
 		return fmt.Errorf("create pin directory: %w", err)
 	}
 	names := slices.Clone(pinnedMkosiFiles)
-	for _, output := range mkosiOutputs {
+	for _, output := range set.outputs() {
 		names = append(names, output.file, output.file+".json", output.file+".sha256")
 	}
-	katlos, err := findKatlOSImage(mkosiDir)
-	if err != nil {
-		return err
-	}
-	if katlos != "" {
-		base := filepath.Base(katlos)
-		names = append(names, base, base+".json", base+".sha256")
+	if set == installArtifacts {
+		katlos, err := findKatlOSImage(mkosiDir)
+		if err != nil {
+			return err
+		}
+		if katlos != "" {
+			base := filepath.Base(katlos)
+			names = append(names, base, base+".json", base+".sha256")
+		}
 	}
 	for _, name := range names {
 		if err := pinFile(filepath.Join(mkosiDir, name), filepath.Join(pinDir, name)); err != nil {
@@ -127,60 +149,10 @@ func pinUpgradeImage(mkosiDir, pinDir, receipt string) (resourcetest.Artifact, e
 
 // pinFile binds src at dst. A missing src is not an error.
 func pinFile(src, dst string) error {
-	info, err := os.Stat(src)
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	if err != nil {
-		return fmt.Errorf("stat %s: %w", src, err)
-	}
-	if !info.Mode().IsRegular() {
-		return fmt.Errorf("pin %s: not a regular file", src)
-	}
-	// Hosted CI reconstructs runtime components as symlinks to its unpacked
-	// install image. Bind the target inode, not the symlink.
-	src, err = filepath.EvalSymlinks(src)
-	if err != nil {
-		return fmt.Errorf("resolve pin source: %w", err)
-	}
-	if err := os.Link(src, dst); err == nil {
-		return nil
-	} else if !errors.Is(err, fs.ErrExist) {
-		// Cross-device links and the kernel's protected_hardlinks policy both
-		// land here; either way the run takes its own bytes.
-		return cloneOrCopy(src, dst, info.Mode().Perm())
-	}
-	return fmt.Errorf("pin %s: %s already exists", src, dst)
-}
-
-// cloneOrCopy writes dst through a temporary name so a failed copy never
-// leaves a partial file at dst.
-func cloneOrCopy(src, dst string, perm fs.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", src, err)
-	}
-	defer in.Close()
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".pin-*")
-	if err != nil {
-		return fmt.Errorf("create pin file: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	if err := unix.IoctlFileClone(int(tmp.Fd()), int(in.Fd())); err != nil {
-		if _, err := io.Copy(tmp, in); err != nil {
-			tmp.Close()
-			return fmt.Errorf("copy %s: %w", src, err)
-		}
-	}
-	if err := tmp.Close(); err != nil {
-		return fmt.Errorf("write %s: %w", dst, err)
-	}
-	// The copy is private to the run, so it can be made read-only; a hard link
-	// shares its inode with the build output and keeps that file's mode.
-	if err := os.Chmod(tmp.Name(), perm&^0o222); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dst)
+	return artifactpin.Pin(src, dst)
 }
 
 // pinArtifactIndex writes the index with every file path rewritten to the
@@ -212,6 +184,19 @@ func pinArtifactIndex(src, pinDir string) error {
 		return fmt.Errorf("encode pinned artifact index: %w", err)
 	}
 	return os.WriteFile(filepath.Join(pinDir, "artifacts.json"), append(data, '\n'), 0o444)
+}
+
+// verifyPinnedSidecars rejects a pin whose files do not match the digests their
+// build recorded beside them. The expected digests come from the sidecars, which
+// are pinned with the artifact, so a digest computed from the pinned bytes alone
+// could not detect a mixed pin.
+func verifyPinnedSidecars(artifacts []resourcetest.Artifact) error {
+	for _, artifact := range artifacts {
+		if err := artifactpin.VerifySidecars(artifact.Path, artifact.Digest); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // verifyPinnedIndex rejects a pin assembled across two builds. Files are bound

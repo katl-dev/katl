@@ -150,7 +150,7 @@ func TestPlanFirstInstallWorldRunKeepsInstallerArtifactsGeneric(t *testing.T) {
 	kernel := writeFixtureFile(t, filepath.Join(sourceDir, "katl-installer.vmlinuz"), "generic split installer kernel")
 	initrd := writeFixtureFile(t, filepath.Join(sourceDir, "katl-installer.initrd"), "generic split installer initrd")
 	uki := writeFixtureFile(t, filepath.Join(sourceDir, "katl-installer.efi"), "generic local handoff installer uki")
-	writeFixtureKatlOSInstallImage(t, repo)
+	writeFixtureKatlOSInstallImage(t, world, repo)
 
 	splitInput := firstInstallWorldInput{
 		Installer:       InstallerBootConfig{InstallerKernel: kernel, InstallerInitrd: initrd},
@@ -470,7 +470,7 @@ func TestScanGenericInstallerArtifactChecksSquashFSPayload(t *testing.T) {
 func TestPlanFirstInstallWorldRunResolvesLocalMkosiArtifacts(t *testing.T) {
 	world := testWorld(t)
 	repo := t.TempDir()
-	mkosiDir := (World{}).MkosiDir(repo)
+	mkosiDir := world.MkosiDir(repo)
 	installer := writeFixtureFile(t, filepath.Join(mkosiDir, "katl-installer.efi"), "installer")
 	installerISO := writeFixtureFile(t, filepath.Join(mkosiDir, "katl-installer.iso"), "installer-iso")
 	writeFixtureFile(t, filepath.Join(mkosiDir, "katl-runtime-root.squashfs"), "runtime")
@@ -488,13 +488,13 @@ func TestPlanFirstInstallWorldRunResolvesLocalMkosiArtifacts(t *testing.T) {
   "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }`)
 	writeFixtureKatlOSInstallImageRoot(t, mkosiDir, "0.0.0-dev")
-	writeFixtureFile(t, filepath.Join(mkosiDir, "artifacts.json"), `{
+	writeFixtureFile(t, filepath.Join(mkosiDir, "artifacts.json"), strings.ReplaceAll(`{
   "artifacts": [
     {"kind":"installer-uki","path":"_build/mkosi/katl-installer.efi"},
     {"kind":"installer-iso","path":"_build/mkosi/katl-installer.iso"},
     {"kind":"runtime-root","path":"_build/mkosi/katl-runtime-root.squashfs"}
   ]
-}`)
+}`, "_build/mkosi", mkosiDir))
 
 	run, err := planFirstInstallWorldRun(world, "local mkosi first install", repo, NodeSpec{Name: "cp-1", Role: ControlPlane}, firstInstallWorldInput{
 		TargetDiskSize: "20G",
@@ -669,9 +669,9 @@ func TestPlanFirstInstallWorldRunSelectsNodesFromSharedConfigBundle(t *testing.T
 	assertFileContains(t, filepath.Join(filepath.Dir(workerRun.Config.ManifestPath), installer.KubeadmConfigFilesDir, "worker.yaml"), "kind: JoinConfiguration")
 }
 
-func writeFixtureKatlOSInstallImage(t *testing.T, repo string) string {
+func writeFixtureKatlOSInstallImage(t *testing.T, world World, repo string) string {
 	t.Helper()
-	mkosiDir := (World{}).MkosiDir(repo)
+	mkosiDir := world.MkosiDir(repo)
 	image := writeFixtureFile(t, filepath.Join(mkosiDir, "katlos-install-0.0.0-dev-x86_64.squashfs"), "katlos-image")
 	writeFixtureFile(t, image+".json", `{
   "apiVersion": "katl.dev/v1alpha1",
@@ -962,15 +962,15 @@ func TestWorkerKubeadmConfigSetsNodeName(t *testing.T) {
 func TestPlanFirstInstallWorldRunAcceptsResolvedInstallerArtifact(t *testing.T) {
 	world := testWorld(t)
 	repo := t.TempDir()
-	mkosiDir := (World{}).MkosiDir(repo)
+	mkosiDir := world.MkosiDir(repo)
 	installer := writeFixtureFile(t, filepath.Join(mkosiDir, "katl-installer.efi"), "installer")
 	writeFixtureFile(t, filepath.Join(mkosiDir, "katl-runtime-root.squashfs"), "runtime")
-	writeFixtureFile(t, filepath.Join(mkosiDir, "artifacts.json"), `{
+	writeFixtureFile(t, filepath.Join(mkosiDir, "artifacts.json"), strings.ReplaceAll(`{
   "artifacts": [
     {"kind":"installer-uki","path":"_build/mkosi/katl-installer.efi"},
     {"kind":"runtime-root","path":"_build/mkosi/katl-runtime-root.squashfs"}
   ]
-}`)
+}`, "_build/mkosi", mkosiDir))
 	writeFixtureFile(t, filepath.Join(mkosiDir, "katlos-install-0.0.0-dev-x86_64.squashfs"), "katlos-image")
 	writeFixtureFile(t, filepath.Join(mkosiDir, "katlos-install-0.0.0-dev-x86_64.squashfs.json"), `{
   "apiVersion": "katl.dev/v1alpha1",
@@ -1007,7 +1007,7 @@ func TestPlanFirstInstallWorldRunAcceptsResolvedInstallerArtifact(t *testing.T) 
 func TestPlanFirstInstallWorldRunAcceptsResolvedKatlOSInstallImage(t *testing.T) {
 	world := testWorld(t)
 	repo := t.TempDir()
-	mkosiDir := (World{}).MkosiDir(repo)
+	mkosiDir := world.MkosiDir(repo)
 	writeFixtureFile(t, filepath.Join(mkosiDir, "katl-installer.efi"), "installer")
 	writeFixtureFile(t, filepath.Join(mkosiDir, "katl-runtime-root.squashfs"), "runtime")
 	image := writeFixtureFile(t, filepath.Join(mkosiDir, "katlos-install-0.0.0-dev-x86_64.squashfs"), "katlos-image")
@@ -1022,13 +1022,13 @@ func TestPlanFirstInstallWorldRunAcceptsResolvedKatlOSInstallImage(t *testing.T)
   "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }`)
 	writeFixtureKatlOSInstallImageRoot(t, mkosiDir, "0.0.0-dev")
-	writeFixtureFile(t, filepath.Join(mkosiDir, "artifacts.json"), `{
+	writeFixtureFile(t, filepath.Join(mkosiDir, "artifacts.json"), strings.ReplaceAll(`{
   "artifacts": [
     {"kind":"installer-uki","path":"_build/mkosi/katl-installer.efi"},
     {"kind":"runtime-root","path":"_build/mkosi/katl-runtime-root.squashfs"},
     {"kind":"katlos-install-image","path":"_build/mkosi/katlos-install-0.0.0-dev-x86_64.squashfs","metadataPath":"_build/mkosi/katlos-install-0.0.0-dev-x86_64.squashfs.json"}
   ]
-}`)
+}`, "_build/mkosi", mkosiDir))
 	source := writeFixtureFile(t, filepath.Join(repo, "scripts", "build-katlos-install-image"), "source")
 	oldTime := time.Unix(1700000000, 0)
 	newTime := oldTime.Add(time.Hour)

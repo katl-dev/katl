@@ -279,8 +279,11 @@ directory for both building and verifying current artifacts. Remove
 individual artifact path overrides or
 `KATL_ALLOW_STALE_INSTALLER_ARTIFACTS` before rerunning.
 Use `default` or `install` for installed-runtime tests so they have
-the KatlOS install image. Wait for a run to finish before starting a
-`katldev` image build that uses the same directory. Kubernetes scenarios
+the KatlOS install image. A run holds scripts/mkosi's build lock from its
+first build until it has pinned every artifact it reads, runtime kernel, initrd
+and root included, and checked each against its sidecar digest, then releases
+it before the first VM starts. A `katldev` image build in the same directory
+waits for the lock rather than replacing outputs under a run. Kubernetes scenarios
 extract kubeadm from the sysext with `fsck.erofs --extract` and use
 Skopeo to cache the images it lists as an OCI archive. The development shell
 provides both tools, as does Ubuntu 24.04 with `erofs-utils` and `skopeo`.
@@ -321,9 +324,9 @@ and exits successfully without starting a run if the plan is empty. Pass
 `--flavour standard` or `--flavour lts` to select one flavour. Each flavour
 reuses its own build directory, `_build/gate/FLAVOUR/mkosi`, and fixture
 cache, `_build/gate/FLAVOUR/vmtest`, so `katldev` builds into `_build/mkosi`
-do not affect a gate. The gate holds scripts/mkosi's build lock for each
-build directory until its runs finish, and refuses to start if another gate
-or build holds it. Leave the build, cache and run identity overrides unset so
+do not affect a gate. Each run of the gate takes scripts/mkosi's build lock
+for its build directory while it builds and pins, so it waits for another
+build of that directory and releases the lock before its tests run. Leave the build, cache and run identity overrides unset so
 the gate can allocate them. Gates build in a container; `KATL_CONTAINER_RUNTIME=direct`
 supports only `_build/mkosi`.
 

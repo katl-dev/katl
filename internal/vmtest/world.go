@@ -27,9 +27,6 @@ type World struct {
 	Lease       string `json:"lease,omitempty"`
 	CacheDir    string `json:"cacheDir"`
 	ArtifactDir string `json:"artifactDir"`
-	// ArtifactsPinned reports that ArtifactDir holds this run's copy of the mkosi
-	// outputs, bound before the first VM started.
-	ArtifactsPinned bool `json:"artifactsPinned,omitempty"`
 	// MkosiBuildDir is the build directory the runner selected for this run.
 	MkosiBuildDir    string                 `json:"mkosiBuildDir,omitempty"`
 	ScenarioDir      string                 `json:"scenarioDir"`
@@ -362,12 +359,13 @@ func validWorldStatus(status WorldStatus) bool {
 	}
 }
 
-// MkosiDir is the directory VM tests read mkosi outputs from. A run that
-// pinned its artifacts reads its own copy, so a build in another worktree
-// cannot change what the run boots; otherwise it is the run's build
+// MkosiDir is the directory VM tests read mkosi outputs from. A run pins
+// every output it reads into ArtifactDir before its first VM starts, so a
+// build in another worktree cannot change what the run boots. A world that
+// binds no directory is a unit-test fixture and reads the checkout's build
 // directory.
 func (world World) MkosiDir(repo string) string {
-	if world.ArtifactsPinned {
+	if world.ArtifactDir != "" {
 		return world.ArtifactDir
 	}
 	return world.buildDir(repo)

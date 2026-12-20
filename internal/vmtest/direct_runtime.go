@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
@@ -109,60 +108,20 @@ func prepareDirectRuntime(result Result, config DirectRuntimeConfig) (DirectRunt
 	return config, nil
 }
 
+// discoverDirectRuntimeBootFiles finds the kernel and initrd the runtime build
+// published beside the root. The run pins them with the root; the build's
+// unpacked root tree is not pinned, so it is not read.
 func discoverDirectRuntimeBootFiles(runtimeRoot string) (string, string, error) {
 	base := strings.TrimSuffix(runtimeRoot, ".squashfs")
 	kernel := base + ".vmlinuz"
 	initrd := base + ".initrd"
-	if requireRegularFile("direct runtime kernel", kernel) == nil && requireRegularFile("direct runtime initrd", initrd) == nil {
-		return kernel, initrd, nil
+	if err := requireRegularFile("direct runtime kernel", kernel); err != nil {
+		return "", "", fmt.Errorf("direct runtime kernel/initrd not found next to %s: %w", runtimeRoot, err)
 	}
-
-	dir := filepath.Dir(runtimeRoot)
-	rootDir := strings.TrimSuffix(filepath.Base(runtimeRoot), ".squashfs")
-	candidates := []string{
-		filepath.Join(dir, rootDir),
-		filepath.Join(dir, "katl-runtime-root"),
+	if err := requireRegularFile("direct runtime initrd", initrd); err != nil {
+		return "", "", fmt.Errorf("direct runtime kernel/initrd not found next to %s: %w", runtimeRoot, err)
 	}
-	for _, candidate := range candidates {
-		kernel, initrd, err := findBootFiles(candidate)
-		if err == nil {
-			return kernel, initrd, nil
-		}
-	}
-	return "", "", fmt.Errorf("direct runtime kernel/initrd not found next to %s", runtimeRoot)
-}
-
-func findBootFiles(root string) (string, string, error) {
-	var matches []string
-	bootDir := filepath.Join(root, "boot")
-	err := filepath.WalkDir(bootDir, func(path string, entry os.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, os.ErrPermission) {
-				return nil
-			}
-			return err
-		}
-		if entry.IsDir() || entry.Name() != "linux" {
-			return nil
-		}
-		matches = append(matches, path)
-		return nil
-	})
-	if err != nil {
-		return "", "", err
-	}
-	sort.Strings(matches)
-	for _, kernel := range matches {
-		initrd := filepath.Join(filepath.Dir(kernel), "initrd")
-		if err := requireRegularFile("direct runtime kernel", kernel); err != nil {
-			continue
-		}
-		if err := requireRegularFile("direct runtime initrd", initrd); err != nil {
-			continue
-		}
-		return kernel, initrd, nil
-	}
-	return "", "", fmt.Errorf("runtime boot files not found under %s", root)
+	return kernel, initrd, nil
 }
 
 func directRuntimeCommandLine(config DirectRuntimeConfig) []string {

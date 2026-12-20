@@ -226,6 +226,11 @@ func (manager installerManager) prepareInstaller(ctx context.Context, opts insta
 	}
 	noBuild := opts.NoBuild
 	if !noBuild {
+		// The ISO is hashed here and booted by createNode, so the lock covers
+		// the whole sequence up to the VM start.
+		if err := holdBuildOutputs(manager.repoRoot); err != nil {
+			return "", "", err
+		}
 		fmt.Fprintln(manager.stderr, "katldev world: checking current checkout installer artifacts")
 		command := exec.CommandContext(ctx, filepath.Join(manager.repoRoot, "scripts", "mkosi"), "build-installer-iso")
 		command.Dir = manager.repoRoot
