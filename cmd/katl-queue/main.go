@@ -44,9 +44,10 @@ Commands:
                     --allow-pending-conflict enqueues it despite a conflict with
                     a PR waiting to join, accepting that the queue removes
                     whichever of the two joins second
-  stack submit PR PR [PR...]
-                    create or extend a native stack from open PRs listed bottom
-                    to top
+  stack submit PR|BRANCH PR|BRANCH [PR|BRANCH...]
+                    open a PR for each branch that has none, then create or
+                    extend a native stack from them listed bottom to top, and
+                    report any member whose required check has failed
   watch [PR...]     report queue state changes until the PRs merge or leave
                     (default: everything queued or with auto-merge enabled);
                     a PR given by number that is in a native stack is followed
@@ -117,7 +118,8 @@ orchestrator adds it while a PR awaits VM gates or a journey, and deletes it
 when they pass.
 
 Exit status is 1 when check finds a conflict, enqueue or stack submit refuses,
-or a watched PR leaves the queue without merging, and 2 on any other error.
+stack submit finds a failed required check, or a watched PR leaves the queue
+without merging, and 2 on any other error.
 wait exits 0 when the PR merges, 1 when it needs action, and 2 when there
 is no verdict. A timeout only ends the client invocation.
 `
