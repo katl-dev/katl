@@ -304,13 +304,13 @@ cat "$KATL_FAKE_REMOTE/$(key "$ref")"
 `
 
 type fakeContainers struct {
-	bin, store, calls, context, remote string
+	bin, store, calls, context, remote, devstorage string
 }
 
 func newFakeContainers(t *testing.T, runtime string) fakeContainers {
 	t.Helper()
 	dir := t.TempDir()
-	f := fakeContainers{bin: filepath.Join(dir, "bin"), store: filepath.Join(dir, "store"), calls: filepath.Join(dir, "calls"), context: filepath.Join(dir, "context"), remote: filepath.Join(dir, "remote")}
+	f := fakeContainers{bin: filepath.Join(dir, "bin"), store: filepath.Join(dir, "store"), calls: filepath.Join(dir, "calls"), context: filepath.Join(dir, "context"), remote: filepath.Join(dir, "remote"), devstorage: buildCommand(t, dir, "katl-devstorage")}
 	for _, path := range []string{f.bin, f.store, f.remote} {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
@@ -321,9 +321,13 @@ func newFakeContainers(t *testing.T, runtime string) fakeContainers {
 	return f
 }
 
+// env is the environment of a script that runs the fake runtimes. The fixture
+// checkout holds no Go sources, so the storage owner it releases trees through
+// is a prebuilt binary.
 func (f fakeContainers) env(extra ...string) []string {
 	return append([]string{
 		"PATH=" + f.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"KATL_DEVSTORAGE=" + f.devstorage,
 		"KATL_FAKE_STORE=" + f.store, "KATL_FAKE_CALLS=" + f.calls, "KATL_FAKE_CONTEXT=" + f.context, "KATL_FAKE_REMOTE=" + f.remote,
 	}, extra...)
 }
