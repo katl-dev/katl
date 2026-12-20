@@ -12,6 +12,11 @@
 # Use the command form for builds. A newer pin can retire the printed path
 # after the inspection command releases its lease.
 #
+# tools-tree writes a record of the builder it resolved (reference, source,
+# tag, digest and id) to the file named by KATL_MKOSI_BUILDER_RECORD, and
+# appends it to GITHUB_STEP_SUMMARY when that is set. The mkosi-builder action
+# publishes the record as the job's builder evidence.
+#
 # The content tag is fedora-RELEASE-HASH, where HASH is the first 16 hex
 # digits of the SHA-256 of Containerfile.mkosi and RELEASE comes from
 # scripts/fedora-release. The build context is empty, so the Containerfile and
@@ -129,6 +134,24 @@ pull_pinned() {
         -- "$@" >&2
 }
 
+# Writes the record of the builder tools-tree resolved: REFERENCE is the
+# pinned registry image, or the locally built one when RUNTIME is set.
+write_record() {
+    local reference="$1" runtime="$2" source=pinned digest id record
+    digest="${reference##*@}"
+    id="$digest"
+    if [[ -n "$runtime" ]]; then
+        source=built
+        digest=""
+        id="$(image_id "$runtime" "$reference")"
+    fi
+    record="$(printf 'reference=%s\nsource=%s\ntag=%s\ndigest=%s\nid=%s\n' "$reference" "$source" "$(content_tag)" "$digest" "$id")"
+    printf '%s\n' "$record" >"$KATL_MKOSI_BUILDER_RECORD"
+    if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+        printf '### mkosi builder\n\n```\n%s\n```\n' "$record" >>"$GITHUB_STEP_SUMMARY"
+    fi
+}
+
 remove_tools_tree() {
     # OCI layers can contain read-only directories even after rootless unpack.
     find "$1" -type d ! -perm -u+w -exec chmod u+w {} + &&
@@ -242,6 +265,7 @@ tools_tree() (
         trap - EXIT
     fi
     exec {lock}>&-
+    [[ -z "${KATL_MKOSI_BUILDER_RECORD:-}" ]] || write_record "$reference" "$runtime"
     if [[ $# == 0 ]]; then
         printf '%s\n' "$tree"
     else

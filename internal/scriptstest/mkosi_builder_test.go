@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -386,6 +387,55 @@ func toolsTreeEnv(t *testing.T, runtime string, extra ...string) (fakeContainers
 	return containers, containers.env(extra...)
 }
 
+// pathWithout is a PATH that starts with first and offers every other
+// executable of the current PATH except those named in skip, so a test can run
+// without the real container runtime a developer has installed.
+func pathWithout(t *testing.T, first string, skip ...string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, entry := range filepath.SplitList(os.Getenv("PATH")) {
+		names, err := os.ReadDir(entry)
+		if err != nil {
+			continue
+		}
+		for _, name := range names {
+			if slices.Contains(skip, name.Name()) {
+				continue
+			}
+			// The first directory to offer a name wins, as in a PATH lookup.
+			_ = os.Symlink(filepath.Join(entry, name.Name()), filepath.Join(dir, name.Name()))
+		}
+	}
+	return first + string(os.PathListSeparator) + dir
+}
+
+// builderRecord is the evidence tools-tree writes about the builder it resolved.
+type builderRecord struct{ file, summary string }
+
+func newBuilderRecord(t *testing.T) builderRecord {
+	t.Helper()
+	dir := t.TempDir()
+	return builderRecord{file: filepath.Join(dir, "record"), summary: filepath.Join(dir, "summary")}
+}
+
+func (r builderRecord) env() []string {
+	return []string{"KATL_MKOSI_BUILDER_RECORD=" + r.file, "GITHUB_STEP_SUMMARY=" + r.summary}
+}
+
+// check compares the record with want and requires the job summary to show it.
+func (r builderRecord) check(t *testing.T, want map[string]string) {
+	t.Helper()
+	record := string(mustReadFile(t, r.file))
+	for key, value := range want {
+		if got := recordValue(record, key); got != value {
+			t.Errorf("record %s = %q, want %q\n%s", key, got, value, record)
+		}
+	}
+	if summary := string(mustReadFile(t, r.summary)); !strings.Contains(summary, "### mkosi builder") || !strings.Contains(summary, strings.TrimSpace(record)) {
+		t.Errorf("job summary does not show the record:\n%s", summary)
+	}
+}
+
 // A checkout whose Containerfile has no published image still gets a tools
 // tree, in CI as on a developer machine, so a Containerfile change qualifies
 // before Builder Image publishes it. Wrong implementations this separates:
@@ -402,13 +452,18 @@ func TestBuilderToolsTreeBuildsUnpublishedBuilder(t *testing.T) {
 		{name: "no lock", runtime: "podman", transport: "oci-archive:"},
 		{name: "stale lock", lock: stale, runtime: "podman", transport: "oci-archive:"},
 		{name: "stale lock in CI", lock: stale, runtime: "podman", transport: "oci-archive:", ci: "true"},
+		{name: "docker only", runtime: "docker", transport: "docker-archive:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := builderFixture(t, "99", containerfile)
 			if tc.lock != "" {
 				writeBuilderLock(t, fixture, tc.lock)
 			}
-			containers, env := toolsTreeEnv(t, tc.runtime, "GITHUB_ACTIONS="+tc.ci, "KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS=0")
+			record := newBuilderRecord(t)
+			containers, env := toolsTreeEnv(t, tc.runtime, append(record.env(), "GITHUB_ACTIONS="+tc.ci, "KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS=0")...)
+			if tc.runtime == "docker" {
+				env = append(env, "PATH="+pathWithout(t, containers.bin, "podman"))
+			}
 
 			tree, exit := runBuilder(t, fixture, env, "tools-tree")
 			if exit != 0 {
@@ -419,6 +474,13 @@ func TestBuilderToolsTreeBuildsUnpublishedBuilder(t *testing.T) {
 			}
 
 			local := "localhost/katl-mkosi-builder:" + contentTag("99", containerfile)
+			record.check(t, map[string]string{
+				"reference": local,
+				"source":    "built",
+				"tag":       contentTag("99", containerfile),
+				"digest":    "",
+				"id":        keyFor("built " + local),
+			})
 			builds := containers.callsStartingWith(t, "build")
 			if len(builds) != 1 || !strings.Contains(builds[0], "--build-arg FEDORA_RELEASE=99") ||
 				!strings.Contains(builds[0], "--file "+filepath.Join(fixture, "Containerfile.mkosi")) ||
@@ -466,8 +528,9 @@ func TestBuilderToolsTreePullsPinnedBuilder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := builderFixture(t, "99", containerfile)
 			writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+pinned+"\n")
-			containers, env := toolsTreeEnv(t, "docker", "GITHUB_ACTIONS="+tc.ci, "KATL_FAKE_COPY_FAILURES="+tc.failures,
-				"KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS=0", "KATL_MKOSI_BUILDER_PULL_ATTEMPTS="+tc.attempts)
+			record := newBuilderRecord(t)
+			containers, env := toolsTreeEnv(t, "docker", append(record.env(), "GITHUB_ACTIONS="+tc.ci, "KATL_FAKE_COPY_FAILURES="+tc.failures,
+				"KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS=0", "KATL_MKOSI_BUILDER_PULL_ATTEMPTS="+tc.attempts)...)
 
 			tree, exit := runBuilder(t, fixture, env, "tools-tree")
 			if exit != tc.exit {
@@ -489,8 +552,20 @@ func TestBuilderToolsTreePullsPinnedBuilder(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(strings.TrimSpace(tree), "usr/bin/dnf5")); err != nil {
 					t.Fatalf("printed tree is not the unpacked builder: %v", err)
 				}
-			} else if tree != "" {
-				t.Fatalf("failed pull printed a tree: %q", tree)
+				record.check(t, map[string]string{
+					"reference": pinned,
+					"source":    "pinned",
+					"tag":       contentTag("99", containerfile),
+					"digest":    builderDigest,
+					"id":        builderDigest,
+				})
+			} else {
+				if tree != "" {
+					t.Fatalf("failed pull printed a tree: %q", tree)
+				}
+				if _, err := os.Stat(record.file); err == nil {
+					t.Fatal("a failed pull recorded a builder")
+				}
 			}
 		})
 	}

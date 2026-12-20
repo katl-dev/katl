@@ -224,9 +224,9 @@ that package.
 
 ## Build And Artifact Command Relationships
 
-During scaffolding, `scripts/mkosi` remains the top-level containerized mkosi
-adapter. It selects the mkosi profile, prepares temporary repository input for
-the Kubernetes sysext profile, invokes the container runtime and mkosi, and
+During scaffolding, `scripts/mkosi` remains the top-level mkosi adapter. It
+selects the mkosi profile, prepares temporary repository input for the
+Kubernetes sysext profile, enters the build namespace to run mkosi, and
 orchestrates external packaging tools such as `mksquashfs` and `ukify`.
 
 `cmd/katl-mkosi-artifacts` owns structured local build artifact metadata. It
@@ -320,7 +320,7 @@ world path.
 
 | Script | Current role | Policy action |
 | --- | --- | --- |
-| `scripts/mkosi` | Supported KatlOS image build entrypoint and containerized mkosi adapter | Keep as the generic top-level mkosi adapter while scaffolding. It must not select Kubernetes payload versions, outputs, or VM fixture variants. Generic KatlOS artifact metadata is delegated to `cmd/katl-mkosi-artifacts`. |
+| `scripts/mkosi` | Supported KatlOS image build entrypoint and mkosi adapter | Keep as the generic top-level mkosi adapter while scaffolding. It must not select Kubernetes payload versions, outputs, or VM fixture variants. Generic KatlOS artifact metadata is delegated to `cmd/katl-mkosi-artifacts`. |
 | `scripts/build-kubernetes-sysext` | Explicit Kubernetes sysext producer over the generic mkosi adapter | Keep as a narrow artifact entrypoint. It owns the Kubernetes repository/profile preparation and one requested output; callers, including VM tests, supply non-release versions and output names explicitly. Kubernetes metadata and package provenance are delegated to `cmd/katl-kubernetes-metadata`. Move its remaining structured validation and cache policy into Go as they stabilize. |
 | `scripts/vmtest-run` | Supported enabled VM world entrypoint over `go test -exec` | Keep as the canonical developer entrypoint. Keep it thin; move fixture policy, leases, aggregation, and host policy into Go helpers or a future Go runner command. |
 | `scripts/vmtest-exec` | `go test -exec` package-binary wrapper | Keep as an implementation detail of `scripts/vmtest-run`; do not document it as a developer entrypoint. |

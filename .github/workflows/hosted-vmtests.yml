@@ -12,7 +12,7 @@ on:
         options: [standard, lts]
         default: standard
       ref:
-        description: Source commit to qualify, which must provide the flake's ci shell and build images on the host; blank uses the workflow revision
+        description: Source commit to qualify, which must include the change that builds images only on the host; blank uses the workflow revision
         type: string
   workflow_call:
     inputs:

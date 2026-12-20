@@ -101,8 +101,8 @@ func TestNoBuilderLayerCache(t *testing.T) {
 	}
 
 	action := string(mustReadFile(t, filepath.Join(repoRoot(t), ".github", "actions", "mkosi-builder", "action.yml")))
-	if !strings.Contains(action, "scripts/mkosi-builder tools-tree") {
-		t.Fatal("the mkosi-builder action no longer resolves the builder through scripts/mkosi-builder")
+	if !strings.Contains(action, "scripts/mkosi-builder\" tools-tree") || !strings.Contains(action, "KATL_MKOSI_BUILDER_RECORD") {
+		t.Fatal("the mkosi-builder action no longer takes the builder and its record from scripts/mkosi-builder tools-tree")
 	}
 }
 

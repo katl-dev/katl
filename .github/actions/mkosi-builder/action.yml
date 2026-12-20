@@ -16,10 +16,15 @@ runs:
     - name: Configure build downloads
       shell: bash
       run: |
-        mkdir -p mkosi.conf.d
+        mkdir -p mkosi.conf.d _build
         action_dir="${GITHUB_ACTION_PATH#"$GITHUB_WORKSPACE"/}"
         .github/scripts/ci-shell .github/scripts/hosted-hermetic-setup --mkosi
-        tools_tree="$(.github/scripts/ci-shell scripts/mkosi-builder tools-tree)"
+        # The action's own copy of the owner resolves the checked-out source,
+        # so a source revision that predates the record still gets one.
+        tools_tree="$(
+          KATL_REPO_ROOT="$GITHUB_WORKSPACE" KATL_MKOSI_BUILDER_RECORD="$GITHUB_WORKSPACE/_build/mkosi-builder.txt" \
+            .github/scripts/ci-shell "$GITHUB_ACTION_PATH/../../../scripts/mkosi-builder" tools-tree
+        )"
         dnf5="$tools_tree/usr/bin/dnf5"
         # Fetch metadata and RPMs from the same canonical repository.
         cat > mkosi.conf.d/ci-downloads.conf <<EOF
@@ -34,22 +39,8 @@ runs:
         EOF
     - id: builder
       shell: bash
-      # The record also goes to the job summary as the job's builder evidence.
-      # A lock that does not pin this Containerfile means the image is not
-      # published yet, so scripts/mkosi-builder built it on this runner.
+      # scripts/mkosi-builder wrote the record of the builder it resolved, and
+      # the job summary, when it unpacked the tools tree above.
       run: |
-        mkdir -p _build
-        pin_status=0
-        reference="$(.github/scripts/ci-shell scripts/mkosi-builder pinned)" || pin_status=$?
-        case "$pin_status" in
-          0)
-            printf 'reference=%s\nsource=pinned\ndigest=%s\n' "$reference" "${reference##*@}" > _build/mkosi-builder.txt
-            ;;
-          1)
-            tag="$(.github/scripts/ci-shell scripts/mkosi-builder tag)"
-            printf 'reference=localhost/katl-mkosi-builder:%s\nsource=built\ndigest=\n' "$tag" > _build/mkosi-builder.txt
-            ;;
-          *) exit "$pin_status" ;;
-        esac
         cat _build/mkosi-builder.txt
         grep -E '^(reference|source|digest)=' _build/mkosi-builder.txt >> "$GITHUB_OUTPUT"
