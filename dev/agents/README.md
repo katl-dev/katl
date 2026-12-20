@@ -208,8 +208,8 @@ The orchestrator gives each agent one task with a self-contained brief, a
 worktree, the exact revision or starting state, and relevant GitHub links.
 Scope each delivery task to one PR and its focused gates. Start independent
 work from the merged base while the queue runs. For dependent work, use
-the parent branch as the starting revision and stack the child PR on the
-parent with `katl-queue stack submit`. Check the report and GitHub state
+the parent branch as the starting revision and stack the child with
+`katl-queue stack submit`. Check the report and GitHub state
 before ending the agent's task. Use a fresh brief and agent for follow-up
 work.
 

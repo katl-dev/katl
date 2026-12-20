@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,10 +44,16 @@ type submitGitHub struct {
 func newSubmitGitHub(t *testing.T, snap queueSnapshot, files map[string]string) submitGitHub {
 	t.Helper()
 	f := submitGitHub{t: t, dir: t.TempDir()}
+	repository := map[string]any{"pr4": map[string]any{"number": 4}, "pr5": map[string]any{"number": 5}}
+	for _, pr := range snap.PRs {
+		repository[fmt.Sprintf("pr%d", pr.Number)] = pr
+	}
+	checksFile := stackResponse(t, repository)
 	for _, pr := range snap.PRs {
 		f.set("base-"+strings.TrimPrefix(pr.ID, "id-"), pr.BaseRefName)
 		f.set("body-"+strings.TrimPrefix(pr.ID, "id-"), `""`)
 	}
+	f.set("opened", "3")
 	for name, content := range files {
 		f.set(name, content)
 	}
@@ -70,6 +78,15 @@ func newSubmitGitHub(t *testing.T, snap queueSnapshot, files map[string]string) 
       found="{\"number\":$s,\"base\":{\"ref\":\"$into\"},\"pull_requests\":[$list]}"
     done
     printf '[%s]\n' "$found" ;;
+  "api repos/katl-dev/katl/pulls?state=open&head=katl-dev%3A"*)
+    head=${2##*%3A}; head=${head%%\?*}
+    n=0; [ -e "`+f.dir+`/opened-$head" ] && read -r n <"`+f.dir+`/opened-$head"
+    echo "$n" ;;
+  "api repos/katl-dev/katl/branches/"*)
+    read -r tip <"`+f.dir+`/tip-${2##*/}" || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    echo "$tip" ;;
+  "api repos/katl-dev/katl/commits/"*) cat "`+f.dir+`/message-${2##*/}" ;;
+  *"pr1: pullRequest"*|*"pr2: pullRequest"*|*"pr3: pullRequest"*|*"pr4: pullRequest"*) cat `+checksFile+` ;;
   "api repos/katl-dev/katl/pulls/"*)
     n=${2##*/}
     read -r base <"`+f.dir+`/base-$n"; read -r body <"`+f.dir+`/body-$n"
@@ -89,6 +106,13 @@ func newSubmitGitHub(t *testing.T, snap queueSnapshot, files map[string]string) 
           '{"base":'*) value=${value#\"}; printf '%s\n' "${value%\"}" >"$state/base-$key" ;;
           *) printf '%s\n' "$value" >"$state/body-$key" ;;
         esac ;;
+      "POST pulls")
+        n=$(($(cat "$state/opened") + 1)); echo "$n" >"$state/opened"
+        head=${payload#*\"head\":\"}; head=${head%%\"*}
+        echo "$n" >"$state/opened-$head"; echo "$head" >"$state/head-$n"
+        base=${payload#*\"base\":\"}; base=${base%%\"*}
+        echo "$base" >"$state/base-$n"; echo '""' >"$state/body-$n"
+        echo "{\"number\":$n}" ;;
       "POST stacks"*)
         value=${value#\[}; value=${value%\]}
         added=; IFS=,; for m in $value; do added="$added $m"; done; unset IFS
@@ -111,8 +135,17 @@ func (f submitGitHub) set(name, content string) {
 	}
 }
 
-// submit runs one submit and returns the writes it made.
+// submit runs one submit of pull requests and returns the writes it made.
 func (f submitGitHub) submit(numbers ...int) (writes []string, output string, err error) {
+	f.t.Helper()
+	var refs []stackRef
+	for _, n := range numbers {
+		refs = append(refs, stackRef{Number: n})
+	}
+	return f.submitRefs(refs...)
+}
+
+func (f submitGitHub) submitRefs(refs ...stackRef) (writes []string, output string, err error) {
 	f.t.Helper()
 	log := filepath.Join(f.dir, "writes")
 	if err := os.Remove(log); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -122,7 +155,7 @@ func (f submitGitHub) submit(numbers ...int) (writes []string, output string, er
 	g := newGH()
 	g.readDelay = time.Millisecond
 	var out bytes.Buffer
-	err = submitStack(context.Background(), g, numbers, &out)
+	err = submitStack(context.Background(), g, refs, &out)
 
 	logged, readErr := os.ReadFile(log)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
@@ -164,6 +197,131 @@ func TestSubmitStackCreatesOnce(t *testing.T) {
 
 	f.wantSubmit([]int{1, 2, 3}, []string{retarget2, retarget3, create123}, created123)
 	f.wantSubmit([]int{1, 2, 3}, nil, "stack #57: #1 <- #2 <- #3 (unchanged)\n")
+}
+
+// branchesSnapshot holds only #1; branch-2 and branch-3 are pushed, each on
+// the one below, but have no pull request.
+func branchesSnapshot() (queueSnapshot, map[string]string) {
+	snap := queueSnapshot{Branch: "main", BaseOid: "root", BuildLimit: 3, PRs: []prResponse{stackPR(1, "h1")}}
+	return snap, map[string]string{
+		"tip-branch-2": "h2", "message-h2": "Layer 2\n\nBody of layer 2.",
+		"tip-branch-3": "h3", "message-h3": "Layer 3",
+	}
+}
+
+func TestSubmitStackOpensMissingPulls(t *testing.T) {
+	snap, files := branchesSnapshot()
+	f := newSubmitGitHub(t, snap, files)
+	refs := []stackRef{{Number: 1}, {Branch: "branch-2"}, {Branch: "branch-3"}}
+
+	writes, output, err := f.submitRefs(refs...)
+	if err != nil {
+		t.Fatalf("submit = %v; output:\n%s", err, output)
+	}
+	// Each pull request opens on the branch below, ready for review, before
+	// the stack is made: a stack can only hold pull requests that exist.
+	wantWrites := []string{
+		`POST pulls {"base":"branch-1","body":"Body of layer 2.","draft":false,"head":"branch-2","title":"Layer 2"}`,
+		`POST pulls {"base":"branch-2","body":"","draft":false,"head":"branch-3","title":"Layer 3"}`,
+		`POST stacks {"pull_requests":[1,4,5]}`,
+	}
+	if !slices.Equal(writes, wantWrites) {
+		t.Errorf("wrote %q, want %q", writes, wantWrites)
+	}
+	wantOutput := "#4 opened for branch-2 on branch-1\n#5 opened for branch-3 on branch-2\nstack #57: #1 <- #4 <- #5 (created)\n"
+	if output != wantOutput {
+		t.Errorf("printed %q, want %q", output, wantOutput)
+	}
+}
+
+// A branch that has a pull request is that pull request, so a run that follows
+// an interrupted one finds what it opened.
+func TestSubmitStackNamesPullsByBranch(t *testing.T) {
+	f := newSubmitGitHub(t, submitSnapshot(1), nil)
+
+	writes, output, err := f.submitRefs(stackRef{Branch: "branch-1"}, stackRef{Branch: "branch-2"}, stackRef{Number: 3})
+	if want := []string{retarget2, retarget3, create123}; err != nil || !slices.Equal(writes, want) || output != created123 {
+		t.Errorf("submit = %v, wrote %q, printed %q; want writes %q and %q", err, writes, output, want, created123)
+	}
+}
+
+func TestSubmitStackReadsBackLostPullOpening(t *testing.T) {
+	snap, files := branchesSnapshot()
+	files["lose-pulls"] = "once"
+	f := newSubmitGitHub(t, snap, files)
+
+	writes, output, err := f.submitRefs(stackRef{Number: 1}, stackRef{Branch: "branch-2"})
+	if err != nil || len(writes) != 2 || !strings.HasSuffix(output, "(created)\n") {
+		t.Errorf("submit = %v, wrote %q, printed %q; want one opening and one stack", err, writes, output)
+	}
+}
+
+// Opening a pull request cannot be undone by this command, so every refusal
+// comes before the first one is opened.
+func TestSubmitStackOpensNothingBeforeRefusing(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*queueSnapshot, map[string]string)
+		refs   []stackRef
+		want   string
+	}{
+		{"deeper than the queue builds", func(s *queueSnapshot, _ map[string]string) { s.BuildLimit = 2 },
+			[]stackRef{{Number: 1}, {Branch: "branch-2"}, {Branch: "branch-3"}},
+			"split the stack: run katl-queue stack submit 1 branch-2 now, and add branch branch-3 once #1 merges"},
+		{"branch not on the one below", func(_ *queueSnapshot, f map[string]string) { f["diverged-h2...h3"] = "" },
+			[]stackRef{{Number: 1}, {Branch: "branch-2"}, {Branch: "branch-3"}},
+			"branch branch-3 does not build on branch branch-2; rebase it onto branch-2 and push"},
+		{"branch not pushed", func(_ *queueSnapshot, f map[string]string) { delete(f, "tip-branch-3") },
+			[]stackRef{{Number: 1}, {Branch: "branch-2"}, {Branch: "branch-3"}},
+			"branch branch-3 is not on GitHub; push it first"},
+		{"member below is a draft", func(s *queueSnapshot, _ map[string]string) { s.PRs[0].IsDraft = true },
+			[]stackRef{{Number: 1}, {Branch: "branch-2"}},
+			"#1 is a draft"},
+		{"new branch below a stack member", func(s *queueSnapshot, f map[string]string) {
+			s.PRs = append(s.PRs, stackPR(3, "h3"))
+			f["stack-57"] = "1 3"
+		}, []stackRef{{Number: 1}, {Branch: "branch-2"}, {Number: 3}},
+			"#3 is in stack #57 in another order"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snap, files := branchesSnapshot()
+			tc.change(&snap, files)
+			f := newSubmitGitHub(t, snap, files)
+
+			writes, output, err := f.submitRefs(tc.refs...)
+			if !errors.Is(err, errConflict) || !strings.Contains(output, tc.want) {
+				t.Errorf("submit = %v, printed %q, want a refusal with %q", err, output, tc.want)
+			}
+			if len(writes) != 0 {
+				t.Errorf("wrote %q before refusing", writes)
+			}
+		})
+	}
+}
+
+func TestSubmitStackReportsFailedChecks(t *testing.T) {
+	snap := submitSnapshot(3)
+	var checks headCommits
+	raw := `{"nodes": [{"commit": {"oid": "h2", "statusCheckRollup": {"contexts": {"nodes": [
+	  {"__typename": "CheckRun", "name": "CI", "conclusion": "FAILURE", "detailsUrl": "https://example.test/run/9", "isRequired": true},
+	  {"__typename": "CheckRun", "name": "lint", "conclusion": "FAILURE", "detailsUrl": "https://example.test/run/10", "isRequired": false}]}}}}]}`
+	if err := json.Unmarshal([]byte(raw), &checks); err != nil {
+		t.Fatal(err)
+	}
+	snap.PRs[1].HeadChecks = checks
+	f := newSubmitGitHub(t, snap, nil)
+
+	writes, output, err := f.submit(1, 2, 3)
+	if !errors.Is(err, errConflict) {
+		t.Errorf("submit = %v, want errConflict", err)
+	}
+	want := "stack #57: #1 <- #2 <- #3 (created)\nneeds attention: #2: required check CI failure on its head: https://example.test/run/9\n"
+	if !strings.HasSuffix(output, want) || strings.Contains(output, "lint") {
+		t.Errorf("printed %q, want it to end with %q and omit the optional check", output, want)
+	}
+	if len(writes) == 0 || writes[len(writes)-1] != create123 {
+		t.Errorf("wrote %q, want the stack made", writes)
+	}
 }
 
 func TestSubmitStackResumesAfterRefusedAdd(t *testing.T) {
@@ -301,10 +459,14 @@ func TestStackCommandArguments(t *testing.T) {
 		{"stack"},
 		{"stack", "submit", "1"},
 		{"stack", "create", "1", "2"},
-		{"stack", "submit", "1", "x"},
+		{"stack", "submit", "1", "bad name"},
+		{"stack", "submit", "1", "-branch"},
+		{"stack", "submit", "1", "branch/"},
+		{"stack", "submit", "feature", "feature"},
 		{"stack", "submit", "0", "2"},
 		{"stack", "submit", "1", "2147483648"},
 		{"stack", "submit", "1", "2", "1"},
+		{"stack", "submit", "1", "#1"},
 	} {
 		err := run(context.Background(), args, io.Discard, io.Discard)
 		if err == nil || errors.Is(err, errConflict) {

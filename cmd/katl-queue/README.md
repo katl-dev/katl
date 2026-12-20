@@ -54,36 +54,63 @@ the queue and not reported.
 
 ### `stack`
 
-Run `katl-queue stack submit 41 42 43` to create a native GitHub stack from open
-PRs, or to add PRs to the top of one. Open the PRs first, each from a branch
-that builds on the head of the PR below it, and list two or more from bottom to
-top. The command sets the base of the bottom PR to `main` and of every other PR
-to the branch below it, removes the footer `gh stack` appends to a PR body, and
-creates or extends the stack:
+Run `katl-queue stack submit feature-a feature-b feature-c` to create a native
+GitHub stack, or to add to the top of one. Name each member by its head branch
+or, for a PR that exists, by number, and list two or more from bottom to top. Each
+branch builds on the head of the one below it. The command does the whole
+sequence, so nothing needs doing first or after:
+
+1. It reads GitHub and refuses before its first write if the stack cannot be
+   made, as listed below.
+2. It opens a ready-for-review PR for each branch that has none, based on the
+   branch below it (`main` for the bottom), titled and described by the
+   branch's head commit. Edit the title, description and labels afterwards.
+3. It sets the base of the bottom PR to `main` and of every other PR to the
+   branch below it, removes the footer `gh stack` appends to a PR body, and
+   creates or extends the stack.
+4. It reads the head of every member and reports any required check that has
+   already failed there.
 
 ```
-#42 base -> agent/x-1
-#43 base -> agent/x-2
+#42 opened for feature-b on feature-a
+#43 opened for feature-c on feature-b
 stack #57: #41 <- #42 <- #43 (created)
 ```
 
-The last line ends in `created`, `extended` or `unchanged`. To extend a stack,
-list its open PRs from the bottom, followed by the new ones.
+The stack line ends in `created`, `extended` or `unchanged`. To extend a stack,
+list its open members from the bottom, followed by the new ones. A branch and
+its PR number name the same member, so run the command again after any failure:
+it skips what already holds.
 
-The command exits with status 1 and changes nothing when:
+A member whose required check has failed on its head is reported as
+`needs attention: #42: required check CI failure on its head: URL`, after the
+stack line, and the command exits with status 1. The stack is made; fix the
+member and push.
 
-- a PR is not open, is a draft or comes from a fork;
+The command exits with status 1 and writes nothing, opening no PR, when:
+
+- a PR is not open, is a draft or comes from a fork, or a branch is not pushed;
 - the stack would hold more open PRs than the merge queue builds at once, which
   is the ruleset's `max_entries_to_build`: the queue gives a member above that
   depth no merge group and ejects it when the members below merge. Submit the
   lowest ones the refusal lists, and add the next once the bottom one merges;
-- a head does not build on the head of the PR below it; rebase it onto the
+- a head does not build on the head of the member below it; rebase it onto the
   branch the refusal names and push;
 - a PR is in another stack, the listed order differs from the stack's, or the
   stack merges into a branch other than `main`;
 - a PR it would retarget or add is in the merge queue, because GitHub does not
   add a queued PR to a stack. The refusal prints the command that dequeues it;
   `stack submit` never dequeues.
+
+To restack by hand, which `watch` does for a stack it follows: after a lower
+PR gets a new head, rebase each branch above it with
+`git rebase --onto NEW_PARENT_HEAD OLD_PARENT_HEAD` and force-push with lease,
+bottom up. After a lower PR merges, GitHub retargets the lowest open PR to
+`main` and can rewrite the branches above it: fetch first and keep the remote
+head when GitHub or `watch` rewrote yours. When a branch still carries the
+merged commits and no `watch` is recovering the stack, restack it with
+`git rebase --onto origin/main OLD_PARENT_HEAD`. Leave the branches alone while
+`watch` runs; `wait` does not recover a stack.
 
 When GitHub answers a write with a server error, the command reads GitHub to
 learn whether the write took effect instead of sending it again. If the command
