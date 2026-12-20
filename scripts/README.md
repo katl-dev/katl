@@ -326,9 +326,8 @@ reuses its own build directory, `_build/gate/FLAVOUR/mkosi`, and fixture
 cache, `_build/gate/FLAVOUR/vmtest`, so `katldev` builds into `_build/mkosi`
 do not affect a gate. Each run of the gate takes scripts/mkosi's build lock
 for its build directory while it builds and pins, so it waits for another
-build of that directory and releases the lock before its tests run. Leave the build, cache and run identity overrides unset so
-the gate can allocate them. Gates build in a container; `KATL_CONTAINER_RUNTIME=direct`
-supports only `_build/mkosi`.
+build of that directory and releases the lock before its tests run. Leave the
+build, cache and run identity overrides unset so the gate can allocate them.
 
 Gate runs are required suites: a run ends `setup-failed` before `go test` if
 the libvirt connection, network or storage pool is missing. A plain run records

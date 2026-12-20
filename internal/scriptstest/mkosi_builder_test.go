@@ -653,3 +653,29 @@ func TestBuilderPublish(t *testing.T) {
 		})
 	}
 }
+
+// A staging tree that cannot be released is reported, and the script still
+// exits with the status of the failure it was handling. Wrong implementations
+// this separates: a cleanup that replaces the exit status with its own, and
+// one that fails without saying which tree stayed behind.
+func TestBuilderToolsTreeKeepsItsStatusWhenTheStagingTreeCannotBeReleased(t *testing.T) {
+	const containerfile = "FROM scratch\n"
+	fixture := builderFixture(t, "99", containerfile)
+	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+builderRepository+"@"+builderDigest+"\n")
+	_, env := toolsTreeEnv(t, "docker", "GITHUB_ACTIONS=true", "KATL_MKOSI_BUILDER_PULL_ATTEMPTS=three")
+	failing := writeFakeExecutable(t, t.TempDir(), "katl-devstorage", "exit 1\n")
+
+	cmd := exec.Command(filepath.Join(fixture, "scripts", "mkosi-builder"), "tools-tree")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(fixture)), env...)
+	cmd.Env = append(cmd.Env, "KATL_DEVSTORAGE="+failing)
+	_, err := cmd.Output()
+
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		t.Fatalf("tools-tree error = %v; want exit status 2 from the usage error", err)
+	}
+	if !strings.Contains(string(exit.Stderr), "could not release") {
+		t.Fatalf("the unreleased staging tree was not reported:\n%s", exit.Stderr)
+	}
+}
