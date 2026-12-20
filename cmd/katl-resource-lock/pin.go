@@ -10,6 +10,7 @@ import (
 	"slices"
 
 	"github.com/katl-dev/katl/internal/artifactpin"
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/resourcetest"
 )
@@ -62,9 +63,8 @@ func (set artifactSet) outputs() []mkosiOutput {
 }
 
 // pinMkosiOutputs binds the fixed outputs and the indexed install image to
-// pinDir. The builder replaces directory entries, so a hard link keeps the bytes
-// bound here after a later build replaces the directory entry. Where a hard
-// link is not possible, a clone or a copy gives the run its own bytes.
+// pinDir. Each file is bound by devstorage.Pin, so a later build, which replaces
+// directory entries, leaves the bytes bound here alone.
 //
 // The pinned artifact index names the pinned files by absolute path.
 func pinMkosiOutputs(mkosiDir, pinDir string, set artifactSet) error {
@@ -152,7 +152,7 @@ func pinFile(src, dst string) error {
 	if _, err := os.Stat(src); errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	return artifactpin.Pin(src, dst)
+	return devstorage.Pin(src, dst)
 }
 
 // pinArtifactIndex writes the index with every file path rewritten to the

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/vmtest"
@@ -200,11 +201,11 @@ func runWorkerReaddress(t *testing.T, ctx context.Context, smoke operationBacked
 func writeWorkerReaddressConfig(smoke operationBackedSmokeRun, dir string, bundle threeControlPlaneKubernetesPayloadBundle, move func(*configbundle.SourceNode)) (string, error) {
 	applied := filepath.Join(smoke.Result.RunDir, "pre-cni-apply")
 	for _, name := range []string{"cluster.yaml", "kubeadm.yaml", "kubelet.yaml"} {
-		if err := copyFile(filepath.Join(applied, name), filepath.Join(dir, name)); err != nil {
+		if err := devstorage.CloneFile(filepath.Join(applied, name), filepath.Join(dir, name), 0o600); err != nil {
 			return "", err
 		}
 	}
-	if err := copyDir(filepath.Join(applied, "patches"), filepath.Join(dir, "patches")); err != nil {
+	if err := devstorage.SeedTree(filepath.Join(applied, "patches"), filepath.Join(dir, "patches")); err != nil {
 		return "", err
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "cluster.yaml"))
@@ -249,30 +250,6 @@ func waitForNodeInternalIP(ctx context.Context, kubeconfig, dir, node, address s
 		return fmt.Errorf("node %s did not report Ready InternalIP %s: %w: %s", node, address, err, output)
 	}
 	return os.WriteFile(filepath.Join(dir, node+"-internal-ip.txt"), output, 0o600)
-}
-
-func copyFile(source, target string) error {
-	data, err := os.ReadFile(source)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(target, data, 0o600)
-}
-
-func copyDir(source, target string) error {
-	entries, err := os.ReadDir(source)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(target, 0o700); err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if err := copyFile(filepath.Join(source, entry.Name()), filepath.Join(target, entry.Name())); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // TestWorkerReaddress moves a joined worker through the documented re-address

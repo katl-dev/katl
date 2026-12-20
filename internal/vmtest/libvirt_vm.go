@@ -17,6 +17,7 @@ import (
 
 	"github.com/creack/pty"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
@@ -1466,13 +1467,13 @@ func prepareVM(plan VMPlan, config VMConfig) error {
 			if !info.Mode().IsRegular() {
 				return fmt.Errorf("OVMF vars image %s is not a regular file", plan.OVMFVarsSource)
 			}
-		} else if err := copyFile(plan.OVMFVarsSource, plan.OVMFVars, 0o600); err != nil {
+		} else if err := devstorage.CloneFile(plan.OVMFVarsSource, plan.OVMFVars, 0o600); err != nil {
 			return err
 		}
 	}
 	if config.Boot.UKI != "" {
 		bootPath := filepath.Join(plan.EFITree, "EFI", "BOOT", "BOOTX64.EFI")
-		if err := copyFile(config.Boot.UKI, bootPath, 0o644); err != nil {
+		if err := devstorage.CloneFile(config.Boot.UKI, bootPath, 0o644); err != nil {
 			return err
 		}
 	}
@@ -2215,35 +2216,6 @@ func phaseName(config VMConfig) string {
 
 func runtimeSerialPhase(phase string) bool {
 	return phase == "runtime" || phase == "kubeadm-api-smoke"
-}
-
-func copyFile(src, dst string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	// Replace dst by rename, so a VM of another run still reading the
-	// previous file, for example as a qcow2 backing file, keeps its contents.
-	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), dst)
 }
 
 func sameFilePath(a, b string) bool {

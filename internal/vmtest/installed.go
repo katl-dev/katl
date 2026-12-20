@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/katl/internal/devstorage"
 )
 
 type InstalledRuntimeConfig struct {
@@ -112,7 +114,7 @@ func PrepareInstalledRuntime(result Result, config InstalledRuntimeConfig) error
 		return err
 	}
 	esp := runtimeESPPath(result)
-	if err := copyDir(config.ESPArtifacts, esp); err != nil {
+	if err := devstorage.SeedTree(config.ESPArtifacts, esp); err != nil {
 		return err
 	}
 	return CheckESP(esp)
@@ -382,56 +384,6 @@ func hasRO(text string) bool {
 		}
 	}
 	return false
-}
-
-func copyDir(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() {
-		return fmt.Errorf("source is not a directory: %s", src)
-	}
-	if err := os.RemoveAll(dst); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dst, 0o700); err != nil {
-		return err
-	}
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		path := filepath.Join(src, entry.Name())
-		target := filepath.Join(dst, entry.Name())
-		if entry.IsDir() {
-			if err := copyDir(path, target); err != nil {
-				return err
-			}
-			continue
-		}
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("unsupported non-regular entry: %s", path)
-		}
-		fileInfo, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(target, data, 0o600); err != nil {
-			return err
-		}
-		if err := os.Chmod(target, fileInfo.Mode().Perm()); err != nil {
-			return err
-		}
-	}
-	// Fixture digests include permissions. Apply directory modes after copying
-	// children so read-only source directories remain reproducible.
-	return os.Chmod(dst, info.Mode().Perm())
 }
 
 func diskFormat(format DiskFormat) DiskFormat {

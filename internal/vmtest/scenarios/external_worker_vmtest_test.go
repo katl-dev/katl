@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/vmtest"
@@ -106,7 +107,7 @@ func installExternalWorkerFixture(world vmtest.World, repo, cpAddress, version s
 		return err
 	}
 	// The staged image is removed with its producer; retain the file itself.
-	if err := os.Link(imagePath, filepath.Join(filepath.Dir(sourcePath), installed.KatlosImage.LocalRef)); err != nil {
+	if err := devstorage.Pin(imagePath, filepath.Join(filepath.Dir(sourcePath), installed.KatlosImage.LocalRef)); err != nil {
 		return err
 	}
 	management, err := vmtest.VMTestManagementPlanning(vmtest.VMTestManagementClusterName, []string{spec.Name})

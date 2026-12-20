@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/resourcetest"
 	"github.com/katl-dev/katl/internal/retry"
 	"github.com/katl-dev/katl/internal/rpmdir"
@@ -167,7 +168,7 @@ func run(args []string) error {
 			}
 			name := filepath.Base(path)
 			record.Packages[name] = digest
-			if err := copyFile(path, filepath.Join(set, name)); err != nil {
+			if err := devstorage.CloneFile(path, filepath.Join(set, name), 0o644); err != nil {
 				return err
 			}
 		}
@@ -209,7 +210,7 @@ func run(args []string) error {
 func publishRPMs(set, destination string, record buildRecord) error {
 	for name := range record.Packages {
 		path := filepath.Join(destination, name)
-		if err := copyFile(filepath.Join(set, name), path); err != nil {
+		if err := devstorage.CloneFile(filepath.Join(set, name), path, 0o644); err != nil {
 			return err
 		}
 		if err := rpmdir.Pin(path); err != nil {
@@ -279,7 +280,7 @@ func buildRPM(repo, work, name string, s source, fedora string, configVersion in
 		return err
 	}
 	version := strings.TrimPrefix(s.Version, "v")
-	if err := copyFile(filepath.Join(repo, "packages", name, "source.json"), filepath.Join(sources, name+"-source.json")); err != nil {
+	if err := devstorage.CloneFile(filepath.Join(repo, "packages", name, "source.json"), filepath.Join(sources, name+"-source.json"), 0o644); err != nil {
 		return err
 	}
 	if name == "containerd" {
@@ -402,22 +403,4 @@ func fileDigest(path string) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
-func copyFile(source, destination string) error {
-	in, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.Create(destination)
-	if err != nil {
-		return err
-	}
-	_, copyErr := io.Copy(out, in)
-	closeErr := out.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
 }

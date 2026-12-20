@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/installer/handoff"
@@ -222,7 +223,7 @@ func copyFirstInstallSingleImageProof(result Result, config FirstInstallConfig) 
 	if _, err := os.Stat(source); err != nil {
 		return err
 	}
-	return copyRequiredFile(source, result.Artifacts.SingleImageProof, 0o600)
+	return devstorage.CloneFile(source, result.Artifacts.SingleImageProof, 0o600)
 }
 
 func firstInstallFailureHooks() []SerialHook {
@@ -362,7 +363,7 @@ func WritePreseedDir(dir string, in PreseedInput) error {
 		if input.NodeName == "" {
 			return errors.New("selected node is required for preseed config bundle")
 		}
-		if err := copyRequiredFile(in.ConfigBundle, filepath.Join(dir, "config.katlcfg"), 0o600); err != nil {
+		if err := devstorage.CloneFile(in.ConfigBundle, filepath.Join(dir, "config.katlcfg"), 0o600); err != nil {
 			return fmt.Errorf("copy preseed config bundle: %w", err)
 		}
 	} else {
@@ -455,7 +456,7 @@ func copyPreseedLocalRef(manifestRoot string, manifest []byte, preseedDir string
 	}
 	src := filepath.Join(manifestRoot, filepath.FromSlash(localRef))
 	dst := filepath.Join(preseedDir, filepath.FromSlash(localRef))
-	if err := copyRequiredFile(src, dst, 0o600); err != nil {
+	if err := devstorage.CloneFile(src, dst, 0o600); err != nil {
 		return fmt.Errorf("copy preseed KatlOS image localRef: %w", err)
 	}
 	return nil
@@ -472,58 +473,13 @@ func copyPreseedKubeadmDirs(manifestRoot, preseedDir string) error {
 	return nil
 }
 
-func copyRequiredFile(src, dst string, mode os.FileMode) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		return err
-	}
-	return out.Close()
-}
-
+// copyOptionalDir seeds dst from the directory src, and does nothing when src
+// does not exist.
 func copyOptionalDir(src, dst string) error {
-	info, err := os.Stat(src)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+	if _, err := os.Stat(src); os.IsNotExist(err) {
+		return nil
 	}
-	if !info.IsDir() {
-		return fmt.Errorf("%s is not a directory", src)
-	}
-	return filepath.WalkDir(src, func(path string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, err := filepath.Rel(src, path)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dst, rel)
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			return os.MkdirAll(target, info.Mode().Perm())
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("%s is not a regular file", path)
-		}
-		return copyRequiredFile(path, target, info.Mode().Perm())
-	})
+	return devstorage.SeedTree(src, dst)
 }
 
 func createPreseedImage(ctx context.Context, dir, image string, runner DiskRunner) error {
@@ -944,21 +900,16 @@ func failFirst(runner Runner, scenario Scenario, result Result, phase string, er
 	return result, nil
 }
 
+// copyArtifact copies an optional artifact: an unset path or a missing source
+// is not an error.
 func copyArtifact(src, dst string) error {
 	if src == "" || dst == "" {
 		return nil
 	}
-	data, err := os.ReadFile(src)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
+	if _, err := os.Stat(src); errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(dst, data, 0o644)
+	return devstorage.CloneFile(src, dst, 0o644)
 }
 
 type responseCapture struct {

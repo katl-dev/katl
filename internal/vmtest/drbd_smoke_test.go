@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/manifest"
@@ -112,7 +113,7 @@ func TestInstalledRuntimeDRBDReplication(t *testing.T) {
 		// libvirt can relabel backing files. Keep that ownership change inside
 		// the disposable run rather than touching a shared build artifact.
 		toolsCopy := filepath.Join(world.Scenario.Dir, name+"-drbd-tools.raw")
-		if err := copyFile(toolsImage, toolsCopy, 0o644); err != nil {
+		if err := devstorage.CloneFile(toolsImage, toolsCopy, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		scenario := Scenario{

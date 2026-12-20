@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
@@ -148,12 +149,12 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 			result = errors.Join(result, fmt.Errorf("remove temporary runtime base %s: %w", baseDir, err))
 		}
 	}()
-	// Preserve the verified inode if another build replaces the conventional
+	// Pin the verified bytes in case another build replaces the conventional
 	// output path. Extracting it also supports rootless builders without loops.
-	if err := os.Link(cfg.RuntimeRoot, filepath.Join(baseDir, "runtime.raw")); err != nil {
+	if err := devstorage.Pin(cfg.RuntimeRoot, filepath.Join(baseDir, "runtime.raw")); err != nil {
 		return err
 	}
-	if err := os.Link(inputArchive, filepath.Join(baseDir, kernelInputsFile)); err != nil {
+	if err := devstorage.Pin(inputArchive, filepath.Join(baseDir, kernelInputsFile)); err != nil {
 		return err
 	}
 	if _, digest, err := fileInfo(filepath.Join(baseDir, kernelInputsFile)); err != nil || digest != inputs.SHA256 {

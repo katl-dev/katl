@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/installer"
 )
 
@@ -278,7 +279,7 @@ func cachePublishedFirstInstallProvenance(root, inputDigest string, contract Fir
 			return "", nil
 		}
 		target := filepath.Join(dir, name)
-		if err := copyRequiredFile(source, target, 0o644); err != nil {
+		if err := devstorage.CloneFile(source, target, 0o644); err != nil {
 			return "", err
 		}
 		return target, nil
@@ -308,7 +309,7 @@ func cachePublishedFirstInstallProvenance(root, inputDigest string, contract Fir
 		return publishedFirstInstallProvenance{}, err
 	}
 	if localRef != "" {
-		if err := copyRequiredFile(
+		if err := devstorage.CloneFile(
 			filepath.Join(filepath.Dir(contract.ManifestPath), filepath.FromSlash(localRef)),
 			filepath.Join(dir, filepath.FromSlash(localRef)),
 			0o644,

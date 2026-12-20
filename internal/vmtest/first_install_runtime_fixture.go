@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/katl/internal/devstorage"
 )
 
 type FirstInstallRuntimeFixtureContract struct {
@@ -515,10 +517,10 @@ func packageInstalledRuntimeFixture(contract FirstInstallRuntimeFixtureContract,
 	if err := os.MkdirAll(fixtureDir, 0o755); err != nil {
 		return ProducedInstalledRuntimeFixture{}, err
 	}
-	if err := copyFile(installedDisk, packagedDisk, 0o644); err != nil {
+	if err := devstorage.CloneFile(installedDisk, packagedDisk, 0o644); err != nil {
 		return ProducedInstalledRuntimeFixture{}, fmt.Errorf("copy installed runtime disk: %w", err)
 	}
-	if err := copyDir(fixtureESP, packagedESP); err != nil {
+	if err := devstorage.SeedTree(fixtureESP, packagedESP); err != nil {
 		return ProducedInstalledRuntimeFixture{}, fmt.Errorf("copy installed runtime ESP artifacts: %w", err)
 	}
 	if err := CheckESP(packagedESP); err != nil {
@@ -526,7 +528,7 @@ func packageInstalledRuntimeFixture(contract FirstInstallRuntimeFixtureContract,
 	}
 	if strings.TrimSpace(contract.NodeMetadata) != "" {
 		packagedMetadata = filepath.Join(fixtureDir, "node.json")
-		if err := copyFile(contract.NodeMetadata, packagedMetadata, 0o644); err != nil {
+		if err := devstorage.CloneFile(contract.NodeMetadata, packagedMetadata, 0o644); err != nil {
 			return ProducedInstalledRuntimeFixture{}, fmt.Errorf("copy installed runtime node metadata: %w", err)
 		}
 	}
