@@ -488,3 +488,34 @@ func TestCheckoutKeepsCachedSubvolumesAsSubvolumes(t *testing.T) {
 		t.Fatalf("retired trees left after check-in: %v", left)
 	}
 }
+
+// mkosi keeps manifests beside its cached trees, so an entry can be a file,
+// and replacing one must publish and leave no retired entry behind. A wrong
+// implementation that releases a replaced entry directly fails here, because
+// Release removes only directories.
+func TestCheckInReplacesEntriesThatAreFiles(t *testing.T) {
+	root := newCaches(t, nil, nil)
+	t.Cleanup(func() { _ = Release(root) })
+	shared := filepath.Join(root, "mkosi", "image-cache", "a.manifest")
+	if err := os.WriteFile(shared, []byte("m0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	co := checkOut(t, private, root)
+	if err := os.WriteFile(filepath.Join(co.ImageCache, "a.manifest.new"), []byte("m1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(co.ImageCache, "a.manifest.new"), filepath.Join(co.ImageCache, "a.manifest")); err != nil {
+		t.Fatal(err)
+	}
+	if err := co.CheckIn(true); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := read(t, shared); string(got) != "m1" {
+		t.Fatalf("shared manifest = %q, want the build's", got)
+	}
+	if left := names(t, filepath.Join(root, "mkosi", retiredName)); len(left) != 0 {
+		t.Fatalf("retired entries left: %v", left)
+	}
+}

@@ -208,20 +208,31 @@ func (c *Checkout) publish() (retired []string, err error) {
 func replace(from, to, retired string) (string, error) {
 	var aside string
 	if _, err := os.Lstat(to); err == nil {
-		if err := os.MkdirAll(retired, 0o755); err != nil {
-			return "", err
-		}
-		aside = filepath.Join(retired, fmt.Sprintf("%s-%x", filepath.Base(to), rand.Uint64()))
-		if err := move(to, aside); err != nil {
+		if aside, err = setAside(to, retired); err != nil {
 			return "", err
 		}
 	}
 	if err := move(from, to); err != nil {
 		if aside != "" {
-			err = errors.Join(err, move(aside, to))
+			err = errors.Join(err, move(filepath.Join(aside, filepath.Base(to)), to))
 			aside = ""
 		}
 		return aside, err
+	}
+	return aside, nil
+}
+
+// setAside moves path into a directory of its own under the retired directory
+// and returns that directory, so that the removal of a large tree can wait
+// until the cache lock is dropped. An entry can be a file, which Release
+// refuses to remove, so each entry goes one level down.
+func setAside(path, retired string) (string, error) {
+	aside := filepath.Join(retired, fmt.Sprintf("%s-%x", filepath.Base(path), rand.Uint64()))
+	if err := os.MkdirAll(aside, 0o755); err != nil {
+		return "", err
+	}
+	if err := move(path, filepath.Join(aside, filepath.Base(path))); err != nil {
+		return "", errors.Join(err, os.Remove(aside))
 	}
 	return aside, nil
 }
