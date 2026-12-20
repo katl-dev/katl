@@ -29,13 +29,15 @@ The harness's recurring failures came from a few design choices rather than isol
 
 ## Artifacts
 
-`scripts/mkosi` owns building. It holds one exclusive lock for its whole invocation, covering the checkout's build directory and the mkosi caches shared across worktrees. Because the builder owns the lock, `scripts/vmtest-run` and `katldev` cannot disagree about it. `scripts/mkosi` publishes every artifact by writing a temporary file and renaming it into place, and never writes into an existing artifact. A build that ends with an expected artifact missing fails and names it.
+`scripts/mkosi` owns building. It holds one exclusive lock for its whole invocation, covering the checkout's build directory and the mkosi caches shared across worktrees. Because the builder owns the lock, `scripts/vmtest-run` and `katldev` cannot disagree about it. `scripts/mkosi` publishes every artifact by writing a temporary file and renaming it into place, and never writes into an existing artifact. A build that ends with an expected artifact missing fails and names it. [Build and test storage](build-test-storage.md) supersedes this lock: it splits it into an output lock per output directory and a cache lock held only to check caches out and in.
 
-Each run pins its artifacts before its first VM starts. `katl-resource-lock prepare-mkosi`, which already records digests, places them in `<run>/artifacts` and makes them read-only. It tries these methods in order:
+Each run pins its artifacts before its first VM starts. `katl-resource-lock prepare-mkosi`, which already records digests, places them in `<run>/artifacts` and makes them read-only. It currently tries these methods in order:
 
 1. **Hardlink**, when the run directory is on the same filesystem as `_build/mkosi`. This is safe only because the builder publishes by rename: a later build replaces the directory entry, and the pinned inode keeps the bytes the run bound.
-2. **Reflink** (`cp --reflink=always`), on filesystems that support copy-on-write clones.
+2. **Clone** with the `FICLONE` ioctl, on filesystems that support copy-on-write clones.
 3. **Full copy** in any other case.
+
+The storage design changes the order to clone, then hard link, then copy, and moves pinning into the storage owner (#1487). A clone is immune to a later in-place write to the build output, which a hard link is not.
 
 A hard link shares its inode with the build output and keeps that file's mode. A clone or copy is made read-only. Install runs pin the installer, runtime, KatlOS install and upgrade images, Kubernetes base and upgrade sysexts, and the default DRBD tools image. The upgrade builder publishes metadata naming the output and its digest, which the pinning command checks against the pinned bytes. Runtime-only runs still use the selected build directory.
 
@@ -92,14 +94,14 @@ Host health is recorded first, and runs are classified only once thresholds are 
 
 `scripts/vmtest-run` records `host-health.json` on every run: host load, available memory, CPU steal, and CPU and memory pressure over the run, plus clocksource watchdog and stall messages from guest serial logs. The same file carries a provisional verdict. A run that did not pass is inconclusive only when go test ended in its own timeout panic, no test reported a failure, and the health shows steal or pressure above threshold or a guest clocksource watchdog message. Every other failure is a fail, including assertion failures on a starved host. The thresholds are not yet calibrated, and nothing acts on the verdict. Per-guest vCPU time is not yet recorded.
 
-Every run keeps `_build/vmtest/runs/<run-id>/`, containing:
+Every run keeps a compact record in its run directory, `${TMPDIR:-/tmp}/katl-vmtest/<run-id>/`, containing:
 
 - `run.json`, with the revision, a digest of any uncommitted changes, the artifact digests, admission wait, outcome and host health;
 - `go test -json` output;
 - per-scenario results;
 - compressed serial logs.
 
-Disks and VM directories are deleted on success, and retention is bounded by age. `scripts/vmtest-run` prints the run ID and each test's outcome. When `-run` names tests as an anchored alternation of plain names, the run fails unless each reported a pass, and any `-run` that selects no test fails. Go exits 0 in both cases. A gate result is cited by run ID.
+Disks and VM directories are deleted on success, and retention is bounded by age. [Build and test storage](build-test-storage.md#run-directories-and-evidence) moves the record to the evidence store that `katl-dev-evidence` owns, which then owns its retention (#1500). `scripts/vmtest-run` prints the run ID and each test's outcome. When `-run` names tests as an anchored alternation of plain names, the run fails unless each reported a pass, and any `-run` that selects no test fails. Go exits 0 in both cases. A gate result is cited by run ID.
 
 ## Contract tests
 
