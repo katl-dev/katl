@@ -21,13 +21,15 @@ The requirements are recorded in #1486 and are not repeated here. In short: one 
 | outputs | `$KATL_MKOSI_BUILD_DIR`, otherwise `<worktree>/_build/mkosi` |
 | image cache | `<root>/mkosi/image-cache[-lts]` |
 | package cache | `<root>/mkosi/package-cache` |
-| build lock | `<root>/mkosi/.katl-mkosi.lock` |
+| output lock | `<outputs>/lock` |
+| cache lock | `<root>/mkosi/lock` |
+| a build's caches | `<root>/mkosi/checkouts/<id>/{image-cache[-lts],package-cache}`, or the shared directories where seeding is not cheap |
 | tools trees | `<root>/tools/<digest>` |
 | mkosi build directory | `<outputs>/builddir` |
 | workspace | `<outputs>/workspace` |
 | Go caches | `go env GOMODCACHE`, `go env GOCACHE` |
 
-`scripts/mkosi` hands the two mkosi caches to `scripts/mkosi-host` as arguments. `KATL_MKOSI_BUILD_DIR` selects the output directory only, so a gate's builds share the caches with every other build of the checkout. `scripts/mkosi-host` is the one place that names the workspace and reads the repository and the output directory through bind mounts, because mkosi refuses a workspace inside a build source (see the established facts).
+`scripts/mkosi` runs `scripts/mkosi-host` through `katl-devstorage checkout`, which hands it the two mkosi caches of the build's checkout as arguments. `KATL_MKOSI_BUILD_DIR` selects the output directory only, so a gate's builds share the caches with every other build of the checkout. `scripts/mkosi-host` is the one place that names the workspace and reads the repository and the output directory through bind mounts, because mkosi refuses a workspace inside a build source (see the established facts).
 
 `cmd/katl-vmtest-plan/gate.go` gives each flavour `_build/gate/<flavour>/mkosi` for outputs, and `scripts/vmtest-run` derives the fixture cache as the `vmtest` directory beside the output directory: `_build/gate/<flavour>/vmtest` for a gate and `_build/vmtest` for a plain run. Every run writes its working data to `${TMPDIR:-/tmp}/katl-vmtest/<run-id>` and its evidence record to the evidence store entry `vmtest/<run-id>`, which `katl-dev-evidence` expires.
 
@@ -37,7 +39,7 @@ One build path exists (#1498). It runs the flake's mkosi in the full subordinate
 
 ### Locking
 
-One lock in the storage root serves two purposes: it serialises use of mkosi's caches, which mkosi itself does not lock, and it keeps other builds out of the output directory while a build writes it. Every build takes it, gate builds included, so builds in all worktrees of a checkout run one after another. `scripts/vmtest-run` takes the lock through `scripts/mkosi with-lock` before its first build, so its builds inherit it through `KATL_MKOSI_LOCK_FD`, and releases it once every artifact is pinned and verified against its sidecar digest, before the first VM starts. A gate runs one such job per test group, so it no longer holds a lock between jobs. Every scenario reads pinned artifacts only (#1493). `katldev` builds run under `scripts/mkosi with-lock` as well and release it after the VMs start from the ISO they hashed. Until #1489 splits the output lock from the cache lock, the lock file is `.katl-mkosi.lock` beside the image cache in the root. The tools trees have their own lock and per-tree shared leases; `scripts/mkosi-builder` retires a superseded tree once no build holds its lease.
+The output lock `<outputs>/lock` keeps other builds out of one output directory, and the cache lock `<root>/mkosi/lock` is held only to check a build's caches out and in (#1489). `scripts/mkosi` re-runs itself under `katl-devstorage hold` on the output lock, which waits without a limit and names the holder, and a nested build inherits the lock through `KATL_MKOSI_LOCK_FD`. `scripts/vmtest-run` takes the output lock through `scripts/mkosi with-lock` before its first build, so its builds inherit it, and releases it once every artifact is pinned and verified against its sidecar digest, before the first VM starts. A gate runs one such job per test group, so it no longer holds a lock between jobs. Every scenario reads pinned artifacts only (#1493). `katldev` builds run under `scripts/mkosi with-lock` as well and release it after the VMs start from the ISO they hashed. Builds in different output directories no longer wait for each other where seeding is cheap; elsewhere they take the cache lock for the whole build, which serialises them as the single lock did. `scripts/check-runtime-reproducibility` runs against its own root, seeded with `SeedRoot` with the image cache released, so it never touches a shared cache. The tools trees have their own lock and per-tree shared leases; `scripts/mkosi-builder` retires a superseded tree once no build holds its lease.
 
 ### Copy sites
 

@@ -58,9 +58,18 @@ export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git show -s --format=%ct HEAD)}"
 echo "Runtime reproducibility evidence in $KATL_MKOSI_BUILD_DIR"
 
-# Clear the incremental image with mkosi's forced clean. Use identical build
-# arguments for both runs because scripts/mkosi derives the seed from them.
-scripts/mkosi runtime -f clean
+# The check needs a build with no cached image and a second that uses the first
+# one's. It runs against its own storage root, seeded from the shared one so
+# that downloaded packages are reused, with the image cache released: nothing
+# it does reaches the shared caches or the builds that use them. The root and
+# the output directory are private, so no lock beyond each build's own is
+# needed. The seed and the release run in the build namespace because mkosi's
+# cached trees hold files that belong to subordinate IDs. Both builds use
+# identical arguments because scripts/mkosi derives the seed from them.
+storage_root="$KATL_MKOSI_BUILD_DIR/storage"
+scripts/mkosi-userns scripts/katl-devstorage seed-root "$(scripts/katl-devstorage root)" "$storage_root"
+scripts/mkosi-userns scripts/katl-devstorage release "$storage_root/mkosi/image-cache" "$storage_root/mkosi/image-cache-lts"
+export KATL_DEV_CACHE="$storage_root"
 build=(scripts/mkosi runtime -f --environment KATL_RUNTIME_TREE_MANIFEST=1
     --postoutput-script "$repo_root/scripts/check-runtime-reproducibility" build)
 "${build[@]}" 2>&1 | tee "$KATL_MKOSI_BUILD_DIR/fresh.log"

@@ -232,9 +232,9 @@ nix develop --option builders '' -c scripts/check-runtime-reproducibility
 ```
 
 The check uses the HEAD commit time as `SOURCE_DATE_EPOCH` unless you set it.
-It writes its outputs to a dedicated directory under `_build`, clears the
-checkout's incremental runtime image cache in the shared storage root, builds
-the runtime root twice with identical arguments, and verifies that the second
+It writes its outputs to a dedicated directory under `_build`, seeds a private
+storage root there from the shared one without its image cache, so the shared
+caches are never changed, builds the runtime root twice with identical arguments, and verifies that the second
 build reuses the first build's cache. A difference in file contents,
 paths, modes, numeric owners, modification times, or link targets fails the
 check and prints a diff. The printed directory holds both manifests, both build

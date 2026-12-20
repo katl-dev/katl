@@ -10,6 +10,10 @@ fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 built="$(mktemp -d)"
-trap 'rm -rf -- "$built"' EXIT
 (cd "$repo_root" && go build -buildvcs=false -o "$built/katl-devstorage" ./cmd/katl-devstorage)
-"$built/katl-devstorage" "$@"
+# The command replaces this process, so that a signal sent to it reaches the
+# command and not a shell that would leave it running. The binary is removed
+# while an open descriptor still names it.
+exec 9<"$built/katl-devstorage"
+rm -rf -- "$built"
+exec /proc/self/fd/9 "$@"

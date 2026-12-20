@@ -128,7 +128,7 @@ func Hold(path string, argv []string, log io.Writer) error {
 		return err
 	}
 	env := os.Environ()
-	if !inheritsLock(path) {
+	if !Holds(path) {
 		cwd, _ := os.Getwd()
 		lock, err := Acquire(path, fmt.Sprintf("pid %d in %s: %s", os.Getpid(), cwd, strings.Join(argv, " ")), log)
 		if err != nil {
@@ -145,9 +145,9 @@ func Hold(path string, argv []string, log io.Writer) error {
 	return syscall.Exec(program, argv, env)
 }
 
-// inheritsLock reports whether the descriptor named in LockFDEnv is the lock
-// file at path.
-func inheritsLock(path string) bool {
+// Holds reports whether this process inherited the lock on the file at path,
+// through the descriptor named in LockFDEnv.
+func Holds(path string) bool {
 	fd, err := strconv.Atoi(os.Getenv(LockFDEnv))
 	if err != nil {
 		return false
