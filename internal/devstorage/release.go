@@ -50,7 +50,7 @@ func Release(dir string) error {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("refusing to remove %s: %w", dir, err)
+		return fmt.Errorf("refusing to remove %q: %w", dir, err)
 	}
 	info, err := os.Lstat(real)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -64,7 +64,7 @@ func Release(dir string) error {
 	}
 	mounts, err := mountsAt(real)
 	if err != nil {
-		return fmt.Errorf("refusing to remove %s: %w", dir, err)
+		return fmt.Errorf("refusing to remove %q: %w", dir, err)
 	}
 	if len(mounts) > 0 {
 		return fmt.Errorf("refusing to remove %s: it holds mounted filesystems whose contents would be deleted: %s; unmount them with umount <path> and run the command again", dir, strings.Join(mounts, ", "))

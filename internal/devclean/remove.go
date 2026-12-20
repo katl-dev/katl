@@ -1,10 +1,12 @@
 package devclean
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -32,8 +34,55 @@ func (e *LeftoverError) Unwrap() error { return e.Cause }
 
 const maxLeftovers = 5
 
+// UsernsEnv names the command that runs another command in the build
+// namespace, which scripts/katl-devclean sets where scripts/mkosi-userns
+// works. Only the removal of a directory tree enters that namespace; the
+// decisions that precede it run as the caller, so the caller's own git and
+// SSH configuration keep working.
+const UsernsEnv = "KATL_DEVCLEAN_USERNS"
+
+// ReleaseTreeCommand is the command that removes one tree for a parent that
+// runs the removal in the build namespace.
+const ReleaseTreeCommand = "release-tree"
+
 // release deletes a directory tree. Tests replace it to fail selected trees.
-var release = devstorage.Release
+var release = releaseTree
+
+// releaseTree removes dir in the build namespace when UsernsEnv names one,
+// and as the caller otherwise. The namespace maps the subordinate IDs that
+// own files a build left behind, which the caller cannot delete.
+func releaseTree(dir string) error {
+	userns := os.Getenv(UsernsEnv)
+	if userns == "" {
+		return devstorage.Release(dir)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command(userns, self, ReleaseTreeCommand, dir)
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &exit) && exit.ExitCode() == ExitIncomplete:
+		// The caller judges the outcome by looking at the filesystem.
+		return &devstorage.LeftoverError{Root: dir}
+	case errors.As(err, &exit):
+		return errors.New(strings.TrimSpace(strings.TrimPrefix(stderr.String(), "refused:")))
+	}
+	return fmt.Errorf("could not run %s: %w", userns, err)
+}
+
+// Exit statuses of the command: a refusal changed nothing; an incomplete
+// removal changed something, and repeating it may finish it.
+const (
+	ExitIncomplete = 1
+	ExitRefused    = 2
+)
 
 // Remove deletes the verified run directory. It does not follow symbolic
 // links, refuses a run directory that holds a mount point, never touches a
@@ -77,12 +126,9 @@ func (r RunDir) Remove() error {
 // mount keeps the device of its surroundings, so mounts are found in the mount
 // table rather than by comparing devices.
 func checkNoMounts(root string) error {
-	if !filepath.IsAbs(root) || filepath.Clean(root) != root || filepath.Dir(root) == root {
-		return fmt.Errorf("refusing to remove %q: not a clean absolute path below the filesystem root", root)
-	}
 	mounts, err := devstorage.Mounts(root)
 	if err != nil {
-		return fmt.Errorf("refusing to remove %s: %w", root, err)
+		return fmt.Errorf("refusing to remove %q: %w", root, err)
 	}
 	if len(mounts) > 0 {
 		return fmt.Errorf("refusing to remove %s: it holds mounted filesystems whose contents would be deleted: %s; unmount them with umount <path> and run the command again", root, strings.Join(mounts, ", "))

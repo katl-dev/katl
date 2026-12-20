@@ -139,7 +139,7 @@ func TestRemoveKeepsMarkerUntilEverythingElseIsGone(t *testing.T) {
 	writeFile(t, filepath.Join(run.root, "_build", "image.iso"))
 	writeFile(t, filepath.Join(run.root, "scenarios", "result.json"))
 	replaceRelease(t, func(dir string) error {
-		if strings.Contains(dir, "_build") {
+		if filepath.Base(dir) == "_build" {
 			return errors.New("permission denied")
 		}
 		return devstorage.Release(dir)
@@ -243,5 +243,35 @@ func realMountsHelper(t *testing.T, dir string) {
 		if !exists(path) {
 			t.Fatalf("a refused removal deleted %s", path)
 		}
+	}
+}
+
+// A parent that deletes in the build namespace must tell a refusal, which
+// changed nothing, from a partial removal that a repeat may finish.
+func TestReleaseInTheBuildNamespaceKeepsTheOutcomeOfTheChild(t *testing.T) {
+	stub := func(body string) string {
+		path := filepath.Join(t.TempDir(), "userns")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	dir := filepath.Join(t.TempDir(), "tree")
+
+	t.Setenv(UsernsEnv, stub("exit 0"))
+	if err := releaseTree(dir); err != nil {
+		t.Fatalf("releaseTree() = %v; want success", err)
+	}
+
+	t.Setenv(UsernsEnv, stub("echo 'incomplete: could not remove x' >&2; exit 1"))
+	var left *devstorage.LeftoverError
+	if err := releaseTree(dir); !errors.As(err, &left) {
+		t.Fatalf("releaseTree() = %v; want a LeftoverError", err)
+	}
+
+	t.Setenv(UsernsEnv, stub("echo 'refused: it holds mounted filesystems' >&2; exit 2"))
+	err := releaseTree(dir)
+	if err == nil || errors.As(err, &left) || !strings.Contains(err.Error(), "it holds mounted filesystems") {
+		t.Fatalf("releaseTree() = %v; want a refusal that carries the reason", err)
 	}
 }

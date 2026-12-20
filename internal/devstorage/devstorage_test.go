@@ -616,6 +616,9 @@ func releaseMountsHelper(t *testing.T, dir string) {
 	if got := read(t, filepath.Join(mounted, "precious")); string(got) != "precious" {
 		t.Fatal("Release deleted the contents of a mounted filesystem")
 	}
+	if got, err := Mounts(filepath.Join(link, "tree")); err != nil || !slices.Equal(got, []string{mounted}) {
+		t.Fatalf("Mounts through a link = %q, %v; want %q", got, err, mounted)
+	}
 
 	// A mount made after the mount table was read has another device, and the
 	// removal stops at it.

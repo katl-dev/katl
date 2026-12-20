@@ -5,13 +5,19 @@
 # KATL_DEVCLEAN_GO names the go command that builds it.
 #
 # Files that a build left behind under subordinate IDs can be deleted only from
-# the build namespace of scripts/mkosi-userns, so the command runs there when
-# the host allows it and directly otherwise. Files it cannot map are reported
-# as left behind.
+# the build namespace of scripts/mkosi-userns. Only the deletion of a tree
+# enters it, when the host allows it, and the decisions before it run as the
+# caller: in the namespace the caller's own files belong to the overflow ID, so
+# OpenSSH would refuse the caller's SSH configuration and git could not fetch.
+# Files the deletion cannot map are reported as left behind.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="${KATL_REPO_ROOT:-$(dirname "$script_dir")}"
+
+if "$script_dir/mkosi-userns" true >/dev/null 2>&1; then
+    export KATL_DEVCLEAN_USERNS="$script_dir/mkosi-userns"
+fi
 
 if [[ -n "${KATL_DEVCLEAN:-}" ]]; then
     exec "$KATL_DEVCLEAN" "$@"
@@ -33,7 +39,4 @@ else
     devclean=("$built/katl-devclean")
 fi
 
-if "$script_dir/mkosi-userns" true >/dev/null 2>&1; then
-    devclean=("$script_dir/mkosi-userns" "${devclean[@]}")
-fi
 "${devclean[@]}" "$@"
