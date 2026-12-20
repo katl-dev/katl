@@ -131,9 +131,6 @@ func TestVMTestRunInjectsWorld(t *testing.T) {
 	if childEnv["KATL_VMTEST_WORLD_MANIFEST"] != filepath.Join(runDir, "world.json") {
 		t.Fatalf("child manifest env = %q", childEnv["KATL_VMTEST_WORLD_MANIFEST"])
 	}
-	if childEnv["KATL_VMTEST_CACHE_DIR"] != filepath.Join(repo, "_build", "vmtest") {
-		t.Fatalf("child cache dir env = %q", childEnv["KATL_VMTEST_CACHE_DIR"])
-	}
 	if childEnv["KATL_VMTEST_LIBVIRT_URI"] != "qemu:///system" || childEnv["KATL_VMTEST_LIBVIRT_NETWORK"] != "default" {
 		t.Fatalf("child libvirt env = %#v", childEnv)
 	}
@@ -1774,7 +1771,6 @@ set -euo pipefail
 printf '%s\n' "$@" > "$KATL_FAKE_CHILD_ARGS"
 {
     printf 'KATL_VMTEST_WORLD_MANIFEST=%s\n' "${KATL_VMTEST_WORLD_MANIFEST:-}"
-    printf 'KATL_VMTEST_CACHE_DIR=%s\n' "${KATL_VMTEST_CACHE_DIR:-}"
     printf 'KATL_VMTEST_LIBVIRT_URI=%s\n' "${KATL_VMTEST_LIBVIRT_URI:-}"
     printf 'KATL_VMTEST_LIBVIRT_NETWORK=%s\n' "${KATL_VMTEST_LIBVIRT_NETWORK:-}"
     printf 'KATL_VMTEST_LIBVIRT_STORAGE_POOL=%s\n' "${KATL_VMTEST_LIBVIRT_STORAGE_POOL:-}"

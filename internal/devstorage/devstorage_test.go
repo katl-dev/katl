@@ -762,6 +762,49 @@ func TestRootIsOneDirectoryForEveryWorktreeAndKatlDevCacheMovesIt(t *testing.T) 
 	}
 }
 
+// A bare repository has no .git directory, so a root that assumed one would
+// fall back to the worktree and share nothing.
+func TestRootOfABareRepositoryIsSharedByItsWorktrees(t *testing.T) {
+	base := t.TempDir()
+	source, bare := filepath.Join(base, "source"), filepath.Join(base, "bare.git")
+	first, second := filepath.Join(base, "first"), filepath.Join(base, "second")
+	if err := os.Mkdir(source, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range gittest.Env(nil, base) {
+		name, value, _ := strings.Cut(entry, "=")
+		t.Setenv(name, value)
+	}
+	t.Setenv("KATL_DEV_CACHE", "")
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	git(source, "init", "-q")
+	git(source, "commit", "-q", "--allow-empty", "-m", "initial")
+	git(base, "clone", "-q", "--bare", source, bare)
+	git(bare, "worktree", "add", "-q", "--detach", first)
+	git(bare, "worktree", "add", "-q", "--detach", second)
+
+	var roots []string
+	for _, worktree := range []string{first, second} {
+		t.Chdir(worktree)
+		root, err := Root()
+		if err != nil {
+			t.Fatal(err)
+		}
+		roots = append(roots, root)
+	}
+
+	if want := filepath.Join(bare, "katl-dev"); roots[0] != want || roots[1] != want {
+		t.Fatalf("roots = %q, want both %s", roots, want)
+	}
+}
+
 // Mounts reads the live mount table, so a mount point is found where it is and
 // an ordinary directory has none. It rejects an implementation that reports
 // nothing without reading the table.

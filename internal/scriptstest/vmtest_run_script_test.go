@@ -81,7 +81,6 @@ exit 17
 				"KATL_MKOSI_BUILD_DIR="+directory,
 				"KATL_VMTEST_RESOURCE_LOCK="+filepath.Join(root, "resource-lock"),
 				"KATL_VMTEST_RUN_DIR="+filepath.Join(root, "run"),
-				"KATL_VMTEST_CACHE_DIR="+filepath.Join(root, "cache"),
 				"KATL_SCRIPTTEST_LOG="+filepath.Join(root, "commands.log"),
 			)
 			if tc.override != "" {
@@ -186,7 +185,7 @@ esac
 			"KATL_VMTEST_VIRSH="+filepath.Join(binDir, "fake-virsh"),
 			"KATL_VMTEST_RUN_ID="+runID,
 			"KATL_VMTEST_RUN_DIR="+filepath.Join(tmp, runID),
-			"KATL_VMTEST_CACHE_DIR="+filepath.Join(tmp, "cache"),
+			"KATL_MKOSI_BUILD_DIR="+filepath.Join(tmp, "mkosi"),
 			"KATL_VMTEST_KEEP=always",
 			"KATL_VMTEST_REQUIRE_SCENARIO_RESULT=0",
 		)
@@ -309,7 +308,6 @@ exit "${KATL_SCRIPTTEST_PIN_EXIT:-0}"
 				"KATL_MKOSI_BUILD_DIR="+filepath.Join(root, buildOutput),
 				"KATL_VMTEST_RESOURCE_LOCK="+filepath.Join(root, "resource-lock"),
 				"KATL_VMTEST_RUN_DIR="+filepath.Join(root, "run"),
-				"KATL_VMTEST_CACHE_DIR="+filepath.Join(root, "cache"),
 				"KATL_SCRIPTTEST_CHECKED="+checked,
 				"KATL_SCRIPTTEST_PIN_EXIT="+pinExit,
 				"KATL_KUBERNETES_PAYLOAD_VERSION=",
@@ -378,7 +376,7 @@ func TestVMTestRunRefusesPackageParallelism(t *testing.T) {
 				"KATL_VMTEST_GO="+fakeGo,
 				"KATL_VMTEST_RUN_ID=scripttest-p",
 				"KATL_VMTEST_RUN_DIR="+filepath.Join(tmp, "run"),
-				"KATL_VMTEST_CACHE_DIR="+filepath.Join(tmp, "cache"),
+				"KATL_MKOSI_BUILD_DIR="+filepath.Join(tmp, "mkosi"),
 				"KATL_VMTEST_REQUIRE_SCENARIO_RESULT=0",
 				// This test needs no libvirt, so it must not wait for the host's.
 				"KATL_VMTEST_VIRSH="+filepath.Join(tmp, "no-virsh"),

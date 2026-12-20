@@ -137,8 +137,7 @@ need unsquashfs
 work="$(mktemp -d "${TMPDIR:-/tmp}/katl-runtime-check.XXXXXX")"
 trap 'chmod -R u+w "$work" && rm -rf "$work"' EXIT
 
-GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
-    go run "$repo_root/cmd/katl-mkosi-artifacts" verify-firmware-packages \
+go run "$repo_root/cmd/katl-mkosi-artifacts" verify-firmware-packages \
     --kind runtime \
     --inventory "$packages" >/dev/null ||
     fail "verify runtime firmware package capabilities failed"
@@ -169,8 +168,7 @@ jq -e \
 
 unsquashfs -no-xattrs -no-progress -d "$work/runtime" "$artifact" >/dev/null ||
     fail "extract runtime for target facts verification failed"
-GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
-    go run "$repo_root/cmd/katl-mkosi-artifacts" check-runtime-target-facts "$work/runtime" "$metadata"
+go run "$repo_root/cmd/katl-mkosi-artifacts" check-runtime-target-facts "$work/runtime" "$metadata"
 
 runtime_inventory="$(unsquashfs -ll "$artifact")" || fail "list runtime root failed"
 if grep -Eiq 'squashfs-root/[^[:space:]]*(vmtest|vm-test)' <<<"$runtime_inventory"; then
@@ -360,8 +358,7 @@ done
 runtime_root="$work/root"
 unsquashfs -no-progress -no-xattrs -d "$runtime_root" "$artifact" >/dev/null ||
     fail "extract runtime root failed"
-GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
-    go run "$repo_root/cmd/katl-mkosi-artifacts" verify-glibc-baseline "$runtime_root"
+go run "$repo_root/cmd/katl-mkosi-artifacts" verify-glibc-baseline "$runtime_root"
 
 check_kernel_support "$runtime_root"
 require_firmware_family intel-ucode "Intel CPU microcode"

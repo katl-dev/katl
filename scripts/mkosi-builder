@@ -189,8 +189,8 @@ tools_tree() (
         reference="localhost/katl-mkosi-builder:$(content_tag)"
     fi
 
-    source "$repo_root/scripts/mkosi-shared-cache"
-    local trees="$shared_mkosi_cache/tools-trees"
+    local trees
+    trees="$(cd "$repo_root" && "$script_dir/katl-devstorage" root)/tools"
     mkdir -p "$trees"
     # A caller waits for the complete tree, and a failed unpack never publishes
     # its staging directory. The lock stays beside the trees it protects.

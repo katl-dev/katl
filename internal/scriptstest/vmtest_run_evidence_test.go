@@ -20,7 +20,8 @@ if [[ -n "$KATL_SCRIPTTEST_ENV_DUMP" ]]; then
   # The unrelated path travels outside the environment, which names inputs.
   unbound="$(<"$KATL_SCRIPTTEST_ENV_DUMP.unbound")"
   [[ -n "$unbound" && ! -e "$unbound" ]] || exit 11
-  [[ -d "$KATL_VMTEST_HOST_STATE_DIR" && -d "$KATL_VMTEST_CACHE_DIR" ]] || exit 12
+  # The fixture cache is the vmtest directory beside the output directory.
+  [[ -d "$KATL_VMTEST_HOST_STATE_DIR" && "$(jq -er .cacheDir "$KATL_VMTEST_WORLD_MANIFEST")" == "$(dirname "$KATL_MKOSI_BUILD_DIR")/vmtest" && -d "$(dirname "$KATL_MKOSI_BUILD_DIR")/vmtest" ]] || exit 12
   [[ "$(<"$KATL_SCRIPTTEST_INPUT")" == "input artifact" ]] || exit 13
   ! (printf changed >>"$KATL_SCRIPTTEST_INPUT") 2>/dev/null || exit 14
   printf 'guest input\n' >"$TMPDIR/guest-input"
@@ -93,7 +94,7 @@ esac
 		"KATL_VMTEST_KUBECTL="+filepath.Join(work, "fake-tool"),
 		"KATL_VMTEST_VIRSH="+filepath.Join(work, "fake-virsh"),
 		"KATL_VMTEST_RUN_ID="+runID,
-		"KATL_VMTEST_CACHE_DIR="+filepath.Join(tmpDir, "cache"),
+		"KATL_MKOSI_BUILD_DIR="+filepath.Join(tmpDir, "mkosi"),
 		"KATL_FAKE_EVIDENCE_STORE="+filepath.Join(tmpDir, "evidence"),
 	)
 	if fail {

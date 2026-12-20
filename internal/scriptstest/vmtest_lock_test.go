@@ -134,7 +134,7 @@ func newLockFixture(t *testing.T) lockFixture {
 		"KATL_LOCK_FIXTURE="+root, "KATL_LOCK_TEST_BINARY="+binary,
 		"KATL_VMTEST_RESOURCE_GO="+realGo, "KATL_VMTEST_GO="+filepath.Join(root, "go"), "KATL_VMTEST_VIRSH="+filepath.Join(root, "virsh"),
 		"KATL_VMTEST_IMAGE_TOOL="+filepath.Join(root, "tool"), "KATL_VMTEST_KUBECTL="+filepath.Join(root, "tool"),
-		"KATL_VMTEST_RUN_DIR="+filepath.Join(root, "run"), "KATL_VMTEST_CACHE_DIR="+filepath.Join(root, "cache"),
+		"KATL_VMTEST_RUN_DIR="+filepath.Join(root, "run"), "KATL_MKOSI_BUILD_DIR="+filepath.Join(root, "mkosi"),
 		"KATL_VMTEST_KEEP=always", "KATL_VMTEST_REQUIRE_SCENARIO_RESULT=0")}
 }
 

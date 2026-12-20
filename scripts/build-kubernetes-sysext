@@ -78,8 +78,7 @@ list_cache_inputs() {
             scripts/fedora-release \
             scripts/mkosi \
             scripts/mkosi-host \
-            scripts/mkosi-builder \
-            scripts/mkosi-shared-cache
+            scripts/mkosi-builder
         git -C "$repo_root" ls-files -z \
             cmd/katl-kubernetes-metadata \
             internal/installer/artifact/artifact.go \

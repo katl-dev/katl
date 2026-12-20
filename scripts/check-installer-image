@@ -42,13 +42,11 @@ trap cleanup EXIT
 early_cpio="$work/early.cpio"
 normal_initrd="$work/normal.initrd"
 initrd_cpio="$work/installer.cpio"
-GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
-    go run "$repo_root/cmd/katl-mkosi-artifacts" verify-firmware-packages \
+go run "$repo_root/cmd/katl-mkosi-artifacts" verify-firmware-packages \
     --kind installer \
     --inventory "$packages" >/dev/null ||
     fail "verify installer firmware package capabilities failed"
-firmware_report="$(GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
-    go run "$repo_root/cmd/katl-mkosi-artifacts" verify-uki-initrd \
+firmware_report="$(go run "$repo_root/cmd/katl-mkosi-artifacts" verify-uki-initrd \
     --uki "$artifact" \
     --initrd "$initrd")" ||
     fail "verify installer UKI early CPU microcode failed"
@@ -68,8 +66,7 @@ jq -e --arg early "$early_sha" --arg packages "$package_sha" \
       and .packageInventorySHA256 == $packages' \
     "$initrd_metadata" >/dev/null ||
     fail "installer initrd metadata does not bind the firmware package inventory and early microcode"
-GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
-    go run "$repo_root/cmd/katl-mkosi-artifacts" split-initrd \
+go run "$repo_root/cmd/katl-mkosi-artifacts" split-initrd \
     --input "$initrd" \
     --early "$early_cpio" \
     --initramfs "$normal_initrd" >/dev/null ||
@@ -116,8 +113,7 @@ for module_dir in "$initrd_root"/usr/lib/modules/*; do
             fail "installer cannot inspect extension filesystem: missing $driver support"
     done
 done
-GOCACHE="${GOCACHE:-$repo_root/_build/go-cache}" \
-    go run "$repo_root/cmd/katl-mkosi-artifacts" verify-module-firmware \
+go run "$repo_root/cmd/katl-mkosi-artifacts" verify-module-firmware \
     --root "$initrd_root" >/dev/null ||
     fail "verify installer driver firmware co-location failed"
 

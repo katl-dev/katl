@@ -27,7 +27,9 @@ run_dir_preexisting=0
 if [[ -e "$run_dir" ]]; then
     run_dir_preexisting=1
 fi
-cache_dir="${KATL_VMTEST_CACHE_DIR:-$repo_root/_build/vmtest}"
+# The fixture cache sits beside the output directory: _build/vmtest beside
+# _build/mkosi, and a gate's per-flavour directories likewise.
+cache_dir="$(dirname "$mkosi_dir")/vmtest"
 artifact_dir="$run_dir/artifacts"
 scenario_dir="$run_dir/scenarios"
 network_dir="$run_dir/network"
@@ -1575,7 +1577,6 @@ exec {run_lease_fd}>&-
 export KATL_VMTEST_RUN_ID="$run_id"
 export KATL_VMTEST_RUN_LEASE="$run_lease"
 export KATL_VMTEST_RUN_DIR="$run_dir"
-export KATL_VMTEST_CACHE_DIR="$cache_dir"
 export KATL_VMTEST_WORLD_MANIFEST="$world_manifest"
 export KATL_VMTEST_LIBVIRT_URI="$libvirt_uri"
 export KATL_VMTEST_LIBVIRT_NETWORK="$libvirt_network"
