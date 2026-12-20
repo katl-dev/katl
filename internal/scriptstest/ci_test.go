@@ -1106,8 +1106,15 @@ func TestPlanRequiresTestedBase(t *testing.T) {
 			[]string{"tested " + release, "now merges into main"}},
 		{"stack retargeted", "main", stacked(release, release), onto(releaseTip),
 			[]string{"tested main", "now merges into " + release}},
-		{"joined a stack after testing its own base", "ext/parent", stacked("ext/parent", "main"), onto(parentMerge),
-			[]string{"tested ext/parent", "now merges into main"}},
+		// Joining a stack starts no run, so an upper member opened on the
+		// member below keeps a payload that names it.
+		{"upper member joined a stack after testing its own base", "ext/parent", stacked("ext/parent", "main"), onto(parentMerge), nil},
+		{"upper member tested a branch that is neither", "ext/other", stacked("ext/parent", "main"), onto(parentMerge),
+			[]string{"tested ext/other", "now merges into main", "git rebase --force-rebase origin/ext/parent"}},
+		{"upper release stack member tested its own base", "fix/parent", stacked("fix/parent", release), onto(releaseTip),
+			[]string{"directly against " + release}},
+		{"bottom member tested another branch", "ext/parent", stacked("main", "main"), onto(mainTip),
+			[]string{"tested ext/parent", "now merges into main", "git rebase --force-rebase origin/main"}},
 		{"left its stack on the parent branch", "main", standalone("ext/parent"), onto(mainTip),
 			[]string{"tested main", "now merges into ext/parent"}},
 	} {

@@ -98,6 +98,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '
             "vmtest=\(any(.labels[]; .name == "vmtest"))",
             "base=\(.stack.base.ref // .base.ref)",
+            "own-base=\(.base.ref)",
             "upper=\(.stack != null and .base.ref != .stack.base.ref)"' >> "$GITHUB_OUTPUT"
       # A passing run must have tested the tree that lands. The merge queue retests
       # main, but a release branch has no queue, so this run is its only gate: the
@@ -112,21 +113,31 @@ jobs:
         env:
           TESTED_BASE: ${{ github.base_ref }}
           LIVE_BASE: ${{ steps.pr.outputs.base }}
+          OWN_BASE: ${{ steps.pr.outputs.own-base }}
           UPPER: ${{ steps.pr.outputs.upper }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
           # A rebase that changes nothing leaves nothing to push, so force new commits.
           advice="Rebase onto $LIVE_BASE with git rebase --force-rebase origin/$LIVE_BASE, then push with git push --force-with-lease."
-          if [[ "$TESTED_BASE" != "$LIVE_BASE" ]]; then
+          accepted=("$LIVE_BASE")
+          # Above the bottom of a stack the test merge is made on the member below,
+          # which only the merge queue's retest makes safe. Joining a stack starts no
+          # run, so a member opened on the member below, as it must be before it can
+          # join, keeps a payload that names that branch. That payload tested the
+          # same merge, so it is accepted; a rebase onto the stack base would rewrite
+          # the member below, so the advice names the branch below.
+          if [[ "$UPPER" == true ]]; then
+            [[ "$LIVE_BASE" == main ]] || fail "Only stacks into main may have pull requests above the bottom; open this change directly against $LIVE_BASE."
+            accepted+=("$OWN_BASE")
+            advice="Rebase onto $OWN_BASE, the branch below, with git rebase --force-rebase origin/$OWN_BASE, then push with git push --force-with-lease."
+          fi
+          tested=false
+          for base in "${accepted[@]}"; do [[ "$base" == "$TESTED_BASE" ]] && tested=true; done
+          if [[ "$tested" != true ]]; then
             fail "This run tested $TESTED_BASE but the pull request now merges into $LIVE_BASE. $advice"
           fi
-          # Above the bottom of a stack the test merge is made on the member below,
-          # which only the merge queue's retest makes safe.
-          if [[ "$UPPER" == true ]]; then
-            [[ "$LIVE_BASE" == main ]] && exit 0
-            fail "Only stacks into main may have pull requests above the bottom; open this change directly against $LIVE_BASE."
-          fi
+          [[ "$UPPER" == true ]] && exit 0
           read -r _ merged_into merged extra <<< "$(git rev-list --parents -n 1 HEAD)"
           if [[ "$merged" != "$HEAD_SHA" || -n "$extra" ]]; then
             fail "This run did not check out a test merge of $HEAD_SHA. $advice"
