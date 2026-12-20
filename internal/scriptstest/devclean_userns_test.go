@@ -119,3 +119,31 @@ func ownerUID(t *testing.T, info os.FileInfo) uint32 {
 	}
 	return st.Uid
 }
+
+// The command that scripts/mkosi-userns runs makes its bind mounts in a mount
+// namespace of its own, where a read-only remount refuses writes, and the host
+// never sees them. Wrong implementations this separates: a command that
+// shares the caller's mounts, whose bind mounts then outlive it, and one whose
+// remount leaves the view writable. Like the test above, it skips where the
+// host cannot enter the build namespace.
+func TestMkosiUsernsMountsStayInTheCommandsNamespace(t *testing.T) {
+	userns := filepath.Join(repoRoot(t), "scripts", "mkosi-userns")
+	if out, err := exec.Command(userns, "true").CombinedOutput(); err != nil {
+		t.Skipf("scripts/mkosi-userns cannot enter the build namespace here: %v\n%s", err, out)
+	}
+	source, view := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "marker"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	script := `mount --bind "$1" "$2" && mount -o remount,bind,ro "$2" && [[ -e "$2/marker" ]] && ! touch "$2/written"`
+	if out, err := exec.Command(userns, "bash", "-c", script, "bash", source, view).CombinedOutput(); err != nil {
+		t.Fatalf("mount inside the build namespace: %v\n%s", err, out)
+	}
+	if entries, err := os.ReadDir(view); err != nil || len(entries) != 0 {
+		t.Errorf("view mount point holds %v (err %v) after the command, want it unmounted on the host", entries, err)
+	}
+	if _, err := os.Stat(filepath.Join(source, "written")); !os.IsNotExist(err) {
+		t.Errorf("a write through the read-only view reached the source: %v", err)
+	}
+}

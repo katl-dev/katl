@@ -53,5 +53,7 @@ exec "$unshare_path" --map-auto --map-root-user -- bash -c '
         fi
         exit 1
     fi
-    exec "$@"
+    # The command owns a mount namespace, which holds the bind mounts it makes
+    # and, like the mkosi sandbox, receives but never sends mount events.
+    exec "$unshare_path" --mount --propagation slave -- "$@"
 ' bash "$unshare_path" "$@"

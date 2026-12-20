@@ -85,9 +85,6 @@ prepare_build_dirs() {
         "$cache_dir" \
         "$package_cache_dir" \
         "$build_dir/builddir" \
-        "$build_dir/workspace" \
-        "$build_dir/workspace/installer" \
-        "$build_dir/workspace/runtime" \
         "$go_mod_cache" \
         "$go_build_cache"
 }
@@ -652,14 +649,6 @@ if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
 fi
 
 prepare_build_dirs
-if [[ -n "${KATL_MKOSI_WORKSPACE_DIR:-}" ]]; then
-    workspace="$KATL_MKOSI_WORKSPACE_DIR"
-    mkdir -p "$workspace"
-else
-    # mkosi rejects a workspace inside any BuildSources directory.
-    workspace="$(mktemp -d "${TMPDIR:-/tmp}/katl-mkosi-workspace.XXXXXX")"
-    trap 'rmdir -- "$workspace" || true' EXIT
-fi
 if [[ -n "$installer_package_set" ]]; then
     mkosi_installer_package_set="$build_dir/${installer_package_set##*/}"
     mkosi_env+=(--manifest-format json)
@@ -673,7 +662,6 @@ host_env=(
     "GOMODCACHE=$go_mod_cache"
     "GOTOOLCHAIN=local"
     "KATL_MKOSI_BUILD_DIR=$build_dir"
-    "KATL_MKOSI_WORKSPACE_DIR=$workspace"
     "KATL_FLAVOUR=$flavour"
     "KATL_BUILD_COMMIT=$build_commit"
     "KATL_VERSION=${KATL_VERSION:-0.0.0-dev}"

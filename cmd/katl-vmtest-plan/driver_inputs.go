@@ -231,7 +231,7 @@ func mkosiBuildInputs(data []byte) ([]byte, error) {
 		if section == "[Build]" {
 			key, _, _ := strings.Cut(line, "=")
 			switch strings.TrimSpace(key) {
-			case "Incremental", "WorkspaceDirectory", "CacheDirectory", "PackageCacheDirectory", "BuildDirectory":
+			case "Incremental", "BuildDirectory":
 				continue
 			}
 		}
