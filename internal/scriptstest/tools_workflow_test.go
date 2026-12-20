@@ -526,7 +526,7 @@ func TestDiagnosticsStageEvidenceInCIShell(t *testing.T) {
 			writeExecutable(t, filepath.Join(scripts, "ci-shell"), string(mustReadFile(t, filepath.Join(root, ciShell))))
 
 			bin := t.TempDir()
-			for _, tool := range []string{"bash", "cat", "cp", "df", "dirname", "env", "mkdir", "timeout", "true"} {
+			for _, tool := range []string{"awk", "bash", "cat", "cp", "df", "dirname", "env", "mkdir", "timeout", "true"} {
 				if err := os.Symlink(workstationtest.Tool(t, tool), filepath.Join(bin, tool)); err != nil {
 					t.Fatal(err)
 				}
@@ -535,6 +535,9 @@ func TestDiagnosticsStageEvidenceInCIShell(t *testing.T) {
 			goCalls := filepath.Join(work, "go-calls")
 			writeExecutable(t, filepath.Join(bin, "go"), `#!/bin/sh
 printf '%s %s\n' "${IN_CI_SHELL:-host}" "$*" >> "`+goCalls+`"
+case "$*" in
+    "run ./cmd/katl-dev-evidence list") printf '%s\n' "$KATL_FAKE_EVIDENCE_LIST" ;;
+esac
 `)
 			// Like nix develop, the fake runs the command in the shell once it is
 			// realised; before that it would download the shell's closure, unless
@@ -558,7 +561,18 @@ IN_CI_SHELL=ci-shell exec "$@"
 			output := filepath.Join(work, "github-output")
 			cmd := exec.Command(bash, filepath.Join(root, ".github", "scripts", "hosted-vmtest-diagnostics"))
 			cmd.Dir = work
-			cmd.Env = []string{"PATH=" + bin, "GITHUB_OUTPUT=" + output, "KATL_VMTEST_RUN_DIR=" + filepath.Join(work, "run")}
+			// Only this workflow run's VM entries are staged: another run's, and
+			// another owner's entry with a matching name, are not.
+			store := filepath.Join(work, "store")
+			list := strings.Join([]string{
+				"OWNER  ENTRY  BYTES  AGE  PINNED THROUGH  PATH",
+				"vmtest  555-1-101010-7  10  1m0s  -  " + filepath.Join(store, "vmtest", "555-1-101010-7"),
+				"vmtest  5555-1-101010-7  10  1m0s  -  " + filepath.Join(store, "vmtest", "5555-1-101010-7"),
+				"vmtest  20261201T000000Z-9  10  1m0s  -  " + filepath.Join(store, "vmtest", "20261201T000000Z-9"),
+				"other  555-1-1  10  1m0s  -  " + filepath.Join(store, "other", "555-1-1"),
+			}, "\n")
+			cmd.Env = []string{"PATH=" + bin, "GITHUB_OUTPUT=" + output, "KATL_VMTEST_RUN_DIR=" + filepath.Join(work, "run"),
+				"GITHUB_RUN_ID=555", "KATL_FAKE_EVIDENCE_LIST=" + list}
 			if tc.realised {
 				cmd.Env = append(cmd.Env, "REALISED=1")
 			}
@@ -575,7 +589,12 @@ IN_CI_SHELL=ci-shell exec "$@"
 			outputs, _ := os.ReadFile(output)
 			staged := strings.Contains(string(outputs), "upload-dir=")
 			if tc.wantStaged {
-				if want := []string{"ci-shell run ./cmd/katl-vmtest-evidence _build/hosted-evidence " + filepath.Join(work, "run") + " _build/vmtest-upload"}; !slices.Equal(calls, want) {
+				want := []string{
+					"ci-shell run ./cmd/katl-dev-evidence list",
+					"ci-shell run ./cmd/katl-vmtest-evidence _build/hosted-evidence _build/vmtest-upload " +
+						filepath.Join(work, "run") + " " + filepath.Join(store, "vmtest", "555-1-101010-7"),
+				}
+				if !slices.Equal(calls, want) {
 					t.Errorf("go calls = %q, want %q", calls, want)
 				}
 				if !staged {

@@ -379,6 +379,7 @@ developer to export a list of fixture paths and addresses.
 
 None. [Build and test storage](build-test-storage.md) decides where run data
 and build output live: a passing run's working data
-is deleted unless `KATL_VMTEST_KEEP` keeps it, and its evidence record is kept;
+is deleted unless `KATL_VMTEST_KEEP` keeps it, and its evidence record is in the
+evidence store;
 mkosi build output stays in the worktree's output directory, and each run pins
 the artifacts it reads into its run directory.

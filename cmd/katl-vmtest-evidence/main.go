@@ -18,30 +18,35 @@ func redactEvidence(text string) string {
 }
 
 func main() {
-	if len(os.Args) != 4 {
-		fmt.Fprintln(os.Stderr, "usage: katl-vmtest-evidence HOST_DIAGNOSTICS VM_RUN_DIR UPLOAD_DIR")
+	if len(os.Args) < 3 {
+		fmt.Fprintln(os.Stderr, "usage: katl-vmtest-evidence HOST_DIAGNOSTICS UPLOAD_DIR RECORD_DIR...")
 		os.Exit(2)
 	}
-	if err := collectEvidence(os.Args[1], os.Args[2], os.Args[3]); err != nil {
+	if err := collectEvidence(os.Args[1], os.Args[2], os.Args[3:]...); err != nil {
 		fmt.Fprintln(os.Stderr, "collect VM evidence:", err)
 		os.Exit(1)
 	}
 }
 
-func collectEvidence(hostDir, runDir, uploadDir string) error {
+type evidenceSource struct {
+	dir             string
+	hostDiagnostics bool
+}
+
+// collectEvidence stages the host diagnostics and each record directory: a
+// VM run's evidence entry or its run directory, which a failed run keeps.
+func collectEvidence(hostDir, uploadDir string, recordDirs ...string) error {
 	// Require a fresh output directory so an upload can only contain files
 	// that this collection pass has redacted.
 	if err := os.Mkdir(uploadDir, 0o700); err != nil {
 		return err
 	}
 
-	for _, source := range []struct {
-		dir             string
-		hostDiagnostics bool
-	}{
-		{dir: hostDir, hostDiagnostics: true},
-		{dir: runDir},
-	} {
+	sources := []evidenceSource{{dir: hostDir, hostDiagnostics: true}}
+	for _, dir := range recordDirs {
+		sources = append(sources, evidenceSource{dir: dir})
+	}
+	for _, source := range sources {
 		err := fs.WalkDir(os.DirFS(source.dir), ".", func(path string, entry fs.DirEntry, err error) error {
 			// A job can fail before the VM run directory is created.
 			if path == "." && os.IsNotExist(err) {

@@ -92,7 +92,8 @@ factories, VM-backed suites should not keep manually supplied fixture
 environment as a supported path. Any still-needed cache selection should be
 expressed through the world manifest and recorded with artifact digests.
 The shared VM test cache root is `_build/vmtest`; per-run scratch output remains
-under `${TMPDIR:-/tmp}/katl-vmtest/<run-id>`.
+under `${TMPDIR:-/tmp}/katl-vmtest/<run-id>`; the evidence record goes to the
+evidence store entry `vmtest/<run-id>`.
 
 ## Failure Semantics
 

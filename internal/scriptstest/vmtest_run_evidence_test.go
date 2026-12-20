@@ -94,6 +94,7 @@ esac
 		"KATL_VMTEST_VIRSH="+filepath.Join(work, "fake-virsh"),
 		"KATL_VMTEST_RUN_ID="+runID,
 		"KATL_VMTEST_CACHE_DIR="+filepath.Join(tmpDir, "cache"),
+		"KATL_FAKE_EVIDENCE_STORE="+filepath.Join(tmpDir, "evidence"),
 	)
 	if fail {
 		cmd.Env = append(cmd.Env, "KATL_SCRIPTTEST_FAIL=1")
@@ -105,39 +106,56 @@ esac
 	return runDir, string(output), err == nil
 }
 
+// evidenceEntry is where runEvidenceVMTest's run stores its record.
+func evidenceEntry(tmpDir, runID string) string {
+	return filepath.Join(tmpDir, "evidence", "vmtest", runID)
+}
+
 func exists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
 
-func TestVMTestRunKeepsEvidenceOnPass(t *testing.T) {
-	runDir, output, ok := runEvidenceVMTest(t, t.TempDir(), "pass-run", false)
+func TestVMTestRunStoresEvidenceOnPass(t *testing.T) {
+	tmp := t.TempDir()
+	runDir, output, ok := runEvidenceVMTest(t, tmp, "pass-run", false)
 	if !ok {
 		t.Fatalf("vmtest-run failed:\n%s", output)
 	}
 
+	entry := evidenceEntry(tmp, "pass-run")
 	for _, kept := range []string{
 		"go-test.log", "run.json", "world.json", "test-summary.txt",
 		"scenarios/smoke/result.json",
 		"scenarios/smoke/nodes/n1/vm/runtime-serial-network-evidence/files/content",
+		"scenarios/smoke/nodes/n1/vm/runtime-serial.log.gz",
 	} {
-		if !exists(filepath.Join(runDir, kept)) {
-			t.Errorf("passing run lost evidence %s:\n%s", kept, output)
+		if !exists(filepath.Join(entry, kept)) {
+			t.Errorf("evidence entry lacks %s:\n%s", kept, output)
 		}
 	}
-	log, err := os.ReadFile(filepath.Join(runDir, "go-test.log"))
+	log, err := os.ReadFile(filepath.Join(entry, "go-test.log"))
 	if err != nil || !strings.Contains(string(log), "--- PASS: TestAlpha") {
 		t.Errorf("go-test.log = %q, %v; want the test results", log, err)
 	}
 	for _, heavy := range []string{"scenarios/smoke/nodes/n1/disks", "scenarios/smoke/nodes/n1/vm/runtime-serial.log"} {
-		if exists(filepath.Join(runDir, heavy)) {
-			t.Errorf("passing run kept heavy artifact %s", heavy)
+		if exists(filepath.Join(entry, heavy)) {
+			t.Errorf("evidence entry holds heavy artifact %s", heavy)
 		}
+	}
+	if !strings.Contains(output, "vmtest evidence: "+entry+"\n") {
+		t.Errorf("output does not print the entry %s as the evidence:\n%s", entry, output)
+	}
+	// The record lives in the store alone, so clearing the run's scratch space
+	// cannot take it.
+	if exists(runDir) {
+		t.Errorf("passing run left %s behind", runDir)
 	}
 }
 
 func TestVMTestRunKeepsEverythingOnFailure(t *testing.T) {
-	runDir, output, ok := runEvidenceVMTest(t, t.TempDir(), "fail-run", true)
+	tmp := t.TempDir()
+	runDir, output, ok := runEvidenceVMTest(t, tmp, "fail-run", true)
 	if ok {
 		t.Fatalf("vmtest-run succeeded; want failure:\n%s", output)
 	}
@@ -149,6 +167,44 @@ func TestVMTestRunKeepsEverythingOnFailure(t *testing.T) {
 		if !exists(filepath.Join(runDir, kept)) {
 			t.Errorf("failing run lost %s:\n%s", kept, output)
 		}
+	}
+	if !exists(filepath.Join(evidenceEntry(tmp, "fail-run"), "go-test.log")) {
+		t.Errorf("failing run stored no record:\n%s", output)
+	}
+}
+
+func TestVMTestRunKeepsRunDirectoryWhenAskedAndStillStoresEvidence(t *testing.T) {
+	t.Setenv("KATL_VMTEST_KEEP", "always")
+	tmp := t.TempDir()
+	runDir, output, ok := runEvidenceVMTest(t, tmp, "always-run", false)
+	if !ok {
+		t.Fatalf("vmtest-run failed:\n%s", output)
+	}
+
+	if !exists(filepath.Join(runDir, "scenarios/smoke/nodes/n1/disks/root.qcow2")) {
+		t.Errorf("KATL_VMTEST_KEEP=always lost the run's working data:\n%s", output)
+	}
+	if !exists(filepath.Join(evidenceEntry(tmp, "always-run"), "test-summary.txt")) {
+		t.Errorf("no record in the evidence store:\n%s", output)
+	}
+}
+
+// Dropping the run directory is safe only once the record is stored elsewhere.
+func TestVMTestRunKeepsRunDirectoryWhenEvidenceCannotBeStored(t *testing.T) {
+	failing := filepath.Join(workstationtest.WorktreeTempDir(t, repoRoot(t)), "evidence-fails")
+	writeExecutable(t, failing, "#!/usr/bin/env bash\necho 'evidence store is over budget' >&2\nexit 1\n")
+	t.Setenv("KATL_DEV_EVIDENCE", failing)
+
+	runDir, output, ok := runEvidenceVMTest(t, t.TempDir(), "unstored-run", false)
+
+	if ok {
+		t.Errorf("vmtest-run reported success without a stored record:\n%s", output)
+	}
+	if !exists(filepath.Join(runDir, "test-summary.txt")) {
+		t.Errorf("the run directory was removed although it holds the only record:\n%s", output)
+	}
+	if !strings.Contains(output, "could not be stored") || !strings.Contains(output, "over budget") {
+		t.Errorf("output does not say why the record is not stored:\n%s", output)
 	}
 }
 
@@ -168,20 +224,16 @@ func TestVMTestRunPrintsTestSummary(t *testing.T) {
 	}
 }
 
-func TestVMTestRunPrunesOnlyOldRecords(t *testing.T) {
+// The evidence store owns expiry, so a run does not remove other runs'
+// directories however old they are.
+func TestVMTestRunLeavesOtherRunDirectoriesAlone(t *testing.T) {
 	tmp := t.TempDir()
 	parent := filepath.Join(tmp, "katl-vmtest")
 	old := time.Now().AddDate(0, 0, -30)
-	for _, name := range []string{"old-run", "recent-run", "old-foreign"} {
+	for _, name := range []string{"old-run", "recent-run"} {
 		dir := filepath.Join(parent, name)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
-		}
-		if name == "old-foreign" {
-			if err := os.Chtimes(dir, old, old); err != nil {
-				t.Fatal(err)
-			}
-			continue
 		}
 		marker := filepath.Join(dir, ".katl-vmtest-run-dir")
 		if err := os.WriteFile(marker, []byte(name+"\n"), 0o644); err != nil {
@@ -193,18 +245,16 @@ func TestVMTestRunPrunesOnlyOldRecords(t *testing.T) {
 			}
 		}
 	}
+	t.Setenv("KATL_VMTEST_EVIDENCE_DAYS", "1")
 
-	_, output, ok := runEvidenceVMTest(t, tmp, "prune-run", false)
+	_, output, ok := runEvidenceVMTest(t, tmp, "other-run", false)
 	if !ok {
 		t.Fatalf("vmtest-run failed:\n%s", output)
 	}
 
-	if exists(filepath.Join(parent, "old-run")) {
-		t.Error("record older than the retention period was kept")
-	}
-	for _, kept := range []string{"recent-run", "old-foreign", "prune-run"} {
+	for _, kept := range []string{"old-run", "recent-run"} {
 		if !exists(filepath.Join(parent, kept)) {
-			t.Errorf("pruning removed %s", kept)
+			t.Errorf("a run removed another run's directory %s", kept)
 		}
 	}
 }
@@ -223,7 +273,8 @@ func TestVMTestRunFailsWhenRequestedTestsDidNotRun(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			runDir, output, ok := runEvidenceVMTestPattern(t, t.TempDir(), "unmatched-run", tc.pattern, false)
+			tmp := t.TempDir()
+			_, output, ok := runEvidenceVMTestPattern(t, tmp, "unmatched-run", tc.pattern, false)
 			if ok != tc.wantOK {
 				t.Fatalf("vmtest-run success = %v, want %v:\n%s", ok, tc.wantOK, output)
 			}
@@ -235,8 +286,8 @@ func TestVMTestRunFailsWhenRequestedTestsDidNotRun(t *testing.T) {
 					t.Errorf("output does not name %q:\n%s", want, output)
 				}
 			}
-			if !exists(filepath.Join(runDir, "go-test.log")) {
-				t.Errorf("run lost its go test log:\n%s", output)
+			if !exists(filepath.Join(evidenceEntry(tmp, "unmatched-run"), "go-test.log")) {
+				t.Errorf("run stored no go test log:\n%s", output)
 			}
 		})
 	}
@@ -245,12 +296,13 @@ func TestVMTestRunFailsWhenRequestedTestsDidNotRun(t *testing.T) {
 func TestVMTestRunCountsResultAfterUnterminatedOutput(t *testing.T) {
 	t.Setenv("KATL_SCRIPTTEST_JOINED", "1")
 
-	runDir, output, ok := runEvidenceVMTest(t, t.TempDir(), "joined-run", false)
+	tmp := t.TempDir()
+	_, output, ok := runEvidenceVMTest(t, tmp, "joined-run", false)
 	if !ok {
 		t.Fatalf("vmtest-run failed on a passing test whose result follows an unterminated line:\n%s", output)
 	}
 
-	summary, err := os.ReadFile(filepath.Join(runDir, "test-summary.txt"))
+	summary, err := os.ReadFile(filepath.Join(evidenceEntry(tmp, "joined-run"), "test-summary.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,12 +314,13 @@ func TestVMTestRunCountsResultAfterUnterminatedOutput(t *testing.T) {
 func TestVMTestRunSummarizesTestEvents(t *testing.T) {
 	t.Setenv("KATL_SCRIPTTEST_JSON", "1")
 
-	runDir, output, ok := runEvidenceVMTest(t, t.TempDir(), "json-run", false)
+	tmp := t.TempDir()
+	_, output, ok := runEvidenceVMTest(t, tmp, "json-run", false)
 	if ok {
 		t.Fatalf("vmtest-run succeeded on a failing test:\n%s", output)
 	}
 
-	summary, err := os.ReadFile(filepath.Join(runDir, "test-summary.txt"))
+	summary, err := os.ReadFile(filepath.Join(evidenceEntry(tmp, "json-run"), "test-summary.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,9 +341,10 @@ func TestVMTestRunRecordsHostHealth(t *testing.T) {
 		{"deterministic failure", true, `"outcome": "fail"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			runDir, output, _ := runEvidenceVMTest(t, t.TempDir(), "health-run", tt.fail)
+			tmp := t.TempDir()
+			_, output, _ := runEvidenceVMTest(t, tmp, "health-run", tt.fail)
 
-			data, err := os.ReadFile(filepath.Join(runDir, "host-health.json"))
+			data, err := os.ReadFile(filepath.Join(evidenceEntry(tmp, "health-run"), "host-health.json"))
 			if err != nil {
 				t.Fatalf("host-health.json missing: %v\n%s", err, output)
 			}

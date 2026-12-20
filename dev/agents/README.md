@@ -183,8 +183,9 @@ Use the issue number as the owner for issue-scoped work and include the
 entry path in the hand-off.
 
 Keep VM runs in the run directories managed by `scripts/vmtest-run` and
-`scripts/vmtest-clean`. If evidence must outlive its run directory, allocate
-an entry with `katl-dev-evidence new` and copy the needed files there before
+`scripts/vmtest-clean`. A run writes its evidence record to its own entry,
+`vmtest/<run-id>`; if working data must outlive its run directory, copy it
+into that entry and pin the entry with `katl-dev-evidence keep` before
 cleaning the run. Use the [evidence tool](../../scripts/README.md#katl-dev-evidence)
 to list, retain, and release stored entries.
 
