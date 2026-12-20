@@ -412,6 +412,11 @@ a family from a job the policy does not name. The policy lists the existing
 exceptions as known violations, and an exception that no longer occurs fails
 the test, so the list only shrinks.
 
+The image cache action runs its steps in the ci shell. A cache is never a
+correctness gate: when the action cannot resolve the storage root, it warns on
+the job and in its summary, skips the restore and the save, and lets the job
+continue to a cold build.
+
 The daily **CI health** workflow runs `katl-queue cache --apply` from `main`.
 It deletes entries saved off `main`, entries matching no family, and keys
 beyond a family's generation limit, writes usage per family to the job
