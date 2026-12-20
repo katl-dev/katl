@@ -61,6 +61,25 @@ func TestSweepReapsKilledRun(t *testing.T) {
 	}
 }
 
+// A run holds its lease for as long as it lives, which can be minutes while it
+// waits for the build lock, so the lease must outlast garbage collections in
+// the holder. A holder whose file nothing refers to loses the lock when the
+// runtime collects the file, and a sweep then removes a live run's objects.
+func TestLeaseHolderKeepsLeaseThroughGarbageCollection(t *testing.T) {
+	lease := filepath.Join(useRunLeaseDir(t), "live")
+	holder := startLeaseHolder(t, lease)
+
+	holder.collectGarbage(t)
+
+	held, err := leaseHeld(lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !held {
+		t.Error("the lease was free after the holder collected garbage, so a sweep would remove the live run's objects")
+	}
+}
+
 func TestSweepKeepsObjectsOfMissingLease(t *testing.T) {
 	// A run under another private /tmp writes its lease at this path, but out
 	// of this sandbox's sight, so a lease that looks missing may be live.
