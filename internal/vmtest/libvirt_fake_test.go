@@ -2,12 +2,15 @@ package vmtest
 
 import (
 	"bufio"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -230,10 +233,17 @@ func (f fakeLibvirt) failStartOn(t *testing.T, gateway string) {
 	}
 }
 
+// leaseHolder is a process that holds a run lease.
+type leaseHolder struct {
+	*exec.Cmd
+	stdin  io.Writer
+	stdout *bufio.Reader
+}
+
 // startLeaseHolder runs a process that holds an exclusive flock on path, as a
 // scripts/vmtest-run invocation does for its run. Killing it releases the
 // lease, whatever else the test process does.
-func startLeaseHolder(t *testing.T, path string) *exec.Cmd {
+func startLeaseHolder(t *testing.T, path string) *leaseHolder {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
@@ -245,7 +255,8 @@ func startLeaseHolder(t *testing.T, path string) *exec.Cmd {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cmd.StdinPipe(); err != nil {
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := cmd.Start(); err != nil {
@@ -255,11 +266,25 @@ func startLeaseHolder(t *testing.T, path string) *exec.Cmd {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	})
+	holder := &leaseHolder{Cmd: cmd, stdin: stdin, stdout: bufio.NewReader(stdout)}
 	// The holder prints once it holds the lease.
-	if _, err := bufio.NewReader(stdout).ReadString('\n'); err != nil {
+	if _, err := holder.stdout.ReadString('\n'); err != nil {
 		t.Fatalf("lease holder for %s did not start: %v", path, err)
 	}
-	return cmd
+	return holder
+}
+
+// collectGarbage has the holder run a garbage collection, as its runtime does
+// on its own after two idle minutes, and returns once the collection and the
+// finalizers it queued have run.
+func (h *leaseHolder) collectGarbage(t *testing.T) {
+	t.Helper()
+	if _, err := io.WriteString(h.stdin, "gc\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.stdout.ReadString('\n'); err != nil {
+		t.Fatalf("lease holder did not collect: %v", err)
+	}
 }
 
 func TestLeaseHolderProcess(t *testing.T) {
@@ -275,7 +300,19 @@ func TestLeaseHolderProcess(t *testing.T) {
 		panic(err)
 	}
 	os.Stdout.WriteString("held\n")
-	// Hold until killed.
-	_, _ = os.Stdin.Read(make([]byte, 1))
+	// Hold until stdin closes. Closing the file releases the lock, and the
+	// runtime closes a file that nothing refers to any more once it collects
+	// garbage, so the holder keeps the file referenced until it exits.
+	stdin := bufio.NewReader(os.Stdin)
+	for {
+		if _, err := stdin.ReadString('\n'); err != nil {
+			break
+		}
+		runtime.GC()
+		// Finalizers run on their own goroutine after the collection.
+		time.Sleep(100 * time.Millisecond)
+		os.Stdout.WriteString("collected\n")
+	}
+	runtime.KeepAlive(file)
 	os.Exit(0)
 }
