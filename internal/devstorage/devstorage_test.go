@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/gittest"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 // The contract tests run every backend on whatever filesystem the test
@@ -572,10 +573,7 @@ func TestReleaseRefusesMountsReachedThroughSymbolicLinks(t *testing.T) {
 		releaseMountsHelper(t, dir)
 		return
 	}
-	unshare, err := exec.LookPath("unshare")
-	if err != nil {
-		t.Skip("unshare is not available")
-	}
+	unshare := workstationtest.Tool(t, "unshare")
 	if err := exec.Command(unshare, "-rm", "true").Run(); err != nil {
 		t.Skipf("unprivileged mount namespaces unavailable: %v", err)
 	}
