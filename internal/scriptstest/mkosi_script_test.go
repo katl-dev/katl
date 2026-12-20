@@ -694,6 +694,45 @@ exit 0
 	}
 }
 
+// with-lock lets a caller read outputs across several builds, so the lock must
+// stay held while the command runs, nested invocations must not wait on it,
+// and it must be free once the command exits.
+func TestMkosiWithLockHoldsTheLockForTheCommand(t *testing.T) {
+	repo, tmp := scriptRepoFixture(t), t.TempDir()
+	buildDir := filepath.Join(tmp, "build")
+	lock := filepath.Join(buildDir, ".katl-mkosi.lock")
+	env := append(os.Environ(), "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=", "TMPDIR="+tmp)
+	probe := `
+set -euo pipefail
+if flock --nonblock "$1" true 2>/dev/null; then echo "lock is free inside with-lock"; exit 1; fi
+"$2" with-lock true
+`
+	cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "with-lock", "bash", "-c", probe, "bash", lock, filepath.Join(repo, "scripts", "mkosi"))
+	cmd.Dir, cmd.Env = repo, env
+	output, err := runInGroup(t, cmd, time.Minute)
+	if err != nil {
+		t.Fatalf("with-lock command failed: %v\n%s", err, output)
+	}
+	if strings.Contains(string(output), "mkosi build lock: waiting") {
+		t.Fatalf("a nested with-lock waited on its parent's lock:\n%s", output)
+	}
+
+	free := exec.Command("flock", "--nonblock", lock, "true")
+	if output, err := free.CombinedOutput(); err != nil {
+		t.Fatalf("lock still held after the command exited: %v\n%s", err, output)
+	}
+}
+
+func TestMkosiWithLockRequiresACommand(t *testing.T) {
+	repo := scriptRepoFixture(t)
+	cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "with-lock")
+	cmd.Dir, cmd.Env = repo, append(os.Environ(), "KATL_MKOSI_BUILD_DIR="+filepath.Join(t.TempDir(), "build"), "KATL_MKOSI_LOCK_FD=")
+	output, err := runInGroup(t, cmd, time.Minute)
+	if err == nil || !strings.Contains(string(output), "requires a command") {
+		t.Fatalf("with-lock without a command: err = %v\n%s", err, output)
+	}
+}
+
 const scriptTimeout = 10 * time.Minute
 
 var errScriptTimeout = errors.New("script timed out")

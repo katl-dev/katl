@@ -11,6 +11,7 @@ import (
 )
 
 func main() {
+	reexecLocked = execUnderBuildLock
 	if err := run(context.Background(), os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		var exit exitError
 		if errors.As(err, &exit) {

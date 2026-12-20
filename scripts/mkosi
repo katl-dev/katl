@@ -3,8 +3,6 @@ set -euo pipefail
 
 repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 source "$repo_root/scripts/mkosi-shared-cache"
-fedora_release="$("$repo_root/scripts/fedora-release")"
-image="${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:fedora-${fedora_release}-go-squashfs}"
 runtime="${KATL_CONTAINER_RUNTIME:-}"
 build_commit="${KATL_BUILD_COMMIT:-${KATL_VERSION:-0.0.0-dev}}"
 flavour="${KATL_FLAVOUR:-standard}"
@@ -34,16 +32,42 @@ stamp_dir="$build_dir/.katl-stamps"
 # directory that uses it. mkosi replaces its cache in place without locking.
 build_lock="$(dirname "$cache_dir")/.katl-mkosi.lock"
 build_lock_timeout=5400
-# Callers that hold the lock across several builds, such as the VM test gate,
-# ask for its path rather than deriving it.
-if [[ "${1:-}" == lock-path ]]; then
-    if [[ $# -ne 1 ]]; then
-        echo "error: lock-path does not accept arguments" >&2
+
+acquire_build_lock() {
+    # A nested invocation inherits the open lock description and already holds it.
+    if [[ -n "${KATL_MKOSI_LOCK_FD:-}" && "/proc/self/fd/$KATL_MKOSI_LOCK_FD" -ef "$build_lock" ]]; then
+        return 0
+    fi
+    mkdir -p "$(dirname "$build_lock")"
+    local fd
+    exec {fd}>>"$build_lock"
+    if ! flock --nonblock "$fd"; then
+        printf 'mkosi build lock: waiting for %s (held by %s)\n' "$build_lock" "$(cat "$build_lock" 2>/dev/null || printf 'unknown')" >&2
+        if ! flock --wait "$build_lock_timeout" "$fd"; then
+            echo "error: timed out after ${build_lock_timeout}s waiting for another mkosi build to release $build_lock; wait for it to finish, or stop it if it is stuck" >&2
+            exit 1
+        fi
+    fi
+    printf 'pid %s in %s: scripts/mkosi %s\n' "$$" "$repo_root" "$*" >"$build_lock"
+    export KATL_MKOSI_LOCK_FD="$fd"
+}
+
+# A caller that reads outputs across several builds, such as scripts/vmtest-run
+# between its builds and the pin, runs under the lock. Nested builds inherit it
+# through KATL_MKOSI_LOCK_FD and the caller releases it by closing that
+# descriptor.
+if [[ "${1:-}" == with-lock ]]; then
+    shift
+    if [[ $# -eq 0 ]]; then
+        echo "error: with-lock requires a command" >&2
         exit 2
     fi
-    printf '%s\n' "$build_lock"
-    exit 0
+    acquire_build_lock with-lock "$@"
+    exec "$@"
 fi
+
+fedora_release="$("$repo_root/scripts/fedora-release")"
+image="${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:fedora-${fedora_release}-go-squashfs}"
 go_mod_cache="${KATL_GO_MOD_CACHE:-$repo_root/_build/go-mod}"
 go_build_cache="${KATL_GO_BUILD_CACHE:-$repo_root/_build/go-cache}"
 mkosi_env=(--environment "KATL_FLAVOUR=$flavour" --environment "KATL_BUILD_COMMIT=$build_commit")
@@ -470,25 +494,6 @@ clear_installer_iso() {
         "$build_dir/katl-installer.iso" \
         "$build_dir/katl-installer.iso.json" \
         "$build_dir/katl-installer.iso.sha256"
-}
-
-acquire_build_lock() {
-    # A nested invocation inherits the open lock description and already holds it.
-    if [[ -n "${KATL_MKOSI_LOCK_FD:-}" && "/proc/self/fd/$KATL_MKOSI_LOCK_FD" -ef "$build_lock" ]]; then
-        return 0
-    fi
-    mkdir -p "$(dirname "$build_lock")"
-    local fd
-    exec {fd}>>"$build_lock"
-    if ! flock --nonblock "$fd"; then
-        printf 'mkosi build lock: waiting for %s (held by %s)\n' "$build_lock" "$(cat "$build_lock" 2>/dev/null || printf 'unknown')" >&2
-        if ! flock --wait "$build_lock_timeout" "$fd"; then
-            echo "error: timed out after ${build_lock_timeout}s waiting for another mkosi build to release $build_lock; wait for it to finish, or stop it if it is stuck" >&2
-            exit 1
-        fi
-    fi
-    printf 'pid %s in %s: scripts/mkosi %s\n' "$$" "$repo_root" "$*" >"$build_lock"
-    export KATL_MKOSI_LOCK_FD="$fd"
 }
 
 require_target_outputs() {

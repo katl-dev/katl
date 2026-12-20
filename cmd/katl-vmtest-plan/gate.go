@@ -142,19 +142,6 @@ func gateDirs(kernel string) (build, cache string, err error) {
 	return filepath.Join(root, "mkosi"), filepath.Join(root, "vmtest"), nil
 }
 
-// mkosiLockPath asks the scripts/mkosi next to the runner for the lock that
-// guards buildDir, so the lock's location has one owner.
-func mkosiLockPath(runner, kernel, buildDir string) (string, error) {
-	cmd := exec.Command(filepath.Join(filepath.Dir(runner), "mkosi"), "lock-path")
-	cmd.Env = append(os.Environ(), "KATL_FLAVOUR="+kernel, "KATL_MKOSI_BUILD_DIR="+buildDir)
-	cmd.Stderr = os.Stderr
-	output, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("find the %s build lock: %w", kernel, err)
-	}
-	return strings.TrimSpace(string(output)), nil
-}
-
 func runFlavour(ctx context.Context, runner, id, kernel string, jobs []gateGroup, summary, stderr io.Writer) error {
 	fmt.Fprintf(summary, "%s gate %s\n", kernel, id)
 	buildDir, cacheDir, err := gateDirs(kernel)
@@ -163,29 +150,6 @@ func runFlavour(ctx context.Context, runner, id, kernel string, jobs []gateGroup
 	}
 	if err := os.MkdirAll(buildDir, 0o755); err != nil {
 		return err
-	}
-	// scripts/mkosi guards a build directory with this lock, and a nested
-	// scripts/mkosi that inherits it through KATL_MKOSI_LOCK_FD treats it as
-	// held. Holding it for the whole gate keeps other builds out of the outputs
-	// until every consumer has finished, including scenarios that read
-	// artifacts outside the pin set.
-	lockPath, err := mkosiLockPath(runner, kernel, buildDir)
-	if err != nil {
-		return err
-	}
-	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return fmt.Errorf("another gate or build is using %s; wait for it to finish", buildDir)
-		}
-		return fmt.Errorf("lock %s output directory %s: %w", kernel, buildDir, err)
-	}
-	if err := lock.Truncate(0); err == nil {
-		fmt.Fprintf(lock, "pid %d: scripts/vmtest-run gate %s\n", os.Getpid(), id)
 	}
 
 	var errs []error
@@ -200,13 +164,9 @@ func runFlavour(ctx context.Context, runner, id, kernel string, jobs []gateGroup
 		fmt.Fprintf(stderr, "vmtest gate: starting %s (%s)\n", runID, buildDir)
 		cmd := exec.CommandContext(ctx, runner, append([]string{"--"}, job.args...)...)
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-		// The run inherits the lock as descriptor 3, so an interrupted gate
-		// holds it until the child exits.
-		cmd.ExtraFiles = []*os.File{lock}
 		cmd.Env = append(os.Environ(),
 			"KATL_FLAVOUR="+kernel,
 			"KATL_MKOSI_BUILD_DIR="+buildDir,
-			"KATL_MKOSI_LOCK_FD=3",
 			"KATL_VMTEST_CACHE_DIR="+cacheDir,
 			"KATL_VMTEST_RUN_ID="+runID,
 			"KATL_VMTEST_SUITE=required",

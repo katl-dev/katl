@@ -43,6 +43,7 @@ func TestVMTestArtifactOwnership(t *testing.T) {
 			}
 			writeExecutable(t, filepath.Join(root, "scripts/mkosi"), `#!/usr/bin/env bash
 if [[ "$1" == builder-version ]]; then echo 26; exit 0; fi
+if [[ "$1" == with-lock ]]; then shift; exec "$@"; fi
 printf 'build\n' >> "$KATL_SCRIPTTEST_LOG"
 output="${KATL_MKOSI_BUILD_DIR:-$KATL_REPO_ROOT/_build/mkosi}"
 mkdir -p "$output"
@@ -234,6 +235,7 @@ func writeExecutable(t *testing.T, path string, content string) {
 func TestVMTestRunKubernetesUpgradeSource(t *testing.T) {
 	const buildOutput = "_build/gate/lts/mkosi"
 	const upgradeSource = buildOutput + "/katl-kubernetes-upgrade-source.raw"
+	const pinned = "run/artifacts/"
 	for _, tc := range []struct {
 		name, run   string
 		wantSource  bool
@@ -243,14 +245,14 @@ func TestVMTestRunKubernetesUpgradeSource(t *testing.T) {
 			name:        "upgrade with bootstrap",
 			run:         "TestKubeadmUpgradeOperationSmoke|TestInstalledRuntimeTwoNodeOperationBackedBootstrapSmoke",
 			wantSource:  true,
-			wantChecked: []string{upgradeSource, buildOutput + "/katl-kubernetes-upgrade.raw"},
+			wantChecked: []string{pinned + "katl-kubernetes-upgrade-source.raw", pinned + "katl-kubernetes-upgrade.raw"},
 		},
 		{name: "bootstrap only", run: "TestInstalledRuntimeTwoNodeOperationBackedBootstrapSmoke"},
 		{
 			name:        "upgrade only",
 			run:         "TestKubeadmUpgradeOperationSmoke",
 			wantSource:  true,
-			wantChecked: []string{upgradeSource, buildOutput + "/katl-kubernetes-upgrade.raw"},
+			wantChecked: []string{pinned + "katl-kubernetes-upgrade-source.raw", pinned + "katl-kubernetes-upgrade.raw"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -261,6 +263,7 @@ func TestVMTestRunKubernetesUpgradeSource(t *testing.T) {
 			}
 			writeExecutable(t, filepath.Join(scripts, "mkosi"), `#!/usr/bin/env bash
 if [[ "$1" == builder-version ]]; then echo 26; exit 0; fi
+if [[ "$1" == with-lock ]]; then shift; exec "$@"; fi
 mkdir -p "$KATL_MKOSI_BUILD_DIR"
 printf current > "$KATL_MKOSI_BUILD_DIR/katl-runtime-root.squashfs"
 `)
@@ -276,9 +279,33 @@ printf '{"payloadVersion":"%s"}\n' "${KATL_KUBERNETES_PAYLOAD_VERSION:-default}"
 			writeExecutable(t, filepath.Join(scripts, "check-kubernetes-sysext"), `#!/usr/bin/env bash
 [[ "$KATL_RUNTIME_ROOT" == "$KATL_MKOSI_BUILD_DIR/katl-runtime-root" ]] || exit 1
 printf '%s\n' "${1#"$KATL_REPO_ROOT/"}" >> "$KATL_SCRIPTTEST_CHECKED"
+exit 1
 `)
-			writeExecutable(t, filepath.Join(root, "resource-lock"), "#!/usr/bin/env bash\nexit 17\n")
+			// The fake pins the built sysexts as the real command does. The run
+			// verifies the pinned copies, so the fake check below fails the run once
+			// it has recorded what it was asked to check.
+			writeExecutable(t, filepath.Join(root, "resource-lock"), `#!/usr/bin/env bash
+set -euo pipefail
+while (($# > 0)); do
+    case "$1" in
+        -manifest) manifest="$2" ;;
+        -pin-dir) pin_dir="$2" ;;
+        -mkosi-dir) mkosi_dir="$2" ;;
+    esac
+    shift
+done
+mkdir -p "$pin_dir"
+cp "$mkosi_dir"/*.raw "$pin_dir"/
+printf '{"artifacts":[]}\n' > "$manifest"
+exit "${KATL_SCRIPTTEST_PIN_EXIT:-0}"
+`)
 
+			// A run that verifies nothing stops at the pin, and one that verifies the
+			// sysexts stops at the fake check.
+			pinExit := "0"
+			if tc.wantChecked == nil {
+				pinExit = "17"
+			}
 			checked := filepath.Join(root, "checked.log")
 			cmd := exec.Command(filepath.Join(repoRoot(t), "scripts/vmtest-run"), "./internal/vmtest/scenarios", "-run", tc.run)
 			cmd.Dir = root
@@ -289,11 +316,11 @@ printf '%s\n' "${1#"$KATL_REPO_ROOT/"}" >> "$KATL_SCRIPTTEST_CHECKED"
 				"KATL_VMTEST_RUN_DIR="+filepath.Join(root, "run"),
 				"KATL_VMTEST_CACHE_DIR="+filepath.Join(root, "cache"),
 				"KATL_SCRIPTTEST_CHECKED="+checked,
+				"KATL_SCRIPTTEST_PIN_EXIT="+pinExit,
 				"KATL_KUBERNETES_PAYLOAD_VERSION=",
 				"KATL_VMTEST_KUBERNETES_BUNDLE=",
 				"KATL_VMTEST_KUBERNETES_UPGRADE_BUNDLE=",
 			)
-			// The fake resource lock stops the run once artifacts are built.
 			output, err := cmd.CombinedOutput()
 			var exitErr *exec.ExitError
 			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {

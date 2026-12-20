@@ -41,7 +41,7 @@ Two build paths exist. The default runs mkosi inside the pinned builder containe
 
 ### Locking
 
-One lock beside the image cache serves two purposes: it serialises use of mkosi's caches, which mkosi itself does not lock, and it keeps other builds out of the output directory while a build writes it. A plain build takes the checkout-wide lock in the main checkout, so plain builds in all worktrees of a checkout run one after another. A gate takes the lock of its private directory and holds it for its whole run, passing it to `scripts/vmtest-run` as descriptor 3 through `KATL_MKOSI_LOCK_FD`, because some scenarios read artifacts outside the pin set (#1493). The tools trees have their own lock and per-tree shared leases; `scripts/mkosi-builder` retires a superseded tree once no build holds its lease.
+One lock beside the image cache serves two purposes: it serialises use of mkosi's caches, which mkosi itself does not lock, and it keeps other builds out of the output directory while a build writes it. A plain build takes the checkout-wide lock in the main checkout, so plain builds in all worktrees of a checkout run one after another. `scripts/vmtest-run` takes the lock through `scripts/mkosi with-lock` before its first build, so its builds inherit it through `KATL_MKOSI_LOCK_FD`, and releases it once every artifact is pinned and verified against its sidecar digest, before the first VM starts. A gate runs one such job per test group, so it no longer holds a lock between jobs. Every scenario reads pinned artifacts only (#1493). `katldev` builds run under `scripts/mkosi with-lock` as well and release it after the VMs start from the ISO they hashed. Until #1489 splits the output lock from the cache lock, the lock file is `.katl-mkosi.lock` beside the image cache. The tools trees have their own lock and per-tree shared leases; `scripts/mkosi-builder` retires a superseded tree once no build holds its lease.
 
 ### Copy sites
 
@@ -337,6 +337,4 @@ These were observed for #1491 and support the decisions above.
 
 ## Migration
 
-The sub-issues of #1486 implement this design. #1492 and its children (#1494 to #1497 done, #1498 in progress) move builds to the host. #1493 binds every artifact a run reads and narrows the gate's lock. #1487 adds the storage owner and routes the copy sites and removal through it. #1488 resolves the root and removes the path variables. #1490 gives the workspace one definition. #1489 splits the lock, adds check-out and check-in, and adds release. #1500 moves evidence to the evidence store.
-
-Until #1493 lands, the AGENTS.md rule against running a `katldev` image build in `_build/mkosi` while a plain `scripts/vmtest-run` is building or pinning remains in force.
+The sub-issues of #1486 implement this design. #1492 and its children (#1494 to #1497 done, #1498 in progress) move builds to the host. #1493 (done) binds every artifact a run reads and narrows the gate's lock. #1487 adds the storage owner and routes the copy sites and removal through it. #1488 resolves the root and removes the path variables. #1490 gives the workspace one definition. #1489 splits the lock, adds check-out and check-in, and adds release. #1500 moves evidence to the evidence store.

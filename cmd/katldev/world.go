@@ -571,6 +571,8 @@ func (manager installerManager) startWorld(ctx context.Context, opts worldStartO
 			return err
 		}
 	}
+	// Every VM has started from the ISO that was hashed, so builds may resume.
+	releaseBuildLock()
 	return manager.report(ctx, world, opts.installerOptions, nil)
 }
 
@@ -628,6 +630,8 @@ func (manager installerManager) resumeWorld(ctx context.Context, world katldevWo
 			return err
 		}
 	}
+	// Every VM has started from the ISO that was hashed, so builds may resume.
+	releaseBuildLock()
 	return manager.report(ctx, world, opts, nil)
 }
 
@@ -653,6 +657,8 @@ func (manager installerManager) addNode(ctx context.Context, opts installerOptio
 	if _, err := manager.createNode(ctx, world, node, opts, iso, digest); err != nil {
 		return err
 	}
+	// Every VM has started from the ISO that was hashed, so builds may resume.
+	releaseBuildLock()
 	return manager.report(ctx, world, opts, []string{node.Name})
 }
 

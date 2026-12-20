@@ -403,6 +403,7 @@ func TestVMTestRunBuildsDefaultArtifacts(t *testing.T) {
 	copyRunnerTools(t, realRepo, repo)
 	writeExecutable(t, filepath.Join(repo, "scripts", "mkosi"), `#!/usr/bin/env bash
 set -euo pipefail
+`+fakeMkosiWithLock+`
 printf '%s\n' "$*" >> "$KATL_FAKE_MKOSI_ARGS"
 `)
 	writeExecutable(t, filepath.Join(repo, "scripts", "build-kubernetes-sysext"), `#!/usr/bin/env bash
@@ -482,6 +483,7 @@ func TestVMTestRunRecordsCacheResolvedArtifacts(t *testing.T) {
 	copyRunnerTools(t, realRepo, repo)
 	writeExecutable(t, filepath.Join(repo, "scripts", "mkosi"), `#!/usr/bin/env bash
 set -euo pipefail
+`+fakeMkosiWithLock+`
 printf '%s\n' "$*" >> "$KATL_FAKE_MKOSI_ARGS"
 case "$*" in
   build-installer-iso)
@@ -553,7 +555,10 @@ exec "$@"
 	}
 }
 
-func TestVMTestRunRecordsRuntimeOnlyCacheProvenance(t *testing.T) {
+// A runtime-only run binds the runtime outputs it boots, like an install run
+// binds its own, so a build that publishes after the run starts cannot change
+// them.
+func TestVMTestRunPinsRuntimeOnlyArtifacts(t *testing.T) {
 	realRepo := scriptTestRepoRoot(t)
 	repo := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(repo, "scripts"), 0o755); err != nil {
@@ -563,6 +568,7 @@ func TestVMTestRunRecordsRuntimeOnlyCacheProvenance(t *testing.T) {
 	copyRunnerTools(t, realRepo, repo)
 	writeExecutable(t, filepath.Join(repo, "scripts", "mkosi"), `#!/usr/bin/env bash
 set -euo pipefail
+`+fakeMkosiWithLock+`
 printf '%s\n' "$*" >> "$KATL_FAKE_MKOSI_ARGS"
 printf 'mkosi cache hit: runtime artifacts match the current repo\n'
 `)
@@ -573,29 +579,6 @@ export KATL_VMTEST_WORLD_STRICT=1
 exec "$@"
 `)
 	buildDir := filepath.Join(repo, "_build", "gate", "lts", "mkosi")
-	runtimePath := filepath.Join(buildDir, "katl-runtime-root.squashfs")
-	if err := os.MkdirAll(filepath.Dir(runtimePath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(runtimePath, []byte("current runtime"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	runtimeSHA := strings.Repeat("a", 64)
-	artifactIndex := map[string]any{
-		"schemaVersion": 1,
-		"artifacts": []map[string]any{{
-			"kind": "runtime-root", "path": "_build/mkosi/katl-runtime-root.squashfs",
-			"sha256": runtimeSHA, "sizeBytes": len("current runtime"),
-		}},
-	}
-	indexData, err := json.Marshal(artifactIndex)
-	if err != nil {
-		t.Fatal(err)
-	}
-	indexPath := filepath.Join(buildDir, "artifacts.json")
-	if err := os.WriteFile(indexPath, indexData, 0o644); err != nil {
-		t.Fatal(err)
-	}
 
 	tmp := workstationtest.WorktreeTempDir(t, repo)
 	fakeGo, fakeChild := writeFakeGoTools(t, tmp)
@@ -603,6 +586,7 @@ exec "$@"
 	runDir := filepath.Join(tmp, "run")
 	goArgsPath := filepath.Join(tmp, "go-args.txt")
 	mkosiArgsPath := filepath.Join(tmp, "mkosi-args.txt")
+	resourceLockArgsPath := filepath.Join(tmp, "resource-lock-args.txt")
 	env := appendHostEnv(
 		os.Environ(), host,
 		"KATL_VMTEST_GO="+fakeGo,
@@ -611,6 +595,7 @@ exec "$@"
 		"KATL_FAKE_CHILD_ARGS="+filepath.Join(tmp, "child-args.txt"),
 		"KATL_FAKE_CHILD_ENV="+filepath.Join(tmp, "child-env.txt"),
 		"KATL_FAKE_MKOSI_ARGS="+mkosiArgsPath,
+		"KATL_FAKE_RESOURCE_LOCK_ARGS="+resourceLockArgsPath,
 		"KATL_VMTEST_RUN_ID=run-runtime-only",
 		"KATL_VMTEST_RUN_DIR="+runDir,
 		"KATL_MKOSI_BUILD_DIR="+buildDir,
@@ -636,9 +621,12 @@ exec "$@"
 		t.Fatalf("vmtest-run failed: %v\n%s", err, output)
 	}
 
-	mkosiArgs := readLines(t, mkosiArgsPath)
-	if !reflect.DeepEqual(mkosiArgs, []string{"build-runtime"}) {
+	if mkosiArgs := readLines(t, mkosiArgsPath); !reflect.DeepEqual(mkosiArgs, []string{"build-runtime"}) {
 		t.Fatalf("mkosi args = %#v", mkosiArgs)
+	}
+	lockArgs := strings.Join(readLines(t, resourceLockArgsPath), " ")
+	if !strings.Contains(lockArgs, "-artifact-set runtime") || !strings.Contains(lockArgs, "-pin-dir "+filepath.Join(runDir, "artifacts")) {
+		t.Fatalf("katl-resource-lock call = %q, want it to pin the runtime artifact set into the run", lockArgs)
 	}
 	world, err := LoadWorld(filepath.Join(runDir, "world.json"))
 	if err != nil {
@@ -647,26 +635,75 @@ exec "$@"
 	if world.ArtifactSet != "runtime" {
 		t.Fatalf("world artifact set = %q", world.ArtifactSet)
 	}
-	if world.MkosiBuildDir != buildDir {
-		t.Fatalf("world build directory = %q, want the runner's %q", world.MkosiBuildDir, buildDir)
+	if world.MkosiDir(repo) != filepath.Join(runDir, "artifacts") {
+		t.Fatalf("world mkosi dir = %q, want the run's artifact directory", world.MkosiDir(repo))
 	}
-	if len(world.Artifacts) != 1 || world.Artifacts[0].Kind != "runtime-root" || world.Artifacts[0].Path != runtimePath ||
-		world.Artifacts[0].Digest != runtimeSHA || world.Artifacts[0].Action != "cache-resolved" {
-		t.Fatalf("world artifacts = %#v", world.Artifacts)
+	pinned := filepath.Join(runDir, "artifacts", "katl-runtime-root.squashfs")
+	if len(world.Artifacts) != 1 || world.Artifacts[0].Kind != "squashfs" || world.Artifacts[0].Path != pinned || !world.Artifacts[0].Pinned {
+		t.Fatalf("world artifacts = %#v, want the pinned runtime root", world.Artifacts)
 	}
 	input, err := resolveDirectRuntimeWorldInput(world, repo, directRuntimeWorldInput{})
-	if err != nil || input.RuntimeRoot != runtimePath {
-		t.Fatalf("direct boot input = %q, %v, want the recorded runtime %q", input.RuntimeRoot, err, runtimePath)
+	if err != nil || input.RuntimeRoot != pinned {
+		t.Fatalf("direct boot input = %q, %v, want the pinned runtime %q", input.RuntimeRoot, err, pinned)
 	}
-	if world.ArtifactInputs == nil || len(world.ArtifactInputs.Tools) != 1 || world.ArtifactInputs.Tools[0].Name != "mkosi-artifact-index" || world.ArtifactInputs.Tools[0].SHA256 == "" {
-		t.Fatalf("world artifact inputs = %#v", world.ArtifactInputs)
+}
+
+// A build that publishes between this run's builds and its pin could give the
+// run a mixed artifact set, so the output lock covers both, and it is released
+// before the tests start so a waiting build is not held for the whole run.
+func TestVMTestRunHoldsOutputLockFromBuildThroughPin(t *testing.T) {
+	realRepo := scriptTestRepoRoot(t)
+	repo := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repo, "scripts"), 0o755); err != nil {
+		t.Fatalf("MkdirAll(scripts) error = %v", err)
 	}
-	runIndex := readRunIndex(t, filepath.Join(runDir, "run.json"))
-	if runIndex.ArtifactSet != "runtime" {
-		t.Fatalf("run index artifact set = %q", runIndex.ArtifactSet)
+	copyScript(t, filepath.Join(realRepo, "scripts", "vmtest-run"), filepath.Join(repo, "scripts", "vmtest-run"))
+	copyRunnerTools(t, realRepo, repo)
+	writeExecutable(t, filepath.Join(repo, "scripts", "mkosi"), `#!/usr/bin/env bash
+set -euo pipefail
+`+fakeMkosiWithLock+`
+printf 'mkosi cache hit: runtime artifacts match the current repo\n'
+`)
+	writeExecutable(t, filepath.Join(repo, "scripts", "vmtest-exec"), `#!/usr/bin/env bash
+set -euo pipefail
+export KATL_VMTEST_RUN=1
+export KATL_VMTEST_WORLD_STRICT=1
+exec "$@"
+`)
+
+	tmp := workstationtest.WorktreeTempDir(t, repo)
+	fakeGo, fakeChild := writeFakeGoTools(t, tmp)
+	host := writeFakeHostTools(t, tmp, true)
+	lockFile := filepath.Join(tmp, "lock")
+	lockLog := filepath.Join(tmp, "lock.log")
+	env := appendHostEnv(
+		os.Environ(), host,
+		"KATL_VMTEST_GO="+fakeGo,
+		"KATL_FAKE_GO_ARGS="+filepath.Join(tmp, "go-args.txt"),
+		"KATL_FAKE_CHILD="+fakeChild,
+		"KATL_FAKE_CHILD_ARGS="+filepath.Join(tmp, "child-args.txt"),
+		"KATL_FAKE_CHILD_ENV="+filepath.Join(tmp, "child-env.txt"),
+		"KATL_FAKE_LOCK_FILE="+lockFile,
+		"KATL_FAKE_LOCK_LOG="+lockLog,
+		"KATL_VMTEST_RUN_ID=run-lock",
+		"KATL_VMTEST_RUN_DIR="+filepath.Join(tmp, "run"),
+		"KATL_MKOSI_BUILD_DIR="+filepath.Join(repo, "_build", "gate", "lts", "mkosi"),
+		"TMPDIR="+tmp,
+	)
+	for _, name := range []string{"KATL_MKOSI_ARTIFACT_INDEX", "KATL_RUNTIME_ARTIFACT", "KATL_VMTEST_AUTO_REBUILD", "KATL_MKOSI_LOCK_FD"} {
+		env = removeEnv(env, name)
 	}
-	if len(runIndex.Artifacts) != 1 || runIndex.Artifacts[0].Action != "cache-resolved" || runIndex.ArtifactInputs == nil {
-		t.Fatalf("run index provenance = artifacts=%#v inputs=%#v", runIndex.Artifacts, runIndex.ArtifactInputs)
+
+	cmd := exec.Command(filepath.Join(repo, "scripts", "vmtest-run"), "--artifact-set=runtime", "./internal/vmtest", "-run", "NeedsRuntimeOnly")
+	cmd.Dir, cmd.Env = repo, env
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("vmtest-run failed: %v\n%s", err, output)
+	}
+
+	got := readLines(t, lockLog)
+	want := []string{"build held", "pin held", "go-test free"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("output lock state at build, pin and go test = %v, want %v", got, want)
 	}
 }
 
@@ -680,6 +717,7 @@ func TestVMTestRunCanDisableDefaultArtifactBuilds(t *testing.T) {
 	copyRunnerTools(t, realRepo, repo)
 	writeExecutable(t, filepath.Join(repo, "scripts", "mkosi"), `#!/usr/bin/env bash
 set -euo pipefail
+`+fakeMkosiWithLock+`
 printf '%s\n' "$*" >> "$KATL_FAKE_MKOSI_ARGS"
 `)
 	writeExecutable(t, filepath.Join(repo, "scripts", "vmtest-exec"), `#!/usr/bin/env bash
@@ -1667,6 +1705,9 @@ if [[ -n "${KATL_FAKE_GO_PID:-}" ]]; then
     printf '%s\n' "$$" > "$KATL_FAKE_GO_PID"
 fi
 printf '%s\n' "$@" > "$KATL_FAKE_GO_ARGS"
+if [[ -n "${KATL_FAKE_LOCK_FILE:-}" ]]; then
+    printf 'go-test %s\n' "$(flock --nonblock "$KATL_FAKE_LOCK_FILE" true && echo free || echo held)" >> "$KATL_FAKE_LOCK_LOG"
+fi
 args=("$@")
 if [[ "${args[0]:-}" != "test" ]]; then
     echo "unexpected go command: $*" >&2
@@ -1923,8 +1964,17 @@ mode=""
 run_id="resource-test"
 git_revision="unknown"
 pin_dir=""
+artifact_set="install"
+printf '%s\n' "$*" >> "${KATL_FAKE_RESOURCE_LOCK_ARGS:-/dev/null}"
+if [[ -n "${KATL_FAKE_LOCK_FILE:-}" ]]; then
+    printf 'pin %s\n' "$(flock --nonblock "$KATL_FAKE_LOCK_FILE" true && echo free || echo held)" >> "$KATL_FAKE_LOCK_LOG"
+fi
 while (($# > 0)); do
     case "$1" in
+        -artifact-set)
+            artifact_set="$2"
+            shift 2
+            ;;
         -manifest)
             manifest="$2"
             shift 2
@@ -1959,6 +2009,7 @@ jq -n \
     --arg runID "$run_id" \
     --arg gitRevision "$git_revision" \
     --arg pinDir "$pin_dir" \
+    --arg artifactSet "$artifact_set" \
     '{
       apiVersion: "katl.dev/v1alpha1",
       kind: "ResourceTestManifest",
@@ -1968,7 +2019,7 @@ jq -n \
       tools: [{name: "mkosi", version: "fake"}],
       mkosiProfiles: [{name: "installer-image", path: "mkosi.profiles/installer-image", configSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", packageSetRef: "installer-image"}],
       packageSets: [{name: "installer-image", source: "mkosi.profiles/installer-image", packages: [{name: "systemd", nevra: "systemd-1.x86_64"}]}],
-      artifacts: ([{name: "installer-uki", kind: "uki", path: (if $pinDir != "" and env.KATL_FAKE_PIN == "1" then $pinDir + "/katl-installer.efi" else "/tmp/katl-installer.efi" end), sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", sizeBytes: 1}] + (if $pinDir != "" and env.KATL_FAKE_PIN == "1" then [{name: "installer-iso", kind: "iso", path: ($pinDir + "/katl-installer.iso"), sha256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", sizeBytes: 2}] else [] end))
+      artifacts: (if $artifactSet == "runtime" then [{name: "runtime-root", kind: "squashfs", path: ($pinDir + "/katl-runtime-root.squashfs"), sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", sizeBytes: 15}] else ([{name: "installer-uki", kind: "uki", path: (if $pinDir != "" and env.KATL_FAKE_PIN == "1" then $pinDir + "/katl-installer.efi" else "/tmp/katl-installer.efi" end), sha256: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", sizeBytes: 1}] + (if $pinDir != "" and env.KATL_FAKE_PIN == "1" then [{name: "installer-iso", kind: "iso", path: ($pinDir + "/katl-installer.iso"), sha256: "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", sizeBytes: 2}] else [] end)) end)
     }' > "$manifest"
 printf 'manifest: %s\nmode: record\nartifacts: 1\npackageSets: 1\n' "$manifest"
 `)
@@ -2049,6 +2100,24 @@ func writeExecutable(t *testing.T, path, content string) {
 		t.Fatalf("WriteFile(%s) error = %v", path, err)
 	}
 }
+
+// fakeMkosiWithLock lets a fake scripts/mkosi run the command vmtest-run hands
+// it under the build lock; the tests below record only the builds.
+//
+// When KATL_FAKE_LOCK_FILE is set, with-lock really holds that file's lock and
+// each build, pin and go test records whether the lock was held when it ran.
+const fakeMkosiWithLock = `if [[ "${1:-}" == with-lock ]]; then
+    shift
+    if [[ -n "${KATL_FAKE_LOCK_FILE:-}" ]]; then
+        exec {lock_fd}>>"$KATL_FAKE_LOCK_FILE"
+        flock "$lock_fd"
+        export KATL_MKOSI_LOCK_FD="$lock_fd"
+    fi
+    exec "$@"
+fi
+if [[ -n "${KATL_FAKE_LOCK_FILE:-}" ]]; then
+    printf 'build %s\n' "$(flock --nonblock "$KATL_FAKE_LOCK_FILE" true && echo free || echo held)" >> "$KATL_FAKE_LOCK_LOG"
+fi`
 
 func scriptTestRepoRoot(t *testing.T) string {
 	t.Helper()
@@ -2479,8 +2548,8 @@ func TestVMTestRunRecordsPinnedArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadWorld() error = %v", err)
 	}
-	if !world.ArtifactsPinned || world.MkosiDir(repo) != filepath.Join(runDir, "artifacts") {
-		t.Fatalf("world pinned = %v, mkosi dir = %q", world.ArtifactsPinned, world.MkosiDir(repo))
+	if world.MkosiDir(repo) != filepath.Join(runDir, "artifacts") {
+		t.Fatalf("mkosi dir = %q, want the run's artifact directory", world.MkosiDir(repo))
 	}
 	runIndex := readRunIndex(t, filepath.Join(runDir, "run.json"))
 	// The record names every file the run pinned, including the installer ISO
@@ -2506,14 +2575,16 @@ func TestWorldMkosiDir(t *testing.T) {
 	repo := "/repo"
 	// The world binds the directory; the environment of a test process does not.
 	t.Setenv("KATL_MKOSI_BUILD_DIR", "/elsewhere")
-	if got := (World{ArtifactDir: "/run/artifacts"}).MkosiDir(repo); got != "/repo/_build/mkosi" {
-		t.Fatalf("unpinned MkosiDir = %q, want the checkout build directory", got)
+	// A run's world never falls back to a build directory, whichever the runner
+	// selected: the outputs it reads are the ones it pinned.
+	if got := (World{ArtifactDir: "/run/artifacts"}).MkosiDir(repo); got != "/run/artifacts" {
+		t.Fatalf("MkosiDir = %q, want the run's artifact directory", got)
 	}
-	if got := (World{ArtifactDir: "/run/artifacts", MkosiBuildDir: "/build/lts"}).MkosiDir(repo); got != "/build/lts" {
-		t.Fatalf("unpinned MkosiDir = %q, want the runner's selected build directory", got)
+	if got := (World{ArtifactDir: "/run/artifacts", MkosiBuildDir: "/build/lts"}).MkosiDir(repo); got != "/run/artifacts" {
+		t.Fatalf("MkosiDir = %q, want the run's artifact directory, not the build directory", got)
 	}
-	if got := (World{ArtifactDir: "/run/artifacts", ArtifactsPinned: true, MkosiBuildDir: "/build/lts"}).MkosiDir(repo); got != "/run/artifacts" {
-		t.Fatalf("pinned MkosiDir = %q, want the run's artifact directory", got)
+	if got := (World{}).MkosiDir(repo); got != "/repo/_build/mkosi" {
+		t.Fatalf("MkosiDir of a world without a directory = %q, want the checkout build directory", got)
 	}
 
 	t.Setenv(WorldManifestEnv, "")
@@ -2523,7 +2594,6 @@ func TestWorldMkosiDir(t *testing.T) {
 	world := testWorld(t)
 	world.MkosiBuildDir = "/build/lts"
 	world.ArtifactDir = filepath.Join(world.RunDir, "artifacts")
-	world.ArtifactsPinned = true
 	manifest := filepath.Join(world.RunDir, "world.json")
 	data, err := json.Marshal(world)
 	if err != nil {

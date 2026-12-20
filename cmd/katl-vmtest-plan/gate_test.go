@@ -5,10 +5,8 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/vmtest"
@@ -262,40 +260,5 @@ func TestGateRunsAreRequiredSuites(t *testing.T) {
 	}
 	if strings.Contains(summary.String(), "--- PASS:") {
 		t.Errorf("tests ran without a storage pool:\n%s", &summary)
-	}
-}
-
-func TestGateHoldsBuildLock(t *testing.T) {
-	repo := t.TempDir()
-	runner := gateHarness(t)
-	t.Chdir(repo)
-	build, _, err := gateDirs("lts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A plain run or katldev build of the same directory holds scripts/mkosi's
-	// lock while it uses the outputs.
-	if err := os.MkdirAll(build, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	mkosi := exec.Command(filepath.Join(filepath.Dir(runner), "mkosi"), "lock-path")
-	mkosi.Env = append(os.Environ(), "KATL_FLAVOUR=lts", "KATL_MKOSI_BUILD_DIR="+build)
-	lockPath, err := mkosi.Output()
-	if err != nil {
-		t.Fatalf("scripts/mkosi lock-path: %v", err)
-	}
-	holder, err := os.OpenFile(strings.TrimSpace(string(lockPath)), os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer holder.Close()
-	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-
-	var summary bytes.Buffer
-	err = runGate([]string{"--runner", runner, "--id", "busy", "--flavour", "lts", "--", "./internal/vmtest", "-run", "^TestExample$"}, &summary, io.Discard)
-	if err == nil || !strings.Contains(err.Error(), "wait for it to finish") {
-		t.Fatalf("gate with a held build lock = %v\n%s", err, &summary)
 	}
 }

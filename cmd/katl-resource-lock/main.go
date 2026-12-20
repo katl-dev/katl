@@ -213,6 +213,7 @@ func runPrepareMkosi(args []string, stdout, stderr io.Writer) error {
 	pinDir := flags.String("pin-dir", "", "directory to pin the mkosi outputs into; the manifest then records the pinned files")
 	upgradeMetadata := flags.String("upgrade-metadata", "", "metadata emitted by this run's upgrade build; defaults to the build directory's upgrade receipt")
 	runtimeRoot := flags.String("runtime-root", "", "runtime root directory containing an RPM database")
+	setFlag := flags.String("artifact-set", string(installArtifacts), "outputs the run reads: install or runtime")
 	mode := flags.String("mode", "record", "package inventory mode: record, strict, or refresh")
 	runID := flags.String("run-id", "", "resource-test run id")
 	gitRevision := flags.String("git-revision", "", "git revision to record")
@@ -236,22 +237,31 @@ func runPrepareMkosi(args []string, stdout, stderr io.Writer) error {
 	if strings.TrimSpace(*manifestPath) == "" {
 		return fmt.Errorf("--manifest is required")
 	}
-	if *runtimeRoot == "" {
-		*runtimeRoot = filepath.Join(*mkosiDir, "katl-runtime-root")
+	set := artifactSet(*setFlag)
+	if set != installArtifacts && set != runtimeArtifacts {
+		return fmt.Errorf("--artifact-set must be install or runtime, got %q", *setFlag)
+	}
+	if set == runtimeArtifacts && len(packageSets) == 0 {
+		packageSets = []string{"runtime"}
 	}
 	var upgrade resourcetest.Artifact
 	if *pinDir != "" {
 		// Everything below reads and records the pinned files, so the manifest
 		// describes the bytes the run boots.
-		if err := pinMkosiOutputs(*mkosiDir, *pinDir); err != nil {
+		if err := pinMkosiOutputs(*mkosiDir, *pinDir, set); err != nil {
 			return err
 		}
-		var err error
-		upgrade, err = pinUpgradeImage(*mkosiDir, *pinDir, *upgradeMetadata)
-		if err != nil {
-			return err
+		if set == installArtifacts {
+			var err error
+			upgrade, err = pinUpgradeImage(*mkosiDir, *pinDir, *upgradeMetadata)
+			if err != nil {
+				return err
+			}
 		}
 		*mkosiDir = *pinDir
+	}
+	if *runtimeRoot == "" {
+		*runtimeRoot = filepath.Join(*mkosiDir, "katl-runtime-root")
 	}
 	if *runID == "" {
 		*runID = "resource-" + time.Now().UTC().Format("20060102T150405Z")
@@ -275,13 +285,16 @@ func runPrepareMkosi(args []string, stdout, stderr io.Writer) error {
 	if mkosiVersion != "" {
 		manifest.Tools = append(manifest.Tools, resourcetest.Tool{Name: "mkosi", Version: mkosiVersion})
 	}
-	if err := addMkosiArtifacts(&manifest, *mkosiDir); err != nil {
+	if err := addMkosiArtifacts(&manifest, *mkosiDir, set); err != nil {
 		return err
 	}
 	if upgrade.Path != "" {
 		manifest.Artifacts = upsertArtifact(manifest.Artifacts, upgrade)
 	}
 	if *pinDir != "" {
+		if err := verifyPinnedSidecars(manifest.Artifacts); err != nil {
+			return err
+		}
 		if err := verifyPinnedIndex(*pinDir, manifest.Artifacts); err != nil {
 			return err
 		}
@@ -573,14 +586,16 @@ func runVerify(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
-func addMkosiArtifacts(manifest *resourcetest.Manifest, mkosiDir string) error {
-	katlos, err := findKatlOSImage(mkosiDir)
-	if err != nil {
-		return err
-	}
-	candidates := slices.Clone(mkosiOutputs)
-	if katlos != "" {
-		candidates = append(candidates, mkosiOutput{"katlos-install-image", "squashfs", filepath.Base(katlos)})
+func addMkosiArtifacts(manifest *resourcetest.Manifest, mkosiDir string, set artifactSet) error {
+	candidates := set.outputs()
+	if set == installArtifacts {
+		katlos, err := findKatlOSImage(mkosiDir)
+		if err != nil {
+			return err
+		}
+		if katlos != "" {
+			candidates = append(candidates, mkosiOutput{name: "katlos-install-image", kind: "squashfs", file: filepath.Base(katlos)})
+		}
 	}
 	for _, candidate := range candidates {
 		artifact, ok, err := artifactFromPath(candidate.name, candidate.kind, filepath.Join(mkosiDir, candidate.file))
