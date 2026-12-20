@@ -29,7 +29,7 @@ outputs:
 runs:
   using: composite
   steps:
-    # scripts/mkosi mounts these paths into the builder container.
+    # The checkout-relative cache paths the image jobs restore and save.
     - name: Resolve cache paths
       id: paths
       shell: bash

@@ -13,16 +13,14 @@ import (
 
 func TestVMTestArtifactOwnership(t *testing.T) {
 	for _, tc := range []struct {
-		name, directory, override, artifactSet, runtime string
-		rejected                                        bool
+		name, directory, override, artifactSet string
+		rejected                               bool
 	}{
 		{name: "default"},
 		{name: "canonical", directory: "canonical"},
 		{name: "relative canonical", directory: "_build/mkosi"},
 		{name: "canonical alias", directory: "alias"},
 		{name: "different build root", directory: "alternate"},
-		{name: "direct build root", directory: "alternate", runtime: "direct"},
-		{name: "direct canonical", directory: "canonical", runtime: "direct"},
 		{name: "installer output", override: "KATL_INSTALLER_ISO", rejected: true},
 		{name: "runtime boot output", override: "KATL_RUNTIME_UKI", rejected: true},
 		{name: "runtime index", artifactSet: "runtime", override: "KATL_MKOSI_ARTIFACT_INDEX", rejected: true},
@@ -86,9 +84,6 @@ exit 17
 				"KATL_VMTEST_CACHE_DIR="+filepath.Join(root, "cache"),
 				"KATL_SCRIPTTEST_LOG="+filepath.Join(root, "commands.log"),
 			)
-			if tc.runtime != "" {
-				cmd.Env = append(cmd.Env, "KATL_CONTAINER_RUNTIME="+tc.runtime)
-			}
 			if tc.override != "" {
 				cmd.Env = append(cmd.Env, tc.override+"="+filepath.Join(root, "alternate-output"))
 			}

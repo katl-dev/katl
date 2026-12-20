@@ -64,7 +64,6 @@ jobs:
     env:
       KATL_FLAVOUR: ${{ inputs.flavour }}
       KATL_MKOSI_BUILD_DIR: ${{ github.workspace }}/_build/mkosi
-      KATL_CONTAINER_RUNTIME: direct
       KATL_VMTEST_IMAGE_SUPPORT: '0'
       KATL_BUILD_COMMIT: ${{ github.sha }}
       KATL_VMTEST_KVM: 'on'

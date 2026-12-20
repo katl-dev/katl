@@ -4,9 +4,6 @@ set -euo pipefail
 repo="${SRCDIR:-}"
 version="${KATL_VERSION:-0.0.0-dev}"
 
-if [[ ! -f "$repo/go.mod" && -f /work/go.mod ]]; then
-    repo=/work
-fi
 if [[ ! -f "$repo/go.mod" ]]; then
     echo "error: could not find repository root for endpoint advertiser build" >&2
     exit 1

@@ -3,7 +3,7 @@ set -euo pipefail
 
 manifest=katl-runtime.tree
 if [[ "${KATL_RUNTIME_TREE_MANIFEST:-}" == 1 ]]; then
-    # Snapshot inside the builder so private files and numeric image owners are visible.
+    # Snapshot inside the build namespace so private files and numeric image owners are visible.
     output="$(jq -er '.Output' "${MKOSI_CONFIG:?}")"
     cd "${OUTPUTDIR:?}/$output"
     python3 - >"$OUTPUTDIR/$manifest" <<'PY'
@@ -62,12 +62,8 @@ echo "Runtime reproducibility evidence in $KATL_MKOSI_BUILD_DIR"
 # Clear the incremental image with mkosi's forced clean. Use identical build
 # arguments for both runs because scripts/mkosi derives the seed from them.
 scripts/mkosi runtime -f clean
-manifest_script=/work/scripts/check-runtime-reproducibility
-if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct ]]; then
-    manifest_script="$repo_root/scripts/check-runtime-reproducibility"
-fi
 build=(scripts/mkosi runtime -f --environment KATL_RUNTIME_TREE_MANIFEST=1
-    --postoutput-script "$manifest_script" build)
+    --postoutput-script "$repo_root/scripts/check-runtime-reproducibility" build)
 "${build[@]}" 2>&1 | tee "$KATL_MKOSI_BUILD_DIR/fresh.log"
 mv "$KATL_MKOSI_BUILD_DIR/$manifest" "$KATL_MKOSI_BUILD_DIR/fresh.tree"
 "${build[@]}" 2>&1 | tee "$KATL_MKOSI_BUILD_DIR/cached.log"

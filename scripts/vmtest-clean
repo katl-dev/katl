@@ -9,6 +9,7 @@ repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 go_bin="${KATL_VMTEST_GO:-go}"
 release_bin="${KATL_VMTEST_RELEASE_NETWORKS:-}"
 devclean_bin="${KATL_DEVCLEAN:-}"
+export KATL_MKOSI_USERNS="$repo_root/scripts/mkosi-userns"
 
 usage() {
     printf 'usage: scripts/vmtest-clean <run-dir|result.json>\n' >&2

@@ -189,12 +189,15 @@ release from `mkosi.conf` and `HASH` is the first 16 hex digits of the SHA-256
 of `Containerfile.mkosi`. The builder is built with an empty context, so those
 two values are its only inputs. The committed digest is current when the lock's
 `tag` equals the checkout's content tag. A change to either input therefore
-makes the lock stale until a new image is published. During qualification,
-CI uses the container path to test a changed Containerfile until the matching
-pin reaches the repository. On a development host, the tools-tree command can
-build `Containerfile.mkosi` locally when the lock is stale.
+makes the lock stale until a new image is published. While the lock is stale,
+`scripts/mkosi-builder tools-tree` builds `Containerfile.mkosi` locally with
+Podman or Docker and unpacks that image, on a runner as on a development host,
+so a changed Containerfile qualifies before its image is published. That
+local build is the only use of a container runtime on the build path; the
+images themselves are always built on the host.
 
-`.github/actions/mkosi-builder` unpacks the pinned digest and configures package
+`.github/actions/mkosi-builder` unpacks the tools tree for the pinned digest, in
+place of pulling an image into a container runtime, and configures package
 downloads. The build enters a user namespace with the runner's subordinate
 UID and GID ranges through `scripts/mkosi-userns`. On GitHub-hosted Ubuntu, the
 setup grants AppArmor `userns` permission to the flake's `unshare` binary.
@@ -217,8 +220,8 @@ proposal stays open: the automation app's builder proposals are ordered by the
 workflow run that described them, and each older one gets a comment naming the
 newest, loses its branch and is closed. A rerun keeps its run's ID, so a rerun
 of an old run closes its own proposal rather than a newer one. A change to
-`Containerfile.mkosi` lands with the existing container build, and the new pin
-qualifies through the host build path.
+`Containerfile.mkosi` qualifies through a local build of the file, and the new pin
+qualifies through the pinned image.
 
 GitHub creates a new container package as private. After the first
 publication, an organization owner must make the `katl/mkosi-builder` package

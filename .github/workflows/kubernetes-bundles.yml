@@ -89,7 +89,6 @@ jobs:
       artifact-metadata: write
     env:
       KATL_ARCHITECTURE: x86_64
-      KATL_CONTAINER_RUNTIME: direct
       OCI_REPOSITORY: ghcr.io/katl-dev/kubernetes
       PAYLOAD_VERSION: ${{ matrix.release.payloadVersion }}
       KUBERNETES_RELEASE_URL: https://github.com/kubernetes/kubernetes/releases/tag/${{ matrix.release.payloadVersion }}

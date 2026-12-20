@@ -429,7 +429,7 @@ func TestRemoveLeftoversNameInnermostEntries(t *testing.T) {
 // TestRemoveSubuidOwnedFiles removes files that only the rootless user
 // namespace can delete, and checks the result without asking the code under test.
 func TestRemoveSubuidOwnedFiles(t *testing.T) {
-	requireRootlessPodman(t)
+	buildNSScript(t)
 	base := t.TempDir()
 	outside := filepath.Join(base, "outside")
 	writeFile(t, filepath.Join(outside, "file"))
@@ -441,7 +441,7 @@ func TestRemoveSubuidOwnedFiles(t *testing.T) {
 	}
 	// Fixture only: give a private directory to a subuid, as mkosi builds do.
 	setup := `mkdir -m 700 "$1/_build" && touch "$1/_build/image.iso" && chown -R 1:1 "$1/_build" && ln -s "$2" "$1/_build/link"`
-	if out, err := exec.Command("podman", "unshare", "sh", "-c", setup, "sh", dir, outside).CombinedOutput(); err != nil {
+	if out, err := exec.Command(buildNSScript(t), "sh", "-c", setup, "sh", dir, outside).CombinedOutput(); err != nil {
 		t.Fatalf("creating subuid-owned files: %v\n%s", err, out)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "_build", "image.iso")); err == nil {
@@ -460,7 +460,7 @@ func TestRemoveSubuidOwnedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a partly removed run directory is refused, so cleanup cannot be retried: %v", err)
 	}
-	if err := retry.Remove(context.Background(), PodmanUserNS{}); err != nil {
+	if err := retry.Remove(context.Background(), MkosiUserNS{Script: buildNSScript(t)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -472,13 +472,19 @@ func TestRemoveSubuidOwnedFiles(t *testing.T) {
 	}
 }
 
-// These ownership tests need Podman configured with host subordinate ID
-// mappings. The CI shell does not supply that host capability.
-func requireRootlessPodman(t *testing.T) {
+// buildNSScript returns scripts/mkosi-userns, or skips the test when the host
+// cannot enter the build namespace. These ownership tests need the host's
+// subordinate ID mappings, which the hermetic shell does not supply.
+func buildNSScript(t *testing.T) string {
 	t.Helper()
-	if err := exec.Command("podman", "unshare", "true").Run(); err != nil {
-		t.Skipf("host rootless podman user namespace unavailable: %v", err)
+	script, err := filepath.Abs(filepath.Join("..", "..", "scripts", "mkosi-userns"))
+	if err != nil {
+		t.Fatal(err)
 	}
+	if out, err := exec.Command(script, "true").CombinedOutput(); err != nil {
+		t.Skipf("host build namespace unavailable: %v: %s", err, out)
+	}
+	return script
 }
 
 func TestRemoveContinuesAfterNamespaceStep(t *testing.T) {
