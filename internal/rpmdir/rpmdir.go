@@ -3,17 +3,35 @@
 package rpmdir
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"io"
 	"os"
 	"time"
 )
 
-// Epoch is the modification time of every prepared RPM. mkosi records the
-// modification time of each package-directory file in its image cache
-// manifest, so copies of identical RPMs must carry identical times for a
-// cached image to match across checkouts and runners.
-var Epoch = time.Unix(1, 0)
-
-// Pin sets the modification time of the RPM at path to Epoch.
+// Pin sets the modification time of the RPM at path to a time derived from its
+// content. mkosi's image cache manifest records each package-directory file by
+// name and modification time and never reads the content, so the time carries
+// the content identity: identical RPMs match across checkouts and runners, and
+// an RPM rebuilt under the same name, as when a spec or toolchain changes at
+// one upstream version, does not match a cached image that holds the old one.
 func Pin(path string) error {
-	return os.Chtimes(path, Epoch, Epoch)
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	hash := sha256.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return err
+	}
+	sum := hash.Sum(nil)
+
+	// A positive time below 2106 keeps the value valid on every filesystem.
+	seconds := 1 + int64(binary.BigEndian.Uint32(sum[:4]))
+	nanoseconds := int64(binary.BigEndian.Uint32(sum[4:8])) % int64(time.Second)
+	pinned := time.Unix(seconds, nanoseconds)
+	return os.Chtimes(path, pinned, pinned)
 }

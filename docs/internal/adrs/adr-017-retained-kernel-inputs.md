@@ -65,9 +65,10 @@ mkosi incremental cache keys, CI cache keys, and build provenance. The identity
 includes package digests; a version string alone is insufficient.
 
 Mkosi 26 fingerprints local package names and modification times. It does not
-establish package content identity, so a digest-addressed RPM directory alone
-does not isolate cached images. Use a kernel-set-specific native `CacheKey=`
-as well as verification before wrapper cache reuse.
+read package content, so `rpmdir.Pin` derives each RPM's modification time from
+its content, and a digest-addressed RPM directory alone does not isolate cached
+images. Use a kernel-set-specific native `CacheKey=` as well as verification
+before wrapper cache reuse.
 
 ## Updates and promotion
 
