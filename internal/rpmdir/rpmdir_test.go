@@ -1,6 +1,10 @@
 package rpmdir
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,5 +36,32 @@ func TestPinKeysTheTimeOnContent(t *testing.T) {
 	}
 	if pinned(t, "a.rpm", "x") <= 0 {
 		t.Error("pinned time is not positive")
+	}
+}
+
+// A filesystem with 32-bit timestamps clamps seconds from 2038, which would
+// give every digest above the limit one time.
+func TestPinnedTimeStaysBelow2038(t *testing.T) {
+	seen := map[int64]string{}
+	for i := range 2000 {
+		sum := sha256.Sum256(fmt.Appendf(nil, "rpm %d", i))
+		got := pinnedTime(sum[:])
+		if got.Unix() < 1 || got.Unix() > math.MaxInt32-1 {
+			t.Fatalf("digest %x maps to %v, outside 1 to 2^31-2 seconds", sum, got)
+		}
+		if again := pinnedTime(sum[:]); !again.Equal(got) {
+			t.Fatalf("digest %x maps to %v and %v", sum, got, again)
+		}
+		if other, ok := seen[got.Unix()]; ok {
+			t.Fatalf("rpm %d and %s map to the same second %d", i, other, got.Unix())
+		}
+		seen[got.Unix()] = fmt.Sprint(i)
+	}
+	for _, sum := range [][]byte{
+		bytes.Repeat([]byte{0x00}, 32), bytes.Repeat([]byte{0xff}, 32),
+	} {
+		if s := pinnedTime(sum).Unix(); s < 1 || s > math.MaxInt32-1 {
+			t.Errorf("digest %x maps to second %d", sum, s)
+		}
 	}
 }

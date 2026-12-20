@@ -27,11 +27,16 @@ func Pin(path string) error {
 	if _, err := io.Copy(hash, f); err != nil {
 		return err
 	}
-	sum := hash.Sum(nil)
-
-	// A positive time below 2106 keeps the value valid on every filesystem.
-	seconds := 1 + int64(binary.BigEndian.Uint32(sum[:4]))
-	nanoseconds := int64(binary.BigEndian.Uint32(sum[4:8])) % int64(time.Second)
-	pinned := time.Unix(seconds, nanoseconds)
+	pinned := pinnedTime(hash.Sum(nil))
 	return os.Chtimes(path, pinned, pinned)
+}
+
+// pinnedTime maps a content digest to a modification time. The seconds use 30
+// bits of the digest and stay in 1970 to 2004, well below 2^31-1, because a
+// filesystem whose timestamps end in 2038 clamps larger values to one time and
+// would give many different RPMs the same one.
+func pinnedTime(sum []byte) time.Time {
+	seconds := 1 + int64(binary.BigEndian.Uint32(sum[:4])>>2)
+	nanoseconds := int64(binary.BigEndian.Uint32(sum[4:8])) % int64(time.Second)
+	return time.Unix(seconds, nanoseconds)
 }
