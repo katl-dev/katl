@@ -45,10 +45,14 @@ const maxLeftovers = 5
 // belong to IDs the caller does not map. It reports those as a
 // *LeftoverError; the build namespace of scripts/mkosi-userns maps them.
 func Release(dir string) error {
-	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) == dir {
-		return fmt.Errorf("refusing to remove %q: not a clean absolute path below the filesystem root", dir)
+	real, err := resolve(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("refusing to remove %s: %w", dir, err)
+	}
+	info, err := os.Lstat(real)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -58,16 +62,11 @@ func Release(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("refusing to remove %s: not a directory", dir)
 	}
-	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	mounts, err := mountsAt(real)
 	if err != nil {
 		return fmt.Errorf("refusing to remove %s: %w", dir, err)
 	}
-	real := filepath.Join(parent, filepath.Base(dir))
-	mountinfo, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return fmt.Errorf("refusing to remove %s: cannot read the mount table to check for mounted filesystems: %w", dir, err)
-	}
-	if mounts := mountsUnder(string(mountinfo), real); len(mounts) > 0 {
+	if len(mounts) > 0 {
 		return fmt.Errorf("refusing to remove %s: it holds mounted filesystems whose contents would be deleted: %s; unmount them with umount <path> and run the command again", dir, strings.Join(mounts, ", "))
 	}
 
@@ -148,6 +147,43 @@ func leftovers(root string) []string {
 		found = []string{root}
 	}
 	return found
+}
+
+// Mounts returns the mount points of the caller's mount namespace that are
+// dir or below it, so that a caller removing a tree in several steps can refuse
+// before deleting any of it.
+//
+// dir is a clean absolute path whose parents are resolved first, as for
+// Release.
+func Mounts(dir string) ([]string, error) {
+	real, err := resolve(dir)
+	if err != nil {
+		return nil, err
+	}
+	return mountsAt(real)
+}
+
+// resolve returns dir with the symbolic links in its parents resolved. The
+// mount table names real paths, so a link in a parent would hide a mount from
+// a comparison with the path as the caller wrote it.
+func resolve(dir string) (string, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || filepath.Dir(dir) == dir {
+		return "", errors.New("not a clean absolute path below the filesystem root")
+	}
+	parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(dir)), nil
+}
+
+// mountsAt returns the mount points that are the resolved path real or below it.
+func mountsAt(real string) ([]string, error) {
+	mountinfo, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the mount table to check for mounted filesystems: %w", err)
+	}
+	return mountsUnder(string(mountinfo), real), nil
 }
 
 // mountsUnder returns the mount points in mountinfo that are root or below it.

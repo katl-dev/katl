@@ -29,6 +29,10 @@ EOF
     exit 2
 }
 
+devstorage() {
+    "$source_root/scripts/katl-devstorage" "$@"
+}
+
 # The version grammar belongs to internal/releaseversion. It is built from this
 # script's own checkout, which KATL_REPO_ROOT may not be.
 release_tool() {
@@ -445,16 +449,16 @@ stage_artifacts() {
     mkdir -p "$output"
     for name in "${names[@]}"; do
         for suffix in "" .json .sha256; do
-            cp -- "$build_dir/$name$suffix" "$output/"
+            devstorage clone "$build_dir/$name$suffix" "$output/"
         done
     done
     for name in "${package_inventories[@]}"; do
-        cp -- "$build_dir/$name" "$output/$name"
+        devstorage clone "$build_dir/$name" "$output/$name"
     done
-    cp -- "$build_dir/$extension_inventory" "$output/$extension_inventory"
-    cp -- "$build_dir/$build_inputs" "$output/$build_inputs"
+    devstorage clone "$build_dir/$extension_inventory" "$output/$extension_inventory"
+    devstorage clone "$build_dir/$build_inputs" "$output/$build_inputs"
     [[ -f "$repo_root/docs/support.md" ]] || fail "release support boundary is missing: $repo_root/docs/support.md"
-    cp -- "$repo_root/docs/support.md" "$output/SUPPORT.md"
+    devstorage clone "$repo_root/docs/support.md" "$output/SUPPORT.md"
     cat >"$output/PROVENANCE.md" <<'EOF'
 # KatlOS release provenance
 

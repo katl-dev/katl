@@ -154,8 +154,7 @@ write_record() {
 
 remove_tools_tree() {
     # OCI layers can contain read-only directories even after rootless unpack.
-    find "$1" -type d ! -perm -u+w -exec chmod u+w {} + &&
-        rm -rf -- "$1"
+    "$script_dir/katl-devstorage" release "$1"
 }
 
 refresh_tools_resolver() {

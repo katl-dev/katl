@@ -54,7 +54,10 @@ mkosi_artifacts() {
     (cd "$repo_root" && go run ./cmd/katl-mkosi-artifacts "$@")
 }
 
-need cp
+devstorage() {
+    "$repo_root/scripts/katl-devstorage" "$@"
+}
+
 need mkdir
 need mksquashfs
 need rm
@@ -77,11 +80,11 @@ mkdir -p \
     "$work_root/components/sysext" \
     "$work_root/components/metadata"
 
-cp "$runtime_root" "$work_root/components/runtime/root.squashfs"
-cp "$runtime_uki" "$work_root/components/boot/katl.efi"
-cp "$runtime_uki_metadata" "$work_root/components/metadata/runtime-uki.json"
-cp "$endpoint_advertiser" "$work_root/components/sysext/endpoint-advertiser.raw"
-cp "$endpoint_advertiser_metadata" "$work_root/components/metadata/endpoint-advertiser.json"
+devstorage clone "$runtime_root" "$work_root/components/runtime/root.squashfs"
+devstorage clone "$runtime_uki" "$work_root/components/boot/katl.efi"
+devstorage clone "$runtime_uki_metadata" "$work_root/components/metadata/runtime-uki.json"
+devstorage clone "$endpoint_advertiser" "$work_root/components/sysext/endpoint-advertiser.raw"
+devstorage clone "$endpoint_advertiser_metadata" "$work_root/components/metadata/endpoint-advertiser.json"
 mkosi_artifacts write-katlos-index \
     "${extension_args[@]}" \
     --output "$work_root/katlos/image.json" \
@@ -119,10 +122,10 @@ if [[ "$image_role" == upgrade ]]; then
     # Publish the selected output only after its image and sidecars are complete.
     receipt="$(mktemp "$build_dir/.katlos-upgrade.XXXXXX")"
     trap 'rm -f -- "$receipt"' EXIT
-    cp -- "$output.json" "$receipt"
+    devstorage clone "$output.json" "$receipt"
     mv -f -- "$receipt" "$build_dir/katlos-upgrade.json"
     if [[ -n "${KATL_VMTEST_UPGRADE_METADATA:-}" ]]; then
-        cp -- "$output.json" "$KATL_VMTEST_UPGRADE_METADATA"
+        devstorage clone "$output.json" "$KATL_VMTEST_UPGRADE_METADATA"
     fi
 fi
 

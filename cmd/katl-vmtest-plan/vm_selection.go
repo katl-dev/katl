@@ -161,7 +161,7 @@ func sharedVMPath(name string) bool {
 		"scripts/mkosi", "scripts/mkosi-builder", "scripts/mkosi-shared-cache", "scripts/retry", "scripts/fedora-release", "scripts/build-installer-iso", "scripts/build-katlos-install-image",
 		"scripts/build-endpoint-advertiser-sysext", "scripts/bind-install-manifest-image", "scripts/build-kubernetes-sysext",
 		"scripts/check-kubernetes-sysext", "scripts/kubernetes-repoquery",
-		"scripts/hermetic", "scripts/job-environment":
+		"scripts/hermetic", "scripts/job-environment", "scripts/katl-devstorage", "scripts/katl-devclean":
 		return true
 	}
 	if slices.Contains(ciShellInputs, name) {

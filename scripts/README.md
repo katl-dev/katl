@@ -326,8 +326,9 @@ reuses its own build directory, `_build/gate/FLAVOUR/mkosi`, and fixture
 cache, `_build/gate/FLAVOUR/vmtest`, so `katldev` builds into `_build/mkosi`
 do not affect a gate. Each run of the gate takes scripts/mkosi's build lock
 for its build directory while it builds and pins, so it waits for another
-build of that directory and releases the lock before its tests run. Leave the
-build, cache and run identity overrides unset so the gate can allocate them.
+build of that directory and releases the lock before its tests run. Leave the build, cache and run identity overrides unset so
+the gate can allocate them. Gates build in a container; `KATL_CONTAINER_RUNTIME=direct`
+supports only `_build/mkosi`.
 
 Gate runs are required suites: a run ends `setup-failed` before `go test` if
 the libvirt connection, network or storage pool is missing. A plain run records
@@ -504,12 +505,12 @@ branch disposition, and any paths left behind.
 
 ### Cleanup safeguards
 
-Both cleanup scripts use `katl-devclean` to check the identity and
+Both cleanup scripts use `katl-devclean`, through `scripts/katl-devclean`, to check the identity and
 mounts of the target before removing files. It refuses mount points,
-including bind mounts found in the host or the build namespace of
-`scripts/mkosi-userns`, and reports where they must be unmounted. Removal
-stays inside the verified tree and handles subuid-owned output through that
-build namespace. Keep the run marker in place for retries.
+including bind mounts, and reports where they must be unmounted. Removal stays inside the
+verified tree. `scripts/katl-devclean` runs the command in the build namespace of
+`scripts/mkosi-userns` when the host allows it, so that subuid-owned build output can be deleted;
+elsewhere that output is reported as left behind. Keep the run marker in place for retries.
 
 A file-removal refusal exits 2. Partial removal exits 1 and reports
 remaining paths. Resolve the reported failure and rerun if the target

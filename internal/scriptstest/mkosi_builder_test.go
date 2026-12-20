@@ -26,7 +26,7 @@ const (
 func builderFixture(t *testing.T, release, containerfile string) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
-	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/mkosi-shared-cache": 0o644, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
+	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/katl-devstorage": 0o755, "scripts/mkosi-shared-cache": 0o644, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
 		path := filepath.Join(fixture, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -154,7 +154,7 @@ func TestBuilderToolsTree(t *testing.T) {
     [[ "$EXPECTED_BUILDER" == *:cccc* ]] || chmod 0555 "$tree/usr/bin"
     [[ -z "${FAIL_UNPACK:-}" ]]
 `)
-	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(fixture)}
+	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(fixture), "KATL_DEVSTORAGE=" + buildCommand(t, t.TempDir(), "katl-devstorage")}
 
 	// A failed unpack already wrote files. Neither caller may reuse them.
 	if output, exit := runBuilder(t, fixture, append(env, "FAIL_UNPACK=1"), "tools-tree"); exit == 0 || output != "" {

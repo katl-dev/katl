@@ -441,7 +441,7 @@ func TestWorktreeRemovalCanBeRetried(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a partly removed worktree is refused, so removal cannot be retried: %v", err)
 	}
-	if err := checked.Remove(context.Background(), &fakeNS{act: removeEverything}); err != nil {
+	if err := checked.Remove(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -487,7 +487,7 @@ func TestWorktreeRemoveDeregisters(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := got.Remove(context.Background(), &fakeNS{act: removeEverything}); err != nil {
+	if err := got.Remove(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if deleted, why := got.DeleteBranchIfUnmoved(context.Background()); !deleted {
@@ -517,7 +517,7 @@ func TestWorktreeKeepsBranchThatMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.commit(wt, "late.txt", "late")
-	if err := got.Remove(context.Background(), &fakeNS{act: removeEverything}); err != nil {
+	if err := got.Remove(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -629,7 +629,7 @@ func TestWorktreeKeepsBranchCheckedOutElsewhere(t *testing.T) {
 	}
 	other := filepath.Join(f.root, "other")
 	f.git(f.repo, "worktree", "add", "--quiet", "--force", other, "feature")
-	if err := got.Remove(context.Background(), &fakeNS{act: removeEverything}); err != nil {
+	if err := got.Remove(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -650,33 +650,6 @@ func TestCheckWorktreeRefusesItsOwnCheckout(t *testing.T) {
 	_, err := CheckWorktree(context.Background(), f.env, &f.lookup, wt, wt)
 	if err == nil || !strings.Contains(err.Error(), "main checkout or another worktree") {
 		t.Fatalf("CheckWorktree() error = %v; want a refusal to remove the checkout it runs from", err)
-	}
-}
-
-func TestWorktreeRemovesSubuidOwnedOutput(t *testing.T) {
-	ns := buildNSScript(t)
-	f := newFixture(t)
-	wt := f.worktree("feature")
-	f.git(wt, "push", "--quiet", "origin", "feature")
-	build := filepath.Join(wt, "_build", "mkosi")
-	script := `mkdir -p "$1/sub" && touch "$1/sub/file" && chown 1:1 "$1/sub" "$1/sub/file" && chmod 0500 "$1/sub"`
-	if out, err := exec.Command(ns, "sh", "-c", script, "sh", build).CombinedOutput(); err != nil {
-		t.Skipf("cannot create subuid-owned output: %v: %s", err, out)
-	}
-	got, err := f.check(wt)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if err := got.Remove(context.Background(), MkosiUserNS{Script: ns}); err != nil {
-		t.Fatal(err)
-	}
-
-	if exists(wt) {
-		t.Fatal("worktree survived")
-	}
-	if list := f.git(f.repo, "worktree", "list", "--porcelain"); strings.Contains(list, wt) {
-		t.Fatalf("git still lists the removed worktree:\n%s", list)
 	}
 }
 
@@ -752,7 +725,7 @@ func TestWorktreeRemoveReportsGitFailure(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		err = got.Remove(context.Background(), &fakeNS{act: removeEverything})
+		err = got.Remove(context.Background())
 
 		var left *LeftoverError
 		if err == nil || errors.As(err, &left) || !strings.Contains(err.Error(), "delete "+wt+" yourself") {
@@ -770,7 +743,7 @@ func TestWorktreeRemoveReportsGitFailure(t *testing.T) {
 		}
 		failingGit(t, `mv "$last" "$last.moved"`)
 
-		err = got.Remove(context.Background(), &fakeNS{act: removeEverything})
+		err = got.Remove(context.Background())
 
 		if err == nil || !strings.Contains(err.Error(), "worktree prune") {
 			t.Fatalf("Remove() error = %v; want it to say the registration remains and how to prune it", err)

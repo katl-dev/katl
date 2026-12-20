@@ -314,40 +314,31 @@ func contains(list []string, s string) bool {
 	return false
 }
 
-// Remove deletes the verified worktree. Build output that the calling user
-// cannot delete is cleared first, through ns, under the same mount check as
-// any removal; git then deletes the worktree and its registration itself, from
-// the repository it was given and not from anything the worktree's .git says.
-// It succeeds only when the directory is gone.
-func (w Worktree) Remove(ctx context.Context, ns UserNS) error {
+// Remove deletes the verified worktree. Untracked build output is deleted
+// first, under the same mount check as any removal, because git would remove
+// it too but cannot delete what the caller does not own; git then deletes the
+// worktree and its registration itself, from the repository it was given and
+// not from anything the worktree's .git says. It succeeds only when the
+// directory is gone. Files that belong to IDs the caller does not map are
+// reported as left behind; see RunDir.Remove.
+func (w Worktree) Remove(ctx context.Context) error {
 	if !w.verified || w.Path != w.root || w.commonDir == "" {
 		return errors.New("refusing to remove a worktree that CheckWorktree did not verify")
 	}
-	t := newTree(w.root, ".git")
-	ns, err := t.checkNoMounts(ctx, ns)
-	if err != nil {
+	if err := checkNoMounts(w.root); err != nil {
 		return err
 	}
-	var cause error
 	for _, path := range w.untracked {
 		if !strings.HasPrefix(path, w.root+"/") {
 			return fmt.Errorf("refusing to remove %s: it is outside %s", path, w.root)
 		}
-		t.removePath(path)
-		if present(path) {
-			if err := ns.RemoveAll(ctx, path); err != nil && cause == nil {
-				cause = err
-			}
-		}
 	}
-	for _, path := range w.untracked {
-		if present(path) {
-			return &LeftoverError{Root: w.root, Paths: t.leftovers(w.root), Cause: cause}
-		}
+	if err := removeEntries(w.root, ".git", w.untracked); err != nil {
+		return err
 	}
 
 	g := gitRunner{environ: w.environ}
-	_, err = g.run(ctx, w.repo, "worktree", "remove", "--force", w.root)
+	_, err := g.run(ctx, w.repo, "worktree", "remove", "--force", w.root)
 	if err == nil {
 		return nil
 	}
@@ -357,13 +348,13 @@ func (w Worktree) Remove(ctx context.Context, ns UserNS) error {
 	registered, listErr := w.registered(ctx, g)
 	switch {
 	case listErr != nil && present(w.root):
-		return &LeftoverError{Root: w.root, Paths: t.leftovers(w.root), Cause: err}
+		return &LeftoverError{Root: w.root, Paths: leftovers(w.root, ".git"), Cause: err}
 	case listErr != nil:
 		return fmt.Errorf("%s is gone but git could not confirm its registration was removed (%v) after: %w", w.root, listErr, err)
 	case present(w.root) && !registered:
 		return fmt.Errorf("git removed the registration of %s but could not delete its files (%w); delete %s yourself, because running the removal again would be refused", w.root, err, w.root)
 	case present(w.root):
-		return &LeftoverError{Root: w.root, Paths: t.leftovers(w.root), Cause: err}
+		return &LeftoverError{Root: w.root, Paths: leftovers(w.root, ".git"), Cause: err}
 	case registered:
 		return fmt.Errorf("%s is gone but git still lists it as a worktree (%w); run `git -C %s worktree prune`", w.root, err, w.repo)
 	}

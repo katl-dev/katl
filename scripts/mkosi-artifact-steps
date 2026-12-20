@@ -84,8 +84,8 @@ if [[ "$status" -eq 0 && "${KATL_EMIT_RUNTIME_ARTIFACT:-0}" == 1 ]]; then
             elif [[ ! -f "$os_release" ]]; then
                 echo "error: runtime os-release not found: $os_release" >&2
                 status=1
-            elif ! cp --reflink=auto "$kernel_source" "$runtime_kernel" \
-                || ! cp --reflink=auto "$initrd_source" "$runtime_initrd"; then
+            elif ! scripts/katl-devstorage clone "$kernel_source" "$runtime_kernel" \
+                || ! scripts/katl-devstorage clone "$initrd_source" "$runtime_initrd"; then
                 echo "error: publish runtime direct-boot kernel and initrd" >&2
                 status=1
             else
@@ -100,7 +100,7 @@ if [[ "$status" -eq 0 && "${KATL_EMIT_RUNTIME_ARTIFACT:-0}" == 1 ]]; then
                     --initramfs "$initrd_regular" >/dev/null; then
                     echo "error: split runtime early microcode and normal initramfs" >&2
                     status=1
-                elif ! cp -a \
+                elif ! scripts/katl-devstorage clone \
                     "$root/usr/lib64/libseccomp.so.2" \
                     "$root/usr/lib64/libseccomp.so.2."* \
                     "$initrd_overlay/usr/lib64/"; then

@@ -758,3 +758,18 @@ func TestRootIsOneDirectoryForEveryWorktreeAndKatlDevCacheMovesIt(t *testing.T) 
 		t.Fatal("Root accepted a relative KATL_DEV_CACHE")
 	}
 }
+
+// Mounts reads the live mount table, so a mount point is found where it is and
+// an ordinary directory has none. It rejects an implementation that reports
+// nothing without reading the table.
+func TestMountsFindsMountPoints(t *testing.T) {
+	proc, err := Mounts("/proc")
+	if err != nil || len(proc) == 0 || proc[0] != "/proc" {
+		t.Fatalf("Mounts(/proc) = %v, %v; want /proc first", proc, err)
+	}
+
+	plain, err := Mounts(t.TempDir())
+	if err != nil || len(plain) != 0 {
+		t.Fatalf("Mounts of an ordinary directory = %v, %v; want none", plain, err)
+	}
+}

@@ -8,8 +8,6 @@ sudo_bin="${KATL_VMTEST_SUDO:-sudo}"
 repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 go_bin="${KATL_VMTEST_GO:-go}"
 release_bin="${KATL_VMTEST_RELEASE_NETWORKS:-}"
-devclean_bin="${KATL_DEVCLEAN:-}"
-export KATL_MKOSI_USERNS="$repo_root/scripts/mkosi-userns"
 
 usage() {
     printf 'usage: scripts/vmtest-clean <run-dir|result.json>\n' >&2
@@ -17,26 +15,7 @@ usage() {
 
 # What may be deleted is decided by cmd/katl-devclean.
 devclean() {
-    if [[ -n "$devclean_bin" ]]; then
-        "$devclean_bin" "$@"
-    elif command -v katl-devclean >/dev/null 2>&1; then
-        katl-devclean "$@"
-    else
-        # go run reports every failure of the program as exit status 1, which
-        # would turn a refusal into a partial removal. Nothing reads the VCS
-        # stamp, and in a linked worktree Go takes it from whatever .git
-        # directory lies above the checkout, so it is not recorded.
-        if [[ -z "${built_devclean:-}" ]]; then
-            built_dir="$(mktemp -d)"
-            trap 'rm -rf "$built_dir"' EXIT
-            if ! (cd "$repo_root" && "$go_bin" build -buildvcs=false -o "$built_dir/katl-devclean" ./cmd/katl-devclean); then
-                printf 'vmtest-clean: could not build katl-devclean\n' >&2
-                return 2
-            fi
-            built_devclean="$built_dir/katl-devclean"
-        fi
-        "$built_devclean" "$@"
-    fi
+    KATL_DEVCLEAN_GO="$go_bin" "$(dirname "${BASH_SOURCE[0]}")/katl-devclean" "$@"
 }
 
 if [[ "$#" -ne 1 ]]; then

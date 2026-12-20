@@ -12,6 +12,10 @@ fail() {
     exit 1
 }
 
+devstorage() {
+    "$repo_root/scripts/katl-devstorage" "$@"
+}
+
 for tool in jq mkfs.vfat mcopy mmd sha256sum truncate xorriso; do
     command -v "$tool" >/dev/null 2>&1 || fail "$tool is required to build the installer ISO"
 done
@@ -59,10 +63,10 @@ truncate -s "$esp_size" "$esp"
 mkfs.vfat -F 32 -n KATLISOEFI "$esp" >/dev/null
 mmd -i "$esp" ::/EFI ::/EFI/BOOT
 mcopy -i "$esp" "$installer" ::/EFI/BOOT/BOOTX64.EFI
-cp -- "$esp" "$tree/efiboot.img"
-cp -- "$katlos_image" "$tree/katl/images/$(basename "$katlos_image")"
-cp -- "$katlos_image.sha256" "$tree/katl/images/$(basename "$katlos_image").sha256"
-cp -- "$katlos_image.json" "$tree/katl/media.json"
+devstorage clone "$esp" "$tree/efiboot.img"
+devstorage clone "$katlos_image" "$tree/katl/images/$(basename "$katlos_image")"
+devstorage clone "$katlos_image.sha256" "$tree/katl/images/$(basename "$katlos_image").sha256"
+devstorage clone "$katlos_image.json" "$tree/katl/media.json"
 
 xorriso -as mkisofs \
     -quiet \

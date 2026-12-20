@@ -34,16 +34,6 @@ func main() {
 	os.Exit(exitRefused)
 }
 
-// buildNS names the namespace that removes subordinate-ID-owned files. The
-// calling script passes scripts/mkosi-userns from its own checkout.
-func buildNS() (devclean.MkosiUserNS, error) {
-	script := os.Getenv("KATL_MKOSI_USERNS")
-	if script == "" {
-		return devclean.MkosiUserNS{}, errors.New("KATL_MKOSI_USERNS must name scripts/mkosi-userns; run scripts/vmtest-clean or scripts/worktree-clean")
-	}
-	return devclean.MkosiUserNS{Script: script}, nil
-}
-
 // run prints key=value lines describing what the caller may delete, or what
 // remove deleted.
 func run(ctx context.Context, args []string) error {
@@ -59,11 +49,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		ns, err := buildNS()
-		if err != nil {
-			return err
-		}
-		if err := dir.Remove(ctx, ns); err != nil {
+		if err := dir.Remove(); err != nil {
 			return err
 		}
 		fmt.Printf("path=%s\n", dir.Path)
@@ -72,11 +58,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		ns, err := buildNS()
-		if err != nil {
-			return err
-		}
-		if err := dir.Remove(ctx, ns); err != nil {
+		if err := dir.Remove(); err != nil {
 			return err
 		}
 		fmt.Printf("path=%s\n", dir.Path)
@@ -93,11 +75,7 @@ func run(ctx context.Context, args []string) error {
 		if err := wt.CheckNotInUse(args[4], cwd); err != nil {
 			return err
 		}
-		ns, err := buildNS()
-		if err != nil {
-			return err
-		}
-		if err := wt.Remove(ctx, ns); err != nil {
+		if err := wt.Remove(ctx); err != nil {
 			return err
 		}
 		deleted, kept := wt.DeleteBranchIfUnmoved(ctx)

@@ -43,7 +43,7 @@ per-run evidence. [vmtest-run reference](../scripts/README.md#vmtest-run)
 ## `katl-devstorage`
 
 Clone, pin and release files and trees on development storage, and print the
-storage root. Shell scripts call it, and Go tools import `internal/devstorage`,
+storage root. Shell scripts call it through `scripts/katl-devstorage`, and Go tools import `internal/devstorage`,
 so one implementation chooses between clones, snapshots, hard links and
 copies. `clone` follows a symbolic link named as a source and keeps the links
 inside a tree, and `release` takes only clean absolute paths. [Build and test storage design](../docs/internal/build-test-storage.md)
