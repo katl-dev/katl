@@ -141,6 +141,9 @@ func Hold(path string, argv []string, log io.Writer) error {
 			return err
 		}
 		env = append(withoutVariable(env, LockFDEnv), LockFDEnv+"="+strconv.Itoa(fd))
+		// A directory whose lock is held is in use, whether or not the command
+		// writes to it.
+		_ = Touch(filepath.Dir(path))
 	}
 	return syscall.Exec(program, argv, env)
 }

@@ -23,6 +23,7 @@ const (
 	retiredName      = "retired"
 	packageCacheName = "package-cache"
 	checkoutLockName = "lock"
+	imageCacheName   = "image-cache"
 )
 
 // Checkout is a build's view of mkosi's image and package caches.
@@ -75,7 +76,7 @@ func (s store) checkOut(root, flavourName, holder string, log io.Writer) (*Check
 	}
 	c := &Checkout{
 		mkosi:     filepath.Join(root, "mkosi"),
-		imageName: "image-cache" + flavour.Suffix(kind),
+		imageName: imageCacheName + flavour.Suffix(kind),
 		store:     s,
 		log:       log,
 	}
@@ -198,6 +199,11 @@ func (c *Checkout) publish() (retired []string, err error) {
 	retired, err = c.swapIn(names)
 	if err != nil {
 		return retired, err
+	}
+	for _, name := range names {
+		if err := stampEntry(c.mkosi, c.imageName, name); err != nil {
+			return retired, err
+		}
 	}
 	// Package files are keyed by name and version, so a file the shared cache
 	// already has is the same package. Repository metadata is refreshed by

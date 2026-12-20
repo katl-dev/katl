@@ -4,11 +4,19 @@
 # prebuilt binary to run instead.
 set -euo pipefail
 
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Files that a build left under subordinate IDs can be released only from the
+# build namespace, which collect enters where scripts/mkosi-userns works.
+if [[ "${1:-}" == collect && -z "${KATL_DEVSTORAGE_IN_USERNS:-}" ]] &&
+    "$repo_root/scripts/mkosi-userns" true >/dev/null 2>&1; then
+    exec "$repo_root/scripts/mkosi-userns" env KATL_DEVSTORAGE_IN_USERNS=1 "${BASH_SOURCE[0]}" "$@"
+fi
+
 if [[ -n "${KATL_DEVSTORAGE:-}" ]]; then
     exec "$KATL_DEVSTORAGE" "$@"
 fi
 
-repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 built="$(mktemp -d)"
 (cd "$repo_root" && go build -buildvcs=false -o "$built/katl-devstorage" ./cmd/katl-devstorage)
 # The command replaces this process, so that a signal sent to it reaches the

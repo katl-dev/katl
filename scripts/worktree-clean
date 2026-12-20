@@ -45,6 +45,11 @@ fi
 
 printf 'worktree-clean: removed %s\n' "$path" >&2
 
+# The removed worktree's build data is gone with it, and so may be the shared
+# caches only it used.
+(cd "$repo_root" && scripts/katl-devstorage collect) ||
+    printf 'worktree-clean: could not release unused build data; see the messages above\n' >&2
+
 if [[ -z "$branch" ]]; then
     exit 0
 fi

@@ -220,7 +220,7 @@ Check-in merges the package cache by adding only the files and directories that 
 | `<root>/mkosi/package-cache` | the root | never by age while builds use it |
 | `<root>/mkosi/checkouts/<id>` | the build that holds its lock | at check-in; a collector releases one whose lock is free |
 | `<root>/tools/<digest>` | the root | a newer tree is published and no build holds its lease, as `scripts/mkosi-builder` does today |
-| `_build/gate/<flavour>/vmtest` | the gate | the gate passes; after a failed gate, at that worktree's next gate or after 14 days |
+| `_build/gate/<flavour>/vmtest` | the gate | every job of that flavour passes; after a failure the gate keeps it for the retry, and the next gate of that flavour that passes, or 14 days, releases it |
 | `_build/mkosi`, `_build/gate/<flavour>/mkosi` | the worktree | the worktree is removed, or nothing has used it for 14 days |
 | `_build/vmtest` | the worktree | the worktree is removed, or nothing has used it for 14 days |
 | a run directory | the run | the run passes, unless `KATL_VMTEST_KEEP` keeps it; after a failure, when `scripts/vmtest-clean` removes it |
@@ -229,9 +229,11 @@ Check-in merges the package cache by adding only the files and directories that 
 
 The issue proposed a 14-day rule for tools trees. They keep their existing rule, retirement once superseded and unleased, because it already releases them sooner and has one implementation.
 
-One `Collect` operation applies these rules. It runs at the start of `scripts/vmtest-run` and from `scripts/worktree-clean`, finds the checkout's worktrees with `git worktree list`, and takes the lock of whatever it removes: the cache lock for a cache entry, a checkout's own lock for a checkout, the output lock for an output directory. There is no daemon. Deleting a cache never changes a result, so a collector that releases too early costs only time.
+One `Collect` operation applies these rules. It runs at the start of `scripts/vmtest-run`, after that run has touched its own fixture cache, and from `scripts/worktree-clean`. It finds the checkout's worktrees with `git worktree list` and takes the lock of whatever it removes: the cache lock for a cache entry, a checkout's own lock for a checkout, the output lock for an output directory, which it skips when the lock is held. `katl-devstorage hold` touches the directory of the lock it takes, so an output directory is in use for as long as a build holds it and for 14 days after. Collection from `scripts/katl-devstorage` enters the build namespace where it can, because a build leaves files under subordinate IDs that only that namespace can release. A collection that fails is a warning. There is no daemon. Deleting a cache never changes a result, so a collector that releases too early costs only time.
 
-**Open.** A size bound for the package cache. #1489 measures the cache's growth after one gate in a fresh worktree; a bound is added only if that measurement shows growth that age-based release of the image cache does not contain.
+The age of an image cache entry is the later of its stamp, which a check-in writes to `<root>/mkosi/used/<cache>/<entry>` when it publishes the entry, and its own last change. mkosi gives no signal of which entries a build read, so an entry that builds only read is released 14 days after the last build that changed it and is rebuilt once. Entries a check-in set aside under `retired/` are released by the check-in after it drops the lock; a collector takes over only those older than an hour, which a killed build left.
+
+**Decided.** The package cache is never released by age, because every build reads its metadata and downloads and nothing records which of its files a build used. The size bound it needs is a separate question: see Verification.
 
 ### Run directories and evidence
 
@@ -314,7 +316,10 @@ The runner supplies one root through `KATL_DEV_CACHE`, points `GOCACHE` and `GOM
 | a pinned file keeps its bytes after the source is rewritten in place | hard linking before cloning |
 | `Release` removes a tree holding a read-only directory and, on btrfs, a read-only nested snapshot | `rm -rf` without clearing modes and properties |
 | two builds check out at once and both publish; the shared cache holds a complete entry | holding no lock at check-in, or holding the cache lock for the whole build |
-| a killed build's checkout is collected and a live one is not | a collector that ignores the checkout's lock |
+| a killed build's checkout is collected and a live one is not | a collector that ignores the checkout's lock, or releases every checkout |
+| an image cache entry unused for 14 days is released, one a check-in published or changed recently is kept, and the package cache is kept | releasing by the entry's own age, by stamp alone, or releasing the package cache |
+| a held cache lock or output lock stops collection of what it guards | a collector that deletes what a running build holds |
+| a passing gate releases its flavour's fixture cache and a failing flavour keeps its own | a gate that never releases, or releases on failure |
 | two worktrees resolve the same root with no environment, and `KATL_DEV_CACHE` moves it | a root derived from the worktree |
 
 Snapshot and reflink behaviour is observed once on a btrfs host and recorded on the implementing PR. The existing gates on hosted ext4 runners are the regression check for the copy backend.

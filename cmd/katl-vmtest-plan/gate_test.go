@@ -156,6 +156,15 @@ func TestAffectedGate(t *testing.T) {
 			t.Errorf("%s ran %q, want %q (read error %v)", kernel, output, wantGroups, err)
 		}
 	}
+	// A flavour that passes releases its fixture cache; one that failed keeps
+	// it for the retry. A gate that never releases leaves a cache behind for
+	// each flavour, and one that releases on failure loses the retry's.
+	for kernel, kept := range map[string]bool{"standard": false, "lts": true} {
+		build, _ := gateBuildDir(kernel)
+		if _, err := os.Stat(filepath.Join(filepath.Dir(build), "vmtest", "owner")); (err == nil) != kept {
+			t.Errorf("%s fixture cache kept = %t after the gate, want %t (%v)", kernel, err == nil, kept, err)
+		}
+	}
 	standard, lts, found := strings.Cut(summary.String(), "\nlts gate ")
 	if !found || !strings.Contains(standard, "\nstandard gate ") {
 		t.Fatalf("summary lacks flavour run IDs:\n%s", &summary)

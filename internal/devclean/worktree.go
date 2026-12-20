@@ -46,6 +46,44 @@ type Worktree struct {
 	commonDir string
 }
 
+// WorktreePaths returns the resolved directories of the worktrees git lists for
+// repo, main worktree first, leaving out registrations whose directory is
+// gone.
+func WorktreePaths(ctx context.Context, environ []string, repo string) ([]string, error) {
+	listing, err := (gitRunner{environ: environ}).run(ctx, repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	paths, _, err := parseWorktrees(listing)
+	return paths, err
+}
+
+// parseWorktrees reads the output of git worktree list --porcelain: the
+// resolved directories of the worktrees that exist, and those of them that
+// are locked.
+func parseWorktrees(listing string) (paths, locked []string, err error) {
+	// current is the resolved path of the listing entry being read, empty for a
+	// stale registration, which cannot be the target.
+	var current string
+	for _, line := range strings.Split(listing, "\n") {
+		if p, ok := strings.CutPrefix(line, "worktree "); ok {
+			current = ""
+			resolved, err := resolve(p)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, nil, err
+			}
+			current = resolved
+			paths = append(paths, resolved)
+		} else if (line == "locked" || strings.HasPrefix(line, "locked ")) && current != "" {
+			locked = append(locked, current)
+		}
+	}
+	return paths, locked, nil
+}
+
 // CheckWorktree returns the linked worktree of the repository containing repo
 // at path, or an error naming what stops it being removed: it is not a linked
 // worktree, it has tracked modifications or staged changes, or its HEAD
@@ -67,26 +105,9 @@ func CheckWorktree(ctx context.Context, environ []string, lookup PullRequestLook
 	if err != nil {
 		return Worktree{}, err
 	}
-	var paths []string
-	var locked []string
-	// current is the resolved path of the listing entry being read, empty for a
-	// stale registration, which cannot be the target.
-	var current string
-	for _, line := range strings.Split(listing, "\n") {
-		if p, ok := strings.CutPrefix(line, "worktree "); ok {
-			current = ""
-			resolved, err := resolve(p)
-			if errors.Is(err, fs.ErrNotExist) {
-				continue
-			}
-			if err != nil {
-				return Worktree{}, err
-			}
-			current = resolved
-			paths = append(paths, resolved)
-		} else if (line == "locked" || strings.HasPrefix(line, "locked ")) && current != "" {
-			locked = append(locked, current)
-		}
+	paths, locked, err := parseWorktrees(listing)
+	if err != nil {
+		return Worktree{}, err
 	}
 	if len(paths) == 0 {
 		return Worktree{}, errors.New("git lists no worktrees")
