@@ -61,17 +61,20 @@ ${TMPDIR:-/tmp}/katl-vmtest/<run-id>/
 ```
 
 Repo-local `build/` should not be the primary scratch root for hermetic runs.
-Repo-local `_build/vmtest/` is the durable VM test cache root shared across
-world runs. It may contain installed-runtime fixtures published from successful
-first-install runs, and it may also contain durable pointers or small summaries
-produced by separate aggregation tooling, for example:
+The fixture cache is the `vmtest` directory beside the run's output directory:
+`_build/vmtest/` for plain runs and `_build/gate/<flavour>/vmtest/` for a gate
+flavour. It is private to that worktree and flavour, because installed-runtime
+fixtures have one slot per node name. It contains installed-runtime fixtures
+published from successful first-install runs:
 
 ```text
 _build/vmtest/published-first-install-runtime/
 _build/vmtest/fixtures/
-_build/vmtest/latest -> ${TMPDIR:-/tmp}/katl-vmtest/<run-id>
-_build/vmtest/latest-summary.json
 ```
+
+[Build and test storage](build-test-storage.md) owns the layout of these
+directories, the run directory and the evidence record, and when each is
+released; it supersedes this section where they differ.
 
 The runner should print the absolute run directory before handing off to
 `go test`, and `scripts/vmtest-exec` should print it again when a package test
@@ -374,14 +377,8 @@ developer to export a list of fixture paths and addresses.
 
 ## Open Questions
 
-1. Should successful tmpdir worlds be deleted automatically?
-
-   Initial recommendation: keep failed worlds, delete successful worlds by
-   default after writing a small summary and updating `_build/vmtest/latest` only
-   when the run is preserved.
-
-2. Should mkosi build output move fully under the tmpdir world?
-
-   Initial recommendation: the hermetic runner should set build and state roots
-   under the world for standard runs. Existing `_build/mkosi` outputs can remain
-   a developer cache or debug input until the resource graph is stable.
+None. [Build and test storage](build-test-storage.md) decides where run data
+and build output live: a passing run's working data
+is deleted unless `KATL_VMTEST_KEEP` keeps it, and its evidence record is kept;
+mkosi build output stays in the worktree's output directory, and each run pins
+the artifacts it reads into its run directory.
