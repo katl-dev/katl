@@ -161,12 +161,6 @@ log="$(mktemp)"
 # The trees are private to this build; cleanup never changes its result.
 trap 'rm -rf -- "$repo_tree" "$output_tree" "$log" || true' EXIT
 mkdir -p "$(dirname "$repo_file")"
-visible_repo_tree="$repo_tree"
-visible_output_tree="$output_tree"
-if [[ "${KATL_CONTAINER_RUNTIME:-}" != direct ]]; then
-    visible_repo_tree="/work/_build/mkosi/${repo_tree##*/}"
-    visible_output_tree="/work/_build/mkosi/${output_tree##*/}"
-fi
 cat >"$repo_file" <<EOF
 [${KATL_KUBERNETES_REPO_ID}]
 name=Kubernetes ${KATL_KUBERNETES_MINOR}
@@ -200,8 +194,8 @@ set +e
     --environment "KATL_KUBERNETES_KUBELET_VERSION=$KATL_KUBERNETES_KUBELET_VERSION" \
     --environment "KATL_KUBERNETES_KUBECTL_VERSION=$KATL_KUBERNETES_KUBECTL_VERSION" \
     --environment "KATL_KUBERNETES_CRITOOLS_VERSION=$KATL_KUBERNETES_CRITOOLS_VERSION" \
-    --profile kubernetes-sysext --output-directory "$visible_output_tree" \
-    --sandbox-tree "$visible_repo_tree" "${packages[@]}" \
+    --profile kubernetes-sysext --output-directory "$output_tree" \
+    --sandbox-tree "$repo_tree" "${packages[@]}" \
     -f build 2>&1 | tee "$log"
 build_status=("${PIPESTATUS[@]}")
 set -e

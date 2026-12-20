@@ -21,24 +21,8 @@ func TestKernelInputBuilds(t *testing.T) {
 	buildDir := filepath.Join(tmp, "build")
 	seedRuntimeCacheOutputs(t, buildDir)
 	bin := filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	stubMkosiGoBuilds(t, bin)
-	calls := filepath.Join(tmp, "container-calls")
-	writeFakeExecutable(t, bin, "podman", `case "$1" in
-image) printf 'fake-builder\n'; exit 0 ;;
-run)
-  selected=""
-  for arg in "$@"; do
-    case "$arg" in KATL_KERNEL_LOCK=*) selected="${arg#KATL_KERNEL_LOCK=/work/_build/mkosi/}" ;; esac
-  done
-  [[ "$selected" == kernel-rpms/records/*.json ]] || exit 91
-  [[ "$(jq -r .reference "$KATL_MKOSI_BUILD_DIR/$selected")" == "$(jq -r .reference "$KATL_KERNEL_LOCK")" ]] || exit 92
-  printf '%q ' "$@" >> "$KATL_FAKE_PODMAN_ARGS"; printf '\n' >> "$KATL_FAKE_PODMAN_ARGS" ;;
-*) exit 1 ;;
-esac
-`)
+	calls := filepath.Join(tmp, "builder-calls")
 	set := kernelrelease.Set{SchemaVersion: 1, FedoraRelease: "44", Architecture: "x86_64", Flavour: "standard", KernelRelease: "7.2.10-200.fc44.x86_64"}
 	rpms := filepath.Join(tmp, "rpms")
 	if err := os.Mkdir(rpms, 0o755); err != nil {
@@ -70,8 +54,14 @@ esac
 		t.Fatal(err)
 	}
 	seedKernelMetadata(t, buildDir, lock.Set)
-	env := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "KATL_CONTAINER_RUNTIME=podman", "KATL_FLAVOUR=standard", "KATL_VERSION=0.0.0-kernel-test", "KATL_KERNEL_LOCK="+lockPath, "KATL_KERNEL_LAYOUT="+layout, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_FAKE_PODMAN_ARGS="+calls, "KATL_BUILD_COMMIT=kernel-input-test")
-	env = append(env, activeGoCacheEnv(t)...)
+	// The builder must be told to use the verified record copied into the build
+	// directory, which is the one lock the whole build agrees on.
+	hostEnv := fakeHostBuild(t, repo, bin, `[[ "$KATL_KERNEL_LOCK" == "$KATL_MKOSI_BUILD_DIR"/kernel-rpms/records/*.json ]] || exit 91
+[[ "$(jq -r .reference "$KATL_KERNEL_LOCK")" == "$(jq -r .reference `+shellQuote(lockPath)+`)" ]] || exit 92
+printf '%q ' "$@" >> `+shellQuote(calls)+`; printf '\n' >> `+shellQuote(calls)+`
+`)
+	env := append(os.Environ(), hostEnv...)
+	env = append(env, "KATL_FLAVOUR=standard", "KATL_VERSION=0.0.0-kernel-test", "KATL_KERNEL_LOCK="+lockPath, "KATL_KERNEL_LAYOUT="+layout, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_BUILD_COMMIT=kernel-input-test")
 	run := func(args ...string) (string, error) {
 		cmd := exec.Command(filepath.Join(repo, "scripts/mkosi"), args...)
 		cmd.Dir, cmd.Env = repo, env
@@ -84,7 +74,7 @@ esac
 		}
 	}
 	for _, call := range readLinesForScripts(t, calls) {
-		if !strings.Contains(call, "--include /work/_build/mkosi/kernel-") {
+		if !strings.Contains(call, "--include "+buildDir+"/kernel-") {
 			t.Fatalf("explicit lock ignored: %s", call)
 		}
 	}

@@ -13,7 +13,7 @@ import (
 	"strings"
 )
 
-// UserNS removes a tree from inside the rootless container user namespace,
+// UserNS removes a tree from inside the build user namespace,
 // where files that builds ran under subuids are owned by a mapped user.
 type UserNS interface {
 	// RemoveAll deletes path and everything below it that is on the same
@@ -24,26 +24,29 @@ type UserNS interface {
 	Mountinfo(ctx context.Context) (string, error)
 }
 
-// PodmanUserNS removes trees with podman unshare.
-type PodmanUserNS struct{}
+// MkosiUserNS removes trees from the namespace scripts/mkosi-userns enters, the
+// one mkosi builds run in, so files owned by its subordinate IDs are removable.
+type MkosiUserNS struct {
+	// Script is the path of scripts/mkosi-userns.
+	Script string
+}
 
-// RemoveAll deletes path from inside the user namespace podman unshare enters,
-// without crossing into other filesystems.
-func (PodmanUserNS) RemoveAll(ctx context.Context, path string) error {
+// RemoveAll deletes path from inside the build namespace, without crossing
+// into other filesystems.
+func (n MkosiUserNS) RemoveAll(ctx context.Context, path string) error {
 	const script = `find "$1" -xdev -type d -exec chmod u+rwx {} + 2>/dev/null; rm -rf --one-file-system -- "$1"`
-	out, err := exec.CommandContext(ctx, "podman", "unshare", "sh", "-c", script, "sh", path).CombinedOutput()
+	out, err := exec.CommandContext(ctx, n.Script, "sh", "-c", script, "sh", path).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("podman unshare: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("mkosi-userns: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// Mountinfo reads the mount table from inside the user namespace podman
-// unshare enters.
-func (PodmanUserNS) Mountinfo(ctx context.Context) (string, error) {
-	out, err := exec.CommandContext(ctx, "podman", "unshare", "cat", "/proc/self/mountinfo").Output()
+// Mountinfo reads the mount table from inside the build namespace.
+func (n MkosiUserNS) Mountinfo(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, n.Script, "cat", "/proc/self/mountinfo").Output()
 	if err != nil {
-		return "", fmt.Errorf("podman unshare: %w", err)
+		return "", fmt.Errorf("mkosi-userns: %w", err)
 	}
 	return string(out), nil
 }
@@ -160,7 +163,7 @@ func (t tree) checkNoMounts(ctx context.Context, ns UserNS) (UserNS, error) {
 	}
 	slices.Sort(mounts)
 	mounts = slices.Compact(mounts)
-	return nil, fmt.Errorf("refusing to remove %s: it holds mounted filesystems whose contents would be deleted: %s; unmount them with umount <path> (podman unshare umount <path> for mounts made in the rootless user namespace) and run the command again", t.root, strings.Join(mounts, ", "))
+	return nil, fmt.Errorf("refusing to remove %s: it holds mounted filesystems whose contents would be deleted: %s; unmount them with umount <path> (scripts/mkosi-userns umount <path> for mounts made in the build namespace) and run the command again", t.root, strings.Join(mounts, ", "))
 }
 
 // unavailableNS stands in for a user namespace whose mount table could not be

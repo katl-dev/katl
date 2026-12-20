@@ -1,9 +1,5 @@
 name: Prepare mkosi builder
 description: Prepare the toolchain pinned by mkosi-builder.lock
-inputs:
-  image:
-    description: Local image tag consumed by scripts/mkosi
-    required: false
 outputs:
   reference:
     description: Immutable image the job runs
@@ -22,25 +18,9 @@ runs:
       run: |
         mkdir -p mkosi.conf.d
         action_dir="${GITHUB_ACTION_PATH#"$GITHUB_WORKSPACE"/}"
-        dnf5=/usr/bin/dnf5
-        if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct ]]; then
-          pin_status=0
-          .github/scripts/ci-shell scripts/mkosi-builder pinned >/dev/null || pin_status=$?
-          case "$pin_status" in
-            0)
-              .github/scripts/ci-shell .github/scripts/hosted-hermetic-setup --mkosi
-              tools_tree="$(.github/scripts/ci-shell scripts/mkosi-builder tools-tree)"
-              dnf5="$tools_tree/usr/bin/dnf5"
-              ;;
-            1)
-              # Builder Image publishes changed Containerfiles after merge.
-              # Keep that bootstrap path available while qualifying host builds.
-              echo "KATL_CONTAINER_RUNTIME=docker" >> "$GITHUB_ENV"
-              echo "KATL_MKOSI_IMAGE=${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:go-squashfs}" >> "$GITHUB_ENV"
-              ;;
-            *) exit "$pin_status" ;;
-          esac
-        fi
+        .github/scripts/ci-shell .github/scripts/hosted-hermetic-setup --mkosi
+        tools_tree="$(.github/scripts/ci-shell scripts/mkosi-builder tools-tree)"
+        dnf5="$tools_tree/usr/bin/dnf5"
         # Fetch metadata and RPMs from the same canonical repository.
         cat > mkosi.conf.d/ci-downloads.conf <<EOF
         [Distribution]
@@ -54,20 +34,22 @@ runs:
         EOF
     - id: builder
       shell: bash
-      env:
-        IMAGE: ${{ inputs.image }}
-        KATL_REPO_ROOT: ${{ github.workspace }}
-      # The action's own copy of the owner resolves the checked-out source, so
-      # a source revision that predates the pin builds its own Containerfile.
       # The record also goes to the job summary as the job's builder evidence.
+      # A lock that does not pin this Containerfile means the image is not
+      # published yet, so scripts/mkosi-builder built it on this runner.
       run: |
         mkdir -p _build
-        if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct ]]; then
-          reference="$(.github/scripts/ci-shell scripts/mkosi-builder pinned)"
-          printf 'reference=%s\nsource=pinned\ndigest=%s\n' "$reference" "${reference##*@}" > _build/mkosi-builder.txt
-        else
-          "$GITHUB_ACTION_PATH/../../../scripts/mkosi-builder" prepare "${KATL_CONTAINER_RUNTIME:-docker}" "${IMAGE:-${KATL_MKOSI_IMAGE:?local builder image alias missing}}" \
-            > _build/mkosi-builder.txt
-        fi
+        pin_status=0
+        reference="$(.github/scripts/ci-shell scripts/mkosi-builder pinned)" || pin_status=$?
+        case "$pin_status" in
+          0)
+            printf 'reference=%s\nsource=pinned\ndigest=%s\n' "$reference" "${reference##*@}" > _build/mkosi-builder.txt
+            ;;
+          1)
+            tag="$(.github/scripts/ci-shell scripts/mkosi-builder tag)"
+            printf 'reference=localhost/katl-mkosi-builder:%s\nsource=built\ndigest=\n' "$tag" > _build/mkosi-builder.txt
+            ;;
+          *) exit "$pin_status" ;;
+        esac
         cat _build/mkosi-builder.txt
         grep -E '^(reference|source|digest)=' _build/mkosi-builder.txt >> "$GITHUB_OUTPUT"

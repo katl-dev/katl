@@ -14,42 +14,34 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// adHocBuilders build Containerfile.mkosi themselves instead of preparing the
-// pinned builder. Moving one changes the Kubernetes bundle recipe, so it needs
-// its own rebuild of the published bundles.
-var adHocBuilders = map[string]bool{
-	"kubernetes-bundles.yml build": true,
-}
-
 // mainOnly is the job condition that limits builder publication to main.
 const mainOnly = "github.ref == 'refs/heads/main'"
 
 var (
-	builderImageReference = regexp.MustCompile(`\$\{?KATL_MKOSI_IMAGE\}?`)
-	builderBuild          = regexp.MustCompile(`\b(docker|podman) (buildx )?build\b`)
-	mkosiInvocation       = regexp.MustCompile(`(^|[\s;&|(])scripts/mkosi(\s|$)`)
+	builderBuild    = regexp.MustCompile(`\b(docker|podman) (buildx )?build\b`)
+	mkosiInvocation = regexp.MustCompile(`(^|[\s;&|(])scripts/mkosi(\s|$)`)
 )
 
-// Every job that runs the builder by its local name first prepares it through
-// the owner, either with the mkosi-builder action or through scripts/mkosi.
-// Wrong behaviour this catches: a job that runs or builds the image by name
-// and so uses whatever builder it happened to produce, unpinned and
-// unrecorded.
-func TestImageJobsPreparePinnedBuilder(t *testing.T) {
+// Every job that runs scripts/mkosi first prepares the build host through the
+// mkosi-builder action, which writes the CI download configuration and sets up
+// the namespace the build runs in, and no job builds the builder image itself.
+// Wrong behaviour this catches: a job that builds before the action runs and so
+// downloads from the default mirrors on an unprepared host, and a job that
+// builds Containerfile.mkosi on its own and so uses a builder that is neither
+// pinned nor recorded.
+func TestImageJobsPrepareBuilder(t *testing.T) {
 	root := repoRoot(t)
 	entries, err := os.ReadDir(filepath.Join(root, ".github", "workflows"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	checked := 0
+	prepared := 0
 	for _, entry := range entries {
 		if filepath.Ext(entry.Name()) != ".yml" {
 			continue
 		}
 		var workflow struct {
-			Env  map[string]string
 			Jobs map[string]struct {
-				Env   map[string]string
 				Steps []workflowStep
 			}
 		}
@@ -57,36 +49,26 @@ func TestImageJobsPreparePinnedBuilder(t *testing.T) {
 			t.Fatalf("parse %s: %v", entry.Name(), err)
 		}
 		for name, job := range workflow.Jobs {
-			if job.Env["KATL_MKOSI_IMAGE"] == "" && workflow.Env["KATL_MKOSI_IMAGE"] == "" {
-				continue
-			}
 			id := entry.Name() + " " + name
-			prepared := false
+			ready := false
 			for _, step := range job.Steps {
 				if path.Base(strings.Split(step.Uses, "@")[0]) == "mkosi-builder" {
-					prepared = true
-					checked++
-					continue
+					ready = true
+					prepared++
 				}
 				for _, line := range strings.Split(step.Run, "\n") {
 					if strings.Contains(line, "Containerfile.mkosi") && builderBuild.MatchString(line) {
-						if !adHocBuilders[id] {
-							t.Errorf("%s builds Containerfile.mkosi itself; use .github/actions/mkosi-builder", id)
-						}
-						prepared = true
+						t.Errorf("%s builds Containerfile.mkosi itself; scripts/mkosi-builder owns the builder image", id)
 					}
-					if mkosiInvocation.MatchString(line) {
-						prepared = true
-					}
-					if builderImageReference.MatchString(line) && !prepared {
-						t.Errorf("%s step %q runs the builder before preparing it", id, step.Name)
+					if mkosiInvocation.MatchString(line) && !ready {
+						t.Errorf("%s step %q runs scripts/mkosi before the mkosi-builder action", id, step.Name)
 					}
 				}
 			}
 		}
 	}
-	if checked == 0 {
-		t.Fatal("no workflow job prepares the builder through the mkosi-builder action")
+	if prepared == 0 {
+		t.Fatal("no workflow job prepares the build host through the mkosi-builder action")
 	}
 }
 
@@ -119,8 +101,8 @@ func TestNoBuilderLayerCache(t *testing.T) {
 	}
 
 	action := string(mustReadFile(t, filepath.Join(repoRoot(t), ".github", "actions", "mkosi-builder", "action.yml")))
-	if !strings.Contains(action, "scripts/mkosi-builder\" prepare") {
-		t.Fatal("the mkosi-builder action no longer prepares the builder through scripts/mkosi-builder")
+	if !strings.Contains(action, "scripts/mkosi-builder tools-tree") {
+		t.Fatal("the mkosi-builder action no longer resolves the builder through scripts/mkosi-builder")
 	}
 }
 

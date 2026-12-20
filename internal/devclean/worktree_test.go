@@ -654,13 +654,13 @@ func TestCheckWorktreeRefusesItsOwnCheckout(t *testing.T) {
 }
 
 func TestWorktreeRemovesSubuidOwnedOutput(t *testing.T) {
-	requireRootlessPodman(t)
+	ns := buildNSScript(t)
 	f := newFixture(t)
 	wt := f.worktree("feature")
 	f.git(wt, "push", "--quiet", "origin", "feature")
 	build := filepath.Join(wt, "_build", "mkosi")
 	script := `mkdir -p "$1/sub" && touch "$1/sub/file" && chown 1:1 "$1/sub" "$1/sub/file" && chmod 0500 "$1/sub"`
-	if out, err := exec.Command("podman", "unshare", "sh", "-c", script, "sh", build).CombinedOutput(); err != nil {
+	if out, err := exec.Command(ns, "sh", "-c", script, "sh", build).CombinedOutput(); err != nil {
 		t.Skipf("cannot create subuid-owned output: %v: %s", err, out)
 	}
 	got, err := f.check(wt)
@@ -668,7 +668,7 @@ func TestWorktreeRemovesSubuidOwnedOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := got.Remove(context.Background(), PodmanUserNS{}); err != nil {
+	if err := got.Remove(context.Background(), MkosiUserNS{Script: ns}); err != nil {
 		t.Fatal(err)
 	}
 

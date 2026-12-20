@@ -35,8 +35,8 @@ Local builds and CI use the same commands and verification. CI discovers
 targets, and transfers the resulting immutable closures to image assembly.
 The workflow does not list individual drivers.
 
-Use the tools from the development shell. To use the host builder that CI
-qualifies, set `KATL_CONTAINER_RUNTIME=direct` before running `scripts/mkosi`.
+Use the tools from the development shell. `scripts/mkosi` builds on the host,
+as [Local artifacts](#local-artifacts-and-boot-contract) describes.
 The host also needs Go,
 `sudo`, `systemd-dissect`, `depmod`, and SquashFS tools. Image inspection uses
 `sudo` for read-only mounts and module-index composition; it does not load
@@ -125,7 +125,11 @@ Host image builds and operations on their cache trees use
 a host with subordinate UID and GID ranges for your account and the host's
 `newuidmap` and `newgidmap` on `PATH`. On Ubuntu hosts that restrict unprivileged
 user namespaces with AppArmor, grant `userns` to the development shell's
-`unshare` binary.
+`unshare` binary. `scripts/mkosi` refuses to build without the full range and
+names what the host lacks. A build needs no container runtime: it unpacks the
+pinned Fedora tools once into a shared tools tree. Only a change to
+`Containerfile.mkosi` that the lock does not yet pin makes
+`scripts/mkosi-builder` build that file locally with Podman or Docker.
 
 If you sandbox a host build, enter the build namespace first. Start the
 sandbox inside that namespace without creating another user namespace, so the
@@ -194,7 +198,8 @@ terminal switching, and reboot in the persistent VM journey.
 ## Required development tools
 
 - `scripts/mkosi`: builds installer, runtime, and KatlOS
-  image artifacts through the containerized mkosi builder.
+  image artifacts on the host with the flake's mkosi and the pinned Fedora
+  tools.
 - `scripts/build-kubernetes-sysext`: explicitly builds one Kubernetes sysext
   from the selected release manifest and package versions. VM upgrade fixtures
   call the same builder with explicit version and output inputs.
@@ -231,8 +236,8 @@ automatically when entering the repository.
 That shell provides the Go and protobuf toolchain, Git, OpenSSH, `jq`, `curl`,
 Podman, libvirt clients, QEMU image tooling, OVMF firmware, and the filesystem
 and artifact-inspection tools used by VM tests. Image construction stays behind
-`scripts/mkosi`; mkosi and Fedora package installation run inside its builder
-container.
+`scripts/mkosi`, which runs mkosi on the host and takes the Fedora package
+tools from the pinned tools tree.
 
 `nix develop .#ci` enters a smaller shell holding only the tools that tests
 and the scripts they run look up. The default shell is that shell plus the

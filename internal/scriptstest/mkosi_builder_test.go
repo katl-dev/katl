@@ -2,7 +2,6 @@ package scriptstest
 
 import (
 	"bufio"
-	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -258,15 +257,7 @@ name="${@: -1}"
 case "$1" in
   image)
     [[ -f "$KATL_FAKE_STORE/$(key "$name")" ]] || exit 1
-    [[ "$2" == exists ]] || cat "$KATL_FAKE_STORE/$(key "$name")"
-    ;;
-  pull)
-    [[ -z "${KATL_FAKE_PULL_FAILS:-}" ]] || exit 1
-    if [[ -n "${KATL_FAKE_PULL_FAILURES:-}" ]]; then
-      failed=$(cat "$KATL_FAKE_STORE/failed-pulls" 2>/dev/null || echo 0)
-      if ((failed < KATL_FAKE_PULL_FAILURES)); then echo $((failed + 1)) > "$KATL_FAKE_STORE/failed-pulls"; exit 1; fi
-    fi
-    echo "pulled $name" > "$KATL_FAKE_STORE/$(key "$name")"
+    key "$(cat "$KATL_FAKE_STORE/$(key "$name")")"
     ;;
   build)
     ls -A "$name" > "$KATL_FAKE_CONTEXT"
@@ -274,8 +265,10 @@ case "$1" in
     for i in "${!args[@]}"; do [[ "${args[i]}" != --tag ]] || tag="${args[i+1]}"; done
     echo "built $tag" > "$KATL_FAKE_STORE/$(key "$tag")"
     ;;
-  tag) cp "$KATL_FAKE_STORE/$(key "$2")" "$KATL_FAKE_STORE/$(key "$3")" ;;
-  run) printf 'mkosi 26\n' ;;
+  save)
+    args=("$@")
+    for i in "${!args[@]}"; do [[ "${args[i]}" != --output ]] || echo "saved $name" > "${args[i+1]}"; done
+    ;;
   push)
     [[ -f "$KATL_FAKE_STORE/$(key "$name")" ]] || exit 1
     printf '{"manifest":"%s"}' "$(cat "$KATL_FAKE_STORE/$(key "$name")")" > "$KATL_FAKE_REMOTE/$(key "$name")"
@@ -284,12 +277,21 @@ case "$1" in
 esac
 `
 
-// fakeSkopeo serves the remote store and answers a missing reference as GHCR
+// fakeSkopeo serves the remote store, accepts copies into an OCI layout, and answers a missing reference as GHCR
 // does through skopeo. KATL_FAKE_MISSING overrides the error code a missing
 // reference gets, and KATL_FAKE_REGISTRY_ERROR replaces every answer with that
 // line, as for an outage or a denied token.
 const fakeSkopeo = `key() { printf '%s' "$1" | sha256sum | cut -c1-32; }
 printf 'skopeo %s\n' "$*" >> "$KATL_FAKE_CALLS"
+if [[ "$1" == --policy && "$3" == copy ]]; then
+  if [[ -n "${KATL_FAKE_COPY_FAILURES:-}" ]]; then
+    failed=$(cat "$KATL_FAKE_STORE/failed-copies" 2>/dev/null || echo 0)
+    if ((failed < KATL_FAKE_COPY_FAILURES)); then echo $((failed + 1)) > "$KATL_FAKE_STORE/failed-copies"; exit 1; fi
+  fi
+  layout="${5#oci:}"
+  mkdir -p "${layout%:*}"
+  exit 0
+fi
 [[ "$1 $2" == "inspect --raw" ]] || exit 2
 ref="${3#docker://}"
 [[ -z "${KATL_FAKE_REGISTRY_ERROR:-}" ]] || { echo "Error: $KATL_FAKE_REGISTRY_ERROR" >&2; exit 1; }
@@ -366,178 +368,129 @@ func recordValue(record, key string) string {
 	return ""
 }
 
-// prepare pulls the pinned digest when it can and otherwise builds the same
-// file, and the alias and record name whatever it used. Wrong implementations
-// this separates: pulling a stale pin, pulling by tag, building from the
-// repository as context, or leaving the alias on an earlier image.
-func TestBuilderPrepare(t *testing.T) {
+func keyFor(name string) string {
+	sum := sha256.Sum256([]byte(name))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+// toolsTreeEnv runs tools-tree against fake container tools whose unpack
+// produces a tree holding only usr/bin/dnf5.
+func toolsTreeEnv(t *testing.T, runtime string, extra ...string) (fakeContainers, []string) {
+	t.Helper()
+	containers := newFakeContainers(t, runtime)
+	writeFakeExecutable(t, containers.bin, "umoci", `
+    tree="${@: -1}"
+    mkdir -p "$tree/etc" "$tree/usr/bin"
+    touch "$tree/usr/bin/dnf5"
+`)
+	return containers, containers.env(extra...)
+}
+
+// A checkout whose Containerfile has no published image still gets a tools
+// tree, in CI as on a developer machine, so a Containerfile change qualifies
+// before Builder Image publishes it. Wrong implementations this separates:
+// failing in CI on a stale lock, pulling the stale lock's digest, building
+// anything other than this checkout's Containerfile and release, importing
+// through the wrong archive transport, and rebuilding the image on every call.
+func TestBuilderToolsTreeBuildsUnpublishedBuilder(t *testing.T) {
 	const containerfile = "FROM scratch\n"
-	alias := "localhost/katl-mkosi-builder:alias"
 	pinned := builderRepository + "@" + builderDigest
-	local := "localhost/katl-mkosi-builder:" + contentTag("99", containerfile)
-	current := "tag=" + contentTag("99", containerfile) + "\nimage=" + pinned + "\n"
 	stale := "tag=" + contentTag("99", "FROM earlier\n") + "\nimage=" + pinned + "\n"
 	for _, tc := range []struct {
-		name, lock, pullFails   string
-		reference, source, uses string
-		pulls                   int
+		name, lock, runtime, transport, ci string
 	}{
-		{name: "pinned", lock: current, reference: pinned, source: "pinned", uses: "pulled " + pinned, pulls: 1},
-		{name: "pull fails", lock: current, pullFails: "1", reference: local, source: "built", uses: "built " + local, pulls: 1},
-		{name: "stale pin", lock: stale, reference: local, source: "built", uses: "built " + local},
-		{name: "no pin", reference: local, source: "built", uses: "built " + local},
+		{name: "no lock", runtime: "podman", transport: "oci-archive:"},
+		{name: "stale lock", lock: stale, runtime: "podman", transport: "oci-archive:"},
+		{name: "stale lock in CI", lock: stale, runtime: "podman", transport: "oci-archive:", ci: "true"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := builderFixture(t, "99", containerfile)
 			if tc.lock != "" {
 				writeBuilderLock(t, fixture, tc.lock)
 			}
-			containers := newFakeContainers(t, "podman")
-			// The alias starts on an unrelated image, as after a previous checkout.
-			if err := os.WriteFile(filepath.Join(containers.store, keyFor(alias)), []byte("old image\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			summary := filepath.Join(t.TempDir(), "summary.md")
-			record, exit := runBuilder(t, fixture, containers.env("KATL_FAKE_PULL_FAILS="+tc.pullFails, "GITHUB_STEP_SUMMARY="+summary), "prepare", "podman", alias)
+			containers, env := toolsTreeEnv(t, tc.runtime, "GITHUB_ACTIONS="+tc.ci, "KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS=0")
+
+			tree, exit := runBuilder(t, fixture, env, "tools-tree")
 			if exit != 0 {
-				t.Fatalf("prepare exit %d: %s", exit, record)
+				t.Fatalf("tools-tree exit %d", exit)
+			}
+			if _, err := os.Stat(filepath.Join(strings.TrimSpace(tree), "usr/bin/dnf5")); err != nil {
+				t.Fatalf("printed tree is not the unpacked builder: %v", err)
 			}
 
-			if got := recordValue(record, "reference"); got != tc.reference {
-				t.Fatalf("reference = %q, want %q", got, tc.reference)
-			}
-			if got := recordValue(record, "source"); got != tc.source {
-				t.Fatalf("source = %q, want %q", got, tc.source)
-			}
-			wantDigest := ""
-			if tc.source == "pinned" {
-				wantDigest = builderDigest
-			}
-			if got := recordValue(record, "digest"); got != wantDigest {
-				t.Fatalf("digest = %q, want %q", got, wantDigest)
-			}
-			if got := containers.image(t, alias); got != tc.uses {
-				t.Fatalf("alias resolves to %q, want %q", got, tc.uses)
-			}
-			if !strings.Contains(string(mustReadFile(t, summary)), "reference="+tc.reference) {
-				t.Fatalf("job summary does not record the builder:\n%s", mustReadFile(t, summary))
-			}
-
-			pulls := containers.callsStartingWith(t, "pull")
-			if len(pulls) != tc.pulls {
-				t.Fatalf("pulls = %q, want %d", pulls, tc.pulls)
-			}
-			for _, pull := range pulls {
-				if !strings.HasSuffix(pull, " "+pinned) {
-					t.Fatalf("pull %q does not name the pinned digest", pull)
-				}
-			}
+			local := "localhost/katl-mkosi-builder:" + contentTag("99", containerfile)
 			builds := containers.callsStartingWith(t, "build")
-			if tc.source == "built" {
-				if len(builds) != 1 || !strings.Contains(builds[0], "--build-arg FEDORA_RELEASE=99") ||
-					!strings.Contains(builds[0], "--file "+filepath.Join(fixture, "Containerfile.mkosi")) {
-					t.Fatalf("builds = %q", builds)
-				}
-				if context := mustReadFile(t, containers.context); len(context) != 0 {
-					t.Fatalf("build context is not empty: %s", context)
-				}
-			} else if len(builds) != 0 {
-				t.Fatalf("pinned builder was also built: %q", builds)
+			if len(builds) != 1 || !strings.Contains(builds[0], "--build-arg FEDORA_RELEASE=99") ||
+				!strings.Contains(builds[0], "--file "+filepath.Join(fixture, "Containerfile.mkosi")) ||
+				!strings.Contains(builds[0], "--tag "+local) {
+				t.Fatalf("builds = %q", builds)
+			}
+			if context := mustReadFile(t, containers.context); len(context) != 0 {
+				t.Fatalf("build context is not empty: %s", context)
+			}
+			copies := containers.callsStartingWith(t, "skopeo")
+			if len(copies) != 1 || !strings.Contains(copies[0], " copy "+tc.transport) || strings.Contains(copies[0], "docker://") {
+				t.Fatalf("skopeo calls = %q, want one copy from a %s archive and no registry access", copies, tc.transport)
 			}
 
-			// A second preparation reuses what the first one left: it builds
-			// nothing again, and pulls again only while the pin is still missing.
-			if _, exit := runBuilder(t, fixture, containers.env("KATL_FAKE_PULL_FAILS="+tc.pullFails), "prepare", "podman", alias); exit != 0 {
-				t.Fatalf("repeated prepare exit %d", exit)
+			again, exit := runBuilder(t, fixture, env, "tools-tree")
+			if exit != 0 || again != tree {
+				t.Fatalf("repeated tools-tree = %q, exit %d; want %q", again, exit, tree)
 			}
-			wantPulls := tc.pulls
-			if tc.pullFails != "" {
-				wantPulls++
-			}
-			if got := len(containers.callsStartingWith(t, "pull")); got != wantPulls {
-				t.Fatalf("repeated prepare made %d pulls in total, want %d", got, wantPulls)
-			}
-			if got := len(containers.callsStartingWith(t, "build")); got != len(builds) {
-				t.Fatalf("repeated prepare built again")
+			if got := len(containers.callsStartingWith(t, "build")); got != 1 {
+				t.Fatalf("repeated tools-tree built %d times in total", got)
 			}
 		})
 	}
 }
 
-func keyFor(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	return hex.EncodeToString(sum[:])[:32]
-}
-
-// scripts/mkosi runs the image the owner resolved, not the mutable alias, and
-// keeps the alias that sibling scripts run on the same image.
-func TestMkosiRunsResolvedBuilder(t *testing.T) {
-	repo := repoRoot(t)
-	const containerfile = "FROM scratch\n"
-	fixture := builderFixture(t, "99", containerfile)
-	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+builderRepository+"@"+builderDigest+"\n")
-	containers := newFakeContainers(t, "podman")
-
-	cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "builder-version")
-	cmd.Dir = t.TempDir()
-	cmd.Env = append(os.Environ(), containers.env("KATL_REPO_ROOT="+fixture, "KATL_CONTAINER_RUNTIME=podman", "KATL_MKOSI_IMAGE=", "GITHUB_STEP_SUMMARY=")...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("builder-version: %v\n%s", err, output)
-	}
-
-	runs := containers.callsStartingWith(t, "run")
-	if len(runs) != 1 || !strings.Contains(runs[0], " "+builderRepository+"@"+builderDigest+" mkosi --version") {
-		t.Fatalf("runs = %q", runs)
-	}
-	if got := containers.image(t, "localhost/katl-mkosi-builder:fedora-99-go-squashfs"); got != "pulled "+builderRepository+"@"+builderDigest {
-		t.Fatalf("default alias resolves to %q", got)
-	}
-}
-
-// In CI a current pin must be the builder every job runs, so a pull that keeps
+// In CI a current pin is the builder every job runs, so a pull that keeps
 // failing stops the job after bounded retries instead of building locally,
-// while one that recovers uses the pin. Wrong implementations this separates:
-// the local fallback leaking into CI, retrying without a bound, giving up
-// after the first transient failure, or treating a malformed override as a
-// failed pull.
-func TestBuilderPrepareInCI(t *testing.T) {
+// while one that recovers uses the pin. A developer gets one attempt. Wrong
+// implementations this separates: the local fallback for a published pin,
+// retrying without a bound, giving up after the first transient failure in CI,
+// retrying outside CI, and treating a malformed override as a failed pull.
+func TestBuilderToolsTreePullsPinnedBuilder(t *testing.T) {
 	const containerfile = "FROM scratch\n"
 	pinned := builderRepository + "@" + builderDigest
 	for _, tc := range []struct {
-		name, failures, attempts string
-		exit                     int
-		pulls                    int
-		alias                    string
+		name, ci, failures, attempts string
+		exit                         int
+		copies                       int
 	}{
-		{name: "recovers", failures: "2", pulls: 3, alias: "pulled " + pinned},
-		{name: "keeps failing", failures: "99", exit: 1, pulls: 3, alias: "old image"},
-		{name: "malformed attempts override", attempts: "three", exit: 2, alias: "old image"},
+		{name: "CI recovers", ci: "true", failures: "2", copies: 3},
+		{name: "CI keeps failing", ci: "true", failures: "99", exit: 1, copies: 3},
+		{name: "developer fails once", failures: "1", exit: 1, copies: 1},
+		{name: "malformed attempts override", ci: "true", attempts: "three", exit: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := builderFixture(t, "99", containerfile)
 			writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+pinned+"\n")
-			containers := newFakeContainers(t, "docker")
-			alias := "localhost/katl-mkosi-builder:alias"
-			if err := os.WriteFile(filepath.Join(containers.store, keyFor(alias)), []byte("old image\n"), 0o644); err != nil {
-				t.Fatal(err)
-			}
+			containers, env := toolsTreeEnv(t, "docker", "GITHUB_ACTIONS="+tc.ci, "KATL_FAKE_COPY_FAILURES="+tc.failures,
+				"KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS=0", "KATL_MKOSI_BUILDER_PULL_ATTEMPTS="+tc.attempts)
 
-			record, exit := runBuilder(t, fixture, containers.env("GITHUB_ACTIONS=true", "KATL_FAKE_PULL_FAILURES="+tc.failures, "KATL_MKOSI_BUILDER_PULL_BACKOFF_SECONDS=0", "KATL_MKOSI_BUILDER_PULL_ATTEMPTS="+cmp.Or(tc.attempts, "3")), "prepare", "docker", alias)
+			tree, exit := runBuilder(t, fixture, env, "tools-tree")
 			if exit != tc.exit {
-				t.Fatalf("prepare exit %d, want %d: %s", exit, tc.exit, record)
+				t.Fatalf("tools-tree exit %d, want %d: %s", exit, tc.exit, tree)
 			}
-			if got := len(containers.callsStartingWith(t, "pull")); got != tc.pulls {
-				t.Fatalf("pull attempts = %d, want %d", got, tc.pulls)
+			copies := containers.callsStartingWith(t, "skopeo")
+			if len(copies) != tc.copies {
+				t.Fatalf("pull attempts = %d, want %d: %q", len(copies), tc.copies, copies)
+			}
+			for _, copy := range copies {
+				if !strings.Contains(copy, " docker://"+pinned+" ") {
+					t.Fatalf("pull %q does not name the pinned digest", copy)
+				}
 			}
 			if builds := containers.callsStartingWith(t, "build"); len(builds) != 0 {
-				t.Fatalf("CI built the builder locally: %q", builds)
+				t.Fatalf("a published pin was built locally: %q", builds)
 			}
-			if got := containers.image(t, alias); got != tc.alias {
-				t.Fatalf("alias resolves to %q, want %q", got, tc.alias)
-			}
-			if tc.exit == 0 && recordValue(record, "source") != "pinned" {
-				t.Fatalf("record = %s", record)
+			if tc.exit == 0 {
+				if _, err := os.Stat(filepath.Join(strings.TrimSpace(tree), "usr/bin/dnf5")); err != nil {
+					t.Fatalf("printed tree is not the unpacked builder: %v", err)
+				}
+			} else if tree != "" {
+				t.Fatalf("failed pull printed a tree: %q", tree)
 			}
 		})
 	}

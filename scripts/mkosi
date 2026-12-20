@@ -3,7 +3,6 @@ set -euo pipefail
 
 repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 source "$repo_root/scripts/mkosi-shared-cache"
-runtime="${KATL_CONTAINER_RUNTIME:-}"
 build_commit="${KATL_BUILD_COMMIT:-${KATL_VERSION:-0.0.0-dev}}"
 flavour="${KATL_FLAVOUR:-standard}"
 case "$flavour" in
@@ -67,7 +66,6 @@ if [[ "${1:-}" == with-lock ]]; then
 fi
 
 fedora_release="$("$repo_root/scripts/fedora-release")"
-image="${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:fedora-${fedora_release}-go-squashfs}"
 go_mod_cache="${KATL_GO_MOD_CACHE:-$repo_root/_build/go-mod}"
 go_build_cache="${KATL_GO_BUILD_CACHE:-$repo_root/_build/go-cache}"
 mkosi_env=(--environment "KATL_FLAVOUR=$flavour" --environment "KATL_BUILD_COMMIT=$build_commit")
@@ -93,13 +91,6 @@ installer_package_set=""
 cache_target=""
 mkosi_installer_package_set=""
 runtime_rpms_only=0
-container_mkosi_storage_args=(
-    --output-directory /mkosi-build
-    --workspace-directory /mkosi-build/workspace
-    --cache-directory /mkosi-cache
-    --package-cache-directory /mkosi-package-cache
-    --build-directory /mkosi-build/builddir
-)
 
 prepare_build_dirs() {
     mkdir -p "$repo_root/_build/mkosi" \
@@ -244,20 +235,7 @@ go_binary_identity() {
 }
 
 builder_image_identity() {
-    case "$runtime" in
-        docker)
-            docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || printf '%s\n' "$image"
-            ;;
-        podman)
-            podman image inspect --format '{{.Id}}' "$image" 2>/dev/null || printf '%s\n' "$image"
-            ;;
-        direct)
-            printf '%s (%s)\n' "${tools_tree##*/}" "$(mkosi --version)"
-            ;;
-        *)
-            printf '%s\n' "$image"
-            ;;
-    esac
+    printf '%s (%s)\n' "${tools_tree##*/}" "$(mkosi --version)"
 }
 
 list_cache_inputs() {
@@ -279,7 +257,6 @@ cache_fingerprint() {
     if ! digest="$(
         {
             printf 'target=%s\n' "$target"
-            printf 'builder-image=%s\n' "$image"
             printf 'builder-image-identity=%s\n' "$(builder_image_identity)"
             printf 'KATL_BUILD_COMMIT=%s\n' "$build_commit"
             printf 'SOURCE_DATE_EPOCH=%s\n' "${SOURCE_DATE_EPOCH:-}"
@@ -437,7 +414,6 @@ target_cache_hit() {
     fi
     local stamp="$stamp_dir/$target.sha256"
     local current recorded
-    [[ "$runtime" != direct ]] || return 1
     target_outputs_exist "$target" || return 1
     target_sidecars_match "$target" || return 1
     [[ -f "$stamp" ]] || return 1
@@ -451,7 +427,6 @@ store_target_cache() {
     local target="$1"
     local current
     require_target_outputs "$target" || return 1
-    [[ "$runtime" != direct ]] || return 0
     current="$(cache_fingerprint "$target")" || return 0
     mkdir -p "$stamp_dir"
     printf '%s\n' "$current" > "$stamp_dir/$target.sha256"
@@ -469,12 +444,8 @@ prepare_kernel_inputs() {
     local profile="$1" visible config_path result
     local lock="${KATL_KERNEL_LOCK:-$repo_root/kernels/fedora-$fedora_release/x86_64/$flavour.json}"
     prepare_build_dirs
-    visible=/work/_build/mkosi/kernel-rpms
-    config_path="/work/_build/mkosi/kernel-$profile.conf"
-    if [[ "$runtime" == direct ]]; then
-        visible="$build_dir/kernel-rpms"
-        config_path="$build_dir/kernel-$profile.conf"
-    fi
+    visible="$build_dir/kernel-rpms"
+    config_path="$build_dir/kernel-$profile.conf"
     local -a arguments=(prepare --lock "$lock"
         --flavour "$flavour" --fedora-release "$fedora_release"
         --cache "$build_dir/kernel-rpms" --profile "$profile"
@@ -508,58 +479,9 @@ require_target_outputs() {
     [[ "$complete" == 1 ]]
 }
 
-if [[ -z "$runtime" ]]; then
-    if command -v podman >/dev/null 2>&1; then
-        runtime=podman
-    elif command -v docker >/dev/null 2>&1; then
-        runtime=docker
-    else
-        echo "error: docker or podman is required to run the mkosi builder" >&2
-        exit 1
-    fi
-fi
-
-case "$runtime" in
-    direct | docker | podman)
-        ;;
-    *)
-        echo "error: unsupported container runtime: $runtime" >&2
-        exit 1
-        ;;
-esac
-
-image_exists() {
-    case "$runtime" in
-        docker)
-            docker image inspect "$image" >/dev/null 2>&1
-            ;;
-        podman)
-            podman image exists "$image" >/dev/null 2>&1
-            ;;
-        direct)
-            return 0
-            ;;
-    esac
-}
-
-# scripts/mkosi-builder owns which builder a checkout runs. An existing
-# KATL_MKOSI_IMAGE is used as given, and a missing one is prepared under that
-# name. Without it, the builder is prepared under the default alias that
-# sibling scripts run, and this script runs the immutable image it resolved.
-if [[ "$runtime" != direct ]]; then
-    if [[ -z "${KATL_MKOSI_IMAGE:-}" ]]; then
-        builder_record="$("$repo_root/scripts/mkosi-builder" prepare "$runtime" "$image")"
-        image="$(sed -n 's/^reference=//p' <<<"$builder_record")"
-    elif ! image_exists; then
-        "$repo_root/scripts/mkosi-builder" prepare "$runtime" "$image" >/dev/null
-    fi
-fi
-
 if [[ "${1:-}" == builder-identity ]]; then
     [[ $# -eq 1 ]] || { echo 'error: builder-identity does not accept arguments' >&2; exit 2; }
-    if [[ "$runtime" == direct ]]; then
-        tools_tree="$("$repo_root/scripts/mkosi-builder" tools-tree)"
-    fi
+    tools_tree="$("$repo_root/scripts/mkosi-builder" tools-tree)"
     builder_image_identity
     exit 0
 fi
@@ -569,11 +491,7 @@ if [[ "${1:-}" == builder-version ]]; then
         echo "error: builder-version does not accept arguments" >&2
         exit 2
     fi
-    if [[ "$runtime" == direct ]]; then
-        version="$(mkosi --version)"
-    else
-        version="$("$runtime" run --rm "$image" mkosi --version)"
-    fi
+    version="$(mkosi --version)"
     version="${version#mkosi }"
     [[ -n "$version" ]] || {
         echo "error: mkosi builder returned an empty version" >&2
@@ -620,17 +538,15 @@ for ((argument_index=1; argument_index<=$#; argument_index++)); do
         esac
     done
 done
-if [[ "$runtime" == direct ]]; then
-    if [[ -z "${KATL_MKOSI_TOOLS_TREE:-}" ]]; then
-        "$repo_root/scripts/mkosi-userns" true
-        exec "$repo_root/scripts/mkosi-builder" tools-tree -- "$repo_root/scripts/mkosi" "$@"
-    fi
-    tools_tree="$KATL_MKOSI_TOOLS_TREE"
-    go_caches="$(go env GOCACHE GOMODCACHE)"
-    mapfile -t host_go_caches <<< "$go_caches"
-    go_build_cache="${host_go_caches[0]}"
-    go_mod_cache="${host_go_caches[1]}"
+if [[ -z "${KATL_MKOSI_TOOLS_TREE:-}" ]]; then
+    "$repo_root/scripts/mkosi-userns" true
+    exec "$repo_root/scripts/mkosi-builder" tools-tree -- "$repo_root/scripts/mkosi" "$@"
 fi
+tools_tree="$KATL_MKOSI_TOOLS_TREE"
+go_caches="$(go env GOCACHE GOMODCACHE)"
+mapfile -t host_go_caches <<< "$go_caches"
+go_build_cache="${host_go_caches[0]}"
+go_mod_cache="${host_go_caches[1]}"
 acquire_build_lock "$@"
 if [[ -n "$kernel_profile" ]]; then
     prepare_kernel_inputs "$kernel_profile"
@@ -733,12 +649,7 @@ else
 fi
 
 if [[ "$needs_runtime_base" == 1 ]]; then
-    if [[ "$runtime" == direct ]]; then
-        runtime_base="$build_dir"
-    else
-        runtime_base=/mkosi-build
-    fi
-    mkosi_env+=(--base-tree "$runtime_base/katl-runtime-root")
+    mkosi_env+=(--base-tree "$build_dir/katl-runtime-root")
 fi
 
 if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
@@ -752,190 +663,52 @@ if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
     mkosi_env+=(--seed "$mkosi_seed")
 fi
 
-run_flags=(
-    run
-    --rm
-    --cap-add SYS_ADMIN
-    --cap-add NET_ADMIN
-    --security-opt seccomp=unconfined
-    --security-opt label=disable
-    --volume "$repo_root:/work"
-    --workdir /work
-    --env "KATL_FLAVOUR=$flavour"
-    --env "KATL_BUILD_COMMIT=$build_commit"
-    --env "KATL_VERSION=${KATL_VERSION:-0.0.0-dev}"
-    --env "KATL_EMIT_RUNTIME_ARTIFACT=$emit_runtime_artifact"
-    --env "KATL_EMIT_INSTALLER_ISO=$emit_installer_iso"
-    --env "KATL_VMTEST_IMAGE_SUPPORT=$vmtest_image_support"
-    --env "KATL_BUILD_RUNTIME_RPMS=$([[ "$kernel_profile" == runtime || "$runtime_rpms_only" == 1 ]] && echo 1 || echo 0)"
-    --env "KATL_RUNTIME_RPMS_ONLY=$runtime_rpms_only"
-    --env GIT_HTTP_LOW_SPEED_LIMIT
-    --env GIT_HTTP_LOW_SPEED_TIME
-)
-if [[ -n "$kernel_set_sha256" ]]; then
-    run_flags+=(--env "KATL_KERNEL_LOCK=/work/_build/mkosi/kernel-rpms/records/$kernel_set_sha256.json")
-fi
-
-if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
-    run_flags+=(--env "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH")
-fi
-
-if [[ "$runtime" == direct ]]; then
-    prepare_build_dirs
-    if [[ -n "${KATL_MKOSI_WORKSPACE_DIR:-}" ]]; then
-        workspace="$KATL_MKOSI_WORKSPACE_DIR"
-        mkdir -p "$workspace"
-    else
-        # mkosi rejects a workspace inside any BuildSources directory.
-        workspace="$(mktemp -d "${TMPDIR:-/tmp}/katl-mkosi-workspace.XXXXXX")"
-        trap 'rmdir -- "$workspace" || true' EXIT
-    fi
-    if [[ -n "$installer_package_set" ]]; then
-        mkosi_installer_package_set="$build_dir/${installer_package_set##*/}"
-        mkosi_env+=(--manifest-format json)
-    fi
-    host_env=(
-        "PATH=/usr/bin:/usr/sbin:$PATH"
-        "HOME=$HOME"
-        "LANG=C.UTF-8"
-        "TERM=${TERM:-dumb}"
-        "GOCACHE=$go_build_cache"
-        "GOMODCACHE=$go_mod_cache"
-        "GOTOOLCHAIN=local"
-        "KATL_MKOSI_BUILD_DIR=$build_dir"
-        "KATL_MKOSI_CACHE_DIR=$cache_dir"
-        "KATL_MKOSI_PACKAGE_CACHE_DIR=$package_cache_dir"
-        "KATL_MKOSI_WORKSPACE_DIR=$workspace"
-        "KATL_FLAVOUR=$flavour"
-        "KATL_BUILD_COMMIT=$build_commit"
-        "KATL_VERSION=${KATL_VERSION:-0.0.0-dev}"
-        "KATL_VMTEST_IMAGE_SUPPORT=$vmtest_image_support"
-        "KATL_EMIT_RUNTIME_ARTIFACT=$emit_runtime_artifact"
-        "KATL_EMIT_INSTALLER_ISO=$emit_installer_iso"
-        "KATL_BUILD_RUNTIME_RPMS=$([[ "$kernel_profile" == runtime || "$runtime_rpms_only" == 1 ]] && echo 1 || echo 0)"
-        "KATL_RUNTIME_RPMS_ONLY=$runtime_rpms_only"
-        "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set"
-    )
-    if [[ -n "$kernel_set_sha256" ]]; then
-        host_env+=("KATL_KERNEL_LOCK=$build_dir/kernel-rpms/records/$kernel_set_sha256.json")
-    fi
-    for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IMAGE_ROLE \
-        KATL_RUNTIME_INTERFACE KATL_EXTENSION_RELEASE KATL_TEST_KATLOS_IMAGE \
-        "${!KATL_KUBERNETES_@}"; do
-        [[ ! -v "$name" ]] || host_env+=("$name=${!name}")
-    done
-    (cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
-    status=0
-    (cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/mkosi-host "$tools_tree" "${mkosi_env[@]}" "$@") || status=$?
-    if [[ "$status" -eq 0 && -n "$cache_target" ]]; then
-        store_target_cache "$cache_target" || status=1
-    fi
-    exit "$status"
-fi
-
 prepare_build_dirs
-run_flags+=(--volume "$build_dir:/mkosi-build")
-# Artifact hooks use the repository-relative path; both views must refer to the
-# selected output directory, including when it lives outside the checkout.
-run_flags+=(--volume "$build_dir:/work/_build/mkosi")
-run_flags+=(--volume "$go_mod_cache:/work/_build/go-mod")
-run_flags+=(--volume "$go_build_cache:/work/_build/go-cache")
-run_flags+=(--volume "$cache_dir:/mkosi-cache")
-run_flags+=(--volume "$package_cache_dir:/mkosi-package-cache")
-
-mkosi_env+=(--environment GOCACHE=/work/src/_build/go-cache --environment GOMODCACHE=/work/src/_build/go-mod)
-mkosi_env+=(--environment KATL_MKOSI_BUILD_DIR=/work/src/_build/mkosi)
+if [[ -n "${KATL_MKOSI_WORKSPACE_DIR:-}" ]]; then
+    workspace="$KATL_MKOSI_WORKSPACE_DIR"
+    mkdir -p "$workspace"
+else
+    # mkosi rejects a workspace inside any BuildSources directory.
+    workspace="$(mktemp -d "${TMPDIR:-/tmp}/katl-mkosi-workspace.XXXXXX")"
+    trap 'rmdir -- "$workspace" || true' EXIT
+fi
 if [[ -n "$installer_package_set" ]]; then
-    mkosi_installer_package_set="/work/$installer_package_set"
+    mkosi_installer_package_set="$build_dir/${installer_package_set##*/}"
     mkosi_env+=(--manifest-format json)
 fi
-
-# The builder gets the capabilities mkosi-sandbox needs to mount and unshare,
-# and no host devices: --privileged makes the runtime pass every node in the
-# host /dev at create time, so a hot-unplugged device fails container start.
-case "$runtime" in
-    podman)
-        run_flags+=(--userns=keep-id --user root --security-opt unmask=ALL)
-        ;;
-    docker)
-        run_flags+=(--security-opt apparmor=unconfined --security-opt systempaths=unconfined)
-        ;;
-esac
-if [[ -n "$mkosi_installer_package_set" ]]; then
-    run_flags+=(--env "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set")
-else
-    run_flags+=(--env "KATL_INSTALLER_PACKAGE_SET=")
+host_env=(
+    "PATH=/usr/bin:/usr/sbin:$PATH"
+    "HOME=$HOME"
+    "LANG=C.UTF-8"
+    "TERM=${TERM:-dumb}"
+    "GOCACHE=$go_build_cache"
+    "GOMODCACHE=$go_mod_cache"
+    "GOTOOLCHAIN=local"
+    "KATL_MKOSI_BUILD_DIR=$build_dir"
+    "KATL_MKOSI_CACHE_DIR=$cache_dir"
+    "KATL_MKOSI_PACKAGE_CACHE_DIR=$package_cache_dir"
+    "KATL_MKOSI_WORKSPACE_DIR=$workspace"
+    "KATL_FLAVOUR=$flavour"
+    "KATL_BUILD_COMMIT=$build_commit"
+    "KATL_VERSION=${KATL_VERSION:-0.0.0-dev}"
+    "KATL_VMTEST_IMAGE_SUPPORT=$vmtest_image_support"
+    "KATL_EMIT_RUNTIME_ARTIFACT=$emit_runtime_artifact"
+    "KATL_EMIT_INSTALLER_ISO=$emit_installer_iso"
+    "KATL_BUILD_RUNTIME_RPMS=$([[ "$kernel_profile" == runtime || "$runtime_rpms_only" == 1 ]] && echo 1 || echo 0)"
+    "KATL_RUNTIME_RPMS_ONLY=$runtime_rpms_only"
+    "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set"
+)
+if [[ -n "$kernel_set_sha256" ]]; then
+    host_env+=("KATL_KERNEL_LOCK=$build_dir/kernel-rpms/records/$kernel_set_sha256.json")
 fi
-
-for name in KATL_ARCHITECTURE KATL_TEST_KATLOS_IMAGE "${!KATL_KUBERNETES_@}"; do
-    [[ ! -v "$name" ]] || run_flags+=(--env "$name=${!name}")
+for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IMAGE_ROLE \
+    KATL_RUNTIME_INTERFACE KATL_EXTENSION_RELEASE KATL_TEST_KATLOS_IMAGE \
+    "${!KATL_KUBERNETES_@}"; do
+    [[ ! -v "$name" ]] || host_env+=("$name=${!name}")
 done
-
-if [[ -t 0 && -t 1 ]]; then
-    run_flags+=(--interactive --tty)
-fi
-
-set +e
-# shellcheck disable=SC2016
-"$runtime" "${run_flags[@]}" "$image" bash -lc '
-    set -uo pipefail
-    log=$(mktemp)
-    owner_marker=$(mktemp /mkosi-build/.katl-owner.XXXXXX)
-    trap "rm -f \"$log\" \"$owner_marker\"" EXIT
-    mkdir -p \
-        /work/_build/go-mod \
-        /work/_build/go-cache \
-        /work/_build/mkosi/package-cache \
-        /work/_build/mkosi/builddir \
-        /work/_build/mkosi/workspace \
-        /work/_build/mkosi/workspace/installer \
-        /work/_build/mkosi/workspace/runtime \
-        /mkosi-cache \
-        /mkosi-package-cache \
-        /mkosi-build/builddir \
-        /mkosi-build/workspace
-    export GOCACHE=/work/_build/go-cache
-    export GOMODCACHE=/work/_build/go-mod
-    go mod download
-    if [[ "$KATL_BUILD_RUNTIME_RPMS" == 1 ]]; then
-        KATL_MKOSI_BUILD_DIR=/mkosi-build scripts/mkosi-artifact-steps runtime-rpms /mkosi-package-cache || exit $?
-        chown -R --reference=/mkosi-build /mkosi-build/runtime-rpms /mkosi-package-cache/runtime-rpms || exit $?
-        if [[ "$KATL_RUNTIME_RPMS_ONLY" == 1 ]]; then exit 0; fi
-        set -- --include /mkosi-build/runtime-rpms/mkosi.conf "$@"
-    fi
-    if [[ -n "${KATL_INSTALLER_PACKAGE_SET:-}" ]]; then
-        rm -f "$KATL_INSTALLER_PACKAGE_SET"
-    fi
-    mkosi "$@" 2>&1 | tee "$log"
-    status=${PIPESTATUS[0]}
-    if [[ "$status" -eq 0 ]]; then
-        KATL_MKOSI_BUILD_DIR="$PWD/_build/mkosi" scripts/mkosi-artifact-steps finish /mkosi-cache || status=$?
-    fi
-    if [[ -d _build/mkosi ]]; then
-        # mkosi copies the cached tree with its directory modes intact.
-        find /mkosi-package-cache _build/mkosi/builddir _build/mkosi/workspace -type d -exec chmod u+rwx,go+rx {} + 2>/dev/null || true
-        # A previous build may own artifacts in a different user namespace.
-        # Only normalize outputs written by this invocation.
-        # scripts/build-kubernetes-sysext builds into a private output
-        # directory and moves the image to its final name afterwards.
-        for output in \
-            _build/mkosi/artifacts.json \
-            _build/mkosi/katl-* \
-            _build/mkosi/.kubernetes-output.*/katl-* \
-            _build/mkosi/*.json \
-            _build/mkosi/*.sha256 \
-            _build/mkosi/*.packages.tsv; do
-            [[ -e "$output" || -L "$output" ]] || continue
-            [[ -n "$(find "$output" -maxdepth 0 -cnewer "$owner_marker" -print -quit)" ]] || continue
-            chown -h --reference=/mkosi-build "$output" || status=1
-        done
-    fi
-    chown -R --reference=/work/_build/go-mod /work/_build/go-mod || status=1
-    chown -R --reference=/work/_build/go-cache /work/_build/go-cache || status=1
-    exit "$status"
-' bash "${container_mkosi_storage_args[@]}" "${mkosi_env[@]}" "$@"
-status=$?
-set -e
+(cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
+status=0
+(cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/mkosi-host "$tools_tree" "${mkosi_env[@]}" "$@") || status=$?
 if [[ "$status" -eq 0 && -n "$cache_target" ]]; then
     store_target_cache "$cache_target" || status=1
 fi

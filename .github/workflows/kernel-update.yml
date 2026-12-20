@@ -38,7 +38,6 @@ jobs:
       fedora-release: ${{ steps.capture.outputs.fedora-release }}
       matches-base: ${{ steps.capture.outputs.matches-base }}
     env:
-      KATL_CONTAINER_RUNTIME: direct
       KERNEL_RELEASE: ${{ inputs.kernel-release }}
       FEDORA_RELEASE: ${{ inputs.fedora-release }}
     defaults:

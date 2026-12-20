@@ -40,7 +40,6 @@ env:
   GOTOOLCHAIN: auto
   KATL_ARCHITECTURE: x86_64
   KATL_BUILD_COMMIT: ${{ github.sha }}
-  KATL_CONTAINER_RUNTIME: direct
   KATL_VMTEST_IMAGE_SUPPORT: "0"
 
 jobs:

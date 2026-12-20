@@ -134,17 +134,13 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 	if err != nil {
 		return err
 	}
-	basePath := baseDir
-	if os.Getenv("KATL_CONTAINER_RUNTIME") != "direct" {
-		basePath = filepath.Join("_build/mkosi", filepath.Base(baseDir))
-	}
 	defer func() {
 		if err := os.RemoveAll(baseDir); err == nil {
 			return
 		}
 		// Rootless extraction can create subordinate-UID directories. Clean
 		// only this private staging tree in the same namespace that created it.
-		cleanup := exec.Command(filepath.Join(cfg.RepoRoot, "scripts/mkosi"), "box", "--", "rm", "-rf", "--", basePath)
+		cleanup := exec.Command(filepath.Join(cfg.RepoRoot, "scripts/mkosi"), "box", "--", "rm", "-rf", "--", baseDir)
 		cleanup.Dir = cfg.RepoRoot
 		cleanup.Stdout = stdout
 		cleanup.Stderr = stderr
@@ -167,7 +163,7 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 		return fmt.Errorf("runtime changed while preparing the kernel extension build")
 	}
 	extract := exec.Command(filepath.Join(cfg.RepoRoot, "scripts/mkosi"), "box", "--",
-		"unsquashfs", "-no-progress", "-d", filepath.Join(basePath, "root"), filepath.Join(basePath, "runtime.raw"))
+		"unsquashfs", "-no-progress", "-d", filepath.Join(baseDir, "root"), filepath.Join(baseDir, "runtime.raw"))
 	extract.Dir = cfg.RepoRoot
 	extract.Stdout = stdout
 	extract.Stderr = stderr
@@ -178,8 +174,8 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 		return err
 	}
 	unpack := exec.Command(filepath.Join(cfg.RepoRoot, "scripts/mkosi"), "box", "--",
-		"tar", "--extract", "--file", filepath.Join(basePath, kernelInputsFile),
-		"--directory", filepath.Join(basePath, "root"), "--no-same-owner", "--no-same-permissions")
+		"tar", "--extract", "--file", filepath.Join(baseDir, kernelInputsFile),
+		"--directory", filepath.Join(baseDir, "root"), "--no-same-owner", "--no-same-permissions")
 	unpack.Dir = cfg.RepoRoot
 	unpack.Stdout = stdout
 	unpack.Stderr = stderr
@@ -208,7 +204,7 @@ func runBuildKernelExtension(args []string, stdout, stderr io.Writer, cfg config
 	command := exec.Command(filepath.Join(cfg.RepoRoot, "scripts/mkosi"),
 		"--profile", "kernel-extension-"+name,
 		"--cache-key", "katl-"+name+"-"+target.RuntimeSHA256+"-"+inputs.KernelSetSHA256,
-		"--base-tree", filepath.Join(basePath, "root"),
+		"--base-tree", filepath.Join(baseDir, "root"),
 		"--environment", "KATL_KERNEL_RELEASE="+target.Release,
 		"--environment", "KATL_KERNEL_SET_SHA256="+inputs.KernelSetSHA256,
 		"--environment", "KATL_RUNTIME_SHA256="+target.RuntimeSHA256,

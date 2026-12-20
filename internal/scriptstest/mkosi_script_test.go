@@ -20,64 +20,64 @@ import (
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
-func TestMkosiDirectRejectsSingleIDNamespace(t *testing.T) {
+func TestMkosiRejectsSingleIDNamespace(t *testing.T) {
 	repo := repoRoot(t)
 	cmd := exec.Command(workstationtest.Tool(t, "bwrap"), "--unshare-user", "--dev-bind", "/", "/", "--",
 		filepath.Join(repo, "scripts", "mkosi"), "build-runtime")
 	cmd.Dir = repo
-	cmd.Env = append(os.Environ(), "KATL_CONTAINER_RUNTIME=direct", "KATL_MKOSI_TOOLS_TREE=")
+	cmd.Env = append(os.Environ(), "KATL_MKOSI_TOOLS_TREE=")
 	output, err := runInGroup(t, cmd, scriptTimeout)
 	if err == nil {
-		t.Fatalf("scripts/mkosi direct build-runtime unexpectedly passed:\n%s", output)
+		t.Fatalf("scripts/mkosi build-runtime unexpectedly passed:\n%s", output)
 	}
 	if !strings.Contains(string(output), "start outside the sandbox") {
 		t.Fatalf("output missing sandbox-order guidance:\n%s", output)
 	}
 }
 
+// fakeHostBuild lets scripts/mkosi in repo run its host path without a user
+// namespace, a tools tree or a real mkosi, none of which a unit test can have
+// inside the hermetic sandbox. scripts/mkosi-userns runs its command as is,
+// scripts/mkosi-host becomes host, which receives the tools tree and mkosi
+// arguments in the environment scripts/mkosi gives it, and a mkosi on PATH
+// answers --version. The returned environment selects that tools tree and PATH.
+func fakeHostBuild(t *testing.T, repo, bin, host string) []string {
+	t.Helper()
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeExecutable(t, bin, "mkosi", `echo "mkosi 26"`)
+	writeFakeExecutable(t, filepath.Join(repo, "scripts"), "mkosi-userns", `exec "$@"`)
+	writeFakeExecutable(t, filepath.Join(repo, "scripts"), "mkosi-host", host)
+	return []string{
+		"PATH=" + bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"KATL_MKOSI_TOOLS_TREE=" + filepath.Join(t.TempDir(), "tools-tree"),
+	}
+}
+
+// A build leaves the directory modes of the tree mkosi produced untouched,
+// whether mkosi built it or copied it from its image cache. Wrong
+// implementations this separates: a post-build pass that normalises modes
+// across the output.
 func TestMkosiPreservesCachedTreeModes(t *testing.T) {
 	repo := scriptRepoFixture(t)
 	bin := t.TempDir()
 	buildDir := filepath.Join(repo, "_build", "mkosi")
-	writeFakeExecutable(t, bin, "podman", `
-if [[ "$1" == image ]]; then exit 0; fi
-while [[ "$1" != bash ]]; do
-  if [[ "$1" == --volume ]]; then
-    case "$2" in
-      *:/mkosi-cache) export cache="${2%:/mkosi-cache}" ;;
-      *:/mkosi-package-cache) package_cache="${2%:/mkosi-package-cache}" ;;
-    esac
-    shift
-  fi
-  shift
-done
-# Run the wrapper's real container body against the fixture's host paths.
-program="$3"
-program="${program//\/mkosi-build/$build}"
-program="${program//\/mkosi-cache/$cache}"
-program="${program//\/mkosi-package-cache/$package_cache}"
-program="${program//\/work\//$PWD/}"
-exec bash -c "$program" bash "${@:4}"
-`)
-	writeFakeExecutable(t, bin, "mkosi", `
+	stubMkosiGoBuilds(t, bin)
+	env := fakeHostBuild(t, repo, bin, `
+cache="$KATL_MKOSI_CACHE_DIR"
 tree="$cache/runtime.cache"
 if [[ ! -d "$tree" ]]; then
   mkdir -p "$tree/usr/lib64" "$tree/root"
   chmod 0555 "$tree/usr/lib64"
   chmod 0700 "$tree/root"
 fi
-cp -a "$tree" "$build/katl-runtime-root"
+cp -a "$tree" "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 `)
-	// The fake builder does not need modules or the package installation.
-	writeFakeExecutable(t, bin, "go", `exit 0`)
-	env := append(gittest.Env(os.Environ(), repo),
-		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"KATL_CONTAINER_RUNTIME=podman", "KATL_MKOSI_IMAGE=fixture",
-		"KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_CACHE_DIR=", "KATL_MKOSI_PACKAGE_CACHE_DIR=",
-		"KATL_BUILD_RUNTIME_RPMS=0", "KATL_MKOSI_LOCK_FD=", "build="+buildDir)
+	env = append(gittest.Env(os.Environ(), repo), env...)
+	env = append(env, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_CACHE_DIR=", "KATL_MKOSI_PACKAGE_CACHE_DIR=", "KATL_MKOSI_LOCK_FD=")
 
 	for _, phase := range []string{"fresh", "cached"} {
-		// Use the generic build path to exercise the same post-build permission pass.
 		cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "-f", "build")
 		cmd.Dir, cmd.Env = repo, env
 		output, err := runInGroup(t, cmd, scriptTimeout)
@@ -110,39 +110,25 @@ func TestMkosiRuntimeCacheUsesIncludedBinaryIdentity(t *testing.T) {
 	tmp := t.TempDir()
 	buildDir := filepath.Join(tmp, "mkosi-build")
 	bin := filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatalf("MkdirAll(%s) error = %v", bin, err)
-	}
 	builderCalled := filepath.Join(tmp, "builder-called")
-	writeFakeExecutable(t, bin, "podman", `if [[ "${1:-}" == "image" && "${2:-}" == "exists" ]]; then
-  exit 0
-fi
-if [[ "${1:-}" == "image" && "${2:-}" == "inspect" ]]; then
-  printf 'fake-builder-image-id\n'
-  exit 0
-fi
-[[ "$1" == run ]]
-touch "$KATL_FAKE_BUILDER_CALLED"
-`)
 	stubMkosiGoBuilds(t, bin, included, guest)
+	env := fakeHostBuild(t, repo, bin, "touch "+shellQuote(builderCalled))
 	seedRuntimeCacheOutputs(t, buildDir)
-	env := append(
+	env = append(
 		os.Environ(),
-		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"KATL_CONTAINER_RUNTIME=podman",
-		"KATL_MKOSI_BUILD_DIR="+buildDir,
-		"KATL_FAKE_BUILDER_CALLED="+builderCalled,
-		"KATL_BUILD_COMMIT=cache-test",
-		"KATL_VERSION=0.0.0-cache-test",
-		"TMPDIR="+tmp,
+		append(env,
+			"KATL_MKOSI_BUILD_DIR="+buildDir,
+			"KATL_BUILD_COMMIT=cache-test",
+			"KATL_VERSION=0.0.0-cache-test",
+			"TMPDIR="+tmp,
+		)...,
 	)
-	env = append(env, activeGoCacheEnv(t)...)
 
-	build := func(t *testing.T, imageSupport string, wantHit bool) {
+	build := func(t *testing.T, imageSupport string, wantHit bool, overrides ...string) {
 		t.Helper()
 		cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "build-runtime")
 		cmd.Dir = repo
-		cmd.Env = append(env, "KATL_VMTEST_IMAGE_SUPPORT="+imageSupport)
+		cmd.Env = append(append(env, "KATL_VMTEST_IMAGE_SUPPORT="+imageSupport), overrides...)
 		output, err := runInGroup(t, cmd, scriptTimeout)
 		if err != nil {
 			t.Fatalf("scripts/mkosi build-runtime failed: %v\n%s", err, output)
@@ -184,6 +170,15 @@ touch "$KATL_FAKE_BUILDER_CALLED"
 		writeTemporaryFile(t, filepath.Join(repo, guest, "cache_identity_probe.go"), "package main\n\nfunc init() { println(\"changed instrumented guest agent\") }\n")
 		build(t, "1", false)
 	})
+
+	// Artifacts built by one tools tree are not evidence for another.
+	t.Run("other tools tree", func(t *testing.T) {
+		build(t, "1", false)
+		build(t, "1", true)
+		other := "KATL_MKOSI_TOOLS_TREE=" + filepath.Join(t.TempDir(), "other-tools-tree")
+		build(t, "1", false, other)
+		build(t, "1", true, other)
+	})
 }
 
 func TestMkosiRuntimeCacheMissesWhenBinaryIdentityUnavailable(t *testing.T) {
@@ -191,38 +186,25 @@ func TestMkosiRuntimeCacheMissesWhenBinaryIdentityUnavailable(t *testing.T) {
 	tmp := t.TempDir()
 	buildDir := filepath.Join(tmp, "mkosi-build")
 	bin := filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatalf("MkdirAll(%s) error = %v", bin, err)
-	}
-	podmanArgs := filepath.Join(tmp, "podman-args.txt")
-	writeFakeExecutable(t, bin, "podman", `if [[ "${1:-}" == "image" && "${2:-}" == "exists" ]]; then
-  exit 0
-fi
-if [[ "${1:-}" == "image" && "${2:-}" == "inspect" ]]; then
-  printf 'fake-builder-image-id\n'
-  exit 0
-fi
-printf '%s\n' "$*" >> "$KATL_FAKE_PODMAN_ARGS"
-`)
+	builderRuns := filepath.Join(tmp, "builder-runs.txt")
 	stubMkosiGoBuilds(t, bin)
+	env := fakeHostBuild(t, repo, bin, `echo run >> `+shellQuote(builderRuns))
 	seedRuntimeCacheOutputs(t, buildDir)
-	env := append(
+	env = append(
 		os.Environ(),
-		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"KATL_CONTAINER_RUNTIME=podman",
-		"KATL_MKOSI_BUILD_DIR="+buildDir,
-		"KATL_FAKE_PODMAN_ARGS="+podmanArgs,
-		"KATL_BUILD_COMMIT=cache-test",
-		"KATL_VERSION=0.0.0-cache-test",
-		"TMPDIR="+tmp,
+		append(env,
+			"KATL_MKOSI_BUILD_DIR="+buildDir,
+			"KATL_BUILD_COMMIT=cache-test",
+			"KATL_VERSION=0.0.0-cache-test",
+			"TMPDIR="+tmp,
+		)...,
 	)
-	env = append(env, activeGoCacheEnv(t)...)
 
 	build := func(overrides ...string) string {
 		t.Helper()
 		cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "build-runtime")
 		cmd.Dir = repo
-		cmd.Env = append(env, overrides...)
+		cmd.Env = append(append([]string(nil), env...), overrides...)
 		output, err := runInGroup(t, cmd, scriptTimeout)
 		if err != nil {
 			t.Fatalf("scripts/mkosi build-runtime failed: %v\n%s", err, output)
@@ -233,15 +215,15 @@ printf '%s\n' "$*" >> "$KATL_FAKE_PODMAN_ARGS"
 	build()
 	stamp := filepath.Join(buildDir, ".katl-stamps", "runtime.sha256")
 	before := mustReadFile(t, stamp)
-	if err := os.Remove(podmanArgs); err != nil {
+	if err := os.Remove(builderRuns); err != nil {
 		t.Fatalf("remove initial builder log: %v", err)
 	}
 
 	if output := build("KATL_FAKE_GO_BUILD_FAIL=1"); strings.Contains(output, "mkosi cache hit: runtime") {
 		t.Fatalf("binary identity failure still hit cache:\n%s", output)
 	}
-	if got := readLinesForScripts(t, podmanArgs); len(got) == 0 {
-		t.Fatalf("binary identity failure did not invoke fake podman")
+	if got := readLinesForScripts(t, builderRuns); len(got) == 0 {
+		t.Fatalf("binary identity failure did not run the builder")
 	}
 	if after := mustReadFile(t, stamp); !bytes.Equal(after, before) {
 		t.Fatalf("binary identity failure changed cache stamp from %q to %q", before, after)
@@ -255,10 +237,8 @@ func TestMkosiImageCacheWithExternalExtensions(t *testing.T) {
 	bin := filepath.Join(tmp, "bin")
 	scripts := filepath.Join(fixture, "scripts")
 	buildDir := filepath.Join(fixture, "_build", "mkosi")
-	for _, dir := range []string{bin, scripts} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(scripts, 0o755); err != nil {
+		t.Fatal(err)
 	}
 	seedRuntimeCacheOutputs(t, buildDir)
 	if err := os.WriteFile(filepath.Join(fixture, "mkosi.conf"), []byte("[Distribution]\nRelease=44\n"), 0o644); err != nil {
@@ -277,20 +257,17 @@ func TestMkosiImageCacheWithExternalExtensions(t *testing.T) {
 	writeFakeExecutable(t, scripts, "build-endpoint-advertiser-sysext", "exit 0\n")
 	writeFakeExecutable(t, scripts, "build-katlos-install-image", `printf 'assembled\n' >> "$KATL_ASSEMBLY_LOG"
 `)
-	writeFakeExecutable(t, bin, "podman", `if [[ "${2:-}" == inspect ]]; then printf 'builder-id\n'; fi
-`)
 	stubMkosiGoBuilds(t, bin)
+	hostEnv := fakeHostBuild(t, fixture, bin, "exit 0\n")
 	log := filepath.Join(tmp, "assembly.log")
-	env := append(os.Environ(),
-		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+	env := append(os.Environ(), hostEnv...)
+	env = append(env,
 		"KATL_REPO_ROOT="+fixture,
 		"KATL_MKOSI_BUILD_DIR="+buildDir,
-		"KATL_CONTAINER_RUNTIME=podman",
 		"KATL_VERSION=0.0.0-dev",
 		"KATL_ARCHITECTURE=x86_64",
 		"KATL_ASSEMBLY_LOG="+log,
 	)
-	env = append(env, activeGoCacheEnv(t)...)
 	// A repeated ordinary build is cached. An external selection must always
 	// reach assembly, including when only its blob contents have changed.
 	for _, step := range []struct {
@@ -329,19 +306,31 @@ func TestMkosiImageCacheWithExternalExtensions(t *testing.T) {
 	}
 }
 
+// shellQuote quotes a path for the body of a fake script.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // stubMkosiGoBuilds replaces incidental Go compilation in scripts/mkosi and
 // its build hooks. Cache tests need deterministic binary bytes to hash, so
 // packages whose sources they change are compiled for real. The hook's kernel
-// input export needs a real builder root and is skipped; every other go run,
+// input export needs a real builder root and is skipped, as is module
+// download; every other go run,
 // including scripts/mkosi kernel preparation, stays intact.
 func stubMkosiGoBuilds(t *testing.T, bin string, realPackages ...string) {
 	t.Helper()
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	goPath := workstationtest.Tool(t, "go")
 	if err := os.Symlink(goPath, filepath.Join(bin, "real-go")); err != nil {
 		t.Fatal(err)
 	}
 	writeFakeExecutable(t, bin, "go", `
 if [[ "$1" == run && "${3:-}" == export-kernel-inputs ]]; then
+  exit 0
+fi
+if [[ "$1" == mod && "$2" == download ]]; then
   exit 0
 fi
 package="${@: -1}"
@@ -458,48 +447,14 @@ func writeTemporaryFile(t *testing.T, path string, content string) {
 	})
 }
 
-func activeGoCacheEnv(t *testing.T) []string {
-	t.Helper()
-	values := make([]string, 0, 2)
-	for _, item := range []struct {
-		name string
-		env  string
-	}{
-		{"GOMODCACHE", "KATL_GO_MOD_CACHE"},
-		{"GOCACHE", "KATL_GO_BUILD_CACHE"},
-	} {
-		cmd := exec.Command("go", "env", item.name)
-		output, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("go env %s failed: %v\n%s", item.name, err, output)
-		}
-		value := strings.TrimSpace(string(output))
-		if value == "" {
-			t.Fatalf("go env %s returned an empty path", item.name)
-		}
-		values = append(values, item.env+"="+value)
-	}
-	return values
-}
-
 func TestMkosiFlavourInvalidatesArtifacts(t *testing.T) {
 	repo, tmp := scriptRepoFixture(t), t.TempDir()
 	buildDir, bin := filepath.Join(tmp, "build"), filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	stubMkosiGoBuilds(t, bin)
 	calls := filepath.Join(tmp, "calls")
-	writeFakeExecutable(t, bin, "podman", `if [[ "$1" == image ]]; then
-  [[ "$2" != inspect ]] || echo fake-image
-  exit 0
-fi
-printf 'CALL\n' >> "$KATL_FAKE_PODMAN_ARGS"
-printf '%s\n' "$@" >> "$KATL_FAKE_PODMAN_ARGS.detail"
-`)
+	env := fakeHostBuild(t, repo, bin, `printf '%s %s\n' "$KATL_FLAVOUR" "$KATL_MKOSI_CACHE_DIR" >> `+shellQuote(calls))
 	seedRuntimeCacheOutputs(t, buildDir)
-	env := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "KATL_CONTAINER_RUNTIME=podman", "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_FAKE_PODMAN_ARGS="+calls, "KATL_BUILD_COMMIT=flavour-test", "KATL_VERSION=2026.9.0-dev.1")
-	env = append(env, activeGoCacheEnv(t)...)
+	env = append(os.Environ(), append(env, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_BUILD_COMMIT=flavour-test", "KATL_VERSION=2026.9.0-dev.1")...)
 	for _, step := range []struct {
 		flavour string
 		builds  int
@@ -520,12 +475,19 @@ printf '%s\n' "$@" >> "$KATL_FAKE_PODMAN_ARGS.detail"
 	if out, err := runInGroup(t, cmd, scriptTimeout); err != nil {
 		t.Fatalf("changed mkosi input: %v\n%s", err, out)
 	}
-	if got := len(readLinesForScripts(t, calls)); got != 4 {
-		t.Fatalf("workspace configuration change did not rebuild: calls=%d", got)
+	runs := readLinesForScripts(t, calls)
+	if len(runs) != 4 {
+		t.Fatalf("workspace configuration change did not rebuild: calls=%d", len(runs))
 	}
-	invocations := string(mustReadFile(t, calls+".detail"))
-	if !strings.Contains(invocations, "KATL_FLAVOUR=lts") || !strings.Contains(invocations, "image-cache-lts:/mkosi-cache") {
-		t.Fatalf("LTS kernel selection/cache was not passed to builder: %s", invocations)
+	// Each flavour builds in its own image cache, so one never reuses the other's packages.
+	want := []string{
+		"standard " + filepath.Join(buildDir, "image-cache"),
+		"lts " + filepath.Join(buildDir, "image-cache-lts"),
+		"standard " + filepath.Join(buildDir, "image-cache"),
+		"standard " + filepath.Join(buildDir, "image-cache"),
+	}
+	if strings.Join(runs, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("builder runs (flavour, cache) = %q, want %q", runs, want)
 	}
 }
 
@@ -548,34 +510,7 @@ func TestMkosiWorktreeBuildsShareCacheSafely(t *testing.T) {
 	}
 
 	bin := filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	stubMkosiGoBuilds(t, bin)
-	writeFakeExecutable(t, bin, "podman", `if [[ "$1" == image ]]; then
-  [[ "$2" != inspect ]] || echo fake-image
-  exit 0
-fi
-cache="" build="" previous=""
-for arg in "$@"; do
-  if [[ "$previous" == --volume ]]; then
-    case "$arg" in
-      *:/mkosi-cache) cache="${arg%:/mkosi-cache}" ;;
-      *:/mkosi-build) build="${arg%:/mkosi-build}" ;;
-    esac
-  fi
-  previous="$arg"
-done
-tree="$cache/fake.cache"
-rm -rf "$tree"
-mkdir -p "$tree"
-for package in $KATL_FAKE_PACKAGES; do
-  printf '%s\n' "$package" >"$tree/$package"
-  sleep 0.2
-done
-rm -rf "$build/katl-runtime-root"
-cp -a "$tree" "$build/katl-runtime-root"
-`)
 	packageSets := [][]string{{}, {}}
 	for i := 1; i <= 10; i++ {
 		packageSets[0] = append(packageSets[0], fmt.Sprintf("alpha-%d", i))
@@ -586,9 +521,22 @@ cp -a "$tree" "$build/katl-runtime-root"
 	outputs := make([][]byte, len(worktrees))
 	var builds sync.WaitGroup
 	for i, worktree := range worktrees {
+		// Each worktree's builder installs its own package set. The builder
+		// runs in a cleared environment, so the set is part of its script.
+		hostEnv := fakeHostBuild(t, worktree, bin, `cache="$KATL_MKOSI_CACHE_DIR"
+tree="$cache/fake.cache"
+rm -rf "$tree"
+mkdir -p "$tree"
+for package in `+strings.Join(packageSets[i], " ")+`; do
+  printf '%s\n' "$package" >"$tree/$package"
+  sleep 0.2
+done
+rm -rf "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
+cp -a "$tree" "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
+`)
 		env := gittest.Env(os.Environ(), worktree)
-		env = append(env, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "KATL_CONTAINER_RUNTIME=podman", "KATL_MKOSI_BUILD_DIR=", "KATL_MKOSI_CACHE_DIR=", "KATL_MKOSI_LOCK_FD=", "KATL_FAKE_PACKAGES="+strings.Join(packageSets[i], " "), "TMPDIR="+tmp)
-		env = append(env, activeGoCacheEnv(t)...)
+		env = append(env, hostEnv...)
+		env = append(env, "KATL_MKOSI_BUILD_DIR=", "KATL_MKOSI_CACHE_DIR=", "KATL_MKOSI_LOCK_FD=", "TMPDIR="+tmp)
 		cmd := exec.Command(filepath.Join(worktree, "scripts", "mkosi"), "runtime")
 		cmd.Dir, cmd.Env = worktree, env
 		builds.Add(1)
@@ -625,22 +573,14 @@ func TestMkosiBuildRequiresEveryArtifact(t *testing.T) {
 		t.Run(missing, func(t *testing.T) {
 			tmp := t.TempDir()
 			buildDir, bin := filepath.Join(tmp, "build"), filepath.Join(tmp, "bin")
-			if err := os.MkdirAll(bin, 0o755); err != nil {
-				t.Fatal(err)
-			}
 			stubMkosiGoBuilds(t, bin)
 			// The builder reports success without restoring the artifact.
-			writeFakeExecutable(t, bin, "podman", `if [[ "$1" == image ]]; then
-  [[ "$2" != inspect ]] || echo fake-image
-fi
-exit 0
-`)
+			env := fakeHostBuild(t, repo, bin, "exit 0\n")
 			seedRuntimeCacheOutputs(t, buildDir)
 			if err := os.RemoveAll(filepath.Join(buildDir, missing)); err != nil {
 				t.Fatal(err)
 			}
-			env := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "KATL_CONTAINER_RUNTIME=podman", "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=", "KATL_BUILD_COMMIT=artifact-test", "KATL_VERSION=0.0.0-artifact-test", "TMPDIR="+tmp)
-			env = append(env, activeGoCacheEnv(t)...)
+			env = append(os.Environ(), append(env, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=", "KATL_BUILD_COMMIT=artifact-test", "KATL_VERSION=0.0.0-artifact-test", "TMPDIR="+tmp)...)
 
 			for attempt := 1; attempt <= 2; attempt++ {
 				cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "build-runtime")
@@ -662,23 +602,15 @@ exit 0
 func TestMkosiNestedBuildsReuseLock(t *testing.T) {
 	repo, tmp := scriptRepoFixture(t), t.TempDir()
 	buildDir, bin := filepath.Join(tmp, "build"), filepath.Join(tmp, "bin")
-	if err := os.MkdirAll(bin, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	stubMkosiGoBuilds(t, bin)
-	writeFakeExecutable(t, bin, "podman", `if [[ "$1" == image ]]; then
-  [[ "$2" != inspect ]] || echo fake-image
-fi
-exit 0
-`)
+	env := fakeHostBuild(t, repo, bin, "exit 0\n")
 	writeFakeExecutable(t, filepath.Join(repo, "scripts"), "build-endpoint-advertiser-sysext", `exec "$(dirname "$0")/mkosi" --profile endpoint-advertiser-sysext -f build
 `)
 	writeFakeExecutable(t, filepath.Join(repo, "scripts"), "build-katlos-install-image", "exit 0\n")
 	seedRuntimeCacheOutputs(t, buildDir)
 	writeReleaseArtifact(t, buildDir, "katlos-install-0.0.0-dev-x86_64.squashfs")
 	writeReleaseArtifact(t, buildDir, "katl-endpoint-advertiser.raw")
-	env := append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "KATL_CONTAINER_RUNTIME=podman", "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=", "KATL_VERSION=0.0.0-dev", "KATL_ARCHITECTURE=x86_64", "TMPDIR="+tmp)
-	env = append(env, activeGoCacheEnv(t)...)
+	env = append(os.Environ(), append(env, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=", "KATL_VERSION=0.0.0-dev", "KATL_ARCHITECTURE=x86_64", "TMPDIR="+tmp)...)
 
 	cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "build-katlos-install-image")
 	cmd.Dir, cmd.Env = repo, env
@@ -733,6 +665,59 @@ func TestMkosiWithLockRequiresACommand(t *testing.T) {
 	}
 }
 
+// Image builds run on the host. A stale KATL_CONTAINER_RUNTIME or
+// KATL_MKOSI_IMAGE in the caller's environment, from before the container path
+// was removed, must not bring a container runtime back.
+func TestMkosiStartsNoContainerRuntime(t *testing.T) {
+	repo, tmp := scriptRepoFixture(t), t.TempDir()
+	buildDir, bin := filepath.Join(tmp, "build"), filepath.Join(tmp, "bin")
+	stubMkosiGoBuilds(t, bin)
+	env := fakeHostBuild(t, repo, bin, "exit 0\n")
+	runtimeCalls := filepath.Join(tmp, "runtime-calls")
+	for _, name := range []string{"podman", "docker"} {
+		writeFakeExecutable(t, bin, name, `echo "$0 $*" >> `+shellQuote(runtimeCalls)+"\nexit 1\n")
+	}
+	seedRuntimeCacheOutputs(t, buildDir)
+	env = append(os.Environ(), append(env, "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=",
+		"KATL_CONTAINER_RUNTIME=podman", "KATL_MKOSI_IMAGE=localhost/katl-mkosi-builder:stale", "TMPDIR="+tmp)...)
+
+	for _, args := range [][]string{{"build-runtime"}, {"--profile", "installer-image", "-f", "build"}} {
+		cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), args...)
+		cmd.Dir, cmd.Env = repo, env
+		if output, err := runInGroup(t, cmd, scriptTimeout); err != nil {
+			t.Fatalf("scripts/mkosi %v: %v\n%s", args, err, output)
+		}
+	}
+	if _, err := os.Stat(runtimeCalls); !os.IsNotExist(err) {
+		t.Fatalf("scripts/mkosi started a container runtime:\n%s", mustReadFile(t, runtimeCalls))
+	}
+}
+
+func TestMkosiBuilderVersion(t *testing.T) {
+	repo, bin := repoRoot(t), t.TempDir()
+	for _, tc := range []struct {
+		name, mkosi string
+		args        []string
+		want        string
+		fail        bool
+	}{
+		{name: "version", mkosi: `echo "mkosi 26.1"`, want: "26.1\n"},
+		{name: "empty version", mkosi: `echo "mkosi "`, fail: true},
+		{name: "arguments", mkosi: `echo "mkosi 26"`, args: []string{"extra"}, fail: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFakeExecutable(t, bin, "mkosi", tc.mkosi)
+			cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), append([]string{"builder-version"}, tc.args...)...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			output, err := cmd.Output()
+			if (err != nil) != tc.fail || string(output) != tc.want {
+				t.Fatalf("builder-version %v = %q, %v; want %q, failure=%t", tc.args, output, err, tc.want, tc.fail)
+			}
+		})
+	}
+}
+
 const scriptTimeout = 10 * time.Minute
 
 var errScriptTimeout = errors.New("script timed out")
@@ -770,48 +755,5 @@ func runInGroupContext(t *testing.T, ctx context.Context, cmd *exec.Cmd, timeout
 		killGroup()
 		<-done
 		return out.Bytes(), errScriptTimeout
-	}
-}
-
-// The builder must not receive host devices: --privileged and --device make
-// the runtime enumerate /dev at create time, and a device that disappears
-// before start fails the build.
-func TestMkosiBuilderGetsNoHostDevices(t *testing.T) {
-	for _, runtime := range []string{"podman", "docker"} {
-		t.Run(runtime, func(t *testing.T) {
-			repo, tmp := scriptRepoFixture(t), t.TempDir()
-			bin := filepath.Join(tmp, "bin")
-			if err := os.MkdirAll(bin, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			args := filepath.Join(tmp, "args")
-			writeFakeExecutable(t, bin, runtime, `if [[ "$1" == image ]]; then
-  exit 0
-fi
-printf '%s\n' "$@" > "$KATL_FAKE_RUNTIME_ARGS"
-`)
-			cmd := exec.Command(filepath.Join(repo, "scripts/mkosi"), "--version")
-			cmd.Dir = repo
-			cmd.Env = append(os.Environ(),
-				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"KATL_CONTAINER_RUNTIME="+runtime,
-				"KATL_MKOSI_BUILD_DIR="+filepath.Join(tmp, "build"),
-				"KATL_FAKE_RUNTIME_ARGS="+args,
-			)
-			cmd.Env = append(cmd.Env, activeGoCacheEnv(t)...)
-			if out, err := runInGroup(t, cmd, scriptTimeout); err != nil {
-				t.Fatalf("%v\n%s", err, out)
-			}
-
-			got := readLinesForScripts(t, args)
-			for _, arg := range got {
-				if arg == "--privileged" || arg == "--device" || strings.HasPrefix(arg, "--device=") {
-					t.Fatalf("builder run passes host devices via %s: %v", arg, got)
-				}
-			}
-			if !containsString(got, "SYS_ADMIN") {
-				t.Fatalf("builder run lacks CAP_SYS_ADMIN needed by mkosi-sandbox: %v", got)
-			}
-		})
 	}
 }

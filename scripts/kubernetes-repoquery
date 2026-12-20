@@ -1,17 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ "${KATL_CONTAINER_RUNTIME:-}" == direct ]]; then
-    repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-    cd "$repo_root"
-    exec scripts/mkosi box -- bash -c '
-        set -euo pipefail
-        scratch="$(mktemp -d)"
-        trap "rm -rf -- \"\$scratch\"" EXIT
-        scripts/dnf5-repoquery "$scratch" "$@"
-    ' bash "$@"
-fi
-
-exec "${KATL_CONTAINER_RUNTIME:-docker}" run --rm \
-    "${KATL_MKOSI_IMAGE:-localhost/katl-mkosi-builder:fedora-$("$(dirname "${BASH_SOURCE[0]}")/fedora-release")-go-squashfs}" \
-    dnf5 "$@"
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+exec scripts/mkosi box -- bash -c '
+    set -euo pipefail
+    scratch="$(mktemp -d)"
+    trap "rm -rf -- \"\$scratch\"" EXIT
+    scripts/dnf5-repoquery "$scratch" "$@"
+' bash "$@"

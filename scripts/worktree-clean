@@ -4,6 +4,7 @@ set -euo pipefail
 repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 go_bin="${KATL_WORKTREE_GO:-go}"
 devclean_bin="${KATL_DEVCLEAN:-}"
+export KATL_MKOSI_USERNS="$repo_root/scripts/mkosi-userns"
 
 if [[ "$#" -ne 1 ]]; then
     printf 'usage: scripts/worktree-clean <worktree-path>\n' >&2

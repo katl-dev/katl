@@ -14,9 +14,6 @@ ln -s /var/lib/katl/kubernetes/cni/bin "$DESTDIR/opt/cni/bin"
 ln -s /var/lib/katl/kubernetes/cni/net.d "$DESTDIR/etc/cni/net.d"
 ln -sf ../systemd-networkd.service "$DESTDIR/usr/lib/systemd/system/multi-user.target.wants/systemd-networkd.service"
 
-if [[ ! -f "$repo/go.mod" && -f /work/go.mod ]]; then
-    repo=/work
-fi
 
 if [[ ! -f "$repo/go.mod" ]]; then
     echo "error: could not find repository root for Katl runtime build" >&2

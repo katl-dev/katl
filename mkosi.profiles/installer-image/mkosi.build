@@ -6,9 +6,6 @@ version="${KATL_VERSION:-0.0.0-dev}"
 
 mkdir -p "$DESTDIR/usr/bin"
 
-if [[ ! -f "$repo/go.mod" && -f /work/go.mod ]]; then
-    repo=/work
-fi
 
 if [[ ! -f "$repo/go.mod" ]]; then
     echo "error: could not find repository root for katlos-install build" >&2

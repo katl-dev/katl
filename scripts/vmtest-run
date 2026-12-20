@@ -680,7 +680,7 @@ prepare_resource_manifest() {
     revision="$(git_revision)"
 	mkosi_version="${KATL_VMTEST_MKOSI_VERSION:-}"
 	if [[ -z "$mkosi_version" ]] && ! mkosi_version="$("$repo_root/scripts/mkosi" builder-version)"; then
-		setup_failures+=("detect the containerized mkosi builder version")
+		setup_failures+=("detect the mkosi builder version")
 		return 1
 	fi
     printf 'vmtest recording current repo artifacts and resolved package inputs\n' >&2
@@ -1356,8 +1356,10 @@ evidence() {
     fi
 }
 
-# What may be deleted is decided by cmd/katl-devclean.
+# What may be deleted is decided by cmd/katl-devclean. It removes subuid-owned
+# files from the build namespace of scripts/mkosi-userns.
 devclean() {
+    export KATL_MKOSI_USERNS="$repo_root/scripts/mkosi-userns"
     if [[ -n "${KATL_DEVCLEAN:-}" ]]; then
         "$KATL_DEVCLEAN" "$@"
     elif command -v katl-devclean >/dev/null 2>&1; then
