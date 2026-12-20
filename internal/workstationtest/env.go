@@ -110,6 +110,13 @@ func Run(m *testing.M, pathCheck *func(string) error) (status int) {
 			return 1
 		}
 	}
+	// Likewise it must not write the developer's evidence store. The stand-in
+	// for katl-dev-evidence keeps the entries it allocates under the store
+	// directory named by KATL_FAKE_EVIDENCE_STORE, which a test can redirect.
+	if err := installFakeEvidence(dir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	if err := disableGoTelemetry(nil); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
@@ -120,6 +127,30 @@ func Run(m *testing.M, pathCheck *func(string) error) (status int) {
 		return 1
 	}
 	return status
+}
+
+const fakeEvidence = `#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1" == new && $# -eq 2 ]] || exit 64
+entry="$KATL_FAKE_EVIDENCE_STORE/$2"
+mkdir -p -- "$(dirname -- "$entry")"
+mkdir -m 0700 -- "$entry"
+printf '%s\n' "$entry"
+`
+
+func installFakeEvidence(dir string) error {
+	store := filepath.Join(dir, "evidence")
+	if err := os.Mkdir(store, 0o700); err != nil {
+		return err
+	}
+	tool := filepath.Join(dir, "katl-dev-evidence")
+	if err := os.WriteFile(tool, []byte(fakeEvidence), 0o700); err != nil {
+		return err
+	}
+	if err := os.Setenv("KATL_FAKE_EVIDENCE_STORE", store); err != nil {
+		return err
+	}
+	return os.Setenv("KATL_DEV_EVIDENCE", tool)
 }
 
 // Point the command at the isolated config directory before calling this.

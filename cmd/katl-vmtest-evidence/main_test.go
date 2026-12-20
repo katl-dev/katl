@@ -72,7 +72,7 @@ func TestCollectEvidence(t *testing.T) {
 	}
 
 	upload := filepath.Join(root, "upload")
-	if err := collectEvidence(filepath.Join(root, "hosted-evidence"), filepath.Join(root, "production-vmtest"), upload); err != nil {
+	if err := collectEvidence(filepath.Join(root, "hosted-evidence"), upload, filepath.Join(root, "production-vmtest")); err != nil {
 		t.Fatal(err)
 	}
 

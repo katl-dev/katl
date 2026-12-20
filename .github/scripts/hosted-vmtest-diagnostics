@@ -54,5 +54,15 @@ if ! command -v nix >/dev/null 2>&1 ||
     echo '::warning title=VM evidence::The ci shell is unavailable, so no redacted VM evidence was staged for upload; see the setup step that failed.'
     exit 0
 fi
-.github/scripts/ci-shell go run ./cmd/katl-vmtest-evidence _build/hosted-evidence "${KATL_VMTEST_RUN_DIR:?}" "$upload_dir"
+# Each run of this workflow run stored its record in the evidence store, and a
+# failed run also kept its run directory. katl-dev-evidence owns the store's
+# location, so it names the entries.
+records=("${KATL_VMTEST_RUN_DIR:?}")
+if [[ -n "${GITHUB_RUN_ID:-}" ]]; then
+    while read -r path; do
+        records+=("$path")
+    done < <(.github/scripts/ci-shell go run ./cmd/katl-dev-evidence list |
+        awk -v prefix="$GITHUB_RUN_ID-" '$1 == "vmtest" && index($2, prefix) == 1 { print $NF }')
+fi
+.github/scripts/ci-shell go run ./cmd/katl-vmtest-evidence _build/hosted-evidence "$upload_dir" "${records[@]}"
 printf 'upload-dir=%s\n' "$upload_dir" >>"${GITHUB_OUTPUT:?}"

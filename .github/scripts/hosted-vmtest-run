@@ -4,6 +4,12 @@ set -euo pipefail
 # Every hosted lane is a required suite, which cannot run without libvirt.
 export KATL_VMTEST_SUITE=required
 
+# The diagnostics step finds the run's evidence entry by this prefix.
+if [[ -n "${GITHUB_RUN_ID:-}" ]]; then
+    KATL_VMTEST_RUN_ID="$GITHUB_RUN_ID-${GITHUB_RUN_ATTEMPT:-1}-$(date -u +%H%M%S)-$$"
+    export KATL_VMTEST_RUN_ID
+fi
+
 if [[ "$(id -u)" == 0 ]]; then
     exec scripts/vmtest-run "$@"
 fi

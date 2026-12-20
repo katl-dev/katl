@@ -94,14 +94,14 @@ Host health is recorded first, and runs are classified only once thresholds are 
 
 `scripts/vmtest-run` records `host-health.json` on every run: host load, available memory, CPU steal, and CPU and memory pressure over the run, plus clocksource watchdog and stall messages from guest serial logs. The same file carries a provisional verdict. A run that did not pass is inconclusive only when go test ended in its own timeout panic, no test reported a failure, and the health shows steal or pressure above threshold or a guest clocksource watchdog message. Every other failure is a fail, including assertion failures on a starved host. The thresholds are not yet calibrated, and nothing acts on the verdict. Per-guest vCPU time is not yet recorded.
 
-Every run keeps a compact record in its run directory, `${TMPDIR:-/tmp}/katl-vmtest/<run-id>/`, containing:
+Every run, passing or failing, writes a compact record to the evidence store entry `vmtest/<run-id>`, whose path it prints as its evidence, containing:
 
 - `run.json`, with the revision, a digest of any uncommitted changes, the artifact digests, admission wait, outcome and host health;
 - `go test -json` output;
 - per-scenario results;
 - compressed serial logs.
 
-Disks and VM directories are deleted on success, and retention is bounded by age. [Build and test storage](build-test-storage.md#run-directories-and-evidence) moves the record to the evidence store that `katl-dev-evidence` owns, which then owns its retention (#1500). `scripts/vmtest-run` prints the run ID and each test's outcome. When `-run` names tests as an anchored alternation of plain names, the run fails unless each reported a pass, and any `-run` that selects no test fails. Go exits 0 in both cases. A gate result is cited by run ID.
+The run directory holds only working data and is deleted on success, with its disks and VM directories. `katl-dev-evidence` owns the entry's retention, as [Build and test storage](build-test-storage.md#run-directories-and-evidence) decides. `scripts/vmtest-run` prints the run ID and each test's outcome. When `-run` names tests as an anchored alternation of plain names, the run fails unless each reported a pass, and any `-run` that selects no test fails. Go exits 0 in both cases. A gate result is cited by run ID.
 
 ## Contract tests
 

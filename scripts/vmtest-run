@@ -92,7 +92,6 @@ artifact_set="${KATL_VMTEST_ARTIFACT_SET:-default}"
 keep_policy="${KATL_VMTEST_KEEP:-failed}"
 suite="${KATL_VMTEST_SUITE:-optional}"
 libvirt_wait_seconds="${KATL_VMTEST_LIBVIRT_WAIT_SECONDS:-30}"
-evidence_days="${KATL_VMTEST_EVIDENCE_DAYS:-14}"
 test_summary="$run_dir/test-summary.txt"
 debug_on_failure_policy="${KATL_VMTEST_DEBUG_ON_FAILURE:-auto}"
 debug_on_failure_effective=""
@@ -1347,22 +1346,30 @@ validate_debug_on_failure_policy() {
     esac
 }
 
-# Passing runs keep only the compact evidence record: logs, manifests and
-# per-scenario results. Disks, VM directories and images are deleted. -xdev does
-# not stop same-device bind mounts, so this relies on vmtest-run never mounting
-# anything under run_dir.
-compact_run_dir() {
-    local file
-    find "$run_dir" -xdev -type f -name '*serial.log' -print0 | while IFS= read -r -d '' file; do
-        gzip -f -- "$file" || true
-    done
-    find "$run_dir" -xdev -type f \
-        ! -name go-test.log ! -name test-summary.txt ! -name run.json ! -name world.json \
-        ! -name host-capabilities.json ! -name host-health.json ! -name resource-test-manifest.json \
-        ! -name result.json ! -name scenario.json ! -name '*serial.log.gz' \
-        ! -path '*-network-evidence/*' \
-        ! -name "$(basename "$run_owner_marker")" -delete
-    find "$run_dir" -xdev -mindepth 1 -depth -type d -empty -delete
+# The evidence record is small, outlives the run and is read only by the user,
+# so it goes to an entry of the evidence store, which katl-dev-evidence expires.
+# The run directory holds working data for the run and its debugging.
+# Passing and failing runs store the same record: logs, manifests and
+# per-scenario results, with serial logs compressed.
+evidence_entry=""
+store_evidence() {
+    local file destination
+    if ! evidence_entry="$(evidence new "vmtest/$run_id")"; then
+        evidence_entry=""
+        return 1
+    fi
+    while IFS= read -r -d '' file; do
+        destination="$evidence_entry/$file"
+        mkdir -p -- "$(dirname -- "$destination")" || return 1
+        case "$file" in
+            *serial.log) gzip -c -- "$run_dir/$file" >"$destination.gz" || return 1 ;;
+            *) cp -- "$run_dir/$file" "$destination" || return 1 ;;
+        esac
+    done < <(cd "$run_dir" && find . -xdev -type f \
+        \( -name go-test.log -o -name test-summary.txt -o -name run.json -o -name world.json \
+        -o -name host-capabilities.json -o -name host-health.json -o -name resource-test-manifest.json \
+        -o -name result.json -o -name scenario.json -o -name '*serial.log' -o -name '*serial.log.gz' \
+        -o -path '*-network-evidence/*' \) -print0)
 }
 
 write_test_summary() {
@@ -1381,12 +1388,28 @@ record_host_health() {
 
 print_evidence() {
     printf 'vmtest run id: %s\n' "$run_id"
-    printf 'vmtest evidence: %s\n' "$run_dir"
+    if store_evidence; then
+        printf 'vmtest evidence: %s\n' "$evidence_entry"
+    else
+        evidence_entry=""
+        printf 'vmtest evidence could not be stored; the record stays in %s\n' "$run_dir"
+    fi
     if [[ -s "$test_summary" ]]; then
         printf 'vmtest test summary:\n'
         sed 's/^/  /' "$test_summary"
     else
         printf 'vmtest test summary: no test results in %s\n' "$go_test_log"
+    fi
+}
+
+# The store and its expiry belong to cmd/katl-dev-evidence.
+evidence() {
+    if [[ -n "${KATL_DEV_EVIDENCE:-}" ]]; then
+        "$KATL_DEV_EVIDENCE" "$@"
+    elif command -v katl-dev-evidence >/dev/null 2>&1; then
+        katl-dev-evidence "$@"
+    else
+        (cd "$repo_root" && "$resource_go_bin" run ./cmd/katl-dev-evidence "$@")
     fi
 }
 
@@ -1401,31 +1424,15 @@ devclean() {
     fi
 }
 
-# Evidence is bounded by age; the ownership marker identifies run directories
-# this script created.
-prune_old_runs() {
-    local marker
-    if [[ ! "$evidence_days" =~ ^[0-9]+$ || ! -d "$tmp_parent" ]]; then
-        return 0
-    fi
-    while IFS= read -r -d '' marker; do
-        if [[ "$(dirname "$marker")" != "$run_dir" ]]; then
-            if ! devclean remove run-dir "$(dirname "$marker")" >/dev/null; then
-                printf 'vmtest old run dir cleanup failed: %s\n' "$(dirname "$marker")" >&2
-            fi
-        fi
-    done < <(find "$tmp_parent" -mindepth 2 -maxdepth 2 -name .katl-vmtest-run-dir -type f -mtime "+$evidence_days" -print0)
-}
-
 cleanup_run_dir() {
     local status="$1"
-    local remove=0 compact=0
+    local remove=0
     case "$keep_policy" in
         always)
             ;;
         failed)
             if [[ "$status" == "passed" ]]; then
-                compact=1
+                remove=1
             fi
             ;;
         never)
@@ -1435,8 +1442,13 @@ cleanup_run_dir() {
             return 1
             ;;
     esac
-    if [[ "$remove" != 1 && "$compact" != 1 ]]; then
+    if [[ "$remove" != 1 ]]; then
         return 0
+    fi
+    # The run directory is the record's only copy until it is stored.
+    if [[ "$status" != "setup-failed" && -z "$evidence_entry" ]]; then
+        printf 'vmtest run dir kept; its evidence is not in the evidence store: %s\n' "$run_dir" >&2
+        return 1
     fi
     if [[ ! -f "$run_owner_marker" ]]; then
         printf 'vmtest run dir cleanup skipped; ownership marker is missing: %s\n' "$run_owner_marker" >&2
@@ -1449,11 +1461,6 @@ cleanup_run_dir() {
     if [[ -z "$run_dir" || "$run_dir" == "/" || "$run_dir" == "." ]]; then
         printf 'vmtest run dir cleanup refused unsafe path: %s\n' "$run_dir" >&2
         return 1
-    fi
-    if [[ "$compact" == 1 ]]; then
-        compact_run_dir
-        printf 'vmtest run dir compacted: %s\n' "$run_dir" >&2
-        return 0
     fi
     if ! devclean remove owned-run-dir "$run_id" "$run_dir" >/dev/null; then
         printf 'vmtest run dir cleanup failed: %s\n' "$run_dir" >&2
@@ -1544,7 +1551,6 @@ mkdir -p "$cache_dir" "$artifact_dir" "$scenario_dir" "$network_dir"
 if [[ "$run_dir_preexisting" == 0 ]]; then
     printf '%s\n' "$run_id" >"$run_owner_marker"
 fi
-prune_old_runs
 : >"$go_test_log"
 validate_debug_on_failure_policy
 jq -n '{}' >"$lease_file"

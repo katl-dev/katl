@@ -19,6 +19,7 @@ var hostedGoTargets = []string{
 	"./cmd/katl-api-proxy",
 	"./cmd/katl-boot-health",
 	"./cmd/katl-console",
+	"./cmd/katl-dev-evidence",
 	"./cmd/katl-devclean",
 	"./cmd/katl-endpoint-advertiser",
 	"./cmd/katl-generation-activate",

@@ -1185,7 +1185,7 @@ func TestVMTestRunFailsWhenNoScenarioResultIsWritten(t *testing.T) {
 	}
 }
 
-func TestVMTestRunRemovesPassedRunDirByDefault(t *testing.T) {
+func TestVMTestRunStoresEvidenceAndRemovesPassedRunDirByDefault(t *testing.T) {
 	repo := scriptTestRepoRoot(t)
 	tmp := workstationtest.WorktreeTempDir(t, repo)
 	fakeGo, fakeChild := writeFakeGoTools(t, tmp)
@@ -1201,6 +1201,7 @@ func TestVMTestRunRemovesPassedRunDirByDefault(t *testing.T) {
 		"KATL_FAKE_CHILD_ENV="+filepath.Join(tmp, "child-env.txt"),
 		"KATL_VMTEST_RUN_ID=run-default-cleanup",
 		"KATL_VMTEST_RUN_DIR="+runDir,
+		"KATL_FAKE_EVIDENCE_STORE="+filepath.Join(tmp, "evidence"),
 		"TMPDIR="+tmp,
 	)
 	env = removeEnv(env, "KATL_VMTEST_KEEP")
@@ -1211,11 +1212,14 @@ func TestVMTestRunRemovesPassedRunDirByDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vmtest-run failed: %v\n%s", err, output)
 	}
-	if !strings.Contains(string(output), "vmtest run dir compacted: "+runDir) {
+	if !strings.Contains(string(output), "vmtest run dir removed: "+runDir) {
 		t.Fatalf("output missing cleanup message:\n%s", output)
 	}
-	if _, err := os.Stat(filepath.Join(runDir, "go-test.log")); err != nil {
-		t.Fatalf("passed run lost go-test.log: %v", err)
+	if _, err := os.Stat(runDir); !os.IsNotExist(err) {
+		t.Fatalf("passed run left its run directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "evidence", "vmtest", "run-default-cleanup", "go-test.log")); err != nil {
+		t.Fatalf("passed run stored no go-test.log: %v", err)
 	}
 }
 

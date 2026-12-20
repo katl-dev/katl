@@ -333,43 +333,46 @@ the gap and runs Go; set `KATL_VMTEST_SUITE=required` to fail it instead.
 
 The combined summary lists the run IDs and test outcomes by flavour. If a group
 fails, the gate finishes the remaining groups and returns a failure. For each
-run ID, check the retained `test-summary.txt` for the tests the gate reports.
+run ID, check the `test-summary.txt` in its evidence entry for the tests the gate reports.
 
 ### Read run evidence
 
-The runner prints the run ID and directory, by default
-`${TMPDIR:-/tmp}/katl-vmtest/RUN-ID`, and stores the fixture cache in
-`_build/vmtest` by default. Go runs with a masked home and a temporary
+The runner prints the run ID and the run directory, by default
+`${TMPDIR:-/tmp}/katl-vmtest/RUN-ID`, which holds the run's working data, and
+stores the fixture cache in `_build/vmtest` by default. When the run ends,
+passing or failing, it writes its evidence record to the entry
+`vmtest/RUN-ID` of the [evidence store](#katl-dev-evidence) and prints that
+path as `vmtest evidence`. `katl-dev-evidence` expires the entry, so the record
+survives clearing `/tmp`; `katl-dev-evidence list` shows it and `keep` pins it. Go runs with a masked home and a temporary
 directory inside the run, which keeps guest inputs visible to host libvirt.
 The test launcher sets a run-local `katlctl.yaml`. VM tests use `vmtest.Katlctl.Command`
 to give each test its own config and home.
 
-Inspect `run.json` for the revision, uncommitted diff digest, and result,
-`go-test.log` for the Go test event stream, `test-summary.txt` for
-which tests ran, and `scenarios/` for scenario results. An exit code
+Inspect, in the evidence entry, `run.json` for the revision, uncommitted diff
+digest, and result, `go-test.log` for the Go test event stream,
+`test-summary.txt` for which tests ran, and `scenarios/` for scenario results. An exit code
 of 0 from Go alone is insufficient. The runner checks for passes matching
 the requested tests and, by default, for a scenario `result.json`.
 If it reports that tests did not run, check the package, `-run` pattern,
 and capability-related skips.
 
-`KATL_VMTEST_KEEP=failed` (the default) keeps failed runs and compacts
-passed runs to evidence such as logs, manifests, and scenario results.
-Use `always` to retain full evidence or `never` to remove the run
-directory. Older marked runs under the default parent are pruned by age
-(14 days by default, set by `KATL_VMTEST_EVIDENCE_DAYS`). For a failing
-scenario, `preserved-vm-debug.txt`, when present, gives the retained
+`KATL_VMTEST_KEEP=failed` (the default) keeps the run directory of a
+failed run and removes that of a passed run. Use `always` to keep the run
+directory of every run or `never` to remove it for every run. The evidence
+entry is written in all three cases, and a run directory is removed only
+once its record is stored. For a failing scenario, `preserved-vm-debug.txt`, when present, gives the retained
 domain, serial log, console and cleanup commands. Use a narrow scenario
 with `--debug-on-failure` while debugging, then use
 [`vmtest-clean`](#vmtest-clean) to remove retained state.
-If evidence must outlive that cleanup, create an entry with
-[`katl-dev-evidence new`](#katl-dev-evidence) and copy the needed files
-to the returned path before cleaning the run.
+If working data must outlive that cleanup, copy what is needed into the
+run's evidence entry and pin it with
+[`katl-dev-evidence keep`](#katl-dev-evidence).
 
 ### Capable-host gates
 
 Run the applicable gates directly on a capable development or release host.
-For a local gate, set `KATL_VMTEST_KEEP=always` and check the named passes
-in the run's `test-summary.txt` before cleanup.
+For a local gate, check the named passes in the `test-summary.txt` of the
+run's evidence entry.
 The installer-media gate includes a complete ISO install and observes the
 installer's autonomous reboot into generation 0; the short ISO and PXE checks
 remain fast boot-media diagnostics:

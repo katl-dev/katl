@@ -33,7 +33,7 @@ The requirements are recorded in #1486 and are not repeated here. In short: one 
 
 `KATL_MKOSI_CACHE_DIR`, `KATL_MKOSI_PACKAGE_CACHE_DIR`, `KATL_GO_MOD_CACHE` and `KATL_GO_BUILD_CACHE` override individual rows. Setting `KATL_MKOSI_BUILD_DIR` makes both mkosi caches private to that directory, which is why every gate's first build starts from nothing. `mkosi.conf` and three profiles also name a workspace, but the command line overrides them.
 
-`cmd/katl-vmtest-plan/gate.go` gives each flavour `_build/gate/<flavour>/mkosi` for outputs and `_build/gate/<flavour>/vmtest` for the fixture cache. A plain `scripts/vmtest-run` uses `_build/mkosi` and `_build/vmtest`. Every run writes its working data and its evidence record to `${TMPDIR:-/tmp}/katl-vmtest/<run-id>`, and `prune_old_runs` removes run directories older than `KATL_VMTEST_EVIDENCE_DAYS` (14 by default).
+`cmd/katl-vmtest-plan/gate.go` gives each flavour `_build/gate/<flavour>/mkosi` for outputs and `_build/gate/<flavour>/vmtest` for the fixture cache. A plain `scripts/vmtest-run` uses `_build/mkosi` and `_build/vmtest`. Every run writes its working data to `${TMPDIR:-/tmp}/katl-vmtest/<run-id>` and its evidence record to the evidence store entry `vmtest/<run-id>`, which `katl-dev-evidence` expires.
 
 ### Where builds execute
 
@@ -236,7 +236,7 @@ One `Collect` operation applies these rules. It runs at the start of `scripts/vm
 
 ### Run directories and evidence
 
-**Decided**, implemented by #1500. A run's working data and its evidence record have different lifetimes, so they get different places. Working data (disks, VM directories, pinned artifacts, network state) stays in `${TMPDIR:-/tmp}/katl-vmtest/<run-id>`. Runs use `qemu:///system`, so the hypervisor's user must reach the disks, which rules out a directory inside a home that others cannot enter. The evidence record goes to an entry of the evidence store that `katl-dev-evidence` owns, at `~/.local/state/katl-dev/evidence`, named for the run, and that owner expires it. `prune_old_runs` and `KATL_VMTEST_EVIDENCE_DAYS` go. The record cannot stay under `/tmp`, because systemd's default rule ages `/tmp` after 10 days, hosts set less, and some clear it at every boot.
+**Decided and implemented** by #1500. A run's working data and its evidence record have different lifetimes, so they get different places. Working data (disks, VM directories, pinned artifacts, network state) stays in `${TMPDIR:-/tmp}/katl-vmtest/<run-id>`. Runs use `qemu:///system`, so the hypervisor's user must reach the disks, which rules out a directory inside a home that others cannot enter. The evidence record goes to an entry of the evidence store that `katl-dev-evidence` owns, at `~/.local/state/katl-dev/evidence`, named for the run, and that owner expires it. `prune_old_runs` and `KATL_VMTEST_EVIDENCE_DAYS` go. The record cannot stay under `/tmp`, because systemd's default rule ages `/tmp` after 10 days, hosts set less, and some clear it at every boot.
 
 VM disks stay qcow2 overlays, which are copy-on-write on every filesystem. The installed runtime disk fixture outlives the run directory that holds its source, so it is cloned with `CloneFile` rather than turned into an overlay. Raw disks are reconsidered only if a measurement shows qcow2 overhead matters.
 
@@ -258,7 +258,7 @@ VM disks stay qcow2 overlays, which are copy-on-write on every filesystem. The i
 | `KATL_MKOSI_TOOLS_TREE` | internal re-exec of `scripts/mkosi` with a leased tools tree | stays as internal plumbing |
 | `KATL_CONTAINER_RUNTIME`, `KATL_MKOSI_IMAGE` | select the container path | removed by #1498 |
 | `KATL_VMTEST_RUN_DIR` | places the run directory | stays; it is the run directory, not a cache |
-| `KATL_VMTEST_EVIDENCE_DAYS` | evidence age in `scripts/vmtest-run` | removed by #1500 |
+| `KATL_VMTEST_EVIDENCE_DAYS` | evidence age in `scripts/vmtest-run` | removed (#1500) |
 
 The Go cache defaults hard-coded in `scripts/check-installer-image`, `scripts/check-runtime-boot-asset` and `scripts/check-runtime-root` (`GOCACHE=${GOCACHE:-$repo_root/_build/go-cache}`) go with the variables, so those scripts use `go env` like everything else. The `mkosi.build` scripts already take their Go caches from the environment the wrapper passes; none hard-codes `$BUILDDIR/go-build` any more.
 
