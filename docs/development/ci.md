@@ -102,12 +102,22 @@ A pull request run fails unless it tested the branch the pull request merges int
 now: its checkout must be the test merge of the head into a commit of that
 branch. A member above the bottom of a stack into `main` is exempt from the
 checkout requirement, because its merge is made on the member below and the merge
-queue retests the result. Above the bottom of a stack into any other branch,
-release branches included, the run fails; open each change directly against that
-branch.
+queue retests the result. It also passes when its run tested its own base, the
+branch of the member below: a member must be opened against that branch before
+it can join a stack, and joining starts no run, so the first run of every upper
+member names the branch below. That run tested the same merge a run made after
+the join would, and it is planned as any run of a stack into `main`: the check is
+named `CI`, and the changed range covers the member's own changes. Every other
+mismatch fails, including a bottom member or a standalone pull request whose base
+changed after the run, and an upper member whose run tested a branch that is
+neither. For an upper member the failure advises rebasing onto the branch below,
+because a rebase onto `main` would rewrite the member below. Above the bottom of
+a stack into any other branch, release branches included, the run fails; open
+each change directly against that branch.
 
 Changing a pull request's base, adding it to a stack, removing it or changing the
-stack's base starts no run and leaves the earlier result on the head. Rebase onto
+stack's base starts no run and leaves the earlier result on the head; adding an
+upper member to a stack into `main` needs no new run, as above. Otherwise rebase onto
 the new base with `git rebase --force-rebase origin/<base>`, then push with
 `git push --force-with-lease`. Closing and reopening can reuse the test merge
 made on the earlier base, which the run then refuses.
