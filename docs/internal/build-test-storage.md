@@ -37,7 +37,7 @@ The requirements are recorded in #1486 and are not repeated here. In short: one 
 
 ### Where builds execute
 
-Two build paths exist. The default runs mkosi inside the pinned builder container with podman or docker; files the build writes belong to a subordinate ID on the host, and the wrapper re-owns outputs with `chown`. The host path, selected by `KATL_CONTAINER_RUNTIME=direct` (#1497, PR #1504), runs the flake's mkosi in the full subordinate-ID namespace that `scripts/mkosi-userns` creates (#1496), with the Fedora tools from the tools tree that `scripts/mkosi-builder tools-tree` unpacks from the pinned builder image (#1495). Hosted image jobs use the host path (PR #1505); developer hosts and gates still default to the container. #1498, in progress, builds every remaining target on the host path and removes the container path.
+One build path exists (#1498). It runs the flake's mkosi in the full subordinate-ID namespace that `scripts/mkosi-userns` creates (#1496), with the Fedora tools from the tools tree that `scripts/mkosi-builder tools-tree` unpacks from the pinned builder image (#1495). Files the build writes belong to subordinate IDs on the host, and no step re-owns them. Hosted image jobs and developer hosts take the same path.
 
 ### Locking
 
@@ -60,7 +60,7 @@ One lock beside the image cache serves two purposes: it serialises use of mkosi'
 | `scripts/build-katlos-install-image`, `scripts/build-installer-iso`, `scripts/katl-release-artifacts` | `cp` of build outputs into staging trees |
 | `.github/scripts/hosted-download` | rename, else `cp -a --link` |
 | `.github/scripts/hosted-vmtest-package` | `tar --sparse` of `_build/mkosi` |
-| `scripts/mkosi-builder` `remove_tools_tree`, `internal/devclean` | `chmod u+w` then `rm -rf`; devclean removes trees through `podman unshare` |
+| `scripts/mkosi-builder` `remove_tools_tree`, `internal/devclean` | `chmod u+w` then `rm -rf`; devclean removes trees through `scripts/mkosi-userns` |
 
 Where both ends of an `io.Copy` are files, Go uses `copy_file_range`, which may share blocks on one filesystem or silently copy, and which fills holes where it copies.
 
@@ -144,7 +144,7 @@ The image and package caches are shared, which removes the full first build of e
 
 **Decided.** One Go package, `internal/devstorage`, implements every operation on build and test storage, and one command, `katl-devstorage`, exposes the same implementation to shell. `scripts/mkosi`, `scripts/mkosi-builder`, `scripts/vmtest-run`, `scripts/vmtest-clean` and `scripts/worktree-clean` call the command; Go tools import the package. The package depends only on the standard library and `golang.org/x/sys`. `katlctl` does not import `internal/vmtest` (checked with `go list -deps ./cmd/katlctl`), so the issue's concern that the owner would reach a shipped binary through it does not apply; the scope rule above still keeps shipped packages from importing it.
 
-`internal/devclean` keeps its policy, deciding whether a run directory or worktree may be deleted, and uses the storage owner to delete. Its `PodmanUserNS` removal and its private `tree.remove` move into the owner, so removal has one implementation and no clean-up path needs a container runtime. The clean-up scripts call `katl-devstorage` for both, and the duplicated build-from-source fallback in `scripts/vmtest-clean` and `scripts/worktree-clean` becomes one.
+`internal/devclean` keeps its policy, deciding whether a run directory or worktree may be deleted, and uses the storage owner to delete. Its `MkosiUserNS` removal (through `scripts/mkosi-userns`, since #1498) and its private `tree.remove` move into the owner, so removal has one implementation and no clean-up path needs a container runtime. The clean-up scripts call `katl-devstorage` for both, and the duplicated build-from-source fallback in `scripts/vmtest-clean` and `scripts/worktree-clean` becomes one.
 
 ### Operations
 
@@ -187,7 +187,7 @@ mkosi keeps its default `UseSubvolumes=auto`. On btrfs it creates each cached im
 
 ## Where builds execute
 
-**Decided**, implemented by #1492; its last step, #1498, is in progress. Every build runs mkosi on the host, without the builder container, inside one user namespace that maps the full subordinate ID range. `scripts/mkosi-userns` is the one owner of entering it, and refuses with a message naming what the host lacks: a subordinate ID range, `newuidmap`, or, on Ubuntu, an AppArmor `userns` grant for `unshare`. mkosi comes from the flake's shared tool list, pinned by `flake.lock`. The Fedora tools (dnf5, rpm, the squashfs tools, ukify and the rest) come from the tools tree that `scripts/mkosi-builder tools-tree` unpacks from the image pinned in `mkosi-builder.lock`. A `flake.lock` update that moves mkosi is therefore a change to the images and gets the same image comparison and gates as a change to `mkosi-builder.lock`.
+**Decided**, implemented by #1492. Every build runs mkosi on the host, without the builder container, inside one user namespace that maps the full subordinate ID range. `scripts/mkosi-userns` is the one owner of entering it, and refuses with a message naming what the host lacks: a subordinate ID range, `newuidmap`, or, on Ubuntu, an AppArmor `userns` grant for `unshare`. mkosi comes from the flake's shared tool list, pinned by `flake.lock`. The Fedora tools (dnf5, rpm, the squashfs tools, ukify and the rest) come from the tools tree that `scripts/mkosi-builder tools-tree` unpacks from the image pinned in `mkosi-builder.lock`. A `flake.lock` update that moves mkosi is therefore a change to the images and gets the same image comparison and gates as a change to `mkosi-builder.lock`.
 
 The build namespace is created first, and any sandbox goes inside it. `bwrap` sets no-new-privileges, so the setuid `newuidmap` gains nothing inside `scripts/hermetic` or a runner's sandbox, while a `bwrap` started inside the full-range namespace keeps the range as long as it does not unshare the user namespace again. `scripts/vmtest-run` already calls `scripts/mkosi` outside `scripts/hermetic`.
 
