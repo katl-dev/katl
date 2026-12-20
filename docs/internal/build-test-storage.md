@@ -167,7 +167,7 @@ Callers never test for a filesystem, a mount option or a tool version, and no co
 
 ### Backends
 
-**Decided.** The owner selects a backend once per root, by probing the root when it first opens it in a process: creating and snapshotting a subvolume, then cloning a probe file. The result is not persisted, so a moved or copied root never carries a stale choice. Each operation's meaning per backend:
+**Decided.** Each operation tries the native mechanism of the filesystem it runs on and falls back to the copy column when that mechanism fails, so no backend is selected or persisted and a moved or copied root never carries a stale choice. A failed clone or snapshot creates nothing, which makes the attempt itself the probe; contract tests select the copy column directly. Each operation's meaning per backend:
 
 | Operation | btrfs snapshot | reflink (XFS, ZFS with block cloning, btrfs without subvolume support) | copy (ext4 and the rest) |
 | --- | --- | --- | --- |
