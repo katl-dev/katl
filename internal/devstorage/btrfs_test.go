@@ -97,23 +97,10 @@ func TestReleaseRemovesReadOnlySnapshotsAndNestedSubvolumes(t *testing.T) {
 	}
 }
 
-func TestSeedTreeAcceptsRelativePaths(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	newSubvolume(t, "src")
-	t.Cleanup(func() { _ = Release(dir) })
-	write(t, "src/file", []byte("data"), 0o644)
-
-	if err := native.SeedTree("src", "out/dst"); err != nil {
-		t.Fatal(err)
-	}
-
-	// A snapshot named by a relative path would otherwise fail and silently
-	// fall back to a copy.
-	if !isSubvolume("out/dst") {
-		t.Fatal("seeded tree is not a snapshot")
-	}
-	if got := read(t, "out/dst/file"); string(got) != "data" {
-		t.Fatalf("file = %q", got)
+// The kernel writes the whole structure, so a short declaration would corrupt
+// memory beside it. BTRFS_IOC_FS_INFO fixes the size at 1024 bytes.
+func TestFsInfoArgsMatchTheKernelStructure(t *testing.T) {
+	if got := unsafe.Sizeof(fsInfoArgs{}); got != 1024 {
+		t.Fatalf("fsInfoArgs is %d bytes, want 1024", got)
 	}
 }

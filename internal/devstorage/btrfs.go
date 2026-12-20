@@ -21,6 +21,7 @@ const (
 	iocSnapDestroy    = 0x5000940f
 	iocSubvolGetFlags = 0x80089419
 	iocSubvolSetFlags = 0x4008941a
+	iocFsInfo         = 0x8400941f
 )
 
 // volArgsV2 is struct btrfs_ioctl_vol_args_v2.
@@ -59,14 +60,38 @@ func isSubvolume(path string) bool {
 	return st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Ino == btrfsFirstInode
 }
 
-// sameFilesystem reports whether a and b are on one filesystem, which the
-// subvolumes of a btrfs filesystem are although their device numbers differ.
+// fsInfoArgs is struct btrfs_ioctl_fs_info_args.
+type fsInfoArgs struct {
+	MaxID      uint64
+	NumDevices uint64
+	FSID       [16]byte
+	_          [992]byte
+}
+
+// sameFilesystem reports whether a and b are on one btrfs filesystem, which
+// the subvolumes of it are although their device numbers differ. The statfs
+// filesystem ID differs between subvolumes, so the filesystem's own UUID is
+// compared.
 func sameFilesystem(a, b string) bool {
-	var first, second unix.Statfs_t
-	if unix.Statfs(a, &first) != nil || unix.Statfs(b, &second) != nil {
+	first, ok := btrfsFSID(a)
+	if !ok {
 		return false
 	}
-	return first.Type == second.Type && first.Fsid == second.Fsid
+	second, ok := btrfsFSID(b)
+	return ok && first == second
+}
+
+func btrfsFSID(path string) ([16]byte, bool) {
+	dir, err := os.Open(path)
+	if err != nil {
+		return [16]byte{}, false
+	}
+	defer dir.Close()
+	var args fsInfoArgs
+	if ioctl(int(dir.Fd()), iocFsInfo, unsafe.Pointer(&args)) != nil {
+		return [16]byte{}, false
+	}
+	return args.FSID, true
 }
 
 // parentAndName splits path and checks that its last element fits an ioctl
