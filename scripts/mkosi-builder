@@ -154,8 +154,7 @@ write_record() {
 
 remove_tools_tree() {
     # OCI layers can contain read-only directories even after rootless unpack.
-    find "$1" -type d ! -perm -u+w -exec chmod u+w {} + &&
-        rm -rf -- "$1"
+    "$script_dir/katl-devstorage" release "$1"
 }
 
 refresh_tools_resolver() {
@@ -218,7 +217,8 @@ tools_tree() (
     tree="$trees/$key"
     if [[ ! -d "$tree" ]]; then
         stage="$(mktemp -d "$trees/.unpack.XXXXXX")"
-        trap 'remove_tools_tree "$stage"' EXIT
+        # A failed release must not replace the status the unpack is exiting with.
+        trap 'remove_tools_tree "$stage" || warn "could not release $stage"' EXIT
         if [[ -n "$runtime" ]]; then
             if [[ "$runtime" == podman ]]; then
                 podman save --format oci-archive --output "$stage/builder.tar" "$reference"

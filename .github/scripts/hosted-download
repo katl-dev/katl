@@ -257,8 +257,17 @@ deliver() {
         rm -rf -- "$staging"
         fail "would replace ${collisions[*]}"
     fi
-    # Hard links keep the merge cheap: staging and DEST are on one filesystem.
-    cp -a --link -- "$staging/." "$dest/"
+    # Staging is discarded, so its files move into DEST instead of being copied.
+    # Directories are visited before what they hold.
+    while IFS= read -r -d '' path; do
+        path=${path#"$staging"/}
+        if [[ -d "$staging/$path" && ! -L "$staging/$path" ]]; then
+            mkdir -p -- "$dest/$path"
+            chmod --reference="$staging/$path" -- "$dest/$path"
+        else
+            mv -T -- "$staging/$path" "$dest/$path"
+        fi
+    done < <(find "$staging" -mindepth 1 -print0)
     rm -rf -- "$staging"
 }
 

@@ -616,6 +616,9 @@ func releaseMountsHelper(t *testing.T, dir string) {
 	if got := read(t, filepath.Join(mounted, "precious")); string(got) != "precious" {
 		t.Fatal("Release deleted the contents of a mounted filesystem")
 	}
+	if got, err := Mounts(filepath.Join(link, "tree")); err != nil || !slices.Equal(got, []string{mounted}) {
+		t.Fatalf("Mounts through a link = %q, %v; want %q", got, err, mounted)
+	}
 
 	// A mount made after the mount table was read has another device, and the
 	// removal stops at it.
@@ -756,5 +759,20 @@ func TestRootIsOneDirectoryForEveryWorktreeAndKatlDevCacheMovesIt(t *testing.T) 
 	t.Setenv("KATL_DEV_CACHE", "relative/root")
 	if _, err := Root(); err == nil {
 		t.Fatal("Root accepted a relative KATL_DEV_CACHE")
+	}
+}
+
+// Mounts reads the live mount table, so a mount point is found where it is and
+// an ordinary directory has none. It rejects an implementation that reports
+// nothing without reading the table.
+func TestMountsFindsMountPoints(t *testing.T) {
+	proc, err := Mounts("/proc")
+	if err != nil || len(proc) == 0 || proc[0] != "/proc" {
+		t.Fatalf("Mounts(/proc) = %v, %v; want /proc first", proc, err)
+	}
+
+	plain, err := Mounts(t.TempDir())
+	if err != nil || len(plain) != 0 {
+		t.Fatalf("Mounts of an ordinary directory = %v, %v; want none", plain, err)
 	}
 }

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Run katl-devstorage, the one implementation of cloning, pinning and releasing
+# build and test storage, built from this checkout. KATL_DEVSTORAGE names a
+# prebuilt binary to run instead.
+set -euo pipefail
+
+if [[ -n "${KATL_DEVSTORAGE:-}" ]]; then
+    exec "$KATL_DEVSTORAGE" "$@"
+fi
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+built="$(mktemp -d)"
+trap 'rm -rf -- "$built"' EXIT
+(cd "$repo_root" && go build -buildvcs=false -o "$built/katl-devstorage" ./cmd/katl-devstorage)
+"$built/katl-devstorage" "$@"

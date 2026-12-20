@@ -139,12 +139,14 @@ func TestWorktreeClean(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(copied), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		body, err := os.ReadFile(script)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(copied, body, 0o755); err != nil {
-			t.Fatal(err)
+		for _, name := range []string{"worktree-clean", "katl-devclean"} {
+			body, err := os.ReadFile(filepath.Join(filepath.Dir(script), name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(filepath.Dir(copied), name), body, 0o755); err != nil {
+				t.Fatal(err)
+			}
 		}
 		cmd := exec.Command(copied, f.wt)
 		cmd.Env = append(f.env, "KATL_DEVCLEAN="+devclean)

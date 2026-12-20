@@ -504,12 +504,13 @@ branch disposition, and any paths left behind.
 
 ### Cleanup safeguards
 
-Both cleanup scripts use `katl-devclean` to check the identity and
+Both cleanup scripts use `katl-devclean`, through `scripts/katl-devclean`, to check the identity and
 mounts of the target before removing files. It refuses mount points,
-including bind mounts found in the host or the build namespace of
-`scripts/mkosi-userns`, and reports where they must be unmounted. Removal
-stays inside the verified tree and handles subuid-owned output through that
-build namespace. Keep the run marker in place for retries.
+including bind mounts, and reports where they must be unmounted. Removal stays inside the
+verified tree. `scripts/katl-devclean` runs the checks as the caller, so the caller's git and SSH
+configuration apply, and deletes each tree in the build namespace of `scripts/mkosi-userns` when the
+host allows it, so that subuid-owned build output can be deleted; elsewhere that output is reported
+as left behind. Keep the run marker in place for retries.
 
 A file-removal refusal exits 2. Partial removal exits 1 and reports
 remaining paths. Resolve the reported failure and rerun if the target

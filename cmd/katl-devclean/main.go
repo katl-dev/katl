@@ -9,16 +9,10 @@ import (
 	"os"
 
 	"github.com/katl-dev/katl/internal/devclean"
+	"github.com/katl-dev/katl/internal/devstorage"
 )
 
-const usage = "usage: katl-devclean run-dir <path> | remove run-dir <path> | remove owned-run-dir <run-id> <path> | remove worktree <repo> <path> <script>"
-
-// Exit statuses: a refusal changed nothing; an incomplete removal changed
-// something, and repeating the command may finish it.
-const (
-	exitIncomplete = 1
-	exitRefused    = 2
-)
+const usage = "usage: katl-devclean run-dir <path> | remove run-dir <path> | remove owned-run-dir <run-id> <path> | remove worktree <repo> <path> <script>; the parent runs release-tree <path> in the build namespace"
 
 func main() {
 	err := run(context.Background(), os.Args[1:])
@@ -26,28 +20,23 @@ func main() {
 		return
 	}
 	var left *devclean.LeftoverError
-	if errors.As(err, &left) {
+	var treeLeft *devstorage.LeftoverError
+	if errors.As(err, &left) || errors.As(err, &treeLeft) {
 		fmt.Fprintln(os.Stderr, "incomplete:", err)
-		os.Exit(exitIncomplete)
+		os.Exit(devclean.ExitIncomplete)
 	}
 	fmt.Fprintln(os.Stderr, "refused:", err)
-	os.Exit(exitRefused)
-}
-
-// buildNS names the namespace that removes subordinate-ID-owned files. The
-// calling script passes scripts/mkosi-userns from its own checkout.
-func buildNS() (devclean.MkosiUserNS, error) {
-	script := os.Getenv("KATL_MKOSI_USERNS")
-	if script == "" {
-		return devclean.MkosiUserNS{}, errors.New("KATL_MKOSI_USERNS must name scripts/mkosi-userns; run scripts/vmtest-clean or scripts/worktree-clean")
-	}
-	return devclean.MkosiUserNS{Script: script}, nil
+	os.Exit(devclean.ExitRefused)
 }
 
 // run prints key=value lines describing what the caller may delete, or what
 // remove deleted.
 func run(ctx context.Context, args []string) error {
 	switch {
+	case len(args) == 2 && args[0] == devclean.ReleaseTreeCommand:
+		// The tree was verified by the parent, which runs this in the build
+		// namespace so that the subordinate IDs of a build are mapped.
+		return devstorage.Release(args[1])
 	case len(args) == 2 && args[0] == "run-dir":
 		dir, err := devclean.CheckRunDir(args[1])
 		if err != nil {
@@ -59,11 +48,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		ns, err := buildNS()
-		if err != nil {
-			return err
-		}
-		if err := dir.Remove(ctx, ns); err != nil {
+		if err := dir.Remove(); err != nil {
 			return err
 		}
 		fmt.Printf("path=%s\n", dir.Path)
@@ -72,11 +57,7 @@ func run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		ns, err := buildNS()
-		if err != nil {
-			return err
-		}
-		if err := dir.Remove(ctx, ns); err != nil {
+		if err := dir.Remove(); err != nil {
 			return err
 		}
 		fmt.Printf("path=%s\n", dir.Path)
@@ -93,11 +74,7 @@ func run(ctx context.Context, args []string) error {
 		if err := wt.CheckNotInUse(args[4], cwd); err != nil {
 			return err
 		}
-		ns, err := buildNS()
-		if err != nil {
-			return err
-		}
-		if err := wt.Remove(ctx, ns); err != nil {
+		if err := wt.Remove(ctx); err != nil {
 			return err
 		}
 		deleted, kept := wt.DeleteBranchIfUnmoved(ctx)

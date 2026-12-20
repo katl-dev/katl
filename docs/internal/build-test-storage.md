@@ -144,7 +144,7 @@ The image and package caches are shared, which removes the full first build of e
 
 **Decided.** One Go package, `internal/devstorage`, implements every operation on build and test storage, and one command, `katl-devstorage`, exposes the same implementation to shell. `scripts/mkosi`, `scripts/mkosi-builder`, `scripts/vmtest-run`, `scripts/vmtest-clean` and `scripts/worktree-clean` call the command; Go tools import the package. The package depends only on the standard library and `golang.org/x/sys`. `katlctl` does not import `internal/vmtest` (checked with `go list -deps ./cmd/katlctl`), so the issue's concern that the owner would reach a shipped binary through it does not apply; the scope rule above still keeps shipped packages from importing it.
 
-`internal/devclean` keeps its policy, deciding whether a run directory or worktree may be deleted, and uses the storage owner to delete. Its `MkosiUserNS` removal (through `scripts/mkosi-userns`, since #1498) and its private `tree.remove` move into the owner, so removal has one implementation and no clean-up path needs a container runtime. The clean-up scripts call `katl-devstorage` for both, and the duplicated build-from-source fallback in `scripts/vmtest-clean` and `scripts/worktree-clean` becomes one.
+`internal/devclean` keeps its policy, deciding whether a run directory or worktree may be deleted, and uses the storage owner to delete. Its `MkosiUserNS` removal (through `scripts/mkosi-userns`, since #1498) and its private `tree.remove` move into the owner, so removal has one implementation and no clean-up path needs a container runtime. The duplicated build-from-source fallback in `scripts/vmtest-clean`, `scripts/worktree-clean` and `scripts/vmtest-run` becomes `scripts/katl-devclean`. Files that a build left under subordinate IDs can be deleted only from the build namespace of `scripts/mkosi-userns`, so `katl-devclean` enters it for the deletion of each tree and nowhere else: the policy before it, including `git fetch origin`, runs as the caller, because the caller's SSH configuration belongs to the overflow ID inside the namespace and OpenSSH refuses it.
 
 ### Operations
 
@@ -281,9 +281,9 @@ CI restores `_build/go-mod`, `_build/go-cache` and `_build/mkosi/package-cache` 
 | `internal/releaseextensions/files.go` `CopyRegular` | `CloneFile`; the package is imported only by `cmd/katl-mkosi-artifacts` |
 | `scripts/mkosi-artifact-steps` `cp --reflink=auto` and `cp -a` | `katl-devstorage clone` |
 | `scripts/build-katlos-install-image`, `scripts/build-installer-iso`, `scripts/katl-release-artifacts` `cp` | `katl-devstorage clone` |
-| `.github/scripts/hosted-download` `cp -a --link` | `katl-devstorage pin` |
+| `.github/scripts/hosted-download` `cp -a --link` | `mv -T` of each staged file: staging is discarded, so the files move and nothing is cloned or pinned |
 | `.github/scripts/hosted-vmtest-package` `tar --sparse` | stays: it packs an upload archive, not a copy on one host |
-| `scripts/mkosi-builder` `remove_tools_tree`, `internal/devclean` `PodmanUserNS` | `Release` |
+| `scripts/mkosi-builder` `remove_tools_tree`, `internal/devclean` `MkosiUserNS` | `Release` |
 | container-path `chown -R` and `chmod` in `scripts/mkosi` | removed with the container path by #1498 |
 
 Moves by rename (`mv -T`, `os.Rename`) are not copies and stay where they are; each already publishes a finished file into place.

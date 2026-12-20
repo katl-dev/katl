@@ -26,7 +26,7 @@ const (
 func builderFixture(t *testing.T, release, containerfile string) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
-	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/mkosi-shared-cache": 0o644, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
+	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/katl-devstorage": 0o755, "scripts/mkosi-shared-cache": 0o644, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
 		path := filepath.Join(fixture, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -154,7 +154,7 @@ func TestBuilderToolsTree(t *testing.T) {
     [[ "$EXPECTED_BUILDER" == *:cccc* ]] || chmod 0555 "$tree/usr/bin"
     [[ -z "${FAIL_UNPACK:-}" ]]
 `)
-	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(fixture)}
+	env := []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "COPIES=" + copies, "EXPECTED_BUILDER=" + builderRepository + "@" + builderDigest, "GIT_CEILING_DIRECTORIES=" + filepath.Dir(fixture), "KATL_DEVSTORAGE=" + buildCommand(t, t.TempDir(), "katl-devstorage")}
 
 	// A failed unpack already wrote files. Neither caller may reuse them.
 	if output, exit := runBuilder(t, fixture, append(env, "FAIL_UNPACK=1"), "tools-tree"); exit == 0 || output != "" {
@@ -304,13 +304,13 @@ cat "$KATL_FAKE_REMOTE/$(key "$ref")"
 `
 
 type fakeContainers struct {
-	bin, store, calls, context, remote string
+	bin, store, calls, context, remote, devstorage string
 }
 
 func newFakeContainers(t *testing.T, runtime string) fakeContainers {
 	t.Helper()
 	dir := t.TempDir()
-	f := fakeContainers{bin: filepath.Join(dir, "bin"), store: filepath.Join(dir, "store"), calls: filepath.Join(dir, "calls"), context: filepath.Join(dir, "context"), remote: filepath.Join(dir, "remote")}
+	f := fakeContainers{bin: filepath.Join(dir, "bin"), store: filepath.Join(dir, "store"), calls: filepath.Join(dir, "calls"), context: filepath.Join(dir, "context"), remote: filepath.Join(dir, "remote"), devstorage: buildCommand(t, dir, "katl-devstorage")}
 	for _, path := range []string{f.bin, f.store, f.remote} {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
@@ -321,9 +321,13 @@ func newFakeContainers(t *testing.T, runtime string) fakeContainers {
 	return f
 }
 
+// env is the environment of a script that runs the fake runtimes. The fixture
+// checkout holds no Go sources, so the storage owner it releases trees through
+// is a prebuilt binary.
 func (f fakeContainers) env(extra ...string) []string {
 	return append([]string{
 		"PATH=" + f.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"KATL_DEVSTORAGE=" + f.devstorage,
 		"KATL_FAKE_STORE=" + f.store, "KATL_FAKE_CALLS=" + f.calls, "KATL_FAKE_CONTEXT=" + f.context, "KATL_FAKE_REMOTE=" + f.remote,
 	}, extra...)
 }
@@ -647,5 +651,31 @@ func TestBuilderPublish(t *testing.T) {
 				t.Fatalf("pushes = %q", pushes)
 			}
 		})
+	}
+}
+
+// A staging tree that cannot be released is reported, and the script still
+// exits with the status of the failure it was handling. Wrong implementations
+// this separates: a cleanup that replaces the exit status with its own, and
+// one that fails without saying which tree stayed behind.
+func TestBuilderToolsTreeKeepsItsStatusWhenTheStagingTreeCannotBeReleased(t *testing.T) {
+	const containerfile = "FROM scratch\n"
+	fixture := builderFixture(t, "99", containerfile)
+	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+builderRepository+"@"+builderDigest+"\n")
+	_, env := toolsTreeEnv(t, "docker", "GITHUB_ACTIONS=true", "KATL_MKOSI_BUILDER_PULL_ATTEMPTS=three")
+	failing := writeFakeExecutable(t, t.TempDir(), "katl-devstorage", "exit 1\n")
+
+	cmd := exec.Command(filepath.Join(fixture, "scripts", "mkosi-builder"), "tools-tree")
+	cmd.Dir = t.TempDir()
+	cmd.Env = append(append(os.Environ(), "GIT_CEILING_DIRECTORIES="+filepath.Dir(fixture)), env...)
+	cmd.Env = append(cmd.Env, "KATL_DEVSTORAGE="+failing)
+	_, err := cmd.Output()
+
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 {
+		t.Fatalf("tools-tree error = %v; want exit status 2 from the usage error", err)
+	}
+	if !strings.Contains(string(exit.Stderr), "could not release") {
+		t.Fatalf("the unreleased staging tree was not reported:\n%s", exit.Stderr)
 	}
 }

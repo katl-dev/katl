@@ -21,6 +21,7 @@ var hostedGoTargets = []string{
 	"./cmd/katl-console",
 	"./cmd/katl-dev-evidence",
 	"./cmd/katl-devclean",
+	"./cmd/katl-devstorage",
 	"./cmd/katl-endpoint-advertiser",
 	"./cmd/katl-generation-activate",
 	"./cmd/katl-host-config-activate",
