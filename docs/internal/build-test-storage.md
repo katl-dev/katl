@@ -283,7 +283,7 @@ CI restores `_build/go-mod`, `_build/go-cache` and `_build/mkosi/package-cache` 
 | `scripts/build-katlos-install-image`, `scripts/build-installer-iso`, `scripts/katl-release-artifacts` `cp` | `katl-devstorage clone` |
 | `.github/scripts/hosted-download` `cp -a --link` | `mv -T` of each staged file: staging is discarded, so the files move and nothing is cloned or pinned |
 | `.github/scripts/hosted-vmtest-package` `tar --sparse` | stays: it packs an upload archive, not a copy on one host |
-| `scripts/mkosi-builder` `remove_tools_tree`, `internal/devclean` `PodmanUserNS` | `Release` |
+| `scripts/mkosi-builder` `remove_tools_tree`, `internal/devclean` `MkosiUserNS` | `Release` |
 | container-path `chown -R` and `chmod` in `scripts/mkosi` | removed with the container path by #1498 |
 
 Moves by rename (`mv -T`, `os.Rename`) are not copies and stay where they are; each already publishes a finished file into place.
