@@ -8,14 +8,30 @@ package_cache_dir="$3"
 shift 3
 build_dir="${KATL_MKOSI_BUILD_DIR:?}"
 box=(mkosi --tools-tree "$tools_tree" box --)
+
+# The workspace is in the output directory, so that mkosi moves each output
+# into place by rename. mkosi refuses a workspace inside any build source, and
+# the build sources are the repository, which holds the output directory, and
+# the output directory itself, which the build scripts read. mkosi reads them
+# through two bind mounts of its own, made in the build namespace's mount
+# namespace, that lie beside the workspace and not around it.
+workspace="$build_dir/workspace"
+view="$build_dir/.mkosi-view"
+mkdir -p "$workspace" "$view/repo" "$view/output"
+for bind in "$PWD:$view/repo" "$build_dir:$view/output"; do
+    mount --bind "${bind%%:*}" "${bind#*:}" ||
+        { echo "error: the build namespace could not bind mount ${bind%%:*}; scripts/mkosi-userns must grant mount namespaces" >&2; exit 1; }
+done
+
 args=(
+    --directory "$view/repo"
     --tools-tree "$tools_tree"
     --output-directory "$build_dir"
-    --workspace-directory "$KATL_MKOSI_WORKSPACE_DIR"
+    --workspace-directory "$workspace"
     --cache-directory "$cache_dir"
     --package-cache-directory "$package_cache_dir"
     --build-directory "$build_dir/builddir"
-    --build-sources "$GOCACHE:_build/go-cache,$GOMODCACHE:_build/go-mod,$build_dir:_build/mkosi-host-output"
+    --build-sources "$GOCACHE:_build/go-cache,$GOMODCACHE:_build/go-mod,$view/output:_build/mkosi-host-output"
     --environment GOCACHE=/work/src/_build/go-cache
     --environment GOMODCACHE=/work/src/_build/go-mod
     --environment KATL_MKOSI_BUILD_DIR=/work/src/_build/mkosi-host-output

@@ -823,3 +823,70 @@ func runInGroupContext(t *testing.T, ctx context.Context, cmd *exec.Cmd, timeout
 		return out.Bytes(), errScriptTimeout
 	}
 }
+
+// A build's workspace is the directory beside its outputs, whatever the
+// output directory is, so mkosi moves each output into place by rename, and
+// builds with different output directories never share one. mkosi 26 refuses
+// a workspace inside any build source, which the fake mkosi enforces, so the
+// workspace is acceptable only when mkosi-host reads the repository and the
+// output directory through bind mounts beside it. Wrong implementations this
+// separates: a fixed workspace such as ${TMPDIR}/katl-mkosi-workspace, one
+// per worktree but outside the outputs' mount, and build sources that name
+// the repository or output directory directly.
+func TestMkosiHostWorkspaceIsBesideTheOutputs(t *testing.T) {
+	tmp := t.TempDir()
+	bin, record, mounts := filepath.Join(tmp, "bin"), filepath.Join(tmp, "record"), filepath.Join(tmp, "mounts")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFakeExecutable(t, bin, "mount", `printf '%s\n' "$*" >> `+shellQuote(mounts))
+	writeFakeExecutable(t, bin, "mkosi", `
+workspace="" directory="" sources=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --workspace-directory) workspace="$2"; shift ;;
+        --directory) directory="$2"; shift ;;
+        --build-sources) sources="$2"; shift ;;
+    esac
+    shift
+done
+# The profiles name the directory mkosi starts from as a build source.
+IFS=, read -ra trees <<<"$sources"
+for tree in "$directory" "${trees[@]%%:*}"; do
+    if [[ "$workspace/" == "$tree/"* ]]; then
+        echo "The workspace directory ($workspace) cannot be a subdirectory of any source directory ($tree)" >&2
+        exit 1
+    fi
+done
+printf '%s\n' "$workspace" >> `+shellQuote(record))
+
+	var workspaces []string
+	for _, worktree := range []string{t.TempDir(), t.TempDir()} {
+		for _, buildDir := range []string{
+			filepath.Join(worktree, "_build", "mkosi"),
+			filepath.Join(worktree, "_build", "gate", "standard", "mkosi"),
+			filepath.Join(worktree, "_build", "gate", "lts", "mkosi"),
+		} {
+			cmd := exec.Command(filepath.Join(repoRoot(t), "scripts", "mkosi-host"), filepath.Join(tmp, "tools"), filepath.Join(tmp, "image-cache"), filepath.Join(tmp, "package-cache"), "build")
+			cmd.Dir = worktree
+			cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"KATL_MKOSI_BUILD_DIR="+buildDir, "GOCACHE="+filepath.Join(tmp, "go-cache"), "GOMODCACHE="+filepath.Join(tmp, "go-mod"),
+				"KATL_BUILD_RUNTIME_RPMS=0", "KATL_INSTALLER_PACKAGE_SET=", "KATL_EMIT_RUNTIME_ARTIFACT=0", "KATL_RUNTIME_RPMS_ONLY=0")
+			if output, err := runInGroup(t, cmd, scriptTimeout); err != nil {
+				t.Fatalf("mkosi-host with outputs %s: %v\n%s", buildDir, err, output)
+			}
+			workspaces = append(workspaces, filepath.Join(buildDir, "workspace"))
+			if got := readLinesForScripts(t, record); got[len(got)-1] != workspaces[len(workspaces)-1] {
+				t.Errorf("workspace for outputs %s = %s, want %s", buildDir, got[len(got)-1], workspaces[len(workspaces)-1])
+			}
+		}
+	}
+
+	seen := map[string]bool{}
+	for _, workspace := range workspaces {
+		if seen[workspace] {
+			t.Errorf("workspace %s is shared by two builds", workspace)
+		}
+		seen[workspace] = true
+	}
+}

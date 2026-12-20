@@ -48,7 +48,7 @@ func TestDriverDigestCandidate(t *testing.T) {
 		{"Go module version", "go.mod", testGoMod + "require (\n example.org/a v1.0.1\n example.org/z v1.1.0 // indirect\n)\n", both},
 		{"BIRD documentation", testBIRDReadme, "Updated BIRD documentation\n", nil},
 		{"os-release branding", testOSRelease, "ID=katlos\nSYSEXT_LEVEL=katl-runtime-1\nPRETTY_NAME=KatlOS\n", nil},
-		{"mkosi cache location", "mkosi.conf", "[Distribution]\nRelease=45\n[Build]\nCacheDirectory=new-cache\n", nil},
+		{"mkosi build directory", "mkosi.conf", "[Distribution]\nRelease=45\n[Build]\nBuildDirectory=new-builddir\n", nil},
 		{"workflow diagnostics", qualificationWorkflow, testWorkflow("drbd", "upload-new-logs"), nil},
 		{"hosted diagnostics collector", ".github/scripts/hosted-vmtest-diagnostics", "#!/bin/sh\nprintf '%s\\n' 'Collecting VM diagnostics'\n", nil},
 		{"hosted tool setup", ".github/actions/setup-tools/action.yml", "name: Set up tools\n", both},
@@ -68,7 +68,7 @@ func TestDriverDigestCandidate(t *testing.T) {
 		{"source retry policy", "internal/retry/retry.go", "package retry\n", both},
 		{"pinned source fetch", "internal/sourcefetch/fetch.go", "package sourcefetch\n", both},
 		{"sysext compatibility", testOSRelease, "ID=katlos\nSYSEXT_LEVEL=katl-runtime-2\n", both},
-		{"mkosi architecture", "mkosi.conf", "[Distribution]\nRelease=45\nArchitecture=arm64\n[Build]\nCacheDirectory=cache\n", both},
+		{"mkosi architecture", "mkosi.conf", "[Distribution]\nRelease=45\nArchitecture=arm64\n[Build]\nBuildDirectory=builddir\n", both},
 		{"driver activation", testActivation, "package generation\nconst activation = \"refresh systemd-sysext\"\n", both},
 		{"extension activation unit", "internal/systemdunit/units/katl-system-extensions-activate.service", "[Service]\nExecStart=/usr/bin/false\n", both},
 		{"candidate sysext staging", testRuntimeApply, "package configapply\nconst sysextDir = \"wrong-extensions\"\n", both},
@@ -544,7 +544,7 @@ func newDriverRepo(t *testing.T) string {
 	writeDriverInput(t, "scripts/fedora-release", string(releaseScript), 0o755)
 	writeDriverInput(t, "scripts/build-release-extensions", "#!/bin/sh\n", 0o755)
 	writeDriverInput(t, "mkosi.profiles/kernel-extension-drbd9/mkosi.build", "#!/bin/sh\n", 0o755)
-	writeDriverInput(t, "mkosi.conf", "[Distribution]\nRelease=45\n[Build]\nCacheDirectory=cache\n", 0o644)
+	writeDriverInput(t, "mkosi.conf", "[Distribution]\nRelease=45\n[Build]\nBuildDirectory=builddir\n", 0o644)
 	writeDriverInput(t, testStandardLock, "standard kernel lock\n", 0o644)
 	writeDriverInput(t, "kernels/fedora-45/x86_64/lts.json", "lts kernel lock\n", 0o644)
 	writeDriverInput(t, testRecipe, "{\"version\":\"9.3.4\"}\n", 0o644)
