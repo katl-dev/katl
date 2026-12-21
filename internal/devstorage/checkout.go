@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"sort"
 	"syscall"
 
 	"github.com/katl-dev/katl/internal/flavour"
@@ -178,48 +179,74 @@ func (c *Checkout) CheckIn(publish bool) error {
 }
 
 func (c *Checkout) publish() (retired []string, err error) {
-	var errs []error
 	changed, err := entryStates(c.ImageCache)
 	if err != nil {
 		return nil, err
 	}
-	shared := filepath.Join(c.mkosi, c.imageName)
+	var names []string
 	for name, state := range changed {
-		if c.seeded[name] == state {
-			continue
+		if c.seeded[name] != state {
+			names = append(names, name)
 		}
-		old, err := replace(filepath.Join(c.ImageCache, name), filepath.Join(shared, name), filepath.Join(c.mkosi, retiredName))
-		if old != "" {
-			retired = append(retired, old)
-		}
-		errs = append(errs, err)
+	}
+	// A manifest names the tree it describes, and mkosi trusts a tree whose
+	// manifest matches. Directories therefore go in before files, so that no
+	// interruption leaves a manifest newer than its tree.
+	sort.SliceStable(names, func(i, j int) bool {
+		return changed[names[i]].mode.IsDir() && !changed[names[j]].mode.IsDir()
+	})
+	retired, err = c.swapIn(names)
+	if err != nil {
+		return retired, err
 	}
 	// Package files are keyed by name and version, so a file the shared cache
 	// already has is the same package. Repository metadata is refreshed by
 	// every build that reaches the network, and two builds refresh it
 	// differently; the shared copy stays, so the metadata the cached packages
 	// were resolved against stays consistent.
-	errs = append(errs, addMissing(c.PackageCache, filepath.Join(c.mkosi, packageCacheName)))
-	return retired, errors.Join(errs...)
+	return retired, addMissing(c.PackageCache, filepath.Join(c.mkosi, packageCacheName))
 }
 
-// replace moves from to the path to, setting aside what is there in the
-// retired directory, and returns where it went. A failure puts it back.
-func replace(from, to, retired string) (string, error) {
-	var aside string
-	if _, err := os.Lstat(to); err == nil {
-		if aside, err = setAside(to, retired); err != nil {
-			return "", err
+// swapIn replaces the shared entries of the given names with the checkout's, in
+// order. It sets every replaced entry aside first and stops at the first
+// failure, which puts the shared cache back as it was, so the entries it holds
+// are never a mix of two builds.
+func (c *Checkout) swapIn(names []string) (retired []string, err error) {
+	shared := filepath.Join(c.mkosi, c.imageName)
+	type aside struct{ name, dir string }
+	var asides []aside
+	var moved []string
+	undo := func(cause error) error {
+		errs := []error{cause}
+		for i := len(moved) - 1; i >= 0; i-- {
+			errs = append(errs, move(filepath.Join(shared, moved[i]), filepath.Join(c.ImageCache, moved[i])))
+		}
+		for _, a := range asides {
+			errs = append(errs, move(filepath.Join(a.dir, a.name), filepath.Join(shared, a.name)))
+		}
+		return errors.Join(errs...)
+	}
+	for _, name := range names {
+		to := filepath.Join(shared, name)
+		if _, err := os.Lstat(to); err != nil {
+			continue
+		}
+		dir, err := setAside(to, filepath.Join(c.mkosi, retiredName))
+		if dir != "" {
+			retired = append(retired, dir)
+			asides = append(asides, aside{name, dir})
+		}
+		if err != nil {
+			return retired, undo(err)
 		}
 	}
-	if err := move(from, to); err != nil {
-		if aside != "" {
-			err = errors.Join(err, move(filepath.Join(aside, filepath.Base(to)), to))
-			aside = ""
+	for _, name := range names {
+		if err := move(filepath.Join(c.ImageCache, name), filepath.Join(shared, name)); err != nil {
+			return retired, undo(err)
 		}
-		return aside, err
+		moved = append(moved, name)
 	}
-	return aside, nil
+	return retired, nil
 }
 
 // setAside moves path into a directory of its own under the retired directory
@@ -260,10 +287,13 @@ func addMissing(src, dst string) error {
 	return errors.Join(errs...)
 }
 
+// rename is os.Rename, replaced by tests to inject a failure.
+var rename = os.Rename
+
 // move renames a path, giving a read-only directory the write permission that
 // a move between parents requires of its owner and taking it away again.
 func move(from, to string) error {
-	err := os.Rename(from, to)
+	err := rename(from, to)
 	switch {
 	case errors.Is(err, fs.ErrPermission):
 		info, statErr := os.Lstat(from)
@@ -273,7 +303,7 @@ func move(from, to string) error {
 		if chmodErr := os.Chmod(from, info.Mode().Perm()|0o200); chmodErr != nil {
 			return err
 		}
-		if err := os.Rename(from, to); err != nil {
+		if err := rename(from, to); err != nil {
 			return errors.Join(err, os.Chmod(from, info.Mode().Perm()))
 		}
 		return os.Chmod(to, info.Mode().Perm())
@@ -284,7 +314,7 @@ func move(from, to string) error {
 		if clearErr := clearReadOnly(from); clearErr != nil {
 			return errors.Join(err, clearErr)
 		}
-		return os.Rename(from, to)
+		return rename(from, to)
 	}
 	return err
 }
