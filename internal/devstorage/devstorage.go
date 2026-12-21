@@ -13,6 +13,10 @@ package devstorage
 // it to exercise the fallback on any filesystem.
 type store struct {
 	clone bool
+	// private makes CheckOut seed a private copy without asking the
+	// filesystem whether that is cheap, so that tests exercise check-in on any
+	// filesystem.
+	private bool
 }
 
 var (

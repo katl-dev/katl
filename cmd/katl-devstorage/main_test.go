@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 // cp -aH: a link named on the command line is followed, as the plain cp calls
@@ -89,11 +93,125 @@ func TestCloneOfOneTreeNamesTheDestination(t *testing.T) {
 }
 
 func TestMisuseIsAUsageError(t *testing.T) {
-	for _, args := range [][]string{nil, {"clone", "only-one"}, {"pin", "a"}, {"release"}, {"root", "extra"}, {"unknown"}} {
+	for _, args := range [][]string{nil, {"clone", "only-one"}, {"pin", "a"}, {"release"}, {"root", "extra"}, {"unknown"}, {"hold", "lock"}, {"hold", "--", "true"}, {"checkout"}, {"checkout", "--flavour", "lts"}, {"checkout", "extra", "--", "true"}, {"seed-root", "src"}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Errorf("run(%q) succeeded", args)
 		} else if _, ok := err.(usageError); !ok {
 			t.Errorf("run(%q) = %v, want a usage error", args, err)
 		}
+	}
+}
+
+// checkoutRoot returns a storage root, chosen by the environment, whose image
+// cache holds one tree.
+func checkoutRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("KATL_DEV_CACHE", root)
+	if err := os.MkdirAll(filepath.Join(root, "mkosi", "image-cache", "old.cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+// The command receives the directories in place of its placeholders, and what
+// it adds to them is the shared cache's content once it succeeds. A wrong
+// implementation that passed the placeholders through, or that never checked
+// in, leaves the cache as it was.
+func TestCheckoutGivesTheCommandTheCachesAndPublishesWhatItAdded(t *testing.T) {
+	root := checkoutRoot(t)
+
+	err := run([]string{"checkout", "--", "sh", "-c", `mkdir "$1/new.cache" && echo built > "$1/new.cache/data" && test -d "$2"`, "sh", "{image-cache}", "{package-cache}"}, &bytes.Buffer{})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "mkosi", "image-cache", "new.cache", "data")); err != nil || string(data) != "built\n" {
+		t.Fatalf("published tree = %q, %v", data, err)
+	}
+}
+
+// The status of the build is the command's own, and a failed build leaves the
+// caches as they were. A wrong implementation that always exits 0 hides the
+// failure from the caller, and one that publishes anyway keeps a half-built
+// tree that later builds trust.
+func TestCheckoutEndsWithTheCommandsStatusAndPublishesNothingOnFailure(t *testing.T) {
+	root := checkoutRoot(t)
+
+	used := filepath.Join(t.TempDir(), "image-cache")
+	err := run([]string{"checkout", "--", "sh", "-c", `echo "$1" > "$2"; mkdir "$1/half.cache"; exit 7`, "sh", "{image-cache}", used}, &bytes.Buffer{})
+
+	var status exitStatus
+	if !errors.As(err, &status) || status != 7 {
+		t.Fatalf("checkout = %v, want status 7", err)
+	}
+	if dir, _ := os.ReadFile(used); !strings.Contains(string(dir), "checkouts") {
+		t.Skip("the test directory's filesystem cannot seed a private checkout, so the build writes the shared cache directly")
+	}
+	if _, err := os.Stat(filepath.Join(root, "mkosi", "image-cache", "half.cache")); err == nil {
+		t.Fatal("a failed build published its tree")
+	}
+}
+
+// asDevstorage lets the tests run this test binary as the command, which
+// hold needs because it replaces its process.
+func init() {
+	if os.Getenv("KATL_TEST_AS_DEVSTORAGE") == "1" {
+		main()
+		os.Exit(0)
+	}
+}
+
+func command(t *testing.T, args ...string) *exec.Cmd {
+	t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(self, args...)
+	cmd.Env = append(os.Environ(), "KATL_TEST_AS_DEVSTORAGE=1")
+	return cmd
+}
+
+// The command runs with the lock held and names its descriptor in the
+// environment, so that nested builds neither wait for nor release it. A wrong
+// implementation that releases the lock before running the command, or does
+// not pass it on, lets another build in while this one runs.
+func TestHoldRunsTheCommandWithTheLockHeldAndInherited(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "lock")
+	cmd := command(t, "hold", lock, "--", "sh", "-c",
+		`flock -n "$KATL_MKOSI_LOCK_FD" && echo "$KATL_MKOSI_LOCK_FD" reacquired; flock -n "$1" -c true && echo free || echo held`, "sh", lock)
+
+	out, err := cmd.CombinedOutput()
+
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	// Re-locking through the inherited descriptor is the same open file
+	// description, so it succeeds; a fresh open of the file must be refused.
+	if want := "held\n"; !strings.HasSuffix(string(out), want) || strings.Contains(string(out), "free") {
+		t.Fatalf("output = %q, want the lock held by the command", out)
+	}
+}
+
+// A nested build holds the lock of the build that started it. Taking it again
+// would wait for its own parent for ever.
+func TestNestedHoldOfTheSameLockRunsWithoutWaiting(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "lock")
+	cmd := command(t, "hold", lock, "--", "sh", "-c", `"$1" hold "$2" -- echo nested`, "sh", os.Args[0], lock)
+	done := make(chan []byte, 1)
+	go func() {
+		out, _ := cmd.CombinedOutput()
+		done <- out
+	}()
+
+	select {
+	case out := <-done:
+		if !strings.Contains(string(out), "nested") {
+			t.Fatalf("output = %q", out)
+		}
+	case <-time.After(30 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("a nested hold of the same lock waited for its parent")
 	}
 }

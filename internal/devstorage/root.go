@@ -42,15 +42,24 @@ func Root() (string, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", err
 	}
-	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
-		return "", err
-	}
-	var fsStat unix.Statfs_t
-	if unix.Statfs(filepath.Dir(root), &fsStat) == nil && fsStat.Type == btrfsSuperMagic && createSubvolume(root) == nil {
-		return root, nil
-	}
-	if err := os.Mkdir(root, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+	if err := makeRoot(root); err != nil {
 		return "", err
 	}
 	return root, nil
+}
+
+// makeRoot creates the directory root and its parents, as a btrfs subvolume
+// where the filesystem has them.
+func makeRoot(root string) error {
+	if err := os.MkdirAll(filepath.Dir(root), 0o755); err != nil {
+		return err
+	}
+	var fsStat unix.Statfs_t
+	if unix.Statfs(filepath.Dir(root), &fsStat) == nil && fsStat.Type == btrfsSuperMagic && createSubvolume(root) == nil {
+		return nil
+	}
+	if err := os.Mkdir(root, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	return nil
 }
