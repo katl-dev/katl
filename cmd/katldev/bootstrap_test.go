@@ -52,7 +52,7 @@ func TestWorldBootstrapNetworking(t *testing.T) {
 				case slices.Contains(args, "kubeadm-config"):
 					fmt.Fprintf(stdout, "networking:\n  podSubnet: %s\n", tc.subnet)
 				case args[0] == "apply":
-					want := []string{"apply", "-f", "https://github.com/flannel-io/flannel/releases/download/v0.28.10/kube-flannel.yml"}
+					want := []string{"apply", "-f", "https://github.com/flannel-io/flannel/releases/download/" + flannelRelease + "/kube-flannel.yml"}
 					if !reflect.DeepEqual(args, want) {
 						t.Fatalf("apply command = %v, want %v", args, want)
 					}
