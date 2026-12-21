@@ -562,3 +562,46 @@ func TestFailedCheckInKeepsTheSharedManifestAndTreeConsistent(t *testing.T) {
 		t.Fatalf("shared tree = %q, want the old one", got)
 	}
 }
+
+// A check-in that cannot move a swapped-in tree back after a later failure must
+// not put the old entries back beside it. The wrong implementation this
+// rejects restores the set-aside entries whatever happened to the move back,
+// which leaves the old manifest beside the new tree.
+func TestFailedUndoLeavesNoOldManifestBesideTheNewTree(t *testing.T) {
+	root := newCaches(t, map[string]string{"a.cache": "tree0"}, nil)
+	t.Cleanup(func() { _ = Release(root) })
+	manifest := filepath.Join(root, "mkosi", "image-cache", "a.manifest")
+	if err := os.WriteFile(manifest, []byte("m0"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	co := checkOut(t, private, root)
+	rebuild(t, co, "a.cache", "tree1")
+	if err := os.WriteFile(filepath.Join(co.ImageCache, "a.manifest"), []byte("m1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(3 * time.Hour)
+	if err := os.Chtimes(filepath.Join(co.ImageCache, "a.manifest"), later, later); err != nil {
+		t.Fatal(err)
+	}
+
+	shared := filepath.Join(root, "mkosi", "image-cache")
+	real := rename
+	t.Cleanup(func() { rename = real })
+	rename = func(from, to string) error {
+		intoShared := strings.HasPrefix(to, shared) && strings.HasPrefix(from, co.ImageCache)
+		backToCheckout := strings.HasPrefix(to, co.ImageCache)
+		if (intoShared && filepath.Base(from) == "a.manifest") || (backToCheckout && filepath.Base(to) == "a.cache") {
+			return errors.New("injected")
+		}
+		return real(from, to)
+	}
+	if err := co.CheckIn(true); err == nil {
+		t.Fatal("check-in reported no failure")
+	}
+
+	if got, err := os.ReadFile(manifest); err == nil && string(got) == "m0" &&
+		string(read(t, sharedImage(root, "a.cache"))) == "tree1" {
+		t.Fatal("old manifest sits beside the new tree")
+	}
+}

@@ -219,7 +219,13 @@ func (c *Checkout) swapIn(names []string) (retired []string, err error) {
 	undo := func(cause error) error {
 		errs := []error{cause}
 		for i := len(moved) - 1; i >= 0; i-- {
-			errs = append(errs, move(filepath.Join(shared, moved[i]), filepath.Join(c.ImageCache, moved[i])))
+			if err := move(filepath.Join(shared, moved[i]), filepath.Join(c.ImageCache, moved[i])); err != nil {
+				// The checkout's entry is still in the shared cache, so putting
+				// the old entries back would pair them with it. They stay set
+				// aside: a missing entry costs a rebuild, a mismatched pair
+				// does not.
+				return errors.Join(append(errs, err)...)
+			}
 		}
 		for _, a := range asides {
 			errs = append(errs, move(filepath.Join(a.dir, a.name), filepath.Join(shared, a.name)))
