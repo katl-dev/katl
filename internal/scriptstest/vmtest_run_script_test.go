@@ -39,6 +39,7 @@ func TestVMTestArtifactOwnership(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
 				t.Fatal(err)
 			}
+			writeExecutable(t, filepath.Join(root, "scripts/katl-devstorage"), "#!/usr/bin/env bash\n")
 			writeExecutable(t, filepath.Join(root, "scripts/mkosi"), `#!/usr/bin/env bash
 if [[ "$1" == builder-version ]]; then echo 26; exit 0; fi
 if [[ "$1" == with-lock ]]; then shift; exec "$@"; fi
@@ -255,6 +256,7 @@ func TestVMTestRunKubernetesUpgradeSource(t *testing.T) {
 			if err := os.MkdirAll(scripts, 0o755); err != nil {
 				t.Fatal(err)
 			}
+			writeExecutable(t, filepath.Join(scripts, "katl-devstorage"), "#!/usr/bin/env bash\n")
 			writeExecutable(t, filepath.Join(scripts, "mkosi"), `#!/usr/bin/env bash
 if [[ "$1" == builder-version ]]; then echo 26; exit 0; fi
 if [[ "$1" == with-lock ]]; then shift; exec "$@"; fi

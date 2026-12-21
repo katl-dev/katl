@@ -1498,6 +1498,11 @@ if [[ -n "${KATL_MKOSI_BUILD_DIR:-}" ]]; then
     export KATL_MKOSI_BUILD_DIR="$mkosi_dir"
 fi
 mkdir -p "$cache_dir" "$artifact_dir" "$scenario_dir" "$network_dir"
+# Record the fixture cache as in use before releasing what has gone unused, so
+# that this run never collects its own data.
+"$repo_root/scripts/katl-devstorage" touch "$cache_dir"
+"$repo_root/scripts/katl-devstorage" collect ||
+    printf 'warning: could not release unused build data; see the messages above\n' >&2
 if [[ "$run_dir_preexisting" == 0 ]]; then
     printf '%s\n' "$run_id" >"$run_owner_marker"
 fi

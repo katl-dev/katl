@@ -93,7 +93,7 @@ func TestCloneOfOneTreeNamesTheDestination(t *testing.T) {
 }
 
 func TestMisuseIsAUsageError(t *testing.T) {
-	for _, args := range [][]string{nil, {"clone", "only-one"}, {"pin", "a"}, {"release"}, {"root", "extra"}, {"unknown"}, {"hold", "lock"}, {"hold", "--", "true"}, {"checkout"}, {"checkout", "--flavour", "lts"}, {"checkout", "extra", "--", "true"}, {"seed-root", "src"}} {
+	for _, args := range [][]string{nil, {"clone", "only-one"}, {"pin", "a"}, {"release"}, {"root", "extra"}, {"unknown"}, {"hold", "lock"}, {"hold", "--", "true"}, {"checkout"}, {"checkout", "--flavour", "lts"}, {"checkout", "extra", "--", "true"}, {"seed-root", "src"}, {"touch"}, {"collect", "extra"}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Errorf("run(%q) succeeded", args)
 		} else if _, ok := err.(usageError); !ok {
@@ -229,5 +229,60 @@ func TestHoldingReportsOnlyAnInheritedLock(t *testing.T) {
 	held.Env = append(held.Env, "KATL_TEST_AS_DEVSTORAGE=1")
 	if output, err := held.CombinedOutput(); err != nil {
 		t.Fatalf("holding inside hold: %v\n%s", err, output)
+	}
+}
+
+// A held lock is a use of its directory, so that a collector never releases
+// the output directory of a build that runs, and touch records one by hand.
+func TestHoldAndTouchRecordTheUseOfADirectory(t *testing.T) {
+	dir := t.TempDir()
+	if err := command(t, "hold", filepath.Join(dir, "lock"), "--", "true").Run(); err != nil {
+		t.Fatal(err)
+	}
+	fixtures := t.TempDir()
+
+	if err := run([]string{"touch", fixtures}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, stamped := range []string{dir, fixtures} {
+		if _, err := os.Stat(filepath.Join(stamped, ".katl-used")); err != nil {
+			t.Errorf("%s has no stamp: %v", stamped, err)
+		}
+	}
+}
+
+// collect covers the worktrees of the checkout it runs in, not only the root.
+// A wrong implementation that releases the root's caches alone leaves each
+// worktree's old output directories to fill the disk.
+func TestCollectReleasesUnusedDataOfTheCheckoutsWorktrees(t *testing.T) {
+	repo := t.TempDir()
+	t.Setenv("KATL_DEV_CACHE", t.TempDir())
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	if output, err := exec.Command("git", "-C", repo, "init", "--quiet").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, output)
+	}
+	stale, recent := filepath.Join(repo, "_build", "vmtest"), filepath.Join(repo, "_build", "mkosi")
+	for _, dir := range []string{stale, recent} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(stale, old, old); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(repo)
+
+	if err := run([]string{"collect"}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(stale); err == nil {
+		t.Error("a fixture cache unused for 30 days survives")
+	}
+	if _, err := os.Stat(recent); err != nil {
+		t.Errorf("a directory in use was released: %v", err)
 	}
 }

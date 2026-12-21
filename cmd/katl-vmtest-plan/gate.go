@@ -16,6 +16,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/flavour"
 )
 
@@ -178,5 +179,16 @@ func runFlavour(ctx context.Context, runner, id, kernel string, jobs []gateGroup
 			errs = append(errs, fmt.Errorf("%s: %w", runID, err))
 		}
 	}
-	return errors.Join(errs...)
+	if len(errs) > 0 {
+		// A failed gate keeps its fixtures for the retry, and the next
+		// gate that passes releases them.
+		return errors.Join(errs...)
+	}
+	// The fixture cache is the gate's own, derived from the build directory
+	// as scripts/vmtest-run derives it, and nothing reads it once the gate has
+	// passed.
+	if err := devstorage.Release(filepath.Join(filepath.Dir(buildDir), "vmtest")); err != nil {
+		return fmt.Errorf("release the %s fixture cache: %w", kernel, err)
+	}
+	return nil
 }

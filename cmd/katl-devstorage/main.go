@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/katl-dev/katl/internal/devclean"
 	"github.com/katl-dev/katl/internal/devstorage"
 )
 
@@ -26,6 +28,8 @@ const usage = `usage: katl-devstorage root
        katl-devstorage release DIR...
        katl-devstorage hold LOCKFILE -- COMMAND [ARGUMENT...]
        katl-devstorage holding LOCKFILE
+       katl-devstorage touch DIR...
+       katl-devstorage collect
        katl-devstorage checkout [--flavour standard|lts] -- COMMAND [ARGUMENT...]
        katl-devstorage seed-root SRC DST`
 
@@ -114,6 +118,20 @@ func run(args []string, stdout io.Writer) error {
 		if !devstorage.Holds(operands[0]) {
 			return exitStatus(1)
 		}
+	case "touch":
+		if len(operands) == 0 {
+			return usageError(usage)
+		}
+		var errs []error
+		for _, dir := range operands {
+			errs = append(errs, devstorage.Touch(dir))
+		}
+		return errors.Join(errs...)
+	case "collect":
+		if len(operands) != 0 {
+			return usageError(usage)
+		}
+		return collect()
 	case "checkout":
 		return checkout(operands)
 	case "seed-root":
@@ -138,6 +156,20 @@ func commandAfterSeparator(operands []string) (before, command []string, err err
 		}
 	}
 	return nil, nil, usageError(usage)
+}
+
+// collect releases the build data of the checkout in the working directory that
+// the lifecycle rules say has expired.
+func collect() error {
+	root, err := devstorage.Root()
+	if err != nil {
+		return err
+	}
+	worktrees, err := devclean.WorktreePaths(context.Background(), os.Environ(), ".")
+	if err != nil {
+		return err
+	}
+	return devstorage.Collect(root, worktrees, stderr)
 }
 
 // hold runs a command with a lock held, as devstorage.Hold describes.

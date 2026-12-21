@@ -2088,6 +2088,11 @@ func copyScript(t *testing.T, src string, dst string) {
 	if err := os.WriteFile(dst, data, 0o755); err != nil {
 		t.Fatalf("WriteFile(%s) error = %v", dst, err)
 	}
+	// vmtest-run releases unused build data through katl-devstorage, which
+	// these runs do not exercise.
+	if filepath.Base(dst) == "vmtest-run" {
+		writeExecutable(t, filepath.Join(filepath.Dir(dst), "katl-devstorage"), "#!/usr/bin/env bash\n")
+	}
 }
 
 func writeExecutable(t *testing.T, path, content string) {
