@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Build the same vendor tree as buildGoModule without evaluating the flake,
+# whose development shell already depends on the updated hash.
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+go mod vendor -o "$tmp/vendor"
+hash="$(nix --extra-experimental-features nix-command hash path "$tmp/vendor")"
+
+pattern='^([[:space:]]*vendorHash = ")sha256-[A-Za-z0-9+/]{43}=(";)$'
+if [[ $(grep -Ec "$pattern" flake.nix) != 1 ]]; then
+    echo 'Expected one shared vendorHash in flake.nix' >&2
+    exit 1
+fi
+sed -E -i "s|$pattern|\\1$hash\\2|" flake.nix

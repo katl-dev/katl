@@ -30,6 +30,25 @@
   "packageRules": [
     {
       "matchManagers": ["gomod"],
+      "matchFileNames": ["go.mod"],
+      "matchDatasources": ["go"],
+      "constraintsFiltering": "strict",
+      "groupName": "Go modules",
+      "postUpdateOptions": ["gomodTidy"],
+      "postUpgradeTasks": {
+        "executionMode": "branch",
+        "commands": ["scripts/update-vendor-hash"],
+        "fileFilters": ["flake.nix"]
+      }
+    },
+    {
+      "description": "Remove when the flake provides Go 1.26.6 or newer. Renovate checks only the Go minor version.",
+      "matchManagers": ["gomod"],
+      "matchPackageNames": ["github.com/google/certificate-transparency-go"],
+      "allowedVersions": "<1.5.0"
+    },
+    {
+      "matchManagers": ["gomod"],
       "matchPackageNames": ["github.com/sigstore/sigstore-go"],
       "allowedVersions": "<1.4.0"
     },
