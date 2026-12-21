@@ -156,7 +156,7 @@ func TestPrepareFetchesEverythingThenRecordsTheEnvironment(t *testing.T) {
 		return nil
 	}
 
-	if err := Prepare(context.Background(), root, worktree, []string{"standard", "lts"}, run, io.Discard); err != nil {
+	if err := Prepare(context.Background(), root, worktree, run, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 
@@ -215,7 +215,7 @@ func TestPrepareLeavesNoRecordWhenAStepFails(t *testing.T) {
 		return nil
 	}
 
-	err := Prepare(context.Background(), root, worktree, []string{"standard"}, run, io.Discard)
+	err := Prepare(context.Background(), root, worktree, run, io.Discard)
 
 	if !errors.Is(err, failure) {
 		t.Fatalf("Prepare = %v, want the failing step's error", err)

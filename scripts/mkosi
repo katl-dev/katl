@@ -421,19 +421,6 @@ prepare_cached_target() {
     fi
 }
 
-# Copies the kernel RPM sets that FROM holds and TO lacks. A set is a directory
-# named by its lock identity, verified when it was written and published by
-# rename, so a present set is never replaced.
-copy_kernel_rpm_sets() {
-    local from="$1" to="$2" set
-    for set in "$from"/*/; do
-        set="${set%/}"
-        [[ -d "$set" && "${set##*/}" != records && ! -e "$to/${set##*/}" ]] || continue
-        mkdir -p "$to"
-        "$devstorage" clone "$set" "$to/${set##*/}"
-    done
-}
-
 prepare_kernel_inputs() {
     local profile="$1" visible config_path result
     local lock="${KATL_KERNEL_LOCK:-$repo_root/kernels/fedora-$fedora_release/x86_64/$flavour.json}"
@@ -442,16 +429,14 @@ prepare_kernel_inputs() {
     config_path="$build_dir/kernel-$profile.conf"
     local -a arguments=(prepare --lock "$lock"
         --flavour "$flavour" --fedora-release "$fedora_release"
-        --cache "$build_dir/kernel-rpms" --profile "$profile"
+        --cache "$build_dir/kernel-rpms" --store "$kernel_rpm_store" --profile "$profile"
         --record "$build_dir/katl-kernel-lock.json"
         --config "$build_dir/kernel-$profile.conf" --visible-directory "$visible")
     if [[ -n "${KATL_KERNEL_LAYOUT:-}" ]]; then
         arguments+=(--layout "$KATL_KERNEL_LAYOUT")
     fi
-    copy_kernel_rpm_sets "$kernel_rpm_store" "$build_dir/kernel-rpms"
     result="$(cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" \
         go run -buildvcs=false ./cmd/katl-kernel-release "${arguments[@]}")"
-    copy_kernel_rpm_sets "$build_dir/kernel-rpms" "$kernel_rpm_store"
     kernel_set_sha256="$(jq -er .identity <<<"$result")"
     mkosi_env+=(--include "$config_path")
 }

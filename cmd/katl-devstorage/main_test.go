@@ -93,7 +93,7 @@ func TestCloneOfOneTreeNamesTheDestination(t *testing.T) {
 }
 
 func TestMisuseIsAUsageError(t *testing.T) {
-	for _, args := range [][]string{nil, {"clone", "only-one"}, {"pin", "a"}, {"release"}, {"root", "extra"}, {"unknown"}, {"hold", "lock"}, {"hold", "--", "true"}, {"checkout"}, {"checkout", "--flavour", "lts"}, {"checkout", "extra", "--", "true"}, {"seed-root", "src"}, {"seed-root", "--for", "w", "src"}, {"prepare", "extra"}, {"prepare", "--flavour", "bogus"}, {"fits", "extra"}, {"touch"}, {"collect", "extra"}} {
+	for _, args := range [][]string{nil, {"clone", "only-one"}, {"pin", "a"}, {"release"}, {"root", "extra"}, {"unknown"}, {"hold", "lock"}, {"hold", "--", "true"}, {"checkout"}, {"checkout", "--flavour", "lts"}, {"checkout", "extra", "--", "true"}, {"seed-root", "src"}, {"seed-root", "--for", "w", "src"}, {"prepare", "extra"}, {"fits", "extra"}, {"touch"}, {"collect", "extra"}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Errorf("run(%q) succeeded", args)
 		} else if _, ok := err.(usageError); !ok {

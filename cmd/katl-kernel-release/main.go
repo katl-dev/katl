@@ -37,6 +37,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	profile := flags.String("profile", "runtime", "mkosi profile")
 	config := flags.String("config", "", "write native mkosi configuration")
 	record := flags.String("record", "", "write the verified selected kernel lock")
+	store := flags.String("store", "", "directory of verified sets shared beyond the cache")
 	visible := flags.String("visible-directory", "", "RPM cache directory as seen by mkosi")
 	flavour := flags.String("flavour", "", "expected build flavour")
 	fedora := flags.String("fedora-release", "", "expected Fedora release")
@@ -63,7 +64,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if *flavour != lock.Flavour || *fedora != lock.FedoraRelease {
 			return fmt.Errorf("kernel lock does not match the selected Fedora release and flavour")
 		}
-		directory, err := kernelrelease.Prepare(ctx, lock, *cache, *layout)
+		directory, err := kernelrelease.PrepareFromStore(ctx, lock, *cache, *store, *layout)
 		if err != nil {
 			return err
 		}

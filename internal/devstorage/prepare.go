@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
@@ -39,10 +40,14 @@ var preparedTargets = []string{"build-installer", "build-katlos-install-image"}
 // does not fit and is not used for seeding. Prepare is idempotent: a repeat
 // refetches nothing that the root already holds.
 //
-// A fetch command's failure is retried, within attempt and delay limits, as a
+// A failed download step is retried, within attempt and delay limits, as a
 // transient failure: a command's exit status does not say whether the network
-// caused it.
-func Prepare(ctx context.Context, root, worktree string, flavours []string, run Runner, log io.Writer) (err error) {
+// caused it. The image builds are tried once, because dnf retries its own
+// downloads and a deterministic build failure would otherwise repeat a build.
+//
+// Prepare covers every supported flavour, so a recorded key always means the
+// root can build each of them.
+func Prepare(ctx context.Context, root, worktree string, run Runner, log io.Writer) (err error) {
 	key, err := EnvironmentKey(worktree)
 	if err != nil {
 		return err
@@ -53,10 +58,10 @@ func Prepare(ctx context.Context, root, worktree string, flavours []string, run 
 		return err
 	}
 
-	fetch := func(what string, env []string, argv ...string) error {
+	fetch := func(attempts int, what string, env []string, argv ...string) error {
 		fmt.Fprintf(log, "katl-devstorage: prepare: %s\n", what)
 		backoff := retry.NewBackoff(fetchInitialDelay, fetchMaxDelay)
-		err := backoff.DoAttempts(ctx, fetchAttempts, func(ctx context.Context) error {
+		err := backoff.DoAttempts(ctx, attempts, func(ctx context.Context) error {
 			return run(ctx, worktree, append([]string{rootVariable + "=" + root}, env...), argv...)
 		}, func(error) bool { return ctx.Err() == nil })
 		if err != nil {
@@ -65,10 +70,10 @@ func Prepare(ctx context.Context, root, worktree string, flavours []string, run 
 		return nil
 	}
 
-	if err := fetch("download Go modules", nil, "go", "mod", "download"); err != nil {
+	if err := fetch(fetchAttempts, "download Go modules", nil, "go", "mod", "download"); err != nil {
 		return err
 	}
-	if err := fetch("unpack the tools tree", nil, "scripts/mkosi-builder", "tools-tree"); err != nil {
+	if err := fetch(fetchAttempts, "unpack the tools tree", nil, "scripts/mkosi-builder", "tools-tree"); err != nil {
 		return err
 	}
 	scratch := filepath.Join(root, preparedName)
@@ -82,11 +87,11 @@ func Prepare(ctx context.Context, root, worktree string, flavours []string, run 
 			err = errors.Join(err, release())
 		}
 	}()
-	for _, flavour := range flavours {
+	for _, flavour := range flavour.Supported() {
 		outputs := filepath.Join(scratch, flavour)
 		for _, target := range preparedTargets {
 			env := []string{"KATL_FLAVOUR=" + flavour, "KATL_MKOSI_BUILD_DIR=" + outputs}
-			if err := fetch(fmt.Sprintf("download the %s packages: %s", flavour, target), env, "scripts/mkosi", target); err != nil {
+			if err := fetch(1, fmt.Sprintf("download the %s packages: %s", flavour, target), env, "scripts/mkosi", target); err != nil {
 				return err
 			}
 		}

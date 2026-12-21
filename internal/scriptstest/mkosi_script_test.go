@@ -1039,3 +1039,70 @@ printf '%s %s\n' "$workspace" "${trees[0]}" >> `+shellQuote(record))
 		seen[workspace] = true
 	}
 }
+
+// KATL_OFFLINE=1 builds from a prepared root: no module download, no proxy for
+// any Go command of the build, and mkosi told not to refresh repository
+// metadata. Wrong implementations this separates: an offline switch that still
+// downloads modules or leaves mkosi free to refresh, and one that also changes
+// an online build.
+func TestMkosiOfflineBuildsWithoutDownloadingAnything(t *testing.T) {
+	cases := []struct {
+		name    string
+		offline string
+		want    bool
+	}{{"online", "0", false}, {"offline", "1", true}}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := scriptRepoFixture(t)
+			bin, wrap := t.TempDir(), t.TempDir()
+			stubMkosiGoBuilds(t, bin)
+			goLog, hostLog := filepath.Join(t.TempDir(), "go"), filepath.Join(t.TempDir(), "host")
+			writeFakeExecutable(t, wrap, "go", `
+if [[ "$1" == mod && "$2" == download ]]; then
+  echo "download proxy=${GOPROXY:-unset}" >> `+shellQuote(goLog)+`
+  exit 0
+fi
+exec `+shellQuote(filepath.Join(bin, "go"))+` "$@"
+`)
+			env := fakeHostBuild(t, repo, bin, `
+printf 'proxy=%s args=%s\n' "${GOPROXY:-unset}" "$*" >> `+shellQuote(hostLog)+`
+mkdir -p "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
+`)
+			env = append(gittest.Env(os.Environ(), repo), env...)
+			env = append(env, "PATH="+wrap+string(os.PathListSeparator)+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"KATL_MKOSI_BUILD_DIR="+filepath.Join(repo, "_build", "mkosi"), "KATL_MKOSI_LOCK_FD=", "KATL_OFFLINE="+tc.offline)
+			cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "-f", "build")
+			cmd.Dir, cmd.Env = repo, env
+			if output, err := runInGroup(t, cmd, scriptTimeout); err != nil {
+				t.Fatalf("build: %v\n%s", err, output)
+			}
+
+			downloaded := fileExists(goLog)
+			host := string(mustReadFile(t, hostLog))
+			if downloaded == tc.want {
+				t.Errorf("modules downloaded = %v, want %v", downloaded, !tc.want)
+			}
+			if got := strings.Contains(host, "--cache-only=metadata"); got != tc.want {
+				t.Errorf("mkosi told cache-only = %v, want %v:\n%s", got, tc.want, host)
+			}
+			if got := strings.Contains(host, "proxy=off"); got != tc.want {
+				t.Errorf("GOPROXY=off in the build environment = %v, want %v:\n%s", got, tc.want, host)
+			}
+		})
+	}
+}
+
+func TestMkosiRejectsAnUnknownOfflineValue(t *testing.T) {
+	repo := scriptRepoFixture(t)
+	cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "-f", "build")
+	cmd.Dir, cmd.Env = repo, append(gittest.Env(os.Environ(), repo), "KATL_OFFLINE=yes")
+	output, err := runInGroup(t, cmd, scriptTimeout)
+	if err == nil || !strings.Contains(string(output), "KATL_OFFLINE must be 0 or 1") {
+		t.Fatalf("KATL_OFFLINE=yes: err = %v, output:\n%s", err, output)
+	}
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}

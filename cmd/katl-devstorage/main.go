@@ -19,7 +19,6 @@ import (
 
 	"github.com/katl-dev/katl/internal/devclean"
 	"github.com/katl-dev/katl/internal/devstorage"
-	"github.com/katl-dev/katl/internal/flavour"
 )
 
 const usage = `usage: katl-devstorage root
@@ -33,7 +32,7 @@ const usage = `usage: katl-devstorage root
        katl-devstorage collect
        katl-devstorage checkout [--flavour standard|lts] -- COMMAND [ARGUMENT...]
        katl-devstorage seed-root [--for WORKTREE] SRC DST
-       katl-devstorage prepare [--flavour standard|lts]...
+       katl-devstorage prepare
        katl-devstorage fits`
 
 // Exit statuses: a usage error changed nothing; a failure may have changed
@@ -167,19 +166,8 @@ func seedRoot(operands []string) error {
 // prepare fills the storage root from the network for the worktree in the
 // working directory.
 func prepare(operands []string) error {
-	flags := flag.NewFlagSet("prepare", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	var flavours []string
-	flags.Func("flavour", "flavour whose images to prepare, repeatable; default all", func(value string) error {
-		kind, err := flavour.Normalize(value)
-		flavours = append(flavours, kind)
-		return err
-	})
-	if err := flags.Parse(operands); err != nil || flags.NArg() != 0 {
+	if len(operands) != 0 {
 		return usageError(usage)
-	}
-	if len(flavours) == 0 {
-		flavours = flavour.Supported()
 	}
 	root, err := devstorage.Root()
 	if err != nil {
@@ -191,7 +179,7 @@ func prepare(operands []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return devstorage.Prepare(ctx, root, worktree, flavours, runFetch, stderr)
+	return devstorage.Prepare(ctx, root, worktree, runFetch, stderr)
 }
 
 // runFetch is the command runner of prepare.
