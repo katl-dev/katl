@@ -41,7 +41,7 @@ jobs:
         with:
           ref: refs/heads/main
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         timeout-minutes: 2
         with:
           go-version-file: go.mod
@@ -78,7 +78,7 @@ jobs:
         with:
           ref: refs/heads/main
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         timeout-minutes: 2
         with:
           go-version-file: go.mod

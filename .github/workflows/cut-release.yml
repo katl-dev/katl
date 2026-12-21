@@ -48,7 +48,7 @@ jobs:
           persist-credentials: false
       # This job holds the cut App token, so it restores no cache and
       # runs only a katl-release built here from the checked-out source.
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         timeout-minutes: 2
         with:
           go-version-file: go.mod
