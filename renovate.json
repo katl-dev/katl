@@ -3,6 +3,19 @@
   "extends": [
     "config:recommended"
   ],
+  "timezone": "Europe/London",
+  "schedule": ["* 2-5 * * 1"],
+  "automerge": true,
+  "automergeStrategy": "squash",
+  "platformAutomerge": true,
+  "prHourlyLimit": 0,
+  "nix": {
+    "enabled": true,
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": ["* 2-5 * * 1"]
+    }
+  },
   "customManagers": [
     {
       "customType": "regex",
@@ -25,9 +38,26 @@
       "matchStrings": ["\"goVersion\":\\s*\"(?<currentValue>[^\"]+)\""],
       "depNameTemplate": "go",
       "datasourceTemplate": "golang-version"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^cmd/katldev/bootstrap\\.go$/"],
+      "matchStrings": ["flannelRelease\\s+=\\s+\"(?<currentValue>v[^\"]+)\""],
+      "depNameTemplate": "flannel-io/flannel",
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/ci\\.yml$/"],
+      "matchStrings": ["go run (?<depName>github\\.com/rhysd/actionlint)/cmd/actionlint@(?<currentValue>v\\S+)"],
+      "datasourceTemplate": "go"
     }
   ],
   "packageRules": [
+    {
+      "matchFileNames": ["**/testdata/**"],
+      "enabled": false
+    },
     {
       "matchManagers": ["gomod"],
       "matchFileNames": ["go.mod"],
@@ -54,13 +84,19 @@
     },
     {
       "matchManagers": ["custom.regex"],
-      "matchFileNames": ["packages/containerd/source.json", "packages/crun/source.json"],
+      "matchFileNames": ["packages/containerd/source.json", "packages/crun/source.json", "cmd/katldev/bootstrap.go"],
       "groupName": "container runtime sources"
     },
     {
       "matchManagers": ["custom.regex"],
       "matchPackageNames": ["containerd/containerd"],
       "allowedVersions": "/^v?2\\.3\\./"
+    },
+    {
+      "matchManagers": ["github-actions", "custom.regex"],
+      "matchFileNames": [".github/**"],
+      "groupName": "CI dependencies",
+      "separateMajorMinor": false
     }
   ]
 }
