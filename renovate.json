@@ -94,6 +94,7 @@
     },
     {
       "matchManagers": ["github-actions", "custom.regex"],
+      "matchDatasources": ["!github-runners"],
       "matchFileNames": [".github/**"],
       "groupName": "CI dependencies",
       "separateMajorMinor": false
