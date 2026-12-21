@@ -93,7 +93,7 @@ func TestCloneOfOneTreeNamesTheDestination(t *testing.T) {
 }
 
 func TestMisuseIsAUsageError(t *testing.T) {
-	for _, args := range [][]string{nil, {"clone", "only-one"}, {"pin", "a"}, {"release"}, {"root", "extra"}, {"unknown"}, {"hold", "lock"}, {"hold", "--", "true"}, {"checkout"}, {"checkout", "--flavour", "lts"}, {"checkout", "extra", "--", "true"}, {"seed-root", "src"}, {"touch"}, {"collect", "extra"}} {
+	for _, args := range [][]string{nil, {"clone", "only-one"}, {"pin", "a"}, {"release"}, {"root", "extra"}, {"unknown"}, {"hold", "lock"}, {"hold", "--", "true"}, {"checkout"}, {"checkout", "--flavour", "lts"}, {"checkout", "extra", "--", "true"}, {"seed-root", "src"}, {"seed-root", "--for", "w", "src"}, {"prepare", "extra"}, {"prepare", "--flavour", "bogus"}, {"fits", "extra"}, {"touch"}, {"collect", "extra"}} {
 		if err := run(args, &bytes.Buffer{}); err == nil {
 			t.Errorf("run(%q) succeeded", args)
 		} else if _, ok := err.(usageError); !ok {
@@ -284,5 +284,25 @@ func TestCollectReleasesUnusedDataOfTheCheckoutsWorktrees(t *testing.T) {
 	}
 	if _, err := os.Stat(recent); err != nil {
 		t.Errorf("a directory in use was released: %v", err)
+	}
+}
+
+// A runner decides from fits whether a root can seed work, so a root that
+// records another environment must end the command with status 1 and say why.
+func TestFitsEndsWithStatusOneForARootThatDoesNotMatch(t *testing.T) {
+	t.Setenv("KATL_DEV_CACHE", filepath.Join(t.TempDir(), "root"))
+	t.Chdir(t.TempDir())
+	var log bytes.Buffer
+	stderr = &log
+	t.Cleanup(func() { stderr = os.Stderr })
+
+	err := run([]string{"fits"}, &bytes.Buffer{})
+
+	var status exitStatus
+	if !errors.As(err, &status) || status != 1 {
+		t.Fatalf("fits = %v, want exit status 1", err)
+	}
+	if !strings.Contains(log.String(), "prepare") {
+		t.Errorf("fits said %q, want guidance to prepare the root", log.String())
 	}
 }

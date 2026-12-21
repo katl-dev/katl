@@ -19,6 +19,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/devclean"
 	"github.com/katl-dev/katl/internal/devstorage"
+	"github.com/katl-dev/katl/internal/flavour"
 )
 
 const usage = `usage: katl-devstorage root
@@ -31,7 +32,9 @@ const usage = `usage: katl-devstorage root
        katl-devstorage touch DIR...
        katl-devstorage collect
        katl-devstorage checkout [--flavour standard|lts] -- COMMAND [ARGUMENT...]
-       katl-devstorage seed-root SRC DST`
+       katl-devstorage seed-root [--for WORKTREE] SRC DST
+       katl-devstorage prepare [--flavour standard|lts]...
+       katl-devstorage fits`
 
 // Exit statuses: a usage error changed nothing; a failure may have changed
 // something, and a release that left entries behind can be repeated.
@@ -135,12 +138,93 @@ func run(args []string, stdout io.Writer) error {
 	case "checkout":
 		return checkout(operands)
 	case "seed-root":
-		if len(operands) != 2 {
-			return usageError(usage)
-		}
-		return devstorage.SeedRoot(operands[0], operands[1], stderr)
+		return seedRoot(operands)
+	case "prepare":
+		return prepare(operands)
+	case "fits":
+		return fits(operands)
 	default:
 		return usageError(usage)
+	}
+	return nil
+}
+
+// seedRoot seeds a root. With --for it seeds only from a root that fits the
+// worktree, and otherwise creates an empty root, saying why.
+func seedRoot(operands []string) error {
+	flags := flag.NewFlagSet("seed-root", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	worktree := flags.String("for", "", "worktree whose environment the source root must fit")
+	if err := flags.Parse(operands); err != nil || flags.NArg() != 2 {
+		return usageError(usage)
+	}
+	if *worktree == "" {
+		return devstorage.SeedRoot(flags.Arg(0), flags.Arg(1), stderr)
+	}
+	return devstorage.SeedRootFor(flags.Arg(0), flags.Arg(1), *worktree, stderr)
+}
+
+// prepare fills the storage root from the network for the worktree in the
+// working directory.
+func prepare(operands []string) error {
+	flags := flag.NewFlagSet("prepare", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	var flavours []string
+	flags.Func("flavour", "flavour whose images to prepare, repeatable; default all", func(value string) error {
+		kind, err := flavour.Normalize(value)
+		flavours = append(flavours, kind)
+		return err
+	})
+	if err := flags.Parse(operands); err != nil || flags.NArg() != 0 {
+		return usageError(usage)
+	}
+	if len(flavours) == 0 {
+		flavours = flavour.Supported()
+	}
+	root, err := devstorage.Root()
+	if err != nil {
+		return err
+	}
+	worktree, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return devstorage.Prepare(ctx, root, worktree, flavours, runFetch, stderr)
+}
+
+// runFetch is the command runner of prepare.
+func runFetch(ctx context.Context, dir string, env []string, argv ...string) error {
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout, cmd.Stderr = stderr, stderr
+	return cmd.Run()
+}
+
+// fits ends with status 1 and the reason on standard error when the storage
+// root does not record the environment of the worktree in the working
+// directory, for a runner to decide whether the root can seed work.
+func fits(operands []string) error {
+	if len(operands) != 0 {
+		return usageError(usage)
+	}
+	root, err := devstorage.Root()
+	if err != nil {
+		return err
+	}
+	worktree, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	fit, err := devstorage.Fits(root, worktree)
+	if err != nil {
+		return err
+	}
+	if !fit.Matches {
+		fmt.Fprintln(stderr, "katl-devstorage:", fit.Reason)
+		return exitStatus(1)
 	}
 	return nil
 }

@@ -14,6 +14,10 @@ devstorage="$repo_root/scripts/katl-devstorage"
 # The caches belong to the storage root every worktree of a checkout shares;
 # katl-devstorage checks them out for each build.
 storage_root="$(cd "$repo_root" && "$devstorage" root)"
+# The root keeps the verified kernel RPMs of every build, one directory per
+# kernel lock identity, so that a build of a fresh output directory, or without
+# network, finds them there.
+kernel_rpm_store="$storage_root/kernel-rpms"
 stamp_dir="$build_dir/.katl-stamps"
 # The output lock keeps other builds out of this output directory. It is held
 # by the build and, through KATL_MKOSI_LOCK_FD, by a caller that reads outputs
@@ -41,6 +45,14 @@ if [[ "${1:-}" == with-lock ]]; then
 fi
 
 fedora_release="$("$repo_root/scripts/fedora-release")"
+# KATL_OFFLINE=1 builds from what katl-devstorage prepare put in the storage
+# root and fails where that is not enough, rather than using the network.
+offline=""
+case "${KATL_OFFLINE:-0}" in
+    0) ;;
+    1) offline=1; export GOPROXY=off ;;
+    *) echo "error: KATL_OFFLINE must be 0 or 1" >&2; exit 2 ;;
+esac
 mkosi_env=(--environment "KATL_FLAVOUR=$flavour" --environment "KATL_BUILD_COMMIT=$build_commit")
 kernel_set_sha256=""
 if [[ -n "${KATL_VERSION:-}" ]]; then
@@ -49,6 +61,7 @@ fi
 if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
     mkosi_env+=(--environment "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH")
 fi
+[[ -z "$offline" ]] || mkosi_env+=(--cache-only=metadata)
 vmtest_image_support="${KATL_VMTEST_IMAGE_SUPPORT:-0}"
 case "$vmtest_image_support" in
     0|1) ;;
@@ -408,6 +421,19 @@ prepare_cached_target() {
     fi
 }
 
+# Copies the kernel RPM sets that FROM holds and TO lacks. A set is a directory
+# named by its lock identity, verified when it was written and published by
+# rename, so a present set is never replaced.
+copy_kernel_rpm_sets() {
+    local from="$1" to="$2" set
+    for set in "$from"/*/; do
+        set="${set%/}"
+        [[ -d "$set" && "${set##*/}" != records && ! -e "$to/${set##*/}" ]] || continue
+        mkdir -p "$to"
+        "$devstorage" clone "$set" "$to/${set##*/}"
+    done
+}
+
 prepare_kernel_inputs() {
     local profile="$1" visible config_path result
     local lock="${KATL_KERNEL_LOCK:-$repo_root/kernels/fedora-$fedora_release/x86_64/$flavour.json}"
@@ -422,8 +448,10 @@ prepare_kernel_inputs() {
     if [[ -n "${KATL_KERNEL_LAYOUT:-}" ]]; then
         arguments+=(--layout "$KATL_KERNEL_LAYOUT")
     fi
+    copy_kernel_rpm_sets "$kernel_rpm_store" "$build_dir/kernel-rpms"
     result="$(cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" \
         go run -buildvcs=false ./cmd/katl-kernel-release "${arguments[@]}")"
+    copy_kernel_rpm_sets "$build_dir/kernel-rpms" "$kernel_rpm_store"
     kernel_set_sha256="$(jq -er .identity <<<"$result")"
     mkosi_env+=(--include "$config_path")
 }
@@ -656,6 +684,7 @@ host_env=(
     "KATL_RUNTIME_RPMS_ONLY=$runtime_rpms_only"
     "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set"
 )
+[[ -z "$offline" ]] || host_env+=("GOPROXY=off")
 if [[ -n "$kernel_set_sha256" ]]; then
     host_env+=("KATL_KERNEL_LOCK=$build_dir/kernel-rpms/records/$kernel_set_sha256.json")
 fi
@@ -664,7 +693,9 @@ for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IM
     "${!KATL_KUBERNETES_@}"; do
     [[ ! -v "$name" ]] || host_env+=("$name=${!name}")
 done
-(cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
+if [[ -z "$offline" ]]; then
+    (cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
+fi
 status=0
 (cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/katl-devstorage checkout --flavour "$flavour" -- scripts/mkosi-host "$tools_tree" '{image-cache}' '{package-cache}' "${mkosi_env[@]}" "$@") || status=$?
 if [[ "$status" -eq 0 && -n "$cache_target" ]]; then

@@ -84,7 +84,10 @@ The storage owner creates the root as a btrfs subvolume where the backend can, s
 │   ├── image-cache-lts/      the same for lts
 │   ├── package-cache/        dnf metadata and packages, both flavours
 │   └── checkouts/<id>/       a build's private caches, with its lock
-└── tools/<digest>/           the pinned builder image unpacked as a tools tree, with its lease
+├── kernel-rpms/              verified kernel RPMs by lock identity, published by rename, never collected
+├── tools/<digest>/           the pinned builder image unpacked as a tools tree, with its lease
+├── environment               the environment key of the inputs that `prepare` filled the root for
+└── prepared/                 scratch outputs of `prepare`, released when it ends
 
 <worktree>/_build/
 ├── mkosi/                    output directory of plain builds
@@ -160,7 +163,7 @@ The operations, with their contracts. Every operation that creates a destination
 | `Acquire(lock)` / `Hold(lock, command)` | an exclusive lock on a file, waiting without a limit and naming the holder, and a command run with such a lock held and inherited |
 | `Touch(dir)` / `Collect()` | records a directory's last use, and releases what the lifecycle rules say has expired |
 
-The command mirrors these as subcommands: `clone`, `pin`, `release`, `seed-root`, `collect`, `root` to print the resolved root, `hold LOCKFILE -- COMMAND` and `checkout [--flavour F] -- COMMAND`. `checkout` is one wrapper and not a check-out subcommand followed by a check-in one: the process that holds the checkout's lock has to outlive the build and check in when it ends, or a killed caller leaves a window in which the checkout looks abandoned. It replaces `{image-cache}` and `{package-cache}` in the command's arguments with the directories, passes the lock on to the command's descendants, forwards termination signals, and ends with the command's status. A cache that cannot be published is a warning, because a cache never changes a build's result.
+The command mirrors these as subcommands: `clone`, `pin`, `release`, `seed-root`, `collect`, `root` to print the resolved root, `prepare`, `fits`, `hold LOCKFILE -- COMMAND` and `checkout [--flavour F] -- COMMAND`. `checkout` is one wrapper and not a check-out subcommand followed by a check-in one: the process that holds the checkout's lock has to outlive the build and check in when it ends, or a killed caller leaves a window in which the checkout looks abandoned. It replaces `{image-cache}` and `{package-cache}` in the command's arguments with the directories, passes the lock on to the command's descendants, forwards termination signals, and ends with the command's status. A cache that cannot be published is a warning, because a cache never changes a build's result.
 
 Callers never test for a filesystem, a mount option or a tool version, and no code outside the owner names a filesystem, a clone ioctl or a reflink flag.
 
@@ -295,15 +298,41 @@ Moves by rename (`mv -T`, `os.Rename`) are not copies and stay where they are; e
 
 | Step | Command |
 | --- | --- |
-| seed a work item's root | `katl-devstorage seed-root <trusted root> <new root>` |
-| build | `scripts/mkosi <target>` |
+| seed a work item's root | `scripts/mkosi-userns scripts/katl-devstorage seed-root --for <worktree> <trusted root> <new root>`, in the build namespace because the tools trees belong to subordinate IDs |
+| fill the root from the network | `katl-devstorage prepare [--flavour standard\|lts]...`, run in the worktree with `KATL_DEV_CACHE` set |
+| ask whether the root fits | `katl-devstorage fits`, run in the worktree; status 1 and the reason on standard error if not |
+| build | `KATL_OFFLINE=1 scripts/mkosi <target>` |
 | check | `scripts/check-fast`, `scripts/hermetic -- go test ./...` |
 | gate | `scripts/vmtest-run --flavour <flavour>` or `--affected` |
 | release | `katl-devstorage release <dir>` |
 
 The runner supplies one root through `KATL_DEV_CACHE`, points `GOCACHE` and `GOMODCACHE` into it, creates the build namespace first and sandboxes inside it, with the root as one bind mount and the worktree as another. It may delete any directory under a root it created, and the `_build` directory of a worktree with nothing running in it, at any time, because caches and outputs can be evicted by least recent use without changing a result.
 
-**Open.** Downloads in a separate prepare step, so builds and checks can run without network. Today `scripts/mkosi` downloads Go modules before each build, the tools tree is unpacked on first use, and dnf downloads packages during the mkosi build. A `prepare` step that fetches all three, and a way to key a seeded root by the identity of the environment that filled it (`flake.lock`, `mkosi-builder.lock` and the package inputs), need a runner-interface sub-issue of #1486, which does not exist yet.
+### Prepare
+
+**Decided.** `katl-devstorage prepare` is the one step that needs the network. In the worktree it runs, in order, `go mod download` into the module cache that `go env` reports, `scripts/mkosi-builder tools-tree`, which unpacks the pinned builder image into `<root>/tools`, and, for each flavour, `scripts/mkosi build-installer` and `scripts/mkosi build-katlos-install-image` into the scratch directory `<root>/prepared/<flavour>`. mkosi has no download-only mode, so the builds are how the dnf packages and the kernel RPMs reach the root and how the image and package caches get filled; the scratch outputs are released afterwards, with `scripts/mkosi-userns`, because they belong to subordinate IDs. The steps are the existing owners of their downloads, and prepare adds none of its own. Each step runs through the shared retry owner (`internal/retry`), with at most three attempts and the shared jittered exponential backoff. A command's exit status does not say whether the network caused it, so any failure is retried, within those bounds, until the context ends.
+
+Prepare is idempotent: a repeat finds the Go modules, the tools tree, the kernel RPMs and the caches present and has nothing new to download. It removes the root's environment record before it starts and writes the record after the last step, so a root whose prepare failed or is running records nothing and does not fit.
+
+`KATL_OFFLINE=1` makes `scripts/mkosi` build from a prepared root without the network. It skips `go mod download`, sets `GOPROXY=off` for every Go command of the build and passes `--cache-only=metadata` to mkosi, which never refreshes repository metadata, so a package that prepare did not fetch fails the build, with the network unreachable, instead of being downloaded. The verified kernel RPMs, which `scripts/mkosi` keeps in each output directory because the image build reads them there, are also kept in `<root>/kernel-rpms`: a build copies in the sets the root holds before it prepares its kernel inputs and copies out the sets it added. A work item's fresh worktree then finds them without the network. A set is named by its lock identity, verified and published by rename, so a present set is never replaced. Prepare covers the targets `build-installer` and `build-katlos-install-image`, which includes the runtime image. A target that downloads anything else, such as the Kubernetes sysexts a gate fetches, is outside the offline guarantee until it is added to prepare.
+
+### Root key
+
+**Decided.** A root records the environment it was filled for in `<root>/environment`: `v1:` and the SHA-256 digest of the sorted names and content digests of `flake.lock`, `mkosi-builder.lock`, `Containerfile.mkosi`, `go.mod`, `go.sum`, `mkosi.conf`, the `.conf` files under `mkosi.conf.d` and `mkosi.profiles`, and every file under `mkosi.kernel-lts`, `kernels` and `packages`. These are the inputs that decide which tools, modules and packages a root holds. The key is computed by `devstorage.EnvironmentKey`, the one owner of the set; it is a different contract from the per-target stamp of `scripts/mkosi`, which asks whether outputs are current, not whether a root fits. The digest covers content only, so another worktree of the same inputs, or a file that does not decide the packages, gives the same key, and the `v1` prefix retires every record when the set or the digest changes.
+
+`katl-devstorage fits` compares the recorded key with that of the worktree. `seed-root --for <worktree>` applies the same comparison to the source root: on a match it seeds as before and the new root carries the record; on a mismatch, or where the source records nothing, it does not use the source. It creates an empty root, prints why on standard error and exits successfully, because an empty root is a correct start that a build fills from nothing and the runner can then run `prepare` on it. Seeding without `--for` still copies whatever the source holds, which is what the trusted root of a developer's own host needs. A runner that must never build from an unfit root runs `fits` first.
+
+### Runner workflow
+
+**Decided.** For a trusted root that tracks `origin/main` and a work item in its own worktree:
+
+1. In a worktree at `origin/main`, with `KATL_DEV_CACHE=<trusted root>`, run `scripts/katl-devstorage prepare`.
+2. For a work item, create the worktree, then run `scripts/mkosi-userns scripts/katl-devstorage seed-root --for <worktree> <trusted root> <work item root>`.
+3. In the work item worktree, with `KATL_DEV_CACHE=<work item root>`, run `scripts/katl-devstorage fits`. When it fails, because the work item changed a locked input, run `scripts/katl-devstorage prepare` against the work item root while the network is available.
+4. Run `KATL_OFFLINE=1 scripts/mkosi <target>`, `scripts/check-fast` and the gate commands with no network.
+5. Release the work item root with `katl-devstorage release`.
+
+**Open.** Whether the VM gates' own downloads, such as the Kubernetes sysexts and the DRBD tools image, belong to prepare. #1692 settles the mkosi path, the Go modules and the tools tree, and leaves them to the issue that makes the gates run offline.
 
 ## Verification
 
