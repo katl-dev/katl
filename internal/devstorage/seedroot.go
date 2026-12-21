@@ -20,8 +20,32 @@ func SeedRoot(src, dst string, log io.Writer) error {
 	return native.SeedRoot(src, dst, log)
 }
 
-// SeedRoot is the operation of the same name for this backend.
-func (s store) SeedRoot(src, dst string, log io.Writer) error {
+// SeedRootFor is SeedRoot for a work item of the worktree. A src that does not
+// fit the worktree's environment (see Fits) is not used for seeding: dst is an
+// empty root, and log says why.
+func SeedRootFor(src, dst, worktree string, log io.Writer) error {
+	return native.SeedRootFor(src, dst, worktree, log)
+}
+
+// SeedRootFor is the operation of the same name for this backend.
+func (s store) SeedRootFor(src, dst, worktree string, log io.Writer) error {
+	fit, err := Fits(src, worktree)
+	if err != nil {
+		return err
+	}
+	if fit.Matches {
+		return s.SeedRoot(src, dst, log)
+	}
+	fmt.Fprintf(log, "katl-devstorage: not seeding from %s: %s\n", src, fit.Reason)
+	if err := checkSeedPaths(src, dst); err != nil {
+		return err
+	}
+	return makeRoot(dst)
+}
+
+// checkSeedPaths rejects a destination that is not a new clean absolute path
+// and a source that is not a directory.
+func checkSeedPaths(src, dst string) error {
 	if !filepath.IsAbs(dst) || filepath.Clean(dst) != dst || filepath.Dir(dst) == dst {
 		return fmt.Errorf("refusing to seed root %q: not a clean absolute path below the filesystem root", dst)
 	}
@@ -30,6 +54,14 @@ func (s store) SeedRoot(src, dst string, log io.Writer) error {
 	}
 	if info, err := os.Stat(src); err != nil || !info.IsDir() {
 		return fmt.Errorf("source root %s is not a directory: %v", src, err)
+	}
+	return nil
+}
+
+// SeedRoot is the operation of the same name for this backend.
+func (s store) SeedRoot(src, dst string, log io.Writer) error {
+	if err := checkSeedPaths(src, dst); err != nil {
+		return err
 	}
 
 	if !s.cheap(src) {

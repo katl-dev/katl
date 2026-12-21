@@ -220,3 +220,65 @@ func TestRetainedLockMismatch(t *testing.T) {
 		t.Fatal("incomplete retained closure accepted")
 	}
 }
+
+// A store lets a fresh output directory, and a build with no transport, get a
+// set that an earlier build fetched. The copy must carry the pinned times that
+// keep mkosi's image cache valid across directories, and publishing to the
+// store must never replace a set another build already published.
+func TestStoreSuppliesAndReceivesVerifiedSets(t *testing.T) {
+	ctx := context.Background()
+	set, source := fixture(t, "lts")
+	layout := t.TempDir()
+	lock, err := Export(ctx, set, source, layout, "registry.example/katl/kernel-inputs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := lock.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := filepath.Join(t.TempDir(), "store")
+	first, err := PrepareFromStore(ctx, lock, t.TempDir(), store, layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	published := filepath.Join(store, identity)
+	if err := lock.Set.VerifyDirectory(published); err != nil {
+		t.Fatalf("a fetched set did not reach the store: %v", err)
+	}
+	// A replaced set is a new directory, so the file's identity tells.
+	original, err := os.Stat(filepath.Join(published, set.Packages[0].FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreplaced := func() bool {
+		now, err := os.Stat(filepath.Join(published, set.Packages[0].FileName))
+		return err == nil && os.SameFile(original, now)
+	}
+
+	// No transport and no source: only the store can supply the set.
+	if err := os.RemoveAll(layout); err != nil {
+		t.Fatal(err)
+	}
+	cache := t.TempDir()
+	got, err := PrepareFromStore(ctx, lock, cache, store, layout)
+	if err != nil {
+		t.Fatalf("a set in the store was not used: %v", err)
+	}
+	for _, pkg := range set.Packages {
+		a, _ := os.Stat(filepath.Join(first, pkg.FileName))
+		b, err := os.Stat(filepath.Join(got, pkg.FileName))
+		if err != nil || !a.ModTime().Equal(b.ModTime()) {
+			t.Errorf("%s copied from the store has time %v, want the pinned %v (err %v)", pkg.FileName, b, a.ModTime(), err)
+		}
+	}
+	if !unreplaced() {
+		t.Error("copying the set out of the store replaced it")
+	}
+	if _, err := PrepareFromStore(ctx, lock, cache, store, layout); err != nil {
+		t.Fatal(err)
+	}
+	if !unreplaced() {
+		t.Error("a later prepare replaced the set in the store")
+	}
+}

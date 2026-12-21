@@ -77,6 +77,16 @@ func fetch(ctx context.Context, lock Lock, layout string) (payloadbundle.Fetched
 // Publish a complete private staging directory atomically so concurrent builds
 // cannot observe a partially downloaded kernel set.
 func Prepare(ctx context.Context, lock Lock, cache, layout string) (string, error) {
+	return PrepareFromStore(ctx, lock, cache, "", layout)
+}
+
+// PrepareFromStore is Prepare for a caller that keeps verified sets beyond its
+// cache, such as a storage root shared by many output directories. A set the
+// store holds is copied into cache, and a set that cache gains is copied into
+// the store, each by the same verified, pinned, rename-published staging as a
+// fetched set, and neither replaces a set that is already present. An empty
+// store disables both.
+func PrepareFromStore(ctx context.Context, lock Lock, cache, store, layout string) (string, error) {
 	identity, err := lock.Digest()
 	if err != nil {
 		return "", err
@@ -89,9 +99,15 @@ func Prepare(ctx context.Context, lock Lock, cache, layout string) (string, erro
 		if err := lock.Set.VerifyDirectory(destination); err != nil {
 			return "", fmt.Errorf("cached kernel RPMs are invalid; remove %s and retry: %w", destination, err)
 		}
-		return destination, nil
+		return destination, publishCopy(lock, destination, store, identity)
 	} else if !os.IsNotExist(err) {
 		return "", err
+	}
+	if store != "" && lock.Set.VerifyDirectory(filepath.Join(store, identity)) == nil {
+		if err := publishCopy(lock, filepath.Join(store, identity), cache, identity); err != nil {
+			return "", err
+		}
+		return destination, nil
 	}
 	fetched, err := fetch(ctx, lock, layout)
 	if err != nil {
@@ -123,7 +139,50 @@ func Prepare(ctx context.Context, lock Lock, cache, layout string) (string, erro
 			return "", err
 		}
 	}
-	return destination, nil
+	return destination, publishCopy(lock, destination, store, identity)
+}
+
+// publishCopy copies the verified set directory src into parent as identity,
+// pinning each RPM as a fetched set is, unless parent is empty or already holds
+// the set. Losing a race to another publisher of the same set is success.
+func publishCopy(lock Lock, src, parent, identity string) error {
+	if parent == "" {
+		return nil
+	}
+	destination := filepath.Join(parent, identity)
+	if _, err := os.Lstat(destination); err == nil {
+		return nil
+	}
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return err
+	}
+	staging, err := os.MkdirTemp(parent, ".kernel-rpms-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staging)
+	for _, pkg := range lock.Packages {
+		data, err := os.ReadFile(filepath.Join(src, pkg.FileName))
+		if err != nil {
+			return err
+		}
+		path := filepath.Join(staging, pkg.FileName)
+		if err := os.WriteFile(path, data, 0o444); err != nil {
+			return err
+		}
+		if err := rpmdir.Pin(path); err != nil {
+			return err
+		}
+	}
+	if err := lock.Set.VerifyDirectory(staging); err != nil {
+		return err
+	}
+	if err := os.Rename(staging, destination); err != nil {
+		if verifyErr := lock.Set.VerifyDirectory(destination); verifyErr != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (set Set) VerifyDirectory(directory string) error {
