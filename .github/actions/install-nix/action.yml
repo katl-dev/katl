@@ -11,7 +11,7 @@ runs:
     # needed, and no job needs KVM. Nix's default stalled-download-timeout of
     # 300 s outlasts a realisation attempt; at 30 s Nix abandons a stalled
     # substitution and retries it within the attempt.
-    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+    - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       with:
         enable_kvm: false
         extra_nix_config: |
