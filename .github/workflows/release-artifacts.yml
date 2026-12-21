@@ -75,7 +75,7 @@ jobs:
       run:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           persist-credentials: false
@@ -117,7 +117,7 @@ jobs:
     steps:
       - name: Check out repository
         timeout-minutes: 2
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -196,7 +196,7 @@ jobs:
     outputs:
       sha256sums: ${{ steps.digest.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           persist-credentials: false
@@ -207,7 +207,7 @@ jobs:
       - name: Attest staged release artifacts
         timeout-minutes: 2
         if: inputs.commit
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: dist/*
       - name: Digest release checksums
@@ -217,7 +217,7 @@ jobs:
         run: |
           digest="$(sha256sum dist/SHA256SUMS)"
           echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         timeout-minutes: 10
         with:
           name: ${{ needs.identity.outputs.artifact-name }}
@@ -240,7 +240,7 @@ jobs:
       attestations: write
       id-token: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           persist-credentials: false
@@ -262,12 +262,12 @@ jobs:
       - name: Attest the SDK image
         timeout-minutes: 2
         if: inputs.commit
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-name: ${{ steps.names.outputs.repository }}
           subject-digest: ${{ steps.image.outputs.digest }}
           push-to-registry: false
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         timeout-minutes: 10
         with:
           name: ${{ steps.names.outputs.artifact }}
@@ -310,7 +310,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           persist-credentials: false

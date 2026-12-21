@@ -64,7 +64,7 @@ runs:
       id: rpm
       if: steps.paths.outputs.rpm != ''
       continue-on-error: true
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.paths.outputs.rpm }}
         key: rpm-${{ inputs.flavour }}-${{ steps.week.outputs.week }}-${{ steps.packages.outputs.digest }}

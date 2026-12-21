@@ -28,10 +28,7 @@ func TestKubernetesReleaseAutomation(t *testing.T) {
 			Strategy struct {
 				FailFast *bool `yaml:"fail-fast"`
 			} `yaml:"strategy"`
-			Steps []struct {
-				Name, Run, If, Uses string
-				With                map[string]string
-			} `yaml:"steps"`
+			Steps []workflowStep `yaml:"steps"`
 		} `yaml:"jobs"`
 	}
 	if err := yaml.Unmarshal(data, &workflow); err != nil {
@@ -57,10 +54,10 @@ func TestKubernetesReleaseAutomation(t *testing.T) {
 	for i, step := range build.Steps {
 		stages[step.Name] = i
 		if step.Name == "Attest published OCI manifest" {
-			if step.Uses != "actions/attest@v4" || step.With["push-to-registry"] != "true" ||
+			if usedAction(step) != "actions/attest" || step.With["push-to-registry"] != "true" ||
 				step.With["subject-name"] != "${{ env.OCI_REPOSITORY }}" ||
 				step.With["subject-digest"] != "${{ steps.published.outputs.digest }}" {
-				t.Fatal("attestation must attach to the published OCI manifest through actions/attest@v4")
+				t.Fatal("attestation must attach to the published OCI manifest through actions/attest")
 			}
 		}
 		if step.Name == "Publish immutable OCI bundle" || step.Name == "Promote compatible bundle" {
