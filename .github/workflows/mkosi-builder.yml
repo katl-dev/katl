@@ -43,7 +43,7 @@ env:
 jobs:
   publish:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -119,7 +119,7 @@ jobs:
     timeout-minutes: 15
     if: needs.publish.outputs.changed == 'true'
     needs: publish
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       changed: ${{ steps.propose.outputs.changed }}
       branch: ${{ steps.propose.outputs.branch }}
@@ -156,7 +156,7 @@ jobs:
     timeout-minutes: 20
     if: needs.propose.outputs.changed == 'true'
     needs: propose
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
         timeout-minutes: 2

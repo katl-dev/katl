@@ -52,7 +52,7 @@ env:
 jobs:
   qualification:
     name: Production VM (${{ inputs.flavour }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # Every step has a budget, so go test's -timeout 12m fires inside its
     # 14-minute step and before this timeout whenever setup stays within
     # budget.
@@ -153,7 +153,7 @@ jobs:
   # beside the lifecycle so neither shares the other's budget.
   nonreader:
     name: Pre-reader upgrade (${{ inputs.flavour }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # As in qualification, go test's -timeout 15m fires inside its 17-minute
     # step and before this timeout whenever setup stays within budget.
     timeout-minutes: 95

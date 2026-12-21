@@ -43,7 +43,7 @@ env:
 jobs:
   plan:
     name: Plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       pull-requests: read
@@ -252,7 +252,7 @@ jobs:
   checks:
     name: Fast checks
     needs: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     defaults:
       run:
@@ -405,7 +405,7 @@ jobs:
     name: Production bundle
     needs: [plan, production]
     if: needs.plan.outputs.production-flavours != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -437,7 +437,7 @@ jobs:
     name: CI${{ needs.plan.outputs.check-suffix && format(' {0}', needs.plan.outputs.check-suffix) || '' }}
     if: always()
     needs: [plan, checks, nix, vms, drivers, production, qualification, bundle]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Require selected validation
