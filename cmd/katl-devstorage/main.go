@@ -25,6 +25,7 @@ const usage = `usage: katl-devstorage root
        katl-devstorage pin SRC DST
        katl-devstorage release DIR...
        katl-devstorage hold LOCKFILE -- COMMAND [ARGUMENT...]
+       katl-devstorage holding LOCKFILE
        katl-devstorage checkout [--flavour standard|lts] -- COMMAND [ARGUMENT...]
        katl-devstorage seed-root SRC DST`
 
@@ -104,6 +105,15 @@ func run(args []string, stdout io.Writer) error {
 		return errors.Join(errs...)
 	case "hold":
 		return hold(operands)
+	case "holding":
+		// Whether this process inherited the lock, for scripts that re-run
+		// themselves under it.
+		if len(operands) != 1 {
+			return usageError(usage)
+		}
+		if !devstorage.Holds(operands[0]) {
+			return exitStatus(1)
+		}
 	case "checkout":
 		return checkout(operands)
 	case "seed-root":

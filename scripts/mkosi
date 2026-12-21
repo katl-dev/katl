@@ -9,50 +9,35 @@ case "$flavour" in
     *) echo "error: KATL_FLAVOUR must be standard or lts" >&2; exit 2 ;;
 esac
 export KATL_FLAVOUR="$flavour"
-flavour_suffix=""
-[[ "$flavour" == standard ]] || flavour_suffix="-$flavour"
 build_dir="${KATL_MKOSI_BUILD_DIR:-$repo_root/_build/mkosi}"
-# The caches belong to the storage root every worktree of a checkout shares.
-mkosi_storage="$(cd "$repo_root" && "$repo_root/scripts/katl-devstorage" root)/mkosi"
-cache_dir="$mkosi_storage/image-cache$flavour_suffix"
-package_cache_dir="$mkosi_storage/package-cache"
+devstorage="$repo_root/scripts/katl-devstorage"
+# The caches belong to the storage root every worktree of a checkout shares;
+# katl-devstorage checks them out for each build.
+storage_root="$(cd "$repo_root" && "$devstorage" root)"
 stamp_dir="$build_dir/.katl-stamps"
-# One lock guards the caches, which every worktree shares, and every build
-# directory that uses them. mkosi replaces its cache in place without locking.
-build_lock="$mkosi_storage/.katl-mkosi.lock"
-build_lock_timeout=5400
+# The output lock keeps other builds out of this output directory. It is held
+# by the build and, through KATL_MKOSI_LOCK_FD, by a caller that reads outputs
+# across several builds, such as scripts/vmtest-run between its builds and the
+# pin, which releases it by closing that descriptor. Nested builds inherit it.
+build_lock="$build_dir/lock"
 
-acquire_build_lock() {
-    # A nested invocation inherits the open lock description and already holds it.
-    if [[ -n "${KATL_MKOSI_LOCK_FD:-}" && "/proc/self/fd/$KATL_MKOSI_LOCK_FD" -ef "$build_lock" ]]; then
+# Run this script again with the output lock held, unless a caller holds it.
+hold_build_lock() {
+    mkdir -p "$build_dir"
+    if "$devstorage" holding "$build_lock"; then
         return 0
     fi
-    mkdir -p "$(dirname "$build_lock")"
-    local fd
-    exec {fd}>>"$build_lock"
-    if ! flock --nonblock "$fd"; then
-        printf 'mkosi build lock: waiting for %s (held by %s)\n' "$build_lock" "$(cat "$build_lock" 2>/dev/null || printf 'unknown')" >&2
-        if ! flock --wait "$build_lock_timeout" "$fd"; then
-            echo "error: timed out after ${build_lock_timeout}s waiting for another mkosi build to release $build_lock; wait for it to finish, or stop it if it is stuck" >&2
-            exit 1
-        fi
-    fi
-    printf 'pid %s in %s: scripts/mkosi %s\n' "$$" "$repo_root" "$*" >"$build_lock"
-    export KATL_MKOSI_LOCK_FD="$fd"
+    exec "$devstorage" hold "$build_lock" -- "${BASH_SOURCE[0]}" "$@"
 }
 
-# A caller that reads outputs across several builds, such as scripts/vmtest-run
-# between its builds and the pin, runs under the lock. Nested builds inherit it
-# through KATL_MKOSI_LOCK_FD and the caller releases it by closing that
-# descriptor.
 if [[ "${1:-}" == with-lock ]]; then
     shift
     if [[ $# -eq 0 ]]; then
         echo "error: with-lock requires a command" >&2
         exit 2
     fi
-    acquire_build_lock with-lock "$@"
-    exec "$@"
+    mkdir -p "$build_dir"
+    exec "$devstorage" hold "$build_lock" -- "$@"
 fi
 
 fedora_release="$("$repo_root/scripts/fedora-release")"
@@ -82,8 +67,6 @@ runtime_rpms_only=0
 
 prepare_build_dirs() {
     mkdir -p "$repo_root/_build/mkosi" \
-        "$cache_dir" \
-        "$package_cache_dir" \
         "$build_dir/builddir" \
         "$go_mod_cache" \
         "$go_build_cache"
@@ -532,7 +515,7 @@ go_caches="$(go env GOCACHE GOMODCACHE)"
 mapfile -t host_go_caches <<< "$go_caches"
 go_build_cache="${host_go_caches[0]}"
 go_mod_cache="${host_go_caches[1]}"
-acquire_build_lock "$@"
+hold_build_lock "$@"
 if [[ -n "$kernel_profile" ]]; then
     prepare_kernel_inputs "$kernel_profile"
 fi
@@ -656,6 +639,7 @@ fi
 host_env=(
     "PATH=/usr/bin:/usr/sbin:$PATH"
     "HOME=$HOME"
+    "KATL_DEV_CACHE=$storage_root"
     "LANG=C.UTF-8"
     "TERM=${TERM:-dumb}"
     "GOCACHE=$go_build_cache"
@@ -682,7 +666,7 @@ for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IM
 done
 (cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
 status=0
-(cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/mkosi-host "$tools_tree" "$cache_dir" "$package_cache_dir" "${mkosi_env[@]}" "$@") || status=$?
+(cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/katl-devstorage checkout --flavour "$flavour" -- scripts/mkosi-host "$tools_tree" '{image-cache}' '{package-cache}' "${mkosi_env[@]}" "$@") || status=$?
 if [[ "$status" -eq 0 && -n "$cache_target" ]]; then
     store_target_cache "$cache_target" || status=1
 fi

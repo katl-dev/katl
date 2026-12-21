@@ -580,10 +580,117 @@ cp -a "$tree" "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 	}
 }
 
-// Every worktree of a checkout builds against the caches in one storage root,
-// whether the output directory is the default or one a gate names, and
-// KATL_DEV_CACHE moves them. Wrong implementations this separates: a root per
-// worktree, and caches that follow KATL_MKOSI_BUILD_DIR.
+// sharedCheckout returns linked worktrees of one repository, each ready to run
+// scripts/mkosi with a fake builder.
+func sharedCheckout(t *testing.T, count int) []string {
+	t.Helper()
+	root := t.TempDir()
+	checkout := filepath.Join(root, "main")
+	if err := os.MkdirAll(checkout, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, checkout, "init", "--quiet")
+	runGit(t, checkout, "commit", "--quiet", "--allow-empty", "-m", "fixture")
+	var worktrees []string
+	for i := 0; i < count; i++ {
+		worktree := filepath.Join(root, fmt.Sprintf("worktree-%d", i))
+		runGit(t, checkout, "worktree", "add", "--quiet", "--detach", worktree)
+		copyScriptRepo(t, repoRoot(t), worktree)
+		useBuiltDevStorage(t, worktree)
+		seedKernelLocks(t, worktree)
+		worktrees = append(worktrees, worktree)
+	}
+	return worktrees
+}
+
+// runBuilds runs scripts/mkosi runtime in each worktree at once, with the same
+// fake builder, and fails on any build that fails.
+func runBuilds(t *testing.T, worktrees []string, host string) {
+	t.Helper()
+	tmp := t.TempDir()
+	bin := filepath.Join(tmp, "bin")
+	stubMkosiGoBuilds(t, bin)
+	errs := make([]error, len(worktrees))
+	outputs := make([][]byte, len(worktrees))
+	var builds sync.WaitGroup
+	for i, worktree := range worktrees {
+		env := append(gittest.Env(os.Environ(), worktree), fakeHostBuild(t, worktree, bin, strings.ReplaceAll(host, "@BUILD@", fmt.Sprint(i)))...)
+		env = append(env, "KATL_MKOSI_BUILD_DIR=", "KATL_MKOSI_LOCK_FD=", "TMPDIR="+tmp)
+		cmd := exec.Command(filepath.Join(worktree, "scripts", "mkosi"), "runtime")
+		cmd.Dir, cmd.Env = worktree, env
+		builds.Add(1)
+		go func() {
+			defer builds.Done()
+			outputs[i], errs[i] = runInGroup(t, cmd, scriptTimeout)
+		}()
+	}
+	builds.Wait()
+	for i, worktree := range worktrees {
+		if errs[i] != nil {
+			t.Fatalf("scripts/mkosi runtime in %s failed: %v\n%s", worktree, errs[i], outputs[i])
+		}
+	}
+}
+
+// Builds in two worktrees run at once where each has its own copy of the
+// caches, and one after the other where they share one directory, which mkosi
+// replaces in place without locking. Each build waits up to a minute for the
+// other to start when it can run beside it, and fails if the other is running
+// when it cannot. Wrong implementations this separates: one lock around the
+// whole build, which fails the first case and is why several cold gates timed
+// out, and no lock around a shared cache, which fails the second.
+func TestMkosiBuildsInDifferentWorktreesRunAtOnceOnlyWithPrivateCaches(t *testing.T) {
+	worktrees := sharedCheckout(t, 2)
+	signals := t.TempDir()
+
+	runBuilds(t, worktrees, `touch `+shellQuote(signals)+`/started-@BUILD@
+case "$2" in
+*/checkouts/*)
+    for _ in $(seq 600); do
+        [[ -e `+shellQuote(signals)+`/started-0 && -e `+shellQuote(signals)+`/started-1 ]] && break
+        sleep 0.1
+    done
+    [[ -e `+shellQuote(signals)+`/started-0 && -e `+shellQuote(signals)+`/started-1 ]] || { echo "the other build did not start while this one ran, but each has its own caches" >&2; exit 1; }
+    ;;
+*)
+    touch `+shellQuote(signals)+`/running-@BUILD@
+    sleep 1
+    for other in 0 1; do
+        [[ "$other" == @BUILD@ || ! -e `+shellQuote(signals)+`/running-$other ]] || { echo "build $other ran in the shared cache at the same time" >&2; exit 1; }
+    done
+    rm -f `+shellQuote(signals)+`/running-@BUILD@
+    ;;
+esac
+mkdir -p "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
+`)
+}
+
+// A build that changes the image cache publishes the change, and a build in
+// another worktree starts from it. A wrong implementation that checks caches
+// out without checking them in, or that checks each worktree's out from its
+// own state, leaves the second build without the tree.
+func TestMkosiBuildPublishesItsCacheForOtherWorktrees(t *testing.T) {
+	worktrees := sharedCheckout(t, 2)
+	seen := filepath.Join(t.TempDir(), "seen")
+
+	runBuilds(t, worktrees[:1], `mkdir -p "$2/published.cache"
+echo built > "$2/published.cache/data"
+mkdir -p "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
+`)
+	runBuilds(t, worktrees[1:], `cp "$2/published.cache/data" `+shellQuote(seen)+`
+mkdir -p "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
+`)
+
+	if got := strings.TrimSpace(string(mustReadFile(t, seen))); got != "built" {
+		t.Fatalf("the second worktree's build saw %q in the published tree, want built", got)
+	}
+}
+
+// Every worktree of a checkout builds against caches checked out of one storage
+// root, whether the output directory is the default or one a gate names, and
+// KATL_DEV_CACHE moves the root. A checkout is a private copy where seeding is
+// cheap and the shared directory otherwise. Wrong implementations this
+// separates: a root per worktree, and caches that follow KATL_MKOSI_BUILD_DIR.
 func TestMkosiCachesLiveInTheSharedStorageRoot(t *testing.T) {
 	root, tmp := t.TempDir(), t.TempDir()
 	checkout := filepath.Join(root, "main")
@@ -616,20 +723,31 @@ func TestMkosiCachesLiveInTheSharedStorageRoot(t *testing.T) {
 		seedKernelLocks(t, worktree)
 	}
 
-	shared := filepath.Join(checkout, ".git", "katl-dev", "mkosi")
-	want := filepath.Join(shared, "image-cache") + " " + filepath.Join(shared, "package-cache")
+	// The shared directories, or a checkout directory in the same storage
+	// root, hold the caches.
+	inRoot := func(got, storage string) bool {
+		image, packages, _ := strings.Cut(got, " ")
+		for _, cache := range []struct{ path, name string }{{image, "image-cache"}, {packages, "package-cache"}} {
+			shared := filepath.Join(storage, "mkosi", cache.name)
+			checkedOut, _ := filepath.Match(filepath.Join(storage, "mkosi", "checkouts", "*", cache.name), cache.path)
+			if cache.path != shared && !checkedOut {
+				return false
+			}
+		}
+		return true
+	}
+	shared := filepath.Join(checkout, ".git", "katl-dev")
 	for _, worktree := range worktrees {
 		for _, outputs := range []string{"", filepath.Join(worktree, "_build", "gate", "standard", "mkosi")} {
-			if got := build(worktree, outputs, ""); got != want {
-				t.Errorf("caches of %s with outputs %q = %q, want %q", worktree, outputs, got, want)
+			if got := build(worktree, outputs, ""); !inRoot(got, shared) {
+				t.Errorf("caches of %s with outputs %q = %q, want them in %s", worktree, outputs, got, shared)
 			}
 		}
 	}
 
 	moved := filepath.Join(root, "moved")
-	want = filepath.Join(moved, "mkosi", "image-cache") + " " + filepath.Join(moved, "mkosi", "package-cache")
-	if got := build(worktrees[0], "", moved); got != want {
-		t.Errorf("caches with KATL_DEV_CACHE = %q, want %q", got, want)
+	if got := build(worktrees[0], "", moved); !inRoot(got, moved) {
+		t.Errorf("caches with KATL_DEV_CACHE = %q, want them in %s", got, moved)
 	}
 }
 
@@ -687,7 +805,7 @@ func TestMkosiNestedBuildsReuseLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build-katlos-install-image failed: %v\n%s", err, output)
 	}
-	if strings.Contains(string(output), "mkosi build lock: waiting") {
+	if strings.Contains(string(output), "waiting for") {
 		t.Fatalf("nested scripts/mkosi waited for the lock:\n%s", output)
 	}
 }
@@ -698,7 +816,7 @@ func TestMkosiNestedBuildsReuseLock(t *testing.T) {
 func TestMkosiWithLockHoldsTheLockForTheCommand(t *testing.T) {
 	repo, tmp := scriptRepoFixture(t), t.TempDir()
 	buildDir := filepath.Join(tmp, "build")
-	lock := filepath.Join(repo, ".git", "katl-dev", "mkosi", ".katl-mkosi.lock")
+	lock := filepath.Join(buildDir, "lock")
 	env := append(os.Environ(), "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_MKOSI_LOCK_FD=", "TMPDIR="+tmp)
 	probe := `
 set -euo pipefail
@@ -711,7 +829,7 @@ if flock --nonblock "$1" true 2>/dev/null; then echo "lock is free inside with-l
 	if err != nil {
 		t.Fatalf("with-lock command failed: %v\n%s", err, output)
 	}
-	if strings.Contains(string(output), "mkosi build lock: waiting") {
+	if strings.Contains(string(output), "waiting for") {
 		t.Fatalf("a nested with-lock waited on its parent's lock:\n%s", output)
 	}
 

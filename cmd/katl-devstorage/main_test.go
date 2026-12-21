@@ -215,3 +215,19 @@ func TestNestedHoldOfTheSameLockRunsWithoutWaiting(t *testing.T) {
 		t.Fatal("a nested hold of the same lock waited for its parent")
 	}
 }
+
+// Scripts re-run themselves under a lock only when they do not hold it. A wrong
+// implementation that compares lock file names and not the open file reports a
+// lock held that this process merely names.
+func TestHoldingReportsOnlyAnInheritedLock(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "lock")
+	if err := command(t, "holding", lock).Run(); err == nil {
+		t.Fatal("holding reported a lock this process never took")
+	}
+
+	held := command(t, "hold", lock, "--", os.Args[0], "holding", lock)
+	held.Env = append(held.Env, "KATL_TEST_AS_DEVSTORAGE=1")
+	if output, err := held.CombinedOutput(); err != nil {
+		t.Fatalf("holding inside hold: %v\n%s", err, output)
+	}
+}
