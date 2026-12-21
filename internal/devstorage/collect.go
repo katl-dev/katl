@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -172,48 +173,91 @@ func ctime(info fs.FileInfo) time.Time {
 	return time.Unix(stat.Ctim.Unix())
 }
 
+// asideSuffix marks an output directory that collectWorktree renamed so that
+// its removal cannot race a build entering the original name.
+const asideSuffix = ".released-"
+
+// releaseTree is Release, replaced by tests to act while a removal is under way.
+var releaseTree = Release
+
 // collectWorktree releases a worktree's output directories and fixture caches
 // that have gone unused. An output directory is released under its lock, and
-// is skipped while a build holds it.
+// is skipped while a build holds it. Directories that an earlier collection
+// renamed and did not finish removing are removed too.
 func collectWorktree(worktree string, now time.Time, age time.Duration, log io.Writer) error {
-	var dirs []string
+	var dirs, asides []string
 	for _, pattern := range []string{"_build/mkosi", "_build/vmtest", "_build/gate/*/mkosi", "_build/gate/*/vmtest"} {
 		matches, _ := filepath.Glob(filepath.Join(worktree, pattern))
 		dirs = append(dirs, matches...)
+		left, _ := filepath.Glob(filepath.Join(worktree, pattern) + asideSuffix + "*")
+		asides = append(asides, left...)
 	}
 	var errs []error
 	for _, dir := range dirs {
 		if now.Sub(lastUse(dir)) < age {
 			continue
 		}
-		// A directory from before locks existed has no lock file. Create it
-		// so that a build entering the directory waits for the release.
-		lockPath := filepath.Join(dir, "lock")
-		if f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o644); err != nil {
-			errs = append(errs, err)
-			continue
-		} else {
-			f.Close()
-		}
-		lock, err := TryAcquire(lockPath, "collecting the output directory")
-		if errors.Is(err, ErrLocked) {
-			continue
-		}
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		// The lock file goes with the directory. A build waiting on it sees
-		// that the file is gone, and takes the lock on a fresh one.
-		err = Release(dir)
-		errs = append(errs, lock.Release())
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		fmt.Fprintf(log, "collect: released %s\n", dir)
+		errs = append(errs, releaseDir(dir, log))
+	}
+	// Nothing can enter a renamed directory, so a leftover needs no age check.
+	// Its lock is held while the collector that renamed it still removes it.
+	for _, aside := range asides {
+		errs = append(errs, releaseAside(aside, log))
 	}
 	return errors.Join(errs...)
+}
+
+// releaseDir renames dir under its lock and removes it under the new name. The
+// removal deletes the lock file partway, and a build that took a fresh lock at
+// dir meanwhile would build in a directory that is being deleted; after the
+// rename the name belongs to the next build, which starts from nothing.
+func releaseDir(dir string, log io.Writer) error {
+	// A directory from before locks existed has no lock file. Create it
+	// so that a build entering the directory waits for the release.
+	lockPath := filepath.Join(dir, "lock")
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	f.Close()
+
+	lock, err := TryAcquire(lockPath, "collecting the output directory")
+	if errors.Is(err, ErrLocked) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// A waiting build holds the lock file's old inode, which moves with the
+	// directory, and sees that the file is no longer at dir/lock.
+	aside := fmt.Sprintf("%s%s%x", dir, asideSuffix, rand.Uint64())
+	if err := os.Rename(dir, aside); err != nil {
+		return errors.Join(err, lock.Release())
+	}
+	err = releaseTree(aside)
+	err = errors.Join(err, lock.Release())
+	if err == nil {
+		fmt.Fprintf(log, "collect: released %s\n", dir)
+	}
+	return err
+}
+
+func releaseAside(aside string, log io.Writer) error {
+	lock, err := TryAcquire(filepath.Join(aside, "lock"), "collecting the output directory")
+	switch {
+	case errors.Is(err, ErrLocked):
+		return nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	err = releaseTree(aside)
+	if lock != nil {
+		err = errors.Join(err, lock.Release())
+	}
+	if err == nil {
+		fmt.Fprintf(log, "collect: released %s\n", aside)
+	}
+	return err
 }
 
 func filterNotExist(errs []error) []error {

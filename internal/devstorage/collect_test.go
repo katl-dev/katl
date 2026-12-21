@@ -268,3 +268,71 @@ func (w waitSignal) Write(p []byte) (int, error) {
 	close(w.ch)
 	return len(p), nil
 }
+
+// A build that takes the output directory's lock while collection is deleting
+// it must get a directory of its own, not the one under deletion. The removal
+// unlinks the lock file partway; the test makes that happen first and then has
+// a build acquire the lock. The wrong implementation this rejects removes the
+// directory in place under its own name, so the new lock guards a directory
+// that is still being deleted.
+func TestBuildEnteringAReleasingDirectoryGetsAFreshOne(t *testing.T) {
+	worktree := t.TempDir()
+	dir := filepath.Join(worktree, "_build", "mkosi")
+	write(t, filepath.Join(dir, "workspace", "file"), []byte("data"), 0o644)
+	write(t, filepath.Join(dir, "lock"), nil, 0o644)
+	age(t, filepath.Join(dir, "workspace", "file"), 30*day)
+	age(t, dir, 30*day)
+
+	real := releaseTree
+	t.Cleanup(func() { releaseTree = real })
+	var sawStale bool
+	releaseTree = func(path string) error {
+		if err := os.Remove(filepath.Join(path, "lock")); err != nil {
+			t.Error(err)
+		}
+		build, err := Acquire(filepath.Join(dir, "lock"), "a build", io.Discard)
+		if err != nil {
+			t.Error(err)
+			return real(path)
+		}
+		defer build.Release()
+		sawStale = exists(filepath.Join(dir, "workspace"))
+		return real(path)
+	}
+
+	if err := collect(t.TempDir(), []string{worktree}, time.Now(), unusedFor, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	if sawStale {
+		t.Fatal("a build that took the lock during the release found the directory being deleted")
+	}
+}
+
+// A directory that a killed collection renamed and left is removed by the next
+// one, and a leftover whose collector is still removing it is not.
+func TestCollectFinishesDirectoriesLeftRenamed(t *testing.T) {
+	worktree := t.TempDir()
+	left := filepath.Join(worktree, "_build", "mkosi"+asideSuffix+"1")
+	busy := filepath.Join(worktree, "_build", "vmtest"+asideSuffix+"2")
+	for _, dir := range []string{left, busy} {
+		write(t, filepath.Join(dir, "artifact"), []byte("data"), 0o644)
+		write(t, filepath.Join(dir, "lock"), nil, 0o644)
+	}
+	held, err := Acquire(filepath.Join(busy, "lock"), "a collection", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Release()
+
+	if err := collect(t.TempDir(), []string{worktree}, time.Now(), unusedFor, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	if exists(left) {
+		t.Error("a renamed directory nobody is removing survives")
+	}
+	if !exists(busy) {
+		t.Error("a directory a collection is still removing was removed under it")
+	}
+}
