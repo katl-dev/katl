@@ -219,3 +219,52 @@ func TestTouchMakesADirectoryRecentlyUsed(t *testing.T) {
 		t.Fatalf("Touch of a missing directory = %v, want it refused", err)
 	}
 }
+
+// A waiter that was blocked on a lock file the holder then unlinked, as a
+// release of the guarded directory does, must end up holding the file now at
+// the path: a lock on the orphan would let a second build enter at once. Wrong
+// implementation this separates: Acquire that returns once flock succeeds,
+// without comparing the descriptor to the path.
+func TestAcquireAfterTheLockFileWasUnlinkedLocksTheCurrentFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "dir", "lock")
+	first, err := Acquire(path, "first", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waiting := make(chan struct{})
+	got := make(chan *Lock)
+	go func() {
+		lock, err := Acquire(path, "second", waitSignal{waiting})
+		if err != nil {
+			t.Error(err)
+		}
+		got <- lock
+	}()
+	<-waiting
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Release(); err != nil {
+		t.Fatal(err)
+	}
+	second := <-got
+	if second == nil {
+		return
+	}
+	defer second.Release()
+
+	if !second.isAt(path) {
+		t.Fatal("the waiter holds a lock on a file that is no longer at the path")
+	}
+	if _, err := TryAcquire(path, "third"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("a third build can take the lock the waiter holds: %v", err)
+	}
+}
+
+type waitSignal struct{ ch chan struct{} }
+
+func (w waitSignal) Write(p []byte) (int, error) {
+	close(w.ch)
+	return len(p), nil
+}

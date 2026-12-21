@@ -34,45 +34,71 @@ type Lock struct {
 // released when its holder exits, so the line names the process to stop if it
 // hangs. holder describes the new holder.
 func Acquire(path, holder string, log io.Writer) (*Lock, error) {
-	lock, err := openLock(path)
-	if err != nil {
-		return nil, err
-	}
-	err = unix.Flock(int(lock.file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		fmt.Fprintf(log, "waiting for %s, held by %s\n", path, holderOf(path))
-		for {
-			if err = unix.Flock(int(lock.file.Fd()), unix.LOCK_EX); !errors.Is(err, unix.EINTR) {
-				break
+	for {
+		lock, err := openLock(path)
+		if err != nil {
+			return nil, err
+		}
+		err = unix.Flock(int(lock.file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			fmt.Fprintf(log, "waiting for %s, held by %s\n", path, holderOf(path))
+			for {
+				if err = unix.Flock(int(lock.file.Fd()), unix.LOCK_EX); !errors.Is(err, unix.EINTR) {
+					break
+				}
 			}
 		}
+		if err != nil {
+			lock.file.Close()
+			return nil, fmt.Errorf("lock %s: %w", path, err)
+		}
+		// A holder that released the directory unlinked the file we waited
+		// on. A lock on that orphan guards nothing, so take the lock again
+		// on the file now at path.
+		if !lock.isAt(path) {
+			lock.file.Close()
+			continue
+		}
+		return lock, lock.record(holder)
 	}
-	if err != nil {
-		lock.file.Close()
-		return nil, fmt.Errorf("lock %s: %w", path, err)
-	}
-	return lock, lock.record(holder)
 }
 
 // TryAcquire takes the lock at path if it is free and otherwise returns
 // ErrLocked without waiting. A lock file that does not exist is not created:
 // the directory it would guard is gone, and the result is fs.ErrNotExist.
 func TryAcquire(path, holder string) (*Lock, error) {
-	file, err := os.OpenFile(path, os.O_RDWR, 0)
+	for {
+		file, err := os.OpenFile(path, os.O_RDWR, 0)
+		if err != nil {
+			return nil, err
+		}
+		err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			file.Close()
+			return nil, ErrLocked
+		}
+		if err != nil {
+			file.Close()
+			return nil, fmt.Errorf("lock %s: %w", path, err)
+		}
+		lock := &Lock{file}
+		// The file may have been unlinked between the open and the lock.
+		if !lock.isAt(path) {
+			file.Close()
+			continue
+		}
+		return lock, lock.record(holder)
+	}
+}
+
+// isAt reports whether path still names the locked file.
+func (l *Lock) isAt(path string) bool {
+	held, err := l.file.Stat()
 	if err != nil {
-		return nil, err
+		return false
 	}
-	err = unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-	if errors.Is(err, unix.EWOULDBLOCK) {
-		file.Close()
-		return nil, ErrLocked
-	}
-	if err != nil {
-		file.Close()
-		return nil, fmt.Errorf("lock %s: %w", path, err)
-	}
-	lock := &Lock{file}
-	return lock, lock.record(holder)
+	current, err := os.Stat(path)
+	return err == nil && os.SameFile(held, current)
 }
 
 func openLock(path string) (*Lock, error) {

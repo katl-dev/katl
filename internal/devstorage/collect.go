@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/katl-dev/katl/internal/flavour"
 )
 
 // unusedFor is how long build data goes unused before Collect releases it. It
@@ -124,7 +126,8 @@ func collectRoot(mkosi string, now time.Time, age time.Duration, log io.Writer) 
 			errs = append(errs, own.Release())
 		}
 	}
-	for _, imageName := range []string{imageCacheName, imageCacheName + "-lts"} {
+	for _, kind := range flavour.Supported() {
+		imageName := imageCacheName + flavour.Suffix(kind)
 		entries, _ := os.ReadDir(filepath.Join(mkosi, imageName))
 		for _, entry := range entries {
 			path := filepath.Join(mkosi, imageName, entry.Name())
@@ -183,16 +186,27 @@ func collectWorktree(worktree string, now time.Time, age time.Duration, log io.W
 		if now.Sub(lastUse(dir)) < age {
 			continue
 		}
-		lock, err := TryAcquire(filepath.Join(dir, "lock"), "collecting the output directory")
+		// A directory from before locks existed has no lock file. Create it
+		// so that a build entering the directory waits for the release.
+		lockPath := filepath.Join(dir, "lock")
+		if f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o644); err != nil {
+			errs = append(errs, err)
+			continue
+		} else {
+			f.Close()
+		}
+		lock, err := TryAcquire(lockPath, "collecting the output directory")
 		if errors.Is(err, ErrLocked) {
 			continue
 		}
-		// The lock file goes with the directory, and the build that next
-		// takes the lock finds none and makes it.
-		err = Release(dir)
-		if lock != nil {
-			errs = append(errs, lock.Release())
+		if err != nil {
+			errs = append(errs, err)
+			continue
 		}
+		// The lock file goes with the directory. A build waiting on it sees
+		// that the file is gone, and takes the lock on a fresh one.
+		err = Release(dir)
+		errs = append(errs, lock.Release())
 		if err != nil {
 			errs = append(errs, err)
 			continue
