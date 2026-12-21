@@ -324,7 +324,7 @@ The runner supplies one root through `KATL_DEV_CACHE`, points `GOCACHE` and `GOM
 
 Snapshot and reflink behaviour is observed once on a btrfs host and recorded on the implementing PR. The existing gates on hosted ext4 runners are the regression check for the copy backend.
 
-**Open.** How large each kind of data is after one gate in a fresh worktree, and whether any copied artifact is sparse. #1489 measures it before and after, and records it on #1486.
+**Decided.** One focused standard-kernel gate (`scripts/vmtest-run --flavour standard`, one first-install boot test) in a fresh worktree, against a warm storage root on btrfs, leaves 5.30 GB allocated (5.26 GB apparent) under `_build/gate/standard/mkosi`, the gate's own output directory, before and after the cache change alike. The storage root did not grow, its package cache is 0.4 GB, and no copy the storage owner makes is sparse: the sparse files are mkosi's own outputs (3 of 100 files over 1 MiB, such as `katl-endpoint-advertiser.raw`) and the VM disks in the run directory, which the run deletes. The test used no fixture cache, so `_build/gate/standard/vmtest` was empty before and absent after. The size of the output directory is the data that only the 14-day rule or removing the worktree releases. The measurement gave no reason to bound the package cache, so none is added.
 
 ## Established facts
 
