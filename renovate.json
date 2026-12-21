@@ -55,6 +55,10 @@
   ],
   "packageRules": [
     {
+      "matchFileNames": ["**/testdata/**"],
+      "enabled": false
+    },
+    {
       "matchManagers": ["gomod"],
       "matchFileNames": ["go.mod"],
       "matchDatasources": ["go"],
