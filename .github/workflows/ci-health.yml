@@ -37,12 +37,12 @@ jobs:
     # This job restores and saves no cache: it would otherwise prune and
     # measure its own entries.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         timeout-minutes: 5
         with:
           go-version-file: go.mod

@@ -58,7 +58,7 @@ jobs:
     steps:
       - name: Check out repository
         timeout-minutes: 2
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -66,7 +66,7 @@ jobs:
         name: Upload checkout Git trace
         if: failure()
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: checkout-git-trace-${{ job.check_run_id }}
           path: /tmp/katl-git-curl-trace.log
@@ -129,7 +129,7 @@ jobs:
 
       - name: Upload runtime build inputs
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: katl-runtime-${{ inputs.flavour }}-${{ github.sha }}
           path: |
@@ -162,7 +162,7 @@ jobs:
     steps:
       - name: Check out repository
         timeout-minutes: 2
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -195,7 +195,7 @@ jobs:
 
       - name: Upload installer intermediates
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: katl-installer-${{ inputs.flavour }}-${{ github.sha }}
           path: |
@@ -230,7 +230,7 @@ jobs:
       run:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           persist-credentials: false
@@ -252,7 +252,7 @@ jobs:
         run: scripts/build-release-extensions "${{ matrix.extension }}"
       - name: Upload verified extension closure
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: katl-extension-${{ inputs.flavour }}-${{ matrix.extension }}-${{ github.sha }}
           path: _build/mkosi/release-extensions/
@@ -279,7 +279,7 @@ jobs:
     steps:
       - name: Check out repository
         timeout-minutes: 2
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -287,7 +287,7 @@ jobs:
       - name: Upload checkout Git trace
         if: failure()
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: checkout-git-trace-${{ job.check_run_id }}
           path: /tmp/katl-git-curl-trace.log
@@ -405,7 +405,7 @@ jobs:
 
       - name: Upload release combine metadata
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: katl-release-metadata-${{ inputs.flavour }}-${{ github.sha }}
           path: |
@@ -419,7 +419,7 @@ jobs:
 
       - name: Upload GitHub Actions artifact
         timeout-minutes: 6
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: katl-assembled-${{ inputs.flavour }}-${{ github.sha }}
           path: dist/
@@ -429,7 +429,7 @@ jobs:
 
       - name: Upload extension publication inputs
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ steps.names.outputs.extension-bundles }}
           path: |

@@ -36,7 +36,7 @@ runs:
     - name: Restore apt archives
       id: restore
       continue-on-error: true
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       with:
         path: ${{ steps.cache.outputs.dir }}/*.deb
         key: apt-${{ steps.cache.outputs.digest }}-${{ runner.os }}-

@@ -513,6 +513,18 @@ func TestWorkflowNixCommandsDisableBuilders(t *testing.T) {
 	}
 }
 
+func TestExternalActionsUseCommitPins(t *testing.T) {
+	pinned := regexp.MustCompile(`^[^@]+@[0-9a-f]{40}$`)
+	for _, step := range ciSteps(t) {
+		if step.Uses == "" || strings.HasPrefix(step.Uses, "./") {
+			continue
+		}
+		if !pinned.MatchString(step.Uses) {
+			t.Errorf("%s must pin %s to a full commit SHA", step.path, step.Uses)
+		}
+	}
+}
+
 // The install-nix action owns CI's Nix configuration, so a job that installs
 // Nix another way would run without its substituter and network timeouts.
 func TestWorkflowsInstallNixThroughOwner(t *testing.T) {

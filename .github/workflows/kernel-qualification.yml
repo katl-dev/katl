@@ -77,7 +77,7 @@ jobs:
       run:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
         timeout-minutes: 2
         with:
@@ -86,7 +86,7 @@ jobs:
       - name: Upload checkout Git trace
         if: failure()
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: checkout-git-trace-${{ job.check_run_id }}
           path: /tmp/katl-git-curl-trace.log
@@ -99,7 +99,7 @@ jobs:
         timeout-minutes: 5
         continue-on-error: true
         id: extension-sources
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: _build/mkosi/kernel-sources
           key: katl-kernel-sources-v1-${{ hashFiles('extensions/*/recipe.json') }}
@@ -128,7 +128,7 @@ jobs:
       - name: Save pinned extension sources
         timeout-minutes: 2
         if: github.ref == 'refs/heads/main' && steps.extension-sources.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: _build/mkosi/kernel-sources
           key: ${{ steps.extension-sources.outputs.cache-primary-key }}
@@ -175,7 +175,7 @@ jobs:
         if: always() && steps.checkout.outcome == 'success'
         shell: bash
         run: .github/scripts/hosted-vmtest-diagnostics
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         timeout-minutes: 2
         id: upload-diagnostics
         if: always() && steps.diagnostics.outcome == 'success' && steps.diagnostics.outputs.upload-dir != ''

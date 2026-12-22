@@ -120,7 +120,7 @@ func TestCachePolicyRules(t *testing.T) {
 		// builder; counting matrix legs or flavours as savers flags job d. Counting
 		// savers alone accepts job f, the sole but undeclared saver of kernel.
 		{fixture: "multiple-savers", want: []string{
-			"multiple-savers builder action builder step docker/build-push-action@v7 #1",
+			"multiple-savers builder action builder step docker/build-push-action #1",
 			"multiple-savers go ci.yml job a step Save Go",
 			"multiple-savers go ci.yml job b step Save Go",
 			"multiple-savers kernel ci.yml job f step Save kernel",
@@ -324,8 +324,9 @@ func stepLabels(steps []workflowStep) []string {
 		case step.ID != "":
 			labels[index] = step.ID
 		default:
-			ordinals[step.Uses]++
-			labels[index] = step.Uses + " #" + strconv.Itoa(ordinals[step.Uses])
+			action := usedAction(step)
+			ordinals[action]++
+			labels[index] = action + " #" + strconv.Itoa(ordinals[action])
 		}
 	}
 	return labels

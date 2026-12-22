@@ -61,7 +61,7 @@ var releaseExceptions = []releaseException{
 	{workflowSite{hostedVMWorkflowPath, "images", "Save mkosi RPM cache"}, "gap", 937, "", []string{"if github.event_name github.ref"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Set up tools from the workflow revision"}, "gap", 989, "", []string{"if inputs.ref"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Verify and stage Kubernetes bundle"}, "gap", 989, "", []string{"shell"}},
-	{workflowSite{hostedVMWorkflowPath, "images", "actions/checkout@v7 #1"}, "gap", 989, "", []string{"if inputs.ref"}},
+	{workflowSite{hostedVMWorkflowPath, "images", "actions/checkout #1"}, "gap", 989, "", []string{"if inputs.ref"}},
 	{workflowSite{hostedVMWorkflowPath, "plan", "Select VM groups"}, "gap", 989, "", []string{"env.SCENARIOS ${{ inputs.scenarios }}", "reach", "shell"}},
 	{workflowSite{hostedVMWorkflowPath, "plan", "Select VM runner"}, "gap", 989, "", []string{
 		"run-reference GITHUB_EVENT_NAME",
@@ -70,13 +70,13 @@ var releaseExceptions = []releaseException{
 	}},
 	{workflowSite{hostedVMWorkflowPath, "plan", "Set up tools"}, "gap", 989, "", []string{"if inputs.ref inputs.scenarios"}},
 	{workflowSite{hostedVMWorkflowPath, "plan", "Set up tools from the workflow revision"}, "gap", 989, "", []string{"if inputs.ref inputs.scenarios"}},
-	{workflowSite{hostedVMWorkflowPath, "plan", "actions/checkout@v7 #2"}, "gap", 989, "", []string{"if inputs.ref inputs.scenarios"}},
+	{workflowSite{hostedVMWorkflowPath, "plan", "actions/checkout #2"}, "gap", 989, "", []string{"if inputs.ref inputs.scenarios"}},
 	{workflowSite{hostedVMWorkflowPath, "scenarios", "Derive component and proof inputs from the install image"}, "gap", 989, "", []string{"shell"}},
 	{workflowSite{hostedVMWorkflowPath, "scenarios", "Download VM inputs"}, "gap", 989, "", []string{"shell"}},
 	{workflowSite{hostedVMWorkflowPath, "scenarios", "Run existing scenarios"}, "gap", 989, "", []string{"shell"}},
 	{workflowSite{hostedVMWorkflowPath, "scenarios", "Set up tools from the workflow revision"}, "gap", 989, "", []string{"if inputs.ref"}},
 	{workflowSite{hostedVMWorkflowPath, "scenarios", "Verify and import producer inputs"}, "gap", 989, "", []string{"shell"}},
-	{workflowSite{hostedVMWorkflowPath, "scenarios", "actions/checkout@v7 #1"}, "gap", 989, "", []string{"if inputs.ref"}},
+	{workflowSite{hostedVMWorkflowPath, "scenarios", "actions/checkout #1"}, "gap", 989, "", []string{"if inputs.ref"}},
 
 	// The production release call still selects release versions.
 	{workflowSite{productionWorkflowPath, "(workflow)", "(workflow)"}, "gap", 992, "TestKatlReleaseArtifactVersion", []string{"env.KATL_VERSION ${{ inputs.version }}"}},
@@ -119,14 +119,14 @@ var releaseExceptions = []releaseException{
 		"reach",
 		"shell",
 	}},
-	{workflowSite{artifactsWorkflowPath, "bundle", "actions/upload-artifact@v7 #1"}, "gap", 935, "", []string{"reach"}},
+	{workflowSite{artifactsWorkflowPath, "bundle", "actions/upload-artifact #1"}, "gap", 935, "", []string{"reach"}},
 	// The SDK image is built before merge in no merge-group path, and its
 	// attestation and registry push need a real release.
 	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Attest the SDK image"}, "external write", 0, releaseRehearsal, []string{"reach"}},
 	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Attest the SDK image"}, "gap", 998, "", []string{"if inputs.commit"}},
 	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Build the SDK image"}, "gap", 1159, "TestReleaseArtifactsBuildAndAttestTheSDKImage", []string{"reach", "shell"}},
 	{workflowSite{artifactsWorkflowPath, "extension-sdk", "Name the SDK image"}, "gap", 1159, "TestReleaseArtifactsBuildAndAttestTheSDKImage", []string{"reach", "shell"}},
-	{workflowSite{artifactsWorkflowPath, "extension-sdk", "actions/upload-artifact@v7 #1"}, "gap", 1159, "", []string{"reach"}},
+	{workflowSite{artifactsWorkflowPath, "extension-sdk", "actions/upload-artifact #1"}, "gap", 1159, "", []string{"reach"}},
 	// CI combines metadata. Exercise the release byte download and combine
 	// through the actual composite action with small archives.
 	{workflowSite{artifactsWorkflowPath, "bundle", "./.github/actions/combine-flavours #1"}, "release-only", 0, "TestReleaseBundleHandoff", []string{"reach"}},

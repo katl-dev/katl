@@ -64,7 +64,7 @@ jobs:
       full-plan: ${{ steps.plan.outputs.full-plan }}
       check-suffix: ${{ steps.plan.outputs.check-suffix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           fetch-depth: 0
@@ -73,7 +73,7 @@ jobs:
         name: Upload checkout Git trace
         if: failure()
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: checkout-git-trace-${{ job.check_run_id }}
           path: /tmp/katl-git-curl-trace.log
@@ -258,7 +258,7 @@ jobs:
       run:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           fetch-depth: 0
@@ -281,17 +281,15 @@ jobs:
         run: scripts/check-fast "$COMPARISON"
       - name: Validate workflows
         timeout-minutes: 2
-        # This actionlint release predates the App action's client-id input.
         run: >-
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           -shellcheck=
-          -ignore 'input "(app-id|client-id)".*action "actions/create-github-app-token@v3"'
 
       - name: Save host Go cache
         if: github.ref == 'refs/heads/main' && steps.tools.outputs.cache-hit != 'true'
         timeout-minutes: 2
         continue-on-error: true
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ${{ steps.tools.outputs.module-cache }}
@@ -312,7 +310,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 16
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           persist-credentials: false
@@ -411,7 +409,7 @@ jobs:
       contents: read
       actions: read # hosted-download reads this run's metadata artifacts.
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           persist-credentials: false

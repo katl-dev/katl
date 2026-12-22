@@ -67,7 +67,7 @@ jobs:
       prepared: ${{ steps.host.outputs.prepared }}
       source: ${{ steps.host.outputs.source }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         with:
           ref: ${{ inputs.ref || github.sha }}
@@ -75,7 +75,7 @@ jobs:
       # An explicit source ref takes its actions from this workflow's revision.
       # The ci shell still comes from that ref, and setup-tools rejects a ref
       # that predates it.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         if: inputs.scenarios == '' && inputs.ref != ''
         with:
@@ -90,7 +90,7 @@ jobs:
         name: Upload checkout Git trace
         if: failure()
         timeout-minutes: 2
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: checkout-git-trace-${{ job.check_run_id }}
           path: /tmp/katl-git-curl-trace.log
@@ -166,7 +166,7 @@ jobs:
       run:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
         timeout-minutes: 2
         with:
@@ -175,7 +175,7 @@ jobs:
       # An explicit source ref takes its actions from this workflow's revision.
       # The ci shell still comes from that ref, and setup-tools rejects a ref
       # that predates it.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         timeout-minutes: 2
         if: inputs.ref != ''
         with:
@@ -214,7 +214,7 @@ jobs:
         timeout-minutes: 2
         if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && env.KATL_FLAVOUR == 'standard' && steps.host.outputs.apt-hit != 'true' && steps.host.outputs.apt-dir != ''
         continue-on-error: true
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ steps.host.outputs.apt-dir }}/*.deb
           key: ${{ steps.host.outputs.apt-key }}
@@ -295,7 +295,7 @@ jobs:
       - name: Package immutable test inputs
         timeout-minutes: 2
         run: .github/scripts/hosted-vmtest-measure pack .github/scripts/hosted-vmtest-package
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         timeout-minutes: 3
         with:
           name: hosted-vmtest-${{ env.KATL_FLAVOUR }}-inputs-${{ needs.plan.outputs.source }}
@@ -310,7 +310,7 @@ jobs:
         shell: bash
         run: |
           .github/scripts/hosted-vmtest-diagnostics
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         timeout-minutes: 3
         if: always() && steps.diagnostics.outcome == 'success' && steps.diagnostics.outputs.upload-dir != ''
         with:
@@ -323,7 +323,7 @@ jobs:
       - name: Save mkosi RPM cache
         timeout-minutes: 2
         if: github.ref == 'refs/heads/main' && github.event_name == 'schedule' && always() && steps.runtime.outcome == 'success' && steps.caches.outcome == 'success' && steps.caches.outputs.rpm-key != '' && steps.caches.outputs.rpm-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ steps.caches.outputs.rpm-path }}
           key: ${{ steps.caches.outputs.rpm-key }}
@@ -354,7 +354,7 @@ jobs:
       run:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
         timeout-minutes: 2
         with:
@@ -363,7 +363,7 @@ jobs:
       # An explicit source ref takes its actions and download scripts from this
       # workflow's revision. The ci shell still comes from that ref, and
       # setup-tools rejects a ref that predates it.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: inputs.ref != ''
         timeout-minutes: 2
         with:
@@ -431,7 +431,7 @@ jobs:
         timeout-minutes: 2
         run: |
           .github/scripts/hosted-vmtest-diagnostics
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always() && steps.diagnostics.outcome == 'success' && steps.diagnostics.outputs.upload-dir != ''
         timeout-minutes: 2
         with:

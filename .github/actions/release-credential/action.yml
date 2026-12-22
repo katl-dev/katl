@@ -19,7 +19,7 @@ runs:
   steps:
     - name: Mint the App token
       id: mint
-      uses: actions/create-github-app-token@v3
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
       with:
         app-id: ${{ inputs.app-id }}
         private-key: ${{ inputs.private-key }}

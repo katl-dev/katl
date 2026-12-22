@@ -31,7 +31,7 @@ outputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-go@v6
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
       id: go
       if: inputs.go-version == ''
       with:
@@ -74,7 +74,7 @@ runs:
     - name: Restore Go cache
       id: cache
       continue-on-error: true
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
       env:
         SEGMENT_DOWNLOAD_TIMEOUT_MINS: "2"
       with:
