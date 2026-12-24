@@ -3,64 +3,64 @@
   "fedoraRelease": "45",
   "architecture": "x86_64",
   "flavour": "lts",
-  "kernelRelease": "6.18.70-200.fc45.x86_64",
+  "kernelRelease": "6.18.71-200.fc45.x86_64",
   "packages": [
     {
       "name": "kernel-longterm-core",
-      "nevra": "kernel-longterm-core-0:6.18.70-200.fc45.x86_64",
-      "sourceURL": "https://download.copr.fedorainfracloud.org/results/kwizart/kernel-longterm-6.18/fedora-45-x86_64/Packages/k/kernel-longterm-core-6.18.70-200.fc45.x86_64.rpm",
+      "nevra": "kernel-longterm-core-0:6.18.71-200.fc45.x86_64",
+      "sourceURL": "https://download.copr.fedorainfracloud.org/results/kwizart/kernel-longterm-6.18/fedora-45-x86_64/Packages/k/kernel-longterm-core-6.18.71-200.fc45.x86_64.rpm",
       "role": "runtime",
       "mediaType": "application/x-rpm",
-      "digest": "sha256:14e005b5a0575d7553dc88ff359dca388d2aa489241a7f296f3656b91b231a6c",
-      "sizeBytes": 21049001,
-      "fileName": "kernel-longterm-core-6.18.70-200.fc45.x86_64.rpm",
+      "digest": "sha256:41a5bcec6ba9bf7d5dd1f4129f0ecb5947e4cf12a53c524611b799a9fabe70ad",
+      "sizeBytes": 21053353,
+      "fileName": "kernel-longterm-core-6.18.71-200.fc45.x86_64.rpm",
       "annotations": {
         "dev.katl.bundle.role": "runtime",
-        "org.opencontainers.image.title": "payload/kernel-longterm-core-6.18.70-200.fc45.x86_64.rpm"
+        "org.opencontainers.image.title": "payload/kernel-longterm-core-6.18.71-200.fc45.x86_64.rpm"
       }
     },
     {
       "name": "kernel-longterm-modules",
-      "nevra": "kernel-longterm-modules-0:6.18.70-200.fc45.x86_64",
-      "sourceURL": "https://download.copr.fedorainfracloud.org/results/kwizart/kernel-longterm-6.18/fedora-45-x86_64/Packages/k/kernel-longterm-modules-6.18.70-200.fc45.x86_64.rpm",
+      "nevra": "kernel-longterm-modules-0:6.18.71-200.fc45.x86_64",
+      "sourceURL": "https://download.copr.fedorainfracloud.org/results/kwizart/kernel-longterm-6.18/fedora-45-x86_64/Packages/k/kernel-longterm-modules-6.18.71-200.fc45.x86_64.rpm",
       "role": "runtime",
       "mediaType": "application/x-rpm",
-      "digest": "sha256:bb82155e3e3a4d165c3ee6200b34372eb5857ecdf3b576a80c4088cb0d367bf3",
-      "sizeBytes": 76982977,
-      "fileName": "kernel-longterm-modules-6.18.70-200.fc45.x86_64.rpm",
+      "digest": "sha256:b8476852219c054a85b5c1a609c91e28d09b2e954f38acaafd5776b7a0ff586a",
+      "sizeBytes": 77000981,
+      "fileName": "kernel-longterm-modules-6.18.71-200.fc45.x86_64.rpm",
       "annotations": {
         "dev.katl.bundle.role": "runtime",
-        "org.opencontainers.image.title": "payload/kernel-longterm-modules-6.18.70-200.fc45.x86_64.rpm"
+        "org.opencontainers.image.title": "payload/kernel-longterm-modules-6.18.71-200.fc45.x86_64.rpm"
       }
     },
     {
       "name": "kernel-longterm-modules-core",
-      "nevra": "kernel-longterm-modules-core-0:6.18.70-200.fc45.x86_64",
-      "sourceURL": "https://download.copr.fedorainfracloud.org/results/kwizart/kernel-longterm-6.18/fedora-45-x86_64/Packages/k/kernel-longterm-modules-core-6.18.70-200.fc45.x86_64.rpm",
+      "nevra": "kernel-longterm-modules-core-0:6.18.71-200.fc45.x86_64",
+      "sourceURL": "https://download.copr.fedorainfracloud.org/results/kwizart/kernel-longterm-6.18/fedora-45-x86_64/Packages/k/kernel-longterm-modules-core-6.18.71-200.fc45.x86_64.rpm",
       "role": "runtime",
       "mediaType": "application/x-rpm",
-      "digest": "sha256:41eb92fd9e1ace818b679f696b35ab823e715e09530a0b9d55d89be536c61ab7",
-      "sizeBytes": 46946337,
-      "fileName": "kernel-longterm-modules-core-6.18.70-200.fc45.x86_64.rpm",
+      "digest": "sha256:d002efc776a352e59f40df02d73f225eeb330ea0c86f1ff53c906a60f6c8b0fc",
+      "sizeBytes": 46955273,
+      "fileName": "kernel-longterm-modules-core-6.18.71-200.fc45.x86_64.rpm",
       "annotations": {
         "dev.katl.bundle.role": "runtime",
-        "org.opencontainers.image.title": "payload/kernel-longterm-modules-core-6.18.70-200.fc45.x86_64.rpm"
+        "org.opencontainers.image.title": "payload/kernel-longterm-modules-core-6.18.71-200.fc45.x86_64.rpm"
       }
     },
     {
       "name": "kernel-longterm-devel",
-      "nevra": "kernel-longterm-devel-0:6.18.70-200.fc45.x86_64",
-      "sourceURL": "https://download.copr.fedorainfracloud.org/results/kwizart/kernel-longterm-6.18/fedora-45-x86_64/Packages/k/kernel-longterm-devel-6.18.70-200.fc45.x86_64.rpm",
+      "nevra": "kernel-longterm-devel-0:6.18.71-200.fc45.x86_64",
+      "sourceURL": "https://download.copr.fedorainfracloud.org/results/kwizart/kernel-longterm-6.18/fedora-45-x86_64/Packages/k/kernel-longterm-devel-6.18.71-200.fc45.x86_64.rpm",
       "role": "build",
       "mediaType": "application/x-rpm",
-      "digest": "sha256:0568bb7fb6bb006e3b0e1efa59fa50b414c028ed762758a0e5d4b3e291993088",
-      "sizeBytes": 47857841,
-      "fileName": "kernel-longterm-devel-6.18.70-200.fc45.x86_64.rpm",
+      "digest": "sha256:bfb65e3702284749ba9b61ad65a26d77a1d11d7e9ed64481c5f3d6ff8640dfac",
+      "sizeBytes": 47843601,
+      "fileName": "kernel-longterm-devel-6.18.71-200.fc45.x86_64.rpm",
       "annotations": {
         "dev.katl.bundle.role": "build",
-        "org.opencontainers.image.title": "payload/kernel-longterm-devel-6.18.70-200.fc45.x86_64.rpm"
+        "org.opencontainers.image.title": "payload/kernel-longterm-devel-6.18.71-200.fc45.x86_64.rpm"
       }
     }
   ],
-  "reference": "ghcr.io/katl-dev/katl/kernel-inputs@sha256:52ebda5f619e3d2582c146d7f836b5f42ce6d7050b564c576fa78d150ec8ebfc"
+  "reference": "ghcr.io/katl-dev/katl/kernel-inputs@sha256:1176d46db53f7cbfb66e0c11f7e0317b984e76119b4f5052d28d6f3b12adfa92"
 }
