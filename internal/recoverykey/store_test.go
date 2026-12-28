@@ -43,43 +43,101 @@ func TestPendingSavesOneKeyUntilActivated(t *testing.T) {
 	assertStates(t, path, state, map[string]State{string(first.Key.Secret()): Pending})
 }
 
-func TestActivateSupersedesWithoutForgetting(t *testing.T) {
+func TestConfirmRecordsWhatTheNodeProved(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)
 	store := Open(path)
-	old := pending(t, path, state)
-	if err := store.Activate(state, old.Key, "uuid-1"); err != nil {
-		t.Fatal(err)
-	}
-	replacement := pending(t, path, state)
-	if replacement.Key.Equal(old.Key) {
-		t.Fatal("Pending() returned the active key for a new volume")
-	}
-	// The active key stays active until the replacement is proven.
-	assertStates(t, path, state, map[string]State{string(old.Key.Secret()): Active, string(replacement.Key.Secret()): Pending})
-
-	for range 2 {
-		if err := store.Activate(state, replacement.Key, "uuid-2"); err != nil {
+	confirm := func(uuid string, opens, gone []Key) {
+		t.Helper()
+		if err := store.Confirm(state, uuid, opens, gone); err != nil {
 			t.Fatal(err)
 		}
 	}
-	want := map[string]State{string(old.Key.Secret()): Superseded, string(replacement.Key.Secret()): Active}
-	assertStates(t, path, state, want)
+	states := func(old, replacement, next Key, want ...State) {
+		t.Helper()
+		expected := map[string]State{}
+		for i, key := range []Key{old, replacement, next}[:len(want)] {
+			expected[string(key.Secret())] = want[i]
+		}
+		assertStates(t, path, state, expected)
+	}
 
+	old := pending(t, path, state).Key
+	confirm("uuid-1", []Key{old}, nil)
+	replacement := pending(t, path, state).Key
+	if replacement.Equal(old) {
+		t.Fatal("Pending() returned the active key")
+	}
+
+	// Proving a new key says nothing about the old one.
+	confirm("uuid-1", []Key{replacement}, nil)
+	states(old, replacement, Key{}, Active, Active)
+
+	next := pending(t, path, state).Key
+	confirm("uuid-2", []Key{replacement}, []Key{old, next})
+	states(old, replacement, next, Superseded, Active, Pending)
+	assertUUIDs(t, path, map[string]string{string(old.Secret()): "uuid-1", string(replacement.Secret()): "uuid-2", string(next.Secret()): ""})
+
+	saved := readFile(t, path)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm("uuid-2", []Key{replacement}, []Key{old, next})
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) || readFile(t, path) != saved {
+		t.Fatalf("a repeated report rewrote the file: %v", err)
+	}
+
+	// A drive removed earlier is returned.
+	confirm("uuid-1", []Key{old}, []Key{replacement})
+	states(old, replacement, next, Active, Superseded, Pending)
+	assertUUIDs(t, path, map[string]string{string(old.Secret()): "uuid-1", string(replacement.Secret()): "uuid-2", string(next.Secret()): ""})
+}
+
+func TestConfirmRefusesAReportItCannotRecordWhole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), FileName)
+	saved := pending(t, path, state).Key
+	elsewhere := pending(t, path, Volume{"lab", "worker-2", "state"}).Key
 	stranger, err := newKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, activate := range map[string]func() error{
-		"superseded":     func() error { return store.Activate(state, old.Key, "uuid-1") },
-		"unsaved":        func() error { return store.Activate(state, stranger, "uuid-3") },
-		"another volume": func() error { return store.Activate(Volume{"lab", "worker-2", "state"}, replacement.Key, "uuid-2") },
-		"another UUID":   func() error { return store.Activate(state, replacement.Key, "uuid-3") },
+	content := readFile(t, path)
+	for name, report := range map[string]struct {
+		uuid        string
+		opens, gone []Key
+	}{
+		"no UUID":                 {"", []Key{saved}, nil},
+		"nothing opens":           {"uuid", nil, []Key{saved}},
+		"a key in both lists":     {"uuid", []Key{saved}, []Key{saved}},
+		"an unsaved key":          {"uuid", []Key{saved, stranger}, nil},
+		"another volume's key":    {"uuid", []Key{saved}, []Key{elsewhere}},
+		"a zero key":              {"uuid", []Key{saved, {}}, nil},
+		"a zero key that is gone": {"uuid", []Key{saved}, []Key{{}}},
 	} {
-		if err := activate(); err == nil {
-			t.Errorf("Activate() accepted a %s key", name)
+		if err := Open(path).Confirm(state, report.uuid, report.opens, report.gone); err == nil {
+			t.Errorf("Confirm() accepted %s", name)
+		}
+		if got := readFile(t, path); got != content {
+			t.Fatalf("%s changed the file:\n%s", name, got)
 		}
 	}
-	assertStates(t, path, state, want)
+}
+
+// A sops that cannot be run reports os.ErrNotExist, which must not read as a
+// file without keys.
+func TestEntriesReportsAnUnrunnableSOPS(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+	if err := os.WriteFile(path, []byte("sops: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sops"), []byte("#!/no/such/interpreter\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	if entries, err := Open(path).Entries(); err == nil {
+		t.Fatalf("Entries() = %d keys and no error", len(entries))
+	}
 }
 
 func TestConcurrentPendingKeepsEveryKey(t *testing.T) {
@@ -182,7 +240,7 @@ func TestStoreKeepsAnEncryptedFileEncrypted(t *testing.T) {
 	run(t, "sops", "encrypt", "--age", recipient, "--in-place", path)
 
 	second := pending(t, path, Volume{"lab", "worker-2", "state"})
-	if err := Open(path).Activate(state, first.Key, "uuid-1"); err != nil {
+	if err := Open(path).Confirm(state, "uuid-1", []Key{first.Key}, nil); err != nil {
 		t.Fatal(err)
 	}
 	encrypted := readFile(t, path)
@@ -200,14 +258,19 @@ func TestStoreKeepsAnEncryptedFileEncrypted(t *testing.T) {
 
 	stranger := filepath.Join(t.TempDir(), "other.key")
 	run(t, "age-keygen", "-o", stranger)
+	workstation, other := recipient, strings.TrimSpace(run(t, "age-keygen", "-y", stranger))
 	for name, change := range map[string]func(){
 		"leave keys in plaintext": func() { writeRules("    encrypted_regex: ^cluster$\n") },
-		"encrypt to another recipient": func() {
-			recipient = strings.TrimSpace(run(t, "age-keygen", "-y", stranger))
+		"encrypt only to another recipient": func() {
+			recipient = other
+			writeRules("")
+		},
+		"add a recipient": func() {
+			recipient = workstation + "," + other
 			writeRules("")
 		},
 		"do not match": func() {
-			if err := os.WriteFile(rules, []byte("creation_rules:\n  - path_regex: nothing$\n    age: "+recipient+"\n"), 0o644); err != nil {
+			if err := os.WriteFile(rules, []byte("creation_rules:\n  - path_regex: nothing$\n    age: "+workstation+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -221,6 +284,27 @@ func TestStoreKeepsAnEncryptedFileEncrypted(t *testing.T) {
 				t.Fatal("file changed")
 			}
 		})
+	}
+
+	// The file also has a backup recipient that the rule does not list.
+	run(t, "sops", "rotate", "--in-place", "--add-age", other, path)
+	encrypted = readFile(t, path)
+	recipient = workstation
+	writeRules("")
+	if _, err := Open(path).Pending(Volume{"lab", "worker-3", "state"}); err == nil || !strings.Contains(err.Error(), "sops updatekeys") {
+		t.Fatalf("Pending() removed a recipient: %v", err)
+	}
+	if readFile(t, path) != encrypted {
+		t.Fatal("file changed")
+	}
+
+	// A rule that lists the same recipients, in another order, is accepted.
+	recipient = other + "," + workstation
+	writeRules("")
+	pending(t, path, Volume{"lab", "worker-3", "state"})
+	t.Setenv("SOPS_AGE_KEY_FILE", stranger)
+	if _, err := Open(path).Entries(); err != nil {
+		t.Fatalf("the backup recipient cannot decrypt the written file: %v", err)
 	}
 	if names, err := filepath.Glob(filepath.Join(dir, "*.tmp")); err != nil || len(names) != 0 {
 		t.Fatalf("temporary files remain: %v, %v", names, err)
@@ -254,6 +338,19 @@ func assertStates(t *testing.T, path string, volume Volume, want map[string]Stat
 	for key, state := range want {
 		if got[key] != state {
 			t.Fatalf("a key is %q, want %q", got[key], state)
+		}
+	}
+}
+
+func assertUUIDs(t *testing.T, path string, want map[string]string) {
+	t.Helper()
+	entries, err := Open(path).Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if uuid, ok := want[string(entry.Key.Secret())]; ok && entry.LUKSUUID != uuid {
+			t.Fatalf("a %s key has LUKS UUID %q, want %q", entry.State, entry.LUKSUUID, uuid)
 		}
 	}
 }

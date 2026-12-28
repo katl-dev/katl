@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -58,6 +59,72 @@ func TestReadRefusesPlaintextOthersCanRead(t *testing.T) {
 		if data, _, err := Read("test secrets", path); err == nil || data != nil {
 			t.Fatalf("Read() at mode %04o = %q, %v; want a refusal", mode, data, err)
 		}
+	}
+}
+
+// The fixtures follow the metadata sops writes. Only a change of who can
+// decrypt may be reported.
+func TestSameRecipients(t *testing.T) {
+	const base = `
+sops:
+  age:
+    - recipient: age1a
+      enc: one
+    - recipient: age1b
+      enc: two
+  kms:
+    - arn: arn:aws:kms:key-1
+      created_at: "2026-01-01T00:00:00Z"
+      enc: three
+  lastmodified: "2026-01-01T00:00:00Z"
+  mac: ENC[one]
+  version: 3.9.0
+`
+	const grouped = `
+sops:
+  shamir_threshold: 2
+  key_groups:
+    - age:
+        - recipient: age1a
+          enc: one
+    - pgp:
+        - fp: ABCD
+          enc: two
+`
+	for name, test := range map[string]struct {
+		a, b string
+		same bool
+	}{
+		"re-encrypted": {base, `
+sops:
+  kms:
+    - arn: arn:aws:kms:key-1
+      created_at: "2026-02-02T00:00:00Z"
+      enc: other
+  age:
+    - recipient: age1b
+      enc: other
+    - recipient: age1a
+      enc: other
+  pgp: []
+  hc_vault: null
+  encrypted_regex: ^key$
+  lastmodified: "2026-02-02T00:00:00Z"
+  mac: ENC[two]
+  version: 3.13.0
+`, true},
+		"age recipient removed": {base, strings.Replace(base, "    - recipient: age1b\n      enc: two\n", "", 1), false},
+		"KMS key changed":       {base, strings.Replace(base, "key-1", "key-2", 1), false},
+		"new key type":          {base, base + "  later_kms:\n    - id: x\n", false},
+		"threshold changed":     {grouped, strings.Replace(grouped, "shamir_threshold: 2", "shamir_threshold: 1", 1), false},
+		"groups merged":         {grouped, strings.Replace(grouped, "    - pgp:", "      pgp:", 1), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			same, err := SameRecipients([]byte(test.a), []byte(test.b))
+			if err != nil || same != test.same {
+				t.Fatalf("SameRecipients() = %t, %v; want %t", same, err, test.same)
+			}
+		})
 	}
 }
 

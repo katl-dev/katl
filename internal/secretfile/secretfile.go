@@ -5,11 +5,14 @@ package secretfile
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/katl-dev/katl/internal/persistedrecord"
 	"gopkg.in/yaml.v3"
@@ -90,6 +93,87 @@ func Encrypt(dir, path string, plaintext []byte) ([]byte, error) {
 	command.Dir = dir
 	command.Stdin = bytes.NewReader(plaintext)
 	return command.Output()
+}
+
+// SameRecipients reports whether two SOPS YAML files can be decrypted by the
+// same keys: the same keys of every type, in the same key groups, with the same
+// threshold.
+func SameRecipients(a, b []byte) (bool, error) {
+	first, err := recipients(a)
+	if err != nil {
+		return false, err
+	}
+	second, err := recipients(b)
+	if err != nil {
+		return false, err
+	}
+	return first == second, nil
+}
+
+// recipients returns the recipient metadata of a SOPS file in a canonical form.
+// It drops only the fields known not to name a reader, so a key type added by a
+// later sops is still compared.
+func recipients(data []byte) (string, error) {
+	var document struct {
+		SOPS map[string]any `yaml:"sops"`
+	}
+	if err := yaml.Unmarshal(data, &document); err != nil || document.SOPS == nil {
+		return "", fmt.Errorf("not a SOPS YAML file")
+	}
+	for name := range document.SOPS {
+		switch {
+		case name == "lastmodified", name == "mac", name == "version", name == "mac_only_encrypted",
+			strings.HasSuffix(name, "_suffix"), strings.HasSuffix(name, "_regex"):
+			delete(document.SOPS, name)
+		}
+	}
+	canonical, err := json.Marshal(canonicalRecipients(document.SOPS))
+	return string(canonical), err
+}
+
+// canonicalRecipients removes what differs between two encryptions for one key,
+// the wrapped data key and its time, along with empty values and list order.
+func canonicalRecipients(value any) any {
+	switch value := value.(type) {
+	case map[string]any:
+		out := map[string]any{}
+		for name, field := range value {
+			if name == "enc" || name == "created_at" {
+				continue
+			}
+			if field = canonicalRecipients(field); field != nil {
+				out[name] = field
+			}
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		return out
+	case []any:
+		var out []string
+		for _, item := range value {
+			// Marshal sorts map keys, and cannot fail on decoded YAML scalars.
+			encoded, _ := json.Marshal(canonicalRecipients(item))
+			out = append(out, string(encoded))
+		}
+		if len(out) == 0 {
+			return nil
+		}
+		slices.Sort(out)
+		return out
+	case string:
+		if value == "" {
+			return nil
+		}
+		return value
+	case int:
+		if value == 0 {
+			return nil
+		}
+		return value
+	default:
+		return value
+	}
 }
 
 // Decrypt returns the plaintext of the SOPS YAML file at path.
