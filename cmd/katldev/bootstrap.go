@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	flannelRelease   = "v0.28.10"
+	flannelRelease   = "v0.29.0"
 	flannelManifest  = "https://github.com/flannel-io/flannel/releases/download/" + flannelRelease + "/kube-flannel.yml"
 	flannelNamespace = "kube-flannel"
 	flannelConfigMap = "kube-flannel-cfg"
