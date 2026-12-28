@@ -295,7 +295,8 @@ Use a host with system libvirt access, an active network and storage pool
 scenario NAT networks. Libvirt 9.7 or later supports their ownership
 metadata. Provide readable OVMF pflash images at `KATL_OVMF_CODE` and
 `KATL_OVMF_VARS` and the devices required by the tests, including
-`/dev/kvm`, `/dev/vhost-vsock`, and `/dev/net/tun`. Inspect missing
+`/dev/kvm`, `/dev/vhost-vsock`, and `/dev/net/tun`. Scenarios with an emulated
+TPM also need `swtpm` and `swtpm-tools` where libvirtd runs. Inspect missing
 capabilities in `host-capabilities.json`. To select a different libvirt
 setup, set `KATL_VMTEST_LIBVIRT_URI`, `KATL_VMTEST_LIBVIRT_NETWORK`, or
 `KATL_VMTEST_LIBVIRT_STORAGE_POOL`. For the focused scenario commands,

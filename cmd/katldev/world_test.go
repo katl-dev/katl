@@ -477,6 +477,9 @@ func TestRemoveWorldRemovesOnlyItsObjects(t *testing.T) {
 	}
 	own := world.World.Libvirt.DomainPrefix + "cp-1"
 	fake.domains[own], fake.states[own] = world.owner(), "running"
+	// A VM with a TPM has a shortened name without the world's prefix.
+	shortened := "katl-0123456789-cp-1"
+	fake.domains[shortened], fake.states[shortened] = world.owner(), "running"
 	fake.domains["katl-dev-world-other-cp-1"], fake.states["katl-dev-world-other-cp-1"] = worldOwnerPrefix+"dev-world-other", "running"
 	fake.domains["katl-vmtest-node"], fake.states["katl-vmtest-node"] = "katl/vmtest", "running"
 	legacy := "katl-dev-installer-legacy"
@@ -493,6 +496,9 @@ func TestRemoveWorldRemovesOnlyItsObjects(t *testing.T) {
 	}
 	if _, ok := fake.domains[own]; ok {
 		t.Fatal("world domain survived removal")
+	}
+	if _, ok := fake.domains[shortened]; ok {
+		t.Fatal("world domain without the prefix survived removal")
 	}
 	if _, ok := fake.domains[legacy]; ok {
 		t.Fatal("legacy installer survived removal")

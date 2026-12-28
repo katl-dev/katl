@@ -25,7 +25,7 @@ const (
 // from the flake's ci shell.
 var hostServicePackages = []string{
 	"qemu-system-x86", "qemu-utils", "libvirt-daemon-system", "libvirt-clients", "ovmf",
-	"acl", "dnsmasq-base",
+	"acl", "dnsmasq-base", "swtpm", "swtpm-tools",
 }
 
 type toolJob struct {

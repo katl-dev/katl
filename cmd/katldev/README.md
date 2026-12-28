@@ -151,6 +151,7 @@ apply to VMs that the command boots.
 | --- | --- |
 | `--nodes` | Set the number of VMs in a new or reset world. A fresh world defaults to one. Reset retains the count unless you override it. To grow an existing world, use `world add-node`. |
 | `--memory`, `--cpus`, `--disk-size` | Set guest memory in MiB (default 4096, minimum 1024), vCPUs (default 2), and fresh disk size (default `32G`). |
+| `--tpm` | Give newly created VMs an emulated TPM 2.0, which needs `swtpm` and `swtpm-tools` where libvirtd runs. A VM keeps its TPM until it is removed. |
 | `--timeout` | Set the installer DHCP and readiness timeout (default `3m`). |
 | `--iso` | Boot an explicit installer ISO, such as a published release. |
 | `--no-build` | Reuse the existing installer ISO without checking the checkout. If the ISO is absent, rerun with builds enabled. |

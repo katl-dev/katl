@@ -51,6 +51,8 @@ type installerOptions struct {
 	// CommandLine extends the installer's kernel command line.
 	CommandLine []string
 	ForceConfig bool
+	// TPM gives new VMs an emulated TPM 2.0.
+	TPM bool
 }
 
 // installerState records one world VM so later sessions can find and resume
@@ -252,7 +254,12 @@ func (manager installerManager) prepareInstaller(ctx context.Context, opts insta
 }
 
 func installerVMConfig(world katldevWorld, node vmtest.Node, opts installerOptions, iso, preseedDir string) vmtest.VMConfig {
+	var tpm *vmtest.TPM
+	if opts.TPM {
+		tpm = &vmtest.TPM{}
+	}
 	return vmtest.VMConfig{
+		TPM:              tpm,
 		Boot:             vmtest.VMBoot{ISO: iso, DiskFirst: true, CommandLine: expandGateway(opts.CommandLine, world.World.Network.Gateway)},
 		PreseedDir:       preseedDir,
 		VirshPath:        firstNonEmpty(os.Getenv("KATL_VMTEST_VIRSH"), "virsh"),
