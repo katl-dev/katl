@@ -29,6 +29,9 @@ const reinstallGuidance = "Check that the node booted from its installed disk; i
 // Failure explains why the system disk could not be resolved and what the
 // operator should do about it.
 type Failure struct {
+	// Summary says what KatlOS could not do, when that is not identifying the
+	// system disk.
+	Summary  string
 	Cause    string
 	Guidance string
 }
