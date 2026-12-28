@@ -295,12 +295,23 @@ func collectVolumeSignatures(partition BlockDevice) []SignatureReport {
 	return signatures
 }
 
-func validateReusableVolume(plan VolumePlan, existingFilesystem string) error {
+// validateReusableVolume refuses to preserve a partition that does not hold the
+// requested filesystem in plaintext.
+func validateReusableVolume(plan VolumePlan, partition BlockDevice) error {
 	if plan.Wipe {
 		return nil
 	}
-	switch {
-	case existingFilesystem == "":
+	existingFilesystem := partition.FilesystemSignature
+	switch content := discovery.PartitionContent(partition); {
+	case content == discovery.ContentLocked || content == discovery.ContentUnlocked:
+		return fmt.Errorf("volume %q partition %s is encrypted with LUKS, but no encryption was requested; set wipe to true to erase it and format it as %s", plan.Name, partition.Path, plan.Filesystem)
+	case content == discovery.ContentUnsupported:
+		held := strings.TrimSpace(existingFilesystem + " " + partition.FilesystemVersion)
+		if held == "" {
+			held = "an open device mapping"
+		}
+		return fmt.Errorf("volume %q partition %s holds %s, which Katl cannot reuse; set wipe to true to erase it and format it as %s", plan.Name, partition.Path, held, plan.Filesystem)
+	case content == discovery.ContentUninitialised:
 		return fmt.Errorf("volume %q has no reusable filesystem; set wipe to true to format it as %s", plan.Name, plan.Filesystem)
 	case existingFilesystem != plan.Filesystem:
 		return fmt.Errorf("volume %q has filesystem %s, not requested %s; set wipe to true to reformat it", plan.Name, existingFilesystem, plan.Filesystem)

@@ -14,6 +14,8 @@ type DeviceType string
 const (
 	DeviceDisk      DeviceType = "disk"
 	DevicePartition DeviceType = "part"
+	// DeviceCrypt is the mapping of an unlocked encrypted device.
+	DeviceCrypt DeviceType = "crypt"
 )
 
 type HardwareFacts struct {
@@ -48,9 +50,15 @@ type BlockDevice struct {
 	ByDiskSeq           string
 	PartitionNumber     uint64
 	FilesystemSignature string
-	PartitionSignature  string
-	Mountpoints         []string
-	Partitions          []BlockDevice
+	// FilesystemVersion is the signature's format version, such as "2" for
+	// LUKS2.
+	FilesystemVersion  string
+	PartitionSignature string
+	Mountpoints        []string
+	// Partitions holds everything lsblk nests under this device: a disk's
+	// partitions, and the mappings opened on a disk or partition, such as a
+	// DeviceCrypt. A filesystem in a mapping is mounted from the mapping.
+	Partitions []BlockDevice
 }
 
 type NICFact struct {
@@ -203,13 +211,15 @@ func ValidatePartitionSafety(facts HardwareFacts, device BlockDevice) error {
 	if device.ReadOnly {
 		return fmt.Errorf("%w: %s is read-only", ErrUnsafeTargetDisk, device.Path)
 	}
-	if partitionHasMounts(facts, device) {
+	if Mounted(facts, device) {
 		return fmt.Errorf("%w: partition %s is mounted", ErrUnsafeTargetDisk, device.Path)
 	}
 	return nil
 }
 
-func partitionHasMounts(facts HardwareFacts, device BlockDevice) bool {
+// Mounted reports whether device, or a partition or mapping under it, is
+// mounted.
+func Mounted(facts HardwareFacts, device BlockDevice) bool {
 	if len(device.Mountpoints) > 0 {
 		return true
 	}
@@ -228,28 +238,7 @@ func partitionHasMounts(facts HardwareFacts, device BlockDevice) bool {
 			return true
 		}
 	}
-	return false
-}
-
-func diskHasMounts(facts HardwareFacts, device BlockDevice) bool {
-	paths := map[string]struct{}{device.Path: {}}
-	for _, partition := range device.Partitions {
-		paths[partition.Path] = struct{}{}
-		if len(partition.Mountpoints) > 0 {
-			return true
-		}
-	}
-	if len(device.Mountpoints) > 0 {
-		return true
-	}
-
-	for _, mount := range facts.Mounts {
-		if _, ok := paths[mount.Source]; ok {
-			return true
-		}
-	}
-
-	return false
+	return slices.ContainsFunc(device.Partitions, func(child BlockDevice) bool { return Mounted(facts, child) })
 }
 
 func collectSignatures(device BlockDevice) []SignatureReport {

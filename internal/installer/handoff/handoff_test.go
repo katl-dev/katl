@@ -813,3 +813,20 @@ func TestHandoffStatusOmitsDisksOnceAccepted(t *testing.T) {
 		t.Fatalf("accepted install reports disks=%v error=%q, want no inventory", status.Disks, status.DiskInventoryError)
 	}
 }
+
+func TestHandoffDiskWithMountedMappingIsNotSelectable(t *testing.T) {
+	disks := handoffDisks(discovery.HardwareFacts{
+		BlockDevices: []discovery.BlockDevice{{
+			Path: "/dev/sda", Type: discovery.DeviceDisk,
+			Partitions: []discovery.BlockDevice{{
+				Path: "/dev/sda1", Type: discovery.DevicePartition,
+				Partitions: []discovery.BlockDevice{{Path: "/dev/mapper/data", Type: discovery.DeviceCrypt}},
+			}},
+		}},
+		Mounts: []discovery.MountFact{{Source: "/dev/mapper/data", Target: "/var/mnt/data"}},
+	})
+
+	if !disks[0].Mounted || disks[0].Selectable {
+		t.Fatalf("disk = %+v, want mounted and not selectable", disks[0])
+	}
+}

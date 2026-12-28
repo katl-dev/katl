@@ -32,7 +32,7 @@ func (s CommandDiscoverySource) Discover(ctx context.Context) (HardwareFacts, er
 		return HardwareFacts{}, fmt.Errorf("discovery command runner is required")
 	}
 
-	lsblk, err := s.Commands.Output(ctx, "lsblk", "--json", "--bytes", "--output", "NAME,PATH,TYPE,SIZE,RO,ROTA,TRAN,MODEL,SERIAL,WWN,FSTYPE,UUID,PTTYPE,PTUUID,PARTTYPE,PARTUUID,PARTLABEL,MOUNTPOINTS")
+	lsblk, err := s.Commands.Output(ctx, "lsblk", "--json", "--bytes", "--output", "NAME,PATH,TYPE,SIZE,RO,ROTA,TRAN,MODEL,SERIAL,WWN,FSTYPE,FSVER,UUID,PTTYPE,PTUUID,PARTTYPE,PARTUUID,PARTLABEL,MOUNTPOINTS")
 	if err != nil {
 		return HardwareFacts{}, fmt.Errorf("lsblk discovery: %w", err)
 	}
@@ -205,6 +205,7 @@ type lsblkDevice struct {
 	Serial      *string       `json:"serial"`
 	WWN         *string       `json:"wwn"`
 	FSType      *string       `json:"fstype"`
+	FSVersion   *string       `json:"fsver"`
 	UUID        *string       `json:"uuid"`
 	PTType      *string       `json:"pttype"`
 	PTUUID      *string       `json:"ptuuid"`
@@ -237,6 +238,7 @@ func convertLSBLKDevice(raw lsblkDevice) BlockDevice {
 		Rotational:          raw.Rotational,
 		Transport:           stringValue(raw.Transport),
 		FilesystemSignature: stringValue(raw.FSType),
+		FilesystemVersion:   stringValue(raw.FSVersion),
 		PartitionSignature:  stringValue(raw.PTType),
 		Mountpoints:         compactStrings(raw.Mountpoints),
 		Partitions:          make([]BlockDevice, 0, len(raw.Children)),

@@ -402,6 +402,15 @@ func TestValidateAppliedLayout(t *testing.T) {
 		{"volume partition no longer the bound one", func(f *HardwareFacts) { f.BlockDevices[2].Partitions[0].PartitionUUID = "other" }, `not the bound "PARTUUID=data-part"`},
 		{"system partition no longer the bound one", func(f *HardwareFacts) { f.BlockDevices[1].Partitions[3].PartitionUUID = "other" }, "KATL_STATE on /dev/nvme0n1 has PARTUUID other, not the bound uuid-katl_state"},
 		{"target disk renamed", func(f *HardwareFacts) { f.BlockDevices[1].DiskSeq = 2 }, "not the selected"},
+		{"state encrypted and mounted through a mapping", func(f *HardwareFacts) {
+			state := &f.BlockDevices[1].Partitions[3]
+			state.FilesystemSignature, state.FilesystemVersion = discovery.SignatureLUKS, "2"
+			state.Partitions = []BlockDevice{{Path: "/dev/mapper/state", Type: discovery.DeviceCrypt}}
+			f.Mounts[1].Source = "/dev/mapper/state"
+		}, "KATL_STATE on /dev/nvme0n1 is encrypted with LUKS"},
+		{"volume encrypted", func(f *HardwareFacts) {
+			f.BlockDevices[2].Partitions[0].FilesystemSignature = discovery.SignatureLUKS
+		}, `volume "data" partition /dev/sdb1 is encrypted with LUKS`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			facts := installed()
