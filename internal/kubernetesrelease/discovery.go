@@ -69,7 +69,7 @@ func releasePage(ctx context.Context, client *http.Client, url, token string) ([
 	if response.StatusCode != http.StatusOK {
 		return nil, false, statusError(response.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 8<<20))
+	data, err := io.ReadAll(io.LimitReader(retry.Body(response.Body), 8<<20))
 	if err != nil {
 		return nil, false, err
 	}

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"io"
 	"net"
-	"reflect"
 	"strings"
 	"syscall"
 
@@ -16,8 +15,8 @@ import (
 
 // Transient reports whether err is a transport-level failure that a later
 // identical attempt can succeed past: a dropped, reset, refused or timed-out
-// connection, an HTTP/2 interruption, a gRPC Unavailable that carries one, or
-// an AbortIdle abort.
+// connection, an HTTP/2 stream reset, an interrupted Body, a gRPC Unavailable
+// that carries one, or an AbortIdle abort.
 // A node that is shutting down, rebooting or restarting its agent produces
 // these. Credential and authority failures, and failures of a budget that
 // ended, are not transient.
@@ -40,11 +39,13 @@ func Transient(err error) bool {
 	}
 	var transport net.Error
 	var operation *net.OpError
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+	// net/http converts its private stream error to this type.
+	var stream http2.StreamError
+	if errors.Is(err, ErrInterrupted) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
 		errors.Is(err, syscall.ECONNABORTED) || errors.Is(err, syscall.EPIPE) ||
 		errors.As(err, &operation) || (errors.As(err, &transport) && transport.Timeout()) ||
-		isHTTP2Interruption(err) {
+		errors.As(err, &stream) {
 		return true
 	}
 	// gRPC reports a transport failure only as the text of an Unavailable
@@ -70,21 +71,4 @@ func transportText(message string) bool {
 // nothing until the operator selects other credentials.
 func credentialText(message string) bool {
 	return strings.Contains(message, "x509:") || strings.Contains(message, "tls:") || strings.Contains(message, "server preface")
-}
-
-func isHTTP2Interruption(err error) bool {
-	for err != nil {
-		switch err.(type) {
-		case http2.StreamError, *http2.StreamError, http2.GoAwayError, *http2.GoAwayError:
-			return true
-		}
-		// net/http exposes its bundled HTTP/2 errors as private types.
-		// Match their type identities since their text includes peer input.
-		kind := reflect.TypeOf(err)
-		if kind.PkgPath() == "net/http" && (kind.Name() == "http2StreamError" || kind.Name() == "http2GoAwayError") {
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
 }

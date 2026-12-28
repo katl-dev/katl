@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -587,7 +586,10 @@ func retryableBundleRead(err error) bool {
 	}
 	var transport net.Error
 	var dns *net.DNSError
-	return errors.Is(err, io.EOF) ||
+	// net/http converts its private stream error to this type.
+	var stream http2.StreamError
+	return errors.Is(err, retry.ErrInterrupted) ||
+		errors.Is(err, io.EOF) ||
 		errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, syscall.ECONNRESET) ||
 		errors.Is(err, syscall.ECONNREFUSED) ||
@@ -595,24 +597,7 @@ func retryableBundleRead(err error) bool {
 		errors.Is(err, syscall.EPIPE) ||
 		(errors.As(err, &dns) && dns.IsTemporary) ||
 		(errors.As(err, &transport) && transport.Timeout()) ||
-		isHTTP2Interruption(err)
-}
-
-func isHTTP2Interruption(err error) bool {
-	for err != nil {
-		switch err.(type) {
-		case http2.StreamError, *http2.StreamError, http2.GoAwayError, *http2.GoAwayError:
-			return true
-		}
-		// net/http exposes its bundled HTTP/2 errors as private types.
-		// Match their type identities since their text includes peer input.
-		kind := reflect.TypeOf(err)
-		if kind.PkgPath() == "net/http" && (kind.Name() == "http2StreamError" || kind.Name() == "http2GoAwayError") {
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
+		errors.As(err, &stream)
 }
 
 func retryBundleRead(ctx context.Context, read func(context.Context) error) error {
@@ -973,7 +958,7 @@ func copyContentAttempt(ctx context.Context, source fetcher, descriptor ocispec.
 		return fmt.Errorf("%w: %w", errContentDestination, err)
 	}
 
-	body := &contentBody{Reader: reader, size: descriptor.Size, progress: progress}
+	body := &contentBody{Reader: retry.Body(reader), size: descriptor.Size, progress: progress}
 	verified := content.NewVerifyReader(body, descriptor)
 	written, err := io.Copy(contentWriter{output}, verified)
 	if errors.Is(err, errContentDestination) {

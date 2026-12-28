@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"syscall"
 	"testing"
 
@@ -45,6 +47,26 @@ func TestTransient(t *testing.T) {
 				t.Fatalf("Transient(%v) = %t, want %t", test.err, got, test.want)
 			}
 		})
+	}
+}
+
+// The stream error of net/http is private and can change with the Go release,
+// so this provokes it on a real connection.
+func TestTransientNetHTTPStreamReset(t *testing.T) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	server.EnableHTTP2 = true
+	server.StartTLS()
+	t.Cleanup(server.Close)
+
+	response, err := server.Client().Get(server.URL)
+	if err == nil {
+		_ = response.Body.Close()
+		t.Fatal("request succeeded, want a stream reset")
+	}
+	if !Transient(err) {
+		t.Fatalf("Transient(%v) = false, want true", err)
 	}
 }
 

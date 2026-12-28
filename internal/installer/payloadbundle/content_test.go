@@ -16,7 +16,6 @@ import (
 
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"golang.org/x/net/http2"
 )
 
 func TestReadContentSize(t *testing.T) {
@@ -71,8 +70,7 @@ func TestReadContentRestartsAfterInterruptedBody(t *testing.T) {
 	}{
 		{name: "connection reset", interruption: syscall.ECONNRESET},
 		{name: "premature body close", interruption: io.ErrUnexpectedEOF},
-		{name: "HTTP/2 stream reset", interruption: http2.StreamError{StreamID: 1, Code: http2.ErrCodeInternal}},
-		{name: "HTTP/2 GOAWAY", interruption: http2.GoAwayError{LastStreamID: 1}},
+		{name: "unknown transport failure", interruption: errors.New("server closed the connection")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
