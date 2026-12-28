@@ -49,6 +49,8 @@ writers should populate `writtenBy.katlVersion`, `writtenBy.runtimeInterface`,
 and `writtenAt` when that data is available, but readers must not require those
 fields until a later record version explicitly makes them required.
 
+`docs/internal/adrs/adr-023-state-and-data-volume-encryption.md` proposes optional LUKS2 encryption of the state partition and data volumes, and is not implemented. Under it, unlock enrolments would live in the LUKS header, outside generations, and `katlctl` would keep recovery keys on the workstation.
+
 ## Host rollback compatibility contract
 
 The KatlOS image `runtimeInterface` identifies both the immutable runtime ABI
