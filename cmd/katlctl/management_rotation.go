@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/katl/internal/katlc/transport"
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"github.com/katl-dev/katl/internal/nodeidentity"
+	"github.com/katl-dev/katl/internal/secretfile"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -254,10 +255,7 @@ func writeEncryptedManagementIdentity(configPath, outputPath string, bundle mana
 	if err != nil {
 		return err
 	}
-	command := exec.Command("sops", "encrypt", "--filename-override", outputPath, "--input-type", "yaml", "--output-type", "yaml")
-	command.Dir = filepath.Dir(configPath)
-	command.Stdin = bytes.NewReader(plain)
-	ciphertext, err := command.Output()
+	ciphertext, err := secretfile.Encrypt(filepath.Dir(configPath), outputPath, plain)
 	if err != nil {
 		return fmt.Errorf("encrypt replacement management secrets with SOPS: %w; ensure sops and its age recipient are configured", err)
 	}
@@ -281,38 +279,10 @@ func writeEncryptedManagementIdentity(configPath, outputPath string, bundle mana
 			return fmt.Errorf("SOPS output leaves management private key for node %q unencrypted", name)
 		}
 	}
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0o700); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(outputPath), ".management-identity-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(temp.Name())
-	if _, err := temp.Write(ciphertext); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Chmod(0o600); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	if err := os.Link(temp.Name(), outputPath); err != nil {
+	if err := secretfile.Create(outputPath, ciphertext); err != nil {
 		return fmt.Errorf("publish replacement management secrets without overwrite: %w", err)
 	}
-	dir, err := os.Open(filepath.Dir(outputPath))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
+	return nil
 }
 
 func managementRotationTargets(ctx context.Context, configPath string, source configbundle.SourceConfig) ([]managementRotationNode, error) {
