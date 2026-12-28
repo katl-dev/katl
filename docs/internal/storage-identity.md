@@ -57,6 +57,8 @@ therefore visible on the disk itself, even when a crash interrupts the step
 before the generation commits. Katl persists no additional identity, such as a
 hardware anchor or a ledger.
 
+`docs/internal/adrs/adr-023-state-and-data-volume-encryption.md` proposes optional LUKS2 encryption, which is not implemented. It keeps the binding schema: for an encrypted volume the recorded filesystem UUID would be the LUKS UUID.
+
 ## Ownership
 
 `internal/storage` owns binding, planning, revalidation and every destructive
