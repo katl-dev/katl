@@ -259,20 +259,7 @@ func handoffDisks(facts discovery.HardwareFacts) []HandoffDisk {
 		if device.Type != discovery.DeviceDisk {
 			continue
 		}
-		mounted := len(device.Mountpoints) > 0
-		for _, partition := range device.Partitions {
-			mounted = mounted || len(partition.Mountpoints) > 0
-		}
-		for _, mount := range facts.Mounts {
-			if mount.Source == device.Path {
-				mounted = true
-			}
-			for _, partition := range device.Partitions {
-				if mount.Source == partition.Path {
-					mounted = true
-				}
-			}
-		}
+		mounted := discovery.Mounted(facts, device)
 		byID := append([]string(nil), device.ByID...)
 		sort.Strings(byID)
 		byPath := append([]string(nil), device.ByPath...)

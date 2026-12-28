@@ -501,6 +501,9 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		if bound := plan.PartitionUUIDs[expected.GPTLabel]; bound != "" && !strings.EqualFold(strings.TrimSpace(partition.PartitionUUID), bound) {
 			return fmt.Errorf("%s on %s has PARTUUID %s, not the bound %s", expected.GPTLabel, target.Path, partition.PartitionUUID, bound)
 		}
+		if partition.FilesystemSignature == discovery.SignatureLUKS {
+			return fmt.Errorf("%s on %s is encrypted with LUKS, but no encryption was requested", expected.GPTLabel, target.Path)
+		}
 	}
 	if _, ok := partitionsByLabel[plan.Boot.RootPartitionLabel]; !ok {
 		return fmt.Errorf("boot root label %s not found", plan.Boot.RootPartitionLabel)
@@ -528,6 +531,9 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		partition, err := boundVolumePartition(facts, volume)
 		if err != nil {
 			return fmt.Errorf("volume %q: %w", volume.Name, err)
+		}
+		if partition.FilesystemSignature == discovery.SignatureLUKS {
+			return fmt.Errorf("volume %q partition %s is encrypted with LUKS, but no encryption was requested", volume.Name, partition.Path)
 		}
 		binding, err := bindVolume(facts, volume)
 		if err != nil {

@@ -317,7 +317,7 @@ func validateTargetDiskSafety(facts HardwareFacts, device BlockDevice, minSizeMi
 	if minSizeMiB > 0 && device.SizeBytes < minSizeMiB*1024*1024 {
 		return fmt.Errorf("%w: %s is smaller than %d MiB", ErrUnsafeTargetDisk, device.Path, minSizeMiB)
 	}
-	if diskHasMounts(facts, device) {
+	if Mounted(facts, device) {
 		return fmt.Errorf("%w: %s or one of its partitions is mounted", ErrUnsafeTargetDisk, device.Path)
 	}
 	return nil
@@ -357,7 +357,7 @@ func DescribeDisk(device BlockDevice) string {
 	if device.ReadOnly {
 		fields = append(fields, "read-only")
 	}
-	if len(device.Mountpoints) > 0 || slices.ContainsFunc(device.Partitions, func(p BlockDevice) bool { return len(p.Mountpoints) > 0 }) {
+	if Mounted(HardwareFacts{}, device) {
 		fields = append(fields, "mounted")
 	}
 	return device.Path + " (" + strings.Join(fields, ", ") + ")"

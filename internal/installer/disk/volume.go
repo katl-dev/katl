@@ -188,7 +188,7 @@ func planVolume(facts HardwareFacts, target BlockDevice, request VolumeRequest) 
 		}
 		plan := existingPartitionVolume(request, "disk", match.Device, matches[0])
 		plan.Signatures = collectVolumeSignatures(matches[0])
-		if err := validateReusableVolume(plan, matches[0].FilesystemSignature); err != nil {
+		if err := validateReusableVolume(plan, matches[0]); err != nil {
 			return VolumePlan{}, BlockDevice{}, BlockDevice{}, err
 		}
 		return plan, match.Device, matches[0], nil
@@ -207,7 +207,7 @@ func planVolume(facts HardwareFacts, target BlockDevice, request VolumeRequest) 
 	plan := existingPartitionVolume(request, "partition", match.ParentDisk, match.Device)
 	plan.Wipe = request.Wipe
 	plan.Signatures = match.Signatures
-	if err := validateReusableVolume(plan, match.Device.FilesystemSignature); err != nil {
+	if err := validateReusableVolume(plan, match.Device); err != nil {
 		return VolumePlan{}, BlockDevice{}, BlockDevice{}, err
 	}
 	return plan, match.ParentDisk, match.Device, nil

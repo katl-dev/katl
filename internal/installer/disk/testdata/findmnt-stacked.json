@@ -1,0 +1,15 @@
+{
+   "filesystems": [
+      {
+         "source": "/dev/mapper/data",
+         "target": "/var/mnt/data",
+         "fstype": "ext4",
+         "options": "rw,relatime"
+      },{
+         "source": "/dev/mapper/vg-lv",
+         "target": "/var/mnt/logical",
+         "fstype": "ext4",
+         "options": "rw,relatime"
+      }
+   ]
+}
