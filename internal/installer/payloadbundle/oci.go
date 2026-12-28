@@ -15,17 +15,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/distribution/reference"
 	"github.com/katl-dev/katl/internal/retry"
 	digest "github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
-	"golang.org/x/net/http2"
 	"oras.land/oras-go/v2"
 	"oras.land/oras-go/v2/content"
 	"oras.land/oras-go/v2/content/oci"
@@ -532,7 +529,12 @@ func NewRepository(name string, client *http.Client, useDockerCredentials bool) 
 	if err != nil {
 		return nil, fmt.Errorf("open OCI repository %s: %w", name, err)
 	}
-	authClient := &auth.Client{Client: client, Cache: auth.NewCache()}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	marked := *client
+	marked.Transport = bodyMarker{client.Transport}
+	authClient := &auth.Client{Client: &marked, Cache: auth.NewCache()}
 	if useDockerCredentials {
 		if store, err := credentials.NewStoreFromDocker(credentials.StoreOptions{}); err == nil {
 			authClient.Credential = store.Get
@@ -540,6 +542,26 @@ func NewRepository(name string, client *http.Client, useDockerCredentials bool) 
 	}
 	repository.Client = authClient
 	return repository, nil
+}
+
+// bodyMarker marks interrupted response bodies for retryableBundleRead,
+// including those that ORAS reads itself, such as a referrer listing.
+type bodyMarker struct{ base http.RoundTripper }
+
+func (m bodyMarker) RoundTrip(request *http.Request) (*http.Response, error) {
+	base := m.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	response, err := base.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{retry.Body(response.Body), response.Body}
+	return response, nil
 }
 
 // ErrReferrerLimit reports that a referrer listing stopped because it had more
@@ -585,34 +607,11 @@ func retryableBundleRead(err error) bool {
 		return response.StatusCode == http.StatusTooManyRequests ||
 			(response.StatusCode >= 500 && response.StatusCode < 600)
 	}
-	var transport net.Error
-	var dns *net.DNSError
-	return errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ECONNREFUSED) ||
-		errors.Is(err, syscall.ECONNABORTED) ||
-		errors.Is(err, syscall.EPIPE) ||
-		(errors.As(err, &dns) && dns.IsTemporary) ||
-		(errors.As(err, &transport) && transport.Timeout()) ||
-		isHTTP2Interruption(err)
-}
-
-func isHTTP2Interruption(err error) bool {
-	for err != nil {
-		switch err.(type) {
-		case http2.StreamError, *http2.StreamError, http2.GoAwayError, *http2.GoAwayError:
-			return true
-		}
-		// net/http exposes its bundled HTTP/2 errors as private types.
-		// Match their type identities since their text includes peer input.
-		kind := reflect.TypeOf(err)
-		if kind.PkgPath() == "net/http" && (kind.Name() == "http2StreamError" || kind.Name() == "http2GoAwayError") {
-			return true
-		}
-		err = errors.Unwrap(err)
-	}
-	return false
+	// The client's per-attempt timeout matches context.DeadlineExceeded, which
+	// retry.Transient excludes. The retry owner still stops at the deadline of
+	// the caller's context.
+	var timeout net.Error
+	return retry.Transient(err) || errors.As(err, &timeout) && timeout.Timeout()
 }
 
 func retryBundleRead(ctx context.Context, read func(context.Context) error) error {
@@ -973,7 +972,7 @@ func copyContentAttempt(ctx context.Context, source fetcher, descriptor ocispec.
 		return fmt.Errorf("%w: %w", errContentDestination, err)
 	}
 
-	body := &contentBody{Reader: reader, size: descriptor.Size, progress: progress}
+	body := &contentBody{Reader: retry.Body(reader), size: descriptor.Size, progress: progress}
 	verified := content.NewVerifyReader(body, descriptor)
 	written, err := io.Copy(contentWriter{output}, verified)
 	if errors.Is(err, errContentDestination) {
