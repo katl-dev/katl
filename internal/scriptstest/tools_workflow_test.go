@@ -408,19 +408,24 @@ func TestHostedVMTestRunKeepsCallerPathAndRequiresSuite(t *testing.T) {
 	if err := os.Symlink(env, filepath.Join(securePath, "env")); err != nil {
 		t.Fatal(err)
 	}
-	// Model sudo's secure_path: PATH is replaced whether or not the environment
-	// is otherwise preserved, and the suite declaration only survives with it.
+	// Model sudo-rs, the stricter of the sudo implementations on hosted
+	// runners: PATH is always replaced, and only named variables are preserved.
 	writeExecutable(t, filepath.Join(sudoDir, "sudo"), `#!/bin/sh
 preserve=
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --preserve-env) preserve=1; shift ;;
-        --user=*) shift ;;
+        --preserve-env=*) preserve=${1#*=}; shift ;;
+        --preserve-env | --user=*) shift ;;
         *) break ;;
     esac
 done
-[ -n "$preserve" ] || unset KATL_VMTEST_SUITE
-PATH=`+securePath+` exec "$@"
+IFS=,
+for name in $preserve; do
+    [ "$name" != PATH ] || continue
+    eval "value=\${$name-}"
+    set -- "$name=$value" "$@"
+done
+exec `+env+` -i PATH=`+securePath+` "$@"
 `)
 	tool := filepath.Join(shellDir, "katl-shell-tool")
 	writeExecutable(t, tool, "#!/bin/sh\n")

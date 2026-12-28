@@ -15,9 +15,12 @@ if [[ "$(id -u)" == 0 ]]; then
 fi
 
 # Refresh supplementary groups for libvirt and device access after provisioning.
-# sudo replaces PATH with its secure_path even with --preserve-env, so the
-# caller's PATH, which holds the ci shell's tools, is passed through env.
-exec sudo --preserve-env --user="$(id -un)" env PATH="$PATH" bash -c '
+# Name every exported variable, because sudo-rs, the sudo of Ubuntu 26.04,
+# ignores a bare --preserve-env. sudo replaces PATH with its secure_path even
+# when it is named, so the caller's PATH, which holds the ci shell's tools, is
+# passed through env.
+exported="$(compgen -e | paste -sd, -)"
+exec sudo --preserve-env="$exported" --user="$(id -un)" env PATH="$PATH" bash -c '
     id
     command -v go bwrap
     exec scripts/vmtest-run "$@"
