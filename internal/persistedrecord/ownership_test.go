@@ -66,13 +66,10 @@ var privateSyncs = map[string]string{
 	"internal/kubernetesidentity/identity.go:Write":                                 "consolidate in 2026.11.9, see #1072",
 	"internal/kubernetesidentity/install.go:writeAtomic":                            "consolidate in 2026.11.9, see #1072",
 	"internal/kubernetesidentity/install.go:syncDirectory":                          "consolidate in 2026.11.9, see #1072",
-	"internal/managementidentity/identity.go:Write":                                 "consolidate in 2026.11.9, see #1072",
-	"internal/managementidentity/identity.go:SaveExisting":                          "consolidate in 2026.11.9, see #1072",
 	"internal/nodeidentity/identity.go:writeEnrollmentAtomic":                       "consolidate in 2026.11.9, see #1072",
 	"internal/nodeidentity/rotation.go:stageManagementVersion":                      "consolidate in 2026.11.9, see #1072: stages a versioned directory",
 	"internal/nodeidentity/rotation.go:syncManagementDirectory":                     "consolidate in 2026.11.9, see #1072",
 	"cmd/katlctl/etcd_snapshot.go:receiveEtcdSnapshot":                              "consolidate in 2026.11.9, see #1072: streams a snapshot on the workstation",
-	"cmd/katlctl/management_rotation.go:writeEncryptedManagementIdentity":           "consolidate in 2026.11.9, see #1072: workstation file",
 }
 
 // filesystemFlushers flush a whole filesystem without the barrier.

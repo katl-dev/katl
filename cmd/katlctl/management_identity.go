@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,8 +18,8 @@ import (
 	"github.com/katl-dev/katl/internal/katlctl/workstation"
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"github.com/katl-dev/katl/internal/nodeidentity"
+	"github.com/katl-dev/katl/internal/secretfile"
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 )
 
 func newManagementIdentityCommand(stdout, stderr io.Writer) *cobra.Command {
@@ -256,32 +255,9 @@ func managementDialForEndpoint(endpoint string) (managementDialIdentity, error) 
 }
 
 func readManagementIdentity(path string) (managementidentity.Bundle, error) {
-	info, err := os.Stat(strings.TrimSpace(path))
-	if err != nil {
-		return managementidentity.Bundle{}, fmt.Errorf("inspect management identity %s: %w", path, err)
-	}
-	if !info.Mode().IsRegular() {
-		return managementidentity.Bundle{}, fmt.Errorf("management identity %s must be a regular file", path)
-	}
-	data, err := os.ReadFile(path)
+	data, _, err := secretfile.Read("management identity", strings.TrimSpace(path))
 	if err != nil {
 		return managementidentity.Bundle{}, err
-	}
-	var document struct {
-		SOPS *yaml.Node `yaml:"sops"`
-	}
-	if err := yaml.Unmarshal(data, &document); err != nil {
-		return managementidentity.Bundle{}, fmt.Errorf("read management secrets %s: invalid YAML", path)
-	}
-	if document.SOPS != nil {
-		// Decrypt into memory; the durable file stays encrypted and is never
-		// rewritten as a side effect of compilation or enrollment.
-		data, err = exec.Command("sops", "--decrypt", "--input-type", "yaml", "--output-type", "yaml", path).Output()
-		if err != nil {
-			return managementidentity.Bundle{}, fmt.Errorf("decrypt management secrets %s: ensure sops is installed and its decryption key is available: %w", path, err)
-		}
-	} else if info.Mode().Perm()&0o077 != 0 {
-		return managementidentity.Bundle{}, fmt.Errorf("management identity %s is readable by group or others (mode %04o); run 'chmod 600 %s'", path, info.Mode().Perm(), path)
 	}
 	bundle, err := managementidentity.Parse(data)
 	return bundle, err

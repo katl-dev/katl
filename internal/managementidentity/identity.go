@@ -15,10 +15,10 @@ import (
 	"io"
 	"math/big"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/secretfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -372,44 +372,11 @@ func Write(path string, bundle Bundle) error {
 	if path == "" {
 		return fmt.Errorf("management identity output path is required")
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create management identity directory: %w", err)
-	}
-	temporary, err := os.CreateTemp(dir, ".management-identity-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create management identity temporary file: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(0o600); err != nil {
-		temporary.Close()
-		return fmt.Errorf("secure management identity output: %w", err)
-	}
-	if _, err := temporary.Write(data); err != nil {
-		temporary.Close()
-		return fmt.Errorf("write management identity output: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		temporary.Close()
-		return fmt.Errorf("sync management identity output: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close management identity output: %w", err)
-	}
-	if err := os.Link(temporaryPath, path); err != nil {
+	if err := secretfile.Create(path, data); err != nil {
 		if errors.Is(err, os.ErrExist) {
 			return fmt.Errorf("refusing to overwrite existing management identity %s", path)
 		}
 		return fmt.Errorf("publish management identity %s: %w", path, err)
-	}
-	directory, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("open management identity directory: %w", err)
-	}
-	defer directory.Close()
-	if err := directory.Sync(); err != nil {
-		return fmt.Errorf("sync management identity directory: %w", err)
 	}
 	return nil
 }
@@ -437,38 +404,8 @@ func SaveExisting(path string, bundle Bundle) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(path)
-	temporary, err := os.CreateTemp(dir, ".management-identity-*.tmp")
-	if err != nil {
-		return fmt.Errorf("create management identity temporary file: %w", err)
-	}
-	temporaryPath := temporary.Name()
-	defer os.Remove(temporaryPath)
-	if err := temporary.Chmod(0o600); err != nil {
-		temporary.Close()
-		return fmt.Errorf("secure management identity output: %w", err)
-	}
-	if _, err := temporary.Write(data); err != nil {
-		temporary.Close()
-		return fmt.Errorf("write management identity output: %w", err)
-	}
-	if err := temporary.Sync(); err != nil {
-		temporary.Close()
-		return fmt.Errorf("sync management identity output: %w", err)
-	}
-	if err := temporary.Close(); err != nil {
-		return fmt.Errorf("close management identity output: %w", err)
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
+	if err := secretfile.Replace(path, data); err != nil {
 		return fmt.Errorf("replace management identity %s: %w", path, err)
-	}
-	directory, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("open management identity directory: %w", err)
-	}
-	defer directory.Close()
-	if err := directory.Sync(); err != nil {
-		return fmt.Errorf("sync management identity directory: %w", err)
 	}
 	return nil
 }
