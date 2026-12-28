@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 	"time"
 
@@ -131,6 +132,40 @@ func TestReadContentRetriesNetHTTPStreamReset(t *testing.T) {
 		t.Fatalf("ReadContent = %q, %v after %d attempts, want payload after two attempts", data, err, attempts.Load())
 	}
 }
+
+func TestListReferrersRestartsAfterInterruptedListing(t *testing.T) {
+	const listing = `{"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}`
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+			attempts++
+			body := io.Reader(strings.NewReader(listing))
+			if attempts == 1 {
+				body = io.MultiReader(strings.NewReader(listing[:9]), iotest.ErrReader(errors.New("server closed the connection")))
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {ocispec.MediaTypeImageIndex}},
+				Body:       io.NopCloser(body),
+				Request:    request,
+			}, nil
+		})}
+		repository, err := NewRepository("registry.example/katl/bundle", client, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = ListReferrers(t.Context(), repository, digest.FromString("subject"), "", 10)
+
+		if err != nil || attempts != 2 {
+			t.Fatalf("ListReferrers = %v after %d attempts, want success after two attempts", err, attempts)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
 func TestLayerReadAllowsSlowProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
