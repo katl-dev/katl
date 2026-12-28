@@ -1,0 +1,7 @@
+# actionlint only knows the hosted images that existed when it was released.
+# Accept any version of the images Katl uses, so a runner update does not wait
+# for an actionlint release.
+self-hosted-runner:
+  labels:
+    - ubuntu-*
+    - macos-*
