@@ -2,6 +2,9 @@ package vmtest
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -14,6 +17,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"github.com/katl-dev/katl/internal/katlc/agent"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/recoverykey"
 )
 
 const (
@@ -42,8 +46,9 @@ func encryptedVaultChange(version int, vault, wipe bool) string {
 
 // runEncryptedVolumeSmoke takes an installed node through the life of an
 // encrypted data volume: created live with a staged recovery key, unlocked by
-// the TPM on the next boot, removed and added back with its data, and left
-// locked and untouched once the TPM is replaced.
+// the TPM on the next boot, removed and added back with its data, locked once
+// the TPM is replaced, enrolled again with katlctl, and left untouched when it
+// does not unlock.
 //
 // ClusterConfig does not offer encrypted volumes, so the changes go to the
 // agent directly.
@@ -258,6 +263,46 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	if succeeds("replaced-tpm-vault-mounted", "findmnt", "--mountpoint", vaultMount) || succeeds("replaced-tpm-vault-mapping", "test", "-e", vaultMapping) {
 		t.Fatal("the volume is open although its TPM was replaced")
 	}
+
+	// The enrolment wrote katlctl's ClusterConfig and context for the first
+	// boot of these disks, and the staged key was never saved there.
+	katlctl := configApplyKatlctl(bin, original)
+	directory := filepath.Dir(katlctl.config)
+	keyFile := filepath.Join(directory, "management", recoverykey.FileName)
+	saved := fmt.Sprintf("apiVersion: katl.dev/v1alpha1\nkind: RecoveryKeys\nkeys:\n- {cluster: katl-smoke, node: cp-1, volume: vault, key: %s, createdAt: 2026-01-01T00:00:00Z, state: active}\n", vaultRecoveryKey)
+	if err := os.WriteFile(keyFile, []byte(saved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encryption := func(name string, args ...string) []byte {
+		t.Helper()
+		args = append([]string{"node", "encryption"}, args...)
+		return runKatlctl(t, ctx, original, katlctl, name, append(args, "cp-1", "--config", filepath.Join(directory, "cluster.yaml"), "--endpoint", endpoint)...)
+	}
+	requireVaultStatus := func(name, state string) {
+		t.Helper()
+		var reported struct {
+			Volumes []struct{ Volume, Actual, State string }
+		}
+		if err := json.Unmarshal(encryption(name, "status", "--output", "json"), &reported); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, volume := range reported.Volumes {
+			if volume.Volume == "vault" && volume.Actual == "luks2" && volume.State == state {
+				return
+			}
+		}
+		t.Fatalf("%s: status = %+v, want vault luks2 %s", name, reported.Volumes, state)
+	}
+	requireVaultStatus("locked-vault-status", "locked")
+	if output := encryption("enroll-vault-tpm", "enroll-tpm"); !strings.Contains(string(output), "Enrolled the TPM for vault on cp-1") {
+		t.Fatalf("enroll-tpm output = %q, want the vault volume enrolled", output)
+	}
+	requireUnlocked("enrolled")
+	guestCommand(t, ctx, guest, "enrolled-vault-marker", "test", "-f", vaultMarker)
+	requireVaultStatus("enrolled-vault-status", "unlocked")
+
+	// A volume the TPM cannot unlock is refused and keeps its data.
+	guestCommand(t, ctx, guest, "wipe-vault-tpm-slot", "systemd-cryptenroll", "--wipe-slot=tpm2", vaultPartition)
 	mustApply(encryptedVaultChange(6, false, false), "")
 	refused, err := apply(encryptedVaultChange(7, true, false), "")
 	if err != nil || refused.GetResult() == operation.ResultSucceeded || !strings.Contains(refused.GetFailureReason(), "enroll-tpm") {

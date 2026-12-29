@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/installer/disk"
@@ -65,9 +66,6 @@ func parseRecoveryKeys(values []string) ([]recoverykey.Key, error) {
 // configuration lock. It writes no operation record.
 func (s *Server) changeCredentials(ctx context.Context, req storageTarget, action string, change func(disk.Credentials, string) (disk.CredentialChange, error)) (*agentapi.StorageCredentialsResult, error) {
 	name := req.GetVolume().GetVolume()
-	if name != recoverykey.StateVolume {
-		return nil, status.Errorf(codes.InvalidArgument, "volume %q is not an encrypted volume of this node", name)
-	}
 	if err := s.awaitBootHealth(ctx); err != nil {
 		return nil, err
 	}
@@ -94,26 +92,22 @@ func (s *Server) changeCredentials(ctx context.Context, req storageTarget, actio
 		}
 	}
 
-	read := s.readStateVolume
-	if read == nil {
-		read = func() (systemdisk.StateVolume, error) { return systemdisk.MountedStateVolume(s.Root) }
+	run := s.RunVolumeDiscovery
+	if run == nil {
+		run = runChildProcess
 	}
-	volume, err := read()
+	device, luksUUID, err := s.credentialDevice(ctx, name, req.GetExpectedCurrentGenerationId(), run)
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "find the state volume: %v", err)
+		return nil, err
 	}
-	if !volume.Encrypted() {
-		return nil, status.Error(codes.FailedPrecondition, "the state volume of this node is not encrypted")
-	}
-	device := volume.Partition.DevicePath()
 
-	result, err := change(disk.Credentials{Commands: s.encryptionCommands}, device)
+	result, err := change(disk.Credentials{Commands: s.encryptionCommands, KeyDir: rootedRuntimePath(s.Root, recoveryKeyRunDir)}, device)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "%s: %v", action, err)
 	}
 	reply := &agentapi.StorageCredentialsResult{
 		Volume:     name,
-		LuksUuid:   volume.LUKSUUID,
+		LuksUuid:   luksUUID,
 		TpmUnlocks: result.TPMUnlocks,
 		Changed:    result.Changed,
 		Diagnostic: result.Diagnostic,
@@ -121,13 +115,42 @@ func (s *Server) changeCredentials(ctx context.Context, req storageTarget, actio
 	for _, index := range result.Opens {
 		reply.OpeningKeys = append(reply.OpeningKeys, uint32(index))
 	}
-	run := s.RunVolumeDiscovery
-	if run == nil {
-		run = runChildProcess
+	// State is mounted on a running node; a data volume may have stayed locked.
+	if name != recoverykey.StateVolume && result.TPMUnlocks {
+		if err := startVolume(ctx, name, run); err != nil {
+			reply.Diagnostic = err.Error()
+		}
 	}
 	// The change is done whether or not the credentials can be listed.
 	if types, err := credentialTypes(ctx, device, run); err == nil {
 		reply.CredentialTypes = types
 	}
 	return reply, nil
+}
+
+// credentialDevice returns the encrypted partition of the volume a credential
+// request names, and its LUKS UUID.
+func (s *Server) credentialDevice(ctx context.Context, name, generationID string, run ToolRunner) (string, string, error) {
+	if name == recoverykey.StateVolume {
+		read := s.readStateVolume
+		if read == nil {
+			read = func() (systemdisk.StateVolume, error) { return systemdisk.MountedStateVolume(s.Root) }
+		}
+		volume, err := read()
+		if err != nil {
+			return "", "", status.Errorf(codes.Internal, "find the state volume: %v", err)
+		}
+		if !volume.Encrypted() {
+			return "", "", status.Error(codes.FailedPrecondition, "the state volume of this node is not encrypted")
+		}
+		return volume.Partition.DevicePath(), volume.LUKSUUID, nil
+	}
+	partition, err := encryptedVolume(ctx, s.volumeDevices, run, s.Root, generationID, name)
+	switch {
+	case errors.Is(err, errNotEncryptedVolume):
+		return "", "", status.Errorf(codes.InvalidArgument, "volume %q is %v", name, err)
+	case err != nil:
+		return "", "", status.Errorf(codes.FailedPrecondition, "find volume %q: %v", name, err)
+	}
+	return partition.Path, partition.FilesystemUUID, nil
 }

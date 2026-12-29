@@ -31,8 +31,8 @@ is saved as `pending`. It works all the same.
 katlctl node encryption status worker-1 --config ./cluster.yaml
 ```
 
-This reports whether state is encrypted and unlocked, and which kinds of
-credential are enrolled. It never shows a key.
+This reports, for state and for each data volume, whether it is encrypted and
+unlocked, and which kinds of credential are enrolled. It never shows a key.
 
 ## Unlock at the console
 

@@ -821,7 +821,8 @@ type EncryptionStatus struct {
 	// Read from the running kernel: "luks2" or "none", empty when it cannot be
 	// read.
 	ActualType string `protobuf:"bytes,2,opt,name=actual_type,json=actualType,proto3" json:"actual_type,omitempty"`
-	// "unlocked" for an encrypted volume, empty otherwise.
+	// "unlocked", "locked", "missing", "unsupported" or "uninitialised", empty
+	// for a plaintext volume that is attached.
 	State string `protobuf:"bytes,3,opt,name=state,proto3" json:"state,omitempty"`
 	// systemd-cryptenroll slot types, such as "password" and "tpm2".
 	CredentialTypes []string `protobuf:"bytes,4,rep,name=credential_types,json=credentialTypes,proto3" json:"credential_types,omitempty"`
@@ -917,6 +918,7 @@ type VolumeStatus struct {
 	StateChangeTimestamp string                 `protobuf:"bytes,9,opt,name=state_change_timestamp,json=stateChangeTimestamp,proto3" json:"state_change_timestamp,omitempty"`
 	FailureDiagnostic    string                 `protobuf:"bytes,10,opt,name=failure_diagnostic,json=failureDiagnostic,proto3" json:"failure_diagnostic,omitempty"`
 	MountSource          string                 `protobuf:"bytes,13,opt,name=mount_source,json=mountSource,proto3" json:"mount_source,omitempty"`
+	Encryption           *EncryptionStatus      `protobuf:"bytes,14,opt,name=encryption,proto3" json:"encryption,omitempty"`
 	unknownFields        protoimpl.UnknownFields
 	sizeCache            protoimpl.SizeCache
 }
@@ -1026,6 +1028,13 @@ func (x *VolumeStatus) GetMountSource() string {
 		return x.MountSource
 	}
 	return ""
+}
+
+func (x *VolumeStatus) GetEncryption() *EncryptionStatus {
+	if x != nil {
+		return x.Encryption
+	}
+	return nil
 }
 
 type SystemExtensionStatus struct {
@@ -8690,7 +8699,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\tluks_uuid\x18\x05 \x01(\tR\bluksUuid\x12\x1e\n" +
 	"\n" +
 	"diagnostic\x18\x06 \x01(\tR\n" +
-	"diagnostic\"\x8d\x03\n" +
+	"diagnostic\"\xce\x03\n" +
 	"\fVolumeStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1f\n" +
 	"\vtarget_kind\x18\x02 \x01(\tR\n" +
@@ -8708,7 +8717,10 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x16state_change_timestamp\x18\t \x01(\tR\x14stateChangeTimestamp\x12-\n" +
 	"\x12failure_diagnostic\x18\n" +
 	" \x01(\tR\x11failureDiagnostic\x12!\n" +
-	"\fmount_source\x18\r \x01(\tR\vmountSourceJ\x04\b\v\x10\fJ\x04\b\f\x10\r\"\xf3\x06\n" +
+	"\fmount_source\x18\r \x01(\tR\vmountSource\x12?\n" +
+	"\n" +
+	"encryption\x18\x0e \x01(\v2\x1f.katl.agent.v1.EncryptionStatusR\n" +
+	"encryptionJ\x04\b\v\x10\fJ\x04\b\f\x10\r\"\xf3\x06\n" +
 	"\x15SystemExtensionStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12#\n" +
 	"\rdesired_state\x18\x02 \x01(\tR\fdesiredState\x12/\n" +
@@ -9624,119 +9636,120 @@ var file_internal_katlc_agentapi_agent_proto_depIdxs = []int32{
 	85, // 8: katl.agent.v1.ManagementStatus.served_client_trust:type_name -> katl.agent.v1.ManagementClientTrust
 	8,  // 9: katl.agent.v1.APIProxyStatus.listeners:type_name -> katl.agent.v1.APIProxyListenerStatus
 	9,  // 10: katl.agent.v1.APIProxyStatus.backends:type_name -> katl.agent.v1.APIProxyBackendStatus
-	13, // 11: katl.agent.v1.SystemExtensionStatus.payloads:type_name -> katl.agent.v1.SystemExtensionPayloadStatus
-	14, // 12: katl.agent.v1.SystemExtensionStatus.files:type_name -> katl.agent.v1.SystemExtensionFileStatus
-	15, // 13: katl.agent.v1.SystemExtensionStatus.units:type_name -> katl.agent.v1.SystemExtensionUnitStatus
-	18, // 14: katl.agent.v1.KubernetesStatus.certificate_expiry:type_name -> katl.agent.v1.CertificateExpiry
-	17, // 15: katl.agent.v1.KubernetesStatus.enrollment:type_name -> katl.agent.v1.Enrollment
-	21, // 16: katl.agent.v1.SubmitOperationRequest.bootstrap:type_name -> katl.agent.v1.BootstrapOperationRequest
-	38, // 17: katl.agent.v1.SubmitOperationRequest.config_apply:type_name -> katl.agent.v1.ConfigApplyOperationRequest
-	40, // 18: katl.agent.v1.SubmitOperationRequest.kubernetes_sysext_update:type_name -> katl.agent.v1.KubernetesSysextUpdateOperationRequest
-	41, // 19: katl.agent.v1.SubmitOperationRequest.destructive_reset:type_name -> katl.agent.v1.DestructiveResetOperationRequest
-	42, // 20: katl.agent.v1.SubmitOperationRequest.host_upgrade:type_name -> katl.agent.v1.HostUpgradeOperationRequest
-	39, // 21: katl.agent.v1.SubmitOperationRequest.kubeadm_control_plane_config:type_name -> katl.agent.v1.KubeadmControlPlaneConfigOperationRequest
-	34, // 22: katl.agent.v1.SubmitOperationRequest.etcd_member_remove:type_name -> katl.agent.v1.EtcdMemberRemoveOperationRequest
-	22, // 23: katl.agent.v1.BootstrapOperationRequest.worker_join_material:type_name -> katl.agent.v1.WorkerJoinMaterial
-	27, // 24: katl.agent.v1.EtcdDefragEvent.plan:type_name -> katl.agent.v1.EtcdDefragPlan
-	28, // 25: katl.agent.v1.EtcdDefragEvent.member:type_name -> katl.agent.v1.EtcdDefragMember
-	29, // 26: katl.agent.v1.EtcdDefragEvent.alarm:type_name -> katl.agent.v1.EtcdDefragAlarm
-	33, // 27: katl.agent.v1.EtcdDefragPlan.members:type_name -> katl.agent.v1.EtcdMember
-	31, // 28: katl.agent.v1.EtcdSnapshotChunk.info:type_name -> katl.agent.v1.EtcdSnapshotInfo
-	33, // 29: katl.agent.v1.EtcdStatus.members:type_name -> katl.agent.v1.EtcdMember
-	58, // 30: katl.agent.v1.EtcdStatus.observation:type_name -> katl.agent.v1.EtcdObservation
-	74, // 31: katl.agent.v1.ConfigValidationResult.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
-	70, // 32: katl.agent.v1.HostUpgradePreview.extension_release:type_name -> katl.agent.v1.ExtensionRelease
-	44, // 33: katl.agent.v1.HostUpgradePreview.extensions:type_name -> katl.agent.v1.HostUpgradeExtensionChange
-	74, // 34: katl.agent.v1.HostUpgradePreview.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
-	22, // 35: katl.agent.v1.CreateWorkerJoinMaterialResponse.worker_join_material:type_name -> katl.agent.v1.WorkerJoinMaterial
-	55, // 36: katl.agent.v1.OperationAccepted.initial_status:type_name -> katl.agent.v1.OperationStatus
-	43, // 37: katl.agent.v1.OperationAccepted.host_upgrade_preview:type_name -> katl.agent.v1.HostUpgradePreview
-	55, // 38: katl.agent.v1.ListOperationsResponse.operations:type_name -> katl.agent.v1.OperationStatus
-	60, // 39: katl.agent.v1.OperationStatus.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
-	61, // 40: katl.agent.v1.OperationStatus.invocations:type_name -> katl.agent.v1.OperationInvocation
-	73, // 41: katl.agent.v1.OperationStatus.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
-	56, // 42: katl.agent.v1.OperationStatus.etcd_upgrade:type_name -> katl.agent.v1.EtcdUpgradeEvidence
-	91, // 43: katl.agent.v1.OperationStatus.encrypted_volumes:type_name -> katl.agent.v1.EncryptedVolume
-	57, // 44: katl.agent.v1.EtcdUpgradeEvidence.snapshot:type_name -> katl.agent.v1.EtcdSnapshot
-	58, // 45: katl.agent.v1.EtcdUpgradeEvidence.before:type_name -> katl.agent.v1.EtcdObservation
-	58, // 46: katl.agent.v1.EtcdUpgradeEvidence.pre_restart:type_name -> katl.agent.v1.EtcdObservation
-	58, // 47: katl.agent.v1.EtcdUpgradeEvidence.after:type_name -> katl.agent.v1.EtcdObservation
-	59, // 48: katl.agent.v1.EtcdObservation.members:type_name -> katl.agent.v1.EtcdMemberObservation
-	55, // 49: katl.agent.v1.OperationEvent.status:type_name -> katl.agent.v1.OperationStatus
-	60, // 50: katl.agent.v1.OperationEvent.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
-	69, // 51: katl.agent.v1.ListGenerationsResponse.generations:type_name -> katl.agent.v1.Generation
-	71, // 52: katl.agent.v1.Generation.sysexts:type_name -> katl.agent.v1.ExtensionRef
-	72, // 53: katl.agent.v1.Generation.confexts:type_name -> katl.agent.v1.GeneratedConfext
-	73, // 54: katl.agent.v1.Generation.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
-	70, // 55: katl.agent.v1.Generation.extension_release:type_name -> katl.agent.v1.ExtensionRelease
-	93, // 56: katl.agent.v1.ExtensionRelease.extensions:type_name -> katl.agent.v1.ExtensionRelease.ExtensionsEntry
-	74, // 57: katl.agent.v1.ConfigApplyStatus.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
-	75, // 58: katl.agent.v1.ConfigApplyDomainAction.effects:type_name -> katl.agent.v1.ConfigApplyEffect
-	94, // 59: katl.agent.v1.ConfigApplyDomainAction.path_kinds:type_name -> katl.agent.v1.ConfigApplyDomainAction.PathKindsEntry
-	86, // 60: katl.agent.v1.EnrollStorageTPMRequest.volume:type_name -> katl.agent.v1.VolumeRecoveryKeys
-	86, // 61: katl.agent.v1.RotateRecoveryKeyRequest.volume:type_name -> katl.agent.v1.VolumeRecoveryKeys
-	95, // 62: katl.agent.v1.StageRecoveryKeysRequest.recovery_keys:type_name -> katl.agent.v1.StageRecoveryKeysRequest.RecoveryKeysEntry
-	0,  // 63: katl.agent.v1.KatlcAgent.GetNodeStatus:input_type -> katl.agent.v1.GetNodeStatusRequest
-	23, // 64: katl.agent.v1.KatlcAgent.GetEtcdStatus:input_type -> katl.agent.v1.GetEtcdStatusRequest
-	24, // 65: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:input_type -> katl.agent.v1.SaveEtcdSnapshotRequest
-	25, // 66: katl.agent.v1.KatlcAgent.DefragmentEtcd:input_type -> katl.agent.v1.DefragmentEtcdRequest
-	1,  // 67: katl.agent.v1.KatlcAgent.GetKubeconfig:input_type -> katl.agent.v1.GetKubeconfigRequest
-	3,  // 68: katl.agent.v1.KatlcAgent.ReadJournal:input_type -> katl.agent.v1.JournalRequest
-	76, // 69: katl.agent.v1.KatlcAgent.Reboot:input_type -> katl.agent.v1.RebootRequest
-	78, // 70: katl.agent.v1.KatlcAgent.Shutdown:input_type -> katl.agent.v1.ShutdownRequest
-	35, // 71: katl.agent.v1.KatlcAgent.ValidateConfig:input_type -> katl.agent.v1.ValidateConfigRequest
-	37, // 72: katl.agent.v1.KatlcAgent.ApplyGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
-	37, // 73: katl.agent.v1.KatlcAgent.StageGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
-	46, // 74: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:input_type -> katl.agent.v1.PreflightHostUpgradeRequest
-	45, // 75: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:input_type -> katl.agent.v1.StageHostUpgradeArtifactRequest
-	20, // 76: katl.agent.v1.KatlcAgent.SubmitOperation:input_type -> katl.agent.v1.SubmitOperationRequest
-	49, // 77: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:input_type -> katl.agent.v1.CreateWorkerJoinMaterialRequest
-	52, // 78: katl.agent.v1.KatlcAgent.GetOperation:input_type -> katl.agent.v1.GetOperationRequest
-	53, // 79: katl.agent.v1.KatlcAgent.ListOperations:input_type -> katl.agent.v1.ListOperationsRequest
-	62, // 80: katl.agent.v1.KatlcAgent.WatchOperation:input_type -> katl.agent.v1.WatchOperationRequest
-	64, // 81: katl.agent.v1.KatlcAgent.ListGenerations:input_type -> katl.agent.v1.ListGenerationsRequest
-	66, // 82: katl.agent.v1.KatlcAgent.GetGeneration:input_type -> katl.agent.v1.GetGenerationRequest
-	80, // 83: katl.agent.v1.KatlcAgent.SelectGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
-	80, // 84: katl.agent.v1.KatlcAgent.RemoveGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
-	87, // 85: katl.agent.v1.KatlcAgent.EnrollStorageTPM:input_type -> katl.agent.v1.EnrollStorageTPMRequest
-	88, // 86: katl.agent.v1.KatlcAgent.RotateRecoveryKey:input_type -> katl.agent.v1.RotateRecoveryKeyRequest
-	89, // 87: katl.agent.v1.KatlcAgent.StageRecoveryKeys:input_type -> katl.agent.v1.StageRecoveryKeysRequest
-	82, // 88: katl.agent.v1.KatlcAgent.BeginManagementTransition:input_type -> katl.agent.v1.BeginManagementTransitionRequest
-	83, // 89: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:input_type -> katl.agent.v1.ConfirmManagementTransitionRequest
-	67, // 90: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:input_type -> katl.agent.v1.GetExtensionAdmissionsRequest
-	5,  // 91: katl.agent.v1.KatlcAgent.GetNodeStatus:output_type -> katl.agent.v1.NodeStatus
-	32, // 92: katl.agent.v1.KatlcAgent.GetEtcdStatus:output_type -> katl.agent.v1.EtcdStatus
-	30, // 93: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:output_type -> katl.agent.v1.EtcdSnapshotChunk
-	26, // 94: katl.agent.v1.KatlcAgent.DefragmentEtcd:output_type -> katl.agent.v1.EtcdDefragEvent
-	2,  // 95: katl.agent.v1.KatlcAgent.GetKubeconfig:output_type -> katl.agent.v1.KubeconfigResponse
-	4,  // 96: katl.agent.v1.KatlcAgent.ReadJournal:output_type -> katl.agent.v1.JournalEntry
-	77, // 97: katl.agent.v1.KatlcAgent.Reboot:output_type -> katl.agent.v1.RebootAccepted
-	79, // 98: katl.agent.v1.KatlcAgent.Shutdown:output_type -> katl.agent.v1.ShutdownAccepted
-	36, // 99: katl.agent.v1.KatlcAgent.ValidateConfig:output_type -> katl.agent.v1.ConfigValidationResult
-	51, // 100: katl.agent.v1.KatlcAgent.ApplyGeneration:output_type -> katl.agent.v1.OperationAccepted
-	51, // 101: katl.agent.v1.KatlcAgent.StageGeneration:output_type -> katl.agent.v1.OperationAccepted
-	47, // 102: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:output_type -> katl.agent.v1.PreflightHostUpgradeResult
-	48, // 103: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:output_type -> katl.agent.v1.HostUpgradeArtifactStaged
-	51, // 104: katl.agent.v1.KatlcAgent.SubmitOperation:output_type -> katl.agent.v1.OperationAccepted
-	50, // 105: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:output_type -> katl.agent.v1.CreateWorkerJoinMaterialResponse
-	55, // 106: katl.agent.v1.KatlcAgent.GetOperation:output_type -> katl.agent.v1.OperationStatus
-	54, // 107: katl.agent.v1.KatlcAgent.ListOperations:output_type -> katl.agent.v1.ListOperationsResponse
-	63, // 108: katl.agent.v1.KatlcAgent.WatchOperation:output_type -> katl.agent.v1.OperationEvent
-	65, // 109: katl.agent.v1.KatlcAgent.ListGenerations:output_type -> katl.agent.v1.ListGenerationsResponse
-	69, // 110: katl.agent.v1.KatlcAgent.GetGeneration:output_type -> katl.agent.v1.Generation
-	81, // 111: katl.agent.v1.KatlcAgent.SelectGeneration:output_type -> katl.agent.v1.GenerationMutationResult
-	81, // 112: katl.agent.v1.KatlcAgent.RemoveGeneration:output_type -> katl.agent.v1.GenerationMutationResult
-	92, // 113: katl.agent.v1.KatlcAgent.EnrollStorageTPM:output_type -> katl.agent.v1.StorageCredentialsResult
-	92, // 114: katl.agent.v1.KatlcAgent.RotateRecoveryKey:output_type -> katl.agent.v1.StorageCredentialsResult
-	90, // 115: katl.agent.v1.KatlcAgent.StageRecoveryKeys:output_type -> katl.agent.v1.StagedRecoveryKeys
-	84, // 116: katl.agent.v1.KatlcAgent.BeginManagementTransition:output_type -> katl.agent.v1.ManagementTransition
-	84, // 117: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:output_type -> katl.agent.v1.ManagementTransition
-	68, // 118: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:output_type -> katl.agent.v1.ExtensionAdmissions
-	91, // [91:119] is the sub-list for method output_type
-	63, // [63:91] is the sub-list for method input_type
-	63, // [63:63] is the sub-list for extension type_name
-	63, // [63:63] is the sub-list for extension extendee
-	0,  // [0:63] is the sub-list for field type_name
+	10, // 11: katl.agent.v1.VolumeStatus.encryption:type_name -> katl.agent.v1.EncryptionStatus
+	13, // 12: katl.agent.v1.SystemExtensionStatus.payloads:type_name -> katl.agent.v1.SystemExtensionPayloadStatus
+	14, // 13: katl.agent.v1.SystemExtensionStatus.files:type_name -> katl.agent.v1.SystemExtensionFileStatus
+	15, // 14: katl.agent.v1.SystemExtensionStatus.units:type_name -> katl.agent.v1.SystemExtensionUnitStatus
+	18, // 15: katl.agent.v1.KubernetesStatus.certificate_expiry:type_name -> katl.agent.v1.CertificateExpiry
+	17, // 16: katl.agent.v1.KubernetesStatus.enrollment:type_name -> katl.agent.v1.Enrollment
+	21, // 17: katl.agent.v1.SubmitOperationRequest.bootstrap:type_name -> katl.agent.v1.BootstrapOperationRequest
+	38, // 18: katl.agent.v1.SubmitOperationRequest.config_apply:type_name -> katl.agent.v1.ConfigApplyOperationRequest
+	40, // 19: katl.agent.v1.SubmitOperationRequest.kubernetes_sysext_update:type_name -> katl.agent.v1.KubernetesSysextUpdateOperationRequest
+	41, // 20: katl.agent.v1.SubmitOperationRequest.destructive_reset:type_name -> katl.agent.v1.DestructiveResetOperationRequest
+	42, // 21: katl.agent.v1.SubmitOperationRequest.host_upgrade:type_name -> katl.agent.v1.HostUpgradeOperationRequest
+	39, // 22: katl.agent.v1.SubmitOperationRequest.kubeadm_control_plane_config:type_name -> katl.agent.v1.KubeadmControlPlaneConfigOperationRequest
+	34, // 23: katl.agent.v1.SubmitOperationRequest.etcd_member_remove:type_name -> katl.agent.v1.EtcdMemberRemoveOperationRequest
+	22, // 24: katl.agent.v1.BootstrapOperationRequest.worker_join_material:type_name -> katl.agent.v1.WorkerJoinMaterial
+	27, // 25: katl.agent.v1.EtcdDefragEvent.plan:type_name -> katl.agent.v1.EtcdDefragPlan
+	28, // 26: katl.agent.v1.EtcdDefragEvent.member:type_name -> katl.agent.v1.EtcdDefragMember
+	29, // 27: katl.agent.v1.EtcdDefragEvent.alarm:type_name -> katl.agent.v1.EtcdDefragAlarm
+	33, // 28: katl.agent.v1.EtcdDefragPlan.members:type_name -> katl.agent.v1.EtcdMember
+	31, // 29: katl.agent.v1.EtcdSnapshotChunk.info:type_name -> katl.agent.v1.EtcdSnapshotInfo
+	33, // 30: katl.agent.v1.EtcdStatus.members:type_name -> katl.agent.v1.EtcdMember
+	58, // 31: katl.agent.v1.EtcdStatus.observation:type_name -> katl.agent.v1.EtcdObservation
+	74, // 32: katl.agent.v1.ConfigValidationResult.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
+	70, // 33: katl.agent.v1.HostUpgradePreview.extension_release:type_name -> katl.agent.v1.ExtensionRelease
+	44, // 34: katl.agent.v1.HostUpgradePreview.extensions:type_name -> katl.agent.v1.HostUpgradeExtensionChange
+	74, // 35: katl.agent.v1.HostUpgradePreview.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
+	22, // 36: katl.agent.v1.CreateWorkerJoinMaterialResponse.worker_join_material:type_name -> katl.agent.v1.WorkerJoinMaterial
+	55, // 37: katl.agent.v1.OperationAccepted.initial_status:type_name -> katl.agent.v1.OperationStatus
+	43, // 38: katl.agent.v1.OperationAccepted.host_upgrade_preview:type_name -> katl.agent.v1.HostUpgradePreview
+	55, // 39: katl.agent.v1.ListOperationsResponse.operations:type_name -> katl.agent.v1.OperationStatus
+	60, // 40: katl.agent.v1.OperationStatus.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
+	61, // 41: katl.agent.v1.OperationStatus.invocations:type_name -> katl.agent.v1.OperationInvocation
+	73, // 42: katl.agent.v1.OperationStatus.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
+	56, // 43: katl.agent.v1.OperationStatus.etcd_upgrade:type_name -> katl.agent.v1.EtcdUpgradeEvidence
+	91, // 44: katl.agent.v1.OperationStatus.encrypted_volumes:type_name -> katl.agent.v1.EncryptedVolume
+	57, // 45: katl.agent.v1.EtcdUpgradeEvidence.snapshot:type_name -> katl.agent.v1.EtcdSnapshot
+	58, // 46: katl.agent.v1.EtcdUpgradeEvidence.before:type_name -> katl.agent.v1.EtcdObservation
+	58, // 47: katl.agent.v1.EtcdUpgradeEvidence.pre_restart:type_name -> katl.agent.v1.EtcdObservation
+	58, // 48: katl.agent.v1.EtcdUpgradeEvidence.after:type_name -> katl.agent.v1.EtcdObservation
+	59, // 49: katl.agent.v1.EtcdObservation.members:type_name -> katl.agent.v1.EtcdMemberObservation
+	55, // 50: katl.agent.v1.OperationEvent.status:type_name -> katl.agent.v1.OperationStatus
+	60, // 51: katl.agent.v1.OperationEvent.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
+	69, // 52: katl.agent.v1.ListGenerationsResponse.generations:type_name -> katl.agent.v1.Generation
+	71, // 53: katl.agent.v1.Generation.sysexts:type_name -> katl.agent.v1.ExtensionRef
+	72, // 54: katl.agent.v1.Generation.confexts:type_name -> katl.agent.v1.GeneratedConfext
+	73, // 55: katl.agent.v1.Generation.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
+	70, // 56: katl.agent.v1.Generation.extension_release:type_name -> katl.agent.v1.ExtensionRelease
+	93, // 57: katl.agent.v1.ExtensionRelease.extensions:type_name -> katl.agent.v1.ExtensionRelease.ExtensionsEntry
+	74, // 58: katl.agent.v1.ConfigApplyStatus.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
+	75, // 59: katl.agent.v1.ConfigApplyDomainAction.effects:type_name -> katl.agent.v1.ConfigApplyEffect
+	94, // 60: katl.agent.v1.ConfigApplyDomainAction.path_kinds:type_name -> katl.agent.v1.ConfigApplyDomainAction.PathKindsEntry
+	86, // 61: katl.agent.v1.EnrollStorageTPMRequest.volume:type_name -> katl.agent.v1.VolumeRecoveryKeys
+	86, // 62: katl.agent.v1.RotateRecoveryKeyRequest.volume:type_name -> katl.agent.v1.VolumeRecoveryKeys
+	95, // 63: katl.agent.v1.StageRecoveryKeysRequest.recovery_keys:type_name -> katl.agent.v1.StageRecoveryKeysRequest.RecoveryKeysEntry
+	0,  // 64: katl.agent.v1.KatlcAgent.GetNodeStatus:input_type -> katl.agent.v1.GetNodeStatusRequest
+	23, // 65: katl.agent.v1.KatlcAgent.GetEtcdStatus:input_type -> katl.agent.v1.GetEtcdStatusRequest
+	24, // 66: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:input_type -> katl.agent.v1.SaveEtcdSnapshotRequest
+	25, // 67: katl.agent.v1.KatlcAgent.DefragmentEtcd:input_type -> katl.agent.v1.DefragmentEtcdRequest
+	1,  // 68: katl.agent.v1.KatlcAgent.GetKubeconfig:input_type -> katl.agent.v1.GetKubeconfigRequest
+	3,  // 69: katl.agent.v1.KatlcAgent.ReadJournal:input_type -> katl.agent.v1.JournalRequest
+	76, // 70: katl.agent.v1.KatlcAgent.Reboot:input_type -> katl.agent.v1.RebootRequest
+	78, // 71: katl.agent.v1.KatlcAgent.Shutdown:input_type -> katl.agent.v1.ShutdownRequest
+	35, // 72: katl.agent.v1.KatlcAgent.ValidateConfig:input_type -> katl.agent.v1.ValidateConfigRequest
+	37, // 73: katl.agent.v1.KatlcAgent.ApplyGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
+	37, // 74: katl.agent.v1.KatlcAgent.StageGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
+	46, // 75: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:input_type -> katl.agent.v1.PreflightHostUpgradeRequest
+	45, // 76: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:input_type -> katl.agent.v1.StageHostUpgradeArtifactRequest
+	20, // 77: katl.agent.v1.KatlcAgent.SubmitOperation:input_type -> katl.agent.v1.SubmitOperationRequest
+	49, // 78: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:input_type -> katl.agent.v1.CreateWorkerJoinMaterialRequest
+	52, // 79: katl.agent.v1.KatlcAgent.GetOperation:input_type -> katl.agent.v1.GetOperationRequest
+	53, // 80: katl.agent.v1.KatlcAgent.ListOperations:input_type -> katl.agent.v1.ListOperationsRequest
+	62, // 81: katl.agent.v1.KatlcAgent.WatchOperation:input_type -> katl.agent.v1.WatchOperationRequest
+	64, // 82: katl.agent.v1.KatlcAgent.ListGenerations:input_type -> katl.agent.v1.ListGenerationsRequest
+	66, // 83: katl.agent.v1.KatlcAgent.GetGeneration:input_type -> katl.agent.v1.GetGenerationRequest
+	80, // 84: katl.agent.v1.KatlcAgent.SelectGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
+	80, // 85: katl.agent.v1.KatlcAgent.RemoveGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
+	87, // 86: katl.agent.v1.KatlcAgent.EnrollStorageTPM:input_type -> katl.agent.v1.EnrollStorageTPMRequest
+	88, // 87: katl.agent.v1.KatlcAgent.RotateRecoveryKey:input_type -> katl.agent.v1.RotateRecoveryKeyRequest
+	89, // 88: katl.agent.v1.KatlcAgent.StageRecoveryKeys:input_type -> katl.agent.v1.StageRecoveryKeysRequest
+	82, // 89: katl.agent.v1.KatlcAgent.BeginManagementTransition:input_type -> katl.agent.v1.BeginManagementTransitionRequest
+	83, // 90: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:input_type -> katl.agent.v1.ConfirmManagementTransitionRequest
+	67, // 91: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:input_type -> katl.agent.v1.GetExtensionAdmissionsRequest
+	5,  // 92: katl.agent.v1.KatlcAgent.GetNodeStatus:output_type -> katl.agent.v1.NodeStatus
+	32, // 93: katl.agent.v1.KatlcAgent.GetEtcdStatus:output_type -> katl.agent.v1.EtcdStatus
+	30, // 94: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:output_type -> katl.agent.v1.EtcdSnapshotChunk
+	26, // 95: katl.agent.v1.KatlcAgent.DefragmentEtcd:output_type -> katl.agent.v1.EtcdDefragEvent
+	2,  // 96: katl.agent.v1.KatlcAgent.GetKubeconfig:output_type -> katl.agent.v1.KubeconfigResponse
+	4,  // 97: katl.agent.v1.KatlcAgent.ReadJournal:output_type -> katl.agent.v1.JournalEntry
+	77, // 98: katl.agent.v1.KatlcAgent.Reboot:output_type -> katl.agent.v1.RebootAccepted
+	79, // 99: katl.agent.v1.KatlcAgent.Shutdown:output_type -> katl.agent.v1.ShutdownAccepted
+	36, // 100: katl.agent.v1.KatlcAgent.ValidateConfig:output_type -> katl.agent.v1.ConfigValidationResult
+	51, // 101: katl.agent.v1.KatlcAgent.ApplyGeneration:output_type -> katl.agent.v1.OperationAccepted
+	51, // 102: katl.agent.v1.KatlcAgent.StageGeneration:output_type -> katl.agent.v1.OperationAccepted
+	47, // 103: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:output_type -> katl.agent.v1.PreflightHostUpgradeResult
+	48, // 104: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:output_type -> katl.agent.v1.HostUpgradeArtifactStaged
+	51, // 105: katl.agent.v1.KatlcAgent.SubmitOperation:output_type -> katl.agent.v1.OperationAccepted
+	50, // 106: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:output_type -> katl.agent.v1.CreateWorkerJoinMaterialResponse
+	55, // 107: katl.agent.v1.KatlcAgent.GetOperation:output_type -> katl.agent.v1.OperationStatus
+	54, // 108: katl.agent.v1.KatlcAgent.ListOperations:output_type -> katl.agent.v1.ListOperationsResponse
+	63, // 109: katl.agent.v1.KatlcAgent.WatchOperation:output_type -> katl.agent.v1.OperationEvent
+	65, // 110: katl.agent.v1.KatlcAgent.ListGenerations:output_type -> katl.agent.v1.ListGenerationsResponse
+	69, // 111: katl.agent.v1.KatlcAgent.GetGeneration:output_type -> katl.agent.v1.Generation
+	81, // 112: katl.agent.v1.KatlcAgent.SelectGeneration:output_type -> katl.agent.v1.GenerationMutationResult
+	81, // 113: katl.agent.v1.KatlcAgent.RemoveGeneration:output_type -> katl.agent.v1.GenerationMutationResult
+	92, // 114: katl.agent.v1.KatlcAgent.EnrollStorageTPM:output_type -> katl.agent.v1.StorageCredentialsResult
+	92, // 115: katl.agent.v1.KatlcAgent.RotateRecoveryKey:output_type -> katl.agent.v1.StorageCredentialsResult
+	90, // 116: katl.agent.v1.KatlcAgent.StageRecoveryKeys:output_type -> katl.agent.v1.StagedRecoveryKeys
+	84, // 117: katl.agent.v1.KatlcAgent.BeginManagementTransition:output_type -> katl.agent.v1.ManagementTransition
+	84, // 118: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:output_type -> katl.agent.v1.ManagementTransition
+	68, // 119: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:output_type -> katl.agent.v1.ExtensionAdmissions
+	92, // [92:120] is the sub-list for method output_type
+	64, // [64:92] is the sub-list for method input_type
+	64, // [64:64] is the sub-list for extension type_name
+	64, // [64:64] is the sub-list for extension extendee
+	0,  // [0:64] is the sub-list for field type_name
 }
 
 func init() { file_internal_katlc_agentapi_agent_proto_init() }

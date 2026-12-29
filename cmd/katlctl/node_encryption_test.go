@@ -21,8 +21,11 @@ type encryptedNodeAgent struct {
 	opens     []string
 	tpm       bool
 	loseReply bool
-	// sent records the keys of each request.
-	sent [][]string
+	// volumes are the data volumes the node reports beside state.
+	volumes []*agentapi.VolumeStatus
+	// sent records the keys of each request, and named the volume of each.
+	sent  [][]string
+	named []string
 	// beforeChange observes the workstation when a request arrives.
 	beforeChange func()
 }
@@ -31,6 +34,7 @@ func (n *encryptedNodeAgent) GetNodeStatus(context.Context, *agentapi.GetNodeSta
 	return &agentapi.NodeStatus{
 		InventoryNodeName: "cp-1", EnrollmentId: "enrollment-cp-1", MachineId: "machine-cp-1", CurrentGenerationId: "generation-0",
 		StateEncryption: &agentapi.EncryptionStatus{RequestedType: "luks2", ActualType: "luks2", State: "unlocked", CredentialTypes: []string{"password", "tpm2"}},
+		Volumes:         n.volumes,
 	}, nil
 }
 
@@ -47,9 +51,9 @@ func (n *encryptedNodeAgent) opening(keys []string) []uint32 {
 func (n *encryptedNodeAgent) EnrollStorageTPM(_ context.Context, request *agentapi.EnrollStorageTPMRequest, _ ...grpc.CallOption) (*agentapi.StorageCredentialsResult, error) {
 	keys := request.GetVolume().GetKeys()
 	n.sent = append(n.sent, keys)
-	reply := &agentapi.StorageCredentialsResult{Volume: "state", LuksUuid: "luks-uuid", OpeningKeys: n.opening(keys), TpmUnlocks: n.tpm}
+	n.named = append(n.named, request.GetVolume().GetVolume())
+	reply := &agentapi.StorageCredentialsResult{Volume: request.GetVolume().GetVolume(), LuksUuid: "luks-uuid", OpeningKeys: n.opening(keys), TpmUnlocks: n.tpm}
 	if !n.tpm && len(reply.OpeningKeys) > 0 {
-		n.tpm = true
 		reply.TpmUnlocks, reply.Changed = true, true
 	}
 	return reply, nil
@@ -58,6 +62,7 @@ func (n *encryptedNodeAgent) EnrollStorageTPM(_ context.Context, request *agenta
 func (n *encryptedNodeAgent) RotateRecoveryKey(_ context.Context, request *agentapi.RotateRecoveryKeyRequest, _ ...grpc.CallOption) (*agentapi.StorageCredentialsResult, error) {
 	keys := request.GetVolume().GetKeys()
 	n.sent = append(n.sent, keys)
+	n.named = append(n.named, request.GetVolume().GetVolume())
 	if n.beforeChange != nil {
 		n.beforeChange()
 	}
@@ -93,17 +98,22 @@ func newEncryptionWorkstation(t *testing.T, node *encryptedNodeAgent) encryption
 	return encryptionWorkstation{t: t, config: config, store: store}
 }
 
-func (w encryptionWorkstation) run(command string) (string, error) {
+func (w encryptionWorkstation) run(command string, flags ...string) (string, error) {
 	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), []string{"node", "encryption", command, "cp-1", "--config", w.config}, &stdout, &stderr)
+	err := run(context.Background(), append([]string{"node", "encryption", command, "cp-1", "--config", w.config}, flags...), &stdout, &stderr)
 	return stdout.String() + stderr.String(), err
 }
 
-// activeKey saves a key that a node has proved to open the volume, and
-// supersedes replaced.
+// activeKey saves a key that a node has proved to open state, and supersedes
+// replaced.
 func (w encryptionWorkstation) activeKey(replaced ...recoverykey.Key) recoverykey.Key {
 	w.t.Helper()
-	volume := recoverykey.Volume{Cluster: "lab", Node: "cp-1", Name: "state"}
+	return w.activeVolumeKey("state", replaced...)
+}
+
+func (w encryptionWorkstation) activeVolumeKey(name string, replaced ...recoverykey.Key) recoverykey.Key {
+	w.t.Helper()
+	volume := recoverykey.Volume{Cluster: "lab", Node: "cp-1", Name: name}
 	entry, err := w.store.Pending(volume)
 	if err != nil {
 		w.t.Fatal(err)
@@ -196,6 +206,92 @@ func TestEnrollTPMFailsWhenNoSavedKeyOpens(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "nothing was removed") || workstation.states()[saved] != recoverykey.Active {
 		t.Fatalf("enroll-tpm = %v, saved key is %s", err, workstation.states()[saved])
+	}
+}
+
+func dataVolume(name, requested, actual, state string) *agentapi.VolumeStatus {
+	return &agentapi.VolumeStatus{Name: name, Encryption: &agentapi.EncryptionStatus{RequestedType: requested, ActualType: actual, State: state}}
+}
+
+func TestEnrollTPMCoversEveryEncryptedVolume(t *testing.T) {
+	node := &encryptedNodeAgent{volumes: []*agentapi.VolumeStatus{
+		dataVolume("lost", "luks2", "luks2", "locked"),
+		dataVolume("scratch", "none", "none", ""),
+		dataVolume("vault", "luks2", "luks2", "locked"),
+	}}
+	workstation := newEncryptionWorkstation(t, node)
+	state := string(workstation.activeKey().Secret())
+	lost := string(workstation.activeVolumeKey("lost").Secret())
+	vault := string(workstation.activeVolumeKey("vault").Secret())
+	// No saved key opens lost, which leaves the volumes after it to enroll.
+	node.opens = []string{state, vault}
+
+	output, err := workstation.run("enroll-tpm")
+
+	if err == nil || !strings.Contains(err.Error(), "opens lost on cp-1") || strings.Contains(err.Error(), "vault") {
+		t.Fatalf("enroll-tpm = %v, want a failure naming lost alone", err)
+	}
+	for _, enrolled := range []string{"state", "vault"} {
+		if !strings.Contains(output, "Enrolled the TPM for "+enrolled+" on cp-1") {
+			t.Errorf("output does not report %s:\n%s", enrolled, output)
+		}
+	}
+	if want := []string{"state", "lost", "vault"}; !slices.Equal(node.named, want) || !slices.Equal(node.sent[2], []string{vault}) || !slices.Equal(node.sent[1], []string{lost}) {
+		t.Fatalf("enrolled %q with each volume's own key, want %q", node.named, want)
+	}
+}
+
+func TestEnrollTPMReportsAnEncryptedVolumeItCannotReach(t *testing.T) {
+	node := &encryptedNodeAgent{tpm: true, volumes: []*agentapi.VolumeStatus{dataVolume("vault", "luks2", "", "missing")}}
+	workstation := newEncryptionWorkstation(t, node)
+	node.opens = []string{string(workstation.activeKey().Secret())}
+
+	_, err := workstation.run("enroll-tpm")
+
+	if err == nil || !strings.Contains(err.Error(), "vault on cp-1 was not checked") || !slices.Equal(node.named, []string{"state"}) {
+		t.Fatalf("enroll-tpm = %v after enrolling %q, want state enrolled and vault reported", err, node.named)
+	}
+}
+
+func TestRotateRecoveryKeyOfADataVolume(t *testing.T) {
+	node := &encryptedNodeAgent{volumes: []*agentapi.VolumeStatus{dataVolume("scratch", "none", "none", ""), dataVolume("vault", "luks2", "luks2", "unlocked")}}
+	workstation := newEncryptionWorkstation(t, node)
+	state := string(workstation.activeKey().Secret())
+	vault := string(workstation.activeVolumeKey("vault").Secret())
+	node.opens = []string{vault}
+
+	if _, err := workstation.run("rotate-recovery-key", "--volume", "scratch"); err == nil || len(node.sent) != 0 {
+		t.Fatalf("rotating a plaintext volume = %v after %d requests, want a refusal and none", err, len(node.sent))
+	}
+	output, err := workstation.run("rotate-recovery-key", "--volume", "vault")
+
+	if err != nil || !slices.Equal(node.named, []string{"vault"}) || !slices.Equal(node.sent[0], []string{vault}) {
+		t.Fatalf("rotate = %v for %q: %s", err, node.named, output)
+	}
+	states := workstation.states()
+	if states[vault] != recoverykey.Superseded || states[node.opens[0]] != recoverykey.Active || states[state] != recoverykey.Active {
+		t.Fatalf("vault's old key = %s, its new key = %s, state's key = %s", states[vault], states[node.opens[0]], states[state])
+	}
+}
+
+func TestEncryptionStatusListsStateAndEveryVolume(t *testing.T) {
+	node := &encryptedNodeAgent{volumes: []*agentapi.VolumeStatus{dataVolume("vault", "luks2", "luks2", "locked")}}
+	workstation := newEncryptionWorkstation(t, node)
+
+	output, err := workstation.run("status")
+
+	if err != nil {
+		t.Fatalf("status = %v: %s", err, output)
+	}
+	var rows [][]string
+	for line := range strings.Lines(output) {
+		if fields := strings.Fields(line); len(fields) > 4 && fields[0] == "cp-1" {
+			rows = append(rows, fields[1:5])
+		}
+	}
+	want := [][]string{{"state", "luks2", "luks2", "unlocked"}, {"vault", "luks2", "luks2", "locked"}}
+	if !slices.EqualFunc(rows, want, slices.Equal) {
+		t.Fatalf("status rows = %v, want %v:\n%s", rows, want, output)
 	}
 }
 
