@@ -123,11 +123,11 @@ intent uses the existing boot health and selection path.
 
 One owner in `internal/generation`, `BootMover`, writes boot moves. It is the
 only code that writes `selection.json`, `move-intent.json`, `LoaderEntryDefault`,
-`LoaderEntryOneShot`, and the generation status transitions that belong to a
-boot move. Config apply, host upgrade, live promotion, manual selection, slot
-invalidation, removal, pruning, boot activation, and boot health all call it,
-and they differ only in their inputs. Every step runs under the boot-state
-lock, in this order:
+`LoaderEntryOneShot`, the `default` key of the ESP's `loader/loader.conf`, and
+the generation status transitions that belong to a boot move. Config apply,
+host upgrade, live promotion, manual selection, slot invalidation, removal,
+pruning, boot activation, and boot health all call it, and they differ only in
+their inputs. Every step runs under the boot-state lock, in this order:
 
 1. Reconcile any outstanding intent, then admit the move. A stale
    `expectedSelectionRevision` is rejected. Repeating a move that was already
@@ -160,7 +160,8 @@ lock, in this order:
 5. If EFI differs from the projection, or EFI cannot be read, clear
    `LoaderEntryOneShot`, set `LoaderEntryDefault`, then set the desired
    one-shot. The owner then reads both variables back. A read error or a
-   mismatch stops the move with the intent in place.
+   mismatch stops the move with the intent in place. It then records the
+   desired default in `loader/loader.conf`, whether or not EFI needed a write.
 6. Spend reboot eligibility, if the move has any, by rewriting the same
    intent with `reboot.spent` and `desiredSelection.spentRecoveryTrialID` set.
 7. Publish `desiredSelection` in the current write form, unless it is
@@ -173,6 +174,19 @@ The owner requests a reboot only from a call that spent eligibility in step 6,
 on the boot that began the move, when the running generation is not the
 move's next target. A crash between the spend and the dispatch leaves zero
 reboots for that trial, and a retry never requests a second one.
+
+The firmware variables belong to the motherboard, so replacing it or clearing
+them loses `LoaderEntryDefault`. Every loader entry has the same sort key and
+machine ID, so systemd-boot would then order generations by runtime version and
+name, and could boot one that the node has not selected, which activation
+refuses. The owner therefore keeps a copy of the published default in
+`loader/loader.conf`, which systemd-boot reads only when no EFI variable names
+an entry. The copy follows the default and never the one-shot or an unconfirmed
+candidate, so a node that loses its variables during a trial boots the previous
+known-good generation and resolves the trial as unconfirmed. A release that
+does not keep the copy still sets `LoaderEntryDefault`, which takes precedence,
+so a rollback to it is unaffected. The copy it leaves behind is refreshed by the
+next move or healthy boot of a release that keeps it.
 
 The owner never refuses a move because of the releases that could read the
 selection next; it chooses the form it writes. Releases before 2026.11.6

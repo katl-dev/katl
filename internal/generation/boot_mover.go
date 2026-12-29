@@ -947,6 +947,9 @@ func (m *BootMover) complete(intent *bootMoveIntent, resolvingTrial bool, mode r
 	if err := m.syncEFI(*intent, synced); err != nil {
 		return bootMoveResult{}, nil, err
 	}
+	if err := m.recordLoaderDefault(intent.DesiredSelection); err != nil {
+		return bootMoveResult{}, nil, fmt.Errorf("operation %s: %w", intent.OperationID, err)
+	}
 
 	spent := false
 	if !authority && *intent.Reboot.Eligible && !*intent.Reboot.Spent {
@@ -1020,6 +1023,17 @@ func projectStatusChange(status GenerationStatus, change bootStatusChange, opera
 		CommitState: change.CommitState, BootState: change.BootState, HealthState: change.HealthState,
 	})
 	return status
+}
+
+// recordLoaderDefault keeps the selection's default on the EFI partition, so a
+// node whose firmware variables are lost still boots it. An armed trial
+// publishes the previous known-good generation as the default, which keeps the
+// fallback.
+func (m *BootMover) recordLoaderDefault(selection BootSelectionRecord) error {
+	if selection.DefaultBootEntry == "" {
+		return nil
+	}
+	return efiboot.SetLoaderDefault(m.root, selection.DefaultBootEntry)
 }
 
 // syncEFI writes the intent's EFI targets in a fixed order, unless the
@@ -1552,6 +1566,12 @@ func (m *BootMover) ConfirmBoot(reason string) (BootHealthResult, error) {
 		selection, err := readOwnerSelection(m.root, running)
 		if err != nil {
 			return moveSelectionReadError(running, err)
+		}
+		// A release that only sets the EFI variable leaves the copy on the EFI
+		// partition stale, and a confirm with nothing to move never completes
+		// an intent that would refresh it.
+		if err := m.recordLoaderDefault(selection); err != nil {
+			return err
 		}
 		// A published confirm promoted the running generation unless a later
 		// move replaced the default.

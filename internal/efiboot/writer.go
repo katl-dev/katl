@@ -1,12 +1,17 @@
 package efiboot
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 // bootctlTimeout bounds a firmware variable write, which can stall on a
@@ -25,6 +30,42 @@ func SetDefault(root, entry string) error {
 // empty entry clears the variable.
 func SetOneShot(root, entry string) error {
 	return bootctl(root, "set-oneshot", entryID(entry))
+}
+
+// SetLoaderDefault records entry's basename as the default in the loader.conf
+// of the ESP under root, keeping the file's other settings. systemd-boot reads
+// it when LoaderEntryDefault names no entry, as after the firmware variables
+// are cleared or replaced.
+func SetLoaderDefault(root, entry string) error {
+	id := entryID(entry)
+	if id == "" {
+		return fmt.Errorf("set loader.conf default: loader entry is required")
+	}
+	path := filepath.Join(root, "efi", "loader", "loader.conf")
+	current, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("set loader.conf default: %w", err)
+	}
+
+	var config []byte
+	for line := range bytes.Lines(current) {
+		if fields := bytes.Fields(line); len(fields) > 0 && string(fields[0]) == "default" {
+			continue
+		}
+		config = append(config, line...)
+	}
+	if len(config) > 0 && config[len(config)-1] != '\n' {
+		config = append(config, '\n')
+	}
+	config = fmt.Appendf(config, "default %s\n", id)
+
+	if bytes.Equal(config, current) {
+		return nil
+	}
+	if err := persistedrecord.WriteFileAtomic(path, config, 0o644); err != nil {
+		return fmt.Errorf("set loader.conf default: %w", err)
+	}
+	return nil
 }
 
 func entryID(entry string) string {

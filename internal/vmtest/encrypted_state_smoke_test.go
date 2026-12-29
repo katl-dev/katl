@@ -28,7 +28,9 @@ import (
 // unattended by its TPM, keep its enrolment through host upgrades and rollbacks,
 // ask for the recovery key on serial and on the monitor once the TPM is
 // replaced, let katlctl enrol the new TPM and replace the recovery key, and
-// leave neither its data nor a key readable on its disk.
+// leave neither its data nor a key readable on its disk. The replacement is a
+// new motherboard, so the generation a config apply made current has to boot
+// from empty firmware variables.
 func TestEncryptedStateInstall(t *testing.T) {
 	if !DefaultOptions().Enabled {
 		t.Skip("run with scripts/vmtest-run")
@@ -134,11 +136,17 @@ func TestEncryptedStateInstall(t *testing.T) {
 	awaitSettledBoot(t, ctx, guest)
 	requireEncryptedState(t, ctx, guest, "power-cycle")
 	guest, client = upgradeEncryptedNode(t, ctx, &node, guest, client)
-	client.Close()
 	// enrollment is where upgradeEncryptedNode left katlctl's context and
 	// management identity.
 	enrollment := configApplyKatlctl(BuildKatlctl(t, ctx, repoRoot(t)), node.Result)
 	enrollmentResult := node.Result
+	// The upgrade's generation outlives its rollback and carries the newer
+	// runtime version, so without a default systemd-boot would choose it over
+	// this one.
+	const applied = "vmtest-encrypted-current"
+	submitKatlctlConfigApply(t, ctx, enrollmentResult, enrollment, katlcEndpoint(t, node, ""), "apply-before-replacement", "live", applied, configApplyFixture(t, "live-udev.yaml"), false)
+	waitGenerationPromotion(t, ctx, guest, applied)
+	client.Close()
 	// The next node boots from this node's disk, so that it keeps the canary.
 	overlay := filepath.Join(node.Result.VMDir, "vda.snapshot.qcow2")
 	stopped = true
@@ -205,6 +213,9 @@ func TestEncryptedStateInstall(t *testing.T) {
 		}
 	}()
 	client, guest = vtpmGuest(t, ctx, replaced)
+	if got := currentGenerationFromGuest(t, ctx, guest); got != applied {
+		t.Fatalf("booted generation with new firmware variables = %q, want %q", got, applied)
+	}
 	awaitSettledBoot(t, ctx, guest)
 	if got := guestCommandOutput(t, ctx, guest, "settle-dropins", "systemctl", "show", "--property=DropInPaths", "--value", "katl-boot-health-settled.target"); !strings.Contains(got, "10-vmtest.conf") {
 		t.Fatalf("settle target drop-ins = %q, want the shortened timeout loaded", got)
