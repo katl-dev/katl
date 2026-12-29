@@ -23,7 +23,7 @@ func testBase(t *testing.T) string {
 }
 
 func allNames() []string {
-	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "vtpm", "disk-search", "two-node", "worker-join", "readdress", "three-node-install", "reinstall"}
+	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "vtpm", "disk-search", "encrypted-state", "two-node", "worker-join", "readdress", "three-node-install", "reinstall"}
 }
 
 func TestPlan(t *testing.T) {
@@ -153,6 +153,7 @@ func fullMatrixTests() map[string][]string {
 			"TestInstalledRuntimePersistedManifestsOmitManagementKey",
 			"TestVTPMSurvivesPowerCycle",
 			"TestOfflineDiskSearch",
+			"TestEncryptedStateInstall",
 		},
 	}
 }
@@ -177,7 +178,7 @@ func assertMatrixTests(t *testing.T, matrix []group, want map[string][]string) {
 	}
 }
 
-var allLanes = []string{"readdress", "two-node", "cluster", "config", "lifecycle"}
+var allLanes = []string{"readdress", "two-node", "cluster", "config", "lifecycle", "encryption"}
 
 // TestLaneBalance keeps every lane within the measured time budget, so a
 // test added to the wrong lane, or a lane that grows, cannot lengthen the

@@ -286,7 +286,11 @@ until boot health settles for the current boot. `katl-boot-health-settled.target
 wants and orders after `katl-boot-health.service` and `katl-boot-recovery.service`,
 so it is reached when boot health succeeds, fails, or cannot run because a unit
 it requires failed to start. Its `JobTimeoutSec=10min` bounds a hung
-dependency. The agent cannot order itself after the target, because boot health
+dependency. On a node with encrypted state the system disk generator lifts that
+timeout: it counts from the start of boot, and the console wait for a recovery
+key has no limit. Each dependency's own start timeout still applies. A boot
+trial's deadline still counts from boot, so a trial that waits at the console
+for more than 10 minutes fails as soon as `/var` is mounted. The agent cannot order itself after the target, because boot health
 requires the agent, so it reads the target's start job from systemd at request
 time. systemd state is scoped to the running boot and covers the whole
 boot-health service, including configuration-apply bookkeeping after the

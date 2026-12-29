@@ -11,12 +11,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"github.com/katl-dev/katl/internal/nodeidentity"
 	"github.com/katl-dev/katl/internal/persistedrecord"
+	"github.com/katl-dev/katl/internal/recoverykey"
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
@@ -99,12 +101,18 @@ type Context struct {
 	NodeMaterialDigest                 string
 	InstallMaterialDigest              string
 	DestructiveStorageAcknowledgements []string
-	HaltIfInstalled                    bool
-	binding                            *DiskBinding
-	ReportStep                         func(StepID)
-	progress                           *installProgress
-	moduleIndexes                      configapply.PreparedModuleIndexes
-	imageReleaseAttempted              bool
+	// RecoveryKeys holds the keys of the volumes this install encrypts. They
+	// are never written to the manifest, the records or a log.
+	RecoveryKeys     map[string]recoverykey.Key
+	encryptedVolumes []installstatus.EncryptedVolume
+	// encryptionDir overrides disk.DefaultKeyDir.
+	encryptionDir         string
+	HaltIfInstalled       bool
+	binding               *DiskBinding
+	ReportStep            func(StepID)
+	progress              *installProgress
+	moduleIndexes         configapply.PreparedModuleIndexes
+	imageReleaseAttempted bool
 }
 
 type Step interface {
@@ -525,6 +533,10 @@ func (prepareDiskStep) Run(ctx context.Context, install *Context) error {
 	if err := revalidateTargetDisk(ctx, install); err != nil {
 		return fmt.Errorf("%w: before wiping, %w; %s. Check the disks attached to the node, then rerun katlctl install apply", ErrInstallRefused, err, diskChangeNote(install))
 	}
+	// Before bindDisk, so that a refusal leaves this boot able to retry.
+	if err := checkEncryption(ctx, install); err != nil {
+		return err
+	}
 	if err := bindDisk(ctx, install); err != nil {
 		return err
 	}
@@ -709,7 +721,7 @@ func executeDiskGroupResult(ctx context.Context, install *Context, group disk.Di
 	if install.DiskLayout == nil {
 		return disk.DiskExecutionResult{}, nil
 	}
-	executor := disk.DiskExecutor{Commands: install.Commands, BeforeOperation: install.reportDiskOperation, Discovery: install.Discovery}
+	executor := diskExecutor(install)
 	result, err := executor.ExecuteGroup(ctx, diskExecutionRequest(install), group)
 	if err != nil {
 		return disk.DiskExecutionResult{}, err
@@ -717,11 +729,16 @@ func executeDiskGroupResult(ctx context.Context, install *Context, group disk.Di
 	return result, nil
 }
 
+func diskExecutor(install *Context) disk.DiskExecutor {
+	return disk.DiskExecutor{Commands: install.Commands, BeforeOperation: install.reportDiskOperation, Discovery: install.Discovery, KeyDir: install.encryptionDir}
+}
+
 func diskExecutionRequest(install *Context) disk.DiskExecutionRequest {
 	return disk.DiskExecutionRequest{
 		Plan:              *install.DiskLayout,
 		AllowDestructive:  install.Manifest.Install.WipeTarget,
 		TargetMountPrefix: install.TargetRoot,
+		StateKey:          install.RecoveryKeys[recoverykey.StateVolume],
 	}
 }
 
@@ -1169,6 +1186,9 @@ func (verifyTargetStep) Run(ctx context.Context, install *Context) error {
 		if err := disk.ValidateAppliedLayoutAt(facts, *install.DiskLayout, install.TargetRoot); err != nil {
 			return err
 		}
+		if err := reportEncryption(install, facts); err != nil {
+			return err
+		}
 	}
 	if install.LoaderRecord != nil {
 		if err := installstatus.ValidateCleanGenerationZero(install.TargetRoot, install.LoaderRecord.GenerationID); err != nil {
@@ -1283,6 +1303,7 @@ func statusFromContext(install *Context, state string, current StepID, err error
 		record.TargetDisk = &target
 	}
 	record.WipeTargetAccepted = install.Manifest.Install.WipeTarget
+	record.EncryptedVolumes = slices.Clone(install.encryptedVolumes)
 	// A refusal stops an attempt before it changes the disk, even at
 	// PrepareDisk, but cannot undo what an earlier attempt changed.
 	record.DestructiveMutation = install.binding != nil || (install.diskChanged(current) && !errors.Is(err, ErrInstallRefused))

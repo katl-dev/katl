@@ -68,6 +68,7 @@ type Record struct {
 	TargetDiskStableID    string    `json:"targetDiskStableID,omitempty"`
 	// TargetDisk is the disk this install resolved and is bound to.
 	TargetDisk          *discovery.DiskIdentity `json:"targetDisk,omitempty"`
+	EncryptedVolumes    []EncryptedVolume       `json:"encryptedVolumes,omitempty"`
 	SelectedRootSlot    string                  `json:"selectedRootSlot,omitempty"`
 	InstalledGeneration string                  `json:"installedGeneration,omitempty"`
 	BootArtifactVersion string                  `json:"bootArtifactVersion,omitempty"`
@@ -80,6 +81,20 @@ type Record struct {
 	WipeTargetAccepted  bool      `json:"wipeTargetAccepted,omitempty"`
 	DestructiveMutation bool      `json:"destructiveMutationStarted,omitempty"`
 	UpdatedAt           time.Time `json:"updatedAt"`
+}
+
+// The credentials an install opens an encrypted volume with before it writes
+// to it.
+const (
+	ProvedRecoveryKey = "recovery-key"
+	ProvedTPM2        = "tpm2"
+)
+
+// EncryptedVolume is a volume this install encrypted.
+type EncryptedVolume struct {
+	Name     string   `json:"name"`
+	LUKSUUID string   `json:"luksUUID"`
+	Proved   []string `json:"proved"`
 }
 
 type Progress struct {

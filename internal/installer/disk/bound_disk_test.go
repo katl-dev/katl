@@ -226,7 +226,7 @@ func TestDiskWithoutDiskSequenceIsRefused(t *testing.T) {
 		plan := executorPlan()
 		plan.TargetDisk = unsequenced
 
-		_, err := BuildDiskOperations(plan, "")
+		_, err := BuildDiskOperations(plan, "", "")
 
 		if !mentions(err, want...) {
 			t.Fatalf("BuildDiskOperations() error = %v, want %q", err, want)

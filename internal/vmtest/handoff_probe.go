@@ -79,8 +79,9 @@ func (h *VMHandle) handoffWaiting(base string) bool {
 	return probe(h.ctx, base) == nil
 }
 
-// runHandoffHooks runs each handoff hook whose API is waiting for
-// configuration.
+// runHandoffHooks runs, in order, the handoff hooks not yet run while their API
+// is waiting for configuration. A hook may rely on the ones before it having
+// run, so none runs ahead of an earlier one.
 func (h *VMHandle) runHandoffHooks(hooksRun []bool) error {
 	for i, hook := range h.Config.HandoffHooks {
 		if hooksRun[i] {
@@ -91,7 +92,7 @@ func (h *VMHandle) runHandoffHooks(hooksRun []bool) error {
 			return fmt.Errorf("handoff hook %q: %w", hook.Name, err)
 		}
 		if !h.handoffWaiting(base) {
-			continue
+			return nil
 		}
 		if err := hook.Run(h.ctx, HandoffEvent{Result: h.Result, Config: h.Config, Plan: h.Plan, Base: base}); err != nil {
 			return fmt.Errorf("handoff hook %q failed: %w", hook.Name, err)

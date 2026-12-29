@@ -20,5 +20,6 @@ func All() []Lane {
 		{"cluster", "./internal/vmtest/scenarios", laneBudget},
 		{"config", "./internal/vmtest", laneBudget},
 		{"lifecycle", "./internal/vmtest", laneBudget},
+		{"encryption", "./internal/vmtest", laneBudget},
 	}
 }

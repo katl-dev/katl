@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/katl-dev/katl/internal/installer/disk"
 )
 
 // failureUnit fails local-fs.target when the system disk cannot be resolved,
@@ -85,7 +87,7 @@ func regenerate(dir string, boot Boot) error {
 	}
 	// var.mount is written first so that it survives a failure to describe
 	// the unlock unit again.
-	if err := writeMounts(dir, esp, stateMappingPath); err != nil {
+	if err := writeMounts(dir, esp, disk.StateMappingPath); err != nil {
 		return err
 	}
 	return writeUnlock(dir, boot, state)

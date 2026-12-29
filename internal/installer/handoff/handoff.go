@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
+	"github.com/katl-dev/katl/internal/recoverykey"
 )
 
 // DefaultPort is the port the installer's handoff API listens on.
@@ -50,10 +51,14 @@ type HandoffServer struct {
 	bundle                             []byte
 	nodeName                           string
 	destructiveStorageAcknowledgements []string
-	status                             installstatus.Record
-	discovery                          discovery.DiscoverySource
-	sshAccess                          SSHAccessStatus
-	configureSSH                       func(context.Context, []string) error
+	// staged is the latest posted key set; recoveryKeys is the one the
+	// accepted request named. Both stay in memory.
+	staged       stagedKeys
+	recoveryKeys map[string]recoverykey.Key
+	status       installstatus.Record
+	discovery    discovery.DiscoverySource
+	sshAccess    SSHAccessStatus
+	configureSSH func(context.Context, []string) error
 }
 
 type HandoffStatus struct {
@@ -218,6 +223,8 @@ func (s *HandoffServer) PrepareRetry(status installstatus.Record) bool {
 	s.bundle = nil
 	s.nodeName = ""
 	s.destructiveStorageAcknowledgements = nil
+	s.staged = stagedKeys{}
+	s.recoveryKeys = nil
 	s.status = status
 	return true
 }
@@ -268,13 +275,13 @@ func handoffDisks(facts discovery.HardwareFacts) []HandoffDisk {
 		if device.PartitionSignature == "gpt" {
 			gptGUID = device.PartitionTableUUID
 		}
-		// Every writable, unmounted whole disk can be selected: by name and
-		// size if it reports no stronger identity.
+		// Every writable whole disk that is not in use can be selected: by
+		// name and size if it reports no stronger identity.
 		disks = append(disks, HandoffDisk{
 			Path: device.Path, ByID: byID, WWN: device.WWN, Serial: device.Serial,
 			ByPath: byPath, GPTGUID: gptGUID, Model: device.Model, Type: discovery.DiskType(device),
 			SizeBytes: device.SizeBytes, ReadOnly: device.ReadOnly,
-			Mounted: mounted, Selectable: !device.ReadOnly && !mounted,
+			Mounted: mounted, Selectable: !device.ReadOnly && !mounted && !discovery.HasActiveMapping(device),
 		})
 	}
 	sort.Slice(disks, func(i, j int) bool { return disks[i].Path < disks[j].Path })
@@ -306,6 +313,7 @@ func (s *HandoffServer) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", s.handleStatus)
 	mux.HandleFunc("POST /v1/install", s.handleInstall)
 	mux.HandleFunc("POST /v1/config-bundle", s.handleConfigBundle)
+	mux.HandleFunc("POST /v1/recovery-keys", s.handleRecoveryKeys)
 	mux.HandleFunc("POST /v1/ssh-access", s.handleSSHAccess)
 	return mux
 }
@@ -408,6 +416,13 @@ func (s *HandoffServer) handleInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	recoveryKeys, refusal := s.namedKeys(r, decoded)
+	if refusal != nil {
+		s.mu.Unlock()
+		http.Error(w, refusal.Error(), refusal.status)
+		return
+	}
+	s.recoveryKeys = recoveryKeys
 	s.manifest = append([]byte(nil), body...)
 	s.destructiveStorageAcknowledgements = acknowledgements
 	s.state = HandoffAccepted
@@ -468,6 +483,13 @@ func (s *HandoffServer) handleConfigBundle(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	recoveryKeys, refusal := s.namedKeys(r, selected.InstallManifest)
+	if refusal != nil {
+		s.mu.Unlock()
+		http.Error(w, refusal.Error(), refusal.status)
+		return
+	}
+	s.recoveryKeys = recoveryKeys
 	s.bundle = append([]byte(nil), body...)
 	s.nodeName = selected.Node.Name
 	s.destructiveStorageAcknowledgements = acknowledgements

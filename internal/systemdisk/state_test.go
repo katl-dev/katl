@@ -104,9 +104,11 @@ func TestGenerateStateMount(t *testing.T) {
 		header       string
 		wantMount    string
 		wantCrypttab []string
+		// wantUnbounded is the settle target losing its job timeout.
+		wantUnbounded bool
 	}{
 		{name: "plaintext state", header: ext4Header, wantMount: plaintextVarMount},
-		{name: "encrypted state", header: luksHeader, wantMount: encryptedVarMount, wantCrypttab: []string{stateCrypttabLine}},
+		{name: "encrypted state", header: luksHeader, wantMount: encryptedVarMount, wantCrypttab: []string{stateCrypttabLine}, wantUnbounded: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -122,6 +124,10 @@ func TestGenerateStateMount(t *testing.T) {
 			if !slices.Equal(system.unlocked, test.wantCrypttab) {
 				t.Errorf("crypttab = %q, want %q", system.unlocked, test.wantCrypttab)
 			}
+			dropIn, err := os.ReadFile(filepath.Join(dir, "katl-boot-health-settled.target.d/50-katl-unlock-wait.conf"))
+			if unbounded := strings.Contains(string(dropIn), "JobTimeoutSec=infinity"); unbounded != test.wantUnbounded {
+				t.Errorf("settle target job timeout lifted = %v (%v), want %v", unbounded, err, test.wantUnbounded)
+			}
 		})
 	}
 }
@@ -131,12 +137,15 @@ func TestGenerateRefusesState(t *testing.T) {
 		name     string
 		header   string
 		disabled bool
+		cmdline  string
 		want     string
 	}{
 		{name: "unreadable header", want: "could not read its state partition: probe /dev/nvme0n1p4: Input/output error"},
 		{name: "LUKS1", header: "TYPE=crypto_LUKS\nVERSION=1\n", want: "nvme0n1p4 holds neither a filesystem nor a LUKS2 volume (unsupported)"},
 		{name: "no signature", header: "\n", want: "nvme0n1p4 holds neither a filesystem nor a LUKS2 volume (uninitialised)"},
 		{name: "cryptsetup generator disabled", header: luksHeader, disabled: true, want: "wrote no systemd-cryptsetup@katl\\x2dstate.service"},
+		{name: "disabled by a kernel argument", header: luksHeader, disabled: true, cmdline: " luks=no", want: "Remove the luks= kernel arguments"},
+		{name: "not caused by a kernel argument", header: luksHeader, disabled: true, want: "Do not format the partition. Reboot the node."},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -147,7 +156,10 @@ func TestGenerateRefusesState(t *testing.T) {
 			}
 			dir := t.TempDir()
 
-			if err := Generate(dir, installedBoot(sysfs, system)); err == nil {
+			boot := installedBoot(sysfs, system)
+			boot.Cmdline += test.cmdline
+
+			if err := Generate(dir, boot); err == nil {
 				t.Fatal("Generate() succeeded, want an error")
 			}
 
