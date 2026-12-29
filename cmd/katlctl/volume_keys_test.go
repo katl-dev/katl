@@ -80,6 +80,87 @@ func TestClusterApplySavesAndStagesTheKeyOfAVolumeItCreates(t *testing.T) {
 	}
 }
 
+// encryptedDataVolume declares a data volume on the last node of
+// configBundleSource.
+const encryptedDataVolume = `      storage:
+        volumes:
+          - name: data
+            selector:
+              disk:
+                byID: /dev/disk/by-id/ata-cp-data
+            filesystem: xfs
+            wipe: true
+            encryption:
+              type: luks2
+              unlock:
+                tpm2: {}
+`
+
+func TestClusterApplyOfADeclaredEncryptedVolume(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		kinds []string
+		want  string
+	}{
+		{name: "agent that encrypts volumes", kinds: []string{"extension-admission/v1", "storage-encryption/v1"}},
+		{name: "older agent", kinds: []string{"extension-admission/v1"}, want: "katlctl node upgrade cp-1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			configPath := writeClusterConfig(t)
+			if err := os.WriteFile(configPath, []byte(configBundleSource()+encryptedDataVolume), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			agent := &volumeKeyAgent{t: t, config: configPath, fakeKatlcAgentClient: &fakeKatlcAgentClient{
+				nodeStatus:      &agentapi.NodeStatus{MachineId: "machine-cp-1", CurrentGenerationId: "generation-1", SupportedOperationKinds: test.kinds},
+				validateResult:  &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", EncryptedVolumeCreations: []string{"data"}},
+				submitAccepted:  &agentapi.OperationAccepted{OperationId: "stage-cp-1", RequestDigest: strings.Repeat("e", 64)},
+				operationStatus: &agentapi.OperationStatus{OperationId: "stage-cp-1", Terminal: true, Result: operation.ResultSucceeded},
+			}}
+			previousDial := dialKatlcAgent
+			defer func() { dialKatlcAgent = previousDial }()
+			dialKatlcAgent = func(context.Context, string) (katlcAgentConnection, error) {
+				return katlcAgentConnection{Client: agent, Close: func() error { return nil }}, nil
+			}
+			options := kubeadmControlPlaneConfigOptions{output: "json", configPath: configPath, rolloutID: "rollout-1", progress: io.Discard}
+			inventory, err := kubeadmConfigInventory(context.Background(), options)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = activateClusterConfig(context.Background(), options, inventory.Nodes)
+
+			if test.want != "" {
+				if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "data") {
+					t.Fatalf("activateClusterConfig() error = %v, want %q", err, test.want)
+				}
+				if agent.validateRequest != nil || agent.staged != nil || agent.submitRequest != nil || len(savedKeys(t, configPath)) != 0 {
+					t.Fatalf("an older agent was sent the volume: validate=%v submit=%v", agent.validateRequest, agent.submitRequest)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(agent.validateRequest.GetConfigYaml(), "type: luks2") || agent.staged == nil || agent.staged.RecoveryKeys["data"] == "" {
+				t.Fatalf("the node was not asked to create an encrypted volume:\n%s", agent.validateRequest.GetConfigYaml())
+			}
+		})
+	}
+}
+
+func TestUpgradeWithConfigurationTellsAnOlderNodeToUpgradeAlone(t *testing.T) {
+	configPath := writeClusterConfig(t)
+	if err := os.WriteFile(configPath, []byte(configBundleSource()+encryptedDataVolume), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := renderUpgradeConfig(context.Background(), configPath, "cp-1", []string{"extension-admission/v1"})
+
+	if err == nil || !strings.Contains(err.Error(), "without --apply-config") || !strings.Contains(err.Error(), "katlctl cluster apply --config CLUSTER.yaml --node cp-1") {
+		t.Fatalf("renderUpgradeConfig() error = %v, want the upgrade and apply to run separately", err)
+	}
+}
+
 // A rendered change names no ClusterConfig, so there is nowhere to keep the key.
 func TestNodeApplyRefusesToCreateAnEncryptedVolume(t *testing.T) {
 	contextPath := writeNodeAEnrollmentContext(t)

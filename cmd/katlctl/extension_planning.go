@@ -48,6 +48,6 @@ func renderUpgradeConfig(ctx context.Context, path, node string, kinds []string)
 	}
 	render.DesiredVersion = strconv.FormatInt(configApplyNow().UnixNano(), 10)
 	render.ApplyMode = generation.ApplyModeNextBoot
-	render.ExtensionAdmission = configapply.AdvertisesExtensionAdmission(kinds)
+	render.ForAgent(kinds)
 	return configapply.RenderNodeConfigurationChange(render)
 }

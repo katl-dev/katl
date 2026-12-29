@@ -173,7 +173,8 @@ and apply the bundle:
 katlctl install apply --config ./cluster.katlcfg --node cp-1
 ```
 
-A node with [encrypted state](reference/cluster-config.md#state-encryption)
+A node with [encrypted state](reference/cluster-config.md#state-encryption) or
+an [encrypted data volume](reference/cluster-config.md#encrypt-a-data-volume)
 cannot be installed this way, because `katlctl` needs the ClusterConfig to say
 where to keep its recovery key.
 

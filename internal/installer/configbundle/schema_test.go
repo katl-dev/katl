@@ -34,6 +34,7 @@ func TestSourceSchemaAcceptsConfigsAcceptedByKatl(t *testing.T) {
 		{name: "explicit default values", source: zeroDefaults},
 		{name: "clear inherited identity", source: clearedIdentity},
 		{name: "encrypted state with a node opted out", source: encryptedSourceConfig("worker-1")},
+		{name: "encrypted data volume with a node opted out", source: encryptedVolumeSourceConfig("worker-1")},
 		{name: "provenance sources with default policy", source: strings.Replace(validSourceConfig(), "spec:\n", `spec:
   systemExtensionPolicy:
     sources:
@@ -81,6 +82,10 @@ func TestSourceSchemaRejectsSemanticErrors(t *testing.T) {
 		{
 			name:   "unencrypted state with an unlock mechanism",
 			source: strings.Replace(encryptedSourceConfig(), "type: luks2", "type: none", 1),
+		},
+		{
+			name:   "encrypted volume without an unlock mechanism",
+			source: strings.Replace(encryptedVolumeSourceConfig(), "            unlock:\n              tpm2: {}\n", "", 1),
 		},
 		{
 			name:   "unknown encryption type",

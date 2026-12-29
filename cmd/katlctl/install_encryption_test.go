@@ -5,10 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +49,7 @@ type keyInstaller struct {
 	noKeys bool
 
 	mu       sync.Mutex
+	keys     map[string]string
 	key      string
 	saved    []recoverykey.Entry
 	bundles  [][]byte
@@ -63,9 +66,11 @@ func (i *keyInstaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status = installTestStatus(handoff.HandoffAccepted, installstatus.StateRebootRequested, "Reboot")
 			status.SelectedNode = "cp-1"
 			status.InstallStatus.InstalledGeneration = "gen-0"
-			status.InstallStatus.EncryptedVolumes = []installstatus.EncryptedVolume{{
-				Name: "state", LUKSUUID: "luks-uuid", Proved: []string{installstatus.ProvedRecoveryKey, installstatus.ProvedTPM2},
-			}}
+			for _, name := range slices.Sorted(maps.Keys(i.keys)) {
+				status.InstallStatus.EncryptedVolumes = append(status.InstallStatus.EncryptedVolumes, installstatus.EncryptedVolume{
+					Name: name, LUKSUUID: "luks-uuid", Proved: []string{installstatus.ProvedRecoveryKey, installstatus.ProvedTPM2},
+				})
+			}
 		}
 		_ = json.NewEncoder(w).Encode(status)
 	case "POST /v1/recovery-keys":
@@ -77,7 +82,7 @@ func (i *keyInstaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			i.t.Error(err)
 		}
-		i.key = request.Keys["state"]
+		i.keys, i.key = request.Keys, request.Keys["state"]
 		i.saved = savedKeys(i.t, i.config)
 		_ = json.NewEncoder(w).Encode(handoff.RecoveryKeysResponse{Reference: "keys-1"})
 	case "POST /v1/config-bundle":
@@ -147,6 +152,34 @@ func TestInstallApplySavesRecoveryKeyBeforeSendingIt(t *testing.T) {
 		if !strings.Contains(output, want) {
 			t.Errorf("output lacks %q:\n%s", want, output)
 		}
+	}
+}
+
+func TestInstallApplySavesTheKeyOfADeclaredDataVolume(t *testing.T) {
+	config := writeClusterConfig(t)
+	source := configBundleSource() + encryptedDataVolume
+	if err := os.WriteFile(config, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	installFirstBootAgent(t, "gen-0")
+	installer := &keyInstaller{t: t, config: config}
+	server := httptest.NewServer(installer)
+	defer server.Close()
+
+	output, err := installEncrypted(server.URL, config)
+
+	if err != nil {
+		t.Fatalf("install apply = %v: %s", err, output)
+	}
+	if len(installer.keys) != 1 || len(installer.saved) != 1 || installer.saved[0].Volume.Name != "data" || string(installer.saved[0].Key.Secret()) != installer.keys["data"] {
+		t.Fatalf("the data volume's key was not saved when it arrived: %d keys sent, %d saved", len(installer.keys), len(installer.saved))
+	}
+	entries := savedKeys(t, config)
+	if len(entries) != 1 || entries[0].State != recoverykey.Active {
+		t.Fatalf("saved keys after install = %+v", entries)
+	}
+	if strings.Contains(output, installer.keys["data"]) || len(installer.bundles) != 1 || bytes.Contains(installer.bundles[0], []byte(installer.keys["data"])) {
+		t.Fatalf("the recovery key is in the output or the config bundle:\n%s", output)
 	}
 }
 

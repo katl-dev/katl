@@ -214,6 +214,7 @@ type SourceStorageVolume struct {
 	Selector   *SourceVolumeSelector `yaml:"selector,omitempty" json:"selector,omitempty"`
 	Filesystem Optional[string]      `yaml:"filesystem,omitempty" json:"filesystem,omitzero"`
 	Wipe       Optional[bool]        `yaml:"wipe,omitempty" json:"wipe,omitzero"`
+	Encryption *manifest.Encryption  `yaml:"encryption,omitempty" json:"encryption,omitempty"`
 }
 
 type SourceVolumeSelector struct {

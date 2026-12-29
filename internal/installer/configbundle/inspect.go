@@ -340,6 +340,9 @@ func nodeProvenance(node SourceNode, resolved SourceNodeLayer, base string) []Fi
 		if _, set := disk.Wipe.Get(); set {
 			choose(prefix+".wipe", nodeDisksSet && found && wipeSet)
 		}
+		if disk.Encryption != nil {
+			choose(prefix+".encryption", nodeDisksSet && found && nodeDisk.Encryption != nil)
+		}
 	}
 	resolvedLabels, _ := resolved.Kubernetes.Labels.Get()
 	nodeLabels, nodeLabelsSet := node.Kubernetes.Labels.Get()
@@ -600,10 +603,13 @@ func diffRepositoryExtensions(diff *ConfigDiff, prefix string, before, after []S
 func diffNamedVolumes(diff *ConfigDiff, prefix string, before, after []SourceStorageVolume) {
 	left := make(map[string]SourceStorageVolume, len(before))
 	right := make(map[string]SourceStorageVolume, len(after))
+	// Saying nothing and saying none are the same request.
 	for _, value := range before {
+		value.Encryption = requestedEncryption(value.Encryption)
 		left[value.Name] = value
 	}
 	for _, value := range after {
+		value.Encryption = requestedEncryption(value.Encryption)
 		right[value.Name] = value
 	}
 	diffNamedMaps(diff, prefix, left, right)

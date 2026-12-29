@@ -723,7 +723,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 		// node; each node's request is rendered for its agent once its status
 		// says which operation kinds it advertises.
 		check := render
-		check.ExtensionAdmission = true
+		check.ForThisRelease()
 		if _, err := configapply.RenderNodeConfigurationChange(check); err != nil {
 			return activatedClusterConfig{}, fmt.Errorf("render cluster config for %s: %w", node.Name, err)
 		}
@@ -770,7 +770,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 				return activatedClusterConfig{}, fmt.Errorf("node %s has an unfinished join; run 'katlctl node join %s --config %s' before applying configuration", node.Name, node.Name, opts.configPath)
 			}
 		}
-		input.render.ExtensionAdmission = configapply.AdvertisesExtensionAdmission(status.GetSupportedOperationKinds())
+		input.render.ForAgent(status.GetSupportedOperationKinds())
 		input.configYAML, err = configapply.RenderNodeConfigurationChange(input.render)
 		if err != nil {
 			_ = conn.Close()

@@ -24,12 +24,6 @@ const OperationKindExtensionAdmission = "extension-admission/v1"
 // unlock encrypted data volumes.
 const OperationKindStorageEncryption = "storage-encryption/v1"
 
-// AdvertisesExtensionAdmission reports whether an agent's advertised
-// operation kinds include OperationKindExtensionAdmission.
-func AdvertisesExtensionAdmission(kinds []string) bool {
-	return slices.Contains(kinds, OperationKindExtensionAdmission)
-}
-
 type RenderNodeRequest struct {
 	SystemExtensionSelections *[]systemextensionbundle.Selection
 	NodeName                  string
@@ -42,9 +36,23 @@ type RenderNodeRequest struct {
 	SystemExtensionPayloads   []SystemExtensionPayload
 	SystemExtensionAdmissions []extensionprovenance.Record
 	APIProxy                  apiproxy.Config
-	// ExtensionAdmission records that the receiving agent advertises
-	// OperationKindExtensionAdmission.
+	// ExtensionAdmission and StorageEncryption record what the receiving
+	// agent advertises; ForAgent and ForThisRelease set them.
 	ExtensionAdmission bool
+	StorageEncryption  bool
+}
+
+// ForAgent limits the rendering to what an agent that advertises
+// operationKinds reads and can carry out.
+func (r *RenderNodeRequest) ForAgent(operationKinds []string) {
+	r.ExtensionAdmission = slices.Contains(operationKinds, OperationKindExtensionAdmission)
+	r.StorageEncryption = slices.Contains(operationKinds, OperationKindStorageEncryption)
+}
+
+// ForThisRelease renders for an agent of this release, when there is no node
+// to ask.
+func (r *RenderNodeRequest) ForThisRelease() {
+	r.ForAgent([]string{OperationKindExtensionAdmission, OperationKindStorageEncryption})
 }
 
 type renderedNodeConfigurationChange struct {
@@ -183,6 +191,9 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 		},
 	}
 	if !request.KubeadmOnly {
+		if err := checkVolumeEncryption(nodeName, volumes, request.StorageEncryption); err != nil {
+			return nil, err
+		}
 		if err := renderExtensionAdmission(&document.Spec, nodeName, node.SystemExtensionPolicy, request.SystemExtensionAdmissions, request.ExtensionAdmission); err != nil {
 			return nil, err
 		}
@@ -217,6 +228,25 @@ func renderExtensionAdmission(spec *renderedNodeConfigurationChangeSpec, nodeNam
 	spec.SystemExtensionPolicy = &rendered
 	spec.SystemExtensionAdmissions = &records
 	return nil
+}
+
+// checkVolumeEncryption owns which agents receive encrypted volumes. An agent
+// that does not advertise OperationKindStorageEncryption can neither create nor
+// unlock one.
+func checkVolumeEncryption(nodeName string, volumes []manifest.Volume, supported bool) error {
+	if supported {
+		return nil
+	}
+	var names []string
+	for _, volume := range volumes {
+		if volume.Encrypted() {
+			names = append(names, volume.Name)
+		}
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	return fmt.Errorf("node %s runs a KatlOS release that cannot encrypt data volumes, which volume %s requires; upgrade it to the release matching this katlctl with 'katlctl node upgrade %s --config CLUSTER.yaml --version VERSION' without --apply-config, then apply this configuration with 'katlctl cluster apply --config CLUSTER.yaml --node %s', or remove encryption from the volume", nodeName, strings.Join(names, ", "), nodeName, nodeName)
 }
 
 func renderedControlPlaneEndpoint(config *controlplaneendpoint.Config) *controlPlaneEndpointOverlay {
