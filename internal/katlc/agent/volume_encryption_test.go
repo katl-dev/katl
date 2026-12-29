@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
@@ -197,5 +198,43 @@ func TestEnrollTPMRefusesAVolumeThatIsNotEncrypted(t *testing.T) {
 	}
 	if len(node.credentials.commands) != 0 {
 		t.Fatalf("refusals ran %q", node.credentials.commands)
+	}
+}
+
+// A container other than the bound one takes no credential change, even with a
+// key that would open it.
+func TestCredentialChangesRefuseAStaleVolumeBinding(t *testing.T) {
+	rotate := rotateRequest(testStorageKey)
+	rotate.Volume = &agentapi.VolumeRecoveryKeys{Volume: "data", Keys: []string{testStorageKey}}
+	for name, change := range map[string]func(*encryptedVolumeNode) error{
+		"enroll-tpm": func(node *encryptedVolumeNode) error {
+			_, err := node.enroll(t, "data")
+			return err
+		},
+		"rotate-recovery-key": func(node *encryptedVolumeNode) error {
+			_, err := node.RotateRecoveryKey(t.Context(), rotate)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := newEncryptedVolumeNode(t)
+			read := node.RunVolumeDiscovery
+			node.RunVolumeDiscovery = func(ctx context.Context, argv []string, progress func(int)) ToolResult {
+				result := read(ctx, argv, progress)
+				if argv[0] == "lsblk" {
+					result.Stdout = bytes.ReplaceAll(result.Stdout, []byte(`"uuid":"data-fs"`), []byte(`"uuid":"another-container"`))
+				}
+				return result
+			}
+
+			err := change(node)
+
+			if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "filesystem UUID another-container") {
+				t.Fatalf("error = %v, want the stale binding", err)
+			}
+			if len(node.credentials.commands) != 0 || node.restarted {
+				t.Fatalf("refusal ran %q, activation restarted = %v", node.credentials.commands, node.restarted)
+			}
+		})
 	}
 }

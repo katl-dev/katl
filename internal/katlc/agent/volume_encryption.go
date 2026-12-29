@@ -34,17 +34,14 @@ func discoverVolumeSet(ctx context.Context, devices volumeDevices, run ToolRunne
 	return volumeSet{facts: facts, system: system}, nil
 }
 
-// partition returns the partition a binding selects, whatever it holds now.
-func (s volumeSet) partition(binding disk.VolumeBinding) (disk.BlockDevice, error) {
-	binding.FilesystemUUID = ""
-	return disk.MatchVolumeBinding(s.facts, s.system, binding)
-}
-
 // volumeEncryption describes a volume's encryption from what its partition
 // holds. Actual encryption is never taken from configuration.
 func volumeEncryption(ctx context.Context, set volumeSet, volume manifest.Volume, binding disk.VolumeBinding, run ToolRunner) *agentapi.EncryptionStatus {
 	status := &agentapi.EncryptionStatus{RequestedType: volume.EncryptionType()}
-	partition, err := set.partition(binding)
+	// The report is of whatever the bound partition holds now, so a changed
+	// filesystem UUID does not hide it.
+	binding.FilesystemUUID = ""
+	partition, err := disk.MatchVolumeBinding(set.facts, set.system, binding)
 	if err != nil {
 		status.State, status.Diagnostic = "missing", err.Error()
 		return status
@@ -88,7 +85,7 @@ func encryptedVolume(ctx context.Context, devices volumeDevices, run ToolRunner,
 		if err != nil {
 			return disk.BlockDevice{}, err
 		}
-		partition, err := set.partition(diskVolumeBinding(volumeBindingsByName(spec.VolumeBindings)[name]))
+		partition, err := disk.MatchVolumeBinding(set.facts, set.system, diskVolumeBinding(volumeBindingsByName(spec.VolumeBindings)[name]))
 		if err != nil {
 			return disk.BlockDevice{}, err
 		}
