@@ -575,7 +575,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	if got := currentGenerationFromGuest(t, ctx, guest); got != currentGeneration {
 		t.Fatalf("current generation after rejected apply = %q, want %q", got, currentGeneration)
 	}
-	assertGuestFileContains(t, ctx, guest, rejectedAccepted.RecordPath, `"operationKind": "generation-apply"`, `"result": "failed"`, "kernel module configuration is next-boot-only")
+	assertOperationRecordContains(t, ctx, guest, rejectedAccepted.RecordPath, `"operationKind": "generation-apply"`, `"result": "failed"`, "kernel module configuration is next-boot-only")
 
 	guestCommand(t, ctx, guest, "start-service-before-mask", "systemctl", "start", "systemd-userdbd.service")
 	guestCommand(t, ctx, guest, "service-active-before-mask", "systemctl", "is-active", "--quiet", "systemd-userdbd.service")
@@ -629,7 +629,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		"systemd-run", "--quiet", "--wait", "--collect", "--pipe",
 		"/usr/bin/test", "-r", "/etc/udev/rules.d/80-katl-vmtest.rules",
 	)
-	assertGuestFileContains(t, ctx, guest, liveAccepted.RecordPath, `"operationKind": "generation-apply"`, `"applyMode": "auto"`, `"configApplyPhase": "active"`)
+	assertOperationRecordContains(t, ctx, guest, liveAccepted.RecordPath, `"operationKind": "generation-apply"`, `"applyMode": "auto"`, `"configApplyPhase": "active"`)
 	assertGuestFileContains(
 		t, ctx, guest, "/var/lib/katl/boot/selection.json",
 		`"defaultGenerationID": "`+liveGeneration+`"`,
@@ -699,7 +699,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		t.Fatalf("retained generation = %q, want %q", retained.GetGenerationId(), currentGeneration)
 	}
 	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforeSysext)
-	assertGuestFileContains(t, ctx, guest, stagedAccepted.RecordPath, `"operationKind": "generation-stage"`, `"configApplyPhase": "next-boot"`)
+	assertOperationRecordContains(t, ctx, guest, stagedAccepted.RecordPath, `"operationKind": "generation-stage"`, `"configApplyPhase": "next-boot"`)
 	if afterBootSelection := readGuestFile(t, ctx, guest, "/var/lib/katl/boot/selection.json"); afterBootSelection == beforeBootSelection {
 		t.Fatalf("boot selection did not change after staged config apply")
 	}
@@ -1496,7 +1496,7 @@ func runVolumeRemovalSmoke(t *testing.T, ctx context.Context, guest *GuestContro
 	}
 	guestCommand(t, ctx, guest, "volume-readd-mounted", "findmnt", "--mountpoint", "/var/mnt/data")
 	guestCommand(t, ctx, guest, "volume-readd-marker-preserved", "test", "-f", "/var/mnt/data/katl-removal-preserves-data")
-	assertGuestFileContains(t, ctx, guest, removed.RecordPath, `"operationKind": "generation-apply"`, `"result": "succeeded"`)
+	assertOperationRecordContains(t, ctx, guest, removed.RecordPath, `"operationKind": "generation-apply"`, `"result": "succeeded"`)
 
 	return runPartitionWipeSmoke(t, ctx, guest, result, katlctl, endpoint)
 }
@@ -1940,7 +1940,7 @@ users: []
 		!strings.Contains(status.GetNextAction(), "kubelet activation gate") {
 		t.Fatalf("Kubernetes sysext rejection diagnostics = failure %q next %q", status.GetFailureReason(), status.GetNextAction())
 	}
-	assertGuestFileContains(t, ctx, guest, accepted.RecordPath, `"operationKind": "kubeadm-upgrade"`, `"phase": "execution-refused-unsupported"`)
+	assertOperationRecordContains(t, ctx, guest, accepted.RecordPath, `"operationKind": "kubeadm-upgrade"`, `"phase": "execution-refused-unsupported"`)
 	assertGuestFileContains(t, ctx, guest, kubeletConf, "kind: Config")
 	assertGuestMissing(t, ctx, guest, "/etc/kubernetes/admin.conf")
 	assertGuestMissing(t, ctx, guest, "/etc/kubernetes/manifests/kube-apiserver.yaml")
@@ -2126,6 +2126,25 @@ func waitGuestFileContains(t *testing.T, ctx context.Context, guest *GuestContro
 		t.Fatalf("read guest file %s while waiting: %v", path, lastErr)
 	}
 	t.Fatalf("%s did not contain %q before timeout:\n%s", path, wants, last)
+}
+
+func assertOperationRecordContains(t *testing.T, ctx context.Context, guest *GuestControl, recordPath string, wants ...string) {
+	t.Helper()
+	data, err := AwaitOperationSnapshot(ctx, recordPath,
+		func(ctx context.Context, journalDir string) ([]string, error) {
+			return strings.Fields(guestCommandOutput(t, ctx, guest, "operation-journal", "find", journalDir, "-type", "f", "-name", "*.json")), nil
+		},
+		func(ctx context.Context, path string) ([]byte, error) {
+			return []byte(readGuestFile(t, ctx, guest, path)), nil
+		})
+	if err != nil {
+		t.Fatalf("read operation record: %v", err)
+	}
+	for _, want := range wants {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("%s missing %q:\n%s", recordPath, want, data)
+		}
+	}
 }
 
 func assertGuestFileContains(t *testing.T, ctx context.Context, guest *GuestControl, path string, wants ...string) {

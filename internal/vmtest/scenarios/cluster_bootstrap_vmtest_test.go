@@ -3104,7 +3104,7 @@ func collectOperationEvidenceForRollout(ctx context.Context, node vmtest.Running
 	var selected operation.OperationRecord
 	var found []string
 	for _, path := range strings.Fields(string(result.Stdout)) {
-		data, err := readNodeFileWithRetry(ctx, node, path, 2<<20, 30*time.Second)
+		data, err := readOperationSnapshot(ctx, node, path)
 		if err != nil {
 			return "", operation.OperationRecord{}, err
 		}
@@ -3133,7 +3133,7 @@ func collectOperationEvidenceForRollout(ctx context.Context, node vmtest.Running
 		return "", operation.OperationRecord{}, fmt.Errorf("%s operation record%s not found; found records: %s", expectedKind, qualifier, strings.Join(found, ", "))
 	}
 	hostRecord := filepath.Join(evidenceDir, expectedKind+"-record.json")
-	data, err := readNodeFileWithRetry(ctx, node, selectedPath, 2<<20, 30*time.Second)
+	data, err := readOperationSnapshot(ctx, node, selectedPath)
 	if err != nil {
 		return "", operation.OperationRecord{}, err
 	}
@@ -3164,6 +3164,23 @@ func collectOperationBackedFailureEvidence(ctx context.Context, node vmtest.Runn
 	}
 	_, _, _ = collectBootSelectionEvidence(ctx, node, evidenceDir)
 	_ = os.WriteFile(filepath.Join(evidenceDir, "failure-evidence-manifest.txt"), []byte(hostRecord+"\n"), 0o644)
+}
+
+func readOperationSnapshot(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, recordPath string) ([]byte, error) {
+	return vmtest.AwaitOperationSnapshot(ctx, recordPath,
+		func(ctx context.Context, journalDir string) ([]string, error) {
+			result, err := runNodeCommand(ctx, node, []string{"find", journalDir, "-type", "f", "-name", "*.json"}, 256<<10)
+			if err != nil {
+				return nil, err
+			}
+			if result.ExitStatus != 0 {
+				return nil, fmt.Errorf("find operation journal exited %d: %s", result.ExitStatus, strings.TrimSpace(string(result.Stderr)))
+			}
+			return strings.Fields(string(result.Stdout)), nil
+		},
+		func(ctx context.Context, path string) ([]byte, error) {
+			return readNodeFile(ctx, node, path, 2<<20)
+		})
 }
 
 func decodeOperationRecord(data []byte) (operation.OperationRecord, error) {
