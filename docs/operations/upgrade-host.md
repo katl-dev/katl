@@ -191,6 +191,30 @@ for the lifecycle.
 Host rollback does not undo Kubernetes, etcd, workload, or
 external-infrastructure changes.
 
+### The console asks for the recovery key during an upgrade
+
+A node with encrypted state asks for its recovery key at the console when its
+TPM cannot unlock it, for example after the TPM was cleared or replaced. The
+time it waits counts against the 10-minute boot deadline: if you enter the key
+later than that, the upgrade is rejected as soon as the node unlocks and the
+node reboots into the previous generation, which asks for the key again.
+
+1. Print the saved keys on your workstation and enter an `active` one at the
+   console. Try the `pending` ones if no `active` key works.
+
+   ```sh
+   katlctl node encryption recovery-key cp-1 --config ./cluster.yaml
+   ```
+
+2. When the node is healthy again, give its TPM a new credential.
+
+   ```sh
+   katlctl node encryption enroll-tpm cp-1 --config ./cluster.yaml
+   ```
+
+3. If the upgrade was rejected, run the same `katlctl node upgrade` command
+   again.
+
 ## Kernel flavours
 
 KatlOS has two kernel tracks, released together with the same KatlOS version:

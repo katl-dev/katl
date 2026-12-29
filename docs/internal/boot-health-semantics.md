@@ -289,8 +289,9 @@ it requires failed to start. Its `JobTimeoutSec=10min` bounds a hung
 dependency. On a node with encrypted state the system disk generator lifts that
 timeout: it counts from the start of boot, and the console wait for a recovery
 key has no limit. Each dependency's own start timeout still applies. A boot
-trial's deadline still counts from boot, so a trial that waits at the console
-for more than 10 minutes fails as soon as `/var` is mounted. The agent cannot order itself after the target, because boot health
+trial's deadline is not lifted; see
+[Console recovery during a trial](#console-recovery-during-a-trial). The agent
+cannot order itself after the target, because boot health
 requires the agent, so it reads the target's start job from systemd at request
 time. systemd state is scoped to the running boot and covers the whole
 boot-health service, including configuration-apply bookkeeping after the
@@ -562,6 +563,25 @@ generation from the boot menu or reinstall the node. Katl does not use
 `FailureAction=reboot`, an unbounded service restart, or a hardware watchdog for
 this policy because those mechanisms cannot prove a remaining known-good boot
 source before resetting the node.
+
+### Console recovery during a trial
+
+Time spent waiting at the console for the recovery key counts against the
+ten-minute trial deadline, and `katl-boot-deadman.timer` is the same on an
+encrypted node as on any other. The timer starts only after activation, so it
+does not interrupt the prompt. It counts from boot, so a trial unlocked more
+than ten minutes after boot fails as soon as activation starts the timer.
+
+One boot-relative deadline is what catches a trial boot that stalls, and
+pausing or extending it for the console wait would complicate that guarantee
+for a rare path, such as a cleared or replaced TPM. Falling back is safe there:
+the fallback passes the same checks as after any failed trial, and it is not a
+trial, so no deadline applies to it. The TPM enrolment binds no PCRs, so where
+the TPM itself is the cause, the fallback cannot unlock through it either and
+asks for the recovery key again. Once the fallback is
+healthy, the failed trial does not prevent the same upgrade or configuration
+change from being applied again. Running `katlctl node encryption enroll-tpm`
+first lets the next trial unlock without the console.
 
 ## First Install
 
