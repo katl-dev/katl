@@ -39,7 +39,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	flags := flag.NewFlagSet("katl-console", flag.ContinueOnError)
-	modeValue := flags.String("mode", "", "console mode: installer or runtime")
+	modeValue := flags.String("mode", "", "console mode: installer, runtime or unlock")
 	ttyPath := flags.String("tty", "/dev/tty1", "virtual terminal to own")
 	statusPath := flags.String("status", "", "override install status path")
 	handoffPath := flags.String("handoff", operatorconsole.HandoffPath, "installer handoff projection path")
@@ -49,9 +49,12 @@ func run(ctx context.Context, args []string) error {
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if strings.TrimSpace(*modeValue) == modeUnlock {
+		return showUnlockNotice(*ttyPath)
+	}
 	mode := operatorconsole.Mode(strings.TrimSpace(*modeValue))
 	if mode != operatorconsole.ModeInstaller && mode != operatorconsole.ModeRuntime {
-		return fmt.Errorf("mode must be installer or runtime")
+		return fmt.Errorf("mode must be installer, runtime or unlock")
 	}
 	if *refresh <= 0 {
 		return fmt.Errorf("refresh interval must be positive")
@@ -109,6 +112,29 @@ func run(ctx context.Context, args []string) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// modeUnlock prepares the virtual terminal that asks for the state recovery
+// key before the dashboard can start.
+const modeUnlock = "unlock"
+
+// showUnlockNotice paints the notice and returns, leaving the terminal to
+// systemd's password agent. Kernel logs stay redirected, so that they cannot
+// scroll the prompt away.
+func showUnlockNotice(ttyPath string) error {
+	tty, err := os.OpenFile(ttyPath, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("open prompt tty %s: %w", ttyPath, err)
+	}
+	defer tty.Close()
+	if _, err := redirectKernelLogs(tty); err != nil {
+		return fmt.Errorf("route kernel logs away from the prompt: %w", err)
+	}
+	width, height := terminalSize(tty)
+	if _, err := tty.Write(operatorconsole.RenderUnlockNotice(width, height, true)); err != nil {
+		return fmt.Errorf("render unlock notice: %w", err)
+	}
+	return nil
 }
 
 // Catppuccin Mocha: https://catppuccin.com/palette/.

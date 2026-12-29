@@ -18,6 +18,11 @@ const (
 	cryptsetupGenerator = "/usr/lib/systemd/system-generators/systemd-cryptsetup-generator"
 	cryptsetupUnit      = "systemd-cryptsetup@katl\\x2dstate.service"
 	unlockWaitDropIn    = "50-katl-unlock-wait.conf"
+	// consolePromptUnit is the stock unit that asks on /dev/console, and
+	// monitorPromptUnit asks on the virtual terminal a monitor shows.
+	consolePromptUnit = "systemd-ask-password-console.service"
+	monitorPromptUnit = "katl-unlock-console.service"
+	monitorPromptDrop = "50-katl-monitor-prompt.conf"
 )
 
 // stateDevice returns the device to mount at /var. The partition's header is
@@ -115,12 +120,21 @@ func writeUnlock(dir string, boot Boot, state Partition) error {
 	// The console wait for a recovery key has no limit, so the settle target's
 	// job timeout, which runs from the start of boot, would give up during it.
 	// Management would then admit mutations before boot health has run.
-	dropIns := filepath.Join(dir, systemdunit.BootHealthSettledTarget+".d")
-	if err := os.MkdirAll(dropIns, 0o755); err != nil {
-		return fmt.Errorf("create %s drop-in directory: %w", systemdunit.BootHealthSettledTarget, err)
+	if err := writeDropIn(dir, systemdunit.BootHealthSettledTarget, unlockWaitDropIn, "[Unit]\nJobTimeoutSec=infinity\n"); err != nil {
+		return err
 	}
-	if err := os.WriteFile(filepath.Join(dropIns, unlockWaitDropIn), []byte("[Unit]\nJobTimeoutSec=infinity\n"), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", unlockWaitDropIn, err)
+	// /dev/console is not the foreground virtual terminal, so a prompt asked
+	// there is also asked on the one a monitor shows.
+	return writeDropIn(dir, consolePromptUnit, monitorPromptDrop, "[Unit]\nWants="+monitorPromptUnit+"\n")
+}
+
+func writeDropIn(dir, unit, name, content string) error {
+	dropIns := filepath.Join(dir, unit+".d")
+	if err := os.MkdirAll(dropIns, 0o755); err != nil {
+		return fmt.Errorf("create %s drop-in directory: %w", unit, err)
+	}
+	if err := os.WriteFile(filepath.Join(dropIns, name), []byte(content), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 	return nil
 }

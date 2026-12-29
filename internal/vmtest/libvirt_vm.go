@@ -993,6 +993,31 @@ func (h *VMHandle) TypeConsole(input string) error {
 	return h.typer.typeConsole(input)
 }
 
+// TypeKeyboard types input at the guest's keyboard, which its foreground
+// virtual terminal reads, as at a machine with a monitor attached. It takes
+// lower-case letters, "-" and "\r" for Enter, which cover recovery keys. Like
+// TypeConsole it needs the reader to be waiting already.
+func (h *VMHandle) TypeKeyboard(ctx context.Context, input string) error {
+	virsh := runVirsh(h.Plan.LibvirtURI)
+	for _, char := range input {
+		var key string
+		switch {
+		case char >= 'a' && char <= 'z':
+			key = "KEY_" + strings.ToUpper(string(char))
+		case char == '-':
+			key = "KEY_MINUS"
+		case char == '\r':
+			key = "KEY_ENTER"
+		default:
+			return fmt.Errorf("vmtest has no key for %q", char)
+		}
+		if _, err := virsh(ctx, "send-key", h.Plan.DomainName, "--codeset", "linux", "--holdtime", "10", key); err != nil {
+			return fmt.Errorf("type at the keyboard of libvirt domain %q: %w", h.Plan.DomainName, err)
+		}
+	}
+	return nil
+}
+
 // AnswerPasswordPrompt waits for systemd to prompt with message on the console
 // after mark, then types password and Enter.
 //
