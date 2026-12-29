@@ -257,8 +257,9 @@ func TestEncryptedStateInstall(t *testing.T) {
 }
 
 // changeUnlockCredentials enrols the replaced TPM of a node recovered at its
-// console and rotates its recovery key, through katlctl. The node must then
-// reboot unattended. It returns the new key.
+// console and rotates its recovery key, through katlctl, once with no saved key
+// and once with one. The node must then reboot unattended. It returns the last
+// key.
 func changeUnlockCredentials(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, enrollment Result, katlctl katlctlRunner, installedKey string) string {
 	t.Helper()
 	endpoint := katlcEndpoint(t, *node, "")
@@ -296,6 +297,11 @@ func changeUnlockCredentials(t *testing.T, ctx context.Context, node *RunningIns
 	guestCommand(t, ctx, guest, "wipe-tpm-slot", "systemd-cryptenroll", "--wipe-slot=tpm2", luksDevice(t, ctx, guest, "wipe-tpm-slot"))
 	encryption("enroll-tpm-resumed", "enroll-tpm", "Enrolled the TPM")
 
+	// With no saved key, only the TPM can authorise the change.
+	if err := os.Remove(keyFile); err != nil {
+		t.Fatal(err)
+	}
+	encryption("rotate-by-tpm", "rotate-recovery-key", "Rotated the recovery key")
 	encryption("rotate-recovery-key", "rotate-recovery-key", "Rotated the recovery key")
 	requireEncryptedState(t, ctx, guest, "rotated")
 	requireEncryptionStatus(t, ctx, guest, endpoint, "rotated")
@@ -304,11 +310,11 @@ func changeUnlockCredentials(t *testing.T, ctx context.Context, node *RunningIns
 		t.Fatal(err)
 	}
 	if len(entries) != 2 || entries[0].State != recoverykey.Superseded || entries[1].State != recoverykey.Active {
-		t.Fatalf("saved keys after rotation = %+v, want the installed key superseded and one active", entries)
+		t.Fatalf("saved keys after two rotations = %+v, want the first new key superseded and one active", entries)
 	}
-	rotatedKey := string(entries[1].Key.Secret())
+	tpmRotatedKey, rotatedKey := string(entries[0].Key.Secret()), string(entries[1].Key.Secret())
 	journal := guestCommandOutput(t, ctx, guest, "agent-journal", "journalctl", "-b", "--no-pager", "-o", "cat", "-u", "katlc-agent.service")
-	if strings.Contains(journal, installedKey) || strings.Contains(journal, rotatedKey) {
+	if strings.Contains(journal, installedKey) || strings.Contains(journal, tpmRotatedKey) || strings.Contains(journal, rotatedKey) {
 		t.Fatal("the agent's journal holds a recovery key")
 	}
 
@@ -525,7 +531,7 @@ func postEncryptedInstall(ctx context.Context, endpoint, key string, manifest []
 		return 0, "", err
 	}
 	query := parsed.Query()
-	query.Set("recoveryKeys", staged.Reference)
+	query.Set(handoff.RecoveryKeysQuery, staged.Reference)
 	parsed.RawQuery = query.Encode()
 	return postRemote(ctx, parsed.String(), manifest, "application/json")
 }

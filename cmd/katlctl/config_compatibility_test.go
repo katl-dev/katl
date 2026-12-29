@@ -144,7 +144,7 @@ func TestInstallBundleCompatibilityDiagnostic(t *testing.T) {
 				http.Error(w, test.message, test.status)
 			}))
 			defer server.Close()
-			_, err := submitInstallBundle(context.Background(), server.Client(), server.URL, []byte("bundle"), "digest", "cp-1", nil)
+			_, err := submitInstallBundle(context.Background(), server.Client(), server.URL, []byte("bundle"), "digest", "cp-1", "", nil)
 			if err == nil || !strings.Contains(err.Error(), test.message) || strings.Contains(err.Error(), "boot installer media") != test.guidance || posts != 1 {
 				t.Fatalf("posts=%d error=%v", posts, err)
 			}
@@ -154,7 +154,7 @@ func TestInstallBundleCompatibilityDiagnostic(t *testing.T) {
 	t.Run("network failure", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		_, err := submitInstallBundle(ctx, http.DefaultClient, "http://127.0.0.1:1", []byte("bundle"), "digest", "cp-1", nil)
+		_, err := submitInstallBundle(ctx, http.DefaultClient, "http://127.0.0.1:1", []byte("bundle"), "digest", "cp-1", "", nil)
 		if !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "boot installer media") {
 			t.Fatalf("network failure changed: %v", err)
 		}

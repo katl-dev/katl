@@ -5,6 +5,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 )
 
 type schemaFieldRule struct {
@@ -105,7 +106,7 @@ func sourceSchemaFieldRule(t reflect.Type, field string) schemaFieldRule {
 	case "configbundle.SourceNode.install", "configbundle.SourceNodeLayer.install":
 		return description("System disk selection constraints.")
 	case "configbundle.SourceNode.storage", "configbundle.SourceNodeLayer.storage":
-		return description("Persistent data volumes layered by name.")
+		return description("State encryption, and persistent data volumes layered by name.")
 	case "configbundle.SourceNode.kubernetes", "configbundle.SourceNodeLayer.kubernetes":
 		return description("Per-node Kubernetes address, labels, and taints.")
 	case "configbundle.SourceNode.management":
@@ -164,6 +165,16 @@ func sourceSchemaFieldRule(t reflect.Type, field string) schemaFieldRule {
 		return description("Systemd units and drop-ins activated with the extension.")
 	case "configbundle.SourceInstallLayer.systemDisk":
 		return description("System disk selector. Every set criterion must match and together they must match exactly one whole disk. Prefer byID, wwn, or serial. Defaults may set only model, size, type, and minSizeMiB.")
+	case "configbundle.SourceStorageLayer.state":
+		return description("The system disk's state partition.")
+	case "manifest.StateConfig.encryption":
+		return description("Encryption at rest of the state partition, set only at install. A node value replaces the default as a whole.")
+	case "manifest.Encryption.type":
+		return enumRule("On-disk format.", nil, "luks2", "none")
+	case "manifest.Encryption.unlock":
+		return description("What unlocks the volume at boot besides its recovery key; required with luks2.")
+	case "manifest.Unlock.tpm2":
+		return description("Seal the volume key to this node's TPM2.")
 	case "configbundle.SourceStorageLayer.volumes":
 		return description("Named whole-disk or partition-backed volumes.")
 	case "configbundle.SourceStorageVolume.name":
@@ -305,6 +316,16 @@ func sourceSchemaTypeRule(t reflect.Type) schemaTypeRule {
 			nonEmptyRequired("filesystemUUID"),
 			trueRequired("byVolumeName"),
 		)}
+	case "manifest.Encryption":
+		return schemaTypeRule{OneOf: []schemaObject{
+			{Required: []string{"unlock"}, Properties: map[string]schemaObject{
+				"type":   {Const: manifest.EncryptionLUKS2},
+				"unlock": {Required: []string{"tpm2"}},
+			}},
+			{Not: &schemaObject{Required: []string{"unlock"}}, Properties: map[string]schemaObject{
+				"type": {Const: manifest.EncryptionNone},
+			}},
+		}}
 	case "manifest.HostConfigurationFile":
 		return schemaTypeRule{OneOf: exactlyOneRequired("content", "source")}
 	case "manifest.SystemExtensionUnitDropIn":

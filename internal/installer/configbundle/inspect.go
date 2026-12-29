@@ -273,6 +273,9 @@ func nodeProvenance(node SourceNode, resolved SourceNodeLayer, base string) []Fi
 			choose("install.systemDisk.minSizeMiB", fromNode)
 		}
 	}
+	if resolved.Storage.State.Encryption != nil {
+		choose("storage.state.encryption", node.Storage.State.Encryption != nil)
+	}
 	resolvedDisks, _ := resolved.Storage.Volumes.Get()
 	nodeDisks, nodeDisksSet := node.Storage.Volumes.Get()
 	for _, disk := range resolvedDisks {
@@ -541,6 +544,7 @@ func DiffNodeResolutions(before, after NodeResolution) (ConfigDiff, error) {
 	diffNamedMaps(&diff, base+".hostConfiguration.secretFiles", before.Effective.HostConfiguration.SecretFiles.Value(), after.Effective.HostConfiguration.SecretFiles.Value())
 	diffRepositoryExtensions(&diff, base+".systemExtensions", before.Effective.SystemExtensions.Value(), after.Effective.SystemExtensions.Value())
 	add(base+".install.systemDisk", before.Effective.Install.SystemDisk, after.Effective.Install.SystemDisk)
+	add(base+".storage.state.encryption", before.Effective.Storage.State.EncryptionType(), after.Effective.Storage.State.EncryptionType())
 	diffNamedVolumes(&diff, base+".storage.volumes", before.Effective.Storage.Volumes.Value(), after.Effective.Storage.Volumes.Value())
 	if !before.kubernetesHost.Equal(after.kubernetesHost) {
 		add(base+".kubernetes.address", before.Effective.Kubernetes.Address, after.Effective.Kubernetes.Address)
@@ -625,6 +629,8 @@ func classifyDiffPath(path string) (string, string, string) {
 		return "operation-only", "wipe-reinstall", "changing a node role requires an explicit lifecycle operation"
 	case strings.Contains(path, ".install.systemDisk"):
 		return "operation-only", "wipe-reinstall", "changing the system disk requires an explicit reinstall and never wipes implicitly"
+	case strings.HasSuffix(path, ".storage.state.encryption"):
+		return "operation-only", "wipe-reinstall", "state encryption is set only at install; changing it requires an explicit reinstall and never wipes implicitly"
 	case strings.Contains(path, ".kubernetes.address"):
 		return "operation-only", "wipe, reinstall, and node join", "changing the Kubernetes address changes kubelet node identity; wipe the node with katlctl node wipe, reinstall it under the same name, then run katlctl node join"
 	case strings.Contains(path, ".kubernetes.kubelet"):

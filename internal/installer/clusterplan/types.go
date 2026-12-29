@@ -67,6 +67,7 @@ type NodeLayer struct {
 type InstallLayer struct {
 	TargetDisk         *manifest.DiskSelector `yaml:"targetDisk,omitempty" json:"targetDisk,omitempty"`
 	TargetDiskDefaults *manifest.DiskSelector `yaml:"targetDiskDefaults,omitempty" json:"targetDiskDefaults,omitempty"`
+	State              manifest.StateConfig   `yaml:"state,omitempty" json:"state,omitzero"`
 	Volumes            []manifest.Volume      `yaml:"volumes,omitempty" json:"volumes,omitempty"`
 }
 

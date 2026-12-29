@@ -33,6 +33,7 @@ func TestSourceSchemaAcceptsConfigsAcceptedByKatl(t *testing.T) {
 		{name: "convention partition", source: partitionBacked},
 		{name: "explicit default values", source: zeroDefaults},
 		{name: "clear inherited identity", source: clearedIdentity},
+		{name: "encrypted state with a node opted out", source: encryptedSourceConfig("worker-1")},
 		{name: "provenance sources with default policy", source: strings.Replace(validSourceConfig(), "spec:\n", `spec:
   systemExtensionPolicy:
     sources:
@@ -72,6 +73,18 @@ func TestSourceSchemaRejectsSemanticErrors(t *testing.T) {
 		{
 			name:   "empty Kubernetes version",
 			source: strings.Replace(validSourceConfig(), "    version: v1.36.1", `    version: ""`, 1),
+		},
+		{
+			name:   "encrypted state without an unlock mechanism",
+			source: strings.Replace(encryptedSourceConfig(), "          unlock:\n            tpm2: {}\n", "", 1),
+		},
+		{
+			name:   "unencrypted state with an unlock mechanism",
+			source: strings.Replace(encryptedSourceConfig(), "type: luks2", "type: none", 1),
+		},
+		{
+			name:   "unknown encryption type",
+			source: strings.Replace(encryptedSourceConfig(), "type: luks2", "type: luks1", 1),
 		},
 		{
 			name: "disk and partition",

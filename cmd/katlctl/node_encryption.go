@@ -1,18 +1,14 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"fmt"
 	"io"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/katl-dev/katl/internal/installer/configbundle"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"github.com/katl-dev/katl/internal/recoverykey"
@@ -39,8 +35,9 @@ func newNodeEncryptionCommand(ctx context.Context, stdout, stderr io.Writer) *co
 
 A node unlocks with its TPM. A recovery key, typed at the console, unlocks it
 when the TPM cannot. katlctl keeps recovery keys in recovery-keys.yaml beside
-the cluster's management identity, so changing or printing them needs the
-ClusterConfig.`,
+the cluster's management identity, or beside the ClusterConfig of a
+trusted-network cluster, so changing or printing them needs the ClusterConfig.
+A config bundle does not say where they are.`,
 	}
 
 	status := nodeEncryptionOptions{timeout: defaultManagementTimeout, output: hostOutputText}
@@ -62,7 +59,7 @@ ClusterConfig.`,
 			return runRecoveryKey(key, stdout)
 		},
 	}
-	keyCommand.Flags().StringVar(&key.target.clusterConfigPath, "config", "", "ClusterConfig YAML or compiled Katl config bundle")
+	keyCommand.Flags().StringVar(&key.target.clusterConfigPath, "config", "", "ClusterConfig YAML; it says where the cluster's recovery keys are kept")
 	keyCommand.Flags().StringVar(&key.target.nodeName, "node", "", "node name from --config; optional for one node")
 	keyCommand.Flags().StringVar(&key.volume, "volume", key.volume, "encrypted volume")
 
@@ -144,56 +141,6 @@ func runEncryptionStatus(ctx context.Context, opts nodeEncryptionOptions, stdout
 		_, err = fmt.Fprintf(stdout, "%s\n", report.Diagnostic)
 	}
 	return err
-}
-
-// recoveryKeys opens the recovery key file of the cluster that the
-// configuration at path describes, which is kept beside its management
-// identity.
-func recoveryKeys(path string) (recoverykey.Store, string, string, error) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return recoverykey.Store{}, "", "", fmt.Errorf("--config is required: it says where the cluster's recovery keys are kept")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return recoverykey.Store{}, "", "", fmt.Errorf("read --config %s: %w", path, err)
-	}
-	var cluster, identity string
-	if source, sourceErr := configbundle.DecodeSource(bytes.NewReader(data)); sourceErr == nil {
-		cluster = strings.TrimSpace(source.Metadata.Name)
-		identity, err = managementIdentitySourcePath(path, source)
-	} else {
-		bundle, bundleErr := configbundle.ReadBundle(bytes.NewReader(data), "")
-		if bundleErr != nil {
-			return recoverykey.Store{}, "", "", fmt.Errorf("read --config %s as ClusterConfig YAML or Katl config bundle: YAML: %v; bundle: %w", path, sourceErr, bundleErr)
-		}
-		cluster = strings.TrimSpace(bundle.Manifest.ClusterName)
-		identity, err = managementIdentityPath(cluster)
-	}
-	if err != nil {
-		return recoverykey.Store{}, "", "", err
-	}
-	file := filepath.Join(filepath.Dir(identity), recoverykey.FileName)
-	return recoverykey.Open(file), cluster, file, nil
-}
-
-// volumeKeys returns the saved keys of volume, oldest first.
-func volumeKeys(store recoverykey.Store, volume recoverykey.Volume) ([]recoverykey.Entry, error) {
-	entries, err := store.Entries()
-	if err != nil {
-		return nil, err
-	}
-	return slices.DeleteFunc(entries, func(entry recoverykey.Entry) bool { return entry.Volume != volume }), nil
-}
-
-func keysInState(entries []recoverykey.Entry, states ...recoverykey.State) []recoverykey.Key {
-	var keys []recoverykey.Key
-	for _, entry := range entries {
-		if slices.Contains(states, entry.State) {
-			keys = append(keys, entry.Key)
-		}
-	}
-	return keys
 }
 
 func runRecoveryKey(opts nodeEncryptionOptions, stdout io.Writer) error {

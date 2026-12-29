@@ -173,6 +173,10 @@ and apply the bundle:
 katlctl install apply --config ./cluster.katlcfg --node cp-1
 ```
 
+A node with [encrypted state](reference/cluster-config.md#state-encryption)
+cannot be installed this way, because `katlctl` needs the ClusterConfig to say
+where to keep its recovery key.
+
 Katl then replaces the disk's partition layout, including the ESP that held
 the installer, installs its own boot loader, and reboots into generation 0
 without a firmware boot-order change.

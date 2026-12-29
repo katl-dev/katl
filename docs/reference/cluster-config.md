@@ -31,6 +31,7 @@ and "—" means the field has no default.
 | `spec.defaults.hostConfiguration.preservedNetdevs` | [Netdevs left to plain networkd behavior](#virtual-network-devices) | — | Live |
 | `spec.defaults.hostConfiguration.sysfs` | [Typed sysfs values](#sysfs-settings) | — | Next boot |
 | `spec.defaults.systemExtensions` | [System extensions](#system-extensions) by OCI repository | — | Extension change or removal: next boot; configuration and units: live |
+| `spec.defaults.storage.state.encryption` | [State encryption](#state-encryption) with a TPM and a recovery key | `type: none` | Installation only; changes require a wipe and reinstall |
 | `spec.defaults.storage.volumes` | [Data volumes](#data-volumes) | `wipe: false` | Live |
 | `spec.defaults.kubernetes.labels` | [Kubernetes node labels](#node-labels-and-taints) | — | Applied when the node joins; later changes print kubectl commands |
 | `spec.defaults.kubernetes.taints` | [Kubernetes node taints](#node-labels-and-taints) | — | Applied when the node joins; later changes print kubectl commands |
@@ -753,6 +754,54 @@ be the disk installed before. Check the installer inventory with
 `katlctl install status --endpoint ADDRESS`, which lists each disk with the
 selector configuration generation would choose, and update
 `install.systemDisk`, preferably to a stable identity, before reinstalling.
+
+## State encryption
+
+`storage.state.encryption` encrypts the partition that holds `/var`: etcd,
+Kubernetes PKI, host credentials, generations and logs. It protects a drive that
+leaves its machine, including one too broken to erase. It does not protect
+against someone who has the whole machine, which unlocks itself at boot. Data
+volumes are not encrypted.
+
+Set it for the cluster under `spec.defaults`, for one node under `spec.nodes[]`,
+or both:
+
+```yaml
+spec:
+  defaults:
+    storage:
+      state:
+        encryption:
+          type: luks2
+          unlock:
+            tpm2: {}
+  nodes:
+    - name: worker-1
+      storage:
+        state:
+          encryption:
+            type: none
+```
+
+`type` is `luks2` or `none`, the default. `luks2` requires `unlock.tpm2: {}`,
+and the node needs a TPM 2.0 enabled in firmware. A node's `encryption` replaces
+the default as a whole, so `type: none` opts that node out.
+
+Encryption is set when the node is installed, with `katlctl install apply
+--config ./cluster.yaml`. Before it sends anything to the node, `katlctl` saves
+a recovery key in `recovery-keys.yaml`, prints where, and continues without
+asking. Back that file up: without a key, state cannot be read once the TPM or
+motherboard is replaced. Pass the ClusterConfig, not a compiled bundle, which
+does not say where the keys are kept. Unattended installs from a seed device,
+URL or kernel command line refuse encryption.
+
+`katlctl cluster apply` does not change the encryption of an installed node; it
+warns when the node differs from the configuration. To change it,
+[wipe and reinstall](../operations/wipe-reinstall.md) the node. Data written
+while the disk was unencrypted can remain readable on an SSD after that.
+
+See [Encrypted node state](../operations/storage-encryption.md) for the recovery
+key file, console unlock and credential changes.
 
 ## Data volumes
 
