@@ -18,6 +18,8 @@ import (
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/handoff"
+	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
 	"github.com/spf13/cobra"
 )
@@ -791,7 +793,7 @@ func submitRecoveryKeys(ctx context.Context, client *http.Client, endpoint strin
 	body, err := sendInstallRequest(client, req, action)
 	var rejection *installerRejection
 	if errors.As(err, &rejection) && rejection.status == http.StatusNotFound {
-		return "", fmt.Errorf("%w; this installer cannot encrypt storage: boot installer media from the KatlOS release matching this katlctl, then retry 'katlctl install apply'", err)
+		return "", fmt.Errorf("%w; this installer cannot encrypt storage: %s", err, matchingInstallerNextStep)
 	}
 	if err != nil {
 		return "", err
@@ -829,10 +831,32 @@ func submitInstallBundle(ctx context.Context, client *http.Client, endpoint stri
 	req.Header.Set("Content-Type", "application/vnd.katl.config.bundle.v1")
 	req.Header.Set("Accept", "application/json")
 	status, err := doInstallRequest(client, req, "submit installer config bundle")
-	if err != nil && err.Error() == `submit installer config bundle: HTTP 400: invalid config bundle: config bundle requires unsupported installer feature "shared-kubelet-base-v1"` {
-		return status, fmt.Errorf("%w; boot installer media from the KatlOS release matching this katlctl, then retry 'katlctl install apply'", err)
+	var rejection *installerRejection
+	if errors.As(err, &rejection) && rejection.status == http.StatusBadRequest && installerPredatesBundle(rejection.message) {
+		return status, fmt.Errorf("%w; this installer is older than this katlctl: %s", err, matchingInstallerNextStep)
 	}
 	return status, err
+}
+
+const matchingInstallerNextStep = "boot installer media from the KatlOS release matching this katlctl, then retry 'katlctl install apply'"
+
+// installerPredatesBundle reports whether an installer's rejection of a config
+// bundle means it does not know something this katlctl compiled into it. An
+// installer checks the required features before the source, and a source that
+// merely says state is not encrypted requires no feature.
+func installerPredatesBundle(rejection string) bool {
+	reason, ok := strings.CutPrefix(rejection, "invalid config bundle: ")
+	if !ok {
+		return false
+	}
+	for _, feature := range []string{kubeadmconfig.SharedKubeletBaseFeature, manifest.EncryptionFeature} {
+		if reason == fmt.Sprintf("config bundle requires unsupported installer feature %q", feature) {
+			return true
+		}
+	}
+	// katlctl validated the source before compiling it, so a field the
+	// installer does not support is one added after its release.
+	return strings.HasPrefix(reason, "decode normalized source config: ") && strings.Contains(reason, ": field is not supported")
 }
 
 func submitInstallerSSHKeys(ctx context.Context, client *http.Client, endpoint string, keys []string) (handoff.HandoffStatus, error) {

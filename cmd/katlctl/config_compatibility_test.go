@@ -130,6 +130,9 @@ func TestInstallBundleCompatibilityDiagnostic(t *testing.T) {
 		guidance      bool
 	}{
 		{name: "old installer", status: 400, message: `invalid config bundle: config bundle requires unsupported installer feature "shared-kubelet-base-v1"`, guidance: true},
+		{name: "installer without encryption", status: 400, message: `invalid config bundle: config bundle requires unsupported installer feature "storage-encryption-v1"`, guidance: true},
+		{name: "installer without a source field", status: 400, message: "invalid config bundle: decode normalized source config: decode cluster config: cluster config has 2 validation errors:\n- spec.defaults.storage.state: field is not supported (line 9)\n- spec.nodes[\"cp-1\"].storage.state: field is not supported (line 30)", guidance: true},
+		{name: "invalid source", status: 400, message: "invalid config bundle: decode normalized source config: decode cluster config: spec.nodes: at least one node is required"},
 		{name: "other feature", status: 400, message: `invalid config bundle: config bundle requires unsupported installer feature "other-v1"`},
 		{name: "other rejection", status: 400, message: "invalid config bundle: digest mismatch"},
 		{name: "server error", status: 500, message: `invalid config bundle: config bundle requires unsupported installer feature "shared-kubelet-base-v1"`},
