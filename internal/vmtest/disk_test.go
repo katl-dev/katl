@@ -1,10 +1,12 @@
 package vmtest
 
 import (
+	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -107,4 +109,19 @@ func (r *diskRunner) Run(_ context.Context, name string, args ...string) error {
 	command := append([]string{name}, args...)
 	r.commands = append(r.commands, command)
 	return nil
+}
+
+func TestSearchStreamFindsNeedlesAcrossReads(t *testing.T) {
+	disk := make([]byte, 3*searchChunk)
+	straddling, last := []byte("canary-across-reads"), []byte("canary-at-the-end")
+	copy(disk[searchChunk-5:], straddling)
+	copy(disk[len(disk)-len(last):], last)
+
+	found, err := searchStream(bytes.NewReader(disk), [][]byte{straddling, []byte("never-written"), last})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []bool{true, false, true}; !slices.Equal(found, want) {
+		t.Fatalf("searchStream() = %v, want %v", found, want)
+	}
 }
