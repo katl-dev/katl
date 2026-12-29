@@ -1,5 +1,6 @@
 // Command katl-system-disk-generator is a systemd generator that mounts /efi
-// and /var from the disk holding the running root partition.
+// and /var from the disk holding the running root partition, and sets up the
+// unlocking of an encrypted state partition.
 package main
 
 import (

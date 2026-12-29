@@ -144,7 +144,7 @@ for result in "${result_files[@]}"; do
                 fi
             fi
             printf 'vmtest-clean: undefining %s on %s\n' "$domain" "$uri" >&2
-            "$virsh_bin" -c "$uri" undefine "$domain" --nvram >/dev/null 2>&1 || {
+            "$virsh_bin" -c "$uri" undefine "$domain" --nvram --tpm >/dev/null 2>&1 || {
                 printf 'vmtest-clean: virsh undefine failed for %s; checking for orphan qemu process\n' "$domain" >&2
                 cleanup_orphan_qemu "$domain"
                 if domain_exists "$domain" "$uri"; then

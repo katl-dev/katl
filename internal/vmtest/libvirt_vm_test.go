@@ -715,12 +715,13 @@ esac
 		DomainXMLFile: xmlPath,
 		PollInterval:  time.Millisecond,
 		PreserveNVRAM: true,
+		PreserveTPM:   true,
 	}.Run(context.Background(), "", nil, nil)
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}
 	log := readFile(t, logPath)
-	if !strings.Contains(log, "-c qemu:///system undefine katl-run-1 --keep-nvram") {
+	if !strings.Contains(log, "-c qemu:///system undefine katl-run-1 --keep-nvram --keep-tpm") {
 		t.Fatalf("virsh log missing keep-NVRAM undefine:\n%s", log)
 	}
 	if strings.Contains(log, "undefine katl-run-1 --nvram") {

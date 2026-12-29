@@ -389,8 +389,8 @@ func notFound(err error) bool {
 	return false
 }
 
-// RemoveDomain stops and undefines a domain, including its managed save image
-// and NVRAM. A domain that is already gone counts as removed, so concurrent
+// RemoveDomain stops and undefines a domain, including its managed save image,
+// NVRAM and TPM state. A domain that is already gone counts as removed, so concurrent
 // removers do not fail each other. Callers confirm ownership first.
 func RemoveDomain(ctx context.Context, virsh func(ctx context.Context, args ...string) ([]byte, error), domain string) error {
 	state, err := virsh(ctx, "domstate", domain)
@@ -404,7 +404,7 @@ func RemoveDomain(ctx context.Context, virsh func(ctx context.Context, args ...s
 			return fmt.Errorf("destroy domain %s: %w", domain, err)
 		}
 	}
-	if _, err := virsh(ctx, "undefine", domain, "--managed-save", "--nvram"); err != nil && !notFound(err) {
+	if _, err := virsh(ctx, "undefine", domain, "--managed-save", "--nvram", "--tpm"); err != nil && !notFound(err) {
 		return fmt.Errorf("undefine domain %s: %w", domain, err)
 	}
 	return nil

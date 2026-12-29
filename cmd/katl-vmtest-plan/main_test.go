@@ -23,7 +23,7 @@ func testBase(t *testing.T) string {
 }
 
 func allNames() []string {
-	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "two-node", "worker-join", "readdress", "three-node-install", "reinstall"}
+	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "vtpm", "two-node", "worker-join", "readdress", "three-node-install", "reinstall"}
 }
 
 func TestPlan(t *testing.T) {
@@ -151,6 +151,7 @@ func fullMatrixTests() map[string][]string {
 			"TestInstalledRuntimeManagementRotationSmoke",
 			"TestManagementIdentityRecovery",
 			"TestInstalledRuntimePersistedManifestsOmitManagementKey",
+			"TestVTPMSurvivesPowerCycle",
 		},
 	}
 }

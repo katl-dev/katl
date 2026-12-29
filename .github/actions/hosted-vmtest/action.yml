@@ -38,7 +38,7 @@ runs:
       with:
         packages: >-
           qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients
-          ovmf acl dnsmasq-base
+          ovmf acl dnsmasq-base swtpm swtpm-tools
     - name: Provision libvirt and device access
       if: inputs.prepared != 'true'
       shell: bash

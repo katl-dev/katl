@@ -593,7 +593,7 @@ func TestPartitionFormatting(t *testing.T) {
 func TestDestructiveTargetOperationsUseDiskSequence(t *testing.T) {
 	plan := executorPlan()
 	plan.TargetDisk = discovery.DiskIdentity{Path: plan.TargetDiskPath, DiskSeq: 12}
-	operations, err := BuildDiskOperations(plan, "")
+	operations, err := BuildDiskOperations(plan, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

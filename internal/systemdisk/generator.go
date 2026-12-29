@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/katl-dev/katl/internal/installer/disk"
 )
 
 // failureUnit fails local-fs.target when the system disk cannot be resolved,
@@ -29,6 +31,9 @@ type Boot struct {
 	// other than the root's, as when daemon-reload reruns the generator.
 	Var *Device
 	EFI *Device
+	// Run executes a program with env added to the generator's environment
+	// and returns its standard output. Nil runs it on this system.
+	Run func(env []string, name string, args ...string) ([]byte, error)
 }
 
 // Generate writes the generator output for boot into dir.
@@ -46,7 +51,11 @@ func Generate(dir string, boot Boot) error {
 	if err != nil {
 		return errors.Join(err, WriteFailure(dir, err))
 	}
-	if err := writeMounts(dir, layout.ESP.DevicePath(), layout.State.DevicePath()); err != nil {
+	state, err := stateDevice(dir, boot, layout.State)
+	if err != nil {
+		return errors.Join(err, WriteFailure(dir, err))
+	}
+	if err := writeMounts(dir, layout.ESP.DevicePath(), state); err != nil {
 		return errors.Join(err, WriteFailure(dir, err))
 	}
 	return nil
@@ -56,7 +65,7 @@ func Generate(dir string, boot Boot) error {
 // checks passed when they were made, and a disk attached since must not
 // replace or fail units that are in use.
 func regenerate(dir string, boot Boot) error {
-	state, err := partitionOf(boot.Sysfs, *boot.Var)
+	state, unlocked, err := mountedState(boot.Sysfs, *boot.Var)
 	if err != nil {
 		return fmt.Errorf("describe mounted /var: %w", err)
 	}
@@ -73,7 +82,15 @@ func regenerate(dir string, boot Boot) error {
 			esp = layout.ESP.DevicePath()
 		}
 	}
-	return writeMounts(dir, esp, state.DevicePath())
+	if !unlocked {
+		return writeMounts(dir, esp, state.DevicePath())
+	}
+	// var.mount is written first so that it survives a failure to describe
+	// the unlock unit again.
+	if err := writeMounts(dir, esp, disk.StateMappingPath); err != nil {
+		return err
+	}
+	return writeUnlock(dir, boot, state)
 }
 
 // writeMounts writes the system disk mounts. /var is required: a state
@@ -94,12 +111,18 @@ func writeMounts(dir, esp, state string) error {
 // WriteFailure writes generator output that stops the boot with the reason
 // and recovery guidance instead of mounting partitions from an uncertain disk.
 func WriteFailure(dir string, cause error) error {
+	summary := "KatlOS could not identify its system disk"
+	consequence := "KatlOS mounts /efi and /var only from the disk that holds the running root partition, and did not mount them."
 	guidance := "Check the disks attached to the node, then reboot."
 	var failure *Failure
 	if errors.As(cause, &failure) {
 		guidance = failure.Guidance
+		if failure.Summary != "" {
+			summary = failure.Summary
+			consequence = "KatlOS did not mount /efi or /var, and formatted nothing."
+		}
 	}
-	message := fmt.Sprintf("KatlOS could not identify its system disk: %v.\nKatlOS mounts /efi and /var only from the disk that holds the running root partition, and did not mount them.\n%s\nIf this boot was an upgrade trial, powering the node off and on returns to the previous generation.\n", cause, guidance)
+	message := fmt.Sprintf("%s: %v.\n%s\n%s\nIf this boot was an upgrade trial, powering the node off and on returns to the previous generation.\n", summary, cause, consequence, guidance)
 	if err := os.WriteFile(filepath.Join(dir, failureMessageFile), []byte(message), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", failureMessageFile, err)
 	}

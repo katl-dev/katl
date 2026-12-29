@@ -35,6 +35,7 @@ var groups = []group{
 	{"config", "./internal/vmtest", "TestInstalledRuntimeRequiredLinkHealth|TestInstalledRuntimeConfigApplyModesSmoke|TestInstalledRuntimeServiceSecuritySmoke|TestInstalledRuntimeCarrierRecovery|TestInstalledRuntimeLinkRecovery|TestInstalledRuntimeActivationFailureKeepsManagement", "config", 885},
 	{"update", "./internal/vmtest", "TestInstalledRuntimeSysupdateRootUKITransfer", "lifecycle", 325},
 	{"management", "./internal/vmtest", "TestInstalledRuntimeManagementRotationSmoke|TestManagementIdentityRecovery|TestInstalledRuntimePersistedManifestsOmitManagementKey", "lifecycle", 160},
+	{"vtpm", "./internal/vmtest", "TestVTPMSurvivesPowerCycle", "lifecycle", 120},
 	{"enable-mtls", "./internal/vmtest/scenarios", "TestManagementEnableMTLS", "cluster", 170},
 	{"storage", "./internal/vmtest/scenarios", "TestInstallerISOFirstInstallStorageAuthority", "readdress", 35},
 	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "cluster", 155},

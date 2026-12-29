@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/installer/discovery"
+	"github.com/katl-dev/katl/internal/recoverykey"
 )
 
 type CommandRunner interface {
@@ -28,6 +29,9 @@ type DiskExecutor struct {
 	// Discovery rediscovers hardware to revalidate a volume disk before each
 	// destructive command on it.
 	Discovery discovery.DiscoverySource
+	// KeyDir holds recovery keys while a command reads them. It must be on
+	// tmpfs; empty selects DefaultKeyDir.
+	KeyDir string
 }
 
 type DiskExecutionRequest struct {
@@ -37,6 +41,8 @@ type DiskExecutionRequest struct {
 	AllowDestructive  bool
 	DryRun            bool
 	TargetMountPrefix string
+	// StateKey is the recovery key of a plan that encrypts state.
+	StateKey recoverykey.Key
 }
 
 type DiskExecutionResult struct {
@@ -59,6 +65,9 @@ type DiskOperation struct {
 	// volume operation runs only after the volume disk is revalidated, and any
 	// other runs only once the volume is bound.
 	Volume string
+	// KeyFile is where the state recovery key is written for this command,
+	// and only while it runs.
+	KeyFile string
 }
 
 type DiskOperationGroup string
@@ -76,7 +85,7 @@ func (e DiskExecutor) Execute(ctx context.Context, request DiskExecutionRequest)
 	if err := checkBootPlan(request.Plan); err != nil {
 		return DiskExecutionResult{}, err
 	}
-	operations, err := BuildDiskOperations(request.Plan, request.TargetMountPrefix)
+	operations, err := e.operations(request)
 	if err != nil {
 		return DiskExecutionResult{}, err
 	}
@@ -87,11 +96,19 @@ func (e DiskExecutor) ExecuteGroup(ctx context.Context, request DiskExecutionReq
 	if err := checkBootPlan(request.Plan); err != nil {
 		return DiskExecutionResult{}, err
 	}
-	operations, err := BuildDiskOperations(request.Plan, request.TargetMountPrefix)
+	operations, err := e.operations(request)
 	if err != nil {
 		return DiskExecutionResult{}, err
 	}
 	return e.executeOperations(ctx, request, filterOperations(operations, group))
+}
+
+func (e DiskExecutor) operations(request DiskExecutionRequest) ([]DiskOperation, error) {
+	keyFile := ""
+	if len(request.StateKey.Secret()) > 0 {
+		keyFile = filepath.Join(e.keyDir(), "state")
+	}
+	return BuildDiskOperations(request.Plan, request.TargetMountPrefix, keyFile)
 }
 
 func (e DiskExecutor) executeOperations(ctx context.Context, request DiskExecutionRequest, operations []DiskOperation) (DiskExecutionResult, error) {
@@ -165,11 +182,7 @@ func (e DiskExecutor) executeOperations(ctx context.Context, request DiskExecuti
 			result.Boot = &boot
 			continue
 		}
-		if len(operation.Definitions) > 0 {
-			if err := runRepartOperation(ctx, e.Commands, operation); err != nil {
-				return DiskExecutionResult{}, fmt.Errorf("%s: %w", operation.Name, err)
-			}
-		} else if err := e.Commands.Run(ctx, operation.Command, operation.Args...); err != nil {
+		if err := e.runCommand(ctx, operation, request.StateKey); err != nil {
 			return DiskExecutionResult{}, fmt.Errorf("%s: %w", operation.Name, err)
 		}
 		if operation.Name == "mount-state" && e.RecordStateMounted != nil {
@@ -180,6 +193,21 @@ func (e DiskExecutor) executeOperations(ctx context.Context, request DiskExecuti
 	}
 
 	return result, nil
+}
+
+func (e DiskExecutor) runCommand(ctx context.Context, operation DiskOperation, key recoverykey.Key) (err error) {
+	if operation.KeyFile != "" {
+		if err := writeKeyFile(operation.KeyFile, key); err != nil {
+			return err
+		}
+		defer func() {
+			err = errors.Join(err, os.Remove(operation.KeyFile))
+		}()
+	}
+	if len(operation.Definitions) > 0 {
+		return runRepartOperation(ctx, e.Commands, operation)
+	}
+	return e.Commands.Run(ctx, operation.Command, operation.Args...)
 }
 
 func runRepartOperation(ctx context.Context, commands CommandRunner, operation DiskOperation) error {
@@ -223,13 +251,15 @@ func operationInGroup(operation DiskOperation, group DiskOperationGroup) bool {
 	case FormatOperations:
 		return strings.HasPrefix(operation.Name, "format-")
 	case MountOperations:
-		return strings.HasPrefix(operation.Name, "create-mountpoint-") || strings.HasPrefix(operation.Name, "mount-") || operation.Name == "install-systemd-boot"
+		return strings.HasPrefix(operation.Name, "unlock-state-") || operation.Name == "lock-state" || strings.HasPrefix(operation.Name, "create-mountpoint-") || strings.HasPrefix(operation.Name, "mount-") || operation.Name == "install-systemd-boot"
 	default:
 		return false
 	}
 }
 
-func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix string) ([]DiskOperation, error) {
+// BuildDiskOperations lists the commands that carry out plan. A plan that
+// encrypts state needs stateKeyFile, where its recovery key is read from.
+func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix, stateKeyFile string) ([]DiskOperation, error) {
 	if targetMountPrefix == "" {
 		targetMountPrefix = "/mnt/target"
 	}
@@ -238,9 +268,22 @@ func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix string) ([]DiskO
 		return nil, fmt.Errorf("target disk: %w", err)
 	}
 
+	definitions, err := systemDefinitions(plan, stateKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	createGPT := DiskOperation{Name: "create-gpt", Command: "systemd-repart", Args: repartArgs(target), Definitions: definitions, Env: []string{"SYSTEMD_REPART_MKFS_OPTIONS_EXT4=-O verity"}, Destructive: true}
+	encryptedState, encrypted := plan.encryptedState()
+	if encrypted {
+		// Encryption needs repart's online mode. The TPM credential is sealed
+		// to no PCR.
+		createGPT.Args = append([]string{"--offline=no", "--tpm2-device=auto", "--tpm2-pcrs="}, createGPT.Args...)
+		createGPT.KeyFile = stateKeyFile
+	}
+
 	operations := []DiskOperation{
 		{Name: "wipe-target-signatures", Command: "wipefs", Args: []string{"--all", target}, Destructive: true},
-		{Name: "create-gpt", Command: "systemd-repart", Args: repartArgs(target), Definitions: systemDefinitions(plan), Env: []string{"SYSTEMD_REPART_MKFS_OPTIONS_EXT4=-O verity"}, Destructive: true},
+		createGPT,
 		{Name: "reread-partitions", Command: "partprobe", Args: []string{target}},
 		{Name: "settle-partitions", Command: "udevadm", Args: []string{"settle"}},
 	}
@@ -259,6 +302,10 @@ func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix string) ([]DiskO
 			}
 			operations = append(operations, DiskOperation{Name: "create-mountpoint-" + partition.Name, Command: "mkdir", Args: []string{"-p", targetMountPrefix + partition.MountPath}})
 			source, _ := SystemPartitionDevice(plan, partition.GPTLabel)
+			if encrypted && partition.GPTLabel == encryptedState.GPTLabel {
+				operations = append(operations, unlockStateOperations(partition.GPTLabel, source, stateKeyFile)...)
+				source = StateMappingPath
+			}
 			operations = append(operations, DiskOperation{Name: name, Command: "mount", Args: []string{source, targetMountPrefix + partition.MountPath}, Partition: partition.GPTLabel})
 		}
 	}
@@ -290,9 +337,25 @@ func volumeDefinition(volume VolumePlan) string {
 	}, "\n")
 }
 
+// unlockStateOperations opens state once with each credential before anything
+// is written to it, and leaves it open through the TPM. Neither attempt may
+// prompt or fall back to another credential.
+func unlockStateOperations(label, device, keyFile string) []DiskOperation {
+	attach := func(name, key, options string) DiskOperation {
+		return DiskOperation{Name: name, Command: "systemd-cryptsetup", Args: []string{"attach", StateMapping, device, key, "luks,headless=true,tries=1" + options}, Partition: label}
+	}
+	recovery := attach("unlock-state-recovery-key", keyFile, "")
+	recovery.KeyFile = keyFile
+	return []DiskOperation{
+		recovery,
+		{Name: "lock-state", Command: "systemd-cryptsetup", Args: []string{"detach", StateMapping}, Partition: label},
+		attach("unlock-state-tpm2", "-", ",tpm2-device=auto"),
+	}
+}
+
 // Repart creates and formats Katl-owned partitions in definition order. Root
 // slots remain unformatted because their immutable images are written separately.
-func systemDefinitions(plan DiskLayoutPlan) []string {
+func systemDefinitions(plan DiskLayoutPlan, stateKeyFile string) ([]string, error) {
 	var definitions []string
 	for _, partition := range plan.Partitions {
 		lines := []string{"[Partition]", "Type=" + partitionTypeGUID(partition.Type), "Label=" + partition.GPTLabel}
@@ -303,9 +366,17 @@ func systemDefinitions(plan DiskLayoutPlan) []string {
 		if partition.Name != "root-a" && partition.Name != "root-b" {
 			lines = append(lines, "Format="+partition.Filesystem)
 		}
+		if partition.Encrypted {
+			// Without a key file repart encrypts to an empty key.
+			if stateKeyFile == "" {
+				return nil, fmt.Errorf("%s is to be encrypted: %w", partition.GPTLabel, ErrNoRecoveryKey)
+			}
+			// Discard is explicit because --discard=no would disable it.
+			lines = append(lines, "Encrypt=key-file+tpm2", "KeyFile="+stateKeyFile, "EncryptKDF=minimal", "Discard=yes")
+		}
 		definitions = append(definitions, strings.Join(lines, "\n")+"\n")
 	}
-	return definitions
+	return definitions, nil
 }
 
 // repartArgs seeds partition and disk GUIDs randomly so every install gets
@@ -501,8 +572,8 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		if bound := plan.PartitionUUIDs[expected.GPTLabel]; bound != "" && !strings.EqualFold(strings.TrimSpace(partition.PartitionUUID), bound) {
 			return fmt.Errorf("%s on %s has PARTUUID %s, not the bound %s", expected.GPTLabel, target.Path, partition.PartitionUUID, bound)
 		}
-		if partition.FilesystemSignature == discovery.SignatureLUKS {
-			return fmt.Errorf("%s on %s is encrypted with LUKS, but no encryption was requested", expected.GPTLabel, target.Path)
+		if _, err := mountDevice(partition, expected.Encrypted); err != nil {
+			return fmt.Errorf("%s on %s %w", expected.GPTLabel, target.Path, err)
 		}
 	}
 	if _, ok := partitionsByLabel[plan.Boot.RootPartitionLabel]; !ok {
@@ -517,7 +588,11 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		if !ok {
 			return fmt.Errorf("%s partition is not mounted at %s", expected.GPTLabel, target)
 		}
-		if want := partitionsByLabel[expected.GPTLabel].Path; source != want {
+		want, err := mountDevice(partitionsByLabel[expected.GPTLabel], expected.Encrypted)
+		if err != nil {
+			return fmt.Errorf("%s %w", expected.GPTLabel, err)
+		}
+		if source != want {
 			return fmt.Errorf("%s is mounted from %s, not the target disk partition %s", target, source, want)
 		}
 	}
@@ -532,8 +607,8 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		if err != nil {
 			return fmt.Errorf("volume %q: %w", volume.Name, err)
 		}
-		if partition.FilesystemSignature == discovery.SignatureLUKS {
-			return fmt.Errorf("volume %q partition %s is encrypted with LUKS, but no encryption was requested", volume.Name, partition.Path)
+		if _, err := mountDevice(partition, false); err != nil {
+			return fmt.Errorf("volume %q partition %s %w", volume.Name, partition.Path, err)
 		}
 		binding, err := bindVolume(facts, volume)
 		if err != nil {
@@ -548,6 +623,27 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 	}
 
 	return nil
+}
+
+// mountDevice returns the device a partition's filesystem is mounted from: the
+// partition itself, or the state mapping opened on it. It refuses a partition
+// whose encryption differs from the one requested.
+func mountDevice(partition BlockDevice, encrypted bool) (string, error) {
+	if !encrypted {
+		if partition.FilesystemSignature == discovery.SignatureLUKS {
+			return "", fmt.Errorf("is encrypted with LUKS, but no encryption was requested")
+		}
+		return partition.Path, nil
+	}
+	if discovery.PartitionContent(partition) != discovery.ContentUnlocked {
+		return "", fmt.Errorf("is not an unlocked LUKS2 volume, but encryption was requested")
+	}
+	for _, child := range partition.Partitions {
+		if child.Type == discovery.DeviceCrypt && child.Path == StateMappingPath {
+			return child.Path, nil
+		}
+	}
+	return "", fmt.Errorf("is not open as %s", StateMappingPath)
 }
 
 func isRootWrite(operation DiskOperation) bool {

@@ -65,7 +65,7 @@ func TestPreservingAPartitionThatIsNotPlaintext(t *testing.T) {
 		{"u-luks1", discovery.ContentUnsupported, "holds crypto_LUKS 1, which Katl cannot reuse"},
 		{"u-blank", discovery.ContentUninitialised, "has no reusable filesystem"},
 		{"u-plain", discovery.ContentFilesystem, ""},
-		{"u-open", discovery.ContentUnlocked, "partition /dev/vda6 is encrypted with LUKS"},
+		{"u-open", discovery.ContentUnlocked, "/dev/vda6 is in use by the open crypt mapping"},
 		{"u-lvm", discovery.ContentUnsupported, "partition /dev/vda7 is mounted"},
 	} {
 		t.Run(test.label, func(t *testing.T) {

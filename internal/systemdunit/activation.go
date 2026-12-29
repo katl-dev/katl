@@ -4,6 +4,9 @@ import "strings"
 
 const TargetName = "katl-configured-units.target"
 
+// BootHealthSettledTarget is reached when boot health has finished for a boot.
+const BootHealthSettledTarget = "katl-boot-health-settled.target"
+
 type Activation struct {
 	Enabled  []string
 	Required []string

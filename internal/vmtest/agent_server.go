@@ -510,6 +510,7 @@ func defaultAgentCommands() map[string]bool {
 		"sshd":              true,
 		"stat":              true,
 		"sync":              true,
+		"systemd-creds":     true,
 		"sysctl":            true,
 		"systemctl":         true,
 		"systemd-run":       true,

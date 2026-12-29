@@ -52,7 +52,7 @@ func TestBindSystemPartitions(t *testing.T) {
 
 	plan.PartitionUUIDs = bound
 	operations := map[string]DiskOperation{}
-	built, err := BuildDiskOperations(plan, "/mnt/target")
+	built, err := BuildDiskOperations(plan, "/mnt/target", "")
 	if err != nil {
 		t.Fatal(err)
 	}
