@@ -645,6 +645,10 @@ if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
 fi
 
 prepare_build_dirs
+build_runtime_rpms=0
+if [[ "$kernel_profile" == runtime || "$runtime_rpms_only" == 1 ]]; then
+    build_runtime_rpms=1
+fi
 if [[ -n "$installer_package_set" ]]; then
     mkosi_installer_package_set="$build_dir/${installer_package_set##*/}"
     mkosi_env+=(--manifest-format json)
@@ -665,7 +669,7 @@ host_env=(
     "KATL_VMTEST_IMAGE_SUPPORT=$vmtest_image_support"
     "KATL_EMIT_RUNTIME_ARTIFACT=$emit_runtime_artifact"
     "KATL_EMIT_INSTALLER_ISO=$emit_installer_iso"
-    "KATL_BUILD_RUNTIME_RPMS=$([[ "$kernel_profile" == runtime || "$runtime_rpms_only" == 1 ]] && echo 1 || echo 0)"
+    "KATL_BUILD_RUNTIME_RPMS=$build_runtime_rpms"
     "KATL_RUNTIME_RPMS_ONLY=$runtime_rpms_only"
     "KATL_INSTALLER_PACKAGE_SET=$mkosi_installer_package_set"
 )
@@ -680,6 +684,16 @@ for name in SOURCE_DATE_EPOCH KATL_ARCHITECTURE KATL_KATLOS_IMAGE KATL_KATLOS_IM
 done
 if [[ -z "$offline" ]]; then
     (cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" go mod download)
+    if [[ "$build_runtime_rpms" == 1 ]]; then
+        # rpmbuild selects this toolchain inside mkosi box, where Go cannot
+        # resolve names if /etc/resolv.conf links outside the box, so it must
+        # already be in the module cache.
+        containerd_go="$(jq -er .goVersion "$repo_root/packages/containerd/source.json")"
+        (cd "$repo_root" && GOCACHE="$go_build_cache" GOMODCACHE="$go_mod_cache" \
+            "$repo_root/scripts/retry" --attempts 3 --backoff 5 --timeout 600 \
+            --title 'Go toolchain download' --what "download Go $containerd_go for containerd" -- \
+            go mod download "golang.org/toolchain@v0.0.1-go$containerd_go.linux-amd64")
+    fi
 fi
 status=0
 (cd "$repo_root" && scripts/mkosi-userns env -i "${host_env[@]}" scripts/katl-devstorage checkout --flavour "$flavour" -- scripts/mkosi-host "$tools_tree" '{image-cache}' '{package-cache}' "${mkosi_env[@]}" "$@") || status=$?
