@@ -44,6 +44,11 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 		root = "/"
 	}
 	runStartupRepairs(root)
+	// A key file left by an agent that died while a command read it must not
+	// outlive that agent.
+	if err := removeRecoveryKeyFiles(root); err != nil {
+		log.Printf("remove recovery key files: %v", err)
+	}
 	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
 	if err != nil {
 		return err
@@ -63,6 +68,7 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 		executor := NewExecutor(root, store, agentServer.AgentStartID)
 		executor.nodeBootHealth = agentServer.nodeBootHealth
 		executor.BootMover = agentServer.BootMover
+		executor.recoveryKeys = agentServer.recoveryKeys
 		deferredPromotions, err = executor.recoverLivePromotions(ctx, currentBootID())
 		if err != nil {
 			return err

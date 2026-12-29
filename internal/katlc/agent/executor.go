@@ -85,6 +85,7 @@ type Executor struct {
 	ConfigureLocalAPI      LocalAPIAccessConfigurator
 	volumeDevices          volumeDevices
 	readStateVolume        stateVolumeReader
+	recoveryKeys           *recoveryKeyStage
 	Async                  bool
 	workerMu               sync.Mutex
 	workerWG               sync.WaitGroup
@@ -270,6 +271,9 @@ func (e *Executor) recordUnhandledExecutionFailure(operationID string, cause err
 }
 
 func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord) error {
+	// Recovery keys the operation claimed last no longer than it does.
+	defer e.recoveryKeys.release(record.OperationID)
+
 	// The durable operation record excludes new submissions; this process lock
 	// also excludes overlapping executors across agent restarts.
 	lock, err := e.Store.AcquireMutationLock()

@@ -45,7 +45,7 @@ func TestVolumeMountNativeEtcFilesRequiresExactBindingSet(t *testing.T) {
 		want     string
 	}{
 		{name: "missing", want: `volume "data" has no generation-owned device binding`},
-		{name: "empty identity", bindings: []generation.VolumeBinding{{Name: "data"}}, want: `has no partition or filesystem UUID`},
+		{name: "empty identity", bindings: []generation.VolumeBinding{{Name: "data"}}, want: `partition or filesystem UUID`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := volumeMountNativeEtcFiles(volumes, test.bindings)

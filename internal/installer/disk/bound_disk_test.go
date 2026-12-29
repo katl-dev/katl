@@ -135,7 +135,7 @@ func TestPrepareVolumeRefusesChangedTarget(t *testing.T) {
 			commands := &NoopCommandRunner{}
 			source := discovery.StaticDiscoverySource{Facts: HardwareFacts{BlockDevices: test.disks}}
 
-			_, err := PrepareVolumes(context.Background(), commands, source, []VolumePlan{test.plan})
+			_, err := (DiskExecutor{Commands: commands, Discovery: source}).PrepareVolumes(context.Background(), []VolumePlan{test.plan}, nil)
 
 			if !errors.Is(err, ErrVolumeRefused) || !mentions(err, test.want...) {
 				t.Fatalf("PrepareVolumes() error = %v, want ErrVolumeRefused naming %q", err, test.want)
@@ -163,7 +163,7 @@ func (d changingDiscovery) Discover(context.Context) (HardwareFacts, error) {
 func TestPrepareVolumeRechecksBeforeEachCommand(t *testing.T) {
 	commands := &NoopCommandRunner{}
 
-	_, err := PrepareVolumes(context.Background(), commands, changingDiscovery{commands: commands}, []VolumePlan{formatVolume()})
+	_, err := (DiskExecutor{Commands: commands, Discovery: changingDiscovery{commands: commands}}).PrepareVolumes(context.Background(), []VolumePlan{formatVolume()}, nil)
 
 	if !errors.Is(err, discovery.ErrTargetDiskChanged) {
 		t.Fatalf("PrepareVolumes() error = %v, want ErrTargetDiskChanged", err)
@@ -192,7 +192,7 @@ func TestPrepareVolumeAddressesByDiskSequence(t *testing.T) {
 			}
 			commands := &NoopCommandRunner{}
 
-			if _, err := PrepareVolumes(context.Background(), commands, source, []VolumePlan{test.plan}); err != nil {
+			if _, err := (DiskExecutor{Commands: commands, Discovery: source}).PrepareVolumes(context.Background(), []VolumePlan{test.plan}, nil); err != nil {
 				t.Fatalf("PrepareVolumes() error = %v", err)
 			}
 
@@ -213,7 +213,7 @@ func TestDiskWithoutDiskSequenceIsRefused(t *testing.T) {
 		plan.Disk = unsequenced
 		commands := &NoopCommandRunner{}
 
-		_, err := PrepareVolumes(context.Background(), commands, discovery.StaticDiscoverySource{}, []VolumePlan{plan})
+		_, err := (DiskExecutor{Commands: commands, Discovery: discovery.StaticDiscoverySource{}}).PrepareVolumes(context.Background(), []VolumePlan{plan}, nil)
 
 		if !mentions(err, want...) {
 			t.Fatalf("PrepareVolumes() error = %v, want %q", err, want)
@@ -226,7 +226,7 @@ func TestDiskWithoutDiskSequenceIsRefused(t *testing.T) {
 		plan := executorPlan()
 		plan.TargetDisk = unsequenced
 
-		_, err := BuildDiskOperations(plan, "", "")
+		_, err := BuildDiskOperations(plan, "", nil)
 
 		if !mentions(err, want...) {
 			t.Fatalf("BuildDiskOperations() error = %v, want %q", err, want)
@@ -505,7 +505,7 @@ func TestPrepareVolumesChecksEveryVolumeFirst(t *testing.T) {
 		source := discovery.StaticDiscoverySource{Facts: HardwareFacts{BlockDevices: []BlockDevice{otherDisk, replaced}}}
 		commands := &NoopCommandRunner{}
 
-		changed, err := PrepareVolumes(context.Background(), commands, source, []VolumePlan{first, formatVolume()})
+		changed, err := (DiskExecutor{Commands: commands, Discovery: source}).PrepareVolumes(context.Background(), []VolumePlan{first, formatVolume()}, nil)
 
 		if !errors.Is(err, discovery.ErrTargetDiskChanged) {
 			t.Fatalf("PrepareVolumes() error = %v, want ErrTargetDiskChanged", err)
@@ -519,7 +519,7 @@ func TestPrepareVolumesChecksEveryVolumeFirst(t *testing.T) {
 		source := discovery.StaticDiscoverySource{Facts: HardwareFacts{BlockDevices: []BlockDevice{otherDisk, volumeDiskWith(dataPartition())}}}
 		commands := &failingCommandRunner{fail: "mkfs.xfs"}
 
-		changed, err := PrepareVolumes(context.Background(), commands, source, []VolumePlan{first, formatVolume()})
+		changed, err := (DiskExecutor{Commands: commands, Discovery: source}).PrepareVolumes(context.Background(), []VolumePlan{first, formatVolume()}, nil)
 
 		if err == nil {
 			t.Fatal("PrepareVolumes() error = nil, want the mkfs.xfs failure")
@@ -605,7 +605,7 @@ func TestPrepareVolumesWipeOfRepartitionedDisk(t *testing.T) {
 		first := VolumePlan{Name: "first", TargetKind: "disk", Disk: discovery.DiskIdentity{Path: "/dev/vdc", DiskSeq: 4, SizeBytes: 8 << 30}, Filesystem: "xfs", MountPath: "/var/mnt/first", Wipe: true, Repartition: true}
 		commands := &NoopCommandRunner{}
 
-		_, err := PrepareVolumes(context.Background(), commands, replacedAfterWipe{commands: commands}, []VolumePlan{first, repartitionVolume()})
+		_, err := (DiskExecutor{Commands: commands, Discovery: replacedAfterWipe{commands: commands}}).PrepareVolumes(context.Background(), []VolumePlan{first, repartitionVolume()}, nil)
 
 		if !errors.Is(err, discovery.ErrTargetDiskChanged) {
 			t.Fatalf("PrepareVolumes() error = %v, want ErrTargetDiskChanged", err)
@@ -625,7 +625,7 @@ func TestPrepareVolumesWipeOfRepartitionedDisk(t *testing.T) {
 		source := discovery.StaticDiscoverySource{Facts: HardwareFacts{BlockDevices: []BlockDevice{volumeDiskWith()}}}
 		commands := &failingCommandRunner{fail: "wipefs"}
 
-		changed, err := PrepareVolumes(context.Background(), commands, source, []VolumePlan{repartitionVolume()})
+		changed, err := (DiskExecutor{Commands: commands, Discovery: source}).PrepareVolumes(context.Background(), []VolumePlan{repartitionVolume()}, nil)
 
 		if err == nil {
 			t.Fatal("PrepareVolumes() error = nil, want the wipefs failure")

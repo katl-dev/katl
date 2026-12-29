@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
+	"github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"github.com/katl-dev/katl/internal/recoverykey"
 )
@@ -75,37 +77,99 @@ func keysInState(entries []recoverykey.Entry, states ...recoverykey.State) []rec
 	return keys
 }
 
-// installKey is the recovery key one install encrypts a node's state with.
-type installKey struct {
+// newVolumeKey is the recovery key of a volume a node is about to create.
+type newVolumeKey struct {
 	store  recoverykey.Store
 	file   string
 	volume recoverykey.Volume
 	key    recoverykey.Key
 }
 
-// saveInstallKey returns the key to install node with. It is on stable storage
-// before it is returned, so that no node can ever hold a volume whose recovery
-// key the workstation does not have. A retried install gets the same key.
-func saveInstallKey(configPath, node string, stderr io.Writer) (installKey, error) {
+// saveVolumeKeys returns a key for each of node's volumes that is to be created
+// encrypted. Each is on stable storage before it is returned, so that no node
+// can ever hold a volume whose recovery key the workstation does not have. A
+// retried command gets the same keys.
+func saveVolumeKeys(configPath, node string, names []string, stderr io.Writer) ([]newVolumeKey, error) {
+	if len(names) == 0 {
+		return nil, nil
+	}
 	store, cluster, file, err := recoveryKeys(configPath)
 	if err != nil {
-		return installKey{}, fmt.Errorf("node %s requests encrypted state: %w", node, err)
+		return nil, fmt.Errorf("node %s requests encrypted storage: %w", node, err)
 	}
-	volume := recoverykey.Volume{Cluster: cluster, Node: node, Name: recoverykey.StateVolume}
-	entry, err := store.Pending(volume)
-	if err != nil {
-		return installKey{}, fmt.Errorf("save the recovery key of node %s; nothing was sent to the node: %w", node, err)
+	keys := make([]newVolumeKey, 0, len(names))
+	for _, name := range names {
+		volume := recoverykey.Volume{Cluster: cluster, Node: node, Name: name}
+		entry, err := store.Pending(volume)
+		if err != nil {
+			return nil, fmt.Errorf("save the recovery key of %s on node %s; nothing was sent to the node: %w", name, node, err)
+		}
+		if _, err := fmt.Fprintf(stderr, "%s: recovery key for %s saved to %s\n%*sBack this file up. Without it, %s cannot be read if the TPM or motherboard is replaced.\n", node, name, file, len(node)+2, "", name); err != nil {
+			return nil, err
+		}
+		keys = append(keys, newVolumeKey{store: store, file: file, volume: volume, key: entry.Key})
 	}
-	if _, err := fmt.Fprintf(stderr, "%s: recovery key for state saved to %s\n%*sBack this file up. Without it, state cannot be read if the TPM or motherboard is replaced.\n", node, file, len(node)+2, ""); err != nil {
-		return installKey{}, err
-	}
-	return installKey{store: store, file: file, volume: volume, key: entry.Key}, nil
+	return keys, nil
 }
 
-// record marks the key as opening the node's state once the installer reports
-// that it proved so. Without that report the key stays pending, which a later
+// requestKeys is the form keys are sent to a node in.
+func requestKeys(keys []newVolumeKey) map[string]string {
+	out := make(map[string]string, len(keys))
+	for _, key := range keys {
+		out[key.volume.Name] = string(key.key.Secret())
+	}
+	return out
+}
+
+// stageVolumeKeys sends keys to the node that is about to create their volumes
+// and returns the reference the apply request names them by, or an empty one
+// when there are no keys. The keys travel in this request alone, and no error
+// quotes them.
+func stageVolumeKeys(ctx context.Context, client agentapi.KatlcAgentClient, request *agentapi.StageRecoveryKeysRequest, keys []newVolumeKey, stderr io.Writer) (string, error) {
+	if len(keys) == 0 {
+		return "", nil
+	}
+	node := request.GetExpectedInventoryNodeName()
+	if identity, ok := ctx.Value(managementDialIdentityKey{}).(managementDialIdentity); ok && identity.credentials != nil && identity.credentials.Authentication == managementidentity.TrustedNetwork {
+		if _, err := fmt.Fprintln(stderr, trustedNetworkKeyWarning); err != nil {
+			return "", err
+		}
+	}
+	request.RecoveryKeys = requestKeys(keys)
+	staged, err := client.StageRecoveryKeys(ctx, request)
+	if err != nil {
+		return "", fmt.Errorf("send recovery keys to %s; no volume was changed: %w", node, err)
+	}
+	if staged.GetReference() == "" {
+		return "", fmt.Errorf("send recovery keys to %s: the node returned no reference; no volume was changed", node)
+	}
+	return staged.GetReference(), nil
+}
+
+// appliedVolumes adapts an operation result, which names a created volume only
+// after both its recovery key and the TPM opened it.
+func appliedVolumes(volumes []*agentapi.EncryptedVolume) []installstatus.EncryptedVolume {
+	out := make([]installstatus.EncryptedVolume, 0, len(volumes))
+	for _, volume := range volumes {
+		out = append(out, installstatus.EncryptedVolume{
+			Name: volume.GetName(), LUKSUUID: volume.GetLuksUuid(),
+			Proved: []string{installstatus.ProvedRecoveryKey, installstatus.ProvedTPM2},
+		})
+	}
+	return out
+}
+
+// recordVolumeKeys records each key the node reports as opening its new volume.
+func recordVolumeKeys(keys []newVolumeKey, volumes []installstatus.EncryptedVolume, stderr io.Writer) {
+	for _, key := range keys {
+		key.record(volumes, stderr)
+	}
+}
+
+// record marks the key as opening the volume once the node reports that it
+// proved so. Without that report the key stays pending, which a later
 // credential change resolves.
-func (k installKey) record(volumes []installstatus.EncryptedVolume, stderr io.Writer) {
+func (k newVolumeKey) record(volumes []installstatus.EncryptedVolume, stderr io.Writer) {
 	index := slices.IndexFunc(volumes, func(volume installstatus.EncryptedVolume) bool {
 		return volume.Name == k.volume.Name && slices.Contains(volume.Proved, installstatus.ProvedRecoveryKey)
 	})
@@ -114,13 +178,13 @@ func (k installKey) record(volumes []installstatus.EncryptedVolume, stderr io.Wr
 	}
 	entries, err := volumeKeys(k.store, k.volume)
 	if err == nil {
-		// The install made the volume anew, so earlier keys no longer open it.
+		// The volume was made anew, so earlier keys no longer open it.
 		err = k.store.Confirm(k.volume, volumes[index].LUKSUUID, []recoverykey.Key{k.key}, keysInState(entries, recoverykey.Active))
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "warning: the recovery key of node %s stays recorded as pending in %s and still opens its state: %v\n", k.volume.Node, k.file, err)
+		fmt.Fprintf(stderr, "warning: the recovery key of %s on node %s stays recorded as pending in %s and still opens it: %v\n", k.volume.Name, k.volume.Node, k.file, err)
 	}
 	if slices.Contains(volumes[index].Proved, installstatus.ProvedTPM2) {
-		fmt.Fprintf(stderr, "%s: state encrypted (LUKS2, TPM2 + recovery key)\n", k.volume.Node)
+		fmt.Fprintf(stderr, "%s: %s encrypted (LUKS2, TPM2 + recovery key)\n", k.volume.Node, k.volume.Name)
 	}
 }

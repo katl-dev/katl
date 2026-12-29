@@ -9,32 +9,81 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/recoverykey"
 )
 
-// EncryptedState returns the discovered partition that plan encrypts, whose
-// filesystem UUID is the LUKS UUID, or false when it encrypts none.
-func EncryptedState(facts HardwareFacts, plan DiskLayoutPlan) (BlockDevice, bool, error) {
-	planned, encrypted := plan.encryptedState()
-	if !encrypted {
-		return BlockDevice{}, false, nil
+// EncryptedStorage is one encrypted filesystem of an installed layout.
+type EncryptedStorage struct {
+	// Name is the volume name, or recoverykey.StateVolume.
+	Name     string
+	LUKSUUID string
+	// Created reports that the install made the volume, so both of its
+	// credentials were proved. One it preserved was opened with the TPM only.
+	Created bool
+}
+
+// EncryptedStorageOf returns what plan encrypts, as discovered.
+func EncryptedStorageOf(facts HardwareFacts, plan DiskLayoutPlan) ([]EncryptedStorage, error) {
+	var storage []EncryptedStorage
+	add := func(name string, partition BlockDevice, created bool) error {
+		if partition.FilesystemUUID == "" {
+			return fmt.Errorf("%s has no LUKS UUID", partition.Path)
+		}
+		storage = append(storage, EncryptedStorage{Name: name, LUKSUUID: partition.FilesystemUUID, Created: created})
+		return nil
 	}
-	target, err := discovery.MatchBoundDisk(facts, plan.TargetDisk)
-	if err != nil {
-		return BlockDevice{}, true, fmt.Errorf("target disk: %w", err)
+	if planned, encrypted := plan.encryptedState(); encrypted {
+		target, err := discovery.MatchBoundDisk(facts, plan.TargetDisk)
+		if err != nil {
+			return nil, fmt.Errorf("target disk: %w", err)
+		}
+		partition, err := partitionOnDisk(target, "labelled "+planned.GPTLabel, func(candidate BlockDevice) bool {
+			return candidate.GPTLabel == planned.GPTLabel
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := add(recoverykey.StateVolume, partition, true); err != nil {
+			return nil, err
+		}
 	}
-	partition, err := partitionOnDisk(target, "labelled "+planned.GPTLabel, func(candidate BlockDevice) bool {
-		return candidate.GPTLabel == planned.GPTLabel
-	})
-	if err != nil {
-		return BlockDevice{}, true, err
+	for _, volume := range plan.VolumeMounts {
+		if !volume.Encrypted {
+			continue
+		}
+		partition, err := boundVolumePartition(facts, volume)
+		if err != nil {
+			return nil, fmt.Errorf("volume %q: %w", volume.Name, err)
+		}
+		if err := add(volume.Name, partition, volume.Destructive()); err != nil {
+			return nil, fmt.Errorf("volume %q: %w", volume.Name, err)
+		}
 	}
-	if partition.FilesystemUUID == "" {
-		return BlockDevice{}, true, fmt.Errorf("%s on %s has no LUKS UUID", planned.GPTLabel, target.Path)
+	return storage, nil
+}
+
+// EncryptedCreations names what plan creates encrypted, each of which needs a
+// recovery key.
+func (p DiskLayoutPlan) EncryptedCreations() []string {
+	var names []string
+	if _, encrypted := p.encryptedState(); encrypted {
+		names = append(names, recoverykey.StateVolume)
 	}
-	return partition, true, nil
+	for _, volume := range p.VolumeMounts {
+		if volume.Encrypted && volume.Destructive() {
+			names = append(names, volume.Name)
+		}
+	}
+	return names
+}
+
+// Encrypts reports whether plan creates or opens anything encrypted.
+func (p DiskLayoutPlan) Encrypts() bool {
+	_, state := p.encryptedState()
+	return state || slices.ContainsFunc(p.VolumeMounts, func(volume VolumePlan) bool { return volume.Encrypted })
 }
 
 // DefaultKeyDir holds recovery keys on the installer while a command reads
@@ -53,15 +102,18 @@ func (e DiskExecutor) keyDir() string {
 	return DefaultKeyDir
 }
 
-// CheckEncryption reports whether this machine can create what plan encrypts.
-// It changes no disk, so it must run before the first destructive command: a
-// recovery key is needed, and a TPM2 that unseals what it sealed.
-func (e DiskExecutor) CheckEncryption(ctx context.Context, plan DiskLayoutPlan, stateKey recoverykey.Key) error {
-	if _, encrypted := plan.encryptedState(); !encrypted {
+// CheckEncryption reports whether this machine can create and open what plan
+// encrypts. It changes no disk, so it must run before the first destructive
+// command: each volume to be created needs a recovery key, and anything
+// encrypted needs a TPM2 that unseals what it sealed.
+func (e DiskExecutor) CheckEncryption(ctx context.Context, plan DiskLayoutPlan, keys map[string]recoverykey.Key) error {
+	if !plan.Encrypts() {
 		return nil
 	}
-	if _, err := recoverykey.Parse(string(stateKey.Secret())); err != nil {
-		return fmt.Errorf("state is to be encrypted: %w", ErrNoRecoveryKey)
+	for _, name := range plan.EncryptedCreations() {
+		if _, err := recoverykey.Parse(string(keys[name].Secret())); err != nil {
+			return fmt.Errorf("%s is to be encrypted: %w", name, ErrNoRecoveryKey)
+		}
 	}
 	if e.Commands == nil {
 		return fmt.Errorf("command runner is required")

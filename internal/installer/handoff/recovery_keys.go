@@ -89,21 +89,24 @@ func (s *HandoffServer) handleRecoveryKeys(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, RecoveryKeysResponse{Reference: reference})
 }
 
-// namedKeys returns the staged keys an install request names. The caller holds
-// s.mu.
+// namedKeys returns the staged keys an install request names, which must hold
+// one for everything it creates encrypted. The caller holds s.mu.
 func (s *HandoffServer) namedKeys(r *http.Request, installManifest manifest.Manifest) (map[string]recoverykey.Key, *requestError) {
 	reference := r.URL.Query().Get(RecoveryKeysQuery)
 	if reference != "" && reference != s.staged.reference {
 		return nil, &requestError{http.StatusConflict, "the named recovery keys are not the latest ones posted; post this install's recovery keys again"}
 	}
-	if !installManifest.Install.State.Encrypted() {
+	names := installManifest.Install.EncryptedCreations()
+	if len(names) == 0 {
 		return nil, nil
 	}
 	if reference == "" {
-		return nil, &requestError{http.StatusBadRequest, "the node requests encrypted storage; post its recovery key to /v1/recovery-keys and name the reference in " + RecoveryKeysQuery}
+		return nil, &requestError{http.StatusBadRequest, "the node requests encrypted storage; post its recovery keys to /v1/recovery-keys and name the reference in " + RecoveryKeysQuery}
 	}
-	if _, ok := s.staged.keys[recoverykey.StateVolume]; !ok {
-		return nil, &requestError{http.StatusBadRequest, "the named recovery keys hold none for the state volume"}
+	for _, name := range names {
+		if _, ok := s.staged.keys[name]; !ok {
+			return nil, &requestError{http.StatusBadRequest, "the named recovery keys hold none for the " + name + " volume"}
+		}
 	}
 	return maps.Clone(s.staged.keys), nil
 }

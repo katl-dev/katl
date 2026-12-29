@@ -34,6 +34,11 @@ service KatlcAgent {
   // request creates an operation record.
   rpc EnrollStorageTPM(EnrollStorageTPMRequest) returns (StorageCredentialsResult);
   rpc RotateRecoveryKey(RotateRecoveryKeyRequest) returns (StorageCredentialsResult);
+  // StageRecoveryKeys hands the node the recovery keys of the encrypted
+  // volumes an apply will create. The node keeps one staged set, in memory
+  // only, and drops it after 15 minutes unused or when the apply that names it
+  // ends.
+  rpc StageRecoveryKeys(StageRecoveryKeysRequest) returns (StagedRecoveryKeys);
   // BeginManagementTransition stages replacement management credentials and
   // restarts the agent to serve them on trial until the returned deadline.
   rpc BeginManagementTransition(BeginManagementTransitionRequest) returns (ManagementTransition);
@@ -437,6 +442,9 @@ message ConfigValidationResult {
   repeated string warnings = 14;
   // What the change would do per domain; empty when nothing changes.
   repeated ConfigApplyDomainAction domain_actions = 15;
+  // The volumes the change creates and encrypts. A client stages a recovery
+  // key for each with StageRecoveryKeys before it applies.
+  repeated string encrypted_volume_creations = 16;
 }
 
 message GenerationApplyRequest {
@@ -455,6 +463,9 @@ message GenerationApplyRequest {
   string expected_enrollment_id = 13;
   string expected_inventory_node_name = 14;
   repeated string volume_rebinds = 15;
+  // The reference StageRecoveryKeys returned, when the change creates an
+  // encrypted volume.
+  string recovery_keys_reference = 16;
 }
 
 message ConfigApplyOperationRequest {
@@ -464,6 +475,7 @@ message ConfigApplyOperationRequest {
   string config_yaml = 4;
   repeated string destructive_storage_acknowledgements = 5;
   repeated string volume_rebinds = 6;
+  string recovery_keys_reference = 7;
 }
 
 message KubeadmControlPlaneConfigOperationRequest {
@@ -662,6 +674,7 @@ message OperationStatus {
   ConfigApplyStatus config_apply = 30;
   bool resume_supported = 31;
   EtcdUpgradeEvidence etcd_upgrade = 32;
+  repeated EncryptedVolume encrypted_volumes = 33;
 }
 
 message EtcdUpgradeEvidence {
@@ -983,6 +996,27 @@ message RotateRecoveryKeyRequest {
   // change when the TPM cannot.
   VolumeRecoveryKeys volume = 5;
   string new_key = 6;
+}
+
+message StageRecoveryKeysRequest {
+  string expected_enrollment_id = 1;
+  string expected_inventory_node_name = 2;
+  string expected_machine_id = 3;
+  string expected_current_generation_id = 4;
+  // recovery_keys holds one key per volume, by volume name.
+  map<string, string> recovery_keys = 5;
+}
+
+message StagedRecoveryKeys {
+  // reference names the staged set in the request that applies it.
+  string reference = 1;
+}
+
+// EncryptedVolume is a volume an operation created and encrypted, after both
+// its recovery key and the TPM opened it.
+message EncryptedVolume {
+  string name = 1;
+  string luks_uuid = 2;
 }
 
 // StorageCredentialsResult never holds a key.

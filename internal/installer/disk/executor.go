@@ -41,8 +41,9 @@ type DiskExecutionRequest struct {
 	AllowDestructive  bool
 	DryRun            bool
 	TargetMountPrefix string
-	// StateKey is the recovery key of a plan that encrypts state.
-	StateKey recoverykey.Key
+	// Keys holds the recovery keys of what the plan creates encrypted, by
+	// volume name; state's is under recoverykey.StateVolume.
+	Keys map[string]recoverykey.Key
 }
 
 type DiskExecutionResult struct {
@@ -65,9 +66,10 @@ type DiskOperation struct {
 	// volume operation runs only after the volume disk is revalidated, and any
 	// other runs only once the volume is bound.
 	Volume string
-	// KeyFile is where the state recovery key is written for this command,
-	// and only while it runs.
+	// KeyFile is where the recovery key named KeyName is written for this
+	// command, and only while it runs.
 	KeyFile string
+	KeyName string
 }
 
 type DiskOperationGroup string
@@ -104,11 +106,18 @@ func (e DiskExecutor) ExecuteGroup(ctx context.Context, request DiskExecutionReq
 }
 
 func (e DiskExecutor) operations(request DiskExecutionRequest) ([]DiskOperation, error) {
-	keyFile := ""
-	if len(request.StateKey.Secret()) > 0 {
-		keyFile = filepath.Join(e.keyDir(), "state")
+	return BuildDiskOperations(request.Plan, request.TargetMountPrefix, e.keyFiles(request.Keys))
+}
+
+// keyFiles names the file each recovery key is read from.
+func (e DiskExecutor) keyFiles(keys map[string]recoverykey.Key) map[string]string {
+	files := make(map[string]string, len(keys))
+	for name, key := range keys {
+		if len(key.Secret()) > 0 {
+			files[name] = filepath.Join(e.keyDir(), name)
+		}
 	}
-	return BuildDiskOperations(request.Plan, request.TargetMountPrefix, keyFile)
+	return files
 }
 
 func (e DiskExecutor) executeOperations(ctx context.Context, request DiskExecutionRequest, operations []DiskOperation) (DiskExecutionResult, error) {
@@ -131,7 +140,7 @@ func (e DiskExecutor) executeOperations(ctx context.Context, request DiskExecuti
 		}
 	}
 	volumes := volumeChecker{executor: e, plan: request.Plan}
-	if hasDestructiveOperations(operations) {
+	if hasDestructiveOperations(operations) || slices.ContainsFunc(request.Plan.VolumeMounts, preservedEncrypted) {
 		if err := volumes.checkAll(ctx); err != nil {
 			return DiskExecutionResult{}, err
 		}
@@ -182,7 +191,7 @@ func (e DiskExecutor) executeOperations(ctx context.Context, request DiskExecuti
 			result.Boot = &boot
 			continue
 		}
-		if err := e.runCommand(ctx, operation, request.StateKey); err != nil {
+		if err := e.runCommand(ctx, operation, request.Keys[operation.KeyName]); err != nil {
 			return DiskExecutionResult{}, fmt.Errorf("%s: %w", operation.Name, err)
 		}
 		if operation.Name == "mount-state" && e.RecordStateMounted != nil {
@@ -251,15 +260,16 @@ func operationInGroup(operation DiskOperation, group DiskOperationGroup) bool {
 	case FormatOperations:
 		return strings.HasPrefix(operation.Name, "format-")
 	case MountOperations:
-		return strings.HasPrefix(operation.Name, "unlock-state-") || operation.Name == "lock-state" || strings.HasPrefix(operation.Name, "create-mountpoint-") || strings.HasPrefix(operation.Name, "mount-") || operation.Name == "install-systemd-boot"
+		return strings.HasPrefix(operation.Name, "unlock-state-") || operation.Name == "lock-state" || strings.HasPrefix(operation.Name, "unlock-volume-") || strings.HasPrefix(operation.Name, "lock-volume-") || strings.HasPrefix(operation.Name, "create-mountpoint-") || strings.HasPrefix(operation.Name, "mount-") || operation.Name == "install-systemd-boot"
 	default:
 		return false
 	}
 }
 
-// BuildDiskOperations lists the commands that carry out plan. A plan that
-// encrypts state needs stateKeyFile, where its recovery key is read from.
-func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix, stateKeyFile string) ([]DiskOperation, error) {
+// BuildDiskOperations lists the commands that carry out plan. keyFiles names,
+// for each volume the plan creates encrypted, the file its recovery key is
+// read from.
+func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix string, keyFiles map[string]string) ([]DiskOperation, error) {
 	if targetMountPrefix == "" {
 		targetMountPrefix = "/mnt/target"
 	}
@@ -268,6 +278,7 @@ func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix, stateKeyFile st
 		return nil, fmt.Errorf("target disk: %w", err)
 	}
 
+	stateKeyFile := keyFiles[recoverykey.StateVolume]
 	definitions, err := systemDefinitions(plan, stateKeyFile)
 	if err != nil {
 		return nil, err
@@ -275,10 +286,7 @@ func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix, stateKeyFile st
 	createGPT := DiskOperation{Name: "create-gpt", Command: "systemd-repart", Args: repartArgs(target), Definitions: definitions, Env: []string{"SYSTEMD_REPART_MKFS_OPTIONS_EXT4=-O verity"}, Destructive: true}
 	encryptedState, encrypted := plan.encryptedState()
 	if encrypted {
-		// Encryption needs repart's online mode. The TPM credential is sealed
-		// to no PCR.
-		createGPT.Args = append([]string{"--offline=no", "--tpm2-device=auto", "--tpm2-pcrs="}, createGPT.Args...)
-		createGPT.KeyFile = stateKeyFile
+		encryptRepart(&createGPT, recoverykey.StateVolume, stateKeyFile)
 	}
 
 	operations := []DiskOperation{
@@ -315,26 +323,61 @@ func BuildDiskOperations(plan DiskLayoutPlan, targetMountPrefix, stateKeyFile st
 	}
 
 	for _, volume := range plan.VolumeMounts {
-		prepare, err := volumeOperations(volume)
+		prepare, err := volumeOperations(volume, keyFiles[volume.Name])
 		if err != nil {
 			return nil, err
 		}
 		operations = append(operations, prepare...)
 		operations = append(operations, DiskOperation{Name: "create-mountpoint-volume-" + volume.Name, Command: "mkdir", Args: []string{"-p", targetMountPrefix + volume.MountPath}})
-		operations = append(operations, DiskOperation{Name: "mount-volume-" + volume.Name, Command: "mount", Args: []string{volume.MountSource, targetMountPrefix + volume.MountPath}, Volume: volume.Name})
+		source := volume.MountSource
+		if volume.Encrypted {
+			unlock, err := unlockVolumeOperations(volume, keyFiles[volume.Name])
+			if err != nil {
+				return nil, err
+			}
+			operations = append(operations, unlock...)
+			source = VolumeMappingPath(volume.Name)
+		}
+		operations = append(operations, DiskOperation{Name: "mount-volume-" + volume.Name, Command: "mount", Args: []string{source, targetMountPrefix + volume.MountPath}, Volume: volume.Name})
 	}
 
 	return operations, nil
 }
 
-func volumeDefinition(volume VolumePlan) string {
-	return strings.Join([]string{
+func volumeDefinition(volume VolumePlan, keyFile string) (string, error) {
+	lines := []string{
 		"[Partition]",
 		"Type=" + volume.TypeUUID,
 		"Label=" + volumePartitionLabel(volume.Name),
 		"Format=" + volume.Filesystem,
-		"",
-	}, "\n")
+	}
+	if volume.Encrypted {
+		encryption, err := encryptionDefinition(keyFile)
+		if err != nil {
+			return "", fmt.Errorf("volume %q is to be encrypted: %w", volume.Name, err)
+		}
+		lines = append(lines, encryption...)
+	}
+	return strings.Join(lines, "\n") + "\n", nil
+}
+
+// encryptionDefinition is what a repart partition definition adds to encrypt
+// the partition.
+func encryptionDefinition(keyFile string) ([]string, error) {
+	// Without a key file repart encrypts to an empty key.
+	if keyFile == "" {
+		return nil, ErrNoRecoveryKey
+	}
+	// Discard is explicit because --discard=no would disable it.
+	return []string{"Encrypt=key-file+tpm2", "KeyFile=" + keyFile, "EncryptKDF=minimal", "Discard=yes"}, nil
+}
+
+// encryptRepart prepares a repart operation that encrypts a partition.
+// Encryption needs repart's online mode, and the TPM credential is sealed to
+// no PCR.
+func encryptRepart(operation *DiskOperation, keyName, keyFile string) {
+	operation.Args = append([]string{"--offline=no", "--tpm2-device=auto", "--tpm2-pcrs="}, operation.Args...)
+	operation.KeyName, operation.KeyFile = keyName, keyFile
 }
 
 // unlockStateOperations opens state once with each credential before anything
@@ -345,12 +388,52 @@ func unlockStateOperations(label, device, keyFile string) []DiskOperation {
 		return DiskOperation{Name: name, Command: "systemd-cryptsetup", Args: []string{"attach", StateMapping, device, key, "luks,headless=true,tries=1" + options}, Partition: label}
 	}
 	recovery := attach("unlock-state-recovery-key", keyFile, "")
-	recovery.KeyFile = keyFile
+	recovery.KeyName, recovery.KeyFile = recoverykey.StateVolume, keyFile
 	return []DiskOperation{
 		recovery,
 		{Name: "lock-state", Command: "systemd-cryptsetup", Args: []string{"detach", StateMapping}, Partition: label},
 		attach("unlock-state-tpm2", "-", ",tpm2-device=auto"),
 	}
+}
+
+// unlockVolumeOperations leaves a volume open through the TPM, having opened a
+// volume that was just created once with each credential. It first closes the
+// mapping, because systemd-cryptsetup reports success for a name that is
+// already open without looking at the device.
+func unlockVolumeOperations(volume VolumePlan, keyFile string) ([]DiskOperation, error) {
+	device, err := volumePartitionDevice(volume)
+	if err != nil {
+		return nil, fmt.Errorf("volume %q: %w", volume.Name, err)
+	}
+	mapping := VolumeMapping(volume.Name)
+	attach := func(name, key, options string) DiskOperation {
+		return DiskOperation{Name: name, Command: "systemd-cryptsetup", Args: []string{"attach", mapping, device, key, "luks,headless=true,tries=1" + options}}
+	}
+	operations := []DiskOperation{lockVolumeOperation("lock-volume-stale-", volume.Name)}
+	if volume.Destructive() {
+		recovery := attach("unlock-volume-recovery-key-"+volume.Name, keyFile, "")
+		recovery.KeyName, recovery.KeyFile = volume.Name, keyFile
+		operations = append(operations, recovery, lockVolumeOperation("lock-volume-", volume.Name))
+	}
+	return append(operations, attach("unlock-volume-tpm2-"+volume.Name, "-", ",tpm2-device=auto")), nil
+}
+
+func lockVolumeOperation(prefix, name string) DiskOperation {
+	return DiskOperation{Name: prefix + name, Command: "systemd-cryptsetup", Args: []string{"detach", VolumeMapping(name)}}
+}
+
+// volumePartitionDevice addresses a volume's partition on its bound disk.
+// Repartitioning a disk leaves the one partition Katl defined on it.
+func volumePartitionDevice(volume VolumePlan) (string, error) {
+	disk, err := diskDevice(volume.Disk)
+	if err != nil {
+		return "", err
+	}
+	number := volume.Partition.Number
+	if volume.Repartition {
+		number = 1
+	}
+	return fmt.Sprintf("%s-part%d", disk, number), nil
 }
 
 // Repart creates and formats Katl-owned partitions in definition order. Root
@@ -367,12 +450,11 @@ func systemDefinitions(plan DiskLayoutPlan, stateKeyFile string) ([]string, erro
 			lines = append(lines, "Format="+partition.Filesystem)
 		}
 		if partition.Encrypted {
-			// Without a key file repart encrypts to an empty key.
-			if stateKeyFile == "" {
-				return nil, fmt.Errorf("%s is to be encrypted: %w", partition.GPTLabel, ErrNoRecoveryKey)
+			encryption, err := encryptionDefinition(stateKeyFile)
+			if err != nil {
+				return nil, fmt.Errorf("%s is to be encrypted: %w", partition.GPTLabel, err)
 			}
-			// Discard is explicit because --discard=no would disable it.
-			lines = append(lines, "Encrypt=key-file+tpm2", "KeyFile="+stateKeyFile, "EncryptKDF=minimal", "Discard=yes")
+			lines = append(lines, encryption...)
 		}
 		definitions = append(definitions, strings.Join(lines, "\n")+"\n")
 	}
@@ -388,28 +470,52 @@ func repartArgs(device string) []string {
 
 // PrepareVolumes executes the volume provisioning plans of a live apply, as
 // install does: every volume is rechecked against hardware rediscovered
-// through source before the first destructive command, and its own volume
-// again before each one. It returns the volumes a destructive command was
-// started on, even on failure, since their earlier storage may be gone.
-func PrepareVolumes(ctx context.Context, commands CommandRunner, source discovery.DiscoverySource, plans []VolumePlan) ([]string, error) {
+// through e.Discovery before the first destructive command, and its own volume
+// again before each one. An encrypted volume is left locked. It returns the
+// volumes a destructive command was started on, even on failure, since their
+// earlier storage may be gone.
+func (e DiskExecutor) PrepareVolumes(ctx context.Context, plans []VolumePlan, keys map[string]recoverykey.Key) ([]string, error) {
+	keyFiles := e.keyFiles(keys)
 	var operations []DiskOperation
+	var mappings []string
 	for _, plan := range plans {
-		prepare, err := volumeOperations(plan)
+		prepare, err := volumeOperations(plan, keyFiles[plan.Name])
 		if err != nil {
 			return nil, err
 		}
 		operations = append(operations, prepare...)
+		// A preserved volume is proved by the check before the first
+		// destructive command.
+		if !plan.Encrypted || !plan.Destructive() {
+			continue
+		}
+		unlock, err := unlockVolumeOperations(plan, keyFiles[plan.Name])
+		if err != nil {
+			return nil, err
+		}
+		operations = append(append(operations, unlock...), lockVolumeOperation("lock-volume-", plan.Name))
+		mappings = append(mappings, plan.Name)
 	}
 	var changed []string
-	executor := DiskExecutor{Commands: commands, Discovery: source, BeforeOperation: func(operation DiskOperation) error {
+	before := e.BeforeOperation
+	e.BeforeOperation = func(operation DiskOperation) error {
 		if operation.Destructive && !slices.Contains(changed, operation.Volume) {
 			changed = append(changed, operation.Volume)
 		}
+		if before != nil {
+			return before(operation)
+		}
 		return nil
-	}}
-	request := DiskExecutionRequest{Plan: DiskLayoutPlan{VolumeMounts: plans}, AllowDestructive: true}
-	_, err := executor.executeOperations(ctx, request, operations)
-	return changed, err
+	}
+	request := DiskExecutionRequest{Plan: DiskLayoutPlan{VolumeMounts: plans}, AllowDestructive: true, Keys: keys}
+	if _, err := e.executeOperations(ctx, request, operations); err != nil {
+		for _, name := range mappings {
+			lock := lockVolumeOperation("lock-volume-", name)
+			err = errors.Join(err, e.Commands.Run(context.WithoutCancel(ctx), lock.Command, lock.Args...))
+		}
+		return changed, err
+	}
+	return changed, nil
 }
 
 // volumeChecker rechecks volume targets against discovered hardware. Facts
@@ -456,6 +562,97 @@ func (c *volumeChecker) checkAll(ctx context.Context) error {
 			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
 		}
 	}
+	for _, volume := range c.plan.VolumeMounts {
+		if !preservedEncrypted(volume) {
+			continue
+		}
+		if err := c.proveUnlock(ctx, volume); err != nil {
+			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
+		}
+	}
+	return nil
+}
+
+func preservedEncrypted(volume VolumePlan) bool {
+	return volume.Encrypted && !volume.Destructive()
+}
+
+// ProvePreserved proves every encrypted volume of plans that is to keep its
+// data and is not open, so that a running node refuses one its TPM does not
+// open before it stops anything.
+func (e DiskExecutor) ProvePreserved(ctx context.Context, plans []VolumePlan) error {
+	checker := volumeChecker{executor: e, plan: DiskLayoutPlan{VolumeMounts: plans}}
+	for _, volume := range plans {
+		if !preservedEncrypted(volume) {
+			continue
+		}
+		facts, err := checker.current(ctx)
+		if err != nil {
+			return err
+		}
+		if err := checkVolume(facts, volume); err != nil {
+			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
+		}
+		partition, err := boundVolumePartition(facts, volume)
+		if err != nil {
+			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
+		}
+		// An open mapping has already shown that the volume opens, and cannot be
+		// opened a second time.
+		if _, err := mountDevice(partition, volume.mapping()); err == nil {
+			continue
+		}
+		if err := checker.proveUnlock(ctx, volume); err != nil {
+			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
+		}
+	}
+	return nil
+}
+
+// ErrVolumeLocked marks a volume to be preserved that the TPM does not open.
+var ErrVolumeLocked = errors.New("volume is locked")
+
+// proveUnlock opens a preserved volume with the TPM, checks the filesystem
+// inside and closes it again. A volume that does not open is never treated as
+// empty.
+func (c *volumeChecker) proveUnlock(ctx context.Context, volume VolumePlan) (err error) {
+	unlock, err := unlockVolumeOperations(volume, "")
+	if err != nil {
+		return err
+	}
+	commands := c.executor.Commands
+	lock := lockVolumeOperation("lock-volume-", volume.Name)
+	defer func() {
+		err = errors.Join(err, commands.Run(context.WithoutCancel(ctx), lock.Command, lock.Args...))
+		c.facts = nil
+	}()
+	for _, operation := range unlock {
+		if err := commands.Run(ctx, operation.Command, operation.Args...); err != nil {
+			return fmt.Errorf("%w: the TPM does not open it; enroll this node's TPM with `katlctl node encryption enroll-tpm`, or set wipe to true to erase it: %w", ErrVolumeLocked, err)
+		}
+	}
+	c.facts = nil
+	facts, err := c.current(ctx)
+	if err != nil {
+		return err
+	}
+	partition, err := boundVolumePartition(facts, volume)
+	if err != nil {
+		return err
+	}
+	device, err := mountDevice(partition, volume.mapping())
+	if err != nil {
+		return fmt.Errorf("partition %s %w", partition.Path, err)
+	}
+	for _, child := range partition.Partitions {
+		if child.Path == device && child.FilesystemSignature != volume.Filesystem {
+			held := child.FilesystemSignature
+			if held == "" {
+				held = "no"
+			}
+			return fmt.Errorf("it holds %s filesystem, not requested %s; set wipe to true to reformat it", held, volume.Filesystem)
+		}
+	}
 	return nil
 }
 
@@ -492,7 +689,7 @@ func findVolume(volumes []VolumePlan, name string) (VolumePlan, bool) {
 	return VolumePlan{}, false
 }
 
-func volumeOperations(volume VolumePlan) ([]DiskOperation, error) {
+func volumeOperations(volume VolumePlan, keyFile string) ([]DiskOperation, error) {
 	if !volume.Destructive() {
 		return nil, nil
 	}
@@ -501,15 +698,26 @@ func volumeOperations(volume VolumePlan) ([]DiskOperation, error) {
 		return nil, fmt.Errorf("volume %q: %w", volume.Name, err)
 	}
 	if volume.Repartition {
+		definition, err := volumeDefinition(volume, keyFile)
+		if err != nil {
+			return nil, err
+		}
+		repart := DiskOperation{Name: "repart-volume-" + volume.Name, Command: "systemd-repart", Args: repartArgs(device), Definitions: []string{definition}, Destructive: true, Volume: volume.Name}
+		if volume.Encrypted {
+			encryptRepart(&repart, volume.Name, keyFile)
+		}
 		return []DiskOperation{
 			// systemd-repart cannot add a partition where the kernel still
 			// lists an old one, so wipefs, which rereads the partition table,
 			// clears the disk first, as it does for the system disk.
 			{Name: "wipe-volume-" + volume.Name, Command: "wipefs", Args: []string{"--all", device}, Destructive: true, Volume: volume.Name},
 			{Name: "settle-wipe-volume-" + volume.Name, Command: "udevadm", Args: []string{"settle"}},
-			{Name: "repart-volume-" + volume.Name, Command: "systemd-repart", Args: repartArgs(device), Definitions: []string{volumeDefinition(volume)}, Destructive: true, Volume: volume.Name},
+			repart,
 			{Name: "settle-volume-" + volume.Name, Command: "udevadm", Args: []string{"settle"}},
 		}, nil
+	}
+	if volume.Encrypted {
+		return nil, fmt.Errorf("volume %q can only be encrypted by repartitioning a selected disk", volume.Name)
 	}
 	// A selected existing partition grants no authority over its parent disk.
 	// Format it in place; repart here would create a nested partition table.
@@ -572,7 +780,7 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		if bound := plan.PartitionUUIDs[expected.GPTLabel]; bound != "" && !strings.EqualFold(strings.TrimSpace(partition.PartitionUUID), bound) {
 			return fmt.Errorf("%s on %s has PARTUUID %s, not the bound %s", expected.GPTLabel, target.Path, partition.PartitionUUID, bound)
 		}
-		if _, err := mountDevice(partition, expected.Encrypted); err != nil {
+		if _, err := mountDevice(partition, stateMapping(expected.Encrypted)); err != nil {
 			return fmt.Errorf("%s on %s %w", expected.GPTLabel, target.Path, err)
 		}
 	}
@@ -588,7 +796,7 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		if !ok {
 			return fmt.Errorf("%s partition is not mounted at %s", expected.GPTLabel, target)
 		}
-		want, err := mountDevice(partitionsByLabel[expected.GPTLabel], expected.Encrypted)
+		want, err := mountDevice(partitionsByLabel[expected.GPTLabel], stateMapping(expected.Encrypted))
 		if err != nil {
 			return fmt.Errorf("%s %w", expected.GPTLabel, err)
 		}
@@ -607,7 +815,8 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		if err != nil {
 			return fmt.Errorf("volume %q: %w", volume.Name, err)
 		}
-		if _, err := mountDevice(partition, false); err != nil {
+		device, err := mountDevice(partition, volume.mapping())
+		if err != nil {
 			return fmt.Errorf("volume %q partition %s %w", volume.Name, partition.Path, err)
 		}
 		binding, err := bindVolume(facts, volume)
@@ -617,8 +826,8 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 		if bound, _ := VolumeBindingMountSource(binding); volume.MountSource == "" || bound != volume.MountSource {
 			return fmt.Errorf("volume %q partition %s is %s, not the bound %q", volume.Name, partition.Path, bound, volume.MountSource)
 		}
-		if source != partition.Path {
-			return fmt.Errorf("%s is mounted from %s, not volume %q partition %s", target, source, volume.Name, partition.Path)
+		if source != device {
+			return fmt.Errorf("%s is mounted from %s, not volume %q partition %s", target, source, volume.Name, device)
 		}
 	}
 
@@ -626,10 +835,10 @@ func ValidateAppliedLayoutAt(facts HardwareFacts, plan DiskLayoutPlan, targetMou
 }
 
 // mountDevice returns the device a partition's filesystem is mounted from: the
-// partition itself, or the state mapping opened on it. It refuses a partition
-// whose encryption differs from the one requested.
-func mountDevice(partition BlockDevice, encrypted bool) (string, error) {
-	if !encrypted {
+// partition itself, or the mapping opened on it when mapping names one. It
+// refuses a partition whose encryption differs from the one requested.
+func mountDevice(partition BlockDevice, mapping string) (string, error) {
+	if mapping == "" {
 		if partition.FilesystemSignature == discovery.SignatureLUKS {
 			return "", fmt.Errorf("is encrypted with LUKS, but no encryption was requested")
 		}
@@ -638,12 +847,20 @@ func mountDevice(partition BlockDevice, encrypted bool) (string, error) {
 	if discovery.PartitionContent(partition) != discovery.ContentUnlocked {
 		return "", fmt.Errorf("is not an unlocked LUKS2 volume, but encryption was requested")
 	}
+	path := "/dev/mapper/" + mapping
 	for _, child := range partition.Partitions {
-		if child.Type == discovery.DeviceCrypt && child.Path == StateMappingPath {
+		if child.Type == discovery.DeviceCrypt && child.Path == path {
 			return child.Path, nil
 		}
 	}
-	return "", fmt.Errorf("is not open as %s", StateMappingPath)
+	return "", fmt.Errorf("is not open as %s", path)
+}
+
+func stateMapping(encrypted bool) string {
+	if encrypted {
+		return StateMapping
+	}
+	return ""
 }
 
 func isRootWrite(operation DiskOperation) bool {

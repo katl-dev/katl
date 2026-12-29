@@ -43,6 +43,7 @@ const (
 	KatlcAgent_RemoveGeneration_FullMethodName            = "/katl.agent.v1.KatlcAgent/RemoveGeneration"
 	KatlcAgent_EnrollStorageTPM_FullMethodName            = "/katl.agent.v1.KatlcAgent/EnrollStorageTPM"
 	KatlcAgent_RotateRecoveryKey_FullMethodName           = "/katl.agent.v1.KatlcAgent/RotateRecoveryKey"
+	KatlcAgent_StageRecoveryKeys_FullMethodName           = "/katl.agent.v1.KatlcAgent/StageRecoveryKeys"
 	KatlcAgent_BeginManagementTransition_FullMethodName   = "/katl.agent.v1.KatlcAgent/BeginManagementTransition"
 	KatlcAgent_ConfirmManagementTransition_FullMethodName = "/katl.agent.v1.KatlcAgent/ConfirmManagementTransition"
 	KatlcAgent_GetExtensionAdmissions_FullMethodName      = "/katl.agent.v1.KatlcAgent/GetExtensionAdmissions"
@@ -81,6 +82,11 @@ type KatlcAgentClient interface {
 	// request creates an operation record.
 	EnrollStorageTPM(ctx context.Context, in *EnrollStorageTPMRequest, opts ...grpc.CallOption) (*StorageCredentialsResult, error)
 	RotateRecoveryKey(ctx context.Context, in *RotateRecoveryKeyRequest, opts ...grpc.CallOption) (*StorageCredentialsResult, error)
+	// StageRecoveryKeys hands the node the recovery keys of the encrypted
+	// volumes an apply will create. The node keeps one staged set, in memory
+	// only, and drops it after 15 minutes unused or when the apply that names it
+	// ends.
+	StageRecoveryKeys(ctx context.Context, in *StageRecoveryKeysRequest, opts ...grpc.CallOption) (*StagedRecoveryKeys, error)
 	// BeginManagementTransition stages replacement management credentials and
 	// restarts the agent to serve them on trial until the returned deadline.
 	BeginManagementTransition(ctx context.Context, in *BeginManagementTransitionRequest, opts ...grpc.CallOption) (*ManagementTransition, error)
@@ -382,6 +388,16 @@ func (c *katlcAgentClient) RotateRecoveryKey(ctx context.Context, in *RotateReco
 	return out, nil
 }
 
+func (c *katlcAgentClient) StageRecoveryKeys(ctx context.Context, in *StageRecoveryKeysRequest, opts ...grpc.CallOption) (*StagedRecoveryKeys, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StagedRecoveryKeys)
+	err := c.cc.Invoke(ctx, KatlcAgent_StageRecoveryKeys_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *katlcAgentClient) BeginManagementTransition(ctx context.Context, in *BeginManagementTransitionRequest, opts ...grpc.CallOption) (*ManagementTransition, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ManagementTransition)
@@ -445,6 +461,11 @@ type KatlcAgentServer interface {
 	// request creates an operation record.
 	EnrollStorageTPM(context.Context, *EnrollStorageTPMRequest) (*StorageCredentialsResult, error)
 	RotateRecoveryKey(context.Context, *RotateRecoveryKeyRequest) (*StorageCredentialsResult, error)
+	// StageRecoveryKeys hands the node the recovery keys of the encrypted
+	// volumes an apply will create. The node keeps one staged set, in memory
+	// only, and drops it after 15 minutes unused or when the apply that names it
+	// ends.
+	StageRecoveryKeys(context.Context, *StageRecoveryKeysRequest) (*StagedRecoveryKeys, error)
 	// BeginManagementTransition stages replacement management credentials and
 	// restarts the agent to serve them on trial until the returned deadline.
 	BeginManagementTransition(context.Context, *BeginManagementTransitionRequest) (*ManagementTransition, error)
@@ -538,6 +559,9 @@ func (UnimplementedKatlcAgentServer) EnrollStorageTPM(context.Context, *EnrollSt
 }
 func (UnimplementedKatlcAgentServer) RotateRecoveryKey(context.Context, *RotateRecoveryKeyRequest) (*StorageCredentialsResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method RotateRecoveryKey not implemented")
+}
+func (UnimplementedKatlcAgentServer) StageRecoveryKeys(context.Context, *StageRecoveryKeysRequest) (*StagedRecoveryKeys, error) {
+	return nil, status.Error(codes.Unimplemented, "method StageRecoveryKeys not implemented")
 }
 func (UnimplementedKatlcAgentServer) BeginManagementTransition(context.Context, *BeginManagementTransitionRequest) (*ManagementTransition, error) {
 	return nil, status.Error(codes.Unimplemented, "method BeginManagementTransition not implemented")
@@ -962,6 +986,24 @@ func _KatlcAgent_RotateRecoveryKey_Handler(srv interface{}, ctx context.Context,
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KatlcAgent_StageRecoveryKeys_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(StageRecoveryKeysRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KatlcAgentServer).StageRecoveryKeys(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KatlcAgent_StageRecoveryKeys_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KatlcAgentServer).StageRecoveryKeys(ctx, req.(*StageRecoveryKeysRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KatlcAgent_BeginManagementTransition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BeginManagementTransitionRequest)
 	if err := dec(in); err != nil {
@@ -1098,6 +1140,10 @@ var KatlcAgent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RotateRecoveryKey",
 			Handler:    _KatlcAgent_RotateRecoveryKey_Handler,
+		},
+		{
+			MethodName: "StageRecoveryKeys",
+			Handler:    _KatlcAgent_StageRecoveryKeys_Handler,
 		},
 		{
 			MethodName: "BeginManagementTransition",

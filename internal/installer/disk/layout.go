@@ -26,6 +26,17 @@ const (
 	StateMappingPath = "/dev/mapper/" + StateMapping
 )
 
+// VolumeMapping names the device-mapper mapping of an unlocked volume. No
+// volume name makes it equal to StateMapping.
+func VolumeMapping(name string) string {
+	return "katl-volume-" + name
+}
+
+// VolumeMappingPath is where an unlocked volume's filesystem is mounted from.
+func VolumeMappingPath(name string) string {
+	return "/dev/mapper/" + VolumeMapping(name)
+}
+
 type (
 	TargetDiskSelector = discovery.TargetDiskSelector
 	PartitionSelector  = discovery.PartitionSelector
@@ -72,6 +83,8 @@ type VolumeRequest struct {
 	Partition  *PartitionSelector
 	Filesystem string
 	Wipe       bool
+	// Encrypted requests LUKS2 around the filesystem.
+	Encrypted bool
 	// Retained binds planning to the disk an earlier attempt already resolved
 	// and changed, instead of resolving the selector again.
 	Retained *VolumeTarget
@@ -133,8 +146,18 @@ type VolumePlan struct {
 	MountPath   string
 	Wipe        bool
 	Repartition bool
+	Encrypted   bool
 	TypeUUID    string
 	Signatures  []SignatureReport
+}
+
+// mapping is the name the volume is unlocked as, or empty when it is not
+// encrypted.
+func (p VolumePlan) mapping() string {
+	if !p.Encrypted {
+		return ""
+	}
+	return VolumeMapping(p.Name)
 }
 
 type VolumeBinding struct {
@@ -223,6 +246,9 @@ const (
 	// BindingStale is a partition whose filesystem UUID is not the recorded
 	// one, because the filesystem was recreated after the binding was made.
 	BindingStale BindingFault = "stale"
+	// BindingMappedElsewhere is an encrypted volume's mapping open on other
+	// storage than its binding resolves to.
+	BindingMappedElsewhere BindingFault = "mapped-elsewhere"
 )
 
 // VolumeBindingError reports a recorded volume binding that does not resolve
@@ -289,6 +315,28 @@ func matchVolumeBinding(facts HardwareFacts, system BlockDevice, binding VolumeB
 	return disk, partition, nil
 }
 
+// CheckVolumeMapping refuses a mapping of volume that is open on anything but
+// partition. systemd-cryptsetup reports success for a name that is already
+// open, so mounting the volume would read whatever the mapping is on.
+func CheckVolumeMapping(facts HardwareFacts, partition BlockDevice, volume string) error {
+	path := VolumeMappingPath(volume)
+	var check func([]BlockDevice) error
+	check = func(devices []BlockDevice) error {
+		for _, device := range devices {
+			for _, child := range device.Partitions {
+				if child.Path == path && child.Type == discovery.DeviceCrypt && device.Path != partition.Path {
+					return &VolumeBindingError{Volume: volume, Fault: BindingMappedElsewhere, Cause: fmt.Sprintf("is bound to %s, but %s is open on %s", partition.Path, path, device.Path)}
+				}
+			}
+			if err := check(device.Partitions); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	return check(facts.BlockDevices)
+}
+
 func volumePartitionLabel(name string) string {
 	return "u-" + name
 }
@@ -321,7 +369,11 @@ func validateReusableVolume(plan VolumePlan, partition BlockDevice) error {
 	existingFilesystem := partition.FilesystemSignature
 	switch content := discovery.PartitionContent(partition); {
 	case content == discovery.ContentLocked || content == discovery.ContentUnlocked:
-		return fmt.Errorf("volume %q partition %s is encrypted with LUKS, but no encryption was requested; set wipe to true to erase it and format it as %s", plan.Name, partition.Path, plan.Filesystem)
+		if plan.Encrypted {
+			// Only unlocking it shows which filesystem it holds.
+			return nil
+		}
+		return fmt.Errorf("volume %q partition %s is encrypted with LUKS, but no encryption was requested; request encryption to keep its data, or set wipe to true to erase it and format it as %s", plan.Name, partition.Path, plan.Filesystem)
 	case content == discovery.ContentUnsupported:
 		held := strings.TrimSpace(existingFilesystem + " " + partition.FilesystemVersion)
 		if held == "" {
@@ -330,6 +382,8 @@ func validateReusableVolume(plan VolumePlan, partition BlockDevice) error {
 		return fmt.Errorf("volume %q partition %s holds %s, which Katl cannot reuse; set wipe to true to erase it and format it as %s", plan.Name, partition.Path, held, plan.Filesystem)
 	case content == discovery.ContentUninitialised:
 		return fmt.Errorf("volume %q has no reusable filesystem; set wipe to true to format it as %s", plan.Name, plan.Filesystem)
+	case plan.Encrypted:
+		return fmt.Errorf("volume %q partition %s holds an unencrypted %s filesystem, but encryption was requested; set wipe to true to erase it and encrypt it", plan.Name, partition.Path, existingFilesystem)
 	case existingFilesystem != plan.Filesystem:
 		return fmt.Errorf("volume %q has filesystem %s, not requested %s; set wipe to true to reformat it", plan.Name, existingFilesystem, plan.Filesystem)
 	default:

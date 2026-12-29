@@ -7,7 +7,6 @@ import (
 
 	"github.com/katl-dev/katl/internal/installer/disk"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
-	"github.com/katl-dev/katl/internal/recoverykey"
 )
 
 // checkEncryption refuses an install that asks for encryption this machine or
@@ -16,7 +15,7 @@ func checkEncryption(ctx context.Context, install *Context) error {
 	if install.DiskLayout == nil {
 		return nil
 	}
-	err := diskExecutor(install).CheckEncryption(ctx, *install.DiskLayout, install.RecoveryKeys[recoverykey.StateVolume])
+	err := diskExecutor(install).CheckEncryption(ctx, *install.DiskLayout, install.RecoveryKeys)
 	node := install.Manifest.Node.Identity.Hostname
 	outcome := "Nothing was changed on this node."
 	if install.binding != nil {
@@ -26,7 +25,7 @@ func checkEncryption(ctx context.Context, install *Context) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, disk.ErrNoTPM):
-		return fmt.Errorf("%w: node %s requests encrypted storage, but it has no usable TPM2 device. Enable the TPM (often \"fTPM\" or \"PTT\") in firmware setup and boot the installer again, or set storage.state.encryption.type to none. %s Detail: %w", ErrInstallRefused, node, outcome, err)
+		return fmt.Errorf("%w: node %s requests encrypted storage, but it has no usable TPM2 device. Enable the TPM (often \"fTPM\" or \"PTT\") in firmware setup and boot the installer again, or remove the encryption settings from the configuration. %s Detail: %w", ErrInstallRefused, node, outcome, err)
 	case errors.Is(err, disk.ErrNoRecoveryKey):
 		return fmt.Errorf("%w: node %s requests encrypted storage, but no recovery key was sent for it. An encrypted node cannot be installed unattended: boot the installer without a preseeded configuration and run katlctl install apply. %s Detail: %w", ErrInstallRefused, node, outcome, err)
 	default:
@@ -35,16 +34,23 @@ func checkEncryption(ctx context.Context, install *Context) error {
 }
 
 // reportEncryption records what status reports about each encrypted volume.
-// The disk operations fail the install unless both credentials open it.
+// The disk operations fail the install unless each one opens.
 func reportEncryption(install *Context, facts disk.HardwareFacts) error {
-	volume, encrypted, err := disk.EncryptedState(facts, *install.DiskLayout)
-	if err != nil || !encrypted {
+	storage, err := disk.EncryptedStorageOf(facts, *install.DiskLayout)
+	if err != nil {
 		return err
 	}
-	install.encryptedVolumes = []installstatus.EncryptedVolume{{
-		Name:     recoverykey.StateVolume,
-		LUKSUUID: volume.FilesystemUUID,
-		Proved:   []string{installstatus.ProvedRecoveryKey, installstatus.ProvedTPM2},
-	}}
+	install.encryptedVolumes = nil
+	for _, volume := range storage {
+		proved := []string{installstatus.ProvedTPM2}
+		if volume.Created {
+			proved = []string{installstatus.ProvedRecoveryKey, installstatus.ProvedTPM2}
+		}
+		install.encryptedVolumes = append(install.encryptedVolumes, installstatus.EncryptedVolume{
+			Name:     volume.Name,
+			LUKSUUID: volume.LUKSUUID,
+			Proved:   proved,
+		})
+	}
 	return nil
 }

@@ -173,7 +173,7 @@ func ReadSelectedNode(reader io.Reader, options ReadOptions) (SelectedNodeMateri
 		return SelectedNodeMaterial{}, fmt.Errorf("node %s kubeadm config %q requires the undeclared installer feature %q; recompile the original ClusterConfig with the current katlctl, then retry the command", node.Name, selectedRef, kubeadmconfig.SharedKubeletBaseFeature)
 	}
 
-	if installManifest.Install.State.Encrypted() && !containsString(bundle.Compatibility.RequiredInstallerFeatures, manifest.EncryptionFeature) {
+	if installManifest.Install.RequiresEncryption() && !containsString(bundle.Compatibility.RequiredInstallerFeatures, manifest.EncryptionFeature) {
 		return SelectedNodeMaterial{}, fmt.Errorf("node %s requires the undeclared installer feature %q; recompile the original ClusterConfig with the current katlctl, then retry the command", node.Name, manifest.EncryptionFeature)
 	}
 

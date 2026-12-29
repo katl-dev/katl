@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/confext"
+	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/configdomain"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
@@ -59,7 +60,7 @@ func renderInstallGeneration(request installGenerationRequest) (installGeneratio
 			return installGenerationResult{}, err
 		}
 	}
-	extraMountFiles, err := extraMountNativeEtcFiles(request.ExtraMounts)
+	extraMountFiles, err := configapply.VolumeEtcFiles(request.ExtraMounts)
 	if err != nil {
 		return installGenerationResult{}, err
 	}
@@ -106,40 +107,6 @@ func renderInstallGeneration(request installGenerationRequest) (installGeneratio
 		Tree:   tree,
 		Record: record,
 	}, nil
-}
-
-func extraMountNativeEtcFiles(requests []generation.ExtraMountRequest) ([]confext.NativeEtcFile, error) {
-	units, _, err := generation.RenderExtraMounts(requests)
-	if err != nil {
-		return nil, err
-	}
-	files := make([]confext.NativeEtcFile, 0, len(units)+1)
-	unitNames := make([]string, 0, len(units))
-	for _, unit := range units {
-		files = append(files, confext.NativeEtcFile{
-			Path:    filepath.ToSlash(filepath.Join("/etc/systemd/system", unit.Name)),
-			Content: unit.Content,
-			Mode:    0o644,
-			UID:     0,
-			GID:     0,
-		})
-		unitNames = append(unitNames, unit.Name)
-	}
-	if len(unitNames) > 0 {
-		files = append(files, confext.NativeEtcFile{
-			Path: "/etc/systemd/system/katl-volumes.target.d/50-mounts.conf",
-			Content: strings.Join([]string{
-				"[Unit]",
-				"Requires=" + strings.Join(unitNames, " "),
-				"After=" + strings.Join(unitNames, " "),
-				"",
-			}, "\n"),
-			Mode: 0o644,
-			UID:  0,
-			GID:  0,
-		})
-	}
-	return files, nil
 }
 
 func confextRelease(record generation.Record) (confext.ExtensionRelease, error) {

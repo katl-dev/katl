@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/recoverykey"
 	"github.com/katl-dev/katl/internal/systemdisk"
 )
 
@@ -48,7 +49,13 @@ func (e *VolumeRebindAuthorityError) Error() string {
 	return message
 }
 
-func (e *Executor) applyVolumes(ctx context.Context, current, desired manifest.Manifest, currentBindings []generation.VolumeBinding, nodeName string, acknowledgements, rebinds []string) ([]generation.VolumeBinding, error) {
+// encryptedCreations names the volumes the plan creates and encrypts, each of
+// which needs a recovery key.
+func (p volumeTransitionPlan) encryptedCreations() []string {
+	return disk.DiskLayoutPlan{VolumeMounts: p.prepare}.EncryptedCreations()
+}
+
+func (e *Executor) applyVolumes(ctx context.Context, keys volumeKeys, current, desired manifest.Manifest, currentBindings []generation.VolumeBinding, nodeName string, acknowledgements, rebinds []string) ([]generation.VolumeBinding, error) {
 	run := e.RunTool
 	if run == nil {
 		run = runChildProcess
@@ -57,6 +64,20 @@ func (e *Executor) applyVolumes(ctx context.Context, current, desired manifest.M
 	plan, err := planVolumeTransition(ctx, e.volumeDevices, run, current, desired, currentBindings, nodeName, acknowledgements, rebinds)
 	if err != nil {
 		return nil, err
+	}
+
+	encryptor := disk.DiskExecutor{Commands: volumeDiscoveryRunner{run: run}, Discovery: source, KeyDir: keys.dir}
+	if keys.dir != "" {
+		defer os.RemoveAll(keys.dir)
+	}
+	// A node that cannot create or open the encrypted volumes refuses before
+	// it stops anything.
+	err = encryptor.CheckEncryption(ctx, disk.DiskLayoutPlan{VolumeMounts: plan.prepare}, keys.keys)
+	if err == nil {
+		err = encryptor.ProvePreserved(ctx, plan.prepare)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("encrypted volumes: %w; no volume was stopped or changed", err)
 	}
 
 	recovery := volumeRecovery{run: run, devices: e.volumeDevices, bindings: volumeBindingsByName(currentBindings), prepared: plan.prepare}
@@ -77,11 +98,14 @@ func (e *Executor) applyVolumes(ctx context.Context, current, desired manifest.M
 		}
 		recovery.stopped = append(recovery.stopped, name)
 	}
+	if err := closeVolumeMappings(ctx, run, current.Install.Volumes, plan); err != nil {
+		return nil, recovery.fail(ctx, err)
+	}
 	if len(plan.prepare) == 0 {
 		return plan.bindings, nil
 	}
 
-	recovery.rewritten, err = prepareLiveVolumes(ctx, run, source, e.Root, plan.prepare)
+	recovery.rewritten, err = prepareLiveVolumes(ctx, encryptor, e.Root, plan.prepare, keys.keys)
 	if err != nil {
 		return nil, recovery.fail(ctx, fmt.Errorf("%w; check the disks attached to the node, then retry the apply", err))
 	}
@@ -105,6 +129,38 @@ func (e *Executor) applyVolumes(ctx context.Context, current, desired manifest.M
 		}
 	}
 	return sortedVolumeBindings(byName), nil
+}
+
+// closeVolumeMappings closes the mappings of the encrypted volumes the plan
+// stops or prepares. systemd-cryptsetup reports success for a name that is
+// already open, whatever it is open on, so a mapping left open would be
+// mounted in place of the volume's new storage.
+func closeVolumeMappings(ctx context.Context, run ToolRunner, current []manifest.Volume, plan volumeTransitionPlan) error {
+	var names []string
+	for _, volume := range current {
+		if volume.Encrypted() && slices.Contains(plan.stopNames, volume.Name) {
+			names = append(names, volume.Name)
+		}
+	}
+	for _, volume := range plan.prepare {
+		if volume.Encrypted {
+			names = append(names, volume.Name)
+		}
+	}
+	for _, name := range uniqueSorted(names) {
+		mapping := disk.VolumeMapping(name)
+		// The unit is stopped first: left active, it would not open the volume
+		// again when the mount next needs it. Exit status 5 means it is not
+		// loaded.
+		result := run(ctx, []string{"systemctl", "stop", systemdisk.CryptsetupUnit(mapping)}, nil)
+		if result.Err != nil || result.ExitStatus != 0 && result.ExitStatus != 5 {
+			return fmt.Errorf("lock volume %s: %s; stop workloads using /var/mnt/%s and retry", name, toolFailure(result), name)
+		}
+		if err := runVolumeTool(ctx, run, "lock volume "+name, "systemd-cryptsetup", "detach", mapping); err != nil {
+			return fmt.Errorf("%w; stop workloads using /var/mnt/%s and retry", err, name)
+		}
+	}
+	return nil
 }
 
 func changedVolumes(current, desired manifest.Manifest) ([]string, []manifest.Volume) {
@@ -369,10 +425,15 @@ func systemDiskDevice(facts discovery.HardwareFacts, resolve func() (systemdisk.
 	return disks[0], nil
 }
 
+// factsWithoutManagedVolumeMounts hides what Katl itself holds of the named
+// volumes, their mounts and the mappings of the encrypted ones, so that
+// planning sees the storage the apply will have once it stops them.
 func factsWithoutManagedVolumeMounts(facts discovery.HardwareFacts, names []string) discovery.HardwareFacts {
 	targets := make(map[string]struct{}, len(names))
+	mappings := make(map[string]struct{}, len(names))
 	for _, name := range names {
 		targets["/var/mnt/"+name] = struct{}{}
+		mappings[disk.VolumeMappingPath(name)] = struct{}{}
 	}
 	out := facts
 	out.Mounts = out.Mounts[:0:0]
@@ -381,21 +442,27 @@ func factsWithoutManagedVolumeMounts(facts discovery.HardwareFacts, names []stri
 			out.Mounts = append(out.Mounts, mount)
 		}
 	}
-	out.BlockDevices = cloneDevicesWithoutMounts(facts.BlockDevices, targets)
+	out.BlockDevices = cloneDevicesWithoutMounts(facts.BlockDevices, targets, mappings)
 	return out
 }
 
-func cloneDevicesWithoutMounts(devices []discovery.BlockDevice, targets map[string]struct{}) []discovery.BlockDevice {
-	out := make([]discovery.BlockDevice, len(devices))
-	for i, device := range devices {
-		out[i] = device
-		out[i].Mountpoints = nil
-		for _, mountpoint := range device.Mountpoints {
+func cloneDevicesWithoutMounts(devices []discovery.BlockDevice, targets, mappings map[string]struct{}) []discovery.BlockDevice {
+	out := make([]discovery.BlockDevice, 0, len(devices))
+	for _, device := range devices {
+		device.Partitions = cloneDevicesWithoutMounts(device.Partitions, targets, mappings)
+		mounts := device.Mountpoints
+		device.Mountpoints = nil
+		for _, mountpoint := range mounts {
 			if _, managed := targets[strings.TrimSpace(mountpoint)]; !managed {
-				out[i].Mountpoints = append(out[i].Mountpoints, mountpoint)
+				device.Mountpoints = append(device.Mountpoints, mountpoint)
 			}
 		}
-		out[i].Partitions = cloneDevicesWithoutMounts(device.Partitions, targets)
+		// A mapping something else still uses stays, so the apply is refused.
+		_, mapping := mappings[device.Path]
+		if mapping && device.Type == discovery.DeviceCrypt && len(device.Mountpoints) == 0 && len(device.Partitions) == 0 {
+			continue
+		}
+		out = append(out, device)
 	}
 	return out
 }
@@ -421,15 +488,15 @@ func (r volumeDiscoveryRunner) Output(ctx context.Context, name string, args ...
 }
 
 // prepareLiveVolumes creates the volumes' mount points, then provisions them
-// through disk.PrepareVolumes and returns the volumes it rewrote.
-func prepareLiveVolumes(ctx context.Context, run ToolRunner, source discovery.DiscoverySource, root string, plans []disk.VolumePlan) ([]string, error) {
+// through the disk executor and returns the volumes it rewrote.
+func prepareLiveVolumes(ctx context.Context, executor disk.DiskExecutor, root string, plans []disk.VolumePlan, keys map[string]recoverykey.Key) ([]string, error) {
 	for _, plan := range plans {
 		mountPath := filepath.Join(filepath.Clean(root), plan.MountPath[1:])
 		if err := os.MkdirAll(mountPath, 0o755); err != nil {
 			return nil, fmt.Errorf("create volume %q mount point: %w", plan.Name, err)
 		}
 	}
-	return disk.PrepareVolumes(ctx, volumeDiscoveryRunner{run: run}, source, plans)
+	return executor.PrepareVolumes(ctx, plans, keys)
 }
 
 func (r volumeDiscoveryRunner) Run(ctx context.Context, name string, args ...string) error {

@@ -31,6 +31,9 @@ type Boot struct {
 	// other than the root's, as when daemon-reload reruns the generator.
 	Var *Device
 	EFI *Device
+	// VolumeCrypttab is the file listing the data volumes to unlock; empty
+	// lists none.
+	VolumeCrypttab string
 	// Run executes a program with env added to the generator's environment
 	// and returns its standard output. Nil runs it on this system.
 	Run func(env []string, name string, args ...string) ([]byte, error)
@@ -51,14 +54,27 @@ func Generate(dir string, boot Boot) error {
 	if err != nil {
 		return errors.Join(err, WriteFailure(dir, err))
 	}
-	state, err := stateDevice(dir, boot, layout.State)
+	state, locked, err := stateDevice(boot, layout.State)
 	if err != nil {
 		return errors.Join(err, WriteFailure(dir, err))
+	}
+	var unlock *Partition
+	if locked {
+		unlock = &layout.State
+	}
+	stateErr, volumesErr := writeUnlocks(dir, boot, unlock)
+	if stateErr != nil {
+		err := &Failure{
+			Summary:  "KatlOS could not set up the unlocking of its encrypted state partition",
+			Cause:    stateErr.Error(),
+			Guidance: unlockGuidance(boot.Cmdline),
+		}
+		return errors.Join(err, volumesErr, WriteFailure(dir, err))
 	}
 	if err := writeMounts(dir, layout.ESP.DevicePath(), state); err != nil {
 		return errors.Join(err, WriteFailure(dir, err))
 	}
-	return nil
+	return volumesErr
 }
 
 // regenerate keeps describing the mounts this boot already made. The boot
@@ -82,15 +98,17 @@ func regenerate(dir string, boot Boot) error {
 			esp = layout.ESP.DevicePath()
 		}
 	}
-	if !unlocked {
-		return writeMounts(dir, esp, state.DevicePath())
+	var unlock *Partition
+	source := state.DevicePath()
+	if unlocked {
+		unlock, source = &state, disk.StateMappingPath
 	}
 	// var.mount is written first so that it survives a failure to describe
-	// the unlock unit again.
-	if err := writeMounts(dir, esp, disk.StateMappingPath); err != nil {
+	// the unlock units again.
+	if err := writeMounts(dir, esp, source); err != nil {
 		return err
 	}
-	return writeUnlock(dir, boot, state)
+	return errors.Join(writeUnlocks(dir, boot, unlock))
 }
 
 // writeMounts writes the system disk mounts. /var is required: a state

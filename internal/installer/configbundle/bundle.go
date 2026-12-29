@@ -1232,7 +1232,7 @@ func buildMembers(source SourceConfig, normalized []byte, sourceDigest string, p
 	nodeRecords := make([]NodeRecord, 0, len(plan.Nodes))
 	requiredFeatures := []string{"config-bundle-v1"}
 	for _, node := range plan.Nodes {
-		if node.InstallManifest.Install.State.Encrypted() && !slices.Contains(requiredFeatures, manifest.EncryptionFeature) {
+		if node.InstallManifest.Install.RequiresEncryption() && !slices.Contains(requiredFeatures, manifest.EncryptionFeature) {
 			requiredFeatures = append(requiredFeatures, manifest.EncryptionFeature)
 		}
 		admissions := request.SystemExtensionAdmissions[node.Name]

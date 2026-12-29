@@ -14,9 +14,11 @@ import (
 )
 
 const (
-	stateCrypttab       = "katl-state.crypttab"
+	// VolumeCrypttab is the generation's list of the data volumes to unlock.
+	VolumeCrypttab = "/etc/katl/volumes.crypttab"
+
+	unlockCrypttab      = "katl.crypttab"
 	cryptsetupGenerator = "/usr/lib/systemd/system-generators/systemd-cryptsetup-generator"
-	cryptsetupUnit      = "systemd-cryptsetup@katl\\x2dstate.service"
 	unlockWaitDropIn    = "50-katl-unlock-wait.conf"
 	// consolePromptUnit is the stock unit that asks on /dev/console, and
 	// monitorPromptUnit asks on the virtual terminal a monitor shows.
@@ -25,13 +27,21 @@ const (
 	monitorPromptDrop = "50-katl-monitor-prompt.conf"
 )
 
-// stateDevice returns the device to mount at /var. The partition's header is
-// the only record of whether state is encrypted. An encrypted partition also
-// gets the unit that unlocks it written to dir.
-func stateDevice(dir string, boot Boot, state Partition) (string, error) {
+var cryptsetupUnit = CryptsetupUnit(disk.StateMapping)
+
+// CryptsetupUnit names the unit that systemd's cryptsetup generator writes to
+// open mapping, which holds no characters beyond those a volume name may.
+func CryptsetupUnit(mapping string) string {
+	return "systemd-cryptsetup@" + strings.ReplaceAll(mapping, "-", `\x2d`) + ".service"
+}
+
+// stateDevice returns the device to mount at /var and whether it has to be
+// unlocked first. The partition's header is the only record of whether state
+// is encrypted.
+func stateDevice(boot Boot, state Partition) (string, bool, error) {
 	content, err := stateContent(boot, state)
 	if err != nil {
-		return "", &Failure{
+		return "", false, &Failure{
 			Summary:  "KatlOS could not read its state partition",
 			Cause:    err.Error(),
 			Guidance: "Do not format the partition. Reboot the node and check its disk. If the partition header is damaged, reinstall the node and restore from backup.",
@@ -40,18 +50,11 @@ func stateDevice(dir string, boot Boot, state Partition) (string, error) {
 
 	switch content {
 	case discovery.ContentFilesystem:
-		return state.DevicePath(), nil
+		return state.DevicePath(), false, nil
 	case discovery.ContentLocked:
-		if err := writeUnlock(dir, boot, state); err != nil {
-			return "", &Failure{
-				Summary:  "KatlOS could not set up the unlocking of its encrypted state partition",
-				Cause:    err.Error(),
-				Guidance: unlockGuidance(boot.Cmdline),
-			}
-		}
-		return disk.StateMappingPath, nil
+		return disk.StateMappingPath, true, nil
 	default:
-		return "", &Failure{
+		return "", false, &Failure{
 			Summary:  "KatlOS cannot use its state partition",
 			Cause:    fmt.Sprintf("partition %s holds neither a filesystem nor a LUKS2 volume (%s)", state.Name, content),
 			Guidance: "Do not format the partition. If its contents were damaged or replaced, reinstall the node and restore from backup.",
@@ -100,32 +103,46 @@ func stateContent(boot Boot, state Partition) (discovery.Content, error) {
 	return discovery.PartitionContent(partition), nil
 }
 
-// writeUnlock has systemd's cryptsetup generator write the unit that opens
-// state. The crypttab has no headless or try-empty-password option, so that a
-// node whose TPM cannot unseal asks for the recovery key at its console.
-func writeUnlock(dir string, boot Boot, state Partition) error {
-	crypttab := filepath.Join(dir, stateCrypttab)
-	line := fmt.Sprintf("%s %s - luks,tpm2-device=auto,tries=0\n", disk.StateMapping, state.DevicePath())
-	if err := os.WriteFile(crypttab, []byte(line), 0o644); err != nil {
-		return fmt.Errorf("write %s: %w", stateCrypttab, err)
+// writeUnlocks has systemd's cryptsetup generator write the units that open
+// state, when it is encrypted, and the generation's data volumes. stateErr
+// reports that state cannot be unlocked; volumesErr concerns only data
+// volumes and must not stop the boot.
+//
+// The state line has no headless or try-empty-password option, so that a node
+// whose TPM cannot unseal asks for the recovery key at its console.
+func writeUnlocks(dir string, boot Boot, state *Partition) (stateErr, volumesErr error) {
+	var lines strings.Builder
+	if state != nil {
+		fmt.Fprintf(&lines, "%s %s - luks,tpm2-device=auto,tries=0\n", disk.StateMapping, state.DevicePath())
 	}
-	if _, err := boot.run([]string{"SYSTEMD_CRYPTTAB=" + crypttab}, cryptsetupGenerator, dir); err != nil {
-		return fmt.Errorf("run systemd-cryptsetup-generator: %w", err)
+	volumes, volumesErr := volumeUnlocks(boot)
+	lines.WriteString(volumes)
+	if lines.Len() == 0 {
+		return nil, volumesErr
+	}
+
+	runErr := runCryptsetupGenerator(dir, boot, lines.String())
+	if state == nil {
+		return nil, errors.Join(volumesErr, runErr)
 	}
 	// The generator succeeds without writing anything when the kernel command
 	// line disables it, which would leave var.mount waiting for the mapping.
 	if _, err := os.Stat(filepath.Join(dir, cryptsetupUnit)); err != nil {
-		return fmt.Errorf("systemd-cryptsetup-generator wrote no %s: %w", cryptsetupUnit, err)
+		if runErr != nil {
+			return runErr, volumesErr
+		}
+		return fmt.Errorf("systemd-cryptsetup-generator wrote no %s: %w", cryptsetupUnit, err), volumesErr
 	}
+	volumesErr = errors.Join(volumesErr, runErr)
 	// The console wait for a recovery key has no limit, so the settle target's
 	// job timeout, which runs from the start of boot, would give up during it.
 	// Management would then admit mutations before boot health has run.
 	if err := writeDropIn(dir, systemdunit.BootHealthSettledTarget, unlockWaitDropIn, "[Unit]\nJobTimeoutSec=infinity\n"); err != nil {
-		return err
+		return err, volumesErr
 	}
 	// /dev/console is not the foreground virtual terminal, so a prompt asked
 	// there is also asked on the one a monitor shows.
-	return writeDropIn(dir, consolePromptUnit, monitorPromptDrop, "[Unit]\nWants="+monitorPromptUnit+"\n")
+	return writeDropIn(dir, consolePromptUnit, monitorPromptDrop, "[Unit]\nWants="+monitorPromptUnit+"\n"), volumesErr
 }
 
 func writeDropIn(dir, unit, name, content string) error {
@@ -135,6 +152,33 @@ func writeDropIn(dir, unit, name, content string) error {
 	}
 	if err := os.WriteFile(filepath.Join(dropIns, name), []byte(content), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", name, err)
+	}
+	return nil
+}
+
+// volumeUnlocks returns the crypttab lines of the active generation's data
+// volumes. There are none before the generation's confext is active.
+func volumeUnlocks(boot Boot) (string, error) {
+	if boot.VolumeCrypttab == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(boot.VolumeCrypttab)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the data volumes to unlock: %w", err)
+	}
+	return string(data), nil
+}
+
+func runCryptsetupGenerator(dir string, boot Boot, lines string) error {
+	crypttab := filepath.Join(dir, unlockCrypttab)
+	if err := os.WriteFile(crypttab, []byte(lines), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", unlockCrypttab, err)
+	}
+	if _, err := boot.run([]string{"SYSTEMD_CRYPTTAB=" + crypttab}, cryptsetupGenerator, dir); err != nil {
+		return fmt.Errorf("run systemd-cryptsetup-generator: %w", err)
 	}
 	return nil
 }

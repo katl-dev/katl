@@ -20,6 +20,10 @@ import (
 // change. Released agents decode requests strictly and refuse both fields.
 const OperationKindExtensionAdmission = "extension-admission/v1"
 
+// OperationKindStorageEncryption is advertised by agents that create and
+// unlock encrypted data volumes.
+const OperationKindStorageEncryption = "storage-encryption/v1"
+
 // AdvertisesExtensionAdmission reports whether an agent's advertised
 // operation kinds include OperationKindExtensionAdmission.
 func AdvertisesExtensionAdmission(kinds []string) bool {

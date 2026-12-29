@@ -20,9 +20,13 @@ type StateRequest struct {
 }
 
 type ExtraMountRequest struct {
+	// Source identifies the partition, as PARTUUID= or UUID=.
 	Source     string
 	Path       string
 	Filesystem string
+	// Mapping names the device-mapper mapping the filesystem is mounted from
+	// when the partition is encrypted.
+	Mapping string
 }
 
 type ExtraMountUnit struct {
@@ -122,6 +126,9 @@ func RenderExtraMounts(requests []ExtraMountRequest) ([]ExtraMountUnit, []StateD
 		if source == "" || strings.ContainsAny(source, "\r\n\x00") {
 			return nil, nil, fmt.Errorf("extra mount %s source is invalid", request.Path)
 		}
+		if request.Mapping != "" {
+			source = "/dev/mapper/" + request.Mapping
+		}
 		filesystem := strings.TrimSpace(request.Filesystem)
 		if filesystem == "" || strings.ContainsAny(filesystem, "\r\n\x00") {
 			return nil, nil, fmt.Errorf("extra mount %s filesystem is invalid", request.Path)
@@ -152,6 +159,27 @@ func RenderExtraMounts(requests []ExtraMountRequest) ([]ExtraMountUnit, []StateD
 		mountPoints = append(mountPoints, StateDir{Path: request.Path, Mode: 0o755})
 	}
 	return units, mountPoints, nil
+}
+
+// RenderVolumeCrypttab lists the mappings of the encrypted extra mounts, or
+// returns "" when there are none. noauto leaves each mapping to its mount
+// unit, and nofail and headless keep a volume that stays locked from holding
+// up the boot or prompting.
+func RenderVolumeCrypttab(requests []ExtraMountRequest) (string, error) {
+	var lines strings.Builder
+	for _, request := range requests {
+		if request.Mapping == "" {
+			continue
+		}
+		source := strings.TrimSpace(request.Source)
+		for _, field := range []string{request.Mapping, source} {
+			if field == "" || strings.ContainsAny(field, " \t\r\n\x00") {
+				return "", fmt.Errorf("extra mount %s crypttab field %q is invalid", request.Path, field)
+			}
+		}
+		fmt.Fprintf(&lines, "%s %s - luks,tpm2-device=auto,noauto,nofail,headless=true\n", request.Mapping, source)
+	}
+	return lines.String(), nil
 }
 
 func MountUnitName(mountPath string) (string, error) {

@@ -682,6 +682,11 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 		diagnostics       []string
 		components        []string
 		changes           []configPlanChange
+		volumeKeys        []newVolumeKey
+	}
+	progress := opts.progress
+	if progress == nil {
+		progress = io.Discard
 	}
 	selected, err := selectConfigNodes(nodes, opts.selectedNodes)
 	if err != nil {
@@ -797,6 +802,15 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 		input.noChanges = validation.NoChanges
 		input.acceptedApplyMode = validation.AcceptedApplyMode
 		input.changedDomains = slices.Clone(validation.ChangedDomains)
+		// Keys are saved while every node is still unchanged, so a key file
+		// that cannot be written stops the rollout before it starts.
+		if !opts.plan {
+			input.volumeKeys, err = saveVolumeKeys(opts.configPath, node.Name, validation.GetEncryptedVolumeCreations(), progress)
+			if err != nil {
+				_ = conn.Close()
+				return activatedClusterConfig{}, err
+			}
+		}
 		for _, warning := range validation.GetWarnings() {
 			if err := clusterApplyProgress(opts.progress, "node=%s warning=%s", node.Name, warning); err != nil {
 				_ = conn.Close()
@@ -871,17 +885,26 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 			_ = conn.Close()
 			return activatedClusterConfig{}, fmt.Errorf("apply cluster config on %s: %w", node.Name, err)
 		}
+		keysReference, err := stageVolumeKeys(nodeCtx, conn.Client, &agentapi.StageRecoveryKeysRequest{
+			ExpectedEnrollmentId: node.EnrollmentID, ExpectedInventoryNodeName: node.Name,
+			ExpectedMachineId: input.machineID, ExpectedCurrentGenerationId: input.currentGeneration,
+		}, input.volumeKeys, progress)
+		if err != nil {
+			_ = conn.Close()
+			return activatedClusterConfig{}, fmt.Errorf("apply cluster config on %s: %w", node.Name, err)
+		}
 		accepted, err := conn.Client.SubmitOperation(ctx, &agentapi.SubmitOperationRequest{
 			ApiVersion: operation.APIVersion, Kind: "SubmitOperationRequest", ClientRequestId: opts.rolloutID + "-stage-" + node.Name,
 			OperationKind: operationKind, Actor: "katlctl cluster apply", ExpectedEnrollmentId: node.EnrollmentID, ExpectedInventoryNodeName: node.Name,
 			ExpectedMachineId: input.machineID, ExpectedCurrentGenerationId: input.currentGeneration,
-			ConfigApply: &agentapi.ConfigApplyOperationRequest{CandidateGenerationId: generationID, ApplyMode: opts.mode, NodeName: node.Name, ConfigYaml: string(input.configYAML), DestructiveStorageAcknowledgements: slices.Clone(opts.destructiveStorageAcknowledgements), VolumeRebinds: slices.Clone(opts.volumeRebinds)},
+			ConfigApply: &agentapi.ConfigApplyOperationRequest{CandidateGenerationId: generationID, ApplyMode: opts.mode, NodeName: node.Name, ConfigYaml: string(input.configYAML), DestructiveStorageAcknowledgements: slices.Clone(opts.destructiveStorageAcknowledgements), VolumeRebinds: slices.Clone(opts.volumeRebinds), RecoveryKeysReference: keysReference},
 		})
 		if err != nil {
 			_ = conn.Close()
 			return activatedClusterConfig{}, fmt.Errorf("apply cluster config on %s: %w", node.Name, err)
 		}
 		terminal, err := waitClusterApplyNodeConfig(ctx, conn.Client, accepted, node.Name, opts.progress)
+		recordVolumeKeys(input.volumeKeys, appliedVolumes(terminal.GetEncryptedVolumes()), progress)
 		if err == nil {
 			err = operationResultError(terminal)
 		}

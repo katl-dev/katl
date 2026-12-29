@@ -841,3 +841,33 @@ func TestDecodeDiskSelectorCriteria(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateVolumesLimitsWhatCanBeEncrypted(t *testing.T) {
+	encryption := &Encryption{Type: EncryptionLUKS2, Unlock: &Unlock{TPM2: &TPM2Unlock{}}}
+	disk := VolumeSelector{Disk: &DiskSelector{Serial: "data"}}
+	partition := VolumeSelector{Partition: &PartitionSelector{PartUUID: "data"}}
+	for _, test := range []struct {
+		name   string
+		volume Volume
+		want   string
+	}{
+		{name: "a disk volume", volume: Volume{Name: "data", Selector: disk, Filesystem: "xfs", Encryption: encryption}},
+		{name: "the state partition's name", volume: Volume{Name: "state", Selector: disk, Filesystem: "xfs", Encryption: encryption}, want: "reserved for the state partition"},
+		{name: "a partition selector", volume: Volume{Name: "data", Selector: partition, Filesystem: "xfs", Encryption: encryption}, want: "requires a disk selector"},
+		{name: "an unencrypted volume named state", volume: Volume{Name: "state", Selector: disk, Filesystem: "xfs"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := ValidateVolumes([]Volume{test.volume})
+
+			if test.want == "" {
+				if err != nil {
+					t.Fatalf("ValidateVolumes() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("ValidateVolumes() error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
