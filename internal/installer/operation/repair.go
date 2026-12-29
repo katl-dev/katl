@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -393,11 +394,19 @@ func (r journalRepair) apply(operationID string) (JournalRepairResult, error) {
 	return result, err
 }
 
-// ReadWriteAdvice tells what to do when the state volume is read-only.
+// readWriteAdvice tells what to do when the state volume is read-only.
 // mount -o remount,rw is not enough: a volume mounted with noload stays
 // without journal replay when it is remounted, so the volume is mounted again.
-func ReadWriteAdvice(mount string) string {
-	return fmt.Sprintf("unmount the volume and mount it read-write again so that its journal replays (cd /; umount %s; mount /dev/disk/by-partlabel/%s %s)", mount, disk.GPTLabelState, mount)
+// The advice names the device mounted now, which on an encrypted node is the
+// mapping that unlocked the state partition and not the partition itself.
+func readWriteAdvice(mount string) string {
+	output, err := exec.Command("findmnt", "--noheadings", "--output", "SOURCE", "--mountpoint", mount).Output()
+	device, note := strings.TrimSpace(string(output)), ""
+	if err != nil || device == "" {
+		device = "DEVICE"
+		note = fmt.Sprintf(", where DEVICE is %s if the state volume is encrypted and /dev/disk/by-partlabel/%s if it is not", disk.StateMappingPath, disk.GPTLabelState)
+	}
+	return fmt.Sprintf("unmount the volume and mount it read-write again so that its journal replays (cd /; umount %s; mount %s %s%s)", mount, device, mount, note)
 }
 
 // lockError explains the failure to take the lock that apply takes first. The
@@ -405,7 +414,7 @@ func ReadWriteAdvice(mount string) string {
 // before any check, and apply may leave an empty .mutation.lock behind.
 func (r journalRepair) lockError(err error) error {
 	if errors.Is(err, syscall.EROFS) {
-		return fmt.Errorf("the state volume at %s is mounted read-only; %s, then run --apply again: %w", r.stateMount, ReadWriteAdvice(r.stateMount), err)
+		return fmt.Errorf("the state volume at %s is mounted read-only; %s, then run --apply again: %w", r.stateMount, readWriteAdvice(r.stateMount), err)
 	}
 	return err
 }
