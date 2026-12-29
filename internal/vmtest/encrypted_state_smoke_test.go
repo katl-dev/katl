@@ -36,7 +36,7 @@ func TestEncryptedStateInstall(t *testing.T) {
 		wrongKey    = "vutrnlkj-ihgfedbc-vutrnlkj-ihgfedbc-vutrnlkj-ihgfedbc-vutrnlkj-ihgfedbc"
 		canary      = "katl-encrypted-state-canary"
 		canaryPath  = "/var/lib/katl/test-artifacts/encrypted-state-canary"
-		prompt      = "Please enter"
+		prompt      = "Please enter passphrase for disk KATL_STATE (katl-state):"
 		// The settle target's job timeout runs from the start of boot, so
 		// this wait at the console outlasts it.
 		settleTimeout = 90 * time.Second
@@ -167,13 +167,13 @@ func TestEncryptedStateInstall(t *testing.T) {
 				return ctx.Err()
 			}
 			mark := handle.ConsoleMark()
-			if err := handle.TypeConsole(wrongKey + "\r"); err != nil {
+			if err := handle.AnswerPasswordPrompt(waitCtx, 0, prompt, wrongKey); err != nil {
 				return err
 			}
-			if err := handle.WaitForConsole(waitCtx, mark, prompt); err != nil {
+			if err := handle.AnswerPasswordPrompt(waitCtx, mark, prompt, recoveryKey); err != nil {
 				return fmt.Errorf("no second prompt after a wrong key: %w", err)
 			}
-			return handle.TypeConsole(recoveryKey + "\r")
+			return nil
 		},
 	}, VMRunner{})
 	if err != nil {
