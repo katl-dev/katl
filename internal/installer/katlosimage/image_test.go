@@ -305,17 +305,22 @@ func TestHostUpgradePlanRejectsRuntimeInterfaceChange(t *testing.T) {
 func TestValidateUpgradeCompatibility(t *testing.T) {
 	source, _ := knownGoodGeneration(t, "gen0", strings.Repeat("b", 64), "v1.36.0")
 	compatible := upgradePayload(t, nil).Index
+	release := func(version string) Index { target := compatible; target.Version = version; return target }
 	for _, test := range []struct {
-		name   string
-		target Index
-		want   string
+		name      string
+		target    Index
+		encrypted bool
+		want      string
 	}{
 		{name: "compatible", target: compatible},
+		{name: "older release, plaintext state", target: release("2026.12.1")},
+		{name: "older release, encrypted state", target: release("2026.12.1"), encrypted: true, want: "cannot unlock"},
+		{name: "first release that unlocks", target: release("2026.12.2"), encrypted: true},
 		{name: "architecture", target: func() Index { target := compatible; target.Architecture = "aarch64"; return target }(), want: "architecture"},
 		{name: "writable state interface", target: func() Index { target := compatible; target.RuntimeInterface = "katl-runtime-2"; return target }(), want: "migration or reinstall procedure"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := ValidateUpgradeCompatibility(source, test.target)
+			err := ValidateUpgradeCompatibility(source, test.target, test.encrypted)
 			if test.want == "" && err != nil {
 				t.Fatalf("ValidateUpgradeCompatibility() error = %v", err)
 			}

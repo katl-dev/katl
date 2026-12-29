@@ -1132,18 +1132,9 @@ func (m *BootMover) pendingTrialError(authority *bootMoveIntent, action string) 
 // FirstBootMoveReader is the first KatlOS release that reads boot-move records.
 var FirstBootMoveReader = releaseversion.Version{Year: 2026, Month: 11, Patch: 6}
 
-// ReadsBootMoves reports whether a runtime can read boot-move records. A final
-// release or an alpha, beta or rc candidate is judged by its base against
-// FirstBootMoveReader; any -dev.N build or version outside the release grammar
-// counts as a reader. A development stamp does not identify the code a build
-// contains: depending on the build path it comes from the calendar month or
-// from the release tags reachable on the built branch.
+// ReadsBootMoves reports whether a runtime can read boot-move records.
 func ReadsBootMoves(runtimeVersion string) bool {
-	version, err := releaseversion.Parse(runtimeVersion)
-	if err != nil || version.Stage == releaseversion.Dev {
-		return true
-	}
-	return version.Base().Compare(FirstBootMoveReader) >= 0
+	return releaseAtLeast(runtimeVersion, FirstBootMoveReader)
 }
 
 // legacyReaders reports whether a generation other than the running one is

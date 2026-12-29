@@ -26,7 +26,8 @@ func (s *Server) bootHealthReader() boothealth.Reader {
 			}
 			return result.Stdout, result.Err
 		},
-		ReadNetwork: s.readManagementNetwork,
+		ReadNetwork:     s.readManagementNetwork,
+		ReadStateVolume: s.readStateVolume,
 	}
 }
 

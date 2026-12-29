@@ -84,6 +84,7 @@ type Executor struct {
 	WaitBeforeKubeadm      ContextWaiter
 	ConfigureLocalAPI      LocalAPIAccessConfigurator
 	volumeDevices          volumeDevices
+	readStateVolume        stateVolumeReader
 	Async                  bool
 	workerMu               sync.Mutex
 	workerWG               sync.WaitGroup

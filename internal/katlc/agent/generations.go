@@ -31,11 +31,14 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 	}
 	// Selecting the running generation, as when cancelling a pending trial,
 	// changes neither its runtime nor its mounts, so only another generation
-	// is checked against the attached disks.
+	// is checked against the state volume and the attached disks.
 	if current, err := currentGenerationID(s.Root); err != nil || current != req.GenerationId {
 		run := s.RunVolumeDiscovery
 		if run == nil {
 			run = runChildProcess
+		}
+		if err := refuseLockedState(s.readStateVolume, s.Root, req.GenerationId); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
 		}
 		if err := refuseLabelMountedSystemDisk(ctx, s.volumeDevices, run, s.Root, req.GenerationId); err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)

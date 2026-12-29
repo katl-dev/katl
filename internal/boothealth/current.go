@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/katl/internal/linkrecovery"
 	"github.com/katl-dev/katl/internal/managementnetwork"
 	"github.com/katl-dev/katl/internal/recoverynetwork"
+	"github.com/katl-dev/katl/internal/systemdisk"
 	"github.com/katl-dev/katl/internal/systemdunit"
 )
 
@@ -22,6 +23,9 @@ type Reader struct {
 	Root        string
 	RunCommand  func(context.Context, []string) ([]byte, error)
 	ReadNetwork func(context.Context) ([]byte, error)
+	// ReadStateVolume reads what backs /var; nil reads it from the kernel
+	// below Root.
+	ReadStateVolume func() (systemdisk.StateVolume, error)
 }
 
 func (r Reader) systemctl(ctx context.Context, args ...string) ([]byte, error) {
@@ -261,6 +265,7 @@ func (r Reader) Read(ctx context.Context) Status {
 			health.Diagnostic = AppendSentence(health.Diagnostic, r.ActivationGuidance())
 		}
 	}
+	health = r.withStateEncryption(health)
 	health = withRecoveryNetwork(health, r.Root)
 	health.Diagnostic = withLinkRecovery(health.Diagnostic, r.Root, activationFailed)
 	return health

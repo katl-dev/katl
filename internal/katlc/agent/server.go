@@ -107,6 +107,7 @@ type Server struct {
 	RunSystemExtensionStatus ToolRunner
 	RunVolumeDiscovery       ToolRunner
 	volumeDevices            volumeDevices
+	readStateVolume          stateVolumeReader
 	RunEtcd                  ToolRunner
 	RunReboot                ToolRunner
 	runBootctl               ToolRunner
@@ -401,6 +402,7 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 		SystemExtensions:              systemExtensions,
 		LegacyExtensionAcceptanceRule: facts.Policy.LegacyAcceptanceRule,
 		Volumes:                       volumes,
+		StateEncryption:               stateEncryptionStatus(ctx, bootHealth.StateEncryption, volumeRun),
 		SelectedGenerationId:          bootHealth.SelectedGenerationID,
 		BootHealthState:               bootHealth.State,
 		BootHealthDiagnostic:          bootHealth.Diagnostic,
