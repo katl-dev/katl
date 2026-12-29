@@ -656,7 +656,7 @@ func ValidateVolumes(volumes []Volume) error {
 			// A partition selector grants no authority to repartition the
 			// disk, which encrypting a volume needs.
 			if volume.Selector.Partition != nil {
-				return fmt.Errorf("%s.encryption requires a disk selector", field)
+				return fmt.Errorf("%s.encryption requires a disk selector, because an existing partition cannot be encrypted in place; select the whole disk with selector.disk, or remove encryption", field)
 			}
 		}
 		switch {

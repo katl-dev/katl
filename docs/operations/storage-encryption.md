@@ -1,13 +1,17 @@
-# Manage encrypted node state
+# Manage encrypted node state and data volumes
 
 A node with
 [`storage.state.encryption`](../reference/cluster-config.md#state-encryption)
-keeps `/var` in a LUKS2 volume with two unlock credentials: its TPM, which
-unlocks it at every boot without input, and a recovery key that you hold.
+keeps `/var` in a LUKS2 volume, and each
+[encrypted data volume](../reference/cluster-config.md#encrypt-a-data-volume) is
+a LUKS2 volume of its own. Each has two unlock credentials: the node's TPM,
+which unlocks it at every boot without input, and a recovery key that you hold.
+The commands that take `--volume` act on `state` unless you name a data volume.
 
-## Keep the recovery key
+## Keep the recovery keys
 
-`katlctl install apply` saves the key before it contacts the node:
+`katlctl install apply` and `katlctl cluster apply` save the key of each volume
+they create before it reaches the node:
 
 ```text
 worker-1: recovery key for state saved to /home/me/lab/recovery-keys.yaml
@@ -46,8 +50,11 @@ the heading `KatlOS needs a recovery key`, what to do, and below that:
 Please enter passphrase for disk KATL_STATE (katl-state):
 ```
 
-It is not reachable over the network until then. Print the saved keys on your
-workstation:
+It is not reachable over the network until then. Only state asks at the console:
+a data volume that its TPM cannot unlock stays locked and unmounted while the
+node boots.
+
+Print the saved keys of state on your workstation:
 
 ```sh
 katlctl node encryption recovery-key worker-1 --config ./cluster.yaml
@@ -62,16 +69,27 @@ changes to the status dashboard. Then make the node unlock by itself again:
 katlctl node encryption enroll-tpm worker-1 --config ./cluster.yaml
 ```
 
+This covers state and every encrypted data volume, sending the saved keys, and
+mounts the volumes that stayed locked, so it is also how to recover a node whose
+state is not encrypted. It names any volume it could not enroll. To open a data
+volume's drive on another machine, print its keys with `--volume`:
+
+```sh
+katlctl node encryption recovery-key worker-1 --config ./cluster.yaml --volume data
+```
+
 ## Replace the recovery key
 
 ```sh
 katlctl node encryption rotate-recovery-key worker-1 --config ./cluster.yaml
+katlctl node encryption rotate-recovery-key worker-1 --config ./cluster.yaml --volume data
 ```
 
-The new key is saved before the node is asked to enrol it, and earlier keys no
-longer open the volume. If the command is interrupted, run it again. You can
-also run it after losing `recovery-keys.yaml`, as long as the node still boots,
-because the TPM authorises the change.
+The first command replaces the key of state, the second that of the data volume
+`data`. The new key is saved before the node is asked to enrol it, and earlier
+keys no longer open the volume. If the command is interrupted, run it again. You
+can also run it after losing `recovery-keys.yaml`, as long as the TPM still unlocks
+the volume, because the TPM authorises the change.
 
 A rotated key takes longer to unlock the volume at the console than the key the
 node was installed with.
@@ -82,14 +100,21 @@ network.
 ## Reinstall
 
 An interrupted installation is retried by booting the installer and running the
-same `katlctl install apply` again, which uses the saved key. A reinstall
-erases the volume; if neither the TPM nor any saved key opens it, reinstalling
-is the only way forward and the data is lost.
+same `katlctl install apply` again, which uses the saved keys. A reinstall
+erases state, and if neither the TPM nor any saved key opens it, reinstalling is
+the only way forward and the data is lost.
+
+A reinstall also erases and re-creates every data volume that has `wipe: true`.
+To keep a volume's contents, set `wipe: false` on it first. The installer then
+keeps the volume only if the node's TPM opens it. Otherwise it refuses the
+install and leaves the volume untouched. If the installed node still boots, run
+`katlctl node encryption enroll-tpm` on it, then reinstall. If it does not, copy
+what you need from the drive on another machine with its recovery key, then set
+`wipe: true`, which erases the volume.
 
 ## Limits
 
 Encryption protects only data written after it was enabled. It does not sanitise
 an SSD that previously held plaintext and is not a verified media sanitisation
-procedure. It does not protect against someone who has the whole machine. Data
-volumes are not encrypted, and Ceph and other storage systems encrypt the disks
-they own.
+procedure. It does not protect against someone who has the whole machine. Ceph
+and other storage systems encrypt the disks they own.

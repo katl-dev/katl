@@ -187,6 +187,8 @@ func sourceSchemaFieldRule(t reflect.Type, field string) schemaFieldRule {
 		return enumRule("Filesystem required on the selected target.", nil, "xfs", "ext4", "btrfs")
 	case "configbundle.SourceStorageVolume.wipe":
 		return schemaFieldRule{Description: "Whether provisioning may format the selected target.", Default: false}
+	case "configbundle.SourceStorageVolume.encryption":
+		return description("Encryption at rest of the volume. Requires a disk selector; changing it requires wipe: true. A node value replaces the default as a whole.")
 	case "configbundle.SourceVolumeSelector.disk":
 		return description("Select a safe whole disk.")
 	case "configbundle.SourceVolumeSelector.partition":

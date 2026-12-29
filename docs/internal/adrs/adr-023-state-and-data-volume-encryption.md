@@ -4,7 +4,7 @@ Status: accepted.
 
 Date: 2026-12-28.
 
-This ADR names no release: the feature ships when it is ready. Data-volume encryption is not implemented yet. Each assumption under *To be proved* has been proved on KatlOS.
+This ADR names no release: the feature ships when it is ready. Each assumption under *To be proved* has been proved on KatlOS.
 
 ## Context
 

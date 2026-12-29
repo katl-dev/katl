@@ -35,7 +35,7 @@ attention. To set up a new lab from the release ISO, start with
 - [Defragment stacked etcd](defragment-etcd.md) to reclaim unused database space.
 - [Renew Kubernetes certificates](renew-certificates.md) before the kubeadm
   certificates expire.
-- [Manage encrypted node state](storage-encryption.md) to keep recovery keys,
+- [Manage encrypted node state and data volumes](storage-encryption.md) to keep recovery keys,
   unlock a node at its console, and replace its unlock credentials.
 
 ## Diagnose and recover
@@ -56,7 +56,7 @@ Keep these away from the nodes:
 - `cluster.yaml`, its referenced files, and the release tag
 - the kubeconfig
 - any Kubernetes identity and management secrets
-- `recovery-keys.yaml`, when a node's state is
+- `recovery-keys.yaml`, when a node's state or a data volume is
   [encrypted](storage-encryption.md)
 - independent [etcd](back-up-etcd.md), workload, and data backups
 

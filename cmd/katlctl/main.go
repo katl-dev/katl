@@ -2523,8 +2523,7 @@ func renderNodeConfig(opts nodeConfigInputOptions, mode string, stderr io.Writer
 	}
 	render.DesiredVersion = opts.desiredVersion
 	render.ApplyMode = mode
-	// An offline render has no node to ask, so it renders for agents of this release.
-	render.ExtensionAdmission = true
+	render.ForThisRelease()
 	return configapply.RenderNodeConfigurationChange(render)
 }
 

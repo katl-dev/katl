@@ -33,6 +33,7 @@ and "—" means the field has no default.
 | `spec.defaults.systemExtensions` | [System extensions](#system-extensions) by OCI repository | — | Extension change or removal: next boot; configuration and units: live |
 | `spec.defaults.storage.state.encryption` | [State encryption](#state-encryption) with a TPM and a recovery key | `type: none` | Installation only; changes require a wipe and reinstall |
 | `spec.defaults.storage.volumes` | [Data volumes](#data-volumes) | `wipe: false` | Live |
+| `spec.defaults.storage.volumes[].encryption` | [Data volume encryption](#encrypt-a-data-volume) with a TPM and a recovery key | `type: none` | Set when the volume is created; changes erase the volume |
 | `spec.defaults.kubernetes.labels` | [Kubernetes node labels](#node-labels-and-taints) | — | Applied when the node joins; later changes print kubectl commands |
 | `spec.defaults.kubernetes.taints` | [Kubernetes node taints](#node-labels-and-taints) | — | Applied when the node joins; later changes print kubectl commands |
 | `spec.defaults.kubernetes.kubelet.configFile` | [Node-local kubelet overlay](#node-local-kubelet-settings) | — | Live |
@@ -761,7 +762,7 @@ selector configuration generation would choose, and update
 Kubernetes PKI, host credentials, generations and logs. It protects a drive that
 leaves its machine, including one too broken to erase. It does not protect
 against someone who has the whole machine, which unlocks itself at boot. Data
-volumes are not encrypted.
+volumes are [encrypted separately](#encrypt-a-data-volume).
 
 Set it for the cluster under `spec.defaults`, for one node under `spec.nodes[]`,
 or both:
@@ -800,8 +801,8 @@ warns when the node differs from the configuration. To change it,
 [wipe and reinstall](../operations/wipe-reinstall.md) the node. Data written
 while the disk was unencrypted can remain readable on an SSD after that.
 
-See [Encrypted node state](../operations/storage-encryption.md) for the recovery
-key file, console unlock and credential changes.
+See [Encrypted node state and data volumes](../operations/storage-encryption.md)
+for the recovery key file, console unlock and credential changes.
 
 ## Data volumes
 
@@ -898,6 +899,66 @@ uses that exact identity. A second disk carrying the same `u-<name>` label
 therefore cannot redirect an existing mount. If no prior binding exists, an
 ambiguous label blocks planning and must be replaced with a unique `byID`,
 `partUUID`, or `filesystemUUID` selector.
+
+### Encrypt a data volume
+
+`encryption` puts a volume's filesystem inside a LUKS2 volume with two unlock
+credentials: the node's TPM 2.0, used at every boot without input, and a
+recovery key that `katlctl` saves for you. Each volume has its own key.
+It takes the same values as [state encryption](#state-encryption) and is set
+separately from it:
+
+```yaml
+storage:
+  volumes:
+    - name: data
+      selector:
+        disk:
+          byID: /dev/disk/by-id/ata-KATL_WORKER_1_DATA
+      filesystem: xfs
+      wipe: true
+      encryption:
+        type: luks2
+        unlock:
+          tpm2: {}
+```
+
+An encrypted volume needs a `disk` selector, because an existing partition
+cannot be encrypted in place, and `wipe: true`, which erases the disk, to be
+created. A default under `spec.defaults.storage.volumes` can request encryption
+for the volume of that name. A node's `encryption` replaces it as a whole, so
+`type: none` opts that node out. The name `state` is reserved.
+
+A volume declared before installation is created by
+`katlctl install apply --config ./cluster.yaml`. Add one to an installed node
+with:
+
+```console
+katlctl cluster apply --config ./cluster.yaml --node worker-1
+```
+
+Either command saves the recovery key in `recovery-keys.yaml` before it sends it
+to the node, prints where, and continues without asking. Back that file up, and
+pass the ClusterConfig, not a compiled bundle, which does not say where the keys
+are kept. Running an interrupted command again uses the same key.
+`katlctl node apply` keeps no keys, so it refuses a change that creates an
+encrypted volume. Unattended installs refuse encryption.
+
+A node running a KatlOS release that cannot encrypt volumes refuses one before
+anything changes. Upgrade it first:
+
+```console
+katlctl node upgrade worker-1 --config ./cluster.yaml --version VERSION
+```
+
+Adding, changing or removing `encryption` on a volume the node already has does
+not convert it. The new setting needs `wipe: true`, which erases the volume, and
+[`--rebind-volume`](#replace-a-bound-volume). Copy the data elsewhere first.
+
+A volume that its TPM cannot unlock stays locked and unmounted, is never
+formatted, and does not stop the node booting. See
+[Encrypted node state and data volumes](../operations/storage-encryption.md) for
+the recovery key file, unlocking it again and replacing its key.
 
 ### Replace a bound volume
 

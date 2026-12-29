@@ -242,6 +242,10 @@ func mergeSourceStorageVolume(base, next SourceStorageVolume) SourceStorageVolum
 	if value, ok := next.Wipe.Get(); ok {
 		out.Wipe = supplied(value)
 	}
+	// Encryption is one value, as it is for state.
+	if next.Encryption != nil {
+		out.Encryption = next.Encryption
+	}
 	return out
 }
 
@@ -463,9 +467,20 @@ func lowerStorageVolumes(disks Optional[[]SourceStorageVolume]) []manifest.Volum
 			Selector:   lowerVolumeSelector(disk.Selector),
 			Filesystem: disk.Filesystem.Value(),
 			Wipe:       disk.Wipe.Value(),
+			Encryption: requestedEncryption(disk.Encryption),
 		})
 	}
 	return out
+}
+
+// requestedEncryption drops a volume's type none, which only overrides a
+// default, so that a node without encryption is configured in a form every
+// runtime reads. An invalid value is kept for validation to refuse.
+func requestedEncryption(encryption *manifest.Encryption) *manifest.Encryption {
+	if encryption != nil && *encryption == (manifest.Encryption{Type: manifest.EncryptionNone}) {
+		return nil
+	}
+	return encryption
 }
 
 func lowerVolumeSelector(selector *SourceVolumeSelector) manifest.VolumeSelector {
