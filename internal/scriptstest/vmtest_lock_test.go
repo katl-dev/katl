@@ -104,7 +104,6 @@ type lockFixture struct {
 }
 
 func newLockFixture(t *testing.T) lockFixture {
-	realGo := workstationtest.Tool(t, "go")
 	t.Helper()
 	root := workstationtest.WorktreeTempDir(t, repoRoot(t))
 	executable, err := os.Executable()
@@ -128,14 +127,45 @@ func newLockFixture(t *testing.T) lockFixture {
 		writeExecutable(t, filepath.Join(root, mode), "#!/usr/bin/env bash\nexport KATL_LOCK_PROCESS="+mode+"\nexec \"$KATL_LOCK_TEST_BINARY\" -test.run='^TestVMTestLockProcess$' -- \"$@\"\n")
 	}
 	writeExecutable(t, filepath.Join(root, "tool"), "#!/usr/bin/env bash\nexit 0\n")
+	goBin := prebuiltGo(t, root)
 	runID := "lock-" + filepath.Base(root)
 	lease := filepath.Join(os.Getenv("KATL_VMTEST_HOST_STATE_DIR"), fmt.Sprintf("katl-vmtest-leases-%d", os.Getuid()), runID)
 	return lockFixture{root: root, lease: lease, env: append(os.Environ(), "KATL_VMTEST_RUN_ID="+runID,
 		"KATL_LOCK_FIXTURE="+root, "KATL_LOCK_TEST_BINARY="+binary,
-		"KATL_VMTEST_RESOURCE_GO="+realGo, "KATL_VMTEST_GO="+filepath.Join(root, "go"), "KATL_VMTEST_VIRSH="+filepath.Join(root, "virsh"),
+		"PATH="+filepath.Dir(goBin)+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"KATL_DEVSTORAGE="+filepath.Join(root, "bin", "katl-devstorage"),
+		"KATL_VMTEST_RESOURCE_GO="+goBin, "KATL_VMTEST_GO="+filepath.Join(root, "go"), "KATL_VMTEST_VIRSH="+filepath.Join(root, "virsh"),
 		"KATL_VMTEST_IMAGE_TOOL="+filepath.Join(root, "tool"), "KATL_VMTEST_KUBECTL="+filepath.Join(root, "tool"),
 		"KATL_VMTEST_RUN_DIR="+filepath.Join(root, "run"), "KATL_MKOSI_BUILD_DIR="+filepath.Join(root, "mkosi"),
 		"KATL_VMTEST_KEEP=always", "KATL_VMTEST_REQUIRE_SCENARIO_RESULT=0")}
+}
+
+// prebuiltGo builds the Go commands the runner calls and returns a stand-in go
+// that runs them. It compiles nothing, so the fixture deadlines measure the
+// runner alone, and a runner that starts needing another build fails here.
+func prebuiltGo(t *testing.T, root string) string {
+	t.Helper()
+	realGo := workstationtest.Tool(t, "go")
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"katl-devstorage", "katl-vmtest-health", "katl-vmtest-ran"} {
+		buildCommand(t, bin, name)
+	}
+	path := filepath.Join(bin, "go")
+	writeExecutable(t, path, fmt.Sprintf(`#!/usr/bin/env bash
+case "$1 ${2-}" in
+  "env "* | "telemetry off") exec %q "$@" ;;
+  "run ./cmd/katl-vmtest-health" | "run ./cmd/katl-vmtest-ran")
+    tool=%q/"${2#./cmd/}"
+    shift 2
+    exec "$tool" "$@" ;;
+esac
+echo "lock fixture: go $* is not prebuilt" >&2
+exit 1
+`, realGo, bin))
+	return path
 }
 
 func (f lockFixture) start(t *testing.T, exit int) lockRun {
