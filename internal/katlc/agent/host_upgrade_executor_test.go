@@ -106,24 +106,36 @@ func TestExecutorClassifiesHostUpgradeFailureByMutationBoundary(t *testing.T) {
 }
 
 func TestExecutorStagesHostUpgradeAndArmsTrial(t *testing.T) {
-	exerciseHostUpgrade(t, OperationKindHostUpgrade, true)
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, false)
 }
 
 func TestExecutorArmsHandoffTrial(t *testing.T) {
-	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true)
+	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, false)
 }
 
 func TestExecutorPreservesFallbackWhenBootHealthBecomesUnknown(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
 		t.Run(kind, func(t *testing.T) {
-			exerciseHostUpgrade(t, kind, false)
+			exerciseHostUpgrade(t, kind, false, false)
 		})
 	}
 }
 
-func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool) {
+func TestExecutorRefusesRuntimeThatCannotUnlockState(t *testing.T) {
+	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
+		t.Run(kind, func(t *testing.T) {
+			exerciseHostUpgrade(t, kind, true, true)
+		})
+	}
+}
+
+func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy, encrypted bool) {
 	t.Helper()
-	const nextVersion = "2026.7.0-local.version-longer-than-a-gpt-partition-label"
+	nextVersion := "2026.7.0-local.version-longer-than-a-gpt-partition-label"
+	if encrypted {
+		// The last release before encrypted state.
+		nextVersion = "2026.12.1"
+	}
 	const commandLine = "root=PARTUUID=aaaaaaaa-1111-2222-3333-444444444444 rootfstype=squashfs ro katl.generation=gen0 katl.root-slot=root-a"
 	root := t.TempDir()
 	for _, dir := range []string{"etc", "efi/EFI/Linux", "efi/EFI/katl", "dev/disk/by-partlabel"} {
@@ -288,6 +300,9 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool) {
 	writeTestFile(t, inactiveDevice, string(make([]byte, len(runtimeBytes)+32)))
 	executor := NewExecutor(root, store, "agent-test")
 	executor.nodeBootHealth = server.nodeBootHealth
+	if encrypted {
+		executor.readStateVolume = encryptedStateVolume
+	}
 	executor.volumeDevices.bootedDisk = host.booted(0, 2)
 	executor.Async = false
 	executor.Now = func() time.Time { return now.Add(time.Minute) }
@@ -390,12 +405,16 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool) {
 	} else {
 		err = executor.Execute(t.Context(), record)
 	}
-	if !staysHealthy {
+	if !staysHealthy || encrypted {
 		failed, readErr := store.Read(record.OperationID)
 		if readErr != nil || !failed.Terminal || failed.Result != "failed" || failed.ExternalMutationStarted {
 			t.Fatalf("refused upgrade record = %+v, read error = %v", failed, readErr)
 		}
-		for _, want := range []string{"unknown", "cannot read boot health for this boot from systemd", "katlctl node status", "katlctl cluster apply", "katlctl node reboot"} {
+		wants := []string{"unknown", "cannot read boot health for this boot from systemd", "katlctl node status", "katlctl cluster apply", "katlctl node reboot"}
+		if encrypted {
+			wants = []string{"2026.12.1", "cannot unlock", "2026.12.2 or later"}
+		}
+		for _, want := range wants {
 			if err == nil || !strings.Contains(failed.FailureReason, want) {
 				t.Fatalf("upgrade error = %v, failure reason = %q, want %q", err, failed.FailureReason, want)
 			}

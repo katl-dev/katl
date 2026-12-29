@@ -88,6 +88,8 @@ message NodeStatus {
   ManagementStatus management = 21;
   // The running runtime's rule. Empty when the runtime predates target facts.
   string legacy_extension_acceptance_rule = 22;
+  // Unset when the node records no requested state encryption.
+  EncryptionStatus state_encryption = 23;
 }
 
 message ManagementStatus {
@@ -127,6 +129,23 @@ message APIProxyBackendStatus {
   bool eligible = 4;
   string reason = 5;
   string last_checked = 6;
+}
+
+// EncryptionStatus describes the encryption of one storage volume. It never
+// carries a secret.
+message EncryptionStatus {
+  // "luks2" or "none", empty when it cannot be read.
+  string requested_type = 1;
+  // Read from the running kernel: "luks2" or "none", empty when it cannot be
+  // read.
+  string actual_type = 2;
+  // "unlocked" for an encrypted volume, empty otherwise.
+  string state = 3;
+  // systemd-cryptenroll slot types, such as "password" and "tpm2".
+  repeated string credential_types = 4;
+  string luks_uuid = 5;
+  // Why a value above is missing.
+  string diagnostic = 6;
 }
 
 message VolumeStatus {

@@ -59,7 +59,11 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		if err := katlosimage.ValidateHostUpgradeSource(previous, previousStatus, kubernetesState.bootstrapped); err != nil {
 			return nil, err
 		}
-		if err := katlosimage.ValidateUpgradeCompatibility(previous, payload.Index); err != nil {
+		stateStranded, err := encryptedStateStrands(executor.readStateVolume, s.Root, payload.Index.Version)
+		if err != nil {
+			return nil, err
+		}
+		if err := katlosimage.ValidateUpgradeCompatibility(previous, payload.Index, stateStranded); err != nil {
 			return nil, err
 		}
 		if err := kernelcmdline.ValidateRequiredCompatibility(previous.ConfiguredKernelCommandLine, payload.Boot.Compatibility.KernelCommandLine); err != nil {

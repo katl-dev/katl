@@ -28,6 +28,9 @@ type Status struct {
 	// ActivationFailure says why the selected generation cannot be taken as
 	// active, when its activation failed in this boot.
 	ActivationFailure string
+	// StateEncryption is what this boot observed of the state partition's
+	// encryption, nil when no configuration records a request.
+	StateEncryption *StateEncryption
 }
 
 // ReadPersisted describes the selected generation's durable state.

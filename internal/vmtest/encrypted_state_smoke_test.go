@@ -16,13 +16,15 @@ import (
 
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/handoff"
+	"github.com/katl-dev/katl/internal/installer/operation"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
+	"github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
 // TestEncryptedStateInstall installs a node with an encrypted state partition,
 // after a power cut in the middle of an earlier attempt. The node must reboot
-// unattended by its TPM, ask for the recovery key at its console once the TPM
+// unattended by its TPM, keep its enrolment through host upgrades and rollbacks, ask for the recovery key at its console once the TPM
 // is replaced, and leave neither its data nor that key readable on its disk.
 func TestEncryptedStateInstall(t *testing.T) {
 	if !DefaultOptions().Enabled {
@@ -128,6 +130,7 @@ func TestEncryptedStateInstall(t *testing.T) {
 	client, guest = vtpmGuest(t, ctx, node)
 	awaitSettledBoot(t, ctx, guest)
 	requireEncryptedState(t, ctx, guest, "power-cycle")
+	guest, client = upgradeEncryptedNode(t, ctx, &node, guest, client)
 	client.Close()
 	// The next node boots from this node's disk, so that it keeps the canary.
 	overlay := filepath.Join(node.Result.VMDir, "vda.snapshot.qcow2")
@@ -210,6 +213,106 @@ func TestEncryptedStateInstall(t *testing.T) {
 	}
 	if want := []bool{true, false, false}; !slices.Equal(found, want) {
 		t.Fatalf("disk holds [GPT header, canary, recovery key] = %v, want %v", found, want)
+	}
+}
+
+// upgradeEncryptedNode takes an encrypted node through a host upgrade whose
+// trial boot fails, one that is promoted and a rollback. Every boot must unlock
+// by the TPM with the enrolment of the install, and the node must report it.
+func upgradeEncryptedNode(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient) (*GuestControl, *AgentClient) {
+	t.Helper()
+	endpoint := katlcEndpoint(t, *node, "")
+	katlctl := configApplyKatlctl(BuildKatlctl(t, ctx, repoRoot(t)), node.Result)
+	enrollConfigApplyNode(t, ctx, node.Result, katlctl, endpoint)
+	enrolled := luksHeaderDigest(t, ctx, guest, "enrolled")
+	requireEncryptionStatus(t, ctx, guest, endpoint, "enrolled")
+
+	previousGeneration := currentGenerationFromGuest(t, ctx, guest)
+	previousSpec := generationFromGuest(t, ctx, guest, previousGeneration)
+	upgrade := pinnedUpgradeImage(t, RequireWorld(t), previousSpec.RuntimeVersion)
+	stage := func(candidate, config string) {
+		t.Helper()
+		conn, katlc := dialKatlcAgentForVMTest(t, ctx, endpoint, node.Name)
+		status, err := katlc.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
+		conn.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		localRef := stageHostUpgradeArtifactForVMTest(t, ctx, endpoint, node.Name, status.GetMachineId(), upgrade)
+		_, operationStatus := submitHostUpgradeAndWait(t, ctx, endpoint, node.Name, status.GetMachineId(), previousGeneration, candidate, localRef, upgrade, "host-upgrade-handoff", config)
+		if operationStatus.GetResult() != operation.ResultSucceeded || !operationStatus.GetBootHealthPending() {
+			t.Fatalf("host upgrade to %s status = %+v", candidate, operationStatus)
+		}
+	}
+
+	failing, err := os.ReadFile(configApplyFixture(t, "next-boot-required-unit-failure.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const failedCandidate = "host-upgrade-encrypted-failed"
+	stage(failedCandidate, string(failing))
+	previousBootID := guestBootID(t, ctx, client)
+	_, rebootErr := runKatlctlOutcome(t, ctx, node.Result, katlctl, "reboot-failed-trial", "node", "reboot", node.Name, "--timeout", "8m")
+	if rebootErr == nil || !strings.Contains(rebootErr.Error(), "rejected generation "+failedCandidate+" during boot health and returned on generation "+previousGeneration) {
+		t.Fatalf("failed-trial reboot error = %v, want the fallback report", rebootErr)
+	}
+	_ = client.Close()
+	guest, client = reconnectGuestAfterGeneration(t, ctx, node, previousBootID, previousGeneration)
+	requireEncryptedState(t, ctx, guest, "failed-trial")
+	if got := luksHeaderDigest(t, ctx, guest, "failed-trial"); got != enrolled {
+		t.Fatal("a failed upgrade trial rewrote the LUKS header")
+	}
+
+	const candidate = "host-upgrade-encrypted"
+	stage(candidate, "")
+	guest, client = restartGuestAndReconnect(t, ctx, node, guest, client)
+	waitGenerationPromotion(t, ctx, guest, candidate)
+	requireEncryptedState(t, ctx, guest, "upgraded")
+	requireEncryptionStatus(t, ctx, guest, endpoint, "upgraded")
+	if got := luksHeaderDigest(t, ctx, guest, "upgraded"); got != enrolled {
+		t.Fatal("a host upgrade rewrote the LUKS header")
+	}
+
+	selectBootGeneration(t, ctx, endpoint, node.Name, previousGeneration, false)
+	guest, client = restartGuestAndReconnect(t, ctx, node, guest, client)
+	waitGenerationPromotion(t, ctx, guest, previousGeneration)
+	requireEncryptedState(t, ctx, guest, "rollback")
+	requireEncryptionStatus(t, ctx, guest, endpoint, "rollback")
+	if got := luksHeaderDigest(t, ctx, guest, "rollback"); got != enrolled {
+		t.Fatal("a rollback rewrote the LUKS header")
+	}
+	return guest, client
+}
+
+func luksDevice(t *testing.T, ctx context.Context, guest *GuestControl, phase string) string {
+	t.Helper()
+	return strings.TrimSpace(guestCommandOutput(t, ctx, guest, phase+"-luks-device", "blkid", "-t", "TYPE=crypto_LUKS", "-o", "device"))
+}
+
+// luksHeaderDigest digests the LUKS2 header and its keyslot area, which any
+// enrolment or removal of a credential rewrites.
+func luksHeaderDigest(t *testing.T, ctx context.Context, guest *GuestControl, phase string) string {
+	t.Helper()
+	const header = "/run/katl-vmtest-luks-header"
+	guestCommand(t, ctx, guest, phase+"-luks-header", "dd", "if="+luksDevice(t, ctx, guest, phase), "of="+header, "bs=1M", "count=16")
+	return guestFileSHA256(t, ctx, guest, phase+"-luks-header-digest", header)
+}
+
+// requireEncryptionStatus checks what the node reports against its LUKS header.
+func requireEncryptionStatus(t *testing.T, ctx context.Context, guest *GuestControl, endpoint, phase string) {
+	t.Helper()
+	uuid := strings.TrimSpace(guestCommandOutput(t, ctx, guest, phase+"-luks-uuid", "blkid", "-s", "UUID", "-o", "value", luksDevice(t, ctx, guest, phase)))
+	conn, katlc := dialKatlcAgentForVMTest(t, ctx, endpoint)
+	defer conn.Close()
+	status, err := katlc.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
+	if err != nil {
+		t.Fatalf("%s: read node status: %v", phase, err)
+	}
+	got := status.GetStateEncryption()
+	types := slices.Sorted(slices.Values(got.GetCredentialTypes()))
+	if got.GetRequestedType() != "luks2" || got.GetActualType() != "luks2" || got.GetState() != "unlocked" ||
+		got.GetLuksUuid() != uuid || !slices.Equal(types, []string{"password", "tpm2"}) || got.GetDiagnostic() != "" {
+		t.Fatalf("%s: state encryption status = %+v, want unlocked luks2 %s with password and tpm2", phase, got, uuid)
 	}
 }
 

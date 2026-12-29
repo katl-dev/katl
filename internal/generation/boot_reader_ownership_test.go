@@ -95,12 +95,14 @@ func TestBootMoveReaderRuleHasOneOwner(t *testing.T) {
 	}
 }
 
-// The node compares releases only in the reader rule.
+// The node compares releases only in releaseAtLeast.
 func TestNodeReleaseComparisonHasOneOwner(t *testing.T) {
 	allowlist := []bootTargetAllowance{
 		{"internal/generation/boot_mover.go", "package scope: uses releaseversion.Version", "declares the first reader release"},
-		{"internal/generation/boot_mover.go", "ReadsBootMoves: uses releaseversion.Parse", "the reader rule"},
-		{"internal/generation/boot_mover.go", "ReadsBootMoves: uses releaseversion.Dev", "the reader rule"},
+		{"internal/generation/runtime_release.go", "package scope: uses releaseversion.Version", "declares the first encrypted-state release"},
+		{"internal/generation/runtime_release.go", "releaseAtLeast: uses releaseversion.Version", "the one comparison"},
+		{"internal/generation/runtime_release.go", "releaseAtLeast: uses releaseversion.Parse", "the one comparison"},
+		{"internal/generation/runtime_release.go", "releaseAtLeast: uses releaseversion.Dev", "the one comparison"},
 	}
 	violations := inDirs([]string{"internal/generation", "internal/katlc/agent"}, referenceViolations([]string{"releaseversion."}, nil))
 	for _, problem := range ownershipProblems(t, nil, violations, allowlist) {

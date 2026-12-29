@@ -121,6 +121,10 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 	if ukiPath == previous.Boot.UKIPath {
 		return preparedHostUpgrade{}, fmt.Errorf("inactive root slot UKI path is still used by the active generation")
 	}
+	stateStranded, err := encryptedStateStrands(e.readStateVolume, e.Root, payload.Index.Version)
+	if err != nil {
+		return preparedHostUpgrade{}, err
+	}
 	plan, err := payload.HostUpgradePlan(katlosimage.HostUpgradeRequest{
 		ReplaceExtensions: extensions.replace,
 		Sysexts:           extensions.sysexts,
@@ -135,6 +139,7 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		OperationID:       record.OperationID,
 		Bootstrapped:      kubernetesState.bootstrapped,
 		CreatedAt:         e.clock(),
+		StateEncrypted:    stateStranded,
 	})
 	if err != nil {
 		return preparedHostUpgrade{}, err
