@@ -196,6 +196,7 @@ management; trusted-network is opt-in. Run any command with --help for examples 
 	nodeApplyCmd := newConfigApplyCommand(ctx, stdout, stderr)
 	nodeApplyCmd.Hidden = true
 	nodeCmd.AddCommand(nodeApplyCmd)
+	nodeCmd.AddCommand(newNodeEncryptionCommand(ctx, stdout, stderr))
 	nodeCmd.AddCommand(newWipeNodeCommand(ctx, stdout, stderr, "katlctl node wipe"))
 	cmd.AddCommand(nodeCmd)
 	cmd.AddCommand(newSystemExtensionCommand(ctx, stdout, stderr))
@@ -243,6 +244,7 @@ func setMinimumInvocationExamples(root *cobra.Command) {
 	examples := map[string]string{
 		"katlctl":                             "katlctl config init cluster.yaml --installer 192.0.2.10",
 		"katlctl version":                     "katlctl version",
+		"katlctl node encryption":             "katlctl node encryption status cp-1 --config cluster.yaml",
 		"katlctl cluster":                     "katlctl cluster bootstrap --config cluster.yaml",
 		"katlctl cluster status":              "katlctl cluster status --config cluster.yaml",
 		"katlctl cluster apply":               "katlctl cluster apply --config cluster.yaml",

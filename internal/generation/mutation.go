@@ -41,6 +41,16 @@ func (m *BootMover) ValidateMutationBase(expected string) error {
 	})
 }
 
+// RefuseDuringTrial refuses action while a boot trial is pending.
+func (m *BootMover) RefuseDuringTrial(action string) error {
+	return m.readWithAuthority(func(_ BootSelectionRecord, _ string, authority *bootMoveIntent) error {
+		if authority != nil {
+			return m.pendingTrialError(authority, action)
+		}
+		return nil
+	})
+}
+
 // unsettledBoot refuses action while boot health has not settled outside a
 // trial: required recovery, or a first boot not yet healthy, which a boot
 // waiting for its management link reports with the wait's own text. A pending

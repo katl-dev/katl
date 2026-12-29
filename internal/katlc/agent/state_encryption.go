@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -64,14 +65,23 @@ func stateEncryptionStatus(ctx context.Context, observed *boothealth.StateEncryp
 	if run == nil {
 		run = runChildProcess
 	}
-	// With no action, systemd-cryptenroll lists the enrolled key slots.
-	result := run(ctx, []string{"systemd-cryptenroll", observed.Device}, nil)
-	if result.Err != nil || result.ExitStatus != 0 {
-		status.Diagnostic = "cannot list the enrolled credentials with systemd-cryptenroll"
+	types, err := credentialTypes(ctx, observed.Device, run)
+	if err != nil {
+		status.Diagnostic = err.Error()
 		return status
 	}
-	status.CredentialTypes = enrolledSlotTypes(string(result.Stdout))
+	status.CredentialTypes = types
 	return status
+}
+
+// credentialTypes lists the types of the credentials enrolled on device.
+func credentialTypes(ctx context.Context, device string, run ToolRunner) ([]string, error) {
+	// With no action, systemd-cryptenroll lists the enrolled key slots.
+	result := run(ctx, []string{"systemd-cryptenroll", device}, nil)
+	if result.Err != nil || result.ExitStatus != 0 {
+		return nil, errors.New("cannot list the enrolled credentials with systemd-cryptenroll")
+	}
+	return enrolledSlotTypes(string(result.Stdout)), nil
 }
 
 // enrolledSlotTypes reads the type column of systemd-cryptenroll's slot table.
