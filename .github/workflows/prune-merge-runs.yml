@@ -30,7 +30,7 @@ jobs:
     name: Prune
     # A delete event is only interesting for a merge-group branch.
     if: github.event_name != 'delete' || startsWith(github.event.ref, 'gh-readonly-queue/')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       actions: write

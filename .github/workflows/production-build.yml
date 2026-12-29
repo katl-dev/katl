@@ -45,7 +45,7 @@ env:
 jobs:
   runtime:
     name: Build And Verify Runtime
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     outputs:
       mkosi-version: ${{ steps.mkosi-version.outputs.version }}
@@ -153,7 +153,7 @@ jobs:
 
   installer:
     name: Build And Verify Installer
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
 
     defaults:
@@ -216,7 +216,7 @@ jobs:
   extensions:
     name: Build Extension (${{ matrix.extension }})
     needs: runtime
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 55
     permissions:
       contents: read
@@ -264,7 +264,7 @@ jobs:
   assemble:
     name: Assemble And Verify Katl Release
     needs: [runtime, extensions, installer]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 95
     permissions:
       contents: read
