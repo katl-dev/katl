@@ -982,13 +982,29 @@ type consoleTyper interface {
 
 // TypeConsole sends input to the guest's serial console as typed at its
 // keyboard: nothing is added, and "\r" is the Enter key. The guest drops or
-// misdirects input that nothing is reading yet, so wait for its prompt with
-// WaitForConsole first.
+// misdirects input that nothing is reading yet, so wait with WaitForConsole for
+// text that only the reader writes. Unit status lines quote unit descriptions
+// and commands, often with the prompt in them. AnswerPasswordPrompt answers
+// systemd password prompts.
 func (h *VMHandle) TypeConsole(input string) error {
 	if h.typer == nil {
 		return errors.New("vmtest VM has no console to type at")
 	}
 	return h.typer.typeConsole(input)
+}
+
+// AnswerPasswordPrompt waits for systemd to prompt with message on the console
+// after mark, then types password and Enter.
+//
+// systemd's password agent flushes the terminal's pending input before it
+// writes its prompt, so input sent any earlier is lost. The message alone can
+// appear earlier, in a unit status line. Only the agent's prompt follows it
+// with the TAB hint.
+func (h *VMHandle) AnswerPasswordPrompt(ctx context.Context, mark int, message, password string) error {
+	if err := h.WaitForConsole(ctx, mark, message+" (press TAB for no echo)"); err != nil {
+		return err
+	}
+	return h.TypeConsole(password + "\r")
 }
 
 // ConsoleMark returns the current end of the console output. Take it before

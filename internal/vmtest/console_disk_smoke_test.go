@@ -7,56 +7,47 @@ import (
 	"time"
 )
 
-// TestOfflineDiskSearch checks that a search of the powered-off disk finds what
+// TestConsoleInputAndDiskSearch checks the two ways a test observes a node from
+// outside the guest agent: a password typed at the serial console reaches the
+// program that prompted for it, and a search of the powered-off disk finds what
 // the guest wrote to it in plaintext.
-func TestOfflineDiskSearch(t *testing.T) {
-	ctx, result, node := startConsoleDiskNode(t, "installed-runtime-disk-search")
-	stopped := false
-	defer func() {
-		if !stopped {
-			_ = node.StopFailure("offline disk search failed")
-		}
-	}()
-	client, guest := dialConsoleDiskNode(t, ctx, node)
-	defer client.Close()
-
-	const canary = "katl-plaintext-disk-canary"
-	const source = "/var/lib/katl/test-artifacts/disk-canary"
-	writeGuestFile(t, ctx, guest, source, []byte(canary), 0o600)
-	guestCommand(t, ctx, guest, "write-canary", "dd", "if="+source, "of=/dev/disk/by-id/virtio-katl-canary", "conv=fsync")
-	client.Close()
-	stopped = true
-	if err := node.Stop(); err != nil && err != context.Canceled {
-		t.Fatalf("stop installed node: %v", err)
+func TestConsoleInputAndDiskSearch(t *testing.T) {
+	if !DefaultOptions().Enabled {
+		t.Skip("run with scripts/vmtest-run")
 	}
-	disk := result.Disks[0]
-	found, err := SearchDisk(ctx, disk.HostPath, disk.Format, []byte(canary), []byte("katl-never-written"))
+	const scenario = "installed-runtime-console-disk"
+	run, ok := installedRuntimeWorldRunFor(t, scenario, NodeSpec{Name: "cp-1", Role: ControlPlane})
+	if !ok {
+		t.Fatal("run this test with a vmtest world")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	run.Config.VM.Timeout = 10 * time.Minute
+	result, err := run.Runner.Plan(Scenario{Name: scenario, Disks: []DiskFixture{ExtraDisk("canary", string(DiskQCOW2), "64M")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []bool{true, false}; !slices.Equal(found, want) {
-		t.Fatalf("SearchDisk() = %v, want %v", found, want)
+	if err := CreateDisks(ctx, diskExec(nil), result.Disks); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// TestConsoleInput checks that a password typed at the serial console reaches
-// the program that prompted for it.
-//
-// It is not registered in cmd/katl-vmtest-plan: input typed at a password
-// prompt can be lost (#1775).
-func TestConsoleInput(t *testing.T) {
-	ctx, _, node := startConsoleDiskNode(t, "installed-runtime-console-input")
+	node, err := StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{
+		Name: run.Node.Name, Runtime: run.Config,
+	}, VMRunner{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := false
 	defer func() {
-		if t.Failed() {
-			_ = node.StopFailure("console input check failed")
-			return
-		}
-		if err := node.Stop(); err != nil && err != context.Canceled {
-			t.Errorf("stop installed node: %v", err)
+		if !stopped {
+			_ = node.StopFailure("console and disk check failed")
 		}
 	}()
-	client, guest := dialConsoleDiskNode(t, ctx, node)
+	client, err := DialAgent(ctx, node.VSock.GuestCID, node.VSock.Port, node.Result.Artifacts.VSockTranscript)
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer client.Close()
+	guest := NewGuestControl(node.Result, client)
 
 	// A login or debug shell on the serial line would compete for the input. The
 	// pattern matches no unit on an image without the debug shell.
@@ -77,10 +68,7 @@ func TestConsoleInput(t *testing.T) {
 	}()
 	promptCtx, expire := context.WithTimeout(ctx, time.Minute)
 	defer expire()
-	if err := node.handle.WaitForConsole(promptCtx, mark, prompt); err != nil {
-		t.Fatal(err)
-	}
-	if err := node.handle.TypeConsole(answer + "\r"); err != nil {
+	if err := node.handle.AnswerPasswordPrompt(promptCtx, mark, prompt, answer); err != nil {
 		t.Fatal(err)
 	}
 	got := <-replied
@@ -90,43 +78,22 @@ func TestConsoleInput(t *testing.T) {
 	if output := readFile(t, got.record.Stdout); output != answer+"\n" {
 		t.Fatalf("systemd-ask-password returned %q, want what was typed", output)
 	}
-}
 
-// startConsoleDiskNode boots an installed node that has a blank extra disk
-// named canary, the first of the returned result's disks.
-func startConsoleDiskNode(t *testing.T, scenario string) (context.Context, Result, RunningInstalledRuntimeNode) {
-	t.Helper()
-	if !DefaultOptions().Enabled {
-		t.Skip("run with scripts/vmtest-run")
+	const canary = "katl-plaintext-disk-canary"
+	const source = "/var/lib/katl/test-artifacts/disk-canary"
+	writeGuestFile(t, ctx, guest, source, []byte(canary), 0o600)
+	guestCommand(t, ctx, guest, "write-canary", "dd", "if="+source, "of=/dev/disk/by-id/virtio-katl-canary", "conv=fsync")
+	client.Close()
+	stopped = true
+	if err := node.Stop(); err != nil && err != context.Canceled {
+		t.Fatalf("stop installed node: %v", err)
 	}
-	run, ok := installedRuntimeWorldRunFor(t, scenario, NodeSpec{Name: "cp-1", Role: ControlPlane})
-	if !ok {
-		t.Fatal("run this test with a vmtest world")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	t.Cleanup(cancel)
-	run.Config.VM.Timeout = 10 * time.Minute
-	result, err := run.Runner.Plan(Scenario{Name: scenario, Disks: []DiskFixture{ExtraDisk("canary", string(DiskQCOW2), "64M")}})
+	disk := result.Disks[0]
+	found, err := SearchDisk(ctx, disk.HostPath, disk.Format, []byte(canary), []byte("katl-never-written"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CreateDisks(ctx, diskExec(nil), result.Disks); err != nil {
-		t.Fatal(err)
+	if want := []bool{true, false}; !slices.Equal(found, want) {
+		t.Fatalf("SearchDisk() = %v, want %v", found, want)
 	}
-	node, err := StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{
-		Name: run.Node.Name, Runtime: run.Config,
-	}, VMRunner{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ctx, result, node
-}
-
-func dialConsoleDiskNode(t *testing.T, ctx context.Context, node RunningInstalledRuntimeNode) (*AgentClient, *GuestControl) {
-	t.Helper()
-	client, err := DialAgent(ctx, node.VSock.GuestCID, node.VSock.Port, node.Result.Artifacts.VSockTranscript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return client, NewGuestControl(node.Result, client)
 }
