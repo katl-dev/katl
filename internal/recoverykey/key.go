@@ -16,6 +16,8 @@ const (
 	keyBytes = 32
 	modhex   = "cbdefghijklnrtuv"
 	redacted = "[redacted]"
+	// StateVolume names the state volume of a node in a set of its keys.
+	StateVolume = "state"
 )
 
 var keyFormat = regexp.MustCompile(`^[` + modhex + `]{8}(-[` + modhex + `]{8}){7}$`)

@@ -86,6 +86,14 @@ initrd_list="$(cpio -it <"$initrd_cpio" 2>/dev/null)" || fail "list installer in
 if grep -Eiq '(^|/)[^/]*(vmtest|vm-test)[^/]*($|/)' <<<"$initrd_list"; then
     fail "installer image contains VM-test support"
 fi
+# systemd-cryptenroll binds a TPM2 credential to a signed PCR policy whose
+# public key it finds in the image or in the booted UKI.
+if grep -Eq '(^|/)tpm2-pcr-public-key\.pem$' <<<"$initrd_list"; then
+    fail "installer initrd contains a PCR public key"
+fi
+if grep -Fq '.pcrpkey:' <<<"$inspect"; then
+    fail "installer UKI carries a PCR public key"
+fi
 if grep -Eq '^usr/lib/modules/[^/]+/(System\.map|vmlinuz)$' <<<"$initrd_list"; then
     fail "installer initrd contains duplicate kernel build artifacts"
 fi

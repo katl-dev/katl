@@ -20,6 +20,10 @@ const (
 	GPTLabelRootA    = "KATL_ROOT_A"
 	GPTLabelRootB    = "KATL_ROOT_B"
 	GPTLabelState    = "KATL_STATE"
+
+	// StateMapping names the device-mapper mapping of unlocked state.
+	StateMapping     = "katl-state"
+	StateMappingPath = "/dev/mapper/" + StateMapping
 )
 
 type (
@@ -58,6 +62,8 @@ type RootSlotRequest struct {
 type StatePartitionRequest struct {
 	Filesystem string
 	MinSizeMiB uint64
+	// Encrypted requests LUKS2 around the filesystem.
+	Encrypted bool
 }
 
 type VolumeRequest struct {
@@ -98,6 +104,17 @@ type PartitionPlan struct {
 	MountPath  string
 	SizeMiB    uint64
 	Remaining  bool
+	Encrypted  bool
+}
+
+// encryptedState returns the state partition of a plan that encrypts it.
+func (p DiskLayoutPlan) encryptedState() (PartitionPlan, bool) {
+	for _, partition := range p.Partitions {
+		if partition.Encrypted {
+			return partition, true
+		}
+	}
+	return PartitionPlan{}, false
 }
 
 type VolumePlan struct {
@@ -385,7 +402,7 @@ func planTargetPartitions(target BlockDevice, request DiskLayoutRequest) ([]Part
 		PartitionPlan{Name: "root-b", GPTLabel: GPTLabelRootB, Type: "root-x86-64", Filesystem: "squashfs", SizeMiB: request.RootB.SizeMiB},
 	)
 
-	partitions = append(partitions, PartitionPlan{Name: "state", GPTLabel: GPTLabelState, Type: "var", Filesystem: request.State.Filesystem, MountPath: "/var", SizeMiB: stateSizeMiB, Remaining: true})
+	partitions = append(partitions, PartitionPlan{Name: "state", GPTLabel: GPTLabelState, Type: "var", Filesystem: request.State.Filesystem, MountPath: "/var", SizeMiB: stateSizeMiB, Remaining: true, Encrypted: request.State.Encrypted})
 
 	return partitions, nil
 }

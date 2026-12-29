@@ -15,6 +15,7 @@ import (
 	"github.com/katl-dev/katl/internal/linkrecovery"
 	"github.com/katl-dev/katl/internal/managementnetwork"
 	"github.com/katl-dev/katl/internal/recoverynetwork"
+	"github.com/katl-dev/katl/internal/systemdunit"
 )
 
 type Reader struct {
@@ -40,7 +41,7 @@ func (r Reader) Settling(ctx context.Context) bool {
 const (
 	bootHealthUnit          = "katl-boot-health.service"
 	bootCompleteTarget      = "katl-boot-complete.target"
-	bootHealthSettledTarget = "katl-boot-health-settled.target"
+	bootHealthSettledTarget = systemdunit.BootHealthSettledTarget
 	volumesActivateUnit     = "katl-volumes-activate.service"
 	bootLinkWaitUnit        = "katl-boot-link-wait.service"
 	generationActivateUnit  = "katl-generation-activate.service"

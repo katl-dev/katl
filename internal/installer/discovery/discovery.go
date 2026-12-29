@@ -203,7 +203,8 @@ func (s PartitionSelector) matches(device BlockDevice) bool {
 	}
 }
 
-// ValidatePartitionSafety checks that a partition is writable and unmounted.
+// ValidatePartitionSafety checks that a partition is writable, unmounted and
+// has no mapping open on it.
 func ValidatePartitionSafety(facts HardwareFacts, device BlockDevice) error {
 	if device.Type != DevicePartition {
 		return fmt.Errorf("%w: %s is %s, not a partition", ErrUnsafeTargetDisk, device.Path, device.Type)
@@ -213,6 +214,27 @@ func ValidatePartitionSafety(facts HardwareFacts, device BlockDevice) error {
 	}
 	if Mounted(facts, device) {
 		return fmt.Errorf("%w: partition %s is mounted", ErrUnsafeTargetDisk, device.Path)
+	}
+	return refuseActiveMapping(device)
+}
+
+// HasActiveMapping reports whether a device mapping is open on device or one
+// of its partitions.
+func HasActiveMapping(device BlockDevice) bool {
+	return refuseActiveMapping(device) != nil
+}
+
+// refuseActiveMapping refuses a disk or partition that an open device mapping,
+// such as dm-crypt, LVM or MD, is built on. The kernel keeps such a device
+// busy, so wiping it fails part way.
+func refuseActiveMapping(device BlockDevice) error {
+	for _, child := range device.Partitions {
+		if child.Type != DevicePartition {
+			return fmt.Errorf("%w: %s is in use by the open %s mapping %s; deactivate that mapping, then retry", ErrUnsafeTargetDisk, device.Path, child.Type, child.Path)
+		}
+		if err := refuseActiveMapping(child); err != nil {
+			return err
+		}
 	}
 	return nil
 }

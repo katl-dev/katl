@@ -32,6 +32,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
 	"github.com/katl-dev/katl/internal/operatorconsole"
+	"github.com/katl-dev/katl/internal/recoverykey"
 )
 
 var (
@@ -50,11 +51,11 @@ func main() {
 	}
 }
 
-func runManifest(ctx context.Context, manifestPath, stateDir, inputMode, inputSource string, stdout io.Writer, destructiveStorageAcknowledgements ...string) error {
-	return runManifestWithBootPolicy(ctx, manifestPath, stateDir, inputMode, inputSource, false, stdout, destructiveStorageAcknowledgements...)
+func runManifest(ctx context.Context, manifestPath, stateDir, inputMode, inputSource string, stdout io.Writer, recoveryKeys map[string]recoverykey.Key, destructiveStorageAcknowledgements ...string) error {
+	return runManifestWithBootPolicy(ctx, manifestPath, stateDir, inputMode, inputSource, false, stdout, recoveryKeys, destructiveStorageAcknowledgements...)
 }
 
-func runManifestWithBootPolicy(ctx context.Context, manifestPath, stateDir, inputMode, inputSource string, haltIfInstalled bool, stdout io.Writer, destructiveStorageAcknowledgements ...string) error {
+func runManifestWithBootPolicy(ctx context.Context, manifestPath, stateDir, inputMode, inputSource string, haltIfInstalled bool, stdout io.Writer, recoveryKeys map[string]recoverykey.Key, destructiveStorageAcknowledgements ...string) error {
 	if manifestPath == "" {
 		return fmt.Errorf("--manifest is required unless --list-states, --version, --apply-input, or --boot is set")
 	}
@@ -73,6 +74,7 @@ func runManifestWithBootPolicy(ctx context.Context, manifestPath, stateDir, inpu
 		reportInstallerProgress(stdout, "install step "+string(step), false)
 	}
 	install.HaltIfInstalled = haltIfInstalled
+	install.RecoveryKeys = recoveryKeys
 	runner := installer.NewRunner(installer.PreseededManifestPlan(), install)
 
 	if err := runner.Run(ctx); err != nil {
@@ -123,11 +125,11 @@ func manifestRunnerContext(manifestPath, stateDir, inputMode, inputSource string
 	}, nil
 }
 
-func runBundle(ctx context.Context, bundlePath, selectedNode, expectedDigest, stateDir, inputMode, inputSource string, stdout io.Writer, destructiveStorageAcknowledgements ...string) error {
-	return runBundleWithBootPolicy(ctx, bundlePath, selectedNode, expectedDigest, stateDir, inputMode, inputSource, false, false, stdout, destructiveStorageAcknowledgements...)
+func runBundle(ctx context.Context, bundlePath, selectedNode, expectedDigest, stateDir, inputMode, inputSource string, stdout io.Writer, recoveryKeys map[string]recoverykey.Key, destructiveStorageAcknowledgements ...string) error {
+	return runBundleWithBootPolicy(ctx, bundlePath, selectedNode, expectedDigest, stateDir, inputMode, inputSource, false, false, stdout, recoveryKeys, destructiveStorageAcknowledgements...)
 }
 
-func runBundleWithBootPolicy(ctx context.Context, bundlePath, selectedNode, expectedDigest, stateDir, inputMode, inputSource string, haltIfInstalled, configureSSH bool, stdout io.Writer, destructiveStorageAcknowledgements ...string) error {
+func runBundleWithBootPolicy(ctx context.Context, bundlePath, selectedNode, expectedDigest, stateDir, inputMode, inputSource string, haltIfInstalled, configureSSH bool, stdout io.Writer, recoveryKeys map[string]recoverykey.Key, destructiveStorageAcknowledgements ...string) error {
 	if strings.TrimSpace(bundlePath) == "" {
 		return fmt.Errorf("--bundle is required")
 	}
@@ -167,6 +169,7 @@ func runBundleWithBootPolicy(ctx context.Context, bundlePath, selectedNode, expe
 		reportInstallerProgress(stdout, "install step "+string(step), false)
 	}
 	install.HaltIfInstalled = haltIfInstalled
+	install.RecoveryKeys = recoveryKeys
 	runner := installer.NewRunner(installer.PreseededManifestPlan(), install)
 	if err := runner.Run(ctx); err != nil {
 		return err
@@ -358,12 +361,12 @@ func runAutomaticInstall(ctx context.Context, input installer.BootInput, runDir 
 			return err
 		}
 		fmt.Fprintf(stdout, "katlos-install downloaded bundle url=%s path=%s\n", bundleURL, bundlePath)
-		err = runBundleWithBootPolicy(ctx, bundlePath, input.NodeName, input.BundleDigest, filepath.Join(runDir, "state"), inputMode, bundleURL, input.HaltIfInstalled, true, stdout)
+		err = runBundleWithBootPolicy(ctx, bundlePath, input.NodeName, input.BundleDigest, filepath.Join(runDir, "state"), inputMode, bundleURL, input.HaltIfInstalled, true, stdout, nil)
 		return finishAutomaticInstall(ctx, err, stdout)
 	}
 	if input.BundlePath != "" {
 		reportInstallerProgress(stdout, "loading local configuration bundle", false)
-		err := runBundleWithBootPolicy(ctx, input.BundlePath, input.NodeName, input.BundleDigest, filepath.Join(runDir, "state"), inputMode, input.BundlePath, input.HaltIfInstalled, true, stdout)
+		err := runBundleWithBootPolicy(ctx, input.BundlePath, input.NodeName, input.BundleDigest, filepath.Join(runDir, "state"), inputMode, input.BundlePath, input.HaltIfInstalled, true, stdout, nil)
 		return finishAutomaticInstall(ctx, err, stdout)
 	}
 	if input.ManifestURL != "" {
@@ -373,11 +376,11 @@ func runAutomaticInstall(ctx context.Context, input installer.BootInput, runDir 
 			return err
 		}
 		fmt.Fprintf(stdout, "katlos-install downloaded manifest url=%s path=%s\n", manifestURL, manifestPath)
-		err = runManifestWithBootPolicy(ctx, manifestPath, filepath.Join(runDir, "state"), inputMode, manifestURL, input.HaltIfInstalled, stdout)
+		err = runManifestWithBootPolicy(ctx, manifestPath, filepath.Join(runDir, "state"), inputMode, manifestURL, input.HaltIfInstalled, stdout, nil)
 		return finishAutomaticInstall(ctx, err, stdout)
 	}
 	reportInstallerProgress(stdout, "loading local install manifest", false)
-	err := runManifestWithBootPolicy(ctx, input.ManifestPath, filepath.Join(runDir, "state"), inputMode, input.ManifestPath, input.HaltIfInstalled, stdout)
+	err := runManifestWithBootPolicy(ctx, input.ManifestPath, filepath.Join(runDir, "state"), inputMode, input.ManifestPath, input.HaltIfInstalled, stdout, nil)
 	return finishAutomaticInstall(ctx, err, stdout)
 }
 
@@ -758,7 +761,7 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 				return fmt.Errorf("write handoff config bundle: %w", err)
 			}
 			fmt.Fprintf(stdout, "katlos-install handoff accepted bundle=%s node=%s\n", bundlePath, bundle.NodeName)
-			err := runBundle(ctx, bundlePath, bundle.NodeName, "", filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, bundlePath, stdout, bundle.DestructiveStorageAcknowledgements...)
+			err := runBundle(ctx, bundlePath, bundle.NodeName, "", filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, bundlePath, stdout, server.RecoveryKeys(), bundle.DestructiveStorageAcknowledgements...)
 			if prepareHandoffRetry(server, runDir, baseURL, err, stdout) {
 				continue
 			}
@@ -778,7 +781,7 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 				return err
 			}
 			fmt.Fprintf(stdout, "katlos-install handoff accepted manifest=%s\n", manifestPath)
-			err := runManifest(ctx, manifestPath, filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, manifestPath, stdout, server.DestructiveStorageAcknowledgements()...)
+			err := runManifest(ctx, manifestPath, filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, manifestPath, stdout, server.RecoveryKeys(), server.DestructiveStorageAcknowledgements()...)
 			if prepareHandoffRetry(server, runDir, baseURL, err, stdout) {
 				continue
 			}
@@ -1011,7 +1014,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 
 	if strings.TrimSpace(*bundlePath) != "" {
-		return runBundle(ctx, strings.TrimSpace(*bundlePath), strings.TrimSpace(*nodeName), strings.TrimSpace(*bundleDigest), *stateDir, installstatus.InputModePXEPreseed, strings.TrimSpace(*bundlePath), stdout)
+		return runBundle(ctx, strings.TrimSpace(*bundlePath), strings.TrimSpace(*nodeName), strings.TrimSpace(*bundleDigest), *stateDir, installstatus.InputModePXEPreseed, strings.TrimSpace(*bundlePath), stdout, nil)
 	}
-	return runManifest(ctx, strings.TrimSpace(*manifestPath), *stateDir, installstatus.InputModePXEPreseed, strings.TrimSpace(*manifestPath), stdout)
+	return runManifest(ctx, strings.TrimSpace(*manifestPath), *stateDir, installstatus.InputModePXEPreseed, strings.TrimSpace(*manifestPath), stdout, nil)
 }

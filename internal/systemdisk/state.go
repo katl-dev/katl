@@ -9,16 +9,15 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/installer/discovery"
+	"github.com/katl-dev/katl/internal/installer/disk"
+	"github.com/katl-dev/katl/internal/systemdunit"
 )
 
 const (
-	// stateMapping names the device-mapper mapping of unlocked state.
-	stateMapping     = "katl-state"
-	stateMappingPath = "/dev/mapper/" + stateMapping
-
 	stateCrypttab       = "katl-state.crypttab"
 	cryptsetupGenerator = "/usr/lib/systemd/system-generators/systemd-cryptsetup-generator"
 	cryptsetupUnit      = "systemd-cryptsetup@katl\\x2dstate.service"
+	unlockWaitDropIn    = "50-katl-unlock-wait.conf"
 )
 
 // stateDevice returns the device to mount at /var. The partition's header is
@@ -42,10 +41,10 @@ func stateDevice(dir string, boot Boot, state Partition) (string, error) {
 			return "", &Failure{
 				Summary:  "KatlOS could not set up the unlocking of its encrypted state partition",
 				Cause:    err.Error(),
-				Guidance: "Remove any luks= kernel arguments added to the boot entry, then reboot.",
+				Guidance: unlockGuidance(boot.Cmdline),
 			}
 		}
-		return stateMappingPath, nil
+		return disk.StateMappingPath, nil
 	default:
 		return "", &Failure{
 			Summary:  "KatlOS cannot use its state partition",
@@ -53,6 +52,17 @@ func stateDevice(dir string, boot Boot, state Partition) (string, error) {
 			Guidance: "Do not format the partition. If its contents were damaged or replaced, reinstall the node and restore from backup.",
 		}
 	}
+}
+
+// unlockGuidance blames kernel arguments only when the command line carries
+// some for cryptsetup.
+func unlockGuidance(cmdline string) string {
+	for _, argument := range strings.Fields(cmdline) {
+		if strings.HasPrefix(argument, "luks") || strings.HasPrefix(argument, "rd.luks") {
+			return "Remove the luks= kernel arguments added to the boot entry, then reboot."
+		}
+	}
+	return "Do not format the partition. Reboot the node. If it fails again, reinstall the node and restore from backup."
 }
 
 // stateContent probes the partition itself, because udev's database is not a
@@ -90,7 +100,7 @@ func stateContent(boot Boot, state Partition) (discovery.Content, error) {
 // node whose TPM cannot unseal asks for the recovery key at its console.
 func writeUnlock(dir string, boot Boot, state Partition) error {
 	crypttab := filepath.Join(dir, stateCrypttab)
-	line := fmt.Sprintf("%s %s - luks,tpm2-device=auto,tries=0\n", stateMapping, state.DevicePath())
+	line := fmt.Sprintf("%s %s - luks,tpm2-device=auto,tries=0\n", disk.StateMapping, state.DevicePath())
 	if err := os.WriteFile(crypttab, []byte(line), 0o644); err != nil {
 		return fmt.Errorf("write %s: %w", stateCrypttab, err)
 	}
@@ -101,6 +111,16 @@ func writeUnlock(dir string, boot Boot, state Partition) error {
 	// line disables it, which would leave var.mount waiting for the mapping.
 	if _, err := os.Stat(filepath.Join(dir, cryptsetupUnit)); err != nil {
 		return fmt.Errorf("systemd-cryptsetup-generator wrote no %s: %w", cryptsetupUnit, err)
+	}
+	// The console wait for a recovery key has no limit, so the settle target's
+	// job timeout, which runs from the start of boot, would give up during it.
+	// Management would then admit mutations before boot health has run.
+	dropIns := filepath.Join(dir, systemdunit.BootHealthSettledTarget+".d")
+	if err := os.MkdirAll(dropIns, 0o755); err != nil {
+		return fmt.Errorf("create %s drop-in directory: %w", systemdunit.BootHealthSettledTarget, err)
+	}
+	if err := os.WriteFile(filepath.Join(dropIns, unlockWaitDropIn), []byte("[Unit]\nJobTimeoutSec=infinity\n"), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", unlockWaitDropIn, err)
 	}
 	return nil
 }
@@ -117,27 +137,27 @@ func mountedState(sysfs string, device Device) (state Partition, unlocked bool, 
 	if err != nil {
 		return Partition{}, false, fmt.Errorf("read the mapping name of %d:%d: %w", device.Major, device.Minor, err)
 	}
-	if got := strings.TrimSpace(string(name)); got != stateMapping {
-		return Partition{}, false, fmt.Errorf("%d:%d is the mapping %s, not %s", device.Major, device.Minor, got, stateMapping)
+	if got := strings.TrimSpace(string(name)); got != disk.StateMapping {
+		return Partition{}, false, fmt.Errorf("%d:%d is the mapping %s, not %s", device.Major, device.Minor, got, disk.StateMapping)
 	}
 
 	slaves, err := os.ReadDir(filepath.Join(dir, "slaves"))
 	if err != nil {
-		return Partition{}, false, fmt.Errorf("list the devices below %s: %w", stateMapping, err)
+		return Partition{}, false, fmt.Errorf("list the devices below %s: %w", disk.StateMapping, err)
 	}
 	if len(slaves) != 1 {
-		return Partition{}, false, fmt.Errorf("%s is on %d devices, want 1", stateMapping, len(slaves))
+		return Partition{}, false, fmt.Errorf("%s is on %d devices, want 1", disk.StateMapping, len(slaves))
 	}
 	below, err := filepath.EvalSymlinks(filepath.Join(dir, "slaves", slaves[0].Name()))
 	if err != nil {
-		return Partition{}, false, fmt.Errorf("resolve the device below %s: %w", stateMapping, err)
+		return Partition{}, false, fmt.Errorf("resolve the device below %s: %w", disk.StateMapping, err)
 	}
 	partition, err := isPartition(below)
 	if err != nil {
 		return Partition{}, false, err
 	}
 	if !partition {
-		return Partition{}, false, fmt.Errorf("%s is on %s, which is not a disk partition", stateMapping, filepath.Base(below))
+		return Partition{}, false, fmt.Errorf("%s is on %s, which is not a disk partition", disk.StateMapping, filepath.Base(below))
 	}
 	state, err = readPartition(sysfs, below)
 	return state, true, err

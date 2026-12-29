@@ -95,7 +95,7 @@ func TestSystemRepartLayout(t *testing.T) {
 	}
 	file.Close()
 	plan := executorPlan()
-	operations, err := BuildDiskOperations(plan, "")
+	operations, err := BuildDiskOperations(plan, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestSystemRepartIdentitiesAreFresh(t *testing.T) {
 		}
 		file.Close()
 		plan := executorPlan()
-		operations, err := BuildDiskOperations(plan, "")
+		operations, err := BuildDiskOperations(plan, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}

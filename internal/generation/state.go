@@ -409,6 +409,7 @@ func renderBootHealthSettledTarget() string {
 		"Wants=katl-boot-health.service",
 		"After=katl-boot-health.service katl-boot-recovery.service",
 		"# A hung boot-health dependency must not hold management mutations forever.",
+		"# Encrypted state lifts this: its console wait for a recovery key has no limit.",
 		"JobTimeoutSec=10min",
 		"",
 		"[Install]",

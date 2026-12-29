@@ -376,6 +376,7 @@ type InstallConfig struct {
 	WipeTarget bool         `json:"wipeTarget" yaml:"wipeTarget"`
 	TargetDisk DiskSelector `json:"targetDisk" yaml:"targetDisk"`
 	Volumes    []Volume     `json:"volumes,omitempty" yaml:"volumes,omitempty"`
+	State      StateConfig  `json:"state,omitzero" yaml:"state,omitempty"`
 }
 
 // DiskSelector selects a whole disk. Volume disks accept only one of byID, wwn,
@@ -609,6 +610,9 @@ func ValidateWithOptions(manifest Manifest, options ValidateOptions) error {
 		if err := validateBootstrapIntent(*manifest.Node.Bootstrap); err != nil {
 			return err
 		}
+	}
+	if err := manifest.Install.State.validate(); err != nil {
+		return err
 	}
 	if err := validateTargetDisk(manifest.Install.TargetDisk); err != nil {
 		return fmt.Errorf("install.targetDisk: %w", err)
@@ -1616,7 +1620,7 @@ func BuildDiskLayoutRequest(manifest Manifest, profile RootDiskProfile, runtimeR
 		XBOOTLDRSizeMiB:    profile.XBOOTLDRSizeMiB,
 		RootA:              disk.RootSlotRequest{SizeMiB: profile.RootSlotSizeMiB},
 		RootB:              disk.RootSlotRequest{SizeMiB: profile.RootSlotSizeMiB},
-		State:              disk.StatePartitionRequest{Filesystem: profile.StateFilesystem, MinSizeMiB: profile.StateMinSizeMiB},
+		State:              disk.StatePartitionRequest{Filesystem: profile.StateFilesystem, MinSizeMiB: profile.StateMinSizeMiB, Encrypted: manifest.Install.State.Encrypted()},
 		Volumes:            volumes,
 		InitialRootSlot:    profile.InitialRootSlot,
 		RuntimeRootSizeMiB: runtimeRootSizeMiB,

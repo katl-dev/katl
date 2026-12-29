@@ -320,7 +320,7 @@ func validateTargetDiskSafety(facts HardwareFacts, device BlockDevice, minSizeMi
 	if Mounted(facts, device) {
 		return fmt.Errorf("%w: %s or one of its partitions is mounted", ErrUnsafeTargetDisk, device.Path)
 	}
-	return nil
+	return refuseActiveMapping(device)
 }
 
 func describeCandidates(label string, disks []BlockDevice) string {

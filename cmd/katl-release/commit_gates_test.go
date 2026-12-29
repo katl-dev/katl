@@ -26,7 +26,7 @@ func releaseCommitJobs(run int64) []map[string]any {
 				{"name": "Resolve Kubernetes candidate", "conclusion": "skipped"},
 			},
 		})
-		for _, name := range []string{"plan", "VM / cluster", "VM / config", "VM / lifecycle", "VM / readdress", "VM / two-node"} {
+		for _, name := range []string{"plan", "VM / cluster", "VM / config", "VM / lifecycle", "VM / encryption", "VM / readdress", "VM / two-node"} {
 			jobs = append(jobs, map[string]any{"name": prefix + name})
 		}
 	}
