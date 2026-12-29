@@ -13,8 +13,8 @@ import (
 	"github.com/katl-dev/katl/internal/recoverykey"
 )
 
-// recoveryKeysQuery names, on an install request, the key set it installs with.
-const recoveryKeysQuery = "recoveryKeys"
+// RecoveryKeysQuery names, on an install request, the key set it installs with.
+const RecoveryKeysQuery = "recoveryKeys"
 
 // RecoveryKeysRequest carries the recovery keys of the volumes an install is to
 // encrypt, by volume name.
@@ -92,7 +92,7 @@ func (s *HandoffServer) handleRecoveryKeys(w http.ResponseWriter, r *http.Reques
 // namedKeys returns the staged keys an install request names. The caller holds
 // s.mu.
 func (s *HandoffServer) namedKeys(r *http.Request, installManifest manifest.Manifest) (map[string]recoverykey.Key, *requestError) {
-	reference := r.URL.Query().Get(recoveryKeysQuery)
+	reference := r.URL.Query().Get(RecoveryKeysQuery)
 	if reference != "" && reference != s.staged.reference {
 		return nil, &requestError{http.StatusConflict, "the named recovery keys are not the latest ones posted; post this install's recovery keys again"}
 	}
@@ -100,7 +100,7 @@ func (s *HandoffServer) namedKeys(r *http.Request, installManifest manifest.Mani
 		return nil, nil
 	}
 	if reference == "" {
-		return nil, &requestError{http.StatusBadRequest, "the node requests encrypted storage; post its recovery key to /v1/recovery-keys and name the reference in " + recoveryKeysQuery}
+		return nil, &requestError{http.StatusBadRequest, "the node requests encrypted storage; post its recovery key to /v1/recovery-keys and name the reference in " + RecoveryKeysQuery}
 	}
 	if _, ok := s.staged.keys[recoverykey.StateVolume]; !ok {
 		return nil, &requestError{http.StatusBadRequest, "the named recovery keys hold none for the state volume"}

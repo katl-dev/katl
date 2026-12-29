@@ -173,6 +173,10 @@ func ReadSelectedNode(reader io.Reader, options ReadOptions) (SelectedNodeMateri
 		return SelectedNodeMaterial{}, fmt.Errorf("node %s kubeadm config %q requires the undeclared installer feature %q; recompile the original ClusterConfig with the current katlctl, then retry the command", node.Name, selectedRef, kubeadmconfig.SharedKubeletBaseFeature)
 	}
 
+	if installManifest.Install.State.Encrypted() && !containsString(bundle.Compatibility.RequiredInstallerFeatures, manifest.EncryptionFeature) {
+		return SelectedNodeMaterial{}, fmt.Errorf("node %s requires the undeclared installer feature %q; recompile the original ClusterConfig with the current katlctl, then retry the command", node.Name, manifest.EncryptionFeature)
+	}
+
 	if err := verifyEmbeddedExtensionSelections(archive, bundle.Cluster.SystemExtensions, installManifest); err != nil {
 		return SelectedNodeMaterial{}, fmt.Errorf("node %q: %w", node.Name, err)
 	}
@@ -360,7 +364,7 @@ func validateBundleManifest(bundle BundleManifest) error {
 		return fmt.Errorf("config bundle cluster plan schema %q is not supported", bundle.Compatibility.ClusterPlanSchemaVersion)
 	}
 	for _, feature := range bundle.Compatibility.RequiredInstallerFeatures {
-		if feature != "config-bundle-v1" && feature != kubeadmconfig.SharedKubeletBaseFeature {
+		if feature != "config-bundle-v1" && feature != kubeadmconfig.SharedKubeletBaseFeature && feature != manifest.EncryptionFeature {
 			return fmt.Errorf("config bundle requires unsupported installer feature %q", feature)
 		}
 	}

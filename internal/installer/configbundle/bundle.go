@@ -204,6 +204,7 @@ type SourceInstallLayer struct {
 }
 
 type SourceStorageLayer struct {
+	State   manifest.StateConfig            `yaml:"state,omitempty" json:"state,omitzero"`
 	Volumes Optional[[]SourceStorageVolume] `yaml:"volumes,omitempty" json:"volumes,omitzero"`
 }
 
@@ -781,6 +782,7 @@ func lowerNodeLayer(layer SourceNodeLayer) clusterplan.NodeLayer {
 		SystemExtensions:    lowerSystemExtensions(layer.SystemExtensions),
 		Install: clusterplan.InstallLayer{
 			TargetDisk: lowerSystemDiskSelector(layer.Install.SystemDisk),
+			State:      layer.Storage.State,
 			Volumes:    lowerStorageVolumes(layer.Storage.Volumes),
 		},
 		Kubernetes: clusterplan.KubernetesLayer{
@@ -1230,6 +1232,9 @@ func buildMembers(source SourceConfig, normalized []byte, sourceDigest string, p
 	nodeRecords := make([]NodeRecord, 0, len(plan.Nodes))
 	requiredFeatures := []string{"config-bundle-v1"}
 	for _, node := range plan.Nodes {
+		if node.InstallManifest.Install.State.Encrypted() && !slices.Contains(requiredFeatures, manifest.EncryptionFeature) {
+			requiredFeatures = append(requiredFeatures, manifest.EncryptionFeature)
+		}
 		admissions := request.SystemExtensionAdmissions[node.Name]
 		if err := systemextensionbundle.ValidateAdmissions(node.InstallManifest.Node, admissions); err != nil {
 			return nil, BundleManifest{}, fmt.Errorf("node %q: %w", node.Name, err)

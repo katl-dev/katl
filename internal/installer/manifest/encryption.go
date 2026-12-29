@@ -7,6 +7,10 @@ const (
 	EncryptionNone  = "none"
 )
 
+// EncryptionFeature is the installer feature a config bundle requires when a
+// node in it asks for encryption, so an installer without support refuses it.
+const EncryptionFeature = "storage-encryption-v1"
+
 // StateConfig configures the system disk's state partition.
 type StateConfig struct {
 	Encryption *Encryption `json:"encryption,omitempty" yaml:"encryption,omitempty"`
@@ -32,21 +36,32 @@ func (s StateConfig) Encrypted() bool {
 	return s.Encryption != nil && s.Encryption.Type == EncryptionLUKS2
 }
 
-func (s StateConfig) validate() error {
+// EncryptionType is the type the state partition is to have. Saying nothing and
+// saying none are the same request.
+func (s StateConfig) EncryptionType() string {
+	if s.Encrypted() {
+		return EncryptionLUKS2
+	}
+	return EncryptionNone
+}
+
+// Validate reports errors by field path relative to the state configuration,
+// which each caller prefixes with where its document keeps it.
+func (s StateConfig) Validate() error {
 	if s.Encryption == nil {
 		return nil
 	}
 	switch s.Encryption.Type {
 	case EncryptionLUKS2:
 		if s.Encryption.Unlock == nil || s.Encryption.Unlock.TPM2 == nil {
-			return fmt.Errorf("install.state.encryption.unlock.tpm2 is required with type %s", EncryptionLUKS2)
+			return fmt.Errorf("encryption.unlock.tpm2 is required with type %s", EncryptionLUKS2)
 		}
 	case EncryptionNone:
 		if s.Encryption.Unlock != nil {
-			return fmt.Errorf("install.state.encryption.unlock must be omitted with type %s", EncryptionNone)
+			return fmt.Errorf("encryption.unlock must be omitted with type %s", EncryptionNone)
 		}
 	default:
-		return fmt.Errorf("install.state.encryption.type %q must be %s or %s", s.Encryption.Type, EncryptionLUKS2, EncryptionNone)
+		return fmt.Errorf("encryption.type %q must be %s or %s", s.Encryption.Type, EncryptionLUKS2, EncryptionNone)
 	}
 	return nil
 }

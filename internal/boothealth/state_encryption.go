@@ -32,10 +32,8 @@ func (r Reader) withStateEncryption(health Status) Status {
 		return health
 	case err != nil:
 		observed.Diagnostic = "cannot read the requested state encryption: " + err.Error()
-	case configured.Install.State.Encrypted():
-		observed.Requested = manifest.EncryptionLUKS2
 	default:
-		observed.Requested = manifest.EncryptionNone
+		observed.Requested = configured.Install.State.EncryptionType()
 	}
 	read := r.ReadStateVolume
 	if read == nil {

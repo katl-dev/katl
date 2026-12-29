@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -194,5 +196,46 @@ func TestEnrollTPMFailsWhenNoSavedKeyOpens(t *testing.T) {
 
 	if err == nil || !strings.Contains(err.Error(), "nothing was removed") || workstation.states()[saved] != recoverykey.Active {
 		t.Fatalf("enroll-tpm = %v, saved key is %s", err, workstation.states()[saved])
+	}
+}
+
+// An apply leaves state encryption as installed, so it says so.
+func TestClusterApplyWarnsThatStateEncryptionIsSetAtInstall(t *testing.T) {
+	for _, test := range []struct {
+		name, declared, actual string
+		warns                  bool
+	}{
+		{name: "declared on an unencrypted node", declared: "luks2", actual: "none", warns: true},
+		{name: "removed from an encrypted node", actual: "luks2", warns: true},
+		{name: "declared on a node too old to report", declared: "luks2", warns: true},
+		{name: "as installed", declared: "luks2", actual: "luks2"},
+		{name: "never encrypted", actual: "none"},
+		{name: "older node without encryption"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fake, path := planFixture(t, &agentapi.ConfigValidationResult{Accepted: true, AcceptedApplyMode: "live", NoChanges: true})
+			if test.declared != "" {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				declared := strings.Replace(string(data), "  defaults:\n", "  defaults:\n    storage:\n      state:\n        encryption:\n          type: "+test.declared+"\n          unlock:\n            tpm2: {}\n", 1)
+				if err := os.WriteFile(path, []byte(declared), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.actual != "" {
+				fake.nodeStatus.StateEncryption = &agentapi.EncryptionStatus{ActualType: test.actual}
+			}
+
+			var stderr bytes.Buffer
+			if err := run(context.Background(), []string{"cluster", "apply", "--config", path, "--node", "cp-1", "--plan"}, io.Discard, &stderr); err != nil {
+				t.Fatalf("plan = %v: %s", err, stderr.String())
+			}
+
+			if got := strings.Contains(stderr.String(), "storage.state.encryption is set only at install"); got != test.warns {
+				t.Fatalf("warned = %v, want %v:\n%s", got, test.warns, stderr.String())
+			}
+		})
 	}
 }

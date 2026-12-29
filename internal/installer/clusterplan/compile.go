@@ -222,6 +222,7 @@ func compileNode(config Config, located inventory.Node, layer NodeLayer, kuberne
 		Install: manifest.InstallConfig{
 			WipeTarget: config.Spec.WipeTarget,
 			TargetDisk: *layer.Install.TargetDisk,
+			State:      layer.Install.State,
 			Volumes:    slices.Clone(layer.Install.Volumes),
 		},
 		KatlosImage: config.Spec.KatlosImage,

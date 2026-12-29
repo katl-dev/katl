@@ -611,8 +611,8 @@ func ValidateWithOptions(manifest Manifest, options ValidateOptions) error {
 			return err
 		}
 	}
-	if err := manifest.Install.State.validate(); err != nil {
-		return err
+	if err := manifest.Install.State.Validate(); err != nil {
+		return fmt.Errorf("install.state.%w", err)
 	}
 	if err := validateTargetDisk(manifest.Install.TargetDisk); err != nil {
 		return fmt.Errorf("install.targetDisk: %w", err)

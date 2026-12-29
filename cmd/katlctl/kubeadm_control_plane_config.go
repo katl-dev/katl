@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/spf13/cobra"
@@ -803,6 +804,9 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 			}
 		}
 		input.diagnostics = slices.Clone(validation.Diagnostics)
+		if warning := stateEncryptionWarning(input.render.Manifest, status); warning != "" {
+			input.diagnostics = append(input.diagnostics, warning)
+		}
 		input.changes = configPlanChanges(validation)
 		for _, diagnostic := range input.diagnostics {
 			if err := clusterApplyProgress(opts.progress, "node=%s warning=%s", node.Name, diagnostic); err != nil {
@@ -917,6 +921,21 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 		preBootstrap: preBootstrap,
 		stagedNodes:  stagedNodes,
 	}, nil
+}
+
+// stateEncryptionWarning says that a configuration asks for other state
+// encryption than the node has, which an apply leaves as it is.
+func stateEncryptionWarning(desired manifest.Manifest, status *agentapi.NodeStatus) string {
+	want := desired.Install.State.EncryptionType()
+	actual := status.GetStateEncryption().GetActualType()
+	if want == actual || actual == "" && want == manifest.EncryptionNone {
+		return ""
+	}
+	has := "not encrypted"
+	if actual == manifest.EncryptionLUKS2 {
+		has = "encrypted"
+	}
+	return fmt.Sprintf("storage.state.encryption is set only at install: the configuration asks for %s and the node's state is %s; this apply does not change it, reinstall the node to change it", want, has)
 }
 
 func validateClusterNodeLifecycle(node inventory.Node, status *agentapi.NodeStatus) error {

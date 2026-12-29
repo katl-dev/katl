@@ -56,6 +56,9 @@ func mergeLayer(base, next NodeLayer) (NodeLayer, error) {
 		return NodeLayer{}, err
 	}
 	out.Install.TargetDiskDefaults = defaults
+	if next.Install.State.Encryption != nil {
+		out.Install.State = next.Install.State
+	}
 	volumes, err := mergeVolumes(out.Install.Volumes, next.Install.Volumes)
 	if err != nil {
 		return NodeLayer{}, err

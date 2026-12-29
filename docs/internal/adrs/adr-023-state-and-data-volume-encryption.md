@@ -4,7 +4,7 @@ Status: accepted.
 
 Date: 2026-12-28.
 
-This ADR names no release: the feature ships when it is ready. Data-volume encryption and the `ClusterConfig` fields are not implemented yet. Each assumption under *To be proved* has been proved on KatlOS.
+This ADR names no release: the feature ships when it is ready. Data-volume encryption is not implemented yet. Each assumption under *To be proved* has been proved on KatlOS.
 
 ## Context
 
@@ -87,6 +87,8 @@ A data volume created on a running node follows the same rules: the keys and the
 The key is 256 random bits in the systemd recovery-key format (eight groups of eight modhex characters), one per volume. Separate keys let a volume be added without the operator presenting an existing key.
 
 `katlctl` stores keys in `recovery-keys.yaml` beside the cluster's management identity, using the same rules: 0600, fsynced, never overwritten blindly, group and other access refused, SOPS accepted. Each entry records cluster, node, volume, LUKS UUID once known, creation time and a state. Keys are never deleted, because a drive already removed may still need one.
+
+A trusted-network cluster that names no management identity keeps the file beside its ClusterConfig. A compiled config bundle records neither location, so every command that needs a key takes the ClusterConfig and refuses a bundle, rather than keep a second file for the same cluster.
 
 The state records what a node has proved, not what `katlctl` asked for:
 
@@ -182,6 +184,8 @@ The dead credential has to go first. `systemd-cryptenroll` compares policies, no
 The requests are synchronous management RPCs under the host configuration lock. They create no operation record. The journal and responses never contain a key; a response names the volume, its LUKS UUID, slot types and which of the keys sent open it. As ADR-021 states for secret files, `trusted-network` mode sends them unencrypted over the management LAN, and `katlctl` says so.
 
 Katl enrols recovery keys through the `io.systemd.CryptEnroll` Varlink API, which keeps the key out of arguments and the environment. That API cannot enrol a TPM2, so TPM enrolment uses the command and passes it the key on standard input. Slots are listed with the command.
+
+A rotated key's slot gets the `systemd-cryptenroll` default Argon2 KDF, not the `EncryptKDF=minimal` that provisioning uses, so unlocking with it at the console is slower.
 
 ### Status
 

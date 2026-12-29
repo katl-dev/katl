@@ -345,8 +345,23 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 	if warning := weakSystemDiskWarning(nodeName, selected.InstallManifest.Install.TargetDisk); warning != "" {
 		fmt.Fprintln(stderr, warning)
 	}
+	var stateKey *installKey
+	if selected.InstallManifest.Install.State.Encrypted() {
+		key, err := saveInstallKey(opts.configPath, selected.Node.Name, stderr)
+		if err != nil {
+			return "", nil, err
+		}
+		stateKey = &key
+	}
 	fmt.Fprintf(stderr, "installing node %s via %s\n", nodeName, endpoint)
-	accepted, err := submitInstallBundle(waitCtx, client, endpoint, archive, selected.BundleDigest, selected.Node.Name, acknowledgements)
+	var keysReference string
+	if stateKey != nil {
+		keysReference, err = submitRecoveryKeys(waitCtx, client, endpoint, map[string]string{stateKey.volume.Name: string(stateKey.key.Secret())})
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	accepted, err := submitInstallBundle(waitCtx, client, endpoint, archive, selected.BundleDigest, selected.Node.Name, keysReference, acknowledgements)
 	if err != nil {
 		return "", nil, withStorageNextStep(err, opts, selected.Node.Name)
 	}
@@ -361,6 +376,9 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 		return "", nil, err
 	}
 	report.Handoff = status
+	if stateKey != nil {
+		stateKey.record(status.InstallStatus.EncryptedVolumes, stderr)
+	}
 	rebooting := status.InstallStatus.State == installstatus.StateRebootRequested
 	var target managementTarget
 	var targetErr error
@@ -755,7 +773,40 @@ func fetchInstallStatus(ctx context.Context, client *http.Client, endpoint strin
 	return doInstallRequest(client, req, "read installer status")
 }
 
-func submitInstallBundle(ctx context.Context, client *http.Client, endpoint string, archive []byte, digest, node string, acknowledgements []string) (handoff.HandoffStatus, error) {
+// submitRecoveryKeys posts the keys an install is to encrypt with and returns
+// the reference the install request names them by. The keys travel only in the
+// request body, which no error quotes.
+func submitRecoveryKeys(ctx context.Context, client *http.Client, endpoint string, keys map[string]string) (string, error) {
+	data, err := json.Marshal(handoff.RecoveryKeysRequest{Keys: keys})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/v1/recovery-keys", bytes.NewReader(data))
+	if err != nil {
+		return "", fmt.Errorf("create installer recovery key request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	const action = "submit recovery keys to the installer"
+	body, err := sendInstallRequest(client, req, action)
+	var rejection *installerRejection
+	if errors.As(err, &rejection) && rejection.status == http.StatusNotFound {
+		return "", fmt.Errorf("%w; this installer cannot encrypt storage: boot installer media from the KatlOS release matching this katlctl, then retry 'katlctl install apply'", err)
+	}
+	if err != nil {
+		return "", err
+	}
+	var response handoff.RecoveryKeysResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		return "", fmt.Errorf("%s response is invalid: %w", action, err)
+	}
+	if response.Reference == "" {
+		return "", fmt.Errorf("%s response names no reference", action)
+	}
+	return response.Reference, nil
+}
+
+func submitInstallBundle(ctx context.Context, client *http.Client, endpoint string, archive []byte, digest, node, keysReference string, acknowledgements []string) (handoff.HandoffStatus, error) {
 	requestURL, err := url.Parse(endpoint + "/v1/config-bundle")
 	if err != nil {
 		return handoff.HandoffStatus{}, fmt.Errorf("create installer handoff URL: %w", err)
@@ -763,6 +814,9 @@ func submitInstallBundle(ctx context.Context, client *http.Client, endpoint stri
 	query := requestURL.Query()
 	query.Set("node", node)
 	query.Set("digest", digest)
+	if keysReference != "" {
+		query.Set(handoff.RecoveryKeysQuery, keysReference)
+	}
 	for _, acknowledgement := range acknowledgements {
 		query.Add("acknowledgeStorageWipe", acknowledgement)
 	}
@@ -832,25 +886,34 @@ func withStorageNextStep(err error, opts installApplyOptions, node string) error
 	return fmt.Errorf("%w; edit spec.nodes[%q].%s in %s so it selects exactly one suitable %s, then rerun: %s", err, node, field, opts.configPath, device, rerun)
 }
 
-func doInstallRequest(client *http.Client, req *http.Request, action string) (handoff.HandoffStatus, error) {
+// sendInstallRequest returns the body of a successful installer response.
+func sendInstallRequest(client *http.Client, req *http.Request, action string) ([]byte, error) {
 	resp, err := client.Do(req)
 	if err != nil {
-		return handoff.HandoffStatus{}, fmt.Errorf("%s: %w", action, err)
+		return nil, fmt.Errorf("%s: %w", action, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxInstallResponseSize+1))
 	if err != nil {
-		return handoff.HandoffStatus{}, fmt.Errorf("%s response: %w", action, err)
+		return nil, fmt.Errorf("%s response: %w", action, err)
 	}
 	if len(data) > maxInstallResponseSize {
-		return handoff.HandoffStatus{}, fmt.Errorf("%s response exceeds %d bytes", action, maxInstallResponseSize)
+		return nil, fmt.Errorf("%s response exceeds %d bytes", action, maxInstallResponseSize)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		message := strings.TrimSpace(string(data))
 		if message == "" {
 			message = http.StatusText(resp.StatusCode)
 		}
-		return handoff.HandoffStatus{}, &installerRejection{action: action, status: resp.StatusCode, message: message}
+		return nil, &installerRejection{action: action, status: resp.StatusCode, message: message}
+	}
+	return data, nil
+}
+
+func doInstallRequest(client *http.Client, req *http.Request, action string) (handoff.HandoffStatus, error) {
+	data, err := sendInstallRequest(client, req, action)
+	if err != nil {
+		return handoff.HandoffStatus{}, err
 	}
 	var status handoff.HandoffStatus
 	if err := json.NewDecoder(bytes.NewReader(data)).Decode(&status); err != nil {

@@ -29,6 +29,11 @@ func mergeSourceNodeLayer(base, next SourceNodeLayer) (SourceNodeLayer, error) {
 		return SourceNodeLayer{}, err
 	}
 	out.Install.SystemDisk = mergeSourceSystemDiskSelector(out.Install.SystemDisk, next.Install.SystemDisk)
+	// Encryption is one value: a node's replaces the default whole, so that
+	// type none inherits no unlock mechanism.
+	if next.Storage.State.Encryption != nil {
+		out.Storage.State = next.Storage.State
+	}
 	out.Storage.Volumes, err = mergeSourceStorageVolumes(out.Storage.Volumes, next.Storage.Volumes)
 	if err != nil {
 		return SourceNodeLayer{}, err
@@ -620,6 +625,9 @@ func validateResolvedSourceNodeLayerIssues(path string, layer SourceNodeLayer) [
 		if err := lowerSystemDiskSelector(layer.Install.SystemDisk).Target().Validate(); err != nil {
 			errs = append(errs, fmt.Errorf("%s.install.systemDisk: %w", path, err))
 		}
+	}
+	if err := layer.Storage.State.Validate(); err != nil {
+		errs = append(errs, fmt.Errorf("%s.storage.state.%w", path, err))
 	}
 	if err := validateSourceStorageVolumes(path+".storage.volumes", layer.Storage.Volumes, true); err != nil {
 		errs = append(errs, err)
