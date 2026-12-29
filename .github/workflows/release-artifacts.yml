@@ -69,7 +69,7 @@ jobs:
   unit:
     name: Release unit tests
     if: "!inputs.skip-unit"
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     defaults:
       run:
@@ -106,7 +106,7 @@ jobs:
 
   identity:
     name: Resolve Release Identity
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     outputs:
       artifact-name: ${{ steps.release.outputs.artifact-name }}
@@ -186,7 +186,7 @@ jobs:
   bundle:
     name: Bundle Kernel Flavours
     needs: [identity, build-standard, build-lts]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 40
     permissions:
       actions: read # combine-flavours downloads with hosted-download.
@@ -233,7 +233,7 @@ jobs:
   extension-sdk:
     name: Build extension SDK
     needs: identity
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -304,7 +304,7 @@ jobs:
   qualified-bytes:
     name: Verify Qualified Bytes
     needs: [identity, bundle, qualification-standard, qualification-lts]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     permissions:
       actions: read
@@ -347,7 +347,7 @@ jobs:
       - qualification-lts
       - qualified-bytes
       - unit
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       result: ${{ steps.verdict.outcome }}

@@ -30,7 +30,7 @@ env:
 jobs:
   plan:
     name: Plan Supported Bundles
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -75,7 +75,7 @@ jobs:
     name: Build ${{ matrix.release.payloadVersion }}
     if: needs.plan.outputs.build == 'true'
     needs: plan
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 75
     strategy:
       fail-fast: false

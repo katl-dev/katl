@@ -29,7 +29,7 @@ defaults:
 jobs:
   decide:
     name: Decide
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -99,7 +99,7 @@ jobs:
     if: >-
       needs.decide.outputs.action == 'candidate' || needs.decide.outputs.action == 'retry-candidate' ||
       needs.decide.outputs.action == 'final' || needs.decide.outputs.action == 'retry-final'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: write
@@ -160,7 +160,7 @@ jobs:
       always() && needs.start.result == 'success' &&
       (needs.decide.outputs.action == 'candidate' || needs.decide.outputs.action == 'retry-candidate' ||
       needs.decide.outputs.action == 'final' || needs.decide.outputs.action == 'retry-final')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 35
     permissions:
       contents: read
@@ -245,7 +245,7 @@ jobs:
       (needs.decide.outputs.action == 'resume-candidate' ||
       ((needs.decide.outputs.action == 'candidate' || needs.decide.outputs.action == 'retry-candidate') &&
       needs.qualify.result == 'success'))
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 135
     permissions:
       contents: write
@@ -398,7 +398,7 @@ jobs:
     name: Publish
     needs: [decide, qualify]
     if: needs.decide.outputs.action == 'final' || needs.decide.outputs.action == 'retry-final'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     # GitHub starts this budget when the job is assigned a runner, after the
     # release environment's approval, so the approval wait is not counted here.
     timeout-minutes: 145
