@@ -3,48 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/boothealth"
-	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
-	"github.com/katl-dev/katl/internal/systemdisk"
 )
-
-type stateVolumeReader func() (systemdisk.StateVolume, error)
-
-// encryptedStateStrands reports whether booting runtimeVersion would leave
-// this node's state locked. It reads the running volume only for a runtime
-// that cannot unlock one.
-func encryptedStateStrands(read stateVolumeReader, root, runtimeVersion string) (bool, error) {
-	if generation.UnlocksEncryptedState(runtimeVersion) {
-		return false, nil
-	}
-	if read == nil {
-		read = func() (systemdisk.StateVolume, error) { return systemdisk.MountedStateVolume(root) }
-	}
-	volume, err := read()
-	if err != nil {
-		return false, fmt.Errorf("check whether state is encrypted, which KatlOS %s cannot unlock: %w", runtimeVersion, err)
-	}
-	return volume.Encrypted(), nil
-}
-
-// refuseLockedState refuses to select a generation whose runtime cannot unlock
-// this node's state partition.
-func refuseLockedState(read stateVolumeReader, root, generationID string) error {
-	spec, _, err := generation.ReadGeneration(root, generationID)
-	if err != nil {
-		return err
-	}
-	strands, err := encryptedStateStrands(read, root, spec.Root.RuntimeVersion)
-	if err != nil || !strands {
-		return err
-	}
-	return fmt.Errorf("generation %s runs KatlOS %s, which cannot unlock this node's encrypted state partition; select a generation of KatlOS %s or later", generationID, spec.Root.RuntimeVersion, generation.FirstEncryptedStateRelease)
-}
 
 // stateEncryptionStatus adds the enrolled credential types to what boot health
 // observed. A header that cannot be listed leaves them out and says why.
