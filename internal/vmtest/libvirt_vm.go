@@ -224,6 +224,15 @@ type LibvirtVMExecutor struct {
 	// cycle is shared by copies of the executor. It is nil for executors
 	// whose domain cannot be power cycled.
 	cycle *domainCycle
+	// console is shared by copies of the executor. It is nil for executors
+	// that cannot type at their domain's console.
+	console *consoleInput
+}
+
+// consoleInput is the terminal input of the current console session.
+type consoleInput struct {
+	mu     sync.Mutex
+	master *os.File
 }
 
 // domainCycle records power cycles of a running domain, so that Run can tell a
@@ -582,18 +591,55 @@ func (e LibvirtVMExecutor) startConsoleCapture(ctx context.Context, serial io.Wr
 	cmd.Stderr = serial
 	// Only this process owns the master. Closing it on exit also disconnects
 	// virsh's terminal input if the test process dies without cleanup.
+	// The lock is held across the start, so that a caller who has already seen
+	// the session's output finds its terminal.
+	if e.console != nil {
+		e.console.mu.Lock()
+	}
 	master, err := pty.Start(cmd)
+	if e.console != nil {
+		e.console.master = master
+		e.console.mu.Unlock()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("start libvirt console capture for %q: %w", e.DomainName, err)
 	}
 	done := make(chan error, 1)
 	go func() {
 		err := cmd.Wait()
+		e.console.forget(master)
 		_ = master.Close()
 		done <- err
 		close(done)
 	}()
 	return done, nil
+}
+
+// forget drops master, unless a newer session has replaced it.
+func (c *consoleInput) forget(master *os.File) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.master == master {
+		c.master = nil
+	}
+}
+
+func (e LibvirtVMExecutor) typeConsole(input string) error {
+	if e.console == nil {
+		return fmt.Errorf("libvirt domain %q has no console to type at", e.DomainName)
+	}
+	e.console.mu.Lock()
+	defer e.console.mu.Unlock()
+	if e.console.master == nil {
+		return fmt.Errorf("libvirt domain %q has no console session", e.DomainName)
+	}
+	if _, err := io.WriteString(e.console.master, input); err != nil {
+		return fmt.Errorf("type at the console of libvirt domain %q: %w", e.DomainName, err)
+	}
+	return nil
 }
 
 func (e LibvirtVMExecutor) virshCommand(ctx context.Context, args ...string) *exec.Cmd {
@@ -680,6 +726,8 @@ type VMHandle struct {
 	blockStats blockStatsSource
 	// cycler is nil when the executor cannot power cycle its domain.
 	cycler powerCycler
+	// typer is nil when the executor cannot type at its domain's console.
+	typer consoleTyper
 
 	// agentCursor counts the notify events from before the boot whose agent
 	// CheckAgent waits for. agentRebooting says the previous boot was still
@@ -841,6 +889,7 @@ func (r VMRunner) startVM(ctx context.Context, result Result, config VMConfig) (
 	}
 	handle.blockStats, _ = executor.(blockStatsSource)
 	handle.cycler, _ = executor.(powerCycler)
+	handle.typer, _ = executor.(consoleTyper)
 	// libvirt assigns auto CIDs when the domain starts. Consumers read the CID
 	// from the handle, so it must be known before the handle is returned.
 	_, reportsCID := executor.(interface{ reportsGuestCID() })
@@ -922,6 +971,57 @@ func (h *VMHandle) PowerCycle(ctx context.Context) error {
 	h.Plan.VSock.GuestCID = cid
 	h.Plan.VSock.Device = fmt.Sprintf("virtio-vsock,cid=%d", cid)
 	h.Result.VSock = h.Plan.VSock
+	return nil
+}
+
+// consoleTyper is implemented by executors that can send input to their
+// domain's serial console.
+type consoleTyper interface {
+	typeConsole(string) error
+}
+
+// TypeConsole sends input to the guest's serial console as typed at its
+// keyboard: nothing is added, and "\r" is the Enter key. The guest drops or
+// misdirects input that nothing is reading yet, so wait for its prompt with
+// WaitForConsole first.
+func (h *VMHandle) TypeConsole(input string) error {
+	if h.typer == nil {
+		return errors.New("vmtest VM has no console to type at")
+	}
+	return h.typer.typeConsole(input)
+}
+
+// ConsoleMark returns the current end of the console output. Take it before
+// the action whose console reply WaitForConsole should wait for.
+func (h *VMHandle) ConsoleMark() int {
+	data, _ := os.ReadFile(h.Plan.SerialLog)
+	return len(data)
+}
+
+// WaitForConsole waits until the console output after mark contains text,
+// which may be on an unterminated line, as a prompt is. It returns an error
+// when ctx ends or the VM stops first.
+func (h *VMHandle) WaitForConsole(ctx context.Context, mark int, text string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-h.done:
+		case <-h.ctx.Done():
+		case <-ctx.Done():
+		}
+		cancel()
+	}()
+	_, err := AwaitState(ctx, 0, 100*time.Millisecond, func(context.Context) (struct{}, bool, error) {
+		data, err := os.ReadFile(h.Plan.SerialLog)
+		if err != nil {
+			return struct{}{}, false, err
+		}
+		return struct{}{}, strings.Contains(consoleText(string(data[min(mark, len(data)):])), text), nil
+	})
+	if err != nil {
+		return errors.New(libvirtSerialIdleSummary(h.Plan.SerialLog, fmt.Sprintf("console did not show %q: %v", text, err)))
+	}
 	return nil
 }
 
@@ -1067,6 +1167,7 @@ func (r VMRunner) defaultVMExecutor(result Result, plan VMPlan, config VMConfig)
 		PreserveTPM:       config.TPM.outlivesDomain(),
 		Preservation:      preservation,
 		cycle:             newDomainCycle(),
+		console:           &consoleInput{},
 	}
 	if plan.LibvirtNetwork != "" || plan.VSock.Enabled {
 		executor.captureFailure = func(ctx context.Context, guestCID uint32) {
@@ -1553,7 +1654,7 @@ func prepareVM(plan VMPlan, config VMConfig) error {
 		if disk.BackingPath == "" {
 			continue
 		}
-		imageTool := first(config.ImageTool, os.Getenv("KATL_VMTEST_IMAGE_TOOL"), "qemu-img")
+		imageTool := imageTool(config.ImageTool)
 		if err := runTool(context.Background(), imageTool, "create", "-f", string(DiskQCOW2), "-F", string(disk.BackingFormat), "-b", disk.BackingPath, disk.Path); err != nil {
 			return err
 		}
