@@ -242,6 +242,8 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	replaced.Disks = original.Disks
 	config.Disk = filepath.Join(node.Result.VMDir, "vda.snapshot.qcow2")
 	config.DiskFormat = DiskQCOW2
+	// The fixture describes the installed disk, not the one this node left.
+	config.FixtureManifest = ""
 	config.VM.TPM = NewTPM(t, "")
 	start(replaced, config)
 	endpoint = katlcEndpoint(t, node, plannedAddress)
