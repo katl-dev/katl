@@ -1,10 +1,10 @@
 # ADR-023: LUKS2 encryption of node state and data volumes
 
-Status: proposed.
+Status: accepted.
 
 Date: 2026-12-28.
 
-This ADR specifies behaviour to implement. None of it is implemented yet, and it names no release: the feature ships when it is ready. It becomes accepted in the pull request whose VM test proves the last item under *To be proved*.
+This ADR names no release: the feature ships when it is ready. Data-volume encryption and the `ClusterConfig` fields are not implemented yet. Each assumption under *To be proved* has been proved on KatlOS.
 
 ## Context
 
@@ -181,7 +181,7 @@ The dead credential has to go first. `systemd-cryptenroll` compares policies, no
 
 The requests are synchronous management RPCs under the host configuration lock. They create no operation record. The journal and responses never contain a key; a response names the volume, its LUKS UUID, slot types and which of the keys sent open it. As ADR-021 states for secret files, `trusted-network` mode sends them unencrypted over the management LAN, and `katlctl` says so.
 
-Katl lists slots and enrols recovery keys through the `io.systemd.CryptEnroll` Varlink API, which keeps the key out of arguments and the environment. That API cannot enrol a TPM2, so TPM enrolment uses the command.
+Katl enrols recovery keys through the `io.systemd.CryptEnroll` Varlink API, which keeps the key out of arguments and the environment. That API cannot enrol a TPM2, so TPM enrolment uses the command and passes it the key on standard input. Slots are listed with the command.
 
 ### Status
 
@@ -207,9 +207,9 @@ systemd guarantees that newer releases read older enrolments but not the reverse
 | Enrolment interrupted | A recovery key works; the TPM may not | Rerun the command, after entering the key if the node rebooted |
 | Damaged LUKS header | Boot stops; nothing is formatted | Reinstall and restore from backup |
 
-## To be proved
+## Proved
 
-These come from systemd's documentation or source, or from unprivileged runs without a TPM. The named slice of #1533 proves each on KatlOS.
+These came from systemd's documentation or source, or from unprivileged runs without a TPM. The named slice of #1533 proved each on KatlOS. The VM test interrupts `enroll-tpm` after it has removed the dead credential; interruption at the other steps, and of a rotation, is tested against a model of `systemd-cryptenroll`.
 
 | Assumption | Proved by |
 | --- | --- |

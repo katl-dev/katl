@@ -41,6 +41,8 @@ const (
 	KatlcAgent_GetGeneration_FullMethodName               = "/katl.agent.v1.KatlcAgent/GetGeneration"
 	KatlcAgent_SelectGeneration_FullMethodName            = "/katl.agent.v1.KatlcAgent/SelectGeneration"
 	KatlcAgent_RemoveGeneration_FullMethodName            = "/katl.agent.v1.KatlcAgent/RemoveGeneration"
+	KatlcAgent_EnrollStorageTPM_FullMethodName            = "/katl.agent.v1.KatlcAgent/EnrollStorageTPM"
+	KatlcAgent_RotateRecoveryKey_FullMethodName           = "/katl.agent.v1.KatlcAgent/RotateRecoveryKey"
 	KatlcAgent_BeginManagementTransition_FullMethodName   = "/katl.agent.v1.KatlcAgent/BeginManagementTransition"
 	KatlcAgent_ConfirmManagementTransition_FullMethodName = "/katl.agent.v1.KatlcAgent/ConfirmManagementTransition"
 	KatlcAgent_GetExtensionAdmissions_FullMethodName      = "/katl.agent.v1.KatlcAgent/GetExtensionAdmissions"
@@ -74,6 +76,11 @@ type KatlcAgentClient interface {
 	GetGeneration(ctx context.Context, in *GetGenerationRequest, opts ...grpc.CallOption) (*Generation, error)
 	SelectGeneration(ctx context.Context, in *GenerationMutationRequest, opts ...grpc.CallOption) (*GenerationMutationResult, error)
 	RemoveGeneration(ctx context.Context, in *GenerationMutationRequest, opts ...grpc.CallOption) (*GenerationMutationResult, error)
+	// Storage encryption credentials change synchronously, under the host
+	// configuration lock, and are refused while a boot trial is pending. Neither
+	// request creates an operation record.
+	EnrollStorageTPM(ctx context.Context, in *EnrollStorageTPMRequest, opts ...grpc.CallOption) (*StorageCredentialsResult, error)
+	RotateRecoveryKey(ctx context.Context, in *RotateRecoveryKeyRequest, opts ...grpc.CallOption) (*StorageCredentialsResult, error)
 	// BeginManagementTransition stages replacement management credentials and
 	// restarts the agent to serve them on trial until the returned deadline.
 	BeginManagementTransition(ctx context.Context, in *BeginManagementTransitionRequest, opts ...grpc.CallOption) (*ManagementTransition, error)
@@ -355,6 +362,26 @@ func (c *katlcAgentClient) RemoveGeneration(ctx context.Context, in *GenerationM
 	return out, nil
 }
 
+func (c *katlcAgentClient) EnrollStorageTPM(ctx context.Context, in *EnrollStorageTPMRequest, opts ...grpc.CallOption) (*StorageCredentialsResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StorageCredentialsResult)
+	err := c.cc.Invoke(ctx, KatlcAgent_EnrollStorageTPM_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *katlcAgentClient) RotateRecoveryKey(ctx context.Context, in *RotateRecoveryKeyRequest, opts ...grpc.CallOption) (*StorageCredentialsResult, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(StorageCredentialsResult)
+	err := c.cc.Invoke(ctx, KatlcAgent_RotateRecoveryKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *katlcAgentClient) BeginManagementTransition(ctx context.Context, in *BeginManagementTransitionRequest, opts ...grpc.CallOption) (*ManagementTransition, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ManagementTransition)
@@ -413,6 +440,11 @@ type KatlcAgentServer interface {
 	GetGeneration(context.Context, *GetGenerationRequest) (*Generation, error)
 	SelectGeneration(context.Context, *GenerationMutationRequest) (*GenerationMutationResult, error)
 	RemoveGeneration(context.Context, *GenerationMutationRequest) (*GenerationMutationResult, error)
+	// Storage encryption credentials change synchronously, under the host
+	// configuration lock, and are refused while a boot trial is pending. Neither
+	// request creates an operation record.
+	EnrollStorageTPM(context.Context, *EnrollStorageTPMRequest) (*StorageCredentialsResult, error)
+	RotateRecoveryKey(context.Context, *RotateRecoveryKeyRequest) (*StorageCredentialsResult, error)
 	// BeginManagementTransition stages replacement management credentials and
 	// restarts the agent to serve them on trial until the returned deadline.
 	BeginManagementTransition(context.Context, *BeginManagementTransitionRequest) (*ManagementTransition, error)
@@ -500,6 +532,12 @@ func (UnimplementedKatlcAgentServer) SelectGeneration(context.Context, *Generati
 }
 func (UnimplementedKatlcAgentServer) RemoveGeneration(context.Context, *GenerationMutationRequest) (*GenerationMutationResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method RemoveGeneration not implemented")
+}
+func (UnimplementedKatlcAgentServer) EnrollStorageTPM(context.Context, *EnrollStorageTPMRequest) (*StorageCredentialsResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method EnrollStorageTPM not implemented")
+}
+func (UnimplementedKatlcAgentServer) RotateRecoveryKey(context.Context, *RotateRecoveryKeyRequest) (*StorageCredentialsResult, error) {
+	return nil, status.Error(codes.Unimplemented, "method RotateRecoveryKey not implemented")
 }
 func (UnimplementedKatlcAgentServer) BeginManagementTransition(context.Context, *BeginManagementTransitionRequest) (*ManagementTransition, error) {
 	return nil, status.Error(codes.Unimplemented, "method BeginManagementTransition not implemented")
@@ -888,6 +926,42 @@ func _KatlcAgent_RemoveGeneration_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KatlcAgent_EnrollStorageTPM_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(EnrollStorageTPMRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KatlcAgentServer).EnrollStorageTPM(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KatlcAgent_EnrollStorageTPM_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KatlcAgentServer).EnrollStorageTPM(ctx, req.(*EnrollStorageTPMRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KatlcAgent_RotateRecoveryKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RotateRecoveryKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KatlcAgentServer).RotateRecoveryKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KatlcAgent_RotateRecoveryKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KatlcAgentServer).RotateRecoveryKey(ctx, req.(*RotateRecoveryKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KatlcAgent_BeginManagementTransition_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(BeginManagementTransitionRequest)
 	if err := dec(in); err != nil {
@@ -1016,6 +1090,14 @@ var KatlcAgent_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RemoveGeneration",
 			Handler:    _KatlcAgent_RemoveGeneration_Handler,
+		},
+		{
+			MethodName: "EnrollStorageTPM",
+			Handler:    _KatlcAgent_EnrollStorageTPM_Handler,
+		},
+		{
+			MethodName: "RotateRecoveryKey",
+			Handler:    _KatlcAgent_RotateRecoveryKey_Handler,
 		},
 		{
 			MethodName: "BeginManagementTransition",

@@ -29,6 +29,11 @@ service KatlcAgent {
   rpc GetGeneration(GetGenerationRequest) returns (Generation);
   rpc SelectGeneration(GenerationMutationRequest) returns (GenerationMutationResult);
   rpc RemoveGeneration(GenerationMutationRequest) returns (GenerationMutationResult);
+  // Storage encryption credentials change synchronously, under the host
+  // configuration lock, and are refused while a boot trial is pending. Neither
+  // request creates an operation record.
+  rpc EnrollStorageTPM(EnrollStorageTPMRequest) returns (StorageCredentialsResult);
+  rpc RotateRecoveryKey(RotateRecoveryKeyRequest) returns (StorageCredentialsResult);
   // BeginManagementTransition stages replacement management credentials and
   // restarts the agent to serve them on trial until the returned deadline.
   rpc BeginManagementTransition(BeginManagementTransitionRequest) returns (ManagementTransition);
@@ -953,4 +958,45 @@ message ManagementClientTrust {
   // transition record reports the durable state of the trial.
   string trial_id = 2;
   string trial_authority = 3;
+}
+
+// VolumeRecoveryKeys holds the saved recovery keys of one encrypted volume.
+message VolumeRecoveryKeys {
+  string volume = 1;
+  repeated string keys = 2;
+}
+
+message EnrollStorageTPMRequest {
+  string expected_enrollment_id = 1;
+  string expected_inventory_node_name = 2;
+  string expected_machine_id = 3;
+  string expected_current_generation_id = 4;
+  VolumeRecoveryKeys volume = 5;
+}
+
+message RotateRecoveryKeyRequest {
+  string expected_enrollment_id = 1;
+  string expected_inventory_node_name = 2;
+  string expected_machine_id = 3;
+  string expected_current_generation_id = 4;
+  // volume.keys are the keys that open the volume now. They authorise the
+  // change when the TPM cannot.
+  VolumeRecoveryKeys volume = 5;
+  string new_key = 6;
+}
+
+// StorageCredentialsResult never holds a key.
+message StorageCredentialsResult {
+  string volume = 1;
+  string luks_uuid = 2;
+  // opening_keys are indices into the keys of the request that open the
+  // volume. A rotation reports only whether new_key does, as changed.
+  repeated uint32 opening_keys = 3;
+  repeated string credential_types = 4;
+  bool tpm_unlocks = 5;
+  // changed reports that the node replaced a credential. When neither it nor
+  // tpm_unlocks is set, no sent key could authorise the change and the node
+  // removed nothing.
+  bool changed = 6;
+  string diagnostic = 7;
 }

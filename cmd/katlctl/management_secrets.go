@@ -147,16 +147,23 @@ func withSavedEndpoints(ctx context.Context, clusterName string, endpoints map[s
 	return context.WithValue(ctx, observedManagementKey{}, saved), nil
 }
 
-func managementIdentityForSource(sourcePath string, source configbundle.SourceConfig) (managementidentity.Bundle, error) {
+// managementIdentitySourcePath is where the management identity of the cluster
+// that source describes is kept.
+func managementIdentitySourcePath(sourcePath string, source configbundle.SourceConfig) (string, error) {
 	path := strings.TrimSpace(source.Spec.ManagementIdentity)
-	if path == "" {
-		var err error
-		path, err = managementIdentityPath(source.Metadata.Name)
-		if err != nil {
-			return managementidentity.Bundle{}, err
-		}
-	} else if !filepath.IsAbs(path) {
-		path = filepath.Join(filepath.Dir(sourcePath), path)
+	switch {
+	case path == "":
+		return managementIdentityPath(source.Metadata.Name)
+	case !filepath.IsAbs(path):
+		return filepath.Join(filepath.Dir(sourcePath), path), nil
+	}
+	return path, nil
+}
+
+func managementIdentityForSource(sourcePath string, source configbundle.SourceConfig) (managementidentity.Bundle, error) {
+	path, err := managementIdentitySourcePath(sourcePath, source)
+	if err != nil {
+		return managementidentity.Bundle{}, err
 	}
 	bundle, err := readManagementIdentityForCluster(path, source.Metadata.Name)
 	if errors.Is(err, os.ErrNotExist) {

@@ -10,7 +10,7 @@ installed release.
 | `katlctl config` | Create, validate, inspect, compare, and compile `ClusterConfig`. |
 | `katlctl install` | Inspect a known installer, enable installer SSH, and submit configuration. |
 | `katlctl cluster` | Inspect or apply selected nodes, bootstrap kubeadm, retrieve kubeconfig, inspect and snapshot etcd, and perform explicit cluster wipes. |
-| `katlctl node` | Inspect status and logs, join, reboot, shut down, upgrade, or explicitly wipe one node. |
+| `katlctl node` | Inspect status and logs, join, reboot, shut down, upgrade, or explicitly wipe one node, and manage the unlock credentials of its encrypted state. |
 | `katlctl kubernetes` | Create, import, and inspect reusable Kubernetes identity; plan and execute supported Kubernetes upgrades. |
 | `katlctl operations` | Inspect current and recent durable node operations. |
 | `katlctl context` | Save, select, inspect, and delete workstation records of installed nodes. |

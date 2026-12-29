@@ -19,13 +19,15 @@ import (
 	"github.com/katl-dev/katl/internal/installer/operation"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/recoverykey"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
 // TestEncryptedStateInstall installs a node with an encrypted state partition,
 // after a power cut in the middle of an earlier attempt. The node must reboot
 // unattended by its TPM, keep its enrolment through host upgrades and rollbacks, ask for the recovery key at its console once the TPM
-// is replaced, and leave neither its data nor that key readable on its disk.
+// is replaced, let katlctl enrol the new TPM and replace the recovery key, and
+// leave neither its data nor a key readable on its disk.
 func TestEncryptedStateInstall(t *testing.T) {
 	if !DefaultOptions().Enabled {
 		t.Skip("run with scripts/vmtest-run")
@@ -132,6 +134,10 @@ func TestEncryptedStateInstall(t *testing.T) {
 	requireEncryptedState(t, ctx, guest, "power-cycle")
 	guest, client = upgradeEncryptedNode(t, ctx, &node, guest, client)
 	client.Close()
+	// enrollment is where upgradeEncryptedNode left katlctl's context and
+	// management identity.
+	enrollment := configApplyKatlctl(BuildKatlctl(t, ctx, repoRoot(t)), node.Result)
+	enrollmentResult := node.Result
 	// The next node boots from this node's disk, so that it keeps the canary.
 	overlay := filepath.Join(node.Result.VMDir, "vda.snapshot.qcow2")
 	stopped = true
@@ -142,43 +148,53 @@ func TestEncryptedStateInstall(t *testing.T) {
 	dropIn := base64.StdEncoding.EncodeToString(fmt.Appendf(nil, "[Unit]\nJobTimeoutSec=%d\n", int(settleTimeout.Seconds())))
 	runtime.Disk = overlay
 	runtime.DiskFormat = DiskQCOW2
-	runtime.VM.TPM = NewTPM(t, "")
+	replacementTPM := NewTPM(t, "")
+	runtime.VM.TPM = replacementTPM
 	runtime.VM.SerialIdleTimeout = -1
+	runtime.VM.Timeout = 20 * time.Minute
 	// The drop-in sorts before the one the boot generates, which must win.
 	runtime.VM.Boot.CommandLine = []string{"systemd.set_credential_binary=systemd.unit-dropin.katl-boot-health-settled.target~10-vmtest:" + dropIn}
 
-	parent, err = run.Runner.Plan(Scenario{Name: scenario + "-replaced-tpm"})
-	if err != nil {
-		t.Fatal(err)
+	// recoverAtConsole boots a node whose TPM cannot unlock state, and types
+	// refused and then accepted at its recovery key prompts.
+	var consoleLogs []string
+	recoverAtConsole := func(name string, config InstalledRuntimeConfig, wait time.Duration, refused, accepted string) RunningInstalledRuntimeNode {
+		t.Helper()
+		parent, err := run.Runner.Plan(Scenario{Name: scenario + "-" + name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		started, err := StartInstalledRuntimeNode(ctx, parent, InstalledRuntimeNodeConfig{
+			Name: run.Node.Name, Runtime: config,
+			BeforeAgent: func(handle *VMHandle) error {
+				consoleLogs = append(consoleLogs, handle.Plan.SerialLog)
+				waitCtx, expire := context.WithTimeout(ctx, 7*time.Minute)
+				defer expire()
+				if err := handle.WaitForConsole(waitCtx, 0, prompt); err != nil {
+					return err
+				}
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				mark := handle.ConsoleMark()
+				if err := handle.AnswerPasswordPrompt(waitCtx, 0, prompt, refused); err != nil {
+					return err
+				}
+				if err := handle.AnswerPasswordPrompt(waitCtx, mark, prompt, accepted); err != nil {
+					return fmt.Errorf("no second prompt after a refused key: %w", err)
+				}
+				return nil
+			},
+		}, VMRunner{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return started
 	}
-	var consoleLog string
-	replaced, err := StartInstalledRuntimeNode(ctx, parent, InstalledRuntimeNodeConfig{
-		Name: run.Node.Name, Runtime: runtime,
-		BeforeAgent: func(handle *VMHandle) error {
-			consoleLog = handle.Plan.SerialLog
-			waitCtx, expire := context.WithTimeout(ctx, 5*time.Minute)
-			defer expire()
-			if err := handle.WaitForConsole(waitCtx, 0, prompt); err != nil {
-				return err
-			}
-			select {
-			case <-time.After(consoleWait):
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			mark := handle.ConsoleMark()
-			if err := handle.AnswerPasswordPrompt(waitCtx, 0, prompt, wrongKey); err != nil {
-				return err
-			}
-			if err := handle.AnswerPasswordPrompt(waitCtx, mark, prompt, recoveryKey); err != nil {
-				return fmt.Errorf("no second prompt after a wrong key: %w", err)
-			}
-			return nil
-		},
-	}, VMRunner{})
-	if err != nil {
-		t.Fatal(err)
-	}
+
+	replaced := recoverAtConsole("replaced-tpm", runtime, consoleWait, wrongKey, recoveryKey)
 	replacedStopped := false
 	defer func() {
 		if !replacedStopped {
@@ -193,27 +209,114 @@ func TestEncryptedStateInstall(t *testing.T) {
 	if got := readGuestFile(t, ctx, guest, canaryPath); got != canary {
 		t.Fatalf("canary after recovery = %q", got)
 	}
-	client.Close()
+
+	rotatedKey := changeUnlockCredentials(t, ctx, &replaced, guest, client, enrollmentResult, enrollment, recoveryKey)
+	overlay = filepath.Join(replaced.Result.VMDir, "vda.snapshot.qcow2")
 	replacedStopped = true
 	if err := replaced.Stop(); err != nil && err != context.Canceled {
 		t.Fatalf("stop recovered node: %v", err)
 	}
 
-	serial, err := os.ReadFile(consoleLog)
-	if err != nil {
-		t.Fatal(err)
+	// The replaced key must no longer open the volume, and the new one must.
+	runtime.Disk = overlay
+	runtime.VM.TPM = NewTPM(t, "")
+	rotated := recoverAtConsole("rotated-key", runtime, 0, recoveryKey, rotatedKey)
+	rotatedStopped := false
+	defer func() {
+		if !rotatedStopped {
+			_ = rotated.StopFailure("rotated recovery key check failed")
+		}
+	}()
+	client, guest = vtpmGuest(t, ctx, rotated)
+	if got := readGuestFile(t, ctx, guest, canaryPath); got != canary {
+		t.Fatalf("canary after rotation = %q", got)
 	}
-	if strings.Contains(string(serial), recoveryKey) {
-		t.Fatal("the console echoed the recovery key")
+	client.Close()
+	rotatedStopped = true
+	if err := rotated.Stop(); err != nil && err != context.Canceled {
+		t.Fatalf("stop rotated node: %v", err)
+	}
+
+	for _, log := range consoleLogs {
+		serial, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(serial), recoveryKey) || strings.Contains(string(serial), rotatedKey) {
+			t.Fatal("the console echoed a recovery key")
+		}
 	}
 	// The GPT header is the control: it shows that the search reads the disk.
-	found, err := SearchDisk(ctx, filepath.Join(replaced.Result.VMDir, "vda.snapshot.qcow2"), DiskQCOW2, []byte("EFI PART"), []byte(canary), []byte(recoveryKey))
+	found, err := SearchDisk(ctx, filepath.Join(rotated.Result.VMDir, "vda.snapshot.qcow2"), DiskQCOW2, []byte("EFI PART"), []byte(canary), []byte(recoveryKey), []byte(rotatedKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []bool{true, false, false}; !slices.Equal(found, want) {
-		t.Fatalf("disk holds [GPT header, canary, recovery key] = %v, want %v", found, want)
+	if want := []bool{true, false, false, false}; !slices.Equal(found, want) {
+		t.Fatalf("disk holds [GPT header, canary, recovery key, rotated key] = %v, want %v", found, want)
 	}
+}
+
+// changeUnlockCredentials enrols the replaced TPM of a node recovered at its
+// console and rotates its recovery key, through katlctl. The node must then
+// reboot unattended. It returns the new key.
+func changeUnlockCredentials(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, enrollment Result, katlctl katlctlRunner, installedKey string) string {
+	t.Helper()
+	endpoint := katlcEndpoint(t, *node, "")
+	config := filepath.Join(filepath.Dir(katlctl.config), "cluster.yaml")
+	volume := recoverykey.Volume{Cluster: "katl-smoke", Node: "cp-1", Name: recoverykey.StateVolume}
+	// katlctl did not install this node, so record the installed key as it
+	// would have.
+	keyFile := filepath.Join(filepath.Dir(katlctl.config), "management", recoverykey.FileName)
+	if err := os.MkdirAll(filepath.Dir(keyFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	saved := fmt.Sprintf("apiVersion: katl.dev/v1alpha1\nkind: RecoveryKeys\nkeys:\n- {cluster: %s, node: %s, volume: %s, key: %s, createdAt: 2026-01-01T00:00:00Z, state: active}\n", volume.Cluster, volume.Node, volume.Name, installedKey)
+	if err := os.WriteFile(keyFile, []byte(saved), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encryption := func(name, command, says string) {
+		t.Helper()
+		output, err := runKatlctlOutcome(t, ctx, enrollment, katlctl, name, "node", "encryption", command, volume.Node, "--config", config, "--endpoint", endpoint)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !strings.Contains(string(output), says) {
+			t.Fatalf("%s output = %q, want %q", name, output, says)
+		}
+	}
+
+	before := luksHeaderDigest(t, ctx, guest, "replaced")
+	encryption("enroll-tpm", "enroll-tpm", "Enrolled the TPM")
+	requireEncryptedState(t, ctx, guest, "enrolled-replacement")
+	if got := luksHeaderDigest(t, ctx, guest, "enrolled-replacement"); got == before {
+		t.Fatal("enroll-tpm kept the header that holds the dead TPM credential")
+	}
+	encryption("enroll-tpm-again", "enroll-tpm", "nothing changed")
+	// An enrolment interrupted after it removed the dead credential.
+	guestCommand(t, ctx, guest, "wipe-tpm-slot", "systemd-cryptenroll", "--wipe-slot=tpm2", luksDevice(t, ctx, guest, "wipe-tpm-slot"))
+	encryption("enroll-tpm-resumed", "enroll-tpm", "Enrolled the TPM")
+
+	encryption("rotate-recovery-key", "rotate-recovery-key", "Rotated the recovery key")
+	requireEncryptedState(t, ctx, guest, "rotated")
+	requireEncryptionStatus(t, ctx, guest, endpoint, "rotated")
+	entries, err := recoverykey.Open(keyFile).Entries()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].State != recoverykey.Superseded || entries[1].State != recoverykey.Active {
+		t.Fatalf("saved keys after rotation = %+v, want the installed key superseded and one active", entries)
+	}
+	rotatedKey := string(entries[1].Key.Secret())
+	journal := guestCommandOutput(t, ctx, guest, "agent-journal", "journalctl", "-b", "--no-pager", "-o", "cat", "-u", "katlc-agent.service")
+	if strings.Contains(journal, installedKey) || strings.Contains(journal, rotatedKey) {
+		t.Fatal("the agent's journal holds a recovery key")
+	}
+
+	guest, client = restartGuestAndReconnect(t, ctx, node, guest, client)
+	awaitSettledBoot(t, ctx, guest)
+	requireEncryptedState(t, ctx, guest, "unattended")
+	_ = client.Close()
+	return rotatedKey
 }
 
 // upgradeEncryptedNode takes an encrypted node through a host upgrade whose

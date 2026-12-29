@@ -37,7 +37,7 @@ var groups = []group{
 	{"management", "./internal/vmtest", "TestInstalledRuntimeManagementRotationSmoke|TestManagementIdentityRecovery|TestInstalledRuntimePersistedManifestsOmitManagementKey", "lifecycle", 160},
 	{"vtpm", "./internal/vmtest", "TestVTPMSurvivesPowerCycle", "lifecycle", 120},
 	{"console", "./internal/vmtest", "TestConsoleInputAndDiskSearch", "lifecycle", 95},
-	{"encrypted-state", "./internal/vmtest", "TestEncryptedStateInstall", "encryption", 360},
+	{"encrypted-state", "./internal/vmtest", "TestEncryptedStateInstall", "encryption", 840},
 	{"enable-mtls", "./internal/vmtest/scenarios", "TestManagementEnableMTLS", "cluster", 170},
 	{"storage", "./internal/vmtest/scenarios", "TestInstallerISOFirstInstallStorageAuthority", "readdress", 35},
 	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "cluster", 155},

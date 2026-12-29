@@ -33,6 +33,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/bootstrapplan"
 	"github.com/katl-dev/katl/internal/installer/configapply"
+	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/operation"
@@ -108,20 +109,22 @@ type Server struct {
 	RunVolumeDiscovery       ToolRunner
 	volumeDevices            volumeDevices
 	readStateVolume          stateVolumeReader
-	RunEtcd                  ToolRunner
-	RunReboot                ToolRunner
-	runBootctl               ToolRunner
-	efiStatfs                func(int, *unix.Statfs_t) error
-	RunShutdown              ToolRunner
-	RunBootHealthStatus      ToolRunner
-	readManagementNetwork    func(context.Context) ([]byte, error)
-	RunManagementTrial       ToolRunner
-	ManagementTrialClock     nodeidentity.TrialClock
-	Now                      func() time.Time
-	OperationID              func(string, time.Time) (string, error)
-	AvailableStorage         availableStorageFunc
-	submitMu                 sync.Mutex
-	etcdMaintenanceMu        sync.Mutex
+	// encryptionCommands changes the unlock credentials of encrypted volumes.
+	encryptionCommands    disk.CredentialRunner
+	RunEtcd               ToolRunner
+	RunReboot             ToolRunner
+	runBootctl            ToolRunner
+	efiStatfs             func(int, *unix.Statfs_t) error
+	RunShutdown           ToolRunner
+	RunBootHealthStatus   ToolRunner
+	readManagementNetwork func(context.Context) ([]byte, error)
+	RunManagementTrial    ToolRunner
+	ManagementTrialClock  nodeidentity.TrialClock
+	Now                   func() time.Time
+	OperationID           func(string, time.Time) (string, error)
+	AvailableStorage      availableStorageFunc
+	submitMu              sync.Mutex
+	etcdMaintenanceMu     sync.Mutex
 	// management owns which credentials this process's listener serves.
 	management managementListener
 	// managementTrialPoll bounds how long a served trial's deadline can pass
@@ -140,6 +143,7 @@ func NewServer(root string, store operation.Store) *Server {
 		AgentStartID:             startID,
 		StartedAt:                now,
 		SupportedOperationKinds:  slices.Clone(bootstrapOperationKinds),
+		encryptionCommands:       installer.NewExecCommandRunner(),
 		RunJoinMaterial:          runChildProcess,
 		RunEndpointLifecycle:     runChildProcess,
 		RunKubernetesStatus:      runChildProcess,
