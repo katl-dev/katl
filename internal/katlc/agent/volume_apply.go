@@ -153,7 +153,7 @@ func closeVolumeMappings(ctx context.Context, run ToolRunner, current []manifest
 		// again when the mount next needs it. Exit status 5 means it is not
 		// loaded.
 		result := run(ctx, []string{"systemctl", "stop", systemdisk.CryptsetupUnit(mapping)}, nil)
-		if result.Err != nil || result.ExitStatus != 0 && result.ExitStatus != 5 {
+		if result.ExitStatus != 5 && (result.Err != nil || result.ExitStatus != 0) {
 			return fmt.Errorf("lock volume %s: %s; stop workloads using /var/mnt/%s and retry", name, toolFailure(result), name)
 		}
 		if err := runVolumeTool(ctx, run, "lock volume "+name, "systemd-cryptsetup", "detach", mapping); err != nil {

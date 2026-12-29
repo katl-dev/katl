@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -349,9 +350,26 @@ func TestApplyVolumesRefusesBeforeStoppingOrFormatting(t *testing.T) {
 }
 
 func TestRemovingAnEncryptedVolumeClosesItsMapping(t *testing.T) {
+	// The unlock unit of a volume that was never mounted is not loaded, which
+	// systemctl reports as a failed command with exit status 5.
+	for name, unit := range map[string]ToolResult{
+		"unlock unit loaded":     {},
+		"unlock unit not loaded": {ExitStatus: 5, Err: errors.New("exit status 5")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			testRemovingAnEncryptedVolume(t, unit)
+		})
+	}
+}
+
+func testRemovingAnEncryptedVolume(t *testing.T, unit ToolResult) {
+	t.Helper()
 	host := &storageRunner{}
 	run := func(ctx context.Context, argv []string, progress func(int)) ToolResult {
 		result := host.run(ctx, argv, progress)
+		if argv[0] == "systemctl" && argv[1] == "stop" && strings.HasPrefix(argv[2], "systemd-cryptsetup@") {
+			return unit
+		}
 		if argv[0] == "lsblk" {
 			result.Stdout = []byte(strings.Replace(string(result.Stdout),
 				`"fstype":"xfs","uuid":"spare-fs","partuuid":"spare-part","mountpoints":[]`,

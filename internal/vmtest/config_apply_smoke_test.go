@@ -69,12 +69,13 @@ func TestInstalledRuntimeConfigApplyModesSmoke(t *testing.T) {
 		KVM:     runner.options().KVM,
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
 	defer cancel()
 	if err := CreateDisks(ctx, diskExec(nil), result.Disks); err != nil {
 		t.Fatalf("create config apply data disk: %v", err)
 	}
-	katlctl := configApplyKatlctl(BuildKatlctl(t, ctx, repoRoot(t)), result)
+	bin := BuildKatlctl(t, ctx, repoRoot(t))
+	katlctl := configApplyKatlctl(bin, result)
 	vm := runtime.VM
 	vm.KVM = runner.options().KVM
 	vm.RAMMiB = 2048
@@ -148,6 +149,10 @@ func TestInstalledRuntimeConfigApplyModesSmoke(t *testing.T) {
 	waitGenerationPromotion(t, ctx, guest, currentGeneration)
 	enrollConfigApplyNode(t, ctx, result, katlctl, endpoint)
 	guest, client = runConfigApplyModeSmoke(t, ctx, &node, guest, client, result, katlctl, endpoint, currentGeneration)
+	// The node is powered off, so another can take its network.
+	installed := runtime
+	installed.VM = vm
+	runEncryptedVolumeSmoke(t, ctx, runner, installed, plannedAddress, bin)
 	node.Result.finish(StatusPassed, "", runner.time())
 	if err := runner.Write(scenario, node.Result); err != nil {
 		t.Fatalf("Write() error = %v", err)
