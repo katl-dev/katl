@@ -16,6 +16,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 )
@@ -106,34 +107,38 @@ func TestExecutorClassifiesHostUpgradeFailureByMutationBoundary(t *testing.T) {
 }
 
 func TestExecutorStagesHostUpgradeAndArmsTrial(t *testing.T) {
-	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, false)
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "")
 }
 
 func TestExecutorArmsHandoffTrial(t *testing.T) {
-	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, false)
+	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, "")
 }
 
 func TestExecutorPreservesFallbackWhenBootHealthBecomesUnknown(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
 		t.Run(kind, func(t *testing.T) {
-			exerciseHostUpgrade(t, kind, false, false)
+			exerciseHostUpgrade(t, kind, false, "")
 		})
 	}
 }
 
-func TestExecutorRefusesRuntimeThatCannotUnlockState(t *testing.T) {
+func TestExecutorRefusesRuntimeThatCannotUnlockStorage(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
-		t.Run(kind, func(t *testing.T) {
-			exerciseHostUpgrade(t, kind, true, true)
-		})
+		for _, encrypted := range []string{"state", "volume"} {
+			t.Run(kind+" "+encrypted, func(t *testing.T) {
+				exerciseHostUpgrade(t, kind, true, encrypted)
+			})
+		}
 	}
 }
 
-func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy, encrypted bool) {
+// exerciseHostUpgrade upgrades a node, or has it refuse a release that cannot
+// unlock what encrypted names: its "state" or a data "volume".
+func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted string) {
 	t.Helper()
 	nextVersion := "2026.7.0-local.version-longer-than-a-gpt-partition-label"
-	if encrypted {
-		// The last release before encrypted state.
+	if encrypted != "" {
+		// The last release before encrypted storage.
 		nextVersion = "2026.12.1"
 	}
 	const commandLine = "root=PARTUUID=aaaaaaaa-1111-2222-3333-444444444444 rootfstype=squashfs ro katl.generation=gen0 katl.root-slot=root-a"
@@ -198,6 +203,12 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy, encrypted bool
 	previousManifest.Install.WipeTarget = true
 	previousManifest.KatlosImage.URL = "https://example.test/katlos-install.squashfs"
 	previousManifest.KatlosImage.SizeBytes = 1
+	if encrypted == "volume" {
+		previousManifest.Install.Volumes = []manifest.Volume{{
+			Name: "vault", Selector: manifest.VolumeSelector{Disk: &manifest.DiskSelector{Serial: "vault"}}, Filesystem: "xfs",
+			Encryption: &manifest.Encryption{Type: manifest.EncryptionLUKS2, Unlock: &manifest.Unlock{TPM2: &manifest.TPM2Unlock{}}},
+		}}
+	}
 	if err := configapply.WriteGenerationManifest(root, previous.GenerationID, previousManifest); err != nil {
 		t.Fatal(err)
 	}
@@ -300,8 +311,11 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy, encrypted bool
 	writeTestFile(t, inactiveDevice, string(make([]byte, len(runtimeBytes)+32)))
 	executor := NewExecutor(root, store, "agent-test")
 	executor.nodeBootHealth = server.nodeBootHealth
-	if encrypted {
+	switch encrypted {
+	case "state":
 		executor.readStateVolume = encryptedStateVolume
+	case "volume":
+		executor.readStateVolume = plaintextStateVolume
 	}
 	executor.volumeDevices.bootedDisk = host.booted(0, 2)
 	executor.Async = false
@@ -405,14 +419,15 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy, encrypted bool
 	} else {
 		err = executor.Execute(t.Context(), record)
 	}
-	if !staysHealthy || encrypted {
+	if !staysHealthy || encrypted != "" {
 		failed, readErr := store.Read(record.OperationID)
 		if readErr != nil || !failed.Terminal || failed.Result != "failed" || failed.ExternalMutationStarted {
 			t.Fatalf("refused upgrade record = %+v, read error = %v", failed, readErr)
 		}
 		wants := []string{"unknown", "cannot read boot health for this boot from systemd", "katlctl node status", "katlctl cluster apply", "katlctl node reboot"}
-		if encrypted {
-			wants = []string{"2026.12.1", "cannot unlock", "2026.12.2 or later"}
+		if encrypted != "" {
+			what := map[string]string{"state": "encrypted state partition", "volume": "encrypted volume vault"}[encrypted]
+			wants = []string{"2026.12.1", "cannot unlock", what, "2026.12.2 or later"}
 		}
 		for _, want := range wants {
 			if err == nil || !strings.Contains(failed.FailureReason, want) {

@@ -1,6 +1,6 @@
 // Command katl-system-disk-generator is a systemd generator that mounts /efi
 // and /var from the disk holding the running root partition, and sets up the
-// unlocking of an encrypted state partition.
+// unlocking of an encrypted state partition and data volumes.
 package main
 
 import (
@@ -23,7 +23,7 @@ func run(args []string) error {
 	if len(args) < 1 {
 		return fmt.Errorf("usage: katl-system-disk-generator NORMAL-DIR [EARLY-DIR LATE-DIR]")
 	}
-	boot := systemdisk.Boot{Sysfs: "/sys"}
+	boot := systemdisk.Boot{Sysfs: "/sys", VolumeCrypttab: systemdisk.VolumeCrypttab}
 	if _, err := os.Stat("/etc/initrd-release"); err == nil {
 		boot.Initrd = true
 	}

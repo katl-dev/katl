@@ -99,9 +99,12 @@ func installedBoot(s *fakeSysfs, system *fakeSystem) Boot {
 }
 
 func TestGenerateStateMount(t *testing.T) {
+	const volumeLine = "katl-volume-data /dev/disk/by-uuid/luks-data - luks,tpm2-device=auto,noauto,nofail,headless=true\n"
 	tests := []struct {
-		name         string
-		header       string
+		name   string
+		header string
+		// volumes is the generation's list of data volumes to unlock.
+		volumes      string
 		wantMount    string
 		wantCrypttab []string
 		// wantUnbounded is the settle target losing its job timeout.
@@ -111,6 +114,10 @@ func TestGenerateStateMount(t *testing.T) {
 	}{
 		{name: "plaintext state", header: ext4Header, wantMount: plaintextVarMount},
 		{name: "encrypted state", header: luksHeader, wantMount: encryptedVarMount, wantCrypttab: []string{stateCrypttabLine}, wantUnbounded: true, wantMonitorPrompt: true},
+		// A data volume that stays locked must not lift the boot deadline,
+		// which is only for the console wait that state asks for.
+		{name: "encrypted data volume", header: ext4Header, volumes: volumeLine, wantMount: plaintextVarMount, wantCrypttab: []string{volumeLine}},
+		{name: "encrypted state and data volume", header: luksHeader, volumes: volumeLine, wantMount: encryptedVarMount, wantCrypttab: []string{stateCrypttabLine + volumeLine}, wantUnbounded: true, wantMonitorPrompt: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -118,7 +125,15 @@ func TestGenerateStateMount(t *testing.T) {
 			system := &fakeSystem{headers: map[string]string{otherStateNode: ext4Header, runningStateNode: test.header}}
 			dir := t.TempDir()
 
-			if err := Generate(dir, installedBoot(sysfs, system)); err != nil {
+			boot := installedBoot(sysfs, system)
+			if test.volumes != "" {
+				boot.VolumeCrypttab = filepath.Join(t.TempDir(), "volumes.crypttab")
+				if err := os.WriteFile(boot.VolumeCrypttab, []byte(test.volumes), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := Generate(dir, boot); err != nil {
 				t.Fatalf("Generate() error = %v", err)
 			}
 

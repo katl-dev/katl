@@ -738,7 +738,7 @@ func diskExecutionRequest(install *Context) disk.DiskExecutionRequest {
 		Plan:              *install.DiskLayout,
 		AllowDestructive:  install.Manifest.Install.WipeTarget,
 		TargetMountPrefix: install.TargetRoot,
-		StateKey:          install.RecoveryKeys[recoverykey.StateVolume],
+		Keys:              install.RecoveryKeys,
 	}
 }
 
@@ -1136,11 +1136,15 @@ func installedExtraMounts(install *Context) ([]generation.ExtraMountRequest, err
 		if mount.MountSource == "" {
 			return nil, fmt.Errorf("volume %q is not bound to a partition on disk %s", mount.Name, mount.Disk.Path)
 		}
-		extraMounts = append(extraMounts, generation.ExtraMountRequest{
+		request := generation.ExtraMountRequest{
 			Source:     mount.MountSource,
 			Path:       mount.MountPath,
 			Filesystem: mount.Filesystem,
-		})
+		}
+		if mount.Encrypted {
+			request.Mapping = disk.VolumeMapping(mount.Name)
+		}
+		extraMounts = append(extraMounts, request)
 	}
 	return extraMounts, nil
 }

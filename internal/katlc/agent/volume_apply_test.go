@@ -52,10 +52,10 @@ func TestPrepareLiveVolumeUsesBoundedSystemdRepartDefinition(t *testing.T) {
 	}
 	devices := hermeticVolumeDevices(t)
 
-	_, err := prepareLiveVolumes(context.Background(), runner, devices.source(runner), root, []disk.VolumePlan{{
+	_, err := prepareLiveVolumes(context.Background(), liveExecutor(runner, devices), root, []disk.VolumePlan{{
 		Name: "data", Disk: discovery.DiskIdentity{Path: "/dev/vdb", DiskSeq: 2, SizeBytes: 68719476736, Serial: "data"}, Filesystem: "xfs", MountPath: "/var/mnt/data",
 		Wipe: true, Repartition: true, TypeUUID: "11111111-2222-5333-8444-555555555555",
-	}})
+	}}, nil)
 
 	if err != nil {
 		t.Fatalf("prepareLiveVolumes() error = %v", err)
@@ -66,6 +66,10 @@ func TestPrepareLiveVolumeUsesBoundedSystemdRepartDefinition(t *testing.T) {
 	if got := strings.Join(repart, " "); !strings.Contains(got, "systemd-repart --dry-run=no --empty=force") || !strings.HasSuffix(got, " /dev/disk/by-diskseq/2") || !strings.Contains(got, "--discard=no") {
 		t.Fatalf("repart argv = %q, want the disk addressed by diskseq", got)
 	}
+}
+
+func liveExecutor(run ToolRunner, devices volumeDevices) disk.DiskExecutor {
+	return disk.DiskExecutor{Commands: volumeDiscoveryRunner{run: run}, Discovery: devices.source(run)}
 }
 
 func TestPrepareLiveVolumePreservesExistingPartition(t *testing.T) {
@@ -79,7 +83,7 @@ func TestPrepareLiveVolumePreservesExistingPartition(t *testing.T) {
 		Filesystem: "xfs", MountPath: "/var/mnt/data",
 	}
 
-	if _, err := prepareLiveVolumes(context.Background(), runner, hermeticVolumeDevices(t).source(runner), t.TempDir(), []disk.VolumePlan{plan}); err != nil {
+	if _, err := prepareLiveVolumes(context.Background(), liveExecutor(runner, hermeticVolumeDevices(t)), t.TempDir(), []disk.VolumePlan{plan}, nil); err != nil {
 		t.Fatalf("prepareLiveVolumes() error = %v", err)
 	}
 	if called {
@@ -123,7 +127,7 @@ func TestApplyVolumesPreflightsBeforeStoppingExistingMount(t *testing.T) {
 			return ToolResult{Err: fmt.Errorf("unexpected command %q", argv[0]), ExitStatus: 1}
 		}
 	}
-	_, err := (&Executor{RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), current, desired, []generation.VolumeBinding{{Name: "data", PartitionUUID: "current"}}, "node-a", nil, nil)
+	_, err := (&Executor{RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, desired, []generation.VolumeBinding{{Name: "data", PartitionUUID: "current"}}, "node-a", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "partition selector matched no partitions") {
 		t.Fatalf("applyVolumes() error = %v, want missing partition", err)
 	}
@@ -149,7 +153,7 @@ func TestApplyVolumesRemovalOnlyUnmountsWithoutTouchingStorage(t *testing.T) {
 		}
 		return ToolResult{}
 	}
-	bindings, err := (&Executor{RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), current, desired, []generation.VolumeBinding{{Name: "data", PartitionUUID: "keep-me"}}, "cp-1", nil, nil)
+	bindings, err := (&Executor{RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, desired, []generation.VolumeBinding{{Name: "data", PartitionUUID: "keep-me"}}, "cp-1", nil, nil)
 	if err != nil {
 		t.Fatalf("applyVolumes() removal error = %v", err)
 	}
@@ -169,7 +173,7 @@ func TestApplyVolumesPreservesWithoutWipe(t *testing.T) {
 	}}
 	var mutations [][]string
 	runner := volumeAuthorityRunner("gpt", &mutations)
-	_, err := (&Executor{RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), current, desired, nil, "cp-1", nil, nil)
+	_, err := (&Executor{RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, desired, nil, "cp-1", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "set wipe to true") {
 		t.Fatalf("applyVolumes() error = %#v", err)
 	}
@@ -186,7 +190,7 @@ func TestApplyVolumesHonorsWipe(t *testing.T) {
 	}}
 	var mutations [][]string
 	runner := volumeAuthorityRunner("gpt", &mutations)
-	_, err := (&Executor{Root: t.TempDir(), RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), current, desired, nil, "cp-1", nil, nil)
+	_, err := (&Executor{Root: t.TempDir(), RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, desired, nil, "cp-1", nil, nil)
 	if err != nil {
 		t.Fatalf("applyVolumes() error = %v", err)
 	}
@@ -235,7 +239,7 @@ func TestApplyVolumesRefusesDiskReplacedBeforePreparation(t *testing.T) {
 		}
 	}
 
-	_, err := (&Executor{Root: t.TempDir(), RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), current, desired, nil, "cp-1", nil, nil)
+	_, err := (&Executor{Root: t.TempDir(), RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, desired, nil, "cp-1", nil, nil)
 
 	if !errors.Is(err, discovery.ErrTargetDiskChanged) {
 		t.Fatalf("applyVolumes() error = %v, want ErrTargetDiskChanged", err)
@@ -349,32 +353,6 @@ func volumeAuthorityRunner(partitionTable string, mutations *[][]string) ToolRun
 			}
 			return ToolResult{}
 		}
-	}
-}
-
-func TestFactsWithoutManagedVolumeMountsOnlyClearsSelectedVolume(t *testing.T) {
-	facts := discovery.HardwareFacts{
-		BlockDevices: []discovery.BlockDevice{{
-			Path: "/dev/vdb", Type: discovery.DeviceDisk, Partitions: []discovery.BlockDevice{
-				{Path: "/dev/vdb1", Type: discovery.DevicePartition, Mountpoints: []string{"/var/mnt/data"}},
-				{Path: "/dev/vdb2", Type: discovery.DevicePartition, Mountpoints: []string{"/var/mnt/other"}},
-			},
-		}},
-		Mounts: []discovery.MountFact{
-			{Source: "/dev/vdb1", Target: "/var/mnt/data"},
-			{Source: "/dev/vdb2", Target: "/var/mnt/other"},
-		},
-	}
-	filtered := factsWithoutManagedVolumeMounts(facts, []string{"data"})
-	if len(filtered.Mounts) != 1 || filtered.Mounts[0].Target != "/var/mnt/other" {
-		t.Fatalf("filtered mounts = %#v", filtered.Mounts)
-	}
-	partitions := filtered.BlockDevices[0].Partitions
-	if len(partitions[0].Mountpoints) != 0 || len(partitions[1].Mountpoints) != 1 {
-		t.Fatalf("filtered partitions = %#v", partitions)
-	}
-	if len(facts.Mounts) != 2 || len(facts.BlockDevices[0].Partitions[0].Mountpoints) != 1 {
-		t.Fatal("factsWithoutManagedVolumeMounts mutated its input")
 	}
 }
 
@@ -542,7 +520,7 @@ func TestApplyVolumesFormatsPartitionBesideMountedVolume(t *testing.T) {
 	})
 	runner := &storageRunner{keepMounted: true}
 
-	got, err := (&Executor{Root: t.TempDir(), RunTool: runner.run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), current, desired, []generation.VolumeBinding{keepBinding}, "cp-1", nil, nil)
+	got, err := (&Executor{Root: t.TempDir(), RunTool: runner.run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, desired, []generation.VolumeBinding{keepBinding}, "cp-1", nil, nil)
 
 	if err != nil {
 		t.Fatalf("applyVolumes() error = %v", err)
@@ -629,7 +607,7 @@ func TestApplyVolumesRefusesSharedStorage(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			runner := &storageRunner{keepMounted: test.keepMounted}
 
-			_, err := (&Executor{Root: t.TempDir(), RunTool: runner.run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), test.current, test.desired, test.bindings, "cp-1", nil, test.rebinds)
+			_, err := (&Executor{Root: t.TempDir(), RunTool: runner.run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, test.current, test.desired, test.bindings, "cp-1", nil, test.rebinds)
 
 			if err == nil {
 				t.Fatal("applyVolumes() error = nil, want refusal of volumes sharing storage")
@@ -655,7 +633,7 @@ func TestApplyVolumesChecksEveryVolumeBeforeRewritingAny(t *testing.T) {
 	// recheck refuses while a's disk is still the planned one.
 	runner := &storageRunner{dataSerial: "replaced"}
 
-	_, err := (&Executor{Root: t.TempDir(), RunTool: runner.run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumesManifest(), desired, nil, "cp-1", nil, nil)
+	_, err := (&Executor{Root: t.TempDir(), RunTool: runner.run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, volumesManifest(), desired, nil, "cp-1", nil, nil)
 
 	if !errors.Is(err, discovery.ErrTargetDiskChanged) {
 		t.Fatalf("applyVolumes() error = %v, want ErrTargetDiskChanged", err)
@@ -683,7 +661,7 @@ func TestApplyVolumesLeavesRewrittenVolumesUnmounted(t *testing.T) {
 	// any of its commands has completed.
 	runner := &storageRunner{fail: func(argv []string) bool { return argv[0] == "wipefs" }}
 
-	_, err := (&Executor{Root: t.TempDir(), RunTool: runner.run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), current, desired, bindings, "cp-1", nil, nil)
+	_, err := (&Executor{Root: t.TempDir(), RunTool: runner.run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, desired, bindings, "cp-1", nil, nil)
 
 	if err == nil || !strings.Contains(err.Error(), "volumes a ") || !strings.Contains(err.Error(), "unmounted") {
 		t.Fatalf("applyVolumes() error = %v, want failure naming a as left unmounted", err)
@@ -794,7 +772,7 @@ func TestApplyVolumesRestartsStoppedVolumesAfterRefusal(t *testing.T) {
 				}
 			}
 
-			_, err := (&Executor{Root: t.TempDir(), RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), current, desired, bindings, "cp-1", nil, []string{"cp-1/data"})
+			_, err := (&Executor{Root: t.TempDir(), RunTool: runner, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, desired, bindings, "cp-1", nil, []string{"cp-1/data"})
 
 			if !errors.Is(err, discovery.ErrTargetDiskChanged) {
 				t.Fatalf("applyVolumes() error = %v, want ErrTargetDiskChanged", err)

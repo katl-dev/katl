@@ -28,7 +28,7 @@ type HostUpgradeRequest struct {
 	LoaderEntryPath   string
 	OperationID       string
 	Bootstrapped      bool
-	StateEncrypted    bool
+	EncryptedStorage  generation.EncryptedStorage
 	CreatedAt         time.Time
 }
 
@@ -89,7 +89,7 @@ func (p Payload) HostUpgradePlan(request HostUpgradeRequest) (HostUpgradePlan, e
 	if strings.TrimSpace(request.OperationID) == "" {
 		return HostUpgradePlan{}, fmt.Errorf("operation id is required")
 	}
-	if err := ValidateUpgradeCompatibility(request.PreviousSpec, p.Index, request.StateEncrypted); err != nil {
+	if err := ValidateUpgradeCompatibility(request.PreviousSpec, p.Index, request.EncryptedStorage); err != nil {
 		return HostUpgradePlan{}, err
 	}
 	if err := kernelcmdline.ValidateRequiredCompatibility(request.PreviousSpec.ConfiguredKernelCommandLine, p.Boot.Compatibility.KernelCommandLine); err != nil {
@@ -163,18 +163,18 @@ func (p Payload) HostUpgradePlan(request HostUpgradeRequest) (HostUpgradePlan, e
 }
 
 // ValidateUpgradeCompatibility rejects a target that cannot safely use the
-// source node's boot and writable-state contracts. stateEncrypted is what the
-// running node observes of its state partition. Callers must run it before
-// target preparation or writes to the inactive root slot.
-func ValidateUpgradeCompatibility(source generation.GenerationSpec, target Index, stateEncrypted bool) error {
+// source node's boot and writable-state contracts. storage is the encrypted
+// storage the node has to unlock. Callers must run it before target
+// preparation or writes to the inactive root slot.
+func ValidateUpgradeCompatibility(source generation.GenerationSpec, target Index, storage generation.EncryptedStorage) error {
 	if target.Architecture != source.Root.Architecture {
 		return fmt.Errorf("KatlOS image architecture %q does not match current runtime architecture %q", target.Architecture, source.Root.Architecture)
 	}
 	if target.RuntimeInterface != source.Root.RuntimeInterface {
 		return fmt.Errorf("KatlOS image runtime interface %q does not match current runtime interface %q; choose a compatible target or follow that release's migration or reinstall procedure", target.RuntimeInterface, source.Root.RuntimeInterface)
 	}
-	if stateEncrypted && !generation.UnlocksEncryptedState(target.Version) {
-		return fmt.Errorf("KatlOS image version %s cannot unlock this node's encrypted state partition; choose version %s or later", target.Version, generation.FirstEncryptedStateRelease)
+	if what, first := storage.LockedUnder(target.Version); what != "" {
+		return fmt.Errorf("KatlOS image version %s cannot unlock this node's %s; choose version %s or later", target.Version, what, first)
 	}
 	return nil
 }

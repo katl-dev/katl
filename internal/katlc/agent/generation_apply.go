@@ -248,6 +248,8 @@ func (s *Server) ValidateConfig(ctx context.Context, req *agentapi.ValidateConfi
 		Diagnostics:           slices.Clone(plan.Plan.Decision.Warnings),
 		RequiredVolumeRebinds: volumePlan.requiredRebinds,
 		DomainActions:         configApplyDomainActionsToProto(plan.Plan.Status.DomainActions),
+
+		EncryptedVolumeCreations: volumePlan.encryptedCreations(),
 	}, nil
 }
 
@@ -311,6 +313,7 @@ func generationSubmitRequest(req *agentapi.GenerationApplyRequest, operationKind
 			ConfigYaml:                         req.ConfigYaml,
 			DestructiveStorageAcknowledgements: append([]string(nil), req.DestructiveStorageAcknowledgements...),
 			VolumeRebinds:                      append([]string(nil), req.VolumeRebinds...),
+			RecoveryKeysReference:              req.RecoveryKeysReference,
 		},
 	}
 }
@@ -531,6 +534,11 @@ func (s *Server) acceptConfigApplyOperation(ctx context.Context, req *agentapi.S
 	configReq.ConfigYAML = ""
 	configReq.ConfigYAMLPath = configPath
 	configReq.ConfigYAMLSHA256 = configSHA256
+	if creations := volumePlan.encryptedCreations(); len(creations) > 0 {
+		if err := s.recoveryKeys.claim(req.GetConfigApply().GetRecoveryKeysReference(), id, creations, now); err != nil {
+			return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
+	}
 	record := operation.OperationRecord{
 		OperationID:                 id,
 		OperationKind:               req.OperationKind,
@@ -553,6 +561,7 @@ func (s *Server) acceptConfigApplyOperation(ctx context.Context, req *agentapi.S
 	}
 	created, err := s.Store.Create(record, "accepted", now)
 	if err != nil {
+		s.recoveryKeys.release(id)
 		return operation.OperationRecord{}, nil, status.Errorf(codes.Internal, "create operation record: %v", err)
 	}
 	return created, nil, nil
@@ -637,10 +646,13 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 		if err := e.markLiveConfigApplyStarted(record.OperationID, plan, startedAt); err != nil {
 			return err
 		}
-		bindings, volumeErr := e.applyVolumes(ctx, base.CurrentManifest, desiredManifest, base.CurrentRecord.VolumeBindings, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.DestructiveStorageAcknowledgements, record.ConfigApplyRequest.VolumeRebinds)
+		bindings, volumeErr := e.applyVolumes(ctx, e.volumeKeys(record.OperationID), base.CurrentManifest, desiredManifest, base.CurrentRecord.VolumeBindings, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.DestructiveStorageAcknowledgements, record.ConfigApplyRequest.VolumeRebinds)
 		if volumeErr != nil {
 			_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", "volume transition failed before generation rendering", volumeErr)
 			return errorsJoin(volumeErr, markErr)
+		}
+		if err := e.recordEncryptedVolumes(record.OperationID, volumePlan.encryptedCreations(), bindings); err != nil {
+			return err
 		}
 		decoded.VolumeBindings = bindings
 		decoded.VolumeBindingsSet = true

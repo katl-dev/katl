@@ -347,18 +347,14 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 	if warning := weakSystemDiskWarning(nodeName, selected.InstallManifest.Install.TargetDisk); warning != "" {
 		fmt.Fprintln(stderr, warning)
 	}
-	var stateKey *installKey
-	if selected.InstallManifest.Install.State.Encrypted() {
-		key, err := saveInstallKey(opts.configPath, selected.Node.Name, stderr)
-		if err != nil {
-			return "", nil, err
-		}
-		stateKey = &key
+	newKeys, err := saveVolumeKeys(opts.configPath, selected.Node.Name, selected.InstallManifest.Install.EncryptedCreations(), stderr)
+	if err != nil {
+		return "", nil, err
 	}
 	fmt.Fprintf(stderr, "installing node %s via %s\n", nodeName, endpoint)
 	var keysReference string
-	if stateKey != nil {
-		keysReference, err = submitRecoveryKeys(waitCtx, client, endpoint, map[string]string{stateKey.volume.Name: string(stateKey.key.Secret())})
+	if len(newKeys) > 0 {
+		keysReference, err = submitRecoveryKeys(waitCtx, client, endpoint, requestKeys(newKeys))
 		if err != nil {
 			return "", nil, err
 		}
@@ -378,9 +374,7 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 		return "", nil, err
 	}
 	report.Handoff = status
-	if stateKey != nil {
-		stateKey.record(status.InstallStatus.EncryptedVolumes, stderr)
-	}
+	recordVolumeKeys(newKeys, status.InstallStatus.EncryptedVolumes, stderr)
 	rebooting := status.InstallStatus.State == installstatus.StateRebootRequested
 	var target managementTarget
 	var targetErr error

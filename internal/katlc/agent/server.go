@@ -81,6 +81,7 @@ var bootstrapOperationKinds = []string{
 	operationKindHostUpgradeHandoff,
 	OperationKindEtcdMemberRemove,
 	configapply.OperationKindExtensionAdmission,
+	configapply.OperationKindStorageEncryption,
 }
 
 type Dispatcher interface {
@@ -110,7 +111,9 @@ type Server struct {
 	volumeDevices            volumeDevices
 	readStateVolume          stateVolumeReader
 	// encryptionCommands changes the unlock credentials of encrypted volumes.
-	encryptionCommands    disk.CredentialRunner
+	encryptionCommands disk.CredentialRunner
+	// recoveryKeys is shared with the executor that runs the applies.
+	recoveryKeys          *recoveryKeyStage
 	RunEtcd               ToolRunner
 	RunReboot             ToolRunner
 	runBootctl            ToolRunner
@@ -144,6 +147,7 @@ func NewServer(root string, store operation.Store) *Server {
 		StartedAt:                now,
 		SupportedOperationKinds:  slices.Clone(bootstrapOperationKinds),
 		encryptionCommands:       installer.NewExecCommandRunner(),
+		recoveryKeys:             &recoveryKeyStage{},
 		RunJoinMaterial:          runChildProcess,
 		RunEndpointLifecycle:     runChildProcess,
 		RunKubernetesStatus:      runChildProcess,
@@ -1548,6 +1552,7 @@ func (s *Server) operationStatus(record operation.OperationRecord, includeDiagno
 		ConfigApplyPhase:        record.ConfigApplyPhase,
 		ResumeSupported:         bootstrapContinuationEligible(record),
 		ChangedDomains:          slices.Clone(record.ChangedDomains),
+		EncryptedVolumes:        encryptedVolumesToProto(record.EncryptedVolumes),
 	}
 	if record.KubeadmUpgradeEvidence != nil {
 		out.EtcdUpgrade = etcdEvidenceProto(record.KubeadmUpgradeEvidence.Etcd)
@@ -1614,6 +1619,11 @@ func RequestDigest(req *agentapi.SubmitOperationRequest) (string, error) {
 	}
 	clone := proto.Clone(req).(*agentapi.SubmitOperationRequest)
 	clone.RequestDigest = ""
+	// The reference names keys held in the agent's memory, not part of the
+	// change, so validating a change and applying it give the same digest.
+	if clone.ConfigApply != nil {
+		clone.ConfigApply.RecoveryKeysReference = ""
+	}
 	data, err := protojson.MarshalOptions{EmitUnpopulated: false}.Marshal(clone)
 	if err != nil {
 		return "", err

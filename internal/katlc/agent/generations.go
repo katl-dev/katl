@@ -37,7 +37,7 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 		if run == nil {
 			run = runChildProcess
 		}
-		if err := refuseLockedState(s.readStateVolume, s.Root, req.GenerationId); err != nil {
+		if err := refuseLockedStorage(s.readStateVolume, s.Root, req.GenerationId); err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
 		}
 		if err := refuseLabelMountedSystemDisk(ctx, s.volumeDevices, run, s.Root, req.GenerationId); err != nil {

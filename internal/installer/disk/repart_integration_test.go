@@ -44,7 +44,11 @@ func TestVolumeRepartDefinitionCreatesPartition(t *testing.T) {
 		Filesystem: "ext4",
 		TypeUUID:   volumePartitionTypeUUID("data"),
 	}
-	if err := os.WriteFile(filepath.Join(definitions, "50-katl-volume.conf"), []byte(volumeDefinition(plan)), 0o600); err != nil {
+	definition, err := volumeDefinition(plan, "")
+	if err != nil {
+		t.Fatalf("volume definition: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(definitions, "50-katl-volume.conf"), []byte(definition), 0o600); err != nil {
 		t.Fatalf("write repart definition: %v", err)
 	}
 
@@ -95,7 +99,7 @@ func TestSystemRepartLayout(t *testing.T) {
 	}
 	file.Close()
 	plan := executorPlan()
-	operations, err := BuildDiskOperations(plan, "", "")
+	operations, err := BuildDiskOperations(plan, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +183,7 @@ func TestSystemRepartIdentitiesAreFresh(t *testing.T) {
 		}
 		file.Close()
 		plan := executorPlan()
-		operations, err := BuildDiskOperations(plan, "", "")
+		operations, err := BuildDiskOperations(plan, "", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -7,7 +7,9 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/confext"
+	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/systemdisk"
 )
 
 func volumeMountNativeEtcFiles(volumes []manifest.Volume, bindings []generation.VolumeBinding) ([]confext.NativeEtcFile, error) {
@@ -25,21 +27,36 @@ func volumeMountNativeEtcFiles(volumes []manifest.Volume, bindings []generation.
 			return nil, fmt.Errorf("volume %q has no generation-owned device binding", volume.Name)
 		}
 		delete(bound, volume.Name)
-		source, err := volumeBindingMountSource(binding)
+		source, err := disk.VolumeBindingMountSource(disk.VolumeBinding{Name: binding.Name, PartitionUUID: binding.PartitionUUID, FilesystemUUID: binding.FilesystemUUID})
 		if err != nil {
 			return nil, err
 		}
-		requests = append(requests, generation.ExtraMountRequest{
+		request := generation.ExtraMountRequest{
 			Source:     source,
 			Path:       "/var/mnt/" + volume.Name,
 			Filesystem: volume.Filesystem,
-		})
+		}
+		if volume.Encrypted() {
+			request.Mapping = disk.VolumeMapping(volume.Name)
+		}
+		requests = append(requests, request)
 	}
+	return VolumeEtcFiles(requests)
+}
+
+// VolumeEtcFiles renders the generated /etc files of a generation's volumes:
+// their mount units, the target that wants them, and how the encrypted ones
+// are unlocked.
+func VolumeEtcFiles(requests []generation.ExtraMountRequest) ([]confext.NativeEtcFile, error) {
 	units, _, err := generation.RenderExtraMounts(requests)
 	if err != nil {
 		return nil, err
 	}
-	files := make([]confext.NativeEtcFile, 0, len(units)+1)
+	crypttab, err := generation.RenderVolumeCrypttab(requests)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]confext.NativeEtcFile, 0, len(units)+2)
 	unitNames := make([]string, 0, len(units))
 	for _, unit := range units {
 		files = append(files, confext.NativeEtcFile{
@@ -59,16 +76,8 @@ func volumeMountNativeEtcFiles(volumes []manifest.Volume, bindings []generation.
 			Mode: 0o644,
 		})
 	}
-	return files, nil
-}
-
-func volumeBindingMountSource(binding generation.VolumeBinding) (string, error) {
-	switch {
-	case strings.TrimSpace(binding.PartitionUUID) != "":
-		return "PARTUUID=" + strings.TrimSpace(binding.PartitionUUID), nil
-	case strings.TrimSpace(binding.FilesystemUUID) != "":
-		return "UUID=" + strings.TrimSpace(binding.FilesystemUUID), nil
-	default:
-		return "", fmt.Errorf("volume binding %q has no partition or filesystem UUID", binding.Name)
+	if crypttab != "" {
+		files = append(files, confext.NativeEtcFile{Path: systemdisk.VolumeCrypttab, Content: crypttab, Mode: 0o644})
 	}
+	return files, nil
 }

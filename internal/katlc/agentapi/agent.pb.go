@@ -3317,8 +3317,11 @@ type ConfigValidationResult struct {
 	Warnings []string `protobuf:"bytes,14,rep,name=warnings,proto3" json:"warnings,omitempty"`
 	// What the change would do per domain; empty when nothing changes.
 	DomainActions []*ConfigApplyDomainAction `protobuf:"bytes,15,rep,name=domain_actions,json=domainActions,proto3" json:"domain_actions,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// The volumes the change creates and encrypts. A client stages a recovery
+	// key for each with StageRecoveryKeys before it applies.
+	EncryptedVolumeCreations []string `protobuf:"bytes,16,rep,name=encrypted_volume_creations,json=encryptedVolumeCreations,proto3" json:"encrypted_volume_creations,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *ConfigValidationResult) Reset() {
@@ -3456,6 +3459,13 @@ func (x *ConfigValidationResult) GetDomainActions() []*ConfigApplyDomainAction {
 	return nil
 }
 
+func (x *ConfigValidationResult) GetEncryptedVolumeCreations() []string {
+	if x != nil {
+		return x.EncryptedVolumeCreations
+	}
+	return nil
+}
+
 type GenerationApplyRequest struct {
 	state                              protoimpl.MessageState `protogen:"open.v1"`
 	ApiVersion                         string                 `protobuf:"bytes,1,opt,name=api_version,json=apiVersion,proto3" json:"api_version,omitempty"`
@@ -3473,8 +3483,11 @@ type GenerationApplyRequest struct {
 	ExpectedEnrollmentId               string                 `protobuf:"bytes,13,opt,name=expected_enrollment_id,json=expectedEnrollmentId,proto3" json:"expected_enrollment_id,omitempty"`
 	ExpectedInventoryNodeName          string                 `protobuf:"bytes,14,opt,name=expected_inventory_node_name,json=expectedInventoryNodeName,proto3" json:"expected_inventory_node_name,omitempty"`
 	VolumeRebinds                      []string               `protobuf:"bytes,15,rep,name=volume_rebinds,json=volumeRebinds,proto3" json:"volume_rebinds,omitempty"`
-	unknownFields                      protoimpl.UnknownFields
-	sizeCache                          protoimpl.SizeCache
+	// The reference StageRecoveryKeys returned, when the change creates an
+	// encrypted volume.
+	RecoveryKeysReference string `protobuf:"bytes,16,opt,name=recovery_keys_reference,json=recoveryKeysReference,proto3" json:"recovery_keys_reference,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *GenerationApplyRequest) Reset() {
@@ -3612,6 +3625,13 @@ func (x *GenerationApplyRequest) GetVolumeRebinds() []string {
 	return nil
 }
 
+func (x *GenerationApplyRequest) GetRecoveryKeysReference() string {
+	if x != nil {
+		return x.RecoveryKeysReference
+	}
+	return ""
+}
+
 type ConfigApplyOperationRequest struct {
 	state                              protoimpl.MessageState `protogen:"open.v1"`
 	CandidateGenerationId              string                 `protobuf:"bytes,1,opt,name=candidate_generation_id,json=candidateGenerationId,proto3" json:"candidate_generation_id,omitempty"`
@@ -3620,6 +3640,7 @@ type ConfigApplyOperationRequest struct {
 	ConfigYaml                         string                 `protobuf:"bytes,4,opt,name=config_yaml,json=configYaml,proto3" json:"config_yaml,omitempty"`
 	DestructiveStorageAcknowledgements []string               `protobuf:"bytes,5,rep,name=destructive_storage_acknowledgements,json=destructiveStorageAcknowledgements,proto3" json:"destructive_storage_acknowledgements,omitempty"`
 	VolumeRebinds                      []string               `protobuf:"bytes,6,rep,name=volume_rebinds,json=volumeRebinds,proto3" json:"volume_rebinds,omitempty"`
+	RecoveryKeysReference              string                 `protobuf:"bytes,7,opt,name=recovery_keys_reference,json=recoveryKeysReference,proto3" json:"recovery_keys_reference,omitempty"`
 	unknownFields                      protoimpl.UnknownFields
 	sizeCache                          protoimpl.SizeCache
 }
@@ -3694,6 +3715,13 @@ func (x *ConfigApplyOperationRequest) GetVolumeRebinds() []string {
 		return x.VolumeRebinds
 	}
 	return nil
+}
+
+func (x *ConfigApplyOperationRequest) GetRecoveryKeysReference() string {
+	if x != nil {
+		return x.RecoveryKeysReference
+	}
+	return ""
 }
 
 type KubeadmControlPlaneConfigOperationRequest struct {
@@ -5193,6 +5221,7 @@ type OperationStatus struct {
 	ConfigApply             *ConfigApplyStatus     `protobuf:"bytes,30,opt,name=config_apply,json=configApply,proto3" json:"config_apply,omitempty"`
 	ResumeSupported         bool                   `protobuf:"varint,31,opt,name=resume_supported,json=resumeSupported,proto3" json:"resume_supported,omitempty"`
 	EtcdUpgrade             *EtcdUpgradeEvidence   `protobuf:"bytes,32,opt,name=etcd_upgrade,json=etcdUpgrade,proto3" json:"etcd_upgrade,omitempty"`
+	EncryptedVolumes        []*EncryptedVolume     `protobuf:"bytes,33,rep,name=encrypted_volumes,json=encryptedVolumes,proto3" json:"encrypted_volumes,omitempty"`
 	unknownFields           protoimpl.UnknownFields
 	sizeCache               protoimpl.SizeCache
 }
@@ -5447,6 +5476,13 @@ func (x *OperationStatus) GetResumeSupported() bool {
 func (x *OperationStatus) GetEtcdUpgrade() *EtcdUpgradeEvidence {
 	if x != nil {
 		return x.EtcdUpgrade
+	}
+	return nil
+}
+
+func (x *OperationStatus) GetEncryptedVolumes() []*EncryptedVolume {
+	if x != nil {
+		return x.EncryptedVolumes
 	}
 	return nil
 }
@@ -8289,6 +8325,182 @@ func (x *RotateRecoveryKeyRequest) GetNewKey() string {
 	return ""
 }
 
+type StageRecoveryKeysRequest struct {
+	state                       protoimpl.MessageState `protogen:"open.v1"`
+	ExpectedEnrollmentId        string                 `protobuf:"bytes,1,opt,name=expected_enrollment_id,json=expectedEnrollmentId,proto3" json:"expected_enrollment_id,omitempty"`
+	ExpectedInventoryNodeName   string                 `protobuf:"bytes,2,opt,name=expected_inventory_node_name,json=expectedInventoryNodeName,proto3" json:"expected_inventory_node_name,omitempty"`
+	ExpectedMachineId           string                 `protobuf:"bytes,3,opt,name=expected_machine_id,json=expectedMachineId,proto3" json:"expected_machine_id,omitempty"`
+	ExpectedCurrentGenerationId string                 `protobuf:"bytes,4,opt,name=expected_current_generation_id,json=expectedCurrentGenerationId,proto3" json:"expected_current_generation_id,omitempty"`
+	// recovery_keys holds one key per volume, by volume name.
+	RecoveryKeys  map[string]string `protobuf:"bytes,5,rep,name=recovery_keys,json=recoveryKeys,proto3" json:"recovery_keys,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StageRecoveryKeysRequest) Reset() {
+	*x = StageRecoveryKeysRequest{}
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[89]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StageRecoveryKeysRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StageRecoveryKeysRequest) ProtoMessage() {}
+
+func (x *StageRecoveryKeysRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[89]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StageRecoveryKeysRequest.ProtoReflect.Descriptor instead.
+func (*StageRecoveryKeysRequest) Descriptor() ([]byte, []int) {
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{89}
+}
+
+func (x *StageRecoveryKeysRequest) GetExpectedEnrollmentId() string {
+	if x != nil {
+		return x.ExpectedEnrollmentId
+	}
+	return ""
+}
+
+func (x *StageRecoveryKeysRequest) GetExpectedInventoryNodeName() string {
+	if x != nil {
+		return x.ExpectedInventoryNodeName
+	}
+	return ""
+}
+
+func (x *StageRecoveryKeysRequest) GetExpectedMachineId() string {
+	if x != nil {
+		return x.ExpectedMachineId
+	}
+	return ""
+}
+
+func (x *StageRecoveryKeysRequest) GetExpectedCurrentGenerationId() string {
+	if x != nil {
+		return x.ExpectedCurrentGenerationId
+	}
+	return ""
+}
+
+func (x *StageRecoveryKeysRequest) GetRecoveryKeys() map[string]string {
+	if x != nil {
+		return x.RecoveryKeys
+	}
+	return nil
+}
+
+type StagedRecoveryKeys struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// reference names the staged set in the request that applies it.
+	Reference     string `protobuf:"bytes,1,opt,name=reference,proto3" json:"reference,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StagedRecoveryKeys) Reset() {
+	*x = StagedRecoveryKeys{}
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[90]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StagedRecoveryKeys) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StagedRecoveryKeys) ProtoMessage() {}
+
+func (x *StagedRecoveryKeys) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[90]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StagedRecoveryKeys.ProtoReflect.Descriptor instead.
+func (*StagedRecoveryKeys) Descriptor() ([]byte, []int) {
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{90}
+}
+
+func (x *StagedRecoveryKeys) GetReference() string {
+	if x != nil {
+		return x.Reference
+	}
+	return ""
+}
+
+// EncryptedVolume is a volume an operation created and encrypted, after both
+// its recovery key and the TPM opened it.
+type EncryptedVolume struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	LuksUuid      string                 `protobuf:"bytes,2,opt,name=luks_uuid,json=luksUuid,proto3" json:"luks_uuid,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *EncryptedVolume) Reset() {
+	*x = EncryptedVolume{}
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[91]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EncryptedVolume) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EncryptedVolume) ProtoMessage() {}
+
+func (x *EncryptedVolume) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[91]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EncryptedVolume.ProtoReflect.Descriptor instead.
+func (*EncryptedVolume) Descriptor() ([]byte, []int) {
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{91}
+}
+
+func (x *EncryptedVolume) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *EncryptedVolume) GetLuksUuid() string {
+	if x != nil {
+		return x.LuksUuid
+	}
+	return ""
+}
+
 // StorageCredentialsResult never holds a key.
 type StorageCredentialsResult struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
@@ -8310,7 +8522,7 @@ type StorageCredentialsResult struct {
 
 func (x *StorageCredentialsResult) Reset() {
 	*x = StorageCredentialsResult{}
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[89]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8322,7 +8534,7 @@ func (x *StorageCredentialsResult) String() string {
 func (*StorageCredentialsResult) ProtoMessage() {}
 
 func (x *StorageCredentialsResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[89]
+	mi := &file_internal_katlc_agentapi_agent_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8335,7 +8547,7 @@ func (x *StorageCredentialsResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorageCredentialsResult.ProtoReflect.Descriptor instead.
 func (*StorageCredentialsResult) Descriptor() ([]byte, []int) {
-	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{89}
+	return file_internal_katlc_agentapi_agent_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *StorageCredentialsResult) GetVolume() string {
@@ -8719,7 +8931,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"$destructive_storage_acknowledgements\x18\f \x03(\tR\"destructiveStorageAcknowledgements\x124\n" +
 	"\x16expected_enrollment_id\x18\r \x01(\tR\x14expectedEnrollmentId\x12?\n" +
 	"\x1cexpected_inventory_node_name\x18\x0e \x01(\tR\x19expectedInventoryNodeName\x12%\n" +
-	"\x0evolume_rebinds\x18\x0f \x03(\tR\rvolumeRebinds\"\xc1\x05\n" +
+	"\x0evolume_rebinds\x18\x0f \x03(\tR\rvolumeRebinds\"\xff\x05\n" +
 	"\x16ConfigValidationResult\x12\x1f\n" +
 	"\vapi_version\x18\x01 \x01(\tR\n" +
 	"apiVersion\x12\x12\n" +
@@ -8738,7 +8950,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"-required_destructive_storage_acknowledgements\x18\f \x03(\tR*requiredDestructiveStorageAcknowledgements\x126\n" +
 	"\x17required_volume_rebinds\x18\r \x03(\tR\x15requiredVolumeRebinds\x12\x1a\n" +
 	"\bwarnings\x18\x0e \x03(\tR\bwarnings\x12M\n" +
-	"\x0edomain_actions\x18\x0f \x03(\v2&.katl.agent.v1.ConfigApplyDomainActionR\rdomainActions\"\xbe\x05\n" +
+	"\x0edomain_actions\x18\x0f \x03(\v2&.katl.agent.v1.ConfigApplyDomainActionR\rdomainActions\x12<\n" +
+	"\x1aencrypted_volume_creations\x18\x10 \x03(\tR\x18encryptedVolumeCreations\"\xf6\x05\n" +
 	"\x16GenerationApplyRequest\x12\x1f\n" +
 	"\vapi_version\x18\x01 \x01(\tR\n" +
 	"apiVersion\x12\x12\n" +
@@ -8757,7 +8970,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"$destructive_storage_acknowledgements\x18\f \x03(\tR\"destructiveStorageAcknowledgements\x124\n" +
 	"\x16expected_enrollment_id\x18\r \x01(\tR\x14expectedEnrollmentId\x12?\n" +
 	"\x1cexpected_inventory_node_name\x18\x0e \x01(\tR\x19expectedInventoryNodeName\x12%\n" +
-	"\x0evolume_rebinds\x18\x0f \x03(\tR\rvolumeRebinds\"\xab\x02\n" +
+	"\x0evolume_rebinds\x18\x0f \x03(\tR\rvolumeRebinds\x126\n" +
+	"\x17recovery_keys_reference\x18\x10 \x01(\tR\x15recoveryKeysReference\"\xe3\x02\n" +
 	"\x1bConfigApplyOperationRequest\x126\n" +
 	"\x17candidate_generation_id\x18\x01 \x01(\tR\x15candidateGenerationId\x12\x1d\n" +
 	"\n" +
@@ -8766,7 +8980,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\vconfig_yaml\x18\x04 \x01(\tR\n" +
 	"configYaml\x12P\n" +
 	"$destructive_storage_acknowledgements\x18\x05 \x03(\tR\"destructiveStorageAcknowledgements\x12%\n" +
-	"\x0evolume_rebinds\x18\x06 \x03(\tR\rvolumeRebinds\"\xbb\b\n" +
+	"\x0evolume_rebinds\x18\x06 \x03(\tR\rvolumeRebinds\x126\n" +
+	"\x17recovery_keys_reference\x18\a \x01(\tR\x15recoveryKeysReference\"\xbb\b\n" +
 	")KubeadmControlPlaneConfigOperationRequest\x12\x1d\n" +
 	"\n" +
 	"rollout_id\x18\x01 \x01(\tR\trolloutId\x12#\n" +
@@ -8915,7 +9130,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x16ListOperationsResponse\x12>\n" +
 	"\n" +
 	"operations\x18\x01 \x03(\v2\x1e.katl.agent.v1.OperationStatusR\n" +
-	"operations\"\xbb\v\n" +
+	"operations\"\x88\f\n" +
 	"\x0fOperationStatus\x12!\n" +
 	"\foperation_id\x18\x01 \x01(\tR\voperationId\x12%\n" +
 	"\x0eoperation_kind\x18\x02 \x01(\tR\roperationKind\x12%\n" +
@@ -8952,7 +9167,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x11client_request_id\x18\x1d \x01(\tR\x0fclientRequestId\x12C\n" +
 	"\fconfig_apply\x18\x1e \x01(\v2 .katl.agent.v1.ConfigApplyStatusR\vconfigApply\x12)\n" +
 	"\x10resume_supported\x18\x1f \x01(\bR\x0fresumeSupported\x12E\n" +
-	"\fetcd_upgrade\x18  \x01(\v2\".katl.agent.v1.EtcdUpgradeEvidenceR\vetcdUpgrade\"\xb1\x03\n" +
+	"\fetcd_upgrade\x18  \x01(\v2\".katl.agent.v1.EtcdUpgradeEvidenceR\vetcdUpgrade\x12K\n" +
+	"\x11encrypted_volumes\x18! \x03(\v2\x1e.katl.agent.v1.EncryptedVolumeR\x10encryptedVolumes\"\xb1\x03\n" +
 	"\x13EtcdUpgradeEvidence\x12!\n" +
 	"\fsource_image\x18\x01 \x01(\tR\vsourceImage\x12!\n" +
 	"\ftarget_image\x18\x02 \x01(\tR\vtargetImage\x12#\n" +
@@ -9228,7 +9444,21 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x13expected_machine_id\x18\x03 \x01(\tR\x11expectedMachineId\x12C\n" +
 	"\x1eexpected_current_generation_id\x18\x04 \x01(\tR\x1bexpectedCurrentGenerationId\x129\n" +
 	"\x06volume\x18\x05 \x01(\v2!.katl.agent.v1.VolumeRecoveryKeysR\x06volume\x12\x17\n" +
-	"\anew_key\x18\x06 \x01(\tR\x06newKey\"\xf8\x01\n" +
+	"\anew_key\x18\x06 \x01(\tR\x06newKey\"\xa7\x03\n" +
+	"\x18StageRecoveryKeysRequest\x124\n" +
+	"\x16expected_enrollment_id\x18\x01 \x01(\tR\x14expectedEnrollmentId\x12?\n" +
+	"\x1cexpected_inventory_node_name\x18\x02 \x01(\tR\x19expectedInventoryNodeName\x12.\n" +
+	"\x13expected_machine_id\x18\x03 \x01(\tR\x11expectedMachineId\x12C\n" +
+	"\x1eexpected_current_generation_id\x18\x04 \x01(\tR\x1bexpectedCurrentGenerationId\x12^\n" +
+	"\rrecovery_keys\x18\x05 \x03(\v29.katl.agent.v1.StageRecoveryKeysRequest.RecoveryKeysEntryR\frecoveryKeys\x1a?\n" +
+	"\x11RecoveryKeysEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"2\n" +
+	"\x12StagedRecoveryKeys\x12\x1c\n" +
+	"\treference\x18\x01 \x01(\tR\treference\"B\n" +
+	"\x0fEncryptedVolume\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1b\n" +
+	"\tluks_uuid\x18\x02 \x01(\tR\bluksUuid\"\xf8\x01\n" +
 	"\x18StorageCredentialsResult\x12\x16\n" +
 	"\x06volume\x18\x01 \x01(\tR\x06volume\x12\x1b\n" +
 	"\tluks_uuid\x18\x02 \x01(\tR\bluksUuid\x12!\n" +
@@ -9239,7 +9469,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\achanged\x18\x06 \x01(\bR\achanged\x12\x1e\n" +
 	"\n" +
 	"diagnostic\x18\a \x01(\tR\n" +
-	"diagnostic2\xa8\x14\n" +
+	"diagnostic2\x89\x15\n" +
 	"\n" +
 	"KatlcAgent\x12O\n" +
 	"\rGetNodeStatus\x12#.katl.agent.v1.GetNodeStatusRequest\x1a\x19.katl.agent.v1.NodeStatus\x12O\n" +
@@ -9265,7 +9495,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x10SelectGeneration\x12(.katl.agent.v1.GenerationMutationRequest\x1a'.katl.agent.v1.GenerationMutationResult\x12e\n" +
 	"\x10RemoveGeneration\x12(.katl.agent.v1.GenerationMutationRequest\x1a'.katl.agent.v1.GenerationMutationResult\x12c\n" +
 	"\x10EnrollStorageTPM\x12&.katl.agent.v1.EnrollStorageTPMRequest\x1a'.katl.agent.v1.StorageCredentialsResult\x12e\n" +
-	"\x11RotateRecoveryKey\x12'.katl.agent.v1.RotateRecoveryKeyRequest\x1a'.katl.agent.v1.StorageCredentialsResult\x12q\n" +
+	"\x11RotateRecoveryKey\x12'.katl.agent.v1.RotateRecoveryKeyRequest\x1a'.katl.agent.v1.StorageCredentialsResult\x12_\n" +
+	"\x11StageRecoveryKeys\x12'.katl.agent.v1.StageRecoveryKeysRequest\x1a!.katl.agent.v1.StagedRecoveryKeys\x12q\n" +
 	"\x19BeginManagementTransition\x12/.katl.agent.v1.BeginManagementTransitionRequest\x1a#.katl.agent.v1.ManagementTransition\x12u\n" +
 	"\x1bConfirmManagementTransition\x121.katl.agent.v1.ConfirmManagementTransitionRequest\x1a#.katl.agent.v1.ManagementTransition\x12j\n" +
 	"\x16GetExtensionAdmissions\x12,.katl.agent.v1.GetExtensionAdmissionsRequest\x1a\".katl.agent.v1.ExtensionAdmissionsB;Z9github.com/katl-dev/katl/internal/katlc/agentapi;agentapib\x06proto3"
@@ -9282,7 +9513,7 @@ func file_internal_katlc_agentapi_agent_proto_rawDescGZIP() []byte {
 	return file_internal_katlc_agentapi_agent_proto_rawDescData
 }
 
-var file_internal_katlc_agentapi_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 92)
+var file_internal_katlc_agentapi_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 96)
 var file_internal_katlc_agentapi_agent_proto_goTypes = []any{
 	(*GetNodeStatusRequest)(nil),                      // 0: katl.agent.v1.GetNodeStatusRequest
 	(*GetKubeconfigRequest)(nil),                      // 1: katl.agent.v1.GetKubeconfigRequest
@@ -9373,9 +9604,13 @@ var file_internal_katlc_agentapi_agent_proto_goTypes = []any{
 	(*VolumeRecoveryKeys)(nil),                        // 86: katl.agent.v1.VolumeRecoveryKeys
 	(*EnrollStorageTPMRequest)(nil),                   // 87: katl.agent.v1.EnrollStorageTPMRequest
 	(*RotateRecoveryKeyRequest)(nil),                  // 88: katl.agent.v1.RotateRecoveryKeyRequest
-	(*StorageCredentialsResult)(nil),                  // 89: katl.agent.v1.StorageCredentialsResult
-	nil,                                               // 90: katl.agent.v1.ExtensionRelease.ExtensionsEntry
-	nil,                                               // 91: katl.agent.v1.ConfigApplyDomainAction.PathKindsEntry
+	(*StageRecoveryKeysRequest)(nil),                  // 89: katl.agent.v1.StageRecoveryKeysRequest
+	(*StagedRecoveryKeys)(nil),                        // 90: katl.agent.v1.StagedRecoveryKeys
+	(*EncryptedVolume)(nil),                           // 91: katl.agent.v1.EncryptedVolume
+	(*StorageCredentialsResult)(nil),                  // 92: katl.agent.v1.StorageCredentialsResult
+	nil,                                               // 93: katl.agent.v1.ExtensionRelease.ExtensionsEntry
+	nil,                                               // 94: katl.agent.v1.ConfigApplyDomainAction.PathKindsEntry
+	nil,                                               // 95: katl.agent.v1.StageRecoveryKeysRequest.RecoveryKeysEntry
 }
 var file_internal_katlc_agentapi_agent_proto_depIdxs = []int32{
 	19, // 0: katl.agent.v1.NodeStatus.control_plane_endpoint:type_name -> katl.agent.v1.ControlPlaneEndpointStatus
@@ -9421,83 +9656,87 @@ var file_internal_katlc_agentapi_agent_proto_depIdxs = []int32{
 	61, // 40: katl.agent.v1.OperationStatus.invocations:type_name -> katl.agent.v1.OperationInvocation
 	73, // 41: katl.agent.v1.OperationStatus.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
 	56, // 42: katl.agent.v1.OperationStatus.etcd_upgrade:type_name -> katl.agent.v1.EtcdUpgradeEvidence
-	57, // 43: katl.agent.v1.EtcdUpgradeEvidence.snapshot:type_name -> katl.agent.v1.EtcdSnapshot
-	58, // 44: katl.agent.v1.EtcdUpgradeEvidence.before:type_name -> katl.agent.v1.EtcdObservation
-	58, // 45: katl.agent.v1.EtcdUpgradeEvidence.pre_restart:type_name -> katl.agent.v1.EtcdObservation
-	58, // 46: katl.agent.v1.EtcdUpgradeEvidence.after:type_name -> katl.agent.v1.EtcdObservation
-	59, // 47: katl.agent.v1.EtcdObservation.members:type_name -> katl.agent.v1.EtcdMemberObservation
-	55, // 48: katl.agent.v1.OperationEvent.status:type_name -> katl.agent.v1.OperationStatus
-	60, // 49: katl.agent.v1.OperationEvent.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
-	69, // 50: katl.agent.v1.ListGenerationsResponse.generations:type_name -> katl.agent.v1.Generation
-	71, // 51: katl.agent.v1.Generation.sysexts:type_name -> katl.agent.v1.ExtensionRef
-	72, // 52: katl.agent.v1.Generation.confexts:type_name -> katl.agent.v1.GeneratedConfext
-	73, // 53: katl.agent.v1.Generation.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
-	70, // 54: katl.agent.v1.Generation.extension_release:type_name -> katl.agent.v1.ExtensionRelease
-	90, // 55: katl.agent.v1.ExtensionRelease.extensions:type_name -> katl.agent.v1.ExtensionRelease.ExtensionsEntry
-	74, // 56: katl.agent.v1.ConfigApplyStatus.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
-	75, // 57: katl.agent.v1.ConfigApplyDomainAction.effects:type_name -> katl.agent.v1.ConfigApplyEffect
-	91, // 58: katl.agent.v1.ConfigApplyDomainAction.path_kinds:type_name -> katl.agent.v1.ConfigApplyDomainAction.PathKindsEntry
-	86, // 59: katl.agent.v1.EnrollStorageTPMRequest.volume:type_name -> katl.agent.v1.VolumeRecoveryKeys
-	86, // 60: katl.agent.v1.RotateRecoveryKeyRequest.volume:type_name -> katl.agent.v1.VolumeRecoveryKeys
-	0,  // 61: katl.agent.v1.KatlcAgent.GetNodeStatus:input_type -> katl.agent.v1.GetNodeStatusRequest
-	23, // 62: katl.agent.v1.KatlcAgent.GetEtcdStatus:input_type -> katl.agent.v1.GetEtcdStatusRequest
-	24, // 63: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:input_type -> katl.agent.v1.SaveEtcdSnapshotRequest
-	25, // 64: katl.agent.v1.KatlcAgent.DefragmentEtcd:input_type -> katl.agent.v1.DefragmentEtcdRequest
-	1,  // 65: katl.agent.v1.KatlcAgent.GetKubeconfig:input_type -> katl.agent.v1.GetKubeconfigRequest
-	3,  // 66: katl.agent.v1.KatlcAgent.ReadJournal:input_type -> katl.agent.v1.JournalRequest
-	76, // 67: katl.agent.v1.KatlcAgent.Reboot:input_type -> katl.agent.v1.RebootRequest
-	78, // 68: katl.agent.v1.KatlcAgent.Shutdown:input_type -> katl.agent.v1.ShutdownRequest
-	35, // 69: katl.agent.v1.KatlcAgent.ValidateConfig:input_type -> katl.agent.v1.ValidateConfigRequest
-	37, // 70: katl.agent.v1.KatlcAgent.ApplyGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
-	37, // 71: katl.agent.v1.KatlcAgent.StageGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
-	46, // 72: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:input_type -> katl.agent.v1.PreflightHostUpgradeRequest
-	45, // 73: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:input_type -> katl.agent.v1.StageHostUpgradeArtifactRequest
-	20, // 74: katl.agent.v1.KatlcAgent.SubmitOperation:input_type -> katl.agent.v1.SubmitOperationRequest
-	49, // 75: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:input_type -> katl.agent.v1.CreateWorkerJoinMaterialRequest
-	52, // 76: katl.agent.v1.KatlcAgent.GetOperation:input_type -> katl.agent.v1.GetOperationRequest
-	53, // 77: katl.agent.v1.KatlcAgent.ListOperations:input_type -> katl.agent.v1.ListOperationsRequest
-	62, // 78: katl.agent.v1.KatlcAgent.WatchOperation:input_type -> katl.agent.v1.WatchOperationRequest
-	64, // 79: katl.agent.v1.KatlcAgent.ListGenerations:input_type -> katl.agent.v1.ListGenerationsRequest
-	66, // 80: katl.agent.v1.KatlcAgent.GetGeneration:input_type -> katl.agent.v1.GetGenerationRequest
-	80, // 81: katl.agent.v1.KatlcAgent.SelectGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
-	80, // 82: katl.agent.v1.KatlcAgent.RemoveGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
-	87, // 83: katl.agent.v1.KatlcAgent.EnrollStorageTPM:input_type -> katl.agent.v1.EnrollStorageTPMRequest
-	88, // 84: katl.agent.v1.KatlcAgent.RotateRecoveryKey:input_type -> katl.agent.v1.RotateRecoveryKeyRequest
-	82, // 85: katl.agent.v1.KatlcAgent.BeginManagementTransition:input_type -> katl.agent.v1.BeginManagementTransitionRequest
-	83, // 86: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:input_type -> katl.agent.v1.ConfirmManagementTransitionRequest
-	67, // 87: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:input_type -> katl.agent.v1.GetExtensionAdmissionsRequest
-	5,  // 88: katl.agent.v1.KatlcAgent.GetNodeStatus:output_type -> katl.agent.v1.NodeStatus
-	32, // 89: katl.agent.v1.KatlcAgent.GetEtcdStatus:output_type -> katl.agent.v1.EtcdStatus
-	30, // 90: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:output_type -> katl.agent.v1.EtcdSnapshotChunk
-	26, // 91: katl.agent.v1.KatlcAgent.DefragmentEtcd:output_type -> katl.agent.v1.EtcdDefragEvent
-	2,  // 92: katl.agent.v1.KatlcAgent.GetKubeconfig:output_type -> katl.agent.v1.KubeconfigResponse
-	4,  // 93: katl.agent.v1.KatlcAgent.ReadJournal:output_type -> katl.agent.v1.JournalEntry
-	77, // 94: katl.agent.v1.KatlcAgent.Reboot:output_type -> katl.agent.v1.RebootAccepted
-	79, // 95: katl.agent.v1.KatlcAgent.Shutdown:output_type -> katl.agent.v1.ShutdownAccepted
-	36, // 96: katl.agent.v1.KatlcAgent.ValidateConfig:output_type -> katl.agent.v1.ConfigValidationResult
-	51, // 97: katl.agent.v1.KatlcAgent.ApplyGeneration:output_type -> katl.agent.v1.OperationAccepted
-	51, // 98: katl.agent.v1.KatlcAgent.StageGeneration:output_type -> katl.agent.v1.OperationAccepted
-	47, // 99: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:output_type -> katl.agent.v1.PreflightHostUpgradeResult
-	48, // 100: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:output_type -> katl.agent.v1.HostUpgradeArtifactStaged
-	51, // 101: katl.agent.v1.KatlcAgent.SubmitOperation:output_type -> katl.agent.v1.OperationAccepted
-	50, // 102: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:output_type -> katl.agent.v1.CreateWorkerJoinMaterialResponse
-	55, // 103: katl.agent.v1.KatlcAgent.GetOperation:output_type -> katl.agent.v1.OperationStatus
-	54, // 104: katl.agent.v1.KatlcAgent.ListOperations:output_type -> katl.agent.v1.ListOperationsResponse
-	63, // 105: katl.agent.v1.KatlcAgent.WatchOperation:output_type -> katl.agent.v1.OperationEvent
-	65, // 106: katl.agent.v1.KatlcAgent.ListGenerations:output_type -> katl.agent.v1.ListGenerationsResponse
-	69, // 107: katl.agent.v1.KatlcAgent.GetGeneration:output_type -> katl.agent.v1.Generation
-	81, // 108: katl.agent.v1.KatlcAgent.SelectGeneration:output_type -> katl.agent.v1.GenerationMutationResult
-	81, // 109: katl.agent.v1.KatlcAgent.RemoveGeneration:output_type -> katl.agent.v1.GenerationMutationResult
-	89, // 110: katl.agent.v1.KatlcAgent.EnrollStorageTPM:output_type -> katl.agent.v1.StorageCredentialsResult
-	89, // 111: katl.agent.v1.KatlcAgent.RotateRecoveryKey:output_type -> katl.agent.v1.StorageCredentialsResult
-	84, // 112: katl.agent.v1.KatlcAgent.BeginManagementTransition:output_type -> katl.agent.v1.ManagementTransition
-	84, // 113: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:output_type -> katl.agent.v1.ManagementTransition
-	68, // 114: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:output_type -> katl.agent.v1.ExtensionAdmissions
-	88, // [88:115] is the sub-list for method output_type
-	61, // [61:88] is the sub-list for method input_type
-	61, // [61:61] is the sub-list for extension type_name
-	61, // [61:61] is the sub-list for extension extendee
-	0,  // [0:61] is the sub-list for field type_name
+	91, // 43: katl.agent.v1.OperationStatus.encrypted_volumes:type_name -> katl.agent.v1.EncryptedVolume
+	57, // 44: katl.agent.v1.EtcdUpgradeEvidence.snapshot:type_name -> katl.agent.v1.EtcdSnapshot
+	58, // 45: katl.agent.v1.EtcdUpgradeEvidence.before:type_name -> katl.agent.v1.EtcdObservation
+	58, // 46: katl.agent.v1.EtcdUpgradeEvidence.pre_restart:type_name -> katl.agent.v1.EtcdObservation
+	58, // 47: katl.agent.v1.EtcdUpgradeEvidence.after:type_name -> katl.agent.v1.EtcdObservation
+	59, // 48: katl.agent.v1.EtcdObservation.members:type_name -> katl.agent.v1.EtcdMemberObservation
+	55, // 49: katl.agent.v1.OperationEvent.status:type_name -> katl.agent.v1.OperationStatus
+	60, // 50: katl.agent.v1.OperationEvent.diagnostics:type_name -> katl.agent.v1.DiagnosticArtifact
+	69, // 51: katl.agent.v1.ListGenerationsResponse.generations:type_name -> katl.agent.v1.Generation
+	71, // 52: katl.agent.v1.Generation.sysexts:type_name -> katl.agent.v1.ExtensionRef
+	72, // 53: katl.agent.v1.Generation.confexts:type_name -> katl.agent.v1.GeneratedConfext
+	73, // 54: katl.agent.v1.Generation.config_apply:type_name -> katl.agent.v1.ConfigApplyStatus
+	70, // 55: katl.agent.v1.Generation.extension_release:type_name -> katl.agent.v1.ExtensionRelease
+	93, // 56: katl.agent.v1.ExtensionRelease.extensions:type_name -> katl.agent.v1.ExtensionRelease.ExtensionsEntry
+	74, // 57: katl.agent.v1.ConfigApplyStatus.domain_actions:type_name -> katl.agent.v1.ConfigApplyDomainAction
+	75, // 58: katl.agent.v1.ConfigApplyDomainAction.effects:type_name -> katl.agent.v1.ConfigApplyEffect
+	94, // 59: katl.agent.v1.ConfigApplyDomainAction.path_kinds:type_name -> katl.agent.v1.ConfigApplyDomainAction.PathKindsEntry
+	86, // 60: katl.agent.v1.EnrollStorageTPMRequest.volume:type_name -> katl.agent.v1.VolumeRecoveryKeys
+	86, // 61: katl.agent.v1.RotateRecoveryKeyRequest.volume:type_name -> katl.agent.v1.VolumeRecoveryKeys
+	95, // 62: katl.agent.v1.StageRecoveryKeysRequest.recovery_keys:type_name -> katl.agent.v1.StageRecoveryKeysRequest.RecoveryKeysEntry
+	0,  // 63: katl.agent.v1.KatlcAgent.GetNodeStatus:input_type -> katl.agent.v1.GetNodeStatusRequest
+	23, // 64: katl.agent.v1.KatlcAgent.GetEtcdStatus:input_type -> katl.agent.v1.GetEtcdStatusRequest
+	24, // 65: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:input_type -> katl.agent.v1.SaveEtcdSnapshotRequest
+	25, // 66: katl.agent.v1.KatlcAgent.DefragmentEtcd:input_type -> katl.agent.v1.DefragmentEtcdRequest
+	1,  // 67: katl.agent.v1.KatlcAgent.GetKubeconfig:input_type -> katl.agent.v1.GetKubeconfigRequest
+	3,  // 68: katl.agent.v1.KatlcAgent.ReadJournal:input_type -> katl.agent.v1.JournalRequest
+	76, // 69: katl.agent.v1.KatlcAgent.Reboot:input_type -> katl.agent.v1.RebootRequest
+	78, // 70: katl.agent.v1.KatlcAgent.Shutdown:input_type -> katl.agent.v1.ShutdownRequest
+	35, // 71: katl.agent.v1.KatlcAgent.ValidateConfig:input_type -> katl.agent.v1.ValidateConfigRequest
+	37, // 72: katl.agent.v1.KatlcAgent.ApplyGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
+	37, // 73: katl.agent.v1.KatlcAgent.StageGeneration:input_type -> katl.agent.v1.GenerationApplyRequest
+	46, // 74: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:input_type -> katl.agent.v1.PreflightHostUpgradeRequest
+	45, // 75: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:input_type -> katl.agent.v1.StageHostUpgradeArtifactRequest
+	20, // 76: katl.agent.v1.KatlcAgent.SubmitOperation:input_type -> katl.agent.v1.SubmitOperationRequest
+	49, // 77: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:input_type -> katl.agent.v1.CreateWorkerJoinMaterialRequest
+	52, // 78: katl.agent.v1.KatlcAgent.GetOperation:input_type -> katl.agent.v1.GetOperationRequest
+	53, // 79: katl.agent.v1.KatlcAgent.ListOperations:input_type -> katl.agent.v1.ListOperationsRequest
+	62, // 80: katl.agent.v1.KatlcAgent.WatchOperation:input_type -> katl.agent.v1.WatchOperationRequest
+	64, // 81: katl.agent.v1.KatlcAgent.ListGenerations:input_type -> katl.agent.v1.ListGenerationsRequest
+	66, // 82: katl.agent.v1.KatlcAgent.GetGeneration:input_type -> katl.agent.v1.GetGenerationRequest
+	80, // 83: katl.agent.v1.KatlcAgent.SelectGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
+	80, // 84: katl.agent.v1.KatlcAgent.RemoveGeneration:input_type -> katl.agent.v1.GenerationMutationRequest
+	87, // 85: katl.agent.v1.KatlcAgent.EnrollStorageTPM:input_type -> katl.agent.v1.EnrollStorageTPMRequest
+	88, // 86: katl.agent.v1.KatlcAgent.RotateRecoveryKey:input_type -> katl.agent.v1.RotateRecoveryKeyRequest
+	89, // 87: katl.agent.v1.KatlcAgent.StageRecoveryKeys:input_type -> katl.agent.v1.StageRecoveryKeysRequest
+	82, // 88: katl.agent.v1.KatlcAgent.BeginManagementTransition:input_type -> katl.agent.v1.BeginManagementTransitionRequest
+	83, // 89: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:input_type -> katl.agent.v1.ConfirmManagementTransitionRequest
+	67, // 90: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:input_type -> katl.agent.v1.GetExtensionAdmissionsRequest
+	5,  // 91: katl.agent.v1.KatlcAgent.GetNodeStatus:output_type -> katl.agent.v1.NodeStatus
+	32, // 92: katl.agent.v1.KatlcAgent.GetEtcdStatus:output_type -> katl.agent.v1.EtcdStatus
+	30, // 93: katl.agent.v1.KatlcAgent.SaveEtcdSnapshot:output_type -> katl.agent.v1.EtcdSnapshotChunk
+	26, // 94: katl.agent.v1.KatlcAgent.DefragmentEtcd:output_type -> katl.agent.v1.EtcdDefragEvent
+	2,  // 95: katl.agent.v1.KatlcAgent.GetKubeconfig:output_type -> katl.agent.v1.KubeconfigResponse
+	4,  // 96: katl.agent.v1.KatlcAgent.ReadJournal:output_type -> katl.agent.v1.JournalEntry
+	77, // 97: katl.agent.v1.KatlcAgent.Reboot:output_type -> katl.agent.v1.RebootAccepted
+	79, // 98: katl.agent.v1.KatlcAgent.Shutdown:output_type -> katl.agent.v1.ShutdownAccepted
+	36, // 99: katl.agent.v1.KatlcAgent.ValidateConfig:output_type -> katl.agent.v1.ConfigValidationResult
+	51, // 100: katl.agent.v1.KatlcAgent.ApplyGeneration:output_type -> katl.agent.v1.OperationAccepted
+	51, // 101: katl.agent.v1.KatlcAgent.StageGeneration:output_type -> katl.agent.v1.OperationAccepted
+	47, // 102: katl.agent.v1.KatlcAgent.PreflightHostUpgrade:output_type -> katl.agent.v1.PreflightHostUpgradeResult
+	48, // 103: katl.agent.v1.KatlcAgent.StageHostUpgradeArtifact:output_type -> katl.agent.v1.HostUpgradeArtifactStaged
+	51, // 104: katl.agent.v1.KatlcAgent.SubmitOperation:output_type -> katl.agent.v1.OperationAccepted
+	50, // 105: katl.agent.v1.KatlcAgent.CreateWorkerJoinMaterial:output_type -> katl.agent.v1.CreateWorkerJoinMaterialResponse
+	55, // 106: katl.agent.v1.KatlcAgent.GetOperation:output_type -> katl.agent.v1.OperationStatus
+	54, // 107: katl.agent.v1.KatlcAgent.ListOperations:output_type -> katl.agent.v1.ListOperationsResponse
+	63, // 108: katl.agent.v1.KatlcAgent.WatchOperation:output_type -> katl.agent.v1.OperationEvent
+	65, // 109: katl.agent.v1.KatlcAgent.ListGenerations:output_type -> katl.agent.v1.ListGenerationsResponse
+	69, // 110: katl.agent.v1.KatlcAgent.GetGeneration:output_type -> katl.agent.v1.Generation
+	81, // 111: katl.agent.v1.KatlcAgent.SelectGeneration:output_type -> katl.agent.v1.GenerationMutationResult
+	81, // 112: katl.agent.v1.KatlcAgent.RemoveGeneration:output_type -> katl.agent.v1.GenerationMutationResult
+	92, // 113: katl.agent.v1.KatlcAgent.EnrollStorageTPM:output_type -> katl.agent.v1.StorageCredentialsResult
+	92, // 114: katl.agent.v1.KatlcAgent.RotateRecoveryKey:output_type -> katl.agent.v1.StorageCredentialsResult
+	90, // 115: katl.agent.v1.KatlcAgent.StageRecoveryKeys:output_type -> katl.agent.v1.StagedRecoveryKeys
+	84, // 116: katl.agent.v1.KatlcAgent.BeginManagementTransition:output_type -> katl.agent.v1.ManagementTransition
+	84, // 117: katl.agent.v1.KatlcAgent.ConfirmManagementTransition:output_type -> katl.agent.v1.ManagementTransition
+	68, // 118: katl.agent.v1.KatlcAgent.GetExtensionAdmissions:output_type -> katl.agent.v1.ExtensionAdmissions
+	91, // [91:119] is the sub-list for method output_type
+	63, // [63:91] is the sub-list for method input_type
+	63, // [63:63] is the sub-list for extension type_name
+	63, // [63:63] is the sub-list for extension extendee
+	0,  // [0:63] is the sub-list for field type_name
 }
 
 func init() { file_internal_katlc_agentapi_agent_proto_init() }
@@ -9517,7 +9756,7 @@ func file_internal_katlc_agentapi_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_katlc_agentapi_agent_proto_rawDesc), len(file_internal_katlc_agentapi_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   92,
+			NumMessages:   96,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -26,7 +26,9 @@ type volumeFault struct {
 // mounts. Bindings retained for removed volumes render no mount and are not
 // checked. Devices are discovered only when the generation mounts a volume,
 // so a node without volumes does not depend on discovery.
-func generationVolumeFaults(ctx context.Context, devices volumeDevices, run ToolRunner, root, generationID string) ([]volumeFault, error) {
+// mounting adds what only matters when the volumes are about to be mounted on
+// the running node: an encrypted volume's mapping must be on its own storage.
+func generationVolumeFaults(ctx context.Context, devices volumeDevices, run ToolRunner, root, generationID string, mounting bool) ([]volumeFault, error) {
 	mounted, err := generationManifest(root, generationID)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -55,7 +57,10 @@ func generationVolumeFaults(ctx context.Context, devices volumeDevices, run Tool
 	for _, volume := range mounted.Install.Volumes {
 		binding := diskVolumeBinding(bindings[volume.Name])
 		binding.Name = volume.Name
-		_, err := disk.MatchVolumeBinding(facts, system, binding)
+		partition, err := disk.MatchVolumeBinding(facts, system, binding)
+		if err == nil && mounting && volume.Encrypted() {
+			err = disk.CheckVolumeMapping(facts, partition, volume.Name)
+		}
 		var bindingErr *disk.VolumeBindingError
 		if errors.As(err, &bindingErr) {
 			faults = append(faults, volumeFault{binding: bindingErr, rebindKey: nodeName + "/" + volume.Name})
@@ -69,6 +74,8 @@ func generationVolumeFaults(ctx context.Context, devices volumeDevices, run Tool
 // remedy tells the operator how to bring the volume back.
 func (f volumeFault) remedy() string {
 	switch f.binding.Fault {
+	case disk.BindingMappedElsewhere:
+		return "Reboot the node, which closes the mapping."
 	case disk.BindingDuplicated:
 		return "Another disk carries a copy of this partition, such as a dd clone, so Katl cannot tell which one holds the volume. Do not wipe either disk. Detach the copy, or give it new partition GUIDs with sgdisk --randomize-guids, then reboot the node."
 	case disk.BindingStale:
@@ -117,7 +124,7 @@ func checkActiveVolumes(ctx context.Context, devices volumeDevices, run ToolRunn
 	deadline := time.Now().Add(volumeAttachWait)
 	var faults []volumeFault
 	for {
-		faults, err = generationVolumeFaults(ctx, devices, run, root, generationID)
+		faults, err = generationVolumeFaults(ctx, devices, run, root, generationID, true)
 		if err != nil || len(faults) == 0 {
 			return err
 		}
@@ -162,7 +169,7 @@ func activeConfextGeneration(root string) (string, error) {
 // refuseUnresolvedVolumes refuses to select a generation whose volumes no
 // longer resolve, since booting it would leave them unmounted.
 func refuseUnresolvedVolumes(ctx context.Context, devices volumeDevices, run ToolRunner, root, generationID string) error {
-	faults, err := generationVolumeFaults(ctx, devices, run, root, generationID)
+	faults, err := generationVolumeFaults(ctx, devices, run, root, generationID, false)
 	if err != nil || len(faults) == 0 {
 		return err
 	}
@@ -192,7 +199,7 @@ func (f volumeFault) selectionRemedy(generationID string) string {
 // and activation holds every volume back. It returns nil when every binding
 // resolves or the check cannot run.
 func volumeFaultDiagnostics(ctx context.Context, devices volumeDevices, run ToolRunner, root, generationID string, volumes []string) map[string]string {
-	faults, err := generationVolumeFaults(ctx, devices, run, root, generationID)
+	faults, err := generationVolumeFaults(ctx, devices, run, root, generationID, true)
 	if err != nil || len(faults) == 0 {
 		return nil
 	}

@@ -32,6 +32,7 @@ import (
 	"github.com/katl-dev/katl/internal/kernelcmdline"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/managementidentity"
+	"github.com/katl-dev/katl/internal/recoverykey"
 	"gopkg.in/yaml.v3"
 )
 
@@ -426,6 +427,7 @@ type Volume struct {
 	Selector   VolumeSelector `json:"selector" yaml:"selector"`
 	Filesystem string         `json:"filesystem" yaml:"filesystem"`
 	Wipe       bool           `json:"wipe,omitempty" yaml:"wipe,omitempty"`
+	Encryption *Encryption    `json:"encryption,omitempty" yaml:"encryption,omitempty"`
 }
 
 type KatlosImage struct {
@@ -642,6 +644,21 @@ func ValidateVolumes(volumes []Volume) error {
 			return fmt.Errorf("%s.name %q is duplicated", field, volume.Name)
 		}
 		volumeNames[volume.Name] = struct{}{}
+		if err := volume.Encryption.validate(); err != nil {
+			return fmt.Errorf("%s.%w", field, err)
+		}
+		if volume.Encrypted() {
+			// Recovery keys are held by volume name, and this one names the
+			// state partition's.
+			if volume.Name == recoverykey.StateVolume {
+				return fmt.Errorf("%s.name %q is reserved for the state partition; rename the encrypted volume", field, volume.Name)
+			}
+			// A partition selector grants no authority to repartition the
+			// disk, which encrypting a volume needs.
+			if volume.Selector.Partition != nil {
+				return fmt.Errorf("%s.encryption requires a disk selector", field)
+			}
+		}
 		switch {
 		case volume.Selector.Disk != nil && volume.Selector.Partition != nil:
 			return fmt.Errorf("%s.selector must set exactly one of disk or partition", field)
@@ -1634,6 +1651,7 @@ func BuildVolumeRequests(volumes []Volume) []disk.VolumeRequest {
 			Name:       volume.Name,
 			Filesystem: volume.Filesystem,
 			Wipe:       volume.Wipe,
+			Encrypted:  volume.Encrypted(),
 		}
 		if volume.Selector.Disk != nil {
 			selector := volume.Selector.Disk.Target()

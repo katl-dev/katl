@@ -2750,6 +2750,11 @@ func runConfigApply(ctx context.Context, opts configApplyOptions, stdout, stderr
 	if !result.Accepted && strings.TrimSpace(opts.mode) == generation.ApplyModeAuto {
 		return fmt.Errorf("config validation rejected: %s", firstNonEmpty(result.FailureReason, strings.Join(result.Diagnostics, "; ")))
 	}
+	// A rendered change names no ClusterConfig, which is where the recovery
+	// keys of a cluster are kept.
+	if names := result.GetEncryptedVolumeCreations(); len(names) > 0 {
+		return fmt.Errorf("%s: this change creates encrypted volume %s, whose recovery key katlctl keeps with the cluster's ClusterConfig; apply it with 'katlctl cluster apply --config CLUSTER_CONFIG --node %s'. Nothing was changed", opts.nodeConfig.nodeName, strings.Join(names, ", "), opts.nodeConfig.nodeName)
+	}
 	if result.Accepted {
 		for _, diagnostic := range result.Diagnostics {
 			fmt.Fprintf(stderr, "%s: %s\n", opts.nodeConfig.nodeName, diagnostic)

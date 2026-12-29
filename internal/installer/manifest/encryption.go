@@ -1,6 +1,11 @@
 package manifest
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+
+	"github.com/katl-dev/katl/internal/recoverykey"
+)
 
 const (
 	EncryptionLUKS2 = "luks2"
@@ -48,20 +53,57 @@ func (s StateConfig) EncryptionType() string {
 // Validate reports errors by field path relative to the state configuration,
 // which each caller prefixes with where its document keeps it.
 func (s StateConfig) Validate() error {
-	if s.Encryption == nil {
+	return s.Encryption.validate()
+}
+
+// Encrypted reports whether the volume is to be encrypted.
+func (v Volume) Encrypted() bool {
+	return v.Encryption != nil && v.Encryption.Type == EncryptionLUKS2
+}
+
+// EncryptionType is the type the volume is to have, as StateConfig's is.
+func (v Volume) EncryptionType() string {
+	if v.Encrypted() {
+		return EncryptionLUKS2
+	}
+	return EncryptionNone
+}
+
+// RequiresEncryption reports whether state or any volume is to be encrypted.
+func (c InstallConfig) RequiresEncryption() bool {
+	return c.State.Encrypted() || slices.ContainsFunc(c.Volumes, Volume.Encrypted)
+}
+
+// EncryptedCreations names what an install creates encrypted, by the name its
+// recovery key is held under.
+func (c InstallConfig) EncryptedCreations() []string {
+	var names []string
+	if c.State.Encrypted() {
+		names = append(names, recoverykey.StateVolume)
+	}
+	for _, volume := range c.Volumes {
+		if volume.Encrypted() && volume.Wipe {
+			names = append(names, volume.Name)
+		}
+	}
+	return names
+}
+
+func (e *Encryption) validate() error {
+	if e == nil {
 		return nil
 	}
-	switch s.Encryption.Type {
+	switch e.Type {
 	case EncryptionLUKS2:
-		if s.Encryption.Unlock == nil || s.Encryption.Unlock.TPM2 == nil {
+		if e.Unlock == nil || e.Unlock.TPM2 == nil {
 			return fmt.Errorf("encryption.unlock.tpm2 is required with type %s", EncryptionLUKS2)
 		}
 	case EncryptionNone:
-		if s.Encryption.Unlock != nil {
+		if e.Unlock != nil {
 			return fmt.Errorf("encryption.unlock must be omitted with type %s", EncryptionNone)
 		}
 	default:
-		return fmt.Errorf("encryption.type %q must be %s or %s", s.Encryption.Type, EncryptionLUKS2, EncryptionNone)
+		return fmt.Errorf("encryption.type %q must be %s or %s", e.Type, EncryptionLUKS2, EncryptionNone)
 	}
 	return nil
 }

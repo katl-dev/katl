@@ -89,7 +89,7 @@ func TestEncryptedStateWithoutKeyRunsNothing(t *testing.T) {
 func TestEncryptedStateIsProvedBeforeItIsMounted(t *testing.T) {
 	runner := &encryptionRunner{dir: t.TempDir()}
 	executor := DiskExecutor{Commands: runner, KeyDir: runner.dir}
-	request := DiskExecutionRequest{Plan: encryptedPlan(), AllowDestructive: true, TargetMountPrefix: "/mnt/target", StateKey: parsedKey(t)}
+	request := DiskExecutionRequest{Plan: encryptedPlan(), AllowDestructive: true, TargetMountPrefix: "/mnt/target", Keys: map[string]recoverykey.Key{"state": parsedKey(t)}}
 
 	for _, group := range []DiskOperationGroup{PartitionOperations, MountOperations} {
 		if _, err := executor.ExecuteGroup(context.Background(), request, group); err != nil {
@@ -185,7 +185,7 @@ func TestCheckEncryption(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			executor := DiskExecutor{Commands: test.runner, KeyDir: t.TempDir()}
 
-			err := executor.CheckEncryption(context.Background(), test.plan, test.key)
+			err := executor.CheckEncryption(context.Background(), test.plan, map[string]recoverykey.Key{"state": test.key})
 
 			if !errors.Is(err, test.want) {
 				t.Fatalf("CheckEncryption() error = %v, want %v", err, test.want)
@@ -234,5 +234,132 @@ func TestValidateAppliedEncryptedState(t *testing.T) {
 				t.Fatalf("ValidateAppliedLayoutAt() error = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+// The rows of the ADR-023 table for a volume with wipe false. That the TPM
+// opens a LUKS2 volume and what filesystem it holds are proved by unlocking it.
+func TestKeepingAVolumeRequiresItToMatchTheRequest(t *testing.T) {
+	luks := func(version string) BlockDevice {
+		return BlockDevice{Path: "/dev/vdb1", FilesystemSignature: discovery.SignatureLUKS, FilesystemVersion: version}
+	}
+	plain := BlockDevice{Path: "/dev/vdb1", FilesystemSignature: "xfs"}
+	empty := BlockDevice{Path: "/dev/vdb1"}
+	other := BlockDevice{Path: "/dev/vdb1", FilesystemSignature: "LVM2_member"}
+	for _, test := range []struct {
+		name      string
+		encrypted bool
+		partition BlockDevice
+		want      string
+	}{
+		{name: "LUKS2 kept encrypted", encrypted: true, partition: luks("2")},
+		{name: "plaintext kept plaintext", partition: plain},
+		{name: "plaintext asked to be encrypted", encrypted: true, partition: plain, want: "unencrypted xfs filesystem, but encryption was requested"},
+		{name: "LUKS2 asked to be plaintext", partition: luks("2"), want: "request encryption to keep its data"},
+		{name: "LUKS1 asked to be encrypted", encrypted: true, partition: luks("1"), want: "cannot reuse"},
+		{name: "LUKS1 asked to be plaintext", partition: luks("1"), want: "cannot reuse"},
+		{name: "another signature", encrypted: true, partition: other, want: "cannot reuse"},
+		{name: "empty asked to be encrypted", encrypted: true, partition: empty, want: "no reusable filesystem"},
+		{name: "empty asked to be plaintext", partition: empty, want: "no reusable filesystem"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := validateReusableVolume(VolumePlan{Name: "data", Filesystem: "xfs", Encrypted: test.encrypted}, test.partition)
+
+			if test.want == "" {
+				if err != nil {
+					t.Fatalf("validateReusableVolume() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "set wipe to true") {
+				t.Fatalf("validateReusableVolume() error = %v, want %q and the wipe that resolves it", err, test.want)
+			}
+		})
+	}
+}
+
+func TestVolumeMappingOpenElsewhereIsRefused(t *testing.T) {
+	open := []BlockDevice{{Path: VolumeMappingPath("data"), Type: discovery.DeviceCrypt}}
+	own := BlockDevice{Path: "/dev/vdb1", Type: "part"}
+	for _, test := range []struct {
+		name    string
+		devices []BlockDevice
+		refused bool
+	}{
+		{name: "not open", devices: []BlockDevice{{Path: "/dev/vdb", Partitions: []BlockDevice{own}}}},
+		{name: "open on the volume's partition", devices: []BlockDevice{{Path: "/dev/vdb", Partitions: []BlockDevice{{Path: own.Path, Partitions: open}}}}},
+		{name: "open on another partition", devices: []BlockDevice{{Path: "/dev/vdc", Partitions: []BlockDevice{{Path: "/dev/vdc1", Partitions: open}}}}, refused: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			err := CheckVolumeMapping(HardwareFacts{BlockDevices: test.devices}, own, "data")
+
+			if (err != nil) != test.refused {
+				t.Fatalf("CheckVolumeMapping() error = %v, refused want %v", err, test.refused)
+			}
+		})
+	}
+}
+
+func TestProvePreservedAcceptsAnOpenVolumeOnlyAsKatlHoldsIt(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		mountpoints []string
+		filesystem  string
+		refused     string
+	}{
+		{name: "mounted as the volume", mountpoints: []string{VolumeMountRoot + "/data"}, filesystem: "xfs"},
+		{name: "not mounted", filesystem: "xfs"},
+		{name: "mounted elsewhere too", mountpoints: []string{VolumeMountRoot + "/data", "/mnt/copy"}, filesystem: "xfs", refused: "/dev/vdb1"},
+		{name: "holding another filesystem", mountpoints: []string{VolumeMountRoot + "/data"}, filesystem: "ext4", refused: "ext4"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			partition := dataPartition()
+			partition.FilesystemSignature, partition.FilesystemVersion = discovery.SignatureLUKS, "2"
+			partition.Partitions = []BlockDevice{{Path: VolumeMappingPath("data"), Type: discovery.DeviceCrypt, FilesystemSignature: test.filesystem, Mountpoints: test.mountpoints}}
+			plan := formatVolume()
+			plan.Wipe, plan.Encrypted = false, true
+			source := discovery.StaticDiscoverySource{Facts: HardwareFacts{BlockDevices: []BlockDevice{volumeDiskWith(partition)}}}
+			commands := &NoopCommandRunner{}
+
+			err := (DiskExecutor{Commands: commands, Discovery: source}).ProvePreserved(context.Background(), []VolumePlan{plan})
+
+			if test.refused == "" && err != nil {
+				t.Fatalf("ProvePreserved() error = %v, want the open volume kept", err)
+			}
+			if test.refused != "" && (!errors.Is(err, ErrVolumeRefused) || !mentions(err, test.refused)) {
+				t.Fatalf("ProvePreserved() error = %v, want ErrVolumeRefused naming %q", err, test.refused)
+			}
+			if got := countCalls(commands.Calls, "systemd-cryptsetup"); got != 0 {
+				t.Fatalf("systemd-cryptsetup ran %d times on an open volume", got)
+			}
+		})
+	}
+}
+
+func TestWithoutVolumeUseOnlyClearsSelectedVolume(t *testing.T) {
+	facts := HardwareFacts{
+		BlockDevices: []BlockDevice{{
+			Path: "/dev/vdb", Type: discovery.DeviceDisk, Partitions: []BlockDevice{
+				{Path: "/dev/vdb1", Type: discovery.DevicePartition, Mountpoints: []string{"/var/mnt/data"}},
+				{Path: "/dev/vdb2", Type: discovery.DevicePartition, Mountpoints: []string{"/var/mnt/other"}},
+			},
+		}},
+		Mounts: []discovery.MountFact{
+			{Source: "/dev/vdb1", Target: "/var/mnt/data"},
+			{Source: "/dev/vdb2", Target: "/var/mnt/other"},
+		},
+	}
+
+	filtered := WithoutVolumeUse(facts, []string{"data"})
+
+	if len(filtered.Mounts) != 1 || filtered.Mounts[0].Target != "/var/mnt/other" {
+		t.Fatalf("filtered mounts = %#v", filtered.Mounts)
+	}
+	partitions := filtered.BlockDevices[0].Partitions
+	if len(partitions[0].Mountpoints) != 0 || len(partitions[1].Mountpoints) != 1 {
+		t.Fatalf("filtered partitions = %#v", partitions)
+	}
+	if len(facts.Mounts) != 2 || len(facts.BlockDevices[0].Partitions[0].Mountpoints) != 1 {
+		t.Fatal("WithoutVolumeUse mutated its input")
 	}
 }

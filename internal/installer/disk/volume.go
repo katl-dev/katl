@@ -168,7 +168,7 @@ func planVolume(facts HardwareFacts, target BlockDevice, request VolumeRequest) 
 		if request.Wipe {
 			return VolumePlan{
 				Name: request.Name, TargetKind: "disk", Disk: discovery.IdentityOf(match.Device),
-				Filesystem: request.Filesystem, MountPath: VolumeMountRoot + "/" + request.Name, Wipe: true, Repartition: true,
+				Filesystem: request.Filesystem, MountPath: VolumeMountRoot + "/" + request.Name, Wipe: true, Repartition: true, Encrypted: request.Encrypted,
 				TypeUUID: volumePartitionTypeUUID(request.Name), Signatures: match.Signatures,
 			}, match.Device, BlockDevice{}, nil
 		}
@@ -252,7 +252,7 @@ func matchVolumePartition(facts HardwareFacts, request VolumeRequest) (discovery
 func existingPartitionVolume(request VolumeRequest, kind string, disk, partition BlockDevice) VolumePlan {
 	return VolumePlan{
 		Name: request.Name, TargetKind: kind, Disk: discovery.IdentityOf(disk), Partition: partitionIdentityOf(partition),
-		Filesystem: request.Filesystem, MountPath: VolumeMountRoot + "/" + request.Name,
+		Filesystem: request.Filesystem, MountPath: VolumeMountRoot + "/" + request.Name, Encrypted: request.Encrypted,
 	}
 }
 

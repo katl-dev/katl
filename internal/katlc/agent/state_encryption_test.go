@@ -103,12 +103,18 @@ func writeStateEncryptionManifest(t *testing.T, root, requested string) {
 	}
 }
 
-func TestSelectGenerationRefusesRuntimeThatCannotUnlockState(t *testing.T) {
+func TestSelectGenerationRefusesRuntimeThatCannotUnlockStorage(t *testing.T) {
 	for _, test := range []struct {
 		name, runtime string
 		observed      stateVolumeReader
-		refused       bool
+		// volume is the encryption of the selected generation's data volume;
+		// empty records no configuration for it.
+		volume  string
+		refused bool
 	}{
+		{name: "older runtime, encrypted volume", runtime: "2026.12.1", observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2, refused: true},
+		{name: "older runtime, plaintext volume", runtime: "2026.12.1", observed: plaintextStateVolume, volume: manifest.EncryptionNone},
+		{name: "first runtime that unlocks volumes", runtime: "2026.12.2", observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2},
 		{name: "older runtime, encrypted state", runtime: "2026.12.1", observed: encryptedStateVolume, refused: true},
 		{name: "older candidate, encrypted state", runtime: "2026.12.1-rc.1", observed: encryptedStateVolume, refused: true},
 		{name: "older runtime, unreadable state", runtime: "2026.12.1", observed: unreadableStateVolume, refused: true},
@@ -134,6 +140,19 @@ func TestSelectGenerationRefusesRuntimeThatCannotUnlockState(t *testing.T) {
 			if err := generation.WriteGeneration(server.Root, spec, state, nil); err != nil {
 				t.Fatal(err)
 			}
+			if test.volume != "" {
+				config := validVolumeStatusManifest()
+				config.Install.Volumes = []manifest.Volume{{
+					Name: "vault", Selector: manifest.VolumeSelector{Disk: &manifest.DiskSelector{Serial: "vault"}}, Filesystem: "xfs",
+					Encryption: &manifest.Encryption{Type: test.volume},
+				}}
+				if test.volume == manifest.EncryptionLUKS2 {
+					config.Install.Volumes[0].Encryption.Unlock = &manifest.Unlock{TPM2: &manifest.TPM2Unlock{}}
+				}
+				if err := configapply.WriteGenerationManifest(server.Root, "earlier", config); err != nil {
+					t.Fatal(err)
+				}
+			}
 			server.readStateVolume = test.observed
 			server.volumeDevices = hermeticVolumeDevices(t)
 			server.RunVolumeDiscovery = decoyDiskRunner("")
@@ -145,11 +164,13 @@ func TestSelectGenerationRefusesRuntimeThatCannotUnlockState(t *testing.T) {
 				ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
 			})
 
-			if reached == test.refused {
-				t.Fatalf("SelectGeneration() = %v (boot entries reached: %t), want refusal %t", err, reached, test.refused)
+			if test.refused && (reached || status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "cannot unlock")) {
+				t.Fatalf("SelectGeneration() = %v (boot entries reached: %t), want a refusal naming unlocking", err, reached)
 			}
-			if test.refused && (status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "unlock")) {
-				t.Fatalf("SelectGeneration() error = %v, want a refusal naming unlocking", err)
+			// A selected volume still has to resolve, which this node's disks
+			// do not provide for; only a generation without one gets further.
+			if !test.refused && (strings.Contains(fmt.Sprint(err), "cannot unlock") || test.volume == "" && !reached) {
+				t.Fatalf("SelectGeneration() = %v (boot entries reached: %t), want no refusal for unlocking", err, reached)
 			}
 		})
 	}

@@ -198,6 +198,8 @@ type credentialSession struct {
 	observed *agentapi.NodeStatus
 }
 
+const trustedNetworkKeyWarning = "warning: trusted-network mode sends recovery keys unencrypted over the management network"
+
 func openCredentialSession(ctx context.Context, opts nodeEncryptionOptions, stderr io.Writer) (credentialSession, error) {
 	var session credentialSession
 	store, cluster, file, err := recoveryKeys(opts.target.clusterConfigPath)
@@ -226,7 +228,7 @@ func openCredentialSession(ctx context.Context, opts nodeEncryptionOptions, stde
 		return session, fmt.Errorf("state on %s is not reported as encrypted; see 'katlctl node encryption status %s'", node, node)
 	}
 	if credentials := connection.target.credentials; credentials != nil && credentials.Authentication == managementidentity.TrustedNetwork {
-		if _, err := fmt.Fprintln(stderr, "warning: trusted-network mode sends recovery keys unencrypted over the management network"); err != nil {
+		if _, err := fmt.Fprintln(stderr, trustedNetworkKeyWarning); err != nil {
 			connection.close()
 			return session, err
 		}
