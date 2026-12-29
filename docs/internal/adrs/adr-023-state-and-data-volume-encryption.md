@@ -145,6 +145,8 @@ The order is then native: device, `systemd-cryptsetup@katl\x2dstate.service`, `v
 
 If the TPM cannot unseal, the node waits at its console for the recovery key, without a limit on attempts. It does not enter emergency mode, format anything or continue without `/var`. The node is not reachable over the network at this point. The wait has no time limit, so it can outlast the ten-minute job timeout of `katl-boot-health-settled.target`; boot health must still run and settle after a late unlock.
 
+`/dev/console` is `tty3`, so `systemd-ask-password-console.service` asks there and on serial, while a monitor shows `tty1` until the dashboard starts. For encrypted state the generator also has it pull in `katl-unlock-console.service`, which moves kernel logs off `tty1`, says what the node is waiting for and runs a second password agent on it. The kernel command line stays as it is, so logs stay away from the dashboard.
+
 ### Data volumes
 
 The generation's confext carries `/etc/katl/volumes.crypttab`. The generator passes its lines to the same `systemd-cryptsetup-generator` run after the confext is active, with `noauto,nofail,headless=true`. `/etc/crypttab` stays the operator's.

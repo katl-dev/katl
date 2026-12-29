@@ -1220,6 +1220,7 @@ system-unit katl-ssh-host-keys.service
 system-unit katl-state-projection-check.service
 system-unit katl-system-extensions-activate.service
 system-unit katl-system-extensions-reload.service
+system-unit katl-unlock-console.service
 system-unit katl-volumes-activate.service
 system-unit katl-volumes.target
 system-unit katlc-agent.service

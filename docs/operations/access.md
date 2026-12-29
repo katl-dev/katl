@@ -185,7 +185,10 @@ including keys available only through an agent such as 1Password. Use
 The installed system keeps an operator dashboard on VGA `tty1`. It reports the
 KatlOS and Kubernetes versions from the booted generation, node addresses,
 generation health, and a live journal tail. The dashboard is a read-only view
-of the same durable state and does not replace SSH or `katlctl`.
+of the same durable state and does not replace SSH or `katlctl`. Before the
+dashboard can start, a node with
+[encrypted state](storage-encryption.md#unlock-at-the-console) whose TPM cannot
+unlock it asks for the recovery key on `tty1`.
 
 Press `Ctrl+Alt+F2` for the local login console. Kernel and direct system
 console messages use `tty3` (`Ctrl+Alt+F3`) so they cannot scroll the dashboard

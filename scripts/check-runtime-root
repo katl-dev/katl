@@ -243,6 +243,7 @@ for path in \
     /usr/lib/systemd/system/katl-state-projection-check.service \
     /usr/lib/systemd/system/katlc-agent.service \
     /usr/lib/systemd/system/katl-console.service \
+    /usr/lib/systemd/system/katl-unlock-console.service \
     /etc/ssh/sshd_config.d/10-katl.conf \
     /usr/lib/systemd/system/katl-ssh-host-keys.service \
     /usr/lib/systemd/system/sshd.service.d/10-katl-host-keys.conf \
@@ -308,6 +309,7 @@ file_has /etc/systemd/journald.conf.d/10-katl-runtime-console.conf "TTYPath=/dev
 file_has /etc/systemd/journald.conf.d/10-katl-runtime-console.conf "Audit=keep"
 file_has /usr/lib/systemd/system/katl-console.service "ExecStart=/usr/bin/katl-console --mode=runtime --tty=/dev/tty1"
 file_has /usr/lib/systemd/system/katl-console.service "TTYPath=/dev/tty1"
+file_has /usr/lib/systemd/system/katl-unlock-console.service "ExecStart=/usr/bin/systemd-tty-ask-password-agent --watch --console=/dev/tty1"
 file_has /usr/lib/systemd/system/getty@tty1.service.d/10-katl-console.conf "ConditionPathExists=!/usr/bin/katl-console"
 has_path /etc/katl
 has_path /etc/kubernetes

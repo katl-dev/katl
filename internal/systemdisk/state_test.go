@@ -106,9 +106,11 @@ func TestGenerateStateMount(t *testing.T) {
 		wantCrypttab []string
 		// wantUnbounded is the settle target losing its job timeout.
 		wantUnbounded bool
+		// wantMonitorPrompt is the recovery key also asked on the monitor.
+		wantMonitorPrompt bool
 	}{
 		{name: "plaintext state", header: ext4Header, wantMount: plaintextVarMount},
-		{name: "encrypted state", header: luksHeader, wantMount: encryptedVarMount, wantCrypttab: []string{stateCrypttabLine}, wantUnbounded: true},
+		{name: "encrypted state", header: luksHeader, wantMount: encryptedVarMount, wantCrypttab: []string{stateCrypttabLine}, wantUnbounded: true, wantMonitorPrompt: true},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -127,6 +129,10 @@ func TestGenerateStateMount(t *testing.T) {
 			dropIn, err := os.ReadFile(filepath.Join(dir, "katl-boot-health-settled.target.d/50-katl-unlock-wait.conf"))
 			if unbounded := strings.Contains(string(dropIn), "JobTimeoutSec=infinity"); unbounded != test.wantUnbounded {
 				t.Errorf("settle target job timeout lifted = %v (%v), want %v", unbounded, err, test.wantUnbounded)
+			}
+			dropIn, err = os.ReadFile(filepath.Join(dir, "systemd-ask-password-console.service.d/50-katl-monitor-prompt.conf"))
+			if prompt := strings.Contains(string(dropIn), "Wants=katl-unlock-console.service"); prompt != test.wantMonitorPrompt {
+				t.Errorf("prompt asked on the monitor = %v (%v), want %v", prompt, err, test.wantMonitorPrompt)
 			}
 		})
 	}

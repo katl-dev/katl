@@ -38,7 +38,9 @@ credential are enrolled. It never shows a key.
 
 A node whose TPM cannot unlock state, for example after a firmware reset that
 cleared the TPM, a motherboard replacement or a move of the drive to another
-machine, waits at its console with:
+machine, waits for the key. It asks on the attached monitor and on the serial
+console. The monitor shows `tty1`, with no need to switch virtual terminals:
+the heading `KatlOS needs a recovery key`, what to do, and below that:
 
 ```text
 Please enter passphrase for disk KATL_STATE (katl-state):
@@ -51,8 +53,10 @@ workstation:
 katlctl node encryption recovery-key worker-1 --config ./cluster.yaml
 ```
 
-Type one at the console. If it is refused, try each of the other `active` and
-`pending` keys. Then make the node unlock by itself again:
+Type one at the monitor or serial console. The characters show as `*`. If the
+key is refused, the prompt appears again: try each of the other `active` and
+`pending` keys. After the right key the node finishes booting and the monitor
+changes to the status dashboard. Then make the node unlock by itself again:
 
 ```sh
 katlctl node encryption enroll-tpm worker-1 --config ./cluster.yaml

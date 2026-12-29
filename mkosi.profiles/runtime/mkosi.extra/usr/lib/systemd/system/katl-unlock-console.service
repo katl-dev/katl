@@ -1,0 +1,17 @@
+# /dev/console is tty3, so systemd-ask-password-console.service asks there and on
+# serial, not on the tty1 a monitor shows until the dashboard starts. This asks
+# on tty1 too. katl-system-disk-generator pulls it in for encrypted state.
+[Unit]
+Description=KatlOS recovery key prompt on the monitor
+DefaultDependencies=no
+Conflicts=shutdown.target emergency.service
+Before=shutdown.target
+After=systemd-vconsole-setup.service
+# tty1 belongs to the dashboard once state is mounted.
+ConditionPathIsMountPoint=!/var
+
+[Service]
+Type=simple
+# The prompt matters more than the notice above it.
+ExecStartPre=-/usr/bin/katl-console --mode=unlock --tty=/dev/tty1
+ExecStart=/usr/bin/systemd-tty-ask-password-agent --watch --console=/dev/tty1

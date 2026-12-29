@@ -1950,3 +1950,40 @@ func TestRuntimeAlertsWrapWithinTheirPane(t *testing.T) {
 		t.Errorf("multi-word error is cut:\n%s", got)
 	}
 }
+
+// The notice is what a monitor shows above the recovery key prompt, which
+// systemd writes below it and repeats after a refused key.
+func TestUnlockNoticeLeavesRoomForThePromptAt80x25(t *testing.T) {
+	rendered := string(RenderUnlockNotice(80, 25, false))
+
+	for _, want := range []string{
+		"KatlOS needs a recovery key",
+		"TPM did not unlock",
+		"not reachable over the network",
+		"Type a key below and press Enter.",
+		"each of the other active and pending keys.",
+	} {
+		if !consoletest.Contains(rendered, want) {
+			t.Errorf("80x25 notice missing %q:\n%s", want, rendered)
+		}
+	}
+	// The command is retyped or compared, so it must not wrap.
+	if command := "\n  katlctl node encryption recovery-key NODE --config cluster.yaml\n"; !strings.Contains(rendered, command) {
+		t.Errorf("80x25 notice does not show the command on one line:\n%s", rendered)
+	}
+	// A wider screen can shrink once the native display driver loads.
+	lines := strings.Split(strings.TrimSuffix(rendered, "\n"), "\n")
+	for _, line := range append(lines, strings.Split(string(RenderUnlockNotice(160, 50, false)), "\n")...) {
+		if utf8.RuneCountInString(line) > 80 {
+			t.Errorf("notice line is %d columns: %q", utf8.RuneCountInString(line), line)
+		}
+	}
+	// A prompt and its echoed key wrap onto two rows. Leave the notice on
+	// screen through a refused key and a second attempt.
+	if len(lines) > 25-2*2-1 {
+		t.Errorf("80x25 notice takes %d rows:\n%s", len(lines), rendered)
+	}
+	if lines[len(lines)-1] != "" {
+		t.Errorf("notice does not leave a blank row above the prompt:\n%s", rendered)
+	}
+}

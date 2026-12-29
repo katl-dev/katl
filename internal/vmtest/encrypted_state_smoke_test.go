@@ -25,8 +25,9 @@ import (
 
 // TestEncryptedStateInstall installs a node with an encrypted state partition,
 // after a power cut in the middle of an earlier attempt. The node must reboot
-// unattended by its TPM, keep its enrolment through host upgrades and rollbacks, ask for the recovery key at its console once the TPM
-// is replaced, let katlctl enrol the new TPM and replace the recovery key, and
+// unattended by its TPM, keep its enrolment through host upgrades and rollbacks,
+// ask for the recovery key on serial and on the monitor once the TPM is
+// replaced, let katlctl enrol the new TPM and replace the recovery key, and
 // leave neither its data nor a key readable on its disk.
 func TestEncryptedStateInstall(t *testing.T) {
 	if !DefaultOptions().Enabled {
@@ -155,10 +156,10 @@ func TestEncryptedStateInstall(t *testing.T) {
 	// The drop-in sorts before the one the boot generates, which must win.
 	runtime.VM.Boot.CommandLine = []string{"systemd.set_credential_binary=systemd.unit-dropin.katl-boot-health-settled.target~10-vmtest:" + dropIn}
 
-	// recoverAtConsole boots a node whose TPM cannot unlock state, and types
-	// refused and then accepted at its recovery key prompts.
+	// recoverAtConsole boots a node whose TPM cannot unlock state and, once it
+	// asks for the recovery key on serial, has answer unlock it.
 	var consoleLogs []string
-	recoverAtConsole := func(name string, config InstalledRuntimeConfig, wait time.Duration, refused, accepted string) RunningInstalledRuntimeNode {
+	recoverAtConsole := func(name string, config InstalledRuntimeConfig, answer func(context.Context, *VMHandle) error) RunningInstalledRuntimeNode {
 		t.Helper()
 		parent, err := run.Runner.Plan(Scenario{Name: scenario + "-" + name})
 		if err != nil {
@@ -173,19 +174,7 @@ func TestEncryptedStateInstall(t *testing.T) {
 				if err := handle.WaitForConsole(waitCtx, 0, prompt); err != nil {
 					return err
 				}
-				select {
-				case <-time.After(wait):
-				case <-ctx.Done():
-					return ctx.Err()
-				}
-				mark := handle.ConsoleMark()
-				if err := handle.AnswerPasswordPrompt(waitCtx, 0, prompt, refused); err != nil {
-					return err
-				}
-				if err := handle.AnswerPasswordPrompt(waitCtx, mark, prompt, accepted); err != nil {
-					return fmt.Errorf("no second prompt after a refused key: %w", err)
-				}
-				return nil
+				return answer(waitCtx, handle)
 			},
 		}, VMRunner{})
 		if err != nil {
@@ -194,7 +183,21 @@ func TestEncryptedStateInstall(t *testing.T) {
 		return started
 	}
 
-	replaced := recoverAtConsole("replaced-tpm", runtime, consoleWait, wrongKey, recoveryKey)
+	replaced := recoverAtConsole("replaced-tpm", runtime, func(ctx context.Context, handle *VMHandle) error {
+		select {
+		case <-time.After(consoleWait):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		mark := handle.ConsoleMark()
+		if err := handle.AnswerPasswordPrompt(ctx, 0, prompt, wrongKey); err != nil {
+			return err
+		}
+		if err := handle.AnswerPasswordPrompt(ctx, mark, prompt, recoveryKey); err != nil {
+			return fmt.Errorf("no second prompt after a refused key: %w", err)
+		}
+		return nil
+	})
 	replacedStopped := false
 	defer func() {
 		if !replacedStopped {
@@ -218,9 +221,14 @@ func TestEncryptedStateInstall(t *testing.T) {
 	}
 
 	// The replaced key must no longer open the volume, and the new one must.
+	// Both are typed as with only a monitor and keyboard attached.
 	runtime.Disk = overlay
 	runtime.VM.TPM = NewTPM(t, "")
-	rotated := recoverAtConsole("rotated-key", runtime, 0, recoveryKey, rotatedKey)
+	runtime.VM.Graphics = true
+	runtime.VM.Boot.CommandLine = append(runtime.VM.Boot.CommandLine, monitorReaderArguments()...)
+	rotated := recoverAtConsole("rotated-key", runtime, func(ctx context.Context, handle *VMHandle) error {
+		return unlockAtMonitor(ctx, handle, prompt, recoveryKey, rotatedKey)
+	})
 	rotatedStopped := false
 	defer func() {
 		if !rotatedStopped {
