@@ -15,10 +15,12 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/recoverykey"
+	"github.com/katl-dev/katl/internal/systemdisk"
 )
 
 const (
@@ -339,6 +341,11 @@ func TestApplyVolumesRefusesBeforeStoppingOrFormatting(t *testing.T) {
 				t.Fatalf("applyVolumes() error = %v, want %q", err, test.want)
 			}
 			for _, command := range host.commands {
+				// Stopping the unlock unit of the mapping a proof has just
+				// closed stops no volume.
+				if command == "systemctl stop "+systemdisk.CryptsetupUnit(disk.VolumeMapping("data")) {
+					continue
+				}
 				for _, forbidden := range []string{"systemctl stop", "wipefs", "mkfs", "systemd-repart"} {
 					if strings.HasPrefix(command, forbidden) {
 						t.Errorf("refusal ran %q", command)
@@ -389,11 +396,26 @@ func testRemovingAnEncryptedVolume(t *testing.T, unit ToolResult) {
 	}
 	want := []string{
 		"systemctl stop var-mnt-data.mount",
-		`systemctl stop systemd-cryptsetup@katl\x2dvolume\x2ddata.service`,
 		"systemd-cryptsetup detach katl-volume-data",
+		`systemctl stop systemd-cryptsetup@katl\x2dvolume\x2ddata.service`,
 	}
 	if got := host.writes(); !slices.Equal(got, want) {
-		t.Fatalf("commands = %q, want the mount, then its unlock unit, then the mapping closed: %q", got, want)
+		t.Fatalf("commands = %q, want the mount, then the mapping closed and its unlock unit: %q", got, want)
+	}
+}
+
+// Stopping the unlock unit of a mapping in use would unmount what is on it.
+func TestLockingABusyMappingStopsNothing(t *testing.T) {
+	var commands []string
+	busy := func(_ context.Context, argv []string, _ func(int)) ToolResult {
+		commands = append(commands, strings.Join(argv, " "))
+		return ToolResult{ExitStatus: 1, Stderr: []byte("Device or resource busy")}
+	}
+
+	err := lockVolumeMapping(context.Background(), busy, "katl-volume-data")
+
+	if err == nil || !slices.Equal(commands, []string{"systemd-cryptsetup detach katl-volume-data"}) {
+		t.Fatalf("lockVolumeMapping() = %v after %q, want only the failed detach", err, commands)
 	}
 }
 
@@ -401,7 +423,9 @@ func testRemovingAnEncryptedVolume(t *testing.T, unit ToolResult) {
 // without opening or writing the volume while it is in use.
 func TestKeepingAMountedEncryptedVolume(t *testing.T) {
 	host := &storageRunner{}
-	mounted, open := true, true
+	// As on a node, opening the mapping starts its crypttab unit, and stopping
+	// the unit closes the mapping.
+	mounted, open, unit := true, true, true
 	run := func(ctx context.Context, argv []string, progress func(int)) ToolResult {
 		result := host.run(ctx, argv, progress)
 		switch command := strings.Join(argv, " "); {
@@ -416,8 +440,10 @@ func TestKeepingAMountedEncryptedVolume(t *testing.T) {
 			}
 		case command == "systemctl stop var-mnt-data.mount":
 			mounted = false
+		case strings.HasPrefix(command, "systemctl stop systemd-cryptsetup@"):
+			open, unit = false, false
 		case strings.HasPrefix(command, "systemd-cryptsetup attach "):
-			open = true
+			open, unit = true, true
 		case strings.HasPrefix(command, "systemd-cryptsetup detach "):
 			open = false
 		case argv[0] == "lsblk":
@@ -444,6 +470,11 @@ func TestKeepingAMountedEncryptedVolume(t *testing.T) {
 
 	if err != nil || !slices.Equal(got, bindings) {
 		t.Fatalf("applyVolumes() = %v, %v, want the volume kept as %v", got, err, bindings)
+	}
+	// An active unit over a closed mapping never opens it again, so activation
+	// would not mount the volume.
+	if unit && !open {
+		t.Fatalf("commands = %q, want the crypttab unit stopped with its mapping", host.commands)
 	}
 	stopped := slices.Index(host.commands, "systemctl stop var-mnt-data.mount")
 	if stopped < 0 {

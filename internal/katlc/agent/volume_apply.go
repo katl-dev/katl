@@ -66,7 +66,7 @@ func (e *Executor) applyVolumes(ctx context.Context, keys volumeKeys, current, d
 		return nil, err
 	}
 
-	encryptor := disk.DiskExecutor{Commands: volumeDiscoveryRunner{run: run}, Discovery: source, KeyDir: keys.dir}
+	encryptor := disk.DiskExecutor{Commands: liveVolumeRunner{volumeDiscoveryRunner{run: run}}, Discovery: source, KeyDir: keys.dir}
 	if keys.dir != "" {
 		defer os.RemoveAll(keys.dir)
 	}
@@ -148,17 +148,27 @@ func closeVolumeMappings(ctx context.Context, run ToolRunner, current []manifest
 		}
 	}
 	for _, name := range uniqueSorted(names) {
-		mapping := disk.VolumeMapping(name)
-		// The unit is stopped first: left active, it would not open the volume
-		// again when the mount next needs it. Exit status 5 means it is not
-		// loaded.
-		result := run(ctx, []string{"systemctl", "stop", systemdisk.CryptsetupUnit(mapping)}, nil)
-		if result.ExitStatus != 5 && (result.Err != nil || result.ExitStatus != 0) {
-			return fmt.Errorf("lock volume %s: %s; stop workloads using /var/mnt/%s and retry", name, toolFailure(result), name)
+		if err := lockVolumeMapping(ctx, run, disk.VolumeMapping(name)); err != nil {
+			return fmt.Errorf("lock volume %s: %w; stop workloads using /var/mnt/%s and retry", name, err, name)
 		}
-		if err := runVolumeTool(ctx, run, "lock volume "+name, "systemd-cryptsetup", "detach", mapping); err != nil {
-			return fmt.Errorf("%w; stop workloads using /var/mnt/%s and retry", err, name)
-		}
+	}
+	return nil
+}
+
+// lockVolumeMapping closes a volume's mapping on the running node. Opening a
+// mapping starts its crypttab unit, which stays active after a bare detach and
+// then never opens the volume again, so the unit is stopped too. The detach
+// comes first: it fails on a mapping in use, whose mount stopping the unit
+// would take down.
+func lockVolumeMapping(ctx context.Context, run ToolRunner, mapping string) error {
+	if err := runVolumeTool(ctx, run, "close "+mapping, "systemd-cryptsetup", "detach", mapping); err != nil {
+		return err
+	}
+	unit := systemdisk.CryptsetupUnit(mapping)
+	// Exit status 5 means the unit is not loaded.
+	result := run(ctx, []string{"systemctl", "stop", unit}, nil)
+	if result.ExitStatus != 5 && (result.Err != nil || result.ExitStatus != 0) {
+		return fmt.Errorf("stop %s: %s", unit, toolFailure(result))
 	}
 	return nil
 }
@@ -459,6 +469,17 @@ func prepareLiveVolumes(ctx context.Context, executor disk.DiskExecutor, root st
 
 func (r volumeDiscoveryRunner) Run(ctx context.Context, name string, args ...string) error {
 	return runVolumeTool(ctx, r.run, name, append([]string{name}, args...)...)
+}
+
+// liveVolumeRunner runs the storage commands that prepare and prove volumes on
+// a running node, closing mappings as that node requires.
+type liveVolumeRunner struct{ volumeDiscoveryRunner }
+
+func (r liveVolumeRunner) Run(ctx context.Context, name string, args ...string) error {
+	if name == "systemd-cryptsetup" && len(args) == 2 && args[0] == "detach" {
+		return lockVolumeMapping(ctx, r.run, args[1])
+	}
+	return r.volumeDiscoveryRunner.Run(ctx, name, args...)
 }
 
 func runVolumeTool(ctx context.Context, run ToolRunner, action string, argv ...string) error {
