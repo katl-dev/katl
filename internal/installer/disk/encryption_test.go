@@ -299,3 +299,67 @@ func TestVolumeMappingOpenElsewhereIsRefused(t *testing.T) {
 		})
 	}
 }
+
+func TestProvePreservedAcceptsAnOpenVolumeOnlyAsKatlHoldsIt(t *testing.T) {
+	for _, test := range []struct {
+		name        string
+		mountpoints []string
+		filesystem  string
+		refused     string
+	}{
+		{name: "mounted as the volume", mountpoints: []string{VolumeMountRoot + "/data"}, filesystem: "xfs"},
+		{name: "not mounted", filesystem: "xfs"},
+		{name: "mounted elsewhere too", mountpoints: []string{VolumeMountRoot + "/data", "/mnt/copy"}, filesystem: "xfs", refused: "/dev/vdb1"},
+		{name: "holding another filesystem", mountpoints: []string{VolumeMountRoot + "/data"}, filesystem: "ext4", refused: "ext4"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			partition := dataPartition()
+			partition.FilesystemSignature, partition.FilesystemVersion = discovery.SignatureLUKS, "2"
+			partition.Partitions = []BlockDevice{{Path: VolumeMappingPath("data"), Type: discovery.DeviceCrypt, FilesystemSignature: test.filesystem, Mountpoints: test.mountpoints}}
+			plan := formatVolume()
+			plan.Wipe, plan.Encrypted = false, true
+			source := discovery.StaticDiscoverySource{Facts: HardwareFacts{BlockDevices: []BlockDevice{volumeDiskWith(partition)}}}
+			commands := &NoopCommandRunner{}
+
+			err := (DiskExecutor{Commands: commands, Discovery: source}).ProvePreserved(context.Background(), []VolumePlan{plan})
+
+			if test.refused == "" && err != nil {
+				t.Fatalf("ProvePreserved() error = %v, want the open volume kept", err)
+			}
+			if test.refused != "" && (!errors.Is(err, ErrVolumeRefused) || !mentions(err, test.refused)) {
+				t.Fatalf("ProvePreserved() error = %v, want ErrVolumeRefused naming %q", err, test.refused)
+			}
+			if got := countCalls(commands.Calls, "systemd-cryptsetup"); got != 0 {
+				t.Fatalf("systemd-cryptsetup ran %d times on an open volume", got)
+			}
+		})
+	}
+}
+
+func TestWithoutVolumeUseOnlyClearsSelectedVolume(t *testing.T) {
+	facts := HardwareFacts{
+		BlockDevices: []BlockDevice{{
+			Path: "/dev/vdb", Type: discovery.DeviceDisk, Partitions: []BlockDevice{
+				{Path: "/dev/vdb1", Type: discovery.DevicePartition, Mountpoints: []string{"/var/mnt/data"}},
+				{Path: "/dev/vdb2", Type: discovery.DevicePartition, Mountpoints: []string{"/var/mnt/other"}},
+			},
+		}},
+		Mounts: []discovery.MountFact{
+			{Source: "/dev/vdb1", Target: "/var/mnt/data"},
+			{Source: "/dev/vdb2", Target: "/var/mnt/other"},
+		},
+	}
+
+	filtered := WithoutVolumeUse(facts, []string{"data"})
+
+	if len(filtered.Mounts) != 1 || filtered.Mounts[0].Target != "/var/mnt/other" {
+		t.Fatalf("filtered mounts = %#v", filtered.Mounts)
+	}
+	partitions := filtered.BlockDevices[0].Partitions
+	if len(partitions[0].Mountpoints) != 0 || len(partitions[1].Mountpoints) != 1 {
+		t.Fatalf("filtered partitions = %#v", partitions)
+	}
+	if len(facts.Mounts) != 2 || len(facts.BlockDevices[0].Partitions[0].Mountpoints) != 1 {
+		t.Fatal("WithoutVolumeUse mutated its input")
+	}
+}

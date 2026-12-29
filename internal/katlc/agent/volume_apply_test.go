@@ -356,32 +356,6 @@ func volumeAuthorityRunner(partitionTable string, mutations *[][]string) ToolRun
 	}
 }
 
-func TestFactsWithoutManagedVolumeMountsOnlyClearsSelectedVolume(t *testing.T) {
-	facts := discovery.HardwareFacts{
-		BlockDevices: []discovery.BlockDevice{{
-			Path: "/dev/vdb", Type: discovery.DeviceDisk, Partitions: []discovery.BlockDevice{
-				{Path: "/dev/vdb1", Type: discovery.DevicePartition, Mountpoints: []string{"/var/mnt/data"}},
-				{Path: "/dev/vdb2", Type: discovery.DevicePartition, Mountpoints: []string{"/var/mnt/other"}},
-			},
-		}},
-		Mounts: []discovery.MountFact{
-			{Source: "/dev/vdb1", Target: "/var/mnt/data"},
-			{Source: "/dev/vdb2", Target: "/var/mnt/other"},
-		},
-	}
-	filtered := factsWithoutManagedVolumeMounts(facts, []string{"data"})
-	if len(filtered.Mounts) != 1 || filtered.Mounts[0].Target != "/var/mnt/other" {
-		t.Fatalf("filtered mounts = %#v", filtered.Mounts)
-	}
-	partitions := filtered.BlockDevices[0].Partitions
-	if len(partitions[0].Mountpoints) != 0 || len(partitions[1].Mountpoints) != 1 {
-		t.Fatalf("filtered partitions = %#v", partitions)
-	}
-	if len(facts.Mounts) != 2 || len(facts.BlockDevices[0].Partitions[0].Mountpoints) != 1 {
-		t.Fatal("factsWithoutManagedVolumeMounts mutated its input")
-	}
-}
-
 func TestVolumeTransitionPlanRejectsDeferredDeviceMutation(t *testing.T) {
 	plan := volumeTransitionPlan{prepare: []disk.VolumePlan{{Name: "data"}}}
 	if err := plan.validateApplyMode(generation.ApplyModeNextBoot); err == nil || !strings.Contains(err.Error(), "apply the volume change separately") {

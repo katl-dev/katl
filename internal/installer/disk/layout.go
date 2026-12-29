@@ -337,6 +337,48 @@ func CheckVolumeMapping(facts HardwareFacts, partition BlockDevice, volume strin
 	return check(facts.BlockDevices)
 }
 
+// WithoutVolumeUse hides what Katl itself holds of the named volumes, their
+// mounts and their open mappings, so that a safety check of their disks
+// refuses only another use.
+func WithoutVolumeUse(facts HardwareFacts, names []string) HardwareFacts {
+	targets := make(map[string]struct{}, len(names))
+	mappings := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		targets[VolumeMountRoot+"/"+name] = struct{}{}
+		mappings[VolumeMappingPath(name)] = struct{}{}
+	}
+	out := facts
+	out.Mounts = out.Mounts[:0:0]
+	for _, mount := range facts.Mounts {
+		if _, managed := targets[mount.Target]; !managed {
+			out.Mounts = append(out.Mounts, mount)
+		}
+	}
+	out.BlockDevices = withoutVolumeUse(facts.BlockDevices, targets, mappings)
+	return out
+}
+
+func withoutVolumeUse(devices []BlockDevice, targets, mappings map[string]struct{}) []BlockDevice {
+	out := make([]BlockDevice, 0, len(devices))
+	for _, device := range devices {
+		device.Partitions = withoutVolumeUse(device.Partitions, targets, mappings)
+		mounts := device.Mountpoints
+		device.Mountpoints = nil
+		for _, mountpoint := range mounts {
+			if _, managed := targets[strings.TrimSpace(mountpoint)]; !managed {
+				device.Mountpoints = append(device.Mountpoints, mountpoint)
+			}
+		}
+		// A mapping something else still uses stays, so it is refused.
+		_, mapping := mappings[device.Path]
+		if mapping && device.Type == discovery.DeviceCrypt && len(device.Mountpoints) == 0 && len(device.Partitions) == 0 {
+			continue
+		}
+		out = append(out, device)
+	}
+	return out
+}
+
 func volumePartitionLabel(name string) string {
 	return "u-" + name
 }

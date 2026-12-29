@@ -396,3 +396,67 @@ func testRemovingAnEncryptedVolume(t *testing.T, unit ToolResult) {
 		t.Fatalf("commands = %q, want the mount, then its unlock unit, then the mapping closed: %q", got, want)
 	}
 }
+
+// A change to a mounted encrypted volume's entry that keeps its data is applied
+// without opening or writing the volume while it is in use.
+func TestKeepingAMountedEncryptedVolume(t *testing.T) {
+	host := &storageRunner{}
+	mounted, open := true, true
+	run := func(ctx context.Context, argv []string, progress func(int)) ToolResult {
+		result := host.run(ctx, argv, progress)
+		switch command := strings.Join(argv, " "); {
+		case argv[0] == "systemd-creds":
+			// A TPM that unseals what it sealed.
+			data, err := os.ReadFile(argv[len(argv)-2])
+			if err == nil {
+				err = os.WriteFile(argv[len(argv)-1], data, 0o600)
+			}
+			if err != nil {
+				t.Errorf("systemd-creds: %v", err)
+			}
+		case command == "systemctl stop var-mnt-data.mount":
+			mounted = false
+		case strings.HasPrefix(command, "systemd-cryptsetup attach "):
+			open = true
+		case strings.HasPrefix(command, "systemd-cryptsetup detach "):
+			open = false
+		case argv[0] == "lsblk":
+			partition := `"fstype":"crypto_LUKS","fsver":"2","uuid":"luks-data","partuuid":"spare-part","partlabel":"u-data","mountpoints":[]`
+			if open {
+				mountpoints := `[]`
+				if mounted {
+					mountpoints = `["/var/mnt/data"]`
+				}
+				partition += `,"children":[{"name":"katl-volume-data","path":"/dev/mapper/katl-volume-data","type":"crypt","size":1056964608,"ro":false,"fstype":"xfs","mountpoints":` + mountpoints + `}]`
+			}
+			result.Stdout = []byte(strings.Replace(string(result.Stdout), `"fstype":"xfs","uuid":"spare-fs","partuuid":"spare-part","mountpoints":[]`, partition, 1))
+		}
+		return result
+	}
+	volume := manifest.Volume{
+		Name: "data", Selector: manifest.VolumeSelector{Disk: &manifest.DiskSelector{Serial: "spare"}}, Filesystem: "xfs", Encryption: encryption, Wipe: true,
+	}
+	kept := volume
+	kept.Wipe = false
+	bindings := []generation.VolumeBinding{{Name: "data", PartitionUUID: "spare-part", FilesystemUUID: "luks-data"}}
+
+	got, err := (&Executor{Root: t.TempDir(), RunTool: run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{dir: t.TempDir()}, volumesManifest(volume), volumesManifest(kept), bindings, "cp-1", nil, nil)
+
+	if err != nil || !slices.Equal(got, bindings) {
+		t.Fatalf("applyVolumes() = %v, %v, want the volume kept as %v", got, err, bindings)
+	}
+	stopped := slices.Index(host.commands, "systemctl stop var-mnt-data.mount")
+	if stopped < 0 {
+		t.Fatalf("commands = %q, want the mount stopped", host.commands)
+	}
+	for i, command := range host.commands {
+		for _, forbidden := range []string{"wipefs", "mkfs", "systemd-repart"} {
+			if strings.HasPrefix(command, forbidden) {
+				t.Errorf("keeping the volume ran %q", command)
+			}
+		}
+		if i < stopped && strings.HasPrefix(command, "systemd-cryptsetup attach ") {
+			t.Errorf("opened the volume while it was in use: %q", command)
+		}
+	}
+}

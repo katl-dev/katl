@@ -578,8 +578,9 @@ func preservedEncrypted(volume VolumePlan) bool {
 }
 
 // ProvePreserved proves every encrypted volume of plans that is to keep its
-// data and is not open, so that a running node refuses one its TPM does not
-// open before it stops anything.
+// data, so that a running node refuses one it cannot keep before it stops
+// anything. A volume open as its own mapping has shown that it opens; the TPM
+// is tried on the others.
 func (e DiskExecutor) ProvePreserved(ctx context.Context, plans []VolumePlan) error {
 	checker := volumeChecker{executor: e, plan: DiskLayoutPlan{VolumeMounts: plans}}
 	for _, volume := range plans {
@@ -590,19 +591,26 @@ func (e DiskExecutor) ProvePreserved(ctx context.Context, plans []VolumePlan) er
 		if err != nil {
 			return err
 		}
-		if err := checkVolume(facts, volume); err != nil {
-			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
-		}
 		partition, err := boundVolumePartition(facts, volume)
 		if err != nil {
 			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
 		}
-		// An open mapping has already shown that the volume opens, and cannot be
-		// opened a second time.
-		if _, err := mountDevice(partition, volume.mapping()); err == nil {
-			continue
+		_, err = mountDevice(partition, volume.mapping())
+		open := err == nil
+		used := facts
+		if open {
+			// The node's own mount of the open volume is not another use of it.
+			used = WithoutVolumeUse(facts, []string{volume.Name})
 		}
-		if err := checker.proveUnlock(ctx, volume); err != nil {
+		if err := checkVolume(used, volume); err != nil {
+			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
+		}
+		if open {
+			err = checkUnlockedVolume(partition, volume)
+		} else {
+			err = checker.proveUnlock(ctx, volume)
+		}
+		if err != nil {
 			return fmt.Errorf("%w: volume %q: %w", ErrVolumeRefused, volume.Name, err)
 		}
 	}
@@ -640,6 +648,12 @@ func (c *volumeChecker) proveUnlock(ctx context.Context, volume VolumePlan) (err
 	if err != nil {
 		return err
 	}
+	return checkUnlockedVolume(partition, volume)
+}
+
+// checkUnlockedVolume refuses an open volume that does not hold the requested
+// filesystem.
+func checkUnlockedVolume(partition BlockDevice, volume VolumePlan) error {
 	device, err := mountDevice(partition, volume.mapping())
 	if err != nil {
 		return fmt.Errorf("partition %s %w", partition.Path, err)

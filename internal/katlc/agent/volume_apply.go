@@ -209,7 +209,7 @@ func planVolumeTransition(ctx context.Context, devices volumeDevices, run ToolRu
 	for _, volume := range current.Install.Volumes {
 		currentNames = append(currentNames, volume.Name)
 	}
-	facts = factsWithoutManagedVolumeMounts(facts, currentNames)
+	facts = disk.WithoutVolumeUse(facts, currentNames)
 	rootDisk, err := systemDiskDevice(facts, devices.systemDisk)
 	if err != nil {
 		return volumeTransitionPlan{}, err
@@ -423,48 +423,6 @@ func systemDiskDevice(facts discovery.HardwareFacts, resolve func() (systemdisk.
 		return discovery.BlockDevice{}, fmt.Errorf("identify the system disk: %d discovered disks are %s with diskseq %d, which holds the running root; want 1", len(disks), layout.Disk.Name, layout.Disk.Seq)
 	}
 	return disks[0], nil
-}
-
-// factsWithoutManagedVolumeMounts hides what Katl itself holds of the named
-// volumes, their mounts and the mappings of the encrypted ones, so that
-// planning sees the storage the apply will have once it stops them.
-func factsWithoutManagedVolumeMounts(facts discovery.HardwareFacts, names []string) discovery.HardwareFacts {
-	targets := make(map[string]struct{}, len(names))
-	mappings := make(map[string]struct{}, len(names))
-	for _, name := range names {
-		targets["/var/mnt/"+name] = struct{}{}
-		mappings[disk.VolumeMappingPath(name)] = struct{}{}
-	}
-	out := facts
-	out.Mounts = out.Mounts[:0:0]
-	for _, mount := range facts.Mounts {
-		if _, managed := targets[mount.Target]; !managed {
-			out.Mounts = append(out.Mounts, mount)
-		}
-	}
-	out.BlockDevices = cloneDevicesWithoutMounts(facts.BlockDevices, targets, mappings)
-	return out
-}
-
-func cloneDevicesWithoutMounts(devices []discovery.BlockDevice, targets, mappings map[string]struct{}) []discovery.BlockDevice {
-	out := make([]discovery.BlockDevice, 0, len(devices))
-	for _, device := range devices {
-		device.Partitions = cloneDevicesWithoutMounts(device.Partitions, targets, mappings)
-		mounts := device.Mountpoints
-		device.Mountpoints = nil
-		for _, mountpoint := range mounts {
-			if _, managed := targets[strings.TrimSpace(mountpoint)]; !managed {
-				device.Mountpoints = append(device.Mountpoints, mountpoint)
-			}
-		}
-		// A mapping something else still uses stays, so the apply is refused.
-		_, mapping := mappings[device.Path]
-		if mapping && device.Type == discovery.DeviceCrypt && len(device.Mountpoints) == 0 && len(device.Partitions) == 0 {
-			continue
-		}
-		out = append(out, device)
-	}
-	return out
 }
 
 func volumesByName(volumes []manifest.Volume) map[string]manifest.Volume {

@@ -211,12 +211,17 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	requireUnlocked("reboot")
 	guestCommand(t, ctx, guest, "reboot-vault-marker", "test", "-f", vaultMarker)
 
-	mustApply(encryptedVaultChange(3, false, false), "")
+	// Changing the entry of the mounted volume keeps it.
+	mustApply(encryptedVaultChange(3, true, false), "")
+	requireUnlocked("kept")
+	guestCommand(t, ctx, guest, "kept-vault-marker", "test", "-f", vaultMarker)
+
+	mustApply(encryptedVaultChange(4, false, false), "")
 	if succeeds("removed-vault-mounted", "findmnt", "--mountpoint", vaultMount) || succeeds("removed-vault-mapping", "test", "-e", vaultMapping) {
 		t.Fatal("the removed volume is still mounted or open")
 	}
 
-	mustApply(encryptedVaultChange(4, true, false), "")
+	mustApply(encryptedVaultChange(5, true, false), "")
 	requireUnlocked("re-added")
 	guestCommand(t, ctx, guest, "re-added-vault-marker", "test", "-f", vaultMarker)
 	stop()
@@ -247,8 +252,8 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	if succeeds("replaced-tpm-vault-mounted", "findmnt", "--mountpoint", vaultMount) || succeeds("replaced-tpm-vault-mapping", "test", "-e", vaultMapping) {
 		t.Fatal("the volume is open although its TPM was replaced")
 	}
-	mustApply(encryptedVaultChange(5, false, false), "")
-	refused, err := apply(encryptedVaultChange(6, true, false), "")
+	mustApply(encryptedVaultChange(6, false, false), "")
+	refused, err := apply(encryptedVaultChange(7, true, false), "")
 	if err != nil || refused.GetResult() == operation.ResultSucceeded || !strings.Contains(refused.GetFailureReason(), "enroll-tpm") {
 		t.Fatalf("keeping the locked volume = %+v, %v, want a refusal naming enroll-tpm", refused, err)
 	}
