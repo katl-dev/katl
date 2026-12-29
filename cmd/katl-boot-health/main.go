@@ -142,6 +142,9 @@ func printResult(stdout io.Writer, record generation.BootHealthResult) {
 		stdout, "katl-boot-health generation=%s result=%s default=%s promoted=%t failed=%t recoveryRequired=%t rebootRequested=%t\n",
 		record.GenerationID, record.Result, record.DefaultGeneration, record.Promoted, record.Failed, record.RecoveryRequired, record.RebootRequested,
 	)
+	if record.LoaderDefaultProblem != "" {
+		fmt.Fprintln(stdout, record.LoaderDefaultProblem)
+	}
 }
 
 // reportOnly describes a failed boot that no trial is bound to. Boot state is

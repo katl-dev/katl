@@ -162,6 +162,7 @@ their inputs. Every step runs under the boot-state lock, in this order:
    one-shot. The owner then reads both variables back. A read error or a
    mismatch stops the move with the intent in place. It then records the
    desired default in `loader/loader.conf`, whether or not EFI needed a write.
+   A failure to record it does not stop the move.
 6. Spend reboot eligibility, if the move has any, by rewriting the same
    intent with `reboot.spent` and `desiredSelection.spentRecoveryTrialID` set.
 7. Publish `desiredSelection` in the current write form, unless it is
@@ -186,7 +187,14 @@ candidate, so a node that loses its variables during a trial boots the previous
 known-good generation and resolves the trial as unconfirmed. A release that
 does not keep the copy still sets `LoaderEntryDefault`, which takes precedence,
 so a rollback to it is unaffected. The copy it leaves behind is refreshed by the
-next move or healthy boot of a release that keeps it.
+next move or boot health result of a release that keeps it.
+
+The copy is a second record of a target that `LoaderEntryDefault` already holds,
+so failing to write it neither blocks a move nor fails a boot. Boot health writes
+it again after its own decision and reports a failure in its output. A
+`loader.conf` that cannot be read is replaced. The replacement is in place,
+which vfat does not promise to be atomic (see
+[durable state writes](durable-state-writes.md)).
 
 The owner never refuses a move because of the releases that could read the
 selection next; it chooses the form it writes. Releases before 2026.11.6
@@ -278,10 +286,11 @@ in-memory trial authority (see Migration below). Generation 0 and manual selecti
 have no legacy trial and import nothing.
 
 Activation reconciles in a restricted mode, because its sandbox can neither
-open the root partition for a full bootability check nor write EFI variables.
-It projects status, accepts EFI that already matches, publishes the selection
-and resolves the intent where it can. A step that needs an EFI write or a full
-check, including the `unconfirmed-` resolution of a trial, is deferred with
+open the root partition for a full bootability check, write EFI variables, nor
+write the EFI partition. It projects status, accepts EFI and a
+`loader/loader.conf` default that already match, publishes the selection and
+resolves the intent where it can. A step that needs an EFI write, a
+`loader.conf` write or a full check, including the `unconfirmed-` resolution of a trial, is deferred with
 every file as it was. A deferral does not fail activation of an accepted
 generation. `katl-boot-health.service`, or `katl-boot-recovery.service` when
 health fails, reconciles unrestricted before its own decision, so the move

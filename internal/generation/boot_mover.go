@@ -941,14 +941,20 @@ func (m *BootMover) complete(intent *bootMoveIntent, resolvingTrial bool, mode r
 	if mode == reconcileRestricted && !synced {
 		return bootMoveResult{}, nil, deferral("operation %s needs EFI boot variable writes, which katl-boot-health.service or katl-boot-recovery.service makes", intent.OperationID)
 	}
+	if mode == reconcileRestricted && !m.loaderDefaultRecorded(intent.DesiredSelection) {
+		return bootMoveResult{}, nil, deferral("operation %s needs the boot default written to the EFI partition, which katl-boot-health.service or katl-boot-recovery.service does", intent.OperationID)
+	}
 	if err := m.projectStatus(*intent); err != nil {
 		return bootMoveResult{}, nil, err
 	}
 	if err := m.syncEFI(*intent, synced); err != nil {
 		return bootMoveResult{}, nil, err
 	}
-	if err := m.recordLoaderDefault(intent.DesiredSelection); err != nil {
-		return bootMoveResult{}, nil, fmt.Errorf("operation %s: %w", intent.OperationID, err)
+	if mode != reconcileRestricted {
+		// A copy that cannot be written never blocks a move, because the
+		// firmware variables already hold the target. Boot health writes it
+		// again and reports the failure.
+		_ = m.recordLoaderDefault(intent.DesiredSelection)
 	}
 
 	spent := false
@@ -1028,12 +1034,16 @@ func projectStatusChange(status GenerationStatus, change bootStatusChange, opera
 // recordLoaderDefault keeps the selection's default on the EFI partition, so a
 // node whose firmware variables are lost still boots it. An armed trial
 // publishes the previous known-good generation as the default, which keeps the
-// fallback.
+// fallback. Only an unrestricted caller can write it.
 func (m *BootMover) recordLoaderDefault(selection BootSelectionRecord) error {
 	if selection.DefaultBootEntry == "" {
 		return nil
 	}
 	return efiboot.SetLoaderDefault(m.root, selection.DefaultBootEntry)
+}
+
+func (m *BootMover) loaderDefaultRecorded(selection BootSelectionRecord) bool {
+	return selection.DefaultBootEntry == "" || efiboot.LoaderDefaultRecorded(m.root, selection.DefaultBootEntry)
 }
 
 // syncEFI writes the intent's EFI targets in a fixed order, unless the
@@ -1305,6 +1315,10 @@ func (resolution failedTrialResolution) problem() string {
 	return fmt.Sprintf("generation %s was not used as the fallback: %v. Check 'katlctl node generations list' and restore its boot artifacts", rejected.generationID, rejected.verdict.problem())
 }
 
+// healthResult describes boot state after boot health's decision. It also
+// brings the default on the EFI partition up to date, which covers a confirm
+// with nothing to move, such as the first after a release that only set the EFI
+// variable, and reports a copy that cannot be written.
 func (m *BootMover) healthResult(running, result string) (BootHealthResult, error) {
 	selection, err := readOwnerSelection(m.root, running)
 	if err != nil {
@@ -1314,11 +1328,16 @@ func (m *BootMover) healthResult(running, result string) (BootHealthResult, erro
 	if err != nil {
 		return BootHealthResult{}, err
 	}
+	var loaderDefaultProblem string
+	if err := m.recordLoaderDefault(selection); err != nil {
+		loaderDefaultProblem = fmt.Sprintf("the boot default was not saved on the EFI partition, so a node that loses its firmware variables may boot another generation: %v. Check 'journalctl -k' for errors on the EFI partition, then run 'katlctl node reboot <node>' to save it again", err)
+	}
 	return BootHealthResult{
 		GenerationID: running, Result: result, KnownGood: IsKnownGood(status),
 		RecoveryRequired:  selection.RecoveryRequired,
 		DefaultGeneration: selection.DefaultGenerationID, NextBootGeneration: selection.NextBootGenerationID(),
-		BootDefaultEntry: selection.DefaultBootEntry,
+		BootDefaultEntry:     selection.DefaultBootEntry,
+		LoaderDefaultProblem: loaderDefaultProblem,
 	}, nil
 }
 
@@ -1566,12 +1585,6 @@ func (m *BootMover) ConfirmBoot(reason string) (BootHealthResult, error) {
 		selection, err := readOwnerSelection(m.root, running)
 		if err != nil {
 			return moveSelectionReadError(running, err)
-		}
-		// A release that only sets the EFI variable leaves the copy on the EFI
-		// partition stale, and a confirm with nothing to move never completes
-		// an intent that would refresh it.
-		if err := m.recordLoaderDefault(selection); err != nil {
-			return err
 		}
 		// A published confirm promoted the running generation unless a later
 		// move replaced the default.

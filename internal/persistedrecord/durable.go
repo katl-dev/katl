@@ -28,7 +28,9 @@ import (
 // the old file (or no file) at the name, and possibly the complete new content
 // under its temporary name. vfat does not promise that replacing an existing
 // file is atomic on every crash path, so boot references name new files
-// rather than rewriting the file they already name. Temporary names start
+// rather than rewriting the file they already name. loader.conf is the
+// exception, because systemd-boot reads only that name (see
+// efiboot.SetLoaderDefault). Temporary names start
 // with "." and end in ".tmp-<random>", so they never match systemd-boot's
 // "*.conf" entry glob, the "*.efi" UKI names or Katl's own record names, and
 // readers ignore them.

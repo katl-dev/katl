@@ -3,6 +3,7 @@ package generation
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -737,4 +738,76 @@ func TestTrialWithLostFirmwareVariablesFallsBack(t *testing.T) {
 	if w.efi.entries.Default != "katl-gen1.conf" || w.efi.entries.OneShot != "" {
 		t.Fatalf("EFI entries = %#v, want the default restored and no one-shot", w.efi.entries)
 	}
+}
+
+// Activation cannot write the EFI partition. A trial armed without the default
+// there, as an earlier release arms it, is left to boot health.
+func TestActivationLeavesLoaderDefaultToBootHealth(t *testing.T) {
+	w := newMoveWorld(t)
+	armTrial(t, w, "apply-7", "gen2")
+	path := filepath.Join(w.root, "efi/loader/loader.conf")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	w.reboot("b-2", "gen2")
+	_, outcome, err := w.mover(nil).Activate("gen2")
+	if err != nil {
+		t.Fatalf("Activate() error = %v", err)
+	}
+	if !outcome.TrialBound || !outcome.Deferred() {
+		t.Fatalf("Activate() outcome = trialBound %t, reconcile %v, want a bound trial and a deferral", outcome.TrialBound, outcome.ReconcileErr)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("activation wrote loader.conf: %v", err)
+	}
+
+	if _, err := w.mover(nil).ConfirmBoot("healthy"); err != nil {
+		t.Fatalf("ConfirmBoot() error = %v", err)
+	}
+	if got := loaderConf(t, w); got != "default katl-gen2.conf\n" {
+		t.Fatalf("loader.conf = %q, want gen2", got)
+	}
+}
+
+func TestUnwritableLoaderDefaultDoesNotBlockBootHealth(t *testing.T) {
+	// A directory in the file's place can be neither read nor replaced.
+	block := func(t *testing.T, w *moveWorld) {
+		t.Helper()
+		path := filepath.Join(w.root, "efi/loader/loader.conf")
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("failing trial", func(t *testing.T) {
+		w := newMoveWorld(t)
+		armTrial(t, w, "apply-7", "gen2")
+		block(t, w)
+		activate(t, w, "b-2", "gen2")
+
+		health, err := w.mover(nil).FailTrial("unhealthy")
+		if err != nil {
+			t.Fatalf("FailTrial() error = %v", err)
+		}
+		if !health.Failed || !health.RebootRequested || health.DefaultGeneration != "gen1" || health.LoaderDefaultProblem == "" {
+			t.Fatalf("FailTrial() = %+v, want a fallback to gen1 with a reboot and a reported problem", health)
+		}
+	})
+	t.Run("confirm without a trial", func(t *testing.T) {
+		w := newMoveWorld(t)
+		block(t, w)
+		activate(t, w, "b-2", "gen1")
+
+		health, err := w.mover(nil).ConfirmBoot("healthy")
+		if err != nil {
+			t.Fatalf("ConfirmBoot() error = %v", err)
+		}
+		if health.Result != BootHealthSuccess || health.LoaderDefaultProblem == "" {
+			t.Fatalf("ConfirmBoot() = %+v, want success and a reported problem", health)
+		}
+	})
 }
