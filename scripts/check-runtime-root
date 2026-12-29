@@ -35,6 +35,15 @@ misses_path() {
     fi
 }
 
+misses_file_named() {
+    local name="$1"
+    local output
+    output="$(unsquashfs -ll "$artifact")" || fail "list runtime root failed"
+    if grep -F "/$name" <<<"$output"; then
+        fail "unexpected runtime file: $name"
+    fi
+}
+
 file_has() {
     local path="${1#/}"
     local pattern="$2"
@@ -319,6 +328,12 @@ file_has_line /usr/lib/os-release "KATL_BASE_VERSION_ID=$("$repo_root/scripts/fe
 file_has_line /usr/lib/os-release "SYSEXT_LEVEL=katl-runtime-1"
 file_has_line /usr/lib/katl/configuration-capabilities-v1 'shared-kubelet-base-v1'
 has_path /usr/lib/systemd/system-generators/katl-system-disk-generator
+# The generator unlocks encrypted state with these.
+has_path /usr/lib/systemd/system-generators/systemd-cryptsetup-generator
+has_path /usr/bin/blkid
+# systemd-cryptenroll binds a TPM2 credential to a signed PCR policy whose
+# public key it finds in the image.
+misses_file_named tpm2-pcr-public-key.pem
 misses_path /usr/lib/systemd/system/var.mount
 misses_path /usr/lib/systemd/system/efi.mount
 file_has /usr/lib/systemd/system/etc-kubernetes.mount "What=/var/lib/katl/kubernetes/etc-kubernetes"

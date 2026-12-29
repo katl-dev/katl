@@ -364,7 +364,9 @@ func TestGenerate(t *testing.T) {
 			sysfs.addDisk(t, "nvme0n1", "katl-new", 9, 16, katlDisk("new")...)
 			dir := t.TempDir()
 
-			err := Generate(dir, test.boot(sysfs))
+			boot := test.boot(sysfs)
+			boot.Run = (&fakeSystem{headers: map[string]string{runningStateNode: ext4Header}}).run
+			err := Generate(dir, boot)
 
 			if (err != nil) != test.wantErr {
 				t.Fatalf("Generate() error = %v, want error %v", err, test.wantErr)
