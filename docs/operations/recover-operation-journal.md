@@ -20,6 +20,9 @@ other journal damage stops with the files and cause, and changes nothing.
 > upgrade, repair from the media, booting the 2026.11.8 root and upgrading the
 > repaired node to this release. Those nodes had no Kubernetes, so the Ready and
 > cordon checks at the end have not been run; treat them as unvalidated.
+> Unlocking and mounting encrypted state from the installer media was exercised
+> in a VM with the original TPM, a replaced TPM and no TPM, on a volume that
+> needed no repair.
 
 ## Before you start
 
@@ -75,9 +78,9 @@ other journal damage stops with the files and cause, and changes nothing.
    ```
 
    The node's TPM unlocks the volume without a prompt. If it cannot, for
-   example after the TPM was cleared or the motherboard replaced, the command
-   asks for a recovery key. Print the saved keys on your workstation and try
-   each `active` and `pending` one:
+   example after the TPM was cleared or disabled or the motherboard replaced,
+   the command reports why and asks for a recovery key. Print the saved keys
+   on your workstation and try each `active` and `pending` one:
 
    ```sh
    katlctl node encryption recovery-key cp-1 --config ./cluster.yaml
