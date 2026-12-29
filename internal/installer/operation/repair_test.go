@@ -323,18 +323,41 @@ func TestApplyRefusesAHealthyJournalWithoutEvidence(t *testing.T) {
 }
 
 // A wrong implementation passes the kernel's "read-only file system" through,
-// which does not tell an operator at a recovery shell what to do next.
+// which does not tell an operator at a recovery shell what to do next, or names
+// the state partition of an encrypted node, which holds LUKS2 and does not
+// mount.
 func TestApplyOnAReadOnlyVolumeSaysToRemountIt(t *testing.T) {
+	tests := []struct {
+		name    string
+		findmnt string
+		want    string
+	}{
+		{name: "encrypted", findmnt: "echo /dev/mapper/katl-state", want: "mount /dev/mapper/katl-state /mnt/katl-var)"},
+		{name: "plaintext", findmnt: "echo /dev/vda6", want: "mount /dev/vda6 /mnt/katl-var)"},
+		{name: "unknown device", findmnt: "exit 1", want: "mount DEVICE /mnt/katl-var, where DEVICE is /dev/mapper/katl-state if the state volume is encrypted and /dev/disk/by-partlabel/KATL_STATE if it is not)"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			bin := t.TempDir()
+			script := "#!/bin/sh\n[ \"$*\" = \"--noheadings --output SOURCE --mountpoint /mnt/katl-var\" ] || exit 2\n" + test.findmnt + "\n"
+			if err := os.WriteFile(filepath.Join(bin, "findmnt"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin)
+
+			repair := journalRepair{stateMount: "/mnt/katl-var"}
+			err := repair.lockError(&os.PathError{Op: "open", Path: "/mnt/katl-var/lib/katl/operations/.mutation.lock", Err: syscall.EROFS})
+			for _, want := range []string{"mounted read-only", "unmount the volume and mount it read-write again", "umount /mnt/katl-var", test.want} {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("lock error = %v, want %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), "remount,rw") {
+				t.Fatalf("lock error %v recommends remount,rw, which keeps a noload mount without journal replay", err)
+			}
+		})
+	}
 	repair := journalRepair{stateMount: "/mnt/katl-var"}
-	err := repair.lockError(&os.PathError{Op: "open", Path: "/mnt/katl-var/lib/katl/operations/.mutation.lock", Err: syscall.EROFS})
-	for _, want := range []string{"mounted read-only", "unmount the volume and mount it read-write again", "umount /mnt/katl-var", "mount /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var"} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("lock error = %v, want %q", err, want)
-		}
-	}
-	if strings.Contains(err.Error(), "remount,rw") {
-		t.Fatalf("lock error %v recommends remount,rw, which keeps a noload mount without journal replay", err)
-	}
 	if other := errors.New("busy"); repair.lockError(other) != other {
 		t.Fatal("an unrelated lock error was reworded")
 	}

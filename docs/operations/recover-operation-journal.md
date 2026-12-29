@@ -20,6 +20,9 @@ other journal damage stops with the files and cause, and changes nothing.
 > upgrade, repair from the media, booting the 2026.11.8 root and upgrading the
 > repaired node to this release. Those nodes had no Kubernetes, so the Ready and
 > cordon checks at the end have not been run; treat them as unvalidated.
+> Unlocking and mounting encrypted state from the installer media was exercised
+> in a VM with the original TPM, a replaced TPM and no TPM, on a volume that
+> needed no repair.
 
 ## Before you start
 
@@ -48,30 +51,54 @@ other journal damage stops with the files and cause, and changes nothing.
    The installer has no `tar`, `diff`, `cmp`, `jq` or `python`; this procedure
    needs none of them. The installed agent is not running, so nothing else
    writes to the node's state.
-2. Identify the state volume. It holds the node's `/var` and is labelled
+2. Identify the state partition. It holds the node's `/var` and is labelled
    `KATL_STATE`:
 
    ```sh
    lsblk -o NAME,PARTLABEL,SIZE,FSTYPE
    ```
 
-3. Mount it read-only. The volume is ext4, and a plain `ro` mount of an ext4
+   If the node has more than one disk, confirm the partition belongs to the
+   node you are repairing before you continue.
+
+3. Set `state` to the device that holds the filesystem. If `lsblk` shows
+   `ext4` for the partition, that is the partition:
+
+   ```sh
+   state=/dev/disk/by-partlabel/KATL_STATE
+   ```
+
+   If it shows `crypto_LUKS`, the state is encrypted: unlock it, which adds the
+   device `/dev/mapper/katl-state`, and use that instead. The partition itself
+   does not mount.
+
+   ```sh
+   systemd-cryptsetup attach katl-state /dev/disk/by-partlabel/KATL_STATE - luks,tpm2-device=auto
+   state=/dev/mapper/katl-state
+   ```
+
+   The node's TPM unlocks the volume without a prompt. If it cannot, for
+   example after the TPM was cleared or disabled or the motherboard replaced,
+   the command reports why and asks for a recovery key. Print the saved keys
+   on your workstation and try each `active` and `pending` one:
+
+   ```sh
+   katlctl node encryption recovery-key cp-1 --config ./cluster.yaml
+   ```
+
+4. Mount it read-only. The volume is ext4, and a plain `ro` mount of an ext4
    volume that was not shut down cleanly still replays its journal and writes to
    the device. `noload` skips the replay, so the plan reads the volume without
    changing it:
 
    ```sh
    mkdir -p /mnt/katl-var
-   mount -o ro,noload /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
+   mount -o ro,noload "$state" /mnt/katl-var
    ```
 
    Because `noload` skips the replay, the plan can see files as they were before
    an unclean shutdown. If the plan reports a problem you do not expect, unmount
    the volume, mount it with `-o ro` and plan again.
-
-   If the node has more than one disk, confirm the partition belongs to the
-   node you are repairing before you continue.
-
 ## Plan the repair
 
 Run the plan against the read-only mount:
@@ -105,7 +132,7 @@ it is, keep the plan output, and report it.
    ```sh
    cd /
    umount /mnt/katl-var
-   mount /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
+   mount "$state" /mnt/katl-var
    ```
 
    Apply on a read-only mount stops at once with an error that says to unmount
@@ -139,6 +166,9 @@ it is, keep the plan output, and report it.
    cd /
    umount /mnt/katl-var
    ```
+
+   If you unlocked the volume, close it with
+   `systemd-cryptsetup detach katl-state`.
 
    To compare the volume before and after, use `sha256sum` on the files under
    `lib/katl/operations` and `lib/katl/recovery-backups`.
