@@ -1092,6 +1092,55 @@ mkdir -p "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 	}
 }
 
+// The runtime RPM build selects its Go toolchain inside mkosi box, which may be
+// unable to reach the module proxy, so the host downloads the pinned one first.
+// Wrong implementations this separates: a hard-coded version, a download after
+// the box has run, and one that ignores KATL_OFFLINE.
+func TestMkosiDownloadsTheContainerdToolchainBeforeTheBuild(t *testing.T) {
+	const toolchain = "mod download golang.org/toolchain@v0.0.1-go1.99.1.linux-amd64"
+	cases := []struct {
+		name, command, offline string
+		want                   []string
+	}{
+		{"runtime", "build-runtime-rpms", "0", []string{"mod download", toolchain, "build"}},
+		{"offline", "build-runtime-rpms", "1", []string{"build"}},
+		{"installer", "-f", "0", []string{"mod download", "build"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := scriptRepoFixture(t)
+			writeArtifact(t, filepath.Join(repo, "packages", "containerd"), "source.json", `{"goVersion":"1.99.1"}`)
+			bin, wrap := t.TempDir(), t.TempDir()
+			stubMkosiGoBuilds(t, bin)
+			log := filepath.Join(t.TempDir(), "steps")
+			writeFakeExecutable(t, wrap, "go", `
+if [[ "$1" == mod && "$2" == download ]]; then
+  echo "$*" >> `+shellQuote(log)+`
+  exit 0
+fi
+exec `+shellQuote(filepath.Join(bin, "go"))+` "$@"
+`)
+			env := fakeHostBuild(t, repo, bin, `echo build >> `+shellQuote(log))
+			env = append(gittest.Env(os.Environ(), repo), env...)
+			env = append(env, "PATH="+wrap+string(os.PathListSeparator)+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"KATL_MKOSI_BUILD_DIR="+filepath.Join(repo, "_build", "mkosi"), "KATL_MKOSI_LOCK_FD=", "KATL_OFFLINE="+tc.offline)
+			args := []string{tc.command}
+			if tc.command == "-f" {
+				args = append(args, "build")
+			}
+			cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), args...)
+			cmd.Dir, cmd.Env = repo, env
+			if output, err := runInGroup(t, cmd, scriptTimeout); err != nil {
+				t.Fatalf("build: %v\n%s", err, output)
+			}
+
+			if got := readLinesForScripts(t, log); strings.Join(got, "\n") != strings.Join(tc.want, "\n") {
+				t.Errorf("steps = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMkosiRejectsAnUnknownOfflineValue(t *testing.T) {
 	repo := scriptRepoFixture(t)
 	cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "-f", "build")
