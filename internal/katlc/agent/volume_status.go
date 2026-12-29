@@ -30,6 +30,11 @@ func nodeVolumeStatus(ctx context.Context, root, currentGeneration string, runne
 	bindings := volumeBindingsByName(spec.VolumeBindings)
 	sort.Slice(volumes, func(i, j int) bool { return volumes[i].Name < volumes[j].Name })
 	out := make([]*agentapi.VolumeStatus, 0, len(volumes))
+	var set volumeSet
+	var setErr error
+	if len(volumes) > 0 {
+		set, setErr = discoverVolumeSet(ctx, devices, discoveryRun)
+	}
 	for _, volume := range volumes {
 		unitName, err := generation.MountUnitName("/var/mnt/" + volume.Name)
 		if err != nil {
@@ -42,7 +47,14 @@ func nodeVolumeStatus(ctx context.Context, root, currentGeneration string, runne
 		}
 		binding := bindings[volume.Name]
 		mountSource, _ := disk.VolumeBindingMountSource(diskVolumeBinding(binding))
+		var encryption *agentapi.EncryptionStatus
+		if setErr != nil {
+			encryption = &agentapi.EncryptionStatus{RequestedType: volume.EncryptionType(), Diagnostic: setErr.Error()}
+		} else {
+			encryption = volumeEncryption(ctx, set, volume, diskVolumeBinding(binding), discoveryRun)
+		}
 		out = append(out, &agentapi.VolumeStatus{
+			Encryption:           encryption,
 			Name:                 volume.Name,
 			TargetKind:           targetKind,
 			MountPath:            "/var/mnt/" + volume.Name,
@@ -57,9 +69,9 @@ func nodeVolumeStatus(ctx context.Context, root, currentGeneration string, runne
 		})
 	}
 
-	// Activation mounts no volume while any binding does not resolve. Devices
-	// are discovered only when a volume is unmounted, so a healthy node pays
-	// nothing for the explanation.
+	// Activation mounts no volume while any binding does not resolve. The check
+	// runs only when a volume is unmounted, so a healthy node pays nothing for
+	// the explanation.
 	if !slices.ContainsFunc(out, func(volume *agentapi.VolumeStatus) bool { return volume.ActiveState != "active" }) {
 		return out, nil
 	}

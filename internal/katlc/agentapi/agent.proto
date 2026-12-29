@@ -149,7 +149,8 @@ message EncryptionStatus {
   // Read from the running kernel: "luks2" or "none", empty when it cannot be
   // read.
   string actual_type = 2;
-  // "unlocked" for an encrypted volume, empty otherwise.
+  // "unlocked", "locked", "missing", "unsupported" or "uninitialised", empty
+  // for a plaintext volume that is attached.
   string state = 3;
   // systemd-cryptenroll slot types, such as "password" and "tpm2".
   repeated string credential_types = 4;
@@ -171,6 +172,7 @@ message VolumeStatus {
   string failure_diagnostic = 10;
   reserved 11, 12;
   string mount_source = 13;
+  EncryptionStatus encryption = 14;
 }
 
 message SystemExtensionStatus {
