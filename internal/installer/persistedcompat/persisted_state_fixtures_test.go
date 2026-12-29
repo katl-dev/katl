@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -32,6 +33,7 @@ var acceptedRecords = []persistedrecord.Handler{
 	{RecordType: "katl.operation.journal-event", RecordVersion: 1},
 	{RecordType: "katl.cluster.intent", RecordVersion: 1},
 	{RecordType: "katl.config-request.decision", RecordVersion: 1},
+	{RecordType: "katl.volume.retired-bindings", RecordVersion: 1},
 }
 
 var acceptedFixtureFiles = []string{
@@ -46,6 +48,7 @@ var acceptedFixtureFiles = []string{
 	"katl.install.status.json",
 	"katl.operation.journal-event.json",
 	"katl.operation.record.json",
+	"katl.volume.retired-bindings.json",
 }
 
 func TestAcceptedRecordFixturesCoverEveryPersistedRecord(t *testing.T) {
@@ -156,6 +159,16 @@ func TestAcceptedRecordFixturesDecodeValidateAndReplay(t *testing.T) {
 	}
 	if audit.Kind != configapply.ConfigRequestAuditKind || audit.Decision != configapply.DecisionAccepted {
 		t.Fatalf("config request audit = %#v", audit)
+	}
+
+	writeFixture(t, filepath.Join(root, generation.RetiredVolumeBindingsPath), "v1", "katl.volume.retired-bindings.json")
+	bindings, err := generation.RecordedVolumeBindings(root)
+	if err != nil {
+		t.Fatalf("RecordedVolumeBindings() error = %v", err)
+	}
+	want := generation.VolumeBinding{Name: "data", PartitionUUID: "1c6d4a2e-7b1f-4f4e-9a55-0d6c3b8e2f10", FilesystemUUID: "8f0b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"}
+	if !slices.Contains(bindings, want) {
+		t.Fatalf("recorded volume bindings = %+v, want %+v", bindings, want)
 	}
 
 	assertOperationFixturesReplay(t, root)

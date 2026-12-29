@@ -326,7 +326,7 @@ func managementFixture(t *testing.T) (string, time.Time) {
 	return root, now
 }
 
-func managedFixture(t *testing.T, root, id, slot, version string, created time.Time) {
+func managedFixture(t *testing.T, root, id, slot, version string, created time.Time, bindings ...VolumeBinding) {
 	t.Helper()
 	uuid := "11111111-2222-3333-4444-555555555555"
 	if slot == "root-b" {
@@ -334,6 +334,7 @@ func managedFixture(t *testing.T, root, id, slot, version string, created time.T
 	}
 	record := abRecord(t, id, slot, uuid, version, "v1.36.1", created)
 	spec := SpecFromRecord(record)
+	spec.VolumeBindings = bindings
 	image := bootRootImage(version)
 	spec.Root.RuntimeArtifactSHA256 = fmt.Sprintf("%x", sha256.Sum256(image))
 	writeBootFixture(t, bootDevicePath(root, slot), append(image, []byte("old partition tail")...))

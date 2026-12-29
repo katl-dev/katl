@@ -40,8 +40,8 @@ var groups = []group{
 	{"encrypted-state", "./internal/vmtest", "TestEncryptedStateInstall", "encryption", 840},
 	{"enable-mtls", "./internal/vmtest/scenarios", "TestManagementEnableMTLS", "cluster", 170},
 	{"storage", "./internal/vmtest/scenarios", "TestInstallerISOFirstInstallStorageAuthority", "readdress", 35},
-	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "cluster", 155},
-	{"boot", "./internal/vmtest/scenarios", "TestInstallerISOBootSmoke|TestInstallerPXEBootSmoke", "cluster", 45},
+	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "cluster", 225},
+	{"boot", "./internal/vmtest/scenarios", "TestInstallerISOBootSmoke|TestInstallerPXEBootSmoke", "readdress", 45},
 	{"reinstall", "./internal/vmtest/scenarios", "TestInstallerESPSameDiskInstall|TestInstallerReinstallBesideOldKatlDisk", "readdress", 155},
 }
 
