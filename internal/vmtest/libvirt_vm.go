@@ -3,6 +3,7 @@ package vmtest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -40,19 +41,21 @@ type VMBoot struct {
 }
 
 type VMConfig struct {
-	Boot              VMBoot
-	EFIDiskImage      bool
-	PreseedDir        string
-	PreseedImage      string
-	MediaRunner       DiskRunner
-	CommandPath       string
-	VirshPath         string
-	ImageTool         string
-	LibvirtURI        string
-	LibvirtNetwork    string
-	OVMFCode          string
-	OVMFVars          string
-	PreserveNVRAM     bool
+	Boot           VMBoot
+	EFIDiskImage   bool
+	PreseedDir     string
+	PreseedImage   string
+	MediaRunner    DiskRunner
+	CommandPath    string
+	VirshPath      string
+	ImageTool      string
+	LibvirtURI     string
+	LibvirtNetwork string
+	OVMFCode       string
+	OVMFVars       string
+	PreserveNVRAM  bool
+	// TPM attaches an emulated TPM 2.0.
+	TPM               *TPM
 	KVM               KVMPolicy
 	RAMMiB            int
 	CPUs              int
@@ -213,9 +216,11 @@ type LibvirtVMExecutor struct {
 	CleanupTimeout    time.Duration
 	PreserveOnFailure bool
 	PreserveNVRAM     bool
-	Preservation      *DomainPreservation
-	captureFailure    func(context.Context, uint32)
-	runVirsh          func(context.Context, ...string) (string, error)
+	// PreserveTPM keeps the TPM state when the domain is undefined.
+	PreserveTPM    bool
+	Preservation   *DomainPreservation
+	captureFailure func(context.Context, uint32)
+	runVirsh       func(context.Context, ...string) (string, error)
 	// cycle is shared by copies of the executor. It is nil for executors
 	// whose domain cannot be power cycled.
 	cycle *domainCycle
@@ -329,6 +334,9 @@ func (e LibvirtVMExecutor) Run(ctx context.Context, _ string, _ []string, serial
 				args = append(args, "--keep-nvram")
 			} else {
 				args = append(args, "--nvram")
+			}
+			if e.PreserveTPM {
+				args = append(args, "--keep-tpm")
 			}
 			_ = e.cleanupVirsh(args...)
 		}
@@ -1056,6 +1064,7 @@ func (r VMRunner) defaultVMExecutor(result Result, plan VMPlan, config VMConfig)
 		DomainXMLFile:     plan.DomainXMLFile,
 		PreserveOnFailure: preserve,
 		PreserveNVRAM:     config.PreserveNVRAM,
+		PreserveTPM:       config.TPM.outlivesDomain(),
 		Preservation:      preservation,
 		cycle:             newDomainCycle(),
 	}
@@ -1327,7 +1336,7 @@ func planVM(result Result, config VMConfig, probe probe) (VMPlan, error) {
 		}
 		virsh = found
 	}
-	libvirtURI := first(config.LibvirtURI, probe.env("KATL_VMTEST_LIBVIRT_URI"), "qemu:///system")
+	libvirtURI := libvirtURI(config.LibvirtURI, probe.env)
 	libvirtNetwork := first(config.LibvirtNetwork, config.Network.Name)
 	if libvirtNetwork == "" {
 		// A run lease owns the libvirt networks of its scenarios, so a VM
@@ -1393,8 +1402,15 @@ func planVM(result Result, config VMConfig, probe probe) (VMPlan, error) {
 	if err != nil {
 		return VMPlan{}, err
 	}
-	domainName := "katl-" + clean(result.RunID)
+	domainName := vmDomainName(result.RunID, config.TPM != nil)
 	macAddress := strings.TrimSpace(config.Network.MAC)
+	tpmUUID := ""
+	if config.TPM != nil {
+		if err := requireTPMEmulation(virsh, libvirtURI, accel, probe); err != nil {
+			return VMPlan{}, err
+		}
+		tpmUUID = config.TPM.domainUUID(domainName)
+	}
 	domainXML, err := libvirtDomainXML(libvirtDomain{
 		Name:              domainName,
 		Accel:             accel,
@@ -1419,6 +1435,7 @@ func planVM(result Result, config VMConfig, probe probe) (VMPlan, error) {
 		PersistentSerial:  config.PersistentSerial,
 		Graphics:          config.Graphics,
 		HotplugPCISlots:   config.HotplugPCISlots,
+		TPMUUID:           tpmUUID,
 	})
 	if err != nil {
 		return VMPlan{}, fmt.Errorf("marshal libvirt domain XML: %w", err)
@@ -1449,6 +1466,32 @@ func planVM(result Result, config VMConfig, probe probe) (VMPlan, error) {
 		NotifyPort:     config.notifyPort,
 		NotifyLog:      notifyLog,
 	}, nil
+}
+
+// maxTPMDomainName bounds the name of a domain with an emulated TPM. libvirt
+// has swtpm certify a new TPM for "<name>:<uuid>", and a certificate common
+// name holds 64 characters.
+const maxTPMDomainName = 64 - len(":") - 36
+
+// vmDomainName names the domain of a run. A name too long for a TPM keeps the
+// end of the run ID, which tells the nodes of a run apart, behind a digest of
+// the whole ID that keeps runs apart. Cleanup finds domains by ownership
+// metadata and recorded names, never by deriving them again.
+func vmDomainName(runID string, tpm bool) string {
+	id := clean(runID)
+	name := "katl-" + id
+	if !tpm || len(name) <= maxTPMDomainName {
+		return name
+	}
+	sum := sha256.Sum256([]byte(id))
+	digest := fmt.Sprintf("%x", sum[:5])
+	tail := id[len(id)-(maxTPMDomainName-len("katl--")-len(digest)):]
+	return "katl-" + digest + "-" + strings.TrimLeft(tail, "-")
+}
+
+// libvirtURI returns the libvirt connection of a VM, preferring configured.
+func libvirtURI(configured string, env func(string) string) string {
+	return first(configured, env("KATL_VMTEST_LIBVIRT_URI"), "qemu:///system")
 }
 
 func prepareVM(plan VMPlan, config VMConfig) error {
@@ -1638,12 +1681,15 @@ type libvirtDomain struct {
 	PersistentSerial  bool
 	Graphics          bool
 	HotplugPCISlots   int
+	// TPMUUID is the domain UUID of a VM with an emulated TPM.
+	TPMUUID string
 }
 
 type domainXML struct {
 	XMLName  xml.Name       `xml:"domain"`
 	Type     string         `xml:"type,attr"`
 	Name     string         `xml:"name"`
+	UUID     string         `xml:"uuid,omitempty"`
 	Metadata domainMetadata `xml:"metadata"`
 	Memory   domainMemory   `xml:"memory"`
 	VCPU     int            `xml:"vcpu"`
@@ -1732,6 +1778,17 @@ type domainDevices struct {
 	VSock       *domainVSock       `xml:"vsock,omitempty"`
 	Graphics    *domainGraphics    `xml:"graphics,omitempty"`
 	Video       *domainVideo       `xml:"video,omitempty"`
+	TPM         *domainTPM         `xml:"tpm,omitempty"`
+}
+
+type domainTPM struct {
+	Model   string           `xml:"model,attr"`
+	Backend domainTPMBackend `xml:"backend"`
+}
+
+type domainTPMBackend struct {
+	Type    string `xml:"type,attr"`
+	Version string `xml:"version,attr"`
 }
 
 type domainGraphics struct {
@@ -2000,6 +2057,9 @@ func vmDomainDisks(result Result, config VMConfig) ([]libvirtDisk, string, strin
 }
 
 func libvirtDomainXML(domain libvirtDomain) (string, error) {
+	if domain.TPMUUID != "" && len(domain.Name) > maxTPMDomainName {
+		return "", fmt.Errorf("domain name %q of a VM with a TPM is over %d characters", domain.Name, maxTPMDomainName)
+	}
 	doc := domainXML{
 		Type:     domain.Accel,
 		Name:     domain.Name,
@@ -2037,7 +2097,7 @@ func libvirtDomainXML(domain libvirtDomain) (string, error) {
 		doc.OS.Kernel = domain.Kernel
 		doc.OS.Initrd = domain.Initrd
 		doc.OS.Cmdline = domain.CommandLine
-	} else {
+	} else if domain.OVMFCode != "" {
 		doc.OS.Loader = &domainLoader{ReadOnly: "yes", Type: "pflash", Path: domain.OVMFCode}
 		doc.OS.NVRAM = domain.OVMFVars
 	}
@@ -2058,6 +2118,10 @@ func libvirtDomainXML(domain libvirtDomain) (string, error) {
 	if domain.Graphics {
 		doc.Devices.Graphics = &domainGraphics{Type: "vnc", AutoPort: "yes", Listen: domainGraphicsListen{Type: "address", Address: "127.0.0.1"}}
 		doc.Devices.Video = &domainVideo{Model: domainVideoModel{Type: "vga", VRAM: 16384}}
+	}
+	if domain.TPMUUID != "" {
+		doc.UUID = domain.TPMUUID
+		doc.Devices.TPM = &domainTPM{Model: "tpm-crb", Backend: domainTPMBackend{Type: "emulator", Version: "2.0"}}
 	}
 	if domain.PersistentSerial {
 		doc.Devices.Serial.Log = &domainSerialLog{File: domain.SerialLog, Append: "on"}

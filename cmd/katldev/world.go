@@ -313,7 +313,10 @@ func (manager installerManager) removeWorldObjects(ctx context.Context, runID st
 		return err
 	}
 	for _, domain := range strings.Fields(string(output)) {
-		if !strings.HasPrefix(domain, prefix) {
+		// A VM with a TPM has a name too short to carry the prefix, so
+		// ownership metadata finds it. A prefixed domain of another owner
+		// stops the removal.
+		if !strings.HasPrefix(domain, prefix) && manager.requireOwnedDomain(ctx, uri, domain, owner) != nil {
 			continue
 		}
 		if err := manager.removeDomain(ctx, uri, domain, owner); err != nil {
@@ -384,6 +387,7 @@ func addInstallerFlags(cmd *cobra.Command, opts *installerOptions) {
 	cmd.Flags().StringVar(&opts.PreseedDir, "preseed-dir", "", "attach this directory as KATLSEED media")
 	cmd.Flags().StringVar(&opts.Manifest, "manifest", "", "install automatically from this install manifest, with its katlosImage.localRef file, as KATLSEED media")
 	cmd.Flags().StringArrayVar(&opts.CommandLine, "cmdline", nil, "append to the installer kernel command line, such as katl.bundle.url=http://{gateway}:8080/cluster.katlcfg; {gateway} is the host address on the world network; repeatable")
+	cmd.Flags().BoolVar(&opts.TPM, "tpm", false, "give newly created VMs an emulated TPM 2.0; needs swtpm where libvirtd runs")
 	cmd.Flags().BoolVar(&opts.ForceConfig, "force-config", false, "replace the generated katldev ClusterConfig")
 }
 

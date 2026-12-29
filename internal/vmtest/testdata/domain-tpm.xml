@@ -1,0 +1,37 @@
+<domain type="kvm">
+  <name>katl-run-1</name>
+  <uuid>fb3cc315-bac2-8180-a263-10a6ea2233ae</uuid>
+  <metadata>
+    <vmtest xmlns="https://katlos.io/xmlns/vmtest/1"></vmtest>
+  </metadata>
+  <memory unit="MiB">2048</memory>
+  <vcpu>2</vcpu>
+  <cpu mode="host-passthrough" check="none" migratable="off"></cpu>
+  <os>
+    <type arch="x86_64" machine="q35">hvm</type>
+    <loader readonly="yes" type="pflash">/firmware/OVMF_CODE.fd</loader>
+    <nvram>/run-1/OVMF_VARS.fd</nvram>
+  </os>
+  <features>
+    <acpi></acpi>
+    <apic></apic>
+  </features>
+  <devices>
+    <rng model="virtio">
+      <backend model="random">/dev/urandom</backend>
+    </rng>
+    <interface type="network">
+      <source network="default"></source>
+      <model type="virtio"></model>
+    </interface>
+    <serial type="pty">
+      <target port="0"></target>
+    </serial>
+    <console type="pty">
+      <target type="serial" port="0"></target>
+    </console>
+    <tpm model="tpm-crb">
+      <backend type="emulator" version="2.0"></backend>
+    </tpm>
+  </devices>
+</domain>
