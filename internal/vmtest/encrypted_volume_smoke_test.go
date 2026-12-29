@@ -60,6 +60,9 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		t.Fatalf("create encrypted volume disk: %v", err)
 	}
 	config.VM.TPM = NewTPM(t, "")
+	// The later boot with a new TPM keeps these firmware variables, which name
+	// the generation to boot.
+	config.VM.PreserveNVRAM = true
 
 	var node RunningInstalledRuntimeNode
 	var guest *GuestControl
@@ -234,7 +237,7 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		t.Fatalf("system disk holds [GPT header, vault recovery key] = %v, want %v", found, want)
 	}
 
-	// A new TPM on the same disks, as after a motherboard replacement.
+	// A new TPM on the same disks and firmware.
 	replaced, err := runner.Plan(Scenario{Name: "installed-runtime-config-apply-encrypted-volume-replaced-tpm"})
 	if err != nil {
 		t.Fatal(err)
@@ -245,6 +248,7 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	// The fixture describes the installed disk, not the one this node left.
 	config.FixtureManifest = ""
 	config.VM.TPM = NewTPM(t, "")
+	config.VM.OVMFVars = filepath.Join(node.Result.VMDir, "OVMF_VARS.fd")
 	start(replaced, config)
 	endpoint = katlcEndpoint(t, node, plannedAddress)
 
