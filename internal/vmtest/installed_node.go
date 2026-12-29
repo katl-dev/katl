@@ -22,6 +22,9 @@ type InstalledRuntimeNodeConfig struct {
 	// that has neither yet, such as one whose only link is down. The caller
 	// observes readiness itself, and the node has no IPAddress.
 	Unsettled bool
+	// BeforeAgent, when set, answers what the boot asks at its console before
+	// it can get as far as the vmtest agent.
+	BeforeAgent func(*VMHandle) error
 }
 
 type RunningInstalledRuntimeNode struct {
@@ -64,6 +67,7 @@ func StartInstalledRuntimeNode(ctx context.Context, parent Result, config Instal
 		ImageFormat:   diskFormat(runtime.DiskFormat),
 		ImageSnapshot: true,
 		ImageSerial:   "katl-root",
+		CommandLine:   vm.Boot.CommandLine,
 	}
 	vm.VSock.Enabled = true
 	vm.Agent.RequireHealth = true
@@ -86,6 +90,11 @@ func StartInstalledRuntimeNode(ctx context.Context, parent Result, config Instal
 	}
 	if domainDone {
 		return failWithDebug(fmt.Errorf("libvirt domain exited after serial signal before installed runtime node %q could be used", name))
+	}
+	if config.BeforeAgent != nil {
+		if err := config.BeforeAgent(handle); err != nil {
+			return failWithDebug(err)
+		}
 	}
 	if err := handle.CheckAgent(); err != nil {
 		return failWithDebug(err)

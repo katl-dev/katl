@@ -1,12 +1,15 @@
 package vmtest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -82,6 +85,68 @@ func CreateDisks(ctx context.Context, runner DiskRunner, plans []DiskPlan) error
 		}
 	}
 	return nil
+}
+
+// SearchDisk reports, for each needle, whether the disk that the image at path
+// presents to a guest contains it. It reads through the image format and any
+// backing file, not the image file's own bytes. The VM using the disk must be
+// powered off.
+func SearchDisk(ctx context.Context, path string, format DiskFormat, needles ...[]byte) ([]bool, error) {
+	if len(needles) == 0 || slices.ContainsFunc(needles, func(needle []byte) bool { return len(needle) == 0 }) {
+		return nil, errors.New("disk search requires non-empty needles")
+	}
+	// The raw copy goes beside the image: it can be too large for /tmp.
+	dir, err := os.MkdirTemp(filepath.Dir(path), "disk-search-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	raw := filepath.Join(dir, "disk.raw")
+	if err := runTool(ctx, imageTool(""), "convert", "-f", string(format), "-O", string(DiskRaw), path, raw); err != nil {
+		return nil, fmt.Errorf("read disk %s: %w", path, err)
+	}
+	file, err := os.Open(raw)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	found, err := searchStream(file, needles)
+	if err != nil {
+		return nil, fmt.Errorf("search disk %s: %w", path, err)
+	}
+	return found, nil
+}
+
+// searchStream reports, for each needle, whether reader's content contains it.
+func searchStream(reader io.Reader, needles [][]byte) ([]bool, error) {
+	overlap := 0
+	for _, needle := range needles {
+		overlap = max(overlap, len(needle)-1)
+	}
+	found := make([]bool, len(needles))
+	buffer := make([]byte, overlap+searchChunk)
+	// kept is the tail of the previous read, where a match may have begun.
+	kept := 0
+	for {
+		n, err := io.ReadFull(reader, buffer[kept:kept+searchChunk])
+		window := buffer[:kept+n]
+		for i, needle := range needles {
+			found[i] = found[i] || bytes.Contains(window, needle)
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return found, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		kept = copy(buffer, window[len(window)-min(overlap, len(window)):])
+	}
+}
+
+const searchChunk = 1 << 20
+
+func imageTool(override string) string {
+	return first(override, os.Getenv("KATL_VMTEST_IMAGE_TOOL"), "qemu-img")
 }
 
 func CleanupDisks(result Result) error {
