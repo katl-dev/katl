@@ -30,7 +30,13 @@ cannot be booted: the boot menu and automatic fallback do not offer them,
 list` says why. `katlctl cluster apply --plan` names them before the volume is
 added, and says when no generation of an earlier release will remain as a
 fallback. They become bootable again once the configuration has no encrypted
-volume.
+volume. A release that cannot unlock the volume cannot read the newer
+generations that declared it, so `katlctl node generations select` on that
+release cannot choose them. To return from it, first select a generation of the
+newer release that does not declare the volume, such as the one the upgrade
+created or the one that removed it, and reboot. Then select the generation you
+rolled back from and reboot again. You can also pick it in the boot menu at the
+console.
 
 ## Upgrade and selection check the shared kubelet base
 
