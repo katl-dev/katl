@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 const (
@@ -36,6 +37,9 @@ type cycleWorld struct {
 	writes []string
 	// failCreate fails the next milestone creation.
 	failCreate bool
+	// emptyListings is how many listings of a renamed milestone lack its
+	// items, as GitHub's can.
+	emptyListings int
 }
 
 func newCycleWorld(t *testing.T) *cycleWorld {
@@ -65,10 +69,24 @@ func (w *cycleWorld) read(ctx context.Context, endpoint string, paginate bool, a
 		}
 		slices.SortFunc(list, func(a, b map[string]any) int { return a["number"].(int) - b["number"].(int) })
 		return json.Marshal([]any{list})
+	case strings.HasPrefix(endpoint, repoPrefix+"milestones/"):
+		number, _ := strconv.Atoi(strings.TrimPrefix(endpoint, repoPrefix+"milestones/"))
+		open := 0
+		for _, item := range w.items {
+			if item.milestone == number {
+				open++
+			}
+		}
+		m := w.milestones[number]
+		return json.Marshal(map[string]any{"number": number, "title": m["title"], "open_issues": open})
 	case strings.HasPrefix(endpoint, repoPrefix+"issues?milestone="):
 		number, _, _ := strings.Cut(strings.TrimPrefix(endpoint, repoPrefix+"issues?milestone="), "&")
 		milestone, _ := strconv.Atoi(number)
 		list := []any{}
+		if w.milestones[milestone]["title"] == "v2026.12.1" && w.emptyListings > 0 {
+			w.emptyListings--
+			return json.Marshal([]any{list})
+		}
 		for _, item := range w.items {
 			if item.milestone != milestone {
 				continue
@@ -177,6 +195,30 @@ func TestCutRotatesMilestone(t *testing.T) {
 	if err != nil || !strings.Contains(out, "v2026.12.1 is already rotated.") || len(w.writes) != before || w.milestoneOf(35) != 7 || w.milestoneOf(34) != 7 {
 		t.Fatalf("rerun = %q, %v, #35 in %d, #34 in %d, writes %q", out, err, w.milestoneOf(35), w.milestoneOf(34), w.writes[before:])
 	}
+}
+
+func TestCutRotationWithIncompleteListing(t *testing.T) {
+	// GitHub can list no items in a milestone it has just renamed. Taking
+	// that for an empty milestone records the rotation without moving
+	// anything, and no rerun repairs it.
+	synctest.Test(t, func(t *testing.T) {
+		w := newCycleWorld(t)
+		w.emptyListings = 1 << 30
+
+		_, err := w.cut("cut")
+		assertErrorContains(t, err, "lists 0 open items in v2026.12.1 but counts 4", cutResume)
+		if got := w.milestones[7]["description"]; !strings.HasSuffix(got, rotationStarted) || w.milestoneOf(30) != 7 {
+			t.Fatalf("description = %q, #30 in %d, want an unfinished rotation", got, w.milestoneOf(30))
+		}
+
+		w.emptyListings = 2
+		if _, err := w.cut("cut"); err != nil {
+			t.Fatal(err)
+		}
+		if got := w.milestones[7]["description"]; got != rotationDone || w.milestoneOf(30) != nextNumber || w.milestoneOf(31) != nextNumber {
+			t.Fatalf("description = %q, #30 in %d, #31 in %d, want a finished rotation", got, w.milestoneOf(30), w.milestoneOf(31))
+		}
+	})
 }
 
 func TestCutRotationResumes(t *testing.T) {
@@ -338,6 +380,8 @@ type closeWorld struct {
 	published bool
 	open      []map[string]any
 	writes    []string
+	// unlisted counts open items that the listing lacks.
+	unlisted int
 	// files holds the version's notes at a commit; a missing commit has none.
 	files map[string]string
 }
@@ -353,6 +397,8 @@ func (w *closeWorld) run(options ...string) (string, error) {
 			return json.Marshal([]any{[]any{map[string]any{"id": 5, "tag_name": "v2026.12.1", "draft": true}}})
 		case cutMilestones:
 			return json.Marshal([]any{[]any{map[string]any{"number": 7, "title": "v2026.12.1", "state": w.state}}})
+		case repoPrefix + "milestones/7":
+			return json.Marshal(map[string]any{"number": 7, "title": "v2026.12.1", "open_issues": len(w.open) + w.unlisted})
 		case cutIssues:
 			return json.Marshal([]any{w.open})
 		}
@@ -436,6 +482,17 @@ func TestCloseMilestone(t *testing.T) {
 	if len(w.writes) != 0 || w.state != "open" {
 		t.Fatalf("writes = %q, state = %s", w.writes, w.state)
 	}
+
+	// An open item that GitHub's listing lacks still keeps it open.
+	synctest.Test(t, func(t *testing.T) {
+		w := newWorld(t)
+		w.unlisted = 1
+		_, err := w.run()
+		assertErrorContains(t, err, "lists 0 open items in v2026.12.1 but counts 1")
+		if len(w.writes) != 0 {
+			t.Fatalf("writes = %q", w.writes)
+		}
+	})
 
 	w = newWorld(t)
 	out, err := w.run()

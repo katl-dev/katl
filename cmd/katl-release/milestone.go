@@ -28,6 +28,8 @@ type versionMilestone struct {
 	State       string `json:"state"`
 	Description string `json:"description"`
 	URL         string `json:"html_url"`
+	// OpenItems is GitHub's own count of the open issues and pull requests.
+	OpenItems int `json:"open_issues"`
 }
 
 type milestoneItem struct {
@@ -144,7 +146,7 @@ func mergeMilestone(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	items, err := r.openMilestoneItems(ctx, source.Number)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s was not merged: %w\nRun scripts/katl-release merge-milestone --apply %s to resume", source.Title, err, from)
 	}
 	notes, err := r.notesPRs(ctx, from)
 	if err != nil {
@@ -268,16 +270,48 @@ func (i milestoneItem) String() string {
 	return fmt.Sprintf("issue #%d", i.Number)
 }
 
-func (r *reader) openMilestoneItems(ctx context.Context, number int) ([]milestoneItem, error) {
-	var items []milestoneItem
+// milestoneListing is one read of a milestone's open items.
+type milestoneListing struct {
+	milestone versionMilestone
+	items     []milestoneItem
+}
+
+// complete reports whether the list agrees with the milestone's own count.
+// GitHub's list can lack items for a while, such as after a rename, so a list
+// alone never shows that an item is absent.
+func (l milestoneListing) complete() bool { return len(l.items) == l.milestone.OpenItems }
+
+func (l milestoneListing) disagreement() error {
+	return fmt.Errorf("GitHub still lists %d open items in %s but counts %d after %s, so its open work is unknown. Rerun the command; if they keep disagreeing, finish this step by hand at %s",
+		len(l.items), l.milestone.Title, l.milestone.OpenItems, readbackWait, l.milestone.URL)
+}
+
+func (r *reader) readMilestoneListing(ctx context.Context, number int) (milestoneListing, error) {
+	var l milestoneListing
+	if err := r.decode(ctx, r.repo(fmt.Sprintf("milestones/%d", number)), &l.milestone); err != nil {
+		return l, err
+	}
 	err := pages(ctx, r, r.repo(fmt.Sprintf("issues?milestone=%d&state=open&per_page=100", number)), func(page []milestoneItem) {
 		for _, item := range page {
 			if item.State == "open" {
-				items = append(items, item)
+				l.items = append(l.items, item)
 			}
 		}
 	})
-	return items, err
+	return l, err
+}
+
+// openMilestoneItems returns all open items of a milestone, waiting for
+// GitHub's list to agree with its count.
+func (r *reader) openMilestoneItems(ctx context.Context, number int) ([]milestoneItem, error) {
+	listing, err := awaitReadback(ctx, r, func(ctx context.Context) (milestoneListing, bool, error) {
+		l, err := r.readMilestoneListing(ctx, number)
+		return l, err == nil && l.complete(), err
+	}, nil)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, listing.disagreement()
+	}
+	return listing.items, err
 }
 
 func (m milestoneMerge) apply(ctx context.Context, stdout io.Writer, r *reader, call func(context.Context, string, ...string) ([]byte, error)) error {
@@ -300,8 +334,8 @@ func (m milestoneMerge) apply(ctx context.Context, stdout io.Writer, r *reader, 
 }
 
 // moveMilestoneItems moves the open items of source to target, except those
-// for which stays is true, and waits until the source no longer lists a moved
-// item. An item that appears in the source meanwhile is refused unless late
+// for which stays is true, and waits until the source's complete list holds no
+// moved item. An item that appears in the source meanwhile is refused unless late
 // accepts it. It is the one mover for merging and for rotating a milestone.
 func moveMilestoneItems(ctx context.Context, stdout io.Writer, r *reader, call ctxWrite, source, target versionMilestone, items []milestoneItem, stays, late func(milestoneItem) bool) error {
 	if stays == nil {
@@ -326,24 +360,28 @@ func moveMilestoneItems(ctx context.Context, stdout io.Writer, r *reader, call c
 	}
 	// GitHub can still list an item it has just moved. An item this run did
 	// not move and does not keep is refused at once.
-	remaining, err := awaitReadback(ctx, r, func(ctx context.Context) ([]milestoneItem, bool, error) {
-		remaining, err := r.openMilestoneItems(ctx, source.Number)
+	listedMoved := 0
+	listing, err := awaitReadback(ctx, r, func(ctx context.Context) (milestoneListing, bool, error) {
+		listing, err := r.readMilestoneListing(ctx, source.Number)
 		if err != nil {
-			return remaining, false, err
+			return listing, false, err
 		}
-		var listedMoved []milestoneItem
-		for _, item := range remaining {
+		listedMoved = 0
+		for _, item := range listing.items {
 			switch {
 			case moved[item.Number]:
-				listedMoved = append(listedMoved, item)
+				listedMoved++
 			case !stays(item) && !late(item):
-				return remaining, false, fmt.Errorf("%s still has %d open items, including %s", source.Title, len(remaining), item)
+				return listing, false, fmt.Errorf("%s still has %d open items, including %s", source.Title, len(listing.items), item)
 			}
 		}
-		return listedMoved, len(listedMoved) == 0, nil
+		return listing, listedMoved == 0 && listing.complete(), nil
 	}, nil)
 	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return fmt.Errorf("%s still lists %d moved items as open after %s", source.Title, len(remaining), readbackWait)
+		if listedMoved > 0 {
+			return fmt.Errorf("%s still lists %d moved items as open after %s", source.Title, listedMoved, readbackWait)
+		}
+		return listing.disagreement()
 	}
 	return err
 }

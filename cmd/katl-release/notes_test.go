@@ -503,6 +503,14 @@ func TestCutNotesPRKeepsReleaseMilestone(t *testing.T) {
 	if got := w.callsTo("issues/55 "); len(got) != 1 || !strings.HasSuffix(got[0], "-F milestone=7") {
 		t.Fatalf("milestone writes = %q", got)
 	}
+
+	// A list without the milestone must not leave the PR outside it
+	// unnoticed.
+	w = newNotesWorld(t)
+	w.serveNotesBranch()
+	w.f.pages[cutMilestones] = []any{[]any{}}
+	err := ensureNotesPR(context.Background(), io.Discard, w.reader(), write, mustVersion(t, cutVersion), notesCommit)
+	assertErrorContains(t, err, "no milestone v2026.12.1", "was not added")
 }
 
 func TestCutResumesAfterBranchMoved(t *testing.T) {

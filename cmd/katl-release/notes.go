@@ -218,8 +218,10 @@ type prSpec struct {
 	publish func(context.Context) (string, error)
 	// milestone is the open milestone the PR joins; "" joins none.
 	milestone string
-	labels    string
-	autoMerge bool
+	// needsMilestone fails the run when no milestone has that title.
+	needsMilestone bool
+	labels         string
+	autoMerge      bool
 }
 
 // ensureBranchPR makes sure an open or merged pull request from spec.branch
@@ -278,6 +280,8 @@ func ensureBranchPR(ctx context.Context, stdout io.Writer, r *reader, write ctxW
 		}
 		if m, found, err := findMilestone(all, spec.milestone); err != nil {
 			return err
+		} else if !found && spec.needsMilestone {
+			return fmt.Errorf("GitHub lists no milestone %s, so %s was not added to it and auto-merge was not enabled", spec.milestone, pr.URL)
 		} else if found && m.State == "open" && (pr.Milestone == nil || pr.Milestone.Number != m.Number) {
 			if _, err := r.writeRetry(ctx, write, "PATCH", r.repo(fmt.Sprintf("issues/%d", pr.Number)), "-F", fmt.Sprintf("milestone=%d", m.Number)); err != nil {
 				return fmt.Errorf("move %s to %s: %w", pr.URL, m.Title, err)
@@ -327,9 +331,10 @@ func ensureNotesPR(ctx context.Context, stdout io.Writer, r *reader, write ctxWr
 			}
 			return head, nil
 		},
-		milestone: version.Tag(),
-		labels:    notesPRLabels,
-		autoMerge: true,
+		milestone:      version.Tag(),
+		needsMilestone: true,
+		labels:         notesPRLabels,
+		autoMerge:      true,
 	})
 }
 

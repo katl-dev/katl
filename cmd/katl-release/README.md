@@ -61,6 +61,12 @@ afterwards where it is, and resumes an unfinished rotation. If `v<version>` and
 `next-release` both exist and the description has neither line, for example
 because it was replaced, the command moves nothing and says which line to add.
 
+GitHub can list too few items in a milestone for a while, such as just after a
+rename. A step that reads a milestone's open work, here and in
+`close-milestone` and `merge-milestone`, waits until the list matches the
+milestone's own open item count. If they still disagree after two minutes, the
+command fails and records nothing for that step; rerun it.
+
 When the branch carries a notes commit, `cut` also opens a pull request of that
 change to `main` from `release-notes/<version>` and enables auto-merge pinned to
 its head, so the next release starts from an empty `next.md`. The pull request
