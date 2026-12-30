@@ -15,5 +15,13 @@ Every node that gets an encrypted volume needs this release: `katlctl` refuses
 an older one and names the upgrade.
 
 A node with anything encrypted cannot be installed from a compiled config
-bundle, which includes the installer started from the system disk, and cannot
-be upgraded or rolled back to a release that cannot unlock it.
+bundle, which includes the installer started from the system disk.
+
+A node with encrypted state cannot be upgraded or rolled back to a release that
+cannot unlock it. While a node has an encrypted data volume, an upgrade to such a
+release is refused, and so is selecting a generation that declares the volume on
+one. A generation recorded before the volume was added does not declare it, so
+it can still be selected, and it leaves the disk unmounted and unchanged. On a
+release that cannot unlock the volume, `katlctl node generations select` cannot
+read the newer generations that declare it, so return by picking the generation
+you rolled back from in the boot menu at the console.
