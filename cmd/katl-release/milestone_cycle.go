@@ -55,11 +55,19 @@ func rotateMilestones(ctx context.Context, stdout io.Writer, r *reader, call ctx
 		return fmt.Errorf("%s and %s both exist, but %s has no %q or %q line in its description, so the open work may already have moved. Move any open items that belong in %s by hand, add the line %q to the end of the %s description, and rerun",
 			cut.Title, nextMilestone, cut.Title, rotationStarted, rotationDone, nextMilestone, rotationDone, cut.Title)
 	}
+	// Items listed before the rename, which must all end up moved. A listing
+	// right after a rename can lack them while the count agrees with it.
+	var listed []milestoneItem
 	if !hasCut {
 		if len(next) == 0 {
 			return fmt.Errorf("neither %s nor %s exists; create the milestone %s, then rerun", version.Tag(), nextMilestone, nextMilestone)
 		}
 		cut = next[0]
+		// The rename keeps the milestone number, so these are the release's
+		// items.
+		if listed, err = r.openMilestoneItems(ctx, cut.Number); err != nil {
+			return fmt.Errorf("%s was not renamed: %w", nextMilestone, err)
+		}
 		// One write renames the milestone and records the rotation, so a
 		// crash cannot leave a renamed milestone without its record.
 		cut.Description = strings.TrimSpace(cut.Description + "\n\n" + rotationStarted)
@@ -102,6 +110,12 @@ func rotateMilestones(ctx context.Context, stdout io.Writer, r *reader, call ctx
 	items, err := r.openMilestoneItems(ctx, cut.Number)
 	if err != nil {
 		return fmt.Errorf("no open work was moved from %s to %s: %w", cut.Title, nextMilestone, err)
+	}
+	// The read above adds work that joined since the first listing.
+	for _, item := range listed {
+		if !slices.ContainsFunc(items, func(i milestoneItem) bool { return i.Number == item.Number }) {
+			items = append(items, item)
+		}
 	}
 	stays := func(item milestoneItem) bool {
 		return item.blocksRelease() || item.PullRequest != nil && slices.ContainsFunc(prs, func(pr notesPR) bool { return pr.Number == item.Number })
