@@ -112,6 +112,7 @@ type Server struct {
 	readStateVolume          stateVolumeReader
 	// encryptionCommands changes the unlock credentials of encrypted volumes.
 	encryptionCommands disk.CredentialRunner
+	stateTPM           stateTPMObservation
 	// recoveryKeys is shared with the executor that runs the applies.
 	recoveryKeys          *recoveryKeyStage
 	RunEtcd               ToolRunner

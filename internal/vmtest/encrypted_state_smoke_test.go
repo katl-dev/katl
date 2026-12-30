@@ -307,8 +307,32 @@ func changeUnlockCredentials(t *testing.T, ctx context.Context, node *RunningIns
 		}
 	}
 
+	// This boot was unlocked by the recovery key, so both status commands name
+	// the step that the next boot needs, and reading them changes nothing.
+	tpmWarning := func(name string) []bool {
+		t.Helper()
+		var warned []bool
+		for _, command := range [][]string{{"node", "status"}, {"node", "encryption", "status"}} {
+			phase := name + "-" + command[len(command)-2] + "-status"
+			output, err := runKatlctlOutcome(t, ctx, enrollment, katlctl, phase, append(command, volume.Node, "--config", config, "--endpoint", endpoint)...)
+			if err != nil {
+				t.Fatalf("%s: %v", phase, err)
+			}
+			warned = append(warned, strings.Contains(string(output), "katlctl node encryption enroll-tpm"))
+		}
+		return warned
+	}
 	before := luksHeaderDigest(t, ctx, guest, "replaced")
+	if got := tpmWarning("replaced"); !slices.Equal(got, []bool{true, true}) {
+		t.Fatalf("[node status, encryption status] warn = %v after a recovery-key boot, want both", got)
+	}
+	if got := luksHeaderDigest(t, ctx, guest, "replaced-status"); got != before {
+		t.Fatal("reading status rewrote the LUKS header")
+	}
 	encryption("enroll-tpm", "enroll-tpm", "Enrolled the TPM")
+	if got := tpmWarning("enrolled"); !slices.Equal(got, []bool{false, false}) {
+		t.Fatalf("[node status, encryption status] warn = %v after enroll-tpm, want neither", got)
+	}
 	requireEncryptedState(t, ctx, guest, "enrolled-replacement")
 	if got := luksHeaderDigest(t, ctx, guest, "enrolled-replacement"); got == before {
 		t.Fatal("enroll-tpm kept the header that holds the dead TPM credential")

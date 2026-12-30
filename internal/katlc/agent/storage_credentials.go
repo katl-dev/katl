@@ -101,6 +101,11 @@ func (s *Server) changeCredentials(ctx context.Context, req storageTarget, actio
 		return nil, err
 	}
 
+	// A change that fails partway can also leave the TPM able or unable to
+	// open state.
+	if name == recoverykey.StateVolume {
+		defer s.stateTPM.forget()
+	}
 	result, err := change(disk.Credentials{Commands: s.encryptionCommands, KeyDir: rootedRuntimePath(s.Root, recoveryKeyRunDir)}, device)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "%s: %v", action, err)

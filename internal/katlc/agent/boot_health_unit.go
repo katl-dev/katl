@@ -28,6 +28,7 @@ func (s *Server) bootHealthReader() boothealth.Reader {
 		},
 		ReadNetwork:     s.readManagementNetwork,
 		ReadStateVolume: s.readStateVolume,
+		TPMCannotUnlock: s.tpmCannotUnlock,
 	}
 }
 

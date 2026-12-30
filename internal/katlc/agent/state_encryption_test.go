@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -66,6 +67,7 @@ func TestNodeStatusReportsStateEncryption(t *testing.T) {
 			server.readManagementNetwork = readReadyManagementNetwork
 			server.readStateVolume = test.observed
 			server.RunVolumeDiscovery = cryptenrollSlots
+			server.encryptionCommands = &countingCredentialRunner{}
 			writeStateEncryptionManifest(t, server.Root, test.requested)
 
 			report, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
@@ -82,6 +84,86 @@ func TestNodeStatusReportsStateEncryption(t *testing.T) {
 				t.Fatalf("boot health = %s (%s), want %s saying %q", report.GetBootHealthState(), report.GetBootHealthDiagnostic(), test.health, test.says)
 			}
 		})
+	}
+}
+
+// tpmRunner is a TPM that either opens the state partition or does not.
+type tpmRunner struct {
+	countingCredentialRunner
+	opens bool
+}
+
+func (r *tpmRunner) Run(_ context.Context, name string, args ...string) error {
+	switch {
+	case name == "systemd-cryptenroll" && !r.opens:
+		return errors.New("TPM key integrity check failed")
+	case name == "systemd-creds":
+		// Sealing and unsealing copy the value, from the second-last
+		// argument to the last.
+		value, err := os.ReadFile(args[len(args)-2])
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(args[len(args)-1], value, 0o600)
+	}
+	return nil
+}
+
+func TestNodeStatusWarnsWhileTPMDoesNotUnlockState(t *testing.T) {
+	server := encryptedNode(t, &countingCredentialRunner{})
+	server.readManagementNetwork = readReadyManagementNetwork
+	tpm := &tpmRunner{}
+	server.encryptionCommands = tpm
+	writeStateEncryptionManifest(t, server.Root, manifest.EncryptionLUKS2)
+	// warnings reports whether each status names the remedy, with the health.
+	warnings := func(ctx context.Context) (string, bool, bool) {
+		t.Helper()
+		report, err := server.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		const remedy = "katlctl node encryption enroll-tpm"
+		return report.GetBootHealthState(), strings.Contains(report.GetBootHealthDiagnostic(), remedy),
+			strings.Contains(report.GetStateEncryption().GetDiagnostic(), remedy)
+	}
+
+	// The header still lists a TPM credential that does not open the volume.
+	health, node, volume := warnings(t.Context())
+
+	if health != boothealth.Healthy || !node || !volume {
+		t.Fatalf("with a TPM that cannot unlock: health %s, warnings %t %t, want healthy and both", health, node, volume)
+	}
+
+	// enroll-tpm clears it without a reboot.
+	tpm.opens = true
+	if _, err := server.EnrollStorageTPM(t.Context(), &agentapi.EnrollStorageTPMRequest{
+		ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName,
+		ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
+		Volume: &agentapi.VolumeRecoveryKeys{Volume: "state", Keys: []string{testStorageKey}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	health, node, volume = warnings(t.Context())
+
+	if health != boothealth.Healthy || node || volume {
+		t.Fatalf("after enroll-tpm: health %s, warnings %t %t, want healthy and neither", health, node, volume)
+	}
+}
+
+// A request that ends while the TPM is asked observes nothing about it.
+func TestCancelledTPMQuestionIsAskedAgain(t *testing.T) {
+	server := newTestServer(t)
+	tpm := &tpmRunner{}
+	server.encryptionCommands = tpm
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	server.tpmCannotUnlock(cancelled, "/dev/disk/by-diskseq/9-part4")
+	tpm.opens = true
+
+	if server.tpmCannotUnlock(t.Context(), "/dev/disk/by-diskseq/9-part4") {
+		t.Fatal("a cancelled question was remembered")
 	}
 }
 
