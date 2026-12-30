@@ -114,12 +114,13 @@ func TestSelectGenerationRefusesRuntimeThatCannotUnlockStorage(t *testing.T) {
 	}{
 		{name: "older runtime, encrypted volume", runtime: "2026.12.1", observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2, refused: true},
 		{name: "older runtime, plaintext volume", runtime: "2026.12.1", observed: plaintextStateVolume, volume: manifest.EncryptionNone},
-		{name: "first runtime that unlocks volumes", runtime: "2026.12.2", observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2},
+		{name: "first runtime that unlocks volumes", runtime: "2027.1.0", observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2},
 		{name: "older runtime, encrypted state", runtime: "2026.12.1", observed: encryptedStateVolume, refused: true},
 		{name: "older candidate, encrypted state", runtime: "2026.12.1-rc.1", observed: encryptedStateVolume, refused: true},
 		{name: "older runtime, unreadable state", runtime: "2026.12.1", observed: unreadableStateVolume, refused: true},
 		{name: "older runtime, plaintext state", runtime: "2026.12.1", observed: plaintextStateVolume},
-		{name: "first runtime that unlocks", runtime: "2026.12.2", observed: encryptedStateVolume},
+		{name: "later patch runtime without the unlock", runtime: "2026.12.9", observed: encryptedStateVolume, refused: true},
+		{name: "first runtime that unlocks", runtime: "2027.1.0", observed: encryptedStateVolume},
 		{name: "development build", runtime: "0.0.0-dev", observed: encryptedStateVolume},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -197,6 +197,8 @@ A rotated key's slot gets the `systemd-cryptenroll` default Argon2 KDF, not the 
 
 Every generation unlocks the same header. A runtime older than the first release with this feature cannot mount encrypted state, so host upgrade and generation selection refuse it on a node whose state is encrypted. A runtime older than the first release with encrypted data volumes boots but leaves them locked, so both refuse it for a configuration that has one.
 
+A node judges a runtime by its version alone. Both first releases are 2027.1.0, above every 2026.12 patch release, and `scripts/katl-release cut` refuses a version and source commit that disagree about them.
+
 systemd guarantees that newer releases read older enrolments but not the reverse. A TPM credential enrolled under a newer release may therefore be unreadable after rollback; the recovery key remains valid. A systemd update that changes the TPM2 token format must pass the enrol, roll back and boot VM test before it ships.
 
 ## Failure and recovery

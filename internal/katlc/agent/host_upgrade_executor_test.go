@@ -427,7 +427,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		wants := []string{"unknown", "cannot read boot health for this boot from systemd", "katlctl node status", "katlctl cluster apply", "katlctl node reboot"}
 		if encrypted != "" {
 			what := map[string]string{"state": "encrypted state partition", "volume": "encrypted volume vault"}[encrypted]
-			wants = []string{"2026.12.1", "cannot unlock", what, "2026.12.2 or later"}
+			wants = []string{"2026.12.1", "cannot unlock", what, "2027.1.0 or later"}
 		}
 		for _, want := range wants {
 			if err == nil || !strings.Contains(failed.FailureReason, want) {

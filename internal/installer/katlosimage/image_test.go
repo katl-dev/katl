@@ -318,8 +318,9 @@ func TestValidateUpgradeCompatibility(t *testing.T) {
 		{name: "older release, plaintext storage", target: release("2026.12.1")},
 		{name: "older release, encrypted state", target: release("2026.12.1"), storage: state, want: "cannot unlock this node's encrypted state partition"},
 		{name: "older release, encrypted volumes", target: release("2026.12.1"), storage: volumes, want: "cannot unlock this node's encrypted volumes ceph, vault"},
-		{name: "first release that unlocks state", target: release("2026.12.2"), storage: state},
-		{name: "first release that unlocks volumes", target: release("2026.12.2"), storage: volumes},
+		{name: "later patch release without the unlock", target: release("2026.12.9"), storage: state, want: "cannot unlock this node's encrypted state partition"},
+		{name: "first release that unlocks state", target: release("2027.1.0"), storage: state},
+		{name: "first release that unlocks volumes", target: release("2027.1.0"), storage: volumes},
 		{name: "architecture", target: func() Index { target := compatible; target.Architecture = "aarch64"; return target }(), want: "architecture"},
 		{name: "writable state interface", target: func() Index { target := compatible; target.RuntimeInterface = "katl-runtime-2"; return target }(), want: "migration or reinstall procedure"},
 	} {
