@@ -45,13 +45,15 @@ milestones, so the work tracked in the rolling `next-release` milestone
 becomes the release's milestone:
 
 1. If `v<version>` is closed, the command stops.
-2. If `v<version>` does not exist, the command renames the one open
-   `next-release` milestone to it. Linked issues keep their milestone as
-   history. If neither milestone exists, create `next-release` and rerun.
+2. If `v<version>` does not exist, the command lists the open work of the one
+   open `next-release` milestone and then renames it. Linked issues keep their
+   milestone as history. If neither milestone exists, create `next-release` and
+   rerun.
 3. If no open `next-release` exists, the command creates one.
 4. The command moves open issues and PRs of `v<version>` that lack the
    `release-blocker` label to `next-release`. Blockers and the notes pull
-   request below stay.
+   request below stay. This covers the work listed before the rename and any
+   listed after it.
 
 Each step reads the current state first and prints one line per action. The
 rename also writes a `Rotation: moving open work to next-release.` line to the

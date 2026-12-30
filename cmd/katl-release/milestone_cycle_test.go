@@ -40,6 +40,9 @@ type cycleWorld struct {
 	// emptyListings is how many listings of a renamed milestone lack its
 	// items, as GitHub's can.
 	emptyListings int
+	// blankRenamed makes both the listing and the count of a renamed
+	// milestone report no items.
+	blankRenamed bool
 }
 
 func newCycleWorld(t *testing.T) *cycleWorld {
@@ -73,7 +76,7 @@ func (w *cycleWorld) read(ctx context.Context, endpoint string, paginate bool, a
 		number, _ := strconv.Atoi(strings.TrimPrefix(endpoint, repoPrefix+"milestones/"))
 		open := 0
 		for _, item := range w.items {
-			if item.milestone == number {
+			if item.milestone == number && !(w.blankRenamed && w.milestones[number]["title"] == "v2026.12.1") {
 				open++
 			}
 		}
@@ -88,7 +91,7 @@ func (w *cycleWorld) read(ctx context.Context, endpoint string, paginate bool, a
 			return json.Marshal([]any{list})
 		}
 		for _, item := range w.items {
-			if item.milestone != milestone {
+			if item.milestone != milestone || w.blankRenamed && w.milestones[milestone]["title"] == "v2026.12.1" {
 				continue
 			}
 			value := map[string]any{"number": item.number, "state": "open", "labels": []any{map[string]string{"name": "area: release"}}}
@@ -219,6 +222,25 @@ func TestCutRotationWithIncompleteListing(t *testing.T) {
 			t.Fatalf("description = %q, #30 in %d, #31 in %d, want a finished rotation", got, w.milestoneOf(30), w.milestoneOf(31))
 		}
 	})
+}
+
+func TestCutRotationWithBlankRenamedMilestone(t *testing.T) {
+	// A renamed milestone's listing and count can agree on no items. Reading
+	// the work only after the rename records a rotation that moved nothing.
+	w := newCycleWorld(t)
+	w.blankRenamed = true
+
+	if _, err := w.cut("cut"); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.milestones[7]["description"]; got != rotationDone {
+		t.Errorf("description = %q, want a finished rotation", got)
+	}
+	for number, milestone := range map[int]int{30: nextNumber, 31: nextNumber, 32: 7} {
+		if got := w.milestoneOf(number); got != milestone {
+			t.Errorf("#%d milestone = %d, want %d", number, got, milestone)
+		}
+	}
 }
 
 func TestCutRotationResumes(t *testing.T) {
