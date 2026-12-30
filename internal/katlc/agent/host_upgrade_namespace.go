@@ -84,13 +84,13 @@ func (e *Executor) prepareUpgradeInNamespace(ctx context.Context, payload katlos
 		KernelCommandLine: kernelcmdline.MergeCurrent(payload.Boot.Compatibility.KernelCommandLine, previous.KernelCommandLine, nil),
 		CreatedAt:         handoff.CreatedAt,
 	}
-	// The source writes the exact planned entry into the private view. The target
-	// planner must reproduce it byte for byte before any live boot mutation.
+	// The source writes the planned entry into the private view. The target
+	// planner must reproduce it before any live boot mutation.
 	machineID, err := os.ReadFile(filepath.Join(p.root, "etc/machine-id"))
 	if err != nil {
 		return preparedUpgrade{}, err
 	}
-	if _, err := generation.WriteEntry(filepath.Join(p.root, "efi"), generation.LoaderRequest{Record: bootRecord, MachineID: strings.TrimSpace(string(machineID))}); err != nil {
+	if err := generation.StagePrebootEntry(filepath.Join(p.root, "efi"), generation.LoaderRequest{Record: bootRecord, MachineID: strings.TrimSpace(string(machineID))}); err != nil {
 		return preparedUpgrade{}, err
 	}
 	imageRoot := payload.Root

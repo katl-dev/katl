@@ -75,6 +75,9 @@ unrelated data volumes.
   atomic replace, because systemd-boot reads only that name. A power cut during
   the write can leave it unreadable. `LoaderEntryDefault` still selects the
   boot, and the next write replaces the file.
+- A healthy boot replaces a loader entry that carries no boot order, under the
+  same name, once. A power cut during that write can damage that one entry.
+  The other generations' entries are not being written.
 - The barrier covers writes already issued. A program that is still writing,
   or that writes later outside an operation, such as kubelet rotating its
   client certificate, is durable only after kernel writeback.

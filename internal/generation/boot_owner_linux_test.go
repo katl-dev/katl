@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -810,4 +811,73 @@ func TestUnwritableLoaderDefaultDoesNotBlockBootHealth(t *testing.T) {
 			t.Fatalf("ConfirmBoot() = %+v, want success and a reported problem", health)
 		}
 	})
+}
+
+// Entries written before an upgrade carry no boot order. Only a healthy boot
+// rewrites them, and only their sort key, because other generations boot them.
+func TestHealthyBootOrdersEntries(t *testing.T) {
+	stage := func(t *testing.T, w *moveWorld) map[string]string {
+		t.Helper()
+		staged := map[string]string{}
+		for _, id := range []string{"gen1", "gen2"} {
+			spec, status, err := ReadGeneration(w.root, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			esp := filepath.Join(w.root, "efi")
+			if err := StagePrebootEntry(esp, LoaderRequest{Record: RecordFromSplit(spec, status), MachineID: testMachineID}); err != nil {
+				t.Fatal(err)
+			}
+			staged[id] = entryContent(t, w, id)
+		}
+		return staged
+	}
+
+	t.Run("healthy trial", func(t *testing.T) {
+		w := newMoveWorld(t)
+		staged := stage(t, w)
+		armTrial(t, w, "apply-7", "gen2")
+		activate(t, w, "b-2", "gen2")
+
+		if _, err := w.mover(nil).ConfirmBoot("boot health passed"); err != nil {
+			t.Fatalf("ConfirmBoot() error = %v", err)
+		}
+
+		for id, before := range staged {
+			got := entryContent(t, w, id)
+			if strings.Contains(got, "\nsort-key katl\n") || withoutSortKey(got) != withoutSortKey(before) {
+				t.Errorf("entry of %s:\n%s\nwant only the sort key of\n%s\nchanged", id, got, before)
+			}
+		}
+	})
+	t.Run("failed trial", func(t *testing.T) {
+		w := newMoveWorld(t)
+		staged := stage(t, w)
+		armTrial(t, w, "apply-7", "gen2")
+		activate(t, w, "b-2", "gen2")
+
+		if _, err := w.mover(nil).FailTrial("unhealthy"); err != nil {
+			t.Fatalf("FailTrial() error = %v", err)
+		}
+
+		for id, before := range staged {
+			if got := entryContent(t, w, id); got != before {
+				t.Errorf("entry of %s:\n%s\nwant unchanged\n%s", id, got, before)
+			}
+		}
+	})
+}
+
+func entryContent(t *testing.T, w *moveWorld, id string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.root, "efi/loader/entries/katl-"+id+".conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func withoutSortKey(content string) string {
+	lines := strings.Split(content, "\n")
+	return strings.Join(slices.DeleteFunc(lines, func(line string) bool { return strings.HasPrefix(line, "sort-key ") }), "\n")
 }

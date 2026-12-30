@@ -21,7 +21,7 @@ func TestRenderEntryA(t *testing.T) {
 	}
 	want := `title KatlOS 2026.9.0-beta.12 (Sep 20 10:41:11)
 version 2026.9.0-beta.12
-sort-key katl
+sort-key katl-7433471165854775807
 machine-id 0123456789abcdef0123456789abcdef
 efi /EFI/katl/katl-0.efi
 options root=PARTUUID=11111111-2222-3333-4444-555555555555 rootfstype=squashfs ro systemd.gpt_auto=no systemd.machine_id=0123456789abcdef0123456789abcdef katl.generation=cluster-config-1789916850235490787 katl.root-slot=root-a console=ttyS0,115200n8
@@ -32,7 +32,7 @@ options root=PARTUUID=11111111-2222-3333-4444-555555555555 rootfstype=squashfs r
 }
 
 func TestRenderEntryB(t *testing.T) {
-	record := abRecord(t, "2026.06.01-002", "root-b", "66666666-7777-8888-9999-000000000000", "0.2.0", "v1.35.1", time.Time{})
+	record := abRecord(t, "2026.06.01-002", "root-b", "66666666-7777-8888-9999-000000000000", "0.2.0", "v1.35.1", time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
 
 	entry, err := RenderEntry(LoaderRequest{Record: record, MachineID: testMachineID, Title: "Katl candidate"})
 	if err != nil {
@@ -40,7 +40,7 @@ func TestRenderEntryB(t *testing.T) {
 	}
 	want := `title Katl candidate
 version 0.2.0
-sort-key katl
+sort-key katl-7443100036854775807
 machine-id 0123456789abcdef0123456789abcdef
 efi /EFI/Linux/katl-2026.06.01-002.efi
 options root=PARTUUID=66666666-7777-8888-9999-000000000000 rootfstype=squashfs ro systemd.gpt_auto=no systemd.machine_id=0123456789abcdef0123456789abcdef katl.generation=2026.06.01-002 katl.root-slot=root-b

@@ -517,6 +517,26 @@ When a status change commits a generation, the owner keeps an existing
 `committedAt` and `committedByOperation`, so live promotion does not overwrite
 them.
 
+## Boot entry order
+
+systemd-boot ranks type-1 entries by `sort-key`, then `machine-id`, then
+`version` descending with its own version comparison, which puts
+`2026.12.1-rc.1` above `2026.12.1`. The order decides the menu and which entry
+boots when no default names one, so Katl states it in `sort-key`, unique per
+generation: `katl-<n>`, where `n` counts down as the generation's creation time
+rises. Newest first is also the order `katlctl node generations list` uses.
+`version` stays in the entry for display and is never compared.
+
+Two releases take part in a host upgrade, and the target compares the source's
+candidate entry byte for byte. That preboot form carries the plain sort key
+`katl`, whichever releases are involved. Every release before boot order was
+explicit writes the same key.
+
+A healthy boot rewrites the sort-key line of each remaining `katl` entry and
+nothing else. A failed boot rewrites nothing. Every ordered key sorts after
+`katl`, so entries that an older release writes after a rollback, which are
+newer than the ordered ones, stay above them.
+
 ## Atomic Writes
 
 Every `selection.json` update uses same-filesystem temporary files, `fsync`,
