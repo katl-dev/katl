@@ -80,7 +80,20 @@ func TestApplyingAnEncryptedVolumeWithholdsGenerationsThatCannotUnlockIt(t *test
 	executor.ConfigApplyRunner = &fakeConfigApplyRunner{}
 	executor.ConfigApplyActivator = &fakeConfigApplyActivator{}
 	executor.recoveryKeys = server.recoveryKeys
-	executor.MountBootRoot = func(context.Context, string) error { return nil }
+	// Every update of the boot menu mounts the boot root first. A caller that
+	// sees the operation finished must find the menu already settled.
+	executor.MountBootRoot = func(context.Context, string) error {
+		records, err := server.Store.List()
+		if err != nil {
+			return err
+		}
+		for _, record := range records {
+			if record.Result != "" {
+				t.Errorf("boot entries updated after operation %s was reported %s", record.OperationID, record.Result)
+			}
+		}
+		return nil
+	}
 	server.Dispatcher = executor
 	ctx := context.Background()
 

@@ -1162,11 +1162,11 @@ func ReadsBootMoves(runtimeVersion string) bool {
 }
 
 // legacyReaders reports whether a generation other than the running one is
-// bootable, by a loader entry the boot menu offers, and runs a release that
-// cannot decode boot-move fields in the selection. Every doubt counts towards
-// such a reader: an unreadable record is one, and without a readable entries
-// directory every record counts as bootable. A directory without a record is
-// not a generation yet.
+// bootable, by a loader entry the boot menu offers or one withheld from it that
+// may be restored, and runs a release that cannot decode boot-move fields in the
+// selection. Every doubt counts towards such a reader: an unreadable record is
+// one, and without a readable entries directory every record counts as
+// bootable. A directory without a record is not a generation yet.
 func legacyReaders(root, running string) bool {
 	records, err := os.ReadDir(rootedPathUnchecked(root, GenerationRecordsDir))
 	if errors.Is(err, os.ErrNotExist) {

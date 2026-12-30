@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/katl-dev/katl/internal/flavour"
@@ -648,13 +649,16 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 		_, markErr := e.failRecordPhase(record.OperationID, "render-generation-refused", "render-generation", "render-generation", "volume transition apply mode is unsafe", err)
 		return errorsJoin(err, markErr)
 	}
+	// settleOffer brings the boot menu to what the committed generations need.
+	// It runs before the outcome is recorded, so an operation reported finished
+	// has a settled menu; the defer covers the earlier returns.
+	settleOffer := func() {}
 	if plan.Plan.Decision.AcceptedMode == generation.ApplyModeLive {
 		if err := e.markLiveConfigApplyStarted(record.OperationID, plan, startedAt); err != nil {
 			return err
 		}
 		// Retained generations that could not unlock a volume stop being
-		// bootable before the first write to it, and the offer is settled again
-		// once the apply has committed or failed.
+		// bootable before the first write to it.
 		if encrypted := declaredEncryptedVolumes(desiredManifest); len(encrypted) > 0 {
 			if err := e.offerBootGenerations(ctx, encrypted); err != nil {
 				err = fmt.Errorf("withhold generations that could not unlock an encrypted volume: %w", err)
@@ -662,12 +666,13 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 				return errorsJoin(err, markErr)
 			}
 		}
-		defer func() {
+		settleOffer = sync.OnceFunc(func() {
 			// The maintenance loop repeats this if it fails here.
 			if err := e.offerBootGenerations(context.WithoutCancel(ctx), nil); err != nil {
 				log.Printf("update bootable generations after %s: %v", record.OperationID, err)
 			}
-		}()
+		})
+		defer settleOffer()
 		bindings, volumeErr := e.applyVolumes(ctx, e.volumeKeys(record.OperationID), base.CurrentManifest, desiredManifest, base.CurrentRecord.VolumeBindings, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.DestructiveStorageAcknowledgements, record.ConfigApplyRequest.VolumeRebinds)
 		if volumeErr != nil {
 			_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", "volume transition failed before generation rendering", volumeErr)
@@ -719,6 +724,7 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 			}
 		}
 	}
+	settleOffer()
 	if err != nil {
 		_, artifactErr := e.Store.AddDiagnosticArtifact(record.OperationID, "config-apply-error", []byte(inventory.Redact(err.Error())), completedAt)
 		_, markErr := e.failConfigApplyRecord(record.OperationID, result, "render-generation-failed", "render-generation", "render-generation", "config apply failed before completion", errorsJoin(err, artifactErr), completedAt)
