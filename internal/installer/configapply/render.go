@@ -20,9 +20,9 @@ import (
 // change. Released agents decode requests strictly and refuse both fields.
 const OperationKindExtensionAdmission = "extension-admission/v1"
 
-// OperationKindStorageEncryption is advertised by agents that create and
+// OperationKindEncryptedVolumes is advertised by agents that create and
 // unlock encrypted data volumes.
-const OperationKindStorageEncryption = "storage-encryption/v1"
+const OperationKindEncryptedVolumes = "encrypted-volumes/v1"
 
 type RenderNodeRequest struct {
 	SystemExtensionSelections *[]systemextensionbundle.Selection
@@ -46,13 +46,13 @@ type RenderNodeRequest struct {
 // operationKinds reads and can carry out.
 func (r *RenderNodeRequest) ForAgent(operationKinds []string) {
 	r.ExtensionAdmission = slices.Contains(operationKinds, OperationKindExtensionAdmission)
-	r.StorageEncryption = slices.Contains(operationKinds, OperationKindStorageEncryption)
+	r.StorageEncryption = slices.Contains(operationKinds, OperationKindEncryptedVolumes)
 }
 
 // ForThisRelease renders for an agent of this release, when there is no node
 // to ask.
 func (r *RenderNodeRequest) ForThisRelease() {
-	r.ForAgent([]string{OperationKindExtensionAdmission, OperationKindStorageEncryption})
+	r.ForAgent([]string{OperationKindExtensionAdmission, OperationKindEncryptedVolumes})
 }
 
 type renderedNodeConfigurationChange struct {
@@ -231,7 +231,7 @@ func renderExtensionAdmission(spec *renderedNodeConfigurationChangeSpec, nodeNam
 }
 
 // checkVolumeEncryption owns which agents receive encrypted volumes. An agent
-// that does not advertise OperationKindStorageEncryption can neither create nor
+// that does not advertise OperationKindEncryptedVolumes can neither create nor
 // unlock one.
 func checkVolumeEncryption(nodeName string, volumes []manifest.Volume, supported bool) error {
 	if supported {

@@ -99,8 +99,6 @@ func TestBootMoveReaderRuleHasOneOwner(t *testing.T) {
 func TestNodeReleaseComparisonHasOneOwner(t *testing.T) {
 	allowlist := []bootTargetAllowance{
 		{"internal/generation/boot_mover.go", "package scope: uses releaseversion.Version", "declares the first reader release"},
-		{"internal/generation/runtime_release.go", "package scope: uses releaseversion.Version", "declares the first release with encrypted storage"},
-		{"internal/generation/runtime_release.go", "package scope: uses releaseversion.Version", "names each capability's first release"},
 		{"internal/generation/runtime_release.go", "releaseAtLeast: uses releaseversion.Version", "the one comparison"},
 		{"internal/generation/runtime_release.go", "releaseAtLeast: uses releaseversion.Parse", "the one comparison"},
 		{"internal/generation/runtime_release.go", "releaseAtLeast: uses releaseversion.Dev", "the one comparison"},

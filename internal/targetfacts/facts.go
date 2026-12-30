@@ -22,8 +22,8 @@ const (
 	RecordPath       = "usr/lib/katl/target-facts.json"
 	KernelConfigPath = "usr/lib/katl/kernel.config"
 	// schemaVersion is bumped by every change to the fields of Facts,
-	// including its nested types.
-	schemaVersion = 1
+	// including its nested types. A name added to Capabilities is not one.
+	schemaVersion = 2
 )
 
 // NewerSchemaError reports facts that a later release wrote under a schema
@@ -47,6 +47,7 @@ type Facts struct {
 	Kernel        Kernel                  `json:"kernel"`
 	BasePaths     pathinventory.Inventory `json:"basePaths"`
 	Policy        Policy                  `json:"policy"`
+	Capabilities  Capabilities            `json:"capabilities,omitempty"`
 }
 
 type Policy struct {
@@ -224,6 +225,7 @@ func Measure(root string, excluded ...string) (Facts, error) {
 		Kernel:        kernel,
 		BasePaths:     paths,
 		Policy:        policy,
+		Capabilities:  DeclaredCapabilities(),
 	}, nil
 }
 
@@ -264,6 +266,9 @@ func Compare(shipped, root Facts) error {
 		!slices.Equal(shipped.Policy.ReservedStateDirectoryNames, root.Policy.ReservedStateDirectoryNames) ||
 		shipped.Policy.LegacyAcceptanceRule != root.Policy.LegacyAcceptanceRule {
 		return fmt.Errorf("target facts: extension policy disagrees")
+	}
+	if !maps.EqualFunc(shipped.Capabilities, root.Capabilities, slices.Equal) {
+		return fmt.Errorf("target facts: capabilities: shipped %v, root %v", shipped.Capabilities, root.Capabilities)
 	}
 	return nil
 }

@@ -20,6 +20,8 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/runtimecapability"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 func TestResolveDirectoryAcceptsInstallImage(t *testing.T) {
@@ -304,28 +306,29 @@ func TestHostUpgradePlanRejectsRuntimeInterfaceChange(t *testing.T) {
 
 func TestValidateUpgradeCompatibility(t *testing.T) {
 	source, _ := knownGoodGeneration(t, "gen0", strings.Repeat("b", 64), "v1.36.0")
-	compatible := upgradePayload(t, nil).Index
-	release := func(version string) Index { target := compatible; target.Version = version; return target }
-	state := generation.EncryptedStorage{State: true}
-	volumes := generation.EncryptedStorage{Volumes: []string{"ceph", "vault"}}
+	declaring := workstationtest.SquashFS(t, map[string]string{"usr/lib/katl/target-facts.json": `{"schemaVersion":2,"capabilities":{"node":["storage-encryption-v1"]}}`})
+	plain := workstationtest.SquashFS(t, nil)
+	needs := runtimecapability.EncryptedState(func() (bool, error) { return true, nil })
 	for _, test := range []struct {
-		name    string
-		target  Index
-		storage generation.EncryptedStorage
-		want    string
+		name   string
+		modify func(*Payload)
+		needs  []runtimecapability.Requirement
+		want   string
 	}{
-		{name: "compatible", target: compatible},
-		{name: "older release, plaintext storage", target: release("2026.12.1")},
-		{name: "older release, encrypted state", target: release("2026.12.1"), storage: state, want: "cannot unlock this node's encrypted state partition"},
-		{name: "older release, encrypted volumes", target: release("2026.12.1"), storage: volumes, want: "cannot unlock this node's encrypted volumes ceph, vault"},
-		{name: "later patch release without the unlock", target: release("2026.12.9"), storage: state, want: "cannot unlock this node's encrypted state partition"},
-		{name: "first release that unlocks state", target: release("2027.1.0"), storage: state},
-		{name: "first release that unlocks volumes", target: release("2027.1.0"), storage: volumes},
-		{name: "architecture", target: func() Index { target := compatible; target.Architecture = "aarch64"; return target }(), want: "architecture"},
-		{name: "writable state interface", target: func() Index { target := compatible; target.RuntimeInterface = "katl-runtime-2"; return target }(), want: "migration or reinstall procedure"},
+		// The fixture's runtime cannot be read, which matters only to a node
+		// that needs something of it.
+		{name: "compatible"},
+		{name: "declared", modify: func(p *Payload) { p.Root, p.Runtime.Path = filepath.Dir(declaring), filepath.Base(declaring) }, needs: []runtimecapability.Requirement{needs}},
+		{name: "not declared", modify: func(p *Payload) { p.Root, p.Runtime.Path = filepath.Dir(plain), filepath.Base(plain) }, needs: []runtimecapability.Requirement{needs}, want: "does not declare capability storage-encryption-v1, needed because the state partition is encrypted; choose a KatlOS release that declares it"},
+		{name: "architecture", modify: func(p *Payload) { p.Index.Architecture = "aarch64" }, want: "architecture"},
+		{name: "writable state interface", modify: func(p *Payload) { p.Index.RuntimeInterface = "katl-runtime-2" }, want: "migration or reinstall procedure"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			err := ValidateUpgradeCompatibility(source, test.target, test.storage)
+			payload := upgradePayload(t, nil)
+			if test.modify != nil {
+				test.modify(&payload)
+			}
+			err := payload.ValidateUpgradeCompatibility(source, test.needs...)
 			if test.want == "" && err != nil {
 				t.Fatalf("ValidateUpgradeCompatibility() error = %v", err)
 			}

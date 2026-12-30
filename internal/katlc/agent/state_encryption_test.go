@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -103,25 +104,38 @@ func writeStateEncryptionManifest(t *testing.T, root, requested string) {
 	}
 }
 
-func TestSelectGenerationRefusesRuntimeThatCannotUnlockStorage(t *testing.T) {
+func TestSelectGenerationRefusesRuntimeWithoutNeededCapability(t *testing.T) {
+	const (
+		released   = "usr/lib/katl/configuration-capabilities-v1"
+		facts      = "usr/lib/katl/target-facts.json"
+		otherSlot  = "cccccccc-1111-2222-3333-444444444444"
+		absentSlot = "dddddddd-1111-2222-3333-444444444444"
+	)
+	encryption := map[string]string{facts: `{"schemaVersion":2,"capabilities":{"node":["storage-encryption-v1"]}}`}
+	sharedBase := map[string]string{released: "shared-kubelet-base-v1\n"}
 	for _, test := range []struct {
-		name, runtime string
-		observed      stateVolumeReader
-		// volume is the encryption of the selected generation's data volume;
-		// empty records no configuration for it.
-		volume  string
-		refused bool
+		name     string
+		declares map[string]string
+		observed stateVolumeReader
+		// slot holds the selected generation's root; empty is otherSlot.
+		slot string
+		// volume is the encryption of the selected generation's data volume.
+		volume     string
+		sharedBase bool
+		// refused is part of the expected refusal; empty expects none.
+		refused string
 	}{
-		{name: "older runtime, encrypted volume", runtime: "2026.12.1", observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2, refused: true},
-		{name: "older runtime, plaintext volume", runtime: "2026.12.1", observed: plaintextStateVolume, volume: manifest.EncryptionNone},
-		{name: "first runtime that unlocks volumes", runtime: "2027.1.0", observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2},
-		{name: "older runtime, encrypted state", runtime: "2026.12.1", observed: encryptedStateVolume, refused: true},
-		{name: "older candidate, encrypted state", runtime: "2026.12.1-rc.1", observed: encryptedStateVolume, refused: true},
-		{name: "older runtime, unreadable state", runtime: "2026.12.1", observed: unreadableStateVolume, refused: true},
-		{name: "older runtime, plaintext state", runtime: "2026.12.1", observed: plaintextStateVolume},
-		{name: "later patch runtime without the unlock", runtime: "2026.12.9", observed: encryptedStateVolume, refused: true},
-		{name: "first runtime that unlocks", runtime: "2027.1.0", observed: encryptedStateVolume},
-		{name: "development build", runtime: "0.0.0-dev", observed: encryptedStateVolume},
+		{name: "encrypted volume", declares: sharedBase, observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2, refused: "volume vault is encrypted"},
+		{name: "encrypted volume, declared", declares: encryption, observed: plaintextStateVolume, volume: manifest.EncryptionLUKS2},
+		{name: "plaintext volume", declares: sharedBase, observed: plaintextStateVolume, volume: manifest.EncryptionNone},
+		{name: "encrypted state", declares: sharedBase, observed: encryptedStateVolume, refused: "the state partition is encrypted"},
+		{name: "encrypted state, declared", declares: encryption, observed: encryptedStateVolume},
+		{name: "unreadable state", declares: sharedBase, observed: unreadableStateVolume, refused: "check whether state is encrypted"},
+		{name: "unreadable state, declared", declares: encryption, observed: unreadableStateVolume},
+		{name: "plaintext state", observed: plaintextStateVolume},
+		{name: "shared kubelet base", observed: plaintextStateVolume, sharedBase: true, refused: "shared-kubelet-base-v1"},
+		{name: "shared kubelet base, declared", declares: sharedBase, observed: plaintextStateVolume, sharedBase: true},
+		{name: "root slot that cannot be read", declares: encryption, observed: encryptedStateVolume, slot: absentSlot, refused: "its declaration could not be read"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := newTestServer(t)
@@ -133,7 +147,10 @@ func TestSelectGenerationRefusesRuntimeThatCannotUnlockStorage(t *testing.T) {
 			spec.GenerationID = "earlier"
 			spec.Confexts = nil
 			spec.Boot.LoaderEntryPath = "loader/entries/katl-earlier.conf"
-			spec.Root.RuntimeVersion = test.runtime
+			spec.Root.PartitionUUID = otherSlot
+			if test.slot != "" {
+				spec.Root.PartitionUUID = test.slot
+			}
 			state, err := generation.NewGenerationStatus(spec, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, spec.CreatedAt)
 			if err != nil {
 				t.Fatal(err)
@@ -141,8 +158,9 @@ func TestSelectGenerationRefusesRuntimeThatCannotUnlockStorage(t *testing.T) {
 			if err := generation.WriteGeneration(server.Root, spec, state, nil); err != nil {
 				t.Fatal(err)
 			}
+			config := validVolumeStatusManifest()
+			config.Install.Volumes = nil
 			if test.volume != "" {
-				config := validVolumeStatusManifest()
 				config.Install.Volumes = []manifest.Volume{{
 					Name: "vault", Selector: manifest.VolumeSelector{Disk: &manifest.DiskSelector{Serial: "vault"}}, Filesystem: "xfs",
 					Encryption: &manifest.Encryption{Type: test.volume},
@@ -150,12 +168,30 @@ func TestSelectGenerationRefusesRuntimeThatCannotUnlockStorage(t *testing.T) {
 				if test.volume == manifest.EncryptionLUKS2 {
 					config.Install.Volumes[0].Encryption.Unlock = &manifest.Unlock{TPM2: &manifest.TPM2Unlock{}}
 				}
-				if err := configapply.WriteGenerationManifest(server.Root, "earlier", config); err != nil {
+			}
+			if test.sharedBase {
+				plan := bootstrapRuntimeKubeadmConfigs("control-plane")["default"]
+				plan.SharedKubeletBase = true
+				config.Node.Kubernetes.Kubeadm.ConfigRef = plan.Name
+				if err := configapply.WriteGenerationKubeadmConfig(server.Root, "earlier", testNodeInput(t, plan)); err != nil {
 					t.Fatal(err)
 				}
 			}
+			if err := configapply.WriteGenerationManifest(server.Root, "earlier", config); err != nil {
+				t.Fatal(err)
+			}
+
+			// The selected generation's root is not the booted one.
+			host := newHostDisks(t, hostDisk{name: "vda", seq: 1, partitions: []hostPartition{
+				{1, "KATL_ESP", "esp-partuuid", espType},
+				{2, "KATL_ROOT_A", "aaaaaaaa-1111-2222-3333-444444444444", rootType},
+				{3, "KATL_ROOT_B", otherSlot, rootType},
+				{4, "KATL_STATE", "state-partuuid", stateType},
+			}})
+			writeTestFile(t, filepath.Join(server.Root, "dev/vda3"), runtimeHolding(t, test.declares))
 			server.readStateVolume = test.observed
 			server.volumeDevices = hermeticVolumeDevices(t)
+			server.volumeDevices.bootedDisk = host.booted(0, 2)
 			server.RunVolumeDiscovery = decoyDiskRunner("")
 			reached := false
 			server.MountBootRoot = func(context.Context, string) error { reached = true; return errors.New("stop after preflight") }
@@ -165,13 +201,16 @@ func TestSelectGenerationRefusesRuntimeThatCannotUnlockStorage(t *testing.T) {
 				ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
 			})
 
-			if test.refused && (reached || status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "cannot unlock")) {
-				t.Fatalf("SelectGeneration() = %v (boot entries reached: %t), want a refusal naming unlocking", err, reached)
+			if test.refused != "" {
+				if reached || status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), test.refused) {
+					t.Fatalf("SelectGeneration() = %v (boot entries reached: %t), want a refusal saying %q", err, reached, test.refused)
+				}
+				return
 			}
 			// A selected volume still has to resolve, which this node's disks
 			// do not provide for; only a generation without one gets further.
-			if !test.refused && (strings.Contains(fmt.Sprint(err), "cannot unlock") || test.volume == "" && !reached) {
-				t.Fatalf("SelectGeneration() = %v (boot entries reached: %t), want no refusal for unlocking", err, reached)
+			if strings.Contains(fmt.Sprint(err), "capability") || test.volume == "" && !reached {
+				t.Fatalf("SelectGeneration() = %v (boot entries reached: %t), want no capability refusal", err, reached)
 			}
 		})
 	}

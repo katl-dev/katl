@@ -15,19 +15,22 @@ func TestDecodeSchemaVersion(t *testing.T) {
 		newer     int
 		malformed bool
 	}{
-		{name: "current", data: `{"schemaVersion":1,` + fields + `}`},
+		{name: "current", data: `{"schemaVersion":2,` + fields + `}`},
+		{name: "earlier", data: `{"schemaVersion":1,` + fields + `}`},
+		// A capability kind added later does not change the schema version.
+		{name: "current with a capability kind it does not know", data: `{"schemaVersion":2,` + fields + `,"capabilities":{"abi":["katl-extension-1"]}}`},
 
-		{name: "newer", data: `{"schemaVersion":2,` + fields + `}`, newer: 2},
+		{name: "newer", data: `{"schemaVersion":3,` + fields + `}`, newer: 3},
 		{name: "newer with an unknown field", data: `{"schemaVersion":3,` + fields + `,"capabilities":{}}`, newer: 3},
-		{name: "newer with a changed field", data: `{"schemaVersion":2,"kernel":"6.12.0"}`, newer: 2},
-		{name: "newer without required fields", data: `{"schemaVersion":2}`, newer: 2},
+		{name: "newer with a changed field", data: `{"schemaVersion":3,"kernel":"6.12.0"}`, newer: 3},
+		{name: "newer without required fields", data: `{"schemaVersion":3}`, newer: 3},
 
-		{name: "current with an unknown field", data: `{"schemaVersion":1,` + fields + `,"capabilities":{}}`, malformed: true},
+		{name: "current with an unknown field", data: `{"schemaVersion":2,` + fields + `,"extra":{}}`, malformed: true},
 		{name: "no version", data: `{` + fields + `}`, malformed: true},
-		{name: "no version with an unknown field", data: `{` + fields + `,"capabilities":{}}`, malformed: true},
+		{name: "no version with an unknown field", data: `{` + fields + `,"extra":{}}`, malformed: true},
 		{name: "negative version", data: `{"schemaVersion":-1,` + fields + `}`, malformed: true},
-		{name: "version of another type", data: `{"schemaVersion":"2",` + fields + `}`, malformed: true},
-		{name: "truncated newer", data: `{"schemaVersion":2,`, malformed: true},
+		{name: "version of another type", data: `{"schemaVersion":"3",` + fields + `}`, malformed: true},
+		{name: "truncated newer", data: `{"schemaVersion":3,`, malformed: true},
 		{name: "second value", data: `{"schemaVersion":1,` + fields + `}{}`, malformed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {

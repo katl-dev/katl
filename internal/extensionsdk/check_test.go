@@ -424,8 +424,8 @@ func TestCheckCannotRun(t *testing.T) {
 	refused(t, targetImage(t, func(f *target) { f.facts = nil }),
 		"the KatlOS image at --target carries no target facts. Use a KatlOS image from a newer release")
 	const useTargetRelease = "Use the katlctl and extension SDK of that image's KatlOS release"
-	newer := targetImage(t, func(f *target) { f.facts.SchemaVersion = 2 })
-	refused(t, newer, "schema version 2 is newer than this program")
+	newer := targetImage(t, func(f *target) { f.facts.SchemaVersion = 3 })
+	refused(t, newer, "schema version 3 is newer than this program")
 	refused(t, newer, useTargetRelease)
 	// Malformed facts do not call for another release's tools.
 	malformed := targetImage(t, func(f *target) { f.facts.SchemaVersion = 0 })

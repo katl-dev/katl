@@ -81,11 +81,7 @@ func (e *Executor) executeHostUpgradeHandoff(
 	if err := katlosimage.ValidateHostUpgradeSource(previous, previousStatus, kubernetesState.bootstrapped); err != nil {
 		return fail("verify-katlos-image", err)
 	}
-	stranded, err := strandedStorage(e.readStateVolume, e.Root, previous.GenerationID, payload.Index.Version)
-	if err != nil {
-		return fail("verify-katlos-image", err)
-	}
-	if err := katlosimage.ValidateUpgradeCompatibility(previous, payload.Index, stranded); err != nil {
+	if err := payload.ValidateUpgradeCompatibility(previous, nodeRequirements(e.readStateVolume, e.Root, previous.GenerationID)...); err != nil {
 		return fail("verify-katlos-image", err)
 	}
 	if err := kernelcmdline.ValidateRequiredCompatibility(previous.ConfiguredKernelCommandLine, payload.Boot.Compatibility.KernelCommandLine); err != nil {

@@ -1191,6 +1191,13 @@ func sha256Hex(data []byte) string {
 
 func selectBootGeneration(t *testing.T, ctx context.Context, endpoint, node, id string, oneShot bool) {
 	t.Helper()
+	if err := trySelectBootGeneration(t, ctx, endpoint, node, id, oneShot); err != nil {
+		t.Fatalf("select generation: %v", err)
+	}
+}
+
+func trySelectBootGeneration(t *testing.T, ctx context.Context, endpoint, node, id string, oneShot bool) error {
+	t.Helper()
 	conn, client := dialKatlcAgentForVMTest(t, ctx, endpoint, node)
 	defer conn.Close()
 	state, err := client.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
@@ -1198,9 +1205,7 @@ func selectBootGeneration(t *testing.T, ctx context.Context, endpoint, node, id 
 		t.Fatal(err)
 	}
 	_, err = client.SelectGeneration(ctx, &agentapi.GenerationMutationRequest{GenerationId: id, OneShot: oneShot, ExpectedMachineId: state.MachineId, ExpectedCurrentGenerationId: state.CurrentGenerationId, ExpectedEnrollmentId: state.EnrollmentId, ExpectedInventoryNodeName: state.InventoryNodeName})
-	if err != nil {
-		t.Fatalf("select generation: %v", err)
-	}
+	return err
 }
 
 func waitActiveGeneration(t *testing.T, ctx context.Context, guest *GuestControl, id string) {

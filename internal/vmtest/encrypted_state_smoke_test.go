@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/handoff"
 	"github.com/katl-dev/katl/internal/installer/operation"
@@ -21,6 +22,7 @@ import (
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/recoverykey"
 	"github.com/katl-dev/katl/internal/retry"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 // TestEncryptedStateInstall installs a node with an encrypted state partition,
@@ -373,6 +375,8 @@ func upgradeEncryptedNode(t *testing.T, ctx context.Context, node *RunningInstal
 		}
 	}
 
+	requireIncapableUpgradeRefused(t, ctx, endpoint, node.Name, previousGeneration)
+
 	failing, err := os.ReadFile(configApplyFixture(t, "next-boot-required-unit-failure.yaml"))
 	if err != nil {
 		t.Fatal(err)
@@ -401,6 +405,7 @@ func upgradeEncryptedNode(t *testing.T, ctx context.Context, node *RunningInstal
 		t.Fatal("a host upgrade rewrote the LUKS header")
 	}
 
+	requireIncapableSelectionRefused(t, ctx, guest, endpoint, node.Name, previousSpec)
 	selectBootGeneration(t, ctx, endpoint, node.Name, previousGeneration, false)
 	guest, client = restartGuestAndReconnect(t, ctx, node, guest, client)
 	waitGenerationPromotion(t, ctx, guest, previousGeneration)
@@ -442,6 +447,73 @@ func requireEncryptionStatus(t *testing.T, ctx context.Context, guest *GuestCont
 		got.GetLuksUuid() != uuid || !slices.Equal(types, []string{"password", "tpm2"}) || got.GetDiagnostic() != "" {
 		t.Fatalf("%s: state encryption status = %+v, want unlocked luks2 %s with password and tpm2", phase, got, uuid)
 	}
+}
+
+// incapableRuntimeRoot is a runtime root declaring only what a release without
+// encryption support declares.
+func incapableRuntimeRoot(t *testing.T) []byte {
+	t.Helper()
+	image := workstationtest.SquashFS(t, map[string]string{"usr/lib/katl/configuration-capabilities-v1": "shared-kubelet-base-v1\n"})
+	data, err := os.ReadFile(image)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// requireIncapableUpgradeRefused stages an upgrade image whose runtime could
+// not open the node's state, which its plan must refuse.
+func requireIncapableUpgradeRefused(t *testing.T, ctx context.Context, endpoint, node, currentGeneration string) {
+	t.Helper()
+	const version = "2099.1.0"
+	_, path := writeSysupdateUpgradeImagePayload(t, t.TempDir(), version, incapableRuntimeRoot(t), []byte("unbootable uki"))
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := fileSHA256(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	image := builtUpgradeImage{Path: path, Version: version, SHA256: digest, SizeBytes: uint64(info.Size())}
+	conn, katlc := dialKatlcAgentForVMTest(t, ctx, endpoint, node)
+	status, err := katlc.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
+	conn.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	localRef := stageHostUpgradeArtifactForVMTest(t, ctx, endpoint, node, status.GetMachineId(), image)
+	assertHostUpgradePlanRejected(t, ctx, endpoint, node, status.GetMachineId(), currentGeneration, "host-upgrade-incapable", localRef, image, "", "does not declare capability storage-encryption-v1")
+}
+
+// requireIncapableSelectionRefused replaces the start of an inactive
+// generation's root slot with a runtime that could not open the node's state.
+// Selecting that generation must be refused from what the slot holds, and the
+// slot is put back.
+func requireIncapableSelectionRefused(t *testing.T, ctx context.Context, guest *GuestControl, endpoint, node string, spec generation.GenerationSpec) {
+	t.Helper()
+	const (
+		saved       = "/var/lib/katl/test-artifacts/root-slot-head"
+		replacement = "/var/lib/katl/test-artifacts/incapable-root.squashfs"
+	)
+	slot := "/dev/disk/by-partuuid/" + spec.Root.PartitionUUID
+	image := incapableRuntimeRoot(t)
+	const head = 64 << 10
+	if len(image) > head {
+		t.Fatalf("replacement runtime root is %d bytes, more than the %d saved from the slot", len(image), head)
+	}
+
+	guestCommandOutput(t, ctx, guest, "save-root-slot", "dd", "if="+slot, "of="+saved, "bs=64K", "count=1", "iflag=fullblock", "status=none")
+	writeGuestFile(t, ctx, guest, replacement, image, 0o600)
+	guestCommandOutput(t, ctx, guest, "replace-root-slot", "dd", "if="+replacement, "of="+slot, "conv=notrunc,fsync", "status=none")
+	err := trySelectBootGeneration(t, ctx, endpoint, node, spec.GenerationID, false)
+	if err == nil || !strings.Contains(err.Error(), "does not declare capability storage-encryption-v1") {
+		t.Fatalf("selection of a generation without encryption support: %v", err)
+	}
+	if target := bootSelectionFromGuest(t, ctx, guest).TargetBootGenerationID; target != "" {
+		t.Fatalf("refused selection set boot generation %s", target)
+	}
+	guestCommandOutput(t, ctx, guest, "restore-root-slot", "dd", "if="+saved, "of="+slot, "bs=64K", "conv=notrunc,fsync", "status=none")
 }
 
 // encryptedStateManifest returns the install manifest at path with an

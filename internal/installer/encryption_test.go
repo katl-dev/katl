@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/installer/discovery"
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
 	"github.com/katl-dev/katl/internal/recoverykey"
 )
@@ -52,7 +53,7 @@ func TestRunnerRefusesEncryptionBeforeMutation(t *testing.T) {
 				TargetRoot:     t.TempDir(),
 				Commands:       commands,
 				Store:          store,
-				KatlosResolver: &recordingKatlosResolver{payload: planningPayload()},
+				KatlosResolver: &recordingKatlosResolver{payload: encryptionCapablePayload(t)},
 				Discovery:      &sequenceDiscoverySource{facts: []discovery.HardwareFacts{planningFacts(), planningFacts(), planningFacts()}},
 				RecoveryKeys:   test.keys,
 				encryptionDir:  t.TempDir(),
@@ -73,4 +74,13 @@ func TestRunnerRefusesEncryptionBeforeMutation(t *testing.T) {
 			}
 		})
 	}
+}
+
+// encryptionCapablePayload is planningPayload with a runtime that can open
+// encrypted storage.
+func encryptionCapablePayload(t *testing.T) katlosimage.Payload {
+	t.Helper()
+	payload, runtime := planningPayload(), runtimeCapabilityFixture(t, map[string]string{"usr/lib/katl/target-facts.json": `{"schemaVersion":2,"capabilities":{"node":["storage-encryption-v1"]}}`})
+	payload.Root, payload.Runtime.Path = runtime.Root, runtime.Runtime.Path
+	return payload
 }
