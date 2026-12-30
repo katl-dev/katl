@@ -457,6 +457,25 @@ esac
 	}
 }
 
+// A loaded host can deliver the end of a finished command's output late. The
+// background writer stands in for that delay.
+func TestLibvirtVMExecutorWaitsForLateOutput(t *testing.T) {
+	virsh := filepath.Join(t.TempDir(), "virsh")
+	writeExecutable(t, virsh, `#!/usr/bin/env bash
+printf "<domain type='kvm'><devices><vsock model='virtio'>"
+{ sleep 0.5; printf "<cid auto='yes' address='7'/></vsock></devices></domain>"; } &
+exit 0
+`)
+
+	cid, err := LibvirtVMExecutor{VirshPath: virsh, DomainName: "katl-run-1"}.liveGuestCID(t.Context())
+	if err != nil {
+		t.Fatalf("liveGuestCID() error = %v", err)
+	}
+	if cid != 7 {
+		t.Fatalf("liveGuestCID() = %d, want 7", cid)
+	}
+}
+
 func TestLibvirtVMExecutorCleansUpOnCancellation(t *testing.T) {
 	tmp := t.TempDir()
 	logPath := filepath.Join(tmp, "virsh.log")

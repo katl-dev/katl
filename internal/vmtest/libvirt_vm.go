@@ -650,7 +650,9 @@ func (e LibvirtVMExecutor) virshCommand(ctx context.Context, args ...string) *ex
 	if e.TempDir != "" {
 		cmd.Env = append(os.Environ(), "TMPDIR="+e.TempDir)
 	}
-	cmd.WaitDelay = 100 * time.Millisecond
+	// This also bounds how long a loaded host may take to deliver the output
+	// of a command that has already succeeded.
+	cmd.WaitDelay = e.cleanupTimeout()
 	return cmd
 }
 
