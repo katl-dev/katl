@@ -25,5 +25,7 @@ release is refused, and so is selecting a generation that declares the volume on
 one. A generation recorded before the volume was added does not declare it, so
 it can still be selected, and it leaves the disk unmounted and unchanged. On a
 release that cannot unlock the volume, `katlctl node generations select` cannot
-read the newer generations that declare it, so return by picking the generation
-you rolled back from in the boot menu at the console.
+read the newer generations that declare it. To return to one, first select a
+generation of the newer release that does not declare the volume, such as the one
+the upgrade created, and reboot. Then select the generation you rolled back from
+and reboot again. You can also pick it in the boot menu at the console.

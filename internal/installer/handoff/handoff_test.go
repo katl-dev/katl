@@ -153,8 +153,14 @@ func TestHandoffStatusUsesDurableInstallerState(t *testing.T) {
 	server.SetStatusReader(func() (installstatus.Record, error) {
 		return durable, nil
 	})
+	server.SetEncryptedVolumesReader(func() ([]installstatus.EncryptedVolume, error) {
+		return []installstatus.EncryptedVolume{{Name: "data"}}, nil
+	})
 
 	status := server.Status()
+	if len(status.EncryptedVolumes) != 1 || status.EncryptedVolumes[0].Name != "data" {
+		t.Fatalf("encrypted volumes = %#v", status.EncryptedVolumes)
+	}
 	if status.InstallStatus.State != "reboot-requested" || status.InstallStatus.CurrentStep != "Reboot" || status.InstallStatus.InstalledGeneration != "0" {
 		t.Fatalf("durable install status = %#v", status.InstallStatus)
 	}

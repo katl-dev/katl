@@ -1552,7 +1552,7 @@ func (s *Server) operationStatus(record operation.OperationRecord, includeDiagno
 		ConfigApplyPhase:        record.ConfigApplyPhase,
 		ResumeSupported:         bootstrapContinuationEligible(record),
 		ChangedDomains:          slices.Clone(record.ChangedDomains),
-		EncryptedVolumes:        encryptedVolumesToProto(record.EncryptedVolumes),
+		EncryptedVolumes:        encryptedVolumesToProto(s.Store.EncryptedVolumes(record.OperationID)),
 	}
 	if record.KubeadmUpgradeEvidence != nil {
 		out.EtcdUpgrade = etcdEvidenceProto(record.KubeadmUpgradeEvidence.Etcd)

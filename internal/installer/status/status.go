@@ -68,7 +68,6 @@ type Record struct {
 	TargetDiskStableID    string    `json:"targetDiskStableID,omitempty"`
 	// TargetDisk is the disk this install resolved and is bound to.
 	TargetDisk          *discovery.DiskIdentity `json:"targetDisk,omitempty"`
-	EncryptedVolumes    []EncryptedVolume       `json:"encryptedVolumes,omitempty"`
 	SelectedRootSlot    string                  `json:"selectedRootSlot,omitempty"`
 	InstalledGeneration string                  `json:"installedGeneration,omitempty"`
 	BootArtifactVersion string                  `json:"bootArtifactVersion,omitempty"`

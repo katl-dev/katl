@@ -692,6 +692,9 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 	server.SetStatusReader(func() (installstatus.Record, error) {
 		return installstatus.ReadFile(filepath.Join(runDir, "state", "status.json"))
 	})
+	server.SetEncryptedVolumesReader(func() ([]installstatus.EncryptedVolume, error) {
+		return installer.NewFileStateStore(filepath.Join(runDir, "state")).LoadEncryptedVolumes(context.Background())
+	})
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen for handoff: %w", err)

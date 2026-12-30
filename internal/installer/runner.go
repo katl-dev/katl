@@ -11,7 +11,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -1271,7 +1270,7 @@ func recordStep(ctx context.Context, install *Context, id StepID) error {
 		return err
 	}
 	record := statusFromContext(install, statusForStep(id), id, nil)
-	if err := install.Store.SaveStatus(ctx, record); err != nil {
+	if err := saveStatus(ctx, install, record); err != nil {
 		return err
 	}
 	return writeTargetStatus(ctx, install, id, record)
@@ -1279,10 +1278,19 @@ func recordStep(ctx context.Context, install *Context, id StepID) error {
 
 func recordFailure(ctx context.Context, install *Context, id StepID, err error) error {
 	record := statusFromContext(install, failureState(install, id, err), id, err)
-	if saveErr := install.Store.SaveStatus(ctx, record); saveErr != nil {
+	if saveErr := saveStatus(ctx, install, record); saveErr != nil {
 		return saveErr
 	}
 	return writeTargetStatus(ctx, install, id, record)
+}
+
+// saveStatus publishes the attempt's encrypted volumes before its record, so a
+// reader that sees the record sees them too.
+func saveStatus(ctx context.Context, install *Context, record installstatus.Record) error {
+	if err := install.Store.SaveEncryptedVolumes(ctx, install.encryptedVolumes); err != nil {
+		return err
+	}
+	return install.Store.SaveStatus(ctx, record)
 }
 
 func statusFromContext(install *Context, state string, current StepID, err error) installstatus.Record {
@@ -1307,7 +1315,6 @@ func statusFromContext(install *Context, state string, current StepID, err error
 		record.TargetDisk = &target
 	}
 	record.WipeTargetAccepted = install.Manifest.Install.WipeTarget
-	record.EncryptedVolumes = slices.Clone(install.encryptedVolumes)
 	// A refusal stops an attempt before it changes the disk, even at
 	// PrepareDisk, but cannot undo what an earlier attempt changed.
 	record.DestructiveMutation = install.binding != nil || (install.diskChanged(current) && !errors.Is(err, ErrInstallRefused))
