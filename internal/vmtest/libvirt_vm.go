@@ -325,6 +325,14 @@ var (
 	errVMRunFailed   = errors.New("vmtest VM run failed")
 )
 
+// qemuWakeInterval is how often a running domain's QEMU is woken. QEMU 10.2
+// and later can lose a wakeup of its io_uring main loop. A guest waiting for an
+// emulated TPM's answer then spins, for up to ten minutes before firmware
+// output, until something else wakes QEMU. domstate does not, because libvirt
+// answers it without asking QEMU.
+// https://gitlab.com/qemu-project/qemu/-/issues/4581
+const qemuWakeInterval = 2 * time.Second
+
 func (e LibvirtVMExecutor) Run(ctx context.Context, _ string, _ []string, serial io.Writer) (runErr error) {
 	if e.TempDir != "" {
 		if err := os.MkdirAll(e.TempDir, 0o755); err != nil {
@@ -403,6 +411,7 @@ func (e LibvirtVMExecutor) Run(ctx context.Context, _ string, _ []string, serial
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var woken time.Time
 	for {
 		observedCycles := e.cycle.count()
 		state, err := e.virshOutput(ctx, "domstate", e.DomainName)
@@ -423,6 +432,14 @@ func (e LibvirtVMExecutor) Run(ctx context.Context, _ string, _ []string, serial
 			case "crashed":
 				return errors.New("libvirt domain crashed")
 			}
+		}
+		if err == nil && time.Since(woken) >= qemuWakeInterval {
+			queryCtx, cancel := context.WithTimeout(ctx, blockStatsTimeout)
+			// Only reaching the QEMU monitor matters. The query fails while
+			// the domain is off between power cycles.
+			_, _ = e.blockStats(queryCtx)
+			cancel()
+			woken = time.Now()
 		}
 		select {
 		case <-ctx.Done():

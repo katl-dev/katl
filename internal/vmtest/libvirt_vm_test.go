@@ -729,6 +729,55 @@ esac
 	}
 }
 
+// A domain's QEMU needs waking even while nothing watches its serial output or
+// its block I/O, so the fake domain stops only after QEMU was asked twice.
+func TestLibvirtVMExecutorKeepsWakingQEMU(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("KATL_FAKE_QUERIES", filepath.Join(tmp, "queries"))
+	virsh := filepath.Join(tmp, "virsh")
+	writeExecutable(t, virsh, `#!/usr/bin/env bash
+set -euo pipefail
+if [[ "${1:-}" == "-c" ]]; then
+    shift 2
+fi
+case "${1:-}" in
+    define|start|destroy|undefine)
+        exit 0
+        ;;
+    domblkstat)
+        echo query >>"$KATL_FAKE_QUERIES"
+        printf 'rd_req 0\n'
+        ;;
+    domstate)
+        if [[ -e "$KATL_FAKE_QUERIES" ]] && (( $(wc -l <"$KATL_FAKE_QUERIES") >= 2 )); then
+            printf 'shut off\n'
+        else
+            printf 'running\n'
+        fi
+        ;;
+    *)
+        exit 40
+        ;;
+esac
+`)
+	xmlPath := filepath.Join(tmp, "domain.xml")
+	if err := os.WriteFile(xmlPath, []byte("<domain/>"), 0o644); err != nil {
+		t.Fatalf("write domain XML: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	err := LibvirtVMExecutor{
+		VirshPath:     virsh,
+		DomainName:    "katl-run-1",
+		DomainXMLFile: xmlPath,
+		PollInterval:  time.Millisecond,
+	}.Run(ctx, "", nil, nil)
+	if err != nil {
+		t.Fatalf("Run() error = %v, want a domain that stopped after two QEMU queries", err)
+	}
+}
+
 func TestLibvirtVMExecutorFailsCrashedDomain(t *testing.T) {
 	tmp := t.TempDir()
 	virsh := filepath.Join(tmp, "virsh")
