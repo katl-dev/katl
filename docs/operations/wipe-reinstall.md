@@ -25,7 +25,8 @@ katlctl install apply --config ./cluster.yaml --node NODE
 
 This explicitly replaces the selected system disk without requiring the
 installed agent or a separate wipe operation. Data-volume `wipe` settings still
-apply. A PXE auto-install profile also authorizes system-disk replacement unless
+apply, and a reinstall starts without the node's record of bound volumes: set
+`wipe: false` on every data volume you want to keep. A PXE auto-install profile also authorizes system-disk replacement unless
 its optional `katl.halt-if-installed=1` guard refuses it.
 
 For nodes already in a cluster, use the membership-aware

@@ -40,6 +40,8 @@ three runtime paths each derived the system disk in their own way.
    backing `/` and is never stored.
 7. Recovery never restarts or remounts a volume that a destructive command has
    touched.
+8. A live apply erases storage that holds a binding the node has recorded only
+   with rebind authority for that volume, whichever generation is running.
 
 ## Binding rule
 
@@ -56,6 +58,23 @@ filesystem UUID: repartitioning, mkfs and wipefs all do. A stale binding is
 therefore visible on the disk itself, even when a crash interrupts the step
 before the generation commits. Katl persists no additional identity, such as a
 hardware anchor or a ledger.
+
+## Recorded bindings
+
+A rollback runs a generation that may predate a volume, so the running
+generation cannot show which storage holds data. The node's recorded bindings
+are those of every generation it holds, plus those kept from removed
+generations in `/var/lib/katl/volume-bindings.json`, which removal writes
+before it deletes a generation. `generation.RecordedVolumeBindings` owns the
+union. Only the erase authority above reads it: it never changes which volumes
+a generation mounts or how a binding resolves. A plan erases a recorded binding
+when a partition it repartitions or formats carries the binding's PARTUUID or
+filesystem UUID. When the history cannot be read, a plan that erases anything
+is refused.
+
+The history lives in `/var`, so a reinstall starts without it. A release that
+predates it reads only the running generation, and can erase a volume that
+generation does not record.
 
 `docs/internal/adrs/adr-023-state-and-data-volume-encryption.md` decides optional LUKS2 encryption, which data volumes do not support yet. It keeps the binding schema: for an encrypted volume the recorded filesystem UUID will be the LUKS UUID.
 
@@ -141,7 +160,9 @@ exactly as a cloned system disk does.
 
 - **A per-node ledger with write-ahead consumption.** The ledger would store
   what the disk already shows. It would add a second authority, epochs,
-  seeding from the generation, and a recovery journey for a lost `/var`.
+  seeding from the generation, and a recovery journey for a lost `/var`. The
+  bindings kept from removed generations are not such a ledger: they decide
+  nothing about which storage a volume resolves to.
 - **A durable hardware anchor in each binding.** Hardware identity is weak on
   virtio disks, and the anchor would refuse a legitimate replacement of a
   failed disk.

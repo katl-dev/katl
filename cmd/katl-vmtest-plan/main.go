@@ -39,10 +39,10 @@ var groups = []group{
 	{"console", "./internal/vmtest", "TestConsoleInputAndDiskSearch", "lifecycle", 95},
 	{"encrypted-state", "./internal/vmtest", "TestEncryptedStateInstall", "encryption", 840},
 	{"enable-mtls", "./internal/vmtest/scenarios", "TestManagementEnableMTLS", "cluster", 170},
-	{"storage", "./internal/vmtest/scenarios", "TestInstallerISOFirstInstallStorageAuthority", "readdress", 35},
-	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "cluster", 155},
+	{"storage", "./internal/vmtest/scenarios", "TestInstallerISOFirstInstallStorageAuthority", "cluster", 35},
+	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "readdress", 280},
 	{"boot", "./internal/vmtest/scenarios", "TestInstallerISOBootSmoke|TestInstallerPXEBootSmoke", "cluster", 45},
-	{"reinstall", "./internal/vmtest/scenarios", "TestInstallerESPSameDiskInstall|TestInstallerReinstallBesideOldKatlDisk", "readdress", 155},
+	{"reinstall", "./internal/vmtest/scenarios", "TestInstallerESPSameDiskInstall|TestInstallerReinstallBesideOldKatlDisk", "cluster", 155},
 }
 
 func main() {

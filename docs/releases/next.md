@@ -25,3 +25,20 @@ it can still be selected, and it leaves the disk unmounted and unchanged. On a
 release that cannot unlock the volume, `katlctl node generations select` cannot
 read the newer generations that declare it, so return by picking the generation
 you rolled back from in the boot menu at the console.
+
+## Rolling back no longer exposes data volumes to `wipe: true`
+
+Katl now asks for `--rebind-volume NODE/VOLUME` before it erases storage that
+holds any volume the node has bound, including one that the running generation
+predates or that has been removed. Changing the filesystem of a bound partition
+volume, or giving a removed volume's storage to another one, now needs it too.
+A volume recorded only by a generation that was removed before this upgrade is
+not known to Katl.
+
+KatlOS 2026.12.1 and earlier check only the running generation. On such a
+release, set `wipe: false` before applying a configuration after
+`katlctl node generations select`, or an apply that declares a volume added
+since the selected generation erases it without asking. The same holds after
+rolling back from this release to one of them. Generations pruned or removed
+while running one of those releases are not added to the history, so this
+release can later erase a volume that only they recorded without asking.

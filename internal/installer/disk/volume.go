@@ -422,6 +422,40 @@ func checkVolume(facts HardwareFacts, plan VolumePlan) error {
 	return nil
 }
 
+// ErasedBindings returns the recorded bindings whose storage preparing the
+// volume erases: any partition of a disk it repartitions, or the partition it
+// formats. Either identifier matches, so a filesystem that kept its UUID under
+// a new partition table, and a partition that was reformatted, both count.
+func ErasedBindings(facts HardwareFacts, plan VolumePlan, recorded []VolumeBinding) ([]VolumeBinding, error) {
+	if !plan.Destructive() {
+		return nil, nil
+	}
+	disk, err := discovery.MatchBoundDisk(facts, plan.Disk)
+	if err != nil {
+		return nil, err
+	}
+	partitions := disk.Partitions
+	if !plan.Repartition {
+		partition, err := volumePartition(disk, plan)
+		if err != nil {
+			return nil, err
+		}
+		partitions = []BlockDevice{partition}
+	}
+	same := func(recorded, current string) bool {
+		return recorded != "" && strings.EqualFold(recorded, strings.TrimSpace(current))
+	}
+	var erased []VolumeBinding
+	for _, binding := range recorded {
+		if slices.ContainsFunc(partitions, func(partition BlockDevice) bool {
+			return same(binding.PartitionUUID, partition.PartitionUUID) || same(binding.FilesystemUUID, partition.FilesystemUUID)
+		}) {
+			erased = append(erased, binding)
+		}
+	}
+	return erased, nil
+}
+
 // BindVolumePlans finds each prepared volume's partition on its bound disk and
 // assigns the PARTUUID= (or, without a PARTUUID, UUID=) source it is mounted
 // and persisted by. It refuses a disk whose identity changed and an identity

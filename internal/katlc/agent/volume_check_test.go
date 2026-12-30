@@ -266,7 +266,7 @@ func TestVolumeTransitionRequiresRebindForRecreatedFilesystem(t *testing.T) {
 	config := volumeManifest(manifest.PartitionSelector{PartUUID: "data-part"})
 	bound := []generation.VolumeBinding{{Name: "data", PartitionUUID: "data-part", FilesystemUUID: "data-fs"}}
 
-	plan, err := planVolumeTransition(context.Background(), hermeticVolumeDevices(t), volumeDisksRunner("new-fs"), config, config, bound, "cp-1", nil, nil)
+	plan, err := planVolumeTransition(context.Background(), t.TempDir(), hermeticVolumeDevices(t), volumeDisksRunner("new-fs"), config, config, bound, "cp-1", nil, nil)
 
 	var authority *VolumeRebindAuthorityError
 	if !errors.As(err, &authority) || !slices.Equal(plan.requiredRebinds, []string{"cp-1/data"}) {

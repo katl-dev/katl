@@ -253,7 +253,7 @@ func TestApplyVolumesRefusesDiskReplacedBeforePreparation(t *testing.T) {
 
 func TestVolumeTransitionPreservesBoundDeviceWhenLabelBecomesAmbiguous(t *testing.T) {
 	current := volumeManifest(manifest.PartitionSelector{})
-	plan, err := planVolumeTransition(context.Background(), hermeticVolumeDevices(t), duplicateLabelVolumeRunner(), current, current,
+	plan, err := planVolumeTransition(context.Background(), t.TempDir(), hermeticVolumeDevices(t), duplicateLabelVolumeRunner(), current, current,
 		[]generation.VolumeBinding{{Name: "data", PartitionUUID: "old-part", FilesystemUUID: "old-fs"}}, "cp-1", nil, nil)
 	if err != nil {
 		t.Fatalf("planVolumeTransition() error = %v", err)
@@ -266,7 +266,7 @@ func TestVolumeTransitionPreservesBoundDeviceWhenLabelBecomesAmbiguous(t *testin
 
 func TestVolumeTransitionBlocksAmbiguousLabelWithoutPriorBinding(t *testing.T) {
 	current := volumeManifest(manifest.PartitionSelector{})
-	_, err := planVolumeTransition(context.Background(), hermeticVolumeDevices(t), duplicateLabelVolumeRunner(), current, current, nil, "cp-1", nil, nil)
+	_, err := planVolumeTransition(context.Background(), t.TempDir(), hermeticVolumeDevices(t), duplicateLabelVolumeRunner(), current, current, nil, "cp-1", nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "partition selector matched 2 partitions") {
 		t.Fatalf("planVolumeTransition() error = %v, want ambiguous selector", err)
 	}
@@ -277,12 +277,12 @@ func TestVolumeTransitionRequiresExplicitRebindForReplacement(t *testing.T) {
 	desired := volumeManifest(manifest.PartitionSelector{PartUUID: "new-part"})
 	currentBinding := []generation.VolumeBinding{{Name: "data", PartitionUUID: "old-part", FilesystemUUID: "old-fs"}}
 
-	plan, err := planVolumeTransition(context.Background(), hermeticVolumeDevices(t), duplicateLabelVolumeRunner(), current, desired, currentBinding, "cp-1", nil, nil)
+	plan, err := planVolumeTransition(context.Background(), t.TempDir(), hermeticVolumeDevices(t), duplicateLabelVolumeRunner(), current, desired, currentBinding, "cp-1", nil, nil)
 	var authority *VolumeRebindAuthorityError
 	if !errors.As(err, &authority) || !reflect.DeepEqual(plan.requiredRebinds, []string{"cp-1/data"}) {
 		t.Fatalf("unapproved replacement plan = %#v error = %v", plan, err)
 	}
-	plan, err = planVolumeTransition(context.Background(), hermeticVolumeDevices(t), duplicateLabelVolumeRunner(), current, desired, currentBinding, "cp-1", nil, []string{"cp-1/data"})
+	plan, err = planVolumeTransition(context.Background(), t.TempDir(), hermeticVolumeDevices(t), duplicateLabelVolumeRunner(), current, desired, currentBinding, "cp-1", nil, []string{"cp-1/data"})
 	if err != nil {
 		t.Fatalf("approved plan error = %v", err)
 	}
@@ -371,7 +371,7 @@ func TestVolumeTransitionPlanRejectsDeferredDeviceMutation(t *testing.T) {
 
 func TestVolumeTransitionPlanRetainsTombstonesWithoutDesiredVolumes(t *testing.T) {
 	bindings := []generation.VolumeBinding{{Name: "data", PartitionUUID: "part-data", FilesystemUUID: "fs-data"}}
-	plan, err := planVolumeTransition(context.Background(), hermeticVolumeDevices(t), func(context.Context, []string, func(int)) ToolResult {
+	plan, err := planVolumeTransition(context.Background(), t.TempDir(), hermeticVolumeDevices(t), func(context.Context, []string, func(int)) ToolResult {
 		t.Fatal("zero-volume tombstone retention must not inspect hardware")
 		return ToolResult{}
 	}, manifest.Manifest{}, manifest.Manifest{}, bindings, "cp-1", nil, nil)
@@ -391,7 +391,7 @@ func TestVolumeTransitionUsesRootSystemDisk(t *testing.T) {
 	plan := func(layout systemdisk.Layout) error {
 		devices := hermeticVolumeDevices(t)
 		devices.bootedDisk = func() (systemdisk.Layout, error) { return layout, nil }
-		_, err := planVolumeTransition(context.Background(), devices, (&storageRunner{}).run, manifest.Manifest{}, spare, nil, "cp-1", nil, nil)
+		_, err := planVolumeTransition(context.Background(), t.TempDir(), devices, (&storageRunner{}).run, manifest.Manifest{}, spare, nil, "cp-1", nil, nil)
 		return err
 	}
 
