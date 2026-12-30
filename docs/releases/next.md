@@ -15,7 +15,9 @@ Every node that gets an encrypted volume needs this release: `katlctl` refuses
 an older one and names the upgrade.
 
 A node with anything encrypted cannot be installed from a compiled config
-bundle, which includes the installer started from the system disk.
+bundle. With an installer that carries no OS image, such as one started from the
+system disk, pass the ClusterConfig to `katlctl install apply` and name the image
+with `--katlos-image-url` and `--katlos-image-metadata`.
 
 A node with encrypted state cannot be upgraded or rolled back to a release that
 cannot unlock it. While a node has an encrypted data volume, an upgrade to such a

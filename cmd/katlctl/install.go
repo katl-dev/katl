@@ -39,6 +39,10 @@ type installApplyOptions struct {
 	timeout                            time.Duration
 	output                             string
 	verbose                            bool
+	katlosImageURL                     string
+	katlosImageMetadata                string
+	// katlosImage is the image the two flags name, or empty.
+	katlosImage manifest.KatlosImage
 }
 
 type installStatusOptions struct {
@@ -127,6 +131,11 @@ multiple nodes, JSON output is an array of reports, including skipped nodes and
 their reasons.
 Use --node to select one node before overriding its address with --endpoint.
 
+An installer that carries no KatlOS image, such as katl-installer.efi started
+from the system disk, needs one named: pass --katlos-image-url and
+--katlos-image-metadata with the ClusterConfig. The installer downloads that
+image instead of any it carries.
+
 The command waits for each installation to finish, then for the node to come
 back from its first reboot and report healthy on its management address.
 If the node does not answer within --timeout, the command fails
@@ -140,6 +149,8 @@ after the installer accepts the configuration.`,
 	cmd.Flags().StringVar(&opts.configPath, "config", "", "ClusterConfig YAML or Katl config bundle")
 	cmd.Flags().StringVar(&opts.endpoint, "endpoint", "", "installer address or HTTP(S) base URL; overrides the selected node's bootstrap address")
 	cmd.Flags().StringVar(&opts.nodeName, "node", "", "configured node name or bootstrap address; defaults to all configured nodes")
+	cmd.Flags().StringVar(&opts.katlosImageURL, "katlos-image-url", "", "URL the installer downloads the KatlOS install image from; needs a ClusterConfig")
+	cmd.Flags().StringVar(&opts.katlosImageMetadata, "katlos-image-metadata", "", "install image metadata JSON published with --katlos-image-url")
 	cmd.Flags().StringArrayVar(&opts.destructiveStorageAcknowledgements, "acknowledge-storage-wipe", nil, "deprecated: wipe intent is configured by wipe: true")
 	_ = cmd.Flags().MarkHidden("acknowledge-storage-wipe")
 	cmd.Flags().BoolVar(&opts.noWait, "no-wait", false, "return after the installer accepts the bundle")
@@ -178,6 +189,10 @@ func runInstallApply(ctx context.Context, opts installApplyOptions, stdout, stde
 		return fmt.Errorf("--timeout must be positive")
 	}
 	acknowledgements, err := normalizeDestructiveStorageAcknowledgements(opts.destructiveStorageAcknowledgements)
+	if err != nil {
+		return err
+	}
+	opts.katlosImage, err = loadKatlosImagePlanningInput(opts.katlosImageURL, opts.katlosImageMetadata)
 	if err != nil {
 		return err
 	}
@@ -278,12 +293,12 @@ func skipDetailHint(opts installApplyOptions) string {
 // applyInstallNode installs the selected node. When no installer at the node's
 // endpoint is waiting for configuration, it reports the node as skipped and
 // returns that endpoint.
-func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest configbundle.BundleManifest, planning configbundle.PlanningInputs, acknowledgements []string, skipUnavailable bool, stdout, stderr io.Writer) (string, *installedNode, error) {
-	nodeName, err := selectInstallNode(manifest, opts.nodeName)
+func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster configbundle.BundleManifest, planning configbundle.PlanningInputs, acknowledgements []string, skipUnavailable bool, stdout, stderr io.Writer) (string, *installedNode, error) {
+	nodeName, err := selectInstallNode(cluster, opts.nodeName)
 	if err != nil {
 		return "", nil, err
 	}
-	endpoint, err := resolveNodeInstaller(opts.endpoint, nodeName, manifest.Cluster.BootstrapInventory)
+	endpoint, err := resolveNodeInstaller(opts.endpoint, nodeName, cluster.Cluster.BootstrapInventory)
 	if err != nil {
 		return "", nil, err
 	}
@@ -309,15 +324,22 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 		report.SkipReason = fmt.Sprintf("installer state=%s", before.State)
 		return endpoint, nil, reportSkippedInstall(opts, report, stdout, stderr)
 	}
-	// Prepare only waiting nodes, using each installer's own release target.
-	extensions, err := installExtensionPlanning(opts.configPath, nodeName, endpoint, before)
-	if err != nil {
-		return "", nil, err
+	// Prepare only waiting nodes. A named image is each node's release target;
+	// otherwise the installer's own is.
+	extensions := configbundle.PlanningInputs{Nodes: []string{nodeName}, KatlosImage: opts.katlosImage}
+	if manifest.KatlosImageEmpty(opts.katlosImage) {
+		extensions, err = installExtensionPlanning(opts.configPath, nodeName, endpoint, before)
+		if err != nil {
+			return "", nil, err
+		}
 	}
 	extensions.ManagementIdentities = planning.ManagementIdentities
 	config, err := loadKatlConfig(opts.configPath, installApplyCreator, extensions, stderr)
 	if err != nil {
 		return "", nil, err
+	}
+	if !config.Source && !manifest.KatlosImageEmpty(opts.katlosImage) {
+		return "", nil, fmt.Errorf("--katlos-image-url and --katlos-image-metadata need a ClusterConfig: config bundle %s already records its KatlOS image; pass the ClusterConfig it was compiled from with --config", opts.configPath)
 	}
 	archive := config.Archive
 	if len(archive) > maxInstallBundleSize {
@@ -361,7 +383,7 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 	}
 	accepted, err := submitInstallBundle(waitCtx, client, endpoint, archive, selected.BundleDigest, selected.Node.Name, keysReference, acknowledgements)
 	if err != nil {
-		return "", nil, withStorageNextStep(err, opts, selected.Node.Name)
+		return "", nil, withStorageNextStep(withImageNextStep(err, config.Source), opts, selected.Node.Name)
 	}
 	report := newInstallHandoffReport(endpoint, selected.Node.Name, accepted)
 	report.configPath = opts.configPath
@@ -447,7 +469,7 @@ func installExtensionPlanning(path, name, endpoint string, status handoff.Handof
 		return configbundle.PlanningInputs{Nodes: []string{name}}, err
 	}
 	if status.Image.ExtensionRelease == nil {
-		return configbundle.PlanningInputs{}, fmt.Errorf("installer does not advertise an exact extension target; boot installer media from the target KatlOS release")
+		return configbundle.PlanningInputs{}, fmt.Errorf("installer does not advertise an exact extension target; boot installer media from the target KatlOS release, or name its image with --katlos-image-url and --katlos-image-metadata")
 	}
 	if err := status.Image.ExtensionRelease.Validate(); err != nil {
 		return configbundle.PlanningInputs{}, err
@@ -897,11 +919,28 @@ func withStorageNextStep(err error, opts installApplyOptions, node string) error
 	if endpoint := strings.TrimSpace(opts.endpoint); endpoint != "" {
 		rerun += " --endpoint " + shellQuote(endpoint)
 	}
+	if !manifest.KatlosImageEmpty(opts.katlosImage) {
+		rerun += " --katlos-image-url " + shellQuote(opts.katlosImageURL) + " --katlos-image-metadata " + shellQuote(opts.katlosImageMetadata)
+	}
 	device := "disk"
 	if strings.HasSuffix(field, ".partition") {
 		device = "partition"
 	}
 	return fmt.Errorf("%w; edit spec.nodes[%q].%s in %s so it selects exactly one suitable %s, then rerun: %s", err, node, field, opts.configPath, device, rerun)
+}
+
+// withImageNextStep explains a rejection from an installer that carries no
+// KatlOS image, for a configuration that names none either.
+func withImageNextStep(err error, source bool) error {
+	var rejection *installerRejection
+	if !errors.As(err, &rejection) || rejection.status != http.StatusBadRequest || !handoff.MissingImageRejection(rejection.message) {
+		return err
+	}
+	next := "rerun with --katlos-image-url and --katlos-image-metadata"
+	if !source {
+		next = "compile the bundle with --katlos-image-url and --katlos-image-metadata"
+	}
+	return fmt.Errorf("%w; this installer carries no KatlOS image, so %s", err, next)
 }
 
 // sendInstallRequest returns the body of a successful installer response.

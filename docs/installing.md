@@ -163,30 +163,36 @@ stages the configuration and OS image in memory, so the same disk is
 selectable as the system disk. A virtual disk often reports no by-id path,
 WWN, or serial; select it by its attachment path, such as
 `byPath: /dev/disk/by-path/pci-0000:00:04.0`, or, as the only disk, by its
-kernel name, such as `name: /dev/vda`. Because `katl-installer.efi` carries no OS
-image, compile the configuration into a bundle that names a KatlOS image URL
-the installer can reach, as described in
-[Compile one cluster configuration bundle](install-pxe-matchbox.md#compile-one-cluster-configuration-bundle),
-and apply the bundle:
+kernel name, such as `name: /dev/vda`.
+
+Because `katl-installer.efi` carries no OS image, name the image for the
+installer to download. Serve `katlos-install-<version>-x86_64.squashfs` from the
+installer's release over HTTP or HTTPS where the installer can reach it, keep its
+`.json` metadata file beside `cluster.yaml`, and pass both:
 
 ```sh
-katlctl install apply --config ./cluster.katlcfg --node cp-1
+VERSION=2026.11.0 # the installer's release
+katlctl install apply --config ./cluster.yaml --node cp-1 \
+  --katlos-image-url "http://192.168.254.1:8080/katlos-install-$VERSION-x86_64.squashfs" \
+  --katlos-image-metadata "./katlos-install-$VERSION-x86_64.squashfs.json"
 ```
 
-A node with [encrypted state](reference/cluster-config.md#state-encryption) or
-an [encrypted data volume](reference/cluster-config.md#encrypt-a-data-volume)
-cannot be installed this way, because `katlctl` needs the ClusterConfig to say
-where to keep its recovery key.
+This also installs a node with
+[encrypted state](reference/cluster-config.md#state-encryption) or an
+[encrypted data volume](reference/cluster-config.md#encrypt-a-data-volume), and
+waits for the node to come back.
 
 Katl then replaces the disk's partition layout, including the ESP that held
 the installer, installs its own boot loader, and reboots into generation 0
 without a firmware boot-order change.
 
-A bundle carries no workstation credentials, so on a first install this form
-does not wait for the node to come back. After it reboots, run
-`katlctl context save --config ./cluster.yaml` with the configuration the
-bundle was compiled from. Installing from `cluster.yaml` waits for the node and
-reports its first boot.
+You can instead
+[compile a bundle](install-pxe-matchbox.md#compile-one-cluster-configuration-bundle)
+that names the image and pass it as `--config`. A bundle cannot install anything
+encrypted, because it does not say where to keep the recovery keys. It carries no
+workstation credentials either, so on a first install `katlctl` does not wait for
+the node: after it reboots, run `katlctl context save --config ./cluster.yaml`
+with the configuration the bundle was compiled from.
 
 ## Next steps
 

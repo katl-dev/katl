@@ -1,6 +1,7 @@
 package scenarios
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,12 +38,23 @@ const (
 // then repartitions that same disk from a remote image, and the machine boots
 // the installed system without anyone changing firmware settings or disks.
 func TestInstallerESPSameDiskInstall(t *testing.T) {
+	runInstallerESPJourney(t, "installer-esp-same-disk", false)
+}
+
+// The same installation with encrypted state. The installer carries no image
+// and a compiled bundle cannot say where the recovery key is kept, so the
+// operator installs from cluster.yaml and names the image.
+func TestInstallerESPSameDiskEncryptedInstall(t *testing.T) {
+	runInstallerESPJourney(t, "installer-esp-same-disk-encrypted", true)
+}
+
+func runInstallerESPJourney(t *testing.T, name string, encrypted bool) {
 	options := vmtest.DefaultOptions()
 	if !options.Enabled {
 		t.Skip("set -katl.vmtest.run or KATL_VMTEST_RUN=1 to run the same-disk installer ESP journey")
 	}
 	world := vmtest.RequireWorld(t)
-	worldScenario := world.NewScenario(t, "installer-esp-same-disk")
+	worldScenario := world.NewScenario(t, name)
 	options.StateRoot = filepath.Join(worldScenario.Dir, "vm-runs")
 	options.Keep = vmtest.KeepFailed
 	fail := func(err error) {
@@ -82,7 +95,7 @@ func TestInstallerESPSameDiskInstall(t *testing.T) {
 	defer stopImageServer()
 
 	runner := vmtest.NewRunner(options)
-	scenario := vmtest.Scenario{Name: "installer-esp-same-disk"}
+	scenario := vmtest.Scenario{Name: name}
 	result, err := runner.Plan(scenario)
 	if err != nil {
 		fail(err)
@@ -99,7 +112,11 @@ func TestInstallerESPSameDiskInstall(t *testing.T) {
 		CPUs:          2,
 		Timeout:       30 * time.Minute,
 	}
+	if encrypted {
+		vm.TPM = vmtest.NewTPM(t, "")
+	}
 	journey := installerESPJourney{
+		encrypted:  encrypted,
 		katlctl:    katlctl,
 		privateKey: privateKey,
 		publicKey:  privateKey + ".pub",
@@ -141,6 +158,7 @@ type installerESPJourney struct {
 	dir        string
 	imageURL   string
 	imageJSON  string
+	encrypted  bool
 
 	address string
 	// byPath is the attachment path the installer reports for the disk.
@@ -175,6 +193,11 @@ func (j *installerESPJourney) installAndPowerOff(ctx context.Context, handle *vm
 	if err := requireConfiguredSystemDisk(config, j.byPath); err != nil {
 		return err
 	}
+	if j.encrypted {
+		if err := encryptState(config); err != nil {
+			return err
+		}
+	}
 	if _, err := j.cli(ctx, "install", "ssh", "--config", config, "--node", "cp-1"); err != nil {
 		return err
 	}
@@ -190,7 +213,13 @@ func (j *installerESPJourney) installAndPowerOff(ctx context.Context, handle *vm
 	if _, err := j.cli(ctx, "config", "bundle", config, "--output", bundle, "--katlos-image-url", j.imageURL, "--katlos-image-metadata", j.imageJSON); err != nil {
 		return err
 	}
-	if _, err := j.cli(ctx, "install", "apply", "--config", bundle, "--node", "cp-1", "--timeout", "20m"); err != nil {
+	apply := []string{"install", "apply", "--config", bundle, "--node", "cp-1", "--timeout", "20m"}
+	if j.encrypted {
+		if apply, err = j.requireClusterConfigWithImage(ctx, config, apply); err != nil {
+			return err
+		}
+	}
+	if _, err := j.cli(ctx, apply...); err != nil {
 		return err
 	}
 
@@ -202,6 +231,11 @@ func (j *installerESPJourney) installAndPowerOff(ctx context.Context, handle *vm
 	}
 	if err := j.requireRootOnNewLayout(ctx); err != nil {
 		return fmt.Errorf("after automatic reboot: %w", err)
+	}
+	if j.encrypted {
+		if err := j.requireEncryptedState(ctx, config); err != nil {
+			return fmt.Errorf("after automatic reboot: %w", err)
+		}
 	}
 	// Firmware that ignores the NVRAM entry written during install still
 	// finds a boot loader at the removable-media path the installer used.
@@ -227,10 +261,117 @@ func (j *installerESPJourney) verifyColdBoot(ctx context.Context, _ *vmtest.VMHa
 	if _, err := j.waitInstalledBoot(ctx, ""); err != nil {
 		return err
 	}
-	if err := j.requireGeneration0(ctx, filepath.Join(j.dir, "cluster.yaml")); err != nil {
+	config := filepath.Join(j.dir, "cluster.yaml")
+	if err := j.requireGeneration0(ctx, config); err != nil {
 		return err
 	}
+	if j.encrypted {
+		// Nobody types at this boot, so the TPM unlocked state.
+		if err := j.requireEncryptedState(ctx, config); err != nil {
+			return err
+		}
+	}
 	return j.requireRootOnNewLayout(ctx)
+}
+
+// requireClusterConfigWithImage checks the refusals that lead an operator from
+// the bundle command to the one that can install encrypted state, and returns
+// that command.
+func (j *installerESPJourney) requireClusterConfigWithImage(ctx context.Context, config string, bundleApply []string) ([]string, error) {
+	if _, err := j.cli(ctx, bundleApply...); err == nil || !strings.Contains(err.Error(), "pass the ClusterConfig it was compiled from") {
+		return nil, fmt.Errorf("install apply of an encrypted bundle = %v", err)
+	}
+	apply := []string{"install", "apply", "--config", config, "--node", "cp-1", "--timeout", "20m"}
+	if _, err := j.cli(ctx, apply...); err == nil || !strings.Contains(err.Error(), "rerun with --katlos-image-url and --katlos-image-metadata") {
+		return nil, fmt.Errorf("install apply without an image = %v", err)
+	}
+	return append(apply, "--katlos-image-url", j.imageURL, "--katlos-image-metadata", j.imageJSON), nil
+}
+
+// requireEncryptedState checks that /var is on the encrypted volume and that
+// the key saved beside the ClusterConfig is the one katlctl prints for it.
+func (j *installerESPJourney) requireEncryptedState(ctx context.Context, config string) error {
+	source, err := j.ssh(ctx, "findmnt --noheadings --nofsroot --output SOURCE --target /var")
+	if err != nil {
+		return err
+	}
+	if source != "/dev/mapper/katl-state" {
+		return fmt.Errorf("/var is on %q, want the encrypted state volume", source)
+	}
+	output, err := j.cli(ctx, "node", "encryption", "status", "cp-1", "--config", config, "--output", "json")
+	if err != nil {
+		return err
+	}
+	var report struct {
+		Volumes []struct {
+			Volume      string   `json:"volume"`
+			Actual      string   `json:"actual"`
+			State       string   `json:"state"`
+			Credentials []string `json:"credentials"`
+		} `json:"volumes"`
+	}
+	if err := json.Unmarshal(output, &report); err != nil {
+		return fmt.Errorf("decode encryption status: %w: %s", err, output)
+	}
+	if len(report.Volumes) != 1 || report.Volumes[0].Actual != "luks2" || report.Volumes[0].State != "unlocked" ||
+		!slices.Equal(slices.Sorted(slices.Values(report.Volumes[0].Credentials)), []string{"password", "tpm2"}) {
+		return fmt.Errorf("encryption status = %s", output)
+	}
+
+	keys := filepath.Join(j.dir, "recovery-keys.yaml")
+	info, err := os.Stat(keys)
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o600 {
+		return fmt.Errorf("%s mode = %v, want 0600", keys, info.Mode().Perm())
+	}
+	saved, err := os.ReadFile(keys)
+	if err != nil {
+		return err
+	}
+	printed, err := j.cli(ctx, "node", "encryption", "recovery-key", "cp-1", "--config", config)
+	if err != nil {
+		return errors.New("katlctl could not print the recovery key")
+	}
+	key := recoveryKeyPattern.Find(printed)
+	if key == nil || !bytes.Contains(saved, key) {
+		return fmt.Errorf("the printed recovery key is not the one saved in %s", keys)
+	}
+	return nil
+}
+
+var recoveryKeyPattern = regexp.MustCompile(`([cbdefghijklnrtuv]{8}-){7}[cbdefghijklnrtuv]{8}`)
+
+func encryptState(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var document map[string]any
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return err
+	}
+	spec, ok := document["spec"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("generated configuration has no spec:\n%s", data)
+	}
+	defaults, ok := spec["defaults"].(map[string]any)
+	if !ok {
+		defaults = map[string]any{}
+		spec["defaults"] = defaults
+	}
+	storage, ok := defaults["storage"].(map[string]any)
+	if !ok {
+		storage = map[string]any{}
+		defaults["storage"] = storage
+	}
+	storage["state"] = map[string]any{"encryption": map[string]any{"type": "luks2", "unlock": map[string]any{"tpm2": map[string]any{}}}}
+	encoded, err := yaml.Marshal(document)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, encoded, 0o600)
 }
 
 // requireSelectableTargetDisk checks that the installer offers the boot disk

@@ -88,7 +88,7 @@ The key is 256 random bits in the systemd recovery-key format (eight groups of e
 
 `katlctl` stores keys in `recovery-keys.yaml` beside the cluster's management identity, using the same rules: 0600, fsynced, never overwritten blindly, group and other access refused, SOPS accepted. Each entry records cluster, node, volume, LUKS UUID once known, creation time and a state. Keys are never deleted, because a drive already removed may still need one.
 
-A trusted-network cluster that names no management identity keeps the file beside its ClusterConfig. A compiled config bundle records neither location, so every command that needs a key takes the ClusterConfig and refuses a bundle, rather than keep a second file for the same cluster.
+A trusted-network cluster that names no management identity keeps the file beside its ClusterConfig. A compiled config bundle records neither location, so every command that needs a key takes the ClusterConfig and refuses a bundle, rather than keep a second file for the same cluster. An installer that carries no OS image needs the image named; `install apply` takes that reference with the ClusterConfig, so it needs no bundle.
 
 The state records what a node has proved, not what `katlctl` asked for:
 

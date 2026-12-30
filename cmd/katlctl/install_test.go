@@ -923,7 +923,17 @@ func TestInstallApplyStorageRejectionNamesSelector(t *testing.T) {
 		disks      []discovery.BlockDevice
 		rejection  string
 		nextStep   string
+		// flags are added to the command, and the next step repeats them.
+		flags []string
 	}{
+		{
+			name:       "system disk matches none with a named image",
+			systemDisk: "byID: /dev/disk/by-id/virtio-nosuchdisk",
+			disks:      []discovery.BlockDevice{root},
+			rejection:  `target disk selector (byID="/dev/disk/by-id/virtio-nosuchdisk") matched no whole disk; disks present: /dev/vda`,
+			nextStep:   `edit spec.nodes["cp-1"].install.systemDisk in CONFIG so it selects exactly one suitable disk, then rerun: katlctl install apply --config 'CONFIG' --node 'cp-1' --endpoint 'ENDPOINT' --katlos-image-url 'IMAGEURL' --katlos-image-metadata 'METADATA'`,
+			flags:      writeImageMetadata(t, nil),
+		},
 		{
 			name:       "system disk matches none",
 			systemDisk: "byID: /dev/disk/by-id/virtio-nosuchdisk",
@@ -980,14 +990,18 @@ func TestInstallApplyStorageRejectionNamesSelector(t *testing.T) {
 			defer ts.Close()
 
 			var stdout, stderr bytes.Buffer
-			err = run(context.Background(), []string{
+			err = run(context.Background(), append([]string{
 				"install", "apply", "--config", sourcePath, "--node", "cp-1", "--endpoint", ts.URL, "--no-wait",
-			}, &stdout, &stderr)
+			}, test.flags...), &stdout, &stderr)
 
 			if err == nil || !strings.Contains(err.Error(), "submit installer config bundle: HTTP 400: plan storage targets: ") || !strings.Contains(err.Error(), test.rejection) {
 				t.Fatalf("run() error = %v, want rejection containing %q", err, test.rejection)
 			}
-			nextStep := strings.NewReplacer("CONFIG", sourcePath, "ENDPOINT", ts.URL).Replace(test.nextStep)
+			replacements := []string{"CONFIG", sourcePath, "ENDPOINT", ts.URL}
+			if len(test.flags) > 0 {
+				replacements = append(replacements, "IMAGEURL", test.flags[1], "METADATA", test.flags[3])
+			}
+			nextStep := strings.NewReplacer(replacements...).Replace(test.nextStep)
 			if test.nextStep == "" {
 				if strings.Contains(err.Error(), "then rerun: ") {
 					t.Fatalf("run() error = %v, want no selector guidance", err)
