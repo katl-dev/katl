@@ -14,10 +14,12 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"github.com/katl-dev/katl/internal/katlc/agent"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/recoverykey"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 const (
@@ -49,6 +51,9 @@ func encryptedVaultChange(version int, vault, wipe bool) string {
 // the TPM on the next boot, removed and added back with its data, locked once
 // the TPM is replaced, enrolled again with katlctl, and left untouched when it
 // does not unlock.
+//
+// Beside it the node retains a generation whose runtime cannot unlock the
+// volume, which the boot menu offers only while there is no such volume.
 //
 // ClusterConfig does not offer encrypted volumes, so the changes go to the
 // agent directly.
@@ -148,6 +153,53 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		return terminal
 	}
 
+	incapable := retainIncapableGeneration(t, ctx, guest, currentGenerationFromGuest(t, ctx, guest))
+	// requireOffered asks systemd-boot, which decides what the menu holds, and
+	// the node's own listing.
+	requireOffered := func(phase string, offered bool) {
+		t.Helper()
+		entries := output(phase+"-boot-entries", "bootctl", "list", "--no-pager", "--json=short")
+		if got := strings.Contains(entries, "katl-"+incapable+".conf"); got != offered {
+			t.Fatalf("%s: systemd-boot offers %s = %t, want %t: %s", phase, incapable, got, offered, entries)
+		}
+		conn, agentClient := dialKatlcAgentForVMTest(t, ctx, endpoint)
+		defer conn.Close()
+		list, err := agentClient.ListGenerations(ctx, &agentapi.ListGenerationsRequest{})
+		if err != nil {
+			t.Fatalf("%s: list generations: %v", phase, err)
+		}
+		at := slices.IndexFunc(list.GetGenerations(), func(item *agentapi.Generation) bool { return item.GetGenerationId() == incapable })
+		if at < 0 {
+			t.Fatalf("%s: %s is no longer listed", phase, incapable)
+		}
+		reason := list.GetGenerations()[at].GetUnavailableReason()
+		if offered && reason != "" || !offered && !strings.Contains(reason, "needed because volume vault is encrypted") {
+			t.Fatalf("%s: unavailable reason = %q, offered = %t", phase, reason, offered)
+		}
+	}
+	requireOffered("before", true)
+	func() {
+		conn, agentClient := dialKatlcAgentForVMTest(t, ctx, endpoint)
+		defer conn.Close()
+		state, err := agentClient.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := agentClient.ValidateConfig(ctx, &agentapi.ValidateConfigRequest{
+			ApiVersion: agent.APIVersion, Kind: "ValidateConfigRequest", ClientRequestId: "vmtest-encrypted-volume-plan", Actor: "installed-runtime config apply vmtest",
+			ExpectedEnrollmentId: state.GetEnrollmentId(), ExpectedInventoryNodeName: state.GetInventoryNodeName(), NodeName: state.GetInventoryNodeName(),
+			ExpectedMachineId: state.GetMachineId(), ExpectedCurrentGenerationId: state.GetCurrentGenerationId(),
+			ApplyMode: generation.ApplyModeLive, CandidateGenerationId: "vmtest-encrypted-volume-plan", ConfigYaml: encryptedVaultChange(2, true, true),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if warnings := strings.Join(plan.GetWarnings(), "\n"); !plan.GetAccepted() || !strings.Contains(warnings, "generation "+incapable+" ") || !strings.Contains(warnings, "will not be bootable") {
+			t.Fatalf("plan accepted = %t, warnings = %q, want %s named", plan.GetAccepted(), warnings, incapable)
+		}
+	}()
+	requireOffered("planned", true)
+
 	// Creating the volume needs its recovery key on the node first.
 	if _, err := apply(encryptedVaultChange(1, true, true), ""); status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("apply without a staged recovery key = %v, want FailedPrecondition", err)
@@ -191,6 +243,22 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		}
 	}
 	requireUnlocked("created")
+	requireOffered("created", false)
+	func() {
+		conn, agentClient := dialKatlcAgentForVMTest(t, ctx, endpoint)
+		defer conn.Close()
+		state, err := agentClient.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = agentClient.SelectGeneration(ctx, &agentapi.GenerationMutationRequest{
+			GenerationId: incapable, ExpectedEnrollmentId: state.GetEnrollmentId(), ExpectedInventoryNodeName: state.GetInventoryNodeName(),
+			ExpectedMachineId: state.GetMachineId(), ExpectedCurrentGenerationId: state.GetCurrentGenerationId(),
+		})
+		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "storage-encryption-v1") {
+			t.Fatalf("selecting %s = %v, want a refusal naming the capability", incapable, err)
+		}
+	}()
 	var slots []string
 	for _, line := range strings.Split(output("vault-slots", "systemd-cryptenroll", vaultPartition), "\n") {
 		if fields := strings.Fields(line); len(fields) == 2 && fields[0] != "SLOT" {
@@ -217,6 +285,7 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		t.Fatal(err)
 	}
 	requireUnlocked("reboot")
+	requireOffered("reboot", false)
 	guestCommand(t, ctx, guest, "reboot-vault-marker", "test", "-f", vaultMarker)
 
 	// Changing the entry of the mounted volume keeps it.
@@ -228,9 +297,11 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	if succeeds("removed-vault-mounted", "findmnt", "--mountpoint", vaultMount) || succeeds("removed-vault-mapping", "test", "-e", vaultMapping) {
 		t.Fatal("the removed volume is still mounted or open")
 	}
+	requireOffered("removed", true)
 
 	mustApply(encryptedVaultChange(5, true, false), "")
 	requireUnlocked("re-added")
+	requireOffered("re-added", false)
 	guestCommand(t, ctx, guest, "re-added-vault-marker", "test", "-f", vaultMarker)
 	stop()
 	// The GPT header is the control: it shows that the search reads the disk.
@@ -315,4 +386,71 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		t.Fatal("the refused apply left the volume's mapping open")
 	}
 	stop()
+}
+
+// retainIncapableGeneration records a known-good generation on the empty root
+// slot, holding a runtime that declares no capabilities, with a boot entry for
+// it, and returns its ID. No published release without the capability is part
+// of this test's artifacts.
+func retainIncapableGeneration(t *testing.T, ctx context.Context, guest *GuestControl, current string) string {
+	t.Helper()
+	const (
+		id     = "vmtest-incapable"
+		slot   = "/dev/disk/by-partlabel/KATL_ROOT_B"
+		staged = "/var/lib/katl/test-artifacts/config-apply/"
+	)
+	guestCommand(t, ctx, guest, "incapable-mount-esp", "systemctl", "start", "efi.mount")
+
+	root := t.TempDir()
+	dir := filepath.Join(generation.GenerationRecordsDir, current)
+	for _, name := range []string{"spec.json", "status.json"} {
+		content := guestCommandOutput(t, ctx, guest, "incapable-read-"+name, "systemd-run", "--quiet", "--wait", "--collect", "--pipe", "/usr/bin/cat", filepath.Join(dir, name))
+		path := filepath.Join(root, dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec, _, err := generation.ReadGeneration(root, current)
+	if err != nil {
+		t.Fatalf("read generation %s: %v", current, err)
+	}
+	if spec.Root.Slot != "root-a" {
+		t.Fatalf("running generation uses %s, so the other slot is not empty", spec.Root.Slot)
+	}
+	spec.GenerationID = id
+	spec.Sysexts, spec.Confexts = nil, nil
+	spec.Root.Slot = "root-b"
+	spec.Root.PartitionUUID = strings.TrimSpace(guestCommandOutput(t, ctx, guest, "incapable-slot-uuid", "blkid", "-s", "PARTUUID", "-o", "value", slot))
+	spec.Boot.LoaderEntryPath = "loader/entries/katl-" + id + ".conf"
+	state, err := generation.NewGenerationStatus(spec, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, spec.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.WriteGeneration(root, spec, state, nil); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(generation.GenerationRecordsDir, id)
+	for _, name := range []string{"spec.json", "status.json"} {
+		content, err := os.ReadFile(filepath.Join(root, record, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeGuestFile(t, ctx, guest, filepath.Join(record, name), content, 0o644)
+	}
+
+	image, err := os.ReadFile(workstationtest.SquashFS(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGuestFile(t, ctx, guest, staged+"incapable-root.squashfs", image, 0o600)
+	guestCommand(t, ctx, guest, "incapable-write-slot", "dd", "if="+staged+"incapable-root.squashfs", "of="+slot, "conv=fsync")
+
+	entry := guestCommandOutput(t, ctx, guest, "incapable-read-entry", "systemd-run", "--quiet", "--wait", "--collect", "--pipe", "/usr/bin/cat", "/efi/loader/entries/katl-"+current+".conf")
+	writeGuestFile(t, ctx, guest, staged+"incapable-entry.conf", []byte(entry), 0o644)
+	guestCommand(t, ctx, guest, "incapable-install-entry", "install", "-m", "0644", staged+"incapable-entry.conf", "/efi/loader/entries/katl-"+id+".conf")
+	guestCommand(t, ctx, guest, "incapable-sync", "sync")
+	return id
 }

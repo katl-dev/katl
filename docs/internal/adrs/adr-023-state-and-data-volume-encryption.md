@@ -197,6 +197,10 @@ A rotated key's slot gets the `systemd-cryptenroll` default Argon2 KDF, not the 
 
 Every generation unlocks the same header. A runtime without this feature cannot mount encrypted state, and boots but leaves encrypted data volumes locked, so install, host upgrade and generation selection refuse it for a node whose state is encrypted or whose configuration has an encrypted volume.
 
+A retained generation whose runtime lacks a capability the node needs is kept and listed with the reason, and cannot be booted until the need is gone. The need is the node's encrypted state and the encrypted volumes declared by the configurations it is committed to (running, default, next boot and trial), so a retained generation that does not declare a volume is withheld as well. A new volume is never refused on a retained generation's account: its entries are withheld before the first write to the volume.
+
+`internal/generation` decides what systemd-boot may offer, from the needs `katlc` gives it. It renames a withheld loader entry to `.conf.withheld`, and an image in `EFI/Linux` that no offered entry boots to `.efi.withheld`, because systemd-boot reads neither. Hiding an entry without renaming it would leave it bootable. Releases without this rule keep their own files and records unchanged.
+
 A runtime declares the feature as the `storage-encryption-v1` node capability in its [target facts](adr-020-external-extension-abi.md#target-facts), and a runtime that does not declare it lacks it. Version numbers play no part.
 
 systemd guarantees that newer releases read older enrolments but not the reverse. A TPM credential enrolled under a newer release may therefore be unreadable after rollback; the recovery key remains valid. A systemd update that changes the TPM2 token format must pass the enrol, roll back and boot VM test before it ships.

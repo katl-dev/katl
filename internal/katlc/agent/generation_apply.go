@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/netip"
 	"os"
@@ -236,6 +237,10 @@ func (s *Server) ValidateConfig(ctx context.Context, req *agentapi.ValidateConfi
 	if err != nil {
 		return nil, status.Errorf(codes.InvalidArgument, "request digest: %v", err)
 	}
+	unbootable, err := s.unbootableWarnings(declaredEncryptedVolumes(desiredManifest))
+	if err != nil {
+		return rejected(err, nil), nil
+	}
 	return &agentapi.ConfigValidationResult{
 		ApiVersion:            APIVersion,
 		Kind:                  "ConfigValidationResult",
@@ -246,6 +251,7 @@ func (s *Server) ValidateConfig(ctx context.Context, req *agentapi.ValidateConfi
 		CandidateGenerationId: candidateID,
 		ChangedDomains:        append([]string(nil), plan.Plan.Decision.ChangedDomains...),
 		Diagnostics:           slices.Clone(plan.Plan.Decision.Warnings),
+		Warnings:              unbootable,
 		RequiredVolumeRebinds: volumePlan.requiredRebinds,
 		DomainActions:         configApplyDomainActionsToProto(plan.Plan.Status.DomainActions),
 
@@ -646,6 +652,22 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 		if err := e.markLiveConfigApplyStarted(record.OperationID, plan, startedAt); err != nil {
 			return err
 		}
+		// Retained generations that could not unlock a volume stop being
+		// bootable before the first write to it, and the offer is settled again
+		// once the apply has committed or failed.
+		if encrypted := declaredEncryptedVolumes(desiredManifest); len(encrypted) > 0 {
+			if err := e.offerBootGenerations(ctx, encrypted); err != nil {
+				err = fmt.Errorf("withhold generations that could not unlock an encrypted volume: %w", err)
+				_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", "no volume was changed; correct the error and retry", err)
+				return errorsJoin(err, markErr)
+			}
+		}
+		defer func() {
+			// The maintenance loop repeats this if it fails here.
+			if err := e.offerBootGenerations(context.WithoutCancel(ctx), nil); err != nil {
+				log.Printf("update bootable generations after %s: %v", record.OperationID, err)
+			}
+		}()
 		bindings, volumeErr := e.applyVolumes(ctx, e.volumeKeys(record.OperationID), base.CurrentManifest, desiredManifest, base.CurrentRecord.VolumeBindings, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.DestructiveStorageAcknowledgements, record.ConfigApplyRequest.VolumeRebinds)
 		if volumeErr != nil {
 			_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", "volume transition failed before generation rendering", volumeErr)

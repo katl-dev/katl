@@ -2133,7 +2133,9 @@ func (m *BootMover) Prune(policy Retention, now time.Time) ([]string, error) {
 		for _, item := range items {
 			key := item.Spec.RuntimeVersion + "/" + item.Spec.Root.Flavour
 			counts[key]++
-			if !item.removable() {
+			// A withheld generation is kept until it may boot again or its slot
+			// is replaced.
+			if !item.removable() || item.withheld {
 				continue
 			}
 			if item.Status.UnavailableReason == "" && !item.replaced &&

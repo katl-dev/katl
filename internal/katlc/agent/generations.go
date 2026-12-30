@@ -50,11 +50,30 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 	if err := s.mountGenerationBootRoot(ctx); err != nil {
 		return nil, err
 	}
-	err := s.BootMover.Select(ctx, generation.SelectRequest{GenerationID: req.GenerationId, OneShot: req.OneShot})
+	// Selecting a configuration with encrypted volumes commits the node to
+	// them, so the offer is settled for the target before it is chosen.
+	encrypted, err := encryptedVolumes(s.Root, req.GenerationId)
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
 	}
-	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId, OneShot: req.OneShot, Warnings: s.obstructionWarnings()}, nil
+	var unbootable []string
+	if current, err := currentGenerationID(s.Root); err != nil || current != req.GenerationId {
+		unbootable, err = s.unbootableWarnings(encrypted)
+		if err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
+		}
+		if err := s.offerBootGenerations(encrypted); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
+		}
+	}
+	err = s.BootMover.Select(ctx, generation.SelectRequest{GenerationID: req.GenerationId, OneShot: req.OneShot})
+	if offerErr := s.offerBootGenerations(nil); offerErr != nil {
+		log.Printf("update bootable generations after selecting %s: %v", req.GenerationId, offerErr)
+	}
+	if err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
+	}
+	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId, OneShot: req.OneShot, Warnings: append(unbootable, s.obstructionWarnings()...)}, nil
 }
 
 // Persistent etcd manifests and data outlive host generations. A boot fallback
@@ -190,6 +209,11 @@ func (s *Server) pruneGenerations(ctx context.Context) (bool, error) {
 	}
 	if err := s.mountGenerationBootRoot(ctx); err != nil {
 		return false, err
+	}
+	// This also settles the offer after a boot that changed the node's
+	// configuration, and after an interrupted apply.
+	if err := s.offerBootGenerations(nil); err != nil {
+		log.Printf("update bootable generations: %v", err)
 	}
 	removed, err := s.BootMover.Prune(policy, s.clock())
 	if len(removed) > 0 {
