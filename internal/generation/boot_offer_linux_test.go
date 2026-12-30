@@ -12,7 +12,7 @@ const testRefusal = "its runtime does not declare the capability"
 
 // refusing is a node whose conditions the named generations cannot meet.
 func refusing(restricted bool, refused ...string) BootConditionsSource {
-	return func([]string) (BootConditions, error) {
+	return func(string, []string) (BootConditions, error) {
 		return BootConditions{
 			Refusal: func(spec GenerationSpec) (string, error) {
 				if slices.Contains(refused, spec.GenerationID) {

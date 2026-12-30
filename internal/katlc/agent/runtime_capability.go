@@ -89,10 +89,14 @@ func declaredEncryptedVolumes(config manifest.Manifest) []string {
 // node that is committed to some generations and is about to hold the proposed
 // encrypted volumes.
 func bootConditions(devices volumeDevices, read stateVolumeReader, root string, proposed []string) generation.BootConditionsSource {
-	return func(committed []string) (generation.BootConditions, error) {
-		volumes, err := encryptedVolumes(root, committed...)
-		if err != nil {
-			return generation.BootConditions{}, err
+	return func(running string, committed []string) (generation.BootConditions, error) {
+		var volumes []string
+		for _, id := range committed {
+			names, err := encryptedVolumes(root, id)
+			if err != nil {
+				return generation.BootConditions{}, unreadableCommittedGeneration(root, running, id, err)
+			}
+			volumes = appendMissing(volumes, names...)
 		}
 		volumes = appendMissing(volumes, proposed...)
 		restricted := func() (bool, error) {
@@ -128,6 +132,21 @@ func bootConditions(devices volumeDevices, read stateVolumeReader, root string, 
 			Restricted: restricted,
 		}, nil
 	}
+}
+
+// unreadableCommittedGeneration names a generation the node is committed to
+// whose configuration cannot be read. That stops every change to the boot menu,
+// and selecting the running generation persistently drops the commitment, so it
+// says to do that when the running generation's own configuration can be read.
+func unreadableCommittedGeneration(root, running, id string, cause error) error {
+	advice := ""
+	if running != id {
+		if _, err := encryptedVolumes(root, running); err == nil {
+			advice = fmt.Sprintf("; select the running generation first with 'katlctl node generations select %s <node>', then retry", running)
+		}
+	}
+	// The cause can span several lines, so the advice goes ahead of it.
+	return fmt.Errorf("the configuration of generation %s cannot be read%s: %w", id, advice, cause)
 }
 
 // offerBootGenerations withholds from boot the retained generations that cannot
