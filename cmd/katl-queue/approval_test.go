@@ -126,7 +126,7 @@ func TestEnqueueRequiresOwnApproval(t *testing.T) {
 			merges := slices.DeleteFunc(calls(), func(c string) bool { return !strings.HasPrefix(c, "pr merge") })
 			var want []string
 			if len(tc.refused) == 0 && !tc.queued {
-				want = []string{"pr merge 4 --auto --match-head-commit " + head + " --repo github.com/katl-dev/katl"}
+				want = []string{"pr merge 4 --auto --squash --match-head-commit " + head + " --repo github.com/katl-dev/katl"}
 			}
 			if !slices.Equal(merges, want) {
 				t.Errorf("merge requests = %q, want %q; output:\n%s", merges, want, &out)

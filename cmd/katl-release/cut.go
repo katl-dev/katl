@@ -37,7 +37,7 @@ func cut(ctx context.Context, args []string, stdout, stderr io.Writer, r *reader
 		}
 	}
 	fmt.Fprintf(stdout, "Source: %s\n", commit)
-	head, err := checkCut(ctx, r, version, commit)
+	head, patch, err := checkCut(ctx, r, version, commit)
 	if err != nil {
 		return err
 	}
@@ -57,6 +57,14 @@ func cut(ctx context.Context, args []string, stdout, stderr io.Writer, r *reader
 		fmt.Fprintf(stdout, "%s exists at %s.\n", branch, head.SHA)
 	}
 	if inWorkflow {
+		return nil
+	}
+	// A patch of the stable release takes no work from main, so it has no
+	// milestone to rotate or notes to move there.
+	if patch {
+		if fresh {
+			fmt.Fprintf(stdout, "Next: scripts/katl-release release %s\n", version)
+		}
 		return nil
 	}
 
@@ -82,41 +90,52 @@ func cut(ctx context.Context, args []string, stdout, stderr io.Writer, r *reader
 type cutHead struct{ SHA, Notes string }
 
 // checkCut returns the release branch when it is already cut from the
-// selected commit, with an empty SHA when it does not exist. It returns an
-// error when this version and commit cannot be used for a cut.
-func checkCut(ctx context.Context, r *reader, version releaseversion.Version, commit string) (cutHead, error) {
+// selected commit, with an empty SHA when it does not exist, and whether the
+// commit is the stable release that version patches rather than one of main.
+// It returns an error when this version and commit cannot be used for a cut.
+func checkCut(ctx context.Context, r *reader, version releaseversion.Version, commit string) (cutHead, bool, error) {
 	landed, err := r.isAncestor(ctx, commit, "main")
 	if notFound(err) {
-		return cutHead{}, fmt.Errorf("commit %s could not be found on GitHub. Choose a commit from main: %w", commit, err)
+		return cutHead{}, false, fmt.Errorf("commit %s could not be found on GitHub. Choose a commit from main: %w", commit, err)
 	}
 	if err != nil {
-		return cutHead{}, err
+		return cutHead{}, false, err
 	}
+	// A patch release starts from the release it patches, which holds notes
+	// commits that main does not.
+	patch := false
 	if !landed {
-		return cutHead{}, fmt.Errorf("%s is not reachable from main. Choose a commit from main", commit)
+		stable, source, ok, err := r.stableRelease(ctx)
+		if err != nil {
+			return cutHead{}, false, err
+		}
+		patch = ok && commit == source && version == patchOf(stable)
+		if !patch {
+			return cutHead{}, false, fmt.Errorf("%s is not reachable from main. Choose a commit from main, or cut the next patch version from the stable release's tag", commit)
+		}
 	}
 
 	if err := checkCapabilities(ctx, r, version, commit); err != nil {
-		return cutHead{}, err
+		return cutHead{}, false, err
 	}
 
 	// A repeat cut at the branch's commit stays complete after tagging.
 	head, err := cutBranchHead(ctx, r, version, commit)
 	if head.SHA != "" || err != nil {
-		return head, err
+		return head, patch, err
 	}
 
 	tags, err := r.refs(ctx, "tags/"+version.Tag())
 	if err != nil {
-		return cutHead{}, err
+		return cutHead{}, false, err
 	}
 	for _, ref := range tags {
 		tag := strings.TrimPrefix(ref.Ref, "refs/tags/")
 		if releasestate.IsVersionTag(version, tag) {
-			return cutHead{}, fmt.Errorf("tag %s already exists for %s. Choose the next version", tag, version)
+			return cutHead{}, false, fmt.Errorf("tag %s already exists for %s. Choose the next version", tag, version)
 		}
 	}
-	return cutHead{}, nil
+	return cutHead{}, patch, nil
 }
 
 // cutBranchHead reads the release branch. The branch is a cut of commit when
@@ -217,9 +236,13 @@ func cutDispatch(version releaseversion.Version, commit string) workflowDispatch
 		title: fmt.Sprintf("Cut release %s at %s", version, commit)}
 }
 
+func cutInputs(version releaseversion.Version, commit string) []string {
+	return []string{"-f", "version=" + version.String(), "-f", "revision=" + commit}
+}
+
 func dispatchCut(ctx context.Context, r *reader, call command, version releaseversion.Version, commit string, stdout, stderr io.Writer) (cutHead, error) {
 	target := cutDispatch(version, commit)
-	inputs := []string{"-f", "version=" + version.String(), "-f", "revision=" + commit}
+	inputs := cutInputs(version, commit)
 	const recovery = "Check the Cut release runs in GitHub Actions before dispatching again."
 	selected, err := dispatchWorkflow(ctx, r, call, target, inputs, recovery, recovery)
 	if err != nil {

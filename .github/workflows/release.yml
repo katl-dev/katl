@@ -1,10 +1,23 @@
 name: Release
+# Kernel Release finds the publication of a commit by this title.
+run-name: >-
+  ${{ inputs.kernel-release != '' && format('Publish {0} at {1}', inputs.kernel-release, inputs.kernel-commit) || 'Release' }}
 
 on:
   workflow_dispatch:
     inputs:
       retry:
         description: Reason for retrying a build that did not qualify
+        type: string
+        required: false
+        default: ""
+      kernel-release:
+        description: Set by Kernel Release on main to publish a kernel patch
+        type: string
+        required: false
+        default: ""
+      kernel-commit:
+        description: Set by Kernel Release with kernel-release
         type: string
         required: false
         default: ""
@@ -29,6 +42,7 @@ defaults:
 jobs:
   decide:
     name: Decide
+    if: inputs.kernel-release == ''
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -397,7 +411,11 @@ jobs:
   publish:
     name: Publish
     needs: [decide, qualify]
-    if: needs.decide.outputs.action == 'final' || needs.decide.outputs.action == 'retry-final'
+    # A final that Kernel Release started asks for no approval: publish-kernel
+    # publishes it. Anything a maintainer starts does.
+    if: >-
+      (needs.decide.outputs.action == 'final' || needs.decide.outputs.action == 'retry-final') &&
+      github.actor != 'github-actions[bot]'
     runs-on: ubuntu-26.04
     # GitHub starts this budget when the job is assigned a runner, after the
     # release environment's approval, so the approval wait is not counted here.
@@ -415,6 +433,7 @@ jobs:
       COMMIT: ${{ needs.decide.outputs.commit }}
       DIGEST: ${{ needs.qualify.outputs.digest }}
       EXTENSION_BUNDLES: ${{ needs.decide.outputs.extension-bundles }}
+      BUILD_RUN: ${{ github.run_id }}
     steps:
       - *attempt-guard
       - *checkout
@@ -426,7 +445,8 @@ jobs:
           app-id: ${{ vars.KATL_RELEASE_APP_ID }}
           private-key: ${{ secrets.KATL_RELEASE_APP_PRIVATE_KEY }}
           environment: release
-      - name: Summarize the publishing credential
+      - &credential-summary
+        name: Summarize the publishing credential
         timeout-minutes: 2
         run: |
           echo "Publishing credential: katl-release App." >> "$GITHUB_STEP_SUMMARY"
@@ -437,21 +457,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: scripts/katl-release confirm-final "$VERSION" "$COMMIT" "$DIGEST"
       - *bundle-name
-      - name: Download the qualified bundle
+      - &download-bundle
+        name: Download the qualified bundle
         timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.bundle.outputs.name }}
-        run: .github/scripts/hosted-download artifact "$BUNDLE" dist
+        run: .github/scripts/hosted-download artifact "$BUNDLE" dist "$BUILD_RUN"
       - *check-digest
-      - name: Download both qualification records
+      - &download-records
+        name: Download both qualification records
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ github.token }}
           KATL_DOWNLOAD_BUDGET_SECONDS: 270
-          QUALIFIED: katl-qualified-*-${{ github.sha }}
-        run: .github/scripts/hosted-download artifacts "$QUALIFIED" evidence
-      - name: Confirm the bytes qualified by Production VM
+          QUALIFIED: katl-qualified-*-${{ env.COMMIT }}
+        run: .github/scripts/hosted-download artifacts "$QUALIFIED" evidence "$BUILD_RUN"
+      - &confirm-bytes
+        name: Confirm the bytes qualified by Production VM
         timeout-minutes: 2
         run: |
           records="$(jq -r '.bundles[].flavour' <<< "$EXTENSION_BUNDLES")"
@@ -460,24 +483,27 @@ jobs:
             evidence+=("$flavour=evidence/katl-qualified-$flavour-$COMMIT/SHA256SUMS")
           done <<< "$records"
           scripts/katl-release equivalent dist "${evidence[@]}"
-      - name: Download final extension publication inputs
+      - &download-extensions
+        name: Download final extension publication inputs
         timeout-minutes: 40
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           jq -er '.bundles[].name' <<< "$EXTENSION_BUNDLES" |
           while IFS= read -r name; do
-            .github/scripts/hosted-download artifact "$name" "artifacts/$name"
+            .github/scripts/hosted-download artifact "$name" "artifacts/$name" "$BUILD_RUN"
           done
-      - name: Download the final extension SDK
+      - &download-sdk
+        name: Download the final extension SDK
         timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           name="$(jq -er '.sdk.name' <<< "$EXTENSION_BUNDLES")"
-          .github/scripts/hosted-download artifact "$name" "artifacts/$name"
+          .github/scripts/hosted-download artifact "$name" "artifacts/$name" "$BUILD_RUN"
       - *check-extensions
-      - name: Draft the final release
+      - &draft-final
+        name: Draft the final release
         timeout-minutes: 20
         env:
           GH_TOKEN: ${{ steps.credential.outputs.token }}
@@ -485,8 +511,80 @@ jobs:
       - *registry-login
       - *push-extensions
       - *push-sdk
-      - name: Publish the final release and tag
+      - &publish-final
+        name: Publish the final release and tag
         timeout-minutes: 7
         env:
           GH_TOKEN: ${{ steps.credential.outputs.token }}
         run: scripts/katl-release publish "$VERSION" "$COMMIT" dist
+
+  # Publishes, without approval, the final of a kernel patch that Kernel Release
+  # built on its release branch. release-kernel allows only main, so a release
+  # branch cannot reach it, and the job confirms the release from GitHub with
+  # main's code before it takes anything from that branch.
+  publish-kernel:
+    name: Publish kernel release
+    # The actor of a run is who dispatched it, so a re-run can finish a
+    # publication and a hand dispatch cannot start one.
+    if: >-
+      inputs.kernel-release != '' && github.ref == 'refs/heads/main' &&
+      github.actor == 'github-actions[bot]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 175
+    environment: release-kernel
+    permissions:
+      contents: write
+      packages: write
+      actions: read
+      attestations: read
+      statuses: read
+      deployments: read
+    env:
+      VERSION: ${{ inputs.kernel-release }}
+      COMMIT: ${{ inputs.kernel-commit }}
+    steps:
+      - *checkout
+      - *setup-go
+      - name: Confirm the kernel release
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          confirmed="$(scripts/katl-release confirm-kernel-release "$VERSION" "$COMMIT")"
+          printf '%s\n' "$confirmed" >> "$GITHUB_ENV"
+      - name: Check out the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        timeout-minutes: 2
+        with:
+          ref: ${{ env.COMMIT }}
+          persist-credentials: false
+      - *setup-go
+      - name: Resolve the release extension inventory
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          extensions="$(scripts/katl-release extension-bundles "$COMMIT")"
+          printf 'EXTENSION_BUNDLES=%s\n' "$extensions" >> "$GITHUB_ENV"
+      - name: Verify the publishing credential
+        timeout-minutes: 2
+        id: credential
+        uses: ./.github/actions/release-credential
+        with:
+          app-id: ${{ vars.KATL_RELEASE_APP_ID }}
+          private-key: ${{ secrets.KATL_RELEASE_APP_PRIVATE_KEY }}
+          environment: release-kernel
+      - *credential-summary
+      - *bundle-name
+      - *download-bundle
+      - *check-digest
+      - *download-records
+      - *confirm-bytes
+      - *download-extensions
+      - *download-sdk
+      - *check-extensions
+      - *draft-final
+      - *registry-login
+      - *push-extensions
+      - *push-sdk
+      - *publish-final

@@ -6,7 +6,9 @@ documented in [Release KatlOS](../development/releases.md).
 One GitHub workflow, **Release** (`release.yml`), is dispatched on a release
 branch and takes the next step of that version's release. It tags and
 publishes candidates without approval, and it publishes the final version
-only from a job that waits for approval in the `release` environment. Nobody
+from a job that waits for approval in the `release` environment. The one
+exception is the final of an automated
+[kernel release](#publishing-a-kernel-release-without-approval). Nobody
 pushes a release tag by hand.
 
 This document defines how the action chooses its step. One Go function owns
@@ -418,7 +420,30 @@ reference exists before this attempt pushes one, which happens after an
 earlier final attempt failed between pushing the extension bundles and
 publishing the draft, or when a reference was created outside the action.
 
-The environment requires approval and accepts only release branches.
+### Publishing a kernel release without approval
+
+A release branch's own workflow names the environment of its jobs, and whoever
+cuts a branch by hand writes that workflow. An environment without reviewers
+that release branches could use would therefore let any branch publish. The
+publication that asks for no approval runs from `main` instead: **Publish
+kernel release** runs in `release-kernel`, whose deployment branch policy
+admits only `main`, on a dispatch of **Release** by the Actions bot. GitHub
+creates an environment that a job names and that does not exist, without any
+policy, so the job first requires the policy to name `main` alone.
+
+`katl-release confirm-kernel-release` decides whether it publishes. It takes
+only the version and commit from the dispatch and reads the rest from GitHub:
+the version patches the stable release; the branch head is that commit, was cut
+by Kernel Release and differs from the stable release only in that release's
+upgrade baseline pin and in kernel locks that are `main`'s; the decision is
+`final` for that commit; and the newest **Release** run of the branch, started
+by the Actions bot, is the one whose final record qualified, with every commit
+gate that check 2 requires. A run that waits for approval does not count
+against itself, and a rejected, cancelled or failed one withholds publication.
+The job then applies checks 3 to 6 with the branch's own code and publishes as
+the final **Publish** job does.
+
+The `release` environment requires approval and accepts only release branches.
 A reviewer approves the workflow at the dispatched commit, so release
 branch protection is part of the gate. Repository-wide enforcement also
 requires the tag ruleset to reserve final tag creation to the

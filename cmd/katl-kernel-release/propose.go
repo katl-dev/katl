@@ -45,7 +45,7 @@ func propose(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if err != nil {
 		return err
 	}
-	destination := filepath.Join("kernels", "fedora-"+lock.FedoraRelease, lock.Architecture, *flavour+".json")
+	destination := kernelrelease.LockPath(lock.FedoraRelease, lock.Architecture, *flavour)
 	previous, err := kernelrelease.Read(destination)
 	if err != nil && !os.IsNotExist(err) {
 		return err

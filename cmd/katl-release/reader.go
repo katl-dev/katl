@@ -652,6 +652,11 @@ type restRun struct {
 	DisplayTitle string    `json:"display_title"`
 	HTMLURL      string    `json:"html_url"`
 	CreatedAt    time.Time `json:"created_at"`
+	// Actor started the run; a re-run keeps it.
+	Actor struct {
+		Login, Type string
+		ID          int
+	} `json:"actor"`
 }
 
 type restJob = releasestate.Job

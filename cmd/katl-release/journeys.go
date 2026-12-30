@@ -104,6 +104,7 @@ func pinRecovery(branch string) string {
 type journeyIssue struct {
 	Number      int
 	Title       string
+	Body        string
 	URL         string `json:"html_url"`
 	Labels      []struct{ Name string }
 	PullRequest *struct {

@@ -1,6 +1,10 @@
 package scriptstest
 
-import "github.com/katl-dev/katl/internal/releasestate"
+import (
+	"slices"
+
+	"github.com/katl-dev/katl/internal/releasestate"
+)
 
 const (
 	artifactsWorkflowPath    = ".github/workflows/release-artifacts.yml"
@@ -12,7 +16,7 @@ const (
 // Each row exempts only the named obligations at one site. A gap expires
 // when its obligation is covered or removed. #780 owns rehearsal evidence
 // for the operations that need a real GitHub release or attestation.
-var releaseExceptions = []releaseException{
+var releaseExceptions = withKernelPublication([]releaseException{
 	// Hosted setup and the alternate ARC runner in the regression graph.
 	{workflowSite{".github/actions/hosted-vmtest/action.yml", "(composite)", "Provision libvirt and device access"}, "gap", 989, "", []string{"shell"}},
 	{workflowSite{".github/actions/hosted-vmtest/action.yml", "(composite)", "Record host"}, "gap", 989, "", []string{"shell"}},
@@ -215,4 +219,35 @@ var releaseExceptions = []releaseException{
 	{workflowSite{releasestate.ReleaseWorkflow, "start", "Create the candidate tag"}, "external write", 0, "TestReleaseCandidateTag", []string{"reach", "shell"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "start", "Record the start of the build"}, "external write", 0, "TestRecord", []string{"reach"}},
 	{workflowSite{releasestate.ReleaseWorkflow, "start", "Require a decision from this attempt"}, "gap", 991, "", []string{"reach", "shell"}},
+})
+
+// publish-kernel runs publish's steps through the same anchors, so what
+// exempts one of those steps there exempts it here too. It runs only on a
+// dispatch from main, so no pre-merge path reaches what is its own.
+func withKernelPublication(rows []releaseException) []releaseException {
+	own := []string{"(environment)", "Confirm the final decision after approval", "Require a decision from this attempt"}
+	for _, row := range rows {
+		if row.site.file == releasestate.ReleaseWorkflow && row.site.job == "publish" && !slices.Contains(own, row.site.step) {
+			row.site.job = "publish-kernel"
+			rows = append(rows, row)
+		}
+	}
+	site := func(job, step string) workflowSite {
+		return workflowSite{releasestate.ReleaseWorkflow, job, step}
+	}
+	const jobs = "TestKernelPublicationJobs"
+	return append(rows,
+		releaseException{site("decide", "(job)"), "release-only", 0, jobs, []string{"if inputs.kernel-release"}},
+		releaseException{site("publish", "(job)"), "release-only", 0, jobs, []string{"if github.actor"}},
+		releaseException{site("publish-kernel", "(job)"), "release-only", 0, jobs, []string{
+			"env.COMMIT ${{ inputs.kernel-commit }}",
+			"env.VERSION ${{ inputs.kernel-release }}",
+			"if github.actor github.ref inputs.kernel-release",
+		}},
+		releaseException{site("publish-kernel", "(environment)"), "release-only", 0, jobs, []string{"reach"}},
+		releaseException{site("publish-kernel", "Confirm the kernel release"), "release-only", 0, "TestConfirmKernelRelease", []string{"reach", "shell"}},
+		releaseException{site("publish-kernel", "Check out the release commit"), "release-only", 0, "TestKernelPublicationConfirmsFirst", []string{"reach"}},
+		releaseException{site("publish-kernel", "./.github/actions/setup-go #2"), "release-only", 0, "TestKernelPublicationConfirmsFirst", []string{"reach"}},
+		releaseException{site("publish-kernel", "Resolve the release extension inventory"), "release-only", 0, "TestExtensionBundles", []string{"reach", "shell"}},
+	)
 }

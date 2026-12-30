@@ -117,6 +117,39 @@ func (r *reader) releasesForTag(ctx context.Context, tag string) (published *res
 	return published, drafts, nil
 }
 
+// stableRelease is the highest published final release and the commit it was
+// built from. It returns ok false when no final has been published.
+func (r *reader) stableRelease(ctx context.Context) (version releaseversion.Version, commit string, ok bool, err error) {
+	list, err := r.releaseList(ctx)
+	if err != nil {
+		return version, "", false, err
+	}
+	for _, release := range list {
+		if release.Draft || release.Prerelease {
+			continue
+		}
+		candidate, parseErr := releaseversion.ParseTag(release.TagName)
+		if parseErr != nil || !candidate.IsFinal() || (ok && compareFinal(candidate, version) <= 0) {
+			continue
+		}
+		version, ok = candidate, true
+	}
+	if !ok {
+		return version, "", false, nil
+	}
+	commit, err = r.refCommit(ctx, "refs/tags/"+version.Tag())
+	if err == nil && commit == "" {
+		err = fmt.Errorf("release %s is published but GitHub has no %s tag", version, version.Tag())
+	}
+	return version, commit, true, err
+}
+
+// patchOf is the version that patches a final release.
+func patchOf(version releaseversion.Version) releaseversion.Version {
+	version.Patch++
+	return version
+}
+
 func (p publication) listForPublish(ctx context.Context) (*restRelease, []restRelease, error) {
 	ctx, cancel := context.WithTimeout(ctx, publicationTimeout)
 	defer cancel()
