@@ -168,9 +168,15 @@ automatic PXE installation; no separate wipe acknowledgement is needed. With
 before mutation. Correct the volume configuration and retry:
 
 ```sh
+VERSION=2026.11.0
+BASE_URL="http://192.168.254.1:8080/assets/katl/$VERSION"
 katlctl install apply --config ./cluster.yaml --node cp-1 \
-  --endpoint http://192.168.254.100:8080
+  --endpoint http://192.168.254.100:8080 \
+  --katlos-image-url "$BASE_URL/katlos-install-$VERSION-x86_64.squashfs" \
+  --katlos-image-metadata "./katlos-install-$VERSION-x86_64.squashfs.json"
 ```
+
+The PXE installer carries no OS image, so the two image flags name it.
 
 Failures after disk mutation do not enable this safe retry path; preserve the
 diagnostics and inspect the target before recovery.

@@ -1533,6 +1533,10 @@ func validateDiskSelector(field string, selector DiskSelector) error {
 	return nil
 }
 
+// MissingKatlosImage is the validation failure of a manifest that names no
+// KatlOS image where none comes from the installer.
+const MissingKatlosImage = "katlosImage must set url or localRef"
+
 func validateKatlosImage(image KatlosImage) error {
 	const field = "katlosImage"
 	urlValue := strings.TrimSpace(image.URL)
@@ -1545,7 +1549,7 @@ func validateKatlosImage(image KatlosImage) error {
 	}
 	switch {
 	case urlValue == "" && localRef == "":
-		return fmt.Errorf("%s must set url or localRef", field)
+		return errors.New(MissingKatlosImage)
 	case urlValue != "" && localRef != "":
 		return fmt.Errorf("%s must not set both url and localRef", field)
 	}

@@ -23,7 +23,7 @@ func testBase(t *testing.T) string {
 }
 
 func allNames() []string {
-	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "vtpm", "console", "encrypted-state", "two-node", "worker-join", "readdress", "three-node-install", "reinstall"}
+	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "vtpm", "console", "encrypted-state", "two-node", "worker-join", "readdress", "three-node-install", "reinstall", "encrypted-install"}
 }
 
 func TestPlan(t *testing.T) {
@@ -133,6 +133,7 @@ func fullMatrixTests() map[string][]string {
 			"TestInstallerISOBootSmoke",
 			"TestInstallerPXEBootSmoke",
 			"TestInstallerESPSameDiskInstall",
+			"TestInstallerESPSameDiskEncryptedInstall",
 			"TestInstallerReinstallBesideOldKatlDisk",
 			"TestVolumeBindingGate",
 			"TestManagementEnableMTLS",

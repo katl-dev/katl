@@ -43,6 +43,7 @@ var groups = []group{
 	{"volume-binding", "./internal/vmtest/scenarios", "TestVolumeBindingGate", "readdress", 280},
 	{"boot", "./internal/vmtest/scenarios", "TestInstallerISOBootSmoke|TestInstallerPXEBootSmoke", "cluster", 45},
 	{"reinstall", "./internal/vmtest/scenarios", "TestInstallerESPSameDiskInstall|TestInstallerReinstallBesideOldKatlDisk", "cluster", 155},
+	{"encrypted-install", "./internal/vmtest/scenarios", "TestInstallerESPSameDiskEncryptedInstall", "two-node", 120},
 }
 
 func main() {

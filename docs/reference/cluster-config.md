@@ -793,8 +793,10 @@ Encryption is set when the node is installed, with `katlctl install apply
 a recovery key in `recovery-keys.yaml`, prints where, and continues without
 asking. Back that file up: without a key, state cannot be read once the TPM or
 motherboard is replaced. Pass the ClusterConfig, not a compiled bundle, which
-does not say where the keys are kept. Unattended installs from a seed device,
-URL or kernel command line refuse encryption.
+does not say where the keys are kept. An installer that carries no OS image also
+needs [the image named](../installing.md#boot-the-installer-from-the-system-disk).
+Unattended installs from a seed device, URL or kernel command line refuse
+encryption.
 
 `katlctl cluster apply` does not change the encryption of an installed node; it
 warns when the node differs from the configuration. To change it,

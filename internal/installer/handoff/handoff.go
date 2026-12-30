@@ -560,6 +560,12 @@ const (
 	rootDiskRejection = storageRejection + "resolve install root disk: "
 )
 
+// MissingImageRejection reports whether a rejection message says that neither
+// the submitted configuration nor the installer has a KatlOS image.
+func MissingImageRejection(message string) bool {
+	return strings.Contains(message, manifest.MissingKatlosImage)
+}
+
 // StorageSelectorField names the ClusterConfig field, relative to the node,
 // whose selector failed to resolve in a storage rejection message. It reports
 // false for every other rejection, including volume rejections that editing
