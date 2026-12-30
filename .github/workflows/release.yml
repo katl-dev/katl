@@ -246,7 +246,7 @@ jobs:
       ((needs.decide.outputs.action == 'candidate' || needs.decide.outputs.action == 'retry-candidate') &&
       needs.qualify.result == 'success'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 135
+    timeout-minutes: 150
     permissions:
       contents: write
       packages: write
@@ -358,7 +358,7 @@ jobs:
               "$directory/release-extensions.json" "$directory/extension-bundles"
           done
       - name: Draft the pre-release
-        timeout-minutes: 7
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/katl-release draft "$VERSION" "$COMMIT" dist
@@ -401,7 +401,7 @@ jobs:
     runs-on: ubuntu-24.04
     # GitHub starts this budget when the job is assigned a runner, after the
     # release environment's approval, so the approval wait is not counted here.
-    timeout-minutes: 145
+    timeout-minutes: 160
     environment: release
     permissions:
       contents: write
@@ -478,7 +478,7 @@ jobs:
           .github/scripts/hosted-download artifact "$name" "artifacts/$name"
       - *check-extensions
       - name: Draft the final release
-        timeout-minutes: 7
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ steps.credential.outputs.token }}
         run: scripts/katl-release draft "$VERSION" "$COMMIT" dist
