@@ -363,7 +363,16 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read Kubernetes status: %v", err)
 	}
-	systemExtensions, err := nodeSystemExtensionStatus(ctx, s.Root, currentGenerationID, bootTargetGenerationID, s.RunSystemExtensionStatus)
+	// Every node command reads status first, so an unreadable next boot
+	// generation is reported rather than failing the request that leads out.
+	desiredGenerationID := bootTargetGenerationID
+	if desiredGenerationID != "" && desiredGenerationID != currentGenerationID {
+		if _, err := generationManifest(s.Root, desiredGenerationID); err != nil && !errors.Is(err, os.ErrNotExist) {
+			bootHealth.Diagnostic = boothealth.AppendSentence(bootHealth.Diagnostic, unreadableCommittedGeneration(s.Root, currentGenerationID, desiredGenerationID, err).Error())
+			desiredGenerationID = ""
+		}
+	}
+	systemExtensions, err := nodeSystemExtensionStatus(ctx, s.Root, currentGenerationID, desiredGenerationID, s.RunSystemExtensionStatus)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "read system extension status: %v", err)
 	}

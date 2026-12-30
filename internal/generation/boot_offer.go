@@ -35,9 +35,10 @@ type BootConditions struct {
 	Restricted func() (bool, error)
 }
 
-// BootConditionsSource returns the conditions of a node committed to the named
-// generations. It is called under the boot-state lock.
-type BootConditionsSource func(committed []string) (BootConditions, error)
+// BootConditionsSource returns the conditions of a node that runs one
+// generation and is committed to the named ones. It is called under the
+// boot-state lock, so it must not read the boot selection itself.
+type BootConditionsSource func(running string, committed []string) (BootConditions, error)
 
 // WithheldGeneration is a retained generation that may not be booted.
 type WithheldGeneration struct {
@@ -138,7 +139,7 @@ func judgeBootOffer(root string, selection BootSelectionRecord, running string, 
 			committed = append(committed, id)
 		}
 	}
-	conditions, err := source(committed)
+	conditions, err := source(running, committed)
 	if err != nil {
 		return bootOffer{}, err
 	}
