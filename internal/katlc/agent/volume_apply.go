@@ -54,7 +54,7 @@ func (e *Executor) applyVolumes(ctx context.Context, current, desired manifest.M
 		run = runChildProcess
 	}
 	source := e.volumeDevices.source(run)
-	plan, err := planVolumeTransition(ctx, e.volumeDevices, run, current, desired, currentBindings, nodeName, acknowledgements, rebinds)
+	plan, err := planVolumeTransition(ctx, e.Root, e.volumeDevices, run, current, desired, currentBindings, nodeName, acknowledgements, rebinds)
 	if err != nil {
 		return nil, err
 	}
@@ -131,7 +131,10 @@ func changedVolumes(current, desired manifest.Manifest) ([]string, []manifest.Vo
 	return stopNames, changed
 }
 
-func planVolumeTransition(ctx context.Context, devices volumeDevices, run ToolRunner, current, desired manifest.Manifest, currentBindings []generation.VolumeBinding, nodeName string, acknowledgements, rebinds []string) (volumeTransitionPlan, error) {
+// planVolumeTransition plans an apply's volume changes and requires rebind
+// authority for those that replace a bound volume, or that erase storage this
+// node has bound under any generation recorded below root.
+func planVolumeTransition(ctx context.Context, root string, devices volumeDevices, run ToolRunner, current, desired manifest.Manifest, currentBindings []generation.VolumeBinding, nodeName string, acknowledgements, rebinds []string) (volumeTransitionPlan, error) {
 	if err := disk.ValidateDestructiveVolumeAcknowledgementKeys(acknowledgements); err != nil {
 		return volumeTransitionPlan{}, err
 	}
@@ -208,6 +211,10 @@ func planVolumeTransition(ctx context.Context, devices volumeDevices, run ToolRu
 		return volumeTransitionPlan{}, err
 	}
 
+	recorded, err := recordedBindingsAtRisk(root, plans)
+	if err != nil {
+		return volumeTransitionPlan{}, err
+	}
 	for i, candidate := range plans {
 		binding, wasBound := currentByName[candidate.Name]
 		var candidateBinding generation.VolumeBinding
@@ -222,6 +229,26 @@ func planVolumeTransition(ctx context.Context, devices volumeDevices, run ToolRu
 			key := nodeName + "/" + candidate.Name
 			requiredRebinds = append(requiredRebinds, key)
 			rebindTransitions = append(rebindTransitions, fmt.Sprintf("%s: %s -> %s", key, volumeBindingDescription(binding), candidateVolumeDescription(candidate, candidateBinding)))
+		}
+		erased, err := disk.ErasedBindings(facts, candidate, recorded)
+		if err != nil {
+			return volumeTransitionPlan{}, err
+		}
+		for _, bound := range erased {
+			// A replacement of the same name may already need this key; the
+			// refusal still has to say which recorded data it erases.
+			key := nodeName + "/" + bound.Name
+			requiredRebinds = append(requiredRebinds, key)
+			transition := fmt.Sprintf("%s: volume %s would erase its data on %s", key, candidate.Name, volumeBindingDescription(generationVolumeBinding(bound)))
+			// The volume can keep its own data; another name cannot adopt it.
+			if bound.Name == candidate.Name {
+				transition += ", set wipe: false to keep it"
+			}
+			// Bindings of one partition that differ only in filesystem read
+			// the same.
+			if !slices.Contains(rebindTransitions, transition) {
+				rebindTransitions = append(rebindTransitions, transition)
+			}
 		}
 		if changed[i] {
 			prepare = append(prepare, candidate)
@@ -245,7 +272,24 @@ func (s *Server) validateVolumeTransition(ctx context.Context, nodeName string, 
 	if run == nil {
 		run = runChildProcess
 	}
-	return planVolumeTransition(ctx, s.volumeDevices, run, current, desired, currentBindings, nodeName, acknowledgements, rebinds)
+	return planVolumeTransition(ctx, s.Root, s.volumeDevices, run, current, desired, currentBindings, nodeName, acknowledgements, rebinds)
+}
+
+// recordedBindingsAtRisk reads the node's recorded bindings when a plan
+// erases anything.
+func recordedBindingsAtRisk(root string, plans []disk.VolumePlan) ([]disk.VolumeBinding, error) {
+	if !slices.ContainsFunc(plans, disk.VolumePlan.Destructive) {
+		return nil, nil
+	}
+	recorded, err := generation.RecordedVolumeBindings(root)
+	if err != nil {
+		return nil, fmt.Errorf("check which volumes this node has bound before erasing storage: %w", err)
+	}
+	out := make([]disk.VolumeBinding, 0, len(recorded))
+	for _, binding := range recorded {
+		out = append(out, diskVolumeBinding(binding))
+	}
+	return out, nil
 }
 
 func diskVolumeBinding(binding generation.VolumeBinding) disk.VolumeBinding {

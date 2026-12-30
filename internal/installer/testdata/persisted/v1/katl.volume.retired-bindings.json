@@ -1,0 +1,11 @@
+{
+  "recordType": "katl.volume.retired-bindings",
+  "recordVersion": 1,
+  "payload": {
+    "bindings": [{
+      "name": "data",
+      "partitionUUID": "1c6d4a2e-7b1f-4f4e-9a55-0d6c3b8e2f10",
+      "filesystemUUID": "8f0b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+    }]
+  }
+}

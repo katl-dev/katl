@@ -805,6 +805,25 @@ is reused on repeated applies and reboot; retaining `wipe: true` does not erase
 its contents again. Replacing a bound volume additionally requires
 [`--rebind-volume`](#replace-a-bound-volume).
 
+On an installed node, `wipe: true` alone never erases a volume the node has
+bound before. Katl remembers the bindings of every generation, including those newer than a
+rolled-back one and those since removed. An apply that would repartition a disk
+or format a partition holding one of them is refused until it is run with
+`--rebind-volume NODE/VOLUME`, naming the volume whose data would be erased.
+This covers a changed filesystem on a bound partition, a removed volume's
+storage reused under another name, and a volume declared again after
+`katlctl node generations select` returned the node to a generation recorded
+before it. To keep the data, set `wipe: false`: a disk selector then reuses the
+disk's `u-<name>` partition. If a live apply fails after the node recorded the
+volume, retrying it with `wipe: true` asks for the same authority.
+
+The history is part of the node's state, so reinstalling the node discards it,
+and `wipe: true` then erases the selected storage. Set `wipe: false` before
+reinstalling a node whose data volumes you want to keep. KatlOS 2026.12.1 and
+earlier check only the running generation: on one of them, set `wipe: false`
+before applying after a rollback to a generation recorded before a volume was
+added.
+
 ### Select a disk or partition
 
 A disk-backed entry with `wipe: true` uses `systemd-repart` to create and
@@ -869,7 +888,8 @@ katlctl cluster apply --config ./cluster.yaml --node worker-1 \
 ClusterConfig. Set `wipe: true` if the replacement must be formatted. Removing
 a volume does not rebind or erase it: Katl retains an unmounted generation binding for that logical
 name, so re-adding the same exact identity preserves its data and selecting a
-different identity still requires `--rebind-volume`.
+different identity, or erasing the retained one, still requires
+`--rebind-volume`.
 
 ### Volume identity checks
 

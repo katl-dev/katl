@@ -85,7 +85,7 @@ name or role. See docs/operations/configure-nodes.md for configuration workflows
 	f.StringArrayVar(&opts.destructiveStorageAcknowledgements, "acknowledge-storage-wipe", nil, "deprecated: wipe intent is configured by wipe: true")
 	_ = f.MarkHidden("acknowledge-storage-wipe")
 	f.StringVar(&opts.endpoint, "endpoint", "", "address where the selected node answers now, when cluster.yaml moves it to a new management.address (requires one --node)")
-	f.StringArrayVar(&opts.volumeRebinds, "rebind-volume", nil, "authorize replacing one generation-bound volume identity as NODE/VOLUME (repeatable)")
+	f.StringArrayVar(&opts.volumeRebinds, "rebind-volume", nil, "authorize replacing or erasing one bound volume as NODE/VOLUME (repeatable)")
 	for _, name := range []string{"inventory", "generation", "config-name", "rollout-id"} {
 		cmd.Flags().Lookup(name).Hidden = true
 	}
