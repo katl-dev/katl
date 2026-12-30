@@ -306,7 +306,12 @@ func planVolumeTransition(ctx context.Context, root string, devices volumeDevice
 				continue
 			}
 			requiredRebinds = append(requiredRebinds, key)
-			rebindTransitions = append(rebindTransitions, fmt.Sprintf("%s: volume %s would erase its data on %s", key, candidate.Name, volumeBindingDescription(generationVolumeBinding(bound))))
+			transition := fmt.Sprintf("%s: volume %s would erase its data on %s", key, candidate.Name, volumeBindingDescription(generationVolumeBinding(bound)))
+			// The volume can keep its own data; another name cannot adopt it.
+			if bound.Name == candidate.Name {
+				transition += ", set wipe: false to keep it"
+			}
+			rebindTransitions = append(rebindTransitions, transition)
 		}
 		if changed[i] {
 			prepare = append(prepare, candidate)

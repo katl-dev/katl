@@ -50,8 +50,8 @@ func TestApplyAfterRollbackRequiresRebindToWipeVolume(t *testing.T) {
 	if err != nil {
 		message = err.Error()
 	}
-	if result.GetAccepted() || !strings.Contains(message, "--rebind-volume node-a/data") {
-		t.Fatalf("validation = %+v, %v; want a refusal naming --rebind-volume node-a/data", result, err)
+	if result.GetAccepted() || !strings.Contains(message, "--rebind-volume node-a/data") || !strings.Contains(message, "wipe: false") {
+		t.Fatalf("validation = %+v, %v; want a refusal naming --rebind-volume node-a/data and how to keep the data", result, err)
 	}
 }
 
