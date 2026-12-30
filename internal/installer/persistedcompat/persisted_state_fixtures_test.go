@@ -31,6 +31,7 @@ var acceptedRecords = []persistedrecord.Handler{
 	{RecordType: "katl.install.status", RecordVersion: 1},
 	{RecordType: "katl.operation.record", RecordVersion: 1},
 	{RecordType: "katl.operation.journal-event", RecordVersion: 1},
+	{RecordType: "katl.operation.encrypted-volumes", RecordVersion: 1},
 	{RecordType: "katl.cluster.intent", RecordVersion: 1},
 	{RecordType: "katl.config-request.decision", RecordVersion: 1},
 	{RecordType: "katl.volume.retired-bindings", RecordVersion: 1},
@@ -46,6 +47,7 @@ var acceptedFixtureFiles = []string{
 	"katl.generation.spec.json",
 	"katl.generation.status.json",
 	"katl.install.status.json",
+	"katl.operation.encrypted-volumes.json",
 	"katl.operation.journal-event.json",
 	"katl.operation.record.json",
 	"katl.volume.retired-bindings.json",
@@ -293,6 +295,12 @@ func assertOperationFixturesReplay(t *testing.T, root string) {
 	after := readFile(t, recordPath)
 	if string(after) != string(before) {
 		t.Fatalf("operation snapshot fixture was rewritten during replay")
+	}
+
+	writeFixture(t, filepath.Join(operationDir, "attachments", "encrypted-volumes.json"), "v1", "katl.operation.encrypted-volumes.json")
+	want := []operation.EncryptedVolume{{Name: "data", LUKSUUID: "8f0b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"}}
+	if got := store.EncryptedVolumes("op-fixture"); !slices.Equal(got, want) {
+		t.Fatalf("encrypted volumes = %+v, want %+v", got, want)
 	}
 }
 

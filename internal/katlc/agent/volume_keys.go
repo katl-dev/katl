@@ -171,12 +171,7 @@ func (e *Executor) recordEncryptedVolumes(operationID string, creations []string
 	for _, name := range creations {
 		volumes = append(volumes, operation.EncryptedVolume{Name: name, LUKSUUID: byName[name].FilesystemUUID})
 	}
-	_, err := e.update(operationID, "volumes-encrypted", "volumes-encrypted", func(record operation.OperationRecord) (operation.OperationRecord, error) {
-		record.EncryptedVolumes = volumes
-		record.UpdatedAt = e.clock()
-		return record, nil
-	})
-	return err
+	return e.Store.WriteEncryptedVolumes(operationID, volumes)
 }
 
 func encryptedVolumesToProto(volumes []operation.EncryptedVolume) []*agentapi.EncryptedVolume {

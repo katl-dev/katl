@@ -67,7 +67,7 @@ func (i *keyInstaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			status.SelectedNode = "cp-1"
 			status.InstallStatus.InstalledGeneration = "gen-0"
 			for _, name := range slices.Sorted(maps.Keys(i.keys)) {
-				status.InstallStatus.EncryptedVolumes = append(status.InstallStatus.EncryptedVolumes, installstatus.EncryptedVolume{
+				status.EncryptedVolumes = append(status.EncryptedVolumes, installstatus.EncryptedVolume{
 					Name: name, LUKSUUID: "luks-uuid", Proved: []string{installstatus.ProvedRecoveryKey, installstatus.ProvedTPM2},
 				})
 			}

@@ -1,0 +1,6 @@
+.recordType string
+.recordVersion int
+.writtenBy.katlVersion string
+.writtenBy.runtimeInterface string
+.writtenAt time.Time
+.payload raw

@@ -3,9 +3,11 @@ package installer
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/katl-dev/katl/internal/installer/discovery"
@@ -18,6 +20,9 @@ type StateStore interface {
 	SaveCheckpoint(context.Context, Checkpoint) error
 	LoadCheckpoint(context.Context) (Checkpoint, error)
 	SaveStatus(context.Context, installstatus.Record) error
+	// SaveEncryptedVolumes replaces the volumes the attempt has encrypted.
+	// None removes them.
+	SaveEncryptedVolumes(context.Context, []installstatus.EncryptedVolume) error
 	SaveDiskBinding(context.Context, DiskBinding) error
 	// LoadDiskBinding returns an error wrapping os.ErrNotExist while no
 	// attempt has changed a disk.
@@ -135,6 +140,54 @@ func (s *FileStateStore) LoadStatus(ctx context.Context) (installstatus.Record, 
 	return record, nil
 }
 
+// SaveEncryptedVolumes keeps the list apart from the status record, whose
+// shape published releases decode strictly.
+func (s *FileStateStore) SaveEncryptedVolumes(ctx context.Context, volumes []installstatus.EncryptedVolume) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	if len(volumes) == 0 {
+		if err := os.Remove(s.encryptedVolumesPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove encrypted volumes: %w", err)
+		}
+		return nil
+	}
+	data, err := json.MarshalIndent(volumes, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal encrypted volumes: %w", err)
+	}
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return fmt.Errorf("create state directory: %w", err)
+	}
+	if err := persistedrecord.WriteFileAtomic(s.encryptedVolumesPath(), append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write encrypted volumes: %w", err)
+	}
+	return nil
+}
+
+// LoadEncryptedVolumes returns an error wrapping os.ErrNotExist while the
+// attempt has encrypted no volume.
+func (s *FileStateStore) LoadEncryptedVolumes(ctx context.Context) ([]installstatus.EncryptedVolume, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
+
+	data, err := os.ReadFile(s.encryptedVolumesPath())
+	if err != nil {
+		return nil, fmt.Errorf("read encrypted volumes: %w", err)
+	}
+	var volumes []installstatus.EncryptedVolume
+	if err := json.Unmarshal(data, &volumes); err != nil {
+		return nil, fmt.Errorf("decode encrypted volumes: %w", err)
+	}
+	return volumes, nil
+}
+
 func (s *FileStateStore) SaveDiskBinding(ctx context.Context, binding DiskBinding) error {
 	select {
 	case <-ctx.Done():
@@ -173,6 +226,10 @@ func (s *FileStateStore) LoadDiskBinding(ctx context.Context) (DiskBinding, erro
 	return binding, nil
 }
 
+func (s *FileStateStore) encryptedVolumesPath() string {
+	return filepath.Join(s.dir, "encrypted-volumes.json")
+}
+
 func (s *FileStateStore) bindingPath() string {
 	return filepath.Join(s.dir, "disk-binding.json")
 }
@@ -189,6 +246,8 @@ type MemoryStateStore struct {
 	Checkpoints []Checkpoint
 	Statuses    []installstatus.Record
 	Binding     *DiskBinding
+	// EncryptedVolumes is what the last save replaced them with.
+	EncryptedVolumes []installstatus.EncryptedVolume
 }
 
 func (s *MemoryStateStore) SaveCheckpoint(ctx context.Context, checkpoint Checkpoint) error {
@@ -227,6 +286,11 @@ func (s *MemoryStateStore) LoadStatus(context.Context) (installstatus.Record, er
 	}
 
 	return s.Statuses[len(s.Statuses)-1], nil
+}
+
+func (s *MemoryStateStore) SaveEncryptedVolumes(_ context.Context, volumes []installstatus.EncryptedVolume) error {
+	s.EncryptedVolumes = slices.Clone(volumes)
+	return nil
 }
 
 func (s *MemoryStateStore) SaveDiskBinding(_ context.Context, binding DiskBinding) error {

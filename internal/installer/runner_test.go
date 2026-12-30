@@ -2207,6 +2207,10 @@ func (failingStatusStore) SaveStatus(_ context.Context, record installstatus.Rec
 	return nil
 }
 
+func (failingStatusStore) SaveEncryptedVolumes(context.Context, []installstatus.EncryptedVolume) error {
+	return nil
+}
+
 func (failingStatusStore) SaveDiskBinding(context.Context, DiskBinding) error {
 	return nil
 }

@@ -374,7 +374,7 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, manifest co
 		return "", nil, err
 	}
 	report.Handoff = status
-	recordVolumeKeys(newKeys, status.InstallStatus.EncryptedVolumes, stderr)
+	recordVolumeKeys(newKeys, status.EncryptedVolumes, stderr)
 	rebooting := status.InstallStatus.State == installstatus.StateRebootRequested
 	var target managementTarget
 	var targetErr error

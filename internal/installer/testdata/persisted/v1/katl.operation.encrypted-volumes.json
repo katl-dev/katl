@@ -1,0 +1,11 @@
+{
+  "recordType": "katl.operation.encrypted-volumes",
+  "recordVersion": 1,
+  "payload": {
+    "operationID": "op-fixture",
+    "volumes": [{
+      "name": "data",
+      "luksUUID": "8f0b2c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+    }]
+  }
+}

@@ -74,30 +74,28 @@ type Store struct {
 }
 
 type OperationRecord struct {
-	APIVersion                  string              `json:"apiVersion"`
-	Kind                        string              `json:"kind"`
-	SchemaVersion               int                 `json:"schemaVersion"`
-	OperationID                 string              `json:"operationID"`
-	OperationKind               string              `json:"operationKind"`
-	Scope                       string              `json:"scope"`
-	ParentOperationID           string              `json:"parentOperationID,omitempty"`
-	ClientRequestID             string              `json:"clientRequestID,omitempty"`
-	Actor                       string              `json:"actor,omitempty"`
-	ExpectedMachineID           string              `json:"expectedMachineID,omitempty"`
-	ExpectedCurrentGenerationID string              `json:"expectedCurrentGenerationID,omitempty"`
-	ExpectedClusterIntentDigest string              `json:"expectedClusterIntentDigest,omitempty"`
-	RequestDigest               string              `json:"requestDigest"`
-	RecordRevision              int                 `json:"recordRevision"`
-	LatestJournalSeq            int                 `json:"latestJournalSeq"`
-	PhasePlan                   []string            `json:"phasePlan,omitempty"`
-	PreviousGenerationID        string              `json:"previousGenerationID,omitempty"`
-	CandidateGenerationID       string              `json:"candidateGenerationID,omitempty"`
-	ConfigApplyPhase            string              `json:"configApplyPhase,omitempty"`
-	ChangedDomains              []string            `json:"changedDomains,omitempty"`
-	BootstrapRequest            *BootstrapRequest   `json:"bootstrapRequest,omitempty"`
-	ConfigApplyRequest          *ConfigApplyRequest `json:"configApplyRequest,omitempty"`
-	// EncryptedVolumes are the volumes the operation created and encrypted.
-	EncryptedVolumes            []EncryptedVolume          `json:"encryptedVolumes,omitempty"`
+	APIVersion                  string                     `json:"apiVersion"`
+	Kind                        string                     `json:"kind"`
+	SchemaVersion               int                        `json:"schemaVersion"`
+	OperationID                 string                     `json:"operationID"`
+	OperationKind               string                     `json:"operationKind"`
+	Scope                       string                     `json:"scope"`
+	ParentOperationID           string                     `json:"parentOperationID,omitempty"`
+	ClientRequestID             string                     `json:"clientRequestID,omitempty"`
+	Actor                       string                     `json:"actor,omitempty"`
+	ExpectedMachineID           string                     `json:"expectedMachineID,omitempty"`
+	ExpectedCurrentGenerationID string                     `json:"expectedCurrentGenerationID,omitempty"`
+	ExpectedClusterIntentDigest string                     `json:"expectedClusterIntentDigest,omitempty"`
+	RequestDigest               string                     `json:"requestDigest"`
+	RecordRevision              int                        `json:"recordRevision"`
+	LatestJournalSeq            int                        `json:"latestJournalSeq"`
+	PhasePlan                   []string                   `json:"phasePlan,omitempty"`
+	PreviousGenerationID        string                     `json:"previousGenerationID,omitempty"`
+	CandidateGenerationID       string                     `json:"candidateGenerationID,omitempty"`
+	ConfigApplyPhase            string                     `json:"configApplyPhase,omitempty"`
+	ChangedDomains              []string                   `json:"changedDomains,omitempty"`
+	BootstrapRequest            *BootstrapRequest          `json:"bootstrapRequest,omitempty"`
+	ConfigApplyRequest          *ConfigApplyRequest        `json:"configApplyRequest,omitempty"`
 	KubeadmControlPlaneConfig   *KubeadmControlPlaneConfig `json:"kubeadmControlPlaneConfig,omitempty"`
 	KubernetesSysextUpdate      *KubernetesSysextUpdate    `json:"kubernetesSysextUpdate,omitempty"`
 	KubeadmUpgradeEvidence      *KubeadmUpgradeEvidence    `json:"kubeadmUpgradeEvidence,omitempty"`
@@ -169,13 +167,6 @@ type BootstrapRequest struct {
 	KubernetesIdentityFingerprint  string `json:"kubernetesIdentityFingerprint,omitempty"`
 	KubernetesIdentityDigest       string `json:"kubernetesIdentityDigest,omitempty"`
 	APIProxyConfig                 string `json:"apiProxyConfig,omitempty"`
-}
-
-// EncryptedVolume is a volume an operation encrypted, after both its recovery
-// key and the TPM opened it.
-type EncryptedVolume struct {
-	Name     string `json:"name"`
-	LUKSUUID string `json:"luksUUID"`
 }
 
 type ConfigApplyRequest struct {
