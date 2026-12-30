@@ -20,7 +20,8 @@ import (
 // the volume unmounted with guidance while the node stays manageable through
 // katlctl. A copy that replaces the detached original mounts. After the
 // volume is replaced, an older generation bound to the old storage cannot be
-// selected.
+// selected. A rollback past a later volume leaves a generation that knows
+// nothing about it, and applying the same config again must not reformat it.
 func TestVolumeBindingGate(t *testing.T) {
 	options := vmtest.DefaultOptions()
 	if !options.Enabled {
@@ -116,7 +117,7 @@ func TestVolumeBindingGate(t *testing.T) {
 		if err := j.install(ctx, handle); err != nil {
 			return err
 		}
-		if err := j.requireMounted(ctx); err != nil {
+		if err := j.requireMounted(ctx, "data"); err != nil {
 			return err
 		}
 		if _, err := j.ssh(ctx, "echo original > /var/mnt/data/marker && sync"); err != nil {
@@ -154,7 +155,7 @@ func TestVolumeBindingGate(t *testing.T) {
 		if _, err := j.waitManageable(ctx); err != nil {
 			return err
 		}
-		if err := j.requireMounted(ctx); err != nil {
+		if err := j.requireMounted(ctx, "data"); err != nil {
 			return err
 		}
 		if marker, err := j.ssh(ctx, "cat /var/mnt/data/marker"); err != nil || marker != "original" {
@@ -170,7 +171,9 @@ func TestVolumeBindingGate(t *testing.T) {
 	// The original disk failed and is replaced by a blank one: the volume
 	// stays unmounted until the operator rebinds it, and generation 0, bound
 	// to the old disk, can no longer be selected.
-	replacement := vmtest.Scenario{Name: "volume-binding-gate-replacement", Disks: []vmtest.DiskFixture{vmtest.ExtraDisk("data2", string(vmtest.DiskRaw), "4G")}}
+	replacement := vmtest.Scenario{Name: "volume-binding-gate-replacement", Disks: []vmtest.DiskFixture{
+		vmtest.ExtraDisk("data2", string(vmtest.DiskRaw), "4G"), vmtest.ExtraDisk("scratch", string(vmtest.DiskRaw), "4G"),
+	}}
 	replacementResult := boot("replace the data disk", replacement, plan(replacement), func(handle *vmtest.VMHandle) error {
 		if err := j.requireUnmanagedVolume(ctx, "Attach the disk"); err != nil {
 			return err
@@ -182,10 +185,13 @@ func TestVolumeBindingGate(t *testing.T) {
 		if err := j.rebind(ctx, "/dev/disk/by-id/virtio-katl-data2"); err != nil {
 			return err
 		}
-		if err := j.requireMounted(ctx); err != nil {
+		if err := j.requireMounted(ctx, "data"); err != nil {
 			return err
 		}
 		if err := j.requireSelectRefused(ctx, previous); err != nil {
+			return err
+		}
+		if err := j.requireDataSurvivesRollback(ctx, "scratch", "/dev/disk/by-id/virtio-katl-scratch"); err != nil {
 			return err
 		}
 		return j.powerOff(ctx, handle)
@@ -271,6 +277,77 @@ func (j *volumeJourney) selectDataDisk(byID string) error {
 	return os.WriteFile(j.config, []byte(text), 0o644)
 }
 
+// requireDataSurvivesRollback adds a volume, returns the node to the
+// generation recorded before it and applies the same config again. The apply
+// is refused, and preserving the disk's partition brings the data back.
+func (j *volumeJourney) requireDataSurvivesRollback(ctx context.Context, name, byID string) error {
+	before, err := j.defaultGeneration(ctx)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(j.config)
+	if err != nil {
+		return err
+	}
+	volume := "              - name: " + name + "\n                selector:\n                  disk:\n                    byID: " + byID + "\n                filesystem: xfs\n                wipe: "
+	add := func(wipe string) error {
+		text := strings.Replace(string(data), "          management:\n", volume+wipe+"\n          management:\n", 1)
+		return os.WriteFile(j.config, []byte(text), 0o644)
+	}
+	if err := add("true"); err != nil {
+		return err
+	}
+	if err := j.apply(ctx); err != nil {
+		return err
+	}
+	if err := j.requireMounted(ctx, name); err != nil {
+		return err
+	}
+	filesystem, err := j.ssh(ctx, "echo original > /var/mnt/"+name+"/marker && sync && findmnt --noheadings --output UUID --mountpoint /var/mnt/"+name)
+	if err != nil {
+		return err
+	}
+
+	if _, err := j.cli(ctx, "node", "generations", "select", before, "cp-1", "--config", j.config); err != nil {
+		return err
+	}
+	if _, err := j.cli(ctx, "node", "reboot", "cp-1", "--config", j.config); err != nil {
+		return err
+	}
+	if _, err := j.waitManageable(ctx); err != nil {
+		return err
+	}
+	if running, err := j.defaultGeneration(ctx); err != nil || running != before {
+		return fmt.Errorf("default generation after rollback = %q, %v; want %q", running, err, before)
+	}
+
+	if err := j.apply(ctx); err == nil || !strings.Contains(err.Error(), "--rebind-volume cp-1/"+name) {
+		return fmt.Errorf("apply after rollback = %v, want a refusal naming --rebind-volume cp-1/%s", err, name)
+	}
+	if current, err := j.ssh(ctx, "lsblk --noheadings --nodeps --output UUID "+byID+"-part1"); err != nil || current != filesystem {
+		return fmt.Errorf("filesystem after the refused apply = %q, %v; want %q", current, err, filesystem)
+	}
+
+	if err := add("false"); err != nil {
+		return err
+	}
+	if err := j.apply(ctx); err != nil {
+		return err
+	}
+	if err := j.requireMounted(ctx, name); err != nil {
+		return err
+	}
+	if marker, err := j.ssh(ctx, "cat /var/mnt/"+name+"/marker"); err != nil || marker != "original" {
+		return fmt.Errorf("volume %s marker = %q, %v; want original", name, marker, err)
+	}
+	return nil
+}
+
+func (j *volumeJourney) apply(ctx context.Context, flags ...string) error {
+	_, err := j.cli(ctx, append([]string{"cluster", "apply", "--config", j.config, "--node", "cp-1", "--timeout", "10m"}, flags...)...)
+	return err
+}
+
 // waitManageable waits for a new boot whose boot health has settled, with
 // any verdict, and returns its boot ID.
 func (j *volumeJourney) waitManageable(ctx context.Context) (string, error) {
@@ -287,15 +364,15 @@ func (j *volumeJourney) waitManageable(ctx context.Context) (string, error) {
 	return boot, nil
 }
 
-// requireMounted checks through the kernel's mount table that the data
-// volume is mounted.
-func (j *volumeJourney) requireMounted(ctx context.Context) error {
+// requireMounted checks through the kernel's mount table that the volume is
+// mounted.
+func (j *volumeJourney) requireMounted(ctx context.Context, name string) error {
 	_, err := vmtest.AwaitState(ctx, 2*time.Minute, 2*time.Second, func(ctx context.Context) (string, bool, error) {
-		source, err := j.ssh(ctx, "findmnt --noheadings --output SOURCE --mountpoint /var/mnt/data")
+		source, err := j.ssh(ctx, "findmnt --noheadings --output SOURCE --mountpoint /var/mnt/"+name)
 		return source, err == nil && source != "", err
 	})
 	if err != nil {
-		return fmt.Errorf("data volume is not mounted: %w", err)
+		return fmt.Errorf("volume %s is not mounted: %w", name, err)
 	}
 	return nil
 }
@@ -358,8 +435,7 @@ func (j *volumeJourney) rebind(ctx context.Context, byID string) error {
 	if err := j.selectDataDisk(byID); err != nil {
 		return err
 	}
-	_, err := j.cli(ctx, "cluster", "apply", "--config", j.config, "--node", "cp-1", "--rebind-volume", "cp-1/data", "--timeout", "10m")
-	return err
+	return j.apply(ctx, "--rebind-volume", "cp-1/data")
 }
 
 // requireSelectRefused checks that selecting the generation is refused and

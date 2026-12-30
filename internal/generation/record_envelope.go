@@ -12,6 +12,7 @@ const (
 	GenerationStatusRecordType  = "katl.generation.status"
 	ConfigApplyStatusRecordType = "katl.generation.config-apply-status"
 	BootSelectionRecordType     = "katl.boot.selection"
+	VolumeBindingsRecordType    = "katl.volume.retired-bindings"
 	persistedRecordVersion      = 1
 )
 

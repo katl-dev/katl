@@ -200,6 +200,9 @@ func remove(root string, spec GenerationSpec) error {
 	if err := removeEntries(root, spec); err != nil {
 		return err
 	}
+	if err := keepVolumeBindings(root, spec.VolumeBindings); err != nil {
+		return fmt.Errorf("keep the volume bindings of generation %s: %w", spec.GenerationID, err)
+	}
 	dir, err := GenerationDir(root, spec.GenerationID)
 	if err != nil {
 		return err
