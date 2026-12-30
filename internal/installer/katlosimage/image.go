@@ -179,6 +179,11 @@ func (p Payload) ComponentPath(component Component) string {
 	return filepath.Join(p.Root, filepath.FromSlash(component.Path))
 }
 
+// ReadRuntimeMember reads one file of the image's runtime root.
+func (p Payload) ReadRuntimeMember(member string) ([]byte, error) {
+	return ReadMember(p.ComponentPath(p.Runtime), member)
+}
+
 func componentArtifact(component Component, kind artifact.ArtifactKind) artifact.ArtifactVerification {
 	return artifact.ArtifactVerification{
 		Name:      component.Name,

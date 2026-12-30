@@ -368,15 +368,17 @@ schema remains version 1; installers that do not recognize this feature reject
 the bundle before accepting it.
 
 Installer support alone does not prove that the selected runtime implements
-these semantics. Before disk planning or preparation, the installer reads
-`/usr/lib/katl/configuration-capabilities-v1` from the verified runtime root
-squashfs and requires the exact `shared-kubelet-base-v1` token for marked input.
-This immutable declaration belongs to the runtime source, including when an
-image assembler uses an overridden runtime artifact. Both explicit runtime
-selection and the installer media default use the same check. The declaration
-contains newline-separated lowercase ASCII names with digits and hyphens;
-unknown valid names are additive, while malformed declarations fail closed.
-Plain and retained unmarked inputs do not require this declaration.
+these semantics. The runtime declares `shared-kubelet-base-v1` as a node
+capability in its [target facts](adrs/adr-020-external-extension-abi.md#target-facts),
+or, when it predates capabilities there, in
+`/usr/lib/katl/configuration-capabilities-v1`. Before disk planning or
+preparation, the installer reads the declaration from the verified runtime root
+squashfs, and host upgrade and generation selection read it from the target's
+root before anything changes. Each requires the exact name for marked input.
+The declaration belongs to the runtime source, including when an image
+assembler uses an overridden runtime artifact. Both explicit runtime selection
+and the installer media default use the same check. Plain and retained unmarked
+inputs do not require this declaration.
 
 When older installer media rejects this feature, use installer media from the
 KatlOS release matching `katlctl` and repeat `katlctl install apply`. If an older

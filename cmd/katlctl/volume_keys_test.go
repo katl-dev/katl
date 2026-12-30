@@ -102,7 +102,7 @@ func TestClusterApplyOfADeclaredEncryptedVolume(t *testing.T) {
 		kinds []string
 		want  string
 	}{
-		{name: "agent that encrypts volumes", kinds: []string{"extension-admission/v1", "storage-encryption/v1"}},
+		{name: "agent that encrypts volumes", kinds: []string{"extension-admission/v1", "encrypted-volumes/v1"}},
 		{name: "older agent", kinds: []string{"extension-admission/v1"}, want: "katlctl node upgrade cp-1"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

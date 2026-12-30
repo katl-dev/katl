@@ -17,7 +17,6 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
 
@@ -41,7 +40,7 @@ const (
 // milestone for the cut version is already closed, so a cut makes no
 // milestone writes.
 func cutWorld(t *testing.T) *fakeGitHub {
-	f := &fakeGitHub{t: t, failures: map[string][]error{}, responses: map[string]any{
+	return &fakeGitHub{t: t, failures: map[string][]error{}, responses: map[string]any{
 		cutCompare: map[string]string{"status": "identical"},
 		cutNotes:   &apiError{status: 404, text: "gh: Not Found (HTTP 404)"},
 		// A branch at movedMain is another commit's, not a cut of cutCommit.
@@ -55,25 +54,6 @@ func cutWorld(t *testing.T) *fakeGitHub {
 		// A commit that main does not reach is checked against the releases.
 		repoPrefix + "releases?per_page=100": {[]any{}},
 	}}
-	f.sourceHolds()
-	return f
-}
-
-// sourceHolds makes the cut commit's source hold the files of the named runtime
-// capabilities and no others.
-func (f *fakeGitHub) sourceHolds(names ...string) {
-	for _, capability := range generation.ReleaseCapabilities {
-		endpoint := repoPrefix + "contents/" + capability.Source + "?ref=" + cutCommit
-		if slices.Contains(names, capability.Name) {
-			if f.raw == nil {
-				f.raw = map[string][]byte{}
-			}
-			f.raw[endpoint] = []byte("package source")
-			delete(f.responses, endpoint)
-			continue
-		}
-		f.responses[endpoint] = &apiError{status: 404, text: "gh: Not Found (HTTP 404)"}
-	}
 }
 
 func (f *fakeGitHub) cutBranch(sha string) {
@@ -86,56 +66,6 @@ func noGitHubWrite(t *testing.T) command {
 	return func(name string, args ...string) ([]byte, error) {
 		t.Fatalf("unexpected write %s %q", name, args)
 		return nil, nil
-	}
-}
-
-func TestCutChecksRuntimeCapabilities(t *testing.T) {
-	// A node takes a runtime's capabilities from its version. A patch release
-	// numbered into a range it has no code for lets a node boot it with its
-	// storage still locked.
-	const state, volumes = "unlock encrypted state", "unlock encrypted data volumes"
-	for _, tc := range []struct {
-		name, version string
-		holds         []string
-		want          []string
-	}{
-		{name: "patch release without the unlock", version: "2026.12.2"},
-		{name: "last version below the unlock", version: "2026.12.99"},
-		{name: "release with the unlock", version: "2027.1.0", holds: []string{state, volumes}},
-		{name: "patch release numbered as one that unlocks", version: "2027.1.0", want: []string{"trust KatlOS 2027.1.0", state, "Choose a version below 2027.1.0"}},
-		{name: "unlock numbered below its release", version: "2026.12.3", holds: []string{state, volumes}, want: []string{"refuse KatlOS 2026.12.3", "Choose 2027.1.0 or later"}},
-		{name: "state unlock only", version: "2027.1.0", holds: []string{state}, want: []string{volumes}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f := cutWorld(t)
-			f.sourceHolds(tc.holds...)
-			tag := "v" + tc.version
-			f.pages[repoPrefix+"git/matching-refs/tags/"+tag+"?per_page=100"] = []any{[]any{}}
-			f.pages[repoPrefix+"git/matching-refs/heads/release/"+tc.version+"?per_page=100"] = []any{[]any{}}
-
-			version, err := releaseversion.Parse(tc.version)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, _, err = checkCut(t.Context(), newTestReader(f), version, cutCommit)
-			if len(tc.want) == 0 {
-				if err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
-			assertErrorContains(t, err, tc.want...)
-		})
-	}
-}
-
-// A moved or renamed file would make every later cut read as lacking the
-// capability it implements.
-func TestRuntimeCapabilitySourcesExist(t *testing.T) {
-	for _, capability := range generation.ReleaseCapabilities {
-		if _, err := os.Stat(filepath.Join("..", "..", capability.Source)); err != nil {
-			t.Errorf("source of %q: %v", capability.Name, err)
-		}
 	}
 }
 

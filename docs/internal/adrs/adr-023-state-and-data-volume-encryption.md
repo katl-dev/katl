@@ -49,7 +49,7 @@ spec:
 
 Data-volume encryption requires a disk selector. A partition selector is refused, because `systemd-repart` cannot encrypt an existing partition in place and the images ship no `cryptsetup` command.
 
-A bundle that uses encryption lists `storage-encryption-v1` in `requiredInstallerFeatures`, so an installer without support refuses it. A running node advertises the operation kind `storage-encryption/v1`, and `katlctl` refuses to submit encrypted volumes to a node that does not.
+A bundle that uses encryption lists `storage-encryption-v1` in `requiredInstallerFeatures`, so an installer without support refuses it. A running node advertises the operation kind `encrypted-volumes/v1`, and `katlctl` refuses to submit encrypted volumes to a node that does not.
 
 ### TPM2 binding
 
@@ -195,9 +195,9 @@ A rotated key's slot gets the `systemd-cryptenroll` default Argon2 KDF, not the 
 
 ### Upgrade and rollback
 
-Every generation unlocks the same header. A runtime older than the first release with this feature cannot mount encrypted state, so host upgrade and generation selection refuse it on a node whose state is encrypted. A runtime older than the first release with encrypted data volumes boots but leaves them locked, so both refuse it for a configuration that has one.
+Every generation unlocks the same header. A runtime without this feature cannot mount encrypted state, and boots but leaves encrypted data volumes locked, so install, host upgrade and generation selection refuse it for a node whose state is encrypted or whose configuration has an encrypted volume.
 
-A node judges a runtime by its version alone. Both first releases are 2027.1.0, above every 2026.12 patch release, and `scripts/katl-release cut` refuses a version and source commit that disagree about them.
+A runtime declares the feature as the `storage-encryption-v1` node capability in its [target facts](adr-020-external-extension-abi.md#target-facts), and a runtime that does not declare it lacks it. Version numbers play no part.
 
 systemd guarantees that newer releases read older enrolments but not the reverse. A TPM credential enrolled under a newer release may therefore be unreadable after rollback; the recovery key remains valid. A systemd update that changes the TPM2 token format must pass the enrol, roll back and boot VM test before it ships.
 

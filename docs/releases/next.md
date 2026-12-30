@@ -19,6 +19,9 @@ bundle. With an installer that carries no OS image, such as one started from the
 system disk, pass the ClusterConfig to `katlctl install apply` and name the image
 with `--katlos-image-url` and `--katlos-image-metadata`.
 
+`katlctl install apply` refuses, before it touches the target disk, an image
+that cannot unlock what the cluster configuration encrypts.
+
 A node with encrypted state cannot be upgraded or rolled back to a release that
 cannot unlock it. While a node has an encrypted data volume, an upgrade to such a
 release is refused, and so is selecting a generation that declares the volume on
@@ -29,3 +32,9 @@ read the newer generations that declare it. To return to one, first select a
 generation of the newer release that does not declare the volume, such as the one
 the upgrade created, and reboot. Then select the generation you rolled back from
 and reboot again. You can also pick it in the boot menu at the console.
+
+## Upgrade and selection check the shared kubelet base
+
+A node whose kubeadm configuration uses `sharedKubeletBase` can no longer be
+upgraded to, or select a generation of, a release older than 2026.10.2, which
+cannot render it. The installer already refused such a release.

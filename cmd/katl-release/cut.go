@@ -115,10 +115,6 @@ func checkCut(ctx context.Context, r *reader, version releaseversion.Version, co
 		}
 	}
 
-	if err := checkCapabilities(ctx, r, version, commit); err != nil {
-		return cutHead{}, false, err
-	}
-
 	// A repeat cut at the branch's commit stays complete after tagging.
 	head, err := cutBranchHead(ctx, r, version, commit)
 	if head.SHA != "" || err != nil {

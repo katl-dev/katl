@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/systemdisk"
+	"github.com/katl-dev/katl/internal/workstationtest"
 	"golang.org/x/sys/unix"
 )
 
@@ -368,4 +369,25 @@ func TestFindRootSlotsUnderExecutorRoot(t *testing.T) {
 			t.Fatalf("relabel command %q does not address %s", call, disk)
 		}
 	}
+}
+
+// testRuntimeDeclaring is a runtime root that declares it can unlock encrypted
+// storage, or one from before it could.
+func testRuntimeDeclaring(t *testing.T, encryption bool) []byte {
+	t.Helper()
+	files := map[string]string{"usr/lib/katl/configuration-capabilities-v1": "shared-kubelet-base-v1\n"}
+	if encryption {
+		files = map[string]string{"usr/lib/katl/target-facts.json": `{"schemaVersion":2,"capabilities":{"node":["storage-encryption-v1"]}}`}
+	}
+	return []byte(runtimeHolding(t, files))
+}
+
+// runtimeHolding is a runtime root holding files.
+func runtimeHolding(t *testing.T, files map[string]string) string {
+	t.Helper()
+	data, err := os.ReadFile(workstationtest.SquashFS(t, files))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
 }
