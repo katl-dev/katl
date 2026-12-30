@@ -46,6 +46,20 @@ func TestConsoleText(t *testing.T) {
 				"[    4.374359] systemd[1]: Mounted sys-kernel-tracing.mount - Kernel Trace File System.\r\n",
 		},
 		{
+			// Trimmed from merge-group run 52811879274.
+			name: "record splits a line that split a prompt",
+			raw: "Enter passphrase:[    4.339468] agent[560]: Starting query on /dev/ttyS0.\r\n" +
+				"[    4.342863] agent[561]: Starting query on /dev/tty3.[    4.740510] i801_smbus: Enabling SMBus device\r\n" +
+				"[    4.740699] i801_smbus: SMBus using PCI interrupt\r\n" +
+				"\r\n" +
+				" (press TAB for no echo) ",
+			want: "[    4.339468] agent[560]: Starting query on /dev/ttyS0.\r\n" +
+				"[    4.740510] i801_smbus: Enabling SMBus device\r\n" +
+				"[    4.740699] i801_smbus: SMBus using PCI interrupt\r\n" +
+				"[    4.342863] agent[561]: Starting query on /dev/tty3.\r\n" +
+				"Enter passphrase: (press TAB for no echo) ",
+		},
+		{
 			name: "uninterrupted lines",
 			raw: "[    1.000000] systemd[1]: Started x.\r\n" +
 				"[  OK  ] Reached target y.\r\n" +
