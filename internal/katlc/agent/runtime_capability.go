@@ -27,7 +27,8 @@ func nodeRequirements(read stateVolumeReader, root, generationID string, alsoEnc
 		}),
 		runtimecapability.EncryptedVolumes(func() ([]string, error) {
 			names, err := encryptedVolumes(root, generationID)
-			if err != nil {
+			// Volumes the node holds establish the need by themselves.
+			if err != nil && len(alsoEncrypted) == 0 {
 				return nil, err
 			}
 			return appendMissing(names, alsoEncrypted...), nil
@@ -94,6 +95,12 @@ func bootConditions(devices volumeDevices, read stateVolumeReader, root string, 
 			return generation.BootConditions{}, err
 		}
 		volumes = appendMissing(volumes, proposed...)
+		restricted := func() (bool, error) {
+			if len(volumes) > 0 {
+				return true, nil
+			}
+			return stateEncrypted(read, root)
+		}
 		return generation.BootConditions{
 			Refusal: func(spec generation.GenerationSpec) (string, error) {
 				err := runtimecapability.Check(runtimecapability.Target{
@@ -105,14 +112,20 @@ func bootConditions(devices volumeDevices, read stateVolumeReader, root string, 
 				if errors.As(err, &missing) {
 					return missing.Error(), nil
 				}
-				return "", err
-			},
-			Restricted: func() (bool, error) {
-				if len(volumes) > 0 {
-					return true, nil
+				if err == nil {
+					return "", nil
 				}
-				return stateEncrypted(read, root)
+				// The generation's own records do not show what it needs. It is
+				// withheld only from a node that holds something a runtime must
+				// support, so an unreadable record takes no fallback from any
+				// other node.
+				held, heldErr := restricted()
+				if heldErr != nil || !held {
+					return "", heldErr
+				}
+				return fmt.Sprintf("%v; it can be booted again once its records can be read", err), nil
 			},
+			Restricted: restricted,
 		}, nil
 	}
 }

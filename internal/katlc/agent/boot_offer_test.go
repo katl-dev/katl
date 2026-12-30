@@ -38,8 +38,12 @@ func writeRetainedGeneration(t *testing.T, root, id, partitionUUID string) {
 	writeTestBootArtifacts(t, root, spec)
 }
 
-func TestApplyingAnEncryptedVolumeWithholdsGenerationsThatCannotUnlockIt(t *testing.T) {
-	const otherSlot = "cccccccc-1111-2222-3333-444444444444"
+const otherSlot = "cccccccc-1111-2222-3333-444444444444"
+
+// retainingServer is a node running generation-0 that retains a generation on
+// another root slot, whose runtime holds declares.
+func retainingServer(t *testing.T, declares map[string]string) *testServer {
+	t.Helper()
 	server := newTestServer(t)
 	// The node has both root slots, which the retained generation needs to be
 	// bootable at all.
@@ -51,13 +55,65 @@ func TestApplyingAnEncryptedVolumeWithholdsGenerationsThatCannotUnlockIt(t *test
 	}})
 	disks.mountRoot(t, server.Root, 1)
 	writeTestFile(t, filepath.Join(server.Root, "dev/vda1"), string(testBootRootImage()))
-	// The retained generation's runtime declares no capabilities.
-	writeTestFile(t, filepath.Join(server.Root, "dev/vda3"), runtimeHolding(t, nil))
+	writeTestFile(t, filepath.Join(server.Root, "dev/vda3"), runtimeHolding(t, declares))
 	writeConfigApplyBaseState(t, server.Root)
 	writeRetainedGeneration(t, server.Root, "earlier", otherSlot)
 	server.volumeDevices = hermeticVolumeDevices(t)
 	server.volumeDevices.bootedDisk = disks.booted(0, 1)
 	server.readStateVolume = plaintextStateVolume
+	return server
+}
+
+// damageManifest leaves a generation with a configuration that this release
+// cannot decode.
+func damageManifest(t *testing.T, root, id string) {
+	t.Helper()
+	writeTestFile(t, filepath.Join(root, "var/lib/katl/generations", id, "manifest.json"), `{"unknownToThisRelease":true}`)
+}
+
+func TestARetainedGenerationThatCannotBeReadDoesNotFailTheOffer(t *testing.T) {
+	const declaresEncryption = "usr/lib/katl/configuration-capabilities-v1"
+	for _, test := range []struct {
+		name     string
+		declares map[string]string
+		// proposed names encrypted volumes the node is about to hold.
+		proposed []string
+		// withheld is part of the listed reason; empty expects it offered.
+		withheld string
+	}{
+		{name: "node needs nothing"},
+		{name: "need already established", proposed: []string{"data"}, withheld: "needed because volume data is encrypted"},
+		{name: "need of its own unknown", declares: map[string]string{declaresEncryption: "storage-encryption-v1\n"}, proposed: []string{"data"}, withheld: "it can be booted again once its records can be read"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := retainingServer(t, test.declares)
+			damageManifest(t, server.Root, "earlier")
+
+			if err := server.offerBootGenerations(test.proposed); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := os.Stat(filepath.Join(server.Root, "efi/loader/entries/katl-earlier.conf"))
+			if offered := err == nil; offered != (test.withheld == "") {
+				t.Errorf("earlier offered = %t (%v)", offered, err)
+			}
+			list, err := server.ListGenerations(t.Context(), &agentapi.ListGenerationsRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := slices.IndexFunc(list.Generations, func(item *agentapi.Generation) bool { return item.GenerationId == "earlier" })
+			if at < 0 || !strings.Contains(list.Generations[at].UnavailableReason, test.withheld) {
+				t.Errorf("listed generations = %v, want the earlier one kept with reason %q", list.Generations, test.withheld)
+			}
+		})
+	}
+}
+
+func TestApplyingAnEncryptedVolumeWithholdsGenerationsThatCannotUnlockIt(t *testing.T) {
+	// The retained generation's runtime declares no capabilities, and its
+	// configuration cannot be read.
+	server := retainingServer(t, nil)
+	damageManifest(t, server.Root, "earlier")
 
 	entry := filepath.Join(server.Root, "efi/loader/entries/katl-earlier.conf")
 	host := &encryptingHost{t: t, keyFiles: map[string]string{}}
@@ -147,5 +203,83 @@ func TestApplyingAnEncryptedVolumeWithholdsGenerationsThatCannotUnlockIt(t *test
 	at := slices.IndexFunc(list.Generations, func(item *agentapi.Generation) bool { return item.GenerationId == "earlier" })
 	if at < 0 || !strings.Contains(list.Generations[at].UnavailableReason, "needed because volume data is encrypted") {
 		t.Errorf("listed generations = %v, want the earlier one kept with its reason", list.Generations)
+	}
+}
+
+func TestAFailedWithholdRestoresTheBootMenu(t *testing.T) {
+	server := retainingServer(t, nil)
+	writeRetainedGeneration(t, server.Root, "later", otherSlot)
+	host := &encryptingHost{t: t, keyFiles: map[string]string{}}
+	server.RunVolumeDiscovery = host.run
+	executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+	executor.Async = false
+	executor.RunTool = host.run
+	executor.volumeDevices = server.volumeDevices
+	executor.readStateVolume = server.readStateVolume
+	executor.recoveryKeys = server.recoveryKeys
+	// The later generation's entry cannot be withheld, after the earlier one's
+	// already has been.
+	blocked := filepath.Join(server.Root, "efi/loader/entries/katl-later.conf.withheld")
+	executor.MountBootRoot = func(context.Context, string) error {
+		return os.MkdirAll(filepath.Join(blocked, "in-the-way"), 0o755)
+	}
+	server.Dispatcher = executor
+
+	staged, err := server.StageRecoveryKeys(t.Context(), &agentapi.StageRecoveryKeysRequest{
+		ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName, ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
+		RecoveryKeys: map[string]string{"data": stagedRecoveryKey},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := server.ApplyGeneration(t.Context(), &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "req-blocked",
+		Actor: "test-actor", CandidateGenerationId: "generation-encrypted", ConfigYaml: encryptedVolumeYAML(),
+		RecoveryKeysReference: staged.Reference,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := server.Store.Read(accepted.OperationId)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if record.Result == operation.ResultSucceeded || !strings.Contains(record.FailureReason, "later") {
+		t.Fatalf("apply = %s (%s), want the withhold to fail", record.Result, record.FailureReason)
+	}
+	if _, err := os.Stat(filepath.Join(server.Root, "efi/loader/entries/katl-earlier.conf")); err != nil {
+		t.Errorf("boot menu does not offer the earlier generation after the failed apply: %v", err)
+	}
+}
+
+func TestSelectingAGenerationBesideOneThatCannotBeRead(t *testing.T) {
+	// Nothing on this node is encrypted, and neither retained generation's
+	// runtime declares a capability.
+	server, _ := knownGoodNode(t, healthSucceeded)
+	server.readStateVolume = plaintextStateVolume
+	server.volumeDevices = hermeticVolumeDevices(t)
+	server.RunVolumeDiscovery = decoyDiskRunner("")
+	current, _, err := generation.ReadGeneration(server.Root, "generation-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRetainedGeneration(t, server.Root, "earlier", current.Root.PartitionUUID)
+	writeRetainedGeneration(t, server.Root, "other", current.Root.PartitionUUID)
+	damageManifest(t, server.Root, "earlier")
+
+	if _, err := server.SelectGeneration(t.Context(), &agentapi.GenerationMutationRequest{
+		GenerationId: "other", ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName,
+		ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	selection, err := generation.ReadBootSelection(server.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selection.DefaultGenerationID != "other" {
+		t.Errorf("default generation = %q, want other", selection.DefaultGenerationID)
 	}
 }

@@ -657,15 +657,6 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 		if err := e.markLiveConfigApplyStarted(record.OperationID, plan, startedAt); err != nil {
 			return err
 		}
-		// Retained generations that could not unlock a volume stop being
-		// bootable before the first write to it.
-		if encrypted := declaredEncryptedVolumes(desiredManifest); len(encrypted) > 0 {
-			if err := e.offerBootGenerations(ctx, encrypted); err != nil {
-				err = fmt.Errorf("withhold generations that could not unlock an encrypted volume: %w", err)
-				_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", "no volume was changed; correct the error and retry", err)
-				return errorsJoin(err, markErr)
-			}
-		}
 		settleOffer = sync.OnceFunc(func() {
 			// The maintenance loop repeats this if it fails here.
 			if err := e.offerBootGenerations(context.WithoutCancel(ctx), nil); err != nil {
@@ -673,6 +664,16 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 			}
 		})
 		defer settleOffer()
+		// Retained generations that could not unlock a volume stop being
+		// bootable before the first write to it.
+		if encrypted := declaredEncryptedVolumes(desiredManifest); len(encrypted) > 0 {
+			if err := e.offerBootGenerations(ctx, encrypted); err != nil {
+				err = fmt.Errorf("withhold generations that could not unlock an encrypted volume: %w", err)
+				settleOffer()
+				_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", "no volume was changed; correct the error and retry", err)
+				return errorsJoin(err, markErr)
+			}
+		}
 		bindings, volumeErr := e.applyVolumes(ctx, e.volumeKeys(record.OperationID), base.CurrentManifest, desiredManifest, base.CurrentRecord.VolumeBindings, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.DestructiveStorageAcknowledgements, record.ConfigApplyRequest.VolumeRebinds)
 		if volumeErr != nil {
 			_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", "volume transition failed before generation rendering", volumeErr)
