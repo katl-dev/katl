@@ -4,7 +4,8 @@
 # docs/development/ci.md.
 #
 #   retry --attempts N --backoff SECONDS --timeout SECONDS [--kill-after SECONDS]
-#         [--deadline UNIX_SECONDS] [--stall-timeout SECONDS --stall-file FILE]
+#         [--deadline UNIX_SECONDS]
+#         [--stall-timeout SECONDS --stall-file FILE [--stall-bytes BYTES]]
 #         --title TITLE --what WHAT [--hint HINT] -- COMMAND [ARG...]
 #
 # Every attempt runs COMMAND under a limit of --timeout seconds, killing it
@@ -17,16 +18,21 @@
 # malformed limit, which it reports before the first attempt.
 # --deadline caps attempts and backoff at a shared deadline. With a stall
 # timeout, the command writes FILE and renames it to FILE.complete to stop
-# monitoring. FILE and its companion paths belong to this retry sequence. An
-# attempt finds FILE as the one before it left it, so COMMAND can resume it;
-# only the companion paths are removed between attempts.
+# monitoring. An attempt is ended as stalled once FILE has grown by fewer than
+# --stall-bytes bytes (default 1) within the last --stall-timeout seconds, so
+# a caller that can resume may also abandon a connection that only trickles.
+# FILE and its companion paths belong to this retry sequence. An attempt finds
+# FILE as the one before it left it, so COMMAND can resume it; only the
+# companion paths are removed between attempts.
 set -euo pipefail
 
 if [[ "${1:-}" == --watch-file ]]; then
-    file=$2 stall_seconds=$3 timeout_pid=$PPID
-    shift 3
+    file=$2 stall_seconds=$3 stall_bytes=$4 timeout_pid=$PPID
+    shift 4
     (
-        previous=0 idle=0 timer=
+        # What an earlier attempt left in the file is not this one's growth.
+        previous=$(stat -c %s -- "$file" 2>/dev/null) || previous=0
+        window=() grown=0 tick=0 timer=
         trap 'if [[ -n "$timer" ]]; then kill "$timer" 2>/dev/null || true; fi; exit 0' TERM
         while [[ ! -e "$file.complete" ]]; do
             sleep 1 &
@@ -34,16 +40,16 @@ if [[ "${1:-}" == --watch-file ]]; then
             wait "$timer"
             timer=
             bytes=$(stat -c %s -- "$file" 2>/dev/null) || bytes=0
-            if ((bytes > previous)); then
-                idle=0
-            else
-                idle=$((idle + 1))
-            fi
             # Growth is judged against the last sample, since the command may
             # empty the file and start it again.
+            growth=$((bytes > previous ? bytes - previous : 0))
             previous=$bytes
-            if ((idle >= stall_seconds)) && [[ ! -e "$file.complete" ]]; then
-                touch -- "$file.stalled"
+            slot=$((tick % stall_seconds))
+            grown=$((grown + growth - ${window[slot]:-0}))
+            window[slot]=$growth
+            tick=$((tick + 1))
+            if ((tick >= stall_seconds && grown < stall_bytes)) && [[ ! -e "$file.complete" ]]; then
+                printf '%s\n' "$grown" > "$file.stalled"
                 # Let GNU timeout signal the whole attempt and enforce its
                 # kill-after period, including for commands ignoring SIGTERM.
                 kill -TERM "$timeout_pid"
@@ -59,12 +65,12 @@ if [[ "${1:-}" == --watch-file ]]; then
 fi
 
 usage() {
-    echo "usage: retry --attempts N --backoff SECONDS --timeout SECONDS [--kill-after SECONDS] [--deadline UNIX_SECONDS] [--stall-timeout SECONDS --stall-file FILE] --title TITLE --what WHAT [--hint HINT] -- COMMAND [ARG...]" >&2
+    echo "usage: retry --attempts N --backoff SECONDS --timeout SECONDS [--kill-after SECONDS] [--deadline UNIX_SECONDS] [--stall-timeout SECONDS --stall-file FILE [--stall-bytes BYTES]] --title TITLE --what WHAT [--hint HINT] -- COMMAND [ARG...]" >&2
     exit 2
 }
 
 attempts="" backoff="" attempt_seconds="" kill_after=30 title="" what="" hint=""
-deadline="" stall_seconds="" stall_file=""
+deadline="" stall_seconds="" stall_file="" stall_bytes=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --attempts) [[ $# -ge 2 ]] || usage; attempts="$2"; shift 2 ;;
@@ -74,6 +80,7 @@ while [[ $# -gt 0 ]]; do
         --deadline) [[ $# -ge 2 && -n "$2" ]] || usage; deadline="$2"; shift 2 ;;
         --stall-timeout) [[ $# -ge 2 && -n "$2" ]] || usage; stall_seconds="$2"; shift 2 ;;
         --stall-file) [[ $# -ge 2 && -n "$2" ]] || usage; stall_file="$2"; shift 2 ;;
+        --stall-bytes) [[ $# -ge 2 && -n "$2" ]] || usage; stall_bytes="$2"; shift 2 ;;
         --title) [[ $# -ge 2 ]] || usage; title="$2"; shift 2 ;;
         --what) [[ $# -ge 2 ]] || usage; what="$2"; shift 2 ;;
         --hint) [[ $# -ge 2 ]] || usage; hint="$2"; shift 2 ;;
@@ -111,11 +118,14 @@ if [[ -n "$deadline" ]]; then
     number --deadline "$deadline" 1
     deadline=$((10#$deadline))
 fi
-if [[ -n "$stall_file" || -n "$stall_seconds" ]]; then
+if [[ -n "$stall_file" || -n "$stall_seconds" || -n "$stall_bytes" ]]; then
     [[ -n "$stall_file" && -n "$stall_seconds" ]] || usage
     number --stall-timeout "$stall_seconds" 1
     stall_seconds=$((10#$stall_seconds))
-    set -- "${BASH_SOURCE[0]}" --watch-file "$stall_file" "$stall_seconds" "$@"
+    stall_bytes=${stall_bytes:-1}
+    number --stall-bytes "$stall_bytes" 1
+    stall_bytes=$((10#$stall_bytes))
+    set -- "${BASH_SOURCE[0]}" --watch-file "$stall_file" "$stall_seconds" "$stall_bytes" "$@"
 fi
 attempts=$((10#$attempts)) backoff=$((10#$backoff))
 attempt_seconds=$((10#$attempt_seconds)) kill_after=$((10#$kill_after))
@@ -149,7 +159,9 @@ for ((attempt = 1; ; attempt++)); do
     fi
 
     if [[ -n "$stall_file" && -e "$stall_file.stalled" ]]; then
+        received=$(cat -- "$stall_file.stalled")
         reason="stalled for ${stall_seconds}s"
+        [[ "$received" == 0 ]] || reason="received $received bytes in ${stall_seconds}s, under the minimum of $stall_bytes"
     elif [[ $status == 124 || $status == 137 ]]; then
         reason="timed out after ${limit}s"
     else
