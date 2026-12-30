@@ -1332,6 +1332,13 @@ func (m *BootMover) healthResult(running, result string) (BootHealthResult, erro
 	if err := m.recordLoaderDefault(selection); err != nil {
 		loaderDefaultProblem = fmt.Sprintf("the boot default was not saved on the EFI partition, so a node that loses its firmware variables may boot another generation: %v. Check 'journalctl -k' for errors on the EFI partition, then run 'katlctl node reboot <node>' to save it again", err)
 	}
+	// Only a healthy boot rewrites entries that other generations boot from.
+	// The menu order does not affect this boot, so a failure does not fail it.
+	if result == BootHealthSuccess && IsKnownGood(status) {
+		if err := orderEntries(m.root); err != nil {
+			fmt.Fprintf(os.Stderr, "the boot menu may list generations out of order until the next healthy boot: %v\n", err)
+		}
+	}
 	return BootHealthResult{
 		GenerationID: running, Result: result, KnownGood: IsKnownGood(status),
 		RecoveryRequired:  selection.RecoveryRequired,

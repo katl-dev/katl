@@ -19,15 +19,11 @@ func commitPreparedHostUpgrade(root string, handoff generation.UpgradeHandoff, p
 	if err != nil {
 		return err
 	}
-	expectedEntry, err := generation.RenderEntry(generation.LoaderRequest{Record: generation.RecordFromSplit(plan.Spec, plan.Status), MachineID: strings.TrimSpace(string(machineID))})
+	staged, err := generation.MatchPrebootEntry(filepath.Join(runtimeRoot(root), "efi"), generation.LoaderRequest{Record: generation.RecordFromSplit(plan.Spec, plan.Status), MachineID: strings.TrimSpace(string(machineID))})
 	if err != nil {
 		return err
 	}
-	actualEntry, err := os.ReadFile(filepath.Join(runtimeRoot(root), "efi", handoff.LoaderEntryPath))
-	if err != nil {
-		return fmt.Errorf("read staged loader entry: %w", err)
-	}
-	if string(actualEntry) != expectedEntry.Content {
+	if !staged {
 		if handoff.ConfigurationSHA256 != "" {
 			return fmt.Errorf("combined configuration requires an unsupported preboot change; upgrade without --apply-config first, then apply the configuration separately")
 		}

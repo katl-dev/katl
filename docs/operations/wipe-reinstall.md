@@ -106,6 +106,13 @@ arguments, not menu labels. Existing entries keep the names written by their
 original release, such as `Katl 0` or a generation ID. Selecting a
 configuration boots the installed OS.
 
+The menu lists the newest configuration first, by creation time and not by
+release version, so a release candidate installed before its final is listed
+below it. After an upgrade from a release that ordered entries by version, the
+first healthy boot reorders the existing entries. After a rollback to such a
+release, the configurations it creates are listed first, ordered by version,
+until a later release boots healthy.
+
 New installations and upgrades keep their runtime images outside automatic
 UKI discovery, so each generated entry includes its required root and generation
 arguments. Existing generations retain their original image paths for rollback;

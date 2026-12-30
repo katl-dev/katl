@@ -1,9 +1,13 @@
 package generation
 
 import (
+	"errors"
 	"fmt"
+	"math"
+	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/katl/internal/flavour"
 
@@ -14,6 +18,11 @@ import (
 // UKIDirectory keeps generation-parameterized images outside systemd-boot's
 // standalone UKI discovery directory. Loader entries supply their root and generation.
 const UKIDirectory = "/efi/EFI/katl"
+
+// unorderedSortKey is the sort key of an entry that carries no boot order.
+// systemd-boot ranks entries that share a sort key by comparing their version
+// strings, and that comparison puts a release candidate above its final.
+const unorderedSortKey = "katl"
 
 type LoaderRequest struct {
 	Record    Record
@@ -26,7 +35,21 @@ type LoaderEntry struct {
 	Content string
 }
 
+// RenderEntry renders a generation's boot entry as WriteEntry writes it.
 func RenderEntry(request LoaderRequest) (LoaderEntry, error) {
+	entry, err := renderPrebootEntry(request)
+	if err != nil {
+		return LoaderEntry{}, err
+	}
+	entry.Content = orderEntry(entry.Content, request.Record.CreatedAt)
+	return entry, nil
+}
+
+// renderPrebootEntry renders the form of an entry that the two releases of a
+// host upgrade must agree on. It carries no boot order, because the target
+// release compares it byte for byte with the source's, and the two may order
+// entries differently or not at all.
+func renderPrebootEntry(request LoaderRequest) (LoaderEntry, error) {
 	record := request.Record
 	generationID, err := cleanSegment("generation id", record.GenerationID)
 	if err != nil {
@@ -67,7 +90,7 @@ func RenderEntry(request LoaderRequest) (LoaderEntry, error) {
 	content := strings.Join([]string{
 		"title " + title,
 		"version " + runtimeVersion,
-		"sort-key katl",
+		"sort-key " + unorderedSortKey,
 		"machine-id " + machineID,
 		"efi " + entryPath(ukiPath),
 		"options " + strings.Join(options, " "),
@@ -85,6 +108,36 @@ func WriteEntry(root string, request LoaderRequest) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return writeEntry(root, entry)
+}
+
+// StagePrebootEntry writes the form of an entry that the target release of a
+// host upgrade checks with MatchPrebootEntry. root is a private view of the
+// ESP, never the ESP that boots.
+func StagePrebootEntry(root string, request LoaderRequest) error {
+	entry, err := renderPrebootEntry(request)
+	if err != nil {
+		return err
+	}
+	_, err = writeEntry(root, entry)
+	return err
+}
+
+// MatchPrebootEntry reports whether the source release staged the entry this
+// release expects for the generation.
+func MatchPrebootEntry(root string, request LoaderRequest) (bool, error) {
+	entry, err := renderPrebootEntry(request)
+	if err != nil {
+		return false, err
+	}
+	staged, err := os.ReadFile(filepath.Join(root, "loader", "entries", entry.Name))
+	if err != nil {
+		return false, fmt.Errorf("read staged loader entry: %w", err)
+	}
+	return string(staged) == entry.Content, nil
+}
+
+func writeEntry(root string, entry LoaderEntry) (string, error) {
 	path := filepath.Join(root, "loader", "entries", entry.Name)
 	// The entry must be durable before any EFI variable or selection names it;
 	// otherwise a power loss leaves firmware pointing at a missing entry.
@@ -92,6 +145,70 @@ func WriteEntry(root string, request LoaderRequest) (string, error) {
 		return "", fmt.Errorf("write loader entry: %w", err)
 	}
 	return path, nil
+}
+
+// orderedSortKey ranks a generation in the boot menu and in systemd-boot's
+// fallback, newest first, which is the order inspect lists generations in.
+// systemd-boot sorts keys in ascending byte order, so the key counts down.
+//
+// Every ordered key also sorts after unorderedSortKey. A release that does not
+// order entries writes them only while it runs, so after a rollback to one its
+// entries are the newest and belong above the ordered ones.
+func orderedSortKey(createdAt time.Time) string {
+	since := int64(0)
+	if createdAt.After(time.Unix(0, 0)) {
+		since = createdAt.UnixNano()
+	}
+	return fmt.Sprintf("%s-%019d", unorderedSortKey, math.MaxInt64-since)
+}
+
+// orderEntry gives an unordered entry its boot order. Only the sort-key line
+// changes.
+func orderEntry(content string, createdAt time.Time) string {
+	return strings.Replace(content, "\nsort-key "+unorderedSortKey+"\n", "\nsort-key "+orderedSortKey(createdAt)+"\n", 1)
+}
+
+// orderEntries orders the entries on the node that carry no boot order: those
+// written before an upgrade, or by an older release after a rollback.
+func orderEntries(root string) error {
+	dir := rootedPathUnchecked(root, loaderEntriesDir)
+	files, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, file := range files {
+		name := file.Name()
+		stem, _, _ := strings.Cut(strings.TrimSuffix(name, ".conf"), "+")
+		id, katl := strings.CutPrefix(stem, "katl-")
+		if !katl || !strings.HasSuffix(name, ".conf") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		content, err := os.ReadFile(path)
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if !strings.Contains(string(content), "\nsort-key "+unorderedSortKey+"\n") {
+			continue
+		}
+		spec, _, err := ReadGeneration(root, id)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("order loader entry %s: %w", name, err))
+			continue
+		}
+		if !isLoaderEntryFile(spec.Boot.LoaderEntryPath, name) {
+			continue
+		}
+		if err := persistedrecord.WriteFileAtomic(path, []byte(orderEntry(string(content), spec.CreatedAt)), 0o644); err != nil {
+			failures = append(failures, fmt.Errorf("order loader entry %s: %w", name, err))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func entryOptions(record Record, machineID string, generationID string, rootSlot string, rootUUID string) ([]string, error) {
