@@ -26,6 +26,9 @@ type Reader struct {
 	// ReadStateVolume reads what backs /var; nil reads it from the kernel
 	// below Root.
 	ReadStateVolume func() (systemdisk.StateVolume, error)
+	// TPMCannotUnlock reports that the TPM was asked in this boot to open the
+	// encrypted device and could not; nil leaves the TPM unasked.
+	TPMCannotUnlock func(ctx context.Context, device string) bool
 }
 
 func (r Reader) systemctl(ctx context.Context, args ...string) ([]byte, error) {
@@ -265,7 +268,7 @@ func (r Reader) Read(ctx context.Context) Status {
 			health.Diagnostic = AppendSentence(health.Diagnostic, r.ActivationGuidance())
 		}
 	}
-	health = r.withStateEncryption(health)
+	health = r.withStateEncryption(ctx, health)
 	health = withRecoveryNetwork(health, r.Root)
 	health.Diagnostic = withLinkRecovery(health.Diagnostic, r.Root, activationFailed)
 	return health

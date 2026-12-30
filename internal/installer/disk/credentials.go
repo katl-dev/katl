@@ -38,6 +38,17 @@ type CredentialChange struct {
 	Diagnostic string
 }
 
+// TPMUnlocks reports whether the TPM opens device, as the next boot will ask it
+// to. It enrols nothing into a volume whose TPM credential Katl enrolled.
+func (c Credentials) TPMUnlocks(ctx context.Context, device string) bool {
+	return c.proveTPM(ctx, device) == nil
+}
+
+func (c Credentials) proveTPM(ctx context.Context, device string) error {
+	// With a TPM credential that unlocks, this enrols nothing.
+	return c.Commands.Run(ctx, "systemd-cryptenroll", "--tpm2-device=auto", "--tpm2-pcrs=", "--unlock-tpm2-device=auto", device)
+}
+
 // EnrollTPM makes the TPM open device. It leaves a TPM credential that already
 // does, and otherwise replaces it once one of keys has opened the volume.
 func (c Credentials) EnrollTPM(ctx context.Context, device string, keys []recoverykey.Key) (CredentialChange, error) {
@@ -53,11 +64,7 @@ func (c Credentials) EnrollTPM(ctx context.Context, device string, keys []recove
 
 	// --tpm2-pcrs= binds the credential to the TPM alone, as at installation.
 	enroll := []string{"--tpm2-device=auto", "--tpm2-pcrs=", "--unlock-key-file=/dev/stdin", device}
-	proveTPM := func() error {
-		// With a TPM credential that unlocks, this enrols nothing.
-		return c.Commands.Run(ctx, "systemd-cryptenroll", "--tpm2-device=auto", "--tpm2-pcrs=", "--unlock-tpm2-device=auto", device)
-	}
-	alreadyUnlocked := proveTPM() == nil
+	alreadyUnlocked := c.TPMUnlocks(ctx, device)
 
 	// Enrolling with a key proves that it opens the volume. It enrols only
 	// when the volume has no TPM credential.
@@ -76,7 +83,7 @@ func (c Credentials) EnrollTPM(ctx context.Context, device string, keys []recove
 	if err := ctx.Err(); err != nil {
 		return change, err
 	}
-	if proveTPM() == nil {
+	if c.TPMUnlocks(ctx, device) {
 		change.TPMUnlocks, change.Changed = true, true
 		return change, nil
 	}
@@ -97,7 +104,7 @@ func (c Credentials) EnrollTPM(ctx context.Context, device string, keys []recove
 	if err := c.Commands.RunInput(ctx, string(proved.Secret()), "systemd-cryptenroll", enroll...); err != nil {
 		return change, fmt.Errorf("enroll the TPM: %w", redact(err, keys...))
 	}
-	if err := proveTPM(); err != nil {
+	if err := c.proveTPM(ctx, device); err != nil {
 		return change, fmt.Errorf("unlock with the new TPM credential: %w", err)
 	}
 	change.TPMUnlocks, change.Changed = true, true

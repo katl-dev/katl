@@ -31,7 +31,7 @@ func stateEncryptionStatus(ctx context.Context, observed *boothealth.StateEncryp
 	}
 	types, err := credentialTypes(ctx, observed.Device, run)
 	if err != nil {
-		status.Diagnostic = err.Error()
+		status.Diagnostic = boothealth.AppendSentence(status.Diagnostic, err.Error())
 		return status
 	}
 	status.CredentialTypes = types

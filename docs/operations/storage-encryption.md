@@ -38,6 +38,10 @@ katlctl node encryption status worker-1 --config ./cluster.yaml
 This reports, for state and for each data volume, whether it is encrypted and
 unlocked, and which kinds of credential are enrolled. It never shows a key.
 
+After a boot in which the TPM did not unlock state, this command and
+`katlctl node status` say that the next boot will wait at the console, and keep
+saying so until `enroll-tpm` succeeds.
+
 ## Unlock at the console
 
 A node whose TPM cannot unlock state, for example after a firmware reset that
@@ -63,7 +67,8 @@ katlctl node encryption recovery-key worker-1 --config ./cluster.yaml
 Type one at the monitor or serial console. The characters show as `*`. If the
 key is refused, the prompt appears again: try each of the other `active` and
 `pending` keys. After the right key the node finishes booting and the monitor
-changes to the status dashboard. Then make the node unlock by itself again:
+changes to the status dashboard. Then, before the next reboot, make the node
+unlock by itself again:
 
 ```sh
 katlctl node encryption enroll-tpm worker-1 --config ./cluster.yaml

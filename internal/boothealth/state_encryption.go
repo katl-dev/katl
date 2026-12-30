@@ -1,6 +1,7 @@
 package boothealth
 
 import (
+	"context"
 	"errors"
 	"os"
 
@@ -22,9 +23,15 @@ type StateEncryption struct {
 	Diagnostic string
 }
 
+// The next boot asks the TPM first, so this leaves the node's health as it is
+// and says what to do before that boot.
+const stateTPMWarning = "the TPM does not unlock the state partition, so the next boot will wait at the console for a recovery key and the node will not be reachable until one is typed. " +
+	"Before rebooting, run 'katlctl node encryption enroll-tpm <node> --config cluster.yaml'"
+
 // withStateEncryption reports a node whose state partition is not encrypted as
-// configured. Actual encryption is never taken from configuration.
-func (r Reader) withStateEncryption(health Status) Status {
+// configured, or whose TPM does not unlock it. Actual encryption is never taken
+// from configuration.
+func (r Reader) withStateEncryption(ctx context.Context, health Status) Status {
 	observed := &StateEncryption{}
 	configured, _, err := configapply.ReadEffectiveGenerationManifest(r.Root, health.SelectedGenerationID)
 	switch {
@@ -49,6 +56,10 @@ func (r Reader) withStateEncryption(health Status) Status {
 		observed.Actual = manifest.EncryptionNone
 	}
 	health.StateEncryption = observed
+	if volume.Encrypted() && r.TPMCannotUnlock != nil && r.TPMCannotUnlock(ctx, observed.Device) {
+		observed.Diagnostic = AppendSentence(observed.Diagnostic, stateTPMWarning)
+		health.Diagnostic = AppendSentence(health.Diagnostic, stateTPMWarning)
+	}
 
 	var problem string
 	switch {
