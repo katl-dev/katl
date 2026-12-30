@@ -74,6 +74,7 @@ func TestErasingBoundStorageRequiresRebind(t *testing.T) {
 		desired         manifest.Volume
 		rebinds         []string
 		want            []string
+		explains        []string // parts of the refusal an operator needs
 	}{
 		{name: "another name takes the disk", desired: disk("scratch", "data-b", true), want: []string{"cp-1/data"}},
 		{name: "another name formats the partition", desired: partition("scratch", "xfs", true), want: []string{"cp-1/data"}},
@@ -81,6 +82,14 @@ func TestErasingBoundStorageRequiresRebind(t *testing.T) {
 			name:    "bound partition volume changes filesystem",
 			current: []manifest.Volume{partition("data", "ext4", true)}, currentBindings: []generation.VolumeBinding{dataBinding},
 			desired: partition("data", "xfs", true), want: []string{"cp-1/data"},
+		},
+		{
+			// The volume was since rebound to the attached disk, which a
+			// rolled-back generation does not know.
+			name:            "rollback past a disk replacement",
+			current:         []manifest.Volume{disk("data", "data-a", true)},
+			currentBindings: []generation.VolumeBinding{{Name: "data", PartitionUUID: "old-part", FilesystemUUID: "old-fs"}},
+			desired:         disk("data", "data-b", true), want: []string{"cp-1/data"}, explains: []string{"PARTUUID=data-part", "wipe: false"},
 		},
 		{name: "authorised", desired: disk("data", "data-b", true), rebinds: []string{"cp-1/data"}},
 		{name: "preserving the volume", desired: disk("data", "data-b", false)},
@@ -99,6 +108,11 @@ func TestErasingBoundStorageRequiresRebind(t *testing.T) {
 			if errors.As(err, &authority) {
 				if !slices.Equal(authority.Required, test.want) {
 					t.Fatalf("required rebinds = %v, want %v", authority.Required, test.want)
+				}
+				for _, part := range test.explains {
+					if !strings.Contains(err.Error(), part) {
+						t.Fatalf("refusal = %v, want it to mention %q", err, part)
+					}
 				}
 				return
 			}

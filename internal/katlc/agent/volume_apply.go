@@ -301,17 +301,20 @@ func planVolumeTransition(ctx context.Context, root string, devices volumeDevice
 			return volumeTransitionPlan{}, err
 		}
 		for _, bound := range erased {
+			// A replacement of the same name may already need this key; the
+			// refusal still has to say which recorded data it erases.
 			key := nodeName + "/" + bound.Name
-			if slices.Contains(requiredRebinds, key) {
-				continue
-			}
 			requiredRebinds = append(requiredRebinds, key)
 			transition := fmt.Sprintf("%s: volume %s would erase its data on %s", key, candidate.Name, volumeBindingDescription(generationVolumeBinding(bound)))
 			// The volume can keep its own data; another name cannot adopt it.
 			if bound.Name == candidate.Name {
 				transition += ", set wipe: false to keep it"
 			}
-			rebindTransitions = append(rebindTransitions, transition)
+			// Bindings of one partition that differ only in filesystem read
+			// the same.
+			if !slices.Contains(rebindTransitions, transition) {
+				rebindTransitions = append(rebindTransitions, transition)
+			}
 		}
 		if changed[i] {
 			prepare = append(prepare, candidate)
