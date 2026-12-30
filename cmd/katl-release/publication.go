@@ -19,6 +19,7 @@ import (
 	"github.com/katl-dev/katl/internal/releasebundle"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
+	"golang.org/x/sync/errgroup"
 )
 
 type publication struct {
@@ -34,6 +35,8 @@ type publication struct {
 const (
 	publicationAttempts = 3
 	publicationTimeout  = 2 * time.Minute
+	// Uploads overlap so one slow transfer does not hold back the rest.
+	uploadConcurrency = 4
 )
 
 func runPublication(ctx context.Context, args []string, stderr io.Writer, r *reader, call func(context.Context, string, ...string) ([]byte, error)) error {
@@ -201,13 +204,8 @@ func (p publication) draft(ctx context.Context, stderr io.Writer) error {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	for _, name := range names {
-		fmt.Fprintln(stderr, "Uploading", name)
-		// Upload by release ID so a tag lookup cannot select a different release.
-		endpoint := "https://uploads.github.com/" + p.releaseEndpoint(draft.ID) + "/assets?name=" + url.QueryEscape(name)
-		if _, err := p.write(ctx, "POST", endpoint, "--input", filepath.Join(p.dir, name), "-H", "Content-Type: application/octet-stream"); err != nil {
-			return err
-		}
+	if err := p.uploadAssets(ctx, stderr, draft.ID, names); err != nil {
+		return err
 	}
 
 	// GitHub can answer 404 for the draft it has just created and list its
@@ -228,6 +226,27 @@ func (p publication) draft(ctx context.Context, stderr io.Writer) error {
 		return fmt.Errorf("draft of %s still lacks uploaded assets of the bundle after %s", p.version.Tag(), readbackWait)
 	}
 	return err
+}
+
+// uploadAssets uploads the named bundle files to release id. After a failure it
+// cancels the other uploads, and it returns only once all of them have ended, so
+// a caller can replace the draft without an upload still writing to it.
+func (p publication) uploadAssets(ctx context.Context, stderr io.Writer, id int64, names []string) error {
+	uploads, ctx := errgroup.WithContext(ctx)
+	uploads.SetLimit(uploadConcurrency)
+	for _, name := range names {
+		if ctx.Err() != nil {
+			break
+		}
+		fmt.Fprintln(stderr, "Uploading", name)
+		uploads.Go(func() error {
+			// Upload by release ID so a tag lookup cannot select a different release.
+			endpoint := "https://uploads.github.com/" + p.releaseEndpoint(id) + "/assets?name=" + url.QueryEscape(name)
+			_, err := p.write(ctx, "POST", endpoint, "--input", filepath.Join(p.dir, name), "-H", "Content-Type: application/octet-stream")
+			return err
+		})
+	}
+	return uploads.Wait()
 }
 
 func (p publication) publish(ctx context.Context, stderr io.Writer) error {

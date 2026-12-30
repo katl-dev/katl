@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -36,6 +37,7 @@ type publicationFixture struct {
 	onRead   func(endpoint string)
 	writes   []releaseRequest
 	reads    []string
+	mu       sync.Mutex // guards writes, which uploads append concurrently
 }
 
 func publicationWorld(t *testing.T, tag string, draft bool) *publicationFixture {
@@ -116,7 +118,9 @@ func (f *publicationFixture) call(ctx context.Context, name string, args ...stri
 			req.fields[field] = value
 		}
 	}
+	f.mu.Lock()
 	f.writes = append(f.writes, req)
+	f.mu.Unlock()
 	if req.method == "PATCH" && f.patch != nil {
 		return nil, f.patch(ctx)
 	}
@@ -279,50 +283,95 @@ func TestPublishRelease(t *testing.T) {
 
 // An upload error may leave an asset behind. Retrying just the upload can
 // collide with that asset, and giving up leaves the publication unfinished.
+// Replacing the draft while another upload is still running lets that upload
+// write to a release that is being deleted.
 func TestDraftRestartsAfterUploadFailure(t *testing.T) {
-	f := publicationWorld(t, "v2026.12.1", true)
-	var failedUpload string
-	f.onWrite = func(req releaseRequest) error {
-		switch {
-		case failedUpload == "" && strings.HasPrefix(req.endpoint, "https://uploads.github.com/"+repoPrefix+"releases/42/assets?name="):
-			failedUpload = req.endpoint
-			f.list(map[string]any{"id": 42, "tag_name": f.tag, "draft": true})
-			return ghExit("gh: Bad Gateway (HTTP 502)")
-		case req.method == "DELETE" && req.endpoint == repoPrefix+"releases/42":
-			f.created = 43
-			delete(f.api.responses, repoPrefix+"releases/42")
-			f.readback["id"] = 43
-			f.api.responses[repoPrefix+"releases/43"] = f.readback
+	synctest.Test(t, func(t *testing.T) {
+		f := publicationWorld(t, "v2026.12.1", true)
+		const upload = "POST https://uploads.github.com/" + repoPrefix + "releases/"
+		var mu sync.Mutex
+		var running int
+		var failed bool
+		f.onWrite = func(req releaseRequest) error {
+			switch {
+			case strings.HasPrefix(req.method+" "+req.endpoint, upload+"42/"):
+				if strings.HasSuffix(req.endpoint, "name=RELEASE_NOTES.md") {
+					// Fail once the other uploads are under way.
+					time.Sleep(time.Second)
+					failed = true
+					f.list(map[string]any{"id": 42, "tag_name": f.tag, "draft": true})
+					return ghExit("gh: Bad Gateway (HTTP 502)")
+				}
+				mu.Lock()
+				running++
+				mu.Unlock()
+				time.Sleep(time.Minute)
+				mu.Lock()
+				running--
+				mu.Unlock()
+			case req.method == "DELETE" && req.endpoint == repoPrefix+"releases/42":
+				mu.Lock()
+				defer mu.Unlock()
+				if running != 0 {
+					t.Errorf("draft deleted with %d uploads still running", running)
+				}
+				f.created = 43
+				delete(f.api.responses, repoPrefix+"releases/42")
+				f.readback["id"] = 43
+				f.api.responses[repoPrefix+"releases/43"] = f.readback
+			}
+			return nil
 		}
-		return nil
-	}
 
-	requireReleaseError(t, f.run("draft"), "")
-	if failedUpload == "" {
-		t.Fatal("the first draft never attempted an upload")
-	}
-	want := []string{
-		"POST " + repoPrefix + "releases",
-		"POST " + failedUpload,
-		"DELETE " + repoPrefix + "releases/42",
-		"POST " + repoPrefix + "releases",
-		"POST https://uploads.github.com/" + repoPrefix + "releases/43/assets?name=RELEASE_NOTES.md",
-		"POST https://uploads.github.com/" + repoPrefix + "releases/43/assets?name=SHA256SUMS",
-		"POST https://uploads.github.com/" + repoPrefix + "releases/43/assets?name=payload",
-	}
-	var got []string
-	for _, req := range f.writes {
-		got = append(got, req.method+" "+req.endpoint)
-	}
-	if len(got) == len(want) {
-		slices.Sort(got[4:])
-	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("writes = %v, want %v", got, want)
-	}
-	if !slices.Contains(f.reads, repoPrefix+"releases/43") {
-		t.Error("the replacement draft was never read back")
-	}
+		requireReleaseError(t, f.run("draft"), "")
+		if !failed {
+			t.Fatal("the first draft never attempted the failing upload")
+		}
+		var got []string
+		for _, req := range f.writes {
+			got = append(got, req.method+" "+req.endpoint)
+		}
+		deleted := slices.Index(got, "DELETE "+repoPrefix+"releases/42")
+		if deleted < 0 {
+			t.Fatalf("writes = %v, want the failed draft deleted", got)
+		}
+		replacement := got[deleted+1:]
+		if len(replacement) > 1 {
+			slices.Sort(replacement[1:])
+		}
+		want := []string{
+			"POST " + repoPrefix + "releases",
+			upload + "43/assets?name=RELEASE_NOTES.md",
+			upload + "43/assets?name=SHA256SUMS",
+			upload + "43/assets?name=payload",
+		}
+		if !slices.Equal(replacement, want) {
+			t.Fatalf("writes after deleting the failed draft = %v, want %v", replacement, want)
+		}
+		if !slices.Contains(f.reads, repoPrefix+"releases/43") {
+			t.Error("the replacement draft was never read back")
+		}
+	})
+}
+
+// Uploading one asset at a time adds a slow transfer to every other upload's
+// time, which runs the draft step out of its budget.
+func TestDraftUploadsAssetsConcurrently(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		f := publicationWorld(t, "v2026.12.1", true)
+		f.onWrite = func(req releaseRequest) error {
+			if strings.HasPrefix(req.endpoint, "https://uploads.github.com/") {
+				time.Sleep(time.Minute)
+			}
+			return nil
+		}
+		start := time.Now()
+
+		requireReleaseError(t, f.run("draft"), "")
+		if elapsed := time.Since(start); elapsed != time.Minute {
+			t.Errorf("drafting three assets of one minute each took %s, want %s", elapsed, time.Minute)
+		}
+	})
 }
 
 // A lost PATCH response can precede either state. A blind retry can PATCH an
