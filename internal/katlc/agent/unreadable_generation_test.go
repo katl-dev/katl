@@ -82,6 +82,23 @@ func TestAnUnreadableDefaultGenerationSaysHowToLeave(t *testing.T) {
 	}
 }
 
+// katlctl reads status before it sends a selection.
+func TestStatusOfAnUnreadableDefaultGenerationLeadsOut(t *testing.T) {
+	server := nodeWithAnotherDefault(t)
+	damageManifest(t, server.Root, "later")
+
+	status, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+	if err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	if diagnostic := status.GetBootHealthDiagnostic(); !strings.Contains(diagnostic, "configuration of generation later cannot be read") || !strings.Contains(diagnostic, "'katlctl node generations select generation-0 <node>'") {
+		t.Fatalf("diagnostic = %q, want it to name generation later and the way out", diagnostic)
+	}
+	if status.GetBootTargetGenerationId() != "later" {
+		t.Fatalf("boot target = %q, want later", status.GetBootTargetGenerationId())
+	}
+}
+
 func TestAnUnreadableRunningGenerationIsNotOfferedAsTheWayOut(t *testing.T) {
 	for _, test := range []struct {
 		name    string
