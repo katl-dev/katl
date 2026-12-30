@@ -109,8 +109,8 @@ func (w *notesWorld) reader() *reader {
 // gh serves the shared automation code.
 func (w *notesWorld) gh(_ context.Context, input []byte, args ...string) ([]byte, error) {
 	if args[0] == "pr" {
-		w.merges = append(w.merges, args[2]+" "+args[5])
-		want := []string{"pr", "merge", args[2], "--auto", "--match-head-commit", args[5], "--repo", "katl-dev/katl"}
+		w.merges = append(w.merges, args[2]+" "+args[6])
+		want := []string{"pr", "merge", args[2], "--auto", "--squash", "--match-head-commit", args[6], "--repo", "katl-dev/katl"}
 		if !slices.Equal(args, want) {
 			w.t.Fatalf("auto-merge = %q, want %q", args, want)
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -97,16 +98,31 @@ func (lock Lock) Validate() error {
 }
 
 func Read(path string) (Lock, error) {
-	var lock Lock
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return lock, err
+		return Lock{}, err
 	}
+	return Decode(data)
+}
+
+// Decode parses and validates the content of a lock file.
+func Decode(data []byte) (Lock, error) {
+	var lock Lock
 	if err := json.Unmarshal(data, &lock); err != nil {
 		return lock, err
 	}
 	return lock, lock.Validate()
 }
+
+var lockPathPattern = regexp.MustCompile(`^kernels/fedora-[1-9][0-9]*/x86_64/(standard|lts)\.json$`)
+
+// LockPath is the repository path of a flavour's committed lock.
+func LockPath(fedoraRelease, architecture, flavour string) string {
+	return path.Join("kernels", "fedora-"+fedoraRelease, architecture, flavour+".json")
+}
+
+// IsLockPath reports whether a repository path is a committed lock.
+func IsLockPath(name string) bool { return lockPathPattern.MatchString(name) }
 
 func Write(path string, lock Lock) error {
 	if err := lock.Validate(); err != nil {

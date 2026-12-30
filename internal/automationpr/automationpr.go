@@ -24,7 +24,12 @@ type Runner func(ctx context.Context, input []byte, args ...string) ([]byte, err
 // ExecGH runs the gh command. A failure wraps the *exec.ExitError, whose
 // Stderr holds gh's diagnostics.
 func ExecGH(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+	return execGH(ctx, nil, input, args...)
+}
+
+func execGH(ctx context.Context, env []string, input []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Env = append(cmd.Environ(), env...)
 	cmd.Stdin = bytes.NewReader(input)
 	var diagnostics bytes.Buffer
 	cmd.Stderr = &diagnostics
@@ -36,6 +41,14 @@ func ExecGH(ctx context.Context, input []byte, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%w: %s", err, diagnostics.String())
 	}
 	return data, nil
+}
+
+// ExecGHAs is ExecGH with gh authenticated by token, for a caller that acts
+// under more than one identity.
+func ExecGHAs(token string) Runner {
+	return func(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+		return execGH(ctx, []string{"GH_TOKEN=" + token}, input, args...)
+	}
 }
 
 // File is one path of a commit. A deleted file has no content, and a file
@@ -240,7 +253,8 @@ func EnableAutoMerge(ctx context.Context, run Runner, repository string, number 
 	if run == nil {
 		run = ExecGH
 	}
-	_, err := run(ctx, nil, "pr", "merge", strconv.Itoa(number), "--auto", "--match-head-commit", head, "--repo", repository)
+	// A branch without a merge queue refuses a merge that names no method.
+	_, err := run(ctx, nil, "pr", "merge", strconv.Itoa(number), "--auto", "--squash", "--match-head-commit", head, "--repo", repository)
 	return err
 }
 
@@ -370,12 +384,24 @@ func closeProposal(ctx context.Context, api, author string, p pull, comment stri
 			return err
 		}
 	}
+	return discard(ctx, ExecGH, api, p.Number, p.Head.Ref)
+}
+
+// Close closes a proposal that will not merge and deletes its branch.
+func Close(ctx context.Context, run Runner, repository string, number int, branch string) error {
+	if run == nil {
+		run = ExecGH
+	}
+	return discard(ctx, run, "repos/"+repository, number, branch)
+}
+
+func discard(ctx context.Context, run Runner, api string, number int, branch string) error {
 	// A branch that is already gone answers 422 (or 404); either way the
 	// proposal no longer has one.
-	if _, err := gh(ctx, ExecGH, "DELETE", api+"/git/refs/heads/"+p.Head.Ref, nil, nil); err != nil &&
+	if _, err := gh(ctx, run, "DELETE", api+"/git/refs/heads/"+branch, nil, nil); err != nil &&
 		!strings.Contains(err.Error(), "HTTP 422") && !strings.Contains(err.Error(), "HTTP 404") {
 		return err
 	}
-	_, err = gh(ctx, ExecGH, "PATCH", fmt.Sprintf("%s/pulls/%d", api, p.Number), map[string]string{"state": "closed"}, nil)
+	_, err := gh(ctx, run, "PATCH", fmt.Sprintf("%s/pulls/%d", api, number), map[string]string{"state": "closed"}, nil)
 	return err
 }

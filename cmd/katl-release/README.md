@@ -27,11 +27,14 @@ scripts/katl-release cut 2026.12.1 main
 ```
 
 Supply a complete final version such as `2026.12.1` and a revision reachable
-from `main`. Nodes judge from a runtime's version what it can unlock, so the
-command refuses a version at or above a release named in
+from `main`. To patch the stable release, supply its next patch version and the
+commit of its tag instead; that cut takes no work from `main`, so it leaves the
+milestones and notes alone. Nodes judge from a runtime's version what it can
+unlock, so the command refuses a version at or above a release named in
 [`runtime_release.go`](../../internal/generation/runtime_release.go) for a
-revision without that code, and a lower version for a revision with it. The command resolves the revision on GitHub, prints the commit,
-and checks for an existing release branch and tags. If the branch already
+revision without that code, and a lower version for a revision with it. The
+command resolves the revision on GitHub, prints the commit, and checks for an
+existing release branch and tags. If the branch already
 points to the selected commit, the branch step is complete, even after the
 version has been tagged.
 
@@ -103,6 +106,17 @@ at the release branch head (`scripts/katl-release-artifacts upgrade-baseline`
 prints it). The command lists outstanding journey PRs in the release and open
 gap fixes, and exits nonzero if work remains or GitHub cannot complete the
 check.
+
+## Release kernel updates
+
+### `kernel-release`
+
+The **Kernel Release** workflow runs `katl-release kernel-release` after a
+kernel lock changes on `main`, after **Cut release** and **Release** runs, and
+hourly. It needs the workflow token and the automation App token, so it does not
+run from a checkout. See
+[kernel releases](../../docs/development/releases.md#kernel-releases) for what
+it does and what it reports.
 
 ## Retrieve a bundle
 

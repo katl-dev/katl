@@ -9,7 +9,7 @@ on:
         type: string
         required: true
       revision:
-        description: Full commit SHA reachable from main
+        description: Full commit SHA reachable from main, or the stable release's tag commit for its next patch
         type: string
         required: true
 

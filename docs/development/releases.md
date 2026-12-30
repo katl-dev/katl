@@ -36,7 +36,10 @@ publication under the
    for an earlier version, the notes use the highest stable tag below the
    version being rendered that has a published, non-prerelease GitHub release.
 3. Cut the release branch from the selected commit on `main`. Use the
-   complete final version and pass `main` or the full commit SHA.
+   complete final version and pass `main` or the full commit SHA. The next
+   patch of the stable release can instead be cut from the commit of that
+   release's tag. Such a cut takes no work from `main`, so it rotates no
+   milestone and moves no notes.
 
    ```sh
    scripts/katl-release cut 2026.12.1 main
@@ -139,6 +142,51 @@ qualifies that version of the dispatched ref. Neither publishes anything.
 Every Release build repeats the VM regression suite for both flavours.
 Production build and qualification always run, because the bytes embed the
 version.
+
+## Kernel releases
+
+A kernel update that merges to `main` is released without a dispatch. The
+**Kernel Release** workflow runs when a kernel lock changes on `main`, when
+**Cut release** or **Release** completes, and hourly. Each run reads GitHub and
+takes at most one step for each version, so a repeated or interrupted run is
+safe. It works on up to two versions:
+
+- The stable release, through its next patch. It cuts the patch branch from the
+  stable release's tag with **Cut release**, proposes `main`'s kernel locks and
+  the upgrade baseline pin of that tag in one PR, and dispatches **Release**
+  for the candidate and then for the final. The patch takes nothing else from
+  `main`.
+- The newest release branch that has no published final, when one exists. It
+  proposes the kernel locks to that branch. If the branch already has a
+  candidate and only kernel updates landed since, it dispatches the next
+  candidate. Promoting that candidate stays a release decision.
+
+The gates are those of every release: `CI (release)` on the backport PR, the
+[journey gate](#prepare-a-release) before a candidate, qualification, and
+approval in the `release` environment before a final is published. A kernel
+backport is not `user-facing`, so the journey gate stops a patch only for an
+open `release-blocker` with `journey: gap`.
+
+What it cannot finish it reports in one issue for each version, titled
+`release: VERSION kernel release is blocked`, and it closes the issue once the
+version needs nothing more. A run that cannot read the release state reports
+`release: kernel release automation is failing`. The report names what to do:
+
+- Approve or reject a final that is waiting in the `release` environment.
+- Re-run a **Cut release** or **Release** run that failed before recording a
+  result. Retry a build that did not qualify with a retry reason, as for any
+  release.
+- Fix a backport PR whose check fails or that does not merge. Closing one keeps
+  those kernels out of the branch until it is reopened.
+- Release the branch that holds the patch number. A branch that the workflow did
+  not cut, or that holds anything but kernel updates, is left to whoever cut
+  it, and the stable release cannot be patched until it is released.
+- Cut the next candidate of a branch that holds other changes as well as the
+  new kernels.
+- Ship the kernels by hand when `main` builds another Fedora release than the
+  release does, because **Kernel Updates** only updates `main`'s.
+
+To stop automatic releases, disable the workflow.
 
 ## Publish a security advisory
 

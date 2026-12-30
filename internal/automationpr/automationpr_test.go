@@ -486,7 +486,7 @@ func TestEnableAutoMergePinsHead(t *testing.T) {
 	if err := EnableAutoMerge(context.Background(), run, "example/katl", 7, "abc"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pr", "merge", "7", "--auto", "--match-head-commit", "abc", "--repo", "example/katl"}
+	want := []string{"pr", "merge", "7", "--auto", "--squash", "--match-head-commit", "abc", "--repo", "example/katl"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("args = %q, want %q", got, want)
 	}

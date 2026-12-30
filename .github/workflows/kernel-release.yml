@@ -1,0 +1,78 @@
+name: Kernel Release
+
+# Brings the release branches to main's kernels. Each run reads GitHub and takes
+# the next step, so the events only shorten the wait for the schedule.
+on:
+  push:
+    branches: [main]
+    paths: ['kernels/**']
+  workflow_run:
+    workflows: [Cut release, Release]
+    types: [completed]
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-release
+  cancel-in-progress: false
+
+env:
+  # Bounds a stalled Git transfer so checkout retries it; see
+  # internal/scriptstest/checkout_workflow_test.go.
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+
+# pipefail keeps a failed pass failing through tee.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  advance:
+    name: Release kernel updates
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write # Dispatches Cut release and Release.
+      issues: write # Reports a release that cannot finish.
+      pull-requests: read
+      checks: read
+      statuses: read
+      attestations: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        timeout-minutes: 2
+        with:
+          persist-credentials: false
+      # This job holds tokens that start releases, so it restores no cache.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        timeout-minutes: 2
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build katl-release
+        timeout-minutes: 5
+        run: go build -o "$RUNNER_TEMP/katl-release" ./cmd/katl-release
+      # Backport pull requests need the App: CI does not start for a pull
+      # request that the workflow token opened.
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
+        timeout-minutes: 2
+        id: app-token
+        with:
+          client-id: ${{ vars.KATL_AUTOMATION_CLIENT_ID }}
+          private-key: ${{ secrets.KATL_AUTOMATION_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Advance the releases
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KATL_AUTOMATION_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: '"$RUNNER_TEMP/katl-release" kernel-release | tee -a "$GITHUB_STEP_SUMMARY"'

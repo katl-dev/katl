@@ -52,6 +52,8 @@ func cutWorld(t *testing.T) *fakeGitHub {
 		followTags:    {[]any{map[string]string{"ref": "refs/tags/v2026.12.10"}}},
 		followBranch:  {[]any{map[string]string{"ref": "refs/heads/release/2026.12.10"}}},
 		cutRuns:       {runList()},
+		// A commit that main does not reach is checked against the releases.
+		repoPrefix + "releases?per_page=100": {[]any{}},
 	}}
 	f.sourceHolds()
 	return f
@@ -115,7 +117,7 @@ func TestCutChecksRuntimeCapabilities(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = checkCut(t.Context(), newTestReader(f), version, cutCommit)
+			_, _, err = checkCut(t.Context(), newTestReader(f), version, cutCommit)
 			if len(tc.want) == 0 {
 				if err != nil {
 					t.Fatal(err)
@@ -192,6 +194,68 @@ func TestCutCheck(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A patch release starts at the tag of the stable release, which main does not
+// reach. Any other commit off main would ship work main never had.
+func TestCutPatchOfStableRelease(t *testing.T) {
+	for _, tc := range []struct {
+		name, version, stable, tagged string
+		allowed                       bool
+	}{
+		{name: "next patch of the stable tag", version: cutVersion, stable: "v2026.12.0", tagged: cutCommit, allowed: true},
+		{name: "another commit off main", version: cutVersion, stable: "v2026.12.0", tagged: movedMain},
+		{name: "skipped patch number", version: "2026.12.2", stable: "v2026.12.0", tagged: cutCommit},
+		{name: "no published release", version: cutVersion},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := cutWorld(t)
+			f.responses[cutCompare] = map[string]string{"status": "diverged"}
+			if tc.stable != "" {
+				f.pages[repoPrefix+"releases?per_page=100"] = []any{[]any{
+					map[string]any{"tag_name": tc.stable},
+					map[string]any{"tag_name": "v2027.1.0-rc.1", "prerelease": true},
+					map[string]any{"tag_name": "v2027.1.0", "draft": true},
+				}}
+				f.pages[repoPrefix+"git/matching-refs/tags/"+tc.stable+"?per_page=100"] = []any{[]any{
+					map[string]any{"ref": "refs/tags/" + tc.stable, "object": map[string]string{"sha": tc.tagged, "type": "commit"}},
+				}}
+			}
+			f.pages[repoPrefix+"git/matching-refs/heads/release/"+tc.version+"?per_page=100"] = []any{[]any{}}
+			f.pages[repoPrefix+"git/matching-refs/tags/v"+tc.version+"?per_page=100"] = []any{[]any{}}
+			reached := false
+			call := func(string, ...string) ([]byte, error) {
+				reached = true
+				return nil, errors.New("fixture reached write")
+			}
+
+			var out strings.Builder
+			err := cut(t.Context(), []string{"cut-branch", tc.version, cutCommit}, &out, io.Discard, newTestReader(f), call)
+			// An allowed cut goes on to create the branch with its reader.
+			if tc.allowed && (err == nil || !strings.Contains(err.Error(), "fixture reached write")) {
+				t.Fatalf("cut = %v, want the branch creation", err)
+			}
+			if !tc.allowed && (err == nil || !strings.Contains(err.Error(), "is not reachable from main") || reached) {
+				t.Fatalf("cut = %v, want a refusal", err)
+			}
+		})
+	}
+
+	// Nothing of main's ships in a patch, so it takes no work from the rolling
+	// milestone: the milestones are not even read.
+	f := cutWorld(t)
+	f.responses[cutCompare] = map[string]string{"status": "diverged"}
+	f.pages[repoPrefix+"releases?per_page=100"] = []any{[]any{map[string]any{"tag_name": "v2026.12.0"}}}
+	f.pages[repoPrefix+"git/matching-refs/tags/v2026.12.0?per_page=100"] = []any{[]any{
+		map[string]any{"ref": "refs/tags/v2026.12.0", "object": map[string]string{"sha": cutCommit, "type": "commit"}},
+	}}
+	f.cutBranch(cutCommit)
+	delete(f.pages, cutMilestones)
+	delete(f.pages, notesPulls)
+	var out strings.Builder
+	if err := cut(t.Context(), []string{"cut", cutVersion, cutCommit}, &out, io.Discard, newTestReader(f), noGitHubWrite(t)); err != nil {
+		t.Fatal(err)
 	}
 }
 
