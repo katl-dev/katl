@@ -3,6 +3,7 @@ package generation
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/katl-dev/katl/internal/efiboot"
 )
 
 // bootStateFiles snapshots everything the owner may write under /var/lib/katl:
@@ -669,4 +672,142 @@ func TestMutationBaseDuringTrial(t *testing.T) {
 			}
 		})
 	}
+}
+
+func loaderConf(t *testing.T, w *moveWorld) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(w.root, "efi/loader/loader.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// systemd-boot reads loader.conf when the firmware holds no default, so it has
+// to follow the published default and never name an unconfirmed candidate.
+func TestLoaderDefaultFollowsPublishedDefault(t *testing.T) {
+	w := newMoveWorld(t)
+	armTrial(t, w, "apply-7", "gen2")
+	if got := loaderConf(t, w); got != "default katl-gen1.conf\n" {
+		t.Fatalf("loader.conf of an armed trial = %q, want the known-good generation", got)
+	}
+
+	activate(t, w, "b-2", "gen2")
+	if _, err := w.mover(nil).ConfirmBoot("boot health passed"); err != nil {
+		t.Fatalf("ConfirmBoot() error = %v", err)
+	}
+	if got := loaderConf(t, w); got != "default katl-gen2.conf\n" {
+		t.Fatalf("loader.conf after promotion = %q, want the promoted generation", got)
+	}
+
+	// A release that only sets the EFI variable leaves an older default behind.
+	if err := os.WriteFile(filepath.Join(w.root, "efi/loader/loader.conf"), []byte("default katl-gen1.conf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	activate(t, w, "b-3", "gen2")
+	if _, err := w.mover(nil).ConfirmBoot("boot health passed"); err != nil {
+		t.Fatalf("ConfirmBoot() error = %v", err)
+	}
+	if got := loaderConf(t, w); got != "default katl-gen2.conf\n" {
+		t.Fatalf("loader.conf after a healthy boot = %q, want the published default", got)
+	}
+}
+
+func TestTrialWithLostFirmwareVariablesFallsBack(t *testing.T) {
+	w := newMoveWorld(t)
+	armTrial(t, w, "apply-7", "gen2")
+	w.efi.entries = efiboot.Entries{}
+	if got := loaderConf(t, w); got != "default katl-gen1.conf\n" {
+		t.Fatalf("loader.conf = %q, want the known-good generation to boot", got)
+	}
+
+	activate(t, w, "b-2", "gen1")
+	if _, err := w.mover(nil).ConfirmBoot("boot health passed"); err != nil {
+		t.Fatalf("ConfirmBoot() error = %v", err)
+	}
+	if selection := w.selection(); selection.DefaultGenerationID != "gen1" || selection.PendingHealthValidation {
+		t.Fatalf("selection = %#v, want default gen1 with no trial pending", selection)
+	}
+	_, status, err := ReadGeneration(w.root, "gen2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.BootState != BootStateFailed {
+		t.Fatalf("candidate status = %#v, want a failed boot", status)
+	}
+	if w.efi.entries.Default != "katl-gen1.conf" || w.efi.entries.OneShot != "" {
+		t.Fatalf("EFI entries = %#v, want the default restored and no one-shot", w.efi.entries)
+	}
+}
+
+// Activation cannot write the EFI partition. A trial armed without the default
+// there, as an earlier release arms it, is left to boot health.
+func TestActivationLeavesLoaderDefaultToBootHealth(t *testing.T) {
+	w := newMoveWorld(t)
+	armTrial(t, w, "apply-7", "gen2")
+	path := filepath.Join(w.root, "efi/loader/loader.conf")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	w.reboot("b-2", "gen2")
+	_, outcome, err := w.mover(nil).Activate("gen2")
+	if err != nil {
+		t.Fatalf("Activate() error = %v", err)
+	}
+	if !outcome.TrialBound || !outcome.Deferred() {
+		t.Fatalf("Activate() outcome = trialBound %t, reconcile %v, want a bound trial and a deferral", outcome.TrialBound, outcome.ReconcileErr)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("activation wrote loader.conf: %v", err)
+	}
+
+	if _, err := w.mover(nil).ConfirmBoot("healthy"); err != nil {
+		t.Fatalf("ConfirmBoot() error = %v", err)
+	}
+	if got := loaderConf(t, w); got != "default katl-gen2.conf\n" {
+		t.Fatalf("loader.conf = %q, want gen2", got)
+	}
+}
+
+func TestUnwritableLoaderDefaultDoesNotBlockBootHealth(t *testing.T) {
+	// A directory in the file's place can be neither read nor replaced.
+	block := func(t *testing.T, w *moveWorld) {
+		t.Helper()
+		path := filepath.Join(w.root, "efi/loader/loader.conf")
+		if err := os.RemoveAll(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("failing trial", func(t *testing.T) {
+		w := newMoveWorld(t)
+		armTrial(t, w, "apply-7", "gen2")
+		block(t, w)
+		activate(t, w, "b-2", "gen2")
+
+		health, err := w.mover(nil).FailTrial("unhealthy")
+		if err != nil {
+			t.Fatalf("FailTrial() error = %v", err)
+		}
+		if !health.Failed || !health.RebootRequested || health.DefaultGeneration != "gen1" || health.LoaderDefaultProblem == "" {
+			t.Fatalf("FailTrial() = %+v, want a fallback to gen1 with a reboot and a reported problem", health)
+		}
+	})
+	t.Run("confirm without a trial", func(t *testing.T) {
+		w := newMoveWorld(t)
+		block(t, w)
+		activate(t, w, "b-2", "gen1")
+
+		health, err := w.mover(nil).ConfirmBoot("healthy")
+		if err != nil {
+			t.Fatalf("ConfirmBoot() error = %v", err)
+		}
+		if health.Result != BootHealthSuccess || health.LoaderDefaultProblem == "" {
+			t.Fatalf("ConfirmBoot() = %+v, want success and a reported problem", health)
+		}
+	})
 }

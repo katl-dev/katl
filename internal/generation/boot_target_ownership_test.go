@@ -22,7 +22,7 @@ var bootTargetWriters = []string{
 
 // bootTargetLiterals name boot state that code could write directly.
 var bootTargetLiterals = []string{
-	"set-default", "set-oneshot", "LoaderEntryDefault", "LoaderEntryOneShot", "selection.json", "move-intent.json", "loader/entries",
+	"set-default", "set-oneshot", "LoaderEntryDefault", "LoaderEntryOneShot", "selection.json", "move-intent.json", "loader/entries", "loader.conf",
 }
 
 // bootTargetViolations reports each place a file writes boot state or names
@@ -53,7 +53,7 @@ func bootTargetViolations(fset *token.FileSet, file *ast.File) []string {
 					switch {
 					case slices.Contains(bootTargetWriters, callee.Sel.Name):
 						report(node, function, "calls "+callee.Sel.Name)
-					case pkg != nil && pkg.Name == "efiboot" && (callee.Sel.Name == "SetDefault" || callee.Sel.Name == "SetOneShot"):
+					case pkg != nil && pkg.Name == "efiboot" && slices.Contains([]string{"SetDefault", "SetOneShot", "SetLoaderDefault"}, callee.Sel.Name):
 						report(node, function, "calls efiboot."+callee.Sel.Name)
 					}
 				}
@@ -101,6 +101,8 @@ func TestBootTargetViolationsDetection(t *testing.T) {
 		{name: "efivar path", source: "package p; var path = `/sys/firmware/efi/efivars/LoaderEntryOneShot-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f`", want: 1},
 		{name: "status write", source: `package p; func f() { generation.WriteGenerationStatus(root, spec, status) }`, want: 1},
 		{name: "efi default", source: `package p; func f() { efiboot.SetDefault(root, entry) }`, want: 1},
+		{name: "loader default", source: `package p; func f() { efiboot.SetLoaderDefault(root, entry) }`, want: 1},
+		{name: "loader configuration path", source: `package p; func f() { os.WriteFile(filepath.Join(root, "efi/loader/loader.conf"), data, 0o644) }`, want: 1},
 		{name: "selection read", source: `package p; func f() { generation.ReadBootSelection(root) }`},
 		{name: "bootctl list", source: `package p; func f() { exec.Command("bootctl", "list") }`},
 		{name: "comment", source: "package p\n// selection.json is published by the owner.\nvar x = 1"},
@@ -145,6 +147,7 @@ var bootTargetAllowlist = []bootTargetAllowance{
 	{"internal/katlc/agent/host_upgrade_preview.go", "Server.previewHostUpgrade: literal names loader/entries", "derives the previewed entry path; writes nothing"},
 	{"internal/katlc/agent/kubeadm_upgrade_executor.go", "Executor.stageKubernetesCandidate: literal names loader/entries", "derives the Kubernetes candidate's entry path; writes nothing"},
 	{"internal/katlc/agent/kubeadm_upgrade_executor.go", "Executor.stageKubernetesCandidate: calls WriteGeneration", "creates the Kubernetes candidate before the owner promotes it"},
+	{"internal/katlc/agent/server.go", "Server.checkRebootTarget: literal names loader.conf", "reads loader.conf to refuse a preferred key; writes nothing"},
 	{"internal/vmtest/first_install.go", "checkExtractedESPArtifacts: literal names loader/entries", "VM test reader of the installed ESP"},
 	{"internal/vmtest/first_install_health.go", "checkFirstInstallHealth: literal names selection.json", "VM test reader of the published selection"},
 	{"internal/vmtest/installed.go", "CheckESP: literal names loader/entries", "VM test reader of the installed ESP"},

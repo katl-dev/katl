@@ -409,6 +409,7 @@ func TestRunFailedTrialExit(t *testing.T) {
 	}{
 		{name: "reboot", result: generation.BootHealthResult{
 			GenerationID: "gen1", Failed: true, RebootRequested: true, DefaultGeneration: "gen0", NextBootGeneration: "gen0",
+			LoaderDefaultProblem: "the boot default was not saved on the EFI partition",
 		}},
 		{name: "reboot spent", result: generation.BootHealthResult{
 			GenerationID: "gen1", Failed: true, DefaultGeneration: "gen0", NextBootGeneration: "gen0",
@@ -433,7 +434,7 @@ func TestRunFailedTrialExit(t *testing.T) {
 			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
 				t.Fatalf("run() error = %v, want %q", err, tc.wantErr)
 			}
-			if !strings.Contains(stdout.String(), "generation=gen1 result=timeout") {
+			if !strings.Contains(stdout.String(), "generation=gen1 result=timeout") || !strings.Contains(stdout.String(), tc.result.LoaderDefaultProblem) {
 				t.Fatalf("stdout = %q", stdout.String())
 			}
 			if !*disarmed {

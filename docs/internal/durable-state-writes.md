@@ -71,6 +71,10 @@ unrelated data volumes.
 - The barrier does not cover the ESP, data volumes under `/var/mnt`, or any
   nested mount. ESP writes stay on per-file fsync, and a boot reference is
   written only after its target.
+- `loader/loader.conf` is replaced in place, although vfat does not promise an
+  atomic replace, because systemd-boot reads only that name. A power cut during
+  the write can leave it unreadable. `LoaderEntryDefault` still selects the
+  boot, and the next write replaces the file.
 - The barrier covers writes already issued. A program that is still writing,
   or that writes later outside an operation, such as kubelet rotating its
   client certificate, is durable only after kernel writeback.

@@ -37,6 +37,9 @@ type BootHealthResult struct {
 	NextBootGeneration string
 	BootDefaultEntry   string
 	FallbackProblem    string
+	// LoaderDefaultProblem reports that the boot default on the EFI partition
+	// could not be written. It does not change the health result.
+	LoaderDefaultProblem string
 	// Superseded reports that this boot's management-link wait ended before
 	// it could confirm, so the health success changed nothing.
 	Superseded bool
