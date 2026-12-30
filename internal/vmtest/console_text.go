@@ -10,7 +10,11 @@ import "strings"
 // record can therefore land anywhere inside a userspace line. The record is
 // written whole and ends with its own newline, so the interrupted line's text
 // is left before the record and its remainder starts the next raw line.
-// Several records can interrupt one line, including back to back.
+// Several records can interrupt one line, including back to back, and a record
+// can split a line that had itself split another, such as a journal line written
+// into an unfinished prompt. A raw line that starts with a console timestamp is
+// therefore a line of its own, and any other raw line continues the line
+// interrupted most recently.
 //
 // Matching on the rejoined text keeps every substring of the raw output that
 // spans neither a newline nor a mid-line kernel timestamp. An unterminated
@@ -18,24 +22,26 @@ import "strings"
 func consoleText(raw string) string {
 	var text strings.Builder
 	text.Grow(len(raw))
-	interrupted := ""
+	var interrupted []string
 	for raw != "" {
 		line, rest, terminated := strings.Cut(raw, "\n")
 		raw = rest
-		line = interrupted + line
-		interrupted = ""
+		if n := len(interrupted); n > 0 && !isConsoleTimestamp(line) {
+			line = interrupted[n-1] + line
+			interrupted = interrupted[:n-1]
+		}
 		if !terminated {
-			text.WriteString(line)
+			interrupted = append(interrupted, line)
 			break
 		}
-		if start := kernelRecordStart(line); start > 0 {
-			interrupted = line[:start]
+		for start := kernelRecordStart(line); start > 0; start = kernelRecordStart(line) {
+			interrupted = append(interrupted, line[:start])
 			line = line[start:]
 		}
 		text.WriteString(line)
 		text.WriteByte('\n')
 	}
-	text.WriteString(interrupted)
+	text.WriteString(strings.Join(interrupted, "\n"))
 	return text.String()
 }
 
@@ -52,6 +58,9 @@ func kernelRecordStart(line string) int {
 }
 
 func isConsoleTimestamp(s string) bool {
+	if s == "" || s[0] != '[' {
+		return false
+	}
 	i := 1
 	for i < len(s) && s[i] == ' ' {
 		i++
