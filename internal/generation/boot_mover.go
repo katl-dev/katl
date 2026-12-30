@@ -1162,11 +1162,11 @@ func ReadsBootMoves(runtimeVersion string) bool {
 }
 
 // legacyReaders reports whether a generation other than the running one is
-// bootable, by a loader entry the boot menu offers, and runs a release that
-// cannot decode boot-move fields in the selection. Every doubt counts towards
-// such a reader: an unreadable record is one, and without a readable entries
-// directory every record counts as bootable. A directory without a record is
-// not a generation yet.
+// bootable, by a loader entry the boot menu offers or one withheld from it that
+// may be restored, and runs a release that cannot decode boot-move fields in the
+// selection. Every doubt counts towards such a reader: an unreadable record is
+// one, and without a readable entries directory every record counts as
+// bootable. A directory without a record is not a generation yet.
 func legacyReaders(root, running string) bool {
 	records, err := os.ReadDir(rootedPathUnchecked(root, GenerationRecordsDir))
 	if errors.Is(err, os.ErrNotExist) {
@@ -2133,7 +2133,9 @@ func (m *BootMover) Prune(policy Retention, now time.Time) ([]string, error) {
 		for _, item := range items {
 			key := item.Spec.RuntimeVersion + "/" + item.Spec.Root.Flavour
 			counts[key]++
-			if !item.removable() {
+			// A withheld generation is kept until it may boot again or its slot
+			// is replaced.
+			if !item.removable() || item.withheld {
 				continue
 			}
 			if item.Status.UnavailableReason == "" && !item.replaced &&

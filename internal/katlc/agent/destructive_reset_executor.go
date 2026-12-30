@@ -18,11 +18,14 @@ var destructiveResetMutationScopes = []string{
 }
 
 var destructiveResetBootArtifactGlobs = []string{
-	"loader/entries/katl-*.conf",
+	// The trailing wildcard also matches withheld entries.
+	"loader/entries/katl-*.conf*",
 	strings.TrimPrefix(generation.UKIDirectory, "/efi/") + "/katl*.efi",
 	strings.TrimPrefix(generation.UKIDirectory, "/efi/") + "/katl*.EFI",
 	"EFI/Linux/katl*.efi",
 	"EFI/Linux/katl*.EFI",
+	"EFI/Linux/katl*.efi.withheld",
+	"EFI/Linux/katl*.EFI.withheld",
 }
 
 var destructiveResetBootArtifactPaths = []string{

@@ -18,6 +18,7 @@ type ManagedGeneration struct {
 	ProtectedBy       []string
 	replaced          bool
 	damagedEntry      bool
+	withheld          bool
 }
 
 // Inspect lists the effective boot selection and checks artifact presence
@@ -88,6 +89,7 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 		// A digest that matches another accepted generation shows this slot
 		// was replaced. An unknown digest could indicate damage instead.
 		item.damagedEntry = result.damagedEntry
+		item.withheld = result.withheld
 		item.replaced = result.state == bootUnavailable && acceptedArtifacts[slotArtifact{uuid, result.digest}]
 		if result.state == bootIndeterminate {
 			item.ProtectedBy = append(item.ProtectedBy, "bootability indeterminate")
@@ -220,11 +222,12 @@ func remove(root string, spec GenerationSpec) error {
 const loaderEntriesDir = "/efi/loader/entries"
 
 // isLoaderEntryFile reports whether name in loaderEntriesDir is the loader
-// entry at entry, either as written or renamed by boot counting.
+// entry at entry: as written, renamed by boot counting, or withheld.
 func isLoaderEntryFile(entry, name string) bool {
 	if entry == "" {
 		return false
 	}
+	name = strings.TrimSuffix(name, withheldSuffix)
 	base := strings.TrimSuffix(filepath.Base(entry), ".conf")
 	return name == base+".conf" || (strings.HasPrefix(name, base+"+") && strings.HasSuffix(name, ".conf"))
 }
@@ -261,6 +264,38 @@ func removeEntries(root string, spec GenerationSpec) error {
 
 const slotReplaced = "OS slot has been replaced"
 
+// retargetToRunning makes the running generation the only boot target when the
+// selection targets a generation in dropped, so that no target is left without
+// its boot entry.
+func retargetToRunning(root string, selection BootSelectionRecord, running string, dropped map[string]bool) (BootSelectionRecord, error) {
+	if !dropped[selection.DefaultGenerationID] && !dropped[selection.TargetBootGenerationID] && !dropped[selection.TrialGenerationID] {
+		return selection, nil
+	}
+	spec, state, err := ReadGeneration(root, running)
+	if err != nil {
+		return BootSelectionRecord{}, err
+	}
+	if !IsKnownGood(state) {
+		return BootSelectionRecord{}, fmt.Errorf("running generation %s is not a safe boot default", running)
+	}
+	// The running generation becomes the only boot target, so its own boot
+	// files must be present; its root is the running root.
+	if err := checkBootFiles(root, spec).problem(); err != nil {
+		return BootSelectionRecord{}, fmt.Errorf("running generation %s %w. Restore its boot artifacts before retrying", running, err)
+	}
+	next := selection
+	next.DefaultGenerationID = running
+	next.DefaultBootEntry = spec.Boot.LoaderEntryPath
+	next.TargetBootGenerationID, next.TargetBootEntry = "", ""
+	next.TrialGenerationID, next.TrialBootEntry = "", ""
+	next.OneShot = false
+	next.PendingHealthValidation = false
+	next.PendingTransactionID = ""
+	next.PersistentDefaultPromotion = DefaultPromotionDone
+	next.BootCountedTrialPath = ""
+	return next, nil
+}
+
 // invalidatedSlot builds the move that retires every generation in a root
 // slot. When the slot holds a boot target, the running generation becomes the
 // default, so a failed transfer still boots it; an armed trial whose
@@ -270,7 +305,6 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 	if err != nil {
 		return nil, nil, err
 	}
-	next := selection
 	invalid := map[string]bool{}
 	for _, item := range items {
 		if !strings.EqualFold(item.Spec.Root.PartitionUUID, partitionUUID) {
@@ -282,32 +316,13 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 		}
 		invalid[id] = true
 	}
+	next, err := retargetToRunning(root, selection, running, invalid)
+	if err != nil {
+		return nil, nil, fmt.Errorf("cannot replace selected slot: %w", err)
+	}
 	trial := trialNone
-	if invalid[selection.DefaultGenerationID] || invalid[selection.TargetBootGenerationID] || invalid[selection.TrialGenerationID] {
-		spec, state, err := ReadGeneration(root, running)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !IsKnownGood(state) {
-			return nil, nil, fmt.Errorf("running generation %s is not a safe boot default", running)
-		}
-		// The running generation becomes the only boot target, so its own boot
-		// files must be present; its root is the running root.
-		if err := checkBootFiles(root, spec).problem(); err != nil {
-			return nil, nil, fmt.Errorf("cannot replace selected slot: running generation %s %w. Restore its boot artifacts before retrying", running, err)
-		}
-		next.DefaultGenerationID = running
-		next.DefaultBootEntry = spec.Boot.LoaderEntryPath
-		next.TargetBootGenerationID, next.TargetBootEntry = "", ""
-		next.TrialGenerationID, next.TrialBootEntry = "", ""
-		next.OneShot = false
-		next.PendingHealthValidation = false
-		next.PendingTransactionID = ""
-		next.PersistentDefaultPromotion = DefaultPromotionDone
-		next.BootCountedTrialPath = ""
-		if authority != nil && invalid[*authority.DestinationGenerationID] {
-			trial = trialWithdraw
-		}
+	if next != selection && authority != nil && invalid[*authority.DestinationGenerationID] {
+		trial = trialWithdraw
 	}
 	// Clear obsolete recovery pointers before invalidating their records.
 	if invalid[next.PreviousKnownGoodGenerationID] {

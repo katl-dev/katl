@@ -167,8 +167,10 @@ metadata and configuration history, but staging the next host upgrade
 overwrites the inactive slot and makes any older generation that used it
 unavailable for boot. A host rollback changes the selected root, UKI, and system
 and configuration extensions; it does not restore Kubernetes, etcd, or workload
-data, and it cannot recover a damaged `/var`, ESP, firmware state, or disk. See
-[retention](../concepts/generations.md#retention) and
+data, and it cannot recover a damaged `/var`, ESP, firmware state, or disk. A
+release that cannot do what the node needs is not a rollback target; see
+[generations the node cannot boot](../concepts/generations.md#generations-the-node-cannot-boot).
+See [retention](../concepts/generations.md#retention) and
 [rollback is not a backup](../concepts/generations.md#rollback-is-not-a-backup).
 
 ## Failure boundary

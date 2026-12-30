@@ -38,6 +38,8 @@ type bootability struct {
 	// damagedEntry marks a loader entry that exists but cannot boot, which
 	// the operator can only cure by removing the generation.
 	damagedEntry bool
+	// withheld marks a loader entry that OfferBootable took away.
+	withheld bool
 }
 
 func (result bootability) problem() error {
@@ -134,6 +136,13 @@ func checkBootFiles(root string, spec GenerationSpec) bootability {
 func checkLoaderEntry(root string, spec GenerationSpec) bootability {
 	path := filepath.Join("/efi", spec.Boot.LoaderEntryPath)
 	if entry := checkBootArtifact(root, path, false); entry.state != bootable {
+		reason, err := withheldReason(root, spec.Boot.LoaderEntryPath)
+		if err != nil {
+			return bootability{state: bootIndeterminate, err: fmt.Errorf("read withheld loader entry of %s: %w", path, err)}
+		}
+		if reason != "" && entry.state == bootUnavailable {
+			return bootability{state: bootUnavailable, evidence: reason, withheld: true}
+		}
 		return entry
 	}
 	content, err := os.ReadFile(rootedPathUnchecked(root, path))

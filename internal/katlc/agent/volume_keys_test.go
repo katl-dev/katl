@@ -134,6 +134,7 @@ func TestApplyCreatesEncryptedVolumeOnlyWithItsStagedKey(t *testing.T) {
 	executor.ConfigApplyActivator = &fakeConfigApplyActivator{}
 	executor.BootMover = server.BootMover
 	executor.recoveryKeys = server.recoveryKeys
+	executor.MountBootRoot = func(context.Context, string) error { return nil }
 	server.Dispatcher = executor
 	ctx := context.Background()
 	request := func(reference string) *agentapi.GenerationApplyRequest {

@@ -170,6 +170,20 @@ Selection does not reboot the node and accepts only available healthy
 generations. After a Kubernetes upgrade crosses its control-plane mutation
 boundary, Katl refuses to select a generation with an older Kubernetes bundle.
 
+## Generations the node cannot boot
+
+A generation whose runtime cannot do what the node now needs, such as unlock an
+encrypted data volume, is kept but cannot be booted. The boot menu and
+automatic fallback do not offer it, `katlctl node generations select` refuses
+it, and cleanup keeps it. `katlctl node generations list` says what it lacks and
+what on the node needs that.
+
+`katlctl cluster apply --plan` names the generations a change would leave
+unbootable, and says when no generation of another KatlOS release would remain
+as a fallback. The change itself is not refused on their account. Each
+generation becomes bootable again once the need is gone, for example after the
+encrypted volume is removed from the configuration.
+
 ## Rollback is not a backup
 
 Host rollback restores the selected root, UKI, system extensions, and compiled
