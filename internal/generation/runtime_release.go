@@ -7,13 +7,38 @@ import (
 )
 
 // FirstEncryptedStateRelease is the first KatlOS release whose runtime unlocks
-// an encrypted state partition.
-var FirstEncryptedStateRelease = releaseversion.Version{Year: 2026, Month: 12, Patch: 2}
+// an encrypted state partition. It is above every 2026.12 version so that a
+// patch release without the unlock code is never taken for one that has it.
+var FirstEncryptedStateRelease = releaseversion.Version{Year: 2027, Month: 1}
 
 // FirstEncryptedVolumeRelease is the first KatlOS release whose runtime
 // unlocks encrypted data volumes. It is the release that brings encrypted
 // state, unless one is cut with only that.
 var FirstEncryptedVolumeRelease = FirstEncryptedStateRelease
+
+// ReleaseCapability is something a runtime can do from the First release on,
+// which a node judges from the runtime's version alone.
+type ReleaseCapability struct {
+	Name  string
+	First releaseversion.Version
+	// Source is the file that implements the capability. A release is cut as
+	// First or later exactly when its source holds this file; katl-release cut
+	// refuses otherwise.
+	Source string
+}
+
+// ReleaseCapabilities is every capability whose releases katl-release checks
+// against the source it cuts.
+var ReleaseCapabilities = []ReleaseCapability{
+	{Name: "unlock encrypted state", First: FirstEncryptedStateRelease, Source: "internal/systemdisk/state.go"},
+	{Name: "unlock encrypted data volumes", First: FirstEncryptedVolumeRelease, Source: "internal/katlc/agent/volume_encryption.go"},
+}
+
+// In reports whether a runtime of runtimeVersion is taken to have the
+// capability.
+func (c ReleaseCapability) In(runtimeVersion string) bool {
+	return releaseAtLeast(runtimeVersion, c.First)
+}
 
 // UnlocksEncryptedState reports whether a runtime can mount an encrypted state
 // partition. An older one would fail to boot with /var still locked.

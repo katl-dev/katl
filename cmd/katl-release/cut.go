@@ -96,6 +96,10 @@ func checkCut(ctx context.Context, r *reader, version releaseversion.Version, co
 		return cutHead{}, fmt.Errorf("%s is not reachable from main. Choose a commit from main", commit)
 	}
 
+	if err := checkCapabilities(ctx, r, version, commit); err != nil {
+		return cutHead{}, err
+	}
+
 	// A repeat cut at the branch's commit stays complete after tagging.
 	head, err := cutBranchHead(ctx, r, version, commit)
 	if head.SHA != "" || err != nil {
