@@ -101,13 +101,13 @@ func rotateMilestones(ctx context.Context, stdout io.Writer, r *reader, call ctx
 	}
 	items, err := r.openMilestoneItems(ctx, cut.Number)
 	if err != nil {
-		return err
+		return fmt.Errorf("no open work was moved from %s to %s: %w", cut.Title, nextMilestone, err)
 	}
 	stays := func(item milestoneItem) bool {
 		return item.blocksRelease() || item.PullRequest != nil && slices.ContainsFunc(prs, func(pr notesPR) bool { return pr.Number == item.Number })
 	}
 	if err := moveMilestoneItems(ctx, stdout, r, call, cut, target, items, stays, stays); err != nil {
-		return err
+		return fmt.Errorf("the rotation of %s is not recorded as done: %w", cut.Title, err)
 	}
 	description := strings.Replace(cut.Description, rotationStarted, rotationDone, 1)
 	if _, err := r.writeRetry(ctx, call, "PATCH", r.repo(fmt.Sprintf("milestones/%d", cut.Number)), "-f", "description="+description); err != nil {
@@ -168,7 +168,7 @@ func closeMilestone(ctx context.Context, args []string, stdout io.Writer, r *rea
 	}
 	items, err := r.openMilestoneItems(ctx, milestone.Number)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s was not closed: %w", milestone.Title, err)
 	}
 	if len(items) > 0 {
 		var lines []string

@@ -247,7 +247,7 @@ func (f *milestoneFixture) read(_ context.Context, endpoint string, paginate boo
 	case "contents/docs/releases/2026.12.9.md?ref=" + mainTip:
 		return nil, &apiError{status: 404, text: "gh: Not Found (HTTP 404)"}
 	}
-	if accept != "" || paginate != (path != "issues/44") {
+	if accept != "" || paginate != (path != "issues/44" && path != "milestones/17") {
 		f.t.Fatalf("unexpected read options for %s, paginate=%v accept=%q", endpoint, paginate, accept)
 	}
 	switch path {
@@ -265,6 +265,17 @@ func (f *milestoneFixture) read(_ context.Context, endpoint string, paginate boo
 			pages = append(pages, []map[string]any{target})
 		}
 		return json.Marshal(pages)
+	case "milestones/17":
+		if len(f.moves) > 0 && f.addDuringMerge && f.items[49] == nil {
+			f.items[49] = &milestoneFixtureItem{number: 49, milestone: 17, state: "open", labels: f.addLabels}
+		}
+		open := 0
+		for _, item := range f.items {
+			if item.milestone == 17 && item.state == "open" {
+				open++
+			}
+		}
+		return json.Marshal(map[string]any{"number": 17, "title": "v2026.12.9", "open_issues": open})
 	case "issues/44":
 		return json.Marshal(f.items[44].response())
 	case "issues/44/comments?per_page=100":
@@ -279,9 +290,6 @@ func (f *milestoneFixture) read(_ context.Context, endpoint string, paginate boo
 		if len(f.moves) > 0 {
 			f.readbacks++
 			stale = f.readbacks <= f.staleReadbacks
-			if f.addDuringMerge && f.items[49] == nil {
-				f.items[49] = &milestoneFixtureItem{number: 49, milestone: 17, state: "open", labels: f.addLabels}
-			}
 		}
 		for _, number := range slices.Sorted(maps.Keys(f.items)) {
 			item := f.items[number]
