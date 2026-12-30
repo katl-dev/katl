@@ -1,6 +1,7 @@
 package transport
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
@@ -242,14 +244,16 @@ func TestManagementCallsWaitForListener(t *testing.T) {
 }
 
 // With nothing listening the call gives up after the bound with guidance,
-// whether the bound or the caller's deadline ends the wait.
+// whether the bound or the caller's deadline ends the wait. Either way the
+// node is unreachable, although a deadline also leaves the call inconclusive.
 func TestManagementCallRefusedGivesGuidance(t *testing.T) {
 	tests := map[string]struct {
 		bound, deadline time.Duration
 		wantInErr       string
+		inconclusive    bool
 	}{
 		"bound":    {bound: 300 * time.Millisecond, deadline: 10 * time.Second},
-		"deadline": {bound: 30 * time.Second, deadline: 300 * time.Millisecond, wantInErr: "context deadline exceeded"},
+		"deadline": {bound: 30 * time.Second, deadline: 300 * time.Millisecond, wantInErr: "context deadline exceeded", inconclusive: true},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -274,6 +278,12 @@ func TestManagementCallRefusedGivesGuidance(t *testing.T) {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("error lacks %q: %v", want, err)
 					}
+				}
+				if got := errors.Is(err, ErrManagementRPCInconclusive); got != test.inconclusive {
+					t.Errorf("inconclusive = %t, want %t: %v", got, test.inconclusive, err)
+				}
+				if got := ClassifyManagementEvidence(err, nil, nil); got != ManagementUnreachable {
+					t.Errorf("evidence = %v, want unreachable: %v", got, err)
 				}
 				if progress.String() == "" {
 					t.Error("no progress before giving up")
@@ -643,12 +653,21 @@ func listenTCP(t *testing.T) net.Listener {
 // only for typed handshake evidence.
 func TestManagementEvidenceFromConnection(t *testing.T) {
 	trustedNetwork := managementidentity.ClientCredentials{Authentication: managementidentity.TrustedNetwork}
+	// Most cases end when the peer answers, so their time limits are only a
+	// guard against a hang. A case that is about a limit running out sets it
+	// short and arranges for everything else it asserts to hold by then.
+	const unhurried = time.Minute
 	type setup struct {
 		endpoint string
 		identity managementidentity.ClientCredentials
 		node     string
 		dialer   func(context.Context, string) (net.Conn, error)
-		cancel   bool
+		// deadline is the caller's budget and ready bounds the readiness wait.
+		deadline, ready time.Duration
+		// connect establishes the connection before the budget starts.
+		connect bool
+		// cancelOnDial cancels the call once it is dialing.
+		cancelOnDial bool
 	}
 	tests := map[string]struct {
 		setup func(*testing.T) setup
@@ -658,13 +677,14 @@ func TestManagementEvidenceFromConnection(t *testing.T) {
 			listener := listenTCP(t)
 			endpoint := listener.Addr().String()
 			_ = listener.Close()
-			return setup{endpoint: endpoint, identity: trustedNetwork}
+			// Only the readiness bound ends a wait on a refused endpoint.
+			return setup{endpoint: endpoint, identity: trustedNetwork, ready: time.Second}
 		}, want: ManagementUnreachable},
 		"dial blocks until deadline": {setup: func(t *testing.T) setup {
-			return setup{endpoint: "192.0.2.1:9443", identity: trustedNetwork, dialer: blockingDial}
+			return setup{endpoint: "192.0.2.1:9443", identity: trustedNetwork, dialer: blockingDial, deadline: time.Second}
 		}, want: ManagementUnreachable},
 		"dial blocks until cancelled": {setup: func(t *testing.T) setup {
-			return setup{endpoint: "192.0.2.1:9443", identity: trustedNetwork, dialer: blockingDial, cancel: true}
+			return setup{endpoint: "192.0.2.1:9443", identity: trustedNetwork, dialer: blockingDial, cancelOnDial: true}
 		}, want: ManagementInconclusive},
 		"foreign authority": {setup: func(t *testing.T) setup {
 			endpoint, _ := serveMutualTLS(t, &countingAgent{})
@@ -703,7 +723,7 @@ func TestManagementEvidenceFromConnection(t *testing.T) {
 			agentapi.RegisterKatlcAgentServer(server, heldAgent{})
 			t.Cleanup(server.Stop)
 			go func() { _ = server.Serve(listener) }()
-			return setup{endpoint: listener.Addr().String(), identity: trustedNetwork}
+			return setup{endpoint: listener.Addr().String(), identity: trustedNetwork, deadline: time.Second, connect: true}
 		}, want: ManagementInconclusive},
 		"agent reports Unavailable": {setup: func(t *testing.T) setup {
 			agent := &countingAgent{status: grpcstatus.Error(codes.Unavailable, "dial tcp 10.0.0.9:6443: connect: connection refused")}
@@ -722,19 +742,23 @@ func TestManagementEvidenceFromConnection(t *testing.T) {
 	for name, test := range tests {
 		for _, wait := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/wait=%t", name, wait), func(t *testing.T) {
-				shortWait(t, 300*time.Millisecond)
 				s := test.setup(t)
 				if s.node == "" {
 					s.node = "cp-1"
 				}
+				shortWait(t, cmp.Or(s.ready, unhurried))
 				creds, err := ClientCredentialsForNode(s.identity, s.node)
 				if err != nil {
 					t.Fatal(err)
 				}
-				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				if s.cancel {
-					time.AfterFunc(200*time.Millisecond, cancel)
+				if s.cancelOnDial {
+					dial := s.dialer
+					s.dialer = func(dialCtx context.Context, address string) (net.Conn, error) {
+						cancel()
+						return dial(dialCtx, address)
+					}
 				}
 				if !wait {
 					ctx = WithoutManagementWait(ctx)
@@ -748,8 +772,20 @@ func TestManagementEvidenceFromConnection(t *testing.T) {
 					t.Fatal(err)
 				}
 				t.Cleanup(func() { _ = conn.Close() })
+				if s.connect {
+					connectCtx, cancelConnect := context.WithTimeout(ctx, unhurried)
+					defer cancelConnect()
+					conn.Connect()
+					for state := conn.GetState(); state != connectivity.Ready; state = conn.GetState() {
+						if !conn.WaitForStateChange(connectCtx, state) {
+							t.Fatalf("connection stayed %s", state)
+						}
+					}
+				}
+				callCtx, cancelCall := context.WithTimeout(ctx, cmp.Or(s.deadline, unhurried))
+				defer cancelCall()
 
-				_, err = agentapi.NewKatlcAgentClient(conn).GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
+				_, err = agentapi.NewKatlcAgentClient(conn).GetNodeStatus(callCtx, &agentapi.GetNodeStatusRequest{})
 
 				if got := ClassifyManagementEvidence(err, nil, nil); got != test.want {
 					t.Fatalf("evidence = %v, want %v; error: %v", got, test.want, err)
@@ -759,36 +795,6 @@ func TestManagementEvidenceFromConnection(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// A refused endpoint that never starts listening before the caller's deadline
-// is unreachable, although the readiness wait ends the call with an
-// inconclusive budget error.
-func TestManagementEvidenceRefusedUntilDeadline(t *testing.T) {
-	shortWait(t, 30*time.Second)
-	listener := listenTCP(t)
-	endpoint := listener.Addr().String()
-	_ = listener.Close()
-	creds, err := ClientCredentialsForNode(managementidentity.ClientCredentials{Authentication: managementidentity.TrustedNetwork}, "cp-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	conn, err := grpc.NewClient("passthrough:///"+endpoint, ManagementDialOptions(ctx, "cp-1", endpoint, creds)...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.Close() })
-
-	_, err = agentapi.NewKatlcAgentClient(conn).GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
-
-	if !errors.Is(err, ErrManagementRPCInconclusive) || !strings.Contains(err.Error(), "refused connections") {
-		t.Fatalf("error = %v, want the readiness wait to give up at the deadline", err)
-	}
-	if got := ClassifyManagementEvidence(err, nil, nil); got != ManagementUnreachable {
-		t.Fatalf("evidence = %v, want unreachable", got)
 	}
 }
 
