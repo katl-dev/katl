@@ -91,6 +91,8 @@ func run(args []string, stdout, stderr io.Writer, call command) error {
 		return cut(context.Background(), args, stdout, stderr, newGitHubReader(call), call)
 	case "kernel-release":
 		return kernelReleaseCommand(context.Background(), args[1:], stdout, newGitHubReader(call), call)
+	case "confirm-kernel-release":
+		return confirmKernelRelease(context.Background(), args[1:], stdout, newGitHubReader(call), call)
 	case "release":
 		return release(context.Background(), args[1:], stdout, stderr, newGitHubReader(call), call)
 	case "wait":

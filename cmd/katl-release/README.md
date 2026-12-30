@@ -353,6 +353,17 @@ unit and VM regression coverage and checks that this attempt passed any
 uncovered gates. If the branch moved or an extension reference
 already exists, the command reports the state machine's refusal.
 
+### `confirm-kernel-release`
+
+```sh
+scripts/katl-release confirm-kernel-release 2026.12.2 "$QUALIFIED_SHA"
+```
+
+The **Publish kernel release** job runs this from `main` before it publishes a
+kernel patch without approval. It prints the qualified digest and the run that
+built it, or why the release needs approval. See
+[publishing a kernel release without approval](../../docs/internal/release-state-machine.md#publishing-a-kernel-release-without-approval).
+
 ### `draft`
 
 ```sh

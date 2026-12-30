@@ -19,6 +19,12 @@ const (
 	artifactsWorkflow = ".github/workflows/release-artifacts.yml"
 	// ReleaseEnvironment is where the final waits for approval.
 	ReleaseEnvironment = "release"
+	// KernelReleaseEnvironment is where Release on main publishes a kernel
+	// patch without approval. Only main can use it.
+	KernelReleaseEnvironment = "release-kernel"
+	// KernelPublicationTitle names that run by the version and commit it
+	// publishes. release.yml sets it as the run name.
+	KernelPublicationTitle = "Publish %s at %s"
 )
 
 const branchPrefix = "refs/heads/release/"

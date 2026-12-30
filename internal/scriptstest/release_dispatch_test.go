@@ -36,9 +36,10 @@ func allWorkflows(t *testing.T, visit func(string, workflowFile)) {
 }
 
 // Only final publication and the standalone credential check need release
-// approval. Candidate jobs must run unattended.
+// approval. Candidate jobs must run unattended, and only publish-kernel may
+// publish a final without approval.
 func TestReleaseEnvironment(t *testing.T) {
-	var got []string
+	var got, kernel []string
 	allWorkflows(t, func(file string, workflow workflowFile) {
 		for id, job := range workflow.Jobs {
 			switch job.Environment.Kind {
@@ -55,7 +56,10 @@ func TestReleaseEnvironment(t *testing.T) {
 					got = append(got, file+":"+id)
 				}
 			}
-			if file == filepath.Base(releasestate.ReleaseWorkflow) && id != "publish" && job.Environment.Kind != 0 {
+			if job.Environment.Value == releasestate.KernelReleaseEnvironment {
+				kernel = append(kernel, file+":"+id)
+			}
+			if file == filepath.Base(releasestate.ReleaseWorkflow) && id != "publish" && id != "publish-kernel" && job.Environment.Kind != 0 {
 				t.Errorf("%s has an environment and must run without approval", id)
 			}
 		}
@@ -64,6 +68,9 @@ func TestReleaseEnvironment(t *testing.T) {
 	want := []string{"release-credential.yml:check", filepath.Base(releasestate.ReleaseWorkflow) + ":publish"}
 	if !slices.Equal(got, want) {
 		t.Errorf("jobs in %s = %v, want %v", releasestate.ReleaseEnvironment, got, want)
+	}
+	if want := []string{filepath.Base(releasestate.ReleaseWorkflow) + ":publish-kernel"}; !slices.Equal(kernel, want) {
+		t.Errorf("jobs in %s = %v, want %v", releasestate.KernelReleaseEnvironment, kernel, want)
 	}
 }
 
@@ -106,7 +113,7 @@ func TestReleaseWriters(t *testing.T) {
 	})
 	slices.Sort(got)
 	release := filepath.Base(releasestate.ReleaseWorkflow)
-	want := []string{release + ":publish", release + ":publish-candidate"}
+	want := []string{release + ":publish", release + ":publish-candidate", release + ":publish-kernel"}
 	if !slices.Equal(got, want) {
 		t.Errorf("release writers = %v, want %v", got, want)
 	}
@@ -116,7 +123,9 @@ func TestReleaseWriters(t *testing.T) {
 // variable and private key secret that its jobs pass to the shared action.
 var releaseApps = map[string]string{
 	releasestate.ReleaseEnvironment: "KATL_RELEASE_APP",
-	"release-cut":                   "KATL_RELEASE_CUT_APP",
+	// The same App, so that it can create the tags and releases either way.
+	releasestate.KernelReleaseEnvironment: "KATL_RELEASE_APP",
+	"release-cut":                         "KATL_RELEASE_CUT_APP",
 }
 
 // requireCredential checks that step mints the token of environment's App
@@ -141,9 +150,10 @@ func requireCredential(t *testing.T, step workflowStep, environment string) {
 // the cut uses the cut App. No job passes an App credential to anything else.
 func TestReleaseAppCredentials(t *testing.T) {
 	want := map[string]string{
-		"cut-release.yml:cut":                                    "release-cut",
-		"release-credential.yml:check":                           releasestate.ReleaseEnvironment,
-		filepath.Base(releasestate.ReleaseWorkflow) + ":publish": releasestate.ReleaseEnvironment,
+		"cut-release.yml:cut":                                           "release-cut",
+		"release-credential.yml:check":                                  releasestate.ReleaseEnvironment,
+		filepath.Base(releasestate.ReleaseWorkflow) + ":publish":        releasestate.ReleaseEnvironment,
+		filepath.Base(releasestate.ReleaseWorkflow) + ":publish-kernel": releasestate.KernelReleaseEnvironment,
 	}
 	got := map[string]string{}
 	allWorkflows(t, func(file string, workflow workflowFile) {
@@ -254,13 +264,13 @@ func TestReleaseCredential(t *testing.T) {
 }
 
 func TestReleaseAppReferences(t *testing.T) {
-	// TestReleaseAppCredentials pins each workflow's two references to the
-	// shared action's inputs. Any additional reference to either App's
+	// TestReleaseAppCredentials pins each credentialed job's two references to
+	// the shared action's inputs. Any additional reference to either App's
 	// credential, including in a different YAML field, is invalid.
 	allowed := map[string]int{
 		"workflows/cut-release.yml":                                2,
 		"workflows/release-credential.yml":                         2,
-		"workflows/" + filepath.Base(releasestate.ReleaseWorkflow): 2,
+		"workflows/" + filepath.Base(releasestate.ReleaseWorkflow): 4,
 	}
 	root := os.DirFS(filepath.Join(repoRoot(t), ".github"))
 	err := fs.WalkDir(root, ".", func(path string, entry fs.DirEntry, err error) error {

@@ -31,15 +31,22 @@ The `release/<digit>...` namespace is reserved for release branches, so use
    after the **Cut release** workflow uses the `katl-release-cut` App;
    otherwise release branches are impossible to create.
 
-In the repository's environment settings, check both environments:
+In the repository's environment settings, check the three environments:
 
 - `release` must admit only `release/[0-9]*`, require a reviewer, and disable
   administrator bypass. Narrow its deployment branch policy to `release/[0-9]*`
   before applying the rulesets.
 - `release-cut` admits only `main` and disables administrator bypass.
+- `release-kernel` admits only `main`, requires no reviewer and disables
+  administrator bypass. It publishes kernel releases without approval, so
+  anything merged to `main` can publish with it, and the protection of `main`
+  stands in for the reviewer. The **Publish kernel release** job refuses while
+  the environment admits any other branch.
 - `release` stores the `katl-release` App's ID as the variable
   `KATL_RELEASE_APP_ID` and its private key as the secret
   `KATL_RELEASE_APP_PRIVATE_KEY`.
+- `release-kernel` stores the same App's ID and a private key of its own under
+  the same names.
 - `release-cut` stores the `katl-release-cut` App's ID as the variable
   `KATL_RELEASE_CUT_APP_ID` and its private key as the secret
   `KATL_RELEASE_CUT_APP_PRIVATE_KEY`.

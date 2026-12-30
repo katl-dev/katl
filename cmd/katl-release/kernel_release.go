@@ -105,11 +105,26 @@ func kernelReleaseCommand(ctx context.Context, args []string, stdout io.Writer, 
 	}
 	proposals := *r
 	proposals.gh = automationpr.ExecGHAs(token)
-	pass := &kernelPass{r: r, proposals: &proposals, call: call, now: time.Now,
+	pass := newKernelPass(r, call)
+	pass.proposals = &proposals
+	return pass.run(ctx, stdout)
+}
+
+func newKernelPass(r *reader, call command) *kernelPass {
+	return &kernelPass{r: r, call: call, now: time.Now,
 		decide: func(ctx context.Context, version releaseversion.Version) (releasestate.Decision, releasestate.Inputs, error) {
 			return readDecision(ctx, r, releasestate.RefForVersion(version.String()), "", "")
 		}}
-	return pass.run(ctx, stdout)
+}
+
+// loadMain reads the commit and Fedora release that releases are brought to.
+func (p *kernelPass) loadMain(ctx context.Context) error {
+	var err error
+	if p.main, err = p.r.refCommit(ctx, "refs/heads/main"); err != nil {
+		return err
+	}
+	p.fedora, err = p.fedoraRelease(ctx, p.main)
+	return err
 }
 
 func (p *kernelPass) run(ctx context.Context, stdout io.Writer) error {
@@ -135,10 +150,7 @@ func (p *kernelPass) advanceAll(ctx context.Context) (releaseversion.Version, []
 	if !ok {
 		return none, nil, errors.New("GitHub lists no published final release to patch")
 	}
-	if p.main, err = p.r.refCommit(ctx, "refs/heads/main"); err != nil {
-		return stable, nil, err
-	}
-	if p.fedora, err = p.fedoraRelease(ctx, p.main); err != nil {
+	if err := p.loadMain(ctx); err != nil {
 		return stable, nil, err
 	}
 
@@ -197,7 +209,9 @@ func (p *kernelPass) advanceAll(ctx context.Context) (releaseversion.Version, []
 		result, err := p.advance(ctx, train, trainHead, nil)
 		add(train, result, err)
 	}
-	return stable, results, nil
+	// A run on the branch of a published release has nothing left to ask.
+	_, err = p.withdraw(ctx, stable)
+	return stable, results, err
 }
 
 // patch releases the stable release with main's kernels as its next patch.
@@ -230,7 +244,7 @@ func (p *kernelPass) patch(ctx context.Context, stable releaseversion.Version, s
 		return done("%s has main's kernels", stable.Tag()), nil
 	}
 	if head != "" {
-		return p.advance(ctx, version, head, &stable)
+		return p.advance(ctx, version, head, &finalRelease{version: stable, commit: source})
 	}
 	// A later number instead would sort the patch above release/<version>,
 	// whose changes it lacks.
@@ -287,11 +301,17 @@ func (p *kernelPass) cutPatch(ctx context.Context, version releaseversion.Versio
 	return waiting("Dispatched Cut release: %s", run.HTMLURL), nil
 }
 
+// finalRelease is a published final release and the commit it was built from.
+type finalRelease struct {
+	version releaseversion.Version
+	commit  string
+}
+
 // advance takes the next step on a release branch. A patch of the stable
 // release, named by patched, is released through its final. Any other branch
 // gets the kernels and, once it has a candidate, a new candidate; its final
 // stays a release decision.
-func (p *kernelPass) advance(ctx context.Context, version releaseversion.Version, head string, patched *releaseversion.Version) (kernelResult, error) {
+func (p *kernelPass) advance(ctx context.Context, version releaseversion.Version, head string, patched *finalRelease) (kernelResult, error) {
 	decision, inputs, err := p.decide(ctx, version)
 	if err != nil {
 		return kernelResult{}, err
@@ -302,7 +322,7 @@ func (p *kernelPass) advance(ctx context.Context, version releaseversion.Version
 	}
 	// The patch is upgraded to, and described from, the release it patches.
 	if patched != nil {
-		pin := []byte(patched.Tag() + "\n")
+		pin := []byte(patched.version.Tag() + "\n")
 		current, _, err := p.r.fileAt(ctx, upgradeBaselineFile, head)
 		if err != nil {
 			return kernelResult{}, err
@@ -349,9 +369,40 @@ func (p *kernelPass) advance(ctx context.Context, version releaseversion.Version
 		}
 	}
 
+	if patched != nil {
+		publication, err := p.r.newestDispatch(ctx, publishDispatch(version, head))
+		if err != nil {
+			return kernelResult{}, err
+		}
+		// Moving the branch under a publication would add commits to a
+		// version that is being released.
+		if publication.ID != 0 && publication.Status != "completed" {
+			return waiting("Publishing %s: %s", version, publication.HTMLURL), nil
+		}
+		if len(update.files) == 0 {
+			_, publish, err := p.qualifiedFinal(ctx, version, *patched, head, decision)
+			if err != nil {
+				return kernelResult{}, err
+			}
+			if publish {
+				return p.publishFinal(ctx, version, head, publication)
+			}
+		}
+	}
+
 	// Moving the branch under a running Release would discard its work.
 	if active := inputs.Active; active != nil {
 		if active.ApprovalPending {
+			// A final of kernels that main has replaced is not worth approving.
+			if patched != nil && len(update.files) > 0 {
+				withdrawn, err := p.withdraw(ctx, version)
+				if err != nil {
+					return kernelResult{}, err
+				}
+				if withdrawn {
+					return waiting("Cancelled the approval request of a final that lacks main's kernels: %s", active.URL), nil
+				}
+			}
 			return blocked("Release of %s is waiting for approval: %s", version, active.URL), nil
 		}
 		return waiting("Release is running: %s", active.URL), nil
@@ -370,6 +421,7 @@ func (p *kernelPass) advance(ctx context.Context, version releaseversion.Version
 		}
 	}
 
+	var final *releasestate.RecordSummary
 	switch decision.Action {
 	case releasestate.Candidate:
 		var gate strings.Builder
@@ -381,14 +433,17 @@ func (p *kernelPass) advance(ctx context.Context, version releaseversion.Version
 		if patched == nil {
 			return done("The candidate of %s is published; promoting it is a release decision", version), nil
 		}
+		final = decision.FinalRecord
 	default:
 		// A failed build is refused until somebody gives a retry reason.
 		return blocked("Release of %s cannot continue: %s", version, decision.Message), nil
 	}
-	return p.dispatchRelease(ctx, version, head)
+	return p.dispatchRelease(ctx, version, head, final)
 }
 
-func (p *kernelPass) dispatchRelease(ctx context.Context, version releaseversion.Version, head string) (kernelResult, error) {
+// dispatchRelease starts the next Release run at head. final is the record of
+// a final that the release action would build again.
+func (p *kernelPass) dispatchRelease(ctx context.Context, version releaseversion.Version, head string, final *releasestate.RecordSummary) (kernelResult, error) {
 	run, err := p.r.newestDispatch(ctx, releaseDispatch(version, ""))
 	if err != nil {
 		return kernelResult{}, err
@@ -401,6 +456,12 @@ func (p *kernelPass) dispatchRelease(ctx context.Context, version releaseversion
 	if run.SHA == head && run.Conclusion != "success" {
 		return blocked("Release concluded %s at %s and is not dispatched again automatically. Fix the cause and re-run it: %s",
 			run.Conclusion, head, run.HTMLURL), nil
+	}
+	// It qualified and was not published above, so building it again would
+	// only repeat that.
+	if final != nil && final.Phase == releasestate.Qualified && final.Commit == head {
+		return blocked("The final of %s qualified and is not published automatically: %s. Run scripts/katl-release release %s to publish it with approval.",
+			version, final.URL, version), nil
 	}
 	recovery := fmt.Sprintf("Run scripts/katl-release status %s before dispatching again.", version)
 	run, err = dispatchWorkflow(ctx, p.r, p.call, releaseDispatch(version, head), nil, recovery, recovery)
@@ -505,6 +566,13 @@ func (p *kernelPass) fedoraRelease(ctx context.Context, commit string) (string, 
 
 // kernelOnly reports whether head is base plus nothing but what a pass writes.
 func (p *kernelPass) kernelOnly(ctx context.Context, base, head string) (bool, error) {
+	_, only, err := p.kernelChanges(ctx, base, head)
+	return only, err
+}
+
+// kernelChanges returns the paths in which head differs from base, when head is
+// base plus nothing but what a pass writes.
+func (p *kernelPass) kernelChanges(ctx context.Context, base, head string) ([]string, bool, error) {
 	var comparison struct {
 		Status string
 		Files  []struct {
@@ -513,20 +581,22 @@ func (p *kernelPass) kernelOnly(ctx context.Context, base, head string) (bool, e
 		}
 	}
 	if err := p.r.decode(ctx, p.r.repo("compare/"+base+"..."+head+"?per_page=1"), &comparison); err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if (comparison.Status != "ahead" && comparison.Status != "identical") || len(comparison.Files) >= compareFileLimit {
-		return false, nil
+		return nil, false, nil
 	}
 	written := func(name string) bool {
 		return name == "" || name == upgradeBaselineFile || kernelrelease.IsLockPath(name)
 	}
+	var paths []string
 	for _, file := range comparison.Files {
 		if !written(file.Filename) || !written(file.Previous) {
-			return false, nil
+			return nil, false, nil
 		}
+		paths = append(paths, file.Filename)
 	}
-	return true, nil
+	return paths, true, nil
 }
 
 type backportPull struct {
@@ -701,7 +771,7 @@ func (p *kernelPass) report(ctx context.Context, stable releaseversion.Version, 
 	}
 
 	if passErr != nil {
-		return raise(kernelFailing, "A pass could not read the release state, so kernel updates are not being released: "+passErr.Error())
+		return raise(kernelFailing, "A pass failed, so kernel updates may not be released: "+passErr.Error())
 	}
 	if err := resolve(kernelFailing); err != nil {
 		return err

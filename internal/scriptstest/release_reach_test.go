@@ -91,7 +91,19 @@ func releaseCoverageRuns() []map[string]string {
 			runs = append(runs, failed)
 		}
 	}
-	return runs
+	// Kernel Release starts a final without approval and then publishes it
+	// from main.
+	bot := workflowEvent("workflow_dispatch", "refs/heads/release/2026.12.1")
+	bot["github.actor"] = actionsBot
+	bot["needs.decide.outputs.action"] = string(releasestate.Final)
+	bot["needs.decide.outputs.attempt"] = "1"
+	bot["needs.decide.outputs.commit"] = calledCommit
+	bot["needs.decide.outputs.version"] = "2026.12.1"
+	bot["needs.decide.outputs.skip-unit"] = "true"
+	bot["needs.decide.outputs.vm-flavours"] = "[]"
+	publication := kernelPublicationRun(actionsBot)
+	publication["inputs.kernel-commit"] = calledCommit
+	return append(runs, bot, publication)
 }
 
 func workflowEvent(event, ref string) map[string]string {

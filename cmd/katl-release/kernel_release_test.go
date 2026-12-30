@@ -17,10 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/katl-dev/katl/internal/automationpr"
 	"github.com/katl-dev/katl/internal/kernelrelease"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
+	"github.com/katl-dev/katl/internal/runstatus"
 )
 
 const (
@@ -54,6 +57,11 @@ type kernelWorld struct {
 	pulls     []*worldPull
 	checks    map[string]string // by commit
 	issues    []*worldIssue
+	// finals holds the Release run that qualified the final of a version.
+	finals map[string]*worldRun
+	// publishers are the branches that may use the environment that publishes
+	// without approval.
+	publishers []string
 	// refused overrides the release decision of a version.
 	refused map[string]releasestate.Decision
 	// unreadable fails reads of an endpoint.
@@ -89,6 +97,7 @@ func newKernelWorld(t *testing.T) *kernelWorld {
 		t: t, now: time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC),
 		trees: map[string]map[string]string{}, parent: map[string]string{}, refs: map[string]string{},
 		checks: map[string]string{}, refused: map[string]releasestate.Decision{}, unreadable: map[string]error{},
+		finals: map[string]*worldRun{}, publishers: []string{"main"},
 	}
 	base := w.commit("", map[string]string{
 		"mkosi.conf":        "[Distribution]\nDistribution=fedora\nRelease=44\n",
@@ -161,13 +170,17 @@ func (w *kernelWorld) file(branch, path string) string {
 	return w.trees[w.refs["heads/"+branch]][path]
 }
 
-func (w *kernelWorld) pass() (string, error) {
-	w.t.Helper()
+func (w *kernelWorld) newPass() *kernelPass {
 	r := &reader{server: "https://github.com", repository: "katl-dev/katl", read: w.read, delay: time.Nanosecond, self: 999}
 	r.gh = w.gh("workflow token")
 	proposals := *r
 	proposals.gh = w.gh("automation App")
-	pass := &kernelPass{r: r, proposals: &proposals, call: w.call, now: func() time.Time { return w.now }, decide: w.decide}
+	return &kernelPass{r: r, proposals: &proposals, call: w.call, now: func() time.Time { return w.now }, decide: w.decide}
+}
+
+func (w *kernelWorld) pass() (string, error) {
+	w.t.Helper()
+	pass := w.newPass()
 	var out bytes.Buffer
 	err := pass.run(context.Background(), &out)
 	return out.String(), err
@@ -198,6 +211,14 @@ func (w *kernelWorld) read(_ context.Context, endpoint string, _ bool, accept st
 	page := func(value any) ([]byte, error) { return encode([]any{value}) }
 
 	switch {
+	case path == "environments/release-kernel":
+		return encode(map[string]any{"deployment_branch_policy": map[string]any{"custom_branch_policies": true}})
+	case path == "environments/release-kernel/deployment-branch-policies":
+		policies := []any{}
+		for _, branch := range w.publishers {
+			policies = append(policies, map[string]any{"name": branch, "type": "branch"})
+		}
+		return encode(map[string]any{"branch_policies": policies})
 	case path == "actions/workflows/release.yml":
 		return encode(map[string]any{})
 	case path == "releases":
@@ -231,7 +252,8 @@ func (w *kernelWorld) read(_ context.Context, endpoint string, _ bool, accept st
 		workflow := strings.TrimSuffix(strings.TrimPrefix(path, "actions/workflows/"), "/runs")
 		runs := []any{}
 		for _, run := range w.runs {
-			if run.workflow == workflow && run.branch == query.Get("branch") {
+			status := query.Get("status")
+			if run.workflow == workflow && run.branch == query.Get("branch") && (status == "" || status == run.status) {
 				runs = append(runs, runJSON(run))
 			}
 		}
@@ -368,7 +390,7 @@ func (w *kernelWorld) gh(identity string) automationpr.Runner {
 		path, _, _ := strings.Cut(endpoint, "?")
 		if method != "GET" {
 			w.writes = append(w.writes, method+" "+path)
-			if strings.HasPrefix(path, "issues") {
+			if strings.HasPrefix(path, "issues") || strings.HasPrefix(path, "actions/") {
 				if identity != "workflow token" {
 					w.t.Errorf("%s wrote %s", identity, path)
 				}
@@ -379,6 +401,10 @@ func (w *kernelWorld) gh(identity string) automationpr.Runner {
 		answer := func(value any) ([]byte, error) { return json.Marshal(value) }
 
 		switch {
+		case method == "POST" && strings.HasPrefix(path, "actions/runs/") && strings.HasSuffix(path, "/cancel"):
+			id, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path, "actions/runs/"), "/cancel"))
+			w.runs[id-1].status, w.runs[id-1].concluded = "completed", "cancelled"
+			return nil, nil
 		case method == "GET" && strings.HasPrefix(path, "git/commits/"):
 			sha := strings.TrimPrefix(path, "git/commits/")
 			return answer(map[string]any{"tree": map[string]any{"sha": sha}, "parents": []any{map[string]any{"sha": w.parent[sha]}}})
@@ -457,6 +483,10 @@ func (w *kernelWorld) call(name string, args ...string) ([]byte, error) {
 			}
 		}
 		run.head = w.refs["heads/"+run.branch]
+		w.requireInputs(run)
+		if version := run.inputs["kernel-release"]; version != "" {
+			run.title = fmt.Sprintf(releasestate.KernelPublicationTitle, version, run.inputs["kernel-commit"])
+		}
 		if run.workflow == "cut-release.yml" {
 			run.title = "Cut release " + run.inputs["version"] + " at " + run.inputs["revision"]
 		}
@@ -468,8 +498,33 @@ func (w *kernelWorld) call(name string, args ...string) ([]byte, error) {
 	return nil, nil
 }
 
+// requireInputs refuses a dispatch with an input the workflow does not declare,
+// as GitHub does.
+func (w *kernelWorld) requireInputs(run *worldRun) {
+	w.t.Helper()
+	data, err := os.ReadFile("../../.github/workflows/" + run.workflow)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var workflow struct {
+		On struct {
+			Dispatch struct {
+				Inputs map[string]any
+			} `yaml:"workflow_dispatch"`
+		}
+	}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		w.t.Fatal(err)
+	}
+	for name := range run.inputs {
+		if _, declared := workflow.On.Dispatch.Inputs[name]; !declared {
+			w.t.Fatalf("%s declares no input %q", run.workflow, name)
+		}
+	}
+}
+
 // decide stands for the release state machine: a candidate for a head without
-// one, then the final.
+// one, then the final, and the record of a final that qualified at the head.
 func (w *kernelWorld) decide(_ context.Context, version releaseversion.Version) (releasestate.Decision, releasestate.Inputs, error) {
 	branch := releasestate.Branch(version)
 	head := w.refs["heads/"+branch]
@@ -492,11 +547,73 @@ func (w *kernelWorld) decide(_ context.Context, version releaseversion.Version) 
 	if decision, ok := w.refused[version.String()]; ok {
 		return decision, inputs, nil
 	}
-	action := releasestate.Candidate
-	if rc == head {
-		action = releasestate.Final
+	decision := releasestate.Decision{Action: releasestate.Candidate, Version: version.String(), Commit: head}
+	if rc != head {
+		return decision, inputs, nil
 	}
-	return releasestate.Decision{Action: action}, inputs, nil
+	decision.Action = releasestate.Final
+	if run := w.finals[version.String()]; run != nil && run.head == head {
+		attempt := runstatus.Attempt{Run: run.id, Number: 1}
+		decision.FinalRecord = &releasestate.RecordSummary{
+			Attempt: attempt, Tag: version.Tag(), Commit: head, Phase: releasestate.Qualified,
+			Digest: finalFixtureDigest, URL: fmt.Sprintf("%s/attempts/1", runURL(run.id)),
+		}
+		inputs.Attempts = map[runstatus.Attempt]releasestate.Attempt{attempt: {
+			Run:  runstatus.Run{ID: run.id, Attempt: 1, Status: run.status, SHA: head},
+			Jobs: w.finalJobs(run), JobsComplete: true,
+		}}
+	}
+	return decision, inputs, nil
+}
+
+func (w *kernelWorld) finalJobs(run *worldRun) []releasestate.Job {
+	listed := releaseCommitJobs(run.id)
+	for _, job := range listed {
+		job["head_sha"] = run.head
+	}
+	data, err := json.Marshal(listed)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	var jobs []releasestate.Job
+	if err := json.Unmarshal(data, &jobs); err != nil {
+		w.t.Fatal(err)
+	}
+	return jobs
+}
+
+// qualifyFinal records that the running final qualified and leaves the run in
+// status: waiting for approval, or concluded.
+func (w *kernelWorld) qualifyFinal(branch, status, conclusion string) *worldRun {
+	w.t.Helper()
+	run := w.running("release.yml", branch)
+	run.status, run.concluded = status, conclusion
+	w.finals[strings.TrimPrefix(branch, "release/")] = run
+	return run
+}
+
+// confirm is what the publication job asks before it publishes a version.
+func (w *kernelWorld) confirm(version string) (releasestate.RecordSummary, error) {
+	w.t.Helper()
+	parsed, err := releaseversion.Parse(version)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return w.newPass().confirm(context.Background(), parsed, w.refs["heads/release/"+version])
+}
+
+// publish finishes the running publication as its job would, publishing only
+// what the job confirms.
+func (w *kernelWorld) publish() {
+	w.t.Helper()
+	run := w.running("release.yml", "main")
+	version := run.inputs["kernel-release"]
+	if _, err := w.confirm(version); err != nil {
+		w.t.Fatalf("publication of %s refused: %v", version, err)
+	}
+	run.status, run.concluded = "completed", "success"
+	w.refs["tags/v"+version] = run.inputs["kernel-commit"]
+	w.published = append(w.published, "v"+version)
 }
 
 func (w *kernelWorld) running(workflow, branch string) *worldRun {
@@ -535,6 +652,11 @@ func (w *kernelWorld) finishRelease(branch, conclusion string) {
 	}
 	tag := version.Candidate(uint64(len(inputs.Tags) + 1)).Tag()
 	if decision.Action == releasestate.Final {
+		// A final that a pass started is not published by its own run.
+		w.finals[version.String()] = run
+		if !run.byPerson {
+			return
+		}
 		tag = version.Tag()
 	}
 	w.refs["tags/"+tag] = run.head
@@ -559,6 +681,8 @@ func (w *kernelWorld) dispatches() []string {
 	for _, run := range w.runs {
 		if run.workflow == "cut-release.yml" {
 			got = append(got, "cut "+run.inputs["version"])
+		} else if version := run.inputs["kernel-release"]; version != "" {
+			got = append(got, "publish "+version)
 		} else {
 			got = append(got, "release "+run.branch)
 		}
@@ -647,24 +771,24 @@ func TestKernelReleasePatchesStable(t *testing.T) {
 		t.Fatalf("upgrade baseline = %q, want the patched release", got)
 	}
 
-	// The candidate, then the final, which waits for its approval.
+	// The candidate, then the final, then its publication, all unattended.
 	w.mustPass()
 	w.expect([]string{"cut 2026.12.2", "release " + patchBranch}, nil, nil)
 	w.idle()
 	w.finishRelease(patchBranch, "success")
 	w.mustPass()
 	w.expect([]string{"cut 2026.12.2", "release " + patchBranch, "release " + patchBranch}, nil, nil)
-	w.running("release.yml", patchBranch).status = "waiting"
-	w.mustPass()
-	w.expect([]string{"cut 2026.12.2", "release " + patchBranch, "release " + patchBranch}, nil, []string{patchIssue})
-	if !strings.Contains(w.issues[0].body, "waiting for approval: "+runURL(3)) {
-		t.Errorf("report does not link the run to approve:\n%s", w.issues[0].body)
-	}
 	w.idle()
 	w.finishRelease(patchBranch, "success")
 
 	w.mustPass()
-	w.expect([]string{"cut 2026.12.2", "release " + patchBranch, "release " + patchBranch}, nil, nil)
+	published := []string{"cut 2026.12.2", "release " + patchBranch, "release " + patchBranch, "publish 2026.12.2"}
+	w.expect(published, nil, nil)
+	w.idle()
+	w.publish()
+
+	w.mustPass()
+	w.expect(published, nil, nil)
 	if !slices.Contains(w.published, "v2026.12.2") {
 		t.Fatalf("published %q", w.published)
 	}
@@ -693,10 +817,13 @@ func TestKernelReleaseWithCandidateBranch(t *testing.T) {
 	w.finishRelease(patchBranch, "success")
 	w.mustPass()
 	w.finishRelease(patchBranch, "success")
+	w.mustPass()
+	w.publish()
 
 	// The new candidate is never promoted.
+	w.mustPass()
 	w.idle()
-	w.expect([]string{"cut 2026.12.2", "release " + patchBranch, "release " + trainBranch, "release " + patchBranch}, nil, nil)
+	w.expect([]string{"cut 2026.12.2", "release " + patchBranch, "release " + trainBranch, "release " + patchBranch, "publish 2026.12.2"}, nil, nil)
 	for _, tag := range []string{"v2026.12.2", "v2027.1.0-rc.2"} {
 		if !slices.Contains(w.published, tag) {
 			t.Errorf("published %q, want %s", w.published, tag)

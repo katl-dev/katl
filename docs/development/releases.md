@@ -4,7 +4,8 @@ A dispatch of the **Release** workflow on a release branch takes the next step
 of that version's release: it builds, qualifies, tags, and publishes a
 candidate, or rebuilds and publishes the final version. GitHub publishes the
 built artifacts only after **Release validation** passes, and the final also
-waits for approval in the `release` environment. Release tags come only from
+waits for approval in the `release` environment, unless it is an automated
+[kernel release](#kernel-releases). Release tags come only from
 the Release action, and no workflow at a commit made since the removal of the
 tag trigger starts on a tag push.
 [Release state machine](../internal/release-state-machine.md) defines how each
@@ -162,10 +163,31 @@ safe. It works on up to two versions:
   candidate. Promoting that candidate stays a release decision.
 
 The gates are those of every release: `CI (release)` on the backport PR, the
-[journey gate](#prepare-a-release) before a candidate, qualification, and
-approval in the `release` environment before a final is published. A kernel
-backport is not `user-facing`, so the journey gate stops a patch only for an
-open `release-blocker` with `journey: gap`.
+[journey gate](#prepare-a-release) before a candidate, and qualification. A
+kernel backport is not `user-facing`, so the journey gate stops a patch only
+for an open `release-blocker` with `journey: gap`.
+
+The final of a kernel patch is published without approval. The **Release** run
+that built it asks for none. Kernel Release then dispatches **Release** on
+`main`, whose **Publish kernel release** job runs in the `release-kernel`
+environment, which only `main` can use. That job publishes only when GitHub
+shows all of the following, and reads them with `main`'s code:
+
+- The version is the next patch of the stable release.
+- Kernel Release cut the branch and started the run that qualified the final,
+  at the branch head.
+- The branch differs from the stable release only in kernel locks, each byte
+  for byte `main`'s, and in the upgrade baseline pin of that release.
+- That run passed the unit tests and both VM regressions, or the candidate
+  did, and its final is recorded as qualified.
+
+Every other final waits for approval in the `release` environment, including
+one that a maintainer starts on a patch branch with
+`scripts/katl-release release VERSION`.
+
+A release branch whose `release.yml` predates the job still asks for approval
+on a final that Kernel Release started. Nobody needs to answer it: Kernel
+Release publishes from `main` and then cancels the request.
 
 What it cannot finish it reports in one issue for each version, titled
 `release: VERSION kernel release is blocked`, and it closes the issue once the
@@ -173,6 +195,9 @@ version needs nothing more. A run that cannot read the release state reports
 `release: kernel release automation is failing`. The report names what to do:
 
 - Approve or reject a final that is waiting in the `release` environment.
+- Fix the cause of a **Publish kernel release** job that failed and re-run its
+  failed jobs. To publish that final with approval instead, run
+  `scripts/katl-release release VERSION`.
 - Re-run a **Cut release** or **Release** run that failed before recording a
   result. Retry a build that did not qualify with a retry reason, as for any
   release.
