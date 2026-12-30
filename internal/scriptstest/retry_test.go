@@ -158,6 +158,21 @@ exec sleep 60
 		}
 	})
 
+	t.Run("aborts an attempt that grows the file too slowly", func(t *testing.T) {
+		output, err := watched(t, `if ((call == 1)); then
+    printf '%0100d' 0 > "$file"
+    exit 1
+fi
+while :; do
+    printf x >> "$file"
+    sleep 0.4
+done
+`, "--attempts", "2", "--timeout", "30", "--stall-timeout", "2", "--stall-bytes", "50")
+		if err == nil || !strings.Contains(output, "bytes in 2s, under the minimum of 50; giving up") {
+			t.Fatalf("expected the trickling attempt to stall: %v\n%s", err, output)
+		}
+	})
+
 	t.Run("rejects malformed limits", func(t *testing.T) {
 		for _, bad := range [][]string{
 			{"--attempts", "0", "--backoff", "0", "--timeout", "1"},
@@ -166,6 +181,7 @@ exec sleep 60
 			{"--attempts", "2", "--backoff", "0", "--timeout", "0"},
 			{"--attempts", "2", "--backoff", "0", "--timeout", ""},
 			{"--attempts", "2", "--backoff", "0", "--timeout", "1", "--kill-after", "0"},
+			{"--attempts", "2", "--backoff", "0", "--timeout", "1", "--stall-timeout", "1", "--stall-file", "unused", "--stall-bytes", "0"},
 		} {
 			exit, stderr, calls := run(t, []string{"ok"}, bad...)
 			if exit != 2 || calls != 0 {
