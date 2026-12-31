@@ -1003,8 +1003,9 @@ kubectl delete pod NAME
 
 The directory stays unwritable after the volume is removed from the
 configuration. Files that KatlOS 2026.12.2 or earlier let a workload write
-there remain on the state partition, hidden while the volume is mounted, and
-subdirectories among them stay writable.
+there remain on the state partition, hidden while the volume is mounted. While it
+is not mounted, workloads can still change those files and write in the
+subdirectories among them.
 
 ### Replace a bound volume
 
