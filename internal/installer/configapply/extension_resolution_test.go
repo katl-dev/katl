@@ -402,7 +402,12 @@ func TestPrepareRefusesAdmissionOfMovedTag(t *testing.T) {
 
 	_, err = PrepareNodeConfigurationChange(context.Background(), string(document), base, moved)
 
-	if err == nil || !strings.Contains(err.Error(), "matches no selected extension") {
-		t.Fatalf("preparation error = %v, want the moved tag's record refused", err)
+	if err == nil {
+		t.Fatal("preparation succeeded, want the moved tag's record refused")
+	}
+	for _, want := range []string{current.Bundle, "different manifest from the admitted one", "rerun `katlctl cluster apply`"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("preparation error = %v, want it to contain %q", err, want)
+		}
 	}
 }
