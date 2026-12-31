@@ -378,8 +378,8 @@ func (j *volumeJourney) requireMounted(ctx context.Context, name string) error {
 }
 
 // requireUnmanagedVolume checks that the volume stayed unmounted because the
-// activation check refused it, that boot health failed, and that katlctl
-// reaches the node and shows the guidance.
+// activation check refused it, that its mount point takes no writes, that boot
+// health failed, and that katlctl reaches the node and shows the guidance.
 func (j *volumeJourney) requireUnmanagedVolume(ctx context.Context, guidance string) error {
 	if _, err := j.waitManageable(ctx); err != nil {
 		return err
@@ -390,6 +390,15 @@ func (j *volumeJourney) requireUnmanagedVolume(ctx context.Context, guidance str
 	}
 	if mounted != "unmounted\nexit-code" {
 		return fmt.Errorf("data volume state and activation result = %q, want unmounted after a refused check", mounted)
+	}
+	// Nothing may land on the state partition under the mount point, where the
+	// volume would hide it once it mounts.
+	wrote, err := j.ssh(ctx, "if touch /var/mnt/data/stray || mkdir /var/mnt/data/stray.d; then echo wrote; else echo refused; fi")
+	if err != nil {
+		return err
+	}
+	if wrote != "refused" {
+		return fmt.Errorf("writing under the unmounted volume's mount point = %q, want refused", wrote)
 	}
 	output, err := j.cli(ctx, "node", "status", "cp-1", "--config", j.config, "--output", "json")
 	if err != nil {

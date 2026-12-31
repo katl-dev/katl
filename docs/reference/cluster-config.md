@@ -979,7 +979,32 @@ not convert it. The new setting needs `wipe: true`, which erases the volume, and
 A volume that its TPM cannot unlock stays locked and unmounted, is never
 formatted, and does not stop the node booting. See
 [Encrypted node state and data volumes](../operations/storage-encryption.md) for
-the recovery key file, unlocking it again and replacing its key.
+the recovery key file, unlocking it again and replacing its key, and
+[Unmounted volumes](#unmounted-volumes) for what workloads see meanwhile.
+
+### Unmounted volumes
+
+While a volume is not mounted, whether it is locked, missing, refused by the
+[identity checks](#volume-identity-checks) or failed to mount, nothing can
+create files or directories in `/var/mnt/NAME`: writes fail with `Operation
+not permitted`, root included. This keeps a workload from writing to the state
+partition where the volume would later hide it. The node boots and stays
+manageable, and Kubelet starts once volume activation has finished.
+
+A pod with a `hostPath` of type `Directory` on the volume can still start, and
+sees an empty directory that it cannot write to. A pod that needs a
+subdirectory created stays in `ContainerCreating` until the volume is mounted.
+Containers keep the directory they were created with, so after the volume is
+mounted on a running node, delete the pods that started without it:
+
+```sh
+kubectl delete pod NAME
+```
+
+The directory stays unwritable after the volume is removed from the
+configuration. Files that KatlOS 2026.12.2 or earlier let a workload write
+there remain on the state partition, hidden while the volume is mounted, and
+subdirectories among them stay writable.
 
 ### Replace a bound volume
 

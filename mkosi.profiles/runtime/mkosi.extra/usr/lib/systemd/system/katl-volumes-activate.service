@@ -12,5 +12,7 @@ StandardOutput=journal+console
 SyslogIdentifier=katl-volumes-activate
 # The check waits for udev and for volume disks that attach late.
 TimeoutStartSec=3min
+# Created outside the sandbox so ReadWritePaths= has a directory to open.
+ExecStartPre=+/usr/bin/mkdir -p /var/mnt
 ExecStartPre=/usr/bin/katlc volumes check --root=/
 ExecStart=/usr/bin/systemctl start katl-volumes.target

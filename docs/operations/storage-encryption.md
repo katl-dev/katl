@@ -76,7 +76,16 @@ katlctl node encryption enroll-tpm worker-1 --config ./cluster.yaml
 
 This covers state and every encrypted data volume, sending the saved keys, and
 mounts the volumes that stayed locked, so it is also how to recover a node whose
-state is not encrypted. It names any volume it could not enroll. To open a data
+state is not encrypted. It names any volume it could not enroll, and each volume
+that it mounted.
+
+While a data volume is locked, workloads cannot write to its mount directory. A
+pod that started meanwhile keeps seeing that empty directory after `enroll-tpm`
+mounts the volume, so delete the pods that use it, and Kubernetes creates them
+again on the volume. See
+[Unmounted volumes](../reference/cluster-config.md#unmounted-volumes).
+
+To open a data
 volume's drive on another machine, print its keys with `--volume`:
 
 ```sh

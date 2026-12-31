@@ -371,7 +371,20 @@ func enrollVolume(session credentialSession, name string, stdout io.Writer) erro
 	if err == nil && reply.GetDiagnostic() != "" {
 		err = fmt.Errorf("the TPM unlocks %s on %s, but %s", name, node, reply.GetDiagnostic())
 	}
+	// Containers keep the directory they were created with, so mounting the
+	// volume does not reach those that started while it was locked.
+	if err == nil && session.lockedAtStart(name) {
+		_, err = fmt.Fprintf(stdout, "%s was locked and is now mounted on %s. Pods that started while it was locked still see the empty directory beneath it; delete them so they are recreated on the volume.\n", name, node)
+	}
 	return err
+}
+
+// lockedAtStart reports whether a data volume was locked, and so unmounted,
+// when the command connected.
+func (s credentialSession) lockedAtStart(name string) bool {
+	return slices.ContainsFunc(s.observed.GetVolumes(), func(volume *agentapi.VolumeStatus) bool {
+		return volume.GetName() == name && volume.GetEncryption().GetState() == "locked"
+	})
 }
 
 func runRotateRecoveryKey(ctx context.Context, opts nodeEncryptionOptions, stdout, stderr io.Writer) error {

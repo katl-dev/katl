@@ -125,7 +125,7 @@ func TestCheckActiveVolumesWaitsForLateDisk(t *testing.T) {
 		return attached(ctx, argv, started)
 	}
 
-	err := checkActiveVolumes(context.Background(), hermeticVolumeDevices(t), runner, server.Root)
+	err := checkActiveVolumes(context.Background(), hermeticVolumeDevices(t), runner, noProtect, server.Root)
 
 	if err != nil || discoveries.Load() < 3 {
 		t.Fatalf("checkActiveVolumes() = %v after %d discoveries, want the disk found once it attached", err, discoveries.Load())
@@ -143,7 +143,7 @@ func TestCheckActiveVolumesRefusesCloneWithoutWaiting(t *testing.T) {
 	done := make(chan error, 1)
 
 	go func() {
-		done <- checkActiveVolumes(context.Background(), hermeticVolumeDevices(t), volumeDisksRunner("data-fs", "data-fs"), server.Root)
+		done <- checkActiveVolumes(context.Background(), hermeticVolumeDevices(t), volumeDisksRunner("data-fs", "data-fs"), noProtect, server.Root)
 	}()
 
 	select {
@@ -180,7 +180,7 @@ func TestCheckActiveVolumes(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			err := checkActiveVolumes(context.Background(), hermeticVolumeDevices(t), volumeDisksRunner(test.disks...), server.Root)
+			err := checkActiveVolumes(context.Background(), hermeticVolumeDevices(t), volumeDisksRunner(test.disks...), noProtect, server.Root)
 
 			if test.mention == nil {
 				if err != nil {
@@ -298,5 +298,49 @@ func TestNodeVolumeStatusExplainsHeldBackVolume(t *testing.T) {
 	}
 	if !strings.Contains(diagnostics["logs"], "Held back") || !strings.Contains(diagnostics["logs"], "data") {
 		t.Fatalf("logs diagnostic = %q, want it held back by data", diagnostics["logs"])
+	}
+}
+
+func noProtect(string) error { return nil }
+
+// A workload must find the directory unwritable whatever keeps the volume from
+// mounting, so it is protected before anything that waits or refuses.
+func TestCheckActiveVolumesProtectsMountPointsFirst(t *testing.T) {
+	shortVolumeAttachWait(t, 0)
+	server := newTestServer(t)
+	writeCleanGenerationZeroState(t, server.Root)
+	writeVolumeGeneration(t, server.Root, "generation-1", "logs")
+	linkActiveGeneration(t, server.Root, "generation-1")
+	var calls []string
+	runner := func(ctx context.Context, argv []string, started func(int)) ToolResult {
+		calls = append(calls, argv[0])
+		return volumeDisksRunner()(ctx, argv, started)
+	}
+	protect := func(dir string) error {
+		calls = append(calls, strings.TrimPrefix(dir, server.Root))
+		return nil
+	}
+
+	err := checkActiveVolumes(context.Background(), hermeticVolumeDevices(t), runner, protect, server.Root)
+
+	if err == nil {
+		t.Fatal("checkActiveVolumes() error = nil, want the absent volumes")
+	}
+	if want := []string{"/var/mnt/data", "/var/mnt/logs"}; len(calls) < len(want) || !slices.Equal(calls[:len(want)], want) {
+		t.Fatalf("calls = %v, want %v protected before anything else", calls, want)
+	}
+}
+
+func TestCheckActiveVolumesFailsWhenAMountPointIsNotProtected(t *testing.T) {
+	server := newTestServer(t)
+	writeCleanGenerationZeroState(t, server.Root)
+	writeVolumeGeneration(t, server.Root, "generation-1")
+	linkActiveGeneration(t, server.Root, "generation-1")
+	protect := func(string) error { return errors.New("operation not permitted") }
+
+	err := checkActiveVolumes(context.Background(), hermeticVolumeDevices(t), volumeDisksRunner("data-fs"), protect, server.Root)
+
+	if err == nil || !strings.Contains(err.Error(), "/var/mnt/data") {
+		t.Fatalf("checkActiveVolumes() error = %v, want activation refused naming the directory", err)
 	}
 }
