@@ -365,9 +365,9 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		if err != nil {
 			return err
 		}
-		// Recorded here so that an image that cannot be recorded stops the
-		// install before the disk is touched. The materials are validated, so
-		// each holds the bytes of its digest.
+		// Recorded before the disk is touched, so that no record failure can
+		// follow disk preparation. The materials are validated, so each holds
+		// the bytes of its digest.
 		runtime := systemextensionbundle.Runtime{
 			Version: payload.Index.Version,
 			TargetFacts: func() (targetfacts.Facts, error) {

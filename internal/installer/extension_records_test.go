@@ -85,19 +85,24 @@ func TestInstallRecordsForTheSelectedRuntime(t *testing.T) {
 	for _, test := range []struct {
 		name  string
 		holds map[string]string
-		// unreadable selects an image that the record reader rejects.
+		// unreadable and bare select an image that the record reader rejects.
 		unreadable bool
+		bare       bool
 		version    int
 		entries    int
 	}{
 		{name: "older runtime, image without an inventory", unreadable: true, version: 1},
 		{name: "declaring runtime, image without an inventory", holds: declaring, unreadable: true, version: 2, entries: 1},
+		{name: "declaring runtime, bare file system", holds: declaring, bare: true, version: 2, entries: 1},
 		{name: "older runtime, inventoried image", version: 1, entries: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			image := legacyExtensionImage(t)
 			if test.unreadable {
 				image = []byte("not an image")
+			}
+			if test.bare {
+				image = extensionFileSystem(t)
 			}
 			install, selection := demoExtensionInstall(t, image)
 			declareRuntime(t, install, test.holds)
@@ -128,20 +133,28 @@ func TestInstallRecordsForTheSelectedRuntime(t *testing.T) {
 			if envelope.RecordVersion != test.version || len(records.Extensions) != test.entries || !reflect.DeepEqual(records.Admissions, install.SystemExtensionAdmissions) {
 				t.Fatalf("recordVersion %d, records %+v; want recordVersion %d with %d entries and the admissions", envelope.RecordVersion, records, test.version, test.entries)
 			}
-			if test.unreadable && test.entries == 1 && records.Extensions[0].Record.Images[0].Uninventoried == "" {
+			if (test.unreadable || test.bare) && test.entries == 1 && records.Extensions[0].Record.Images[0].Uninventoried == "" {
 				t.Fatalf("entry = %+v, want the reason it has no inventory", records.Extensions[0])
 			}
 		})
 	}
 }
 
-func TestInstallRefusesUnrecordableExtensionBeforeDiskChange(t *testing.T) {
-	// A bare file system is not a form a v1 or v2 record can be built from.
-	install, _ := demoExtensionInstall(t, extensionFileSystem(t))
+func TestInstallRefusesPayloadNameWithoutRawBeforeDiskChange(t *testing.T) {
+	install, _ := demoExtensionInstall(t, legacyExtensionImage(t))
+	// The manifest and the supplied payload name it alike.
+	manifestData, err := os.ReadFile(install.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(install.ManifestPath, bytes.ReplaceAll(manifestData, []byte(`"demo.raw"`), []byte(`"demo"`)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	install.SystemExtensionPayloads[0].Ref.Name = "demo"
 
-	err := NewRunner(PreseededManifestPlan(), install).Run(context.Background())
+	err = NewRunner(PreseededManifestPlan(), install).Run(context.Background())
 
-	if err == nil || !strings.Contains(err.Error(), demoRepository) || !strings.Contains(err.Error(), "run katlctl install apply again") {
+	if err == nil || !strings.Contains(err.Error(), demoRepository) || !strings.Contains(err.Error(), "Remove it from systemExtensions") {
 		t.Fatalf("Run() error = %v, want the extension and the next step", err)
 	}
 	statuses := install.Store.(*MemoryStateStore).Statuses

@@ -79,11 +79,11 @@ func ValidateSystemExtensionMaterials(root generation.RootSelection, release *ex
 				return fmt.Errorf("system extension payload activation name %q is owned by both %q and %q", payload.Name, owner, extension.Repository())
 			}
 			activationNames[key] = extension.Repository()
+			imageName, err := extensionrecord.ImageName(payload.Name)
+			if err != nil {
+				return fmt.Errorf("system extension %q payload name %q is not a safe name ending in .raw: systemd does not merge an image under another name, so this extension has not been running. Remove it from systemExtensions, or publish the bundle with the payload named NAME.raw and select that", extension.Repository(), payload.Name)
+			}
 			if payload.Role == "systemd-confext" {
-				imageName, err := extensionrecord.ImageName(payload.Name)
-				if err != nil {
-					return fmt.Errorf("system extension %q: %w", extension.Repository(), err)
-				}
 				if systemdunit.CompareVersions(imageName, generation.GeneratedConfextName) >= 0 {
 					return fmt.Errorf("system extension %q confext image name %q would be merged by systemd above Katl's generated configuration layer %q; rename the confext image so it begins with a letter (for example \"tools-conf\" instead of \"9tools\") and republish the bundle, or select a v3 bundle", extension.Repository(), imageName, generation.GeneratedConfextName)
 				}

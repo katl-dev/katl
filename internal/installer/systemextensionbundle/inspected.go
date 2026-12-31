@@ -75,10 +75,10 @@ func inspectedRecord(selection manifest.SystemExtension, bundle Bundle, payloads
 	}, nil
 }
 
-// abiBundle decodes data when it is the manifest of a v3 bundle that a runtime
-// of this version can admit. A runtime that advertises no ABI never reads it.
-func abiBundle(data []byte, version string) (Bundle, bool) {
-	if len(data) == 0 || len(abiFacts(version).ABIVersions) == 0 {
+// abiBundle decodes data when it is the manifest of a v3 bundle. Whether a
+// runtime admits the bundle is inspectedRecord's decision.
+func abiBundle(data []byte) (Bundle, bool) {
+	if len(data) == 0 {
 		return Bundle{}, false
 	}
 	bundle, err := decodeManifest(data, ResolveRequest{})

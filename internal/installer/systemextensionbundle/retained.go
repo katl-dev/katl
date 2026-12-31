@@ -35,10 +35,6 @@ func SelectionBinding(selection manifest.SystemExtension) generation.ExtensionBi
 	}
 }
 
-// errImageWithoutRecord reports a payload in the v3 image form. Its record
-// holds facts that inspecting the image alone cannot establish.
-var errImageWithoutRecord = errors.New("it is a v3 image, whose record cannot be rebuilt from the image")
-
 // SourceGeneration is the generation that a candidate set of extensions derives
 // from. The zero value is the source of a first generation.
 type SourceGeneration struct {
@@ -96,8 +92,9 @@ func absent(selection manifest.SystemExtension) bool {
 
 // CandidateRecords returns the record of every selection of a candidate
 // generation. It is the one producer of the records a generation stores: a kept
-// selection takes RetainedRecord, and a new one is inspected when it is a v3
-// bundle that runtime admits and takes LegacyRecord otherwise. content holds
+// selection takes RetainedRecord and a new one LegacyRecord, except that a
+// selection whose v3 bundle manifest content holds is inspected, and admitted
+// or refused by runtime, unless the source already holds records. content holds
 // verified bytes by digest: the payloads, and the bundle manifest of each
 // selection that CarriedManifest names.
 func CandidateRecords(candidate []manifest.SystemExtension, source SourceGeneration, content map[string][]byte, runtime Runtime) ([]generation.ExtensionEntry, error) {
@@ -114,11 +111,13 @@ func CandidateRecords(candidate []manifest.SystemExtension, source SourceGenerat
 		}
 		var entry generation.ExtensionEntry
 		var err error
-		if source.keeps(selection) {
+		bundle, declaredABI := abiBundle(content[selection.BundleManifestDigest])
+		switch {
+		case source.keeps(selection) && (source.Records.HoldsRecords() || !declaredABI):
 			entry, err = RetainedRecord(selection, source.Records, named)
-		} else if bundle, ok := abiBundle(content[selection.BundleManifestDigest], runtime.Version); ok {
+		case declaredABI:
 			entry, err = inspectedRecord(selection, bundle, named, runtime)
-		} else {
+		default:
 			entry, err = LegacyRecord(selection, named)
 		}
 		if errors.Is(err, generation.ErrExtensionRecordsDamaged) {
@@ -152,9 +151,6 @@ func RetainedRecord(selection manifest.SystemExtension, stored *generation.Exten
 		return generation.ExtensionEntry{}, fmt.Errorf("retained system extension %q has no record bound to its manifests and payloads: %w", repository, generation.ErrExtensionRecordsDamaged)
 	}
 	entry, err := LegacyRecord(selection, payloads)
-	if errors.Is(err, errImageWithoutRecord) {
-		return generation.ExtensionEntry{}, fmt.Errorf("retained %w: %w", err, generation.ErrExtensionRecordsDamaged)
-	}
 	if err != nil {
 		return generation.ExtensionEntry{}, fmt.Errorf("retained %w. Remove %q from systemExtensions or select a newer bundle of it, then run katlctl cluster apply again", err, repository)
 	}
@@ -163,9 +159,15 @@ func RetainedRecord(selection manifest.SystemExtension, stored *generation.Exten
 
 // LegacyRecord builds the record of a v1 or v2 selection from its verified
 // payload bytes, keyed by file name. It holds each image's path inventory and
-// release record, or why the reader rejects the image. A readable image without
-// a usable release record is refused, as is a v3 image, which only its own
-// writer can record.
+// release record, or why the image has neither. What an image contains never
+// refuses a selection: a node may already run an image that Katl cannot
+// describe, and systemd decides what it merges.
+//
+// The bundle's declaration, not the form of its image, tells v3 apart, so
+// CandidateRecords does not call this for a selection whose v3 manifest it
+// holds. A kept selection that arrives without its manifest, from a generation
+// without records, is recorded here even if a development build admitted it as
+// v3; no published release admits v3.
 func LegacyRecord(selection manifest.SystemExtension, payloads map[string][]byte) (generation.ExtensionEntry, error) {
 	repository := selection.Repository()
 	kind := ArtifactKind
@@ -189,15 +191,10 @@ func LegacyRecord(selection manifest.SystemExtension, payloads map[string][]byte
 		reader := bytes.NewReader(data)
 		image, err := extensionimage.LegacyFacts(reader, reader.Size(), payload.Name, class)
 		if err != nil {
-			var unreadable *extensionimage.UnreadableError
-			if !errors.As(err, &unreadable) {
+			var rejected *extensionimage.RejectedError
+			if !errors.As(err, &rejected) {
 				return refuse(err)
 			}
-			if _, bareErr := extensionimage.Open(reader, reader.Size(), extensionimage.DefaultLimits()); bareErr == nil {
-				return refuse(errImageWithoutRecord)
-			}
-			// The node may already run an image that the reader rejects, so
-			// the record states that instead of refusing the selection.
 			image = extensionfacts.Image{FileName: payload.Name, Class: class, Uninventoried: err.Error()}
 		}
 		images = append(images, image)

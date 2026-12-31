@@ -183,13 +183,13 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
 		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
 	}
-	records, err := request.candidateExtensionRecords(merged.Node, request.SystemExtensionPayloads)
-	if err != nil {
+	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads); err != nil {
 		audit := request.audit(sourceID, desiredVersion, "", changes, nil, err, now)
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
 		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
 	}
-	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads); err != nil {
+	records, err := request.candidateExtensionRecords(merged.Node, request.SystemExtensionPayloads)
+	if err != nil {
 		audit := request.audit(sourceID, desiredVersion, "", changes, nil, err, now)
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
 		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
@@ -528,10 +528,10 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if err := manifest.Validate(merged); err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
-	if _, err := request.candidateExtensionRecords(merged.Node, request.SystemExtensionPayloads); err != nil {
+	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads); err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
-	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads); err != nil {
+	if _, err := request.candidateExtensionRecords(merged.Node, request.SystemExtensionPayloads); err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
 	matrixDecision, err := Plan(request.ApplyMode, changes)

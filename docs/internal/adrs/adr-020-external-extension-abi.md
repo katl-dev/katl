@@ -865,9 +865,9 @@ kind.
   and is rejected; it is never treated as legacy.
 - A selection in a generation that holds no records, with or without
   `writtenBy`, has no recorded kind. A selection with a kernel contract is v2,
-  and one without is v1. This rests on the partitioned legacy image form as
-  well as on the kernel contract: a writer that holds only admissions accepts
-  v3 manifests, so a v3 selection in such a generation is refused as damaged.
+  and one without is v1. Only the bundle manifest identifies v3, by declaring
+  `artifactKind: katl.system-extension.v3`; the image form does not, because a
+  v1 or v2 bundle may carry a bare file system. No published release admits v3.
 - A generation whose own integrity check fails is damaged, not legacy.
 
 ### Retained selections without a record
@@ -892,14 +892,25 @@ older installer, it is the running agent at its next apply or upgrade:
 
 An attachment with no extension entries, as a writer that holds only
 admissions writes it, holds no records: its selections are completed in the
-same way and the candidate keeps its admissions, but a v3 selection there is
-refused.
+same way and the candidate keeps its admissions. A selection whose v3 bundle
+manifest the operation carries is inspected again instead, and the target's
+facts decide admission. Without the manifest the node cannot tell it from a
+legacy selection and completes it as one. Only a development build can have
+admitted such a selection as v3, and the case ends when every writer of a
+generation writes records.
 
-A retained image that cannot be inspected stops the upgrade before staging
-and names the selection. A legacy image that the reader cannot inventory is not
-an image that cannot be inspected: its record is completed without an
-inventory, and it is judged under
+What a legacy image contains never refuses a selection, whether the selection
+is new or retained. An image whose record cannot be built, because the reader
+rejects it or because it holds no usable release record at the path for its
+name, is recorded as not inventoried with the cause, and it is judged under
 [Inventories for images outside the v3 profile](#inventories-for-images-outside-the-v3-profile).
+Missing payload bytes and an unknown payload role stop the operation before
+staging and name the selection.
+
+A payload name that is not a safe `.raw` name is refused before any record is
+built, for sysext and confext alike. systemd discovers an image file only by
+that suffix, so an image under another name has never been merged, and removing
+its selection changes nothing on the node.
 
 ### The decision
 
@@ -962,9 +973,10 @@ The decision needs a typed path inventory for every owner.
   mount. The layout and entry-type rules are not applied to a legacy image,
   which may carry the overlay attributes that Katl's own image builder
   writes. A legacy image whose partition table or root file system the
-  reader rejects cannot be inventoried, cannot be selected together with a
-  v3 bundle, and the plan says so. For bundles, this path ends with legacy
-  acceptance.
+  reader rejects, such as a bare file system, or that holds no usable release
+  record at the path for its name, is not inventoried. It cannot be selected
+  together with a v3 bundle, and the plan says so. For bundles, this path ends
+  with legacy acceptance.
 
   A legacy image is read under the same limits as a v3 image. The reader
   opens only the image's own release record under the metadata size limit,
