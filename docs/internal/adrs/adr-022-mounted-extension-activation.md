@@ -281,6 +281,54 @@ After that move no code path refreshes a sysext merge on a running node, and
 the three refresh call sites reduce to the confext refresh in configuration
 apply.
 
+### Transition from the merged form
+
+The Kubernetes bundle does not change. The running release decides whether to
+merge or mount its image, so one published build serves releases of both kinds
+and a node changes over when it boots a release that mounts. There is no
+conversion step, no second kind of bundle and no change to `cluster.yaml`.
+
+A release that mounts writes the same generation record for the Kubernetes
+image as a release that merges, including `ActivationPath`. A failed trial,
+`generations select` and an upgrade to an older KatlOS image each hand a
+merging root a record that the newer agent may have written, after a
+Kubernetes upgrade or a configuration change, and that root has to read it.
+Rollback keeps the limits it already has.
+
+Published bundles therefore keep the merged form, with the programs as regular
+files at their `/usr/bin` paths, including bundles built over a base that has
+links there. Each bundle is checked against the current release and `main`
+before it is published
+([#1967](https://github.com/katl-dev/katl/issues/1967)). Once a release that
+mounts is current, the last release that merges is pinned as a further target
+of that check, and stays one until a recorded decision removes it. Older
+releases resolve the same builds without a check.
+
+These changes to the payload need a new runtime interface, `katl-runtime-2`,
+and none of them may be made under `katl-runtime-1`:
+
+- a different image form or location, such as the payload under `/opt/katl` or
+  the ADR-020 bundle format;
+- removing what a merging release reads: the programs as files at their
+  `/usr/bin` paths, `kubelet.service` with its drop-in, or the release record;
+- anything that the reader on a released node refuses, such as a fifth layer,
+  a new role, or a signature in place of the `unsigned-fixture` marker;
+- `kubeadm`, `kubelet`, `kubectl` or `crictl` being unable to run on both the
+  current release and `main`.
+
+A library that only a helper needs does not. `socat` and `ethtool` are
+helpers that no Kubernetes program calls, so the remedy is a payload that
+carries the library, does not need it, or leaves the helper out. Before a
+`katl-runtime-2` bundle is published, the upgrade path has to ask each node
+for its interface, and the bundle is published under its own pointer only.
+
+A release takes the base links
+([#1947](https://github.com/katl-dev/katl/issues/1947)) and mounting
+([#1948](https://github.com/katl-dev/katl/issues/1948)) together, or the links
+alone. With the links alone it still merges: the payload's files cover the
+links, and without a bundle the links lead nowhere and the kubelet stays off,
+as today. Mounting without the links is not a valid state.
+
 ## What stays merged
 
 - Release-owned extensions that change only with the release. These include
@@ -294,8 +342,9 @@ All v3 extensions move to mounted activation in one change. A merged sysext
 that carries a directory at a path the base ships as a link would hide that
 link, and everything mounted behind it. A merged image may therefore provide
 no path that the base ships as a link into `/run/katl`, which covers
-`/opt/katl`, `/usr/local/bin` and the Kubernetes links. ADR-020's path
-conflict check owns the refusal.
+`/opt/katl`, `/usr/local/bin` and the Kubernetes links. The one exception is
+the Kubernetes payload, which may provide exactly its six linked names, merged
+or mounted. ADR-020's path conflict check owns the refusal and the exception.
 
 A root that merges v3 extensions keeps doing so from its own code, and a root
 that mounts them never merges them. The change that starts mounting v3
