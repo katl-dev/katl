@@ -31,6 +31,8 @@ attention. To set up a new lab from the release ISO, start with
 - [Upgrade a KatlOS host](upgrade-host.md) to change the host OS version.
 - [Upgrade Kubernetes](upgrade-kubernetes.md) to change the Kubernetes version
   across the cluster.
+- [Keep cluster versions current with Renovate](renovate.md) to receive pull
+  requests for newer Kubernetes versions and extension bundles.
 - [Back up etcd](back-up-etcd.md) to save etcd snapshots on your workstation.
 - [Defragment stacked etcd](defragment-etcd.md) to reclaim unused database space.
 - [Renew Kubernetes certificates](renew-certificates.md) before the kubeadm

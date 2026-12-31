@@ -1,0 +1,58 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Updates for a KatlOS cluster repository: the Kubernetes version and extension bundles in files of kind ClusterConfig. See docs/operations/renovate.md in katl-dev/katl.",
+  "customManagers": [
+    {
+      "customType": "jsonata",
+      "description": "spec.kubernetes.version, from the versions promoted for katl-runtime-1",
+      "fileFormat": "yaml",
+      "managerFilePatterns": ["/\\.ya?ml$/"],
+      "matchStrings": ["$[kind=\"ClusterConfig\"].spec.kubernetes.version.{\"currentValue\": $}"],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "ghcr.io/katl-dev/kubernetes",
+      "depTypeTemplate": "katl-kubernetes",
+      "extractVersionTemplate": "^compatible-(?<version>v\\d+\\.\\d+\\.\\d+)-x86_64-katl-runtime-1$",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Extension bundle references tagged VERSION-katl.N",
+      "managerFilePatterns": ["/\\.ya?ml$/"],
+      "matchStringsStrategy": "recursive",
+      "matchStrings": [
+        "(?:^|\\n)(?:(?:(?:[^-\\n]|-[^-\\n]|--[^-\\n])[^\\n]*|--?)?\\n)*kind:[ \\t]+[\"']?ClusterConfig[\"']?[ \\t\\r]*(?:#[^\\n]*)?(?:\\n(?:(?:[^-\\n]|-[^-\\n]|--[^-\\n])[^\\n]*|--?)?)*",
+        "(?:^|\\n)[ \\t]*(?:-[ \\t]+)?bundle:[ \\t]+[\"']?[^ \\t\\r\\n\"'#]+",
+        "(?<depName>[^ \\t\\r\\n\"'#@]+):(?<currentValue>v?[0-9][^ \\t\\r\\n\"'#@:/]*-katl\\.[0-9]+)(?:@(?<currentDigest>sha256:[a-f0-9]{64}))?$"
+      ],
+      "datasourceTemplate": "docker",
+      "depTypeTemplate": "katl-extension",
+      "versioningTemplate": "regex:^v?(?<major>\\d+)(\\.(?<minor>\\d+))?(\\.(?<patch>\\d+))?(-(?<prerelease>[0-9A-Za-z.-]+?))?-katl\\.(?<build>\\d+)$",
+      "autoReplaceStringTemplate": "{{{depName}}}:{{{newValue}}}{{#if newDigest}}@{{{newDigest}}}{{/if}}"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Katl upgrades Kubernetes by a patch or one minor, so offer each on its own and nothing beyond the next minor",
+      "matchDepTypes": ["katl-kubernetes"],
+      "separateMinorPatch": true,
+      "allowedVersions": "<{{major}}.{{add minor 2}}.0"
+    },
+    {
+      "description": "Pin extension bundles by digest",
+      "matchDepTypes": ["katl-extension"],
+      "pinDigests": true
+    },
+    {
+      "description": "A published extension tag is never rebuilt, so do not follow a digest that changes under it",
+      "matchDepTypes": ["katl-extension"],
+      "matchUpdateTypes": ["digest"],
+      "enabled": false
+    },
+    {
+      "description": "ghcr.io tags carry no release timestamp, so a minimumReleaseAge would hold these updates for ever",
+      "matchDepTypes": ["katl-kubernetes", "katl-extension"],
+      "matchDepNames": ["ghcr.io/katl-dev/**"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    }
+  ]
+}

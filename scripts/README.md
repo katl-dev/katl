@@ -222,6 +222,18 @@ adds these recommended Bash allow rules.
 
 [tmpfiles.d reference](https://www.freedesktop.org/software/systemd/man/latest/tmpfiles.d.html)
 
+## `renovate-test`
+
+Run `scripts/renovate-test` from the development shell after changing a
+[Renovate preset](../docs/operations/renovate.md) in `renovate/`. It runs the
+Renovate that `flake.lock` pins against a local Forgejo and a stand-in
+registry, and compares the files in the branches Renovate writes. It fetches
+both tools with `nix shell`, publishes nothing, and reaches nothing beyond
+loopback while testing. Set `KATL_RENOVATE_LOG=1` to print Renovate's debug
+log. With a Git diff range, as CI passes, it runs only when the range changes
+a preset, its test or `flake.lock`. `go test ./...` skips this test and still
+checks that the preset and `katlctl` read the same promotion tags.
+
 ## Check runtime build reproducibility
 
 From the checkout you want to verify, run the comparison with the regular
