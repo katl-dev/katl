@@ -127,6 +127,11 @@ etcd health. The same etcd member must belong to the same cluster and be caught
 up, and if the image changed Katl also requires a new container on the selected
 image. These checks gate the promotion in step 5.
 
+Before moving past a control plane, `katlctl` also waits, within `--timeout`,
+for every etcd member that node sees to be a healthy, caught-up voter and for
+the control-plane endpoint to accept connections. Each new reason it is still
+waiting appears on stderr.
+
 The default path neither cordons nor drains nodes. To prevent new pods from
 being scheduled onto the node during its upgrade, opt into temporary cordoning:
 
@@ -136,8 +141,15 @@ katlctl kubernetes upgrade --config ./cluster.yaml \
 ```
 
 This flag temporarily cordons a schedulable node and restores scheduling
-afterward. A node that you already cordoned remains cordoned, including when
-the upgrade fails. The flag does not evict running pods.
+afterward, including when the upgrade fails or you interrupt the command. A
+node that you already cordoned remains cordoned. The flag does not evict running
+pods.
+
+Katl marks a cordon it sets with the `katl.dev/upgrade-cordon` node annotation.
+If the command dies before it can restore scheduling, or cannot reach the API
+while doing so, rerun it with `--cordon`: it uncordons marked nodes once they
+are upgraded and their checks pass. To keep such a node cordoned, remove the
+annotation first with `kubectl annotate node NODE katl.dev/upgrade-cordon-`.
 [Kubernetes upstream recommends draining before minor
 kubelet upgrades](https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/).
 Katl's no-drain default deliberately favors uninterrupted home-lab workloads;
@@ -149,8 +161,12 @@ does not send mutating upgrade requests to the remaining nodes. Their
 pre-upgrade snapshot preparation has already completed.
 
 To resume an interrupted rollout, restore the same configuration revision
-and rerun the command. Nodes already at `spec.kubernetes.version` are
-skipped. Every pending node must still report the rollout's common source
+and rerun the command. Interrupting `katlctl` does not stop an operation a node
+has already accepted; the rerun refuses while one is running and names it. Nodes
+already at `spec.kubernetes.version` are not upgraded again, but the rerun
+repeats the etcd and endpoint checks on every such control plane, and does not
+change another node or report success until they pass. Repair what the failure
+names before you rerun. Every pending node must still report the rollout's common source
 version, so Katl cannot silently resume with a different source/target pair.
 Do not change `spec.kubernetes.version` while a rollout is incomplete.
 
