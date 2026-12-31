@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/managementidentity"
 )
 
@@ -238,6 +239,7 @@ func TestInstalledRuntimeDRBDReplication(t *testing.T) {
 		assertGuestMissing(t, ctx, guests[i], "/usr/lib/katl/vmtest/katl-vmtest-agent")
 		generation := currentGenerationFromGuest(t, ctx, guests[i])
 		previousGenerations[i] = generation
+		assertModuleIndexLayer(t, ctx, guests[i], generation, initialMetadata)
 		runKatlctl(t, ctx, nodes[i].Result, katlctl, "unchanged-apply", "cluster", "apply", "--node", nodes[i].Name, "--config", configPath)
 		if got := currentGenerationFromGuest(t, ctx, guests[i]); got != generation {
 			t.Fatalf("unchanged apply replaced generation %q with %q", generation, got)
@@ -322,6 +324,7 @@ resource katl-test {
 				} else if phase == "rollback" && current != previousGenerations[i] || phase == "return" && current != upgradedGenerations[i] {
 					t.Fatalf("%s selected unexpected generation %q", phase, current)
 				}
+				assertModuleIndexLayer(t, ctx, guests[i], current, metadata)
 				if version := assertDRBDProvider(t, ctx, guests[i], metadata); version != driverVersion {
 					t.Fatalf("kernel transition changed DRBD software version from %q to %q", driverVersion, version)
 				}
@@ -372,6 +375,16 @@ resource katl-test {
 		if err := worlds[i].Scenario.WriteResult(WorldStatusPassed, ""); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func assertModuleIndexLayer(t *testing.T, ctx context.Context, guest *GuestControl, generationID string, metadata katlosimage.ArtifactMetadata) {
+	t.Helper()
+	dir := "/var/lib/katl/generations/" + generationID + "/"
+	spec := readGuestFile(t, ctx, guest, dir+"spec.json")
+	records := readGuestFile(t, ctx, guest, dir+"extensions.json")
+	if err := CheckKatlLayer([]byte(spec), []byte(records), kernelmodule.IndexExtensionName, "usr/lib/modules/"+metadata.ExtensionRelease.Target.Kernel.Release+"/modules.dep"); err != nil {
+		t.Fatal(err)
 	}
 }
 
