@@ -239,9 +239,11 @@ func TestKatlReleaseArtifactNotes(t *testing.T) {
 						t.Fatalf("changes = %q, want %q\n%s", changes, wantChanges, notes)
 					}
 
-					// Guidance follows the Changes section and precedes Verify.
-					body, _, _ := strings.Cut(notes, "\n## Verify\n")
-					_, guidanceText, _ := strings.Cut(strings.TrimPrefix(body, "## Changes\n"), "\n## ")
+					// Guidance leads; the changelog and Verify follow it.
+					guidanceText, body, found := strings.Cut(notes, "## Changelog\n")
+					if !found || !strings.Contains(body, "\n## Verify\n") {
+						t.Fatalf("notes lack a changelog followed by Verify:\n%s", notes)
+					}
 					var gotGuidance []string
 					for _, line := range strings.Split(guidanceText, "\n") {
 						if strings.HasPrefix(line, "- ") {
@@ -254,7 +256,7 @@ func TestKatlReleaseArtifactNotes(t *testing.T) {
 
 					tag := "v" + tc.wantVersion
 					for _, value := range []string{
-						"## Changes", "## Verify", "## Support",
+						"## Changelog", "## Verify", "## Support",
 						repositoryURL + "/commit/" + hashes[3],
 						"[PROVENANCE.md](" + repositoryURL + "/releases/download/" + tag + "/PROVENANCE.md)",
 						"[SUPPORT.md](" + repositoryURL + "/releases/download/" + tag + "/SUPPORT.md)",
@@ -395,18 +397,24 @@ func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 			absent: []string{"## Pending guidance"},
 		},
 		{
+			name:    "guidance without a final newline",
+			version: "2026.12.0",
+			files:   map[string]string{"next.md": "## Pending guidance"},
+			want:    "## Pending guidance",
+		},
+		{
 			name:    "no guidance",
 			version: "2026.12.0-rc.1",
 			files:   map[string]string{},
-			want:    "## Changes",
+			want:    "## Changelog",
 		},
 		{
 			name:    "empty next adds no guidance",
 			version: "2026.12.1-rc.1",
 			files:   map[string]string{"next.md": "\n"},
-			want:    "## Changes",
-			// Rendering the empty file would add a second blank line
-			// before the next section.
+			want:    "## Changelog",
+			// Rendering the empty file would add blank lines ahead of the
+			// changelog.
 			absent: []string{"\n\n\n"},
 		},
 		{
@@ -445,8 +453,14 @@ func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 				t.Fatalf("notes failed: %v\n%s", err, output)
 			}
 			notes := string(output)
-			if !strings.Contains(notes, test.want) {
-				t.Fatalf("release notes missing %q:\n%s", test.want, notes)
+			// The selected guidance is everything ahead of the changelog,
+			// separated from it by one blank line.
+			start := strings.TrimRight(test.want, "\n") + "\n\n## Changelog\n"
+			if test.want == "## Changelog" {
+				start = "## Changelog\n"
+			}
+			if !strings.HasPrefix(notes, start) {
+				t.Fatalf("release notes do not start with %q:\n%s", start, notes)
 			}
 			for _, value := range test.absent {
 				if strings.Contains(notes, value) {
@@ -613,7 +627,7 @@ func TestKatlReleaseArtifactStage(t *testing.T) {
 		}
 	}
 	releaseNotes := string(mustReadFile(t, filepath.Join(output, "RELEASE_NOTES.md")))
-	for _, value := range []string{"## Packages", "| Kernel | `6.19.1-1.fc44.x86_64` |", "| systemd | `259.9-1.fc44.x86_64` |", "| drbd9 | `9.3.4` |", "## Support", "SUPPORT.md", "## Changes", "**runtime:** prepare 2026.7.0", "## Verify", "[PROVENANCE.md](", "v2026.6.2...v2026.7.0-rc.0"} {
+	for _, value := range []string{"## Packages", "| Kernel | `6.19.1-1.fc44.x86_64` |", "| systemd | `259.9-1.fc44.x86_64` |", "| drbd9 | `9.3.4` |", "## Support", "SUPPORT.md", "## Changelog", "**runtime:** prepare 2026.7.0", "## Verify", "[PROVENANCE.md](", "v2026.6.2...v2026.7.0-rc.0"} {
 		if !strings.Contains(releaseNotes, value) {
 			t.Fatalf("release notes missing %q: %q", value, releaseNotes)
 		}
@@ -1055,7 +1069,7 @@ func assertReleaseNoteSubjects(t *testing.T, dir, target, version string, want [
 // releaseNoteSubjects returns the change entries: the bullets of the Changes
 // section, which ends at the next heading.
 func releaseNoteSubjects(notes string) []string {
-	_, changes, _ := strings.Cut(notes, "## Changes\n")
+	_, changes, _ := strings.Cut(notes, "## Changelog\n")
 	changes, _, _ = strings.Cut(changes, "\n## ")
 	var subjects []string
 	for _, line := range strings.Split(changes, "\n") {
