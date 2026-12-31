@@ -324,9 +324,9 @@ func livePromotion(root string, selection BootSelectionRecord, running string, r
 }
 
 // confirmedBoot builds the move that a healthy boot of generationID
-// publishes, or nil when the selection already records it. Released
-// reader-only runtimes interpret the selection with these same rules after a
-// rollback, so they must not change.
+// publishes, or nil when the selection already records it. A rollback runs the
+// older release's rules on the selection this one publishes, so every field
+// must stay meaningful to released runtimes.
 func confirmedBoot(root string, selection BootSelectionRecord, generationID, commandLine, reason string, now time.Time) (*bootMoveRequest, error) {
 	spec, status, err := ReadGeneration(root, generationID)
 	if err != nil {
@@ -352,6 +352,7 @@ func confirmedBoot(root string, selection BootSelectionRecord, generationID, com
 	temporary := selection.OneShot && generationID != selection.DefaultGenerationID
 	recoveryBoot := isRecoveryBoot(selection, generationID, IsKnownGood(status))
 	fallbackRecovery := recoveryBoot || isFallbackRecovery(selection, generationID)
+	menuRollback := !recoveryBoot && isManualKnownGoodFallback(selection, generationID)
 	selection = inferBootedSelection(selection, spec, generationID, commandLine, IsKnownGood(status))
 	if err := validateBootedSelection(selection, spec, generationID, commandLine); err != nil {
 		return nil, err
@@ -396,18 +397,30 @@ func confirmedBoot(root string, selection BootSelectionRecord, generationID, com
 	selection.TargetBootEntry = ""
 	selection.TrialBootEntry = ""
 	selection.BootCountedTrialPath = ""
+	// A healthy boot that leaves recovery or a failed generation keeps the
+	// replaced default out of the rollback pointer. A menu rollback from a
+	// known-good default records it, so the operator can return to it.
+	recordReplaced := false
 	if !temporary && previousID != "" && previousID != generationID {
 		superseded, err := supersededStatus(root, previousID, generationID, now)
 		if err != nil {
 			return nil, err
 		}
 		changes = append(changes, superseded...)
-		if !fallbackRecovery {
-			selection.PreviousKnownGoodGenerationID = previousID
-			selection.PreviousKnownGoodBootEntry = previousBootEntry
+		recordReplaced = !fallbackRecovery
+		if menuRollback {
+			_, previousStatus, err := ReadGeneration(root, previousID)
+			if err != nil {
+				return nil, err
+			}
+			recordReplaced = IsKnownGood(previousStatus)
 		}
 	}
-	if fallbackRecovery {
+	switch {
+	case recordReplaced:
+		selection.PreviousKnownGoodGenerationID = previousID
+		selection.PreviousKnownGoodBootEntry = previousBootEntry
+	case fallbackRecovery:
 		selection.PreviousKnownGoodGenerationID = ""
 		selection.PreviousKnownGoodBootEntry = ""
 	}
@@ -417,6 +430,10 @@ func confirmedBoot(root string, selection BootSelectionRecord, generationID, com
 	}, nil
 }
 
+// inferBootedSelection records the kernel-selected generation as booted. With
+// no trial pending, one that differs from the recorded boot is a boot-menu
+// pick, and any generation the menu offered is accepted: refusing it leaves the
+// node without its configuration. A pending trial admits only its own targets.
 func inferBootedSelection(selection BootSelectionRecord, spec GenerationSpec, generationID string, commandLine string, knownGood bool) BootSelectionRecord {
 	cmdlineGeneration, err := SelectedGenerationFromCommandLine(commandLine)
 	if err != nil || cmdlineGeneration != generationID {
@@ -444,6 +461,7 @@ func inferBootedSelection(selection BootSelectionRecord, spec GenerationSpec, ge
 		case atDefault && (selection.OneShot || selection.BootedOneShot):
 		case atDefault && generationID == strings.TrimSpace(selection.ActiveGenerationID) && generationID != bootedID:
 		case atDefault && failedID != "" && bootedID == failedID:
+		case bootedID != "" && generationID != bootedID:
 		default:
 			return selection
 		}
