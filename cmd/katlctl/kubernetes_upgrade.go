@@ -91,6 +91,8 @@ type kubernetesUpgradeTarget struct {
 	candidate           string
 	architecture        string
 	preparedOperationID string
+	position            rolloutPosition
+	activeOperationID   string
 }
 
 var (
@@ -175,17 +177,26 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 			return fmt.Errorf("--bundle: %w", err)
 		}
 	}
-	targets, err := connectKubernetesUpgradeTargets(ctx, topology, desiredVersion)
+	nodes, err := connectKubernetesUpgradeTargets(ctx, topology, desiredVersion)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		for _, target := range targets {
-			if target.conn.Close != nil {
-				_ = target.conn.Close()
+		for _, node := range nodes {
+			if node.conn.Close != nil {
+				_ = node.conn.Close()
 			}
 		}
 	}()
+	var targets []kubernetesUpgradeTarget
+	for _, node := range nodes {
+		switch node.position {
+		case rolloutSubmitted:
+			return fmt.Errorf("node %s is still running Kubernetes upgrade operation %s; follow it with 'katlctl operations status %s --config %s --node %s --watch', then rerun the upgrade", node.node.Name, node.activeOperationID, node.activeOperationID, opts.clusterConfig, node.node.Name)
+		case rolloutPending:
+			targets = append(targets, node)
+		}
+	}
 	if localArtifact != nil {
 		for _, target := range targets {
 			if target.architecture == "" {
@@ -203,10 +214,35 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 	} else {
 		report.Bundle = image.String()
 	}
+	report.SourceVersion = desiredVersion
 	if len(targets) > 0 {
 		report.SourceVersion = targets[0].source
-	} else {
-		report.SourceVersion = desiredVersion
+	}
+	// Every upgraded control plane passes its checks before the rollout
+	// chooses another node or reports success.
+	for i := range nodes {
+		node := &nodes[i]
+		if node.position != rolloutUnchecked {
+			continue
+		}
+		checkCtx, cancel := context.WithTimeout(ctx, opts.timeout)
+		err := checkUpgradedControlPlane(checkCtx, node.conn.Client, topology.ControlPlaneEndpoint.String(), node.node.Name, stderr)
+		cancel()
+		if err != nil {
+			report.RecoveryRequired = true
+			report.NextAction = etcdRepairNextAction
+			report.Nodes = []kubernetesUpgradeNodeReport{{Name: node.node.Name, Role: string(node.node.SystemRole), SourceVersion: node.source, TargetVersion: desiredVersion, Result: "cluster-health-failed", RecoveryRequired: true, NextAction: report.NextAction}}
+			_ = writeKubernetesUpgradeReport(stdout, opts.output, report)
+			return fmt.Errorf("Kubernetes upgrade stopped before changing another node: %w", err)
+		}
+		node.position = rolloutChecked
+	}
+	if opts.cordon && !opts.plan {
+		if err := restoreInterruptedCordons(ctx, opts.kubeconfig, desiredVersion, nodes, stderr); err != nil {
+			return err
+		}
+	}
+	if len(targets) == 0 {
 		report.NextAction = "every node already runs the selected Kubernetes version"
 		return writeKubernetesUpgradeReport(stdout, opts.output, report)
 	}
@@ -273,26 +309,33 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.ResolvedTopology, opts kubernetesUpgradeOptions, target kubernetesUpgradeTarget, image reference.Named, desiredVersion string, localArtifact *kubernetesUpgradeArtifact, stderr io.Writer) (nodeReport kubernetesUpgradeNodeReport, resultErr error) {
 	nodeReport = kubernetesUpgradeNodeReport{Name: target.node.Name, Role: string(target.node.SystemRole), SourceVersion: target.source, TargetVersion: desiredVersion}
 	if opts.cordon {
-		unschedulable, err := kubernetesNodeUnschedulable(ctx, opts.kubeconfig, target.node.Name)
+		cordon, err := kubernetesRolloutCordon(ctx, opts.kubeconfig, target.node.Name, desiredVersion, stderr)
 		if err != nil {
 			nodeReport.Result = "cordon-failed"
 			return nodeReport, fmt.Errorf("read scheduling state for node %s: %w", target.node.Name, err)
 		}
-		if !unschedulable {
-			if err := setKubernetesNodeCordon(ctx, opts.kubeconfig, target.node.Name, true); err != nil {
-				nodeReport.Result = "cordon-failed"
-				return nodeReport, fmt.Errorf("Kubernetes upgrade stopped while cordoning node %s: %w", target.node.Name, err)
-			}
-			// Restore scheduling only when this invocation changed it.
+		if !cordon.heldByOperator() {
+			// Registered before the cordon request, which can take effect even
+			// when the command is interrupted or reports a failure.
 			defer func() {
-				if err := setKubernetesNodeCordon(ctx, opts.kubeconfig, target.node.Name, false); err != nil {
+				if err := restoreKubernetesNodeCordon(ctx, opts.kubeconfig, target.node.Name); err != nil {
 					if resultErr == nil {
 						nodeReport.Result = "uncordon-failed"
 					}
-					nodeReport.NextAction = "uncordon the node after confirming it is healthy"
+					next := fmt.Sprintf("rerun the upgrade with --cordon to restore scheduling, or run 'kubectl uncordon %s' and 'kubectl annotate node %s %s-'", target.node.Name, target.node.Name, upgradeCordonAnnotation)
+					if nodeReport.NextAction != "" {
+						next = nodeReport.NextAction + "; then " + next
+					}
+					nodeReport.NextAction = next
 					resultErr = errors.Join(resultErr, fmt.Errorf("uncordon node %s: %w", target.node.Name, err))
 				}
 			}()
+			if !cordon.unschedulable {
+				if err := cordonKubernetesNode(ctx, opts.kubeconfig, target.node.Name, desiredVersion); err != nil {
+					nodeReport.Result = "cordon-failed"
+					return nodeReport, fmt.Errorf("Kubernetes upgrade stopped while cordoning node %s: %w", target.node.Name, err)
+				}
+			}
 		}
 	}
 	body := kubernetesUpgradeBody(target, image, desiredVersion, localArtifact)
@@ -346,13 +389,13 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 			return nodeReport, fmt.Errorf("Kubernetes upgrade stopped after node %s: missing direct etcd rejoin evidence", target.node.Name)
 		}
 		readyCtx, cancel := context.WithTimeout(ctx, opts.timeout)
-		err := waitKubernetesEndpoint(readyCtx, topology.ControlPlaneEndpoint.String(), target.node.Name, stderr)
+		err := checkUpgradedControlPlane(readyCtx, target.conn.Client, topology.ControlPlaneEndpoint.String(), target.node.Name, stderr)
 		cancel()
 		if err != nil {
 			nodeReport.Result = "cluster-health-failed"
 			nodeReport.RecoveryRequired = true
 			nodeReport.RecoveryOperation = accepted.OperationId
-			nodeReport.NextAction = "inspect direct etcd and Kubernetes API health before continuing the rollout"
+			nodeReport.NextAction = etcdRepairNextAction
 			return nodeReport, fmt.Errorf("Kubernetes upgrade stopped after node %s: %w", target.node.Name, err)
 		}
 	}
@@ -402,57 +445,28 @@ func prepareKubernetesUpgradeTarget(ctx context.Context, opts kubernetesUpgradeO
 	return evidence, accepted.OperationId, nil
 }
 
-func kubernetesNodeUnschedulable(ctx context.Context, kubeconfig, node string) (bool, error) {
-	result, err := operatorKubectlRunner.Run(ctx, []string{"kubectl", "--kubeconfig", filepath.Clean(kubeconfig), "get", "node", node, "-o", "jsonpath={.spec.unschedulable}"})
-	if err != nil {
-		return false, err
-	}
-	if result.ExitStatus != 0 {
-		return false, fmt.Errorf("kubectl get node failed: %s", inventory.Redact(strings.TrimSpace(result.Stderr)))
-	}
-	switch strings.TrimSpace(result.Stdout) {
-	case "true":
-		return true, nil
-	case "", "false":
-		return false, nil
-	default:
-		return false, fmt.Errorf("kubectl returned an invalid node scheduling state")
-	}
-}
-
-func setKubernetesNodeCordon(ctx context.Context, kubeconfig, node string, cordon bool) error {
-	verb := "uncordon"
-	if cordon {
-		verb = "cordon"
-	}
-	result, err := operatorKubectlRunner.Run(ctx, []string{"kubectl", "--kubeconfig", filepath.Clean(kubeconfig), verb, node})
-	if err != nil {
-		return err
-	}
-	if result.ExitStatus != 0 {
-		return fmt.Errorf("kubectl %s failed: %s", verb, inventory.Redact(strings.TrimSpace(result.Stderr)))
+// restoreInterruptedCordons uncordons upgraded nodes that an earlier run
+// cordoned and did not restore. Pending nodes are restored by their upgrade.
+func restoreInterruptedCordons(ctx context.Context, kubeconfig, targetVersion string, nodes []kubernetesUpgradeTarget, progress io.Writer) error {
+	for _, node := range nodes {
+		if node.position != rolloutChecked {
+			continue
+		}
+		cordon, err := kubernetesRolloutCordon(ctx, kubeconfig, node.node.Name, targetVersion, progress)
+		if err != nil {
+			return fmt.Errorf("read scheduling state for node %s: %w", node.node.Name, err)
+		}
+		if cordon.rollout == "" {
+			continue
+		}
+		if err := restoreKubernetesNodeCordon(ctx, kubeconfig, node.node.Name); err != nil {
+			return fmt.Errorf("uncordon node %s: %w", node.node.Name, err)
+		}
+		if _, err := fmt.Fprintf(progress, "kubernetes upgrade node=%s restored the cordon left by an earlier run\n", node.node.Name); err != nil {
+			return err
+		}
 	}
 	return nil
-}
-
-func waitKubernetesEndpoint(ctx context.Context, endpoint, nodeName string, stderr io.Writer) error {
-	endpoint = strings.TrimSpace(endpoint)
-	if endpoint == "" {
-		return fmt.Errorf("cluster control-plane endpoint is not configured")
-	}
-	for {
-		if err := dialKubernetesEndpoint(ctx, endpoint); err == nil {
-			_, _ = fmt.Fprintf(stderr, "kubernetes upgrade node=%s control-plane-ready endpoint=%s\n", nodeName, endpoint)
-			return nil
-		}
-		timer := time.NewTimer(kubernetesEndpointPollInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return fmt.Errorf("control-plane endpoint %s did not return after node %s reboot: %w", endpoint, nodeName, ctx.Err())
-		case <-timer.C:
-		}
-	}
 }
 
 func kubernetesUpgradeBundle(ctx context.Context, version, explicit string) (string, error) {
@@ -639,9 +653,15 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 			closeTargets()
 			return nil, fmt.Errorf("node %s current generation has no Kubernetes payload", node.Name)
 		}
+		activeOperation, err := activeKubernetesUpgrade(ctx, conn.Client, status)
+		if err != nil {
+			_ = conn.Close()
+			closeTargets()
+			return nil, fmt.Errorf("node %s: %w", node.Name, err)
+		}
 		architecture, _ := nodeArtifactArchitecture(gen)
 		candidate := kubernetesUpgradeCandidate(targetVersion, node.Name, runID)
-		inspected = append(inspected, kubernetesUpgradeTarget{node: node, conn: conn, machineID: status.MachineId, generation: generationID, source: sourceVersion, candidate: candidate, architecture: architecture})
+		inspected = append(inspected, kubernetesUpgradeTarget{node: node, conn: conn, machineID: status.MachineId, generation: generationID, source: sourceVersion, candidate: candidate, architecture: architecture, activeOperationID: activeOperation, position: rolloutPositionOf(node.SystemRole, sourceVersion, targetVersion, activeOperation)})
 	}
 	baseVersion := ""
 	controlPlaneAtTarget := false
@@ -670,11 +690,10 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 		closeTargets()
 		return nil, fmt.Errorf("a worker already runs %s while a control plane is still pending", targetVersion)
 	}
-	targets := make([]kubernetesUpgradeTarget, 0, len(inspected))
 	applySelected := controlPlaneAtTarget
-	for _, target := range inspected {
+	for i := range inspected {
+		target := &inspected[i]
 		if target.source == targetVersion {
-			_ = target.conn.Close()
 			continue
 		}
 		target.upgradeRole = "worker"
@@ -685,9 +704,8 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 				applySelected = true
 			}
 		}
-		targets = append(targets, target)
 	}
-	return targets, nil
+	return inspected, nil
 }
 
 func kubernetesUpgradeBody(target kubernetesUpgradeTarget, image reference.Named, desiredVersion string, localArtifact *kubernetesUpgradeArtifact) *agentapi.KubernetesSysextUpdateOperationRequest {
@@ -787,7 +805,11 @@ func writeKubernetesUpgradeReport(stdout io.Writer, output string, report kubern
 			if !node.RecoveryRequired {
 				continue
 			}
-			fmt.Fprintf(stdout, "%s: recoveryRequired=true operation=%s\n", node.Name, node.RecoveryOperation)
+			if node.RecoveryOperation == "" {
+				fmt.Fprintf(stdout, "%s: recoveryRequired=true\n", node.Name)
+			} else {
+				fmt.Fprintf(stdout, "%s: recoveryRequired=true operation=%s\n", node.Name, node.RecoveryOperation)
+			}
 			if observed := node.Etcd.GetAfter(); observed != nil {
 				fmt.Fprintf(stdout, "etcd cluster=%s local-member=%s leader=%s committed-index=%d\n", observed.ClusterId, observed.LocalMemberId, observed.LeaderId, observed.BarrierIndex)
 				for _, member := range observed.Members {

@@ -1,0 +1,216 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/retry"
+)
+
+// A rollout keeps no record of its own. Every run derives each node's position
+// from what the node's agent and the cluster report, so a rerun after a failure
+// or an interrupt continues from what actually happened.
+type rolloutPosition int
+
+const (
+	// rolloutPending runs the source version. Preparing it again is safe.
+	rolloutPending rolloutPosition = iota
+	// rolloutSubmitted still has an upgrade running on its agent.
+	rolloutSubmitted
+	// rolloutUnchecked is a control plane on the target version whose etcd and
+	// endpoint checks this run has not passed.
+	rolloutUnchecked
+	// rolloutChecked needs nothing more from the rollout.
+	rolloutChecked
+)
+
+func rolloutPositionOf(role inventory.SystemRole, version, targetVersion, activeUpgrade string) rolloutPosition {
+	switch {
+	// An agent promotes the target version before its operation is terminal,
+	// so an active upgrade outranks the version.
+	case activeUpgrade != "":
+		return rolloutSubmitted
+	case version != targetVersion:
+		return rolloutPending
+	case role == inventory.RoleControlPlane:
+		return rolloutUnchecked
+	default:
+		return rolloutChecked
+	}
+}
+
+// activeKubernetesUpgrade returns the ID of the upgrade the agent is running.
+func activeKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClient, status *agentapi.NodeStatus) (string, error) {
+	for _, id := range status.GetActiveOperationIds() {
+		operationStatus, err := client.GetOperation(ctx, &agentapi.GetOperationRequest{OperationId: id})
+		if err != nil {
+			return "", fmt.Errorf("read active operation %s: %w", id, err)
+		}
+		if operationStatus.GetOperationKind() == "kubeadm-upgrade" && !operationStatus.GetTerminal() {
+			return id, nil
+		}
+	}
+	return "", nil
+}
+
+// etcdRepairNextAction tells how to get past a failed control-plane check.
+const etcdRepairNextAction = "repair the control plane's etcd member or API endpoint, then rerun the upgrade; to drop a member that cannot be repaired, find it with 'katlctl cluster etcd members', remove it with 'katlctl cluster etcd remove', and take its node out of the ClusterConfig"
+
+// checkUpgradedControlPlane waits for the node's etcd member and the cluster
+// endpoint to be healthy. No control plane counts as upgraded until it passes.
+func checkUpgradedControlPlane(ctx context.Context, client agentapi.KatlcAgentClient, endpoint, node string, progress io.Writer) error {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return fmt.Errorf("cluster control-plane endpoint is not configured")
+	}
+	var last error
+	backoff := retry.NewBackoff(kubernetesEndpointPollInterval, kubernetesEndpointPollInterval)
+	_, err := retry.Await(ctx, &backoff, func(ctx context.Context) (struct{}, bool, error) {
+		err := upgradedEtcdHealth(ctx, client, node)
+		if err == nil {
+			if dialErr := dialKubernetesEndpoint(ctx, endpoint); dialErr != nil {
+				err = fmt.Errorf("control-plane endpoint %s: %w", endpoint, dialErr)
+			}
+		}
+		if err != nil && (last == nil || last.Error() != err.Error()) {
+			_, _ = fmt.Fprintf(progress, "kubernetes upgrade node=%s waiting: %v\n", node, err)
+		}
+		// A wait that ends mid-observation reports the last completed one.
+		if ctx.Err() == nil {
+			last = err
+		}
+		return struct{}{}, err == nil, nil
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("control plane %s did not pass its checks: %w", node, errors.Join(last, err))
+	}
+	_, _ = fmt.Fprintf(progress, "kubernetes upgrade node=%s control-plane-ready endpoint=%s\n", node, endpoint)
+	return nil
+}
+
+func upgradedEtcdHealth(ctx context.Context, client agentapi.KatlcAgentClient, node string) error {
+	status, err := readEtcdStatus(ctx, node, client)
+	if err != nil {
+		return err
+	}
+	// The agent reports unreachable, lagging and alarmed members here.
+	if status.GetObservationError() != "" {
+		return fmt.Errorf("etcd: %s", status.GetObservationError())
+	}
+	observed := status.GetObservation()
+	local := false
+	for _, member := range observed.GetMembers() {
+		if member.GetLearner() || !member.GetHealthy() {
+			return fmt.Errorf("etcd member %s is not a healthy voter", member.GetName())
+		}
+		local = local || member.GetId() == observed.GetLocalMemberId()
+	}
+	if !local {
+		return fmt.Errorf("node %s did not report direct evidence of its own etcd member; update the node agent if this persists", node)
+	}
+	return nil
+}
+
+// upgradeCordonAnnotation marks a cordon that a rollout set, so that a later
+// run can restore it without touching a cordon that was already there. Its value
+// is the rollout's target version: the mark can outlive the cordon, when the
+// node is uncordoned by hand, and must not claim a cordon set afterwards.
+const upgradeCordonAnnotation = "katl.dev/upgrade-cordon"
+
+type nodeCordon struct {
+	unschedulable bool
+	// rollout is the target version of the rollout that marked the node.
+	rollout string
+}
+
+// heldByOperator reports a cordon that the rollout must leave in place.
+func (c nodeCordon) heldByOperator() bool { return c.unschedulable && c.rollout == "" }
+
+// kubernetesRolloutCordon reads the node's scheduling state for the rollout to
+// targetVersion. It removes another rollout's mark, leaving scheduling alone.
+func kubernetesRolloutCordon(ctx context.Context, kubeconfig, node, targetVersion string, progress io.Writer) (nodeCordon, error) {
+	result, err := operatorKubectlRunner.Run(ctx, []string{"kubectl", "--kubeconfig", filepath.Clean(kubeconfig), "get", "node", node, "-o", "json"})
+	if err != nil {
+		return nodeCordon{}, err
+	}
+	if result.ExitStatus != 0 {
+		return nodeCordon{}, fmt.Errorf("kubectl get node failed: %s", inventory.Redact(strings.TrimSpace(result.Stderr)))
+	}
+	var object struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+		Spec *struct {
+			Unschedulable bool `json:"unschedulable"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal([]byte(result.Stdout), &object); err != nil || object.Spec == nil {
+		return nodeCordon{}, fmt.Errorf("kubectl returned an invalid node scheduling state")
+	}
+	cordon := nodeCordon{unschedulable: object.Spec.Unschedulable}
+	mark, marked := object.Metadata.Annotations[upgradeCordonAnnotation]
+	switch {
+	case !marked:
+	case mark == targetVersion:
+		cordon.rollout = mark
+	default:
+		if err := patchKubernetesNode(ctx, kubeconfig, node, "annotate", `{"metadata":{"annotations":{"`+upgradeCordonAnnotation+`":null}}}`); err != nil {
+			return nodeCordon{}, err
+		}
+		if cordon.unschedulable {
+			if _, err := fmt.Fprintf(progress, "kubernetes upgrade node=%s stays cordoned: removed the Katl mark from another upgrade\n", node); err != nil {
+				return nodeCordon{}, err
+			}
+		}
+	}
+	return cordon, nil
+}
+
+// cordonKubernetesNode and uncordonKubernetesNode change the cordon and its
+// mark in one API write, so that no interruption can leave one without the other.
+func cordonKubernetesNode(ctx context.Context, kubeconfig, node, targetVersion string) error {
+	value, err := json.Marshal(targetVersion)
+	if err != nil {
+		return err
+	}
+	return patchKubernetesNode(ctx, kubeconfig, node, "cordon", `{"metadata":{"annotations":{"`+upgradeCordonAnnotation+`":`+string(value)+`}},"spec":{"unschedulable":true}}`)
+}
+
+func uncordonKubernetesNode(ctx context.Context, kubeconfig, node string) error {
+	return patchKubernetesNode(ctx, kubeconfig, node, "uncordon", `{"metadata":{"annotations":{"`+upgradeCordonAnnotation+`":null}},"spec":{"unschedulable":null}}`)
+}
+
+func patchKubernetesNode(ctx context.Context, kubeconfig, node, action, patch string) error {
+	result, err := operatorKubectlRunner.Run(ctx, []string{"kubectl", "--kubeconfig", filepath.Clean(kubeconfig), "patch", "node", node, "--type=merge", "-p", patch})
+	if err != nil {
+		return err
+	}
+	if result.ExitStatus != 0 {
+		return fmt.Errorf("kubectl %s failed: %s", action, inventory.Redact(strings.TrimSpace(result.Stderr)))
+	}
+	return nil
+}
+
+const cordonRestoreTimeout = 30 * time.Second
+
+var cordonRestoreRetryDelay = time.Second
+
+// restoreKubernetesNodeCordon runs even when the command has been interrupted,
+// which is when a node would otherwise stay cordoned.
+func restoreKubernetesNodeCordon(ctx context.Context, kubeconfig, node string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cordonRestoreTimeout)
+	defer cancel()
+	backoff := retry.NewBackoff(cordonRestoreRetryDelay, 5*cordonRestoreRetryDelay)
+	// kubectl reports only an exit status, and repeating the patch is safe.
+	return backoff.DoAttempts(ctx, 4, func(ctx context.Context) error {
+		return uncordonKubernetesNode(ctx, kubeconfig, node)
+	}, func(error) bool { return true })
+}

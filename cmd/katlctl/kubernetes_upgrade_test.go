@@ -43,6 +43,7 @@ func TestKubernetesUpgradePlansAndRunsControlPlanesBeforeWorkers(t *testing.T) {
 			generation:      &agentapi.Generation{GenerationId: "gen-1", CommitState: "committed", BootState: "good", HealthState: "healthy", Sysexts: []*agentapi.ExtensionRef{{Name: "kubernetes", PayloadVersion: "v1.36.0", Sha256: strings.Repeat("a", 64)}}},
 			submitAccepted:  &agentapi.OperationAccepted{OperationId: "internal-" + name},
 			operationStatus: &agentapi.OperationStatus{Terminal: true, Result: operation.ResultSucceeded, Phase: "healthy"},
+			etcdStatus:      healthyRolloutEtcd(),
 		}
 		client.onSubmit = func(req *agentapi.SubmitOperationRequest) {
 			if !req.DryRun && req.OperationKind == "kubeadm-upgrade" {
@@ -215,6 +216,7 @@ func TestKubernetesUpgradeResumeKeepsConfiguredSourceAndTarget(t *testing.T) {
 		clients[node.ManagementEndpoint] = &fakeKatlcAgentClient{
 			nodeStatus: &agentapi.NodeStatus{MachineId: node.MachineID, EnrollmentId: node.EnrollmentID, InventoryNodeName: node.Name, CurrentGenerationId: "gen-1"},
 			generation: &agentapi.Generation{GenerationId: "gen-1", CommitState: "committed", HealthState: "healthy", Sysexts: []*agentapi.ExtensionRef{{Name: "kubernetes", PayloadVersion: version}}},
+			etcdStatus: healthyRolloutEtcd(),
 		}
 	}
 	previous := dialKatlcAgent
@@ -222,6 +224,9 @@ func TestKubernetesUpgradeResumeKeepsConfiguredSourceAndTarget(t *testing.T) {
 	dialKatlcAgent = func(_ context.Context, endpoint string) (katlcAgentConnection, error) {
 		return katlcAgentConnection{Client: clients[endpoint], Close: func() error { return nil }}, nil
 	}
+	previousEndpoint := dialKubernetesEndpoint
+	t.Cleanup(func() { dialKubernetesEndpoint = previousEndpoint })
+	dialKubernetesEndpoint = func(context.Context, string) error { return nil }
 	var stdout bytes.Buffer
 	if err := run(context.Background(), []string{"kubernetes", "upgrade", "--config", clusterConfig, "--context-file", contextPath, "--plan", "--timeout", "1m", "--output", "json"}, &stdout, io.Discard); err != nil {
 		t.Fatal(err)
@@ -382,24 +387,39 @@ func TestKubernetesUpgradeCordon(t *testing.T) {
 		wantSubmit    bool
 		mutations     []string
 	}{
-		{name: "schedulable", initial: "false", wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
-		{name: "omitted field", wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
-		{name: "operator cordon", initial: "true", wantSubmit: true},
-		{name: "operator cordon with failed upgrade", initial: "true", upgradeFailed: true, wantErr: true, wantSubmit: true},
-		{name: "temporary cordon with failed upgrade", initial: "false", upgradeFailed: true, wantErr: true, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
+		{name: "schedulable", initial: `{"spec":{"unschedulable":false}}`, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
+		{name: "omitted field", initial: `{"spec":{}}`, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
+		{name: "operator cordon", initial: `{"spec":{"unschedulable":true}}`, wantSubmit: true},
+		{name: "operator cordon with failed upgrade", initial: `{"spec":{"unschedulable":true}}`, upgradeFailed: true, wantErr: true, wantSubmit: true},
+		{name: "cordon from an earlier run", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"v1.36.1"}},"spec":{"unschedulable":true}}`, wantSubmit: true, mutations: []string{"uncordon"}},
+		{name: "mark left on a schedulable node", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"v1.36.1"}},"spec":{}}`, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
+		{name: "another rollout's mark on a cordoned node", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"v1.36.0"}},"spec":{"unschedulable":true}}`, wantSubmit: true, mutations: []string{"unmark"}},
+		{name: "another rollout's mark on a schedulable node", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"v1.36.0"}},"spec":{}}`, wantSubmit: true, mutations: []string{"unmark", "cordon", "uncordon"}},
+		{name: "temporary cordon with failed upgrade", initial: `{"spec":{}}`, upgradeFailed: true, wantErr: true, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
 		{name: "read failure", readStatus: 1, wantErr: true},
 		{name: "runner failure", readErr: fmt.Errorf("runner unavailable"), wantErr: true},
 		{name: "invalid state", initial: "unexpected", wantErr: true},
-		{name: "cordon failure", cordonStatus: 1, wantErr: true, mutations: []string{"cordon"}},
-		{name: "cleanup failure", cleanupFailed: true, wantErr: true, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
-		{name: "cleanup and upgrade failure", cleanupFailed: true, upgradeFailed: true, wantErr: true, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
+		// A cordon that reports failure may still have applied.
+		{name: "cordon failure", cordonStatus: 1, wantErr: true, mutations: []string{"cordon", "uncordon"}},
+		{name: "cleanup failure", cleanupFailed: true, wantErr: true, wantSubmit: true, mutations: []string{"cordon", "uncordon", "uncordon", "uncordon", "uncordon"}},
+		{name: "cleanup and upgrade failure", cleanupFailed: true, upgradeFailed: true, wantErr: true, wantSubmit: true, mutations: []string{"cordon", "uncordon", "uncordon", "uncordon", "uncordon"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runner := &fakeKubectlRunner{results: []readiness.CommandResult{{Stdout: tc.initial, ExitStatus: tc.readStatus}, {ExitStatus: tc.cordonStatus}}}
-			runner.errs = []error{tc.readErr}
-			if tc.cleanupFailed {
-				runner.results = append(runner.results, readiness.CommandResult{ExitStatus: 1, Stderr: "cleanup rejected"})
+			if tc.initial == "" {
+				tc.initial = `{"spec":{}}`
 			}
+			runner := &fakeKubectlRunner{results: []readiness.CommandResult{{Stdout: tc.initial, ExitStatus: tc.readStatus}}}
+			runner.errs = []error{tc.readErr}
+			if len(tc.mutations) != 0 && tc.mutations[0] == "cordon" {
+				runner.results = append(runner.results, readiness.CommandResult{ExitStatus: tc.cordonStatus})
+			}
+			if tc.cleanupFailed {
+				rejected := readiness.CommandResult{ExitStatus: 1, Stderr: "cleanup rejected"}
+				runner.results = append(runner.results, rejected, rejected, rejected, rejected)
+			}
+			previousDelay := cordonRestoreRetryDelay
+			cordonRestoreRetryDelay = time.Millisecond
+			t.Cleanup(func() { cordonRestoreRetryDelay = previousDelay })
 			previous := operatorKubectlRunner
 			operatorKubectlRunner = runner
 			t.Cleanup(func() { operatorKubectlRunner = previous })
@@ -428,7 +448,7 @@ func TestKubernetesUpgradeCordon(t *testing.T) {
 				if tc.upgradeFailed {
 					wantResult = operation.ResultFailedNeedsRepair
 				}
-				if report.Result != wantResult || report.NextAction != "uncordon the node after confirming it is healthy" || !strings.Contains(err.Error(), "cleanup rejected") {
+				if report.Result != wantResult || !strings.Contains(report.NextAction, "kubectl annotate node worker-1 katl.dev/upgrade-cordon-") || !strings.Contains(err.Error(), "cleanup rejected") {
 					t.Fatalf("cleanup report = %#v, error = %v", report, err)
 				}
 			} else if tc.wantSubmit && !tc.upgradeFailed && (report.Result != operation.ResultSucceeded || report.Phase != "healthy") {
@@ -438,12 +458,21 @@ func TestKubernetesUpgradeCordon(t *testing.T) {
 				t.Fatalf("upgrade failure lost: %v", err)
 			}
 
-			want := [][]string{{"kubectl", "--kubeconfig", "/tmp/admin.conf", "get", "node", "worker-1", "-o", "jsonpath={.spec.unschedulable}"}}
-			for _, verb := range tc.mutations {
-				want = append(want, []string{"kubectl", "--kubeconfig", "/tmp/admin.conf", verb, "worker-1"})
+			var mutations []string
+			for _, call := range runner.calls[1:] {
+				switch patch := call[len(call)-1]; {
+				case strings.Contains(patch, `"unschedulable":true`) && strings.Contains(patch, `"katl.dev/upgrade-cordon":"v1.36.1"`):
+					mutations = append(mutations, "cordon")
+				case strings.Contains(patch, `"unschedulable":null`) && strings.Contains(patch, `"katl.dev/upgrade-cordon":null`):
+					mutations = append(mutations, "uncordon")
+				case patch == `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":null}}}`:
+					mutations = append(mutations, "unmark")
+				default:
+					t.Fatalf("kubectl call = %#v", call)
+				}
 			}
-			if !reflect.DeepEqual(runner.calls, want) {
-				t.Fatalf("kubectl calls = %#v, want %#v", runner.calls, want)
+			if !reflect.DeepEqual(mutations, tc.mutations) {
+				t.Fatalf("cordon changes = %v, want %v", mutations, tc.mutations)
 			}
 		})
 	}
@@ -491,6 +520,7 @@ func TestKubernetesUpgradeStopsAfterNodeFailure(t *testing.T) {
 				Terminal: true, Result: operation.ResultSucceeded,
 				Phase: "healthy",
 			},
+			etcdStatus: healthyRolloutEtcd(),
 		}
 		clients[node.ManagementEndpoint] = client
 	}
@@ -541,6 +571,7 @@ func healthyKubernetesUpgradeClient() *fakeKatlcAgentClient {
 		},
 		submitAccepted:  &agentapi.OperationAccepted{OperationId: "upgrade-cp-1"},
 		operationStatus: &agentapi.OperationStatus{Terminal: true, Result: operation.ResultSucceeded, Phase: "healthy"},
+		etcdStatus:      healthyRolloutEtcd(),
 	}
 }
 
