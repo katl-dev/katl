@@ -35,8 +35,9 @@ type StateStore interface {
 type DiskBinding struct {
 	RequestDigest string                 `json:"requestDigest"`
 	TargetDisk    discovery.DiskIdentity `json:"targetDisk"`
-	// Volumes holds each volume an attempt changed, by name. It only gains
-	// entries.
+	// Volumes holds, by name, each volume that an attempt which changed a disk
+	// set out to erase or format, whether or not it reached that volume. It
+	// only gains entries.
 	Volumes map[string]disk.VolumeTarget `json:"volumes,omitempty"`
 }
 
