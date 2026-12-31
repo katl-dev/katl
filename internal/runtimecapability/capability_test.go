@@ -142,3 +142,26 @@ func TestThisRuntimeDeclaresEveryRequirement(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDeclares(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		data string
+		err  error
+		want bool
+	}{
+		{name: "declared", data: `{"schemaVersion":2,"capabilities":{"node":["a-v1"]}}`, want: true},
+		{name: "not declared", data: `{"schemaVersion":2,"capabilities":{"node":["b-v1"]}}`},
+		{name: "unreadable", err: errors.New("image is gone")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := Declares(func(string) ([]byte, error) {
+				return []byte(test.data), test.err
+			}, "a-v1")
+
+			if got != test.want {
+				t.Fatalf("Declares() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}

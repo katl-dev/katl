@@ -32,6 +32,8 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/runtimecapability"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 type StepID string
@@ -105,13 +107,17 @@ type Context struct {
 	RecoveryKeys     map[string]recoverykey.Key
 	encryptedVolumes []installstatus.EncryptedVolume
 	// encryptionDir overrides disk.DefaultKeyDir.
-	encryptionDir         string
-	HaltIfInstalled       bool
-	binding               *DiskBinding
-	ReportStep            func(StepID)
-	progress              *installProgress
-	moduleIndexes         configapply.PreparedModuleIndexes
-	imageReleaseAttempted bool
+	encryptionDir    string
+	HaltIfInstalled  bool
+	binding          *DiskBinding
+	ReportStep       func(StepID)
+	progress         *installProgress
+	moduleIndexes    configapply.PreparedModuleIndexes
+	extensionEntries []generation.ExtensionEntry
+	// runtimeReadsUninventoried says that the selected runtime reads an image
+	// recorded without an inventory.
+	runtimeReadsUninventoried bool
+	imageReleaseAttempted     bool
 }
 
 type Step interface {
@@ -359,6 +365,18 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		if err != nil {
 			return err
 		}
+		// Recorded here so that an image that cannot be recorded stops the
+		// install before the disk is touched. The materials are validated, so
+		// each holds the bytes of its digest.
+		verified := make(map[string][]byte, len(install.SystemExtensionPayloads))
+		for _, material := range install.SystemExtensionPayloads {
+			verified[material.Ref.Digest] = material.Data
+		}
+		install.extensionEntries, err = systemextensionbundle.CandidateRecords(install.Manifest.Node.SystemExtensions, systemextensionbundle.SourceGeneration{}, verified)
+		if err != nil {
+			return fmt.Errorf("record selected extensions before disk preparation: %w. Remove the extension from systemExtensions or select another bundle of it, then run katlctl install apply again", err)
+		}
+		install.runtimeReadsUninventoried = runtimecapability.Declares(payload.ReadRuntimeMember, targetfacts.ExtensionRecordsV2Capability)
 		sources := map[string]string{}
 		if install.Manifest.Node.ControlPlaneEndpoint != nil {
 			ref, err := payload.EndpointAdvertiserExtensionRef("/var/lib/katl/generations/0/sysext/endpoint-advertiser.raw")
@@ -1128,7 +1146,7 @@ func (writeInstallRecordStep) Run(ctx context.Context, install *Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := generation.Initialize(install.TargetRoot, generation.SpecFromRecord(result.Record), generation.AdmissionRecords(install.SystemExtensionAdmissions)); err != nil {
+	if err := generation.Initialize(install.TargetRoot, generation.SpecFromRecord(result.Record), generation.RuntimeExtensionRecords(generation.ExtensionRecords{Extensions: install.extensionEntries, Admissions: install.SystemExtensionAdmissions}, install.runtimeReadsUninventoried)); err != nil {
 		return err
 	}
 	return recordStep(ctx, install, WriteInstallRecord)
