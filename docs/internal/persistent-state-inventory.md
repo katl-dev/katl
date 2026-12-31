@@ -241,6 +241,7 @@ inherit their versioning rules.
 | Path | Owner | Mutability | Placement |
 | --- | --- | --- | --- |
 | `/var/lib/katl` | Katl installer, `katlc`, KatlOS runtime services | Mutable generation status, operation records, staged artifacts, activation records, and repair status | Native `/var`; primary Katl state root |
+| `/var/lib/katl/etcd-snapshots` | `katlc` | Pre-upgrade etcd snapshots, outside the etcd data directory so that kubeadm's backup of that directory does not copy them | Native `/var`; pruned after a healthy control-plane upgrade |
 | `/var/lib/katl/operations` | Katl installer, `katlc`, KatlOS runtime services | Durable node-local operation records that distinguish host repair from kubeadm or etcd repair | Native `/var`; not generation artifacts and not activated through sysext/confext |
 | `/var/lib/katl/operations/<id>/journal` | Katl installer, `katlc`, KatlOS runtime services | Append-only durable operation events used to rebuild `record.json` after interruption | Native `/var`; operation recovery source of truth |
 | `/var/lib/katl/operations/<id>/apps/<appID>/status.json` | `katlc`, KatlOS runtime services | Redacted snapshot of selected node app sysext runtime status when an operation needs durable evidence | Native `/var`; copied from bounded live app status and owned by the operation record |

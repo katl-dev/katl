@@ -795,10 +795,14 @@ func (e *Executor) prepareKubeadmUpgradeSnapshot(ctx context.Context, record ope
 		return record, fmt.Errorf("locate unique running etcd container: %s", toolFailure(result))
 	}
 	location := request.SnapshotStorageLocation
+	var status etcdSnapshotStatus
 	if location == "" {
+		staged := path.Join(upgradeSnapshotStagingDirectory, record.OperationID+".db"+stagedSnapshotSuffix)
 		location = path.Join(upgradeSnapshotDirectory, record.OperationID+".db")
-		if err := os.MkdirAll(filepath.Dir(rootedRuntimePath(e.Root, location)), 0o700); err != nil {
-			return record, err
+		for _, snapshot := range []string{staged, location} {
+			if err := os.MkdirAll(filepath.Dir(rootedRuntimePath(e.Root, snapshot)), 0o700); err != nil {
+				return record, err
+			}
 		}
 		endpoint := LocalEtcdEndpoint
 		if evidence := record.KubeadmUpgradeEvidence.Etcd; evidence != nil && evidence.Before != nil {
@@ -808,11 +812,22 @@ func (e *Executor) prepareKubeadmUpgradeSnapshot(ctx context.Context, record ope
 				}
 			}
 		}
-		if _, err := RunEtcdctl(ctx, e.toolRunner(), containers[0], endpoint, "snapshot", "save", location); err != nil {
+		if _, err := RunEtcdctl(ctx, e.toolRunner(), containers[0], endpoint, "snapshot", "save", staged); err != nil {
 			return record, fmt.Errorf("save pre-upgrade cluster snapshot: %w", err)
 		}
-		digest, _, err := fileDigest(rootedRuntimePath(e.Root, location))
+		// The etcd container cannot open the snapshot after it moves.
+		var err error
+		if status, err = e.inspectEtcdSnapshot(ctx, containers[0], staged); err != nil {
+			return record, err
+		}
+		digest, _, err := fileDigest(rootedRuntimePath(e.Root, staged))
 		if err != nil {
+			return record, err
+		}
+		if err := copySnapshot(rootedRuntimePath(e.Root, staged), rootedRuntimePath(e.Root, location), digest); err != nil {
+			return record, fmt.Errorf("move pre-upgrade cluster snapshot out of the etcd data directory: %w", err)
+		}
+		if err := os.Remove(rootedRuntimePath(e.Root, staged)); err != nil {
 			return record, err
 		}
 		record, err = e.update(record.OperationID, "snapshot-captured", "snapshot-captured", func(current operation.OperationRecord) (operation.OperationRecord, error) {
@@ -836,11 +851,16 @@ func (e *Executor) prepareKubeadmUpgradeSnapshot(ctx context.Context, record ope
 		if err != nil {
 			return record, err
 		}
+	} else {
+		if err := verifyFileDigest(rootedRuntimePath(e.Root, location), request.SnapshotDigest, 0); err != nil {
+			return record, err
+		}
+		var err error
+		if status, err = e.inspectEtcdSnapshot(ctx, containers[0], location); err != nil {
+			return record, err
+		}
 	}
-	if err := verifyFileDigest(rootedRuntimePath(e.Root, location), record.KubernetesSysextUpdate.SnapshotDigest, 0); err != nil {
-		return record, err
-	}
-	return e.recordSnapshotStatus(ctx, record, containers[0])
+	return e.recordSnapshotStatus(record, status)
 }
 
 func runtimeLogicalPath(root, hostPath string) (string, error) {
@@ -1160,13 +1180,13 @@ func (e *Executor) recordHealthyKubeadmUpgrade(operationID string, now time.Time
 		return err
 	}
 	// Pruning runs while this operation is still non-terminal, so its own
-	// snapshot is protected. A healthy upgrade never fails on cleanup.
+	// snapshot and kubeadm backup are protected. A healthy upgrade never fails on cleanup.
 	var retained []string
 	pruneSnapshots := record.KubernetesSysextUpdate != nil && record.KubernetesSysextUpdate.UpgradeRole != "worker"
 	if pruneSnapshots {
-		retained, err = e.pruneUpgradeSnapshots()
+		retained, err = e.pruneUpgradeRecoveryPoints()
 		if err != nil {
-			log.Printf("prune pre-upgrade etcd snapshots: %v", err)
+			log.Printf("prune etcd recovery points: %v", err)
 		}
 	}
 	_, err = e.update(operationID, "kubeadm-upgrade-healthy", "healthy", func(current operation.OperationRecord) (operation.OperationRecord, error) {
@@ -1365,6 +1385,24 @@ func fileDigest(path string) (string, int64, error) {
 		return "", 0, err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), n, nil
+}
+
+// copySnapshot copies rather than renames, because the etcd data directory may
+// be its own mount. The snapshot appears under its name only when complete, so
+// retention never counts an interrupted copy as a rollback point.
+func copySnapshot(source, target, want string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := persistedrecord.WriteReaderAtomic(target, in, 0o600); err != nil {
+		return err
+	}
+	if err := verifyFileDigest(target, want, 0); err != nil {
+		return errors.Join(err, os.Remove(target))
+	}
+	return nil
 }
 
 func copyVerifiedFile(source, target, want string) error {
