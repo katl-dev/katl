@@ -253,7 +253,7 @@ jobs:
     name: Fast checks
     needs: plan
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
@@ -279,6 +279,11 @@ jobs:
         env:
           COMPARISON: ${{ needs.plan.outputs.range }}
         run: scripts/check-fast "$COMPARISON"
+      - name: Test Renovate presets
+        timeout-minutes: 9
+        env:
+          COMPARISON: ${{ needs.plan.outputs.range }}
+        run: scripts/renovate-test "$COMPARISON"
       - name: Validate workflows
         timeout-minutes: 2
         run: >-

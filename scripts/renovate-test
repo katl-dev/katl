@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Tests the Renovate presets in renovate/ with the Renovate and Forgejo of the
+# nixpkgs that flake.lock pins. With a Git diff range, it runs only when the
+# range changes something the result depends on.
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if (($# > 1)); then
+    printf 'usage: scripts/renovate-test [GIT_DIFF_RANGE]\n' >&2
+    exit 2
+fi
+if (($# == 1)) && git diff --quiet "$1" -- renovate flake.lock scripts/renovate-test; then
+    echo 'renovate-test: no preset input changed'
+    exit 0
+fi
+
+tools=(nix shell --inputs-from . nixpkgs#renovate nixpkgs#forgejo --command)
+scripts/retry --attempts 3 --timeout 120 --kill-after 10 --backoff 10 \
+    --title 'renovate tools' --what 'Realising Renovate and Forgejo' \
+    --hint 'cache.nixos.org substitution failed or stalled; run again, and check https://status.nixos.org if it persists' \
+    -- "${tools[@]}" true
+exec "${tools[@]}" env KATL_RENOVATE_TEST=1 \
+    scripts/hermetic --env KATL_RENOVATE_TEST --env KATL_RENOVATE_LOG -- go test ./renovate -count=1 -v
