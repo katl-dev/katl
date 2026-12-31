@@ -1,6 +1,7 @@
 package configapply
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 func TestApplyWritesExtensionRecords(t *testing.T) {
@@ -90,7 +92,44 @@ func TestApplyRefusesDamagedExtensionRecords(t *testing.T) {
 			t.Fatalf("%s error = %v, want damaged records with the command to run", operation, err)
 		}
 	}
-	candidate, err := generation.GenerationDir(base.Root, request.GenerationID)
+	assertNoCandidate(t, request)
+}
+
+// A generation that a newer release wrote is intact, so the refusal asks for
+// that release instead of a repair.
+func TestApplyRefusesNewerExtensionRecords(t *testing.T) {
+	base, _ := explicitExtensionBase(t)
+	dir := writeSourceGeneration(t, base, generation.AdmissionRecords([]extensionprovenance.Record{extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])}))
+	path := filepath.Join(dir, "extensions.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := bytes.Replace(data, []byte(`"recordVersion": 1`), []byte(`"recordVersion": 1000`), 1)
+	if bytes.Equal(newer, data) {
+		t.Fatalf("attachment states no recordVersion 1:\n%s", data)
+	}
+	if err := os.WriteFile(path, newer, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	request := changedSysctl(base)
+
+	_, planErr := PlanTrustedBundle(request)
+	_, applyErr := ApplyTrustedBundle(context.Background(), request)
+
+	for operation, err := range map[string]error{"plan": planErr, "apply": applyErr} {
+		if !errors.Is(err, persistedrecord.ErrUnsupportedRecord) || errors.Is(err, generation.ErrExtensionRecordsDamaged) ||
+			!strings.Contains(err.Error(), "written by Katl ") ||
+			!strings.Contains(err.Error(), "katlctl node upgrade cp-1 --config ./cluster.yaml --version VERSION with that release or later") {
+			t.Fatalf("%s error = %v, want unsupported records with the upgrade to run", operation, err)
+		}
+	}
+	assertNoCandidate(t, request)
+}
+
+func assertNoCandidate(t *testing.T, request TrustedBundleRequest) {
+	t.Helper()
+	candidate, err := generation.GenerationDir(request.Root, request.GenerationID)
 	if err != nil {
 		t.Fatal(err)
 	}

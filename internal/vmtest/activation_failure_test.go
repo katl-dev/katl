@@ -255,6 +255,8 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	runKatlctl(t, ctx, result, katlctl, "case-c-cluster-apply", "cluster", "apply", "--config", activationRecoveryCluster(t, clusterConfig, kubernetesVersion, "0"), "--node", node.Name, "--mode", "next-boot")
 	boot.recover("case-c-restore", boot.stagedGeneration("case C cluster apply", recovered), state.Files, baselineRuntimeFiles)
 
+	boot.requireDamagedRecordsRefused(activationRecoveryCluster(t, clusterConfig, kubernetesVersion, "1"))
+
 	if err := run.Scenario.WriteResult(WorldStatusPassed, ""); err != nil {
 		t.Fatal(err)
 	}
