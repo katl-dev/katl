@@ -12,7 +12,6 @@ import (
 // poll.
 type observation struct {
 	Number      int
-	ID          string
 	Title       string
 	Head        string
 	Merged      bool
@@ -34,7 +33,6 @@ type observation struct {
 func observe(pr prResponse) observation {
 	obs := observation{
 		Number:         pr.Number,
-		ID:             pr.ID,
 		Title:          pr.Title,
 		Head:           pr.HeadRefOid,
 		Merged:         pr.Merged,
@@ -96,7 +94,7 @@ func describe(o observation) []string {
 	case o.InQueue:
 		lines := []string{fmt.Sprintf("#%d %s at position %d", o.Number, o.QueueState, o.Position)}
 		if o.StaleText {
-			lines = append(lines, staleTextLine(o.Number, o.ID))
+			lines = append(lines, staleTextLine(o.Number))
 		}
 		return lines
 	case o.blocked():
@@ -120,10 +118,10 @@ func blockedLines(o observation) []string {
 
 // staleTextLine reports a queued pull request whose squash commit lacks its
 // current title or description, and how to have the commit built again.
-func staleTextLine(number int, id string) string {
+func staleTextLine(number int) string {
 	return fmt.Sprintf("#%d queued squash commit lacks the current title or description; "+
 		"to include the change, dequeue with: %s; then run: katl-queue enqueue %d (for a stack, its top pull request)",
-		number, dequeueCommand(id), number)
+		number, dequeueCommand(number), number)
 }
 
 // transitions returns the lines watch prints for the change from prev to cur.
@@ -155,7 +153,7 @@ func transitions(prev, cur observation) []string {
 		lines = append(lines, fmt.Sprintf("#%d auto-merge disabled before it joined the queue", n))
 	}
 	if cur.StaleText && !prev.StaleText {
-		lines = append(lines, staleTextLine(n, cur.ID))
+		lines = append(lines, staleTextLine(n))
 	}
 	return lines
 }

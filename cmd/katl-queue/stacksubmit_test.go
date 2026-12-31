@@ -415,7 +415,7 @@ func TestSubmitStackRefuses(t *testing.T) {
 			want: []string{"#1 is in stack #57, which merges into release; unstack it"}},
 		{name: "queued pull request would join", chained: 2, files: map[string]string{"stack-57": "1 2"},
 			change: func(s *queueSnapshot) { addQueueEntry(s, s.PRs[2]) },
-			want:   []string{"#3 is in the merge queue", "-f id=id-3 ", "dequeuePullRequest", "run stack submit again"}},
+			want:   []string{"#3 is in the merge queue", "katl-queue dequeue 3;", "run stack submit again"}},
 		{name: "queued pull request on the right base would join", chained: 3, files: map[string]string{"stack-57": "1 2"},
 			change: func(s *queueSnapshot) { addQueueEntry(s, s.PRs[2]) },
 			want:   []string{"#3 is in the merge queue"}},

@@ -56,7 +56,7 @@ func staleNumber(t *testing.T, line string) (int, bool) {
 	if report == nil {
 		return 0, false
 	}
-	for _, remedy := range []string{"dequeuePullRequest", "-f id=PR_" + report[1] + " ", "katl-queue enqueue " + report[1]} {
+	for _, remedy := range []string{"katl-queue dequeue " + report[1], "katl-queue enqueue " + report[1]} {
 		if !strings.Contains(line, remedy) {
 			t.Errorf("report lacks %q: %s", remedy, line)
 		}

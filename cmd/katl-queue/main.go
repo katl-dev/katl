@@ -44,6 +44,8 @@ Commands:
                     --allow-pending-conflict enqueues it despite a conflict with
                     a PR waiting to join, accepting that the queue removes
                     whichever of the two joins second
+  dequeue PR        remove PR from the merge queue and turn off its auto-merge,
+                    or say why GitHub refuses
   stack submit PR|BRANCH PR|BRANCH [PR|BRANCH...]
                     open a PR for each branch that has none, then create or
                     extend a native stack from them listed bottom to top, and
@@ -117,7 +119,8 @@ A "Hold: <reason>" line in a PR body holds the PR out of the queue. The
 orchestrator adds it while a PR awaits VM gates or a journey, and deletes it
 when they pass.
 
-Exit status is 1 when check finds a conflict, enqueue or stack submit refuses,
+Exit status is 1 when check finds a conflict, enqueue, dequeue or stack submit
+refuses,
 stack submit finds a failed required check, or a watched PR leaves the queue
 without merging, and 2 on any other error.
 wait exits 0 when the PR merges, 1 when it needs action, and 2 when there
@@ -293,7 +296,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if err := applyScope(command, milestone, applyChanges); err != nil {
 			return err
 		}
-	case "check", "enqueue":
+	case "check", "enqueue", "dequeue":
 		if err := needOne(); err != nil {
 			return err
 		}
@@ -350,6 +353,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	case "enqueue":
 		return enqueue(ctx, g, numbers[0], allowPending, stdout)
+	case "dequeue":
+		return dequeue(ctx, g, numbers[0], stdout)
 	case "watch":
 		return watch(ctx, g, numbers, interval, stdout, stderr)
 	case "plan":
@@ -411,7 +416,7 @@ func status(ctx context.Context, g *gh, out io.Writer) error {
 		w.Flush()
 		for _, e := range snap.Entries {
 			if pr := e.PullRequest; e.HeadCommit.lacks(pr.Number, pr.Title, pr.Body) {
-				fmt.Fprintln(out, staleTextLine(pr.Number, pr.ID))
+				fmt.Fprintln(out, staleTextLine(pr.Number))
 			}
 		}
 	}

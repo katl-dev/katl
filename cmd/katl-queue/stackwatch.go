@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/katl/internal/reviewrecord"
 )
@@ -93,6 +94,9 @@ type recoveryStep struct {
 	// removal identifies the ejection a recovery answers.
 	removal string
 	reason  string
+	// remedy tells what to do about an escalation that queueing the stack
+	// again cannot follow.
+	remedy string
 }
 
 // decideStackRecovery decides what to do about the part of a stack, bottom
@@ -174,6 +178,9 @@ type followedStack struct {
 	members []int
 	// waiting is the last reason reported for waiting.
 	waiting string
+	// retargetSince is when watch began waiting for GitHub to retarget the
+	// lowest open pull request, zero while it is not.
+	retargetSince time.Time
 	// abandoned is set once recovery gives up.
 	abandoned bool
 }
@@ -187,7 +194,13 @@ type stackWatch struct {
 	stacks  []*followedStack
 	out     io.Writer
 	errOut  io.Writer
+	// retargetWait bounds the wait for GitHub to retarget a stack; zero uses
+	// defaultRetargetWait.
+	retargetWait time.Duration
 }
+
+// GitHub retargets within seconds of a merge when it does at all.
+const defaultRetargetWait = 10 * time.Minute
 
 // follow adds to numbers the open pull requests below each stacked one, and
 // remembers their stacks.
@@ -353,7 +366,8 @@ func (w *stackWatch) step(ctx context.Context, prs map[int]prResponse) map[int]b
 }
 
 func (w *stackWatch) escalate(ctx context.Context, s *followedStack, step recoveryStep) {
-	fmt.Fprintf(w.out, "%s stack #%d: not queueing it again: %s; once that is resolved, run katl-queue enqueue %d\n", stamp(), s.number, step.reason, s.top())
+	remedy := cmp.Or(step.remedy, fmt.Sprintf("once that is resolved, run katl-queue enqueue %d", s.top()))
+	fmt.Fprintf(w.out, "%s stack #%d: not queueing it again: %s; %s\n", stamp(), s.number, step.reason, remedy)
 	if err := why(ctx, w.g, step.pr, w.out); err != nil {
 		fmt.Fprintf(w.errOut, "%s katl-queue: why #%d: %v\n", stamp(), step.pr, err)
 	}
@@ -367,10 +381,10 @@ var errRecoveryUnsettled = errors.New("GitHub does not show the restacked heads 
 // recoveryRun once they are queued.
 func (w *stackWatch) recover(ctx context.Context, s *followedStack, reading stackReading, run recoveryStep) recoveryStep {
 	// GitHub retargets the lowest open member after the ones below it merge.
-	if bottom := reading.open[0]; bottom.BaseRefName != reading.snap.Branch {
-		return recoveryStep{kind: recoveryWait, pr: bottom.Number,
-			reason: fmt.Sprintf("waiting for GitHub to retarget #%d to %s", bottom.Number, reading.snap.Branch)}
+	if reading.open[0].BaseRefName != reading.snap.Branch {
+		return w.awaitRetarget(s, reading)
 	}
+	s.retargetSince = time.Time{}
 
 	err := w.requeue(ctx, s, reading, run.removal)
 	switch {
@@ -387,6 +401,49 @@ func (w *stackWatch) recover(ctx context.Context, s *followedStack, reading stac
 	default:
 		return recoveryStep{kind: recoveryEscalate, pr: run.pr, reason: err.Error()}
 	}
+}
+
+// awaitRetarget waits, for a bounded time, for GitHub to retarget the lowest
+// open pull request to the queue's branch.
+func (w *stackWatch) awaitRetarget(s *followedStack, reading stackReading) recoveryStep {
+	bottom, branch := reading.open[0], reading.snap.Branch
+	if s.retargetSince.IsZero() {
+		s.retargetSince = time.Now()
+	}
+	limit := cmp.Or(w.retargetWait, defaultRetargetWait)
+	if time.Since(s.retargetSince) < limit {
+		return recoveryStep{kind: recoveryWait, pr: bottom.Number,
+			reason: fmt.Sprintf("waiting for GitHub to retarget #%d to %s", bottom.Number, branch)}
+	}
+	return recoveryStep{kind: recoveryEscalate, pr: bottom.Number,
+		reason: fmt.Sprintf("GitHub did not retarget #%d to %s within %s", bottom.Number, branch, limit),
+		remedy: replaceSteps(reading)}
+}
+
+// replaceSteps tells how to replace the lowest open pull request of a stack
+// that GitHub left on the branch of a merged one, where it can refuse both a
+// change of base and unstacking.
+func replaceSteps(reading stackReading) string {
+	bottom, branch := reading.open[0], reading.snap.Branch
+	// Watch only recovers members that enqueue recorded, and the recorded
+	// base is what the pull request's own commits build on.
+	i := slices.IndexFunc(reading.states, func(m stackMemberState) bool { return m.number == bottom.Number })
+	base := reading.states[i].history.admitted.base
+	replacement := bottom.HeadRefName + "-" + branch
+
+	steps := fmt.Sprintf(`replace it with a pull request into %[1]s that carries only its own commits:
+  git fetch origin
+  git log --oneline %[2]s..origin/%[3]s    (must list only the commits of #%[5]d)
+  git rebase --onto origin/%[1]s %[2]s origin/%[3]s
+  git push origin HEAD:refs/heads/%[4]s
+  gh pr create --base %[1]s --head %[4]s    (with the title, body and labels of #%[5]d)
+  gh pr close %[5]d
+then run katl-queue enqueue on the new pull request`,
+		branch, base, bottom.HeadRefName, replacement, bottom.Number)
+	if len(reading.open) > 1 {
+		steps += fmt.Sprintf("; restack the pull requests above #%d onto %s and join them to it with katl-queue stack submit", bottom.Number, replacement)
+	}
+	return steps
 }
 
 func (w *stackWatch) requeue(ctx context.Context, s *followedStack, reading stackReading, removal string) error {

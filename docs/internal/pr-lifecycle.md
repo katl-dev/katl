@@ -67,7 +67,7 @@ depends on it.
 | join the queue (`landing` to `queued`) | GitHub | required checks pass | a queue entry |
 | merge | merge queue | the merge group passes | the squash commit on `main` |
 | eject | merge queue | the group fails, times out or conflicts | a removal event with its reason |
-| dequeue by hand | implementer or lead | none | a manual removal event |
+| dequeue by hand, with `katl-queue dequeue` | implementer or lead | none | a manual removal event |
 | dequeue an unmergeable entry | `autopilot` | the queue marked it `UNMERGEABLE` | a `dequeue` marker comment and the removal |
 | turn auto-merge off | `autopilot` | `Auto` holds it for a reason GitHub would not enforce | auto-merge disabled |
 | rebase | `autopilot` | it conflicts with the base branch and has no open stack parent | the pushed head, or a `needs-rebase` marker listing the conflicts |

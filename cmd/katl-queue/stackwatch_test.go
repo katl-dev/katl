@@ -28,6 +28,8 @@ type recoveryHub struct {
 	// squash is main after #1 has merged and another change has followed.
 	squash string
 	calls  func() []string
+	// retargetWait is watch's bound on the wait for a retarget.
+	retargetWait time.Duration
 }
 
 // scene is what GitHub shows at one time.
@@ -232,7 +234,7 @@ func (h *recoveryHub) watch(remote string, scenes ...scene) (error, string) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	var out, errOut bytes.Buffer
-	stacks := &stackWatch{g: h.client(), rebaser: rebaser{local: ".", remote: remote, env: os.Environ()}, out: &out, errOut: &errOut}
+	stacks := &stackWatch{g: h.client(), rebaser: rebaser{local: ".", remote: remote, env: os.Environ()}, out: &out, errOut: &errOut, retargetWait: h.retargetWait}
 	h.show(scenes[0])
 	next := 0
 	poll := func(_ context.Context, numbers []int) (map[int]prResponse, error) {
@@ -357,6 +359,40 @@ func TestWatchRecoversStack(t *testing.T) {
 				t.Errorf("comments written between the two merge requests = %v, want one each on #2 and #3", recorded)
 			}
 		})
+	}
+}
+
+func TestWatchGivesUpOnRetarget(t *testing.T) {
+	h := newRecoveryHub(t)
+	if err, out := h.enqueue(); err != nil {
+		t.Fatalf("enqueue = %v; output:\n%s", err, out)
+	}
+	queued, ejected, _, _ := h.scenes()
+	ejected.unretargeted = true
+	below, head := h.head(1), h.head(2)
+	h.retargetWait = time.Nanosecond
+
+	err, out := h.watch(h.path("no-remote"), queued, ejected, ejected)
+
+	if !errors.Is(err, errConflict) {
+		t.Fatalf("watch = %v, want errConflict; output:\n%s", err, out)
+	}
+	for _, want := range []string{
+		"GitHub did not retarget #2 to main",
+		"git rebase --onto origin/main " + below + " origin/branch-2\n",
+		"git push origin HEAD:refs/heads/branch-2-main\n",
+		"gh pr close 2\n",
+		"restack the pull requests above #2",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "run katl-queue enqueue 3") {
+		t.Errorf("output tells to queue the stack that cannot be retargeted:\n%s", out)
+	}
+	if got := h.head(2); got != head || len(h.merges()) != 1 {
+		t.Errorf("branch-2 = %s, merge requests %v; want %s and only the enqueue's", got, h.merges(), head)
 	}
 }
 
