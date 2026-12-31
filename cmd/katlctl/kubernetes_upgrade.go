@@ -93,6 +93,8 @@ type kubernetesUpgradeTarget struct {
 	preparedOperationID string
 	position            rolloutPosition
 	activeOperationID   string
+	// unresolved is the failed upgrade of a pending node that needs recovery.
+	unresolved *agentapi.OperationStatus
 }
 
 var (
@@ -204,6 +206,14 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 			}
 			if target.architecture != localArtifact.Architecture {
 				return fmt.Errorf("local Kubernetes image architecture %q does not match node %s architecture %q", localArtifact.Architecture, target.node.Name, target.architecture)
+			}
+		}
+	}
+
+	for _, target := range targets {
+		if failed := target.unresolved; failed != nil {
+			if _, err := fmt.Fprintf(stderr, "kubernetes upgrade node=%s unresolved operation %s: %s\nkubernetes upgrade node=%s next action of that operation: %s\n", target.node.Name, failed.GetOperationId(), failed.GetFailureReason(), target.node.Name, failed.GetNextAction()); err != nil {
+				return err
 			}
 		}
 	}
@@ -705,9 +715,19 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 			closeTargets()
 			return nil, fmt.Errorf("node %s: %w", node.Name, err)
 		}
+		position := rolloutPositionOf(node.SystemRole, sourceVersion, targetVersion, activeOperation)
+		var unresolved *agentapi.OperationStatus
+		if position == rolloutPending {
+			unresolved, err = unresolvedKubernetesUpgrade(ctx, conn.Client)
+			if err != nil {
+				_ = conn.Close()
+				closeTargets()
+				return nil, fmt.Errorf("node %s: %w", node.Name, err)
+			}
+		}
 		architecture, _ := nodeArtifactArchitecture(gen)
 		candidate := kubernetesUpgradeCandidate(targetVersion, node.Name, runID)
-		inspected = append(inspected, kubernetesUpgradeTarget{node: node, conn: conn, machineID: status.MachineId, generation: generationID, source: sourceVersion, candidate: candidate, architecture: architecture, activeOperationID: activeOperation, position: rolloutPositionOf(node.SystemRole, sourceVersion, targetVersion, activeOperation)})
+		inspected = append(inspected, kubernetesUpgradeTarget{node: node, conn: conn, machineID: status.MachineId, generation: generationID, source: sourceVersion, candidate: candidate, architecture: architecture, activeOperationID: activeOperation, position: position, unresolved: unresolved})
 	}
 	baseVersion := ""
 	controlPlaneAtTarget := false
