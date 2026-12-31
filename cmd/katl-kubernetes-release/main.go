@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/installer/kubernetescompat"
+	"github.com/katl-dev/katl/internal/installer/sysextcatalog"
 	"github.com/katl-dev/katl/internal/kubernetesrelease"
 )
 
@@ -24,10 +25,7 @@ const (
 	defaultSupportedVersions    = "internal/kubernetesrelease/supported-versions.json"
 )
 
-var (
-	payloadPattern  = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)\.([0-9]+)$`)
-	artifactPattern = regexp.MustCompile(`^(v[0-9]+\.[0-9]+\.[0-9]+)-(?:katl\.)?([1-9][0-9]*)$`)
-)
+var payloadPattern = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)\.([0-9]+)$`)
 
 type releaseIdentity struct {
 	PayloadVersion  string `json:"payloadVersion"`
@@ -268,8 +266,7 @@ func runRecordCompatibility(args []string, stdout, stderr io.Writer) error {
 	}
 	payloadVersion := strings.TrimSpace(*payload)
 	artifactVersion := strings.TrimSpace(*artifact)
-	artifactMatch := artifactPattern.FindStringSubmatch(artifactVersion)
-	if artifactMatch == nil || artifactMatch[1] != payloadVersion {
+	if tagPayload, ok := sysextcatalog.KubernetesBuildPayload(artifactVersion); !ok || tagPayload != payloadVersion {
 		return fmt.Errorf("--artifact-version must look like %s-1", payloadVersion)
 	}
 	if !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(strings.TrimSpace(*manifestDigest)) {

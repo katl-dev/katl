@@ -23,7 +23,7 @@ var (
 	ErrInvalidCatalog = errors.New("invalid Kubernetes sysext catalog")
 
 	payloadVersionRE = regexp.MustCompile(`^v([0-9]+)\.([0-9]+)\.([0-9]+)$`)
-	buildTagRE       = regexp.MustCompile(`^(v[0-9]+\.[0-9]+\.[0-9]+)-(?:katl\.)?[0-9]+$`)
+	buildTagRE       = regexp.MustCompile(`^(v[0-9]+\.[0-9]+\.[0-9]+)-(?:katl\.)?[1-9][0-9]*$`)
 )
 
 type Catalog struct {
@@ -160,8 +160,8 @@ func KubernetesMinor(payloadVersion string) string {
 }
 
 // KubernetesBuildPayload returns the payload version that a Kubernetes bundle
-// build tag names: vX.Y.Z-N, or the older vX.Y.Z-katl.N. A bare version is not a
-// build tag.
+// build tag names: vX.Y.Z-N, or the older vX.Y.Z-katl.N, with N from 1. A bare version
+// is not a build tag.
 func KubernetesBuildPayload(tag string) (string, bool) {
 	match := buildTagRE.FindStringSubmatch(tag)
 	if match == nil {

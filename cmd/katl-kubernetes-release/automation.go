@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/installer/kubernetescompat"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/installer/sysextcatalog"
 	"github.com/katl-dev/katl/internal/kubernetesrelease"
 	digest "github.com/opencontainers/go-digest"
 	"oras.land/oras-go/v2/errdef"
@@ -86,8 +87,10 @@ func runAutomation(args []string, stdout, stderr io.Writer, query packageQuery) 
 		if err != nil {
 			return err
 		}
-		if (*artifact != "" || args[0] == "promote") && (!artifactPattern.MatchString(*artifact) || !strings.HasPrefix(*artifact, *version+"-")) {
-			return fmt.Errorf("artifact version must match payload version")
+		if *artifact != "" || args[0] == "promote" {
+			if tagPayload, ok := sysextcatalog.KubernetesBuildPayload(*artifact); !ok || tagPayload != *version {
+				return fmt.Errorf("artifact version must match payload version")
+			}
 		}
 		repository, err := payloadbundle.NewRepository(*repositoryName, &http.Client{Timeout: time.Minute}, true)
 		if err != nil {

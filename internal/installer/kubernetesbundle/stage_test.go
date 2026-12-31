@@ -277,6 +277,7 @@ func TestPayloadVersionFromImageTag(t *testing.T) {
 		"v1.36.0-1":      "v1.36.0",
 		"v1.36.0-katl.1": "v1.36.0",
 		"v1.36.0":        "",
+		"v1.36.0-0":      "",
 		"compatible-v1.36.0-x86_64-katl-runtime-1": "",
 	} {
 		version, err := PayloadVersionFromRef("ghcr.io/katl-dev/kubernetes:" + tag)
