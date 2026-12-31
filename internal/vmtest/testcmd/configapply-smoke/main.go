@@ -16,6 +16,7 @@ import (
 )
 
 func main() {
+	generation.SetWriterVersion("0.0.0-vmtest")
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

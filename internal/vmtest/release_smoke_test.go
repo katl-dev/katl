@@ -327,6 +327,30 @@ func runReleaseLifecycle(t *testing.T, source, candidate, extensionsDir string, 
 			if err := volumeMounted("upgraded"); err != nil {
 				return err
 			}
+			// A generation the candidate applies carries extension records,
+			// which the source release must still list and boot.
+			desired := filepath.Join(filepath.Dir(config), "cluster.records.yaml")
+			if err := writeInstalledConfig(j.installed, j.address, desired, map[string]any{"sets": map[string]any{
+				"records": map[string]any{"files": []any{
+					map[string]any{"path": "/etc/modprobe.d/90-katl-records.conf", "content": "options loop max_loop=64\n"},
+				}},
+			}}); err != nil {
+				return err
+			}
+			cli("records-apply", "cluster", "apply", "--config", desired, "--node", "cp-1", "--mode", "next-boot")
+			cli("records-reboot", "node", "reboot", "cp-1", "--timeout", "5m")
+			if err := healthy(targetMetadata); err != nil {
+				return err
+			}
+			applied, err := selection()
+			if err != nil || applied.BootedGenerationID == active.BootedGenerationID {
+				return fmt.Errorf("apply did not boot a new generation: %v", err)
+			}
+			recorded := applied.BootedGenerationID
+			dir := "/var/lib/katl/generations/" + recorded
+			if _, err := observe("test -s " + dir + "/extensions.json && grep -q writtenBy " + dir + "/spec.json"); err != nil {
+				return fmt.Errorf("applied generation %s has no extension records: %w", recorded, err)
+			}
 			cli("rollback-select", "node", "generations", "select", original.BootedGenerationID, "cp-1")
 			cli("rollback-reboot", "node", "reboot", "cp-1", "--timeout", "5m")
 			if err := healthy(metadata); err != nil {
@@ -355,6 +379,23 @@ func runReleaseLifecycle(t *testing.T, source, candidate, extensionsDir string, 
 				if err := healthy(metadata); err != nil {
 					return err
 				}
+			}
+			listed, err := runKatlctlOutcome(j.t, ctx, result, katlctl, "records-list", "node", "generations", "list", "cp-1")
+			if err != nil || !strings.Contains(string(listed), recorded) {
+				return fmt.Errorf("source release does not list generation %s: %v:\n%s", recorded, err, listed)
+			}
+			cli("records-select", "node", "generations", "select", recorded, "cp-1")
+			cli("records-select-reboot", "node", "reboot", "cp-1", "--timeout", "5m")
+			if err := healthy(targetMetadata); err != nil {
+				return err
+			}
+			if selected, err := selection(); err != nil || selected.BootedGenerationID != recorded {
+				return fmt.Errorf("source release did not select generation %s: %v", recorded, err)
+			}
+			cli("return-select", "node", "generations", "select", original.BootedGenerationID, "cp-1")
+			cli("return-reboot", "node", "reboot", "cp-1", "--timeout", "5m")
+			if err := healthy(metadata); err != nil {
+				return err
 			}
 		}
 		finalSelection, err := selection()
@@ -543,13 +584,20 @@ func assertNonReaderRecords(j *releaseJourney) error {
 	return nil
 }
 
-// writeNonReaderFaultConfig writes the installed config with the node's
-// management address and a host configuration that cannot apply, so the
-// upgrade passes preflight and the upgraded candidate fails boot health. The
-// enrollment config cannot serve as the base: --apply-config would also change
-// the endpoint, system disk, kernel and volumes the node was installed with,
-// and preflight rejects those changes.
+// writeNonReaderFaultConfig writes the installed config with a host
+// configuration that cannot apply, so the upgrade passes preflight and the
+// upgraded candidate fails boot health.
 func writeNonReaderFaultConfig(installed, address, fault string) error {
+	return writeInstalledConfig(installed, address, fault, map[string]any{"sysfs": []any{
+		map[string]any{"path": "/sys/module/katl_nonreader_missing/parameters/never", "value": "1"},
+	}})
+}
+
+// writeInstalledConfig writes the installed config with the node's management
+// address and the given host configuration. The enrollment config cannot serve
+// as the base: applying it would also change the endpoint, system disk, kernel
+// and volumes the node was installed with, which preflight rejects.
+func writeInstalledConfig(installed, address, out string, hostConfiguration map[string]any) error {
 	data, err := os.ReadFile(installed)
 	if err != nil {
 		return err
@@ -570,14 +618,12 @@ func writeNonReaderFaultConfig(installed, address, fault string) error {
 		return fmt.Errorf("installed config %s has no node cp-1", installed)
 	}
 	node["management"] = map[string]any{"address": address}
-	node["hostConfiguration"] = map[string]any{"sysfs": []any{
-		map[string]any{"path": "/sys/module/katl_nonreader_missing/parameters/never", "value": "1"},
-	}}
-	faulted, err := yaml.Marshal(config)
+	node["hostConfiguration"] = hostConfiguration
+	desired, err := yaml.Marshal(config)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(fault, faulted, 0o600)
+	return os.WriteFile(out, desired, 0o600)
 }
 
 func releaseSSH(ctx context.Context, key, address, command string) (string, error) {

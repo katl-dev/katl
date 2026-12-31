@@ -22,6 +22,7 @@ func TestConfigApplyVMJourneyUsesPublicConfigFlag(t *testing.T) {
 }
 
 func TestConfigApplySmokeRejectsLiveAndStagesNextBoot(t *testing.T) {
+	generation.SetWriterVersion("0.0.0-vmtest")
 	fixture := runtimeUserspaceFixture(t)
 	work := t.TempDir()
 	if err := copyOptionalDir(fixture.Root, work); err != nil {

@@ -21,8 +21,6 @@ import (
 )
 
 func TestExtensionAdmissionSurvivesPreparedApply(t *testing.T) {
-	generation.SetWriterVersion("2026.11.9")
-	t.Cleanup(func() { generation.SetWriterVersion("") })
 	base, _ := explicitExtensionBase(t)
 	base.Executor = &Executor{Runner: &fakeCommandRunner{}, Activator: &fakeActivator{}, Now: fixedNow}
 	selection := base.CurrentManifest.Node.SystemExtensions[0]

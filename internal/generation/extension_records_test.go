@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -234,7 +235,7 @@ func TestReadExtensionRecordsClassifiesAttachment(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, bytes.Replace(data, []byte(`"recordVersion": 1`), []byte(`"recordVersion": 2`), 1), 0o644); err != nil {
+			if err := os.WriteFile(path, bytes.Replace(data, []byte(`"recordVersion": 1`), []byte(`"recordVersion": 3`), 1), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -266,6 +267,61 @@ func TestReadExtensionRecordsClassifiesAttachment(t *testing.T) {
 				t.Fatalf("ReadGeneration() error = %v", err)
 			}
 		})
+	}
+}
+
+// A release that predates an image without an inventory reads only
+// recordVersion 1, so only an attachment that holds one may state a higher
+// version, and no other record changes its version.
+func TestExtensionRecordsVersionFollowsTheSchema(t *testing.T) {
+	useWriterVersion(t, "2026.11.9")
+	root := t.TempDir()
+	inventoried := testExtensionEntry("registry.example/ext/demo", testOCIDigestA, testBundleDigestA, "systemd.units")
+	uninventoried := testExtensionEntry("registry.example/ext/demo", testOCIDigestA, testBundleDigestA, "systemd.units")
+	uninventoried.Record.Images[0].Paths, uninventoried.Record.Images[0].ReleaseRecord = nil, nil
+	uninventoried.Record.Images[0].Uninventoried = "no GPT partition table"
+
+	recordVersion := func(dir, file string) int {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var envelope struct {
+			RecordVersion int `json:"recordVersion"`
+		}
+		if err := json.Unmarshal(data, &envelope); err != nil {
+			t.Fatal(err)
+		}
+		return envelope.RecordVersion
+	}
+	_, plain := writeTestGeneration(t, root, "plain", &ExtensionRecords{Extensions: []ExtensionEntry{inventoried}})
+	_, dir := writeTestGeneration(t, root, "gen", &ExtensionRecords{Extensions: []ExtensionEntry{uninventoried}})
+
+	if got := recordVersion(plain, "extensions.json"); got != 1 {
+		t.Fatalf("inventoried attachment recordVersion = %d, want 1", got)
+	}
+	if got := recordVersion(dir, "extensions.json"); got != 2 {
+		t.Fatalf("uninventoried attachment recordVersion = %d, want 2", got)
+	}
+	if got := recordVersion(dir, "spec.json"); got != 1 {
+		t.Fatalf("spec recordVersion = %d, want 1", got)
+	}
+	records, err := ReadExtensionRecords(root, "gen")
+	if err != nil || records == nil || !reflect.DeepEqual(records.Extensions, []ExtensionEntry{uninventoried}) {
+		t.Fatalf("ReadExtensionRecords() = %+v, %v; want the uninventoried record", records, err)
+	}
+
+	path := filepath.Join(dir, "extensions.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.Replace(data, []byte(`"recordVersion": 2`), []byte(`"recordVersion": 1`), 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadExtensionRecords(root, "gen"); !errors.Is(err, ErrExtensionRecordsDamaged) {
+		t.Fatalf("ReadExtensionRecords() of a version 1 attachment with version 2 fields = %v, want damage", err)
 	}
 }
 
@@ -439,6 +495,7 @@ func TestSetWriterVersionHasOneCallerPerBinary(t *testing.T) {
 		{"cmd/katlc/main.go", "main: uses SetWriterVersion", "the agent states its release"},
 		{"cmd/katlos-install/main.go", "main: uses SetWriterVersion", "the installer states its release"},
 		{"cmd/katl-generation-activate/main.go", "main: uses SetWriterVersion", "the activator writes generations through the agent package and states its release"},
+		{"internal/vmtest/testcmd/configapply-smoke/main.go", "main: uses SetWriterVersion", "the test-only apply command writes generations"},
 	}
 	for _, problem := range ownershipProblems(t, nil, referenceViolations([]string{"SetWriterVersion"}, nil), allowlist) {
 		t.Error(problem)

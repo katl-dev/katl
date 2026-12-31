@@ -67,6 +67,9 @@ func PrepareNodeConfigurationChange(ctx context.Context, input string, base Trus
 	if err != nil {
 		return PreparedNodeConfiguration{}, err
 	}
+	if _, err := request.candidateExtensionRecords(desired.Node, materials); err != nil {
+		return PreparedNodeConfiguration{}, err
+	}
 	if err := ValidateSystemExtensionMaterials(base.CurrentRecord.Root, base.CurrentRecord.ExtensionRelease, desired.Node.SystemExtensions, materials); err != nil {
 		return PreparedNodeConfiguration{}, err
 	}
