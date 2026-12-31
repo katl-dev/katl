@@ -61,22 +61,36 @@ func TestFailureClassification(t *testing.T) {
 	}
 }
 
-func TestInterruptRequiresRepairOnceAcceptanceIsLeft(t *testing.T) {
+func TestInterruptRequiresRepairOnceExecutionBegan(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		record OperationRecord
+		began  bool
 		repair bool
 	}{
-		{name: "never started", record: OperationRecord{Phase: "accepted", CompletedPhases: []string{"accepted"}}},
-		{name: "preparing", record: OperationRecord{Phase: "prepare-bootstrap-runtime"}, repair: true},
-		{name: "invoked", record: OperationRecord{Phase: "accepted", Invocations: []InvocationRecord{{}}}, repair: true},
-		{name: "mutated", record: OperationRecord{Phase: "accepted", MutationScopes: []string{"etcd-state"}}, repair: true},
+		{name: "never began"},
+		{name: "began in acceptance", began: true, repair: true},
+		{name: "mutated", record: OperationRecord{MutationScopes: []string{"etcd-state"}}, repair: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			store, err := NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
 			record := tc.record
+			record.OperationID, record.OperationKind, record.Scope, record.RequestDigest, record.Phase = "op", "node-inspection", "node", "digest", "accepted"
+			record, err = store.Create(record, "accepted", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.began {
+				if err := store.Begin("op"); err != nil {
+					t.Fatal(err)
+				}
+			}
 			// Startup reconciliation marks a mutating kind for repair first.
 			record.RecoveryRequired = true
-			record.Interrupt(time.Now(), "agent stopped", "submit again")
+			record.Interrupt(time.Now(), store.Unstarted("op"), "agent stopped", "submit again")
 			if !record.Terminal || record.RecoveryRequired != tc.repair || (record.Result == ResultFailedNeedsRepair) != tc.repair {
 				t.Fatalf("interrupted=%+v, want recovery=%v", record, tc.repair)
 			}

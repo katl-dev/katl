@@ -82,7 +82,7 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 				// attempt overwrites it, so nothing needs repair.
 				current.Abort(now, reason, next)
 			} else {
-				current.Interrupt(now, reason, next)
+				current.Interrupt(now, store.Unstarted(current.OperationID), reason, next)
 			}
 		}
 		if cleanupErr != nil {

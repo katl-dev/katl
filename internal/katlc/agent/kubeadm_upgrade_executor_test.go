@@ -190,6 +190,9 @@ func TestKubeadmUpgradeDNSOwnership(t *testing.T) {
 			executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
 			var upgradeCommands []string
 			executor.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if store.Unstarted(record.OperationID) {
+					t.Error("executor ran a tool before recording its start")
+				}
 				joined := strings.Join(argv, " ")
 				switch {
 				case strings.Contains(joined, "kubeadm version"):

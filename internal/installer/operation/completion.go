@@ -97,18 +97,13 @@ func (r *OperationRecord) Refuse(now time.Time, reason, nextAction string) {
 }
 
 // Interrupt ends an operation whose executor is gone. Startup reconciliation
-// marks mutating kinds for repair before it knows whether they ran; one that
-// never left acceptance did not.
-func (r *OperationRecord) Interrupt(now time.Time, reason, nextAction string) {
-	if r.neverStarted() {
+// marks mutating kinds for repair before it knows whether they ran; one whose
+// executor never began, as Store.Unstarted reports, did not.
+func (r *OperationRecord) Interrupt(now time.Time, unstarted bool, reason, nextAction string) {
+	if unstarted && r.NodeChange() == NodeUnchanged {
 		r.RecoveryRequired = false
 	}
 	r.Fail(now, reason, nextAction)
-}
-
-func (r OperationRecord) neverStarted() bool {
-	return r.Phase == phaseAccepted && len(r.Invocations) == 0 && r.NodeChange() == NodeUnchanged &&
-		!slices.ContainsFunc(r.CompletedPhases, func(phase string) bool { return phase != phaseAccepted })
 }
 
 func (r *OperationRecord) fail(now time.Time, result, reason, nextAction string) {

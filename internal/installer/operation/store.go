@@ -43,7 +43,6 @@ const (
 	ResultFailed            = "failed"
 	// ResultRefusedUnsupported ends a request Katl does not execute.
 	ResultRefusedUnsupported = "execution-refused-unsupported"
-	phaseAccepted            = "accepted"
 
 	ActivationModeLive        = "live"
 	ActivationModeNextBoot    = "next-boot"
@@ -459,11 +458,51 @@ func (s Store) Create(record OperationRecord, eventID string, now time.Time) (Op
 			Record:     record,
 			CreatedAt:  now.UTC(),
 		}
+		if !record.Terminal {
+			if err := writeFileAtomic(filepath.Join(dir, unstartedMarker), nil, 0o600); err != nil {
+				return OperationRecord{}, fmt.Errorf("mark operation %q unstarted: %w", record.OperationID, err)
+			}
+		}
 		if err := s.publish(dir, nil, event); err != nil {
 			return OperationRecord{}, err
 		}
 		return record, nil
 	})
+}
+
+// unstartedMarker is present from acceptance until the executor begins. It is
+// a file of its own because released agents refuse a record with a new field.
+// A record without it, as released agents wrote them, counts as begun.
+const unstartedMarker = "unstarted"
+
+// Begin records, durably, that the executor of an operation is about to run.
+// It must be called before the executor changes anything.
+func (s Store) Begin(operationID string) error {
+	dir, err := s.operationDir(operationID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(filepath.Join(dir, unstartedMarker)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("record the start of operation %q: %w", operationID, err)
+	}
+	handle, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer handle.Close()
+	return handle.Sync()
+}
+
+// Unstarted reports whether the executor of an operation never began.
+func (s Store) Unstarted(operationID string) bool {
+	dir, err := s.operationDir(operationID)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, unstartedMarker))
+	return err == nil
 }
 
 func (s Store) OperationIDs() ([]string, error) {

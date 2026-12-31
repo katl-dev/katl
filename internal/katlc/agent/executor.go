@@ -282,6 +282,13 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 	}
 	defer lock.Close()
 
+	// Recovery treats an operation as never run until this is recorded, so it
+	// precedes every executor.
+	if err := e.Store.Begin(record.OperationID); err != nil {
+		e.recordUnhandledExecutionFailure(record.OperationID, err)
+		return err
+	}
+
 	if record.KubeadmControlPlaneConfig != nil {
 		return e.executeKubeadmControlPlaneConfig(ctx, record)
 	}
