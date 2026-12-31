@@ -868,6 +868,51 @@ func mountDevice(partition BlockDevice, mapping string) (string, error) {
 	return "", fmt.Errorf("is not open as %s", path)
 }
 
+// ForeignVolumeMount returns the storage mounted at a volume's mount point when
+// it is not what the volume is bound to, named by PARTUUID where it has one,
+// and "" when nothing or the bound storage is mounted there. The error is the
+// *VolumeBindingError of a binding that does not resolve.
+func ForeignVolumeMount(facts HardwareFacts, system BlockDevice, binding VolumeBinding, encrypted bool) (string, error) {
+	var source string
+	for _, mount := range facts.Mounts {
+		// Mounts stacked on a target follow the ones they cover.
+		if mount.Target == VolumeMountRoot+"/"+binding.Name {
+			source = mount.Source
+		}
+	}
+	if source == "" {
+		return "", nil
+	}
+	partition, err := MatchVolumeBinding(facts, system, binding)
+	if err == nil {
+		mapping := ""
+		if encrypted {
+			mapping = VolumeMapping(binding.Name)
+		}
+		if device, deviceErr := mountDevice(partition, mapping); deviceErr == nil && device == source {
+			return "", nil
+		}
+	}
+	return mountedStorageName(facts.BlockDevices, source), err
+}
+
+// mountedStorageName names a mounted device by the partition that holds it,
+// directly or through a mapping.
+func mountedStorageName(devices []BlockDevice, source string) string {
+	var holds func(BlockDevice) bool
+	holds = func(device BlockDevice) bool {
+		return device.Path == source || slices.ContainsFunc(device.Partitions, holds)
+	}
+	for _, device := range devices {
+		for _, partition := range device.Partitions {
+			if partition.PartitionUUID != "" && holds(partition) {
+				return "PARTUUID=" + partition.PartitionUUID
+			}
+		}
+	}
+	return source
+}
+
 func stateMapping(encrypted bool) string {
 	if encrypted {
 		return StateMapping
