@@ -64,22 +64,42 @@ func activeKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClie
 // etcdRepairNextAction tells how to get past a failed control-plane check.
 const etcdRepairNextAction = "repair the control plane's etcd member or API endpoint, then rerun the upgrade; to drop a member that cannot be repaired, find it with 'katlctl cluster etcd members', remove it with 'katlctl cluster etcd remove', and take its node out of the ClusterConfig"
 
-// checkUpgradedControlPlane waits for the node's etcd member and the cluster
-// endpoint to be healthy. No control plane counts as upgraded until it passes.
-func checkUpgradedControlPlane(ctx context.Context, client agentapi.KatlcAgentClient, endpoint, node string, progress io.Writer) error {
+// checkUpgradedControlPlane checks the node's etcd member and the cluster
+// endpoint. No control plane counts as upgraded until it passes. With wait it
+// observes until the checks pass or ctx ends, and otherwise once, for a caller
+// that changes nothing.
+func checkUpgradedControlPlane(ctx context.Context, client agentapi.KatlcAgentClient, endpoint, node string, wait bool, progress io.Writer) error {
 	endpoint = strings.TrimSpace(endpoint)
 	if endpoint == "" {
 		return fmt.Errorf("cluster control-plane endpoint is not configured")
 	}
+	observe := func(ctx context.Context) error {
+		if err := upgradedEtcdHealth(ctx, client, node); err != nil {
+			return err
+		}
+		if err := dialKubernetesEndpoint(ctx, endpoint); err != nil {
+			return fmt.Errorf("control-plane endpoint %s: %w", endpoint, err)
+		}
+		return nil
+	}
+	var err error
+	if wait {
+		err = awaitControlPlaneChecks(ctx, node, observe, progress)
+	} else {
+		err = observe(ctx)
+	}
+	if err != nil {
+		return fmt.Errorf("control plane %s did not pass its checks: %w", node, err)
+	}
+	_, _ = fmt.Fprintf(progress, "kubernetes upgrade node=%s control-plane-ready endpoint=%s\n", node, endpoint)
+	return nil
+}
+
+func awaitControlPlaneChecks(ctx context.Context, node string, observe func(context.Context) error, progress io.Writer) error {
 	var last error
 	backoff := retry.NewBackoff(kubernetesEndpointPollInterval, kubernetesEndpointPollInterval)
 	_, err := retry.Await(ctx, &backoff, func(ctx context.Context) (struct{}, bool, error) {
-		err := upgradedEtcdHealth(ctx, client, node)
-		if err == nil {
-			if dialErr := dialKubernetesEndpoint(ctx, endpoint); dialErr != nil {
-				err = fmt.Errorf("control-plane endpoint %s: %w", endpoint, dialErr)
-			}
-		}
+		err := observe(ctx)
 		if err != nil && (last == nil || last.Error() != err.Error()) {
 			_, _ = fmt.Fprintf(progress, "kubernetes upgrade node=%s waiting: %v\n", node, err)
 		}
@@ -90,9 +110,8 @@ func checkUpgradedControlPlane(ctx context.Context, client agentapi.KatlcAgentCl
 		return struct{}{}, err == nil, nil
 	}, nil)
 	if err != nil {
-		return fmt.Errorf("control plane %s did not pass its checks: %w", node, errors.Join(last, err))
+		return errors.Join(last, err)
 	}
-	_, _ = fmt.Fprintf(progress, "kubernetes upgrade node=%s control-plane-ready endpoint=%s\n", node, endpoint)
 	return nil
 }
 

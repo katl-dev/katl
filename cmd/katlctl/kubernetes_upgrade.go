@@ -226,13 +226,16 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 			continue
 		}
 		checkCtx, cancel := context.WithTimeout(ctx, opts.timeout)
-		err := checkUpgradedControlPlane(checkCtx, node.conn.Client, topology.ControlPlaneEndpoint.String(), node.node.Name, stderr)
+		err := checkUpgradedControlPlane(checkCtx, node.conn.Client, topology.ControlPlaneEndpoint.String(), node.node.Name, !opts.plan, stderr)
 		cancel()
 		if err != nil {
 			report.RecoveryRequired = true
 			report.NextAction = etcdRepairNextAction
 			report.Nodes = []kubernetesUpgradeNodeReport{{Name: node.node.Name, Role: string(node.node.SystemRole), SourceVersion: node.source, TargetVersion: desiredVersion, Result: "cluster-health-failed", RecoveryRequired: true, NextAction: report.NextAction}}
 			_ = writeKubernetesUpgradeReport(stdout, opts.output, report)
+			if opts.plan {
+				return fmt.Errorf("Kubernetes upgrade plan failed: %w", err)
+			}
 			return fmt.Errorf("Kubernetes upgrade stopped before changing another node: %w", err)
 		}
 		node.position = rolloutChecked
@@ -389,7 +392,7 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 			return nodeReport, fmt.Errorf("Kubernetes upgrade stopped after node %s: missing direct etcd rejoin evidence", target.node.Name)
 		}
 		readyCtx, cancel := context.WithTimeout(ctx, opts.timeout)
-		err := checkUpgradedControlPlane(readyCtx, target.conn.Client, topology.ControlPlaneEndpoint.String(), target.node.Name, stderr)
+		err := checkUpgradedControlPlane(readyCtx, target.conn.Client, topology.ControlPlaneEndpoint.String(), target.node.Name, true, stderr)
 		cancel()
 		if err != nil {
 			nodeReport.Result = "cluster-health-failed"
