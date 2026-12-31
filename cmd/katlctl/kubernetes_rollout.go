@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/katlctl/workstation"
 	"github.com/katl-dev/katl/internal/retry"
@@ -64,7 +65,8 @@ func activeKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClie
 }
 
 // unresolvedKubernetesUpgrade returns the node's latest upgrade operation when
-// it ended needing recovery. A later upgrade operation supersedes it.
+// it ended needing recovery. Only a later upgrade that succeeded supersedes it:
+// one that failed without needing recovery changed nothing.
 func unresolvedKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClient) (*agentapi.OperationStatus, error) {
 	// The agent lists the most recently updated operations first.
 	response, err := client.ListOperations(ctx, &agentapi.ListOperationsRequest{Limit: 100, IncludeDiagnostics: "normal"})
@@ -78,7 +80,9 @@ func unresolvedKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgent
 		if status.GetTerminal() && status.GetRecoveryRequired() {
 			return status, nil
 		}
-		break
+		if status.GetResult() == operation.ResultSucceeded {
+			break
+		}
 	}
 	return nil, nil
 }
