@@ -60,6 +60,9 @@ type currentBoot struct {
 	// Transition names the last operation committed on this boot, which then
 	// no longer runs the selection it booted with.
 	Transition string `json:"transition,omitempty"`
+	// LivePromotion reports that this boot attempted a live promotion, so the
+	// selection's active generation can be other than the booted one.
+	LivePromotion bool `json:"livePromotion,omitempty"`
 }
 
 // CurrentBootGeneration returns the generation that activation recorded for
@@ -215,11 +218,12 @@ func writeLinkWait(root string, wait LinkWait) error {
 // generation a previous boot left and retires a spent manual target for a
 // different generation. Later runs preserve this boot's live promotion and
 // any manual selection queued on this boot.
-func observedBoot(selection BootSelectionRecord, spec GenerationSpec, generationID, commandLine string, knownGood, firstActivation bool) (BootSelectionRecord, error) {
+func observedBoot(selection BootSelectionRecord, spec GenerationSpec, boot runningBoot, commandLine string, firstActivation bool) (BootSelectionRecord, error) {
+	generationID := boot.generationID
 	if err := validatePendingBootTarget(selection, generationID); err != nil {
 		return BootSelectionRecord{}, err
 	}
-	observed := inferBootedSelection(selection, spec, generationID, commandLine, knownGood)
+	observed := inferBootedSelection(selection, spec, classifyBoot(selection, boot), generationID, commandLine)
 	if err := validateBootedSelection(observed, spec, generationID, commandLine); err != nil {
 		return BootSelectionRecord{}, err
 	}
@@ -323,11 +327,12 @@ func livePromotion(root string, selection BootSelectionRecord, running string, r
 	}, nil
 }
 
-// confirmedBoot builds the move that a healthy boot of generationID
-// publishes, or nil when the selection already records it. A rollback runs the
+// confirmedBoot builds the move that a healthy boot publishes, or nil when the
+// selection already records what it should. A rollback runs the
 // older release's rules on the selection this one publishes, so every field
 // must stay meaningful to released runtimes.
-func confirmedBoot(root string, selection BootSelectionRecord, generationID, commandLine, reason string, now time.Time) (*bootMoveRequest, error) {
+func confirmedBoot(root string, selection BootSelectionRecord, boot runningBoot, commandLine, reason string, now time.Time) (*bootMoveRequest, error) {
+	generationID := boot.generationID
 	spec, status, err := ReadGeneration(root, generationID)
 	if err != nil {
 		return nil, err
@@ -338,22 +343,20 @@ func confirmedBoot(root string, selection BootSelectionRecord, generationID, com
 	if err := validatePendingBootTarget(selection, generationID); err != nil {
 		return nil, err
 	}
-	// Health retries preserve a consumed one-shot's temporary boot and any
-	// manual selection queued for another generation.
-	laterManualTarget := selection.TargetBootGenerationID != "" && selection.TargetBootGenerationID != generationID
-	if !selection.PendingHealthValidation && generationID == selection.BootedGenerationID &&
-		IsKnownGood(status) && (selection.BootedOneShot || laterManualTarget) {
+	boot.knownGood = IsKnownGood(status)
+	kind := classifyBoot(selection, boot)
+	// Health retries preserve a consumed one-shot's temporary boot, a manual
+	// selection queued for another generation and a live promotion.
+	if kind == bootKept || kind == bootLivePromoted {
 		if err := validateBootedSelection(selection, spec, generationID, commandLine); err != nil {
 			return nil, err
 		}
 		return nil, nil
 	}
 	publishedDefault := selection.DefaultGenerationID
-	temporary := selection.OneShot && generationID != selection.DefaultGenerationID
-	recoveryBoot := isRecoveryBoot(selection, generationID, IsKnownGood(status))
-	fallbackRecovery := recoveryBoot || isFallbackRecovery(selection, generationID)
-	menuRollback := !recoveryBoot && isManualKnownGoodFallback(selection, generationID)
-	selection = inferBootedSelection(selection, spec, generationID, commandLine, IsKnownGood(status))
+	temporary := kind == bootOneShot
+	fallbackRecovery := kind == bootRecovery || kind == bootMenuRollback || kind == bootFallbackReturn || kind == bootFailedTrial
+	selection = inferBootedSelection(selection, spec, kind, generationID, commandLine)
 	if err := validateBootedSelection(selection, spec, generationID, commandLine); err != nil {
 		return nil, err
 	}
@@ -392,7 +395,7 @@ func confirmedBoot(root string, selection BootSelectionRecord, generationID, com
 	selection.FailedBootGenerationID = ""
 	// Recovery ends with a healthy boot of the published default, or of a
 	// known-good generation booted from the menu, which becomes the default.
-	selection.RecoveryRequired = selection.RecoveryRequired && generationID != publishedDefault && !recoveryBoot
+	selection.RecoveryRequired = selection.RecoveryRequired && generationID != publishedDefault && kind != bootRecovery
 	selection.DefaultBootEntry = nextDefaultBootEntry
 	selection.TargetBootEntry = ""
 	selection.TrialBootEntry = ""
@@ -408,7 +411,7 @@ func confirmedBoot(root string, selection BootSelectionRecord, generationID, com
 		}
 		changes = append(changes, superseded...)
 		recordReplaced = !fallbackRecovery
-		if menuRollback {
+		if kind == bootMenuRollback {
 			_, previousStatus, err := ReadGeneration(root, previousID)
 			if err != nil {
 				return nil, err
@@ -434,37 +437,23 @@ func confirmedBoot(root string, selection BootSelectionRecord, generationID, com
 // no trial pending, one that differs from the recorded boot is a boot-menu
 // pick, and any generation the menu offered is accepted: refusing it leaves the
 // node without its configuration. A pending trial admits only its own targets.
-func inferBootedSelection(selection BootSelectionRecord, spec GenerationSpec, generationID string, commandLine string, knownGood bool) BootSelectionRecord {
+func inferBootedSelection(selection BootSelectionRecord, spec GenerationSpec, kind bootKind, generationID, commandLine string) BootSelectionRecord {
 	cmdlineGeneration, err := SelectedGenerationFromCommandLine(commandLine)
 	if err != nil || cmdlineGeneration != generationID {
 		return selection
 	}
 	entry := strings.TrimSpace(spec.Boot.LoaderEntryPath)
-	if selection.PendingHealthValidation {
-		if !selection.IsPendingBootTarget(generationID) {
-			return selection
-		}
+	switch kind {
+	case bootTrial, bootPendingTarget:
 		switch {
 		case generationID == strings.TrimSpace(selection.TrialGenerationID) && strings.TrimSpace(selection.TrialBootEntry) != "":
 			entry = strings.TrimSpace(selection.TrialBootEntry)
 		case generationID == strings.TrimSpace(selection.TargetBootGenerationID) && strings.TrimSpace(selection.TargetBootEntry) != "":
 			entry = strings.TrimSpace(selection.TargetBootEntry)
 		}
-	} else {
-		failedID := strings.TrimSpace(selection.FailedBootGenerationID)
-		bootedID := strings.TrimSpace(selection.BootedGenerationID)
-		atDefault := generationID == strings.TrimSpace(selection.DefaultGenerationID)
-		switch {
-		case generationID == selection.TargetBootGenerationID:
-		case isManualKnownGoodFallback(selection, generationID):
-		case isRecoveryBoot(selection, generationID, knownGood):
-		case atDefault && (selection.OneShot || selection.BootedOneShot):
-		case atDefault && generationID == strings.TrimSpace(selection.ActiveGenerationID) && generationID != bootedID:
-		case atDefault && failedID != "" && bootedID == failedID:
-		case bootedID != "" && generationID != bootedID:
-		default:
-			return selection
-		}
+	case bootRecovery, bootOneShot, bootMenuRollback, bootFallbackReturn, bootSelected, bootChanged:
+	default:
+		return selection
 	}
 	if generationID != strings.TrimSpace(selection.BootedGenerationID) {
 		selection.BootedOneShot = false
@@ -472,37 +461,6 @@ func inferBootedSelection(selection BootSelectionRecord, spec GenerationSpec, ge
 	selection.BootedGenerationID = generationID
 	selection.BootedBootEntry = entry
 	return selection
-}
-
-// isRecoveryBoot reports a boot-menu boot of a known-good generation while
-// recovery is required, which is how an operator leaves that state.
-func isRecoveryBoot(selection BootSelectionRecord, generationID string, knownGood bool) bool {
-	return !selection.PendingHealthValidation && selection.RecoveryRequired && knownGood &&
-		generationID != "" && generationID != selection.DefaultGenerationID && selection.TargetBootGenerationID == ""
-}
-
-func isManualKnownGoodFallback(selection BootSelectionRecord, generationID string) bool {
-	return !selection.PendingHealthValidation &&
-		generationID != "" &&
-		generationID != strings.TrimSpace(selection.DefaultGenerationID) &&
-		generationID == strings.TrimSpace(selection.PreviousKnownGoodGenerationID)
-}
-
-func isFallbackRecovery(selection BootSelectionRecord, generationID string) bool {
-	if isManualKnownGoodFallback(selection, generationID) {
-		return true
-	}
-	failedID := strings.TrimSpace(selection.FailedBootGenerationID)
-	if !selection.PendingHealthValidation && failedID != "" && generationID != failedID &&
-		generationID == strings.TrimSpace(selection.DefaultGenerationID) &&
-		generationID == strings.TrimSpace(selection.PreviousKnownGoodGenerationID) {
-		return true
-	}
-	return !selection.PendingHealthValidation &&
-		generationID != "" &&
-		generationID != strings.TrimSpace(selection.DefaultGenerationID) &&
-		generationID == strings.TrimSpace(selection.BootedGenerationID) &&
-		generationID == strings.TrimSpace(selection.FailedBootGenerationID)
 }
 
 func validatePendingBootTarget(selection BootSelectionRecord, generationID string) error {

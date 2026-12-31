@@ -325,7 +325,7 @@ func (m *BootMover) failTrialLocked(running, reason string) (trialFailure, error
 	if authority == nil && selection.FailedBootGenerationID == running {
 		return trialFailure{result: reconciled}, nil
 	}
-	if !m.boundTrial(authority, running) {
+	if classifyBoot(selection, runningBoot{generationID: running, trialBound: m.boundTrial(authority, running)}) != bootTrial {
 		effective, err := observeEffectiveBootSelection(m.root, selection, running, authority, m.readEFI)
 		if err != nil {
 			return trialFailure{}, fmt.Errorf("check EFI one-shot boot selection: %w", err)
@@ -1442,7 +1442,12 @@ func (m *BootMover) observe(running string, firstActivation bool) (Record, error
 	if err != nil {
 		return Record{}, err
 	}
-	observed, err := observedBoot(selection, spec, running, m.commandLine, IsKnownGood(status), firstActivation)
+	boot, err := m.bootEvidence(running, nil)
+	if err != nil {
+		return Record{}, err
+	}
+	boot.knownGood = IsKnownGood(status)
+	observed, err := observedBoot(selection, spec, boot, m.commandLine, firstActivation)
 	if err != nil {
 		return Record{}, fmt.Errorf("record booted generation: %w", err)
 	}
@@ -1597,7 +1602,11 @@ func (m *BootMover) ConfirmBoot(reason string) (BootHealthResult, error) {
 		// move replaced the default.
 		promoted := decision == linkWaitPublished && selection.DefaultGenerationID == running
 		if decision == linkWaitConfirm && (authority == nil || m.boundTrial(authority, running)) {
-			request, err := confirmedBoot(m.root, selection, running, m.commandLine, reason, m.timestamp())
+			boot, err := m.bootEvidence(running, authority)
+			if err != nil {
+				return err
+			}
+			request, err := confirmedBoot(m.root, selection, boot, m.commandLine, reason, m.timestamp())
 			if err != nil {
 				return err
 			}
@@ -1655,18 +1664,37 @@ func (m *BootMover) committing(operationID string) error {
 	if err != nil {
 		return err
 	}
-	boot, _, err := readCurrentBoot(m.root)
+	boot, err := m.thisBoot(running)
 	if err != nil {
 		return err
-	}
-	if boot.BootID != m.bootID || boot.GenerationID != running {
-		boot = currentBoot{GenerationID: running, BootID: m.bootID}
 	}
 	boot.Transition = operationID
 	if err := writeCurrentBoot(m.root, boot); err != nil {
 		return err
 	}
 	return m.withdrawLinkWait(running, operationID, "")
+}
+
+// thisBoot returns the current-boot record of the running boot, or a new one.
+func (m *BootMover) thisBoot(running string) (currentBoot, error) {
+	boot, _, err := readCurrentBoot(m.root)
+	if err != nil {
+		return currentBoot{}, err
+	}
+	if boot.BootID != m.bootID || boot.GenerationID != running {
+		boot = currentBoot{GenerationID: running, BootID: m.bootID}
+	}
+	return boot, nil
+}
+
+// bootEvidence gathers the evidence that classifies the running boot. The
+// caller adds whether its generation is known-good.
+func (m *BootMover) bootEvidence(running string, authority *bootMoveIntent) (runningBoot, error) {
+	boot, err := m.thisBoot(running)
+	if err != nil {
+		return runningBoot{}, err
+	}
+	return runningBoot{generationID: running, trialBound: m.boundTrial(authority, running), livePromoted: boot.LivePromotion}, nil
 }
 
 // linkWaitOf returns this boot's wait for the running generation. A record
@@ -1813,7 +1841,8 @@ func (m *BootMover) BeginLinkWait(reason string, links []string) (LinkWait, bool
 			(selection.TargetBootGenerationID == running && !selection.PendingHealthValidation) {
 			return nil
 		}
-		request, err := confirmedBoot(m.root, selection, running, m.commandLine, "", m.timestamp())
+		// A boot with a promotion, a trial or any other commit returned above.
+		request, err := confirmedBoot(m.root, selection, runningBoot{generationID: running}, m.commandLine, "", m.timestamp())
 		if err != nil || request == nil || request.Selection.DefaultGenerationID != running {
 			return nil
 		}
@@ -1990,7 +2019,18 @@ func (m *BootMover) PromoteLive(request LivePromotionRequest) error {
 		return err
 	}
 	_, err = m.moveWith(func(selection BootSelectionRecord, _ *bootMoveIntent) (*bootMoveRequest, error) {
-		return livePromotion(m.root, selection, running, request)
+		move, err := livePromotion(m.root, selection, running, request)
+		if err != nil || move == nil {
+			return move, err
+		}
+		// Recorded before the move, so a retry that finds the promotion
+		// published cannot have lost it.
+		boot, err := m.thisBoot(running)
+		if err != nil {
+			return nil, err
+		}
+		boot.LivePromotion = true
+		return move, writeCurrentBoot(m.root, boot)
 	})
 	return err
 }

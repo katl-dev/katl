@@ -512,6 +512,74 @@ func TestActivateReplacesPreviousBootActiveGeneration(t *testing.T) {
 	}
 }
 
+// A live promotion leaves the kernel on the old generation. Boot health runs
+// again when its unit is restarted, and must not read that as a menu rollback.
+func TestConfirmBootKeepsLivePromotion(t *testing.T) {
+	for _, interrupted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "published", true: "interrupted"}[interrupted], func(t *testing.T) {
+			confirmAfterLivePromotion(t, interrupted)
+		})
+	}
+}
+
+func confirmAfterLivePromotion(t *testing.T, interrupted bool) {
+	t.Helper()
+	root := t.TempDir()
+	now := time.Date(2026, 10, 4, 15, 0, 0, 0, time.UTC)
+	writeBootHealthGeneration(t, root, "gen0", "", CommitStateCommitted, BootStateGood, HealthStateHealthy, now.Add(-2*time.Hour))
+	writeBootHealthGeneration(t, root, "gen1", "gen0", CommitStateCandidate, BootStatePending, HealthStateUnknown, now.Add(-time.Hour))
+	writeBootHealthFallback(t, root, "gen0")
+	writeBootHealthFallback(t, root, "gen1")
+	writeBootHealthSelection(t, root, BootSelectionRecord{
+		APIVersion: APIVersion, Kind: BootSelectionKind,
+		DefaultGenerationID: "gen0", ActiveGenerationID: "gen0", BootedGenerationID: "gen0",
+		DefaultBootEntry: "loader/entries/katl-gen0.conf", BootedBootEntry: "loader/entries/katl-gen0.conf",
+		UpdatedAt: now.Add(-time.Minute),
+	})
+	m, efi := moverOn(t, root, "gen0")
+	if _, _, err := m.Activate("gen0"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ConfirmBoot(""); err != nil {
+		t.Fatal(err)
+	}
+	stopped := errors.New("stopped")
+	if interrupted {
+		m.checkpoint = func(step bootMoveStep) error {
+			if step == stepIntentWritten {
+				return stopped
+			}
+			return nil
+		}
+	}
+	err := m.PromoteLive(LivePromotionRequest{GenerationID: "gen1", OperationID: "live", Now: now})
+	if interrupted != errors.Is(err, stopped) || !interrupted && err != nil {
+		t.Fatalf("PromoteLive() error = %v", err)
+	}
+	m.checkpoint = nil
+
+	// Confirmation also finishes an interrupted promotion.
+	kept := func() {}
+	if !interrupted {
+		kept = keepsBootState(t, root, efi)
+	}
+	result, err := m.ConfirmBoot("")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kept()
+	if selection := selectionOf(t, root); selection.DefaultGenerationID != "gen1" || selection.ActiveGenerationID != "gen1" || efi.entries.Default != "katl-gen1.conf" {
+		t.Fatalf("selection = %#v, firmware default %q, want live gen1", selection, efi.entries.Default)
+	}
+	if result.Promoted || result.DefaultGeneration != "gen1" {
+		t.Fatalf("result = %#v, want gen1 to stay the default", result)
+	}
+	if status := statusOf(t, root, "gen0"); status.CommitState != CommitStateSuperseded {
+		t.Fatalf("gen0 commitState = %s, want superseded", status.CommitState)
+	}
+}
+
 func TestActivateKeepsLivePromotionWithinBoot(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 10, 4, 15, 0, 0, 0, time.UTC)
@@ -685,8 +753,9 @@ func TestConsumedSelectionRetiredByOwner(t *testing.T) {
 
 			selection := selectionOf(t, root)
 			if selection.TargetBootGenerationID != "" || selection.TargetBootEntry != "" ||
-				selection.DefaultGenerationID != "gen2" || selection.DefaultBootEntry != "loader/entries/katl-gen2.conf" {
-				t.Fatalf("selection after %s = %#v, want gen2 as default and no target", next, selection)
+				selection.DefaultGenerationID != "gen2" || selection.DefaultBootEntry != "loader/entries/katl-gen2.conf" ||
+				selection.PreviousKnownGoodGenerationID != "gen1" {
+				t.Fatalf("selection after %s = %#v, want gen2 as default, gen1 as previous known-good and no target", next, selection)
 			}
 			if efi.written {
 				t.Fatalf("%s wrote firmware variables", next)
