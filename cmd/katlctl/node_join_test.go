@@ -35,6 +35,7 @@ func TestNodeJoin(t *testing.T) {
 		// material request after the check passed, "credential" and "target-eof"
 		// (the target drops the join readiness check) for good.
 		outage string
+		forged bool
 	}{
 		{name: "control plane", role: inventory.RoleControlPlane},
 		{name: "worker", role: inventory.RoleWorker},
@@ -53,6 +54,7 @@ func TestNodeJoin(t *testing.T) {
 		{name: "resume trial boot", role: inventory.RoleControlPlane, resume: true},
 		{name: "source credentials", role: inventory.RoleWorker, source: true},
 		{name: "compiled bundle", role: inventory.RoleWorker, bundle: true},
+		{name: "forged extension attestation", role: inventory.RoleWorker, forged: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeClusterConfig(t)
@@ -97,6 +99,11 @@ func TestNodeJoin(t *testing.T) {
 `, test.role == inventory.RoleControlPlane, offlineRole == inventory.RoleControlPlane)
 			if test.noControlPlane {
 				source = strings.Replace(source, "controlPlane: true", "controlPlane: false", 1)
+			}
+			if test.forged {
+				fixtureLookups(t)
+				serveExtensionRegistry(t, &extensionRegistry{bundle: admissionFixture(t, "bad-signature")})
+				source = withExtensionSelection(t, source)
 			}
 			if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 				t.Fatal(err)
@@ -326,6 +333,13 @@ func TestNodeJoin(t *testing.T) {
 				}
 				if joins != 0 {
 					t.Fatal("refused request attempted membership change")
+				}
+				return
+			}
+			if test.forged {
+				err := run(t.Context(), args, &stdout, &stderr)
+				if err == nil || !strings.Contains(err.Error(), "failed provenance verification") || !strings.Contains(err.Error(), "no node was changed") || joins != 0 {
+					t.Fatalf("a forged attestation reached the join: joins=%d error=%v", joins, err)
 				}
 				return
 			}

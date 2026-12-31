@@ -155,7 +155,7 @@ func TestClusterApplyAfterBootstrapKeepsKubeadmConfig(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			loaded, err := loadNodeConfiguration(context.Background(), sourcePath, configbundle.PlanningInputs{Nodes: []string{test.node}})
+			loaded, err := loadNodeConfiguration(context.Background(), sourcePath, configbundle.PlanningInputs{Nodes: []string{test.node}}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

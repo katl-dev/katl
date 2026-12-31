@@ -39,7 +39,7 @@ func TestCollectAndAdmitUsesResolvedDigest(t *testing.T) {
 		t.Fatal(err)
 	}
 	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "v2026.11.10"}
-	record, _, err := CollectAndAdmit(t.Context(), ref, fixture.ManifestDigest, extensionprovenance.Policy{}, writer, server.Client(), false)
+	record, _, err := CollectAndAdmit(t.Context(), ref, fixture.ManifestDigest, extensionprovenance.Policy{}, writer, WorkstationLookups(t.Context()), server.Client(), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -837,7 +837,7 @@ func TestCollectAndAdmitCachesInWorld(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", outside)
 	t.Setenv("XDG_CONFIG_HOME", outside)
 	anchor, files := signedRepository(t, time.Now().Add(time.Hour))
-	cacheDir, mirror, admit := worldAdmission(t, anchor, files)
+	cacheDir, mirror, admit := worldAdmission(t, anchor, files, new([]error))
 
 	if record := admit(); record.Verdict != extensionprovenance.Verified {
 		t.Fatalf("verdict = %s (%s)", record.Verdict, record.Reason)
@@ -918,11 +918,13 @@ func TestCollectAndAdmitReportsUnusableCache(t *testing.T) {
 			if test.offline {
 				files = nil
 			}
-			cacheDir, mirror, admit := worldAdmission(t, anchor, files)
+			var warnings []error
+			cacheDir, mirror, admit := worldAdmission(t, anchor, files, &warnings)
 			if test.prepare != nil {
 				test.prepare(t, cacheDir, mirror, admit)
 			}
 
+			warnings = nil
 			record := admit()
 			if record.Verdict != test.want {
 				t.Fatalf("verdict = %s, want %s (%s)", record.Verdict, test.want, record.Reason)
@@ -933,9 +935,14 @@ func TestCollectAndAdmitReportsUnusableCache(t *testing.T) {
 				}
 				return
 			}
+			// The operator is always told. The record carries the cache failure only
+			// when it decided the verdict.
 			for _, want := range []string{cacheDir, test.cause} {
-				if !strings.Contains(record.Reason, want) {
-					t.Errorf("reason does not report %q: %s", want, record.Reason)
+				if len(warnings) != 1 || !strings.Contains(warnings[0].Error(), want) {
+					t.Errorf("warnings do not report %q: %v", want, warnings)
+				}
+				if got := strings.Contains(record.Reason, want); got != (test.want == extensionprovenance.Unavailable) {
+					t.Errorf("reason reports %q = %v under verdict %s: %s", want, got, record.Verdict, record.Reason)
 				}
 			}
 			if strings.Contains(record.Reason, "Sigstore trust root is stale") {
@@ -948,7 +955,7 @@ func TestCollectAndAdmitReportsUnusableCache(t *testing.T) {
 // worldAdmission points the workstation configuration, and so the cache, at a
 // fresh directory. admit evaluates an allowed, released attestation against
 // local registry, tag and TUF services.
-func worldAdmission(t *testing.T, anchor []byte, files map[string][]byte) (cacheDir, mirrorURL string, admit func() extensionprovenance.Record) {
+func worldAdmission(t *testing.T, anchor []byte, files map[string][]byte, warnings *[]error) (cacheDir, mirrorURL string, admit func() extensionprovenance.Record) {
 	t.Helper()
 	world := t.TempDir()
 	t.Setenv("KATLCTL_CONFIG", filepath.Join(world, "katlctl.yaml"))
@@ -981,7 +988,16 @@ func worldAdmission(t *testing.T, anchor []byte, files map[string][]byte) (cache
 	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "v2026.11.10"}
 	return filepath.Join(world, "cache"), mirror.URL, func() extensionprovenance.Record {
 		t.Helper()
-		record, _, err := collectAndAdmitFrom(t.Context(), services, ref, fixture.ManifestDigest, policy, writer, registry.Client(), false)
+		lookups := services.lookups(t.Context())
+		trustRoot := lookups.TrustRoot
+		lookups.TrustRoot = func() TrustRoot {
+			trust := trustRoot()
+			if warning := trust.CacheWarning(); warning != nil {
+				*warnings = append(*warnings, warning)
+			}
+			return trust
+		}
+		record, _, err := CollectAndAdmit(t.Context(), ref, fixture.ManifestDigest, policy, writer, lookups, registry.Client(), false)
 		if err != nil {
 			t.Fatal(err)
 		}

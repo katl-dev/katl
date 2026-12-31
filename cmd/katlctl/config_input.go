@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,9 +26,14 @@ type nodeConfigurationInput struct {
 	ClusterName string
 	Inventory   inventory.Inventory
 	Nodes       map[string]configapply.RenderNodeRequest
+	// Extensions reports the admission of each selection in Nodes.
+	Extensions []configbundle.ExtensionReportEntry
 }
 
-func loadNodeConfiguration(ctx context.Context, path string, planning configbundle.PlanningInputs) (nodeConfigurationInput, error) {
+// loadNodeConfiguration reads ClusterConfig YAML or a compiled bundle. admitter
+// pins and admits the bundle selections of ClusterConfig YAML; a caller that
+// sends no node configuration passes nil.
+func loadNodeConfiguration(ctx context.Context, path string, planning configbundle.PlanningInputs, admitter configbundle.ExtensionAdmitter) (nodeConfigurationInput, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nodeConfigurationInput{}, err
@@ -35,13 +41,19 @@ func loadNodeConfiguration(ctx context.Context, path string, planning configbund
 	result := nodeConfigurationInput{Nodes: make(map[string]configapply.RenderNodeRequest)}
 	if _, err := configbundle.DecodeSource(bytes.NewReader(data)); err == nil {
 		compiled, err := configbundle.PlanConfiguration(configbundle.BuildRequest{
-			Context:    ctx,
-			SourcePath: path,
-			Planning:   planning,
+			Context:           ctx,
+			SourcePath:        path,
+			Planning:          planning,
+			ExtensionAdmitter: admitter,
 		})
+		var incomplete *configbundle.IncompleteAdmissionError
+		if errors.As(err, &incomplete) && errors.Is(incomplete, context.DeadlineExceeded) {
+			return nodeConfigurationInput{}, fmt.Errorf("admission of %s did not finish within --timeout; no node was changed. Rerun with a longer --timeout.", incomplete.Reference)
+		}
 		if err != nil {
 			return nodeConfigurationInput{}, err
 		}
+		result.Extensions = compiled.SystemExtensionReport
 		result.ClusterName = compiled.ClusterName
 		result.Source = true
 		result.Inventory = compiled.Plan.BootstrapInventory
@@ -53,6 +65,7 @@ func loadNodeConfiguration(ctx context.Context, path string, planning configbund
 				Kubeadm:                   compiled.NodeKubeadmConfigs[node.Name],
 				SourceID:                  compiled.ClusterName,
 				SystemExtensionSelections: &selections,
+				SystemExtensionAdmissions: compiled.SystemExtensionAdmissions[node.Name],
 				APIProxy:                  node.APIProxy,
 			}
 		}

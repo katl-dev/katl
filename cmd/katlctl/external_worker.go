@@ -36,7 +36,7 @@ func runExternalNodeJoin(ctx context.Context, opts nodeJoinOptions, inv inventor
 				return fmt.Errorf("read bootstrap kubeconfig: %w", err)
 			}
 		}
-		configuration, err := loadNodeConfiguration(ctx, opts.configPath, configbundle.PlanningInputs{Nodes: []string{target.Name}})
+		configuration, err := loadNodeConfiguration(ctx, opts.configPath, configbundle.PlanningInputs{Nodes: []string{target.Name}}, newExtensionAdmitter(ctx, stderr, nil))
 		if err != nil {
 			return err
 		}

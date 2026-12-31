@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strings"
-	"sync"
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionprovenance/verify"
@@ -59,19 +59,9 @@ func readExtensionAdmissions(ctx context.Context, session *managementSession, co
 		return extensionAdmissions{}, nil
 	}
 
-	response, err := session.client.GetExtensionAdmissions(session.ctx, &agentapi.GetExtensionAdmissionsRequest{GenerationId: generationID})
-	switch status.Code(err) {
-	case codes.OK:
-	case codes.Unimplemented:
-		return extensionAdmissions{Note: fmt.Sprintf("node %s's release does not report extension admissions; upgrade %s to a release that does", node, node)}, nil
-	case codes.DataLoss, codes.FailedPrecondition:
-		return extensionAdmissions{Note: fmt.Sprintf("node %s's stored admission records cannot be re-verified: %s", node, status.Convert(err).Message())}, nil
-	default:
-		return extensionAdmissions{}, fmt.Errorf("read extension admissions from %s: %w", node, err)
-	}
-	records, err := extensionprovenance.DecodeRecords(response.GetRecords(), extensionrelease.ValidateRepository)
-	if err != nil {
-		return extensionAdmissions{Note: fmt.Sprintf("node %s returned extension admission records that cannot be read: %v", node, err)}, nil
+	records, note, err := fetchExtensionAdmissions(session.ctx, session.client, node, generationID)
+	if err != nil || note != "" {
+		return extensionAdmissions{Note: note}, err
 	}
 
 	policy, assumed := extensionprovenance.Policy{}, strings.TrimSpace(configPath) == ""
@@ -80,11 +70,7 @@ func readExtensionAdmissions(ctx context.Context, session *managementSession, co
 			return extensionAdmissions{}, err
 		}
 	}
-	// Each lookup is made at most once per run, so that an offline workstation
-	// waits for it once however many records need it.
-	lookups := extensionAdmissionLookups(ctx)
-	lookups.TrustRoot = sync.OnceValue(lookups.TrustRoot)
-	lookups.ReleasedTags = sync.OnceValues(lookups.ReleasedTags)
+	lookups := invocationLookups(ctx, io.Discard)
 	admissions := extensionAdmissions{Reports: make(map[string]*extensionAdmissionReport)}
 	for _, extension := range extensions {
 		record, ok := admissionRecordFor(records, extension)
@@ -109,6 +95,27 @@ func readExtensionAdmissions(ctx context.Context, session *managementSession, co
 		admissions.Reports[extension.GetName()] = report
 	}
 	return admissions, nil
+}
+
+// fetchExtensionAdmissions reads the admission records of a node's generation,
+// or of its current one when generationID is empty. note says why the node
+// cannot supply them.
+func fetchExtensionAdmissions(ctx context.Context, client agentapi.KatlcAgentClient, node, generationID string) (records extensionprovenance.Records, note string, err error) {
+	response, err := client.GetExtensionAdmissions(ctx, &agentapi.GetExtensionAdmissionsRequest{GenerationId: generationID})
+	switch status.Code(err) {
+	case codes.OK:
+	case codes.Unimplemented:
+		return records, fmt.Sprintf("node %s's release does not report extension admissions; upgrade %s to a release that does", node, node), nil
+	case codes.DataLoss, codes.FailedPrecondition:
+		return records, fmt.Sprintf("node %s's stored admission records cannot be re-verified: %s", node, status.Convert(err).Message()), nil
+	default:
+		return records, "", fmt.Errorf("read extension admissions from %s: %w", node, err)
+	}
+	records, err = extensionprovenance.DecodeRecords(response.GetRecords(), extensionrelease.ValidateRepository)
+	if err != nil {
+		return extensionprovenance.Records{}, fmt.Sprintf("node %s returned extension admission records that cannot be read: %v", node, err), nil
+	}
+	return records, "", nil
 }
 
 // reverificationError reports that the node's records could not be re-verified

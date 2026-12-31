@@ -350,6 +350,7 @@ type hostUpgradeReport struct {
 	BootHealth           string                       `json:"bootHealth"`
 	BootHealthDiagnostic string                       `json:"bootHealthDiagnostic,omitempty"`
 	Kubernetes           string                       `json:"kubernetes,omitempty"`
+	Extensions           []extensionPlanEntry         `json:"extensions,omitempty"`
 }
 
 type hostUpgradeArtifact struct {
@@ -520,7 +521,20 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 	// Published releases are immutable; local builds may reuse a version label
 	// with different runtime or extension content and must undergo preflight.
 	if localArtifact == nil && !opts.applyConfig && current.GetRuntimeVersion() == opts.version && installedFlavour == opts.flavour && current.GetCommitState() == generation.CommitStateCommitted && current.GetBootState() == generation.BootStateGood && current.GetHealthState() == generation.HealthStateHealthy {
-		return reportInstalledHostUpgrade(ctx, conn.Client, opts, target, status, recoveryRequirement, image, operation.ResultSucceeded, stdout, stderr)
+		return reportInstalledHostUpgrade(ctx, conn.Client, opts, target, status, recoveryRequirement, image, operation.ResultSucceeded, nil, stdout, stderr)
+	}
+	// The configuration renders first, so that a refused one stages nothing.
+	var configYAML []byte
+	var extensions []extensionPlanEntry
+	if opts.applyConfig {
+		admitter := newExtensionAdmitter(ctx, stderr, func(ctx context.Context, node string) (nodeAdmissions, error) {
+			records, _, err := fetchExtensionAdmissions(ctx, conn.Client, node, "")
+			return nodeAdmissions{records: records.Records}, err
+		})
+		configYAML, extensions, err = renderUpgradeConfig(ctx, opts.target.clusterConfigPath, status.GetInventoryNodeName(), status.GetSupportedOperationKinds(), admitter)
+		if err != nil {
+			return err
+		}
 	}
 	if localArtifact != nil {
 		localRef, err := stageHostUpgradeArtifact(ctx, conn.Client, strings.TrimSpace(opts.actor), status, *localArtifact, target.nodeName, stderr)
@@ -552,11 +566,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 		},
 	}
 	if opts.applyConfig {
-		document, err := renderUpgradeConfig(ctx, opts.target.clusterConfigPath, status.GetInventoryNodeName(), status.GetSupportedOperationKinds())
-		if err != nil {
-			return err
-		}
-		submit.HostUpgrade.ConfigYaml = string(document)
+		submit.HostUpgrade.ConfigYaml = string(configYAML)
 		submit.HostUpgrade.ReportRefusal = true
 	}
 	useHandoff := slices.Contains(status.GetSupportedOperationKinds(), "host-upgrade-handoff")
@@ -586,7 +596,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 	}
 	if preview := prepared.GetHostUpgradePreview(); preview != nil {
 		if preview.GetNoChanges() {
-			return reportInstalledHostUpgrade(ctx, conn.Client, opts, target, status, recoveryRequirement, image, "unchanged", stdout, stderr)
+			return reportInstalledHostUpgrade(ctx, conn.Client, opts, target, status, recoveryRequirement, image, "unchanged", extensions, stdout, stderr)
 		}
 		submit.HostUpgrade.ImageSha256 = preview.ImageSha256
 		submit.HostUpgrade.ImageSizeBytes = preview.ImageSizeBytes
@@ -598,6 +608,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 		Image:      image,
 		Result:     "planned",
 		BootHealth: "not-run",
+		Extensions: extensions,
 	}
 	report.Plan = prepared.HostUpgradePreview
 	report.DeferredChecks = false
@@ -696,7 +707,7 @@ func observedBootHealth(verified verifiedNodeBoot, targetGeneration string) stri
 	return "unknown"
 }
 
-func reportInstalledHostUpgrade(ctx context.Context, client agentapi.KatlcAgentClient, opts hostUpgradeOptions, target managementTarget, status *agentapi.NodeStatus, requirement nodeRecoveryRequirement, image, result string, stdout, stderr io.Writer) error {
+func reportInstalledHostUpgrade(ctx context.Context, client agentapi.KatlcAgentClient, opts hostUpgradeOptions, target managementTarget, status *agentapi.NodeStatus, requirement nodeRecoveryRequirement, image, result string, extensions []extensionPlanEntry, stdout, stderr io.Writer) error {
 	node := target.nodeName
 	if node == "" {
 		node = target.endpoint.String()
@@ -720,6 +731,7 @@ func reportInstalledHostUpgrade(ctx context.Context, client agentapi.KatlcAgentC
 		Node: node, Version: opts.version, Flavour: opts.flavour, Image: image, Result: result,
 		BootHealth:           firstNonEmpty(strings.TrimSpace(status.GetBootHealthState()), "unknown"),
 		BootHealthDiagnostic: strings.TrimSpace(status.GetBootHealthDiagnostic()), Kubernetes: recovery.State,
+		Extensions: extensions,
 	}
 	if err := writeHostUpgradeReport(stdout, opts.output, report); err != nil || opts.output == "json" || report.BootHealthDiagnostic == "" {
 		return err
@@ -732,6 +744,9 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 	label := "KatlOS" + flavour.Suffix(report.Flavour)
 	if output == "json" {
 		return writeJSON(stdout, report)
+	}
+	if err := writeExtensionPlan(stdout, report.Extensions); err != nil {
+		return err
 	}
 	if report.Result == "planned" {
 		if report.Plan == nil {
@@ -2510,7 +2525,8 @@ func renderNodeConfig(opts nodeConfigInputOptions, mode string, stderr io.Writer
 	if strings.TrimSpace(opts.desiredVersion) == "" {
 		return nil, fmt.Errorf("--desired-version is required")
 	}
-	config, err := loadNodeConfiguration(context.Background(), opts.configPath, configbundle.PlanningInputs{Nodes: []string{opts.nodeName}})
+	ctx := context.Background()
+	config, err := loadNodeConfiguration(ctx, opts.configPath, configbundle.PlanningInputs{Nodes: []string{opts.nodeName}}, newExtensionAdmitter(ctx, stderr, nil))
 	if err != nil {
 		return nil, err
 	}
@@ -2524,6 +2540,9 @@ func renderNodeConfig(opts nodeConfigInputOptions, mode string, stderr io.Writer
 	render.DesiredVersion = opts.desiredVersion
 	render.ApplyMode = mode
 	render.ForThisRelease()
+	if err := writeExtensionPlan(stderr, extensionPlanEntries(config.Extensions, opts.nodeName, render.ExtensionAdmission)); err != nil {
+		return nil, err
+	}
 	return configapply.RenderNodeConfigurationChange(render)
 }
 
@@ -3415,7 +3434,7 @@ func bootstrapInventory(ctx context.Context, opts clusterBootstrapOptions, stder
 	if strings.TrimSpace(opts.controlPlaneEndpoint) != "" {
 		return inventory.Inventory{}, "", fmt.Errorf("--control-plane-endpoint conflicts with the endpoint embedded in the cluster config")
 	}
-	config, err := loadNodeConfiguration(ctx, configPath, configbundle.PlanningInputs{KubernetesBundle: opts.kubernetesBundle})
+	config, err := loadNodeConfiguration(ctx, configPath, configbundle.PlanningInputs{KubernetesBundle: opts.kubernetesBundle}, nil)
 	if err != nil {
 		return inventory.Inventory{}, "", err
 	}

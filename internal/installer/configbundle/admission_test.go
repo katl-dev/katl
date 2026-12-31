@@ -24,6 +24,26 @@ type fakeAdmitter struct {
 	cancel   context.CancelFunc
 	resolved []string
 	admitted []string
+	// held is each node's stored record and running its recorded references.
+	held    map[string]extensionprovenance.Record
+	running map[string]string
+}
+
+func (f *fakeAdmitter) Runs(_ context.Context, node, ref, digest string) (bool, error) {
+	return f.running[node] == ref && digest == admissionTestDigest, nil
+}
+
+func (f *fakeAdmitter) Recorded(_ context.Context, node string, repository reference.Named, digest string, policy extensionprovenance.Policy) (*extensionprovenance.Record, error) {
+	record, ok := f.held[node]
+	if !ok {
+		return nil, nil
+	}
+	policyDigest, err := policy.Digest(extensionrelease.ValidateRepository)
+	if err != nil {
+		return nil, err
+	}
+	record.Repository, record.OCIManifestDigest, record.PolicyDigest = repository.Name(), digest, policyDigest
+	return &record, nil
 }
 
 func (f *fakeAdmitter) ResolveTag(_ context.Context, ref string) (string, error) {
@@ -213,5 +233,48 @@ func TestPlanConfigurationAdmitsPlannedNodes(t *testing.T) {
 	}
 	if len(planned.SystemExtensionAdmissions) != 1 || len(planned.SystemExtensionAdmissions[names[0]]) != 1 || len(planned.SystemExtensionReport) != 1 {
 		t.Fatalf("admissions = %+v, report = %+v", planned.SystemExtensionAdmissions, planned.SystemExtensionReport)
+	}
+}
+
+func TestAdmissionKeepsWhatTheNodeHolds(t *testing.T) {
+	const tagged = "registry.invalid/driver:stable"
+	verdicts := func(verdict extensionprovenance.Verdict, reason string) extensionprovenance.Record {
+		return extensionprovenance.Record{Verdict: verdict, Reason: reason}
+	}
+	pinned := tagged + "@" + admissionTestDigest
+	for _, test := range []struct {
+		name       string
+		held       extensionprovenance.Record
+		running    string
+		collected  extensionprovenance.Record
+		want       extensionprovenance.Record
+		reference  string
+		reverified bool
+		collects   int
+	}{
+		{name: "verified is not collected again", held: verdicts(extensionprovenance.Verified, "a"), want: verdicts(extensionprovenance.Verified, "a"), reference: pinned, reverified: true},
+		{name: "unsigned is not collected again", held: verdicts(extensionprovenance.Unsigned, ""), want: verdicts(extensionprovenance.Unsigned, ""), reference: pinned, reverified: true},
+		{name: "unavailable recovers", held: verdicts(extensionprovenance.Unavailable, "a"), collected: verdicts(extensionprovenance.Unsigned, ""), want: verdicts(extensionprovenance.Unsigned, ""), reference: pinned, collects: 1},
+		{name: "still unavailable is unchanged", held: verdicts(extensionprovenance.Unavailable, "a"), collected: verdicts(extensionprovenance.Unavailable, "b"), want: verdicts(extensionprovenance.Unavailable, "a"), reference: pinned, reverified: true, collects: 1},
+		{name: "running reference is kept", held: verdicts(extensionprovenance.Verified, "a"), running: tagged, want: verdicts(extensionprovenance.Verified, "a"), reference: tagged, reverified: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			admitter := &fakeAdmitter{
+				held:     map[string]extensionprovenance.Record{"a": test.held},
+				running:  map[string]string{"a": test.running},
+				verdicts: map[string]extensionprovenance.Record{"registry.invalid/driver": test.collected},
+			}
+			got, err := admitExtensions(context.Background(), admitter, []admissionNode{{name: "a", selections: bundleSelections(tagged)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			record := got.records["a"][0]
+			if record.Verdict != test.want.Verdict || record.Reason != test.want.Reason || got.report[0].Reverified != test.reverified || len(admitter.admitted) != test.collects {
+				t.Fatalf("record = %+v, reverified = %v, collected %d times", record, got.report[0].Reverified, len(admitter.admitted))
+			}
+			if reference := got.selections["a"][0].Bundle; reference != test.reference {
+				t.Fatalf("reference = %q, want %q", reference, test.reference)
+			}
+		})
 	}
 }

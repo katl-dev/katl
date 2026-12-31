@@ -75,11 +75,7 @@ func (s admissionServices) lookups(ctx context.Context) Lookups {
 
 // CollectAndAdmit evaluates an already resolved manifest in the repository
 // named by ref, using the workstation's registry credentials when requested.
-func CollectAndAdmit(ctx context.Context, ref reference.Named, manifestDigest string, policy extensionprovenance.Policy, writer extensionprovenance.Writer, registryClient *http.Client, useDockerCredentials bool) (extensionprovenance.Record, []extensionprovenance.Source, error) {
-	return collectAndAdmitFrom(ctx, workstationServices(), ref, manifestDigest, policy, writer, registryClient, useDockerCredentials)
-}
-
-func collectAndAdmitFrom(ctx context.Context, services admissionServices, ref reference.Named, manifestDigest string, policy extensionprovenance.Policy, writer extensionprovenance.Writer, registryClient *http.Client, useDockerCredentials bool) (extensionprovenance.Record, []extensionprovenance.Source, error) {
+func CollectAndAdmit(ctx context.Context, ref reference.Named, manifestDigest string, policy extensionprovenance.Policy, writer extensionprovenance.Writer, lookups Lookups, registryClient *http.Client, useDockerCredentials bool) (extensionprovenance.Record, []extensionprovenance.Source, error) {
 	subject := digest.Digest(manifestDigest)
 	if subject.Validate() != nil || subject.Algorithm() != digest.SHA256 {
 		return extensionprovenance.Record{}, nil, fmt.Errorf("expected a SHA-256 manifest digest")
@@ -88,7 +84,6 @@ func collectAndAdmitFrom(ctx context.Context, services admissionServices, ref re
 	if err != nil {
 		return extensionprovenance.Record{}, nil, err
 	}
-	lookups := services.lookups(ctx)
 	request := Request{Repository: ref.Name(), ManifestDigest: manifestDigest, Policy: policy, ReleasedTags: lookups.ReleasedTags}
 	return collectAndAdmit(ctx, repository, request, writer, defaultLimits, lookups.TrustRoot)
 }

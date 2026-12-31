@@ -154,7 +154,7 @@ func TestUpgradeWithConfigurationTellsAnOlderNodeToUpgradeAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := renderUpgradeConfig(context.Background(), configPath, "cp-1", []string{"extension-admission/v1"})
+	_, _, err := renderUpgradeConfig(context.Background(), configPath, "cp-1", []string{"extension-admission/v1"}, nil)
 
 	if err == nil || !strings.Contains(err.Error(), "without --apply-config") || !strings.Contains(err.Error(), "katlctl cluster apply --config CLUSTER.yaml --node cp-1") {
 		t.Fatalf("renderUpgradeConfig() error = %v, want the upgrade and apply to run separately", err)

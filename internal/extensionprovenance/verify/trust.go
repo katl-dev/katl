@@ -71,6 +71,10 @@ func loadTrustRoot(ctx context.Context, cacheDir, mirror string, anchor []byte, 
 	return TrustRoot{Material: material, cacheErr: cacheErr}
 }
 
+// CacheWarning reports that the trust root cache could not be created or
+// written, or nil.
+func (t TrustRoot) CacheWarning() error { return t.cacheErr }
+
 // cacheFailure returns the error to report when err shows that the cache could
 // not be created or written, and nil otherwise. A refresh touches the
 // filesystem only through the cache.
