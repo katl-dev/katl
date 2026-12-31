@@ -34,7 +34,7 @@ func (m *BootMover) ValidateMutationBase(expected string) error {
 		}
 		for _, item := range items {
 			if item.Status.CommitState == CommitStateCandidate {
-				return fmt.Errorf("candidate generation %q is pending; complete it or explicitly remove it before applying configuration or upgrading, with 'katlctl node generations remove %s <node>'", item.Spec.GenerationID, item.Spec.GenerationID)
+				return fmt.Errorf("candidate generation %q is pending; complete it or explicitly remove it before applying configuration or upgrading, with 'katlctl node generations remove %s <node> --config cluster.yaml'", item.Spec.GenerationID, item.Spec.GenerationID)
 			}
 		}
 		return nil

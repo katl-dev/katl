@@ -84,19 +84,21 @@ func (e *Executor) applyVolumes(ctx context.Context, recovery *volumeRecovery, k
 	}
 
 	recovery.run, recovery.devices = run, e.volumeDevices
-	recovery.bindings, recovery.prepared = volumeBindingsByName(currentBindings), plan.prepare
+	recovery.bindings = volumeBindingsByName(currentBindings)
 	for _, name := range plan.stopNames {
 		if err := recovery.stop(ctx, name); err != nil {
 			return nil, recovery.restore(ctx, err)
 		}
 	}
-	if err := closeVolumeMappings(ctx, run, current.Install.Volumes, plan); err != nil {
+	mappings := volumeMappingNames(current.Install.Volumes, plan)
+	if err := closeVolumeMappings(ctx, run, mappings); err != nil {
 		return nil, recovery.restore(ctx, err)
 	}
 	if len(plan.prepare) == 0 {
 		return plan.bindings, nil
 	}
 
+	recovery.prepared, recovery.mapped = plan.prepare, mappings
 	if err := recovery.rewriting(plan.prepare); err != nil {
 		return nil, recovery.restore(ctx, err)
 	}
@@ -127,11 +129,8 @@ func (e *Executor) applyVolumes(ctx context.Context, recovery *volumeRecovery, k
 	return sortedVolumeBindings(byName), nil
 }
 
-// closeVolumeMappings closes the mappings of the encrypted volumes the plan
-// stops or prepares. systemd-cryptsetup reports success for a name that is
-// already open, whatever it is open on, so a mapping left open would be
-// mounted in place of the volume's new storage.
-func closeVolumeMappings(ctx context.Context, run ToolRunner, current []manifest.Volume, plan volumeTransitionPlan) error {
+// volumeMappingNames are the encrypted volumes the plan stops or prepares.
+func volumeMappingNames(current []manifest.Volume, plan volumeTransitionPlan) []string {
 	var names []string
 	for _, volume := range current {
 		if volume.Encrypted() && slices.Contains(plan.stopNames, volume.Name) {
@@ -143,7 +142,14 @@ func closeVolumeMappings(ctx context.Context, run ToolRunner, current []manifest
 			names = append(names, volume.Name)
 		}
 	}
-	for _, name := range uniqueSorted(names) {
+	return uniqueSorted(names)
+}
+
+// closeVolumeMappings closes the volumes' mappings. systemd-cryptsetup reports success for a name that is
+// already open, whatever it is open on, so a mapping left open would be
+// mounted in place of the volume's new storage.
+func closeVolumeMappings(ctx context.Context, run ToolRunner, names []string) error {
+	for _, name := range names {
 		if err := lockVolumeMapping(ctx, run, disk.VolumeMapping(name)); err != nil {
 			return fmt.Errorf("lock volume %s: %w; stop workloads using /var/mnt/%s and retry", name, err, name)
 		}

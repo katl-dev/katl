@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
+	"github.com/katl-dev/katl/internal/installer/disk"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
@@ -262,5 +263,124 @@ func TestInterruptedVolumeChangeNamesVolumes(t *testing.T) {
 	record := change.record(t)
 	if !record.Terminal || !mentionsAll(record.FailureReason+"\n"+record.NextAction, "volumes keep", "may not be mounted", "repartitioned or formatted", "katlctl cluster apply") {
 		t.Fatalf("record = %+v, want terminal record naming keep as unmounted and rewritten", record)
+	}
+}
+
+// mountedKeep models what is mounted at /var/mnt/keep: starting a mount unit
+// that is already active mounts nothing.
+type mountedKeep struct {
+	source string
+}
+
+func (m *mountedKeep) mount(source string) {
+	if m.source == "" {
+		m.source = source
+	}
+}
+
+// lateFailureRunner mounts the replacement in the forward volume activation and
+// then fails it; the rollback's activation succeeds.
+type lateFailureRunner struct {
+	keep        *mountedKeep
+	activations int
+}
+
+func (r *lateFailureRunner) Run(ctx context.Context, command configapply.Command) (configapply.CommandResult, error) {
+	if command.Name == "volume-mount-activate" {
+		r.activations++
+		if r.activations == 1 {
+			r.keep.mount("replacement")
+			return configapply.CommandResult{ExitStatus: 1}, nil
+		}
+		r.keep.mount("previous")
+	}
+	return (&fakeConfigApplyRunner{}).Run(ctx, command)
+}
+
+func TestRollbackAfterVolumeActivationMountsPreviousStorage(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		busy   bool
+		source string
+		result string
+		says   []string
+	}{
+		{name: "replacement unmounted", source: "previous", result: operation.ResultFailedRolledBack},
+		{
+			name: "replacement busy", busy: true, source: "replacement", result: operation.ResultFailedNeedsRepair,
+			says: []string{"volume keep", "may be mounted from the storage the apply prepared", "reboot"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			change := newVolumeChange(t, replaceKeep)
+			keep := &mountedKeep{source: "previous"}
+			change.executor.ConfigApplyRunner = &lateFailureRunner{keep: keep}
+			change.executor.RunTool = func(ctx context.Context, argv []string, progress func(int)) ToolResult {
+				switch strings.Join(argv, " ") {
+				case "systemctl stop var-mnt-keep.mount":
+					if test.busy && keep.source == "replacement" {
+						return ToolResult{ExitStatus: 1, Stderr: []byte("target is busy")}
+					}
+					keep.source = ""
+				case startKeep:
+					keep.mount("previous")
+				}
+				return change.storage.run(ctx, argv, progress)
+			}
+
+			if err := change.executor.Execute(context.Background(), change.accepted); err == nil {
+				t.Fatal("Execute() error = nil, want failure")
+			}
+
+			record := change.record(t)
+			if keep.source != test.source || record.Result != test.result {
+				t.Fatalf("mounted = %q, result = %q, want %q and %q; record = %+v", keep.source, record.Result, test.source, test.result, record)
+			}
+			if guidance := record.FailureReason + "\n" + record.NextAction; !mentionsAll(guidance, test.says...) {
+				t.Fatalf("guidance = %q, want it to mention %q", guidance, test.says)
+			}
+		})
+	}
+}
+
+// An open mapping would be mounted in place of the volume's previous storage.
+func TestRestoreClosesPreparedMappingBeforeMounting(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		inUse  bool
+		source string
+	}{
+		{name: "mapping closed", source: "previous"},
+		{name: "mapping in use", inUse: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			mapping, mounted := "replacement", ""
+			recovery := &volumeRecovery{
+				stopped:  []string{"keep"},
+				prepared: []disk.VolumePlan{{Name: "keep", Encrypted: true}},
+				mapped:   []string{"keep"},
+				run: func(_ context.Context, argv []string, _ func(int)) ToolResult {
+					switch {
+					case slices.Contains(argv, "detach"):
+						if test.inUse {
+							return ToolResult{ExitStatus: 1, Stderr: []byte("device in use")}
+						}
+						mapping = ""
+					case strings.Join(argv, " ") == startKeep:
+						if mapping == "" {
+							mapping = "previous"
+						}
+						mounted = mapping
+					}
+					return ToolResult{}
+				},
+			}
+
+			err := recovery.restore(context.Background(), errors.New("apply failed"))
+
+			if mounted != test.source || test.inUse != (len(recovery.stopped) > 0) {
+				t.Fatalf("mounted = %q, stopped = %q, error = %v", mounted, recovery.stopped, err)
+			}
+		})
 	}
 }

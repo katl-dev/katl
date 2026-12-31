@@ -739,7 +739,7 @@ func TestApplyVolumesRestartsStoppedVolumesAfterRefusal(t *testing.T) {
 		want       []string
 		mounted    bool
 	}{
-		{"loaded unit", 0, []string{"systemctl stop var-mnt-data.mount", "udevadm settle", "systemctl start var-mnt-data.mount"}, true},
+		{"loaded unit", 0, []string{"systemctl stop var-mnt-data.mount", "udevadm settle", "systemctl stop var-mnt-data.mount", "systemctl start var-mnt-data.mount"}, true},
 		{"unloaded unit", 5, []string{"systemctl stop var-mnt-data.mount", "udevadm settle"}, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {

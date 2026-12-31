@@ -28,8 +28,12 @@ type volumeRecovery struct {
 	// bindings are the current generation's volume bindings, which the
 	// stopped volumes' mount units mount.
 	bindings map[string]generation.VolumeBinding
-	// prepared are the plans of the volumes the apply prepares.
+	// prepared are the plans of the volumes the apply prepares, set once it
+	// may have written or mounted anything for them.
 	prepared []disk.VolumePlan
+	// mapped are the volumes whose encrypted mapping may be open on storage
+	// other than what the current binding names.
+	mapped []string
 	// stopped are the volumes whose mount units the apply stopped and has not
 	// started again.
 	stopped []string
@@ -228,9 +232,31 @@ func (r *volumeRecovery) rewrittenBy(facts discovery.HardwareFacts, touched map[
 	return "", nil
 }
 
+// unmount takes down what the apply may have mounted or mapped for a volume it
+// prepared. Without it a later start succeeds without mounting anything, leaving
+// the replacement where the previous volume belongs.
+func (r *volumeRecovery) unmount(ctx context.Context, name string) error {
+	if !slices.ContainsFunc(r.prepared, func(plan disk.VolumePlan) bool { return plan.Name == name }) {
+		return nil
+	}
+	unit, err := generation.MountUnitName("/var/mnt/" + name)
+	if err != nil {
+		return err
+	}
+	result := r.run(ctx, []string{"systemctl", "stop", unit}, nil)
+	// Exit status 5 means the unit is not loaded.
+	if result.ExitStatus != 5 && (result.Err != nil || result.ExitStatus != 0) {
+		return fmt.Errorf("stop %s: %s", unit, toolFailure(result))
+	}
+	if !slices.Contains(r.mapped, name) {
+		return nil
+	}
+	return lockVolumeMapping(ctx, r.run, disk.VolumeMapping(name))
+}
+
 // restore starts the mount units of the stopped volumes whose storage was not
 // rewritten; the previous configuration's units must be the ones loaded. A
-// volume stays unmounted when the storage its current binding resolves to was
+// volume that cannot first be unmounted is not started. A volume stays unmounted when the storage its current binding resolves to was
 // rewritten, since its unit could mount the new empty filesystem as if it held
 // the old data. The error names each volume left unmounted and what to do next.
 func (r *volumeRecovery) restore(ctx context.Context, cause error) error {
@@ -239,6 +265,17 @@ func (r *volumeRecovery) restore(ctx context.Context, cause error) error {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), volumeRestoreTimeout)
 	defer cancel()
+
+	var held, stopped []string
+	causes := map[string]error{}
+	for _, name := range r.stopped {
+		if err := r.unmount(ctx, name); err != nil {
+			held = append(held, name)
+			causes[name] = err
+			continue
+		}
+		stopped = append(stopped, name)
+	}
 
 	touched := r.touched()
 	var facts discovery.HardwareFacts
@@ -252,9 +289,9 @@ func (r *volumeRecovery) restore(ctx context.Context, cause error) error {
 		}
 	}
 
-	var restarted, failed, replaced, overwritten, unchecked, writers, unmounted []string
-	causes := map[string]error{}
-	for _, name := range r.stopped {
+	var restarted, failed, replaced, overwritten, unchecked, writers []string
+	unmounted := slices.Clone(held)
+	for _, name := range stopped {
 		if len(touched) > 0 {
 			if checkErr != nil {
 				unchecked = append(unchecked, name)
@@ -302,6 +339,9 @@ func (r *volumeRecovery) restore(ctx context.Context, cause error) error {
 	r.saveNarrowed()
 
 	err := cause
+	for _, name := range held {
+		err = fmt.Errorf("%w; volume %s was stopped for this apply and may be mounted from the storage the apply prepared, not the storage that held its data: %w; stop workloads using /var/mnt/%s, then reboot the node", err, name, causes[name], name)
+	}
 	if len(restarted) > 0 {
 		err = fmt.Errorf("%w; volumes %s were stopped for this apply and have been mounted again", err, strings.Join(restarted, ", "))
 	}

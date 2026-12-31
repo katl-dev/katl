@@ -965,7 +965,7 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 		record.RecoveryRequired = true
 		record.NextAction = volumes.nextAction(nextAction)
 		if pending != "" {
-			record.NextAction = fmt.Sprintf("before retrying, run 'katlctl node generations remove %s %s'; %s", pending, record.ConfigApplyRequest.NodeName, record.NextAction)
+			record.NextAction = fmt.Sprintf("before retrying, run 'katlctl node generations remove %s %s --config cluster.yaml'; %s", pending, record.ConfigApplyRequest.NodeName, record.NextAction)
 		}
 		record.FailureReason = inventory.Redact(cause.Error())
 		if result.Plan.GenerationRecord.GenerationID != "" {
