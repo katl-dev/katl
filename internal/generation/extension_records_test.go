@@ -17,6 +17,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/generation/generationtest"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
@@ -50,6 +51,7 @@ func testExtensionEntry(repository, oci, bundle, requiredClass string) Extension
 }
 
 // writeTestGeneration publishes a generation and returns its spec and directory.
+// Nil extensions give one whose writer predates attachments.
 func writeTestGeneration(t *testing.T, root, id string, extensions *ExtensionRecords) (GenerationSpec, string) {
 	t.Helper()
 	spec := SpecFromRecord(abRecord(t, id, "root-a", "11111111-2222-3333-4444-555555555555", "0.1.0", "v1.36.1", time.Date(2026, 6, 10, 8, 0, 0, 0, time.UTC)))
@@ -57,12 +59,19 @@ func writeTestGeneration(t *testing.T, root, id string, extensions *ExtensionRec
 	if err != nil {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
-	if err := WriteGeneration(root, spec, status, extensions); err != nil {
+	var records ExtensionRecords
+	if extensions != nil {
+		records = *extensions
+	}
+	if err := WriteGeneration(root, spec, status, records); err != nil {
 		t.Fatalf("WriteGeneration(%s) error = %v", id, err)
 	}
 	dir, err := GenerationDir(root, id)
 	if err != nil {
 		t.Fatalf("GenerationDir() error = %v", err)
+	}
+	if extensions == nil {
+		generationtest.PredateAttachments(t, dir)
 	}
 	return spec, dir
 }
@@ -89,24 +98,17 @@ func specWriter(t *testing.T, dir string) (string, bool) {
 	return envelope.WrittenBy.KatlVersion, true
 }
 
-func TestWriteGenerationStatesWriterIffRecordsAreGiven(t *testing.T) {
+func TestWriteGenerationStatesWriterAndAttachment(t *testing.T) {
 	useWriterVersion(t, "2026.11.9")
 	root := t.TempDir()
 
-	_, withDir := writeTestGeneration(t, root, "with-records", &ExtensionRecords{})
-	_, withoutDir := writeTestGeneration(t, root, "without-records", nil)
+	_, dir := writeTestGeneration(t, root, "empty-records", &ExtensionRecords{})
 
-	if version, ok := specWriter(t, withDir); !ok || version != "2026.11.9" {
-		t.Fatalf("spec with records: writtenBy = %q, %v; want 2026.11.9", version, ok)
+	if version, ok := specWriter(t, dir); !ok || version != "2026.11.9" {
+		t.Fatalf("spec: writtenBy = %q, %v; want 2026.11.9", version, ok)
 	}
-	if _, err := os.Stat(filepath.Join(withDir, "extensions.json")); err != nil {
-		t.Fatalf("attachment of a generation written with (empty) records: %v", err)
-	}
-	if version, ok := specWriter(t, withoutDir); ok {
-		t.Fatalf("spec without records states writtenBy %q", version)
-	}
-	if _, err := os.Stat(filepath.Join(withoutDir, "extensions.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("attachment of a generation written without records: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, "extensions.json")); err != nil {
+		t.Fatalf("attachment of a generation written with empty records: %v", err)
 	}
 }
 
@@ -119,7 +121,7 @@ func TestWriteGenerationRefusesRecordsWithoutWriterVersion(t *testing.T) {
 		t.Fatalf("NewGenerationStatus() error = %v", err)
 	}
 
-	err = WriteGeneration(root, spec, status, &ExtensionRecords{})
+	err = WriteGeneration(root, spec, status, ExtensionRecords{})
 
 	if !errors.Is(err, ErrWriterVersionUnset) {
 		t.Fatalf("WriteGeneration() error = %v, want ErrWriterVersionUnset", err)
@@ -385,7 +387,7 @@ func TestWriteGenerationExtensionRecordsAreImmutable(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := WriteGeneration(root, spec, status, &ExtensionRecords{Extensions: []ExtensionEntry{second, first}}); err != nil {
+	if err := WriteGeneration(root, spec, status, ExtensionRecords{Extensions: []ExtensionEntry{second, first}}); err != nil {
 		t.Fatalf("repeating the write with the same records in another order: %v", err)
 	}
 	after, err := os.ReadFile(filepath.Join(dir, "extensions.json"))
@@ -397,9 +399,9 @@ func TestWriteGenerationExtensionRecordsAreImmutable(t *testing.T) {
 	}
 
 	changed := testExtensionEntry("registry.example/ext/first", testOCIDigestA, testBundleDigestA, "cni.plugin")
-	for name, other := range map[string]*ExtensionRecords{
+	for name, other := range map[string]ExtensionRecords{
 		"other records":   {Extensions: []ExtensionEntry{changed, second}},
-		"no records":      nil,
+		"no records":      {},
 		"fewer extension": {Extensions: []ExtensionEntry{first}},
 	} {
 		err := WriteGeneration(root, spec, status, other)
@@ -417,7 +419,7 @@ func TestWriteGenerationExtensionRecordsAreImmutable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(root, legacy, legacyStatus, records); err == nil || !strings.Contains(err.Error(), "immutable") {
+	if err := WriteGeneration(root, legacy, legacyStatus, *records); err == nil || !strings.Contains(err.Error(), "immutable") {
 		t.Fatalf("WriteGeneration(records onto a generation without them) error = %v, want immutable", err)
 	}
 }
@@ -439,7 +441,7 @@ func TestWriteGenerationCompletesInterruptedPublicationWithAttachment(t *testing
 		}
 	}
 
-	if err := WriteGeneration(root, spec, status, records); err != nil {
+	if err := WriteGeneration(root, spec, status, *records); err != nil {
 		t.Fatalf("WriteGeneration() retry error = %v", err)
 	}
 
@@ -546,7 +548,7 @@ func TestWriteGenerationAdmissions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := WriteGeneration(root, spec, status, AdmissionRecords([]extensionprovenance.Record{first, first})); err == nil {
+	if err := WriteGeneration(root, spec, status, ExtensionRecords{Admissions: []extensionprovenance.Record{first, first}}); err == nil {
 		t.Fatal("published duplicate admissions")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "spec.json")); !errors.Is(err, os.ErrNotExist) {
@@ -554,17 +556,17 @@ func TestWriteGenerationAdmissions(t *testing.T) {
 	}
 
 	// The same manifest admitted at two repositories is two admissions.
-	if err := WriteGeneration(root, spec, status, AdmissionRecords([]extensionprovenance.Record{second, first})); err != nil {
+	if err := WriteGeneration(root, spec, status, ExtensionRecords{Admissions: []extensionprovenance.Record{second, first}}); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := ReadExtensionRecords(root, spec.GenerationID)
 	if err != nil || loaded == nil || len(loaded.Admissions) != 2 || loaded.Admissions[0].Repository != first.Repository || loaded.Admissions[1].Repository != second.Repository {
 		t.Fatalf("admissions at two repositories: %#v, %v", loaded, err)
 	}
-	if err := WriteGeneration(root, spec, status, AdmissionRecords([]extensionprovenance.Record{first, second})); err != nil {
+	if err := WriteGeneration(root, spec, status, ExtensionRecords{Admissions: []extensionprovenance.Record{first, second}}); err != nil {
 		t.Fatalf("repeat publication in another order: %v", err)
 	}
-	if err := WriteGeneration(root, spec, status, AdmissionRecords([]extensionprovenance.Record{first})); err == nil || !strings.Contains(err.Error(), "immutable") {
+	if err := WriteGeneration(root, spec, status, ExtensionRecords{Admissions: []extensionprovenance.Record{first}}); err == nil || !strings.Contains(err.Error(), "immutable") {
 		t.Fatalf("published generation allowed an admission to be removed: %v", err)
 	}
 }

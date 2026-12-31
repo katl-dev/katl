@@ -97,23 +97,14 @@ type ExtensionRecords struct {
 	Layers     []LayerEntry
 }
 
-// AdmissionRecords returns the records of a writer that holds only admissions,
-// or nil when there are none.
-func AdmissionRecords(admissions []extensionprovenance.Record) *ExtensionRecords {
-	if len(admissions) == 0 {
-		return nil
-	}
-	return &ExtensionRecords{Admissions: admissions}
-}
-
 // RuntimeExtensionRecords returns what a writer stores for a generation whose
 // runtime may not read recordVersion 2. Records that such a runtime cannot read
 // are reduced to their admissions, never to a subset of the entries.
-func RuntimeExtensionRecords(records ExtensionRecords, readsVersion2 bool) *ExtensionRecords {
+func RuntimeExtensionRecords(records ExtensionRecords, readsVersion2 bool) ExtensionRecords {
 	if readsVersion2 || attachmentRecordVersion(extensionAttachment{Extensions: records.Extensions}) == persistedRecordVersion {
-		return &records
+		return records
 	}
-	return AdmissionRecords(records.Admissions)
+	return ExtensionRecords{Admissions: records.Admissions}
 }
 
 // ExtensionBinding names a bundle by every digest its record depends on. The

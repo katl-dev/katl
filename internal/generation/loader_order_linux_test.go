@@ -62,7 +62,7 @@ func writeOrderWorld(t *testing.T, root string, generations []orderedGeneration)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := WriteGeneration(root, SpecFromRecord(record), status, nil); err != nil {
+		if err := WriteGeneration(root, SpecFromRecord(record), status, ExtensionRecords{}); err != nil {
 			t.Fatal(err)
 		}
 		request := LoaderRequest{Record: record, MachineID: testMachineID}

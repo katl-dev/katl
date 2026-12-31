@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +22,10 @@ import (
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/kernelcmdline"
 )
 
 func TestCleanupManagedHostUpgradeArtifactRemovesOnlyUploadedImage(t *testing.T) {
@@ -114,17 +118,17 @@ func TestExecutorClassifiesHostUpgradeFailureByMutationBoundary(t *testing.T) {
 }
 
 func TestExecutorStagesHostUpgradeAndArmsTrial(t *testing.T) {
-	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "")
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", "")
 }
 
 func TestExecutorArmsHandoffTrial(t *testing.T) {
-	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, "", false, "")
+	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, "", false, "", "")
 }
 
 func TestExecutorPreservesFallbackWhenBootHealthBecomesUnknown(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
 		t.Run(kind, func(t *testing.T) {
-			exerciseHostUpgrade(t, kind, false, "", false, "")
+			exerciseHostUpgrade(t, kind, false, "", false, "", "")
 		})
 	}
 }
@@ -134,9 +138,26 @@ func TestExecutorUpgradesEncryptedNodeByDeclaredCapability(t *testing.T) {
 		for _, encrypted := range []string{"state", "volume"} {
 			for _, declares := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s %s declares=%t", kind, encrypted, declares), func(t *testing.T) {
-					exerciseHostUpgrade(t, kind, true, encrypted, declares, "")
+					exerciseHostUpgrade(t, kind, true, encrypted, declares, "", "")
 				})
 			}
+		}
+	}
+}
+
+// Target runtimes for a node that upgrades with a selected extension.
+const (
+	targetReadsUninventoried = "target that reads uninventoried records"
+	targetPredatesThem       = "target that predates uninventoried records"
+	targetRefusesThem        = "target that does not admit the extension"
+)
+
+func TestHostUpgradeCarriesExtensionRecords(t *testing.T) {
+	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
+		for _, target := range []string{targetReadsUninventoried, targetPredatesThem} {
+			t.Run(kind+" "+target, func(t *testing.T) {
+				exerciseHostUpgrade(t, kind, true, "", false, "", target)
+			})
 		}
 	}
 }
@@ -154,7 +175,7 @@ type powerCut struct{}
 func TestInterruptedHostUpgradeStagingReleasesTheNode(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
 		t.Run(kind, func(t *testing.T) {
-			exerciseHostUpgrade(t, kind, true, "", false, cutWhileStaging)
+			exerciseHostUpgrade(t, kind, true, "", false, cutWhileStaging, "")
 		})
 	}
 }
@@ -162,7 +183,7 @@ func TestInterruptedHostUpgradeStagingReleasesTheNode(t *testing.T) {
 func TestInterruptedHostUpgradeKeepsAnArmedTrial(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
 		t.Run(kind, func(t *testing.T) {
-			exerciseHostUpgrade(t, kind, true, "", false, cutAfterArming)
+			exerciseHostUpgrade(t, kind, true, "", false, cutAfterArming, "")
 		})
 	}
 }
@@ -172,7 +193,7 @@ func TestInterruptedHostUpgradeKeepsAnArmedTrial(t *testing.T) {
 func TestInterruptedHostUpgradeWithFailedTrialFails(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
 		t.Run(kind, func(t *testing.T) {
-			exerciseHostUpgrade(t, kind, true, "", false, cutBeforeTrialFails)
+			exerciseHostUpgrade(t, kind, true, "", false, cutBeforeTrialFails, "")
 		})
 	}
 }
@@ -189,7 +210,13 @@ func runUntilPowerCut(t *testing.T, run func() error) {
 	t.Fatalf("upgrade finished before the power cut: %v", run())
 }
 
-func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted string, declares bool, interrupt string) {
+// The target image carries no facts, so it cannot judge the extension ABI that
+// the node's extension needs.
+func TestHostUpgradeRefusesAnExtensionTheTargetDoesNotAdmit(t *testing.T) {
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", targetRefusesThem)
+}
+
+func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted string, declares bool, interrupt, extensions string) {
 	t.Helper()
 	nextVersion := "2026.7.0-local.version-longer-than-a-gpt-partition-label"
 	refused := !staysHealthy || encrypted != "" && !declares
@@ -255,14 +282,21 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		Name: "katl-node", Path: "/var/lib/katl/generations/gen0/confext", ActivationPath: "/run/confexts/katl-node",
 		SHA256: previousConfextSHA, Compatibility: generation.ConfextCompatibility{ID: "katlos", VersionID: previous.RuntimeVersion, ConfextLevel: 1},
 	}}
+	previousManifest := bootstrapRuntimeManifest("control-plane")
+	var selected generation.ExtensionRecords
+	if extensions != "" {
+		selected = bundletest.Select(t, root, &previous, &previousManifest.Node)
+	}
+	if extensions == targetRefusesThem {
+		selected.Extensions[0].Record.ArtifactKind = systemextensionbundle.ABIArtifactKind
+	}
 	previousStatus, err := generation.NewGenerationStatus(previous, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, previous.CreatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, previous, previousStatus, nil); err != nil {
+	if err := generation.WriteGeneration(root, previous, previousStatus, selected); err != nil {
 		t.Fatal(err)
 	}
-	previousManifest := bootstrapRuntimeManifest("control-plane")
 	previousManifest.Node.Identity.SSH.AuthorizedKeys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm katl@example"}
 	previousManifest.Install.TargetDisk.ByID = "/dev/disk/by-id/test-root"
 	previousManifest.Install.WipeTarget = true
@@ -299,6 +333,9 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	runtimeBytes := testBootRootImage()
 	if encrypted != "" {
 		runtimeBytes = testRuntimeDeclaring(t, declares)
+	}
+	if extensions == targetReadsUninventoried {
+		runtimeBytes = []byte(runtimeHolding(t, map[string]string{"usr/lib/katl/target-facts.json": `{"schemaVersion":2,"capabilities":{"node":["extension-records-v2"]}}`}))
 	}
 	ukiBytes := []byte("next runtime uki")
 	nextEndpointAdvertiserBytes := extensionimagetest.KatlSysext(t, "katl-endpoint-advertiser", "next")
@@ -466,6 +503,51 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			func(_ context.Context, _ katlosimage.Payload, handoff generation.UpgradeHandoff, _ string) (preparedUpgrade, error) {
 				// The target planner's output lives in a private state view.
 				prepared := preparedUpgrade{root: t.TempDir(), work: t.TempDir()}
+				if extensions != "" {
+					// Plan and commit over a copy of the node's state, as the
+					// target's preparation program does.
+					if err := os.CopyFS(prepared.root, os.DirFS(root)); err != nil {
+						t.Fatal(err)
+					}
+					if err := generation.WriteUpgradeHandoff(prepared.root, handoff); err != nil {
+						t.Fatal(err)
+					}
+					// The source stages the entry the target must reproduce.
+					source, _, err := generation.ReadGeneration(prepared.root, handoff.SourceGenerationID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					machineID, err := os.ReadFile(filepath.Join(prepared.root, "etc/machine-id"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := generation.StagePrebootEntry(filepath.Join(prepared.root, "efi"), generation.LoaderRequest{MachineID: strings.TrimSpace(string(machineID)), Record: generation.Record{
+						GenerationID: handoff.CandidateGenerationID, RuntimeVersion: payload.Index.Version,
+						Root:              generation.RootSelection{Slot: handoff.RootSlot, PartitionUUID: handoff.RootPartitionUUID, Flavour: payload.Index.Flavour},
+						Boot:              generation.BootSelection{UKIPath: handoff.UKIPath, LoaderEntryPath: handoff.LoaderEntryPath},
+						KernelCommandLine: kernelcmdline.MergeCurrent(payload.Boot.Compatibility.KernelCommandLine, source.KernelCommandLine, nil),
+						CreatedAt:         handoff.CreatedAt,
+					}}); err != nil {
+						t.Fatal(err)
+					}
+					live := executor.Root
+					executor.Root = prepared.root
+					defer func() { executor.Root = live }()
+					planned, err := executor.planHostUpgradeWithHandoff(t.Context(), record, payload, true)
+					if err != nil {
+						return prepared, err
+					}
+					defer planned.close()
+					if err := commitPreparedHostUpgrade(t.Context(), prepared.root, handoff, payload, planned.plan, planned.extensions, planned.records, planned.indexes.Generated()); err != nil {
+						return prepared, err
+					}
+					dir, err := generation.GenerationDir(prepared.root, handoff.CandidateGenerationID)
+					if err != nil {
+						return prepared, err
+					}
+					prepared.result.CandidateSHA256, err = generation.DigestDirectory(dir)
+					return prepared, err
+				}
 				spec := previous
 				spec.GenerationID, spec.PreviousGenerationID = handoff.CandidateGenerationID, previous.GenerationID
 				spec.RuntimeVersion = nextVersion
@@ -479,7 +561,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := generation.WriteGeneration(prepared.root, spec, status, nil); err != nil {
+				if err := generation.WriteGeneration(prepared.root, spec, status, generation.ExtensionRecords{}); err != nil {
 					t.Fatal(err)
 				}
 				dir, err := generation.GenerationDir(prepared.root, spec.GenerationID)
@@ -574,7 +656,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			t.Fatal(err)
 		}
 	}
-	if kind == OperationKindHostUpgrade && !refused && interrupt == "" {
+	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem {
 		// The previous release did not enable a time service, so the plan says
 		// that this one will.
 		planned, err := executor.planHostUpgrade(t.Context(), record, payload)
@@ -613,8 +695,42 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}
 		return
 	}
+	if extensions == targetRefusesThem {
+		want := "runtime " + nextVersion + " advertises no extension facts"
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Execute() error = %v, want %q", err, want)
+		}
+		dir, err := generation.GenerationDir(root, "gen1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("candidate exists after refusal: %v", err)
+		}
+		if got, err := os.ReadFile(inactiveDevice); err != nil || !bytes.Equal(got, make([]byte, len(runtimeBytes)+32)) {
+			t.Fatalf("inactive root changed before refusal: %q, %v", got, err)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("Execute() error = %v", err)
+	}
+	if extensions != "" {
+		want := selected
+		// A target that cannot read the entry still learns what was admitted.
+		if extensions == targetPredatesThem {
+			want.Extensions = nil
+		}
+		records, err := generation.ReadExtensionRecords(root, "gen1")
+		if records != nil {
+			// Layers describe the images the writer selected, not what it carried.
+			records.Layers = nil
+		}
+		if err != nil || !reflect.DeepEqual(records, &want) {
+			t.Fatalf("candidate extension records = %+v, %v; want %+v", records, err, want)
+		}
+		assertTrialArmed(t, root, efi, store, record.OperationID)
+		return
 	}
 	if kind == operationKindHostUpgradeHandoff {
 		assertTrialArmed(t, root, efi, store, record.OperationID)

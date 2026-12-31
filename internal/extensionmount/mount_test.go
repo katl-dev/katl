@@ -366,7 +366,7 @@ func writeGeneration(t *testing.T, root string, kinds map[string]string, claims 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, status, records); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, *records); err != nil {
 		t.Fatalf("WriteGeneration() error = %v", err)
 	}
 	write(t, filepath.Join(root, "proc/self/mountinfo"), "")

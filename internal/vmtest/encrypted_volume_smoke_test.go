@@ -489,7 +489,7 @@ func retainIncapableGeneration(t *testing.T, ctx context.Context, guest *GuestCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, state, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, state, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	record := filepath.Join(generation.GenerationRecordsDir, id)

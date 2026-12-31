@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +23,10 @@ import (
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/targetfacts"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -223,6 +228,69 @@ func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 	}
 	if got := string(configuration.Kubeadm.Plan().Config.Content); got != "apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n---\napiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\nkubernetesVersion: v1.36.2\n" {
 		t.Fatalf("candidate lost desired kubeadm input: %s", got)
+	}
+}
+
+func TestKubeadmUpgradeCarriesExtensionRecords(t *testing.T) {
+	var selected generation.ExtensionRecords
+	root, store, record, now := kubeadmUpgradeFixture(t, "apply", func(root string, spec *generation.GenerationSpec, node *manifest.NodeConfig) generation.ExtensionRecords {
+		selected = bundletest.Select(t, root, spec, node)
+		return selected
+	})
+	executor := newUpgradeExecutor(root, store)
+	executor.Async = false
+	executor.Now = func() time.Time { return now.Add(time.Minute) }
+	executor.WaitBeforeKubeadm = func(context.Context, time.Duration) error { return nil }
+	executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
+	var commands [][]string
+	executor.RunTool = successfulUpgradeTool(&commands)
+
+	if err := executor.Execute(t.Context(), record); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	records, err := generation.ReadExtensionRecords(root, "gen1")
+	if records != nil {
+		// Layers describe the images the writer selected, not what it carried.
+		records.Layers = nil
+	}
+	if err != nil || !reflect.DeepEqual(records, &selected) {
+		t.Fatalf("candidate extension records = %+v, %v; want %+v", records, err, selected)
+	}
+}
+
+// A live upgrade leaves the extension mounted from the booted generation, and
+// the new generation has to record it as mounted to report it.
+func TestKubeadmUpgradeLeavesAMountedExtensionActive(t *testing.T) {
+	var spec *generation.GenerationSpec
+	root, store, record, now := kubeadmUpgradeFixture(t, "apply", func(root string, previous *generation.GenerationSpec, node *manifest.NodeConfig) generation.ExtensionRecords {
+		records := bundletest.Select(t, root, previous, node)
+		records.Extensions[0].Record.ArtifactKind = systemextensionbundle.ABIArtifactKind
+		spec = previous
+		return records
+	})
+	facts, err := json.Marshal(targetfacts.Facts{SchemaVersion: 1, Architecture: "x86_64", Kernel: targetfacts.Kernel{Release: "6.18.0", Flavour: "standard"}, Policy: targetfacts.ExtensionPolicy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root, targetfacts.RecordPath), string(facts))
+	mount := "/run/katl/extensions/driver/" + spec.Sysexts[len(spec.Sysexts)-1].SHA256
+	writeTestFile(t, filepath.Join(root, "proc/self/mountinfo"), "36 35 7:0 / "+mount+" ro,nodev,nosuid - erofs /dev/loop0 ro\n")
+	executor := newUpgradeExecutor(root, store)
+	executor.Async = false
+	executor.Now = func() time.Time { return now.Add(time.Minute) }
+	executor.WaitBeforeKubeadm = func(context.Context, time.Duration) error { return nil }
+	executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
+	var commands [][]string
+	executor.RunTool = successfulUpgradeTool(&commands)
+
+	if err := executor.Execute(t.Context(), record); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	statuses, err := nodeSystemExtensionStatus(t.Context(), root, "gen1", "gen1", nil)
+	if err != nil || len(statuses) != 1 || statuses[0].ActivationState != "active" {
+		t.Fatalf("extension status = %+v, %v; want one active extension", statuses, err)
 	}
 }
 
@@ -1067,7 +1135,9 @@ func assertLayer(t *testing.T, root, id, digest string) {
 	t.Fatalf("generation %s records = %+v, want a layer for %s", id, records, digest)
 }
 
-func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, operation.OperationRecord, time.Time) {
+// kubeadmUpgradeFixture builds a node that runs gen0. selecting, when given,
+// adds to gen0 before publication and returns the extension records it holds.
+func kubeadmUpgradeFixture(t *testing.T, role string, selecting ...func(string, *generation.GenerationSpec, *manifest.NodeConfig) generation.ExtensionRecords) (string, operation.Store, operation.OperationRecord, time.Time) {
 	t.Helper()
 	external := role == "external-worker"
 	if external {
@@ -1171,16 +1241,20 @@ func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, 
 		BundledConfexts: []generation.ExtensionRef{{Name: "runtime", Path: "/var/lib/katl/generations/gen0/bundled-confext/runtime.raw", ActivationPath: "/run/confexts/katl-runtime.raw", SHA256: hex.EncodeToString(bundledConfextDigest[:]), ArtifactVersion: "2026.7.0-dev.0", PayloadVersion: "2026.7.0-dev.0", Architecture: "x86_64", Compatibility: generation.ExtensionCompatibility{RuntimeInterfaces: []string{"katl-runtime-1"}}}},
 		Confexts:        []generation.GeneratedConfext{{Name: "katl-node", Path: "/var/lib/katl/generations/gen0/confext", ActivationPath: "/run/confexts/katl-node", SHA256: confextSHA, Compatibility: generation.ConfextCompatibility{ID: "katlos", VersionID: "1", ConfextLevel: 1}}},
 	}
+	configuration := validVolumeStatusManifest()
+	var records generation.ExtensionRecords
+	for _, add := range selecting {
+		records = add(root, &previous, &configuration.Node)
+	}
 	status, err := generation.NewGenerationStatus(previous, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, previous.CreatedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, previous, status, nil); err != nil {
+	if err := generation.WriteGeneration(root, previous, status, records); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootDisk(t, root, previous.Root.PartitionUUID)
 	writeTestBootArtifacts(t, root, previous)
-	configuration := validVolumeStatusManifest()
 	configuration.Node.Kubernetes.Kubeadm.ConfigRef = "default"
 	if role != "worker" {
 		configuration.Node.SystemRole = "control-plane"

@@ -144,19 +144,7 @@ func resolveExtensionSelections(ctx context.Context, base TrustedBundleRequest, 
 			return nil, nil, err
 		}
 		desired[i] = resolved
-		for _, content := range bundle.Payloads {
-			materials = append(materials, SystemExtensionPayload{
-				Ref: manifest.SystemExtensionPayloadRef{
-					Name:      content.Descriptor.FileName,
-					Role:      content.Descriptor.Role,
-					MediaType: content.Descriptor.MediaType,
-					Digest:    content.Descriptor.Digest,
-					SizeBytes: content.Descriptor.SizeBytes,
-				},
-				Data:           content.Data,
-				BundleManifest: systemextensionbundle.CarriedManifest(bundle.BundleManifest),
-			})
-		}
+		materials = append(materials, ResolvedMaterials(bundle)...)
 	}
 	desired = slices.DeleteFunc(desired, func(extension manifest.SystemExtension) bool {
 		return extension.State == manifest.SystemExtensionAbsent

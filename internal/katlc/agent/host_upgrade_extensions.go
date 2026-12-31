@@ -44,7 +44,8 @@ func planHostExtensions(ctx context.Context, current manifest.Manifest, payload 
 	for i, selected := range current.Node.SystemExtensions {
 		if selected.Release == "" {
 			// An explicit selection preserves its resolved artifact, even when its
-			// original tag has moved. Generation validation checks compatibility.
+			// original tag has moved. The records of the candidate decide whether
+			// the target admits it.
 			continue
 		}
 		if payload.Index.ExtensionRelease == nil {
@@ -54,26 +55,12 @@ func planHostExtensions(ctx context.Context, current manifest.Manifest, payload 
 		if err != nil {
 			return hostExtensionPlan{}, fmt.Errorf("resolve upgrade extension %q: %w", selected.Repository(), err)
 		}
-		if err := systemextensionbundle.EvaluateUnmeasured(resolved.Bundle, payload.Index.ExtensionRelease.Target); err != nil {
-			return hostExtensionPlan{}, fmt.Errorf("resolve upgrade extension %q: %w", selected.Repository(), err)
-		}
 		plan.manifest.Node.SystemExtensions[i] = desired
 		plan.desired = append(plan.desired, desired)
 		for _, previous := range selected.Payloads {
 			plan.replace = append(plan.replace, selected.PayloadID(previous.Name))
 		}
-		for _, content := range resolved.Payloads {
-			plan.materials = append(plan.materials, configapply.SystemExtensionPayload{
-				Ref: manifest.SystemExtensionPayloadRef{
-					Name:      content.Descriptor.FileName,
-					Role:      content.Descriptor.Role,
-					MediaType: content.Descriptor.MediaType,
-					Digest:    content.Descriptor.Digest,
-					SizeBytes: content.Descriptor.SizeBytes,
-				},
-				Data: content.Data,
-			})
-		}
+		plan.materials = append(plan.materials, configapply.ResolvedMaterials(resolved)...)
 	}
 	var err error
 	plan.sysexts, plan.confexts, err = configapply.PlanSystemExtensions(candidate, root, payload.Index.ExtensionRelease, plan.desired, plan.materials)

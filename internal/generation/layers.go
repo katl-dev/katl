@@ -130,9 +130,8 @@ func (r *ExtensionRecords) mounted(ref ExtensionRef) (MountedExtension, bool) {
 // the inventory of every Katl sysext that spec selects. Every writer of a
 // generation calls it, after the images are at their paths under root.
 // generated holds the facts that the module-index generator produced while
-// preparing the generation, by digest. records may be nil, and the result is
-// nil when there are no records and no Katl sysexts.
-func AttachLayers(ctx context.Context, root string, spec GenerationSpec, records *ExtensionRecords, generated map[string]extensionfacts.Image) (*ExtensionRecords, error) {
+// preparing the generation, by digest.
+func AttachLayers(ctx context.Context, root string, spec GenerationSpec, records ExtensionRecords, generated map[string]extensionfacts.Image) (ExtensionRecords, error) {
 	var previous *ExtensionRecords
 	if spec.PreviousGenerationID != "" {
 		// Reuse only saves a measurement, so records that cannot be read,
@@ -144,15 +143,11 @@ func AttachLayers(ctx context.Context, root string, spec GenerationSpec, records
 	layers, err := RecordLayers(root, spec.Sysexts, previous, generated, func(path, sha256, fileName string) (extensionfacts.Image, error) {
 		return kernelmodule.ReadIndexFacts(ctx, path, sha256, fileName)
 	})
-	if err != nil || len(layers) == 0 {
-		return records, err
+	if err != nil {
+		return ExtensionRecords{}, err
 	}
-	var attached ExtensionRecords
-	if records != nil {
-		attached = *records
-	}
-	attached.Layers = layers
-	return &attached, nil
+	records.Layers = layers
+	return records, nil
 }
 
 // RecordLayers returns the facts of every selected Katl layer. The release

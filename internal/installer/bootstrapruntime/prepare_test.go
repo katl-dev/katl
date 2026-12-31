@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
 )
 
 type trackingReader struct {
@@ -61,7 +63,11 @@ func TestCopySysextUsesBoundedReads(t *testing.T) {
 
 func TestPrepareMaterializesCandidateRuntimeWithoutBootDefault(t *testing.T) {
 	root := t.TempDir()
-	previous, previousStatus := writeGenerationZero(t, root)
+	var selected generation.ExtensionRecords
+	previous, previousStatus := writeGenerationZero(t, root, func(spec *generation.GenerationSpec, node *manifest.NodeConfig) generation.ExtensionRecords {
+		selected = bundletest.Select(t, root, spec, node)
+		return selected
+	})
 	enablement := filepath.Join(root, "var/lib/katl/generations/0/confext/etc/systemd/system/multi-user.target.wants/bird.service")
 	if err := os.MkdirAll(filepath.Dir(enablement), 0o755); err != nil {
 		t.Fatal(err)
@@ -149,8 +155,16 @@ func TestPrepareMaterializesCandidateRuntimeWithoutBootDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Prepare() error = %v", err)
 	}
-	if result.Record.GenerationID != "1" || len(result.Spec.Sysexts) != 1 || result.Status.CommitState != generation.CommitStateCandidate {
+	if result.Record.GenerationID != "1" || len(result.Spec.Sysexts) != 2 || result.Status.CommitState != generation.CommitStateCandidate {
 		t.Fatalf("result = %#v status %#v", result.Record, result.Status)
+	}
+	records, err := generation.ReadExtensionRecords(root, "1")
+	if records != nil {
+		// Layers describe the images the writer selected, not what it carried.
+		records.Layers = nil
+	}
+	if err != nil || !reflect.DeepEqual(records, &selected) {
+		t.Fatalf("candidate extension records = %+v, %v; want %+v", records, err, selected)
 	}
 	if result.Spec.Boot.LoaderEntryPath != "loader/entries/katl-1.conf" {
 		t.Fatalf("candidate loader entry path = %q", result.Spec.Boot.LoaderEntryPath)
@@ -741,7 +755,9 @@ func fixtureKubeadmInput(root, ref string) (kubeadmconfig.Plan, error) {
 	return kubeadmconfig.PlanFromInputFiles(ref, files)
 }
 
-func writeGenerationZero(t *testing.T, root string) (generation.GenerationSpec, generation.GenerationStatus) {
+// writeGenerationZero publishes generation 0. select, when given, adds to it
+// before publication and returns the extension records it holds.
+func writeGenerationZero(t *testing.T, root string, selecting ...func(*generation.GenerationSpec, *manifest.NodeConfig) generation.ExtensionRecords) (generation.GenerationSpec, generation.GenerationStatus) {
 	t.Helper()
 	record, err := generation.NewFirstInstallRecord(generation.FirstInstallRequest{
 		Root: generation.RootSelection{
@@ -771,21 +787,26 @@ func writeGenerationZero(t *testing.T, root string) (generation.GenerationSpec, 
 		t.Fatal(err)
 	}
 	spec := generation.SpecFromRecord(record)
+	node := manifest.NodeConfig{
+		Identity:   manifest.NodeIdentity{Hostname: "cp-1", SSH: manifest.SSHIdentity{AuthorizedKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm katl"}}},
+		SystemRole: "control-plane",
+		Kubernetes: manifest.KubernetesConfig{Kubeadm: manifest.KubeadmReference{ConfigRef: "control-plane"}},
+	}
+	var records generation.ExtensionRecords
+	for _, add := range selecting {
+		records = add(&spec, &node)
+	}
 	specDigest, err := generation.CanonicalSpecDigest(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
 	status := generation.StatusFromRecord(record, specDigest)
-	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, records); err != nil {
 		t.Fatal(err)
 	}
 	if err := configapply.WriteGenerationManifest(root, "0", manifest.Manifest{
 		APIVersion: manifest.APIVersion, Kind: manifest.Kind,
-		Node: manifest.NodeConfig{
-			Identity:   manifest.NodeIdentity{Hostname: "cp-1", SSH: manifest.SSHIdentity{AuthorizedKeys: []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm katl"}}},
-			SystemRole: "control-plane",
-			Kubernetes: manifest.KubernetesConfig{Kubeadm: manifest.KubeadmReference{ConfigRef: "control-plane"}},
-		},
+		Node:        node,
 		Install:     manifest.InstallConfig{WipeTarget: true, TargetDisk: manifest.DiskSelector{ByID: "disk/by-id/test"}},
 		KatlosImage: manifest.KatlosImage{LocalRef: "images/katlos.raw", SHA256: strings.Repeat("a", 64), SizeBytes: 1024, Version: "0.1.0", Architecture: "x86_64", Role: "install"},
 	}); err != nil {

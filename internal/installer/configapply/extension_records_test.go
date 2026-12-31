@@ -17,9 +17,11 @@ import (
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/generation/generationtest"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/persistedrecord"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 func TestApplyWritesExtensionRecords(t *testing.T) {
@@ -29,7 +31,7 @@ func TestApplyWritesExtensionRecords(t *testing.T) {
 		// Writers that hold only admissions leave the records to be completed,
 		// which is not damage.
 		"admissions only": func(admission extensionprovenance.Record) *generation.ExtensionRecords {
-			return generation.AdmissionRecords([]extensionprovenance.Record{admission})
+			return &generation.ExtensionRecords{Admissions: []extensionprovenance.Record{admission}}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -84,7 +86,7 @@ func TestApplyWritesExtensionRecords(t *testing.T) {
 
 func TestApplyRefusesDamagedExtensionRecords(t *testing.T) {
 	base, _ := explicitExtensionBase(t)
-	dir := writeSourceGeneration(t, base, generation.AdmissionRecords([]extensionprovenance.Record{extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])}))
+	dir := writeSourceGeneration(t, base, &generation.ExtensionRecords{Admissions: []extensionprovenance.Record{extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])}})
 	if err := os.Remove(filepath.Join(dir, "extensions.json")); err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +107,7 @@ func TestApplyRefusesDamagedExtensionRecords(t *testing.T) {
 // that release instead of a repair.
 func TestApplyRefusesNewerExtensionRecords(t *testing.T) {
 	base, _ := explicitExtensionBase(t)
-	dir := writeSourceGeneration(t, base, generation.AdmissionRecords([]extensionprovenance.Record{extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])}))
+	dir := writeSourceGeneration(t, base, &generation.ExtensionRecords{Admissions: []extensionprovenance.Record{extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])}})
 	path := filepath.Join(dir, "extensions.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -232,12 +234,19 @@ func writeSourceGeneration(t *testing.T, request TrustedBundleRequest, records *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(request.Root, spec, status, records); err != nil {
+	var written generation.ExtensionRecords
+	if records != nil {
+		written = *records
+	}
+	if err := generation.WriteGeneration(request.Root, spec, status, written); err != nil {
 		t.Fatal(err)
 	}
 	dir, err := generation.GenerationDir(request.Root, spec.GenerationID)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if records == nil {
+		generationtest.PredateAttachments(t, dir)
 	}
 	return dir
 }
@@ -249,4 +258,30 @@ func changedSysctl(request TrustedBundleRequest) TrustedBundleRequest {
 	request.ClusterDefaults = NodeOverlay{HostConfiguration: hostConfigurationPointer(hostSysctlConfiguration("1"))}
 	request.SystemExtensionPayloads = []SystemExtensionPayload{{Ref: request.CurrentManifest.Node.SystemExtensions[0].Payloads[0], Data: []byte("retained driver image")}}
 	return request
+}
+
+// The records of a derived generation are judged against the runtime that it
+// boots, not the one that writes them.
+func TestCarriedRecordsAreAdmittedByTheDerivedRuntime(t *testing.T) {
+	base := keptABIExtensionBase(t)
+	source, _, err := generation.ReadGeneration(base.Root, base.CurrentRecord.GenerationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	carried := CarriedExtensions{
+		Root: base.Root, Source: source, Target: source,
+		SourceManifest: base.CurrentManifest, Node: base.CurrentManifest.Node,
+		TargetFacts: base.TargetFacts,
+	}
+
+	if _, err := CarriedExtensionRecords(carried); err != nil {
+		t.Fatalf("CarriedExtensionRecords() error = %v", err)
+	}
+
+	policy := targetfacts.ExtensionPolicy()
+	policy.ReservedHandlerNames = append(policy.ReservedHandlerNames, "kata")
+	carried.TargetFacts = func() (targetfacts.Facts, error) { return targetfacts.Facts{Policy: policy}, nil }
+	if _, err := CarriedExtensionRecords(carried); err == nil || !strings.Contains(err.Error(), `claim containerd.runtime "kata" is reserved by the target`) {
+		t.Fatalf("CarriedExtensionRecords() error = %v, want the reserved claim", err)
+	}
 }

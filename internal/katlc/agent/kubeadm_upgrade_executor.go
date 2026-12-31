@@ -999,7 +999,13 @@ func (e *Executor) stageKubernetesCandidate(ctx context.Context, previous genera
 	if err != nil {
 		return generation.ExtensionRef{}, err
 	}
-	records, err := generation.AttachLayers(ctx, e.Root, spec, nil, nil)
+	records, err := configapply.CarriedExtensionRecords(configapply.CarriedExtensions{
+		Root: e.Root, Source: previous, SourceManifest: configuration.Manifest, Node: configuration.Manifest.Node, Target: spec,
+	})
+	if err != nil {
+		return generation.ExtensionRef{}, err
+	}
+	records, err = generation.AttachLayers(ctx, e.Root, spec, records, nil)
 	if err != nil {
 		return generation.ExtensionRef{}, err
 	}

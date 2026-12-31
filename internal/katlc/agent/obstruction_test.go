@@ -324,7 +324,7 @@ func selectableOldGeneration(t *testing.T) (*testServer, *agentapi.GenerationMut
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(server.Root, spec, state, nil); err != nil {
+	if err := generation.WriteGeneration(server.Root, spec, state, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootArtifacts(t, server.Root, spec)

@@ -109,9 +109,7 @@ The function reads facts that the generation records:
 
 The release that first advertises `katl-extension-1` writes the artifact kind.
 ADR-020 has a release that writes the attachment always record it, and a
-release advertises the ABI only with format 2 attachments. Before that
-delivery ([#1152](https://github.com/katl-dev/katl/issues/1152)), writers
-persist admission records but no bundle entries.
+release advertises the ABI only with format 2 attachments.
 
 ### Image, mount and prefix
 

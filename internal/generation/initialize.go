@@ -9,7 +9,7 @@ import (
 // Initialize publishes the first generation after the offline installer has
 // prepared its payload and node inputs. Selection is published last; retry
 // preserves both first-boot health and subsequent generation transitions.
-func Initialize(root string, spec GenerationSpec, extensions *ExtensionRecords) error {
+func Initialize(root string, spec GenerationSpec, extensions ExtensionRecords) error {
 	if _, err := BootSelectionPath(root); err != nil {
 		return err
 	}

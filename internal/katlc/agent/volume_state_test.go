@@ -95,7 +95,7 @@ func mountKeep(t *testing.T, root string) {
 			t.Fatal(err)
 		}
 	}
-	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	var current manifest.Manifest

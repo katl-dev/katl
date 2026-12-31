@@ -201,7 +201,7 @@ func ReadGeneration(root string, generationID string) (GenerationSpec, Generatio
 	return ReadSplitRecords(dir)
 }
 
-func WriteGeneration(root string, spec GenerationSpec, status GenerationStatus, extensions *ExtensionRecords) error {
+func WriteGeneration(root string, spec GenerationSpec, status GenerationStatus, extensions ExtensionRecords) error {
 	dir, err := GenerationDir(root, spec.GenerationID)
 	if err != nil {
 		return err
@@ -266,22 +266,19 @@ func readGenerationStatus(dir string, spec GenerationSpec, legacy *Record) (Gene
 // generation is readable only when both exist; retry completes an interrupted
 // publication without resetting status that has already advanced.
 //
-// It is the only encoder of a spec. A writer that supplies extensions gets an
-// attachment, and its spec states writtenBy.katlVersion; a writer that supplies
-// none writes neither. The attachment is durable before the spec that publishes
-// the generation, so a spec that states a writer always has its attachment.
-func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus, extensions *ExtensionRecords) error {
+// It is the only encoder of a spec. Every generation gets an attachment, which
+// may hold no records, and its spec states writtenBy.katlVersion. The attachment
+// is durable before the spec that publishes the generation, so a spec that
+// states a writer always has its attachment.
+func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus, extensions ExtensionRecords) error {
 	if _, err := PlanActivation(RecordFromSplit(spec, status)); err != nil {
 		return err
 	}
-	var writer *persistedrecord.Writer
-	if extensions != nil {
-		version := currentWriterVersion()
-		if version == "" {
-			return fmt.Errorf("%w: cannot write extension records for generation %s", ErrWriterVersionUnset, spec.GenerationID)
-		}
-		writer = &persistedrecord.Writer{KatlVersion: version}
+	version := currentWriterVersion()
+	if version == "" {
+		return fmt.Errorf("%w: cannot write extension records for generation %s", ErrWriterVersionUnset, spec.GenerationID)
 	}
+	writer := &persistedrecord.Writer{KatlVersion: version}
 	return withStateLock(dir, func() error {
 		digest, err := CanonicalSpecDigest(spec)
 		if err != nil {
@@ -293,12 +290,9 @@ func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus,
 		if err := ValidateGenerationStatus(spec, status); err != nil {
 			return err
 		}
-		var attachment []byte
-		if extensions != nil {
-			attachment, err = marshalExtensionRecords(spec.GenerationID, digest, *extensions)
-			if err != nil {
-				return err
-			}
+		attachment, err := marshalExtensionRecords(spec.GenerationID, digest, extensions)
+		if err != nil {
+			return err
 		}
 		specPath := filepath.Join(dir, "spec.json")
 		existing, existingWriter, err := readWrittenGenerationSpecFile(specPath)

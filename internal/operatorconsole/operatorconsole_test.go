@@ -394,7 +394,7 @@ func TestCollectorReadsInstalledVersionsFromBootedGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := generation.WriteBootSelection(root, generation.BootSelectionRecord{
@@ -883,7 +883,7 @@ func testConsoleGeneration(t *testing.T, root, id, runtimeVersion, kubernetesVer
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	return spec
