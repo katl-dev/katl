@@ -1,4 +1,8 @@
-package main
+// Package launcher starts the extension SDK image for the author commands. It
+// owns which image runs and what that container can reach; extensionsdk owns
+// the commands that run inside it, and the caller owns flags and the version it
+// was released as.
+package launcher
 
 import (
 	"bytes"
@@ -23,18 +27,18 @@ import (
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
 
-// extensionSDKResolveTimeout bounds each registry request that resolves the SDK.
-const extensionSDKResolveTimeout = 30 * time.Second
+// resolveTimeout bounds each registry request that resolves the SDK.
+const resolveTimeout = 30 * time.Second
 
 // sdkReference is the only form --sdk accepts: the SDK repository and a full digest.
 var sdkReference = regexp.MustCompile("^" + regexp.QuoteMeta(extensionsdk.Repository) + "@sha256:[0-9a-f]{64}$")
 
-// extensionSDK runs the extension SDK image for the author commands. Every
-// author command goes through the image, so a katlctl older or newer than
-// the SDK runs the builder it was released with, as long as the image
-// declares the contract this launcher speaks.
-type extensionSDK struct {
-	// version is katlctl's own release version, which names the SDK tag.
+// SDK runs the extension SDK image for the author commands. Every author
+// command goes through the image, so a tool older or newer than the SDK runs
+// the builder that SDK was released with, as long as the image declares the
+// contract this launcher speaks.
+type SDK struct {
+	// version is the calling tool's release version, which names the SDK tag.
 	version string
 	// override is the --sdk reference by digest, which replaces the version.
 	override string
@@ -51,8 +55,11 @@ type extensionSDK struct {
 	run      func(ctx context.Context, name string, args []string, stdout, stderr io.Writer) error
 }
 
-func newExtensionSDK(workspace, override string) extensionSDK {
-	return extensionSDK{
+// New returns the SDK for the author commands of one workspace. version is the
+// calling tool's own release version, and override is the --sdk reference, or
+// empty to run the SDK of that release.
+func New(version, workspace, override string) SDK {
+	return SDK{
 		version:   version,
 		override:  override,
 		workspace: workspace,
@@ -60,7 +67,7 @@ func newExtensionSDK(workspace, override string) extensionSDK {
 		gid:       os.Getgid(),
 		lookPath:  exec.LookPath,
 		resolve: func(ctx context.Context, reference string) (string, error) {
-			return payloadbundle.ResolveTag(ctx, reference, &http.Client{Timeout: extensionSDKResolveTimeout})
+			return payloadbundle.ResolveTag(ctx, reference, &http.Client{Timeout: resolveTimeout})
 		},
 		output: func(ctx context.Context, name string, args ...string) (string, error) {
 			var stdout, stderr bytes.Buffer
@@ -79,8 +86,18 @@ func newExtensionSDK(workspace, override string) extensionSDK {
 	}
 }
 
+// MountTarget makes the file that --target names readable to the SDK, read-only.
+func (s *SDK) MountTarget(path string) error {
+	target, err := targetImage(path)
+	if err != nil {
+		return err
+	}
+	s.target = target
+	return nil
+}
+
 // Start runs one author command in the SDK and relays its output.
-func (s extensionSDK) Start(ctx context.Context, command extensionsdk.Command, stdout, stderr io.Writer) error {
+func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, stderr io.Writer) error {
 	// The image is selected and validated first: a bad --sdk or a katlctl with
 	// no SDK is refused the same way on a host with or without an engine.
 	image, err := s.image(ctx)
@@ -133,7 +150,7 @@ func phases(verb string) []string {
 // prepareCompiled makes the directory that the engine mounts writable for a
 // build script. A symbolic link on the way would mount its target instead, so a
 // workspace must not choose what the script can write through one.
-func (s extensionSDK) prepareCompiled(name string) error {
+func (s SDK) prepareCompiled(name string) error {
 	if err := systemextensionbundle.ValidateID(name); err != nil {
 		return err
 	}
@@ -160,7 +177,7 @@ func (s extensionSDK) prepareCompiled(name string) error {
 }
 
 // engine prefers podman, which runs rootless by default, over docker.
-func (s extensionSDK) engine() (string, error) {
+func (s SDK) engine() (string, error) {
 	for _, name := range []string{"podman", "docker"} {
 		if _, err := s.lookPath(name); err == nil {
 			return name, nil
@@ -171,7 +188,7 @@ func (s extensionSDK) engine() (string, error) {
 
 // image names the SDK by digest. The version's tag is resolved once here and
 // the digest is what runs, so the image cannot change under a command.
-func (s extensionSDK) image(ctx context.Context) (string, error) {
+func (s SDK) image(ctx context.Context) (string, error) {
 	if s.override != "" {
 		if !sdkReference.MatchString(s.override) {
 			return "", fmt.Errorf("--sdk must name %s@sha256:DIGEST; a tag can move", extensionsdk.Repository)
@@ -192,7 +209,7 @@ func (s extensionSDK) image(ctx context.Context) (string, error) {
 
 // require pulls the image when the engine lacks it and refuses one that
 // declares another contract than this launcher speaks.
-func (s extensionSDK) require(ctx context.Context, engine, image string, stderr io.Writer) error {
+func (s SDK) require(ctx context.Context, engine, image string, stderr io.Writer) error {
 	inspect := []string{"image", "inspect", "--format", `{{ index .Config.Labels "` + extensionsdk.ContractLabel + `" }}`, image}
 	label, err := s.output(ctx, engine, inspect...)
 	if err != nil {
@@ -214,7 +231,7 @@ func (s extensionSDK) require(ctx context.Context, engine, image string, stderr 
 // user returns the engine's user options so files the SDK writes belong to
 // the author: podman maps the author to itself, rootless docker already
 // does, and a rootful docker runs the container as the author's IDs.
-func (s extensionSDK) user(ctx context.Context, engine string) ([]string, error) {
+func (s SDK) user(ctx context.Context, engine string) ([]string, error) {
 	if engine == "podman" {
 		return []string{"--userns=keep-id"}, nil
 	}
@@ -234,7 +251,7 @@ func (s extensionSDK) user(ctx context.Context, engine string) ([]string, error)
 // build script's sees the workspace read-only except for what it installs.
 // SELinux labels are disabled for the run instead of relabeling the author's
 // files.
-func (s extensionSDK) runArgs(user []string, image string, command extensionsdk.Command) []string {
+func (s SDK) runArgs(user []string, image string, command extensionsdk.Command) []string {
 	args := []string{"run", "--rm", "--cap-drop=all", "--security-opt=no-new-privileges", "--security-opt=label=disable"}
 	if command.Verb == "compile" || command.Verb == "build" {
 		args = append(args, "--network=none")
@@ -253,4 +270,34 @@ func (s extensionSDK) runArgs(user []string, image string, command extensionsdk.
 	}
 	args = append(args, "--workdir", extensionsdk.Workspace, image)
 	return append(args, command.Args()...)
+}
+
+// targetImage returns the absolute path of the file --target names, which the
+// launcher mounts for the SDK to read. The SDK decides whether it is a KatlOS
+// image.
+func targetImage(path string) (string, error) {
+	refuse := func(cause error) (string, error) {
+		return "", fmt.Errorf("--target must name a readable KatlOS install or upgrade image file, for example --target katlos-install-2026.11.9-x86_64.squashfs: %w", cause)
+	}
+	if path == "" {
+		return refuse(errors.New("--target is not set"))
+	}
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return refuse(err)
+	}
+	// Stat comes first: opening a named pipe would block.
+	info, err := os.Stat(absolute)
+	if err != nil {
+		return refuse(err)
+	}
+	if !info.Mode().IsRegular() {
+		return refuse(fmt.Errorf("%s is not a regular file", absolute))
+	}
+	file, err := os.Open(absolute)
+	if err != nil {
+		return refuse(err)
+	}
+	file.Close()
+	return absolute, nil
 }
