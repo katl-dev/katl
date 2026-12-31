@@ -241,6 +241,25 @@ func TestEnrollTPMCoversEveryEncryptedVolume(t *testing.T) {
 	}
 }
 
+// Containers started on a locked volume keep the empty directory beneath it,
+// so only the volume this command mounted names them.
+func TestEnrollTPMSaysToDeletePodsOfAVolumeItMounted(t *testing.T) {
+	node := &encryptedNodeAgent{tpm: true, volumes: []*agentapi.VolumeStatus{
+		dataVolume("vault", "luks2", "luks2", "locked"),
+		dataVolume("open", "luks2", "luks2", "unlocked"),
+	}}
+	workstation := newEncryptionWorkstation(t, node)
+	workstation.activeKey()
+	workstation.activeVolumeKey("vault")
+	workstation.activeVolumeKey("open")
+
+	output, err := workstation.run("enroll-tpm")
+
+	if err != nil || !strings.Contains(output, "vault was locked and is now mounted") || strings.Count(output, "delete them") != 1 {
+		t.Fatalf("enroll-tpm = %v, want the pods of vault alone named: %s", err, output)
+	}
+}
+
 func TestEnrollTPMReportsAnEncryptedVolumeItCannotReach(t *testing.T) {
 	node := &encryptedNodeAgent{tpm: true, volumes: []*agentapi.VolumeStatus{dataVolume("vault", "luks2", "", "missing")}}
 	workstation := newEncryptionWorkstation(t, node)

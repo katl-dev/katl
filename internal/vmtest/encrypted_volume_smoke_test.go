@@ -335,6 +335,15 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		t.Fatal("the volume is open although its TPM was replaced")
 	}
 
+	// Nothing may land on the state partition under the locked volume's mount
+	// point, where the volume would hide it once it mounts.
+	if succeeds("locked-vault-file", "install", "-m", "0600", "/dev/null", vaultMount+"/katl-stray") {
+		t.Fatal("created a file under the locked volume's mount point")
+	}
+	if succeeds("locked-vault-directory", "install", "-d", vaultMount+"/katl-stray.d") {
+		t.Fatal("created a directory under the locked volume's mount point")
+	}
+
 	// The enrolment wrote katlctl's ClusterConfig and context for the first
 	// boot of these disks, and the staged key was never saved there.
 	katlctl := configApplyKatlctl(bin, original)
@@ -370,6 +379,8 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	}
 	requireUnlocked("enrolled")
 	guestCommand(t, ctx, guest, "enrolled-vault-marker", "test", "-f", vaultMarker)
+	// The volume itself stays writable.
+	guestCommand(t, ctx, guest, "enrolled-vault-write", "install", "-m", "0600", "/dev/null", vaultMount+"/katl-enrolled")
 	requireVaultStatus("enrolled-vault-status", "unlocked")
 
 	// A volume the TPM cannot unlock is refused and keeps its data.

@@ -101,25 +101,31 @@ var (
 	volumeAttachInterval = 2 * time.Second
 )
 
-// CheckActiveVolumes resolves, by the binding rule, every volume binding of
-// the generation whose mount units systemd has loaded, which is the one the
-// generated confext links. katl-volumes-activate.service runs it before it
-// starts katl-volumes.target, which requires every volume's mount, so no
-// volume is mounted while any binding does not resolve.
+// CheckActiveVolumes protects the mount directory of every volume of the
+// generation whose mount units systemd has loaded, which is the one the
+// generated confext links, and resolves its volume bindings by the binding
+// rule. katl-volumes-activate.service runs it before it starts
+// katl-volumes.target, which requires every volume's mount, so no volume is
+// mounted while any binding does not resolve.
 func CheckActiveVolumes(ctx context.Context, root string) error {
-	// Disks probed during coldplug must be in the udev database before the
-	// first discovery, or a clone that enumerated first would be the only
-	// partition seen with the volume's PARTUUID. A settle that fails or times
-	// out leaves the check to the devices udev has processed.
-	_ = runChildProcess(ctx, []string{"udevadm", "settle", "--timeout=30"}, nil)
-	return checkActiveVolumes(ctx, volumeDevices{}, runChildProcess, root)
+	return checkActiveVolumes(ctx, volumeDevices{}, runChildProcess, makeImmutable, root)
 }
 
-func checkActiveVolumes(ctx context.Context, devices volumeDevices, run ToolRunner, root string) error {
+func checkActiveVolumes(ctx context.Context, devices volumeDevices, run ToolRunner, protect func(dir string) error, root string) error {
 	generationID, err := activeConfextGeneration(root)
 	if err != nil || generationID == "" {
 		return err
 	}
+	// Before anything that can wait or refuse, so a volume that never mounts
+	// is protected too.
+	if err := protectVolumeMountPoints(root, generationID, protect); err != nil {
+		return err
+	}
+	// Disks probed during coldplug must be in the udev database before the
+	// first discovery, or a clone that enumerated first would be the only
+	// partition seen with the volume's PARTUUID. A settle that fails or times
+	// out leaves the check to the devices udev has processed.
+	_ = run(ctx, []string{"udevadm", "settle", "--timeout=30"}, nil)
 
 	deadline := time.Now().Add(volumeAttachWait)
 	var faults []volumeFault
