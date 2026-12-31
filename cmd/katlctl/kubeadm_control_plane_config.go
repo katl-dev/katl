@@ -187,6 +187,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 	preBootstrap := false
 	var stagedNodes []string
 	var nodePlans []clusterConfigNodePlan
+	var extensions []extensionPlanEntry
 	if strings.TrimSpace(opts.configPath) != "" {
 		activated, err := activateClusterConfig(ctx, opts, inv.Nodes)
 		if err != nil {
@@ -197,6 +198,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 		preBootstrap = activated.preBootstrap
 		stagedNodes = activated.stagedNodes
 		nodePlans = activated.nodePlans
+		extensions = activated.extensions
 	} else if strings.TrimSpace(opts.generationID) == "" {
 		return fmt.Errorf("--generation is required with --inventory")
 	}
@@ -206,7 +208,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 		components = map[string]bool{"kubelet": true}
 	}
 	if opts.plan {
-		return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Result: "planned", RebootRequired: len(stagedNodes) > 0, NextBootNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
+		return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Extensions: extensions, Result: "planned", RebootRequired: len(stagedNodes) > 0, NextBootNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
 	}
 	for _, component := range []string{"control-plane", "kubelet", "kube-proxy"} {
 		if !components[component] {
@@ -245,7 +247,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 			_ = clusterApplyProgress(opts.progress, "component=%s status=failed", component)
 			results[component] = map[string]string{"result": "failed", "reason": err.Error()}
 			const recovery = "Host configuration is retained. Resolve the reported Kubernetes failure, then rerun katlctl cluster apply with the same configuration; unchanged host configuration reuses its generation."
-			reportErr := writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Kubernetes: results, Result: "partial", NextAction: recovery})
+			reportErr := writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Extensions: extensions, Kubernetes: results, Result: "partial", NextAction: recovery})
 			return errors.Join(fmt.Errorf("%w; %s", err, recovery), reportErr)
 		}
 		results[component] = summary
@@ -253,7 +255,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 			return err
 		}
 	}
-	return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Kubernetes: results, Result: "succeeded", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
+	return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Extensions: extensions, Kubernetes: results, Result: "succeeded", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
 }
 
 type clusterConfigNodePlan struct {
@@ -269,6 +271,7 @@ type clusterConfigNodePlan struct {
 type clusterApplyReport struct {
 	Nodes          int                     `json:"nodes"`
 	NodePlans      []clusterConfigNodePlan `json:"nodePlans"`
+	Extensions     []extensionPlanEntry    `json:"extensions,omitempty"`
 	Kubernetes     map[string]any          `json:"kubernetes,omitempty"`
 	Result         string                  `json:"result"`
 	RebootRequired bool                    `json:"rebootRequired,omitempty"`
@@ -319,6 +322,9 @@ func writeClusterApplyReport(stdout io.Writer, format string, report clusterAppl
 		if err := writeConfigPlanChanges(stdout, node.Changes); err != nil {
 			return err
 		}
+	}
+	if err := writeExtensionPlan(stdout, report.Extensions); err != nil {
+		return err
 	}
 	if report.Result == "planned" {
 		if pendingKubernetes(report.NodePlans) {
@@ -619,6 +625,7 @@ func selectConfigNodes(nodes []inventory.Node, names []string) ([]inventory.Node
 }
 
 type activatedClusterConfig struct {
+	extensions   []extensionPlanEntry
 	nodePlans    []clusterConfigNodePlan
 	generations  map[string]string
 	components   map[string]bool
@@ -633,7 +640,8 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	if opts.mode != generation.ApplyModeAuto && opts.mode != generation.ApplyModeLive && opts.mode != generation.ApplyModeNextBoot {
 		return activatedClusterConfig{}, fmt.Errorf("--mode = %q, want auto, live, or next-boot", opts.mode)
 	}
-	loaded, err := loadNodeConfiguration(ctx, opts.configPath, configbundle.PlanningInputs{Nodes: opts.selectedNodes})
+	admitter := newExtensionAdmitter(ctx, opts.progress, clusterNodeAdmissions(opts.configPath, nodes))
+	loaded, err := loadNodeConfiguration(ctx, opts.configPath, configbundle.PlanningInputs{Nodes: opts.selectedNodes}, admitter)
 	if err != nil {
 		return activatedClusterConfig{}, err
 	}
@@ -694,6 +702,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	}
 	prepared := make([]preparedInput, 0, len(selected))
 	components := map[string]bool{}
+	var extensions []extensionPlanEntry
 	for _, node := range selected {
 		if err := clusterApplyProgress(opts.progress, "phase=config-validation node=%s status=started", node.Name); err != nil {
 			return activatedClusterConfig{}, err
@@ -771,6 +780,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 			}
 		}
 		input.render.ForAgent(status.GetSupportedOperationKinds())
+		extensions = append(extensions, extensionPlanEntries(loaded.Extensions, node.Name, input.render.ExtensionAdmission)...)
 		input.configYAML, err = configapply.RenderNodeConfigurationChange(input.render)
 		if err != nil {
 			_ = conn.Close()
@@ -938,12 +948,45 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	}
 	sort.Strings(stagedNodes)
 	return activatedClusterConfig{
+		extensions:   extensions,
 		nodePlans:    nodePlans,
 		generations:  result,
 		components:   components,
 		preBootstrap: preBootstrap,
 		stagedNodes:  stagedNodes,
 	}, nil
+}
+
+// clusterNodeAdmissions reads what one of nodes already holds.
+func clusterNodeAdmissions(configPath string, nodes []inventory.Node) nodeAdmissionReader {
+	return func(ctx context.Context, name string) (nodeAdmissions, error) {
+		index := slices.IndexFunc(nodes, func(node inventory.Node) bool { return node.Name == name })
+		if index < 0 {
+			return nodeAdmissions{}, nil
+		}
+		nodeCtx, err := managementContextForNode(ctx, configPath, name)
+		if err != nil {
+			return nodeAdmissions{}, err
+		}
+		conn, err := dialKatlcAgent(nodeCtx, nodes[index].ManagementEndpoint().String())
+		if err != nil {
+			return nodeAdmissions{}, err
+		}
+		defer conn.Close()
+		status, err := conn.Client.GetNodeStatus(nodeCtx, &agentapi.GetNodeStatusRequest{})
+		if err != nil {
+			return nodeAdmissions{}, err
+		}
+		records, _, err := fetchExtensionAdmissions(nodeCtx, conn.Client, name, "")
+		if err != nil {
+			return nodeAdmissions{}, err
+		}
+		held := nodeAdmissions{records: records.Records}
+		if slices.Contains(status.GetSupportedOperationKinds(), configapply.OperationKindExtensionAdmission) {
+			held.running = status.GetSystemExtensions()
+		}
+		return held, nil
+	}
 }
 
 // stateEncryptionWarning says that a configuration asks for other state

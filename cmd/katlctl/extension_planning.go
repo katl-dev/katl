@@ -35,19 +35,23 @@ func sourceHasSystemExtensions(path string) (bool, error) {
 }
 
 // renderUpgradeConfig renders node for an agent that advertises kinds.
-func renderUpgradeConfig(ctx context.Context, path, node string, kinds []string) ([]byte, error) {
+func renderUpgradeConfig(ctx context.Context, path, node string, kinds []string, admitter configbundle.ExtensionAdmitter) ([]byte, []extensionPlanEntry, error) {
 	loaded, err := loadNodeConfiguration(ctx, path, configbundle.PlanningInputs{
 		Nodes: []string{node},
-	})
+	}, admitter)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	render, ok := loaded.Nodes[node]
 	if !ok {
-		return nil, fmt.Errorf("node %q is not in the selected configuration", node)
+		return nil, nil, fmt.Errorf("node %q is not in the selected configuration", node)
 	}
 	render.DesiredVersion = strconv.FormatInt(configApplyNow().UnixNano(), 10)
 	render.ApplyMode = generation.ApplyModeNextBoot
 	render.ForAgent(kinds)
-	return configapply.RenderNodeConfigurationChange(render)
+	document, err := configapply.RenderNodeConfigurationChange(render)
+	if err != nil {
+		return nil, nil, err
+	}
+	return document, extensionPlanEntries(loaded.Extensions, node, render.ExtensionAdmission), nil
 }

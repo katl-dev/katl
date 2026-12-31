@@ -142,7 +142,7 @@ func submitNodeJoin(ctx context.Context, opts nodeJoinOptions, inv inventory.Inv
 			return ctx, cluster.Result{}, err
 		}
 		participants := []string{coordinator.Name, target.Name}
-		configuration, err := loadNodeConfiguration(ctx, opts.configPath, configbundle.PlanningInputs{Nodes: participants})
+		configuration, err := loadNodeConfiguration(ctx, opts.configPath, configbundle.PlanningInputs{Nodes: participants}, newExtensionAdmitter(ctx, stderr, nil))
 		if err != nil {
 			return ctx, cluster.Result{}, err
 		}

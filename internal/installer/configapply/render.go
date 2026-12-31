@@ -208,11 +208,12 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 // renderExtensionAdmission owns which agents receive the extension policy and
 // admissions. An agent that advertises OperationKindExtensionAdmission always
 // receives both, so dropping a policy reverts it there. A released agent
-// refuses both fields, so it receives neither, which preserves the request's
-// meaning only for the default policy with no admission records.
+// refuses both fields, so it receives neither. Under the default policy that
+// loses only the records, which it could not store; a node refuses nothing on
+// them but an invalid verdict, which the workstation has already refused.
 func renderExtensionAdmission(spec *renderedNodeConfigurationChangeSpec, nodeName string, policy extensionprovenance.Policy, admissions []extensionprovenance.Record, supported bool) error {
 	if !supported {
-		if policy.IsZero() && len(admissions) == 0 {
+		if policy.IsZero() {
 			return nil
 		}
 		return fmt.Errorf("node %s does not support extension admission, which this configuration's systemExtensionPolicy or extension admission records require; upgrade %s to a release that supports extension admission first, then apply this configuration", nodeName, nodeName)

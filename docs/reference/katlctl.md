@@ -254,6 +254,26 @@ static tier fails.
 
 ## System extension admissions
 
+`cluster apply`, `config render-node`, `node join` and `node upgrade --config
+--apply-config` admit each `bundle:` selection of `ClusterConfig` YAML before
+they send it: katlctl resolves the tag once, checks the attestations of that
+digest and sends the node the digest it checked, as `REPO:TAG@DIGEST`. A node
+that already runs that digest under the tag you wrote keeps the reference. An
+`EXTENSIONS` table lists each node's repository, digest and verdict; a selection
+with `release:` is shown as `release-owned`. An `unsigned` attestation whose
+signer no policy source allows prints the `systemExtensionPolicy.sources` entry
+that would accept it.
+
+An `invalid` verdict stops the command before any node is changed. So does a
+`--timeout` that expires during admission, which is not a verdict; rerun with a
+longer one. A verdict that a node already holds is checked again from its
+evidence and kept, so repeating an apply downloads no attestations. Only an
+`unavailable` verdict is collected again.
+
+A node whose release has no extension admission stores no verdict. The default
+policy still applies to it and the output says `not recorded`; upgrade the node
+to record it. Any other `systemExtensionPolicy` is refused for such a node.
+
 The `ADMISSION` column of `system-extension status` gives the verdict that the
 node's current generation records for each extension's bundle: `verified`,
 `invalid`, `unavailable`, `unsigned`, or `inherited` for a selection that the

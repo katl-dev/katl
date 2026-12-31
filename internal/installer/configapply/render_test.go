@@ -398,7 +398,6 @@ func TestRenderRefusesExtensionAdmissionForReleasedAgent(t *testing.T) {
 	}{
 		{name: "required", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Required}},
 		{name: "sources", policy: extensionprovenance.Policy{Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}}}},
-		{name: "admissions", admissions: []extensionprovenance.Record{{Repository: "registry.example/driver"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := RenderNodeConfigurationChange(extensionPolicyRender(tc.policy, tc.admissions, false))
@@ -426,6 +425,20 @@ func TestRenderSendsDefaultExtensionPolicyToAdmissionAgent(t *testing.T) {
 	}
 	if got, ok := document.Spec["systemExtensionAdmissions"].([]any); !ok || len(got) != 0 {
 		t.Fatalf("systemExtensionAdmissions = %#v, want an empty list\n%s", document.Spec["systemExtensionAdmissions"], data)
+	}
+}
+
+func TestRenderOmitsRecordsForReleasedAgentUnderDefaultPolicy(t *testing.T) {
+	records := []extensionprovenance.Record{{Repository: "registry.example/driver"}}
+	data, err := RenderNodeConfigurationChange(extensionPolicyRender(extensionprovenance.Policy{}, records, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A released agent refuses both fields.
+	for _, field := range []string{"systemExtensionPolicy", "systemExtensionAdmissions"} {
+		if strings.Contains(string(data), field) {
+			t.Fatalf("released agent is sent %s:\n%s", field, data)
+		}
 	}
 }
 

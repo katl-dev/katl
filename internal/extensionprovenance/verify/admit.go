@@ -59,11 +59,13 @@ func admit(trust TrustRoot, request Request, attestations []Attestation, listed 
 		}
 		reasons = append(reasons, fmt.Sprintf("%s: %s", attestation.Digest, result.Reason))
 	}
-	// An earlier trust root can still verify, so report this under any verdict.
-	if trust.cacheErr != nil {
+	record.Verdict = extensionprovenance.Decide(classes, listed)
+	// A cache failure is part of the reason only when it left the trust root out
+	// of date and so decided the verdict. A record must not otherwise carry one
+	// workstation's condition; CacheWarning reports it to the operator.
+	if trust.cacheErr != nil && !trust.Current && record.Verdict == extensionprovenance.Unavailable {
 		reasons = append(reasons, trust.cacheErr.Error())
 	}
-	record.Verdict = extensionprovenance.Decide(classes, listed)
 	record.Reason = strings.Join(reasons, "\n")
 	if err := record.Validate(extensionrelease.ValidateRepository); err != nil {
 		return extensionprovenance.Record{}, nil, fmt.Errorf("invalid extension admission record: %w", err)
