@@ -33,36 +33,45 @@ Retrying the upgrade in the same boot will not work. An earlier failed upgrade l
 
 Reboot the node once, then run the upgrade again. This is one-time and per node: only nodes whose upgrade failed need it, and nothing changes for healthy nodes.`
 
-// stuckRootSlotError is a host-upgrade failure that katlctl can explain. It
+// unreadBundlesRefusal matches the strict-decode refusal of a target release
+// whose node configuration has no field for supplied extension bundles.
+var unreadBundlesRefusal = regexp.MustCompile(`field systemExtensionBundles not found`)
+
+const unreadBundlesGuidance = `the target release cannot receive extension bundles with --apply-config; compile with 'katlctl config bundle cluster.yaml --output cluster.katlcfg' and pass it with --config, or upgrade without --apply-config and then run 'katlctl cluster apply --config CLUSTER.yaml'`
+
+// hostUpgradeError is a host-upgrade failure that katlctl can explain. It
 // keeps the agent's message and unwraps to it.
-type stuckRootSlotError struct {
+type hostUpgradeError struct {
 	cause error
 	guide string
 }
 
-func (e *stuckRootSlotError) Error() string { return e.cause.Error() + "\n" + e.guide }
-func (e *stuckRootSlotError) Unwrap() error { return e.cause }
+func (e *hostUpgradeError) Error() string { return e.cause.Error() + "\n" + e.guide }
+func (e *hostUpgradeError) Unwrap() error { return e.cause }
 
-// explainHostUpgradeError adds recovery guidance to a stuck root slot refusal
-// or a stale partition ID refusal and returns any other error unchanged. Every
-// host-upgrade failure path passes its error through here.
+// explainHostUpgradeError adds recovery guidance to the refusals it recognizes
+// and returns any other error unchanged. Every host-upgrade failure path passes
+// its error through here.
 func explainHostUpgradeError(err error) error {
 	if err == nil {
 		return nil
 	}
 	msg := err.Error()
+	if unreadBundlesRefusal.MatchString(msg) {
+		return &hostUpgradeError{cause: err, guide: unreadBundlesGuidance}
+	}
 	if staleSysfsRefusal.MatchString(msg) {
-		return &stuckRootSlotError{cause: err, guide: staleSysfsGuidance}
+		return &hostUpgradeError{cause: err, guide: staleSysfsGuidance}
 	}
 	if match := stuckRootSlotRefusal.FindStringSubmatch(msg); match != nil {
-		return &stuckRootSlotError{cause: err, guide: stuckRootSlotGuidance("/dev/" + match[1])}
+		return &hostUpgradeError{cause: err, guide: stuckRootSlotGuidance("/dev/" + match[1])}
 	}
 	if partialInstallRefusal.MatchString(msg) {
 		disk := "/dev/DISK"
 		if match := discoveredDisk.FindStringSubmatch(msg); match != nil {
 			disk = match[1]
 		}
-		return &stuckRootSlotError{cause: err, guide: stuckRootSlotGuidance(disk)}
+		return &hostUpgradeError{cause: err, guide: stuckRootSlotGuidance(disk)}
 	}
 	return err
 }

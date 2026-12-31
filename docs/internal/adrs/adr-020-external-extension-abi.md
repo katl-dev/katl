@@ -1322,9 +1322,14 @@ repository.
 
 The request carries the admitted manifest digest as the selection's pin, in the
 form `REPOSITORY:TAG@DIGEST`, and a reference that already carries a digest is
-sent as written. Under the default policy, an agent that does not advertise
-`extension-admission/v1` receives no records and the plan shows that the verdict
-was not recorded, while any other policy is refused for that node.
+sent as written. A node that advertises `extension-admission/v1` and already
+records the written tag for the admitted digest is sent the tag instead:
+released agents treat a rewritten reference as a changed extension and stage it
+for the next boot. This relies on the node resolving an unpinned tag on every
+apply and refusing a record for another digest. Under the default policy, an
+agent that does not advertise `extension-admission/v1` receives no records and
+the plan shows that the verdict was not recorded, while any other policy is
+refused for that node.
 
 A workstation that did not perform the original admission can read the
 records and their evidence back from the node over the authenticated channel

@@ -89,6 +89,14 @@ source node does not interpret target extension metadata, and it does not apply
 any subset of the configuration before reboot. Run the command without
 `--plan` only after reviewing the target-prepared plan.
 
+The target prepares without a network, so `katlctl` downloads each `bundle:`
+selection whose digest the node does not already hold and sends it with the
+upgrade. The workstation needs access to those registries. About 190 MiB of
+bundle content fits in one upgrade. For more, upgrade without `--apply-config`,
+then run `katlctl cluster apply --config ./cluster.yaml`. A target release that
+cannot receive bundles is refused before anything is staged, and the error names
+the commands to run instead.
+
 Combined upgrades support generation retention, SSH access, system extensions,
 native host settings, module loading, temporary-file rules, resolver settings,
 and API proxy settings. They do not support kernel command-line changes,

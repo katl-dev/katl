@@ -531,9 +531,12 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 			records, _, err := fetchExtensionAdmissions(ctx, conn.Client, node, "")
 			return nodeAdmissions{records: records.Records}, err
 		})
-		configYAML, extensions, err = renderUpgradeConfig(ctx, opts.target.clusterConfigPath, status.GetInventoryNodeName(), status.GetSupportedOperationKinds(), admitter)
+		configYAML, extensions, err = renderUpgradeConfig(ctx, opts.target.clusterConfigPath, status, admitter, stderr)
 		if err != nil {
 			return err
+		}
+		if len(configYAML) > maxUpgradeConfigBytes {
+			return errUpgradeConfigTooLarge
 		}
 	}
 	if localArtifact != nil {
@@ -3546,8 +3549,8 @@ func dialKatlcAgentGRPC(ctx context.Context, node, endpoint string, creds creden
 func katlcAgentDialOptions() []grpc.DialOption {
 	return []grpc.DialOption{
 		grpc.WithDefaultCallOptions(
-			grpc.MaxCallRecvMsgSize(256<<20),
-			grpc.MaxCallSendMsgSize(256<<20),
+			grpc.MaxCallRecvMsgSize(agentapi.MaxMessageBytes),
+			grpc.MaxCallSendMsgSize(agentapi.MaxMessageBytes),
 		),
 	}
 }

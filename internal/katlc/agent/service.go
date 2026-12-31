@@ -146,7 +146,7 @@ func (s *Server) serveManagement(ctx context.Context, network, address string, r
 		}
 		// Rebind the address the first listener chose.
 		address = listener.Addr().String()
-		opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(256 << 20), grpc.MaxSendMsgSize(256 << 20)}
+		opts := []grpc.ServerOption{grpc.MaxRecvMsgSize(agentapi.MaxMessageBytes), grpc.MaxSendMsgSize(agentapi.MaxMessageBytes)}
 		if tlsConfig != nil {
 			opts = append(opts, grpc.Creds(credentials.NewTLS(tlsConfig)))
 		}
