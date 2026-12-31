@@ -236,10 +236,13 @@ the image.
 Each release candidate and final release publishes the extension SDK image
 that `katlctl system-extension new`, `pin`, `build` and `test` run, as
 `ghcr.io/katl-dev/katl/extension-sdk:VERSION`. `scripts/extension-sdk` builds
-it from `Containerfile.extension-sdk` with podman: the pinned Fedora release,
+it from `Containerfile.extension-sdk` with podman: the Fedora release that the
+file pins for the toolchain, `gcc`, `make`, binutils, `pkg-config`,
 `erofs-utils`, the static `cmd/katl-extension-builder` and a copy of
 `internal/glibcabi/x86-64.tsv` that the build checks against the repository
-file's SHA-256. It writes an OCI layout and prints the manifest digest.
+file's SHA-256. Before saving the image, it compiles and packs
+`internal/extensionsdk/testdata/probe` without network, which fails when
+inspection refuses what the toolchain produces. It writes an OCI layout and prints the manifest digest.
 
 The `extension-sdk` job of **Katl Release Artifacts** builds the layout in
 every run and, in a run the Release workflow calls, attests the manifest

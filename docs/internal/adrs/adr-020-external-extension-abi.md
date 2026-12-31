@@ -1033,14 +1033,14 @@ The SDK image is published to `ghcr.io/katl-dev/katl/extension-sdk`, tagged
 with the release or candidate version, and `release-artifacts.yml` attests
 each tag; the publish jobs push a candidate or final version under their
 existing gates, and a superseded candidate's SDK stays published. The image
-holds the pinned Fedora base with `erofs-utils`, the statically linked
-builder `cmd/katl-extension-builder` as its entrypoint, and a byte copy of
+holds a pinned Fedora base with the compile toolchain and `erofs-utils`, the
+statically linked builder `cmd/katl-extension-builder` as its entrypoint, and a byte copy of
 `internal/glibcabi/x86-64.tsv` at
 `/usr/share/katl/extension-sdk/baseline/x86-64.tsv`. The entrypoint takes
-`new|pin|build|test NAME [VERSION] [--reset-revision] [--output text|json]`
+`new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json]`
 with the workspace mounted at `/workspace` and, for `test` only, a KatlOS
 install or upgrade image mounted read-only at `/target`. The label
-`dev.katl.extension-sdk.contract=2` names that contract; a committed argv
+`dev.katl.extension-sdk.contract=3` names that contract; a committed argv
 fixture tests it, and the launcher refuses an image whose label differs.
 `katlctl` runs the SDK rootless with podman or
 docker by a digest resolved from the version until the workspace lock
@@ -1052,6 +1052,41 @@ Katl-published userspace extensions live in one `katl-dev/extensions`
 repository and use the same workflow as any other repository. A template
 repository gives users a workspace, an example recipe and the caller
 workflow.
+
+### Compiled content
+
+A recipe may compile its content from one pinned tar source:
+
+```yaml
+build:
+  script: build.sh
+  sources: [source]
+```
+
+The script installs under `DESTDIR` from the source unpacked at `SOURCE_DIR`,
+with `SOURCE_DATE_EPOCH` set. What it installs passes through the same assembly
+and inspection as `rootfs/` and `install` entries. A recipe without `build` has
+none of its code executed.
+
+One `build` is three runs of the SDK, each in its own container:
+
+1. `fetch` downloads the sources with network and runs no recipe code.
+2. `compile` runs the script without network. The workspace is read-only except
+   for the directory that receives `DESTDIR`, and `compile` refuses to run the
+   script while a network interface other than loopback is up.
+3. `build` packs and inspects without network, after the script's container and
+   every process in it are gone.
+
+`SOURCE_DIR` is at a fixed path, so that a compiler that records it produces the
+same bytes again. Reproducibility otherwise depends on the source and script.
+
+`Containerfile.extension-sdk` alone names the Fedora release of the toolchain.
+It is independent of the runtime's release, because what a node needs from a
+compiled program is that it binds only glibc baseline symbols, and inspection
+checks that. Each SDK build compiles a probe program and fails when inspection
+refuses it. When that Fedora release is end-of-life, the toolchain is no longer
+maintained; building against a sysroot of the baseline is the planned
+replacement, so that the toolchain can move to newer releases.
 
 ### Author contract
 
@@ -1088,7 +1123,8 @@ authoritative for a source digest, and the workspace lock derives its digests
 from the recipe. Each entry publishes under its own
 tag, `<version>-katl.<revision>`, and its payload fingerprint covers the
 recipe's content other than the `versions:` list, the selected entry (its
-version, revision and sources), `rootfs/` and the SDK version. The other
+version, revision and sources), `rootfs/`, the build script and the SDK
+version. The other
 entries are excluded, so adding another entry does not change it. A published tag stays immutable, and a node selects exactly one
 version.
 
@@ -1153,7 +1189,10 @@ under an existing tag is refused.
 
 ### Test tiers
 
-The default build and check are unprivileged and execute no payload code. An
+The default build and check are unprivileged and execute no payload code. A
+recipe's build script is the one part of an extension that a build runs, as
+described under [Compiled content](#compiled-content); it runs nothing that it
+installs on the author's behalf. An
 extension's units, commands and self-test run only in a disposable guest with
 no host credentials, container socket, writable checkout or route off the
 host.

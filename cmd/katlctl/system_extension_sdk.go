@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionsdk"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/releaseversion"
 )
 
@@ -94,13 +98,65 @@ func (s extensionSDK) Start(ctx context.Context, command extensionsdk.Command, s
 	if err != nil {
 		return err
 	}
-	err = s.run(ctx, engine, s.runArgs(user, image, command), stdout, stderr)
-	// The SDK has already reported why it failed; name what exited.
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.Exited() {
-		return fmt.Errorf("extension SDK %s exited with status %d", command.Verb, exit.ExitCode())
+	for _, verb := range phases(command.Verb) {
+		phase := command
+		phase.Verb = verb
+		if verb == "compile" {
+			if err := s.prepareCompiled(command.Name); err != nil {
+				return err
+			}
+		}
+		err = s.run(ctx, engine, s.runArgs(user, image, phase), stdout, stderr)
+		// The SDK has already reported why it failed; name what exited.
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.Exited() {
+			return fmt.Errorf("extension SDK %s exited with status %d", command.Verb, exit.ExitCode())
+		}
+		if err != nil {
+			return err
+		}
 	}
-	return err
+	return nil
+}
+
+// phases are the SDK commands that one author command runs, each in its own
+// container. A build downloads with network and then, without it, runs the
+// recipe's build script and packs what it installed. The script's container is
+// gone before anything is packed.
+func phases(verb string) []string {
+	if verb == "build" {
+		return []string{"fetch", "compile", "build"}
+	}
+	return []string{verb}
+}
+
+// prepareCompiled makes the directory that the engine mounts writable for a
+// build script. A symbolic link on the way would mount its target instead, so a
+// workspace must not choose what the script can write through one.
+func (s extensionSDK) prepareCompiled(name string) error {
+	if err := systemextensionbundle.ValidateID(name); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(s.workspace)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	path := ""
+	for _, part := range strings.Split(filepath.ToSlash(extensionsdk.CompiledDirectory(name)), "/") {
+		path = filepath.Join(path, part)
+		if err := root.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		info, err := root.Lstat(path)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("%s must be a directory, not a link or a file; remove it and build again", filepath.Join(s.workspace, path))
+		}
+	}
+	return nil
 }
 
 // engine prefers podman, which runs rootless by default, over docker.
@@ -172,14 +228,26 @@ func (s extensionSDK) user(ctx context.Context, engine string) ([]string, error)
 	return []string{"--user", strconv.Itoa(s.uid) + ":" + strconv.Itoa(s.gid)}, nil
 }
 
-// runArgs is the engine's argv. The container sees only the workspace and the
-// read-only target when one is set, has no capabilities, and is removed when it
-// exits. SELinux labels are disabled for the run instead of relabeling the
-// author's files.
+// runArgs is the engine's argv for one SDK command. The container sees only the
+// workspace and the read-only target when one is set, has no capabilities, and
+// is removed when it exits. A build's later phases have no network, and the
+// build script's sees the workspace read-only except for what it installs.
+// SELinux labels are disabled for the run instead of relabeling the author's
+// files.
 func (s extensionSDK) runArgs(user []string, image string, command extensionsdk.Command) []string {
 	args := []string{"run", "--rm", "--cap-drop=all", "--security-opt=no-new-privileges", "--security-opt=label=disable"}
+	if command.Verb == "compile" || command.Verb == "build" {
+		args = append(args, "--network=none")
+	}
 	args = append(args, user...)
-	args = append(args, "--volume", s.workspace+":"+extensionsdk.Workspace)
+	if command.Verb == "compile" {
+		compiled := extensionsdk.CompiledDirectory(command.Name)
+		args = append(args,
+			"--volume", s.workspace+":"+extensionsdk.Workspace+":ro",
+			"--volume", filepath.Join(s.workspace, compiled)+":"+path.Join(extensionsdk.Workspace, filepath.ToSlash(compiled)))
+	} else {
+		args = append(args, "--volume", s.workspace+":"+extensionsdk.Workspace)
+	}
 	if s.target != "" {
 		args = append(args, "--volume", s.target+":"+extensionsdk.Target+":ro")
 	}

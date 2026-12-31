@@ -1,0 +1,16 @@
+# scripts/extension-sdk builds this with every SDK image, so that an image whose
+# toolchain produces programs that inspection refuses is never saved.
+apiVersion: extensions.katl.dev/v1alpha1
+kind: Extension
+name: probe
+abi: katl-extension-1
+build:
+  script: build.sh
+  sources: [source]
+versions:
+  - version: "1"
+    revision: 1
+    sources:
+      source:
+        url: https://probe.invalid/source.tar
+        sha256: SHA256

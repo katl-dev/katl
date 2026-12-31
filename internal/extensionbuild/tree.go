@@ -53,8 +53,14 @@ type item struct {
 // the only metadata an image carries: type, executable bit, and contents.
 type tree map[string]item
 
+// add records one path. rootfs/ and a build script both name the directories
+// they put files in, so a directory is shared and anything else has one
+// provider.
 func (t tree) add(name string, e item) error {
 	if previous, exists := t[name]; exists {
+		if previous.mode.IsDir() && e.mode == previous.mode {
+			return nil
+		}
 		return fmt.Errorf("%s is provided by both %s and %s", "/"+name, previous.origin, e.origin)
 	}
 	t[name] = e
@@ -145,14 +151,34 @@ func fileMode(mode fs.FileMode) (fs.FileMode, error) {
 	return 0o644, nil
 }
 
-// addRootfs adds the files under dir. It never follows a symbolic link and
-// reads only regular files, so a build cannot be redirected out of the
-// directory or run anything in it.
+// addRootfs adds the files under the recipe's rootfs directory, which may be
+// absent.
 func (t tree) addRootfs(dir string) error {
-	info, err := os.Lstat(dir)
+	err := t.addDirectory(dir, "", func(relative string) string { return filepath.Join(RootfsDirectory, relative) },
+		fmt.Sprintf("; put files under %s/usr, %s/opt or %s/etc", RootfsDirectory, RootfsDirectory, RootfsDirectory))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
+	return err
+}
+
+// addCompiled adds what the build script installed into dir, its DESTDIR.
+func (t tree) addCompiled(script *Script, dir string) error {
+	err := t.addDirectory(dir, script.Sources[0], func(relative string) string { return script.Script + " (DESTDIR/" + filepath.ToSlash(relative) + ")" },
+		"; install only into the extension's paths")
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s has not run: %w", script.Script, err)
+	}
+	return err
+}
+
+// addDirectory adds the files under dir, each with the path it has below dir.
+// It never follows a symbolic link and reads only regular files, so a build
+// cannot be redirected out of the directory or run anything in it. origin names
+// a file in errors and in the SBOM, and hint completes the refusal of a path
+// that no image holds.
+func (t tree) addDirectory(dir, source string, originOf func(relative string) string, hint string) error {
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
 	}
@@ -171,9 +197,9 @@ func (t tree) addRootfs(dir string) error {
 			return nil
 		}
 		name := filepath.ToSlash(relative)
-		origin := filepath.Join(RootfsDirectory, relative)
+		origin := originOf(relative)
 		if _, err := classOf(name); err != nil {
-			return fmt.Errorf("%s: %w; put files under %s/usr, %s/opt or %s/etc", origin, err, RootfsDirectory, RootfsDirectory, RootfsDirectory)
+			return fmt.Errorf("%s: %w%s", origin, err, hint)
 		}
 		switch {
 		case d.IsDir():
@@ -196,7 +222,7 @@ func (t tree) addRootfs(dir string) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w", origin, err)
 			}
-			return t.add(name, item{mode: mode, size: info.Size(), origin: origin, open: func() (io.ReadCloser, error) { return os.Open(location) }})
+			return t.add(name, item{mode: mode, size: info.Size(), origin: origin, source: source, open: func() (io.ReadCloser, error) { return os.Open(location) }})
 		default:
 			return fmt.Errorf("%s: only directories, regular files and symbolic links can be part of an extension", origin)
 		}

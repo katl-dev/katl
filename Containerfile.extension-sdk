@@ -2,12 +2,20 @@
 # author command and the reusable build workflow run. scripts/extension-sdk
 # builds it from a context that holds the statically linked builder and a copy
 # of the glibc ABI baseline.
-ARG FEDORA_RELEASE
-FROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}
+# This line owns the Fedora release of the toolchain that compiles extensions.
+# It follows the glibc ABI baseline, not the runtime's release in mkosi.conf, so
+# that a runtime release change does not break extension builds.
+# scripts/extension-sdk checks a compiled program against the baseline.
+FROM registry.fedoraproject.org/fedora:45
 
 RUN dnf5 -y install \
+        binutils \
         ca-certificates \
+        diffutils \
         erofs-utils \
+        gcc \
+        make \
+        pkgconf-pkg-config \
         squashfs-tools \
     && dnf5 clean all
 
@@ -20,7 +28,7 @@ RUN echo "${BASELINE_SHA256}  /usr/share/katl/extension-sdk/baseline/x86-64.tsv"
 COPY katl-extension-builder /usr/bin/katl-extension-builder
 
 # The label names the argv and mount contract of internal/extensionsdk.
-LABEL dev.katl.extension-sdk.contract="2" \
+LABEL dev.katl.extension-sdk.contract="3" \
       org.opencontainers.image.source="https://github.com/katl-dev/katl"
 
 WORKDIR /workspace

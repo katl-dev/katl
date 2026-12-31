@@ -24,13 +24,13 @@ import (
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
-// BuildRequest names what to build. Directory holds recipe.yaml and the
-// optional rootfs directory. Sources and layouts go under BuildDirectory.
+// BuildRequest names what to build. Directory holds recipe.yaml, the optional
+// rootfs directory and the build script. Sources, compiled files and layouts go
+// under BuildDirectory.
 type BuildRequest struct {
 	Directory      string
 	Version        string
 	BuildDirectory string
-	Client         *http.Client
 }
 
 // Built describes a layout the builder wrote. Inspection accepted its bundle
@@ -72,30 +72,23 @@ func ReadEntry(directory, version string) (Recipe, Entry, error) {
 	return recipe, entry, nil
 }
 
-// Build fetches the entry's pinned sources, assembles the sysext, and the
-// confext when the extension has files under /etc, and writes the bundle as
-// an OCI layout. The bundle declares the requirements and claims that
-// inspection derives from the images, and content that inspection refuses
-// writes no layout. It needs mkfs.erofs and no privilege, and nothing it
-// fetches or unpacks is executed.
+// Build assembles the sysext, and the confext when the extension has files
+// under /etc, from the fetched sources, the recipe's directory and what Compile
+// installed, and writes the bundle as an OCI layout. The bundle declares the
+// requirements and claims that inspection derives from the images, and content
+// that inspection refuses writes no layout. It needs mkfs.erofs, no privilege
+// and no network, and it runs no recipe code.
 func Build(ctx context.Context, request BuildRequest) (Built, error) {
-	recipe, entry, err := ReadEntry(request.Directory, request.Version)
+	recipe, entry, files, err := fetched(request)
 	if err != nil {
 		return Built{}, err
-	}
-	if err := entry.Pinned(); err != nil {
-		return Built{}, fmt.Errorf("version %s: %w; run `katlctl system-extension pin %s %s`", entry.Version, err, recipe.Name, entry.Version)
 	}
 	mkfs, err := exec.LookPath("mkfs.erofs")
 	if err != nil {
 		return Built{}, errors.New("mkfs.erofs not found on PATH; install erofs-utils, for example with `nix shell nixpkgs#erofs-utils`")
 	}
 
-	files, err := fetchSources(ctx, request, entry)
-	if err != nil {
-		return Built{}, err
-	}
-	trees, err := assemble(recipe, entry, request.Directory, files)
+	trees, err := assemble(recipe, entry, request, files)
 	if err != nil {
 		return Built{}, err
 	}
@@ -114,31 +107,72 @@ func Build(ctx context.Context, request BuildRequest) (Built, error) {
 	return built, nil
 }
 
-// fetchSources makes every source of the entry available by digest under the
-// build directory, through the one owner of pinned downloads.
-func fetchSources(ctx context.Context, request BuildRequest, entry Entry) (map[string]string, error) {
-	directory := filepath.Join(request.BuildDirectory, "sources")
-	if err := os.MkdirAll(directory, 0o755); err != nil {
-		return nil, err
+// readPinned reads the entry to build and refuses one with an unpinned source.
+func readPinned(request BuildRequest) (Recipe, Entry, error) {
+	recipe, entry, err := ReadEntry(request.Directory, request.Version)
+	if err != nil {
+		return Recipe{}, Entry{}, err
+	}
+	if err := entry.Pinned(); err != nil {
+		return Recipe{}, Entry{}, fmt.Errorf("version %s: %w; run `katlctl system-extension pin %s %s`", entry.Version, err, recipe.Name, entry.Version)
+	}
+	return recipe, entry, nil
+}
+
+// sourceFile is where Fetch keeps a source, by its digest.
+func sourceFile(buildDirectory string, source Source) string {
+	return filepath.Join(buildDirectory, "sources", source.SHA256)
+}
+
+// Fetch makes every source of the entry available by digest under the build
+// directory, through the one owner of pinned downloads. It runs no recipe code.
+func Fetch(ctx context.Context, client *http.Client, request BuildRequest) error {
+	_, entry, err := readPinned(request)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(request.BuildDirectory, "sources"), 0o755); err != nil {
+		return err
+	}
+	for _, name := range entry.SourceNames() {
+		source := entry.Sources[name]
+		destination := sourceFile(request.BuildDirectory, source)
+		if err := sourcefetch.Fetch(ctx, client, entry.Expand(source.URL, Architecture), destination, source.SHA256, maxSourceBytes); err != nil {
+			return fmt.Errorf("source %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// fetched reads the entry and returns the file of each of its sources, which
+// Fetch must have left there.
+func fetched(request BuildRequest) (Recipe, Entry, map[string]string, error) {
+	recipe, entry, err := readPinned(request)
+	if err != nil {
+		return Recipe{}, Entry{}, nil, err
 	}
 	files := make(map[string]string, len(entry.Sources))
 	for _, name := range entry.SourceNames() {
-		source := entry.Sources[name]
-		destination := filepath.Join(directory, source.SHA256)
-		if err := sourcefetch.Fetch(ctx, request.Client, entry.Expand(source.URL, Architecture), destination, source.SHA256, maxSourceBytes); err != nil {
-			return nil, fmt.Errorf("source %s: %w", name, err)
+		file := sourceFile(request.BuildDirectory, entry.Sources[name])
+		if !sourcefetch.Verified(file, entry.Sources[name].SHA256, maxSourceBytes) {
+			return Recipe{}, Entry{}, nil, fmt.Errorf("source %s has not been fetched: %s is missing or does not match its digest", name, file)
 		}
-		files[name] = destination
+		files[name] = file
 	}
-	return files, nil
+	return recipe, entry, files, nil
 }
 
 // assemble returns the file trees of the sysext and the confext, with the
 // confext absent when the extension has no files under /etc.
-func assemble(recipe Recipe, entry Entry, directory string, sources map[string]string) (map[string]tree, error) {
+func assemble(recipe Recipe, entry Entry, request BuildRequest, sources map[string]string) (map[string]tree, error) {
 	all := tree{}
-	if err := all.addRootfs(filepath.Join(directory, RootfsDirectory)); err != nil {
+	if err := all.addRootfs(filepath.Join(request.Directory, RootfsDirectory)); err != nil {
 		return nil, err
+	}
+	if recipe.Build != nil {
+		if err := all.addCompiled(recipe.Build, compiledEntry(request, entry)); err != nil {
+			return nil, err
+		}
 	}
 	for _, install := range recipe.Install {
 		member := entry.Expand(install.Path, Architecture)
@@ -147,7 +181,7 @@ func assemble(recipe Recipe, entry Entry, directory string, sources map[string]s
 		}
 	}
 	if len(all) == 0 {
-		return nil, fmt.Errorf("%s installs nothing: add install entries or files under %s/", RecipeFile, RootfsDirectory)
+		return nil, fmt.Errorf("%s installs nothing: add a build script, install entries or files under %s/", RecipeFile, RootfsDirectory)
 	}
 
 	trees := map[string]tree{sysextClass: {}, confextClass: {}}

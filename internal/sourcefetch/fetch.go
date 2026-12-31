@@ -30,7 +30,7 @@ func Fetch(ctx context.Context, client *http.Client, url, destination, digest st
 	if err := checkLimit(limit); err != nil {
 		return err
 	}
-	if cached(destination, digest, limit) {
+	if Verified(destination, digest, limit) {
 		return nil
 	}
 	return read(ctx, client, url, func(body io.Reader) error {
@@ -134,7 +134,9 @@ func publish(destination string, write func(io.Writer) error) error {
 	return os.Rename(file.Name(), destination)
 }
 
-func cached(path, digest string, limit int64) bool {
+// Verified reports whether path is a regular file within limit whose bytes
+// match the lowercase hex digest, which is what Fetch leaves at a destination.
+func Verified(path, digest string, limit int64) bool {
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
 		return false

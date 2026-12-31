@@ -99,6 +99,13 @@ func TestAuthorJourney(t *testing.T) {
 		t.Fatalf("recipe after pin = %q, %v", pinned, err)
 	}
 
+	if output, err := runCommand(t, "fetch", "demo"); err != nil {
+		t.Fatalf("fetch = %q, %v", output, err)
+	}
+	// A recipe without a build script runs nothing, wherever it is compiled.
+	if output, err := runCommand(t, "compile", "demo"); err != nil || output != "" {
+		t.Fatalf("compile without a build script = %q, %v", output, err)
+	}
 	output, err = runCommand(t, "build", "demo")
 	if err != nil {
 		t.Fatalf("build = %q, %v", output, err)

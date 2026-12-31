@@ -16,7 +16,7 @@ const (
 	// ContractLabel and ContractVersion identify the argv and mount contract
 	// below. A launcher refuses an image that carries any other value.
 	ContractLabel   = "dev.katl.extension-sdk.contract"
-	ContractVersion = "2"
+	ContractVersion = "3"
 
 	// Workspace is where the launcher mounts the author's workspace.
 	Workspace = "/workspace"
@@ -27,12 +27,16 @@ const (
 	// BaselinePath holds the glibc ABI baseline inside the image.
 	BaselinePath = "/usr/share/katl/extension-sdk/baseline/x86-64.tsv"
 
-	usage = "new|pin|build|test NAME [VERSION] [--reset-revision] [--output text|json]"
+	// Scratch is where the SDK unpacks a source for its build script. The path
+	// is fixed so that a compiler that records it builds the same bytes again.
+	Scratch = "/tmp/katl-build"
+
+	usage = "new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json]"
 )
 
 // Command is one author command in the SDK's argv, which is
-// `new|pin|build|test NAME [VERSION] [--reset-revision] [--output text|json]`.
-// It names no host path: test reads its image at Target.
+// `new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json]`.
+// A build is fetch, then compile and build without network. It names no host path: test reads its image at Target.
 type Command struct {
 	Verb          string
 	Name          string
@@ -42,8 +46,8 @@ type Command struct {
 }
 
 // Parse reads the argv after the entrypoint. new takes only NAME, pin
-// requires VERSION and accepts --reset-revision, build takes an optional
-// VERSION, and test takes an optional VERSION and accepts --output.
+// requires VERSION and accepts --reset-revision, fetch, compile and build take
+// an optional VERSION, and test takes an optional VERSION and accepts --output.
 func Parse(args []string) (Command, error) {
 	var command Command
 	var positional []string
@@ -84,16 +88,16 @@ func Parse(args []string) (Command, error) {
 		if len(positional) != 1 || command.Output != "" {
 			return Command{}, errors.New("pin takes NAME VERSION")
 		}
-	case "build":
+	case "fetch", "compile", "build":
 		if len(positional) > 1 || command.ResetRevision || command.Output != "" {
-			return Command{}, errors.New("build takes NAME [VERSION]")
+			return Command{}, fmt.Errorf("%s takes NAME [VERSION]", command.Verb)
 		}
 	case "test":
 		if len(positional) > 1 || command.ResetRevision {
 			return Command{}, errors.New("test takes NAME [VERSION] [--output text|json]")
 		}
 	default:
-		return Command{}, fmt.Errorf("unknown command %s; expected new, pin, build or test", command.Verb)
+		return Command{}, fmt.Errorf("unknown command %s; expected new, pin, fetch, compile, build or test", command.Verb)
 	}
 	if len(positional) == 1 {
 		command.Version = positional[0]

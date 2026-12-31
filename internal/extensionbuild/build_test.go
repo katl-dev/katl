@@ -75,15 +75,16 @@ func digest(data []byte) string {
 // workspace is an extension directory and a build directory, with a server
 // for its sources.
 type workspace struct {
-	directory, build string
-	server           *httptest.Server
-	requests         []string
+	directory, build, scratch string
+	output                    bytes.Buffer
+	server                    *httptest.Server
+	requests                  []string
 }
 
 func newWorkspace(t *testing.T, sources map[string][]byte) *workspace {
 	t.Helper()
 	workstationtest.Tool(t, "mkfs.erofs")
-	w := &workspace{directory: filepath.Join(t.TempDir(), "demo"), build: filepath.Join(t.TempDir(), "_build")}
+	w := &workspace{directory: filepath.Join(t.TempDir(), "demo"), build: filepath.Join(t.TempDir(), "_build"), scratch: t.TempDir()}
 	w.server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w.requests = append(w.requests, r.URL.Path)
 		body, ok := sources[r.URL.Path]
@@ -125,9 +126,18 @@ abi: katl-extension-1
 
 func (w *workspace) buildVersion(t *testing.T, version string) (extensionbuild.Built, error) {
 	t.Helper()
-	return extensionbuild.Build(t.Context(), extensionbuild.BuildRequest{
-		Directory: w.directory, Version: version, BuildDirectory: w.build, Client: w.server.Client(),
-	})
+	request := w.request(version)
+	if err := extensionbuild.Fetch(t.Context(), w.server.Client(), request); err != nil {
+		return extensionbuild.Built{}, err
+	}
+	if err := extensionbuild.Compile(t.Context(), request, w.scratch, &w.output); err != nil {
+		return extensionbuild.Built{}, err
+	}
+	return extensionbuild.Build(t.Context(), request)
+}
+
+func (w *workspace) request(version string) extensionbuild.BuildRequest {
+	return extensionbuild.BuildRequest{Directory: w.directory, Version: version, BuildDirectory: w.build}
 }
 
 const demoInstall = `install:
