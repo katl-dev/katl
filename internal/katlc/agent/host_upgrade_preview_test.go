@@ -44,22 +44,19 @@ func TestActiveHostUpgradeImage(t *testing.T) {
 			}
 			executor := &Executor{Root: root, Store: store}
 			payload := katlosimage.Payload{ImageSHA256: digest, ImageSizeBytes: 4096, Index: katlosimage.Index{Version: spec.RuntimeVersion}}
-			if !executor.activeHostUpgradeImage(payload, "") {
+			if !executor.activeHostUpgradeImage(payload) {
 				t.Fatal("identical committed image should require no upgrade")
 			}
 			payload.ImageSHA256 = strings.Repeat("f", 64)
-			if executor.activeHostUpgradeImage(payload, "") {
+			if executor.activeHostUpgradeImage(payload) {
 				t.Fatal("different image with the same version must still upgrade")
 			}
 			payload.ImageSHA256 = digest
-			if executor.activeHostUpgradeImage(payload, "config: changed") {
-				t.Fatal("configuration change must still upgrade")
-			}
 			state.HealthState = generation.HealthStateUnhealthy
 			if err := generation.WriteGenerationStatus(root, spec, state); err != nil {
 				t.Fatal(err)
 			}
-			if executor.activeHostUpgradeImage(payload, "") {
+			if executor.activeHostUpgradeImage(payload) {
 				t.Fatal("unhealthy generation must not be reported as unchanged")
 			}
 		})
