@@ -759,7 +759,7 @@ func TestKernelReleasePatchesStable(t *testing.T) {
 	w.mustPass()
 	w.expect([]string{"cut 2026.12.2"}, []string{patchBranch}, nil)
 	w.idle()
-	if !strings.Contains(w.pulls[0].body, "Release-Note: kernel: update LTS to "+newKernel+"\n") {
+	if !strings.Contains(w.pulls[0].body, "Release-Note: kernel: update LTS to "+newKernel+"\nRelease-Note-Key: kernel-lts\n") {
 		t.Errorf("backport body lacks its release note:\n%s", w.pulls[0].body)
 	}
 	w.merge(1)
