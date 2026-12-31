@@ -48,6 +48,12 @@ func (c *attemptCommands) ran(name string) bool {
 	return false
 }
 
+type unsaveableBindingStore struct{ *MemoryStateStore }
+
+func (unsaveableBindingStore) SaveDiskBinding(context.Context, DiskBinding) error {
+	return errString("no space left on device")
+}
+
 // A refusal before the first destructive command changed nothing, so the same
 // installer boot takes a corrected configuration.
 func TestRefusalBeforeWipingAcceptsCorrectedConfiguration(t *testing.T) {
@@ -74,6 +80,7 @@ func TestRefusalBeforeWipingAcceptsCorrectedConfiguration(t *testing.T) {
 		manifest    string
 		facts       []discovery.HardwareFacts
 		tpmOpensNot bool
+		saveFails   bool
 		want        string
 	}{
 		{
@@ -89,10 +96,17 @@ func TestRefusalBeforeWipingAcceptsCorrectedConfiguration(t *testing.T) {
 			tpmOpensNot: true,
 			want:        "the TPM does not open it",
 		},
+		{
+			name:      "disk binding cannot be saved",
+			manifest:  volume(`"wipe": true`),
+			facts:     []discovery.HardwareFacts{facts(data), facts(data), facts(data), facts(data)},
+			saveFails: true,
+			want:      "record the disks before wiping",
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			store := &MemoryStateStore{}
-			attempt := func(path string, commands *attemptCommands, facts ...discovery.HardwareFacts) error {
+			attempt := func(path string, store StateStore, commands *attemptCommands, facts ...discovery.HardwareFacts) error {
 				install := &Context{
 					ManifestPath:   path,
 					TargetRoot:     t.TempDir(),
@@ -107,7 +121,12 @@ func TestRefusalBeforeWipingAcceptsCorrectedConfiguration(t *testing.T) {
 			}
 			refused := &attemptCommands{store: store, tpmOpensNot: test.tpmOpensNot}
 
-			err := attempt(writeManifestWithTarget(t, test.manifest), refused, test.facts...)
+			var refusedStore StateStore = store
+			if test.saveFails {
+				refusedStore = unsaveableBindingStore{store}
+			}
+
+			err := attempt(writeManifestWithTarget(t, test.manifest), refusedStore, refused, test.facts...)
 
 			if err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "boot the installer again") {
 				t.Fatalf("Run() error = %v, want a refusal saying %q that a rerun can fix", err, test.want)
@@ -122,7 +141,7 @@ func TestRefusalBeforeWipingAcceptsCorrectedConfiguration(t *testing.T) {
 
 			corrected := &attemptCommands{store: store}
 			// The corrected configuration drops the volume.
-			if err := attempt(writeManifest(t), corrected, facts(data), facts(data), facts(data), facts(data)); err != nil {
+			if err := attempt(writeManifest(t), store, corrected, facts(data), facts(data), facts(data), facts(data)); err != nil {
 				t.Fatalf("corrected attempt: %v", err)
 			}
 			if corrected.statusAtWipe == nil || !corrected.statusAtWipe.DestructiveMutation {

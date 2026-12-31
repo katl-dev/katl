@@ -1402,7 +1402,7 @@ func loadDiskBinding(ctx context.Context, store StateStore) (*DiskBinding, error
 }
 
 // bindDisk records the system disk and every volume disk the attempt may
-// changes. It runs immediately before a destructive command, so its record
+// change. It runs immediately before a destructive command, so its record
 // means that a disk was changed: later attempts plan against these disks,
 // refuse to proceed without them, and take no other configuration. Earlier
 // bindings are kept, so the record only accumulates.
