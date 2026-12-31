@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"strings"
 
-	"github.com/katl-dev/katl/internal/extensionbuild"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/targetfacts"
@@ -49,19 +47,11 @@ type checkTier struct {
 // image. It reports on a checked extension, and returns errStaticTier when that
 // extension is refused. A check that cannot run reports nothing.
 func check(ctx context.Context, directory, buildDirectory, image string, c Command, stdout io.Writer) error {
-	recipe, entry, err := extensionbuild.ReadEntry(directory, c.Version)
+	built, err := readBuilt(ctx, directory, buildDirectory, c)
 	if err != nil {
 		return err
 	}
-	name, tag := recipe.Name, entry.Tag()
-	layout := extensionbuild.LayoutDirectory(buildDirectory, name, entry)
-	built, err := extensionbuild.ReadLayout(ctx, layout)
-	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("no built layout for %s %s; run %s first", name, tag, authorCommand("build", c))
-	}
-	if err != nil {
-		return fmt.Errorf("read the built layout for %s %s: %w; run %s again", name, tag, err, authorCommand("build", c))
-	}
+	name, tag, layout := built.name, built.entry.Tag(), built.layout
 
 	index, facts, err := katlosimage.ReadImageTargetFacts(image)
 	var newer *targetfacts.NewerSchemaError
@@ -79,7 +69,7 @@ func check(ctx context.Context, directory, buildDirectory, image string, c Comma
 	// resolve error means the layout could not be read.
 	resolved, refusal := systemextensionbundle.Resolve(ctx, systemextensionbundle.ResolveRequest{
 		LayoutDir:    layout,
-		Reference:    layoutRepository + ":" + tag + "@" + built.ManifestDigest,
+		Reference:    layoutRepository + ":" + tag + "@" + built.contents.ManifestDigest,
 		Architecture: index.Architecture,
 	})
 	switch {

@@ -252,6 +252,26 @@ the image's KatlOS release. A release refuses the bundles that `build` writes
 until one advertises the extension ABI `katl-extension-1`, so until then their
 static tier fails.
 
+## Publish a system extension
+
+`publish` pushes the layout that `build` wrote to a registry:
+
+```sh
+katlctl system-extension publish node-exporter 1.0.0 --ref registry.example/extensions/node-exporter
+```
+
+It builds nothing and starts no container. The tag is `VERSION-katl.REVISION`,
+and the command prints `REPOSITORY:TAG@sha256:DIGEST`, which is a
+`systemExtensions[].bundle` value. Repeating it succeeds and changes nothing.
+A tag that already names another digest is refused: raise the entry's
+`revision` in the recipe and build again. `VERSION` may be omitted when the
+recipe lists one version.
+
+Registry credentials come from the Docker configuration, as `docker login` or
+`podman login --compat-auth-file` writes it. The registry must serve HTTPS. For
+a private certificate authority, set `SSL_CERT_FILE` to its certificate. The
+SBOM stays in the layout; `publish` uploads the bundle alone.
+
 ## System extension admissions
 
 The `ADMISSION` column of `system-extension status` gives the verdict that the

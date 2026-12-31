@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionsdk"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -129,11 +130,54 @@ func newSystemExtensionPublishCommand(ctx context.Context, stdout io.Writer) *co
 	var ref, name, artifactVersion, payloadVersion, architecture, createdAt string
 	var runtimeInterfaces, sysextPaths, confextPaths []string
 	var packOnly bool
+	legacyFlags := []string{"name", "artifact-version", "payload-version", "architecture", "runtime-interface", "sysext", "created-at"}
 	cmd := &cobra.Command{
-		Use:   "publish",
-		Short: "Build and immutably publish a system extension OCI bundle",
-		Args:  cobra.NoArgs,
-		RunE: func(_ *cobra.Command, _ []string) error {
+		Use:   "publish [NAME [VERSION]]",
+		Short: "Immutably publish a system extension OCI bundle",
+		Long: "With NAME, publish the layout that build wrote for one recipe version of extensions/NAME in the current\n" +
+			"directory to the repository that --ref names, under the tag VERSION-katl.REVISION, and print the reference with\n" +
+			"its digest for systemExtensions[].bundle. Nothing is built, and a tag that names another digest is refused.\n" +
+			"Registry credentials come from the Docker configuration. VERSION may be omitted when the recipe lists one\n" +
+			"version.\n\n" +
+			"Without NAME, build and publish a legacy bundle from raw --sysext and --confext images to the tagged --ref.",
+		Args: cobra.MaximumNArgs(2),
+		// The legacy form's flags are required only without NAME. Cobra checks
+		// required flags after PreRunE.
+		PreRunE: func(cmd *cobra.Command, args []string) error {
+			for _, flagName := range legacyFlags {
+				if len(args) == 0 {
+					if err := cmd.MarkFlagRequired(flagName); err != nil {
+						return err
+					}
+				} else if cmd.Flags().Changed(flagName) {
+					return fmt.Errorf("--%s builds a legacy bundle and cannot be used with NAME", flagName)
+				}
+			}
+			if len(args) > 0 && packOnly {
+				return fmt.Errorf("--pack-only builds a legacy bundle and cannot be used with NAME")
+			}
+			return nil
+		},
+		RunE: func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				if ref == "" {
+					return fmt.Errorf("--ref is required: name the repository, REGISTRY/REPOSITORY/NAME")
+				}
+				entryVersion := ""
+				if len(args) == 2 {
+					entryVersion = args[1]
+				}
+				published, err := extensionsdk.Publish(ctx, extensionsdk.PublishRequest{Name: args[0], Version: entryVersion, Repository: ref})
+				if err != nil {
+					return err
+				}
+				action := "published"
+				if published.Existing {
+					action = "already-published"
+				}
+				fmt.Fprintf(stdout, "%s: %s@%s\n", action, published.Reference, published.ManifestDigest)
+				return nil
+			}
 			created, err := time.Parse(time.RFC3339, createdAt)
 			if err != nil || created.Format(time.RFC3339) != createdAt {
 				return fmt.Errorf("--created-at must be canonical RFC3339")
@@ -186,7 +230,7 @@ func newSystemExtensionPublishCommand(ctx context.Context, stdout io.Writer) *co
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&ref, "ref", "", "OCI destination REGISTRY/REPOSITORY:TAG")
+	cmd.Flags().StringVar(&ref, "ref", "", "OCI destination: REGISTRY/REPOSITORY with NAME, REGISTRY/REPOSITORY:TAG without")
 	cmd.Flags().StringVar(&name, "name", "", "extension bundle name")
 	cmd.Flags().StringVar(&artifactVersion, "artifact-version", "", "immutable producer artifact version")
 	cmd.Flags().StringVar(&payloadVersion, "payload-version", "", "application payload version")
@@ -196,9 +240,6 @@ func newSystemExtensionPublishCommand(ctx context.Context, stdout io.Writer) *co
 	cmd.Flags().StringSliceVar(&confextPaths, "confext", nil, "confext raw image path (repeatable)")
 	cmd.Flags().StringVar(&createdAt, "created-at", "", "reproducible creation timestamp in RFC3339")
 	cmd.Flags().BoolVar(&packOnly, "pack-only", false, "pack and validate the OCI envelope without contacting a registry")
-	for _, flagName := range []string{"name", "artifact-version", "payload-version", "architecture", "runtime-interface", "sysext", "created-at"} {
-		_ = cmd.MarkFlagRequired(flagName)
-	}
 	return cmd
 }
 
