@@ -78,6 +78,7 @@ func (pr openPR) blockers(conflict bool) []prState {
 		}
 	}
 	add(pr.Draft, stateDraft)
+	add(slices.Contains(pr.Labels, blockedGate), stateGated)
 	add(pr.StackWait, stateParentWait)
 	if pr.Hold != "" {
 		add(true, holdState(pr.Hold))
@@ -95,18 +96,20 @@ func (pr openPR) blockers(conflict bool) []prState {
 		add(forConflict, stateRemovedForConflict)
 		add(!forConflict, stateRemoved)
 	}
-	add(slices.Contains(pr.Labels, blockedGate), stateGated)
 	add(slices.Contains(pr.Labels, blockedMaintainer), stateMaintainerLabelled)
 	return states
 }
 
 // state is the one state of an open pull request. Being queued, or on
 // auto-merge with no failed required check, outranks what would block a new
-// enqueue.
+// enqueue. A gate outranks both: only a person can set or clear it, so its
+// label must not give way to another.
 func (pr openPR) state(conflict bool) prState {
 	switch {
 	case pr.Draft:
 		return stateDraft
+	case slices.Contains(pr.Labels, blockedGate):
+		return stateGated
 	case pr.InQueue:
 		return stateQueued
 	case pr.AutoMerge && !pr.ChecksFailed:
@@ -136,7 +139,7 @@ func (s prState) reason(pr openPR) string {
 	case stateHeldAfter, stateHeldMaintainer, stateHeld:
 		return "is held: " + pr.Hold
 	case stateChangesRequested:
-		return "has a review that requests changes; push a fix"
+		return "has a review that requests changes; push a fix, and have a GitHub review renewed or dismissed"
 	case stateChecksFailed:
 		return "has failed checks; fix them and push (katl-queue never retries checks)"
 	case stateEjected:

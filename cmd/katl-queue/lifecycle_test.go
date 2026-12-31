@@ -70,31 +70,57 @@ func TestRefusalSeesPastLanding(t *testing.T) {
 	}
 }
 
+// A refused pull request is not enqueued and loses auto-merge, and the same
+// pass labels it with why, keeping a gate only a person can set again.
 func TestDecideRefusedStates(t *testing.T) {
 	tests := []struct {
-		name  string
-		facts func(*openPR)
+		name      string
+		autoMerge bool
+		facts     func(*openPR)
+		want      string
 	}{
-		{"changes requested", func(p *openPR) { p.ChangesRequested = true }},
-		{"gated", func(p *openPR) { p.Labels = []string{blockedGate} }},
+		{"changes requested", true, func(p *openPR) { p.ChangesRequested = true }, blockedFixRound},
+		{"gated", true, func(p *openPR) { p.Labels = append(p.Labels, blockedGate) }, blockedGate},
+		{"gated, review owed", false, func(p *openPR) { p.Labels, p.ReviewOwed = []string{blockedGate}, true }, blockedGate},
+		{"gated, checks failed", true, func(p *openPR) { p.Labels, p.ChecksFailed = []string{blockedGate}, true }, blockedGate},
+		{"gated, conflicting", true, func(p *openPR) { p.Labels, p.BaseRef = []string{blockedGate}, "main" }, blockedGate},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newPlanFixture(t)
-			pr := openPR{candidate: candidate{Number: 1, Head: f.repo.commit(f.base, map[string]string{"one": "1\n"}), AutoMerge: true}, BaseRef: "main"}
+			main := f.base
+			if tt.name == "gated, conflicting" {
+				main = f.repo.commit(f.base, map[string]string{"a": "main\n"})
+			}
+			pr := openPR{candidate: candidate{Number: 1, Head: f.repo.commit(f.base, map[string]string{"a": "one\n"}), AutoMerge: tt.autoMerge}, BaseRef: "main"}
+			if tt.autoMerge {
+				pr.Labels = []string{labelAutomerge}
+			}
 			tt.facts(&pr)
 
-			d, err := decide(t.Context(), f.objects, world{Branch: "main", Base: f.base, PRs: []openPR{pr}})
+			d, err := decide(t.Context(), f.objects, world{Branch: "main", Base: main, PRs: []openPR{pr}})
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			var kinds []actionKind
+			labels := slices.Clone(pr.Labels)
+			disabled := false
 			for _, a := range d.Actions {
-				kinds = append(kinds, a.Kind)
+				switch a.Kind {
+				case actionDisable:
+					disabled = true
+				case actionLabel:
+					labels = slices.DeleteFunc(labels, func(l string) bool { return slices.Contains(a.Labels.Remove, l) })
+					if a.Labels.Add != "" {
+						labels = append(labels, a.Labels.Add)
+					}
+				}
 			}
-			if len(d.Plan.Enqueue) != 0 || !slices.Contains(kinds, actionDisable) {
-				t.Errorf("enqueue = %v, actions = %v; want no enqueue and auto-merge disabled", d.Plan.Enqueue, kinds)
+			if len(d.Plan.Enqueue) != 0 || disabled != tt.autoMerge {
+				t.Errorf("enqueue = %v, auto-merge disabled = %v; want none and %v", d.Plan.Enqueue, disabled, tt.autoMerge)
+			}
+			if want := []string{tt.want}; !slices.Equal(labels, want) {
+				t.Errorf("labels after the pass = %q, want %q", labels, want)
 			}
 		})
 	}

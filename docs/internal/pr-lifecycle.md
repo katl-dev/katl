@@ -12,7 +12,7 @@ a pull request lands. The pull request title and body become the commit.
 A pull request can be blocked by several things at once. Its state is the
 first row below that applies. A pull request that is queued, or that has
 auto-merge on and no failed required check, is `queued` or `landing` whatever
-else is true. A draft is always `draft`. Enqueue admission looks at
+else is true, unless it is `gated`. A draft is always `draft`. Enqueue admission looks at
 everything that applies, not only the state: auto-merge being on does not hide
 a hold or a request for changes, and `autopilot` turns auto-merge off for
 them.
@@ -23,12 +23,13 @@ a stack. `Auto` is `autopilot` and `plan`.
 | State | What makes it | Label | Hand | Auto |
 | --- | --- | --- | --- | --- |
 | `draft` | marked draft | none | refused | skipped |
+| `gated` | someone set `blocked/gate` | `blocked/gate` | refused | held |
 | `queued` | in the merge queue | `automerge` | reports the position | skipped |
 | `landing` | auto-merge on, no failed required check | `automerge` | allowed | allowed |
-| `waiting-on-parent` | a stack parent has neither merged nor queued ahead | `blocked/dependency` | refused | held |
+| `waiting-on-parent` | a stack parent has neither merged nor queued ahead | `blocked/dependency` | allowed, queuing the parents below with it | held |
 | `waiting-on-dependency` | `Hold: after #N` | `blocked/dependency` | refused | held |
 | `waiting-on-maintainer` | a `Hold:` line naming a maintainer | `blocked/maintainer` | refused | held |
-| `held` | any other `Hold:` line | `blocked/gate` or `blocked/maintainer` if set by hand, else `blocked/unknown` | refused | held |
+| `held` | any other `Hold:` line | `blocked/maintainer` if set by hand, else `blocked/unknown` | refused | held |
 | `changes-requested` | a review record for this change, or a GitHub review, requests changes | `blocked/fix-round` | refused | held |
 | `checks-failed` | a required check failed on the head | `blocked/checks` | allowed, except in a stack | held |
 | `conflicted` | does not merge over the base branch and the queue | `blocked/conflict` | refused | held, and rebased if the conflict is with the base |
@@ -39,14 +40,14 @@ a stack. `Auto` is `autopilot` and `plan`.
 | `dequeued-unmergeable` | `autopilot` dequeued it, and the head is unchanged | `blocked/ejected` | allowed | held |
 | `removed-for-conflict` | the queue removed it for a conflict or a changed stack | `blocked/conflict` | allowed if it merges cleanly | allowed if it merges cleanly |
 | `removed` | the queue removed it for another reason | `blocked/ejected` | allowed | allowed |
-| `gated` | someone set `blocked/gate` | `blocked/gate` | refused | held |
 | `maintainer-labelled` | someone set `blocked/maintainer` | `blocked/maintainer` | allowed | allowed |
 | `ready` | nothing above | `blocked/enqueue` in a stack, else `blocked/unknown` | allowed | allowed |
 
 A pull request that has merged or closed has no state and is no longer listed.
 
 `blocked/gate` cannot be derived: set it by hand while a local gate is owed and
-remove it when the gate passes. Declare every other wait with a `Hold:` line.
+remove it when the gate passes. `katl-queue` never removes it, and it replaces
+every other state label while it is set. Declare every other wait with a `Hold:` line.
 `blocked/maintainer` also stays after it was set by hand, but it cannot be told
 apart from one left by a removed hold, so it does not refuse an enqueue.
 

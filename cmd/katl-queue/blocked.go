@@ -73,9 +73,8 @@ var (
 // queued pull request.
 //
 // A held pull request says only that it is held, since its author named what
-// clears the hold. A blocked/gate or blocked/maintainer label a person set
-// stays while nothing else is derived, since only a person can know it to be
-// true. A ready stacked pull request waits to be enqueued, having no
+// clears the hold. A blocked/maintainer label a person set stays while nothing
+// else is derived, since only a person can know it to be true. A ready stacked pull request waits to be enqueued, having no
 // auto-merge to wait on, and for any other the reason is unknown.
 func stateLabel(pr openPR, conflict bool) string {
 	switch pr.state(conflict) {
@@ -98,10 +97,8 @@ func stateLabel(pr openPR, conflict bool) string {
 	case stateGated:
 		return blockedGate
 	case stateHeld:
-		for _, l := range []string{blockedGate, blockedMaintainer} {
-			if slices.Contains(pr.Labels, l) {
-				return l
-			}
+		if slices.Contains(pr.Labels, blockedMaintainer) {
+			return blockedMaintainer
 		}
 	case stateReady:
 		if pr.Stacked {
@@ -186,15 +183,23 @@ func dependencyEdits(w world) []action {
 
 // labelEdits lists the label changes for every pull request katl-queue
 // manages. conflicts holds the numbers of those that conflict, and joining
-// those the same pass enqueues, which carry the label of a queued one.
-func labelEdits(w world, conflicts, joining map[int]bool) []action {
+// those the same pass enqueues, which carry the label of a queued one. leaving
+// holds those the same pass turns auto-merge off for.
+func labelEdits(w world, conflicts, joining, leaving map[int]bool) []action {
 	var actions []action
 	for _, pr := range w.PRs {
 		if !w.eligible(pr) {
 			continue
 		}
 		pr.InQueue = pr.InQueue || joining[pr.Number]
-		if e := stateEdit(pr, conflicts[pr.Number]); !e.empty() {
+		pr.AutoMerge = pr.AutoMerge && !leaving[pr.Number]
+		e := stateEdit(pr, conflicts[pr.Number])
+		// Some holds are no lifecycle state. The next pass names what such a
+		// pull request waits for.
+		if leaving[pr.Number] && e.Add == blockedUnknown {
+			e.Add = ""
+		}
+		if !e.empty() {
 			actions = append(actions, action{Kind: actionLabel, Number: pr.Number, Labels: e, Detail: e.String()})
 		}
 	}
