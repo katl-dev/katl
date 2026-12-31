@@ -594,6 +594,24 @@ healthy, the failed trial does not prevent the same upgrade or configuration
 change from being applied again. Running `katlctl node encryption enroll-tpm`
 first lets the next trial unlock without the console.
 
+## Trial outcome
+
+`ReadTrialOutcome` alone decides what became of a generation that an operation
+staged: pending, passed, failed or retired. The generation status is the
+durable record, because the selection names a failed generation only until the
+next healthy boot. Readers do not infer the outcome from the selection's other
+pointers, which also name the failed candidate.
+
+Operation status and interrupted-operation recovery both use it. A trial that
+failed before the agent could record the staging ends the operation as failed,
+without requiring repair when a host upgrade or configuration apply returned to
+a known-good generation. A receipt that already recorded the staging keeps its
+`succeeded` result and reports `bootHealthPending` as false, because no trial is
+outstanding, with `activationState` failed, a configuration apply phase of
+`failed` in place of `next-boot`, and a next action that says the generation
+failed its boot trial and names the command to run again. Reading status writes
+nothing.
+
 ## First Install
 
 First install has no previous known-good generation. The installer writes the
