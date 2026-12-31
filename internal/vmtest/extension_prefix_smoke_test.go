@@ -221,13 +221,14 @@ func serveGuestPrefixExtension(t *testing.T, ctx context.Context, guest *GuestCo
 
 	// A node does not admit a bundle that declares its requirements until a
 	// release advertises the ABI, so the images reach it in a bundle that
-	// declares none. What the node merges is what was inspected.
+	// declares none. Such a bundle does not hold v3 images, so the node gets
+	// the inspected entries packed as squashfs.
 	return serveGuestExtensionBundle(t, ctx, guest, request)
 }
 
-// prefixExtensionRequest builds the images of an extension that keeps
-// everything under its private prefix, requires that inspection accepts them
-// for the target, and returns the bundle that holds them.
+// prefixExtensionRequest builds an extension that keeps everything under its
+// private prefix, requires that inspection accepts its v3 images for the
+// target, and returns the bundle that delivers the same entries to a node.
 func prefixExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts.Facts, level string) systemextensionbundle.BuildRequest {
 	t.Helper()
 	render := func(record extensionrecord.Record) string {
@@ -241,7 +242,7 @@ func prefixExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 	prefix := "/" + extensionrecord.Prefix(prefixExtension)
 	version := strconv.Itoa(facts.Interfaces.ContainerdConfig)
 
-	sysext := prefixImage(t, ctx, map[string]prefixEntry{
+	sysext, deliveredSysext := prefixImages(t, ctx, map[string]prefixEntry{
 		"usr/lib/extension-release.d/extension-release." + prefixExtension: {content: render(extensionrecord.V3Sysext(level, "x86-64", systemextensionbundle.ABI))},
 		// The runc shim of the base serves the handler, and finds the
 		// runtime it drives under the name runc.
@@ -253,7 +254,7 @@ func prefixExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 		"usr/lib/systemd/system/" + prefixExtension + ".service": {content: "[Unit]\nDescription=Run a program from a private prefix\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" +
 			prefix + "/bin/" + prefixExtension + "\n[Install]\nWantedBy=multi-user.target\n"},
 	})
-	confext := prefixImage(t, ctx, map[string]prefixEntry{
+	confext, deliveredConfext := prefixImages(t, ctx, map[string]prefixEntry{
 		"etc/extension-release.d/extension-release." + prefixExtension + "-conf": {content: render(extensionrecord.V3Confext("x86-64", systemextensionbundle.ABI))},
 		"etc/containerd/conf.d/50-" + prefixExtension + ".toml": {content: "version = " + version + "\n[plugins.'" + facts.Interfaces.ContainerdRuntimePlugin +
 			"'.containerd.runtimes." + prefixHandler + "]\nruntime_type = 'io.containerd.vmtest.v1'\n"},
@@ -268,6 +269,8 @@ func prefixExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 		Payloads: payloads,
 	}
 	inspectPrefixExtension(t, request, version, facts)
+	request.Payloads = slices.Clone(payloads)
+	request.Payloads[0].Path, request.Payloads[1].Path = deliveredSysext, deliveredConfext
 	return request
 }
 
@@ -305,9 +308,9 @@ type prefixEntry struct {
 	content, link string
 }
 
-// prefixImage writes an extension image that holds entries and their parent
-// directories.
-func prefixImage(t *testing.T, ctx context.Context, entries map[string]prefixEntry) string {
+// prefixImages writes entries and their parent directories twice, as a v3
+// extension image and as a squashfs image.
+func prefixImages(t *testing.T, ctx context.Context, entries map[string]prefixEntry) (string, string) {
 	t.Helper()
 	all := maps.Clone(entries)
 	for name := range entries {
@@ -338,9 +341,15 @@ func prefixImage(t *testing.T, ctx context.Context, entries map[string]prefixEnt
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	image := filepath.Join(t.TempDir(), "extension.raw")
-	if err := extensionimage.MakeImage(ctx, workstationtest.Tool(t, "mkfs.erofs"), image, &stream); err != nil {
+	directory := t.TempDir()
+	image, squashfs := filepath.Join(directory, "extension.raw"), filepath.Join(directory, "extension.squashfs")
+	if err := extensionimage.MakeImage(ctx, workstationtest.Tool(t, "mkfs.erofs"), image, bytes.NewReader(stream.Bytes())); err != nil {
 		t.Fatal(err)
 	}
-	return image
+	pack := exec.CommandContext(ctx, workstationtest.Tool(t, "sqfstar"), "-all-root", "-root-mode", "0755", "-no-xattrs", "-quiet", "-no-progress", squashfs)
+	pack.Stdin = &stream
+	if output, err := pack.CombinedOutput(); err != nil {
+		t.Fatalf("sqfstar: %v: %s", err, output)
+	}
+	return image, squashfs
 }
