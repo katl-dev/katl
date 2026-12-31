@@ -58,6 +58,7 @@ var releaseExceptions = withKernelPublication([]releaseException{
 	}},
 	{workflowSite{hostedVMWorkflowPath, "images", "./_build/workflow-actions/.github/actions/image-caches #1"}, "gap", 989, "", []string{"if inputs.ref"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "./_build/workflow-actions/.github/actions/mkosi-builder #1"}, "gap", 989, "", []string{"if inputs.ref"}},
+	{workflowSite{hostedVMWorkflowPath, "images", "Check Kubernetes compatibility"}, "gap", 989, "", []string{"if inputs.kubernetes-version"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Build shared installer and lifecycle inputs"}, "gap", 989, "", []string{"shell"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Record builder identity"}, "gap", 989, "", []string{"shell"}},
 	{workflowSite{hostedVMWorkflowPath, "images", "Resolve Kubernetes candidate"}, "gap", 989, "", []string{"if inputs.kubernetes-version"}},

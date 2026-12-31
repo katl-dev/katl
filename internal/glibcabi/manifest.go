@@ -1,4 +1,5 @@
-// Package glibcabi owns the glibc symbol contract for KatlOS x86-64 extensions.
+// Package glibcabi owns the glibc symbol contract for KatlOS x86-64 extensions,
+// and reading what the shared objects of a root export to the programs run on it.
 package glibcabi
 
 import (

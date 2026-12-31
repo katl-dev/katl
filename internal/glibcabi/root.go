@@ -108,13 +108,7 @@ func readExports(root *os.Root, name string, exports map[symbol]Definition) erro
 		return fmt.Errorf("%s: read dynamic symbols and versions: %w", name, err)
 	}
 	for _, exported := range symbols {
-		binding := elf.ST_BIND(exported.Info)
-		visibility := elf.ST_VISIBILITY(exported.Other)
-		if (binding != elf.STB_GLOBAL && binding != elf.STB_WEAK) ||
-			(visibility != elf.STV_DEFAULT && visibility != elf.STV_PROTECTED) ||
-			exported.Section == elf.SHN_UNDEF || exported.Section >= elf.SHN_LORESERVE ||
-			int(exported.Section) >= len(file.Sections) ||
-			exported.Version == "" || exported.Version == private || exported.Library != "" {
+		if !isExport(file, exported) || exported.Version == private {
 			continue
 		}
 		key := symbol{soname, exported.Name, exported.Version}
@@ -125,6 +119,18 @@ func readExports(root *os.Root, name string, exports map[symbol]Definition) erro
 		exports[key] = d
 	}
 	return nil
+}
+
+// isExport reports whether a dynamic symbol is a versioned definition the object
+// offers to others.
+func isExport(file *elf.File, symbol elf.Symbol) bool {
+	binding := elf.ST_BIND(symbol.Info)
+	visibility := elf.ST_VISIBILITY(symbol.Other)
+	return (binding == elf.STB_GLOBAL || binding == elf.STB_WEAK) &&
+		(visibility == elf.STV_DEFAULT || visibility == elf.STV_PROTECTED) &&
+		symbol.Section != elf.SHN_UNDEF && symbol.Section < elf.SHN_LORESERVE &&
+		int(symbol.Section) < len(file.Sections) &&
+		symbol.Version != "" && symbol.Library == ""
 }
 
 // MatchesImport checks the version and any type and size expressed by an

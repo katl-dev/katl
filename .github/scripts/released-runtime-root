@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Extracts the runtime root of the current KatlOS release, as published, into
+# DEST/root. A Kubernetes payload is checked against it before it can be
+# published: nodes of that release must be able to run it.
+#
+# Usage: released-runtime-root DEST
+# Needs GH_TOKEN and GITHUB_REPOSITORY, as hosted-download does.
+set -euo pipefail
+
+[[ $# -eq 1 ]] || { echo 'usage: released-runtime-root DEST' >&2; exit 2; }
+
+repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+mkdir -p -- "$1"
+dest="$(cd -- "$1" && pwd)"
+
+tag="$("$repo_root/scripts/katl-release" baseline-tag < "$repo_root/scripts/production-upgrade-baseline.txt")"
+"$repo_root/.github/scripts/hosted-download" release "$tag" "$dest/release" 'katlos-upgrade-*'
+"$repo_root/.github/scripts/hosted-download" release "$tag" "$dest/release" SHA256SUMS
+# The release's checksums also list assets that were not downloaded.
+grep -E '  katlos-upgrade-' "$dest/release/SHA256SUMS" > "$dest/release/SHA256SUMS.upgrade"
+mv -- "$dest/release/SHA256SUMS.upgrade" "$dest/release/SHA256SUMS"
+"$repo_root/scripts/katl-release" checksums "$dest/release"
+
+images=("$dest"/release/katlos-upgrade-*.squashfs)
+[[ ${#images[@]} -eq 1 && -f "${images[0]}" ]] || { echo "released-runtime-root: release $tag has no single upgrade image" >&2; exit 1; }
+component="$(unsquashfs -cat "${images[0]}" katlos/image.json | jq -er '.components[] | select(.role == "runtime-root") | .path')"
+unsquashfs -no-progress -d "$dest/image" "${images[0]}" "$component" > /dev/null
+# The files are only read, so ownership and extended attributes are not needed.
+unsquashfs -no-progress -no-xattrs -d "$dest/root" "$dest/image/$component" > /dev/null
+echo "runtime root of $tag is in $dest/root"

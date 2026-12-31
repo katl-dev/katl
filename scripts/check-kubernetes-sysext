@@ -51,27 +51,6 @@ payload_version_from_package() {
     printf "v%s" "$version"
 }
 
-# A symlinked parent directory would resolve against the host rather than the
-# extracted tree, so the checks below would test the wrong file.
-no_symlinked_parent() {
-    local dir="${1%/*}"
-    while [[ -n "$dir" ]]; do
-        [[ ! -L "$root$dir" ]] || fail "sysext path $1 has a symlinked parent directory: $dir"
-        dir="${dir%/*}"
-    done
-}
-
-# A symlink in the image names a path inside the image, so test the link itself.
-has_path() {
-    no_symlinked_parent "$1"
-    [[ -e "$root$1" || -L "$root$1" ]] || fail "missing sysext path: $1"
-}
-
-misses_path() {
-    no_symlinked_parent "$1"
-    [[ ! -e "$root$1" && ! -L "$root$1" ]] || fail "unexpected sysext path: $1"
-}
-
 runtime_has_path() {
     local path="$1"
     [[ -e "$runtime_root$path" ]] || fail "missing runtime prerequisite path: $path"
@@ -138,18 +117,8 @@ trap 'chmod -R u+w "$tmpdir" >/dev/null 2>&1 || true; rm -rf -- "$tmpdir"' EXIT
 root="$tmpdir/root"
 # Extraction also checks that every file in the EROFS root is well encoded.
 artifact_path="$(realpath -- "$artifact")"
+runtime_root_path="$(realpath -- "$runtime_root")"
 (cd "$repo_root" && go run ./cmd/katl-mkosi-artifacts extract-sysext "$artifact_path" "$root")
-
-for path in \
-    /usr/bin/kubeadm \
-    /usr/bin/kubectl \
-    /usr/bin/kubelet \
-    /usr/bin/crictl \
-    /usr/bin/ethtool \
-    /usr/bin/socat
-do
-    has_path "$path"
-done
 
 for path in \
     /usr/bin/conntrack \
@@ -160,28 +129,10 @@ do
     runtime_has_path "$path"
 done
 
+(cd "$repo_root" && go run ./cmd/katl-kubernetes-release check-runtime --payload "$root" --runtime-root "$runtime_root_path")
+
 release="$root/usr/lib/extension-release.d/extension-release.katl-kubernetes"
-no_symlinked_parent /usr/lib/extension-release.d/extension-release.katl-kubernetes
-[[ -f "$release" ]] || fail "missing sysext path: /usr/lib/extension-release.d/extension-release.katl-kubernetes"
-grep -Fxq "ID=katlos" "$release" || fail "extension-release missing ID=katlos"
-grep -Fxq "SYSEXT_LEVEL=katl-runtime-1" "$release" || fail "extension-release missing SYSEXT_LEVEL=katl-runtime-1"
 grep -Fxq "SYSEXT_ID=katl-kubernetes" "$release" || fail "extension-release missing SYSEXT_ID"
 grep -Fxq "ARCHITECTURE=x86-64" "$release" || fail "extension-release missing architecture"
-
-for path in \
-    /etc/yum.repos.d/kubernetes.repo \
-    /usr/bin/bash \
-    /usr/bin/helm \
-    /usr/bin/flux \
-    /usr/bin/cilium \
-    /usr/bin/rook \
-    /usr/bin/coredns \
-    /usr/bin/conntrack \
-    /usr/bin/iptables-nft \
-    /usr/bin/ipset \
-    /usr/bin/ipvsadm
-do
-    misses_path "$path"
-done
 
 echo "ok: $artifact"

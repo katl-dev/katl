@@ -53,6 +53,11 @@ func TestKubernetesReleaseAutomation(t *testing.T) {
 	stages := map[string]int{}
 	for i, step := range build.Steps {
 		stages[step.Name] = i
+		if step.Name == "Check the bundle against the current release" &&
+			(!strings.Contains(step.Run, "released-runtime-root") || !strings.Contains(step.Run, "scripts/check-kubernetes-sysext") ||
+				!strings.Contains(step.Run, "check-bundle")) {
+			t.Fatal("the candidate must be checked against the released runtime root and bundle form")
+		}
 		if step.Name == "Attest published OCI manifest" {
 			if usedAction(step) != "actions/attest" || step.With["push-to-registry"] != "true" ||
 				step.With["subject-name"] != "${{ env.OCI_REPOSITORY }}" ||
@@ -70,6 +75,7 @@ func TestKubernetesReleaseAutomation(t *testing.T) {
 		{"Inspect published upstream release", "Build package query environment"},
 		{"Resume existing candidate", "Build compatible runtime and Kubernetes sysext"},
 		{"Verify built runtime and Kubernetes sysext", "Publish immutable OCI bundle"},
+		{"Check the bundle against the current release", "Publish immutable OCI bundle"},
 		{"Attest published OCI manifest", "Promote compatible bundle"},
 		{"Verify public bundle and provenance", "Promote compatible bundle"},
 	} {
