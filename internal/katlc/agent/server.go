@@ -106,6 +106,7 @@ type Server struct {
 	RunJoinMaterial          ToolRunner
 	RunEndpointLifecycle     ToolRunner
 	RunKubernetesStatus      ToolRunner
+	readAPIServerVersion     func(context.Context, []byte) (string, error)
 	RunSystemExtensionStatus ToolRunner
 	RunVolumeDiscovery       ToolRunner
 	volumeDevices            volumeDevices
@@ -152,6 +153,7 @@ func NewServer(root string, store operation.Store) *Server {
 		RunJoinMaterial:          runChildProcess,
 		RunEndpointLifecycle:     runChildProcess,
 		RunKubernetesStatus:      runChildProcess,
+		readAPIServerVersion:     readAPIServerVersion,
 		RunSystemExtensionStatus: runChildProcess,
 		RunVolumeDiscovery:       runChildProcess,
 		RunEtcd:                  runChildProcess,

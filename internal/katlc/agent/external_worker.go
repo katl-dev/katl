@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -209,14 +210,23 @@ func externalBootstrapCA(root string, bootstrap []byte, endpoint string) error {
 }
 
 func externalAPIServerVersion(ctx context.Context, root string, run ToolRunner, target string) (string, error) {
-	version, err := apiServerVersion(ctx, run, rootedRuntimePath(root, "/etc/kubernetes/kubelet.conf"))
-	if err != nil {
-		return "", fmt.Errorf("read API server version using the enrolled worker identity: %w", err)
+	if run == nil {
+		run = runChildProcess
 	}
-	if err := kubernetesrelease.CheckKubeletSkew(target, version); err != nil {
-		return "", fmt.Errorf("worker target %s is incompatible with observed API server %s; upgrade the external control plane first and keep kubelet within its supported version skew: %w", target, version, err)
+	result := run(ctx, []string{"/usr/bin/kubectl", "--kubeconfig", rootedRuntimePath(root, "/etc/kubernetes/kubelet.conf"), "--request-timeout=10s", "get", "--raw=/version"}, nil)
+	if result.Err != nil || result.ExitStatus != 0 {
+		return "", fmt.Errorf("read API server version using the enrolled worker identity: %s", toolFailure(result))
 	}
-	return version, nil
+	var observed struct {
+		GitVersion string `json:"gitVersion"`
+	}
+	if err := json.Unmarshal(result.Stdout, &observed); err != nil {
+		return "", fmt.Errorf("decode API server version: %w", err)
+	}
+	if err := kubernetesrelease.CheckKubeletSkew(target, observed.GitVersion); err != nil {
+		return "", fmt.Errorf("worker target %s is incompatible with observed API server %s; upgrade the external control plane first and keep kubelet within its supported version skew: %w", target, observed.GitVersion, err)
+	}
+	return observed.GitVersion, nil
 }
 
 func (e *Executor) refreshExternalBootstrap(ctx context.Context, record operation.OperationRecord) error {

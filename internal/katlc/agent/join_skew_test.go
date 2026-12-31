@@ -2,21 +2,25 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/pem"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/bootstrap/cluster"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func reportAPIServerVersion(version string) ToolRunner {
-	return func(context.Context, []string, func(int)) ToolResult {
-		return ToolResult{Stdout: []byte(`{"gitVersion":"` + version + `"}`)}
-	}
+func reportAPIServerVersion(version string) func(context.Context, []byte) (string, error) {
+	return func(context.Context, []byte) (string, error) { return version, nil }
 }
 
 func TestJoinRefusesKubeletTheControlPlaneDoesNotSupport(t *testing.T) {
@@ -42,13 +46,9 @@ func TestJoinRefusesKubeletTheControlPlaneDoesNotSupport(t *testing.T) {
 			server.Dispatcher = dispatchFunc(func(context.Context, operation.OperationRecord) error { return nil })
 			material.DiscoveryKubeconfig = []byte("discovery credentials\n")
 			var asked string
-			server.RunKubernetesStatus = func(ctx context.Context, argv []string, started func(int)) ToolResult {
-				data, err := os.ReadFile(argv[2])
-				if err != nil {
-					t.Fatal(err)
-				}
+			server.readAPIServerVersion = func(_ context.Context, data []byte) (string, error) {
 				asked = string(data)
-				return reportAPIServerVersion(test.server)(ctx, argv, started)
+				return test.server, nil
 			}
 			req := submitRequest("join")
 			req.OperationKind = test.kind
@@ -78,13 +78,35 @@ func TestExternalWorkerJoinRefusesKubeletAheadOfControlPlane(t *testing.T) {
 	executor := newExecutorFor(server.BootMover, server.Root, server.Store, "external-test")
 	req := externalWorkerRequest(t, server, executor)
 	server.Dispatcher = executor
-	server.RunKubernetesStatus = reportAPIServerVersion("v1.34.3")
+	server.readAPIServerVersion = reportAPIServerVersion("v1.34.3")
 
 	_, err := server.SubmitOperation(context.Background(), req)
 	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "upgrade the external control plane") {
 		t.Fatalf("SubmitOperation = %v, want external refusal", err)
 	}
 	assertNoOperation(t, server.Root)
+}
+
+func TestReadAPIServerVersion(t *testing.T) {
+	api := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/version" || r.Header.Get("Authorization") != "Bearer join-token" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		io.WriteString(w, `{"gitVersion":"v1.36.8"}`)
+	}))
+	t.Cleanup(api.Close)
+	ca := base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw}))
+	for token, want := range map[string]string{"join-token": "v1.36.8", "expired": ""} {
+		discovery, err := cluster.RenderJoinDiscoveryKubeconfig(cluster.JoinMaterial{Argv: []string{"kubeadm", "join", "cp-1:6443", "--token", token, "--discovery-token-ca-cert-hash", "sha256:hash"}}, strings.TrimPrefix(api.URL, "https://"), ca)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := readAPIServerVersion(context.Background(), discovery)
+		if got != want || (err == nil) != (want != "") {
+			t.Errorf("token %s: version = %q, error = %v", token, got, err)
+		}
+	}
 }
 
 func assertNoOperation(t *testing.T, root string) {

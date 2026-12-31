@@ -864,7 +864,6 @@ func TestBootstrapPromotionFailure(t *testing.T) {
 
 func TestSubmitOperationCommitsWorkerGenerationAfterJoinHealth(t *testing.T) {
 	server := newTestServer(t)
-	server.RunKubernetesStatus = reportAPIServerVersion("v1.35.0")
 	server.seedBootstrapRuntime(t, "worker")
 	executor := newExecutorFor(server.BootMover, server.Root, server.Store, "agent-test")
 	executor.Async = false
@@ -964,7 +963,6 @@ func TestControlPlaneJoinUsesDirectDiscovery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := newTestServer(t)
-			server.RunKubernetesStatus = reportAPIServerVersion("v1.35.0")
 			server.seedBootstrapRuntime(t, "control-plane")
 			writeTestFile(t, filepath.Join(server.Root, "etc/hosts"), "127.0.0.1 localhost\n")
 			if tc.managed {
@@ -1061,7 +1059,6 @@ func TestControlPlaneJoinUsesDirectDiscovery(t *testing.T) {
 
 func TestExistingClusterControlPlaneJoinPinsStableEndpointToCoordinator(t *testing.T) {
 	server := newTestServer(t)
-	server.RunKubernetesStatus = reportAPIServerVersion("v1.35.0")
 	server.seedBootstrapRuntime(t, "control-plane")
 	writeManagedEndpointTestConfig(t, server.Root)
 	executor := newExecutorFor(server.BootMover, server.Root, server.Store, "agent-test")

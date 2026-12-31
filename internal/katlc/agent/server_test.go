@@ -2907,7 +2907,6 @@ func TestSubmitOperationRejectsConflictingLocks(t *testing.T) {
 
 func TestSubmitOperationRecordsWorkerJoinMaterializationFailureBeforeDispatch(t *testing.T) {
 	server := newTestServer(t)
-	server.RunKubernetesStatus = reportAPIServerVersion("v1.35.0")
 	server.seedBootstrapRuntime(t, "worker")
 	writeTestFile(t, filepath.Join(server.Root, "run/katl/bootstrap-join"), "blocked")
 	var dispatched atomic.Int32
@@ -3852,6 +3851,7 @@ func newTestServer(t *testing.T) *testServer {
 	// Tests opt in to a boot health unit; the host running them has none.
 	server.RunBootHealthStatus = nil
 	server.readManagementNetwork = readReadyManagementNetwork
+	server.readAPIServerVersion = reportAPIServerVersion("v1.35.0")
 	server.EnrollmentID = testEnrollmentID
 	server.InventoryNodeName = testInventoryNodeName
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)

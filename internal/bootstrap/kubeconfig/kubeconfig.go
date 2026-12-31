@@ -239,6 +239,7 @@ type namedUser struct {
 type user struct {
 	ClientCertificateData string `yaml:"client-certificate-data"`
 	ClientKeyData         string `yaml:"client-key-data"`
+	Token                 string `yaml:"token,omitempty"`
 }
 
 type namedContext struct {

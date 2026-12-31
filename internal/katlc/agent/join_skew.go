@@ -2,12 +2,17 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
+	"net/http"
+	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/bootstrap/kubeconfig"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/kubernetesrelease"
 	"github.com/katl-dev/katl/internal/retry"
@@ -15,19 +20,39 @@ import (
 
 const joinVersionTimeout = 15 * time.Second
 
-// apiServerVersion reads the version the API server named by kubeconfig reports.
-func apiServerVersion(ctx context.Context, run ToolRunner, kubeconfig string) (string, error) {
-	if run == nil {
-		run = runChildProcess
+// readAPIServerVersion asks the API server a token kubeconfig names for its
+// version. A node that has not joined has no active Kubernetes sysext, so there
+// is no kubectl to ask with.
+func readAPIServerVersion(ctx context.Context, data []byte) (string, error) {
+	credentials, err := kubeconfig.ParseTokenCredentials(data)
+	if err != nil {
+		return "", err
 	}
-	result := run(ctx, []string{"/usr/bin/kubectl", "--kubeconfig", kubeconfig, "--request-timeout=10s", "get", "--raw=/version"}, nil)
-	if result.Err != nil || result.ExitStatus != 0 {
-		return "", errors.New(toolFailure(result))
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(credentials.CertificateAuthority) {
+		return "", errors.New("kubeconfig certificate authority holds no certificate")
+	}
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+	defer transport.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(credentials.Server, "/")+"/version", nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Authorization", "Bearer "+credentials.Token)
+	response, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("API server answered %s", response.Status)
 	}
 	var observed struct {
 		GitVersion string `json:"gitVersion"`
 	}
-	if err := json.Unmarshal(result.Stdout, &observed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&observed); err != nil {
 		return "", fmt.Errorf("decode API server version: %w", err)
 	}
 	return observed.GitVersion, nil
@@ -38,21 +63,12 @@ func apiServerVersion(ctx context.Context, run ToolRunner, kubeconfig string) (s
 // credentials, before anything on the node changes.
 func (s *Server) checkJoinSkew(ctx context.Context, request *agentapi.BootstrapOperationRequest) error {
 	// A retry of a pending external enrollment carries no credentials.
-	kubeconfig := request.GetWorkerJoinMaterial().GetDiscoveryKubeconfig()
+	credentials := request.GetWorkerJoinMaterial().GetDiscoveryKubeconfig()
 	if request.GetExternalWorker() {
-		kubeconfig = request.GetBootstrapKubeconfig()
+		credentials = request.GetBootstrapKubeconfig()
 	}
-	if len(kubeconfig) == 0 {
+	if len(credentials) == 0 {
 		return nil
-	}
-	file, err := os.CreateTemp("", "katl-join-kubeconfig-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	_, err = file.Write(kubeconfig)
-	if err := errors.Join(err, file.Close()); err != nil {
-		return err
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, joinVersionTimeout)
@@ -60,7 +76,7 @@ func (s *Server) checkJoinSkew(ctx context.Context, request *agentapi.BootstrapO
 	backoff := retry.NewBackoff(250*time.Millisecond, 2*time.Second)
 	var observed error
 	server, err := retry.Await(ctx, &backoff, func(ctx context.Context) (string, bool, error) {
-		version, err := apiServerVersion(ctx, s.RunKubernetesStatus, file.Name())
+		version, err := s.readAPIServerVersion(ctx, credentials)
 		observed = err
 		return version, err == nil, nil
 	}, nil)
