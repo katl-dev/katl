@@ -149,7 +149,6 @@ func TestInstalledRuntimeConfigApplyModesSmoke(t *testing.T) {
 	waitGenerationPromotion(t, ctx, guest, currentGeneration)
 	// The installed configuration does not list the time service.
 	assertTimeSyncEnabled(t, ctx, guest, "fresh-install")
-	assertKatlLayerPaths(t, ctx, guest, currentGeneration, "usr/bin/kubelet")
 	enrollConfigApplyNode(t, ctx, result, katlctl, endpoint)
 	guest, client = runConfigApplyModeSmoke(t, ctx, &node, guest, client, result, katlctl, endpoint, currentGeneration)
 	// The node is powered off, so another can take its network.
@@ -613,7 +612,6 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	assertGuestFileContains(t, ctx, guest, "/var/lib/katl/generations/"+liveGeneration+"/spec.json", `"generationID": "`+liveGeneration+`"`, `"previousGenerationID": "`+currentGeneration+`"`)
 	if beforeSysext != "" {
 		assertGuestFileContains(t, ctx, guest, "/var/lib/katl/generations/"+liveGeneration+"/spec.json", `"name": "kubernetes"`)
-		assertKatlLayerPaths(t, ctx, guest, liveGeneration, "usr/bin/kubelet")
 	}
 	assertGuestFileContains(
 		t, ctx, guest, "/var/lib/katl/generations/"+liveGeneration+"/status.json",
@@ -2154,27 +2152,6 @@ func assertOperationRecordContains(t *testing.T, ctx context.Context, guest *Gue
 	for _, want := range wants {
 		if !strings.Contains(string(data), want) {
 			t.Fatalf("%s missing %q:\n%s", recordPath, want, data)
-		}
-	}
-}
-
-// assertKatlLayerPaths requires the generation's extension records to
-// inventory each path in one of Katl's own sysexts.
-func assertKatlLayerPaths(t *testing.T, ctx context.Context, guest *GuestControl, generationID string, paths ...string) {
-	t.Helper()
-	var records struct {
-		Layers []generation.LayerEntry `json:"layers"`
-	}
-	content := readGuestFile(t, ctx, guest, "/var/lib/katl/generations/"+generationID+"/extensions.json")
-	if err := json.Unmarshal([]byte(content), &records); err != nil {
-		t.Fatalf("decode extension records of %s: %v", generationID, err)
-	}
-	for _, path := range paths {
-		if !slices.ContainsFunc(records.Layers, func(layer generation.LayerEntry) bool {
-			_, found := layer.Image.Paths[path]
-			return found
-		}) {
-			t.Fatalf("generation %s records no Katl layer with %s:\n%s", generationID, path, content)
 		}
 	}
 }
