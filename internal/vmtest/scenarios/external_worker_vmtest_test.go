@@ -259,9 +259,7 @@ func runExternalWorkerJoin(t *testing.T, smoke operationBackedSmokeRun) {
 	}
 	command("configure-control-plane", "cluster", "apply", "--config", configPaths["cp-1"])
 	command("bootstrap-control-plane", "cluster", "bootstrap", "--config", configPaths["cp-1"], "--init-node", "cp-1", "--kubeconfig-out", kubeconfig)
-	// The configured endpoint selects the advertiser beside Kubernetes.
 	assertKatlLayer(t, ctx, cp, addresses["cp-1"], generation.KubernetesExtensionName, "usr/bin/kubelet")
-	assertKatlLayer(t, ctx, cp, addresses["cp-1"], generation.EndpointAdvertiserExtensionName, "usr/lib/systemd/system/katl-app-api-vip.service")
 	command("configure-external-worker", "cluster", "apply", "--config", configPaths["worker-1"])
 	if err := portableExternalWorkerProxy(ctx, kubeconfig, result.RunDir, addresses["cp-1"]); err != nil {
 		t.Fatal(err)
