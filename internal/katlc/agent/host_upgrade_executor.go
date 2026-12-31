@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/generation"
@@ -179,23 +180,29 @@ func (e *Executor) executeHostUpgrade(ctx context.Context, record operation.Oper
 		return fail("arm-trial-boot", err)
 	}
 	_, err = e.update(record.OperationID, "host-upgrade-staged", "arm-trial-boot", func(current operation.OperationRecord) (operation.OperationRecord, error) {
-		current.PreviousGenerationID = prepared.previous.GenerationID
-		current.CompletePhase("accepted")
-		current.CompletePhase("verify-katlos-image")
-		current.CompletePhase("stage-sysupdate-components")
-		current.CompletePhase("write-candidate-generation")
-		current.CompletePhase("arm-trial-boot")
-		current.Phase = "arm-trial-boot"
-		current.ExternalMutationStarted = true
-		current.MutationScopes = appendMissing(current.MutationScopes, "runtime-root", "runtime-uki", "boot-selection", "generation-state")
-		current.ActivationState = operation.ActivationStatePending
-		current.HostRollback = prepared.previous.GenerationID
-		current.PostMutationRollbackAllowed = true
-		current.NextAction = "reboot into the bounded candidate trial; promote only after boot health passes"
-		current.CompleteBootTrial(armedAt)
+		completeHostUpgradeStaging(&current, prepared.previous.GenerationID, armedAt, "reboot into the bounded candidate trial; promote only after boot health passes")
 		return current, nil
 	})
 	return err
+}
+
+// completeHostUpgradeStaging records a candidate that is armed for its boot
+// trial.
+func completeHostUpgradeStaging(record *operation.OperationRecord, previousID string, armedAt time.Time, nextAction string) {
+	record.PreviousGenerationID = previousID
+	record.CompletePhase("accepted")
+	record.CompletePhase("verify-katlos-image")
+	record.CompletePhase("stage-sysupdate-components")
+	record.CompletePhase("write-candidate-generation")
+	record.CompletePhase("arm-trial-boot")
+	record.Phase = "arm-trial-boot"
+	record.ExternalMutationStarted = true
+	record.MutationScopes = appendMissing(record.MutationScopes, "runtime-root", "runtime-uki", "boot-selection", "generation-state")
+	record.ActivationState = operation.ActivationStatePending
+	record.HostRollback = previousID
+	record.PostMutationRollbackAllowed = true
+	record.NextAction = nextAction
+	record.CompleteBootTrial(armedAt)
 }
 
 func (e *Executor) beginHostUpgradeMutation(ctx context.Context, operationID, event, inactivePartUUID string) (operation.OperationRecord, error) {
