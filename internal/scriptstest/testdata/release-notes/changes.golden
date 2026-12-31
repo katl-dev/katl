@@ -1,4 +1,4 @@
-## Changes
+## Changelog
 
 - katlctl management enable-mtls, identity rotate and identity recover stop with guidance instead of acting on late or inconclusive replies from a node ([`{{3bc58a63.short}}`](https://github.com/katl-dev/katl/commit/{{3bc58a63.full}}))
 - katlctl: move a trusted-network cluster to mTLS management in place with `katlctl management enable-mtls` ([`{{47561a44.short}}`](https://github.com/katl-dev/katl/commit/{{47561a44.full}}))

@@ -168,7 +168,8 @@ generate_release_notes() {
     local version="$1"
     local current_tag="v$version"
     local repository_url="${KATL_RELEASE_REPOSITORY_URL:-https://github.com/katl-dev/katl}"
-    local target previous_tag="" range commit hash subject short_hash area summary note release_note release_notes
+    local target previous_tag="" range commit hash subject short_hash area summary note release_note
+    local guidance_file guidance
     local key sort_text entry superseded
     local -a commits=() keys=() entries=()
     local -A seen_keys=()
@@ -188,7 +189,21 @@ generate_release_notes() {
 
     # Newest first, so the first entry with a Release-Note-Key is the one kept.
     mapfile -t commits < <(git log --topo-order --format='%H%x09%s' "$range")
-    printf '## Changes\n\n'
+
+    # Guidance is what an operator must act on, so it leads the changelog.
+    guidance_file="$(release_guidance_file "$version")"
+    if [[ -n "$guidance_file" ]]; then
+        guidance="$(<"$guidance_file")"
+        if [[ "$version" == *-alpha.* || "$version" == *-beta.* || "$version" == *-rc.* ]]; then
+            # The final tag does not exist yet when its guidance appears in a candidate.
+            local final_docs="]($repository_url/blob/v${version%%-*}/docs/"
+            local candidate_docs="]($repository_url/blob/$current_tag/docs/"
+            guidance="${guidance//"$final_docs"/"$candidate_docs"}"
+        fi
+        printf '%s\n\n' "$guidance"
+    fi
+
+    printf '## Changelog\n\n'
     if ((${#commits[@]} == 0)); then
         printf '_No commits were added since the previous KatlOS release._\n'
     fi
@@ -229,24 +244,6 @@ generate_release_notes() {
         printf '%s\n' "${entries[@]}" | LC_ALL=C sort -s -f -t $'\t' -k1,1 | cut -f2-
     elif ((${#commits[@]} > 0)); then
         printf '_No release note entries for this release._\n'
-    fi
-
-    release_notes="$(release_guidance_file "$version")"
-    if [[ -n "$release_notes" ]]; then
-        printf '\n'
-        if [[ "$version" == *-alpha.* || "$version" == *-beta.* || "$version" == *-rc.* ]]; then
-            # The final tag does not exist yet when its guidance appears in a candidate.
-            local final_docs="]($repository_url/blob/v${version%%-*}/docs/"
-            local candidate_docs="]($repository_url/blob/$current_tag/docs/"
-            local line
-            local -a guidance
-            mapfile guidance < "$release_notes"
-            for line in "${guidance[@]}"; do
-                printf '%s' "${line//"$final_docs"/"$candidate_docs"}"
-            done
-        else
-            cat "$release_notes"
-        fi
     fi
 
     printf '\n## Verify\n\n'
