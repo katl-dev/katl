@@ -1069,7 +1069,10 @@ reports boot health failed, while the node stays reachable and manageable
 through `katlctl`. The generation itself is not marked failed and the boot
 default does not change, because rolling back cannot change which disks are
 attached. `katlctl node status` names the volume, the cause, and what to do
-next, and marks the other volumes as held back. The common causes are:
+next, and marks the other volumes as held back. When a volume's mount point
+holds other storage than the volume is bound to, as after a replacement that
+could not be unmounted, its `SOURCE` shows what is mounted and the line below
+it names the mismatch. The common causes of a failed check are:
 
 - Another disk carries the same PARTUUID, such as a `dd` clone attached beside
   the original. Do not wipe either disk; detach the copy, or give it new

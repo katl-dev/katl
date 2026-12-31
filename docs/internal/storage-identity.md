@@ -138,6 +138,8 @@ summary of the targets.
   health in node status without marking the generation failed, since rolling
   back cannot change which disks are attached; see
   `docs/internal/boot-health-semantics.md`.
+  Node status compares what is mounted at each volume's mount point with its
+  binding, and reports the mounted storage as the source when they differ.
 - **Rollback.** Preflight runs `Locate` on the target generation's bindings
   and refuses before switching when any of them does not resolve. If an
   automatic fallback reaches such a generation anyway, the activation gate

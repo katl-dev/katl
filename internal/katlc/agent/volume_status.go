@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"sort"
@@ -47,6 +48,12 @@ func nodeVolumeStatus(ctx context.Context, root, currentGeneration string, runne
 		}
 		binding := bindings[volume.Name]
 		mountSource, _ := disk.VolumeBindingMountSource(diskVolumeBinding(binding))
+		var mountDiagnostic string
+		if setErr == nil {
+			mountSource, mountDiagnostic = mountedVolumeSource(set, volume, diskVolumeBinding(binding), storageAuthorityNodeName("", installManifest), mountSource)
+		} else if unit.ActiveState == "active" {
+			mountDiagnostic = fmt.Sprintf("Katl could not check which storage is mounted at /var/mnt/%s: %v", volume.Name, setErr)
+		}
 		var encryption *agentapi.EncryptionStatus
 		if setErr != nil {
 			encryption = &agentapi.EncryptionStatus{RequestedType: volume.EncryptionType(), Diagnostic: setErr.Error()}
@@ -64,7 +71,7 @@ func nodeVolumeStatus(ctx context.Context, root, currentGeneration string, runne
 			SubState:             unit.SubState,
 			Result:               unit.Result,
 			StateChangeTimestamp: unit.StateChangeTimestamp,
-			FailureDiagnostic:    unit.FailureDiagnostic,
+			FailureDiagnostic:    strings.TrimSpace(mountDiagnostic + "\n" + unit.FailureDiagnostic),
 			MountSource:          mountSource,
 		})
 	}
@@ -90,6 +97,23 @@ func nodeVolumeStatus(ctx context.Context, root, currentGeneration string, runne
 		}
 	}
 	return out, nil
+}
+
+// mountedVolumeSource returns the source to report for a volume, which is bound
+// unless its mount point holds other storage, and then explains the mismatch.
+func mountedVolumeSource(set volumeSet, volume manifest.Volume, binding disk.VolumeBinding, nodeName, bound string) (string, string) {
+	binding.Name = volume.Name
+	mounted, err := disk.ForeignVolumeMount(set.facts, set.system, binding, volume.Encrypted())
+	if mounted == "" {
+		return bound, ""
+	}
+	path := "/var/mnt/" + volume.Name
+	var bindingErr *disk.VolumeBindingError
+	if errors.As(err, &bindingErr) {
+		fault := volumeFault{binding: bindingErr, rebindKey: nodeName + "/" + volume.Name}
+		return mounted, fmt.Sprintf("%s is mounted from %s, which is not the volume's recorded storage: %s", path, mounted, fault)
+	}
+	return mounted, fmt.Sprintf("%s is mounted from %s, not from %s, which the volume is bound to. Stop workloads using %s, then reboot the node.", path, mounted, bound, path)
 }
 
 func nameLockedVolumeRecovery(volumes []*agentapi.VolumeStatus) {
