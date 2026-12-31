@@ -1,14 +1,19 @@
 package generation
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/kernelmodule"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 // Names of the sysexts that Katl ships as images.
@@ -46,6 +51,65 @@ func KatlLayer(ref ExtensionRef) (LayerSource, bool) {
 		return LayerGenerated, true
 	}
 	return 0, false
+}
+
+// MountedExtension is a selected sysext that the running release mounts at its
+// private prefix instead of merging it.
+type MountedExtension struct {
+	ID  string
+	Ref ExtensionRef
+}
+
+// MountedExtensions returns the refs of generation id that are mounted. The
+// class comes from the artifact kind the generation records for the bundle,
+// never from a path or a file name. Katl's own sysexts, and selections without
+// a record, are merged. So is every extension of a generation whose records are
+// damaged or written by a newer release: boot, and with it rollback, must not
+// depend on the records attachment.
+func MountedExtensions(root, id string, refs []ExtensionRef) ([]MountedExtension, error) {
+	if !slices.ContainsFunc(refs, func(ref ExtensionRef) bool {
+		_, katl := KatlLayer(ref)
+		return !katl
+	}) {
+		return nil, nil
+	}
+	records, err := ReadExtensionRecords(root, id)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrExtensionRecordsDamaged) || errors.Is(err, persistedrecord.ErrUnsupportedRecord) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("classify extensions of generation %s: %w", id, err)
+	}
+	if records == nil {
+		return nil, nil
+	}
+	var mounted []MountedExtension
+	for _, ref := range refs {
+		if _, katl := KatlLayer(ref); katl {
+			continue
+		}
+		if extensionID, ok := records.mountedID(ref); ok {
+			mounted = append(mounted, MountedExtension{ID: extensionID, Ref: ref})
+		}
+	}
+	return mounted, nil
+}
+
+func (r *ExtensionRecords) mountedID(ref ExtensionRef) (string, bool) {
+	fileName := path.Base(ref.ActivationPath)
+	for _, entry := range r.Extensions {
+		if entry.Record.ArtifactKind != extensionfacts.ABIArtifactKind {
+			continue
+		}
+		for _, payload := range entry.Payloads {
+			class, _ := extensionrecord.PayloadClass(payload.Role)
+			if class == extensionrecord.Sysext && payload.FileName == fileName && payload.SHA256 == ref.SHA256 {
+				// A v3 sysext is named after its extension.
+				return strings.TrimSuffix(fileName, ".raw"), true
+			}
+		}
+	}
+	return "", false
 }
 
 // RecordLayers returns the facts of every selected Katl layer. The release

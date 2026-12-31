@@ -8,3 +8,10 @@ find "${BUILDROOT:?}/usr" -xdev -type f -perm /6000 -exec chmod a-s {} +
 install -m 0644 "$BUILDDIR/katl-kernel-inputs.tar" "$OUTPUTDIR/katl-kernel-inputs.tar"
 install -m 0644 "$BUILDDIR/katl-kernel-inputs.tar.json" "$OUTPUTDIR/katl-kernel-inputs.tar.json"
 install -m 0644 "$BUILDDIR/katl-kernel-inputs.tar.sha256" "$OUTPUTDIR/katl-kernel-inputs.tar.sha256"
+
+# Mounted extensions are reached through links that the mount owner fills
+# (ADR-022). rmdir refuses a package that starts shipping /usr/local/bin content.
+mkdir -p "$BUILDROOT/opt"
+ln -s /run/katl/prefixes "$BUILDROOT/opt/katl"
+rmdir "$BUILDROOT/usr/local/bin"
+ln -s /run/katl/bin "$BUILDROOT/usr/local/bin"

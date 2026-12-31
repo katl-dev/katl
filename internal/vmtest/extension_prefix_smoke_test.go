@@ -33,9 +33,9 @@ const (
 )
 
 // runExtensionPrefixSmoke activates an extension built to the private prefix
-// layout and requires that the node finds its command by name, starts its unit
-// and runs a pod under its runtime handler, whose containers outlive a restart
-// of containerd.
+// layout as a mounted extension and requires that the node finds its command by
+// name, starts its unit and runs a pod under its runtime handler, whose
+// containers outlive a restart of containerd.
 func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint string) (*GuestControl, *AgentClient) {
 	t.Helper()
 	fallback := currentGenerationFromGuest(t, ctx, guest)
@@ -72,6 +72,7 @@ spec:
 	if selection := bootSelectionFromGuest(t, ctx, guest); selection.TrialGenerationID != candidate || selection.PreviousKnownGoodGenerationID != fallback {
 		t.Fatalf("%s selection = %#v", prefixExtension, selection)
 	}
+	recordAsMounted(t, ctx, guest, candidate)
 	previousBootID := guestBootID(t, ctx, client)
 	runKatlctl(t, ctx, result, katlctl, "host-reboot-"+prefixExtension, "node", "reboot", "cp-1", "--timeout", "10m")
 	_ = client.Close()
@@ -87,8 +88,92 @@ spec:
 		}
 	}
 
+	assertExtensionMounted(t, ctx, guest)
+	assertStatusActive(t, ctx, result, katlctl, endpoint)
+
 	assertPodOutlivesContainerdRestart(t, ctx, guest)
 	return guest, client
+}
+
+// assertStatusActive requires status, which names an extension by its
+// repository, to report the prefix extension active.
+func assertStatusActive(t *testing.T, ctx context.Context, result Result, katlctl katlctlRunner, endpoint string) {
+	t.Helper()
+	var report struct {
+		Extensions []struct {
+			Name            string `json:"name"`
+			ActivationState string `json:"activation_state"`
+		} `json:"extensions"`
+	}
+	output := runKatlctl(t, ctx, result, katlctl, prefixExtension+"-status", "system-extension", "status", "--endpoint", endpoint, "--output", "json")
+	if err := json.Unmarshal(output, &report); err != nil {
+		t.Fatalf("decode extension status: %v: %s", err, output)
+	}
+	for _, extension := range report.Extensions {
+		if strings.HasSuffix(extension.Name, "/"+prefixExtension) {
+			if extension.ActivationState != "active" {
+				t.Errorf("extension status = %s, want it active", output)
+			}
+			return
+		}
+	}
+	t.Errorf("extension status does not name %s: %s", prefixExtension, output)
+}
+
+// recordAsMounted records the generation's selection of the extension as a v3
+// bundle. A node does not admit one yet, and the artifact kind is all that
+// decides whether a sysext is mounted or merged.
+func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, generationID string) {
+	t.Helper()
+	file := "/var/lib/katl/generations/" + generationID + "/extensions.json"
+	record, err := guest.ReadFile(ctx, GuestFileRequest{Path: file, MaxBytes: 6 << 20, StoreContent: true})
+	if err != nil || record.Truncated {
+		t.Fatalf("read extension records: truncated %t: %v", record.Truncated, err)
+	}
+	data := readFile(t, record.Artifact)
+	const legacy = `"artifactKind":"` + systemextensionbundle.ArtifactKind + `"`
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(data)); err != nil {
+		t.Fatal(err)
+	}
+	if count := strings.Count(compact.String(), legacy); count != 1 {
+		t.Fatalf("extension records name %d legacy bundles, want the one selected: %s", count, data)
+	}
+	mounted := strings.Replace(compact.String(), legacy, `"artifactKind":"`+systemextensionbundle.ABIArtifactKind+`"`, 1)
+	writeGuestFile(t, ctx, guest, file, []byte(mounted), 0o644)
+}
+
+// assertExtensionMounted requires the extension's sysext to be mounted at its
+// prefix with the mount flags of mounted activation, and nothing of it merged.
+func assertExtensionMounted(t *testing.T, ctx context.Context, guest *GuestControl) {
+	t.Helper()
+	mounts := guestRun(t, ctx, guest, "prefix-mounts", "/usr/bin/cat", "/proc/self/mountinfo")
+	var target string
+	for _, line := range strings.Split(mounts, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 5 && strings.HasPrefix(fields[4], "/run/katl/extensions/"+prefixExtension+"/") {
+			target = fields[4]
+			for _, flag := range []string{"ro", "nodev", "nosuid"} {
+				if !slices.Contains(strings.Split(fields[5], ","), flag) {
+					t.Errorf("mount %s has options %s, want %s", target, fields[5], flag)
+				}
+			}
+		}
+	}
+	if target == "" {
+		t.Fatalf("the extension is not mounted:\n%s", mounts)
+	}
+	link := strings.TrimSpace(guestRun(t, ctx, guest, "prefix-link", "/usr/bin/readlink", "/opt/katl/"+prefixExtension))
+	if want := target + "/opt/katl/" + prefixExtension; link != want {
+		t.Errorf("prefix link = %q, want %q", link, want)
+	}
+	command := strings.TrimSpace(guestRun(t, ctx, guest, "prefix-command-path", "/usr/bin/bash", "--login", "-c", "command -v "+prefixExtension))
+	if want := "/usr/local/bin/" + prefixExtension; command != want {
+		t.Errorf("command path = %q, want %q", command, want)
+	}
+	for _, merged := range []string{"/run/extensions/" + prefixExtension + ".raw", "/usr/bin/" + prefixExtension} {
+		assertGuestMissing(t, ctx, guest, merged)
+	}
 }
 
 // assertPodOutlivesContainerdRestart runs a pod with two containers under the

@@ -1,0 +1,28 @@
+[Unit]
+Description=Mount Katl extensions at their private prefixes
+Documentation=man:systemd-dissect(1)
+DefaultDependencies=no
+Requires=var.mount katl-generation-activate.service
+# systemd-sysext has set up what a loop mount needs by the time it finishes.
+After=var.mount katl-generation-activate.service systemd-sysext.service
+# The boot reload that loads the copied units follows.
+Before=katl-system-extensions-reload.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardOutput=journal+console
+SyslogIdentifier=katl-extension-mount
+# Boot reaches sysinit.target only after this unit; a stall must fail
+# so networking and management start and boot health can recover.
+TimeoutStartSec=90s
+ExecStart=/usr/bin/katlc extensions mount --root=/
+# Only settings that imply no mount namespace: the mounts have to be the host's.
+CapabilityBoundingSet=CAP_SYS_ADMIN
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictRealtime=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service @mount

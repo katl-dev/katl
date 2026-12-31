@@ -56,7 +56,7 @@ func (m *imageMounter) open(image Image, runtime bool) (string, error) {
 	// Record the mount point first: a failed or cancelled mount command may
 	// still have mounted it.
 	m.mounts = append(m.mounts, path)
-	if err := mountCommands.Run(m.ctx, "systemd-dissect", "--read-only", "--fsck=no", "--mount", "--mkdir", image.Path, path); err != nil {
+	if err := imagemount.DissectMount(m.ctx, mountCommands, image.Path, path); err != nil {
 		return "", fmt.Errorf("mount module input %s: %w", image.Path, err)
 	}
 	return path, nil

@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/deadline"
+	"github.com/katl-dev/katl/internal/extensionmount"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/katlc/agent"
 )
@@ -58,6 +62,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if args[0] == "volumes" {
 		return runVolumes(ctx, args[1:], stderr)
 	}
+	if args[0] == "extensions" {
+		return runExtensions(ctx, args[1:], stderr)
+	}
 	return fmt.Errorf("unsupported command %q", strings.Join(args, " "))
 }
 
@@ -77,6 +84,7 @@ Commands:
                           Offline recovery of an operation journal forked by a
                           failed upgrade boot; run from installer media.
   volumes check           Refuse when an active volume binding does not match the attached disks.
+  extensions mount        Mount the booted generation's mounted extensions.
 
 `
 }
@@ -128,6 +136,40 @@ func runVolumes(ctx context.Context, args []string, stderr io.Writer) error {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
 	}
 	return agent.CheckActiveVolumes(ctx, *root)
+}
+
+// runExtensions mounts the booted generation's mounted extensions at boot.
+func runExtensions(ctx context.Context, args []string, stderr io.Writer) error {
+	if len(args) == 0 || args[0] != "mount" {
+		return fmt.Errorf("extensions command must be mount")
+	}
+	flags := flag.NewFlagSet("katlc extensions mount", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	root := flags.String("root", "/", "runtime root containing /var/lib/katl")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	data, err := os.ReadFile(filepath.Join(*root, "proc/cmdline"))
+	if err != nil {
+		return fmt.Errorf("read kernel command line: %w", err)
+	}
+	selected, err := generation.SelectedGenerationFromCommandLine(string(data))
+	if err != nil {
+		return err
+	}
+	return extensionmount.Activate(ctx, *root, selected, systemCommands{})
+}
+
+type systemCommands struct{}
+
+func (systemCommands) Run(ctx context.Context, name string, args ...string) error {
+	if output, err := exec.CommandContext(ctx, name, args...).CombinedOutput(); err != nil {
+		return fmt.Errorf("%s: %w: %s", name, err, bytes.TrimSpace(output))
+	}
+	return nil
 }
 
 func runAgentServe(ctx context.Context, args []string, stdout, stderr io.Writer) error {

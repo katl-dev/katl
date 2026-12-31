@@ -27,7 +27,7 @@ const (
 
 	ArtifactKind       = "katl.system-extension.v1"
 	KernelArtifactKind = "katl.system-extension.v2"
-	ABIArtifactKind    = "katl.system-extension.v3"
+	ABIArtifactKind    = extensionfacts.ABIArtifactKind
 	ArtifactType       = "application/vnd.katl.system-extension.bundle.v1"
 	ConfigMediaType    = "application/vnd.katl.system-extension.bundle.v1+json"
 	SysextMediaType    = "application/vnd.katl.sysext.raw.v1"

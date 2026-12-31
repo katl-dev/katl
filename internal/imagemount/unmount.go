@@ -18,6 +18,12 @@ func Unmount(commands CommandRunner, mountPoint string) error {
 	return release(commands, mountPoint, "umount", mountPoint)
 }
 
+// DissectMount mounts the file system image at image read-only on mountPoint,
+// creating the directory. DissectUnmount releases it.
+func DissectMount(ctx context.Context, commands CommandRunner, image, mountPoint string) error {
+	return commands.Run(ctx, "systemd-dissect", "--read-only", "--fsck=no", "--mount", "--mkdir", image, mountPoint)
+}
+
 // DissectUnmount releases systemd-dissect's image hierarchy and loop devices,
 // with the same absence and caller-ownership requirements as Unmount.
 // The supported acquisition mounts the root before descendants on a fresh

@@ -200,12 +200,24 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 	if err := rejectKubernetesSysextChange(root, record); err != nil {
 		return ActivationPlan{}, err
 	}
-	for _, ref := range record.Sysexts {
+	// Mounted extensions are verified and activated by the mount owner, and must
+	// stay out of the directory that systemd-sysext merges.
+	mounted, err := MountedExtensions(root, plan.GenerationID, record.Sysexts)
+	if err != nil {
+		return ActivationPlan{}, err
+	}
+	merged := slices.DeleteFunc(slices.Clone(record.Sysexts), func(ref ExtensionRef) bool {
+		return slices.ContainsFunc(mounted, func(m MountedExtension) bool { return m.Ref.ActivationPath == ref.ActivationPath })
+	})
+	plan.Sysexts = slices.DeleteFunc(plan.Sysexts, func(link ActivationLink) bool {
+		return !slices.ContainsFunc(merged, func(ref ExtensionRef) bool { return ref.Name == link.Name })
+	})
+	for _, ref := range merged {
 		path, err := rootedPath(root, ref.Path)
 		if err != nil {
 			return ActivationPlan{}, err
 		}
-		if err := verifyFileSHA256(path, ref.SHA256); err != nil {
+		if err := VerifyFileSHA256(path, ref.SHA256); err != nil {
 			return ActivationPlan{}, fmt.Errorf("verify sysext %q: %w", ref.Name, err)
 		}
 	}
@@ -214,7 +226,7 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 		if err != nil {
 			return ActivationPlan{}, err
 		}
-		if err := verifyFileSHA256(path, ref.SHA256); err != nil {
+		if err := VerifyFileSHA256(path, ref.SHA256); err != nil {
 			return ActivationPlan{}, fmt.Errorf("verify bundled confext %q: %w", ref.Name, err)
 		}
 	}
@@ -446,7 +458,9 @@ func rootedPath(root string, absolutePath string) (string, error) {
 	return filepath.Join(filepath.Clean(root), filepath.FromSlash(strings.TrimPrefix(absolutePath, "/"))), nil
 }
 
-func verifyFileSHA256(path string, want string) error {
+// VerifyFileSHA256 reports whether the file at path has the lowercase hex digest
+// want.
+func VerifyFileSHA256(path, want string) error {
 	if err := validateSHA256("artifact", want); err != nil {
 		return err
 	}
