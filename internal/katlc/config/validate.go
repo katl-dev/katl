@@ -126,6 +126,8 @@ func validateDocument(root *yaml.Node, options Options, result *Result) {
 			validateInlineKubeadmConfigs(pair.value, pair.path, result)
 		case "systemExtensionPayloads", "systemExtensionSelections", "systemExtensionAdmissions", "systemExtensionPolicy":
 			// The typed request decoder and extension validators own these fields.
+		case "systemExtensionBundles":
+			result.add("unsupported-field", pair.path, "systemExtensionBundles is accepted only with an OS upgrade; stage it with 'katlctl node upgrade --apply-config', or remove it to apply the configuration live")
 		default:
 			result.add(unsupportedCode(pair.key), pair.path, "configuration domain is not supported")
 		}

@@ -44,6 +44,7 @@ type nodeConfigurationChangeSpec struct {
 	SystemExtensionPayloads   []SystemExtensionPayload            `json:"systemExtensionPayloads,omitempty" yaml:"systemExtensionPayloads,omitempty"`
 	SystemExtensionAdmissions admissionRecords                    `json:"systemExtensionAdmissions,omitempty" yaml:"systemExtensionAdmissions,omitempty"`
 	SystemExtensionPolicy     *extensionprovenance.Policy         `json:"systemExtensionPolicy,omitempty" yaml:"systemExtensionPolicy,omitempty"`
+	SystemExtensionBundles    []suppliedExtensionBundle           `json:"systemExtensionBundles,omitempty" yaml:"systemExtensionBundles,omitempty"`
 }
 
 // Admission records use the contract's JSON field names and scalar base64
@@ -101,6 +102,20 @@ func (data *payloadData) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
+// suppliedExtensionBundle is the OCI content of one pinned explicit selection,
+// for a preparation that cannot reach its registry. It is input only and never
+// part of a frozen document.
+type suppliedExtensionBundle struct {
+	Reference string         `json:"reference" yaml:"reference"`
+	Manifest  payloadData    `json:"manifest" yaml:"manifest"`
+	Blobs     []suppliedBlob `json:"blobs" yaml:"blobs"`
+}
+
+type suppliedBlob struct {
+	Digest string      `json:"digest" yaml:"digest"`
+	Data   payloadData `json:"data" yaml:"data"`
+}
+
 type inlineKubeadmConfig struct {
 	Config            string            `json:"config" yaml:"config"`
 	Patches           map[string]string `json:"patches,omitempty" yaml:"patches,omitempty"`
@@ -136,6 +151,9 @@ func DecodeNodeConfigurationChange(reader io.Reader, base TrustedBundleRequest) 
 	}
 	if document.Spec.SystemExtensionSelections != nil {
 		return TrustedBundleRequest{}, fmt.Errorf("system extension selections must be resolved before planning")
+	}
+	if document.Spec.SystemExtensionBundles != nil {
+		return TrustedBundleRequest{}, fmt.Errorf("system extension bundles must be resolved before planning")
 	}
 	return document.request(base)
 }

@@ -66,7 +66,9 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 					}
 				}
 			}
-			return systemextensionbundle.Resolve(ctx, request)
+			// Preparation has no network, so the request or the node must
+			// already hold every artifact.
+			return systemextensionbundle.Resolved{}, fmt.Errorf("system extension %q is not in the upgrade request; host upgrade does not contact registries. Rerun the upgrade with a current katlctl, or upgrade without --apply-config and then run 'katlctl cluster apply --config CLUSTER.yaml'", request.Reference)
 		}
 	}
 	prepared, err := configapply.PrepareNodeConfigurationChange(ctx, document, base, fetch)

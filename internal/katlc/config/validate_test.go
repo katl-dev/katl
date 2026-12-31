@@ -2,6 +2,7 @@ package config
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -303,5 +304,23 @@ spec:
 	got := result.Strings()
 	if len(got) != 1 || !strings.Contains(got[0], "owned by KatlOS") {
 		t.Fatalf("diagnostics = %#v, want protected host path", got)
+	}
+}
+
+func TestValidateNodeConfigurationChangeRefusesSuppliedBundles(t *testing.T) {
+	result := ValidateNodeConfigurationChange(`apiVersion: katl.dev/v1alpha1
+kind: NodeConfigurationChange
+metadata:
+  sourceID: operator
+  desiredVersion: "2"
+apply:
+  mode: live
+spec:
+  systemExtensionBundles:
+    - reference: registry.example/driver
+`, Options{})
+	want := []string{"unsupported-field: spec.systemExtensionBundles: systemExtensionBundles is accepted only with an OS upgrade; stage it with 'katlctl node upgrade --apply-config', or remove it to apply the configuration live"}
+	if !slices.Equal(result.Strings(), want) {
+		t.Fatalf("diagnostics = %q", result.Strings())
 	}
 }

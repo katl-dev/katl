@@ -84,6 +84,7 @@ func Source(ref reference.Named) string {
 type FetchRequest struct {
 	LayoutDir            string
 	LayoutURL            string
+	Supplied             *Supplied
 	Reference            string
 	ArtifactType         string
 	ConfigMediaType      string
@@ -100,8 +101,11 @@ type Fetched struct {
 	Reference      reference.Reference
 	ManifestDigest string
 	Manifest       ocispec.Manifest
-	Config         []byte
-	Layers         map[string][]byte
+	// ManifestBytes are the bytes ManifestDigest names. Re-encoding Manifest
+	// does not reproduce them.
+	ManifestBytes []byte
+	Config        []byte
+	Layers        map[string][]byte
 }
 
 // Descriptor is the common Katl custom-manifest descriptor used by every
@@ -675,8 +679,17 @@ func Fetch(ctx context.Context, request FetchRequest) (Fetched, error) {
 	if strings.TrimSpace(request.ArtifactType) == "" || strings.TrimSpace(request.ConfigMediaType) == "" {
 		return Fetched{}, fmt.Errorf("OCI artifact and config media types are required")
 	}
-	if request.LayoutDir != "" && request.LayoutURL != "" {
+	sources := 0
+	for _, selected := range []bool{request.LayoutDir != "", request.LayoutURL != "", request.Supplied != nil} {
+		if selected {
+			sources++
+		}
+	}
+	if sources > 1 {
 		return Fetched{}, fmt.Errorf("select one OCI layout source")
+	}
+	if request.Supplied != nil {
+		return fetchSupplied(ctx, *request.Supplied, ref, request.ArtifactType, request.ConfigMediaType)
 	}
 	if request.LayoutURL != "" {
 		pin := ManifestDigest(ref)
@@ -809,6 +822,7 @@ func FetchTargetManifest(ctx context.Context, target Target, identifier string, 
 		Reference:      ref,
 		ManifestDigest: manifestDescriptor.Digest.String(),
 		Manifest:       manifest,
+		ManifestBytes:  manifestBytes,
 		Config:         configBytes,
 		Layers:         make(map[string][]byte, len(manifest.Layers)),
 	}, nil
