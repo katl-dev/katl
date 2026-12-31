@@ -77,12 +77,12 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 				current.GenerationCommitState = operation.GenerationCommitAbandoned
 			}
 			reason, next := describeInterruptedVolumes(progress, progressErr, "the agent stopped before this operation finished", interruptedNextAction(current))
-			current.Fail(now, reason, next)
 			if current.HostUpgradeRequest != nil && disposition == generation.CandidateDiscarded {
 				// The partly written slot has no boot entry and the next
 				// attempt overwrites it, so nothing needs repair.
-				current.RecoveryRequired = false
-				current.Result = "failed"
+				current.Abort(now, reason, next)
+			} else {
+				current.Interrupt(now, reason, next)
 			}
 		}
 		if cleanupErr != nil {

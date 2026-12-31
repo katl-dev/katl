@@ -385,7 +385,7 @@ func validateNoDirtyPreBootstrapOperations(root string, generationLabel string, 
 		if !rejectAllMutationEvidence && !kubeadmStateOperation(record.OperationKind) && !containsKubeadmMutationScope(record.MutationScopes) {
 			continue
 		}
-		if record.ExternalMutationStarted || record.MutatingToolRan || len(record.PreExecMutationMarkers) > 0 || len(record.MutationScopes) > 0 {
+		if record.NodeChange() == operation.NodeMutated {
 			return fmt.Errorf("%s is not clean: operation %s has mutation evidence", generationLabel, id)
 		}
 		if record.OperationID == allowedOperationID && record.Phase == "accepted" && record.PhaseIndex == 0 && len(record.CompletedPhases) == 0 {

@@ -362,11 +362,8 @@ func (e *Executor) executeEtcdMemberRemove(ctx context.Context, record operation
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.MutatingToolRan = true
 		record.MutatingToolInvocations = appendMissing(record.MutatingToolInvocations, "etcdctl member remove")
-		record.Terminal = true
-		record.Result = operation.ResultSucceeded
 		record.NextAction = "the removed control-plane node can now be reset or replaced"
-		record.CompletedAt = &completed
-		record.UpdatedAt = completed
+		record.Succeed(completed)
 		return record, nil
 	})
 	return err

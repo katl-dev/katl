@@ -40,6 +40,10 @@ const (
 	ResultFailedRolledBack  = "failed-rolled-back"
 	ResultFailedNeedsRepair = "failed-needs-repair"
 	ResultSucceeded         = "succeeded"
+	ResultFailed            = "failed"
+	// ResultRefusedUnsupported ends a request Katl does not execute.
+	ResultRefusedUnsupported = "execution-refused-unsupported"
+	phaseAccepted            = "accepted"
 
 	ActivationModeLive        = "live"
 	ActivationModeNextBoot    = "next-boot"
@@ -428,6 +432,9 @@ func (s Store) Create(record OperationRecord, eventID string, now time.Time) (Op
 	record.RecordRevision = 1
 	record.LatestJournalSeq = 1
 	if err := ValidateRecord(record); err != nil {
+		return OperationRecord{}, err
+	}
+	if err := validateOutcome(record); err != nil {
 		return OperationRecord{}, err
 	}
 	dir, err := s.operationDir(record.OperationID)
@@ -1242,6 +1249,10 @@ func validateRequestBodyConsistency(record OperationRecord) error {
 // ValidateTransition validates a claim a writer is about to issue: the
 // invariants every journal entry obeys, plus the rules that bind new claims.
 func ValidateTransition(previous OperationRecord, next OperationRecord) error {
+	// A record that already holds a contradiction stays updatable.
+	if err := validateOutcome(next); err != nil && validateOutcome(previous) == nil {
+		return err
+	}
 	if err := validateTransition(previous, next); err != nil {
 		return err
 	}
@@ -1448,7 +1459,7 @@ func ClassifyStale(record OperationRecord) string {
 	if record.Terminal {
 		return StaleTerminal
 	}
-	if record.ExternalMutationStarted || record.MutatingToolRan || len(record.PreExecMutationMarkers) > 0 || len(record.MutationScopes) > 0 {
+	if record.NodeChange() == NodeMutated {
 		return StalePostMutation
 	}
 	if mutatingPhase(record.Phase) {

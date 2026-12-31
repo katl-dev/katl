@@ -230,8 +230,7 @@ func (e *Executor) finishExecution(operationID string, err error, async bool) {
 	// reconciliation classifies it after a restart.
 	_, _ = e.update(operationID, "state-not-durable", "state-not-durable", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = phase
-		record.RecoveryRequired = true
-		record.Fail(now, inventory.Redact(err.Error()), stateNotDurableNextAction)
+		record.FailNeedsRepair(now, inventory.Redact(err.Error()), stateNotDurableNextAction)
 		return record, nil
 	})
 }
@@ -509,23 +508,13 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 		record.Phase = plan.Phase
 		record.UpdatedAt = completedAt
 		if timedOut {
-			record.CompletedAt = &completedAt
-			record.Terminal = true
-			record.RecoveryRequired = true
-			record.Result = operation.ResultFailedNeedsRepair
 			record.Interruption = operation.ResultTimedOut
-			record.NextAction = "explicit repair required after operation timeout"
-			record.FailureReason = inventory.Redact(toolFailure(result))
+			record.FailNeedsRepair(completedAt, inventory.Redact(toolFailure(result)), "explicit repair required after operation timeout")
 			return record, nil
 		}
 		if result.Err == nil && result.ExitStatus == 0 {
 			if startErr != nil || artifactErr != nil {
-				record.CompletedAt = &completedAt
-				record.Terminal = true
-				record.RecoveryRequired = true
-				record.Result = operation.ResultFailedNeedsRepair
-				record.NextAction = "explicit repair required after executor bookkeeping failure"
-				record.FailureReason = inventory.Redact(errors.Join(startErr, artifactErr).Error())
+				record.FailNeedsRepair(completedAt, inventory.Redact(errors.Join(startErr, artifactErr).Error()), "explicit repair required after executor bookkeeping failure")
 				return record, nil
 			}
 			record.CompletePhase(plan.Phase)
@@ -535,12 +524,7 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 			record.NextAction = "run bounded Kubernetes health checks"
 			return record, nil
 		}
-		record.CompletedAt = &completedAt
-		record.Terminal = true
-		record.RecoveryRequired = true
-		record.Result = operation.ResultFailedNeedsRepair
-		record.NextAction = "explicit repair required after child process failure"
-		record.FailureReason = inventory.Redact(toolFailure(result))
+		record.FailNeedsRepair(completedAt, inventory.Redact(toolFailure(result)), "explicit repair required after child process failure")
 		return record, nil
 	})
 	if updateErr != nil {
@@ -723,9 +707,10 @@ func (e *Executor) failRecordPhase(operationID string, eventID string, eventType
 	updated, updateErr := e.update(operationID, eventID, eventType, func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = phase
 		if cleanupErr != nil {
-			record.RecoveryRequired = true
+			record.FailNeedsRepair(now, inventory.Redact(cause.Error()), nextAction)
+		} else {
+			record.Fail(now, inventory.Redact(cause.Error()), nextAction)
 		}
-		record.Fail(now, inventory.Redact(cause.Error()), nextAction)
 		return record, nil
 	})
 	return updated, errors.Join(cleanupErr, updateErr)
@@ -793,11 +778,8 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 	if !requiresBootstrapGenerationCommit(record) {
 		now := e.clock()
 		_, err := e.update(operationID, "operation-complete", "operation-complete", func(record operation.OperationRecord) (operation.OperationRecord, error) {
-			record.CompletedAt = &now
-			record.Terminal = true
-			record.Result = operation.ResultSucceeded
 			record.NextAction = "operation completed by katlc agent executor"
-			record.UpdatedAt = now
+			record.Succeed(now)
 			return record, nil
 		})
 		return err
@@ -843,14 +825,7 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 		_, markErr := e.update(operationID, "post-kubeadm-health-failed", "post-kubeadm-health", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			record.Phase = "post-kubeadm-health"
 			record.PostKubeadmHealthState = operation.PostKubeadmHealthFailed
-			record.CompletedAt = &completedAt
-			record.Terminal = true
-			record.RecoveryRequired = true
-			record.Result = operation.ResultFailedNeedsRepair
-			record.BootHealthPending = false
-			record.NextAction = "operator inspection required after kubeadm mutated Kubernetes state"
-			record.FailureReason = inventory.Redact(errors.Join(cause, artifactErr).Error())
-			record.UpdatedAt = completedAt
+			record.FailNeedsRepair(completedAt, inventory.Redact(errors.Join(cause, artifactErr).Error()), "operator inspection required after kubeadm mutated Kubernetes state")
 			return record, nil
 		})
 		return errors.Join(cause, artifactErr, markErr)
@@ -859,14 +834,7 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 		_, markErr := e.update(operationID, "post-kubeadm-health-bookkeeping-failed", "post-kubeadm-health", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			record.Phase = "post-kubeadm-health"
 			record.PostKubeadmHealthState = operation.PostKubeadmHealthPassed
-			record.CompletedAt = &completedAt
-			record.Terminal = true
-			record.RecoveryRequired = true
-			record.Result = operation.ResultFailedNeedsRepair
-			record.BootHealthPending = false
-			record.NextAction = "explicit repair required after post-kubeadm health evidence bookkeeping failure"
-			record.FailureReason = inventory.Redact(artifactErr.Error())
-			record.UpdatedAt = completedAt
+			record.FailNeedsRepair(completedAt, inventory.Redact(artifactErr.Error()), "explicit repair required after post-kubeadm health evidence bookkeeping failure")
 			return record, nil
 		})
 		return errors.Join(artifactErr, markErr)
@@ -879,14 +847,7 @@ func (e *Executor) finalizeSuccessfulOperation(ctx context.Context, operationID 
 		_, markErr := e.update(operationID, "bootstrap-generation-commit-failed", "bootstrap-generation-commit", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 			record.Phase = "post-kubeadm-health"
 			record.PostKubeadmHealthState = operation.PostKubeadmHealthPassed
-			record.CompletedAt = &completedAt
-			record.Terminal = true
-			record.RecoveryRequired = true
-			record.Result = operation.ResultFailedNeedsRepair
-			record.BootHealthPending = false
-			record.NextAction = "explicit repair required after generation commit bookkeeping failure"
-			record.FailureReason = inventory.Redact(errors.Join(err, artifactErr).Error())
-			record.UpdatedAt = completedAt
+			record.FailNeedsRepair(completedAt, inventory.Redact(errors.Join(err, artifactErr).Error()), "explicit repair required after generation commit bookkeeping failure")
 			return record, nil
 		})
 		return errors.Join(err, artifactErr, markErr)

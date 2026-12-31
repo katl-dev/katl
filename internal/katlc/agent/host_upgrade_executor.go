@@ -436,26 +436,20 @@ func (e *Executor) toolOutput(ctx context.Context, name string, args ...string) 
 func (e *Executor) failHostUpgrade(record operation.OperationRecord, phase string, cause error) error {
 	now := e.clock()
 	latest, readErr := e.Store.Read(record.OperationID)
-	mutated := record.ExternalMutationStarted
+	mutated := record.NodeChange() == operation.NodeMutated
 	if readErr == nil {
-		mutated = latest.ExternalMutationStarted
+		mutated = latest.NodeChange() == operation.NodeMutated
 	}
 	_, updateErr := e.update(record.OperationID, "host-upgrade-"+phase+"-failed", phase, func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = phase
-		current.Terminal = true
-		current.CompletedAt = &now
-		current.UpdatedAt = now
-		current.FailureReason = inventory.Redact(cause.Error())
-		current.Result = "failed"
-		current.BootHealthPending = false
-		current.GenerationCommitState = operation.GenerationCommitAbandoned
-		current.NextAction = "fix the pre-mutation failure and submit a new explicit host upgrade"
+		reason := inventory.Redact(cause.Error())
 		if mutated {
-			current.RecoveryRequired = true
-			current.Result = operation.ResultFailedNeedsRepair
 			current.GenerationCommitState = operation.GenerationCommitCandidate
 			current.ActivationState = operation.ActivationStateFailed
-			current.NextAction = "inspect host-upgrade diagnostics and repair the staged generation before retrying"
+			current.FailNeedsRepair(now, reason, "inspect host-upgrade diagnostics and repair the staged generation before retrying")
+		} else {
+			current.GenerationCommitState = operation.GenerationCommitAbandoned
+			current.Fail(now, reason, "fix the pre-mutation failure and submit a new explicit host upgrade")
 		}
 		return current, nil
 	})

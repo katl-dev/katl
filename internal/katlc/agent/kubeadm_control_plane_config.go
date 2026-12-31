@@ -870,11 +870,8 @@ func (e *Executor) completeUnchangedKubeadmConfig(ctx context.Context, record op
 		current.CompletePhase("preflight-complete")
 		current.CompletePhase("configuration-health")
 		current.CompletePhase(operation.HostBookkeepingCompletionPhase)
-		current.CompletedAt = &completedAt
-		current.Terminal = true
-		current.Result = operation.ResultSucceeded
 		current.NextAction = "desired " + request.Component + " configuration matches and health checks passed"
-		current.UpdatedAt = completedAt
+		current.Succeed(completedAt)
 		return current, nil
 	})
 	return err
@@ -942,26 +939,21 @@ func (e *Executor) runControlPlaneConfigCommand(ctx context.Context, record oper
 func (e *Executor) failControlPlaneConfig(record operation.OperationRecord, phase string, cause error) error {
 	now := e.clock()
 	latest, _ := e.Store.Read(record.OperationID)
-	mutated := latest.ExternalMutationStarted
+	mutated := latest.NodeChange() == operation.NodeMutated
 	_, updateErr := e.update(record.OperationID, "control-plane-config-failed", "control-plane-config-failed", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = phase
-		current.Terminal = true
-		current.CompletedAt = &now
-		current.UpdatedAt = now
-		current.FailureReason = inventory.Redact(cause.Error())
-		current.Result = "failed"
 		current.PostMutationRollbackAllowed = false
 		current.HostRollback = ""
-		if mutated {
-			current.RecoveryRequired = true
-			current.Result = operation.ResultFailedNeedsRepair
-			current.NextAction = "stop rollout; inspect manifest backups and kubeadm diagnostics, then submit an explicit repair or reverse operation"
-			if current.KubeadmControlPlaneConfig.Component == "kubelet" {
-				current.NextAction = "inspect the reported kubelet configuration differences and operation diagnostics; correct the desired configuration or update Katl, then rerun katlctl cluster apply"
-			}
-		} else {
-			current.NextAction = "fix the refusal and submit a new rollout"
+		reason := inventory.Redact(cause.Error())
+		if !mutated {
+			current.Fail(now, reason, "fix the refusal and submit a new rollout")
+			return current, nil
 		}
+		nextAction := "stop rollout; inspect manifest backups and kubeadm diagnostics, then submit an explicit repair or reverse operation"
+		if current.KubeadmControlPlaneConfig.Component == "kubelet" {
+			nextAction = "inspect the reported kubelet configuration differences and operation diagnostics; correct the desired configuration or update Katl, then rerun katlctl cluster apply"
+		}
+		current.FailNeedsRepair(now, reason, nextAction)
 		return current, nil
 	})
 	return errors.Join(cause, updateErr)

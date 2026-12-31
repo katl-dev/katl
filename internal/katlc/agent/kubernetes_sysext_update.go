@@ -28,7 +28,7 @@ const (
 	OperationKindKubeadmUpgrade        = "kubeadm-upgrade"
 	OperationKindKubeadmUpgradePrepare = "kubeadm-upgrade-prepare"
 
-	kubeadmUpgradeRefusedPhase  = "execution-refused-unsupported"
+	kubeadmUpgradeRefusedPhase  = operation.ResultRefusedUnsupported
 	kubeadmUpgradeNoopPhase     = "planned-current-kubernetes-sysext"
 	kubeadmUpgradeAcceptedPhase = "accepted"
 
@@ -156,10 +156,8 @@ func (s *Server) planKubernetesSysextUpdateOperation(req *agentapi.SubmitOperati
 		record.PhasePlan = []string{"accepted", kubeadmUpgradeNoopPhase}
 		record.CompletedPhases = []string{"accepted", kubeadmUpgradeNoopPhase}
 		record.PhaseIndex = len(record.CompletedPhases)
-		record.Terminal = true
-		record.Result = operation.ResultSucceeded
 		record.NextAction = "current Kubernetes sysext already matches requested target; use the KatlOS host update path for root-only updates"
-		record.CompletedAt = &completedAt
+		record.Succeed(completedAt)
 	} else {
 		state, err := s.kubernetesNodeState()
 		if err != nil {
@@ -173,12 +171,8 @@ func (s *Server) planKubernetesSysextUpdateOperation(req *agentapi.SubmitOperati
 			record.Phase = kubeadmUpgradeRefusedPhase
 			record.CompletedPhases = []string{"accepted", kubeadmUpgradeRefusedPhase}
 			record.PhaseIndex = len(record.CompletedPhases)
-			record.Terminal = true
-			record.Result = kubeadmUpgradeRefusedPhase
-			record.RecoveryRequired = false
-			record.NextAction = "resubmit with the selected target kubeadm access mode and kubelet activation gate plus an explicit upgrade role, candidate generation, source version, and required snapshot evidence"
-			record.FailureReason = inventory.Redact(kubernetesSysextUpgradeRefusal(state, current, update))
-			record.CompletedAt = &completedAt
+			record.Refuse(completedAt, inventory.Redact(kubernetesSysextUpgradeRefusal(state, current, update)),
+				"resubmit with the selected target kubeadm access mode and kubelet activation gate plus an explicit upgrade role, candidate generation, source version, and required snapshot evidence")
 		} else {
 			record.Phase = kubeadmUpgradeAcceptedPhase
 			record.PhasePlan = kubeadmUpgradePhasePlan(update.UpgradeRole)
@@ -478,7 +472,7 @@ func inspectKubernetesNodeState(root string, store operation.Store) (kubernetesN
 		if !kubeadmStateOperation(record.OperationKind) {
 			continue
 		}
-		if record.ExternalMutationStarted || record.MutatingToolRan || len(record.PreExecMutationMarkers) > 0 || containsKubeadmMutationScope(record.MutationScopes) {
+		if record.NodeChange() == operation.NodeMutated {
 			state.bootstrapped = true
 			state.evidence = append(state.evidence, "operation "+record.OperationID+" crossed kubeadm mutation boundary")
 			continue
@@ -508,16 +502,6 @@ func kubeadmStateOperation(kind string) bool {
 	default:
 		return false
 	}
-}
-
-func containsKubeadmMutationScope(scopes []string) bool {
-	for _, scope := range scopes {
-		switch strings.TrimSpace(scope) {
-		case "etc-kubernetes", "kubelet-state", "etcd-state", "cluster-objects", "kubeadm-state":
-			return true
-		}
-	}
-	return false
 }
 
 func pathExists(root string, absolutePath string) (bool, error) {

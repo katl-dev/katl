@@ -58,7 +58,7 @@ func TestPruneUpgradeSnapshots(t *testing.T) {
 			created.RecoveryRequired = record.recovery
 			created.Result = operation.ResultSucceeded
 			if record.recovery {
-				created.Result = "failed"
+				created.Result = operation.ResultFailedNeedsRepair
 			}
 			created.CompletedAt = &now
 		}

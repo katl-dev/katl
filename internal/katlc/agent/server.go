@@ -1226,13 +1226,7 @@ func (s *Server) markDispatchFailed(operationID string, err error) (operation.Op
 	}
 	updated, updateErr := s.Store.Update(operationID, "dispatch-failed", "dispatch-failed", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "dispatch-failed"
-		record.Result = operation.ResultFailedNeedsRepair
-		record.RecoveryRequired = true
-		record.NextAction = nextAction
-		record.FailureReason = inventory.Redact(err.Error())
-		record.Terminal = true
-		record.UpdatedAt = now
-		record.CompletedAt = &now
+		record.FailNeedsRepair(now, inventory.Redact(err.Error()), nextAction)
 		return record, nil
 	})
 	return updated, errors.Join(cleanupErr, updateErr)
@@ -1246,23 +1240,19 @@ func (s *Server) markMaterializationFailed(operationID string, err error) (opera
 	}
 	updated, updateErr := s.Store.Update(operationID, "join-material-failed", "join-material-failed", func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = "prepare-bootstrap-runtime"
-		record.Result = operation.ResultFailedNeedsRepair
-		record.RecoveryRequired = true
+		var nextAction string
 		switch record.OperationKind {
 		case "bootstrap-init":
-			record.NextAction = "correct the Kubernetes identity or node PKI state and resubmit bootstrap"
+			nextAction = "correct the Kubernetes identity or node PKI state and resubmit bootstrap"
 		case "bootstrap-join-control-plane":
-			record.NextAction = "submit a new control-plane join operation with valid join material"
+			nextAction = "submit a new control-plane join operation with valid join material"
 		default:
-			record.NextAction = "submit a new worker join operation with valid join material"
+			nextAction = "submit a new worker join operation with valid join material"
 		}
 		if cleanupErr != nil {
-			record.NextAction += "; remove the operation-scoped Kubernetes identity from node storage"
+			nextAction += "; remove the operation-scoped Kubernetes identity from node storage"
 		}
-		record.FailureReason = inventory.Redact(err.Error())
-		record.Terminal = true
-		record.UpdatedAt = now
-		record.CompletedAt = &now
+		record.FailNeedsRepair(now, inventory.Redact(err.Error()), nextAction)
 		return record, nil
 	})
 	return updated, errors.Join(cleanupErr, updateErr)

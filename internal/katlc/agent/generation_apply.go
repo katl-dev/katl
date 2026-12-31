@@ -860,13 +860,8 @@ func (e *Executor) reconcileConfigApplyNoop(ctx context.Context, record operatio
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.CandidateGenerationID = ""
 		current.GenerationCommitState = operation.GenerationCommitAbandoned
-		current.Terminal = true
-		current.Result = operation.ResultSucceeded
-		current.RecoveryRequired = false
-		current.FailureReason = ""
 		current.NextAction = "desired configuration files already matched and detectable runtime drift was reconciled"
-		current.CompletedAt = &now
-		current.UpdatedAt = now
+		current.Succeed(now)
 		return current, nil
 	})
 	return err
@@ -881,13 +876,8 @@ func (e *Executor) completeConfigApplyNoop(record operation.OperationRecord, now
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.CandidateGenerationID = ""
 		record.GenerationCommitState = operation.GenerationCommitAbandoned
-		record.Terminal = true
-		record.Result = operation.ResultSucceeded
-		record.RecoveryRequired = false
-		record.FailureReason = ""
 		record.NextAction = "desired runtime configuration already matches; no generation changes were required"
-		record.CompletedAt = &now
-		record.UpdatedAt = now
+		record.Succeed(now)
 		return record, nil
 	})
 	return err

@@ -1209,7 +1209,7 @@ func (e *Executor) removeKubeletGate(ctx context.Context, record operation.Opera
 func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase string, cause error, postMutation bool) error {
 	now := e.clock()
 	latest, readErr := e.Store.Read(record.OperationID)
-	mutated := postMutation || readErr != nil || latest.ExternalMutationStarted
+	mutated := postMutation || readErr != nil || latest.NodeChange() == operation.NodeMutated
 	if mutated && readErr == nil && latest.KubernetesSysextUpdate != nil && latest.KubernetesSysextUpdate.UpgradeRole != "worker" && latest.KubeadmUpgradeEvidence != nil && latest.KubeadmUpgradeEvidence.Etcd != nil {
 		inspectCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		_ = e.checkUpgradeEtcd(inspectCtx, latest, true)
@@ -1227,38 +1227,35 @@ func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase st
 	cause = errors.Join(cause, abandonErr)
 	_, err := e.update(record.OperationID, "kubeadm-upgrade-failed-"+strings.ReplaceAll(phase, "-", "_"), "kubeadm-upgrade-failed", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = phase
-		current.Terminal = true
-		current.CompletedAt = &now
-		current.UpdatedAt = now
-		current.FailureReason = inventory.Redact(cause.Error())
+		reason := inventory.Redact(cause.Error())
 		if current.KubeadmUpgradeEvidence != nil && current.KubeadmUpgradeEvidence.Etcd != nil {
-			current.KubeadmUpgradeEvidence.Etcd.Failure = current.FailureReason
+			current.KubeadmUpgradeEvidence.Etcd.Failure = reason
 		}
-		current.Result = "failed"
 		current.GenerationCommitState = operation.GenerationCommitAbandoned
-		current.NextAction = "fix the pre-mutation failure and submit a new explicit upgrade operation"
+		nextAction := "fix the pre-mutation failure and submit a new explicit upgrade operation"
 		if abandonErr != nil {
-			current.RecoveryRequired = true
-			current.Result = operation.ResultFailedNeedsRepair
 			current.GenerationCommitState = operation.GenerationCommitCandidate
-			current.NextAction = "inspect the candidate generation and repair its status before retrying"
+			nextAction = "inspect the candidate generation and repair its status before retrying"
 		}
 		if mutated {
-			current.RecoveryRequired = true
-			current.Result = operation.ResultFailedNeedsRepair
 			current.GenerationCommitState = operation.GenerationCommitCandidate
 			current.ActivationState = operation.ActivationStateFailed
-			current.NextAction = "stop the rollout; preserve serving peers and the snapshot; inspect recorded etcd identities, versions, indexes and kubeadm diagnostics to repair or replace this member; host rollback does not repair Kubernetes or etcd state and must not launch an older etcd against this data"
+			nextAction = "stop the rollout; preserve serving peers and the snapshot; inspect recorded etcd identities, versions, indexes and kubeadm diagnostics to repair or replace this member; host rollback does not repair Kubernetes or etcd state and must not launch an older etcd against this data"
 			current.PostMutationRollbackAllowed = false
 			current.HostRollback = ""
 			if current.KubernetesSysextUpdate != nil && current.KubernetesSysextUpdate.UpgradeRole == "worker" {
 				current.PostMutationRollbackAllowed = true
 				current.HostRollback = current.PreviousGenerationID
-				current.NextAction = "inspect kubeadm diagnostics and repair the worker before retrying; host rollback does not repair Kubernetes state"
+				nextAction = "inspect kubeadm diagnostics and repair the worker before retrying; host rollback does not repair Kubernetes state"
 				if current.KubernetesSysextUpdate.ExternalWorker {
-					current.NextAction = "inspect source runtime health and the worker's kubelet diagnostics; correct the failure and retry katlctl kubernetes upgrade"
+					nextAction = "inspect source runtime health and the worker's kubelet diagnostics; correct the failure and retry katlctl kubernetes upgrade"
 				}
 			}
+		}
+		if mutated || abandonErr != nil {
+			current.FailNeedsRepair(now, reason, nextAction)
+		} else {
+			current.Fail(now, reason, nextAction)
 		}
 		return current, nil
 	})

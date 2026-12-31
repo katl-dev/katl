@@ -973,6 +973,13 @@ cleanup, kubeadm repair, etcd mutation, request replacement, or destructive
 reinstall. The associated operation record must say whether mutation had already
 started and which mutation scopes were touched.
 
+An operation ends through one of the outcomes of the operation package, which
+alone set its terminal state, result, `recoveryRequired` and, on failure,
+`bootHealthPending`. One function decides how far the operation changed the
+node: unchanged, live activation begun, or external mutation recorded. New
+writes that contradict the lifecycle are refused; records that released agents
+wrote stay readable and updatable.
+
 Katlc agent startup audit classifies stale records:
 
 ```text
@@ -1015,7 +1022,8 @@ partly written slot is never bootable. An operation whose staging the selection
 already reflects completes as staged. Ending an operation retries and repairs
 nothing: apart from a host upgrade that left nothing behind, a stale-post-mutation
 or stale-ambiguous record ends `failed-needs-repair`, keeps `recoveryRequired`
-and names the next command. A classified
+and names the next command. An operation that never left acceptance changed
+nothing and ends `failed`. A classified
 `failed-needs-repair` operation can still count as successful boot-time
 reconciliation; inability to classify, read, or write Katl state is a boot health
 failure.

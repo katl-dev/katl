@@ -22,7 +22,7 @@ func TestNodeStatusEnrollmentReadsReceiptsAfterProbingHealth(t *testing.T) {
 			now := server.clock()
 			_, err := server.Store.Create(operation.OperationRecord{
 				OperationID: operationID, OperationKind: "bootstrap-join-worker", Scope: "node", RequestDigest: "digest",
-				ExternalMutationStarted: true, Terminal: true, Result: operation.ResultFailedNeedsRepair, CompletedAt: &now,
+				ExternalMutationStarted: true, Terminal: true, Result: operation.ResultFailedNeedsRepair, RecoveryRequired: true, CompletedAt: &now,
 			}, "", now)
 			if err != nil {
 				t.Fatal(err)
@@ -87,7 +87,7 @@ func TestNodeStatusEnrollment(t *testing.T) {
 			if test.kind != "" {
 				record := operation.OperationRecord{
 					OperationID: id, OperationKind: test.kind, CandidateGenerationID: candidate,
-					Result: test.result, Phase: "post-kubeadm-health", ExternalMutationStarted: test.started,
+					Result: test.result, RecoveryRequired: test.result == operation.ResultFailedNeedsRepair, Phase: "post-kubeadm-health", ExternalMutationStarted: test.started,
 					BootstrapRequest: &operation.BootstrapRequest{
 						InventoryNodeName: "node-a", SystemRole: test.role, KubernetesPayloadVersion: "v1.35.0",
 						BootstrapProfileRef: "default", ExternalWorker: test.external,
