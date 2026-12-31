@@ -98,10 +98,10 @@ then proceeds in this order:
 Katl verifies each snapshot's embedded checksum, database status, revision, and
 file digest, and records its location and the observed membership. Each
 control plane keeps its snapshot at
-`/var/lib/etcd/katl-snapshots/OPERATION_ID.db`. When a control plane's upgrade
-succeeds, Katl keeps that node's two newest pre-upgrade snapshots, deletes
-older ones, and reports the kept paths; see
-[pre-upgrade snapshots](back-up-etcd.md#pre-upgrade-snapshots). Snapshots
+`/var/lib/katl/etcd-snapshots/OPERATION_ID.db`. When a control plane's upgrade
+succeeds, Katl keeps that node's two newest pre-upgrade snapshots and two newest
+kubeadm etcd backups, deletes older ones, and reports the kept paths; see
+[what an upgrade keeps](back-up-etcd.md#what-an-upgrade-keeps). Snapshots
 taken on different nodes can have different revisions while writes continue,
 so keeping several protects against losing the first upgraded node's copy; a
 cluster restore uses one chosen snapshot rather than combining them. See

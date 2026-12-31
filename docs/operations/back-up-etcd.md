@@ -53,7 +53,7 @@ existing backup system.
 
 Before the first mutating step of a Kubernetes upgrade, Katl saves a verified
 snapshot on each pending control plane at
-`/var/lib/etcd/katl-snapshots/OPERATION_ID.db`; see
+`/var/lib/katl/etcd-snapshots/OPERATION_ID.db`; see
 [Execute the rollout](upgrade-kubernetes.md#execute-the-rollout). The upgrade
 report records each snapshot's path, revision, and SHA-256 digest: the
 `--output json` report includes them, and the text output prints them when the
@@ -61,18 +61,48 @@ rollout stops with recovery required. These files
 are kept on the node's writable state storage, and each is about the size of
 the etcd database.
 
-When a control plane's upgrade succeeds, Katl keeps the two newest pre-upgrade
-snapshots on that node and deletes older ones. It never deletes a snapshot
-whose upgrade operation is still active or needs recovery, because Katl
-re-verifies that file's digest and it is the recovery point for that upgrade;
-such a snapshot is kept in addition to the newest two. The upgrade report lists
-the paths kept on each control plane: the text output prints a
+## What an upgrade keeps
+
+A control plane can hold two kinds of local recovery point:
+
+- Katl's pre-upgrade snapshots.
+- kubeadm's copies of the whole etcd data directory, in
+  `/etc/kubernetes/tmp/kubeadm-backup-etcd-DATE`, which it makes before it
+  changes the local etcd member. See
+  [kubeadm recovery](https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/#recovering-from-a-failure-state).
+
+When a control plane's upgrade succeeds, Katl keeps the two newest of each on
+that node and deletes older ones. It also removes the empty backup directories
+that kubeadm leaves when etcd does not change. Katl always keeps, in addition to
+the newest two:
+
+- A snapshot or backup that belongs to an operation that is still active or
+  needs recovery.
+- A backup that holds the only copy of a file Katl and etcd did not create, for
+  example a snapshot you saved in the data directory and later removed.
+- A backup with no etcd database, which Katl cannot identify.
+
+Pruning considers only files that Katl or kubeadm named, so snapshots you saved
+by hand and directories you renamed are left alone. The upgrade report lists
+what remains on each control plane: the text output prints a
 `Retained etcd snapshots on NODE:` line, and the `--output json` report
-includes them as `retained_snapshots` in each node's `etcd` evidence. Pruning
-considers only files that Katl named after upgrade operations, so other files
-in the directory, such as snapshots you saved there by hand, are left alone. Copy a
-pre-upgrade snapshot off the node if you want to keep it beyond two later
-upgrades.
+includes `retained_snapshots` in each node's `etcd` evidence. A backup kept for
+one of the last two reasons says why after its path. Copy what you still need
+off the node, then delete that directory. Copy a pre-upgrade snapshot off the
+node if you want to keep it beyond two later upgrades.
+
+### Files from earlier releases
+
+Earlier releases saved pre-upgrade snapshots in the etcd data directory, as
+`/var/lib/etcd/katl-snapshots/OPERATION_ID.db` or
+`/var/lib/etcd/katl-upgrade-OPERATION_ID.db`, so kubeadm copied them into every
+backup. Katl does not move those files, because operation records name their
+paths. They count towards the two newest snapshots and go as later upgrades
+replace them. Backups made while they were there still contain copies, and go as
+two newer backups replace them.
+
+If you roll a node back to an earlier release, that release neither lists nor
+deletes the snapshots in `/var/lib/katl/etcd-snapshots`.
 
 ## Restore limitations
 

@@ -271,8 +271,10 @@ type EtcdUpgradeEvidence struct {
 	PreRestart   *EtcdObservation `json:"preRestart,omitempty"`
 	After        *EtcdObservation `json:"after,omitempty"`
 	Failure      string           `json:"failure,omitempty"`
-	// RetainedSnapshots lists, newest first, the pre-upgrade snapshots left on
-	// the node after a successful upgrade pruned older ones.
+	// RetainedSnapshots lists the pre-upgrade snapshots and then the kubeadm
+	// etcd backups left on the node after a successful upgrade pruned older
+	// ones, each group newest first. A backup kept for another reason than its
+	// age carries that reason after its path.
 	RetainedSnapshots []string `json:"retainedSnapshots,omitempty"`
 }
 

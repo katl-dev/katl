@@ -278,19 +278,20 @@ func readEtcdSnapshotStatus(ctx context.Context, run ToolRunner, containerID, pa
 	return etcdSnapshotStatus{Hash: *status.Hash, Revision: status.Revision, TotalKeys: status.TotalKeys}, nil
 }
 
-func (e *Executor) recordSnapshotStatus(ctx context.Context, record operation.OperationRecord, containerID string) (operation.OperationRecord, error) {
-	request := record.KubernetesSysextUpdate
-	path := rootedRuntimePath(e.Root, request.SnapshotStorageLocation)
+// inspectEtcdSnapshot verifies a snapshot that the etcd container can open.
+func (e *Executor) inspectEtcdSnapshot(ctx context.Context, containerID, location string) (etcdSnapshotStatus, error) {
+	path := rootedRuntimePath(e.Root, location)
 	if err := verifyEtcdSnapshot(path); err != nil {
-		return record, err
+		return etcdSnapshotStatus{}, err
 	}
 	if err := os.Chmod(path, 0o600); err != nil {
-		return record, err
+		return etcdSnapshotStatus{}, err
 	}
-	status, err := readEtcdSnapshotStatus(ctx, e.toolRunner(), containerID, request.SnapshotStorageLocation)
-	if err != nil {
-		return record, err
-	}
+	return readEtcdSnapshotStatus(ctx, e.toolRunner(), containerID, location)
+}
+
+func (e *Executor) recordSnapshotStatus(record operation.OperationRecord, status etcdSnapshotStatus) (operation.OperationRecord, error) {
+	request := record.KubernetesSysextUpdate
 	if record.KubeadmUpgradeEvidence.Etcd != nil {
 		if record.KubeadmUpgradeEvidence.Etcd.Before == nil {
 			return record, errors.New("snapshot requires observed etcd membership")
@@ -301,7 +302,7 @@ func (e *Executor) recordSnapshotStatus(ctx context.Context, record operation.Op
 			}
 		}
 	}
-	digest, _, err := fileDigest(path)
+	digest, _, err := fileDigest(rootedRuntimePath(e.Root, request.SnapshotStorageLocation))
 	if err != nil {
 		return record, err
 	}
