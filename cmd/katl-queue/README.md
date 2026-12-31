@@ -397,8 +397,10 @@ The PR labels workflow reconciles all open PRs when CI is requested for a
 PR, when CI completes, on PR state and review events and on a schedule.
 The PR label events workflow signals changes that do not start CI. It has
 no write permissions. The trusted job runs on main in the `pr-labels`
-environment. It uses `LABELS_CLIENT_ID` and `LABELS_PRIVATE_KEY` for a
-repository App because the default token cannot request merge queue reads.
+environment. It uses the shared `katl-bot` credentials
+(`KATL_AUTOMATION_CLIENT_ID` and `KATL_AUTOMATION_PRIVATE_KEY`) to request a
+token for this repository. The token reads queue and check state and can
+write issues and pull requests. The default token cannot request queue reads.
 It uses `--marker-author` with the repository
 variable `KATL_QUEUE_MARKER_AUTHOR` to recognise queue markers from the
 login that runs autopilot, stack and watch commands. Other logins’ markers are ignored.

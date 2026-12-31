@@ -57,8 +57,8 @@ jobs:
         id: labels
         timeout-minutes: 2
         with:
-          client-id: ${{ vars.LABELS_CLIENT_ID }}
-          private-key: ${{ secrets.LABELS_PRIVATE_KEY }}
+          client-id: ${{ vars.KATL_AUTOMATION_CLIENT_ID }}
+          private-key: ${{ secrets.KATL_AUTOMATION_PRIVATE_KEY }}
           permission-merge-queues: read
           permission-contents: read
           permission-checks: read
