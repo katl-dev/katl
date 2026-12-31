@@ -76,10 +76,6 @@ PlanInstall
   collect hardware facts, resolve target disk selectors, build a typed install
   plan, and refuse unsafe or ambiguous disk state
 
-CheckExistingInstallState
-  inspect any existing Katl GPT, state partition, generation spec/status, and boot
-  entries before deciding whether to continue, repair, or refuse
-
 PrepareTarget
   wipe explicitly authorized target devices, create partitions, format writable
   filesystems, and mount the target
@@ -90,8 +86,8 @@ InstallGeneration0
   seed data, persist cluster intent, and create generation 0 metadata
 
 WriteInstallRecord
-  persist the request, selected image metadata, hardware facts, plan, generation
-  record digest, and final checkpoint under target state
+  persist the install manifest, generated confext, cluster intent, and
+  generation 0 records under target state
 
 SetBootCandidate
   make the verified generation bootable only after target verification succeeds
@@ -177,13 +173,7 @@ Required state under `/var/lib/katl`:
 
 ```text
 /var/lib/katl/install/status.json
-/var/lib/katl/install/state.json
-/var/lib/katl/install/input-source.json
-/var/lib/katl/install/request.json
 /var/lib/katl/install/manifest.json
-/var/lib/katl/install/katlos-image.json
-/var/lib/katl/install/hardware-facts.json
-/var/lib/katl/install/plan.json
 /var/lib/katl/install/logs/
 /var/lib/katl/generations/0/spec.json
 /var/lib/katl/generations/0/status.json
@@ -193,8 +183,8 @@ Required state under `/var/lib/katl`:
 /var/lib/katl/operations/
 ```
 
-The install files are operator-facing summaries and attachments for the install
-operation. Generation and boot records are the host-state source of truth.
+The install files are the operator-facing status summary and the installed
+manifest. Generation and boot records are the host-state source of truth.
 Operation recovery state is authoritative only under
 `/var/lib/katl/operations/<operation-id>/`.
 
@@ -350,84 +340,31 @@ The install path never runs kubeadm init, kubeadm join, CNI installation, or
 cluster lifecycle actions. Cluster bootstrap is the explicit operation that both
 creates the first Kubernetes-capable generation and runs kubeadm.
 
-## Durable Checkpoints
+## Install Attempt Records
 
-Before installation begins, no node state is persisted. Discovery, local
-handoff, validation, image verification, and install planning may expose
-transient status through CLI/API responses or installer logs, but refusal before
-mutation must not create durable node state.
+`status.json` records the install attempt: its state, current and completed
+steps, input mode and redacted source, request and image digests, target disk,
+whether the disk may have changed, and, on failure, the redacted error and retry
+hint.
 
-Before the target state partition exists, any progress is volatile and
-recoverable only from installer logs, input files, and target disk inspection.
-Transient diagnostics may use `/run`, but `/run` content is not install state
-and is not a checkpoint contract.
-
-After the target state partition is mounted, durable installer state is written
-under:
+While the installer runs, the record is kept in its runtime state directory under
+`/run`, which does not survive an installer reboot. Once the target state
+partition is mounted, the installer also writes it to:
 
 ```text
-/mnt/target/var/lib/katl/install/state.json
-/mnt/target/var/lib/katl/install/input-source.json
-/mnt/target/var/lib/katl/install/manifest.json
-/mnt/target/var/lib/katl/install/request.json
-/mnt/target/var/lib/katl/install/katlos-image.json
-/mnt/target/var/lib/katl/install/hardware-facts.json
-/mnt/target/var/lib/katl/install/plan.json
-/mnt/target/var/lib/katl/install/logs/
+/mnt/target/var/lib/katl/install/status.json
 ```
 
-After runtime boot, the same installed state is visible under:
+After runtime boot, that copy is `/var/lib/katl/install/status.json`. Runtime
+handoff fields remain readable for diagnostics; they do not control runtime
+readiness.
 
-```text
-/var/lib/katl/install/
-/var/lib/katl/install/status.json
-/var/lib/katl/generations/<generation-id>/spec.json
-/var/lib/katl/generations/<generation-id>/status.json
-```
-
-The minimum checkpoint fields:
-
-```text
-state
-completedStates[]
-inputMode
-inputSource, redacted
-requestDigest
-katlosImageDigest
-generationID
-targetDiskStableID
-selectedRootSlot
-bootArtifactVersion
-refusalReason
-retryHint
-updatedAt
-lastError, redacted
-```
-
-Checkpoint state is diagnostic and resume-oriented. The source of truth for
-already-mutated disk state remains the actual GPT layout, filesystems, installed
-generation spec/status, and boot entries.
-
-After the target state partition exists, the installer writes a canonical
-install `OperationRecord` under `/var/lib/katl/operations/<operation-id>/`.
-Installer checkpoint and status files under `/var/lib/katl/install/` are
-operation attachments and operator-facing summaries. `state` is the current
-operation phase, and `completedStates[]` is the installer-specific view of
-completed phases.
-`/var/lib/katl/install/status.json` is the operator-facing install status
-summary for the install attempt. Historical runtime handoff fields remain
-readable for diagnostics; they do not control runtime readiness. The other files under `/var/lib/katl/install/`
-are request, plan, artifact, input, or diagnostic attachments referenced by that
-summary.
-Pre-target discovery and validation remain transient and do not need durable
-operation records.
-
-Once the target state partition exists, durable install checkpoint updates must
-be backed by the shared `OperationRecord` journal protocol. Destructive disk
-phases such as partitioning, formatting, and root-slot writes must durably record
-a pre-exec mutation marker before invoking the mutating tool. The actual GPT
-layout, filesystems, installed generation spec/status, and boot entries remain
-the source of truth for already-mutated disk state.
+The installer does not resume an attempt from recorded progress, and it writes no
+`OperationRecord` for the install. Before the first destructive command it
+records the request digest and the disks it may change, also under `/run`, so
+that later attempts in the same installer boot stay bound to them. The actual GPT
+layout, filesystems, installed generation spec/status, and boot entries are the
+source of truth for already-mutated disk state.
 
 ## Local Handoff Rules
 
@@ -445,68 +382,51 @@ no disk mutation starts until validation succeeds
 ```
 
 This protects USB and remote-console workflows from accidental second
-configuration pushes. A second valid request with different content requires
-operator repair action, not silent replacement.
+configuration pushes. A second valid request is refused while an accepted one is
+installing; it never silently replaces it.
 
 Acceptance consumes the local handoff slot before KatlOS image fetch and
-component verification. If image verification later fails, the installer may
-retry the same accepted request; replacing the request requires an explicit
-repair or restart path.
+component verification. If the accepted attempt then fails without having changed
+a disk, the handoff API returns to waiting and accepts a new configuration.
 
 ## Retry And Refuse Behavior
 
-Safe retry cases:
-
 ```text
 no input found
-  continue waiting or retry discovery
+  wait for configuration through local handoff
 
 invalid local handoff submission
   reject submission and keep waiting
 
-image download or digest verification fails before mutation
-  retry fetching or verifying the same accepted request; replacing the request
-  requires explicit repair or restart
+attempt fails or is refused without having changed a disk
+  report the error and wait for a new configuration
 
-plan validation fails before mutation
-  report and refuse until input or hardware is corrected
+attempt fails after it changed, or may have changed, a disk
+  report failed-after-mutation and accept no further configuration; inspect the
+  target, then boot the installer again and reinstall
 
-interrupted after state partition creation
-  reload durable checkpoint, verify requestDigest and target disk identity, and
-  continue only through idempotent states
+installer interrupted
+  the next installer boot starts a new attempt from the first step; no earlier
+  progress is read back
 
 runtime first boot is interrupted before installed-runtime readiness
   rerun runtime units and re-evaluate generation 0 prerequisites
 ```
 
-Safe retry means deterministic resume through idempotent states using the same
-accepted request digest and target disk identity. It is not repair.
+A second attempt in the same installer boot after a disk was changed must use the
+same request digest and the bound disks, or it is refused.
 
-Refuse cases:
+The installer also refuses:
 
 ```text
-new requestDigest differs from a durable accepted request
-user-facing input contains loose runtimeRoot, UKI, or sysext artifact refs
-target disk selector resolves to a different disk after mutation began
-existing installed Katl generation conflicts with the requested generation
-target disk contains ambiguous partial Katl state that cannot be matched to the
-  checkpoint
-KatlOS image digest or embedded component digest differs from accepted request
-runtime/sysext compatibility metadata is invalid
-local handoff receives a second valid request after acceptance
+user-facing input containing loose runtimeRoot, UKI, or sysext artifact refs
+KatlOS image digest or embedded component digest that differs from the request
+invalid runtime/sysext compatibility metadata
+a second local handoff request after acceptance
 ```
 
-Repair tooling may later make some refuse cases recoverable, but the default
-installer must not silently reinterpret them.
-
-Repair-required cases must stop in `failed-needs-repair` or
-`runtime-failed-needs-repair` and reference a deferred `repair-install-state`
-operation shape. `repair-install-state` may inspect checkpoints, disk identity,
-Katl GPT state, generation spec/status, and boot entries unless an explicit
-operator request authorizes a named mutation. It must not replace the accepted
-request, reinterpret a different target disk, delete Kubernetes state, delete
-etcd state, or perform destructive reinstall work without a separate
-destructive-reset request.
+The default installer must not silently reinterpret a refused case, and there is
+no operation that repairs a partial install.
 
 ## Failure Diagnostics
 
@@ -539,9 +459,11 @@ waiting-for-config
 install-refused
 failed-before-mutation
 failed-after-mutation
-failed-needs-repair
 reboot-requested
 ```
+
+`reboot-requested` is published only after the reboot is scheduled. An attempt
+that cannot publish it cancels the reboot and is reported failed.
 
 Runtime terminal states:
 
@@ -574,7 +496,6 @@ local handoff accepts exactly one valid request
 invalid handoff keeps waiting
 split refs normalize into ValidatedInstallRequest
 requestDigest mismatch refusal
-checkpoint resume through idempotent states
 pre-mutation versus post-mutation failure classification
 redacted diagnostic output
 ```
@@ -585,8 +506,6 @@ Existing follow-up work covers VM validation and dependent implementation:
 PXE/preseeded node install-to-bootstrap vmtest
 
 USB/local-handoff node install-to-bootstrap vmtest
-
-persist install-to-bootstrap status checkpoints
 
 compile system roles into per-node install materials
 

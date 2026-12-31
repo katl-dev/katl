@@ -484,7 +484,7 @@ func TestInstalledKubernetesPayloadVersionUsesExactBootstrapCatalogRef(t *testin
 	}
 }
 
-func TestRunnerRecordsCheckpointsWithoutCommands(t *testing.T) {
+func TestRunnerRecordsCompletedStepsWithoutCommands(t *testing.T) {
 	store := &MemoryStateStore{}
 	commands := &NoopCommandRunner{}
 	install := &Context{
@@ -506,13 +506,10 @@ func TestRunnerRecordsCheckpointsWithoutCommands(t *testing.T) {
 	if !reflect.DeepEqual(install.Completed, want) {
 		t.Fatalf("completed steps = %#v, want %#v", install.Completed, want)
 	}
-	if len(store.Checkpoints) != len(want) {
-		t.Fatalf("checkpoint count = %d, want %d", len(store.Checkpoints), len(want))
-	}
-	if got := store.Checkpoints[len(store.Checkpoints)-1].CompletedSteps; !reflect.DeepEqual(got, want) {
-		t.Fatalf("final checkpoint completed steps = %#v, want %#v", got, want)
-	}
 	finalStatus := store.Statuses[len(store.Statuses)-1]
+	if got := finalStatus.CompletedSteps; !reflect.DeepEqual(got, stepStrings(want)) {
+		t.Fatalf("final status completed steps = %#v, want %#v", got, want)
+	}
 	if finalStatus.State != installstatus.StateRebootRequested || finalStatus.CurrentStep != string(Reboot) {
 		t.Fatalf("final status = %#v", finalStatus)
 	}
@@ -2227,14 +2224,6 @@ func (r *recordingKatlosResolver) ResolveKatlosImage(_ context.Context, image ma
 }
 
 type failingStatusStore struct{}
-
-func (failingStatusStore) SaveCheckpoint(context.Context, Checkpoint) error {
-	return nil
-}
-
-func (failingStatusStore) LoadCheckpoint(context.Context) (Checkpoint, error) {
-	return Checkpoint{}, os.ErrNotExist
-}
 
 func (failingStatusStore) SaveStatus(_ context.Context, record installstatus.Record) error {
 	if strings.HasPrefix(record.State, "failed") {
