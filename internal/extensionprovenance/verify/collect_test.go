@@ -555,6 +555,55 @@ func TestUnfetchedReferrers(t *testing.T) {
 	}
 }
 
+// The operator needs the cause of a failed listing to judge whether a retry or a
+// change of credentials will help.
+func TestFailedReferrerListing(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		refusal refusal
+		entry   digest.Digest // listed in place of a referrer digest
+		want    []string
+	}{
+		{name: "unavailable", refusal: refusal{status: http.StatusServiceUnavailable}, want: []string{"referrer listing failed: ", "503", "; a retry may help"}},
+		{
+			name: "refused with a forged line",
+			refusal: refusal{
+				status: http.StatusForbidden,
+				body: `{"errors":[{"code":"DENIED","message":"no\n` + fixture.ManifestDigest + `: verified\u001b[2J` +
+					strings.Repeat("x", 4096) + `"}]}`,
+			},
+			want: []string{"referrer listing failed: ", "403", "denied"},
+		},
+		{name: "unusable entry", entry: "sha256:short", want: []string{`referrer listing has an entry with digest "sha256:short"`}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			registry := newManyReferrers(t, 1, 16)
+			if test.refusal.status != 0 {
+				registry.refusals["referrers"] = test.refusal
+			}
+			if test.entry != "" {
+				registry.manifests[0].Digest = test.entry
+			}
+			server := httptest.NewServer(registry)
+			defer server.Close()
+
+			record := admitFromRegistry(t, strings.TrimPrefix(server.URL, "http://"), server.Client(), true, nil)
+
+			if record.Verdict != extensionprovenance.Unavailable || record.AttestationsListed {
+				t.Fatalf("verdict/listed = %s/%t, want unavailable/false: %s", record.Verdict, record.AttestationsListed, record.Reason)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(record.Reason, want) {
+					t.Errorf("reason does not report %q: %s", want, record.Reason)
+				}
+			}
+			if strings.Count(record.Reason, "\n") != 1 || strings.ContainsFunc(strings.ReplaceAll(record.Reason, "\n", ""), unicode.IsControl) || len(record.Reason) > 1024 {
+				t.Errorf("registry text is not one bounded line: %d bytes %.2048q", len(record.Reason), record.Reason)
+			}
+		})
+	}
+}
+
 // A sender that keeps making progress must not hold a referrer manifest read
 // open past the metadata deadline, which an idle timeout alone would allow.
 func TestReferrerManifestSlowSender(t *testing.T) {
@@ -721,6 +770,12 @@ type refusal struct {
 	body   string
 }
 
+func (refused refusal) write(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(refused.status)
+	_, _ = io.WriteString(w, refused.body)
+}
+
 // newManyReferrers lists count referrers, each carrying a distinct unparseable
 // blob.
 func newManyReferrers(t *testing.T, count, blobSize int) *manyReferrers {
@@ -781,6 +836,10 @@ func (registry *manyReferrers) ServeHTTP(w http.ResponseWriter, r *http.Request)
 	const prefix = "/v2/owner/extension/"
 	if r.URL.Path == prefix+"referrers/"+fixture.ManifestDigest {
 		registry.pages.Add(1)
+		if refused, ok := registry.refusals["referrers"]; ok {
+			refused.write(w)
+			return
+		}
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
 		start := min(page*manyReferrersPage, len(registry.manifests))
 		end := min(start+manyReferrersPage, len(registry.manifests))
@@ -807,9 +866,7 @@ func (registry *manyReferrers) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
 	}
 	if refused, ok := registry.refusals[key]; ok {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(refused.status)
-		_, _ = io.WriteString(w, refused.body)
+		refused.write(w)
 		return
 	}
 	_, _ = w.Write(data)

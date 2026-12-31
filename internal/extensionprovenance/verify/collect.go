@@ -89,21 +89,21 @@ func CollectAndAdmit(ctx context.Context, ref reference.Named, manifestDigest st
 }
 
 func collectAndAdmit(ctx context.Context, repository *remote.Repository, request Request, writer extensionprovenance.Writer, limits collectLimits, loadRoot func() TrustRoot) (extensionprovenance.Record, []extensionprovenance.Source, error) {
-	attestations, listed, exceeded := collectAttestations(ctx, repository, digest.Digest(request.ManifestDigest), limits)
+	attestations, listed, incomplete := collectAttestations(ctx, repository, digest.Digest(request.ManifestDigest), limits)
 	var trust TrustRoot
 	if len(attestations) > 0 {
 		trust = loadRoot()
 	}
 	record, hints, err := admit(trust, request, attestations, listed, writer)
-	if err == nil && exceeded != "" {
-		record.Reason += "\n" + exceeded
+	if err == nil && incomplete != "" {
+		record.Reason += "\n" + incomplete
 	}
 	return record, hints, err
 }
 
-// collectAttestations reports a non-empty exceeded reason, naming the limit,
-// when it stopped fetching at one.
-func collectAttestations(ctx context.Context, repository *remote.Repository, subject digest.Digest, limits collectLimits) (attestations []Attestation, listed bool, exceeded string) {
+// collectAttestations reports as incomplete why it stopped short of a complete
+// listing: the limit it reached or what was wrong with the listing.
+func collectAttestations(ctx context.Context, repository *remote.Repository, subject digest.Digest, limits collectLimits) (attestations []Attestation, listed bool, incomplete string) {
 	collection, cancel := context.WithTimeout(ctx, limits.deadline)
 	defer cancel()
 	// The caller's context ending is not the collection deadline expiring.
@@ -112,12 +112,12 @@ func collectAttestations(ctx context.Context, repository *remote.Repository, sub
 
 	referrers, err := payloadbundle.ListReferrers(collection, repository, subject, bundleArtifactType, limits.referrers)
 	if errors.Is(err, payloadbundle.ErrReferrerLimit) {
-		exceeded = fmt.Sprintf("referrer cap of %d bundle referrers exceeded", limits.referrers)
+		incomplete = fmt.Sprintf("referrer cap of %d bundle referrers exceeded", limits.referrers)
 	} else if err != nil {
 		if expired() {
-			exceeded = deadlineExceeded
+			return nil, false, deadlineExceeded
 		}
-		return nil, false, exceeded
+		return nil, false, "referrer listing failed: " + printableLine(err.Error()) + "; a retry may help"
 	}
 
 	var held int64
@@ -127,7 +127,7 @@ func collectAttestations(ctx context.Context, repository *remote.Repository, sub
 		}
 		if referrer.Digest.Validate() != nil || referrer.Digest.Algorithm() != digest.SHA256 {
 			// There is no usable evidence digest to retain for this listing entry.
-			return attestations, false, exceeded
+			return attestations, false, fmt.Sprintf("referrer listing has an entry with digest %s, which is not a SHA-256 digest", quoted(referrer.Digest.String()))
 		}
 		attestation, overBudget := collectBundle(collection, repository, subject, referrer, limits.evidenceBytes-held)
 		attestations = append(attestations, attestation)
@@ -139,7 +139,7 @@ func collectAttestations(ctx context.Context, repository *remote.Repository, sub
 			return attestations, false, fmt.Sprintf("evidence byte cap of %d bytes exceeded", limits.evidenceBytes)
 		}
 	}
-	return attestations, exceeded == "", exceeded
+	return attestations, incomplete == "", incomplete
 }
 
 // collectBundle reports overBudget, without fetching the bundle, when it would
