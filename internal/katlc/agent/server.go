@@ -402,6 +402,11 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	}
 	records := inventory.Records
 	ids := activeOperationIDs(records)
+	for _, record := range records {
+		if !record.Terminal && record.Interruption != "" && len(record.ResourceLocks) > 0 {
+			bootHealth.Diagnostic = boothealth.AppendSentence(bootHealth.Diagnostic, fmt.Sprintf("Operation %s was interrupted and still blocks changes; see 'katlctl operations status %s <node>'", record.OperationID, record.OperationID))
+		}
+	}
 	kubernetesStatus.Enrollment = kubernetesEnrollment(records)
 	return &agentapi.NodeStatus{
 		ApiVersion:                    APIVersion,

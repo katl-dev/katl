@@ -337,7 +337,13 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 	var changes []bootStatusChange
 	var replaced []GenerationSpec
 	for _, item := range items {
-		if !invalid[item.Spec.GenerationID] || item.Status.UnavailableReason == slotReplaced {
+		if !invalid[item.Spec.GenerationID] {
+			continue
+		}
+		// An interrupted invalidation can leave the entries of a generation
+		// already marked replaced, so every attempt removes them again.
+		replaced = append(replaced, item.Spec)
+		if item.Status.UnavailableReason == slotReplaced {
 			continue
 		}
 		status := item.Status
@@ -346,16 +352,101 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 			CommitState: status.CommitState, BootState: status.BootState, HealthState: status.HealthState,
 			UnavailableReason: new(slotReplaced),
 		})
-		replaced = append(replaced, item.Spec)
 	}
 	// A slot that is already invalid leaves the boot state alone.
 	if len(changes) == 0 && next == selection {
-		return nil, nil, nil
+		return nil, replaced, nil
 	}
 	return &bootMoveRequest{
 		ExpectedRevision: selection.Revision, Source: selection.DefaultGenerationID, Destination: next.DefaultGenerationID,
 		Selection: next, OneShot: armedOneShot(next), StatusChanges: changes, Trial: trial,
 	}, replaced, nil
+}
+
+// CandidateDisposition is what DiscardCandidate found and did.
+type CandidateDisposition int
+
+const (
+	// CandidateDiscarded: no boot pointer named it, and nothing of it remains.
+	CandidateDiscarded CandidateDisposition = iota
+	// CandidateSelected: the boot selection names it, so it stays.
+	CandidateSelected
+	// CandidateKept: its published record may hold state that cannot be
+	// safely discarded.
+	CandidateKept
+)
+
+// DiscardCandidate removes what an interrupted operation left of its candidate
+// generation, unless the boot selection names it. The candidate may be
+// complete, partial or only a loader entry: a host-upgrade handoff writes the
+// entry before it publishes the records.
+func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
+	if _, err := cleanSegment("generation id", id); err != nil {
+		return CandidateKept, err
+	}
+	disposition := CandidateKept
+	err := withBootStateLock(m.root, func() error {
+		var selected bool
+		result, err := m.moveWithLocked(func(selection BootSelectionRecord, _ *bootMoveIntent) (*bootMoveRequest, error) {
+			selected = slices.Contains([]string{
+				selection.DefaultGenerationID, selection.ActiveGenerationID, selection.BootedGenerationID,
+				selection.TargetBootGenerationID, selection.TrialGenerationID, selection.PreviousKnownGoodGenerationID,
+				selection.Generation0FallbackID, selection.FailedBootGenerationID,
+			}, id)
+			return nil, nil
+		})
+		if err != nil {
+			return err
+		}
+		// An armed trial of the candidate stays unresolved until it boots.
+		if selected {
+			disposition = CandidateSelected
+			return nil
+		}
+		if !result.Resolved {
+			return fmt.Errorf("%w: the boot move did not resolve", ErrBootMoveBlocked)
+		}
+		disposition = CandidateDiscarded
+		dir, err := GenerationDir(m.root, id)
+		if err != nil {
+			return err
+		}
+		var published *GenerationSpec
+		if _, err := os.Lstat(filepath.Join(dir, "status.json")); err == nil {
+			spec, status, err := ReadGeneration(m.root, id)
+			if err != nil || status.CommitState != CommitStateCandidate {
+				disposition = CandidateKept
+				return nil
+			}
+			published = &spec
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if err := m.committing("discard-" + id); err != nil {
+			return err
+		}
+		if published != nil {
+			if err := remove(m.root, *published); err != nil {
+				return err
+			}
+		} else {
+			entry := GenerationSpec{Boot: BootSelection{LoaderEntryPath: HostUpgradeEntryPath(id)}}
+			if err := removeEntries(m.root, entry); err != nil {
+				return err
+			}
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
+		}
+		if err := persistedrecord.SyncDir(filepath.Dir(dir)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return CandidateKept, err
+	}
+	return disposition, nil
 }
 
 // removedPointers builds the status-less move that drops the selection's

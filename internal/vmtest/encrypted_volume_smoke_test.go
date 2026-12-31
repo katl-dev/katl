@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -232,8 +233,46 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		}
 		return staged.GetReference()
 	}
-	reference := stageKey("vault", vaultRecoveryKey)
-	created := mustApply(encryptedVaultChange(2, true, true), reference).GetEncryptedVolumes()
+	// Power lost while the apply creates the volume must leave the node able
+	// to take the same apply again.
+	func() {
+		t.Helper()
+		conn, agentClient := dialKatlcAgentForVMTest(t, ctx, endpoint)
+		defer conn.Close()
+		state, err := agentClient.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted, err := agentClient.ApplyGeneration(ctx, &agentapi.GenerationApplyRequest{
+			ApiVersion: agent.APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "vmtest-encrypted-volume-cut", Actor: "installed-runtime config apply vmtest",
+			ExpectedEnrollmentId: state.GetEnrollmentId(), ExpectedInventoryNodeName: state.GetInventoryNodeName(),
+			ExpectedMachineId: state.GetMachineId(), ExpectedCurrentGenerationId: state.GetCurrentGenerationId(),
+			CandidateGenerationId: "vmtest-encrypted-volume-cut", ConfigYaml: encryptedVaultChange(2, true, true), RecoveryKeysReference: stageKey("vault", vaultRecoveryKey),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := AwaitState(ctx, 2*time.Minute, 50*time.Millisecond, func(ctx context.Context) (struct{}, bool, error) {
+			found, err := guest.RunCommand(ctx, GuestCommandRequest{Name: "vault-partitioned", Argv: []string{"test", "-e", vaultPartition}, AllowFailure: true})
+			return struct{}{}, err == nil && found.ExitStatus == 0, err
+		}); err != nil {
+			t.Fatalf("apply never partitioned the volume's disk: %v", err)
+		}
+		beforeCut := guestBootID(t, ctx, client)
+		cycled, err := node.PowerCycle(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node = cycled
+		_ = client.Close()
+		guest, client = reconnectGuestAfterBoot(t, ctx, &node, beforeCut)
+		waitGenerationPromotion(t, ctx, guest, currentGenerationFromGuest(t, ctx, guest))
+		endpoint = katlcEndpoint(t, node, plannedAddress)
+		if interrupted := waitKatlcOperationTerminal(t, ctx, endpoint, accepted.OperationId); interrupted.GetResult() == operation.ResultSucceeded {
+			t.Fatal("the apply finished before the power cut")
+		}
+	}()
+	created := mustApply(encryptedVaultChange(2, true, true), stageKey("vault", vaultRecoveryKey)).GetEncryptedVolumes()
 	if len(created) != 1 || created[0].GetName() != "vault" || created[0].GetLuksUuid() == "" {
 		t.Fatalf("encrypted volumes of the operation = %v, want vault and its LUKS UUID", created)
 	}

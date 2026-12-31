@@ -157,6 +157,7 @@ the disk before attempting recovery.
 | `terminal: false` | The operation may still be running or interrupted. Check the latest journal event and agent service before acting. |
 | `result: succeeded` | The operation completed its current phase; a staged generation may still need reboot and boot-health promotion. |
 | `result: failed-needs-repair` or `recoveryRequired: true` | Preserve evidence and stop automatic retry. |
+| `the agent stopped before this operation finished` | Power was lost or the agent stopped during the operation. The node accepts changes again; follow the operation's next action, which is normally to run the same command again. |
 | `externalMutationStarted: true` | Assume the named mutation scopes may have changed even if the command returned an error. |
 | Lost client connection | Does not cancel the node-local operation. |
 

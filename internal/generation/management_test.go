@@ -303,6 +303,57 @@ func TestInvalidateSlot(t *testing.T) {
 	}
 }
 
+func TestInvalidateSlotRemovesEntriesAnInterruptedAttemptLeft(t *testing.T) {
+	root, now := managementFixture(t)
+	managedFixture(t, root, "obsolete", "root-b", "0", now.Add(-time.Hour))
+	entry := filepath.Join(root, "efi/loader/entries/katl-obsolete.conf")
+	content, err := os.ReadFile(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, _ := moverOn(t, root, "current")
+	if err := m.InvalidateSlot("upgrade-1", "22222222-2222-3333-4444-555555555555"); err != nil {
+		t.Fatal(err)
+	}
+	// Power lost after the status recorded the replacement and before the
+	// entry's removal reached the disk.
+	if err := os.WriteFile(entry, content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.InvalidateSlot("upgrade-2", "22222222-2222-3333-4444-555555555555"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(entry); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a slot about to be overwritten keeps a boot entry: %v", err)
+	}
+}
+
+// A host-upgrade handoff writes the candidate's loader entry before it
+// publishes the candidate's records.
+func TestDiscardCandidateRemovesAnEntryWithoutRecords(t *testing.T) {
+	root, _ := managementFixture(t)
+	entry := filepath.Join(root, "efi/loader/entries/katl-unpublished.conf")
+	if err := os.WriteFile(entry, []byte("title unpublished\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := moverOn(t, root, "current")
+
+	disposition, err := m.DiscardCandidate("unpublished")
+	if err != nil || disposition != CandidateDiscarded {
+		t.Fatalf("DiscardCandidate() = %v, %v", disposition, err)
+	}
+	if _, err := os.Stat(entry); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unpublished candidate keeps a boot entry: %v", err)
+	}
+	if disposition, err := m.DiscardCandidate("current"); err != nil || disposition != CandidateSelected {
+		t.Fatalf("DiscardCandidate(selected) = %v, %v", disposition, err)
+	}
+	if _, _, err := ReadGeneration(root, "current"); err != nil {
+		t.Fatalf("selected generation: %v", err)
+	}
+}
+
 func TestRetentionLimits(t *testing.T) {
 	zero, negative := 0, -1
 	for _, policy := range []Retention{{KeepLast: &zero}, {KeepLast: &negative}, {MaxAge: "-1d"}, {MaxAge: "9999999999999d"}, {MaxAge: "tomorrow"}} {

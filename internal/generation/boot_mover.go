@@ -2037,10 +2037,13 @@ func (m *BootMover) InvalidateSlot(operationID, partitionUUID string) error {
 			return nil, err
 		}
 		request, specs, err := invalidatedSlot(m.root, selection, authority, running, partitionUUID)
-		if err != nil || request == nil {
+		if err != nil {
 			return nil, err
 		}
 		replaced = specs
+		if request == nil {
+			return nil, nil
+		}
 		request.OperationID = "invalidate-" + operationID
 		return request, nil
 	}, func(bootMoveResult) error {
