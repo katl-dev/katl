@@ -378,6 +378,9 @@ func (c *pathCheck) at(merged string) {
 }
 
 func (c *pathCheck) report(relation PathRelation, owner, other pathSide) {
+	if behindPrefixLink(owner, other) || behindPrefixLink(other, owner) {
+		return
+	}
 	ownerName, _, _ := owner.layer.provides(owner.merged)
 	otherName, _, _ := other.layer.provides(other.merged)
 	conflict := PathConflict{
@@ -410,6 +413,13 @@ func (c *pathCheck) report(relation PathRelation, owner, other pathSide) {
 	default:
 		c.refused = append(c.refused, conflict)
 	}
+}
+
+// behindPrefixLink reports whether base is the base's entry at the prefix root
+// and image is a v3 image. Such an image is mounted, so its private prefix lies
+// behind the base's link there and nothing of it merges over the link.
+func behindPrefixLink(base, image pathSide) bool {
+	return base.layer.Kind == baseOwner && base.merged == extensionrecord.PrefixRoot && image.layer.Kind == BundleOwner
 }
 
 // winner names the owner that takes effect where two legacy confexts collide:

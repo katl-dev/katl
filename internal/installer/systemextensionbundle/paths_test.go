@@ -196,6 +196,18 @@ func TestCheckPaths(t *testing.T) {
 			rejected: []error{PathConflict{Relation: PathShared, Owner: "b", Path: "usr/lib/z", Other: "a", OtherPath: "usr/a/z"}},
 		},
 		{
+			name:   "a mounted prefix lies behind the base's prefix link",
+			base:   measured("opt/katl->/run/katl/prefixes", "run/"),
+			owners: []PathOwner{sysext(BundleOwner, "a", measured("opt/katl/a/bin/x"))},
+		},
+		{
+			name:          "a merged image covers the prefix link",
+			base:          measured("opt/katl->/run/katl/prefixes", "run/"),
+			owners:        []PathOwner{sysext(LegacyBundleOwner, "a", measured("opt/katl/"))},
+			legacyRefuses: true,
+			rejected:      []error{overDirectory(baseLabel, "a", "opt/katl")},
+		},
+		{
 			name:     "a looping base link ends",
 			base:     measured("usr/l->l"),
 			owners:   []PathOwner{sysext(BundleOwner, "a", bare("usr/l/z"))},

@@ -347,6 +347,13 @@ file_has /usr/lib/tmpfiles.d/katl-state.conf "d /var/lib/katl/kubernetes/cni/net
 file_has /usr/lib/tmpfiles.d/katl-state.conf "z /var/lib/katl/kubernetes/etc-kubernetes/pki 0755 root root -"
 file_has /usr/lib/tmpfiles.d/katl-state.conf "z /var/lib/katl/kubernetes/etc-kubernetes/pki/etcd 0755 root root -"
 links_to /opt/cni/bin /var/lib/katl/kubernetes/cni/bin
+# Mounted extensions rely on these links, and on no other directory of the
+# default search path ahead of /usr/bin holding a program.
+links_to /opt/katl /run/katl/prefixes
+links_to /usr/local/bin /run/katl/bin
+if unsquashfs -ll "$artifact" usr/local/sbin | grep -q 'squashfs-root/usr/local/sbin/'; then
+    fail "/usr/local/sbin must not hold programs"
+fi
 links_to /etc/systemd/system/smartd.service /dev/null
 # nftables.service is available but opt-in, and its operator ruleset owns only
 # its own tables: reload and stop must not flush Kubernetes networking rules.

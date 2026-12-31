@@ -25,6 +25,9 @@ type Claim struct {
 	Name string `json:"name"`
 }
 
+// ABIArtifactKind is the artifact kind of a bundle built for the extension ABI.
+const ABIArtifactKind = "katl.system-extension.v3"
+
 // Record is everything inspection establishes about one bundle.
 type Record struct {
 	ArtifactKind string        `json:"artifactKind"`

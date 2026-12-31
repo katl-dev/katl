@@ -62,7 +62,25 @@ an extension visible only to its own units cannot serve them.
    release and for legacy bundles, at boot only. Nothing refreshes a sysext
    merge on a running node.
 5. The Kubernetes payload moves to mounted activation first, because Katl
-   owns both the payload and its consumers.
+   owns both the payload and its consumers. A [spike](#spike-v3-extensions-mount-first)
+   reorders this for early validation.
+
+## Spike: v3 extensions mount first
+
+This is an explicit spike decision, made to validate an external extension
+early: v3 extensions mount at boot before the Kubernetes payload moves. The
+Kubernetes payload stays merged meanwhile. Its move is still required before
+a release advertises the extension ABI.
+
+The order is safe because a mounted image is kept out of `/run/extensions`,
+so the code paths that refresh the sysext merge for the Kubernetes payload
+neither merge nor unmount it.
+
+The spike covers boot activation of commands and units, and the active state
+in status. It does not cover a change on a running node, which takes effect at
+the next boot, replacement of a base service, the boot-health observation
+described under [Observation](#observation), or the CNI plugin entry. Boot
+activation refuses an image that holds an entry it does not provide.
 
 ## Activation
 
@@ -480,5 +498,6 @@ the same layout and applies a change at the next boot.
 
 ## Follow-up
 
-- Implement mounted activation, starting with the Kubernetes payload
-  ([#1686](https://github.com/katl-dev/katl/issues/1686)).
+- Implement mounted activation
+  ([#1686](https://github.com/katl-dev/katl/issues/1686)), in the order given
+  under [Decision](#decision).

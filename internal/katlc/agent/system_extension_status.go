@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionmount"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
@@ -36,6 +37,14 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 		if spec, _, err := generation.ReadGeneration(root, desiredGeneration); err == nil {
 			desiredSpec = spec
 		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+	}
+	// Which extensions of the running generation are mounted and not merged.
+	var mounted []generation.MountedExtension
+	if currentGeneration != "" {
+		var err error
+		if mounted, err = generation.MountedExtensions(root, currentGeneration, currentSpec.Sysexts); err != nil {
 			return nil, err
 		}
 	}
@@ -82,10 +91,10 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 			status.Compatibility = extensionCompatibility(want, desiredSpec.Root)
 			status.StagingState = extensionStagingState(root, desiredSpec, want)
 			status.Files = extensionFileStatus(want)
-			status.Payloads = extensionPayloadStatus(root, currentSpec, desiredSpec, want)
+			status.Payloads = extensionPayloadStatus(root, currentSpec, desiredSpec, mounted, want)
 		}
 		if observedNow {
-			status.ActivationState = extensionActivationState(root, currentSpec, observed)
+			status.ActivationState = extensionActivationState(root, currentSpec, mounted, observed)
 		}
 		unitSource := want
 		if !wanted {
@@ -150,18 +159,28 @@ func extensionStagingState(root string, spec generation.GenerationSpec, extensio
 	return "staged"
 }
 
-func extensionActivationState(root string, spec generation.GenerationSpec, extension manifest.SystemExtension) string {
+// payloadActive reports whether ref of the running generation is in effect: a
+// mounted sysext is mounted at its prefix, and every other image is linked where
+// systemd merges it from.
+func payloadActive(root string, mounted []generation.MountedExtension, ref generation.ExtensionRef) bool {
+	for _, extension := range mounted {
+		if extension.Ref.ActivationPath == ref.ActivationPath {
+			active, err := extensionmount.Active(root, extension)
+			return err == nil && active
+		}
+	}
+	link := filepath.Join(filepath.Clean(root), strings.TrimPrefix(ref.ActivationPath, "/"))
+	target, err := os.Readlink(link)
+	return err == nil && filepath.ToSlash(target) == ref.Path
+}
+
+func extensionActivationState(root string, spec generation.GenerationSpec, mounted []generation.MountedExtension, extension manifest.SystemExtension) string {
 	if len(extension.Payloads) == 0 {
 		return "inactive"
 	}
 	for _, payload := range extension.Payloads {
 		ref, ok := extensionPayloadRef(spec, payload)
-		if !ok {
-			return "inactive"
-		}
-		link := filepath.Join(filepath.Clean(root), strings.TrimPrefix(ref.ActivationPath, "/"))
-		target, err := os.Readlink(link)
-		if err != nil || filepath.ToSlash(target) != ref.Path {
+		if !ok || !payloadActive(root, mounted, ref) {
 			return "inactive"
 		}
 	}
@@ -185,17 +204,12 @@ func extensionPayloadRef(spec generation.GenerationSpec, payload manifest.System
 	return generation.ExtensionRef{}, false
 }
 
-func extensionPayloadStatus(root string, current, desired generation.GenerationSpec, extension manifest.SystemExtension) []*agentapi.SystemExtensionPayloadStatus {
+func extensionPayloadStatus(root string, current, desired generation.GenerationSpec, mounted []generation.MountedExtension, extension manifest.SystemExtension) []*agentapi.SystemExtensionPayloadStatus {
 	out := make([]*agentapi.SystemExtensionPayloadStatus, 0, len(extension.Payloads))
 	for _, payload := range extension.Payloads {
 		desiredRef, selected := extensionPayloadRef(desired, payload)
 		currentRef, activeSelected := extensionPayloadRef(current, payload)
-		active := false
-		if activeSelected {
-			link := filepath.Join(filepath.Clean(root), strings.TrimPrefix(currentRef.ActivationPath, "/"))
-			target, err := os.Readlink(link)
-			active = err == nil && filepath.ToSlash(target) == currentRef.Path
-		}
+		active := activeSelected && payloadActive(root, mounted, currentRef)
 		activationPath := ""
 		if selected {
 			activationPath = desiredRef.ActivationPath
