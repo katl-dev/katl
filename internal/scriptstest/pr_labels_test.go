@@ -7,6 +7,7 @@ import (
 )
 
 func TestPRLabels(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "pr-labels.yml")
 	var events struct {
 		PR struct{ Types []string } `yaml:"pull_request_target"`

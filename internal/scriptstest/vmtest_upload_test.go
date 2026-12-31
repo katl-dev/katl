@@ -101,6 +101,7 @@ func uploadReaches(pattern string, protected []string) bool {
 // test jobs upload VM evidence only from the staging directory that the
 // diagnostics step has redacted.
 func TestVMEvidenceUploadsRedacted(t *testing.T) {
+	t.Parallel()
 	for _, name := range workflowNames(t) {
 		jobs := readUploadJobs(t, name)
 		for _, problem := range unredactedUploads(jobs) {

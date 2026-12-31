@@ -39,6 +39,7 @@ func allWorkflows(t *testing.T, visit func(string, workflowFile)) {
 // approval. Candidate jobs must run unattended, and only publish-kernel may
 // publish a final without approval.
 func TestReleaseEnvironment(t *testing.T) {
+	t.Parallel()
 	var got, kernel []string
 	allWorkflows(t, func(file string, workflow workflowFile) {
 		for id, job := range workflow.Jobs {
@@ -103,6 +104,7 @@ func writesRelease(step workflowStep) bool {
 
 // A publication command elsewhere bypasses the workflow's approval boundary.
 func TestReleaseWriters(t *testing.T) {
+	t.Parallel()
 	var got []string
 	allWorkflows(t, func(file string, workflow workflowFile) {
 		for id, job := range workflow.Jobs {
@@ -149,6 +151,7 @@ func requireCredential(t *testing.T, step workflowStep, environment string) {
 // it runs in. Release publication and its check use the release App, and
 // the cut uses the cut App. No job passes an App credential to anything else.
 func TestReleaseAppCredentials(t *testing.T) {
+	t.Parallel()
 	want := map[string]string{
 		"cut-release.yml:cut":                                           "release-cut",
 		"release-credential.yml:check":                                  releasestate.ReleaseEnvironment,
@@ -184,6 +187,7 @@ func TestReleaseAppCredentials(t *testing.T) {
 
 // Final publication and its check both use the repository-scoped App token.
 func TestReleaseCredential(t *testing.T) {
+	t.Parallel()
 	const checkFile = "release-credential.yml"
 
 	check, source := readWorkflow(t, checkFile)
@@ -264,6 +268,7 @@ func TestReleaseCredential(t *testing.T) {
 }
 
 func TestReleaseAppReferences(t *testing.T) {
+	t.Parallel()
 	// TestReleaseAppCredentials pins each credentialed job's two references to
 	// the shared action's inputs. Any additional reference to either App's
 	// credential, including in a different YAML field, is invalid.
@@ -359,6 +364,7 @@ func releaseCredentialSteps(t *testing.T) []releaseCredentialStep {
 }
 
 func TestReleaseCredentialScope(t *testing.T) {
+	t.Parallel()
 	want := map[string]string{
 		"app-id":              "${{ inputs.app-id }}",
 		"private-key":         "${{ inputs.private-key }}",
@@ -455,6 +461,7 @@ esac
 // These paths catch unattended final publication, resumes that rebuild,
 // refusals that act and failed qualification that still reaches publication.
 func TestReleaseActions(t *testing.T) {
+	t.Parallel()
 	workflow, source := readReleaseWorkflow(t)
 	if workflow.Name != "Release" || !maps.Equal(workflow.Permissions, map[string]string{"contents": "read"}) {
 		t.Fatalf("workflow name or default permissions differ from the release interface")
@@ -502,6 +509,7 @@ func TestReleaseActions(t *testing.T) {
 // A partial rerun carries earlier outputs but cannot start, rebuild,
 // qualify or publish until it makes a decision of its own.
 func TestReleaseAttemptGuard(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readReleaseWorkflow(t)
 	ctx := map[string]string{"needs.decide.outputs.action": "final", "needs.decide.outputs.attempt": "1", "github.run_attempt": "2"}
 	if conditionHolds(t, workflow.Jobs["build"].If, ctx) {
@@ -529,6 +537,7 @@ func TestReleaseAttemptGuard(t *testing.T) {
 // A change to the caller's grants, inputs or call count can invalidate every
 // build or make independent calls collide on artifact names.
 func TestReleaseBuildCall(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readReleaseWorkflow(t)
 	const called = "./.github/workflows/release-artifacts.yml"
 	var calls []string
@@ -581,6 +590,7 @@ func runReleaseStep(dir, script string, env ...string) ([]byte, error) {
 // The decide job cannot hand off a truncated or foreign commit, or lose the
 // recorded run ID when mapping the decision's JSON to workflow outputs.
 func TestReleaseDecisionCommit(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readReleaseWorkflow(t)
 	job := workflow.Jobs["decide"]
 	if got, want := job.Outputs["build-run"], "${{ steps.decision.outputs.build-run }}"; got != want {
@@ -664,6 +674,7 @@ esac
 // A cancelled build can return empty outputs. Only a verifiably successful
 // response proceeds, and a failure record cannot follow a successful write.
 func TestReleaseQualification(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readReleaseWorkflow(t)
 	qualify := workflow.Jobs["qualify"]
 	if !strings.Contains(qualify.If, "always()") {
@@ -719,6 +730,7 @@ func TestReleaseQualification(t *testing.T) {
 // A candidate tag without its building record looks foreign, and a retry
 // must use the tag it already has.
 func TestReleaseCandidateTag(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readReleaseWorkflow(t)
 	record, tag := -1, -1
 	for i, step := range workflow.Jobs["start"].Steps {
@@ -743,6 +755,7 @@ func TestReleaseCandidateTag(t *testing.T) {
 // approval. Every check must run before registry writes, and final publication
 // must inherit the default successful-dependency condition.
 func TestReleasePublicationOrder(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readReleaseWorkflow(t)
 	publish := workflow.Jobs["publish"]
 	if status := regexp.MustCompile(`(?i)\b(always|failure|cancelled|success)\s*\(`).FindString(publish.If); status != "" {
@@ -814,6 +827,7 @@ func TestReleasePublicationOrder(t *testing.T) {
 // Even when the job condition selects the unattended path, a final or another
 // non-candidate version must stop the job before publication.
 func TestReleaseCandidatePublicationGuard(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readReleaseWorkflow(t)
 	job := workflow.Jobs["publish-candidate"]
 	if got, want := job.Env["VERSION"], "${{ needs.decide.outputs.version }}"; got != want {
@@ -845,6 +859,7 @@ func TestReleaseCandidatePublicationGuard(t *testing.T) {
 
 // A version holds its own concurrency group through approval and publication.
 func TestReleaseConcurrency(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readReleaseWorkflow(t)
 	var concurrency struct {
 		Group  string

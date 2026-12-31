@@ -52,6 +52,7 @@ func kernelCommand(t *testing.T, workflow kernelWorkflow, command string) (strin
 }
 
 func TestKernelCaptureRelease(t *testing.T) {
+	t.Parallel()
 	workflow := readKernelWorkflow(t)
 	name, step := kernelCommand(t, workflow, "candidate")
 	script := workflow.Jobs[name].Steps[step].Run
@@ -124,6 +125,7 @@ exit "$CAPTURE_EXIT"
 }
 
 func TestKernelLockHandoff(t *testing.T) {
+	t.Parallel()
 	workflow := readKernelWorkflow(t)
 	name, step := kernelCommand(t, workflow, "verify")
 	script := workflow.Jobs[name].Steps[step].Run
@@ -193,6 +195,7 @@ exit "$VERIFY_EXIT"
 }
 
 func TestKernelUpdateOrder(t *testing.T) {
+	t.Parallel()
 	workflow := readKernelWorkflow(t)
 	capture, _ := kernelCommand(t, workflow, "candidate")
 	publish, _ := kernelCommand(t, workflow, "publish")

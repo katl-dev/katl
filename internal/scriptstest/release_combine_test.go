@@ -12,6 +12,7 @@ import (
 )
 
 func TestReleaseBundleHandoff(t *testing.T) {
+	t.Parallel()
 	workstationtest.Tool(t, "jq")
 	workstationtest.Tool(t, "unzip")
 
@@ -67,6 +68,7 @@ func TestReleaseBundleHandoff(t *testing.T) {
 }
 
 func TestReleaseCombine(t *testing.T) {
+	t.Parallel()
 	const shared = "katlctl-2026.7.0-rc.0-linux-amd64"
 	const ltsInventory = "katl-runtime-lts.extensions.json"
 	for _, tc := range []struct {

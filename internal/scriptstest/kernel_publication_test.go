@@ -23,6 +23,7 @@ func kernelPublicationRun(actor string) map[string]string {
 // Publication without approval is for what Kernel Release started, from main.
 // Every final that somebody starts by hand still waits for it.
 func TestKernelPublicationJobs(t *testing.T) {
+	t.Parallel()
 	release, _ := readReleaseWorkflow(t)
 	final := func(actor string) map[string]string {
 		ctx := workflowEvent("workflow_dispatch", "refs/heads/release/2026.12.3")
@@ -67,6 +68,7 @@ func TestKernelPublicationJobs(t *testing.T) {
 
 // Kernel Release finds the publication it dispatched by the run's title.
 func TestKernelPublicationRunName(t *testing.T) {
+	t.Parallel()
 	release, _ := readReleaseWorkflow(t)
 	title := fmt.Sprintf(releasestate.KernelPublicationTitle, "{0}", "{1}")
 	want := "format('" + title + "', inputs.kernel-release, inputs.kernel-commit)"
@@ -78,6 +80,7 @@ func TestKernelPublicationRunName(t *testing.T) {
 // The job takes nothing from the release branch until main's code has confirmed
 // the release.
 func TestKernelPublicationConfirmsFirst(t *testing.T) {
+	t.Parallel()
 	release, _ := readReleaseWorkflow(t)
 	confirm, takes := -1, -1
 	for i, step := range release.Jobs["publish-kernel"].Steps {

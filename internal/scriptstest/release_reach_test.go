@@ -45,6 +45,7 @@ type releaseException struct {
 const releaseRehearsal = "rehearsal #780"
 
 func TestReleaseWorkflowCoverage(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	release := traceWorkflows(t, root, releasestate.ReleaseWorkflow, releaseCoverageRuns(), releaseCoverageFixtures())
 	merge := traceWorkflows(t, root, ciWorkflowPath, ciCoverageRuns(), releaseCoverageFixtures())

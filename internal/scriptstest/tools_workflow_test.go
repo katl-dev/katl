@@ -120,6 +120,7 @@ var ciShellJobs = []string{
 // Every job that sets up the ci shell takes its Go and test tools from it, so
 // a test sees the versions it sees in the development shell.
 func TestToolJobsUseCIShell(t *testing.T) {
+	t.Parallel()
 	workflows, err := filepath.Glob(filepath.Join(repoRoot(t), ".github", "workflows", "*.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +182,7 @@ func TestToolJobsUseCIShell(t *testing.T) {
 // every one of its steps runs in the ci shell like the jobs that call it; a
 // composite step does not inherit the job's default shell.
 func TestImageCachesRunInCIShell(t *testing.T) {
+	t.Parallel()
 	steps := readActionSteps(t, ".github/actions/image-caches")
 	if problems := stepsOutsideCIShell(steps); len(problems) > 0 {
 		t.Error(strings.Join(problems, "\n"))
@@ -190,6 +192,7 @@ func TestImageCachesRunInCIShell(t *testing.T) {
 // A step in plain bash would see the runner image's Go instead of the pinned
 // toolchain, so it must be reported, however the shell is spelled.
 func TestStepsOutsideCIShell(t *testing.T) {
+	t.Parallel()
 	steps := []workflowStep{
 		{Name: "shared", Run: "true", Shell: ciShellRun},
 		{Name: "plain", Run: "true", Shell: "bash"},
@@ -216,6 +219,7 @@ func stepsOutsideCIShell(steps []workflowStep) []string {
 // script or behind the hosted-apt-install action; the VM host action, which
 // installs only host services, is not such a step.
 func TestHostToolSetup(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		step workflowStep
@@ -242,6 +246,7 @@ func TestHostToolSetup(t *testing.T) {
 // predates the ci shell fails with guidance before anything resolves there,
 // instead of with a missing action, script or flake attribute.
 func TestSetupToolsRejectsSourceWithoutCIShell(t *testing.T) {
+	t.Parallel()
 	const predates = "::error::source ref predates the flake's ci shell; dispatch this workflow from that ref's branch"
 	steps := readActionSteps(t, setupTools)
 	check := slices.IndexFunc(steps, func(step workflowStep) bool { return strings.Contains(step.Run, predates) })
@@ -283,6 +288,7 @@ func TestSetupToolsRejectsSourceWithoutCIShell(t *testing.T) {
 // The plan job sets up tools only when it computes the plan itself, and then
 // runs the planner in the ci shell.
 func TestVMPlanRunsPlannerInCIShell(t *testing.T) {
+	t.Parallel()
 	job := readToolJobs(t, "hosted-vmtests.yml")["plan"]
 	if !slices.ContainsFunc(job.Steps, usesSetupTools) {
 		t.Fatalf("plan job does not use %s", setupTools)
@@ -307,6 +313,7 @@ func TestVMPlanRunsPlannerInCIShell(t *testing.T) {
 // The VM host action installs only host services, and grants user namespaces
 // to the Bubblewrap that the ci shell resolves.
 func TestHostedVMTestInstallsOnlyHostServices(t *testing.T) {
+	t.Parallel()
 	var installs, hermetic int
 	for _, step := range readActionSteps(t, ".github/actions/hosted-vmtest") {
 		if usesAction(step, ".github/actions/hosted-apt-install") {
@@ -335,6 +342,7 @@ func TestHostedVMTestInstallsOnlyHostServices(t *testing.T) {
 // ci-shell selects the flake's ci shell from the checkout that holds it, from
 // any working directory, and disables remote builders.
 func TestCIShellRunsCommandInFlakeShell(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	record := filepath.Join(t.TempDir(), "nix-args")
 	output := runCIShell(t, record, "printf", "%s\\n", "go", "test ./...")
@@ -391,6 +399,7 @@ SOURCE_DATE_EPOCH=315532800 exec "$@"
 // otherwise see the host's tools instead of the ci shell's. The runner must
 // also see that the lane is a required suite.
 func TestHostedVMTestRunKeepsCallerPathAndRequiresSuite(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root runs scripts/vmtest-run without sudo")
 	}
@@ -502,6 +511,7 @@ func ciSteps(t *testing.T) []ciStep {
 // Hosted runners have no remote builders, and a builders setting inherited
 // from elsewhere would send work to a machine the job cannot reach.
 func TestWorkflowNixCommandsDisableBuilders(t *testing.T) {
+	t.Parallel()
 	var commands int
 	for _, step := range ciSteps(t) {
 		for _, line := range strings.Split(step.Run, "\n") {
@@ -519,6 +529,7 @@ func TestWorkflowNixCommandsDisableBuilders(t *testing.T) {
 }
 
 func TestExternalActionsUseCommitPins(t *testing.T) {
+	t.Parallel()
 	pinned := regexp.MustCompile(`^[^@]+@[0-9a-f]{40}$`)
 	for _, step := range ciSteps(t) {
 		if step.Uses == "" || strings.HasPrefix(step.Uses, "./") {
@@ -533,6 +544,7 @@ func TestExternalActionsUseCommitPins(t *testing.T) {
 // The install-nix action owns CI's Nix configuration, so a job that installs
 // Nix another way would run without its substituter and network timeouts.
 func TestWorkflowsInstallNixThroughOwner(t *testing.T) {
+	t.Parallel()
 	const owner = ".github/actions/install-nix/action.yml"
 	var installs int
 	for _, step := range ciSteps(t) {
@@ -556,6 +568,7 @@ func TestWorkflowsInstallNixThroughOwner(t *testing.T) {
 // unrealised; it must then succeed without downloading the shell or staging
 // evidence, so the job keeps the outcome of the step that failed.
 func TestDiagnosticsStageEvidenceInCIShell(t *testing.T) {
+	t.Parallel()
 	bash := workstationtest.Tool(t, "bash")
 	root := repoRoot(t)
 
@@ -671,6 +684,7 @@ IN_CI_SHELL=ci-shell exec "$@"
 // another set must not restore these archives, and the same set must find
 // them.
 func TestHostedAptInstallCacheOutputs(t *testing.T) {
+	t.Parallel()
 	base := hostedAptOutputs(t, nil, "--cache-outputs", "acl", "ovmf")
 	if again := hostedAptOutputs(t, nil, "--cache-outputs", "acl", "ovmf"); again != base {
 		t.Errorf("same package set names different caches:\n%s\n%s", base, again)
@@ -688,6 +702,7 @@ func TestHostedAptInstallCacheOutputs(t *testing.T) {
 // of leaving the stale one as an exact hit. apt's partial downloads and lock
 // are not part of the entry.
 func TestHostedAptInstallArchiveOutputs(t *testing.T) {
+	t.Parallel()
 	archives := func(t *testing.T, files map[string]string) []string {
 		t.Helper()
 		dir := t.TempDir()

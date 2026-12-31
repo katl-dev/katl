@@ -85,6 +85,7 @@ func runBuilder(t *testing.T, fixture string, env []string, args ...string) (str
 // Containerfile, accepting any well-formed lock, or treating a malformed lock
 // as a reason to build locally.
 func TestBuilderPin(t *testing.T) {
+	t.Parallel()
 	const containerfile = "ARG FEDORA_RELEASE\nFROM registry.fedoraproject.org/fedora:${FEDORA_RELEASE}\n"
 	pinned := builderRepository + "@" + builderDigest
 	current := "tag=" + contentTag("99", containerfile) + "\nimage=" + pinned + "\n"
@@ -124,6 +125,7 @@ func TestBuilderPin(t *testing.T) {
 
 // The lock the publishing workflow writes is the one builds accept.
 func TestBuilderLockIsCurrent(t *testing.T) {
+	t.Parallel()
 	fixture := builderFixture(t, "99", "FROM scratch\n")
 	lock, exit := runBuilder(t, fixture, nil, "lock", builderDigest)
 	if exit != 0 {
@@ -139,6 +141,7 @@ func TestBuilderLockIsCurrent(t *testing.T) {
 }
 
 func TestBuilderToolsTree(t *testing.T) {
+	t.Parallel()
 	const containerfile = "FROM scratch\n"
 	fixture := builderFixture(t, "99", containerfile)
 	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+builderRepository+"@"+builderDigest+"\n")
@@ -452,6 +455,7 @@ func (r builderRecord) check(t *testing.T, want map[string]string) {
 // anything other than this checkout's Containerfile and release, importing
 // through the wrong archive transport, and rebuilding the image on every call.
 func TestBuilderToolsTreeBuildsUnpublishedBuilder(t *testing.T) {
+	t.Parallel()
 	const containerfile = "FROM scratch\n"
 	pinned := builderRepository + "@" + builderDigest
 	stale := "tag=" + contentTag("99", "FROM earlier\n") + "\nimage=" + pinned + "\n"
@@ -522,6 +526,7 @@ func TestBuilderToolsTreeBuildsUnpublishedBuilder(t *testing.T) {
 // retrying without a bound, giving up after the first transient failure in CI,
 // retrying outside CI, and treating a malformed override as a failed pull.
 func TestBuilderToolsTreePullsPinnedBuilder(t *testing.T) {
+	t.Parallel()
 	const containerfile = "FROM scratch\n"
 	pinned := builderRepository + "@" + builderDigest
 	for _, tc := range []struct {
@@ -588,6 +593,7 @@ func TestBuilderToolsTreePullsPinnedBuilder(t *testing.T) {
 // recording a digest other than the manifest's, and treating any other
 // registry error, even one that says "not found", as a missing tag.
 func TestBuilderPublish(t *testing.T) {
+	t.Parallel()
 	const containerfile = "FROM scratch\n"
 	content := builderRepository + ":" + contentTag("99", containerfile)
 	dated := content + "-20261127"
@@ -664,6 +670,7 @@ func TestBuilderPublish(t *testing.T) {
 // this separates: a cleanup that replaces the exit status with its own, and
 // one that fails without saying which tree stayed behind.
 func TestBuilderToolsTreeKeepsItsStatusWhenTheStagingTreeCannotBeReleased(t *testing.T) {
+	t.Parallel()
 	const containerfile = "FROM scratch\n"
 	fixture := builderFixture(t, "99", containerfile)
 	writeBuilderLock(t, fixture, "tag="+contentTag("99", containerfile)+"\nimage="+builderRepository+"@"+builderDigest+"\n")

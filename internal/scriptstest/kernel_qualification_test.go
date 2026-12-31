@@ -11,6 +11,7 @@ import (
 )
 
 func TestDriverQualificationProvidesInstallImage(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "kernel-qualification.yml")
 	var script string
 	for _, step := range workflow.Jobs["drivers"].Steps {

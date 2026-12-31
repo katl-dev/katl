@@ -11,6 +11,7 @@ import (
 )
 
 func TestMkosiArtifactsWriteProducesValidJSON(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	buildDir := filepath.Join(repo, "build")
 	if err := os.MkdirAll(buildDir, 0o755); err != nil {

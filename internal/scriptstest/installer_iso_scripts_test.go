@@ -14,6 +14,7 @@ import (
 )
 
 func TestBuildInstallerISO(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	tmp := t.TempDir()
 	for _, tool := range []string{"mkfs.vfat", "mcopy", "mmd", "xorriso"} {
@@ -87,6 +88,7 @@ func TestBuildInstallerISO(t *testing.T) {
 }
 
 func TestInstallerOwnsNetworkWait(t *testing.T) {
+	t.Parallel()
 	unit, err := os.ReadFile(filepath.Join(repoRoot(t), "mkosi.profiles", "installer-image", "mkosi.extra", "usr", "lib", "systemd", "system", "katlos-install.service"))
 	if err != nil {
 		t.Fatal(err)
@@ -135,6 +137,7 @@ func writeKatlosImageSidecars(t *testing.T, image, version string) {
 // local shell is on tty2. An installer without either leaves the runbook
 // unusable on real hardware.
 func TestInstallerImageShipsRepairToolAndTTY2Shell(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -188,6 +191,7 @@ func TestInstallerImageShipsRepairToolAndTTY2Shell(t *testing.T) {
 // getty@.service is missing, and reading the list once per path finds a
 // drained pipe after the first path.
 func TestCheckInstallerShellRequiresGettyPieces(t *testing.T) {
+	t.Parallel()
 	sample := filepath.Join("testdata", "installer-shell", "initrd-list.txt")
 	script := filepath.Join(repoRoot(t), "scripts", "check-installer-shell")
 	// Piped like the image check does, with the sample in the cpio -it format.

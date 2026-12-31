@@ -10,6 +10,7 @@ import (
 )
 
 func TestKernelUpdateIsolation(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/kernel-updates.yml"))
 	if err != nil {
 		t.Fatal(err)

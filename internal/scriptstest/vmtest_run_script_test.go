@@ -12,6 +12,7 @@ import (
 )
 
 func TestVMTestArtifactOwnership(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, directory, override, artifactSet string
 		rejected                               bool
@@ -108,6 +109,7 @@ exit 17
 }
 
 func TestVMTestRunLeavesDomainsAlone(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	tmp := workstationtest.WorktreeTempDir(t, repo)
 	logPath := filepath.Join(tmp, "commands.log")
@@ -228,6 +230,7 @@ func writeExecutable(t *testing.T, path string, content string) {
 }
 
 func TestVMTestRunKubernetesUpgradeSource(t *testing.T) {
+	t.Parallel()
 	const buildOutput = "_build/gate/lts/mkosi"
 	const upgradeSource = buildOutput + "/katl-kubernetes-upgrade-source.raw"
 	const pinned = "run/artifacts/"
@@ -350,6 +353,7 @@ exit "${KATL_SCRIPTTEST_PIN_EXIT:-0}"
 }
 
 func TestVMTestRunRefusesPackageParallelism(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	for _, tc := range []struct {
 		name     string

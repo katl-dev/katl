@@ -106,6 +106,7 @@ const (
 )
 
 func TestWorkflowsUseReleaseExtensionInventory(t *testing.T) {
+	t.Parallel()
 	for _, name := range workflowNames(t) {
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github", "workflows", name))
 		if err != nil {
@@ -126,6 +127,7 @@ func TestWorkflowsUseReleaseExtensionInventory(t *testing.T) {
 }
 
 func TestProductionBuildGraph(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, productionBuild)
 
 	for _, job := range []string{"runtime", "installer", "extensions", "assemble"} {
@@ -153,6 +155,7 @@ func TestProductionBuildGraph(t *testing.T) {
 }
 
 func TestProductionBuildSelectsExtensionArtifact(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, productionBuild)
 	runtime := workflow.Jobs["runtime"]
 	var resolve string
@@ -193,6 +196,7 @@ printf '%s\n' '{"bundles":[{"flavour":"other","name":"inputs-first"},{"flavour":
 }
 
 func TestProductionBuildRuntimeHandoff(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, productionBuild)
 
 	runtimeStep, dependencyStep, uploadStep := -1, -1, -1
@@ -234,6 +238,7 @@ func TestProductionBuildRuntimeHandoff(t *testing.T) {
 }
 
 func TestProductionBuildExtensionMatrix(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, productionBuild)
 
 	matrix := matrixAxes(t, workflow.Jobs["extensions"])
@@ -254,6 +259,7 @@ func matrixAxes(t *testing.T, job workflowJob) map[string]yaml.Node {
 }
 
 func TestProductionBuildEmbedsKernelExtensions(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, productionBuild)
 
 	composition, packaging, staging := -1, -1, -1
@@ -289,6 +295,7 @@ func TestProductionBuildEmbedsKernelExtensions(t *testing.T) {
 }
 
 func TestProductionBuildIsUnprivileged(t *testing.T) {
+	t.Parallel()
 	workflow, source := readWorkflow(t, productionBuild)
 
 	if len(workflow.Permissions) != 1 || workflow.Permissions["contents"] != "read" {
@@ -326,6 +333,7 @@ func TestProductionBuildIsUnprivileged(t *testing.T) {
 }
 
 func TestProductionBuildArtifactRetention(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, productionBuild)
 	uploads := 0
 	for _, step := range workflow.Jobs["assemble"].Steps {
@@ -342,6 +350,7 @@ func TestProductionBuildArtifactRetention(t *testing.T) {
 }
 
 func TestProductionBuildExtensionBundles(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, productionBuild)
 	var on struct {
 		Call struct {
@@ -392,6 +401,7 @@ func TestProductionBuildExtensionBundles(t *testing.T) {
 }
 
 func TestReleaseBuildsBothKernelFlavours(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 	version := regexp.MustCompile(`needs\.identity\.outputs\.version`)
 
@@ -422,6 +432,7 @@ func TestReleaseBuildsBothKernelFlavours(t *testing.T) {
 }
 
 func TestReleaseValidationNeeds(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 
 	requireNeeds(t, workflow, [][2]string{
@@ -439,6 +450,7 @@ func TestReleaseValidationNeeds(t *testing.T) {
 }
 
 func TestReleaseKeepsAttestationAndBuildsOutOfLine(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 
 	for _, removed := range []string{"runtime", "extensions", "images", "installer", "katlctl", "assemble", "extension-inventory", "qualification",
@@ -465,6 +477,7 @@ func TestReleaseKeepsAttestationAndBuildsOutOfLine(t *testing.T) {
 }
 
 func TestProductionQualificationTakesFlavour(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "production-vmtests.yml")
 
 	var on struct {
@@ -496,6 +509,7 @@ func TestProductionQualificationTakesFlavour(t *testing.T) {
 }
 
 func TestReleaseValidation(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 
 	var scripts []string
@@ -607,6 +621,7 @@ func readWorkflowSteps(t *testing.T, name string) map[string]struct{ Steps []wor
 // No workflow pushes with git, so a checkout leaves its token on disk for every
 // later step to read without any benefit.
 func TestWorkflowCheckoutsDropCredentials(t *testing.T) {
+	t.Parallel()
 	for _, name := range workflowNames(t) {
 		for jobName, job := range readWorkflowSteps(t, name) {
 			for _, step := range job.Steps {
@@ -621,6 +636,7 @@ func TestWorkflowCheckoutsDropCredentials(t *testing.T) {
 // scripts/vmtest-run fails a run whose requested tests did not pass, so a
 // workflow that re-derives that from the go test log owns a second, weaker copy.
 func TestWorkflowsLeaveTestOutcomesToVMTestRun(t *testing.T) {
+	t.Parallel()
 	for _, name := range workflowNames(t) {
 		for jobName, job := range readWorkflowSteps(t, name) {
 			for _, step := range job.Steps {
@@ -637,6 +653,7 @@ var hostedRunPattern = regexp.MustCompile(`-run\s+(?:'([^']*)'|"([^"]*)")`)
 // katl-vmtest-ran can only hold a run to the tests it can read from -run, and
 // a pattern it cannot parse names no tests, so the run passes unchecked.
 func TestWorkflowsRunPatternsAreCheckable(t *testing.T) {
+	t.Parallel()
 	checker := buildCommand(t, t.TempDir(), "katl-vmtest-ran")
 
 	// The log passes only an unrelated test, so every requested test is missing.
@@ -669,6 +686,7 @@ func TestWorkflowsRunPatternsAreCheckable(t *testing.T) {
 }
 
 func TestNightlyCandidateScheduled(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 	var on struct {
 		Schedule []struct{ Cron string } `yaml:"schedule"`
@@ -695,6 +713,7 @@ func TestNightlyCandidateScheduled(t *testing.T) {
 // The nightly candidate retains its artifacts for a week. Other runs keep them
 // for the full publication window.
 func TestNightlyArtifactRetention(t *testing.T) {
+	t.Parallel()
 	release, _ := readWorkflow(t, "release-artifacts.yml")
 	for _, job := range []string{"build-standard", "build-lts"} {
 		if got := release.Jobs[job].With["retention-days"]; got != "${{ fromJSON(needs.identity.outputs.retention-days) }}" {
@@ -723,6 +742,7 @@ func TestNightlyArtifactRetention(t *testing.T) {
 // The nightly candidate must not cancel, queue behind or share a group with a
 // dispatch or a called run, and two nights must not overlap.
 func TestNightlyCandidateConcurrency(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 	var concurrency struct {
 		Group            string
@@ -757,6 +777,7 @@ func TestNightlyCandidateConcurrency(t *testing.T) {
 // The scheduled run has no input, so it derives its development version from
 // the pinned upgrade source; a dispatch keeps the version it was given.
 func TestReleaseIdentityVersion(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 	steps := workflow.Jobs["identity"].Steps
 	previous, release := -1, -1
@@ -847,6 +868,7 @@ func tagStarts(t *testing.T, on yaml.Node) bool {
 // A stray tag runs nothing and only a dispatched Release run publishes. A
 // workflow that must react to publication needs an entry in tagStarted.
 func TestNoWorkflowStartsOnTags(t *testing.T) {
+	t.Parallel()
 	parse := func(text string) workflowFile {
 		t.Helper()
 		var workflow workflowFile
@@ -903,6 +925,7 @@ jobs:
 // composing needs mount privileges that the test's sandbox lacks, so the
 // qualification job composes them in an earlier step.
 func TestProductionQualificationComposesExtensionsFirst(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "production-vmtests.yml")
 	job := workflow.Jobs["qualification"]
 

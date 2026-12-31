@@ -41,6 +41,7 @@ func releaseNoteEntries(t *testing.T, messages []string) []string {
 }
 
 func TestReleaseNoteKeys(t *testing.T) {
+	t.Parallel()
 	// A squash body ends with co-author lines, which leaves the trailers that
 	// the pull request wrote outside the final trailer block.
 	const coAuthors = "\n\nCo-authored-by: Someone <someone@example.com>\n"
@@ -125,6 +126,7 @@ func proposalBody(t *testing.T, workflow string, files map[string]string, env ..
 }
 
 func TestAutomationProposalReleaseNotes(t *testing.T) {
+	t.Parallel()
 	kernel := func(flavour, release string) string {
 		lock := "_build/kernel-locks/" + flavour + "/" + flavour + ".json"
 		return "kernel: update retained " + flavour + " kernel inputs\n\n" + proposalBody(t, "kernel-update.yml",

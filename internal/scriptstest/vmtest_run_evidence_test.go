@@ -118,6 +118,7 @@ func exists(path string) bool {
 }
 
 func TestVMTestRunStoresEvidenceOnPass(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	runDir, output, ok := runEvidenceVMTest(t, tmp, "pass-run", false)
 	if !ok {
@@ -155,6 +156,7 @@ func TestVMTestRunStoresEvidenceOnPass(t *testing.T) {
 }
 
 func TestVMTestRunKeepsEverythingOnFailure(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	runDir, output, ok := runEvidenceVMTest(t, tmp, "fail-run", true)
 	if ok {
@@ -210,6 +212,7 @@ func TestVMTestRunKeepsRunDirectoryWhenEvidenceCannotBeStored(t *testing.T) {
 }
 
 func TestVMTestRunPrintsTestSummary(t *testing.T) {
+	t.Parallel()
 	for _, fail := range []bool{false, true} {
 		_, output, _ := runEvidenceVMTest(t, t.TempDir(), "summary-run", fail)
 
@@ -261,6 +264,7 @@ func TestVMTestRunLeavesOtherRunDirectoriesAlone(t *testing.T) {
 }
 
 func TestVMTestRunFailsWhenRequestedTestsDidNotRun(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name    string
 		pattern string
@@ -333,6 +337,7 @@ func TestVMTestRunSummarizesTestEvents(t *testing.T) {
 }
 
 func TestVMTestRunRecordsHostHealth(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name string
 		fail bool

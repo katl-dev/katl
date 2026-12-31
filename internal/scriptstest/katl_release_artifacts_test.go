@@ -19,6 +19,7 @@ import (
 )
 
 func TestKatlReleaseArtifactVersion(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	script := filepath.Join(repo, "scripts", "katl-release-artifacts")
 	tests := []struct {
@@ -67,6 +68,7 @@ func TestKatlReleaseArtifactVersion(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactDevVersion(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	script := filepath.Join(repo, "scripts", "katl-release-artifacts")
 	tests := []struct{ name, tag, want, wantErr string }{
@@ -273,6 +275,7 @@ func TestKatlReleaseArtifactNotes(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactNotesFromSquashHistory(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	fixtures := filepath.Join(repo, "internal", "scriptstest", "testdata", "release-notes")
 	gitDir := t.TempDir()
@@ -307,6 +310,7 @@ func TestKatlReleaseArtifactNotesFromSquashHistory(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactNotesIncludeVersionedUpgradeGuide(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	gitDir := t.TempDir()
 	runGit(t, gitDir, "init", "--quiet")
@@ -335,6 +339,7 @@ func TestKatlReleaseArtifactNotesIncludeVersionedUpgradeGuide(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	const otherLinks = "[Earlier release](https://github.com/katl-dev/katl/blob/v2026.11.9/docs/operations/upgrade-host.md)\n" +
 		"[External](https://example.com/?next=https://github.com/katl-dev/katl/blob/v2026.12.0/docs/operations/upgrade-host.md)\n" +
@@ -472,6 +477,7 @@ func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactBuildKatlctl(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	buildDir := t.TempDir()
 	version := "2026.7.0-rc.1"
@@ -563,6 +569,7 @@ func environmentWithout(names ...string) []string {
 }
 
 func TestKatlReleaseArtifactStage(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	buildDir := t.TempDir()
 	output := filepath.Join(t.TempDir(), "dist")
@@ -653,6 +660,7 @@ func TestKatlReleaseArtifactStage(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactStageRejectsDigestMismatch(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	buildDir := t.TempDir()
 	writeRequiredReleaseArtifacts(t, buildDir)
@@ -674,6 +682,7 @@ func TestKatlReleaseArtifactStageRejectsDigestMismatch(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactStageRejectsMetadataMismatch(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	buildDir := t.TempDir()
 	writeRequiredReleaseArtifacts(t, buildDir)
@@ -705,6 +714,7 @@ func TestKatlReleaseArtifactStageRejectsMetadataMismatch(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactStageRejectsVersionMismatch(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	buildDir := t.TempDir()
 	writeRequiredReleaseArtifacts(t, buildDir)
@@ -818,6 +828,7 @@ func setReleaseArtifactTarget(t *testing.T, dir, name, osName, architecture stri
 }
 
 func TestKatlReleaseLTSStage(t *testing.T) {
+	t.Parallel()
 	repo, buildDir := repoRoot(t), t.TempDir()
 	names := writeRequiredReleaseArtifacts(t, buildDir)
 	for _, name := range names {
@@ -876,6 +887,7 @@ func TestKatlReleaseLTSStage(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactNotesReleaseNoteTrailers(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	gitDir := t.TempDir()
 	runGit(t, gitDir, "init", "--quiet")
@@ -984,6 +996,7 @@ func TestKatlReleaseArtifactNotesReleaseNoteTrailers(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactNotesSiblingRelease(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	runGit(t, dir, "init", "--quiet", "--initial-branch=main")
 	runGit(t, dir, "commit", "--quiet", "--allow-empty", "-m", "Old release")
@@ -1022,6 +1035,7 @@ func TestKatlReleaseArtifactNotesSiblingRelease(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactNotesAfterPromotion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	runGit(t, dir, "init", "--quiet")
 	runGit(t, dir, "commit", "--quiet", "--allow-empty", "-m", "Previous release")
@@ -1145,6 +1159,7 @@ func TestKatlReleaseArtifactVerifyKatlctl(t *testing.T) {
 }
 
 func TestMkosiBuilderActionOutputIsIgnored(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	action := string(mustReadFile(t, filepath.Join(repo, ".github", "actions", "mkosi-builder", "action.yml")))
 	if !strings.Contains(action, "mkosi.conf.d/ci-downloads.conf") {
@@ -1193,6 +1208,7 @@ func writeReleaseScriptFixture(t *testing.T, dir, baseline string) {
 }
 
 func TestKatlReleaseArtifactBaselineRejectsPrerelease(t *testing.T) {
+	t.Parallel()
 	// The trailing blank line checks that the script applies katl-release's
 	// one-line rule rather than trimming the content itself.
 	for _, tc := range []struct{ name, baseline, tag string }{
@@ -1217,6 +1233,7 @@ func TestKatlReleaseArtifactBaselineRejectsPrerelease(t *testing.T) {
 }
 
 func TestKatlReleaseArtifactBaseline(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	writeReleaseScriptFixture(t, dir, "v2026.11.4")
 	runGit(t, dir, "init", "--quiet")
@@ -1241,6 +1258,7 @@ func TestKatlReleaseArtifactBaseline(t *testing.T) {
 // A count that ignored skip, counted only the trailer block, or missed a
 // wrapped body note would let a squash message carry an ambiguous note.
 func TestKatlReleaseArtifactCountReleaseNotes(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	script := filepath.Join(repo, "scripts", "katl-release-artifacts")
 	for _, tc := range []struct{ name, message, want string }{

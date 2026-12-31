@@ -11,6 +11,7 @@ import (
 )
 
 func TestBuildKatlOSInstallImageBuildsWithStaleInstallerArtifacts(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	workDir := testBuildDir(t, repo, "katlos image ")
 

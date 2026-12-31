@@ -21,6 +21,7 @@ import (
 )
 
 func TestMkosiRejectsSingleIDNamespace(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	cmd := exec.Command(workstationtest.Tool(t, "bwrap"), "--unshare-user", "--dev-bind", "/", "/", "--",
 		filepath.Join(repo, "scripts", "mkosi"), "build-runtime")
@@ -60,6 +61,7 @@ func fakeHostBuild(t *testing.T, repo, bin, host string) []string {
 // implementations this separates: a post-build pass that normalises modes
 // across the output.
 func TestMkosiPreservesCachedTreeModes(t *testing.T) {
+	t.Parallel()
 	repo := scriptRepoFixture(t)
 	bin := t.TempDir()
 	buildDir := filepath.Join(repo, "_build", "mkosi")
@@ -101,6 +103,7 @@ cp -a "$tree" "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 }
 
 func TestMkosiRuntimeCacheUsesIncludedBinaryIdentity(t *testing.T) {
+	t.Parallel()
 	const (
 		unrelated = "./internal/vmtest/testcmd/net-client"
 		included  = "./cmd/katl-host-config-activate"
@@ -182,6 +185,7 @@ func TestMkosiRuntimeCacheUsesIncludedBinaryIdentity(t *testing.T) {
 }
 
 func TestMkosiRuntimeCacheMissesWhenBinaryIdentityUnavailable(t *testing.T) {
+	t.Parallel()
 	repo := scriptRepoFixture(t)
 	tmp := t.TempDir()
 	buildDir := filepath.Join(tmp, "mkosi-build")
@@ -231,6 +235,7 @@ func TestMkosiRuntimeCacheMissesWhenBinaryIdentityUnavailable(t *testing.T) {
 }
 
 func TestMkosiImageCacheWithExternalExtensions(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	tmp := t.TempDir()
 	fixture := scriptRepoFixture(t)
@@ -459,6 +464,7 @@ func writeTemporaryFile(t *testing.T, path string, content string) {
 }
 
 func TestMkosiFlavourInvalidatesArtifacts(t *testing.T) {
+	t.Parallel()
 	repo, tmp := scriptRepoFixture(t), t.TempDir()
 	buildDir, bin := filepath.Join(tmp, "build"), filepath.Join(tmp, "bin")
 	stubMkosiGoBuilds(t, bin)
@@ -507,6 +513,7 @@ func TestMkosiFlavourInvalidatesArtifacts(t *testing.T) {
 // replaces in place without locking. The fake builder rewrites that shared
 // cache slowly, as mkosi does, and copies it back as the image root.
 func TestMkosiWorktreeBuildsShareCacheSafely(t *testing.T) {
+	t.Parallel()
 	root, tmp := t.TempDir(), t.TempDir()
 	checkout := filepath.Join(root, "main")
 	if err := os.MkdirAll(checkout, 0o755); err != nil {
@@ -640,6 +647,7 @@ func runBuilds(t *testing.T, worktrees []string, host string) {
 // whole build, which fails the first case and is why several cold gates timed
 // out, and no lock around a shared cache, which fails the second.
 func TestMkosiBuildsInDifferentWorktreesRunAtOnceOnlyWithPrivateCaches(t *testing.T) {
+	t.Parallel()
 	worktrees := sharedCheckout(t, 2)
 	signals := t.TempDir()
 
@@ -670,6 +678,7 @@ mkdir -p "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 // out without checking them in, or that checks each worktree's out from its
 // own state, leaves the second build without the tree.
 func TestMkosiBuildPublishesItsCacheForOtherWorktrees(t *testing.T) {
+	t.Parallel()
 	worktrees := sharedCheckout(t, 2)
 	seen := filepath.Join(t.TempDir(), "seen")
 
@@ -692,6 +701,7 @@ mkdir -p "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 // cheap and the shared directory otherwise. Wrong implementations this
 // separates: a root per worktree, and caches that follow KATL_MKOSI_BUILD_DIR.
 func TestMkosiCachesLiveInTheSharedStorageRoot(t *testing.T) {
+	t.Parallel()
 	root, tmp := t.TempDir(), t.TempDir()
 	checkout := filepath.Join(root, "main")
 	if err := os.MkdirAll(checkout, 0o755); err != nil {
@@ -752,6 +762,7 @@ func TestMkosiCachesLiveInTheSharedStorageRoot(t *testing.T) {
 }
 
 func TestMkosiBuildRequiresEveryArtifact(t *testing.T) {
+	t.Parallel()
 	repo := scriptRepoFixture(t)
 	for _, missing := range []string{"katl-runtime-root.vmlinuz", "katl-runtime-root"} {
 		t.Run(missing, func(t *testing.T) {
@@ -784,6 +795,7 @@ func TestMkosiBuildRequiresEveryArtifact(t *testing.T) {
 // The install image build runs the runtime and sysext builds through nested
 // scripts/mkosi invocations, which must reuse the lock their parent holds.
 func TestMkosiNestedBuildsReuseLock(t *testing.T) {
+	t.Parallel()
 	repo, tmp := scriptRepoFixture(t), t.TempDir()
 	buildDir, bin := filepath.Join(tmp, "build"), filepath.Join(tmp, "bin")
 	stubMkosiGoBuilds(t, bin)
@@ -814,6 +826,7 @@ func TestMkosiNestedBuildsReuseLock(t *testing.T) {
 // stay held while the command runs, nested invocations must not wait on it,
 // and it must be free once the command exits.
 func TestMkosiWithLockHoldsTheLockForTheCommand(t *testing.T) {
+	t.Parallel()
 	repo, tmp := scriptRepoFixture(t), t.TempDir()
 	buildDir := filepath.Join(tmp, "build")
 	lock := filepath.Join(buildDir, "lock")
@@ -840,6 +853,7 @@ if flock --nonblock "$1" true 2>/dev/null; then echo "lock is free inside with-l
 }
 
 func TestMkosiWithLockRequiresACommand(t *testing.T) {
+	t.Parallel()
 	repo := scriptRepoFixture(t)
 	cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "with-lock")
 	cmd.Dir, cmd.Env = repo, append(os.Environ(), "KATL_MKOSI_BUILD_DIR="+filepath.Join(t.TempDir(), "build"), "KATL_MKOSI_LOCK_FD=")
@@ -853,6 +867,7 @@ func TestMkosiWithLockRequiresACommand(t *testing.T) {
 // KATL_MKOSI_IMAGE in the caller's environment, from before the container path
 // was removed, must not bring a container runtime back.
 func TestMkosiStartsNoContainerRuntime(t *testing.T) {
+	t.Parallel()
 	repo, tmp := scriptRepoFixture(t), t.TempDir()
 	buildDir, bin := filepath.Join(tmp, "build"), filepath.Join(tmp, "bin")
 	stubMkosiGoBuilds(t, bin)
@@ -878,6 +893,7 @@ func TestMkosiStartsNoContainerRuntime(t *testing.T) {
 }
 
 func TestMkosiBuilderVersion(t *testing.T) {
+	t.Parallel()
 	repo, bin := repoRoot(t), t.TempDir()
 	for _, tc := range []struct {
 		name, mkosi string
@@ -954,6 +970,7 @@ func runInGroupContext(t *testing.T, ctx context.Context, cmd *exec.Cmd, timeout
 // name the repository or output directory directly, mount points inside the
 // tree they show, a writable repository view, and --directory on the view.
 func TestMkosiHostWorkspaceIsBesideTheOutputs(t *testing.T) {
+	t.Parallel()
 	tmp := t.TempDir()
 	bin, record, mounts := filepath.Join(tmp, "bin"), filepath.Join(tmp, "record"), filepath.Join(tmp, "mounts")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -1046,6 +1063,7 @@ printf '%s %s\n' "$workspace" "${trees[0]}" >> `+shellQuote(record))
 // downloads modules or leaves mkosi free to refresh, and one that also changes
 // an online build.
 func TestMkosiOfflineBuildsWithoutDownloadingAnything(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name    string
 		offline string
@@ -1097,6 +1115,7 @@ mkdir -p "$KATL_MKOSI_BUILD_DIR/katl-runtime-root"
 // Wrong implementations this separates: a hard-coded version, a download after
 // the box has run, and one that ignores KATL_OFFLINE.
 func TestMkosiDownloadsTheContainerdToolchainBeforeTheBuild(t *testing.T) {
+	t.Parallel()
 	const toolchain = "mod download golang.org/toolchain@v0.0.1-go1.99.1.linux-amd64"
 	cases := []struct {
 		name, command, offline string
@@ -1142,6 +1161,7 @@ exec `+shellQuote(filepath.Join(bin, "go"))+` "$@"
 }
 
 func TestMkosiRejectsAnUnknownOfflineValue(t *testing.T) {
+	t.Parallel()
 	repo := scriptRepoFixture(t)
 	cmd := exec.Command(filepath.Join(repo, "scripts", "mkosi"), "-f", "build")
 	cmd.Dir, cmd.Env = repo, append(gittest.Env(os.Environ(), repo), "KATL_OFFLINE=yes")

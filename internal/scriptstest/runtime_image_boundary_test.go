@@ -13,6 +13,7 @@ import (
 )
 
 func TestNodeProgramsExcludeSigstore(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	paths, err := filepath.Glob(filepath.Join(root, "mkosi.profiles", "*", "mkosi.build"))
 	if err != nil {
@@ -84,6 +85,7 @@ func TestNodeProgramsExcludeSigstore(t *testing.T) {
 // TestKatlctlExcludesTestAndDevelopmentPackages keeps VM test support and
 // development tooling out of the released workstation binary.
 func TestKatlctlExcludesTestAndDevelopmentPackages(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	forbidden := []string{
 		"internal/automationpr",
@@ -125,6 +127,7 @@ func TestKatlctlExcludesTestAndDevelopmentPackages(t *testing.T) {
 }
 
 func TestRuntimeSysctlOwnership(t *testing.T) {
+	t.Parallel()
 	paths, err := filepath.Glob(filepath.Join(repoRoot(t), "mkosi.profiles", "runtime", "mkosi.extra", "usr", "lib", "sysctl.d", "*.conf"))
 	if err != nil {
 		t.Fatal(err)
@@ -156,6 +159,7 @@ func TestRuntimeSysctlOwnership(t *testing.T) {
 }
 
 func TestInstallerDHCPOnlyMatchesUnkindedEthernetLinks(t *testing.T) {
+	t.Parallel()
 	config, err := os.ReadFile(filepath.Join(repoRoot(t), "mkosi.profiles", "installer-image", "mkosi.extra", "usr", "lib", "systemd", "network", "80-katl-installer-dhcp.network"))
 	if err != nil {
 		t.Fatal(err)
@@ -174,6 +178,7 @@ func TestInstallerDHCPOnlyMatchesUnkindedEthernetLinks(t *testing.T) {
 }
 
 func TestRuntimeRootShellUsesKubeadmAdminContext(t *testing.T) {
+	t.Parallel()
 	profile, err := os.ReadFile(filepath.Join(repoRoot(t), "mkosi.profiles", "runtime", "mkosi.extra", "etc", "profile.d", "katl-kubernetes.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +221,7 @@ func TestRuntimeRootShellUsesKubeadmAdminContext(t *testing.T) {
 }
 
 func TestRuntimeBuildExcludesVMTestSupportByDefault(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
@@ -343,6 +349,7 @@ func vmtestRuntimePaths(root string) []string {
 // A program that writes generations states its release in every spec it
 // writes, so each image build must stamp it and key its cache on the version.
 func TestGenerationWritersAreStamped(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	mains, err := filepath.Glob(filepath.Join(root, "cmd", "*", "main.go"))
 	if err != nil {

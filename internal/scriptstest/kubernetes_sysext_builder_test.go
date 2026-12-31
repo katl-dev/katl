@@ -9,6 +9,7 @@ import (
 )
 
 func TestKubernetesSysextBuilderOwnsProfileAndOutputSelection(t *testing.T) {
+	t.Parallel()
 	realRepo := repoRoot(t)
 	repo := t.TempDir()
 	buildDir := filepath.Join(repo, "_build", "mkosi")

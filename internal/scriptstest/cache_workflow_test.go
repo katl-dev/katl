@@ -44,6 +44,7 @@ var (
 var flavourExpressions = []string{"${{ inputs.flavour }}", "${{ env.KATL_FLAVOUR }}", "${{ matrix.flavour }}"}
 
 func TestActionsCachesFollowPolicy(t *testing.T) {
+	t.Parallel()
 	root := filepath.Join(repoRoot(t), ".github")
 	policy, err := cachepolicy.Load(filepath.Join(root, "cache-policy.json"))
 	if err != nil {
@@ -58,6 +59,7 @@ func TestActionsCachesFollowPolicy(t *testing.T) {
 // Each fixture under testdata/cache-policy seeds the violations of one rule
 // beside steps that must pass, and the test requires exactly the seeded set.
 func TestCachePolicyRules(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		fixture string
 		want    []string
@@ -627,6 +629,7 @@ func (c *cacheChecker) unaccepted() []cacheViolation {
 // the key cannot leave a second definition behind. The policy alone would
 // accept an inline copy that names the same key inputs.
 func TestGoCacheKeyHasOneOwner(t *testing.T) {
+	t.Parallel()
 	const owner = "setup-go"
 	root := filepath.Join(repoRoot(t), ".github")
 	policy, err := cachepolicy.Load(filepath.Join(root, "cache-policy.json"))
