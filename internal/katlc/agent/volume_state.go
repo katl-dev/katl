@@ -129,7 +129,7 @@ func volumeNextAction(names []string) string {
 }
 
 func rewrittenVolumes(names []string) string {
-	return fmt.Sprintf("volumes %s were repartitioned or formatted by this apply and may hold incomplete filesystems; retrying the apply finishes preparing them once the cause is fixed", strings.Join(names, ", "))
+	return fmt.Sprintf("the storage selected for volumes %s was repartitioned or formatted by this apply and may hold incomplete filesystems; retrying the apply finishes preparing them once the cause is fixed", strings.Join(names, ", "))
 }
 
 func unmountedVolumes(names []string) string {

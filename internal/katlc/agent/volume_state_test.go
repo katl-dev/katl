@@ -142,6 +142,8 @@ func TestFailedVolumeChangeMountsOrNamesStoppedVolume(t *testing.T) {
 		mounted bool
 		result  string
 		says    []string
+		// pending reports that the failed apply leaves its candidate pending.
+		pending bool
 	}{
 		{
 			name: "removed volume, activation fails", volumes: removeKeep,
@@ -152,7 +154,7 @@ func TestFailedVolumeChangeMountsOrNamesStoppedVolume(t *testing.T) {
 			name: "replaced volume, activation fails", volumes: replaceKeep,
 			break_:  func(_ *testing.T, c *volumeChange) { c.executor.ConfigApplyActivator = &failingActivator{} },
 			mounted: true, result: operation.ResultFailedRolledBack,
-			says: []string{"volumes keep were repartitioned or formatted"},
+			says: []string{"storage selected for volumes keep was repartitioned or formatted"},
 		},
 		{
 			name: "generation cannot be written", volumes: removeKeep,
@@ -170,8 +172,8 @@ func TestFailedVolumeChangeMountsOrNamesStoppedVolume(t *testing.T) {
 			break_: func(_ *testing.T, c *volumeChange) {
 				c.executor.ConfigApplyRunner = unmountableRunner{}
 			},
-			result: operation.ResultFailedNeedsRepair,
-			says:   []string{"volumes keep", "may not be mounted", "reboot"},
+			result: operation.ResultFailedNeedsRepair, pending: true,
+			says: []string{"volumes keep", "may not be mounted", "reboot"},
 		},
 		{
 			name: "volume cannot be mounted again", volumes: removeKeep,
@@ -209,6 +211,25 @@ func TestFailedVolumeChangeMountsOrNamesStoppedVolume(t *testing.T) {
 			}
 			if guidance := record.FailureReason + "\n" + record.NextAction; !mentionsAll(guidance, test.says...) {
 				t.Fatalf("guidance = %q, want it to mention %q", guidance, test.says)
+			}
+
+			// Retrying is accepted once the advised removal is done.
+			mover := change.server.BootMover
+			err := mover.ValidateMutationBase("generation-0")
+			if pending := err != nil && strings.Contains(err.Error(), "is pending"); pending != test.pending {
+				t.Fatalf("ValidateMutationBase() error = %v, want pending candidate %t", err, test.pending)
+			}
+			if test.pending {
+				remove := "katlctl node generations remove " + volumeChangeCandidate
+				if !strings.Contains(record.NextAction, remove) || !strings.Contains(err.Error(), remove) {
+					t.Fatalf("next action = %q, refusal = %v, want both to name %q", record.NextAction, err, remove)
+				}
+				if err := mover.Remove(volumeChangeCandidate); err != nil {
+					t.Fatalf("Remove(%s) error = %v", volumeChangeCandidate, err)
+				}
+				if err := mover.ValidateMutationBase("generation-0"); err != nil {
+					t.Fatalf("ValidateMutationBase() after removal error = %v", err)
+				}
 			}
 		})
 	}

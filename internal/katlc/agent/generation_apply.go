@@ -951,11 +951,22 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 			networkChanged = networkChanged || networkdconfig.IsPath(path)
 		}
 	}
+	// A candidate this failure could not abandon refuses every later apply
+	// until it is removed.
+	pending := ""
+	if candidate := result.Plan.GenerationRecord.GenerationID; candidate != "" && !rolledBack && !refused {
+		if _, status, err := generation.ReadGeneration(e.Root, candidate); err == nil && status.CommitState == generation.CommitStateCandidate {
+			pending = candidate
+		}
+	}
 	return e.update(operationID, eventID, eventType, func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = phase
 		record.Result = operation.ResultFailedNeedsRepair
 		record.RecoveryRequired = true
 		record.NextAction = volumes.nextAction(nextAction)
+		if pending != "" {
+			record.NextAction = fmt.Sprintf("before retrying, run 'katlctl node generations remove %s %s'; %s", pending, record.ConfigApplyRequest.NodeName, record.NextAction)
+		}
 		record.FailureReason = inventory.Redact(cause.Error())
 		if result.Plan.GenerationRecord.GenerationID != "" {
 			record.PreviousGenerationID = result.Plan.GenerationRecord.ConfigApply.PreviousGeneration
