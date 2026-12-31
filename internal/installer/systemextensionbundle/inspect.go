@@ -59,7 +59,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 
 	check := inspector{
 		id: bundle.Name, target: target, baseline: baseline,
-		libraryDir:   path.Join("/usr/lib", bundle.Name, "lib"),
+		libraryDir:   path.Join("/", extensionrecord.Prefix(bundle.Name), "lib"),
 		classes:      make(map[string]string),
 		claims:       make(map[extensionfacts.Claim]string),
 		objects:      make(map[string]*elfObject),
@@ -109,6 +109,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 	}
 	check.closure(plugins)
 	check.accounts()
+	check.runtimeHandlers()
 	record := extensionfacts.Record{ArtifactKind: bundle.ArtifactKind, Images: check.images}
 	check.requirements(bundle, &record)
 	check.elfSummary(&record)
@@ -144,6 +145,7 @@ type inspector struct {
 	sysext         map[string]extensionimage.Entry
 	elfBudget      int64
 	unitAccounts   map[string]*unitAccount
+	handlers       []runtimeHandler
 	images         []extensionfacts.Image
 	hooked         []extensionfacts.HookedFile
 	// exportLookups counts the baseline export lookups that symbol binding makes.

@@ -92,13 +92,16 @@ func declaredBundle(t *testing.T) (Bundle, map[string]io.ReaderAt, targetfacts.F
 	t.Helper()
 	sysext := inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
-		{name: "/usr/bin/demo", content: "#!/unavailable/must-never-run\n"},
-		{name: "/usr/lib/demo/defaults/current", link: "../value"},
-		{name: "/usr/lib/demo/value", content: "value"},
-		{name: "/usr/share/licenses/demo/COPYING", content: "license"},
-		{name: "/opt/demo/assets/logo", content: "logo"},
-		{name: "/usr/libexec/cni/demo", content: "plugin"},
-		{name: "/usr/lib/systemd/system/demo.service", content: "[Service]\nUser=demo\nStateDirectory=demo\n"},
+		{name: "/opt/katl/demo/bin/demo", content: "#!/unavailable/must-never-run\n", mode: 0o755},
+		{name: "/opt/katl/demo/bin/alias", link: "demo"},
+		{name: "/opt/katl/demo/defaults/current", link: "../value"},
+		{name: "/opt/katl/demo/value", content: "value"},
+		{name: "/opt/katl/demo/licenses/COPYING", content: "license"},
+		{name: "/usr/bin/demo", link: "../../opt/katl/demo/bin/demo"},
+		{name: "/usr/bin/demo-alias", link: "./../../opt/katl/./demo/bin/alias"},
+		{name: "/usr/bin/containerd-shim-runsc-v1", link: "../../opt/katl/demo/bin/demo"},
+		{name: "/usr/libexec/cni/demo", link: "../../../opt/katl/demo/bin/demo"},
+		{name: "/usr/lib/systemd/system/demo.service", content: "[Service]\nExecStart=/opt/katl/demo/bin/demo demo\nUser=demo\nStateDirectory=demo\n"},
 		{name: "/usr/lib/systemd/system/demo.service.d/10-cache.conf", content: "[Service]\nDynamicUser=yes\nCacheDirectory=demo-cache\nSupplementaryGroups=netdev\n"},
 	})
 	confext := inspectionImage(t, []tarEntry{
@@ -175,14 +178,18 @@ func TestInspectHostileLayout(t *testing.T) {
 		{name: "/usr/lib/systemd/system/other.service.d/10.conf", content: "wrong"},
 		{name: "/usr/lib/modules/fake.ko", content: "wrong"},
 		{name: "/usr/lib/extension-release.d/extension-release.other", content: "wrong"},
-		{name: "/usr/lib/demo/whiteout", kind: tar.TypeChar},
-		{name: "/usr/lib/demo/fifo", kind: tar.TypeFifo},
-		{name: "/usr/lib/demo/special", mode: 0o6755, content: "wrong"},
-		{name: "/usr/lib/demo/opaque", content: "wrong", xattrs: map[string]string{"trusted.overlay.opaque": "y", "user.overlay.origin": "other"}},
-		{name: "/usr/lib/demo/abs", link: "/usr/lib/demo/special"},
-		{name: "/usr/lib/demo/escape", link: "x/.."},
-		{name: "/usr/lib/demo/x", link: "."},
-		{name: "/usr/lib/demo/loop", link: "loop"},
+		{name: "/usr/lib/demo/private", content: "wrong"},
+		{name: "/usr/share/licenses/demo/COPYING", content: "wrong"},
+		{name: "/opt/demo/private", content: "wrong"},
+		{name: "/opt/katl/other/private", content: "wrong"},
+		{name: "/opt/katl/demo/whiteout", kind: tar.TypeChar},
+		{name: "/opt/katl/demo/fifo", kind: tar.TypeFifo},
+		{name: "/opt/katl/demo/special", mode: 0o6755, content: "wrong"},
+		{name: "/opt/katl/demo/opaque", content: "wrong", xattrs: map[string]string{"trusted.overlay.opaque": "y", "user.overlay.origin": "other"}},
+		{name: "/opt/katl/demo/abs", link: "/opt/katl/demo/special"},
+		{name: "/opt/katl/demo/escape", link: "x/.."},
+		{name: "/opt/katl/demo/x", link: "."},
+		{name: "/opt/katl/demo/loop", link: "loop"},
 	})
 	cases := []tarEntry{
 		{name: inspectConfextPath, content: strings.ReplaceAll(inspectConfextRelease, "CONFEXT_LEVEL=1", "CONFEXT_LEVEL=2")},
@@ -200,20 +207,159 @@ func TestInspectHostileLayout(t *testing.T) {
 	confext := inspectionImage(t, cases)
 	bundle, readers := inspectionBundle(sysext, confext, "core")
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), BasePaths: pathinventory.Inventory{
-		"etc/demo": {Type: "directory"}, "usr/lib/demo": {Type: "symlink"},
-		"usr/share/demo": {Type: "directory"}, "opt/demo": {Type: "directory"},
+		"etc/demo": {Type: "directory"}, "opt/katl/demo": {Type: "symlink"},
+		"usr/lib/demo": {Type: "directory"}, "opt/demo": {Type: "directory"},
 	}}
 	_, err := Inspect(bundle, readers, facts, nil)
 	expectInspection(t, err,
-		`extension id at "/etc/demo"`, `extension id at "/usr/lib/demo"`, `extension id at "/usr/share/demo"`, `extension id at "/opt/demo"`,
+		`extension id at "/etc/demo"`, `extension id at "/opt/katl/demo"`,
+		`closed layout at "/usr/lib/demo/private"`, `closed layout at "/usr/share/licenses/demo/COPYING"`,
+		`closed layout at "/opt/demo/private"`, `closed layout at "/opt/katl/other/private"`,
+		`Move private content under "/opt/katl/demo"`,
 		`ID must be "katlos"`, `CONFEXT_LEVEL must be "1"`, "image class at \"/etc/demo/wrong-image\"",
-		"image class at \"/usr/share/demo/wrong-image\"", "closed layout at \"/usr/bin/nested/exec\"",
+		"image class at \"/usr/share/demo/wrong-image\"", "named entry at \"/usr/bin/nested/exec\"",
 		"systemd.units layout at \"/usr/lib/systemd/system/kubelet.service\"", "10.conf",
 		"protected sysext path at \"/usr/lib/modules/fake.ko\"", "extension-release.other",
 		"whiteout", "fifo", "setuid and setgid", "trusted.overlay.opaque", "user.overlay.origin", "/abs", "/escape", "/loop",
 		"User=unknown", "SupplementaryGroups=unknown", "immutable /etc", "state-directory/kubelet is reserved")
+	// Only the prefix and the configuration directory reserve an id.
+	for _, free := range []string{`extension id at "/usr/lib/demo"`, `extension id at "/opt/demo"`} {
+		if strings.Contains(err.Error(), free) {
+			t.Errorf("inspection reserved a path outside the private prefix: %q", free)
+		}
+	}
 	for _, entry := range cases[2:] {
 		expectInspection(t, err, `protected /etc path at "`+entry.name+`"`)
+	}
+}
+
+func TestInspectNamedEntries(t *testing.T) {
+	bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: "/opt/katl/demo/bin/demo", content: "program", mode: 0o755},
+		{name: "/opt/katl/demo/data", content: "data"},
+		{name: "/usr/bin/regular", content: "program", mode: 0o755},
+		{name: "/usr/libexec/cni/regular", content: "plugin", mode: 0o755},
+		{name: "/usr/bin/absolute", link: "/opt/katl/demo/bin/demo"},
+		{name: "/usr/bin/missing", link: "../../opt/katl/demo/bin/missing"},
+		{name: "/usr/bin/data", link: "../../opt/katl/demo/data"},
+		{name: "/usr/bin/directory", link: "../../opt/katl/demo/bin"},
+		{name: "/usr/bin/chained", link: "regular"},
+		{name: "/usr/bin/base", link: "crun"},
+		{name: "/usr/bin/foreign", link: "../../opt/katl/other/bin/demo"},
+		{name: "/usr/bin/detour", link: "../lib/../../opt/katl/demo/bin/demo"},
+		{name: "/usr/bin/returning", link: "../../opt/katl/demo/../demo/bin/demo"},
+		{name: "/usr/libexec/cni/short", link: "../../opt/katl/demo/bin/demo"},
+	}), nil, "cni.plugin", "core")
+
+	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+
+	for _, name := range []string{
+		"/usr/bin/regular", "/usr/libexec/cni/regular", "/usr/bin/absolute", "/usr/bin/missing",
+		"/usr/bin/data", "/usr/bin/directory", "/usr/bin/chained", "/usr/bin/base", "/usr/bin/foreign",
+		"/usr/bin/detour", "/usr/bin/returning", "/usr/libexec/cni/short",
+	} {
+		expectInspection(t, err, `named entry at "`+name+`"`)
+	}
+	expectInspection(t, err, `"/opt/katl/demo"`)
+}
+
+func TestInspectUnitNamesProgramsByPrefix(t *testing.T) {
+	const units = "/usr/lib/systemd/system/"
+	refused := []struct{ unit, content string }{
+		{"demo-path.service", "[Service]\nExecStart=/usr/bin/demo --serve\n"},
+		{"demo-prefixed.service", "[Service]\nExecStartPre=-+\"/usr/bin/demo\" check\n"},
+		{"demo-bare.service", "[Service]\nExecReload=demo reload\n"},
+		{"demo-second.service", "[Service]\nExecStop=/opt/katl/demo/bin/demo ; demo\n"},
+		{"demo-merged.service", "[Service]\nExecCondition=/bin/demo\n"},
+		{"demo-argument.service", "[Service]\nExecStart=/usr/bin/env /usr/bin/demo\n"},
+		{"demo-flag.service", "[Service]\nExecStart=/opt/katl/demo/bin/demo --helper=/usr//bin/demo\n"},
+		{"demo-continued.service", "[Service]\nExecStart=/opt/katl/demo/bin/demo \\\n  /usr/bin/demo\n"},
+		{"demo-listener.socket", "[Socket]\nExecStartPost=/usr/bin/demo\n"},
+	}
+	entries := []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: "/opt/katl/demo/bin/demo", content: "program", mode: 0o755},
+		{name: "/usr/bin/demo", link: "../../opt/katl/demo/bin/demo"},
+		{name: units + "demo.service", content: "[Unit]\nDescription=/usr/bin/demo\n[Service]\nEnvironment=NAME=demo\nExecStart=/opt/katl/demo/bin/demo demo --root=/opt/katl/demo\nExecStartPost=true\n"},
+		{name: units + "demo.service.d/10-helper.conf", content: "[Service]\nExecStartPost=/usr/bin/demo\n"},
+	}
+	for _, unit := range refused {
+		entries = append(entries, tarEntry{name: units + unit.unit, content: unit.content})
+	}
+	bundle, readers := inspectionBundle(inspectionImage(t, entries), nil, "core", "systemd.units")
+
+	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+
+	for _, unit := range refused {
+		expectInspection(t, err, `systemd unit at "`+units+unit.unit+`"`)
+	}
+	expectInspection(t, err, `systemd unit at "`+units+`demo.service.d/10-helper.conf"`,
+		`names the command entry "demo". Name the program by its path under the prefix, "/opt/katl/demo/bin/demo"`)
+	if strings.Contains(err.Error(), `at "`+units+`demo.service":`) {
+		t.Errorf("inspection refused a unit that names its programs by their prefix paths:\n%v", err)
+	}
+}
+
+func TestInspectRuntimeHandlerPrograms(t *testing.T) {
+	sysext := inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: "/opt/katl/demo/bin/shim", content: "program", mode: 0o755},
+		{name: "/opt/katl/demo/bin/linked", link: "shim"},
+		{name: "/opt/katl/demo/data", content: "data"},
+		{name: "/usr/bin/containerd-shim-runsc-v1", link: "../../opt/katl/demo/bin/shim"},
+	})
+	base := pathinventory.Inventory{"usr/bin/containerd-shim-runc-v2": {Type: pathinventory.File}}
+	const own = "runtime_type='io.containerd.runsc.v1'\n"
+	for _, test := range []struct {
+		name, fields string
+		base         pathinventory.Inventory
+		want         string
+		missing      []string
+	}{
+		{name: "shim command entry", fields: own},
+		{name: "shim of the base", fields: "runtime_type='io.containerd.runc.v2'\n", base: base},
+		{name: "no shim", fields: "runtime_type='io.containerd.kata.v2'\n", base: base, want: "needs containerd-shim-kata-v2"},
+		{name: "unknown base", fields: "runtime_type='io.containerd.runc.v2'\n", want: "needs containerd-shim-runc-v2", missing: []string{"base path inventory"}},
+		{name: "no runtime type", fields: "", base: base, want: "names no shim"},
+		{name: "runtime type as a path", fields: "runtime_type='/opt/katl/demo/bin/shim'\n", base: base, want: "names no shim"},
+		{name: "runtime path", fields: own + "runtime_path='/opt/katl/demo/bin/linked'\n"},
+		{name: "runtime path without a shim name", fields: "runtime_type='io.containerd.kata.v2'\nruntime_path='/opt/katl/demo/bin/shim'\n", base: base, want: "needs containerd-shim-kata-v2"},
+		{name: "runtime path through an entry", fields: own + "runtime_path='/usr/bin/containerd-shim-runsc-v1'\n", want: "is not an executable file of this image"},
+		{name: "runtime path not executable", fields: own + "runtime_path='/opt/katl/demo/data'\n", want: "is not an executable file of this image"},
+		{name: "runtime path absent", fields: own + "runtime_path='/opt/katl/demo/bin/absent'\n", want: "is not an executable file of this image"},
+		{name: "runtime path leaving the prefix", fields: own + "runtime_path='/opt/katl/demo/../demo/bin/shim'\n", want: "is not an executable file of this image"},
+		{name: "empty runtime path", fields: own + "runtime_path=''\n", want: "is not an executable file of this image"},
+		{name: "runtime path in another case", fields: own + "Runtime_Path='/usr/bin/crun'\n", want: "Write runtime_path"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			confext := inspectionImage(t, []tarEntry{
+				{name: inspectConfextPath, content: inspectConfextRelease},
+				{name: "/etc/containerd/conf.d/50-demo.toml", content: runtimeDropIn("demo", test.fields)},
+			})
+			bundle, readers := inspectionBundle(sysext, confext, "containerd.runtime", "core")
+			bundle.Requires = slices.Insert(bundle.Requires, 1, extensionfacts.Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3"]`)})
+			bundle.Claims = []extensionfacts.Claim{{Kind: "containerd.runtime", Name: "demo"}}
+			facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: criRuntimePlugin}, BasePaths: test.base}
+
+			_, err := Inspect(bundle, readers, facts, nil)
+
+			var missing *TargetFactsError
+			var got []string
+			if errors.As(err, &missing) {
+				got = missing.Missing
+			}
+			if !slices.Equal(got, test.missing) {
+				t.Errorf("missing target facts = %q, want %q", got, test.missing)
+			}
+			if test.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			expectInspection(t, err, `containerd.runtime at "/etc/containerd/conf.d/50-demo.toml"`, test.want)
+		})
 	}
 }
 
@@ -257,11 +403,13 @@ func TestInspectRefusesBaseHandler(t *testing.T) {
 	inspect := func(handler string) error {
 		confext := inspectionImage(t, []tarEntry{
 			{name: inspectConfextPath, content: inspectConfextRelease},
-			{name: "/etc/containerd/conf.d/50-demo.toml", content: runtimeDropIn(handler, "")},
+			{name: "/etc/containerd/conf.d/50-demo.toml", content: runtimeDropIn(handler, "runtime_type='io.containerd.runc.v2'\n")},
 		})
 		bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), confext, "containerd.runtime", "core")
 		bundle.Requires = append(bundle.Requires, extensionfacts.Requirement{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3"]`)})
 		bundle.Claims = []extensionfacts.Claim{{Kind: "containerd.runtime", Name: handler}}
+		facts.BasePaths = pathinventory.Inventory{"usr/bin/containerd-shim-runc-v2": {Type: pathinventory.File}}
+
 		_, err := Inspect(bundle, readers, facts, nil)
 		return err
 	}
@@ -445,9 +593,10 @@ func TestInspectRecord(t *testing.T) {
 		t.Fatalf("images = %+v, want demo.raw as sysext and demo-conf.raw as confext", record.Images)
 	}
 	for name, want := range map[string]pathinventory.Entry{
-		"usr":                           {Type: "directory"},
-		"usr/bin/demo":                  {Type: "file"},
-		"usr/lib/demo/defaults/current": {Type: "symlink", Target: "../value"},
+		"usr":                            {Type: "directory"},
+		"usr/bin/demo":                   {Type: "symlink", Target: "../../opt/katl/demo/bin/demo"},
+		"opt/katl/demo/bin/demo":         {Type: "file"},
+		"opt/katl/demo/defaults/current": {Type: "symlink", Target: "../value"},
 	} {
 		if got := images["demo.raw"].Paths[name]; got != want {
 			t.Errorf("sysext inventory[%q] = %+v, want %+v", name, got, want)
@@ -465,7 +614,7 @@ func TestInspectRecord(t *testing.T) {
 	hashOf := func(content string) string { sum := sha256.Sum256([]byte(content)); return hex.EncodeToString(sum[:]) }
 	wantHooked := []extensionfacts.HookedFile{
 		{Path: "etc/containerd/conf.d/50-demo.toml", SHA256: hashOf(runtimeDropIn("runsc", "runtime_type='io.containerd.runsc.v1'") + "\n[plugins.'" + criRuntimePlugin + "'.containerd.runtimes.runsc.options]\nTypeUrl='x'\n")},
-		{Path: "usr/lib/systemd/system/demo.service", SHA256: hashOf("[Service]\nUser=demo\nStateDirectory=demo\n")},
+		{Path: "usr/lib/systemd/system/demo.service", SHA256: hashOf("[Service]\nExecStart=/opt/katl/demo/bin/demo demo\nUser=demo\nStateDirectory=demo\n")},
 		{Path: "usr/lib/systemd/system/demo.service.d/10-cache.conf", SHA256: hashOf("[Service]\nDynamicUser=yes\nCacheDirectory=demo-cache\nSupplementaryGroups=netdev\n")},
 	}
 	if !slices.Equal(record.HookedFiles, wantHooked) {

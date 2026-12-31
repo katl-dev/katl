@@ -1,0 +1,346 @@
+package vmtest
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionimage"
+	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/targetfacts"
+	"github.com/katl-dev/katl/internal/workstationtest"
+	"github.com/pelletier/go-toml/v2"
+)
+
+const (
+	prefixExtension = "vmtest-prefix"
+	prefixHandler   = "vmtest"
+	prefixShim      = "containerd-shim-vmtest-v1"
+)
+
+// runExtensionPrefixSmoke activates an extension built to the private prefix
+// layout and requires that the node finds its command by name, starts its unit
+// and runs a pod under its runtime handler, whose containers outlive a restart
+// of containerd.
+func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint string) (*GuestControl, *AgentClient) {
+	t.Helper()
+	fallback := currentGenerationFromGuest(t, ctx, guest)
+	ref := serveGuestPrefixExtension(t, ctx, guest)
+	// The restarted agent is active before it accepts management connections.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {
+		if _, err := runKatlctlOutcome(t, ctx, result, katlctl, prefixExtension+"-agent-ready", "node", "status", "cp-1"); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("management agent did not return after trusting the registry: %v", err)
+		}
+	}
+	change := `apiVersion: katl.dev/v1alpha1
+kind: NodeConfigurationChange
+metadata:
+  sourceID: operator
+  desiredVersion: "100"
+apply:
+  mode: next-boot
+spec:
+  systemExtensionSelections:
+    - bundle: ` + ref + `
+      units:
+        - name: ` + prefixExtension + `.service
+          enable: true
+          requiredForBootHealth: true
+`
+	file := filepath.Join(t.TempDir(), prefixExtension+".yaml")
+	if err := os.WriteFile(file, []byte(change), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	candidate := "2026.11.22-" + prefixExtension
+	submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, "config-apply-"+prefixExtension, "next-boot", candidate, file, false)
+	if selection := bootSelectionFromGuest(t, ctx, guest); selection.TrialGenerationID != candidate || selection.PreviousKnownGoodGenerationID != fallback {
+		t.Fatalf("%s selection = %#v", prefixExtension, selection)
+	}
+	previousBootID := guestBootID(t, ctx, client)
+	runKatlctl(t, ctx, result, katlctl, "host-reboot-"+prefixExtension, "node", "reboot", "cp-1", "--timeout", "10m")
+	_ = client.Close()
+	guest, client = reconnectGuestAfterGeneration(t, ctx, node, previousBootID, candidate)
+
+	guestCommand(t, ctx, guest, "prefix-unit", "systemctl", "is-active", prefixExtension+".service")
+	for name, argv := range map[string][]string{
+		"prefix-command-login":   {"/usr/bin/bash", "--login", "-c", prefixExtension},
+		"prefix-command-service": {prefixExtension},
+	} {
+		if got := strings.TrimSpace(guestRun(t, ctx, guest, name, argv...)); got != "ran from /opt/katl/"+prefixExtension+"/bin" {
+			t.Errorf("%s = %q, want the program under the prefix", name, got)
+		}
+	}
+
+	assertPodOutlivesContainerdRestart(t, ctx, guest)
+	return guest, client
+}
+
+// assertPodOutlivesContainerdRestart runs a pod with two containers under the
+// extension's handler. The runtime serves both from one shim, so containerd
+// finds the shim of the second one by name when it restarts.
+func assertPodOutlivesContainerdRestart(t *testing.T, ctx context.Context, guest *GuestControl) {
+	t.Helper()
+	const directory = "/var/lib/katl/test-artifacts/prefix-pod/"
+	// A node without Kubernetes does not start the container runtime.
+	guestCommand(t, ctx, guest, "prefix-start-containerd", "systemctl", "start", "containerd.service")
+	image := importSandboxImage(t, ctx, guest, directory)
+
+	client := directory + "cripod"
+	writeGuestFile(t, ctx, guest, client, buildGuestProgram(t, ctx, "cripod"), 0o755)
+	cripod := func(name string, into any, args ...string) {
+		t.Helper()
+		output := guestRun(t, ctx, guest, name, append([]string{client}, args...)...)
+		if into == nil {
+			return
+		}
+		if err := json.Unmarshal([]byte(output), into); err != nil {
+			t.Fatalf("%s: %v: %s", name, err, output)
+		}
+	}
+	var pod struct {
+		Pod        string            `json:"pod"`
+		Containers map[string]string `json:"containers"`
+	}
+	cripod("prefix-run-pod", &pod, "run", prefixHandler, image)
+	type container struct {
+		State string `json:"state"`
+		PID   int    `json:"pid"`
+	}
+	status := func(stage, name string) (current container) {
+		t.Helper()
+		cripod("prefix-status-"+stage+"-"+name, &current, "status", pod.Containers[name])
+		return current
+	}
+	started := map[string]container{}
+	for name := range pod.Containers {
+		current := status("before", name)
+		if current.State != "CONTAINER_RUNNING" || current.PID == 0 {
+			t.Fatalf("%s container = %+v, want it running", name, current)
+		}
+		started[name] = current
+	}
+
+	guestCommand(t, ctx, guest, "prefix-restart-containerd", "systemctl", "restart", "containerd.service")
+
+	for name, before := range started {
+		if current := status("after", name); current != before {
+			t.Errorf("%s container after the restart = %+v, want %+v still running", name, current, before)
+		}
+		guestCommand(t, ctx, guest, "prefix-process-"+name, "test", "-d", "/proc/"+strconv.Itoa(before.PID))
+	}
+	cripod("prefix-remove-pod", nil, "remove", pod.Pod)
+}
+
+// importSandboxImage builds an image that runs until it is stopped and imports
+// it under the name of containerd's sandbox image, which the node would
+// otherwise pull for the pod. It returns that name.
+func importSandboxImage(t *testing.T, ctx context.Context, guest *GuestControl, directory string) string {
+	t.Helper()
+	var config struct {
+		Plugins map[string]struct {
+			PinnedImages struct {
+				Sandbox string `toml:"sandbox"`
+			} `toml:"pinned_images"`
+		} `toml:"plugins"`
+	}
+	if err := toml.Unmarshal([]byte(guestRun(t, ctx, guest, "prefix-containerd-config", "/usr/bin/containerd", "config", "dump")), &config); err != nil {
+		t.Fatal(err)
+	}
+	image := config.Plugins["io.containerd.cri.v1.images"].PinnedImages.Sandbox
+	if image == "" {
+		t.Fatalf("containerd names no sandbox image: %+v", config)
+	}
+
+	binary := filepath.Join(t.TempDir(), "pause")
+	if err := os.WriteFile(binary, buildGuestProgram(t, ctx, "pause"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "pause.tar")
+	if err := WriteDockerArchive(archive, image, binary, "/pause"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGuestFile(t, ctx, guest, directory+"pause.tar", data, 0o644)
+	guestCommand(t, ctx, guest, "prefix-import-pause", "/usr/bin/ctr", "-n", "k8s.io", "images", "import", directory+"pause.tar")
+	return image
+}
+
+// buildGuestProgram returns the testdata program name, built to run on a node.
+func buildGuestProgram(t *testing.T, ctx context.Context, name string) []byte {
+	t.Helper()
+	binary := filepath.Join(t.TempDir(), name)
+	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-trimpath", "-ldflags", "-s -w", "-o", binary, "./internal/vmtest/testdata/"+name)
+	build.Dir = repoRoot(t)
+	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build %s program: %v: %s", name, err, output)
+	}
+	return []byte(readFile(t, binary))
+}
+
+// guestRun returns the output of argv run as a transient service, which
+// reaches programs and files that the test agent does not serve itself.
+func guestRun(t *testing.T, ctx context.Context, guest *GuestControl, name string, argv ...string) string {
+	t.Helper()
+	return guestCommandOutput(t, ctx, guest, name, append([]string{"/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect"}, argv...)...)
+}
+
+// serveGuestPrefixExtension publishes the prefix extension for the node to
+// select.
+func serveGuestPrefixExtension(t *testing.T, ctx context.Context, guest *GuestControl) string {
+	t.Helper()
+	// The base path inventory makes the record larger than a default read.
+	record, err := guest.ReadFile(ctx, GuestFileRequest{Path: "/" + targetfacts.RecordPath, MaxBytes: 6 << 20, StoreContent: true})
+	if err != nil || record.Truncated {
+		t.Fatalf("read target facts: truncated %t: %v", record.Truncated, err)
+	}
+	facts, err := targetfacts.Decode([]byte(readFile(t, record.Artifact)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := prefixExtensionRequest(t, ctx, facts, guestOSReleaseValue(t, ctx, guest, "SYSEXT_LEVEL"))
+
+	// A node does not admit a bundle that declares its requirements until a
+	// release advertises the ABI, so the images reach it in a bundle that
+	// declares none. What the node merges is what was inspected.
+	return serveGuestExtensionBundle(t, ctx, guest, request)
+}
+
+// prefixExtensionRequest builds the images of an extension that keeps
+// everything under its private prefix, requires that inspection accepts them
+// for the target, and returns the bundle that holds them.
+func prefixExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts.Facts, level string) systemextensionbundle.BuildRequest {
+	t.Helper()
+	render := func(record extensionrecord.Record) string {
+		t.Helper()
+		data, err := record.Render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	prefix := "/" + extensionrecord.Prefix(prefixExtension)
+	version := strconv.Itoa(facts.Interfaces.ContainerdConfig)
+
+	sysext := prefixImage(t, ctx, map[string]prefixEntry{
+		"usr/lib/extension-release.d/extension-release." + prefixExtension: {content: render(extensionrecord.V3Sysext(level, "x86-64", systemextensionbundle.ABI))},
+		// The runc shim of the base serves the handler, and finds the
+		// runtime it drives under the name runc.
+		prefix[1:] + "/bin/" + prefixShim:      {mode: 0o755, content: "#!/bin/sh\nPATH=" + prefix + "/libexec:$PATH exec /usr/bin/containerd-shim-runc-v2 \"$@\"\n"},
+		prefix[1:] + "/libexec/runc":           {mode: 0o755, content: "#!/bin/sh\nexec /usr/bin/crun \"$@\"\n"},
+		prefix[1:] + "/bin/" + prefixExtension: {mode: 0o755, content: "#!/bin/sh\necho ran from " + prefix + "/bin\n"},
+		"usr/bin/" + prefixShim:                {link: "../.." + prefix + "/bin/" + prefixShim},
+		"usr/bin/" + prefixExtension:           {link: "../.." + prefix + "/bin/" + prefixExtension},
+		"usr/lib/systemd/system/" + prefixExtension + ".service": {content: "[Unit]\nDescription=Run a program from a private prefix\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" +
+			prefix + "/bin/" + prefixExtension + "\n[Install]\nWantedBy=multi-user.target\n"},
+	})
+	confext := prefixImage(t, ctx, map[string]prefixEntry{
+		"etc/extension-release.d/extension-release." + prefixExtension + "-conf": {content: render(extensionrecord.V3Confext("x86-64", systemextensionbundle.ABI))},
+		"etc/containerd/conf.d/50-" + prefixExtension + ".toml": {content: "version = " + version + "\n[plugins.'" + facts.Interfaces.ContainerdRuntimePlugin +
+			"'.containerd.runtimes." + prefixHandler + "]\nruntime_type = 'io.containerd.vmtest.v1'\n"},
+	})
+	payloads := []systemextensionbundle.Input{
+		{Path: sysext, Role: systemextensionbundle.SysextRole, FileName: prefixExtension + ".raw"},
+		{Path: confext, Role: systemextensionbundle.ConfextRole, MediaType: systemextensionbundle.ConfextMediaType, FileName: prefixExtension + "-conf.raw"},
+	}
+	request := systemextensionbundle.BuildRequest{
+		Name: prefixExtension, ArtifactVersion: "v1", PayloadVersion: "v1", Architecture: "x86_64",
+		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
+		Payloads: payloads,
+	}
+	inspectPrefixExtension(t, request, version, facts)
+	return request
+}
+
+func inspectPrefixExtension(t *testing.T, request systemextensionbundle.BuildRequest, containerdConfig string, facts targetfacts.Facts) {
+	t.Helper()
+	provided := func(class string) extensionfacts.Requirement {
+		return extensionfacts.Requirement{Kind: "path-class", Comparison: "provided", Operand: json.RawMessage(`"` + class + `"`)}
+	}
+	request.Requires = []extensionfacts.Requirement{
+		{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + systemextensionbundle.ABI + `"`)},
+		{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["` + containerdConfig + `"]`)},
+		provided("containerd.runtime"), provided("core"), provided("systemd.units"),
+	}
+	request.Claims = []extensionfacts.Claim{{Kind: "containerd.runtime", Name: prefixHandler}}
+	built, err := systemextensionbundle.Build(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := map[string]io.ReaderAt{}
+	for _, payload := range request.Payloads {
+		image, err := os.Open(payload.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer image.Close()
+		images[payload.FileName] = image
+	}
+	if _, err := systemextensionbundle.Inspect(built.Bundle, images, facts, nil); err != nil {
+		t.Fatalf("inspection refuses the extension for this node: %v", err)
+	}
+}
+
+type prefixEntry struct {
+	mode          int64
+	content, link string
+}
+
+// prefixImage writes an extension image that holds entries and their parent
+// directories.
+func prefixImage(t *testing.T, ctx context.Context, entries map[string]prefixEntry) string {
+	t.Helper()
+	all := maps.Clone(entries)
+	for name := range entries {
+		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+			all[parent+"/"] = prefixEntry{mode: 0o755}
+		}
+	}
+	var stream bytes.Buffer
+	writer := tar.NewWriter(&stream)
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		entry := all[name]
+		header := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: entry.mode, Size: int64(len(entry.content))}
+		switch {
+		case strings.HasSuffix(name, "/"):
+			header.Typeflag = tar.TypeDir
+		case entry.link != "":
+			header.Typeflag, header.Linkname, header.Mode = tar.TypeSymlink, entry.link, 0o777
+		case entry.mode == 0:
+			header.Mode = 0o644
+		}
+		if err := writer.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(writer, entry.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	image := filepath.Join(t.TempDir(), "extension.raw")
+	if err := extensionimage.MakeImage(ctx, workstationtest.Tool(t, "mkfs.erofs"), image, &stream); err != nil {
+		t.Fatal(err)
+	}
+	return image
+}

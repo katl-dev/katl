@@ -169,8 +169,8 @@ katlctl system-extension build node-exporter
 katlctl system-extension test node-exporter --target katlos-install-2026.11.9-x86_64.squashfs
 ```
 
-`new` writes `extensions/NAME/recipe.yaml` and a unit skeleton under
-`rootfs/`. The recipe's `versions:` list has one entry for each supported
+`new` writes `extensions/NAME/recipe.yaml`, and under `rootfs/` a unit skeleton
+and the command entry of the program that the recipe installs. The recipe's `versions:` list has one entry for each supported
 version, each with a `revision` and its `sources`, a `url`, a `sha256` and an
 optional `license`. `license` is an SPDX license expression of identifiers from
 the [SPDX License List](https://spdx.org/licenses/) and its exceptions, such as
@@ -180,6 +180,29 @@ the [SPDX License List](https://spdx.org/licenses/) and its exceptions, such as
 `install` entries copy a source file, or a member of a tar or gzip-compressed
 tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
 join the sysext. The files under `rootfs/etc` become a confext.
+
+An extension's files live under one private prefix, `/opt/katl/NAME`, and they
+name each other by paths under it. Its configuration goes under `/etc/NAME`.
+It offers everything else to the host through a named entry:
+
+- A command is a relative symbolic link `/usr/bin/<command>` to an executable
+  file under the prefix, which puts `<command>` on the search path.
+- A CNI plugin is the same kind of link at `/usr/libexec/cni/<plugin>`.
+- A unit file goes in `/usr/lib/systemd/system`. Its `Exec*=` settings name the
+  extension's programs by their paths under the prefix, not by their command
+  entries.
+- A containerd runtime handler goes in the confext. The shim that containerd
+  derives from its `runtime_type`, such as `containerd-shim-runsc-v1` for
+  `io.containerd.runsc.v1`, is a command entry of the extension or a program
+  that KatlOS provides. A `runtime_path`, if set, names an executable under the
+  prefix.
+
+Inspection refuses a regular file at a command or plugin path, and any other
+content outside the prefix. Bundled libraries go directly in
+`/opt/katl/NAME/lib`. Software that expects to be installed in `/usr` is built
+for the prefix instead, for example with `--prefix=/opt/katl/NAME`. A source
+that is not an archive is made executable when it is installed under the
+prefix's `bin`, `sbin` or `libexec`; an archive member keeps its mode.
 
 To compile from source, add `build` to the recipe and write the script it names:
 
@@ -192,15 +215,17 @@ build:
 `sh` runs the script in the unpacked tar or gzip-compressed tar source that
 `sources` names, which every version must have. When the archive holds one
 top-level directory, the script starts inside it. It installs under `$DESTDIR`,
-for example `make DESTDIR="$DESTDIR" install`, and only the paths that an
-extension may hold are accepted. `$SOURCE_DIR` is the unpacked source and
+and only the paths that an extension may hold are accepted. `$SOURCE_DIR` is the
+unpacked source and
 `SOURCE_DATE_EPOCH` is set to 0, so that a build that honours it is
 reproducible. The SDK has `gcc`, `make`, binutils and `pkg-config`, and builds
 against glibc only: a library that the SDK lacks is not available to the script.
-The script has no network and cannot change the workspace. A program or library
-that links dynamically needs one `$ORIGIN`-relative `RUNPATH` to
-`/usr/lib/NAME/lib`, also when it needs only glibc; for a program in `/usr/bin`,
-link with `-Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib/NAME/lib'`.
+The script has no network and cannot change the workspace. Configure it for the
+prefix, such as with `make DESTDIR="$DESTDIR" prefix=/opt/katl/NAME install`,
+and link each command into `$DESTDIR/usr/bin` or `rootfs/usr/bin`. A program or
+library that links dynamically needs one `$ORIGIN`-relative `RUNPATH` to
+`/opt/katl/NAME/lib`, also when it needs only glibc; for a program in the
+prefix's `bin`, link with `-Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib'`.
 
 `pin NAME VERSION` and `build NAME` read `extensions/NAME` under the current
 directory, the workspace root, where `build` also keeps `_build`.

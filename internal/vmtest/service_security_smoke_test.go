@@ -98,12 +98,7 @@ func TestInstalledRuntimeServiceSecuritySmoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	const guestProbe = "/var/lib/katl/test-artifacts/service-security"
-	for offset := 0; offset < len(probe); offset += 512 << 10 {
-		end := min(offset+(512<<10), len(probe))
-		if _, err := guest.WriteFile(ctx, GuestFileRequest{Path: guestProbe, Content: probe[offset:end], Mode: 0o755, Offset: uint64(offset), Truncate: offset == 0}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeGuestFile(t, ctx, guest, guestProbe, probe, 0o755)
 	writeGuestFile(t, ctx, guest, "/var/lib/katl/test-artifacts/security-secret", []byte("root credential fixture"), 0o600)
 	config, err := json.Marshal(apiproxy.Config{
 		TLSName: "127.0.0.1", CanonicalEndpoint: "127.0.0.1:6443",

@@ -50,12 +50,20 @@ func serveGuestSystemExtension(t *testing.T, ctx context.Context, guest *GuestCo
 	if output, err := exec.CommandContext(ctx, "mksquashfs", tree, image, "-noappend", "-all-root", "-no-xattrs", "-quiet").CombinedOutput(); err != nil {
 		t.Fatalf("build %s sysext: %v\n%s", name, err, output)
 	}
-	layout := t.TempDir()
-	packed, _, err := systemextensionbundle.Export(ctx, layout, systemextensionbundle.BuildRequest{
+	return serveGuestExtensionBundle(t, ctx, guest, systemextensionbundle.BuildRequest{
 		Name: name, ArtifactVersion: "v1", PayloadVersion: "v1", Architecture: "x86_64",
 		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
 		Payloads: []systemextensionbundle.Input{{Path: image, Role: systemextensionbundle.SysextRole, FileName: name + ".raw"}},
-	}, nil)
+	})
+}
+
+// serveGuestExtensionBundle publishes the bundle that request describes, as
+// serveGuestSystemExtension does.
+func serveGuestExtensionBundle(t *testing.T, ctx context.Context, guest *GuestControl, request systemextensionbundle.BuildRequest) string {
+	t.Helper()
+	name := request.Name
+	layout := t.TempDir()
+	packed, _, err := systemextensionbundle.Export(ctx, layout, request, nil)
 	if err != nil {
 		t.Fatalf("export %s bundle: %v", name, err)
 	}

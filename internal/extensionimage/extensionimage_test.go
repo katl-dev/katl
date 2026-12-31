@@ -265,12 +265,12 @@ func TestEntriesRejectsInodeFormat(t *testing.T) {
 		format  uint64
 		feature string
 	}{
-		{"compressed", "/usr/share/e0demo/numbers.txt", layoutCompressedFull << 1, "compressed data layout"},
-		{"compact compressed", "/usr/share/e0demo/numbers.txt", layoutCompressedCompact << 1, "compressed data layout"},
-		{"chunk-based", "/usr/share/e0demo/numbers.txt", layoutChunkBased << 1, "chunk-based data layout"},
-		{"dot-omitted", "/usr/share/e0demo", formatNlink1OrDotOmitted | layoutFlatInline<<1, "dot-omitted"},
-		{"nlink_1", "/usr/bin/e0demo", formatNlink1OrDotOmitted | layoutFlatInline<<1, "nlink_1"},
-		{"unknown format bit", "/usr/bin/e0demo", 0x20 | layoutFlatInline<<1, "inode format bits 0x20"},
+		{"compressed", "/opt/katl/e0demo/numbers.txt", layoutCompressedFull << 1, "compressed data layout"},
+		{"compact compressed", "/opt/katl/e0demo/numbers.txt", layoutCompressedCompact << 1, "compressed data layout"},
+		{"chunk-based", "/opt/katl/e0demo/numbers.txt", layoutChunkBased << 1, "chunk-based data layout"},
+		{"dot-omitted", "/opt/katl/e0demo", formatNlink1OrDotOmitted | layoutFlatInline<<1, "dot-omitted"},
+		{"nlink_1", "/opt/katl/e0demo/bin/e0demo", formatNlink1OrDotOmitted | layoutFlatInline<<1, "nlink_1"},
+		{"unknown format bit", "/opt/katl/e0demo/bin/e0demo", 0x20 | layoutFlatInline<<1, "inode format bits 0x20"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			image := fixture(t, "e0demo")
@@ -310,10 +310,10 @@ func TestEntriesSymlinkLoops(t *testing.T) {
 		}
 	}
 	for p, target := range map[string]string{
-		"/usr/lib/e0demo/a":    "b",
-		"/usr/lib/e0demo/b":    "a",
-		"/usr/lib/e0demo/self": "self",
-		"/usr/lib/e0demo/up":   "../../../../../..",
+		"/opt/katl/e0demo/a":    "b",
+		"/opt/katl/e0demo/b":    "a",
+		"/opt/katl/e0demo/self": "self",
+		"/opt/katl/e0demo/up":   "../../../../../..",
 	} {
 		if got[p] != target {
 			t.Errorf("%s -> %q, want %q", p, got[p], target)
@@ -336,9 +336,9 @@ func TestHostile(t *testing.T) {
 		{
 			name: "directory cycle", fixture: "e0demo",
 			patch: func(t *testing.T, image []byte, l located) {
-				// /usr/lib/e0demo's entry for itself in /usr/lib now names /usr.
-				off := l.dirent(t, image, "/usr/lib", "e0demo").offset
-				patchUint(t, image, off, 8, l.entries["/usr"].ino.nid)
+				// The entry for e0demo in /opt/katl now names /opt.
+				off := l.dirent(t, image, "/opt/katl", "e0demo").offset
+				patchUint(t, image, off, 8, l.entries["/opt"].ino.nid)
 			},
 			wantErr: isCorrupt("already reachable"),
 		},
@@ -378,16 +378,16 @@ func TestHostile(t *testing.T) {
 		{
 			name: "oversized inode", fixture: "e0demo",
 			patch: func(t *testing.T, image []byte, l located) {
-				patchUint(t, image, l.inodeOffset(t, "/usr/share/e0demo/numbers.txt")+8, 4, 0xffffffff)
+				patchUint(t, image, l.inodeOffset(t, "/opt/katl/e0demo/numbers.txt")+8, 4, 0xffffffff)
 			},
-			wantErr: isCorrupt("/usr/share/e0demo/numbers.txt: size 4294967295 exceeds"),
+			wantErr: isCorrupt("/opt/katl/e0demo/numbers.txt: size 4294967295 exceeds"),
 		},
 		{
 			name: "data outside the image", fixture: "e0demo",
 			patch: func(t *testing.T, image []byte, l located) {
-				patchUint(t, image, l.inodeOffset(t, "/usr/share/e0demo/numbers.txt")+16, 4, 0xfffffff0)
+				patchUint(t, image, l.inodeOffset(t, "/opt/katl/e0demo/numbers.txt")+16, 4, 0xfffffff0)
 			},
-			wantErr: isCorrupt("/usr/share/e0demo/numbers.txt: data blocks"),
+			wantErr: isCorrupt("/opt/katl/e0demo/numbers.txt: data blocks"),
 		},
 		{
 			name: "expanded size", fixture: "e0demo",

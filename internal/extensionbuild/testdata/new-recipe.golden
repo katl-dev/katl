@@ -5,7 +5,7 @@ abi: katl-extension-1
 install:
   - from: main
     path: demo-${version}-linux-${arch}/demo
-    to: /usr/bin/demo
+    to: /opt/katl/demo/bin/demo
 versions:
   # renovate: datasource=github-releases packageName=OWNER/REPOSITORY depName=demo
   - version: "1.0.0"

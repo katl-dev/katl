@@ -10,6 +10,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -124,6 +125,17 @@ abi: katl-extension-1
 `+install+"versions:\n"+strings.ReplaceAll(versions, "HOST", w.server.URL), 0o644)
 }
 
+func (w *workspace) link(t *testing.T, name, target string) {
+	t.Helper()
+	location := filepath.Join(w.directory, name)
+	if err := os.MkdirAll(filepath.Dir(location), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, location); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (w *workspace) buildVersion(t *testing.T, version string) (extensionbuild.Built, error) {
 	t.Helper()
 	request := w.request(version)
@@ -143,7 +155,7 @@ func (w *workspace) request(version string) extensionbuild.BuildRequest {
 const demoInstall = `install:
   - from: main
     path: demo-${version}/demo
-    to: /usr/bin/demo
+    to: /opt/katl/demo/bin/demo
 `
 
 func demoVersions(main []byte) string {
@@ -213,12 +225,13 @@ func TestBuildWritesAV3Layout(t *testing.T) {
 	main := archive(t, member{"demo-1.0.0/demo", 0o755, binary}, member{"demo-1.0.0/README", 0o644, "read me"})
 	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
 	w.recipe(t, demoInstall, demoVersions(main))
-	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/usr/bin/demo\n", 0o644)
-	w.write(t, "rootfs/usr/share/demo/note", "a note\n", 0o600)
+	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/opt/katl/demo/bin/demo\n", 0o644)
+	w.write(t, "rootfs/opt/katl/demo/share/note", "a note\n", 0o600)
 	w.write(t, "rootfs/etc/demo/demo.conf", "greeting=hello\n", 0o664)
-	if err := os.Symlink("./note", filepath.Join(w.directory, "rootfs/usr/share/demo/link")); err != nil {
+	if err := os.Symlink("./note", filepath.Join(w.directory, "rootfs/opt/katl/demo/share/link")); err != nil {
 		t.Fatal(err)
 	}
+	w.link(t, "rootfs/usr/bin/demo", "../../opt/katl/demo/bin/demo")
 
 	built, err := w.buildVersion(t, "1.0.0")
 	if err != nil {
@@ -240,19 +253,23 @@ func TestBuildWritesAV3Layout(t *testing.T) {
 	}
 	wantSysext := map[string]imageEntry{
 		"/":                            {mode: 0o755},
+		"/opt":                         {mode: 0o755},
+		"/opt/katl":                    {mode: 0o755},
+		"/opt/katl/demo":               {mode: 0o755},
+		"/opt/katl/demo/bin":           {mode: 0o755},
+		"/opt/katl/demo/bin/demo":      {mode: 0o755, content: binary},
+		"/opt/katl/demo/share":         {mode: 0o755},
+		"/opt/katl/demo/share/note":    {mode: 0o644, content: "a note\n"},
+		"/opt/katl/demo/share/link":    {mode: 0o777, content: "./note"},
 		"/usr":                         {mode: 0o755},
 		"/usr/bin":                     {mode: 0o755},
-		"/usr/bin/demo":                {mode: 0o755, content: binary},
+		"/usr/bin/demo":                {mode: 0o777, content: "../../opt/katl/demo/bin/demo"},
 		"/usr/lib":                     {mode: 0o755},
 		"/usr/lib/extension-release.d": {mode: 0o755},
 		"/usr/lib/extension-release.d/extension-release.demo": {mode: 0o644, content: sysextRecord},
 		"/usr/lib/systemd":                     {mode: 0o755},
 		"/usr/lib/systemd/system":              {mode: 0o755},
-		"/usr/lib/systemd/system/demo.service": {mode: 0o644, content: "[Service]\nExecStart=/usr/bin/demo\n"},
-		"/usr/share":                           {mode: 0o755},
-		"/usr/share/demo":                      {mode: 0o755},
-		"/usr/share/demo/note":                 {mode: 0o644, content: "a note\n"},
-		"/usr/share/demo/link":                 {mode: 0o777, content: "./note"},
+		"/usr/lib/systemd/system/demo.service": {mode: 0o644, content: "[Service]\nExecStart=/opt/katl/demo/bin/demo\n"},
 	}
 	wantConfext := map[string]imageEntry{
 		"/":                        {mode: 0o755},
@@ -368,12 +385,50 @@ func attachedSBOM(t *testing.T, layout string) (bundle, referrer string, sbom oc
 	return bundle, referrer, sbom
 }
 
+// A download carries no mode, so where it is installed decides it.
+func TestBuildMakesRawSourcesExecutableInProgramDirectories(t *testing.T) {
+	tool := []byte("tool\n")
+	w := newWorkspace(t, map[string][]byte{"/tool": tool})
+	modes := map[string]fs.FileMode{
+		"/opt/katl/demo/bin/tool":             0o755,
+		"/opt/katl/demo/sbin/tool":            0o755,
+		"/opt/katl/demo/libexec/tool":         0o755,
+		"/opt/katl/demo/libexec/helpers/tool": 0o755,
+		"/opt/katl/demo/share/tool":           0o644,
+		"/opt/katl/demo/share/bin/tool":       0o644,
+		"/opt/katl/demo/bin.d/tool":           0o644,
+	}
+	install := "install:\n"
+	for _, to := range slices.Sorted(maps.Keys(modes)) {
+		install += "  - from: tool\n    to: " + to + "\n"
+	}
+	w.recipe(t, install, `  - version: "1.0.0"
+    revision: 1
+    sources:
+      tool:
+        url: HOST/tool
+        sha256: `+digest(tool)+`
+`)
+
+	built, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, images := readImages(t, built)
+	for name, mode := range modes {
+		if got := images["demo.raw"][name].mode; got != mode {
+			t.Errorf("%s has mode %o, want %o", name, got, mode)
+		}
+	}
+}
+
 func TestBuildAttachesAnSBOMOfItsInputs(t *testing.T) {
 	helper := "#!/bin/sh\necho helper\n"
 	main := archive(t, member{"demo-1.0.0/demo", 0o755, "demo binary\n"}, member{"demo-1.0.0/README", 0o644, "read me"})
 	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main, "/helper-1.0.0-x86_64": []byte(helper)})
 	w.recipe(t, demoInstall+`  - from: helper
-    to: /usr/bin/demo-helper
+    to: /opt/katl/demo/bin/demo-helper
 `, `  - version: "1.0.0"
     revision: 3
     sources:
@@ -457,9 +512,12 @@ func TestBuildRejectsContentThatCannotBeAnExtension(t *testing.T) {
 		rootfs  func(t *testing.T, w *workspace)
 		want    string
 	}{
-		{name: "rootfs outside usr, opt and etc", source: main, install: demoInstall, want: "/var is outside /usr, /opt and /etc",
-			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/var/lib/state", "x", 0o644) }},
-		{name: "absolute symlink", source: main, install: demoInstall, want: "must be relative",
+		{
+			name: "rootfs outside usr, opt and etc", source: main, install: demoInstall, want: "/var is outside /usr, /opt and /etc",
+			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/var/lib/state", "x", 0o644) },
+		},
+		{
+			name: "absolute symlink", source: main, install: demoInstall, want: "must be relative",
 			rootfs: func(t *testing.T, w *workspace) {
 				if err := os.MkdirAll(filepath.Join(w.directory, "rootfs/usr/lib"), 0o755); err != nil {
 					t.Fatal(err)
@@ -467,13 +525,18 @@ func TestBuildRejectsContentThatCannotBeAnExtension(t *testing.T) {
 				if err := os.Symlink("/etc/passwd", filepath.Join(w.directory, "rootfs/usr/lib/passwd")); err != nil {
 					t.Fatal(err)
 				}
-			}},
-		{name: "set-user-ID file in rootfs", source: main, install: demoInstall, want: "set-user-ID",
-			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/usr/bin/tool", "x", 0o755|fs.ModeSetuid) }},
+			},
+		},
+		{
+			name: "set-user-ID file in rootfs", source: main, install: demoInstall, want: "set-user-ID",
+			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/usr/bin/tool", "x", 0o755|fs.ModeSetuid) },
+		},
 		{name: "set-user-ID archive member", source: main, want: "set-user-ID", install: strings.Replace(demoInstall, "demo-${version}/demo", "demo-${version}/suid", 1)},
-		{name: "install and rootfs provide one path", source: main, install: demoInstall, want: "/usr/bin/demo is provided by both rootfs/usr/bin/demo and install from main",
-			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/usr/bin/demo", "x", 0o755) }},
-		{name: "install outside the images", source: main, want: "install to \"/var/demo\"", install: strings.Replace(demoInstall, "/usr/bin/demo", "/var/demo", 1)},
+		{
+			name: "install and rootfs provide one path", source: main, install: demoInstall, want: "/opt/katl/demo/bin/demo is provided by both rootfs/opt/katl/demo/bin/demo and install from main",
+			rootfs: func(t *testing.T, w *workspace) { w.write(t, "rootfs/opt/katl/demo/bin/demo", "x", 0o755) },
+		},
+		{name: "install outside the images", source: main, want: "install to \"/var/demo\"", install: strings.Replace(demoInstall, "/opt/katl/demo/bin/demo", "/var/demo", 1)},
 		{name: "missing archive member", source: main, want: `no member "demo-1.0.0/absent"`, install: strings.Replace(demoInstall, "demo-${version}/demo", "demo-${version}/absent", 1)},
 		{name: "compression it cannot read", source: zstd, install: demoInstall, want: "zstd-compressed"},
 		{name: "nothing to install", source: main, want: "installs nothing"},
@@ -539,8 +602,8 @@ func TestBuildDeclaresWhatInspectionDerives(t *testing.T) {
 	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
 	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
 	w.recipe(t, demoInstall, demoVersions(main))
-	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/usr/bin/demo\nDynamicUser=yes\nStateDirectory=demo\n", 0o644)
-	w.write(t, "rootfs/usr/share/demo/note", "a note\n", 0o644)
+	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/opt/katl/demo/bin/demo\nDynamicUser=yes\nStateDirectory=demo\n", 0o644)
+	w.write(t, "rootfs/opt/katl/demo/share/note", "a note\n", 0o644)
 	w.write(t, "rootfs/etc/demo/demo.conf", "greeting=hello\n", 0o644)
 
 	built, err := w.buildVersion(t, "1.0.0")
@@ -593,7 +656,7 @@ func TestBuildRefusesWhatInspectionRefuses(t *testing.T) {
 		}
 	}
 
-	w.write(t, unit, "[Service]\nExecStart=/usr/bin/demo\nUser=demo\n", 0o644)
+	w.write(t, unit, "[Service]\nExecStart=/opt/katl/demo/bin/demo\nUser=demo\n", 0o644)
 	refused(t)
 	layouts := filepath.Join(w.build, "extensions", "demo")
 	if entries, err := os.ReadDir(layouts); err != nil || len(entries) != 0 {
@@ -601,16 +664,38 @@ func TestBuildRefusesWhatInspectionRefuses(t *testing.T) {
 	}
 
 	// A refused rebuild keeps the layout that the last accepted build wrote.
-	w.write(t, unit, "[Service]\nExecStart=/usr/bin/demo\nDynamicUser=yes\n", 0o644)
+	w.write(t, unit, "[Service]\nExecStart=/opt/katl/demo/bin/demo\nDynamicUser=yes\n", 0o644)
 	accepted, err := w.buildVersion(t, "1.0.0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.write(t, unit, "[Service]\nExecStart=/usr/bin/demo\nUser=demo\n", 0o644)
+	w.write(t, unit, "[Service]\nExecStart=/opt/katl/demo/bin/demo\nUser=demo\n", 0o644)
 	refused(t)
 	readImages(t, accepted)
 	if entries, err := os.ReadDir(layouts); err != nil || len(entries) != 1 {
 		t.Errorf("refused rebuild left %v, %v; want only the accepted layout", entries, err)
+	}
+}
+
+func TestBuildRefusesContentOutsideThePrefix(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	for _, test := range []struct{ name, to, path, want string }{
+		{name: "program installed as a command", to: "/usr/bin/demo", path: "/usr/bin/demo", want: "a command or plugin entry is a relative symbolic link"},
+		{name: "private content in usr", to: "/usr/lib/demo/demo", path: "/usr/lib/demo/demo", want: `Move private content under "/opt/katl/demo"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+			w.recipe(t, strings.Replace(demoInstall, "/opt/katl/demo/bin/demo", test.to, 1), demoVersions(main))
+
+			_, err := w.buildVersion(t, "1.0.0")
+
+			if err == nil || !strings.Contains(err.Error(), test.path) || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Build = %v, want %s refused with %q", err, test.path, test.want)
+			}
+			if _, err := os.Stat(filepath.Join(w.build, "extensions", "demo", "1.0.0-katl.3")); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("refused build left a layout: %v", err)
+			}
+		})
 	}
 }
 

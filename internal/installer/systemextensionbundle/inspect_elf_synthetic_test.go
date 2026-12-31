@@ -169,7 +169,7 @@ func inspectSyntheticStats(t *testing.T, libraries map[string][]byte) (*inspecto
 func syntheticEntries(libraries map[string][]byte) []tarEntry {
 	entries := []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}
 	for name, content := range libraries {
-		entries = append(entries, tarEntry{name: "/usr/lib/demo/lib/" + name, content: string(content)})
+		entries = append(entries, tarEntry{name: "/opt/katl/demo/lib/" + name, content: string(content)})
 	}
 	return entries
 }
@@ -190,7 +190,7 @@ func TestInspectELFNamesAreNotAmplified(t *testing.T) {
 	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
 	runtime.ReadMemStats(&after)
 
-	expectInspection(t, err, `ELF dynamic metadata at "/usr/lib/demo/lib/lib.so"`, "name exceeds")
+	expectInspection(t, err, `ELF dynamic metadata at "/opt/katl/demo/lib/lib.so"`, "name exceeds")
 	if strings.Count(err.Error(), "\n") > 4 {
 		t.Errorf("one bad string produced %d error lines", strings.Count(err.Error(), "\n")+1)
 	}
@@ -216,7 +216,7 @@ func TestInspectELFOverlappingNamesAreBounded(t *testing.T) {
 
 	err := inspectSynthetic(t, map[string][]byte{"lib.so": object.build()})
 
-	expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "budget exhausted")
+	expectInspection(t, err, `ELF symbols at "/opt/katl/demo/lib/lib.so"`, "budget exhausted")
 }
 
 // totalAlloc reports the bytes that run allocates.
@@ -247,7 +247,7 @@ func TestInspectELFSectionNamesAreBounded(t *testing.T) {
 		{
 			name:     "headers sharing a long name",
 			headers:  4000,
-			want:     []string{`ELF section headers at "/usr/lib/demo/lib/lib.so"`, "invalid ELF section headers"},
+			want:     []string{`ELF section headers at "/opt/katl/demo/lib/lib.so"`, "invalid ELF section headers"},
 			maxAlloc: 16 << 20,
 		},
 		{
@@ -259,14 +259,14 @@ func TestInspectELFSectionNamesAreBounded(t *testing.T) {
 			name:     "32-bit big-endian headers sharing a long name",
 			headers:  4000,
 			raw:      bigEndian32Sections,
-			want:     []string{`ELF section headers at "/usr/lib/demo/lib/lib.so"`, "invalid ELF section headers"},
+			want:     []string{`ELF section headers at "/opt/katl/demo/lib/lib.so"`, "invalid ELF section headers"},
 			maxAlloc: 16 << 20,
 		},
 		{
 			name:     "32-bit big-endian names within the limit",
 			headers:  60,
 			raw:      bigEndian32Sections,
-			want:     []string{`ELF architecture at "/usr/lib/demo/lib/lib.so"`},
+			want:     []string{`ELF architecture at "/opt/katl/demo/lib/lib.so"`},
 			maxAlloc: 40 << 20,
 		},
 		{
@@ -279,7 +279,7 @@ func TestInspectELFSectionNamesAreBounded(t *testing.T) {
 				binary.LittleEndian.PutUint16(data[60:], 0)
 				binary.LittleEndian.PutUint64(data[sections+32:], 1<<40)
 			},
-			want:     []string{`ELF section headers at "/usr/lib/demo/lib/lib.so"`, "invalid ELF section headers"},
+			want:     []string{`ELF section headers at "/opt/katl/demo/lib/lib.so"`, "invalid ELF section headers"},
 			maxAlloc: 16 << 20,
 		},
 	} {
@@ -339,7 +339,7 @@ func TestInspectELFUnresolvedSymbolErrorsAreBounded(t *testing.T) {
 	var err error
 	allocated := totalAlloc(func() { err = inspectSynthetic(t, libraries) })
 
-	expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "not_in_glibc_00000000", "further errors are omitted")
+	expectInspection(t, err, `ELF symbols at "/opt/katl/demo/lib/lib.so"`, "not_in_glibc_00000000", "further errors are omitted")
 	if lines := strings.Count(err.Error(), "\n") + 1; lines > maxObjectFailures+1 {
 		t.Errorf("%d unresolved symbols produced %d error lines, want at most %d", symbols, lines, maxObjectFailures+1)
 	}
@@ -409,7 +409,7 @@ func TestInspectELFUnversionedSymbols(t *testing.T) {
 			libraries: map[string][]byte{
 				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[0]}, symbols: []syntheticSymbol{{offsets[4], globalFunc, 0}}}.build(),
 			},
-			want: []string{"not_in_glibc", `/usr/lib/demo/lib/a.so`},
+			want: []string{"not_in_glibc", `/opt/katl/demo/lib/a.so`},
 		},
 		{
 			name: "defined by a library the object does not need",
@@ -417,7 +417,7 @@ func TestInspectELFUnversionedSymbols(t *testing.T) {
 				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[0]}, symbols: []syntheticSymbol{{offsets[3], globalFunc, 0}}}.build(),
 				"b.so": provider,
 			},
-			want: []string{"helper", `/usr/lib/demo/lib/a.so`},
+			want: []string{"helper", `/opt/katl/demo/lib/a.so`},
 		},
 		{
 			name: "defined only by a baseline library the object does not need",
@@ -425,7 +425,7 @@ func TestInspectELFUnversionedSymbols(t *testing.T) {
 				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[1]}, symbols: []syntheticSymbol{{offsets[5], globalFunc, 0}}}.build(),
 				"b.so": needs().build(),
 			},
-			want: []string{"memcpy", `/usr/lib/demo/lib/a.so`},
+			want: []string{"memcpy", `/opt/katl/demo/lib/a.so`},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -519,7 +519,7 @@ func TestInspectELFBaselineLookupsAreBounded(t *testing.T) {
 		var err error
 		allocated := totalAlloc(func() { check, err = inspectSyntheticStats(t, map[string][]byte{"lib.so": object.build()}) })
 
-		expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/lib.so"`, "further errors are omitted")
+		expectInspection(t, err, `ELF symbols at "/opt/katl/demo/lib/lib.so"`, "further errors are omitted")
 		t.Logf("%d baseline lookups, %d bytes allocated", check.exportLookups, allocated)
 		// One baseline library is needed, so each symbol costs one lookup.
 		if check.exportLookups > symbols {
@@ -556,7 +556,7 @@ func TestInspectELFBaselineLookupsAreBounded(t *testing.T) {
 		var err error
 		allocated := totalAlloc(func() { check, err = inspectSyntheticStats(t, libraries) })
 
-		expectInspection(t, err, `ELF symbols at "/usr/lib/demo/lib/root.so"`, "not_in_glibc_00000000")
+		expectInspection(t, err, `ELF symbols at "/opt/katl/demo/lib/root.so"`, "not_in_glibc_00000000")
 		t.Logf("%d baseline lookups, %d bytes allocated", check.exportLookups, allocated)
 		if check.exportLookups > symbols {
 			t.Errorf("%d symbols and %d copies of a library naming libc.so.6 %d times made %d lookups, want at most %d", symbols, copies, neededEntries, check.exportLookups, symbols)
@@ -654,7 +654,7 @@ func TestInspectELFMissingLibraryErrorsAreBounded(t *testing.T) {
 		var err error
 		allocated := totalAlloc(func() { err = inspectSynthetic(t, libraries) })
 
-		expectInspection(t, err, `ELF library closure at "/usr/lib/demo/lib/lib000.so"`, `"missing.so" is unavailable`)
+		expectInspection(t, err, `ELF library closure at "/opt/katl/demo/lib/lib000.so"`, `"missing.so" is unavailable`)
 		if lines := strings.Count(err.Error(), "\n") + 1; lines != copies {
 			t.Errorf("%d objects naming one missing library produced %d error lines, want %d", copies, lines, copies)
 		}
@@ -676,7 +676,7 @@ func TestInspectELFMissingLibraryErrorsAreBounded(t *testing.T) {
 
 		err := inspectSynthetic(t, libraries)
 
-		expectInspection(t, err, `ELF library closure at "/usr/lib/demo/lib/lib.so"`, `"missing00000.so" is unavailable`, "further errors are omitted")
+		expectInspection(t, err, `ELF library closure at "/opt/katl/demo/lib/lib.so"`, `"missing00000.so" is unavailable`, "further errors are omitted")
 		if lines := strings.Count(err.Error(), "\n") + 1; lines > maxObjectFailures+1 {
 			t.Errorf("%d missing libraries produced %d error lines, want at most %d", neededEntries, lines, maxObjectFailures+1)
 		}
@@ -698,7 +698,7 @@ func TestInspectorFailuresAreBounded(t *testing.T) {
 	t.Run("one object", func(t *testing.T) {
 		check := &inspector{elfBudget: budget}
 		for range reports {
-			check.reject("rule", "/usr/lib/demo/lib/lib.so", "%s", message)
+			check.reject("rule", "/opt/katl/demo/lib/lib.so", "%s", message)
 		}
 		if got := len(check.failures); got > maxObjectFailures+1 {
 			t.Errorf("%d reports kept %d errors, want at most %d", reports, got, maxObjectFailures+1)
@@ -708,7 +708,7 @@ func TestInspectorFailuresAreBounded(t *testing.T) {
 	t.Run("many objects", func(t *testing.T) {
 		check := &inspector{elfBudget: budget}
 		for n := range reports {
-			check.reject("rule", fmt.Sprintf("/usr/lib/demo/lib/lib%07d.so", n), "%s", message)
+			check.reject("rule", fmt.Sprintf("/opt/katl/demo/lib/lib%07d.so", n), "%s", message)
 		}
 		if got := retained(check); got > budget {
 			t.Errorf("%d reports kept %d bytes of errors, want at most the %d byte budget", reports, got, budget)

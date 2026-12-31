@@ -19,18 +19,18 @@ import (
 func TestInspectELFClosure(t *testing.T) {
 	link := fixtureLinker(t)
 	runpath := "-Wl,-rpath,$ORIGIN"
-	lib := "/usr/lib/demo/lib/"
+	lib := "/opt/katl/demo/lib/"
 	link("grand.so", "void grand(void) {}", "-shared", "-Wl,-soname,grand.so", runpath)
 	link("child.so", "void grand(void); void child(void) { grand(); }", "-shared", "-Wl,-soname,child.so", runpath, "-l:grand.so")
 	link("parent.so", "void child(void); void parent(void) { child(); }", "-shared", "-Wl,-soname,parent.so", runpath, "-l:child.so")
 	link("plugin.so", "void child(void); void plugin(void) { child(); }", "-shared", "-Wl,-soname,plugin.so", runpath, "-l:child.so")
-	link("demo", "void parent(void); void _start(void) { parent(); }", "-pie", "-Wl,--dynamic-linker,/lib64/ld-linux-x86-64.so.2", "-Wl,-rpath,$ORIGIN/../lib/demo/lib", "-l:parent.so")
+	link("demo", "void parent(void); void _start(void) { parent(); }", "-pie", "-Wl,--dynamic-linker,/lib64/ld-linux-x86-64.so.2", "-Wl,-rpath,$ORIGIN/../lib", "-l:parent.so")
 	link("static", "void _start(void) {}", "-static")
 
 	sy := []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
-		{name: "/usr/bin/demo", content: link("demo", "")},
-		{name: "/usr/bin/static", content: link("static", "")},
+		{name: "/opt/katl/demo/bin/demo", content: link("demo", "")},
+		{name: "/opt/katl/demo/bin/static", content: link("static", "")},
 		{name: lib + "parent.so", content: link("parent.so", "")},
 		{name: lib + "child.so", content: link("child.so", "")},
 		{name: lib + "plugin.so", link: "plugin.so.1"},
@@ -45,7 +45,7 @@ func TestInspectELFClosure(t *testing.T) {
 	// A one-level dependency check would never see child.so -> grand.so.
 	bundle, readers = inspectionBundle(inspectionImage(t, sy[:len(sy)-1]), nil, "core")
 	_, err := Inspect(bundle, readers, targetfacts.Facts{}, []string{lib + "plugin.so", lib + "missing.so"})
-	expectInspection(t, err, `ELF library closure at "/usr/lib/demo/lib/child.so": "grand.so" is unavailable`, `ELF plugin at "/usr/lib/demo/lib/missing.so"`)
+	expectInspection(t, err, `ELF library closure at "/opt/katl/demo/lib/child.so": "grand.so" is unavailable`, `ELF plugin at "/opt/katl/demo/lib/missing.so"`)
 }
 
 func TestInspectELFBaseline(t *testing.T) {
@@ -53,11 +53,11 @@ func TestInspectELFBaseline(t *testing.T) {
 	link("version.map", "GLIBC_2.2.5 { global: puts; }; GLIBC_PRIVATE { global: private_api; } GLIBC_2.2.5; GLIBC_99.0 { global: future_api; } GLIBC_PRIVATE;")
 	link("libc.so.6", "int puts(const char *s) {return 0;} void private_api(void) {} void future_api(void) {}",
 		"-shared", "-Wl,-soname,libc.so.6", "-Wl,-rpath,$ORIGIN", "-Wl,--version-script=version.map")
-	goodFlags := []string{"-pie", "-Wl,--dynamic-linker,/lib64/ld-linux-x86-64.so.2", "-Wl,-rpath,$ORIGIN/../lib/demo/lib", "-l:libc.so.6"}
+	goodFlags := []string{"-pie", "-Wl,--dynamic-linker,/lib64/ld-linux-x86-64.so.2", "-Wl,-rpath,$ORIGIN/../lib", "-l:libc.so.6"}
 	link("good", "int puts(const char *); void _start(void) { puts(\"never execute this\"); }", goodFlags...)
 	sy := []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
-		{name: "/usr/bin/good", content: link("good", "")},
+		{name: "/opt/katl/demo/bin/good", content: link("good", "")},
 	}
 	bundle, readers := inspectionBundle(inspectionImage(t, sy), nil, "core")
 	if _, err := Inspect(bundle, readers, targetfacts.Facts{}, nil); err != nil {
@@ -68,19 +68,19 @@ func TestInspectELFBaseline(t *testing.T) {
 		"-pie", "-Wl,--dynamic-linker,/tmp/loader", "-Wl,--disable-new-dtags,-rpath,/tmp", "-l:libc.so.6")
 	link("isa", "void _start(void) {}", "-static", "-Wl,-z,x86-64-v3")
 	sy = append(sy,
-		tarEntry{name: "/usr/bin/bad", content: link("bad", "")},
-		tarEntry{name: "/usr/bin/isa", content: link("isa", "")},
-		tarEntry{name: "/usr/lib/demo/lib/renamed.so", content: link("libc.so.6", "")},
-		tarEntry{name: "/usr/bin/hidden-dynamic", content: hideDynamicSection(t, link("good", ""))},
-		tarEntry{name: "/usr/bin/hidden-symbol", content: hideDynamicSymbols(t, link("good", ""))},
+		tarEntry{name: "/opt/katl/demo/bin/bad", content: link("bad", "")},
+		tarEntry{name: "/opt/katl/demo/bin/isa", content: link("isa", "")},
+		tarEntry{name: "/opt/katl/demo/lib/renamed.so", content: link("libc.so.6", "")},
+		tarEntry{name: "/opt/katl/demo/bin/hidden-dynamic", content: hideDynamicSection(t, link("good", ""))},
+		tarEntry{name: "/opt/katl/demo/bin/hidden-symbol", content: hideDynamicSymbols(t, link("good", ""))},
 	)
 	bundle, readers = inspectionBundle(inspectionImage(t, sy), nil, "core")
 	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
 	expectInspection(t, err,
-		`ELF interpreter at "/usr/bin/bad"`, `ELF RPATH at "/usr/bin/bad"`, `ELF RUNPATH at "/usr/bin/bad"`,
-		"private_api@GLIBC_PRIVATE", "future_api@GLIBC_99.0", `ELF ISA note at "/usr/bin/isa"`,
-		`bundled SONAME at "/usr/lib/demo/lib/renamed.so"`, `ELF dynamic metadata at "/usr/bin/hidden-dynamic"`,
-		`ELF dynamic metadata at "/usr/bin/hidden-symbol"`, "outside the dynamic symbol table")
+		`ELF interpreter at "/opt/katl/demo/bin/bad"`, `ELF RPATH at "/opt/katl/demo/bin/bad"`, `ELF RUNPATH at "/opt/katl/demo/bin/bad"`,
+		"private_api@GLIBC_PRIVATE", "future_api@GLIBC_99.0", `ELF ISA note at "/opt/katl/demo/bin/isa"`,
+		`bundled SONAME at "/opt/katl/demo/lib/renamed.so"`, `ELF dynamic metadata at "/opt/katl/demo/bin/hidden-dynamic"`,
+		`ELF dynamic metadata at "/opt/katl/demo/bin/hidden-symbol"`, "outside the dynamic symbol table")
 }
 
 func fixtureLinker(t *testing.T) func(string, string, ...string) string {
@@ -161,16 +161,16 @@ func sectionHeaderOffset(t *testing.T, data []byte, kind elf.SectionType) uint64
 func TestInspectRecordELFSummary(t *testing.T) {
 	link := fixtureLinker(t)
 	runpath := "-Wl,-rpath,$ORIGIN"
-	lib := "/usr/lib/demo/lib/"
+	lib := "/opt/katl/demo/lib/"
 	link("grand.so", "void grand(void) {}", "-shared", "-Wl,-soname,grand.so", runpath)
 	link("child.so", "void grand(void); void child(void) { grand(); }", "-shared", "-Wl,-soname,child.so", runpath, "-l:grand.so")
-	link("demo", "void child(void); void _start(void) { child(); }", "-pie", "-Wl,--dynamic-linker,/lib64/ld-linux-x86-64.so.2", "-Wl,-rpath,$ORIGIN/../lib/demo/lib", "-l:child.so")
+	link("demo", "void child(void); void _start(void) { child(); }", "-pie", "-Wl,--dynamic-linker,/lib64/ld-linux-x86-64.so.2", "-Wl,-rpath,$ORIGIN/../lib", "-l:child.so")
 	link("static", "void _start(void) {}", "-static")
 	bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
-		{name: "/usr/bin/demo", content: link("demo", "")},
-		{name: "/usr/bin/static", content: link("static", "")},
-		{name: "/usr/bin/script", content: "#!/bin/sh\n"},
+		{name: "/opt/katl/demo/bin/demo", content: link("demo", "")},
+		{name: "/opt/katl/demo/bin/static", content: link("static", "")},
+		{name: "/opt/katl/demo/bin/script", content: "#!/bin/sh\n"},
 		{name: lib + "child.so", content: link("child.so", "")},
 		{name: lib + "grand.so", content: link("grand.so", "")},
 	}), nil, "core")
@@ -181,10 +181,10 @@ func TestInspectRecordELFSummary(t *testing.T) {
 	}
 
 	want := []extensionfacts.ELFObject{
-		{Image: "demo.raw", Path: "usr/bin/demo", Needed: []string{"child.so"}},
-		{Image: "demo.raw", Path: "usr/bin/static"},
-		{Image: "demo.raw", Path: "usr/lib/demo/lib/child.so", Shared: true, Needed: []string{"grand.so"}},
-		{Image: "demo.raw", Path: "usr/lib/demo/lib/grand.so", Shared: true},
+		{Image: "demo.raw", Path: "opt/katl/demo/bin/demo", Needed: []string{"child.so"}},
+		{Image: "demo.raw", Path: "opt/katl/demo/bin/static"},
+		{Image: "demo.raw", Path: "opt/katl/demo/lib/child.so", Shared: true, Needed: []string{"grand.so"}},
+		{Image: "demo.raw", Path: "opt/katl/demo/lib/grand.so", Shared: true},
 	}
 	if !reflect.DeepEqual(record.ELFObjects, want) {
 		t.Fatalf("ELF objects = %+v, want %+v", record.ELFObjects, want)

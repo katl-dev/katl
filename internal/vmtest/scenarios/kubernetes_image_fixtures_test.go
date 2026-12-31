@@ -128,7 +128,7 @@ func TestKubernetesFixtureArchiveRetainsImageReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	images := []string{"registry.k8s.io/kube-apiserver:v1.37.0", "registry.k8s.io/etcd:3.7.0-0"}
-	if err := writeDockerArchive(source, images[0], binary, "/fixture"); err != nil {
+	if err := vmtest.WriteDockerArchive(source, images[0], binary, "/fixture"); err != nil {
 		t.Fatal(err)
 	}
 	// Substitute a local source for the registry and let Skopeo produce the layout.

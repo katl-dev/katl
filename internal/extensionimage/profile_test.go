@@ -139,7 +139,7 @@ func TestInodeLayouts(t *testing.T) {
 
 func TestInodeExtents(t *testing.T) {
 	t.Run("inline tail crosses metadata block", func(t *testing.T) {
-		const path = "/usr/bin/e0demo"
+		const path = "/opt/katl/e0demo/bin/e0demo"
 		image := fixture(t, "e0demo")
 		l := locate(t, image)
 		ino := l.entries[path].ino
@@ -156,7 +156,7 @@ func TestInodeExtents(t *testing.T) {
 	})
 
 	t.Run("inline tail after an inode that straddles a block boundary", func(t *testing.T) {
-		const path = "/usr/bin/e0demo"
+		const path = "/opt/katl/e0demo/bin/e0demo"
 		image := fixture(t, "extended")
 		l := locate(t, image)
 		ino := l.entries[path].ino
@@ -167,7 +167,7 @@ func TestInodeExtents(t *testing.T) {
 		copy(image[newOff:newOff+extendedSize], image[oldOff:oldOff+extendedSize])
 		copy(image[newOff+extendedSize:], image[ino.inlineOff:ino.inlineOff+ino.size])
 		nid := (newOff - l.img.sb.metaBlock*blockSize) / compactSize
-		patchUint(t, image, l.dirent(t, image, "/usr/bin", "e0demo").offset, 8, nid)
+		patchUint(t, image, l.dirent(t, image, "/opt/katl/e0demo/bin", "e0demo").offset, 8, nid)
 		patchUint(t, image, superblockOffset+36, 4, uint64(len(image))/blockSize)
 		resealSuperblock(image)
 
@@ -179,7 +179,7 @@ func TestInodeExtents(t *testing.T) {
 	})
 
 	t.Run("extended high block address", func(t *testing.T) {
-		const path = "/usr/share/e0demo/numbers.txt"
+		const path = "/opt/katl/e0demo/numbers.txt"
 		image := fixture(t, "extended")
 		l := locate(t, image)
 		patchUint(t, image, l.inodeOffset(t, path)+6, 2, 1)
@@ -227,7 +227,7 @@ func TestDirectoryOrderAcrossBlocks(t *testing.T) {
 }
 
 func TestDirectoryEntryReferences(t *testing.T) {
-	const path = "/usr/lib"
+	const path = "/opt/katl"
 	base := fixture(t, "e0demo")
 	l := locate(t, base)
 	for _, tc := range []struct {
@@ -264,7 +264,7 @@ func TestDirectoryEntryReferences(t *testing.T) {
 }
 
 func TestXattrNameEncoding(t *testing.T) {
-	const path = "/usr/share/e0demo/tagged"
+	const path = "/opt/katl/e0demo/tagged"
 	base := fixture(t, "xattr")
 	l := locate(t, base)
 	// This fixture has one inline attribute. Its entry index follows the
@@ -309,7 +309,7 @@ func TestXattrNameEncoding(t *testing.T) {
 func TestSharedXattrBudget(t *testing.T) {
 	image := fixture(t, "xattr")
 	l := locate(t, image)
-	const dir = "/usr/share/e0demo"
+	const dir = "/opt/katl/e0demo"
 	const shared = 768 // Unused space before the EROFS superblock.
 	copy(image[shared:], "\x08\x01\x01\x00katl.tag1")
 	newBlock := uint64(len(image))
@@ -398,7 +398,7 @@ func TestSharedXattrBudget(t *testing.T) {
 }
 
 func TestSymlinkTargetEncoding(t *testing.T) {
-	const path = "/usr/lib/e0demo/hello"
+	const path = "/usr/bin/e0demo"
 	base := fixture(t, "e0demo")
 	l := locate(t, base)
 	for _, tc := range []struct {
@@ -412,7 +412,7 @@ func TestSymlinkTargetEncoding(t *testing.T) {
 		{"oversized", func(image []byte) {
 			// Borrow the layout and data extent of an existing regular
 			// file with enough bytes, so only the symlink size is invalid.
-			source := l.inodeOffset(t, "/usr/share/e0demo/numbers.txt")
+			source := l.inodeOffset(t, "/opt/katl/e0demo/numbers.txt")
 			dest := l.inodeOffset(t, path)
 			copy(image[dest:dest+2], image[source:source+2])
 			copy(image[dest+8:dest+20], image[source+8:source+20])

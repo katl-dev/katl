@@ -9,6 +9,8 @@ if touch /workspace/probe-write 2>/dev/null; then
     echo "probe: the build script wrote to the workspace" >&2
     exit 1
 fi
-mkdir -p "$DESTDIR/usr/bin"
-gcc -O2 -fPIE -pie -pthread -o "$DESTDIR/usr/bin/probe" probe.c -lm \
-    -Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib/probe/lib'
+prefix="$DESTDIR/opt/katl/probe"
+mkdir -p "$prefix/bin" "$DESTDIR/usr/bin"
+gcc -O2 -fPIE -pie -pthread -o "$prefix/bin/probe" probe.c -lm \
+    -Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib'
+ln -s ../../opt/katl/probe/bin/probe "$DESTDIR/usr/bin/probe"

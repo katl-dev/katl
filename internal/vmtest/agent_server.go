@@ -549,6 +549,7 @@ func defaultAgentFilePaths() []string {
 		"/var/lib/katl/operations/",
 		"/var/lib/kubelet/config.yaml",
 		"/usr/lib/os-release",
+		"/usr/lib/katl/target-facts.json",
 		"/var/lib/katl/generations/",
 		"/var/lib/katl/test-artifacts/",
 	}
