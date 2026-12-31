@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 const (
@@ -25,6 +26,9 @@ const (
 	upgradeSnapshotStagingDirectory = "/var/lib/etcd/katl-snapshots"
 	etcdDataDirectory               = "/var/lib/etcd"
 	legacyUpgradeSnapshotPrefix     = "katl-upgrade-"
+	// stagedSnapshotSuffix keeps a snapshot still in the staging directory
+	// distinct from the ones earlier releases saved there to keep.
+	stagedSnapshotSuffix = ".staged"
 	// retainedUpgradeSnapshots keeps the rollback point of the latest upgrade
 	// and one earlier one, bounding node-local use to about twice the database.
 	// The same number of kubeadm's etcd backups is kept.
@@ -52,9 +56,13 @@ func (e *Executor) pruneUpgradeRecoveryPoints() ([]string, error) {
 	if listErr != nil {
 		listErr = fmt.Errorf("read operations referencing etcd snapshots: %w", WithRepairStep(listErr))
 	}
+	var leftoverErr error
+	if listErr == nil {
+		leftoverErr = e.removeSnapshotLeftovers(records)
+	}
 	snapshots, snapshotErr := e.pruneUpgradeSnapshots(records, listErr != nil)
 	backups, backupErr := e.pruneKubeadmEtcdBackups(records, listErr != nil)
-	return append(snapshots, backups...), errors.Join(listErr, snapshotErr, backupErr)
+	return append(snapshots, backups...), errors.Join(listErr, leftoverErr, snapshotErr, backupErr)
 }
 
 type recoveryPoint struct {
@@ -76,6 +84,52 @@ func isUpgradeSnapshotName(name string) bool {
 func isLegacyUpgradeSnapshotName(name string) bool {
 	operationID, found := strings.CutPrefix(name, legacyUpgradeSnapshotPrefix)
 	return found && isUpgradeSnapshotName(operationID)
+}
+
+// leftoverSnapshotOperation identifies the operation behind a partial or staged
+// snapshot, which is never a rollback point.
+func leftoverSnapshotOperation(name string) (string, bool) {
+	snapshot, temporary := persistedrecord.TempFileTarget(name)
+	if !temporary {
+		snapshot = strings.TrimSuffix(strings.TrimSuffix(name, ".part"), stagedSnapshotSuffix)
+		if snapshot == name {
+			return "", false
+		}
+	}
+	snapshot = strings.TrimPrefix(snapshot, legacyUpgradeSnapshotPrefix)
+	if !isUpgradeSnapshotName(snapshot) {
+		return "", false
+	}
+	return strings.TrimSuffix(snapshot, ".db"), true
+}
+
+// removeSnapshotLeftovers removes what interrupted captures left behind, so
+// that kubeadm does not keep copying it.
+func (e *Executor) removeSnapshotLeftovers(records []operation.OperationRecord) error {
+	needed := map[string]bool{}
+	for _, record := range records {
+		if unresolved(record) {
+			needed[record.OperationID] = true
+		}
+	}
+	var errs []error
+	for _, directory := range []string{upgradeSnapshotDirectory, upgradeSnapshotStagingDirectory, etcdDataDirectory} {
+		entries, err := os.ReadDir(rootedRuntimePath(e.Root, directory))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			operationID, leftover := leftoverSnapshotOperation(entry.Name())
+			if !leftover || !entry.Type().IsRegular() || needed[operationID] {
+				continue
+			}
+			errs = append(errs, os.Remove(rootedRuntimePath(e.Root, path.Join(directory, entry.Name()))))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (e *Executor) pruneUpgradeSnapshots(records []operation.OperationRecord, keepAll bool) ([]string, error) {
@@ -305,7 +359,9 @@ func isKatlOrEtcdData(relative string) bool {
 	case directory == path.Base(etcdSnapshotExportDirectory)+"/":
 		return true
 	case directory == path.Base(upgradeSnapshotStagingDirectory)+"/":
-		return isUpgradeSnapshotName(strings.TrimSuffix(name, ".part"))
+		_, leftover := leftoverSnapshotOperation(name)
+		return leftover || isUpgradeSnapshotName(name)
 	}
-	return directory == "" && isLegacyUpgradeSnapshotName(name)
+	_, leftover := leftoverSnapshotOperation(name)
+	return directory == "" && strings.HasPrefix(name, legacyUpgradeSnapshotPrefix) && (leftover || isLegacyUpgradeSnapshotName(name))
 }

@@ -797,7 +797,7 @@ func (e *Executor) prepareKubeadmUpgradeSnapshot(ctx context.Context, record ope
 	location := request.SnapshotStorageLocation
 	var status etcdSnapshotStatus
 	if location == "" {
-		staged := path.Join(upgradeSnapshotStagingDirectory, record.OperationID+".db")
+		staged := path.Join(upgradeSnapshotStagingDirectory, record.OperationID+".db"+stagedSnapshotSuffix)
 		location = path.Join(upgradeSnapshotDirectory, record.OperationID+".db")
 		for _, snapshot := range []string{staged, location} {
 			if err := os.MkdirAll(filepath.Dir(rootedRuntimePath(e.Root, snapshot)), 0o700); err != nil {
@@ -824,8 +824,7 @@ func (e *Executor) prepareKubeadmUpgradeSnapshot(ctx context.Context, record ope
 		if err != nil {
 			return record, err
 		}
-		// A copy, not a rename: the data directory may be its own mount.
-		if err := copyVerifiedFile(rootedRuntimePath(e.Root, staged), rootedRuntimePath(e.Root, location), digest); err != nil {
+		if err := copySnapshot(rootedRuntimePath(e.Root, staged), rootedRuntimePath(e.Root, location), digest); err != nil {
 			return record, fmt.Errorf("move pre-upgrade cluster snapshot out of the etcd data directory: %w", err)
 		}
 		if err := os.Remove(rootedRuntimePath(e.Root, staged)); err != nil {
@@ -1386,6 +1385,24 @@ func fileDigest(path string) (string, int64, error) {
 		return "", 0, err
 	}
 	return hex.EncodeToString(hash.Sum(nil)), n, nil
+}
+
+// copySnapshot copies rather than renames, because the etcd data directory may
+// be its own mount. The snapshot appears under its name only when complete, so
+// retention never counts an interrupted copy as a rollback point.
+func copySnapshot(source, target, want string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := persistedrecord.WriteReaderAtomic(target, in, 0o600); err != nil {
+		return err
+	}
+	if err := verifyFileDigest(target, want, 0); err != nil {
+		return errors.Join(err, os.Remove(target))
+	}
+	return nil
 }
 
 func copyVerifiedFile(source, target, want string) error {

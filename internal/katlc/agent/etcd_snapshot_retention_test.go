@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -100,7 +101,7 @@ func TestPruneUpgradeSnapshots(t *testing.T) {
 	for _, entry := range entries {
 		remaining = append(remaining, entry.Name())
 	}
-	wantRemaining := []string{"kubeadm-upgrade-a.db", "kubeadm-upgrade-c.db", "kubeadm-upgrade-h.db.part", "kubeadm-upgrade-z.db", "manual-20260101T000000Z.db"}
+	wantRemaining := []string{"kubeadm-upgrade-a.db", "kubeadm-upgrade-c.db", "kubeadm-upgrade-z.db", "manual-20260101T000000Z.db"}
 	if !slices.Equal(remaining, wantRemaining) {
 		t.Fatalf("remaining files = %v, want %v", remaining, wantRemaining)
 	}
@@ -317,6 +318,110 @@ func TestPruneKeepsEverythingWithoutOperations(t *testing.T) {
 	for _, entry := range retained {
 		if _, err := os.Stat(filepath.Join(root, entry)); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestPruneDuringInterruptedSnapshotCopy(t *testing.T) {
+	root := t.TempDir()
+	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &Executor{Root: root, Store: store}
+	kept := filepath.Join(root, "var/lib/katl/etcd-snapshots")
+	for name, age := range map[string]time.Duration{"kubeadm-upgrade-a.db": 2 * time.Hour, "kubeadm-upgrade-b.db": time.Hour} {
+		file := filepath.Join(kept, name)
+		writeTestFile(t, file, "snapshot")
+		if err := os.Chtimes(file, time.Now().Add(-age), time.Now().Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A pipe holds the copy open part way, the state a killed agent leaves.
+	source := filepath.Join(root, "staged")
+	if err := syscall.Mkfifo(source, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- copySnapshot(source, filepath.Join(kept, "kubeadm-upgrade-c.db"), "unused")
+	}()
+	writer, err := os.OpenFile(source, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	if _, err := writer.WriteString("partial"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for partial := false; !partial; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("copy did not write its partial file")
+		}
+		entries, err := os.ReadDir(kept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			info, err := entry.Info()
+			partial = partial || (err == nil && info.Size() == int64(len("partial")))
+		}
+	}
+
+	retained, err := executor.pruneUpgradeRecoveryPoints()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/var/lib/katl/etcd-snapshots/kubeadm-upgrade-b.db", "/var/lib/katl/etcd-snapshots/kubeadm-upgrade-a.db"}
+	if !slices.Equal(retained, want) {
+		t.Fatalf("retained = %v, want %v", retained, want)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil {
+		t.Fatal("copy of a removed partial file succeeded")
+	}
+}
+
+func TestPruneRemovesSnapshotLeftovers(t *testing.T) {
+	root := t.TempDir()
+	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Create(operation.OperationRecord{OperationID: "kubeadm-upgrade-active", OperationKind: "config-apply", Scope: "node", RequestDigest: "digest"}, "", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stale := []string{
+		"var/lib/etcd/katl-snapshots/kubeadm-upgrade-a.db.part",
+		"var/lib/etcd/katl-snapshots/kubeadm-upgrade-b.db.staged",
+		"var/lib/etcd/katl-snapshots/kubeadm-upgrade-c.db.staged.part",
+		"var/lib/etcd/katl-upgrade-kubeadm-upgrade-d.db.part",
+		"var/lib/katl/etcd-snapshots/.kubeadm-upgrade-e.db.tmp-123",
+	}
+	keep := []string{
+		"var/lib/etcd/katl-snapshots/kubeadm-upgrade-active.db.staged",
+		"var/lib/etcd/katl-snapshots/notes.db.part",
+		"var/lib/etcd/operator.part",
+	}
+	for _, file := range slices.Concat(stale, keep) {
+		writeTestFile(t, filepath.Join(root, file), "partial")
+	}
+
+	executor := &Executor{Root: root, Store: store}
+	if _, err := executor.pruneUpgradeRecoveryPoints(); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range stale {
+		if _, err := os.Stat(filepath.Join(root, file)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s remains: %v", file, err)
+		}
+	}
+	for _, file := range keep {
+		if _, err := os.Stat(filepath.Join(root, file)); err != nil {
+			t.Errorf("%s: %v", file, err)
 		}
 	}
 }

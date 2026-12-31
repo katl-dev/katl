@@ -82,6 +82,8 @@ the newest two:
   example a snapshot you saved in the data directory and later removed.
 - A backup with no etcd database, which Katl cannot identify.
 
+The same pass removes partial snapshots that an interrupted upgrade left behind.
+
 Pruning considers only files that Katl or kubeadm named, so snapshots you saved
 by hand and directories you renamed are left alone. The upgrade report lists
 what remains on each control plane: the text output prints a
