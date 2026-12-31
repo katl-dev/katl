@@ -6,7 +6,7 @@ Date: 2026-11-28.
 
 This ADR specifies interfaces and behavior to implement, including the
 `katl.system-extension.v3` bundle kind, the `systemExtensionPolicy` field and
-the `katlctl system-extension` author commands. Acceptance does not establish
+the `katl-extension` author commands. Acceptance does not establish
 their availability. A release provides the ABI only when its target facts
 advertise it, under the conditions in
 [Advertising the ABI](#advertising-the-abi).
@@ -543,8 +543,8 @@ refuses a higher version without reading anything else, as facts newer than
 the program rather than as malformed facts. Ignoring an unknown field is not an
 option, because an ignored policy field, such as a new list of reserved names,
 would admit what the target reserves. A program that reads the facts of
-another release's image says what to do next: `katlctl system-extension test`
-directs the author to that release's `katlctl` and extension SDK.
+another release's image says what to do next: `katl-extension test` directs
+the author to the `katl-extension` and extension SDK of that release.
 
 `schemaVersion` and `capabilities` are the exception. They form a stable envelope whose types never change, and a program reads them from the facts of any release, ignoring the kinds and names it does not know, so adding a kind or a name does not bump the version. The check that refuses an upgrade or a boot selection runs on the running release and reads the target's declaration, and an older target cannot check for a capability it does not know. Without the envelope, the first later schema version would stop a node that needs any capability from upgrading. Ignoring an unknown name is safe because only a name that is present satisfies a need.
 
@@ -1059,8 +1059,22 @@ files that are read whole, and the bytes read from ELF objects.
 The builder, the bundle producer, the validator and the reusable build
 workflow live in this repository. The builder is distributed as an SDK image
 that the release workflow builds and attests. The reusable workflow is
-released under its own tags. `katlctl system-extension` author commands and
-the workflow start the SDK and contain no build logic.
+released under its own tags.
+
+The author commands are those of `katl-extension`, a program released with
+`katlctl` from the same commit and under the same version: `new`, `pin`,
+`fetch`, `build`, `test` and `publish`. It and the workflow start the SDK and
+contain no build logic. `katlctl` keeps what an operator needs: selection,
+planning, admission, and `system-extension status`, `inspect` and `validate`.
+The `katlctl system-extension` author commands `new`, `pin`, `build`, `test`
+and `publish` are removed outright, without stubs or delegating paths, in the
+first release that advertises `katl-extension-1`.
+
+That release does not include the reusable workflow or its attestation, which
+follow it. Until then every extension, including those in
+`katl-dev/extensions`, is published from a workstation with
+`katl-extension publish` and is admitted as
+[`unsigned`](#workstation-publication).
 
 The SDK image is published to `ghcr.io/katl-dev/katl/extension-sdk`, tagged
 with the release or candidate version, and `release-artifacts.yml` attests
@@ -1075,9 +1089,10 @@ with the workspace mounted at `/workspace` and, for `test` only, a KatlOS
 install or upgrade image mounted read-only at `/target`. The label
 `dev.katl.extension-sdk.contract=3` names that contract; a committed argv
 fixture tests it, and the launcher refuses an image whose label differs.
-`katlctl` runs the SDK rootless with podman or
-docker by a digest resolved from the version until the workspace lock
-records it, so a `katlctl` older than the SDK still runs the SDK's builder.
+`katl-extension` runs the SDK rootless with
+podman or docker by a digest resolved from the version until the workspace
+lock records it, so a `katl-extension` older than the SDK still runs the SDK's
+builder.
 The release inventory owner names the SDK's artifact beside the extension
 bundles.
 
@@ -1203,7 +1218,9 @@ one.
 The workflow certifies only steps Katl controls:
 
 1. It resolves the workspace's SDK version to a digest and verifies that
-   image against Katl's release workflow identity before running it.
+   image against Katl's release workflow identity before running it. It runs
+   the `katl-extension` release of that version, after verifying its
+   attestation against the same identity.
 2. Recipe code runs without credentials, in a build sandbox without network
    access.
 3. A separate job that runs no recipe code validates the bundle and records
@@ -1313,6 +1330,13 @@ unrelated signer, under a Sigstore root other than the public-good instance,
 or for a source with no allowed source is therefore `unsigned`. A valid
 attestation admits regardless of what else is attached. `invalid` is
 reserved for proven failures.
+
+### Workstation publication
+
+`katl-extension publish` attaches no attestation, so a bundle published from a
+workstation is `unsigned`. It is admitted like any other `unsigned` selection:
+the default policy admits it and the plan shows the verdict, and
+`provenance: required` refuses it.
 
 ### The admission record
 
@@ -1577,6 +1601,9 @@ of the ABI.
   [Admission](#admission). It remains optional policy.
 - Resolution of an explicit bundle reference and its admission happen on the
   workstation, as ADR-012 first specified.
+- `katlctl system-extension publish` moves to `katl-extension publish` with its
+  inputs and output unchanged. `inspect`, `validate` and `status` stay in
+  `katlctl`.
 - The Katl-provided extension producer under `extensions/<name>/`, already
   superseded by ADR-015, ends with the removal of the in-tree BIRD
   definition.
@@ -1661,6 +1688,12 @@ the policy off, and would add a trust root and its rotation to the runtime.
 
 Every locally built bundle would need an exception, which makes verification
 routine operator ceremony.
+
+### Author commands in `katlctl`
+
+An operator's `katlctl` follows the cluster's release, and a recipe repository
+pins its tool with its SDK. One program cannot follow both, and every author
+command would be part of the operator interface.
 
 ### A separate build-tool repository
 
