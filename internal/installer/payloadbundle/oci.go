@@ -320,6 +320,10 @@ func Publish(ctx context.Context, request PublishRequest) (Published, error) {
 	return publishTarget(ctx, store, manifestDescriptor, ref, request.Client, request.UseDockerCredentials)
 }
 
+// ErrImmutableTag reports a publication refused because the tag it names
+// already resolves to another manifest.
+var ErrImmutableTag = errors.New("immutable OCI tag")
+
 // PublishLayout publishes the verified digest-pinned closure without repacking
 // it. A digest-derived tag keeps the manifest reachable in registries that
 // collect untagged artifacts. An optional tag on the pinned reference becomes
@@ -468,7 +472,7 @@ func publishTarget(ctx context.Context, source oras.ReadOnlyTarget, descriptor o
 	switch {
 	case err == nil:
 		if existing.Digest != descriptor.Digest {
-			return Published{}, fmt.Errorf("immutable OCI tag %s already resolves to %s, refusing to replace it with %s", ref.String(), existing.Digest, descriptor.Digest)
+			return Published{}, fmt.Errorf("%w %s already resolves to %s, refusing to replace it with %s", ErrImmutableTag, ref.String(), existing.Digest, descriptor.Digest)
 		}
 		return Published{
 			Reference:      ref,
