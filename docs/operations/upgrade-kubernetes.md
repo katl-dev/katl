@@ -144,6 +144,11 @@ This flag temporarily cordons a schedulable node and restores scheduling
 afterward, including when the upgrade fails or you interrupt the command. A
 node that you already cordoned remains cordoned. The flag does not evict running
 pods.
+[Kubernetes upstream recommends draining before minor
+kubelet upgrades](https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/).
+Katl's no-drain default deliberately favors uninterrupted home-lab workloads;
+use an external maintenance workflow if your workloads or support policy
+require the conservative upstream procedure.
 
 Katl marks a cordon it sets with the `katl.dev/upgrade-cordon` node annotation,
 whose value is the upgrade's target version. If the command dies before it can
