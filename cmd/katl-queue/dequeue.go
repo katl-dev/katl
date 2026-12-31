@@ -9,9 +9,9 @@ import (
 	"strings"
 )
 
-// dequeue keeps a pull request out of the merge queue: it removes its queue
-// entry and turns off auto-merge, which would add one. GitHub records the
-// removal as manual, so autopilot and watch leave the head out.
+// dequeue keeps a pull request out of the merge queue: it turns off
+// auto-merge, which would add an entry, and removes its entry. GitHub records
+// the removal as manual, so autopilot and watch leave the head out.
 func dequeue(ctx context.Context, g *gh, number int, out io.Writer) error {
 	pr, err := g.pullRequest(ctx, number)
 	if err != nil {
@@ -26,42 +26,73 @@ func dequeue(ctx context.Context, g *gh, number int, out io.Writer) error {
 		return nil
 	}
 
-	if pr.MergeQueueEntry != nil {
-		native, stacked, err := g.stackOf(ctx, number)
-		if err != nil {
-			return err
+	// Auto-merge goes first and whatever becomes of the removal: left on, it
+	// queues the pull request again. A server error can follow either change
+	// having taken effect, which the readback tells.
+	var autoErr error
+	if pr.AutoMergeRequest != nil {
+		autoErr = g.disableAutoMerge(ctx, number)
+		if autoErr == nil {
+			fmt.Fprintf(out, "#%d auto-merge turned off\n", number)
 		}
-		sent := ghEffects{g: g}.Dequeue(ctx, pr.ID)
-		// A server error can follow a removal that took effect, which the
-		// readback tells.
-		var refused *ghError
+	}
+	var sent error
+	var refused *ghError
+	removing := false
+	remove := func(ctx context.Context, id string) error {
+		removing = true
+		sent = ghEffects{g: g}.Dequeue(ctx, id)
 		if sent != nil && !transientGH(sent) && errors.As(sent, &refused) {
-			fmt.Fprintf(out, "refusing to dequeue #%d, based on %s: GitHub refused: %s\n", number, pr.BaseRefName, refused.stderr)
-			return errConflict
+			return sent
 		}
+		return nil
+	}
+	if pr.MergeQueueEntry != nil {
+		err = remove(ctx, pr.ID)
+	}
+	if err == nil && (autoErr == nil || transientGH(autoErr)) {
+		// The pull request can join between the first read and the write that
+		// turns auto-merge off.
 		err = g.awaitReadback(ctx, func(ctx context.Context) (bool, error) {
 			read, err := g.pullRequest(ctx, number)
 			if err != nil {
 				return false, err
 			}
-			pr = read
-			return read.MergeQueueEntry == nil, nil
+			if read.MergeQueueEntry != nil && !removing {
+				if err := remove(ctx, read.ID); err != nil {
+					return false, err
+				}
+				return false, nil
+			}
+			return read.MergeQueueEntry == nil && read.AutoMergeRequest == nil, nil
 		}, transientGH)
-		if err != nil {
-			return fmt.Errorf("confirm that #%d left the queue: %w", number, errors.Join(sent, err))
+		autoErr = nil
+	}
+	switch {
+	case refused != nil:
+		fmt.Fprintf(out, "refusing to dequeue #%d, based on %s: GitHub refused: %s\n", number, pr.BaseRefName, refused.stderr)
+		if autoErr != nil {
+			return fmt.Errorf("turn off auto-merge of #%d: %w", number, autoErr)
 		}
-		fmt.Fprintf(out, "#%d removed from the merge queue\n", number)
-		at := slices.IndexFunc(native.PullRequests, func(m stackMember) bool { return m.Number == number })
-		if stacked && at >= 0 && at < len(native.PullRequests)-1 {
-			fmt.Fprintf(out, "stack #%d: the pull requests above #%d leave the queue with it; queue them again with katl-queue enqueue on the highest\n", native.Number, number)
-		}
+		return errConflict
+	case autoErr != nil:
+		return fmt.Errorf("turn off auto-merge of #%d: %w", number, errors.Join(autoErr, sent))
+	case err != nil:
+		return fmt.Errorf("confirm that #%d is out of the merge queue: %w", number, errors.Join(sent, err))
+	}
+	if !removing {
+		return nil
 	}
 
-	if pr.AutoMergeRequest != nil {
-		if err := g.disableAutoMerge(ctx, number); err != nil {
-			return err
-		}
-		fmt.Fprintf(out, "#%d auto-merge turned off\n", number)
+	fmt.Fprintf(out, "#%d removed from the merge queue\n", number)
+	// The hint is all the stack is read for, so a failed read costs only that.
+	native, stacked, err := g.stackOf(ctx, number)
+	if err != nil || !stacked {
+		return nil
+	}
+	at := slices.IndexFunc(native.PullRequests, func(m stackMember) bool { return m.Number == number })
+	if at >= 0 && at < len(native.PullRequests)-1 {
+		fmt.Fprintf(out, "stack #%d: the pull requests above #%d leave the queue with it; queue them again with katl-queue enqueue on the highest\n", native.Number, number)
 	}
 	return nil
 }

@@ -172,8 +172,9 @@ treated as stacked.
 ### `dequeue`
 
 Run `katl-queue dequeue 123` to keep a PR out of the merge queue, for example
-before pushing to its branch. It removes the queue entry, turns off auto-merge
-and confirms that the entry is gone. In a stack, GitHub also removes the queued
+before pushing to its branch. It turns off auto-merge, which stays off even
+when GitHub refuses the rest, removes the queue entry, and confirms that both
+are gone. In a stack, GitHub also removes the queued
 PRs above it, so queue them again with `enqueue` on the highest. GitHub records
 a manual removal, so `autopilot` and `watch` leave that head out until you push
 or run `enqueue`.

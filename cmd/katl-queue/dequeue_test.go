@@ -19,10 +19,10 @@ func TestDequeue(t *testing.T) {
 	)
 	for _, tc := range []struct {
 		name string
-		// before and after are the pull request's queue fields before and
-		// after the dequeue is sent.
-		before, after string
-		state         string
+		// before, disabled and after are the pull request's queue fields at
+		// first, once auto-merge is turned off and once the dequeue is sent.
+		before, disabled, after string
+		state                   string
 		// answer is what gh does with the mutation.
 		answer string
 		// writes names the changes GitHub is asked for, in order.
@@ -37,17 +37,24 @@ func TestDequeue(t *testing.T) {
 			want:   "#7 removed from the merge queue",
 		},
 		{
-			name:   "queued with auto-merge",
-			before: queued + "," + auto,
-			after:  auto,
-			writes: []string{"dequeue", "disable"},
-			want:   "#7 auto-merge turned off",
+			name:     "queued with auto-merge",
+			before:   queued + "," + auto,
+			disabled: queued,
+			writes:   []string{"disable", "dequeue"},
+			want:     "#7 auto-merge turned off",
 		},
 		{
 			name:   "waiting to join",
 			before: auto,
 			writes: []string{"disable"},
 			want:   "#7 auto-merge turned off",
+		},
+		{
+			name:     "joins while auto-merge is turned off",
+			before:   auto,
+			disabled: queued,
+			writes:   []string{"disable", "dequeue"},
+			want:     "#7 removed from the merge queue",
 		},
 		{
 			name: "neither",
@@ -66,6 +73,16 @@ func TestDequeue(t *testing.T) {
 			answer:   `echo 'gh: No merge queue found' >&2; exit 1`,
 			writes:   []string{"dequeue"},
 			want:     "based on stale: GitHub refused: gh: No merge queue found",
+			conflict: true,
+		},
+		{
+			name:     "refused with auto-merge",
+			before:   queued + "," + auto,
+			disabled: queued,
+			after:    queued,
+			answer:   `echo 'gh: No merge queue found' >&2; exit 1`,
+			writes:   []string{"disable", "dequeue"},
+			want:     "#7 auto-merge turned off\nrefusing to dequeue #7",
 			conflict: true,
 		},
 		{
@@ -92,12 +109,13 @@ func TestDequeue(t *testing.T) {
 				}
 			}
 			write("before", tc.before)
+			write("disabled", tc.disabled)
 			write("after", tc.after)
 			calls := fakeGHCases(t, strings.ReplaceAll(`
   *dequeuePullRequest*) : >'DIR/sent'; `+tc.answer+` ;;
-  *'pr7: pullRequest'*) if [ -f 'DIR/sent' ]; then cat 'DIR/after'; else cat 'DIR/before'; fi ;;
+  *'pr7: pullRequest'*) if [ -f 'DIR/sent' ]; then cat 'DIR/after'; elif [ -f 'DIR/off' ]; then cat 'DIR/disabled'; else cat 'DIR/before'; fi ;;
   *'stacks?pull_request='*) echo '[]' ;;
-  'pr merge 7 --disable-auto '*) ;;`, "DIR", dir))
+  'pr merge 7 --disable-auto '*) : >'DIR/off' ;;`, "DIR", dir))
 			g := newGH()
 			g.readDelay = time.Millisecond
 
