@@ -30,8 +30,9 @@ jobs:
   labels:
     if: >-
       github.repository == 'katl-dev/katl' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request') &&
       (github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (github.event_name != 'issue_comment' || (github.event.issue.pull_request && contains(github.event.comment.body, '<!-- katl-queue:')))  &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     # A single pass covers all PRs, including those blocked by a changed parent.
     concurrency:
@@ -39,7 +40,7 @@ jobs:
       cancel-in-progress: false
     # Only run trusted main code. The event is a wake-up, never a source of code or arguments.
     runs-on: ubuntu-26.04
-    timeout-minutes: 12
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
@@ -47,6 +48,8 @@ jobs:
         timeout-minutes: 2
         with: &labels-checkout-with
           ref: refs/heads/main
+          # Queue simulation needs a merge base even when a PR predates the main tip.
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout-retry

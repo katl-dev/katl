@@ -396,7 +396,9 @@ says the label is ready to delete.
 The PR labels workflow reconciles all open PRs when a PR opens or changes,
 after CI and on a schedule. It uses `--marker-author` with the repository
 variable `KATL_QUEUE_MARKER_AUTHOR` to recognise queue markers from the
-maintainer who runs autopilot. Review records retain their own author checks.
+login that runs autopilot, stack and watch commands. Other logins’ markers are ignored.
+Review records retain their own author checks. The Actions bot posts any
+blocked/unknown explanations. Leave the local timer off while Actions owns labels.
 
 For a local alternative with Home Manager, set
 `programs.katl-dev.labels.enable = true` to run `katl-queue labels --apply` from
