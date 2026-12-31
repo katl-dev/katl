@@ -2,7 +2,6 @@ package systemextensionbundle
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,8 +75,8 @@ func TestCandidateRecordsAdmitsABIOnlyOnDevelopmentBuilds(t *testing.T) {
 		t.Run(test.version, func(t *testing.T) {
 			got, err := CandidateRecords([]manifest.SystemExtension{selection}, SourceGeneration{}, content, runtimeOf(test.version))
 			if !test.admit {
-				if !errors.Is(err, errImageWithoutRecord) {
-					t.Fatalf("CandidateRecords() = %+v, %v; want the v3 image refused", got, err)
+				if err == nil || !strings.Contains(err.Error(), `requirement abi equals "katl-extension-1" is unsatisfied`) {
+					t.Fatalf("CandidateRecords() = %+v, %v; want the v3 bundle refused", got, err)
 				}
 				return
 			}
@@ -86,6 +85,19 @@ func TestCandidateRecordsAdmitsABIOnlyOnDevelopmentBuilds(t *testing.T) {
 				t.Fatalf("CandidateRecords() = %+v, %v; want an inspected record", got, err)
 			}
 		})
+	}
+}
+
+// A record-less generation, as an upgrade leaves one, does not turn a declared
+// v3 selection into a legacy one.
+func TestCandidateRecordsInspectsKeptABISelectionWithoutRecords(t *testing.T) {
+	selection, content := abiSelection(t, abiRequirements("core", "systemd.units")...)
+	source := SourceGeneration{ID: "7", Selections: []manifest.SystemExtension{selection}, Records: admissionsOnly()}
+
+	got, err := CandidateRecords([]manifest.SystemExtension{selection}, source, content, runtimeOf("2026.12.0-dev.3"))
+
+	if err != nil || len(got) != 1 || got[0].Record.ArtifactKind != ABIArtifactKind {
+		t.Fatalf("CandidateRecords() = %+v, %v; want an inspected record", got, err)
 	}
 }
 

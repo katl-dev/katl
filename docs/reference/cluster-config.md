@@ -1140,6 +1140,22 @@ item replaces the complete default item for that repository. To remove an
 inherited item, repeat its selector with `state: absent`; Katl does not download
 the artifact for removal.
 
+### Payload images
+
+Every payload file name in a bundle must end in `.raw`. systemd does not merge
+an image under another name, so Katl refuses such a selection when it plans the
+change. Remove the extension from `systemExtensions`, or select a bundle whose
+payload is named `NAME.raw`.
+
+For a bundle without declared requirements, what the image contains does not
+refuse the selection. Katl records the file paths and release record of an
+EROFS file system in a partitioned image that holds
+`extension-release.NAME` for the payload's name. It applies any other image,
+such as a bare EROFS or squashfs file or one without that release record, and
+records that it has no path inventory and why. Katl cannot check the paths of
+such an image for conflicts, and it cannot be selected together with a bundle
+that declares requirements. systemd still decides whether it merges the image.
+
 ### Provenance policy
 
 Set `spec.systemExtensionPolicy` once for the cluster. `provenance` defaults to

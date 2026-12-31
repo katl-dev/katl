@@ -68,13 +68,14 @@ func LegacyInventory(r io.ReaderAt, size int64) (pathinventory.Inventory, error)
 // MaxMetadataBytes bounds the contents read from one extension metadata file.
 const MaxMetadataBytes = 1 << 20
 
-// UnreadableError reports a legacy image whose contents the reader rejects,
-// as distinct from a readable image whose release record is missing or wrong.
-type UnreadableError struct{ Err error }
+// RejectedError reports a legacy image that LegacyFacts cannot describe: the
+// reader rejects its contents, or it holds no usable release record at the path
+// for its name. Neither says whether systemd merges the image.
+type RejectedError struct{ Err error }
 
-func (e *UnreadableError) Error() string { return e.Err.Error() }
+func (e *RejectedError) Error() string { return e.Err.Error() }
 
-func (e *UnreadableError) Unwrap() error { return e.Err }
+func (e *RejectedError) Unwrap() error { return e.Err }
 
 // LegacyFacts reads the inventory and the one record named for the image's
 // activation filename. All other file contents are left unread.
@@ -89,31 +90,31 @@ func LegacyFacts(r io.ReaderAt, size int64, fileName string, class extensionreco
 	}
 	image, err := OpenLegacy(r, size, legacyLimits())
 	if err != nil {
-		return extensionfacts.Image{}, &UnreadableError{err}
+		return extensionfacts.Image{}, &RejectedError{err}
 	}
 	entries, err := image.Entries()
 	if err != nil {
-		return extensionfacts.Image{}, &UnreadableError{err}
+		return extensionfacts.Image{}, &RejectedError{err}
 	}
 	paths, err := inventoryOf(entries)
 	if err != nil {
-		return extensionfacts.Image{}, &UnreadableError{err}
+		return extensionfacts.Image{}, &RejectedError{err}
 	}
 	index := slices.IndexFunc(entries, func(entry Entry) bool { return entry.Path == "/"+recordPath })
 	if index < 0 {
-		return extensionfacts.Image{}, fmt.Errorf("missing release record %q", recordPath)
+		return extensionfacts.Image{}, &RejectedError{fmt.Errorf("missing release record %q", recordPath)}
 	}
 	entry := entries[index]
 	data, err := image.ReadMetadata(entry)
 	if err != nil {
-		return extensionfacts.Image{}, &UnreadableError{err}
+		return extensionfacts.Image{}, &RejectedError{err}
 	}
 	record, err := extensionrecord.ParseAll(data)
 	if err != nil {
-		return extensionfacts.Image{}, fmt.Errorf("release record %q: %w", recordPath, err)
+		return extensionfacts.Image{}, &RejectedError{fmt.Errorf("release record %q: %w", recordPath, err)}
 	}
 	if len(record) == 0 {
-		return extensionfacts.Image{}, fmt.Errorf("release record %q has no recognized fields", recordPath)
+		return extensionfacts.Image{}, &RejectedError{fmt.Errorf("release record %q has no recognized fields", recordPath)}
 	}
 	return extensionfacts.Image{FileName: fileName, Class: class, Paths: paths, ReleaseRecord: record}, nil
 }

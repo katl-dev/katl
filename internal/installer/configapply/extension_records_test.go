@@ -1,16 +1,23 @@
 package configapply
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 )
 
@@ -96,6 +103,85 @@ func TestApplyRefusesDamagedExtensionRecords(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(candidate, "spec.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("candidate exists after refusal: %v", err)
+	}
+}
+
+// systemd does not merge an image whose name lacks .raw, so a selection of one is
+// refused whether the node already holds it or not, and can still be removed.
+func TestExtensionPayloadNameWithoutRaw(t *testing.T) {
+	base, _ := explicitExtensionBase(t)
+	installed := base.CurrentManifest.Node.SystemExtensions[0]
+	installed.Payloads = slices.Clone(installed.Payloads)
+	installed.Payloads[0].Name = "driver"
+	base.CurrentManifest.Node.SystemExtensions = []manifest.SystemExtension{installed}
+	base.CurrentRecord.Sysexts = slices.Clone(base.CurrentRecord.Sysexts)
+	for i, ref := range base.CurrentRecord.Sysexts {
+		if ref.Name == installed.PayloadID("driver.raw") {
+			base.CurrentRecord.Sysexts[i].Name = installed.PayloadID("driver")
+		}
+	}
+
+	_, planErr := PlanTrustedBundle(changedSysctl(base))
+	_, applyErr := ApplyTrustedBundle(context.Background(), changedSysctl(base))
+	_, keptErr := PrepareNodeConfigurationChange(context.Background(), selectionDocument("bundle: "+installed.Bundle), base, nil)
+	_, newErr := PrepareNodeConfigurationChange(context.Background(), selectionDocument("bundle: registry.example/driver:next"), base, resolvedImage("driver", systemextensionbundle.Bundle{}))
+
+	for operation, err := range map[string]error{"plan": planErr, "apply": applyErr, "kept selection": keptErr, "new selection": newErr} {
+		if err == nil || !strings.Contains(err.Error(), `payload name "driver"`) || !strings.Contains(err.Error(), "Remove it from systemExtensions") || !strings.Contains(err.Error(), "NAME.raw") {
+			t.Errorf("%s error = %v, want the payload name refused with what to do", operation, err)
+		}
+	}
+
+	base.Executor = &Executor{Runner: &fakeCommandRunner{}, Activator: &fakeActivator{}, Now: fixedNow}
+	// The refused apply above holds desiredVersion 2.
+	removal := strings.Replace(selectionDocument("bundle: "+installed.Bundle+"\n      state: absent"), `desiredVersion: "2"`, `desiredVersion: "3"`, 1)
+	prepared, err := PrepareNodeConfigurationChange(context.Background(), removal, base, nil)
+	if err != nil {
+		t.Fatalf("prepare removal: %v", err)
+	}
+	if _, err := ApplyNodeConfigurationChange(context.Background(), bytes.NewReader(prepared.Document), base); err != nil {
+		t.Fatalf("apply removal: %v", err)
+	}
+}
+
+// A published release refuses a v3 bundle by its declaration, whatever form its
+// image takes, also when the generation holds no records to say its kind.
+func TestSelectionOfV3BundleWithoutRecordsIsRefused(t *testing.T) {
+	base, _ := explicitExtensionBase(t)
+	writeSourceGeneration(t, base, nil)
+	declared := systemextensionbundle.Bundle{
+		ArtifactKind: systemextensionbundle.ABIArtifactKind,
+		Requires:     []extensionfacts.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}},
+	}
+
+	_, err := PrepareNodeConfigurationChange(context.Background(), selectionDocument("bundle: registry.example/driver:v3"), base, resolvedImage("driver.raw", declared))
+
+	if err == nil || !strings.Contains(err.Error(), `abi equals "katl-extension-1" is unsatisfied`) {
+		t.Fatalf("PrepareNodeConfigurationChange() error = %v, want the v3 requirement refused", err)
+	}
+}
+
+// resolvedImage stands in for a registry that serves bundle with one sysext.
+func resolvedImage(fileName string, bundle systemextensionbundle.Bundle) func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
+	data := []byte("replacement driver image")
+	bundle.ArtifactVersion, bundle.PayloadVersion = "2", "2"
+	bundle.Architecture, bundle.SupportedRuntimeInterfaces = "x86_64", []string{"katl-runtime-1"}
+	return func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
+		return systemextensionbundle.Resolved{
+			OCIManifestDigest:    "sha256:" + strings.Repeat("b", 64),
+			BundleManifestDigest: "sha256:" + strings.Repeat("d", 64),
+			Bundle:               bundle,
+			Payloads: []systemextensionbundle.Payload{{
+				Descriptor: systemextensionbundle.Descriptor{
+					FileName:  fileName,
+					Role:      systemextensionbundle.SysextRole,
+					MediaType: systemextensionbundle.SysextMediaType,
+					Digest:    fmt.Sprintf("sha256:%x", sha256.Sum256(data)),
+					SizeBytes: int64(len(data)),
+				},
+				Data: data,
+			}},
+		}, nil
 	}
 }
 

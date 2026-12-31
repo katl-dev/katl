@@ -15,8 +15,9 @@ func (request TrustedBundleRequest) sourceGeneration() (systemextensionbundle.So
 }
 
 // candidateExtensionRecords returns the records of the generation that applying
-// node creates. Plan and apply both compute them before validation, and the
-// generation writer stores them as they are.
+// node creates, from materials that ValidateSystemExtensionMaterials accepted.
+// Plan and apply both compute them, and the generation writer stores them as they
+// are.
 func (request TrustedBundleRequest) candidateExtensionRecords(node manifest.NodeConfig, materials []SystemExtensionPayload) (*generation.ExtensionRecords, error) {
 	source, err := request.sourceGeneration()
 	if err != nil {

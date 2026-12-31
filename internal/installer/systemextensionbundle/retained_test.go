@@ -249,20 +249,6 @@ func TestRetainedRecordRefusesMissingPayloadBytes(t *testing.T) {
 	}
 }
 
-// A generation that holds no record of a selection cannot rebuild the record of
-// a v3 image from the image.
-func TestRetainedRecordRefusesBareImageAsDamage(t *testing.T) {
-	payloads := map[string][]byte{"demo.raw": inspectionImage(t, []tarEntry{{name: "/usr/bin/demo", content: "demo\n"}})}
-	for name, stored := range map[string]*generation.ExtensionRecords{"no records": nil, "admissions only": admissionsOnly()} {
-		t.Run(name, func(t *testing.T) {
-			got, err := RetainedRecord(retainedSelection(), stored, payloads)
-			if !errors.Is(err, generation.ErrExtensionRecordsDamaged) || !strings.Contains(err.Error(), retainedRepository) || !reflect.DeepEqual(got, generation.ExtensionEntry{}) {
-				t.Fatalf("RetainedRecord() = %+v, %v; want damaged records naming %s", got, err, retainedRepository)
-			}
-		})
-	}
-}
-
 func TestRetainedRecordRefusesAbsentSelection(t *testing.T) {
 	selection := retainedSelection()
 	selection.State, selection.Payloads = manifest.SystemExtensionAbsent, nil
@@ -274,60 +260,55 @@ func TestRetainedRecordRefusesAbsentSelection(t *testing.T) {
 	}
 }
 
-// A v3 image is a bare file system, and a manifest states no bundle version.
-// Recording it as a v1 or v2 selection has to fail.
-func TestLegacyRecordRefusesBareImage(t *testing.T) {
-	payloads := map[string][]byte{"demo.raw": inspectionImage(t, []tarEntry{{name: "/usr/bin/demo", content: "demo\n"}})}
-	for _, kernel := range []*kernelmodule.Contract{nil, {}} {
-		selection := retainedSelection()
-		selection.Kernel = kernel
-
-		got, err := LegacyRecord(selection, payloads)
-
-		if !errors.Is(err, errImageWithoutRecord) || errors.Is(err, generation.ErrExtensionRecordsDamaged) {
-			t.Fatalf("LegacyRecord() with kernel %v = %+v, %v; want the bare image refused", kernel, got, err)
-		}
-	}
-}
-
-// An image the reader accepts is not one that it cannot inventory, so a
-// missing or unusable release record stays a refusal.
-func TestLegacyRecordRefusesImageWithoutReleaseRecord(t *testing.T) {
+// A node may already run an image that Katl cannot describe. Its record states
+// why it has no inventory, which an empty inventory would not.
+func TestRecordStatesWhyImageIsNotInventoried(t *testing.T) {
 	file := tarEntry{name: "/usr/bin/demo", content: "demo\n"}
-	for name, entries := range map[string][]tarEntry{
-		"missing":              {file},
-		"named for another":    {file, {name: "/usr/lib/extension-release.d/extension-release.other", content: "ID=katlos\n"}},
-		"no recognized fields": {file, {name: "/usr/lib/extension-release.d/extension-release.demo", content: "# empty\n"}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			got, err := LegacyRecord(retainedSelection(), map[string][]byte{"demo.raw": legacyImage(t, entries)})
-
-			if err == nil || !strings.Contains(err.Error(), "release record") || !reflect.DeepEqual(got, generation.ExtensionEntry{}) {
-				t.Fatalf("LegacyRecord() = %+v, %v; want a release record refusal", got, err)
-			}
-		})
+	withRecord := func(name, content string) []byte {
+		return legacyImage(t, []tarEntry{file, {name: "/usr/lib/extension-release.d/extension-release." + name, content: content}})
 	}
-}
+	disk := legacyImage(t, []tarEntry{file})
+	images := map[string]struct {
+		data  []byte
+		cause string
+	}{
+		"truncated disk":           {data: disk[:len(disk)/2]},
+		"not an image":             {data: []byte("retained driver image")},
+		"bare file system":         {data: inspectionImage(t, []tarEntry{file})},
+		"no release record":        {data: disk, cause: "missing release record"},
+		"record named for another": {data: withRecord("other", "ID=katlos\n"), cause: "missing release record"},
+		"no recognized fields":     {data: withRecord("demo", "# empty\n"), cause: "has no recognized fields"},
+		"unparsable record":        {data: withRecord("demo", "ID=\"katlos\n"), cause: `release record "usr/lib/extension-release.d/extension-release.demo"`},
+	}
+	sources := map[string]func(manifest.SystemExtension, map[string][]byte) (generation.ExtensionEntry, error){
+		"new": LegacyRecord,
+		"retained without records": func(selection manifest.SystemExtension, payloads map[string][]byte) (generation.ExtensionEntry, error) {
+			return RetainedRecord(selection, nil, payloads)
+		},
+		"retained with admissions only": func(selection manifest.SystemExtension, payloads map[string][]byte) (generation.ExtensionEntry, error) {
+			return RetainedRecord(selection, admissionsOnly(), payloads)
+		},
+	}
+	for name, image := range images {
+		for source, record := range sources {
+			t.Run(name+"/"+source, func(t *testing.T) {
+				got, err := record(retainedSelection(), map[string][]byte{"demo.raw": image.data})
+				if err != nil {
+					t.Fatalf("record = %v", err)
+				}
 
-// A node may already run an image that neither reader accepts. Its record
-// states that it has no inventory, which an empty inventory would not.
-func TestLegacyRecordCompletesImageItCannotInventory(t *testing.T) {
-	disk := legacyImage(t, []tarEntry{{name: "/usr/bin/demo", content: "demo\n"}})
-	for name, data := range map[string][]byte{"truncated disk": disk[:len(disk)/2], "not an image": []byte("retained driver image")} {
-		t.Run(name, func(t *testing.T) {
-			got, err := LegacyRecord(retainedSelection(), map[string][]byte{"demo.raw": data})
-			if err != nil {
-				t.Fatalf("LegacyRecord() = %v", err)
-			}
-
-			if len(got.Record.Images) != 1 {
-				t.Fatalf("LegacyRecord() images = %+v, want one", got.Record.Images)
-			}
-			image := got.Record.Images[0]
-			if image.FileName != "demo.raw" || image.Class != extensionrecord.Sysext || image.Uninventoried == "" || image.Paths != nil || image.ReleaseRecord != nil {
-				t.Fatalf("LegacyRecord() image = %+v, want an uninventoried sysext with its cause", image)
-			}
-		})
+				if got.Record.ArtifactKind != ArtifactKind || len(got.Record.Images) != 1 {
+					t.Fatalf("record = %+v, want one %s image", got.Record, ArtifactKind)
+				}
+				recorded := got.Record.Images[0]
+				if recorded.FileName != "demo.raw" || recorded.Class != extensionrecord.Sysext || recorded.Paths != nil || recorded.ReleaseRecord != nil {
+					t.Fatalf("image = %+v, want an uninventoried sysext", recorded)
+				}
+				if recorded.Uninventoried == "" || !strings.Contains(recorded.Uninventoried, image.cause) {
+					t.Fatalf("cause = %q, want %q", recorded.Uninventoried, image.cause)
+				}
+			})
+		}
 	}
 }
 
