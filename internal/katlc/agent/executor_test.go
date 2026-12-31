@@ -1274,8 +1274,8 @@ func TestStartupEndsAcceptedButNotStartedOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !read.Terminal || read.NextAction == "" {
-		t.Fatalf("record = %+v, want the never-started operation ended", read)
+	if !read.Terminal || read.Result != operation.ResultFailed || read.RecoveryRequired || read.NextAction == "" {
+		t.Fatalf("record = %+v, want the never-started operation failed with nothing to repair", read)
 	}
 	if _, err := os.Stat(stagingPath); !os.IsNotExist(err) {
 		t.Fatalf("staged identity remains after startup terminalized operation: %v", err)

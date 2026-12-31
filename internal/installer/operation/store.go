@@ -40,6 +40,9 @@ const (
 	ResultFailedRolledBack  = "failed-rolled-back"
 	ResultFailedNeedsRepair = "failed-needs-repair"
 	ResultSucceeded         = "succeeded"
+	ResultFailed            = "failed"
+	// ResultRefusedUnsupported ends a request Katl does not execute.
+	ResultRefusedUnsupported = "execution-refused-unsupported"
 
 	ActivationModeLive        = "live"
 	ActivationModeNextBoot    = "next-boot"
@@ -430,6 +433,9 @@ func (s Store) Create(record OperationRecord, eventID string, now time.Time) (Op
 	if err := ValidateRecord(record); err != nil {
 		return OperationRecord{}, err
 	}
+	if err := validateOutcome(record); err != nil {
+		return OperationRecord{}, err
+	}
 	dir, err := s.operationDir(record.OperationID)
 	if err != nil {
 		return OperationRecord{}, err
@@ -452,11 +458,44 @@ func (s Store) Create(record OperationRecord, eventID string, now time.Time) (Op
 			Record:     record,
 			CreatedAt:  now.UTC(),
 		}
+		if !record.Terminal {
+			if err := writeFileAtomic(filepath.Join(dir, unstartedMarker), nil, 0o600); err != nil {
+				return OperationRecord{}, fmt.Errorf("mark operation %q unstarted: %w", record.OperationID, err)
+			}
+		}
 		if err := s.publish(dir, nil, event); err != nil {
 			return OperationRecord{}, err
 		}
 		return record, nil
 	})
+}
+
+// unstartedMarker is present from acceptance until the executor begins. It is
+// a file of its own because released agents refuse a record with a new field.
+// A record without it, as released agents wrote them, counts as begun.
+const unstartedMarker = "unstarted"
+
+// Begin records, durably, that the executor of an operation is about to run.
+// It must be called before the executor changes anything.
+func (s Store) Begin(operationID string) error {
+	dir, err := s.operationDir(operationID)
+	if err != nil {
+		return err
+	}
+	if err := persistedrecord.RemoveFile(filepath.Join(dir, unstartedMarker)); err != nil {
+		return fmt.Errorf("record the start of operation %q: %w", operationID, err)
+	}
+	return nil
+}
+
+// Unstarted reports whether the executor of an operation never began.
+func (s Store) Unstarted(operationID string) bool {
+	dir, err := s.operationDir(operationID)
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(filepath.Join(dir, unstartedMarker))
+	return err == nil
 }
 
 func (s Store) OperationIDs() ([]string, error) {
@@ -1242,6 +1281,10 @@ func validateRequestBodyConsistency(record OperationRecord) error {
 // ValidateTransition validates a claim a writer is about to issue: the
 // invariants every journal entry obeys, plus the rules that bind new claims.
 func ValidateTransition(previous OperationRecord, next OperationRecord) error {
+	// A record that already holds a contradiction stays updatable.
+	if err := validateOutcome(next); err != nil && validateOutcome(previous) == nil {
+		return err
+	}
 	if err := validateTransition(previous, next); err != nil {
 		return err
 	}
@@ -1448,7 +1491,7 @@ func ClassifyStale(record OperationRecord) string {
 	if record.Terminal {
 		return StaleTerminal
 	}
-	if record.ExternalMutationStarted || record.MutatingToolRan || len(record.PreExecMutationMarkers) > 0 || len(record.MutationScopes) > 0 {
+	if record.NodeChange() == NodeMutated {
 		return StalePostMutation
 	}
 	if mutatingPhase(record.Phase) {

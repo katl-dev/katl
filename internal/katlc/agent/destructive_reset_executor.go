@@ -106,11 +106,8 @@ func (e *Executor) executeDestructiveReset(ctx context.Context, record operation
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.MutatingToolRan = true
 		record.MutatingToolInvocations = appendMissing(record.MutatingToolInvocations, "katlc destructive-reset", "systemd-run katl-destructive-reset-poweroff")
-		record.CompletedAt = &completedAt
-		record.Terminal = true
-		record.Result = operation.ResultSucceeded
 		record.NextAction = "node is powering off; select installer media or PXE, then start it to reinstall"
-		record.UpdatedAt = completedAt
+		record.Succeed(completedAt)
 		return record, nil
 	})
 	return err

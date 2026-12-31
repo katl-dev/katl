@@ -1450,6 +1450,7 @@ func TestKubeletRetryCompletesRestart(t *testing.T) {
 					record.ExternalMutationStarted = true
 					record.Terminal = true
 					record.Result = operation.ResultFailedNeedsRepair
+					record.RecoveryRequired = true
 					record.CompletedAt = &completed
 					writeKubernetesStatusFile(t, root, "var/lib/kubelet/config.yaml", desired)
 					active, node, restarts = false, unknownNode, 1

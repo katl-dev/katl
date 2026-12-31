@@ -860,13 +860,8 @@ func (e *Executor) reconcileConfigApplyNoop(ctx context.Context, record operatio
 		current.PhaseIndex = len(current.CompletedPhases)
 		current.CandidateGenerationID = ""
 		current.GenerationCommitState = operation.GenerationCommitAbandoned
-		current.Terminal = true
-		current.Result = operation.ResultSucceeded
-		current.RecoveryRequired = false
-		current.FailureReason = ""
 		current.NextAction = "desired configuration files already matched and detectable runtime drift was reconciled"
-		current.CompletedAt = &now
-		current.UpdatedAt = now
+		current.Succeed(now)
 		return current, nil
 	})
 	return err
@@ -881,13 +876,8 @@ func (e *Executor) completeConfigApplyNoop(record operation.OperationRecord, now
 		record.PhaseIndex = len(record.CompletedPhases)
 		record.CandidateGenerationID = ""
 		record.GenerationCommitState = operation.GenerationCommitAbandoned
-		record.Terminal = true
-		record.Result = operation.ResultSucceeded
-		record.RecoveryRequired = false
-		record.FailureReason = ""
 		record.NextAction = "desired runtime configuration already matches; no generation changes were required"
-		record.CompletedAt = &now
-		record.UpdatedAt = now
+		record.Succeed(now)
 		return record, nil
 	})
 	return err
@@ -961,13 +951,6 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 	}
 	return e.update(operationID, eventID, eventType, func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = phase
-		record.Result = operation.ResultFailedNeedsRepair
-		record.RecoveryRequired = true
-		record.NextAction = volumes.nextAction(nextAction)
-		if pending != "" {
-			record.NextAction = fmt.Sprintf("before retrying, run 'katlctl node generations remove %s %s --config cluster.yaml'; %s", pending, record.ConfigApplyRequest.NodeName, record.NextAction)
-		}
-		record.FailureReason = inventory.Redact(cause.Error())
 		if result.Plan.GenerationRecord.GenerationID != "" {
 			record.PreviousGenerationID = result.Plan.GenerationRecord.ConfigApply.PreviousGeneration
 			record.CandidateGenerationID = result.Plan.GenerationRecord.GenerationID
@@ -977,36 +960,33 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 			record.ChangedDomains = append([]string(nil), result.Status.ChangedDomains...)
 		}
 		record.ActivationState = configApplyActivationState(result.Status, true)
-		if rolledBack {
+		reason := inventory.Redact(cause.Error())
+		switch {
+		case rolledBack:
 			record.Phase = generation.ConfigApplyPhaseRolledBack
-			record.Result = operation.ResultFailedRolledBack
-			record.RecoveryRequired = false
 			record.GenerationCommitState = operation.GenerationCommitAbandoned
 			target := result.Plan.GenerationRecord.ConfigApply.PreviousGeneration
 			record.HostRollback = target
-			record.NextAction = fmt.Sprintf("previous generation %s and its runtime state were restored; correct the rejected configuration and retry", target)
-			if len(volumes.stopped) > 0 {
-				record.Result = operation.ResultFailedNeedsRepair
-				record.RecoveryRequired = true
-				record.NextAction = volumes.nextAction(fmt.Sprintf("previous generation %s was restored", target))
-			}
-			if networkChanged {
+			switch {
+			case networkChanged:
 				// Native reloads restore saved inputs but can retain changed kernel devices.
-				record.Result = operation.ResultFailedNeedsRepair
-				record.RecoveryRequired = true
-				record.NextAction = volumes.nextAction(fmt.Sprintf("previous generation %s was restored, but running networking may differ; inspect the network and recreate affected interfaces or reboot before retrying", target))
+				record.FailNeedsRepair(now, reason, volumes.nextAction(fmt.Sprintf("previous generation %s was restored, but running networking may differ; inspect the network and recreate affected interfaces or reboot before retrying", target)))
+			case len(volumes.stopped) > 0:
+				record.FailNeedsRepair(now, reason, volumes.nextAction(fmt.Sprintf("previous generation %s was restored", target)))
+			default:
+				record.RollBack(now, reason, fmt.Sprintf("previous generation %s and its runtime state were restored; correct the rejected configuration and retry", target))
 			}
-		}
-		if refused {
-			record.Result = "failed"
-			record.RecoveryRequired = false
+		case refused:
 			record.GenerationCommitState = operation.GenerationCommitAbandoned
-			record.NextAction = "the apply stopped before changing the running system; correct the configuration and retry"
+			record.Abort(now, reason, "the apply stopped before changing the running system; correct the configuration and retry")
+		default:
+			next := volumes.nextAction(nextAction)
+			if pending != "" {
+				next = fmt.Sprintf("before retrying, run 'katlctl node generations remove %s %s --config cluster.yaml'; %s", pending, record.ConfigApplyRequest.NodeName, next)
+			}
+			record.FailNeedsRepair(now, reason, next)
 		}
 		completeConfigApplyInvocation(record.Invocations, liveConfigApplyInvocationID(operationID), now, record.Result)
-		record.Terminal = true
-		record.UpdatedAt = now
-		record.CompletedAt = &now
 		return record, nil
 	})
 }

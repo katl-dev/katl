@@ -57,10 +57,7 @@ func (e *Executor) executeKubeadmUpgradePrepare(ctx context.Context, record oper
 		current.Phase = "etcd-prepared"
 		current.CompletePhase("etcd-prepared")
 		current.PhaseIndex = len(current.CompletedPhases)
-		current.Terminal = true
-		current.Result = operation.ResultSucceeded
-		current.CompletedAt = &now
-		current.UpdatedAt = now
+		current.Succeed(now)
 		current.NextAction = "review the etcd image transition; all control planes must finish preparation before the first upgrade request"
 		return current, nil
 	})

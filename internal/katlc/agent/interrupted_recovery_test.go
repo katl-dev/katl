@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
@@ -316,4 +317,29 @@ func interruptedConfigRenderFixture(t *testing.T) (*testServer, string, string) 
 		t.Fatal(err)
 	}
 	return server, accepted.OperationId, dir
+}
+
+// An uploaded sysext is staged while the record is still in acceptance, so an
+// interruption there can leave the kubelet gate loaded.
+func TestKubeadmUpgradeInterruptedWhileStagingRequiresRepair(t *testing.T) {
+	root, store, record, now := kubeadmUpgradeFixture(t, "apply")
+	mover, _ := newBootMover(t, root, "boot-1", "gen0")
+	if err := store.Begin(record.OperationID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := AuditStartup(store, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedOperations(mover, store, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := store.Read(record.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovered.Result != operation.ResultFailedNeedsRepair || !recovered.RecoveryRequired {
+		t.Fatalf("recovered upgrade = %+v, want it to require repair", recovered)
+	}
 }

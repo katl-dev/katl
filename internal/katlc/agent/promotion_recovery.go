@@ -77,8 +77,7 @@ func (e *Executor) recoverLivePromotions(ctx context.Context, bootID string) ([]
 				continue
 			}
 			_, persistErr := e.update(id, "promotion-recovery-failed", "promotion-recovery-failed", func(record operation.OperationRecord) (operation.OperationRecord, error) {
-				record.RecoveryRequired = true
-				record.Fail(e.clock(), err.Error(), "inspect generation and boot selection; live promotion recovery could not finish")
+				record.FailNeedsRepair(e.clock(), err.Error(), "inspect generation and boot selection; live promotion recovery could not finish")
 				return record, nil
 			})
 			if persistErr != nil {

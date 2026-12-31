@@ -189,7 +189,7 @@ func TestKubeletNativePatches(t *testing.T) {
 						copy.DesiredConfigSHA256 = strings.Repeat("b", 64)
 					}
 					finished := time.Now().UTC().Add(time.Duration(i-3) * time.Second)
-					if _, err := store.Create(operation.OperationRecord{CompletedAt: &finished, OperationID: prior.id, OperationKind: OperationKindKubeadmControlPlaneConfig, Scope: "kubeadm-state", RequestDigest: strings.Repeat("a", 64), Phase: "complete", KubeadmControlPlaneConfig: &copy, ExternalMutationStarted: true, Terminal: true, Result: prior.result}, "complete", time.Now().UTC().Add(time.Duration(i-3)*time.Second)); err != nil {
+					if _, err := store.Create(operation.OperationRecord{CompletedAt: &finished, OperationID: prior.id, OperationKind: OperationKindKubeadmControlPlaneConfig, Scope: "kubeadm-state", RequestDigest: strings.Repeat("a", 64), Phase: "complete", KubeadmControlPlaneConfig: &copy, ExternalMutationStarted: true, Terminal: true, Result: prior.result, RecoveryRequired: prior.result == operation.ResultFailedNeedsRepair}, "complete", time.Now().UTC().Add(time.Duration(i-3)*time.Second)); err != nil {
 						t.Fatal(err)
 					}
 				}
