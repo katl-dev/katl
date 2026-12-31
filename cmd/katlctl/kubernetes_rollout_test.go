@@ -196,6 +196,29 @@ func TestKubernetesUpgradeRerunRepeatsFailedControlPlaneChecks(t *testing.T) {
 	}
 }
 
+func TestKubernetesUpgradePlanChecksControlPlaneOnce(t *testing.T) {
+	cluster := newRolloutCluster(t, "cp-1", "cp-2")
+	cluster.agents["cp-1"].generation.Sysexts[0].PayloadVersion = "v1.36.1"
+	dials := 0
+	dialKubernetesEndpoint = func(context.Context, string) error {
+		dials++
+		return fmt.Errorf("connection refused")
+	}
+
+	// A plan that waited would observe again within the timeout.
+	previousPoll := kubernetesEndpointPollInterval
+	t.Cleanup(func() { kubernetesEndpointPollInterval = previousPoll })
+	kubernetesEndpointPollInterval = time.Millisecond
+	output, err := cluster.upgrade(context.Background(), kubernetesUpgradeOptions{plan: true, timeout: 100 * time.Millisecond})
+
+	if err == nil || !strings.Contains(err.Error(), "connection refused") || !strings.Contains(output, "cluster-health-failed") {
+		t.Fatalf("error = %v, output = %s", err, output)
+	}
+	if dials != 1 {
+		t.Fatalf("plan checked the endpoint %d times", dials)
+	}
+}
+
 func TestKubernetesUpgradeInterruptUncordons(t *testing.T) {
 	cluster := newRolloutCluster(t, "cp-1")
 	ctx, interrupt := context.WithCancel(context.Background())

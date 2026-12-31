@@ -72,6 +72,10 @@ status` shows which certificate has expired;
 [renew the certificates](renew-certificates.md) on that node, then run the
 plan again.
 
+A control plane that already runs the target version is checked for etcd and
+endpoint health first. The plan checks it once and reports a failure at once;
+the rollout waits for it within `--timeout`.
+
 ## Execute the rollout
 
 Run the reviewed command without `--plan`:
