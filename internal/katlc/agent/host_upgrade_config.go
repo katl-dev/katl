@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelcmdline"
+	"github.com/katl-dev/katl/internal/persistedrecord"
+	"github.com/katl-dev/katl/internal/systemdunit"
 )
 
 // upgradeConfigRefusal is a configuration an OS upgrade cannot carry. It keeps
@@ -111,7 +114,66 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 	return plan, result.Files, result.Plan.Decision.ChangedDomains, nil
 }
 
+// prepareUpgradeConfig replaces the carried host configuration layer with the
+// files rendered for a configuration applied by the upgrade. It returns the
+// work directory holding the new layer.
 func (e *Executor) prepareUpgradeConfig(plan *katlosimage.HostUpgradePlan, desired manifest.Manifest, files []confext.NativeEtcFile) (string, error) {
+	plan.Spec.KernelCommandLine = kernelcmdline.ReplaceConfigured(plan.Spec.KernelCommandLine, plan.Spec.ConfiguredKernelCommandLine, desired.Node.Kernel.CommandLine)
+	plan.Spec.ConfiguredKernelCommandLine = slices.Clone(desired.Node.Kernel.CommandLine)
+	return e.replaceUpgradeConfext(plan, func(work string, ref generation.GeneratedConfext) (string, error) {
+		tree, err := confext.RenderGenerationTree(confext.GenerationTreeRequest{
+			GenerationsRoot: work,
+			GenerationID:    plan.Spec.GenerationID,
+			Files:           files,
+			Extension: confext.ExtensionRelease{
+				Name:         ref.Name,
+				ID:           ref.Compatibility.ID,
+				VersionID:    ref.Compatibility.VersionID,
+				ConfextLevel: ref.Compatibility.ConfextLevel,
+			},
+		})
+		return tree.ConfextDir, err
+	})
+}
+
+// prepareUpgradeActivation carries the host configuration layer unchanged
+// except for the unit activation target, which it renders as this release
+// derives it, so that the upgraded node starts what this release enables by
+// default. It returns an empty work directory when the carried target already
+// matches.
+func (e *Executor) prepareUpgradeActivation(plan *katlosimage.HostUpgradePlan, node manifest.NodeConfig) (string, error) {
+	const target = "etc/systemd/system/" + systemdunit.TargetName
+	content := []byte(node.UnitActivation().Target())
+	index := slices.IndexFunc(plan.Spec.Confexts, func(ref generation.GeneratedConfext) bool {
+		return generation.IsGeneratedConfextName(ref.Name)
+	})
+	if index < 0 {
+		return "", fmt.Errorf("current generation has no generated host configuration layer")
+	}
+	source, err := upgradeConfextSource(plan, plan.Spec.Confexts[index])
+	if err != nil {
+		return "", err
+	}
+	current, err := os.ReadFile(filepath.Join(rootedRuntimePath(e.Root, source), target))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read carried unit activation: %w", err)
+	}
+	if bytes.Equal(current, content) {
+		return "", nil
+	}
+	return e.replaceUpgradeConfext(plan, func(work string, _ generation.GeneratedConfext) (string, error) {
+		dir := filepath.Join(work, "confext")
+		if err := copyUpgradeTree(rootedRuntimePath(e.Root, source), dir); err != nil {
+			return "", fmt.Errorf("copy host configuration layer: %w", err)
+		}
+		return dir, persistedrecord.WriteFileAtomic(filepath.Join(dir, target), content, 0o644)
+	})
+}
+
+// replaceUpgradeConfext points the planned generation's host configuration
+// layer at the directory build creates in a new work directory, which the
+// caller removes once the generation is written.
+func (e *Executor) replaceUpgradeConfext(plan *katlosimage.HostUpgradePlan, build func(work string, ref generation.GeneratedConfext) (string, error)) (string, error) {
 	parent := filepath.Join(runtimeRoot(e.Root), "var/lib/katl/artifacts/host-upgrade")
 	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", err
@@ -132,27 +194,17 @@ func (e *Executor) prepareUpgradeConfig(plan *katlosimage.HostUpgradePlan, desir
 			continue
 		}
 		found = true
-		tree, err := confext.RenderGenerationTree(confext.GenerationTreeRequest{
-			GenerationsRoot: work,
-			GenerationID:    plan.Spec.GenerationID,
-			Files:           files,
-			Extension: confext.ExtensionRelease{
-				Name:         ref.Name,
-				ID:           ref.Compatibility.ID,
-				VersionID:    ref.Compatibility.VersionID,
-				ConfextLevel: ref.Compatibility.ConfextLevel,
-			},
-		})
+		dir, err := build(work, ref)
 		if err != nil {
 			return "", err
 		}
-		digest, err := generation.DigestDirectory(tree.ConfextDir)
+		digest, err := generation.DigestDirectory(dir)
 		if err != nil {
 			return "", err
 		}
 		plan.Spec.Confexts[i].SHA256 = digest
 		plan.PreservedAssets = slices.DeleteFunc(plan.PreservedAssets, func(asset katlosimage.PreservedAsset) bool { return asset.TargetPath == ref.Path })
-		relative, err := filepath.Rel(runtimeRoot(e.Root), tree.ConfextDir)
+		relative, err := filepath.Rel(runtimeRoot(e.Root), dir)
 		if err != nil {
 			return "", err
 		}
@@ -168,12 +220,20 @@ func (e *Executor) prepareUpgradeConfig(plan *katlosimage.HostUpgradePlan, desir
 	if !found {
 		return "", fmt.Errorf("current generation has no generated host configuration layer")
 	}
-	plan.Spec.KernelCommandLine = kernelcmdline.ReplaceConfigured(plan.Spec.KernelCommandLine, plan.Spec.ConfiguredKernelCommandLine, desired.Node.Kernel.CommandLine)
-	plan.Spec.ConfiguredKernelCommandLine = slices.Clone(desired.Node.Kernel.CommandLine)
+	// The status records the digest of the specification just changed.
 	plan.Status, err = generation.NewGenerationStatus(plan.Spec, generation.CommitStateCandidate, generation.BootStatePending, generation.HealthStateUnknown, e.clock())
 	if err != nil {
 		return "", err
 	}
 	ok = true
 	return work, nil
+}
+
+func upgradeConfextSource(plan *katlosimage.HostUpgradePlan, ref generation.GeneratedConfext) (string, error) {
+	for _, asset := range plan.PreservedAssets {
+		if asset.TargetPath == ref.Path {
+			return asset.SourcePath, nil
+		}
+	}
+	return "", fmt.Errorf("upgrade plan does not preserve host configuration layer %s", ref.Name)
 }

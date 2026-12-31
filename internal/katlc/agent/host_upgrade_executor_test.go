@@ -228,6 +228,19 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}},
 		CreatedAt: now.Add(-time.Hour),
 	}
+	// The host configuration layer as a release without a default time service
+	// rendered it.
+	previousConfext := filepath.Join(root, "var/lib/katl/generations/gen0/confext")
+	writeCarriedActivation(t, previousConfext, "")
+	writeTestFile(t, filepath.Join(previousConfext, "etc/hostname"), "node-a\n")
+	previousConfextSHA, err := generation.DigestDirectory(previousConfext)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous.Confexts = []generation.GeneratedConfext{{
+		Name: "katl-node", Path: "/var/lib/katl/generations/gen0/confext", ActivationPath: "/run/confexts/katl-node",
+		SHA256: previousConfextSHA, Compatibility: generation.ConfextCompatibility{ID: "katlos", VersionID: previous.RuntimeVersion, ConfextLevel: 1},
+	}}
 	previousStatus, err := generation.NewGenerationStatus(previous, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, previous.CreatedAt)
 	if err != nil {
 		t.Fatal(err)
@@ -447,7 +460,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 					RuntimeInterface: "katl-runtime-1", Architecture: "x86_64", RuntimeArtifactSHA256: testSHA(runtimeBytes),
 				}
 				spec.Boot = generation.BootSelection{UKIPath: handoff.UKIPath, LoaderEntryPath: handoff.LoaderEntryPath}
-				spec.Sysexts = nil
+				spec.Sysexts, spec.Confexts = nil, nil
 				status, err := generation.NewGenerationStatus(spec, generation.CommitStateCandidate, generation.BootStatePending, generation.HealthStateUnknown, now)
 				if err != nil {
 					t.Fatal(err)
@@ -597,6 +610,19 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	}
 	if len(spec.Sysexts) != 1 || spec.Sysexts[0].Name != katlosimage.EndpointAdvertiserName || spec.Sysexts[0].Path != "/var/lib/katl/generations/gen1/sysext/endpoint-advertiser.raw" || spec.Sysexts[0].SHA256 != testSHA(nextEndpointAdvertiserBytes) {
 		t.Fatalf("candidate sysexts = %+v, want bundled endpoint advertiser replacement", spec.Sysexts)
+	}
+	candidateConfext := filepath.Join(root, "var/lib/katl/generations/gen1/confext")
+	if got, err := os.ReadFile(filepath.Join(candidateConfext, "etc/systemd/system/katl-configured-units.target")); err != nil || !strings.Contains(string(got), "\nWants=systemd-timesyncd.service\n") {
+		t.Fatalf("upgraded unit activation = %q, %v, want the default time service", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(candidateConfext, "etc/hostname")); err != nil || string(got) != "node-a\n" {
+		t.Fatalf("carried host configuration = %q, %v", got, err)
+	}
+	if digest, err := generation.DigestDirectory(candidateConfext); err != nil || len(spec.Confexts) != 1 || spec.Confexts[0].SHA256 != digest {
+		t.Fatalf("candidate confexts = %+v, digest = %s, %v", spec.Confexts, digest, err)
+	}
+	if digest, err := generation.DigestDirectory(previousConfext); err != nil || digest != previousConfextSHA {
+		t.Fatalf("rollback host configuration changed: %s, %v", digest, err)
 	}
 	candidateManifest, err := configapply.ReadGenerationManifest(root, "gen1")
 	if err != nil {

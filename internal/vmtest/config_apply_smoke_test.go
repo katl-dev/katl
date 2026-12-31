@@ -147,6 +147,8 @@ func TestInstalledRuntimeConfigApplyModesSmoke(t *testing.T) {
 	assertUnauthenticatedManagementRejected(t, ctx, endpoint)
 	currentGeneration := currentGenerationFromGuest(t, ctx, guest)
 	waitGenerationPromotion(t, ctx, guest, currentGeneration)
+	// The installed configuration does not list the time service.
+	assertTimeSyncEnabled(t, ctx, guest, "fresh-install")
 	enrollConfigApplyNode(t, ctx, result, katlctl, endpoint)
 	guest, client = runConfigApplyModeSmoke(t, ctx, &node, guest, client, result, katlctl, endpoint, currentGeneration)
 	// The node is powered off, so another can take its network.
@@ -739,6 +741,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	}
 	assertGuestFileContains(t, ctx, guest, "/proc/cmdline", "katl.vmtest.config_apply_kernel=1")
 	assertMaskedUnits(t, ctx, guest, "reboot")
+	assertTimeSyncMasked(t, ctx, guest, "reboot")
 	if got := strings.TrimSpace(guestCommandOutput(t, ctx, guest, "reboot-swappiness", "sysctl", "-n", "vm.swappiness")); got != "20" {
 		t.Fatalf("vm.swappiness after reboot = %q, want 20", got)
 	}
@@ -2201,6 +2204,26 @@ func assertMaskedUnits(t *testing.T, ctx context.Context, guest *GuestControl, p
 	}
 }
 
+// assertTimeSyncEnabled requires that Katl's activation, not a link in the
+// image, enabled the time service and that it runs.
+func assertTimeSyncEnabled(t *testing.T, ctx context.Context, guest *GuestControl, phase string) {
+	t.Helper()
+	guestCommand(t, ctx, guest, phase+"-time-active", "systemctl", "is-active", "--quiet", "systemd-timesyncd.service")
+	if got := strings.TrimSpace(guestCommandOutput(t, ctx, guest, phase+"-time-enablement", "systemctl", "show", "--property=UnitFileState", "--value", "systemd-timesyncd.service")); got != "enabled-runtime" {
+		t.Fatalf("%s time service enablement = %q, want enabled-runtime", phase, got)
+	}
+}
+
+func assertTimeSyncMasked(t *testing.T, ctx context.Context, guest *GuestControl, phase string) {
+	t.Helper()
+	for property, want := range map[string]string{"LoadState": "masked", "ActiveState": "inactive"} {
+		got := strings.TrimSpace(guestCommandOutput(t, ctx, guest, phase+"-time-"+property, "systemctl", "show", "--property="+property, "--value", "systemd-timesyncd.service"))
+		if got != want {
+			t.Fatalf("%s time service %s = %q, want %q", phase, property, got, want)
+		}
+	}
+}
+
 // The consumer sorts before its producer. Only systemd ordering, rather than
 // invocation order, can make both first activation and subsequent changes work.
 func runSystemdUnitSmoke(t *testing.T, ctx context.Context, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint string) {
@@ -2292,12 +2315,29 @@ func runSystemdUnitSmoke(t *testing.T, ctx context.Context, guest *GuestControl,
 		t.Fatal(err)
 	}
 	submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, "systemd-remove", "live", "systemd-remove", path, false)
-	for _, unit := range []string{"a-consumer.service", "z-producer.service", "systemd-timesyncd.service"} {
+	for _, unit := range []string{"a-consumer.service", "z-producer.service"} {
 		if got := strings.TrimSpace(guestCommandOutput(t, ctx, guest, "stopped-"+unit, "systemctl", "show", "--property=ActiveState", "--value", unit)); got != "inactive" {
 			t.Fatalf("removed %s state = %q", unit, got)
 		}
 	}
-	assertGuestMissing(t, ctx, guest, "/run/systemd/system/sysinit.target.wants/systemd-timesyncd.service")
+	assertTimeSyncEnabled(t, ctx, guest, "removed-from-list")
+
+	masked := strings.Replace(removed, "      maskedUnits:\n", "      maskedUnits:\n        - systemd-timesyncd.service\n", 1)
+	masked = strings.Replace(masked, `desiredVersion: "4"`, `desiredVersion: "5"`, 1)
+	path = filepath.Join(t.TempDir(), "masked-time.yaml")
+	if err := os.WriteFile(path, []byte(masked), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, "systemd-mask-time", "live", "systemd-mask-time", path, false)
+	assertTimeSyncMasked(t, ctx, guest, "live")
+
+	unmasked := strings.Replace(removed, `desiredVersion: "4"`, `desiredVersion: "6"`, 1)
+	path = filepath.Join(t.TempDir(), "unmasked-time.yaml")
+	if err := os.WriteFile(path, []byte(unmasked), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, "systemd-unmask-time", "live", "systemd-unmask-time", path, false)
+	assertTimeSyncEnabled(t, ctx, guest, "unmasked")
 	if afterBoot := guestBootID(t, ctx, client); afterBoot != beforeBoot {
 		t.Fatal("unit changes rebooted the node")
 	}

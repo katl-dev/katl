@@ -648,7 +648,7 @@ func classifyDiffPath(path string) (string, string, string) {
 	case strings.Contains(path, ".storage.volumes"):
 		return "online-applicable", "", "volume changes require live target discovery; existing data is preserved unless explicitly authorized"
 	case strings.HasSuffix(path, ".hostConfiguration.maskedUnits"):
-		return "online-applicable", "", "systemd masks apply live; removing a mask does not start the unit"
+		return "online-applicable", "", "systemd masks apply live; removing a mask starts a unit only if it is enabled, and systemd-timesyncd.service is enabled by default"
 	case strings.HasSuffix(path, ".hostConfiguration.enabledUnits"):
 		return "online-applicable", "", "systemd enablement and activation apply live after configuration is visible"
 	case strings.HasSuffix(path, ".hostConfiguration.preservedNetdevs"):

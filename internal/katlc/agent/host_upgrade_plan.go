@@ -140,12 +140,14 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 	if err != nil {
 		return preparedHostUpgrade{}, err
 	}
-	work := ""
+	var work string
 	if files != nil {
 		work, err = e.prepareUpgradeConfig(&plan, extensions.manifest, files)
-		if err != nil {
-			return preparedHostUpgrade{}, err
-		}
+	} else {
+		work, err = e.prepareUpgradeActivation(&plan, extensions.manifest.Node)
+	}
+	if err != nil {
+		return preparedHostUpgrade{}, err
 	}
 	if err := katlosimage.ValidateUpgradeAssets(e.Root, plan); err != nil {
 		if work != "" {
