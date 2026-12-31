@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"sort"
 	"strings"
@@ -88,13 +87,9 @@ func (e statusError) Error() string { return fmt.Sprintf("HTTP %d", int(e)) }
 func transientListing(err error) bool {
 	var status statusError
 	if errors.As(err, &status) {
-		return status == http.StatusTooManyRequests || status >= 500
+		return status == http.StatusTooManyRequests || retry.TransientStatus(int(status))
 	}
-	// The client's per-attempt timeout matches context.DeadlineExceeded, which
-	// retry.Transient excludes. The retry owner still stops at the deadline of
-	// the caller's context.
-	var timeout net.Error
-	return retry.Transient(err) || errors.As(err, &timeout) && timeout.Timeout()
+	return retry.TransientAttempt(err)
 }
 
 func newestReleases(releases []upstreamRelease) ([]string, error) {

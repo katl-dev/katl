@@ -6,13 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"github.com/katl-dev/katl/internal/persistedrecord"
@@ -99,7 +96,7 @@ func refreshTrustRoot(ctx context.Context, cacheDir, cachePath, mirror string, a
 		cfg.LocalTargetsDir = filepath.Join(cfg.LocalMetadataDir, "targets")
 	}
 	downloader := fetcher.NewDefaultFetcher()
-	downloader.SetHTTPClient(tufHTTPClient{ctx, client})
+	downloader.SetHTTPClient(tufHTTPClient{ctx, retry.Client(client)})
 	cfg.Fetcher = downloader
 
 	tufClient, err := updater.New(cfg)
@@ -154,18 +151,19 @@ const lookupTimeout = 30 * time.Second
 
 func retryLookup(ctx context.Context, read func(context.Context) error) error {
 	backoff := retry.NewBackoff(500*time.Millisecond, 2*time.Second)
-	return backoff.DoAttempts(ctx, 3, read, func(err error) bool {
-		var response *metadata.ErrDownloadHTTP
-		if errors.As(err, &response) {
-			return response.StatusCode >= 500 && response.StatusCode < 600
-		}
-		var status httpStatusError
-		if errors.As(err, &status) {
-			return status >= 500 && status < 600
-		}
-		var transport net.Error
-		return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-			errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED) ||
-			(errors.As(err, &transport) && transport.Timeout())
-	})
+	return backoff.DoAttempts(ctx, 3, read, retryableLookup)
+}
+
+// retryableLookup adds the statuses of a TUF download and a GitHub listing to
+// the shared transport classification.
+func retryableLookup(err error) bool {
+	var response *metadata.ErrDownloadHTTP
+	if errors.As(err, &response) {
+		return retry.TransientStatus(response.StatusCode)
+	}
+	var status httpStatusError
+	if errors.As(err, &status) {
+		return retry.TransientStatus(int(status))
+	}
+	return retry.TransientAttempt(err)
 }

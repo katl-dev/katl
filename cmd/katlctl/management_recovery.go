@@ -174,6 +174,8 @@ func runManagementIdentityRecover(ctx context.Context, opts managementRotationOp
 				fmt.Fprintf(stderr, "Verified the new authority on %s\n", node.name)
 				continue
 			}
+			// Unavailable deliberately includes a node that refuses the replacement
+			// client certificate, because the reload below corrects that.
 			if status != nil || grpcstatus.Code(err) != codes.Unavailable {
 				return fmt.Errorf("%s: %w; keep %s and rerun the same command", node.name,
 					managementTrustChangeError(managementCheck{claim: "the node accepts the replacement authority"}, trustPreviousAuthority, err), outputPath)

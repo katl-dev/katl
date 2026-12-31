@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"math/big"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -532,9 +531,7 @@ func NewRepository(name string, client *http.Client, useDockerCredentials bool) 
 	if client == nil {
 		client = http.DefaultClient
 	}
-	marked := *client
-	marked.Transport = bodyMarker{client.Transport}
-	authClient := &auth.Client{Client: &marked, Cache: auth.NewCache()}
+	authClient := &auth.Client{Client: retry.Client(client), Cache: auth.NewCache()}
 	if useDockerCredentials {
 		if store, err := credentials.NewStoreFromDocker(credentials.StoreOptions{}); err == nil {
 			authClient.Credential = store.Get
@@ -542,26 +539,6 @@ func NewRepository(name string, client *http.Client, useDockerCredentials bool) 
 	}
 	repository.Client = authClient
 	return repository, nil
-}
-
-// bodyMarker marks interrupted response bodies for retryableBundleRead,
-// including those that ORAS reads itself, such as a referrer listing.
-type bodyMarker struct{ base http.RoundTripper }
-
-func (m bodyMarker) RoundTrip(request *http.Request) (*http.Response, error) {
-	base := m.base
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	response, err := base.RoundTrip(request)
-	if err != nil {
-		return nil, err
-	}
-	response.Body = struct {
-		io.Reader
-		io.Closer
-	}{retry.Body(response.Body), response.Body}
-	return response, nil
 }
 
 // ErrReferrerLimit reports that a referrer listing stopped because it had more
@@ -604,14 +581,9 @@ func retryableBundleRead(err error) bool {
 	}
 	var response *errcode.ErrorResponse
 	if errors.As(err, &response) {
-		return response.StatusCode == http.StatusTooManyRequests ||
-			(response.StatusCode >= 500 && response.StatusCode < 600)
+		return response.StatusCode == http.StatusTooManyRequests || retry.TransientStatus(response.StatusCode)
 	}
-	// The client's per-attempt timeout matches context.DeadlineExceeded, which
-	// retry.Transient excludes. The retry owner still stops at the deadline of
-	// the caller's context.
-	var timeout net.Error
-	return retry.Transient(err) || errors.As(err, &timeout) && timeout.Timeout()
+	return retry.TransientAttempt(err)
 }
 
 func retryBundleRead(ctx context.Context, read func(context.Context) error) error {
