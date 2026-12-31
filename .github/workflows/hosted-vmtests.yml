@@ -169,7 +169,7 @@ jobs:
   images:
     needs: plan
     runs-on: ${{ needs.plan.outputs.runner }}
-    timeout-minutes: 95
+    timeout-minutes: 100
     outputs:
       mkosi-version: ${{ steps.builder.outputs.version }}
     env:
@@ -319,6 +319,25 @@ jobs:
           scripts/mkosi box -- scripts/check-kubernetes-sysext
           go run ./cmd/katl-publish-kubernetes-sysext --output-dir _build/kubernetes-bundle \
             > _build/hosted-evidence/kubernetes-bundle.txt
+      # A change that selects the Kubernetes build changes what bundles are
+      # built from or on: the fresh payload must still run on the released
+      # KatlOS, and released bundles on the runtime built here.
+      - name: Check Kubernetes compatibility
+        timeout-minutes: 9
+        if: inputs.kubernetes-version != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KATL_DOWNLOAD_BUDGET_SECONDS: 180
+        run: |
+          .github/scripts/released-runtime-root "$RUNNER_TEMP/released-runtime"
+          KATL_RUNTIME_ROOT="$RUNNER_TEMP/released-runtime/root" scripts/check-kubernetes-sysext
+          go run ./cmd/katl-kubernetes-release promoted > "$RUNNER_TEMP/promoted.json"
+          for version in $(jq -r '.include[].payloadVersion' "$RUNNER_TEMP/promoted.json"); do
+            go run ./cmd/katl-kubernetes-release fetch-payload \
+              --payload-version "$version" --output "$RUNNER_TEMP/promoted/$version"
+            go run ./cmd/katl-kubernetes-release check-runtime --published \
+              --payload "$RUNNER_TEMP/promoted/$version" --runtime-root _build/mkosi/katl-runtime-root
+          done
       - name: Package immutable test inputs
         timeout-minutes: 2
         run: .github/scripts/hosted-vmtest-measure pack .github/scripts/hosted-vmtest-package

@@ -70,12 +70,19 @@ func RecipeDigest(root string) (string, error) {
 	return fmt.Sprintf("sha256:%x", digest.Sum(nil)), nil
 }
 
-// RecipeChanged selects Kubernetes candidate validation when producer inputs change.
+// baseRoots are inputs a payload is built over and must work on. A change to them
+// is validated, but it does not ask for published versions to be rebuilt, so they
+// are not part of the recipe digest.
+var baseRoots = []string{"mkosi.profiles/runtime"}
+
+// RecipeChanged selects Kubernetes candidate validation when the inputs of the
+// producer or of the base it builds on change.
 func RecipeChanged(root, revision string) (bool, error) {
 	if revision == "" || strings.HasPrefix(revision, "-") {
 		return false, fmt.Errorf("comparison revision is required")
 	}
 	args := append([]string{"-C", root, "diff", "--name-only", "-z", revision, "--"}, recipeRoots...)
+	args = append(args, baseRoots...)
 	output, err := exec.Command("git", args...).Output()
 	if err != nil {
 		return false, fmt.Errorf("compare Kubernetes recipe: %w", err)

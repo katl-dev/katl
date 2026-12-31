@@ -45,7 +45,10 @@ jobs:
     name: Verify ${{ matrix.release.payloadVersion }}
     needs: plan
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     strategy:
       fail-fast: false
       matrix:
@@ -62,8 +65,8 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         timeout-minutes: 2
         with: *verify-checkout-with
-      - uses: ./.github/actions/setup-go
-        timeout-minutes: 2
+      - uses: ./.github/actions/setup-tools
+        timeout-minutes: 11
       - name: Resolve through the operator compatibility path
         timeout-minutes: 2
         id: bundle
@@ -77,6 +80,18 @@ jobs:
           digest="${reference##*@}"
           scripts/check-public-kubernetes-bundle "$image" "$digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Check the bundle runs on the current release
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KATL_DOWNLOAD_BUDGET_SECONDS: 180
+          PAYLOAD_VERSION: ${{ matrix.release.payloadVersion }}
+        run: |
+          .github/scripts/released-runtime-root "$RUNNER_TEMP/released-runtime"
+          go run ./cmd/katl-kubernetes-release fetch-payload \
+            --payload-version "$PAYLOAD_VERSION" --output "$RUNNER_TEMP/payload"
+          go run ./cmd/katl-kubernetes-release check-runtime --published \
+            --payload "$RUNNER_TEMP/payload" --runtime-root "$RUNNER_TEMP/released-runtime/root"
       - name: Authenticate provenance client
         timeout-minutes: 2
         env:

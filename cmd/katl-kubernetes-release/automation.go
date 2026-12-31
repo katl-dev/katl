@@ -19,6 +19,8 @@ import (
 	"oras.land/oras-go/v2/errdef"
 )
 
+const upstreamReleases = "https://api.github.com/repos/kubernetes/kubernetes/releases"
+
 func runAutomation(args []string, stdout, stderr io.Writer, query packageQuery) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -59,7 +61,7 @@ func runAutomation(args []string, stdout, stderr io.Writer, query packageQuery) 
 		}
 		return json.NewEncoder(stdout).Encode(entry)
 	case "discover":
-		versions, err := kubernetesrelease.Discover(ctx, &http.Client{Timeout: 30 * time.Second}, "https://api.github.com/repos/kubernetes/kubernetes/releases", os.Getenv("GH_TOKEN"))
+		versions, err := kubernetesrelease.Discover(ctx, &http.Client{Timeout: 30 * time.Second}, upstreamReleases, os.Getenv("GH_TOKEN"))
 		if err != nil {
 			return err
 		}

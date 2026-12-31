@@ -712,6 +712,36 @@ assert that the runtime root provides it. If a tool is required only by the
 Kubernetes payload after activation, the sysext check may assert it inside the
 payload.
 
+### Runtime Compatibility Check
+
+A bundle runs on KatlOS releases older and newer than the revision that built
+it, so `katl-kubernetes-release check-runtime` decides whether an extracted
+payload works on an extracted runtime root. It owns the payload's paths: the
+payload holds exactly the paths listed in `internal/kubernetesrelease`, holds
+every program and the kubelet units itself, links only within itself, and
+replaces no path of the root except a link through which a root mounts one of
+the programs. Every ELF object must load against the payload and the root, and
+`ID` and `SYSEXT_LEVEL` must match the root. A library that only a helper such
+as `socat` needs counts like any other; the remedy is in the payload.
+
+`check-bundle` holds a staged bundle to the form KatlOS 2027.1.1 reads: the four
+known layers, the `unsigned-fixture` marker and one runtime interface,
+`katl-runtime-1`. These values are spelled in the check rather than shared with
+the writer and the current reader, so that a change to either cannot change what
+may be published.
+
+| When | Payload | Runtime root |
+| --- | --- | --- |
+| Before a bundle is pushed | the new build | the building revision and the current release |
+| A change to the producer or the runtime profile | a fresh build | the change and the current release |
+| The same change | the newest promoted bundle of each maintained minor | the change |
+| Weekly | the newest published bundles | the current release |
+
+The current release is the one `scripts/production-upgrade-baseline.txt` names.
+A pushed candidate is resumed and never rebuilt, which is why the check runs
+before the push. Bundles published with mkosi's SSH units are accepted only as
+published bundles (`--published`); a new build may not hold them.
+
 ### Node Extension Payload Responsibilities
 
 The [retired node extension bundle format](node-extension-bundle-format.md)

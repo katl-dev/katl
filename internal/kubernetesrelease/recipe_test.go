@@ -60,6 +60,31 @@ func TestRecipeChanged(t *testing.T) {
 	}
 }
 
+func TestRecipeChangedSelectsBaseChanges(t *testing.T) {
+	root := writeRecipeFixture(t)
+	tree, err := exec.Command("git", "-C", root, "write-tree").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := strings.TrimSpace(string(tree))
+	path := filepath.Join(root, "mkosi.profiles", "runtime", "mkosi.extra", "usr", "lib", "added")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("added"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("git", "-C", root, "add", path).CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v: %s", err, output)
+	}
+
+	changed, err := RecipeChanged(root, strings.TrimSpace(base))
+
+	if err != nil || !changed {
+		t.Fatalf("RecipeChanged() = %t, %v; want true", changed, err)
+	}
+}
+
 func TestRecipeDigestTracksNewProductionInput(t *testing.T) {
 	root := writeRecipeFixture(t)
 	first, err := RecipeDigest(root)

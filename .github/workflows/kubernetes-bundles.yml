@@ -83,7 +83,7 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     needs: plan
     runs-on: ubuntu-26.04
-    timeout-minutes: 75
+    timeout-minutes: 85
     strategy:
       fail-fast: false
       matrix:
@@ -217,6 +217,20 @@ jobs:
             --annotation "org.opencontainers.image.url=${KUBERNETES_RELEASE_URL}" \
             --annotation "dev.katl.kubernetes.payload.version=${PAYLOAD_VERSION}" \
             > staged.txt
+      # A pushed candidate is resumed and never rebuilt, so this must pass
+      # before the push. The step above checked the root of this revision.
+      - name: Check the bundle against the current release
+        timeout-minutes: 8
+        if: steps.candidate.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KATL_DOWNLOAD_BUDGET_SECONDS: 180
+        run: |
+          .github/scripts/released-runtime-root "$RUNNER_TEMP/released-runtime"
+          KATL_RUNTIME_ROOT="$RUNNER_TEMP/released-runtime/root" scripts/check-kubernetes-sysext
+          go run ./cmd/katl-kubernetes-release check-bundle \
+            --bundle "$(awk '$1 == "bundle:" {print $2}' staged.txt)" \
+            --metadata "$(awk '$1 == "metadata:" {print $2}' staged.txt)"
       - name: Retain candidate build evidence
         timeout-minutes: 2
         if: steps.candidate.outputs.exists != 'true'
