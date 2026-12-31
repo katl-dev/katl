@@ -15,6 +15,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/persistedrecord"
+	"github.com/katl-dev/katl/internal/retry"
 )
 
 const githubTagsURL = "https://api.github.com/repos/" + extensionprovenance.WorkflowRepository +
@@ -129,7 +130,7 @@ func fetchTagPage(ctx context.Context, client *http.Client, page *url.URL, etag 
 	if etag != "" {
 		req.Header.Set("If-None-Match", etag)
 	}
-	resp, err := client.Do(req)
+	resp, err := retry.Client(client).Do(req)
 	if err != nil {
 		return tagPage{}, err
 	}

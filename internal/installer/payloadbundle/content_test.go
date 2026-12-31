@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -235,3 +236,47 @@ type contentSource struct{ *strings.Reader }
 func (source contentSource) Fetch(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
 	return io.NopCloser(source.Reader), nil
 }
+
+func TestCopyContentKeepsDestinationFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		source := contentSource{strings.NewReader("payload")}
+
+		err := CopyContent(t.Context(), source, ocispec.Descriptor{Digest: digest.FromString("payload"), Size: 7}, func() (io.Writer, error) {
+			attempts++
+			// The destination's own failure has the type of a transport failure.
+			return writeFunc(func([]byte) (int, error) { return 0, syscall.EPIPE }), nil
+		})
+
+		if !errors.Is(err, syscall.EPIPE) || attempts != 1 {
+			t.Fatalf("CopyContent() = %v after %d attempts, want one broken pipe", err, attempts)
+		}
+	})
+}
+
+func TestReadContentRetriesAttemptTimeout(t *testing.T) {
+	_, timeout := (&net.Dialer{Deadline: time.Unix(1, 0)}).Dial("tcp", "127.0.0.1:9")
+	if timeout == nil {
+		t.Fatal("expired dial succeeded")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		source := fetchContentFunc(func(context.Context, ocispec.Descriptor) (io.ReadCloser, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, timeout
+			}
+			return io.NopCloser(strings.NewReader("payload")), nil
+		})
+
+		data, err := ReadContent(t.Context(), source, ocispec.Descriptor{Digest: digest.FromString("payload"), Size: 7})
+
+		if err != nil || string(data) != "payload" || attempts != 2 {
+			t.Fatalf("ReadContent() = %q, %v after %d attempts, want payload after two", data, err, attempts)
+		}
+	})
+}
+
+type writeFunc func([]byte) (int, error)
+
+func (write writeFunc) Write(p []byte) (int, error) { return write(p) }

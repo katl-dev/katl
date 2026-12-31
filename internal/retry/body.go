@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 )
 
 // ErrInterrupted marks a failure to read a response body to its end.
@@ -24,4 +25,30 @@ func (r bodyReader) Read(p []byte) (int, error) {
 		return n, err
 	}
 	return n, fmt.Errorf("%w: %w", ErrInterrupted, err)
+}
+
+// Client returns a copy of client that marks every response body as Body does,
+// including bodies that a library reads itself.
+func Client(client *http.Client) *http.Client {
+	marked := *client
+	marked.Transport = bodyTransport{client.Transport}
+	return &marked
+}
+
+type bodyTransport struct{ base http.RoundTripper }
+
+func (t bodyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	response, err := base.RoundTrip(request)
+	if err != nil {
+		return nil, err
+	}
+	response.Body = struct {
+		io.Reader
+		io.Closer
+	}{Body(response.Body), response.Body}
+	return response, nil
 }
