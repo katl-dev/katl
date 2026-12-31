@@ -118,6 +118,44 @@ func TestActivateRefusesBeforeProviding(t *testing.T) {
 	}
 }
 
+// Rollback does not depend on the records attachment, so an extension whose
+// class cannot be read is merged.
+func TestActivateMergesWithUnreadableRecords(t *testing.T) {
+	for name, attachment := range map[string]string{
+		"damaged":       "not json\n",
+		"newer release": `{"recordType":"` + generation.ExtensionRecordsRecordType + `","recordVersion":1000000,"data":{}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeGeneration(t, root, map[string]string{"chrony": extensionfacts.ABIArtifactKind})
+			records := filepath.Join(root, "var/lib/katl/generations", generationID, "extensions.json")
+			if _, err := os.Stat(records); err != nil {
+				t.Fatal(err)
+			}
+			write(t, records, attachment)
+			spec, status, err := generation.ReadGeneration(root, generationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			commands := &fakeMounts{t: t, root: root}
+
+			if _, err := generation.ApplyActivation(root, generation.RecordFromSplit(spec, status)); err != nil {
+				t.Fatalf("ApplyActivation() error = %v", err)
+			}
+			if err := Activate(t.Context(), root, generationID, commands); err != nil {
+				t.Fatalf("Activate() error = %v", err)
+			}
+
+			if _, err := os.Lstat(filepath.Join(root, "run/extensions/chrony.raw")); err != nil {
+				t.Fatalf("sysext was not merged: %v", err)
+			}
+			if len(commands.mounted) != 0 {
+				t.Fatalf("mounted = %v, want nothing", commands.mounted)
+			}
+		})
+	}
+}
+
 // writeGeneration writes a generation that selects one sysext per name, each
 // recorded with the given artifact kind.
 func writeGeneration(t *testing.T, root string, kinds map[string]string) map[string]generation.ExtensionRef {

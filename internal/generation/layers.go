@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/kernelmodule"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 // Names of the sysexts that Katl ships as images.
@@ -62,7 +63,9 @@ type MountedExtension struct {
 // MountedExtensions returns the refs of generation id that are mounted. The
 // class comes from the artifact kind the generation records for the bundle,
 // never from a path or a file name. Katl's own sysexts, and selections without
-// a record, are merged.
+// a record, are merged. So is every extension of a generation whose records are
+// damaged or written by a newer release: boot, and with it rollback, must not
+// depend on the records attachment.
 func MountedExtensions(root, id string, refs []ExtensionRef) ([]MountedExtension, error) {
 	if !slices.ContainsFunc(refs, func(ref ExtensionRef) bool {
 		_, katl := KatlLayer(ref)
@@ -71,7 +74,7 @@ func MountedExtensions(root, id string, refs []ExtensionRef) ([]MountedExtension
 		return nil, nil
 	}
 	records, err := ReadExtensionRecords(root, id)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrExtensionRecordsDamaged) || errors.Is(err, persistedrecord.ErrUnsupportedRecord) {
 		return nil, nil
 	}
 	if err != nil {
