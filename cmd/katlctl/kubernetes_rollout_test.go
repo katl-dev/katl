@@ -314,13 +314,15 @@ func TestKubernetesUpgradeRerunNamesUnresolvedOperation(t *testing.T) {
 	failed := &agentapi.OperationStatus{OperationId: "failed-1", OperationKind: "kubeadm-upgrade", Terminal: true, Result: operation.ResultFailedNeedsRepair, RecoveryRequired: true, FailureReason: "etcd did not return", NextAction: "repair the etcd member"}
 	preparation := &agentapi.OperationStatus{OperationId: "prepare-2", OperationKind: "kubeadm-upgrade-prepare", Terminal: true, Result: operation.ResultSucceeded}
 	succeeded := &agentapi.OperationStatus{OperationId: "upgrade-2", OperationKind: "kubeadm-upgrade", Terminal: true, Result: operation.ResultSucceeded}
+	beforeMutation := &agentapi.OperationStatus{OperationId: "upgrade-3", OperationKind: "kubeadm-upgrade", Terminal: true, Result: "failed", FailureReason: "download failed"}
 	for name, test := range map[string]struct {
 		// operations is newest first, as the agent lists them.
 		operations []*agentapi.OperationStatus
 		named      bool
 	}{
-		"failed upgrade":                {operations: []*agentapi.OperationStatus{preparation, failed}, named: true},
-		"superseded by a later upgrade": {operations: []*agentapi.OperationStatus{succeeded, failed}},
+		"failed upgrade":                     {operations: []*agentapi.OperationStatus{preparation, failed}, named: true},
+		"retried and failed before mutation": {operations: []*agentapi.OperationStatus{beforeMutation, failed}, named: true},
+		"superseded by a later upgrade":      {operations: []*agentapi.OperationStatus{succeeded, failed}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cluster := newRolloutCluster(t, "cp-1")
