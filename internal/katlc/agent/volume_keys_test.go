@@ -336,7 +336,7 @@ func TestApplyVolumesRefusesBeforeStoppingOrFormatting(t *testing.T) {
 			}
 
 			// The change also removes keep, whose mount must survive.
-			_, err := executor.applyVolumes(context.Background(), keys, volumesManifest(removed), volumesManifest(test.volume), bindings, "cp-1", nil, nil)
+			_, err := executor.applyVolumes(context.Background(), &volumeRecovery{}, keys, volumesManifest(removed), volumesManifest(test.volume), bindings, "cp-1", nil, nil)
 
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("applyVolumes() error = %v, want %q", err, test.want)
@@ -390,7 +390,7 @@ func testRemovingAnEncryptedVolume(t *testing.T, unit ToolResult) {
 	})
 	bindings := []generation.VolumeBinding{{Name: "data", PartitionUUID: "spare-part", FilesystemUUID: "luks-data"}}
 
-	_, err := (&Executor{Root: t.TempDir(), RunTool: run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{}, current, volumesManifest(), bindings, "cp-1", nil, nil)
+	_, err := (&Executor{Root: t.TempDir(), RunTool: run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), &volumeRecovery{}, volumeKeys{}, current, volumesManifest(), bindings, "cp-1", nil, nil)
 
 	if err != nil {
 		t.Fatalf("applyVolumes() error = %v", err)
@@ -467,7 +467,7 @@ func TestKeepingAMountedEncryptedVolume(t *testing.T) {
 	kept.Wipe = false
 	bindings := []generation.VolumeBinding{{Name: "data", PartitionUUID: "spare-part", FilesystemUUID: "luks-data"}}
 
-	got, err := (&Executor{Root: t.TempDir(), RunTool: run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), volumeKeys{dir: t.TempDir()}, volumesManifest(volume), volumesManifest(kept), bindings, "cp-1", nil, nil)
+	got, err := (&Executor{Root: t.TempDir(), RunTool: run, volumeDevices: hermeticVolumeDevices(t)}).applyVolumes(context.Background(), &volumeRecovery{}, volumeKeys{dir: t.TempDir()}, volumesManifest(volume), volumesManifest(kept), bindings, "cp-1", nil, nil)
 
 	if err != nil || !slices.Equal(got, bindings) {
 		t.Fatalf("applyVolumes() = %v, %v, want the volume kept as %v", got, err, bindings)

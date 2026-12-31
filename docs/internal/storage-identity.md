@@ -39,10 +39,13 @@ three runtime paths each derived the system disk in their own way.
    Otherwise the volume stays unmounted and the operator receives guidance.
 6. Wherever the system disk is needed, it is derived from the partition
    backing `/` and is never stored.
-7. Recovery never restarts or remounts a volume that a destructive command has
-   touched.
+7. Recovery never mounts a volume from storage that a destructive command has
+   touched. A replaced volume whose previous storage was not written is mounted
+   from it again.
 8. A live apply erases storage that holds a binding the node has recorded only
    with rebind authority for that volume, whichever generation is running.
+9. A live apply records each volume it stops or rewrites before doing so, and
+   recovery after a failure or an interruption starts from that record.
 
 ## Binding rule
 

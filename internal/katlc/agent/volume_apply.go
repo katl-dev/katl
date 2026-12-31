@@ -55,7 +55,10 @@ func (p volumeTransitionPlan) encryptedCreations() []string {
 	return disk.DiskLayoutPlan{VolumeMounts: p.prepare}.EncryptedCreations()
 }
 
-func (e *Executor) applyVolumes(ctx context.Context, keys volumeKeys, current, desired manifest.Manifest, currentBindings []generation.VolumeBinding, nodeName string, acknowledgements, rebinds []string) ([]generation.VolumeBinding, error) {
+// applyVolumes stops and prepares the volumes a live apply changes. It records
+// each step in recovery, which the caller uses for any later failure; its own
+// failures have already been through it.
+func (e *Executor) applyVolumes(ctx context.Context, recovery *volumeRecovery, keys volumeKeys, current, desired manifest.Manifest, currentBindings []generation.VolumeBinding, nodeName string, acknowledgements, rebinds []string) ([]generation.VolumeBinding, error) {
 	run := e.RunTool
 	if run == nil {
 		run = runChildProcess
@@ -80,47 +83,42 @@ func (e *Executor) applyVolumes(ctx context.Context, keys volumeKeys, current, d
 		return nil, fmt.Errorf("encrypted volumes: %w; no volume was stopped or changed", err)
 	}
 
-	recovery := volumeRecovery{run: run, devices: e.volumeDevices, bindings: volumeBindingsByName(currentBindings), prepared: plan.prepare}
+	recovery.run, recovery.devices = run, e.volumeDevices
+	recovery.bindings = volumeBindingsByName(currentBindings)
 	for _, name := range plan.stopNames {
-		unit, err := generation.MountUnitName("/var/mnt/" + name)
-		if err != nil {
-			return nil, recovery.fail(ctx, err)
+		if err := recovery.stop(ctx, name); err != nil {
+			return nil, recovery.restore(ctx, err)
 		}
-		result := run(ctx, []string{"systemctl", "stop", unit}, nil)
-		// Exit status 5 means the unit is not loaded, so nothing was mounted
-		// and there is nothing to start again.
-		if result.Err == nil && result.ExitStatus == 5 {
-			continue
-		}
-		if result.Err != nil || result.ExitStatus != 0 {
-			err := fmt.Errorf("stop volume %s: %s; stop workloads using /var/mnt/%s and retry", name, toolFailure(result), name)
-			return nil, recovery.fail(ctx, err)
-		}
-		recovery.stopped = append(recovery.stopped, name)
 	}
-	if err := closeVolumeMappings(ctx, run, current.Install.Volumes, plan); err != nil {
-		return nil, recovery.fail(ctx, err)
+	mappings := volumeMappingNames(current.Install.Volumes, plan)
+	if err := closeVolumeMappings(ctx, run, mappings); err != nil {
+		return nil, recovery.restore(ctx, err)
 	}
 	if len(plan.prepare) == 0 {
 		return plan.bindings, nil
 	}
 
-	recovery.rewritten, err = prepareLiveVolumes(ctx, encryptor, e.Root, plan.prepare, keys.keys)
+	recovery.prepared, recovery.mapped = plan.prepare, mappings
+	if err := recovery.rewriting(plan.prepare); err != nil {
+		return nil, recovery.restore(ctx, err)
+	}
+	rewritten, err := prepareLiveVolumes(ctx, encryptor, e.Root, plan.prepare, keys.keys)
+	recovery.settleRewritten(rewritten)
 	if err != nil {
-		return nil, recovery.fail(ctx, fmt.Errorf("%w; check the disks attached to the node, then retry the apply", err))
+		return nil, recovery.restore(ctx, fmt.Errorf("%w; check the disks attached to the node, then retry the apply", err))
 	}
 	// udev settles so the partitions just created or formatted are visible
 	// before they are bound.
 	if err := runVolumeTool(ctx, run, "settle udev", "udevadm", "settle"); err != nil {
-		return nil, recovery.fail(ctx, err)
+		return nil, recovery.restore(ctx, err)
 	}
 	facts, err := discoverVolumeFacts(ctx, source)
 	if err != nil {
-		return nil, recovery.fail(ctx, err)
+		return nil, recovery.restore(ctx, err)
 	}
 	_, diskBindings, err := disk.BindVolumePlans(facts, plan.prepare)
 	if err != nil {
-		return nil, recovery.fail(ctx, fmt.Errorf("bind prepared volumes: %w; check the disks attached to the node, then retry the apply", err))
+		return nil, recovery.restore(ctx, fmt.Errorf("bind prepared volumes: %w; check the disks attached to the node, then retry the apply", err))
 	}
 	byName := volumeBindingsByName(plan.bindings)
 	for _, binding := range diskBindings {
@@ -131,11 +129,8 @@ func (e *Executor) applyVolumes(ctx context.Context, keys volumeKeys, current, d
 	return sortedVolumeBindings(byName), nil
 }
 
-// closeVolumeMappings closes the mappings of the encrypted volumes the plan
-// stops or prepares. systemd-cryptsetup reports success for a name that is
-// already open, whatever it is open on, so a mapping left open would be
-// mounted in place of the volume's new storage.
-func closeVolumeMappings(ctx context.Context, run ToolRunner, current []manifest.Volume, plan volumeTransitionPlan) error {
+// volumeMappingNames are the encrypted volumes the plan stops or prepares.
+func volumeMappingNames(current []manifest.Volume, plan volumeTransitionPlan) []string {
 	var names []string
 	for _, volume := range current {
 		if volume.Encrypted() && slices.Contains(plan.stopNames, volume.Name) {
@@ -147,7 +142,14 @@ func closeVolumeMappings(ctx context.Context, run ToolRunner, current []manifest
 			names = append(names, volume.Name)
 		}
 	}
-	for _, name := range uniqueSorted(names) {
+	return uniqueSorted(names)
+}
+
+// closeVolumeMappings closes the volumes' mappings. systemd-cryptsetup reports success for a name that is
+// already open, whatever it is open on, so a mapping left open would be
+// mounted in place of the volume's new storage.
+func closeVolumeMappings(ctx context.Context, run ToolRunner, names []string) error {
+	for _, name := range names {
 		if err := lockVolumeMapping(ctx, run, disk.VolumeMapping(name)); err != nil {
 			return fmt.Errorf("lock volume %s: %w; stop workloads using /var/mnt/%s and retry", name, err, name)
 		}
@@ -560,159 +562,4 @@ func (d volumeDevices) source(run ToolRunner) discovery.CommandDiscoverySource {
 		ByPathDir:    d.byPathDir,
 		ByDiskSeqDir: d.byDiskSeqDir,
 	}
-}
-
-// volumeRecovery records what a live volume apply has done to the node's
-// storage so that, when it fails, it can restore what is still intact.
-type volumeRecovery struct {
-	run     ToolRunner
-	devices volumeDevices
-	// bindings are the current generation's volume bindings, which the
-	// stopped volumes' mount units mount.
-	bindings map[string]generation.VolumeBinding
-	// prepared are the plans of the volumes the apply prepares.
-	prepared []disk.VolumePlan
-	// stopped are the volumes whose mount units the apply stopped.
-	stopped []string
-	// rewritten are the volumes a destructive command was started on.
-	rewritten []string
-}
-
-// volumeStorage is a disk, by kernel attachment sequence, or one partition on
-// it; partition 0 is the whole disk.
-type volumeStorage struct {
-	diskSeq   uint64
-	partition uint64
-}
-
-// touched lists the storage the rewritten volumes' commands write.
-func (r volumeRecovery) touched() map[volumeStorage]string {
-	out := map[volumeStorage]string{}
-	for _, plan := range r.prepared {
-		if !slices.Contains(r.rewritten, plan.Name) {
-			continue
-		}
-		storage := volumeStorage{diskSeq: plan.Disk.DiskSeq}
-		if !plan.Repartition {
-			storage.partition = plan.Partition.Number
-		}
-		out[storage] = plan.Name
-	}
-	return out
-}
-
-// rewrittenBy names the rewritten volume whose commands wrote the storage the
-// named volume's current binding resolves to, or returns "" when its storage
-// was not written. A binding that cannot be matched to one partition is an
-// error: its storage cannot be shown to be intact.
-func (r volumeRecovery) rewrittenBy(facts discovery.HardwareFacts, touched map[volumeStorage]string, name string) (string, error) {
-	binding, ok := r.bindings[name]
-	if !ok {
-		return "", nil
-	}
-	system, err := systemDiskDevice(facts, r.devices.systemDisk)
-	if err != nil {
-		return "", err
-	}
-	partition, err := disk.MatchVolumeBinding(facts, system, diskVolumeBinding(binding))
-	if err != nil {
-		return "", err
-	}
-	for _, device := range facts.BlockDevices {
-		if !slices.ContainsFunc(device.Partitions, func(candidate discovery.BlockDevice) bool { return candidate.Path == partition.Path }) {
-			continue
-		}
-		for _, storage := range []volumeStorage{{diskSeq: device.DiskSeq}, {diskSeq: device.DiskSeq, partition: partition.PartitionNumber}} {
-			if owner, ok := touched[storage]; ok {
-				return owner, nil
-			}
-		}
-	}
-	return "", nil
-}
-
-// fail starts the mount units of the stopped volumes whose storage was not
-// rewritten, so a refused change leaves their workloads' storage mounted. A
-// volume stays unmounted when its own storage, or the storage its current
-// binding resolves to, was rewritten, since its unit could mount the new empty
-// filesystem as if it held the old data. The error names each volume left
-// unmounted and what to do next.
-func (r volumeRecovery) fail(ctx context.Context, cause error) error {
-	touched := r.touched()
-	var facts discovery.HardwareFacts
-	var checkErr error
-	if len(touched) > 0 {
-		// udev settles so partitions a failed command left behind are
-		// visible before the stopped volumes are resolved.
-		checkErr = runVolumeTool(ctx, r.run, "settle udev", "udevadm", "settle")
-		if checkErr == nil {
-			facts, checkErr = discoverVolumeFacts(ctx, r.devices.source(r.run))
-		}
-	}
-
-	var restarted, failed, overwritten, unchecked, writers []string
-	causes := map[string]error{}
-	for _, name := range r.stopped {
-		if slices.Contains(r.rewritten, name) {
-			continue
-		}
-		if len(touched) > 0 {
-			if checkErr != nil {
-				unchecked = append(unchecked, name)
-				causes[name] = checkErr
-				continue
-			}
-			owner, err := r.rewrittenBy(facts, touched, name)
-			if err != nil {
-				// A binding that resolves to no single partition leaves no
-				// device for its unit to mount, or an unknown one.
-				unchecked = append(unchecked, name)
-				causes[name] = err
-				continue
-			}
-			if owner != "" {
-				overwritten = append(overwritten, name)
-				if !slices.Contains(writers, owner) {
-					writers = append(writers, owner)
-				}
-				continue
-			}
-		}
-		unit, err := generation.MountUnitName("/var/mnt/" + name)
-		if err == nil {
-			err = runVolumeTool(ctx, r.run, "start "+unit, "systemctl", "start", unit)
-		}
-		if err != nil {
-			failed = append(failed, name)
-		} else {
-			restarted = append(restarted, name)
-		}
-	}
-
-	err := cause
-	if len(restarted) > 0 {
-		err = fmt.Errorf("%w; volumes %s were stopped for this apply and have been mounted again", err, strings.Join(restarted, ", "))
-	}
-	if len(failed) > 0 {
-		units := make([]string, 0, len(failed))
-		for _, name := range failed {
-			unit, _ := generation.MountUnitName("/var/mnt/" + name)
-			units = append(units, unit)
-		}
-		err = fmt.Errorf("%w; volumes %s were stopped for this apply and could not be mounted again; once their disks are attached, run systemctl start %s on the node", err, strings.Join(failed, ", "), strings.Join(units, " "))
-	}
-	if len(overwritten) > 0 {
-		err = fmt.Errorf("%w; volumes %s were stopped for this apply and left unmounted, because the storage they are bound to was repartitioned or formatted for volumes %s, so the data they held may be gone; check that storage before mounting them again", err, strings.Join(overwritten, ", "), strings.Join(writers, ", "))
-	}
-	if len(unchecked) > 0 {
-		details := make([]string, 0, len(unchecked))
-		for _, name := range unchecked {
-			details = append(details, fmt.Sprintf("%s (%v)", name, causes[name]))
-		}
-		err = fmt.Errorf("%w; volumes %s were stopped for this apply and left unmounted, because their storage could not be checked against the volumes being rewritten: %s; check their disks, then retry the apply", err, strings.Join(unchecked, ", "), strings.Join(details, "; "))
-	}
-	if len(r.rewritten) > 0 {
-		err = fmt.Errorf("%w; volumes %s were being repartitioned or formatted when the apply stopped, so they may hold incomplete filesystems; a rewritten volume stays unmounted until the apply is retried, which finishes preparing it once the cause is fixed", err, strings.Join(r.rewritten, ", "))
-	}
-	return err
 }
