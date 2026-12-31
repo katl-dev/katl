@@ -144,21 +144,10 @@ func (e *Executor) prepareUpgradeConfig(plan *katlosimage.HostUpgradePlan, desir
 // default. It returns an empty work directory when the carried target already
 // matches.
 func (e *Executor) prepareUpgradeActivation(plan *katlosimage.HostUpgradePlan, node manifest.NodeConfig) (string, error) {
-	const target = "etc/systemd/system/" + systemdunit.TargetName
 	content := []byte(node.UnitActivation().Target())
-	index := slices.IndexFunc(plan.Spec.Confexts, func(ref generation.GeneratedConfext) bool {
-		return generation.IsGeneratedConfextName(ref.Name)
-	})
-	if index < 0 {
-		return "", fmt.Errorf("current generation has no generated host configuration layer")
-	}
-	source, err := upgradeConfextSource(plan, plan.Spec.Confexts[index])
+	source, current, err := e.carriedActivationTarget(plan)
 	if err != nil {
 		return "", err
-	}
-	current, err := os.ReadFile(filepath.Join(rootedRuntimePath(e.Root, source), target))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("read carried unit activation: %w", err)
 	}
 	if bytes.Equal(current, content) {
 		return "", nil
@@ -168,8 +157,34 @@ func (e *Executor) prepareUpgradeActivation(plan *katlosimage.HostUpgradePlan, n
 		if err := copyUpgradeTree(rootedRuntimePath(e.Root, source), dir); err != nil {
 			return "", fmt.Errorf("copy host configuration layer: %w", err)
 		}
-		return dir, persistedrecord.WriteFileAtomic(filepath.Join(dir, target), content, 0o644)
+		return dir, persistedrecord.WriteFileAtomic(filepath.Join(dir, activationTargetPath), content, 0o644)
 	})
+}
+
+const activationTargetPath = "etc/systemd/system/" + systemdunit.TargetName
+
+// carriedActivationTarget reads the unit activation target of the host
+// configuration layer the plan preserves and returns that layer's directory. The
+// target is nil if the layer has none.
+func (e *Executor) carriedActivationTarget(plan *katlosimage.HostUpgradePlan) (string, []byte, error) {
+	index := slices.IndexFunc(plan.Spec.Confexts, func(ref generation.GeneratedConfext) bool {
+		return generation.IsGeneratedConfextName(ref.Name)
+	})
+	if index < 0 {
+		return "", nil, fmt.Errorf("current generation has no generated host configuration layer")
+	}
+	source, err := upgradeConfextSource(plan, plan.Spec.Confexts[index])
+	if err != nil {
+		return "", nil, err
+	}
+	content, err := os.ReadFile(filepath.Join(rootedRuntimePath(e.Root, source), activationTargetPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return source, nil, nil
+	}
+	if err != nil {
+		return "", nil, fmt.Errorf("read carried unit activation: %w", err)
+	}
+	return source, content, nil
 }
 
 // replaceUpgradeConfext points the planned generation's host configuration

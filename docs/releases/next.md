@@ -3,7 +3,9 @@
 Every node now runs `systemd-timesyncd` without any configuration, including a
 node you upgrade: it starts when the upgraded node boots. Earlier releases ran it
 only when `hostConfiguration.enabledUnits` listed it, and you can keep or remove
-that line.
+that line. `katlctl node upgrade --plan` says
+`will enable-and-start systemd unit systemd-timesyncd.service` for a node where
+the upgrade starts it.
 
 If your nodes keep time another way, such as with a time daemon that runs in
 Kubernetes, add `systemd-timesyncd.service` to

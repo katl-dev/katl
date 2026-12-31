@@ -546,3 +546,76 @@ func TestLiveUnitFileRemoval(t *testing.T) {
 		})
 	}
 }
+
+// An OS upgrade reports the units it enables and disables relative to what the
+// booted generation activates, not to how this release reads its configuration.
+func TestUpgradeUnitActions(t *testing.T) {
+	const timeSync = "systemd-timesyncd.service"
+	node := func(enabled, masked []string) manifest.NodeConfig {
+		return manifest.NodeConfig{HostConfiguration: manifest.HostConfiguration{EnabledUnits: enabled, MaskedUnits: masked}}
+	}
+	for _, test := range []struct {
+		name   string
+		source []string
+		// applied is the configuration --apply-config replaces current with.
+		current manifest.NodeConfig
+		applied *manifest.NodeConfig
+		effects []string
+		paths   []string
+	}{
+		{
+			name:    "enabled by this release",
+			effects: []string{"enable-and-start systemd unit " + timeSync},
+			paths:   []string{"systemd:" + timeSync},
+		},
+		{name: "masked", current: node(nil, []string{timeSync})},
+		{name: "already enabled", source: []string{timeSync}, current: node([]string{timeSync}, nil)},
+		{name: "applied mask of a unit the node never ran", applied: new(node(nil, []string{timeSync}))},
+		{
+			name:    "applied removal keeps the default",
+			source:  []string{"a.service"},
+			current: node([]string{"a.service"}, nil),
+			applied: new(node(nil, nil)),
+			effects: []string{"disable-and-stop systemd unit a.service", "enable-and-start systemd unit " + timeSync},
+			paths:   []string{"systemd:a.service", "systemd:" + timeSync},
+		},
+		{
+			name:    "applied addition is reported once",
+			applied: new(node([]string{"a.service"}, nil)),
+			effects: []string{"enable-and-start systemd unit a.service", "enable-and-start systemd unit " + timeSync},
+			paths:   []string{"systemd:a.service", "systemd:" + timeSync},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			target := test.current
+			var actions []generation.ConfigApplyDomainAction
+			if test.applied != nil {
+				target = *test.applied
+				plan := planHostConfigurationChange(effectiveHostConfiguration(test.current), effectiveHostConfiguration(target), t.TempDir())
+				actions = domainActions(generation.ApplyModeNextBoot, []string{DomainHostConfiguration}, Change{
+					Domain: DomainHostConfiguration, Paths: plan.Paths, PathKinds: plan.PathKinds, Effects: plan.Effects,
+				})
+			}
+
+			var effects, paths []string
+			for _, action := range UpgradeUnitActions(actions, test.source, target) {
+				for _, effect := range action.Effects {
+					if effect.Action == "enable-and-start" || effect.Action == "disable-and-stop" {
+						effects = append(effects, effect.Action+" "+effect.Target)
+					}
+				}
+				for _, path := range action.Paths {
+					if strings.HasPrefix(path, "systemd:") {
+						paths = append(paths, path)
+					}
+				}
+			}
+			slices.Sort(effects)
+			slices.Sort(paths)
+
+			if !slices.Equal(effects, test.effects) || !slices.Equal(paths, test.paths) {
+				t.Fatalf("effects = %q, paths = %q, want %q and %q", effects, paths, test.effects, test.paths)
+			}
+		})
+	}
+}

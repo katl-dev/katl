@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/systemdunit"
 )
@@ -324,6 +325,48 @@ func unitDifference(left, right []string) []string {
 	}
 	slices.Sort(units)
 	return units
+}
+
+// UpgradeUnitActions restates the unit changes in an OS upgrade's host
+// configuration actions against source, the units the booted generation
+// activates. The planner derives both sides of a change as this release does, so
+// it does not report a unit this release enables by default, and it reports
+// disabling one that the new configuration masks even if the booted generation
+// never activated it.
+func UpgradeUnitActions(actions []generation.ConfigApplyDomainAction, source []string, target manifest.NodeConfig) []generation.ConfigApplyDomainAction {
+	enable := unitDifference(effectiveHostConfiguration(target).EnabledUnits, source)
+	actions = slices.Clone(actions)
+	index := slices.IndexFunc(actions, func(action generation.ConfigApplyDomainAction) bool {
+		return action.Domain == DomainHostConfiguration
+	})
+	if index < 0 {
+		if len(enable) == 0 {
+			return actions
+		}
+		index = len(actions)
+		actions = append(actions, domainActions(generation.ApplyModeNextBoot, []string{DomainHostConfiguration})...)
+	}
+
+	action := &actions[index]
+	change := HostConfigurationChangePlan{Paths: slices.Clone(action.Paths), PathKinds: maps.Clone(action.PathKinds)}
+	for _, effect := range action.Effects {
+		unit, ok := strings.CutPrefix(effect.Target, "systemd unit ")
+		if ok && effect.Action == "disable-and-stop" && !slices.Contains(source, unit) {
+			change.Paths = slices.DeleteFunc(change.Paths, func(path string) bool { return path == "systemd:"+unit })
+			delete(change.PathKinds, "systemd:"+unit)
+			continue
+		}
+		change.Effects = append(change.Effects, effect)
+	}
+	for _, unit := range enable {
+		effect := plannedEffect("enable-and-start", "systemd unit "+unit)
+		if !slices.Contains(change.Effects, effect) {
+			change.addPath("systemd:"+unit, false, true)
+			change.Effects = append(change.Effects, effect)
+		}
+	}
+	action.Paths, action.PathKinds, action.Effects = change.Paths, change.PathKinds, change.Effects
+	return actions
 }
 
 func effectiveHostConfiguration(node manifest.NodeConfig) manifest.HostConfiguration {
