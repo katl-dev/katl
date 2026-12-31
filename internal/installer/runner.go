@@ -215,9 +215,11 @@ func (r Runner) Run(ctx context.Context) (resultErr error) {
 	if r.ctx.Store == nil {
 		return fmt.Errorf("state store is required")
 	}
-	if err := loadDiskBinding(ctx, r.ctx); err != nil {
+	binding, err := loadDiskBinding(ctx, r.ctx.Store)
+	if err != nil {
 		return err
 	}
+	r.ctx.binding = binding
 
 	for _, step := range r.plan {
 		currentStep = step.ID()
@@ -533,18 +535,16 @@ func (prepareDiskStep) Run(ctx context.Context, install *Context) error {
 	if err := revalidateTargetDisk(ctx, install); err != nil {
 		return fmt.Errorf("%w: before wiping, %w; %s. Check the disks attached to the node, then rerun katlctl install apply", ErrInstallRefused, err, diskChangeNote(install))
 	}
-	// Before bindDisk, so that a refusal leaves this boot able to retry.
 	if err := checkEncryption(ctx, install); err != nil {
 		return err
 	}
-	if err := bindDisk(ctx, install); err != nil {
-		return err
-	}
+	// The only destructive command here is the first one, after every volume
+	// check, so a volume refused here has changed nothing.
 	if err := executeDiskGroup(ctx, install, disk.PrepareOperations); err != nil {
-		if errors.Is(err, disk.ErrVolumeRefused) {
-			return fmt.Errorf("%w: before wiping, %w; no disk changes were made, but this installer boot is now bound to the disks it planned. Reattach the disks as they were and rerun katlctl install apply, or boot the installer again to plan from the current disks", ErrInstallRefused, err)
+		if !errors.Is(err, disk.ErrVolumeRefused) {
+			return err
 		}
-		return err
+		return fmt.Errorf("%w: before wiping, %w; %s. Check the disks attached to the node, then rerun katlctl install apply", ErrInstallRefused, err, diskChangeNote(install))
 	}
 	return recordStep(ctx, install, PrepareDisk)
 }
@@ -722,6 +722,15 @@ func executeDiskGroupResult(ctx context.Context, install *Context, group disk.Di
 		return disk.DiskExecutionResult{}, nil
 	}
 	executor := diskExecutor(install)
+	executor.BeforeOperation = func(operation disk.DiskOperation) error {
+		if operation.Destructive {
+			// Saved before the command runs, so a change is never unrecorded.
+			if err := bindDisk(ctx, install); err != nil {
+				return err
+			}
+		}
+		return install.reportDiskOperation(operation)
+	}
 	result, err := executor.ExecuteGroup(ctx, diskExecutionRequest(install), group)
 	if err != nil {
 		return disk.DiskExecutionResult{}, err
@@ -730,7 +739,7 @@ func executeDiskGroupResult(ctx context.Context, install *Context, group disk.Di
 }
 
 func diskExecutor(install *Context) disk.DiskExecutor {
-	return disk.DiskExecutor{Commands: install.Commands, BeforeOperation: install.reportDiskOperation, Discovery: install.Discovery, KeyDir: install.encryptionDir}
+	return disk.DiskExecutor{Commands: install.Commands, Discovery: install.Discovery, KeyDir: install.encryptionDir}
 }
 
 func diskExecutionRequest(install *Context) disk.DiskExecutionRequest {
@@ -1277,7 +1286,7 @@ func recordStep(ctx context.Context, install *Context, id StepID) error {
 
 // recordFailure returns the record even when it could not be saved.
 func recordFailure(ctx context.Context, install *Context, id StepID, err error) (installstatus.Record, error) {
-	record := statusFromContext(install, failureState(install, id, err), id, err)
+	record := statusFromContext(install, failureState(install, err), id, err)
 	if saveErr := saveStatus(ctx, install, record); saveErr != nil {
 		return record, saveErr
 	}
@@ -1315,9 +1324,7 @@ func statusFromContext(install *Context, state string, current StepID, err error
 		record.TargetDisk = &target
 	}
 	record.WipeTargetAccepted = install.Manifest.Install.WipeTarget
-	// A refusal stops an attempt before it changes the disk, even at
-	// PrepareDisk, but cannot undo what an earlier attempt changed.
-	record.DestructiveMutation = install.binding != nil || (install.diskChanged(current) && !errors.Is(err, ErrInstallRefused))
+	record.DestructiveMutation = install.binding != nil
 	if install.LoaderRecord != nil {
 		record.SelectedRootSlot = install.LoaderRecord.Root.Slot
 		record.InstalledGeneration = install.LoaderRecord.GenerationID
@@ -1339,29 +1346,14 @@ func statusForStep(id StepID) string {
 	return installstatus.StateRunning
 }
 
-func failureState(install *Context, id StepID, err error) string {
+func failureState(install *Context, err error) string {
 	if errors.Is(err, ErrInstallRefused) || errors.Is(err, ErrInstalledTarget) {
 		return installstatus.StateInstallRefused
 	}
-	if !install.diskChanged(id) {
+	if install.binding == nil {
 		return installstatus.StateFailedBeforeMutation
 	}
 	return installstatus.StateFailedAfterMutation
-}
-
-// diskChanged reports whether this installer boot has changed, or is about to
-// change, the target disk. A binding from an earlier attempt keeps it true for
-// the rest of the boot.
-func (install *Context) diskChanged(current StepID) bool {
-	if install.binding != nil || current == PrepareDisk {
-		return true
-	}
-	for _, step := range install.Completed {
-		if step == PrepareDisk || step == CreatePartitions || step == FormatFilesystems || step == MountTarget || step == InstallRootSlot {
-			return true
-		}
-	}
-	return false
 }
 
 func writeTargetStatus(ctx context.Context, install *Context, current StepID, record installstatus.Record) error {
@@ -1395,22 +1387,25 @@ func targetStatusReady(install *Context, current StepID) bool {
 	return false
 }
 
-func loadDiskBinding(ctx context.Context, install *Context) error {
-	binding, err := install.Store.LoadDiskBinding(ctx)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("load disk binding: %w", err)
+// loadDiskBinding returns the disks this installer boot has changed, or nil
+// while it has changed none. A binding that cannot be read may hide a changed
+// disk, so callers must treat an error as a change.
+func loadDiskBinding(ctx context.Context, store StateStore) (*DiskBinding, error) {
+	binding, err := store.LoadDiskBinding(ctx)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
 	}
-	install.binding = &binding
-	return nil
+	if err != nil {
+		return nil, fmt.Errorf("load disk binding: %w", err)
+	}
+	return &binding, nil
 }
 
 // bindDisk records the system disk and every volume disk the attempt may
-// change before its first destructive command. Later attempts plan against
-// these disks and refuse to proceed without them. Earlier bindings are kept,
-// so the record only accumulates.
+// changes. It runs immediately before a destructive command, so its record
+// means that a disk was changed: later attempts plan against these disks,
+// refuse to proceed without them, and take no other configuration. Earlier
+// bindings are kept, so the record only accumulates.
 func bindDisk(ctx context.Context, install *Context) error {
 	if install.DiskLayout == nil {
 		return nil

@@ -72,17 +72,18 @@ func TestProgressSummary(t *testing.T) {
 
 func TestProgressMarksDiskChanges(t *testing.T) {
 	for _, scenario := range []struct {
-		step      StepID
-		completed []StepID
-		changed   bool
+		step    StepID
+		binding *DiskBinding
+		changed bool
 	}{
 		{PlanInstall, nil, false},
-		{PrepareDisk, nil, true},
-		{InstallExtensions, []StepID{PrepareDisk, CreatePartitions, InstallRootSlot}, true},
+		// Checks run before the first destructive command.
+		{PrepareDisk, nil, false},
+		{InstallExtensions, &DiskBinding{}, true},
 	} {
 		t.Run(string(scenario.step), func(t *testing.T) {
 			store := NewFileStateStore(t.TempDir())
-			install := &Context{Store: store, Completed: scenario.completed}
+			install := &Context{Store: store, binding: scenario.binding}
 			if err := install.startProgress(context.Background(), scenario.step); err != nil {
 				t.Fatal(err)
 			}

@@ -3,7 +3,6 @@ package installer
 import (
 	"context"
 	"errors"
-	"os"
 
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
 )
@@ -31,8 +30,7 @@ func FailedAttempt(ctx context.Context, store StateStore, accepted installstatus
 	}
 
 	state := installstatus.StateFailedBeforeMutation
-	if _, bindingErr := store.LoadDiskBinding(ctx); !errors.Is(bindingErr, os.ErrNotExist) {
-		// A binding that cannot be read may hide a changed disk.
+	if binding, bindingErr := loadDiskBinding(ctx, store); binding != nil || bindingErr != nil {
 		state = installstatus.StateFailedAfterMutation
 		accepted.DestructiveMutation = true
 	}

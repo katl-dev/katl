@@ -144,7 +144,7 @@ changing `commitState`, `bootState`, or `healthState`. Root slot, UKI, sysext,
 and confext selection fields must not be changed in place. Mutable pointers such
 as "current" should not live inside an individual generation directory.
 
-Operation records may reference generation IDs, install checkpoints, or
+Operation records may reference generation IDs or
 Kubernetes artifacts, but they are not generation artifacts and must not be
 activated through sysext/confext selection. Canonical operation records live
 under `/var/lib/katl/operations/<id>/`. Existing workflow-specific files such as

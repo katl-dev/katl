@@ -130,9 +130,9 @@ func TestRebootRequestedOnlyOnceScheduled(t *testing.T) {
 		"schedule fails": {rebootErr: broken},
 	} {
 		t.Run(name, func(t *testing.T) {
-			store := &MemoryStateStore{}
+			store := &MemoryStateStore{Binding: &DiskBinding{}}
 			commands.store = store
-			install := &Context{Commands: commands, Store: store, TargetRoot: "/mnt/target", DiskLayout: bootLayout(), Completed: []StepID{PrepareDisk}}
+			install := &Context{Commands: commands, Store: store, TargetRoot: "/mnt/target", DiskLayout: bootLayout()}
 			fails := commands.umountErr != nil || commands.syncErr != nil || commands.rebootErr != nil
 
 			err := NewRunner(Plan{rebootStep{}}, install).Run(context.Background())
@@ -207,9 +207,9 @@ func TestRebootDetachesBootPartitionsBeforeRequest(t *testing.T) {
 }
 
 func TestRebootNotRequestedWhenBootPartitionStaysMounted(t *testing.T) {
-	store := &MemoryStateStore{}
+	store := &MemoryStateStore{Binding: &DiskBinding{}}
 	commands := &rebootCommandRunner{store: store, umountErr: errors.New("target is busy")}
-	install := &Context{Commands: commands, Store: store, TargetRoot: "/mnt/target", DiskLayout: bootLayout(), Completed: []StepID{PrepareDisk}}
+	install := &Context{Commands: commands, Store: store, TargetRoot: "/mnt/target", DiskLayout: bootLayout()}
 
 	err := NewRunner(Plan{rebootStep{}}, install).Run(context.Background())
 
@@ -535,9 +535,10 @@ func TestRunnerRecordsCompletedStepsWithoutCommands(t *testing.T) {
 }
 
 func TestRunnerRecordsFailureStatus(t *testing.T) {
-	store := &MemoryStateStore{}
+	path := writeManifest(t)
+	store := &MemoryStateStore{Binding: &DiskBinding{RequestDigest: manifestDigest(t, path)}}
 	install := &Context{
-		ManifestPath:   writeManifest(t),
+		ManifestPath:   path,
 		StateDir:       t.TempDir(),
 		TargetRoot:     t.TempDir(),
 		IdentityRandom: bytes.NewReader([]byte("0123456789abcdef")),
@@ -1129,7 +1130,7 @@ func TestRunnerVerifiesBootstrapStateBeforeReboot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			store := &MemoryStateStore{}
+			store := &MemoryStateStore{Binding: &DiskBinding{}}
 			commands := &NoopCommandRunner{}
 			install := &Context{
 				TargetRoot: root, LoaderRecord: record, Store: store, Commands: commands,
@@ -1379,10 +1380,11 @@ func TestRunnerSurfacesFailureStatusWriteError(t *testing.T) {
 }
 
 func TestRunnerPersistsFailedVerificationStatusToTarget(t *testing.T) {
-	store := &MemoryStateStore{}
+	path := writeManifest(t)
+	store := &MemoryStateStore{Binding: &DiskBinding{RequestDigest: manifestDigest(t, path)}}
 	targetRoot := t.TempDir()
 	install := &Context{
-		ManifestPath:   writeManifest(t),
+		ManifestPath:   path,
 		StateDir:       t.TempDir(),
 		TargetRoot:     targetRoot,
 		BootRoot:       filepath.Join(t.TempDir(), "efi"),
@@ -2682,9 +2684,11 @@ func TestBindDiskAccumulates(t *testing.T) {
 	keptDisk := discovery.DiskIdentity{Path: "/dev/vdd", DiskSeq: 4, SizeBytes: 64 << 30}
 	attempt := func(digest string, volumes ...disk.VolumePlan) *Context {
 		install := &Context{Store: store, RequestDigest: digest, DiskLayout: &disk.DiskLayoutPlan{TargetDisk: system, VolumeMounts: volumes}}
-		if err := loadDiskBinding(context.Background(), install); err != nil {
+		binding, err := loadDiskBinding(context.Background(), store)
+		if err != nil {
 			t.Fatalf("loadDiskBinding() error = %v", err)
 		}
+		install.binding = binding
 		if err := bindDisk(context.Background(), install); err != nil {
 			t.Fatalf("bindDisk() error = %v", err)
 		}
