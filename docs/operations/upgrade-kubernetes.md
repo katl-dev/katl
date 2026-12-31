@@ -171,7 +171,8 @@ pre-upgrade snapshot preparation has already completed.
 
 To resume an interrupted rollout, restore the same configuration revision
 and rerun the command. Interrupting `katlctl` does not stop an operation a node
-has already accepted; the rerun refuses while one is running and names it. Nodes
+has already accepted; the interrupted command names that operation and how to
+follow it, and the rerun refuses while one is running and names it. Nodes
 already at `spec.kubernetes.version` are not upgraded again, but the rerun
 repeats the etcd and endpoint checks on every such control plane, and does not
 change another node or report success until they pass. Repair what the failure

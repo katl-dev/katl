@@ -242,6 +242,74 @@ func TestKubernetesUpgradeInterruptUncordons(t *testing.T) {
 	}
 }
 
+func TestKubernetesUpgradeInterruptSaysWhatKeepsRunning(t *testing.T) {
+	follow := func(c *rolloutCluster) string {
+		return "katlctl operations status upgrade-cp-1 --config " + c.config + " --node cp-1 --watch"
+	}
+	for name, test := range map[string]struct {
+		// interruptAt is the operation kind whose wait is interrupted, or
+		// empty to interrupt the control-plane check after the upgrade.
+		interruptAt string
+		cordon      bool
+		want        func(*rolloutCluster) []string
+		absent      string
+	}{
+		"etcd preparation": {interruptAt: "kubeadm-upgrade-prepare", want: func(c *rolloutCluster) []string {
+			return []string{"upgrade-cp-1 keeps running", follow(c), "rerun the upgrade"}
+		}},
+		"node upgrade": {interruptAt: "kubeadm-upgrade", cordon: true, want: func(c *rolloutCluster) []string {
+			return []string{"removed the cordon", "upgrade-cp-1 keeps running", follow(c), "rerun the upgrade"}
+		}},
+		"control-plane check": {want: func(*rolloutCluster) []string { return []string{"rerun the upgrade"} }, absent: "keeps running"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newRolloutCluster(t, "cp-1")
+			ctx, interrupt := context.WithCancel(context.Background())
+			defer interrupt()
+			agent := cluster.agents["cp-1"]
+			promote := agent.onSubmit
+			agent.onSubmit = func(req *agentapi.SubmitOperationRequest) {
+				if !req.DryRun && req.OperationKind == test.interruptAt {
+					agent.operationStatus = &agentapi.OperationStatus{Phase: "running"}
+					interrupt()
+					return
+				}
+				promote(req)
+			}
+			if test.interruptAt == "" {
+				dialKubernetesEndpoint = func(context.Context, string) error {
+					interrupt()
+					return context.Canceled
+				}
+			}
+
+			output, err := cluster.upgrade(ctx, kubernetesUpgradeOptions{cordon: test.cordon, kubeconfig: map[bool]string{true: "admin.conf"}[test.cordon]})
+
+			if err == nil || err.Error() != "Kubernetes upgrade interrupted at node cp-1" {
+				t.Fatalf("error = %v", err)
+			}
+			var report kubernetesUpgradeReport
+			if err := json.Unmarshal([]byte(output), &report); err != nil {
+				t.Fatal(err)
+			}
+			if report.RecoveryRequired || len(report.Nodes) != 1 || report.Nodes[0].Result != "interrupted" || report.Nodes[0].RecoveryRequired {
+				t.Fatalf("report = %s", output)
+			}
+			for _, want := range test.want(cluster) {
+				if !strings.Contains(report.NextAction, want) {
+					t.Errorf("next action %q does not say %q", report.NextAction, want)
+				}
+			}
+			if test.absent != "" && strings.Contains(report.NextAction, test.absent) {
+				t.Errorf("next action %q says %q", report.NextAction, test.absent)
+			}
+			if cluster.unschedulable["cp-1"] {
+				t.Error("node left cordoned")
+			}
+		})
+	}
+}
+
 // killedRollout leaves a node as a run that died without cleaning up would.
 func killedRollout(t *testing.T, cluster *rolloutCluster, node string) {
 	t.Helper()
