@@ -211,12 +211,7 @@ func (s *HandoffServer) BeginAutomatic(nodeName string) {
 // installer attempt failed without mutating the target disk. The failure
 // remains visible through Status until another request is accepted.
 func (s *HandoffServer) PrepareRetry(status installstatus.Record) bool {
-	if status.DestructiveMutation {
-		return false
-	}
-	switch status.State {
-	case installstatus.StateFailedBeforeMutation, installstatus.StateInstallRefused:
-	default:
+	if status.Phase() != installstatus.PhaseFailedUnchanged {
 		return false
 	}
 
