@@ -10,54 +10,58 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
 
-const unitDirectory = "/usr/lib/systemd/system"
+const (
+	unitDirectory    = "/usr/lib/systemd/system"
+	commandDirectory = "/usr/bin"
+)
 
 type layoutRule struct {
 	class  string
 	root   string
 	depth  int // 0 is one exact file, 1 is flat, -1 permits a tree.
 	suffix string
+	// named entries are flat, and each is a link to a program under the
+	// private prefix.
+	named bool
 }
 
 func within(name, root string) bool {
 	return name == root || strings.HasPrefix(name, root+"/")
 }
 
+// prefix is the directory that holds the extension's private content.
+func (i *inspector) prefix() string { return "/" + extensionrecord.Prefix(i.id) }
+
 func (i *inspector) layout(class extensionrecord.Class) []layoutRule {
 	var rules []layoutRule
 	if class == extensionrecord.Confext {
 		rules = []layoutRule{
-			{"containerd.runtime", "/etc/containerd/conf.d/50-" + i.id + ".toml", 0, ""},
-			{"dbus.system", "/etc/dbus-1/system.d", 1, ".conf"},
-			{"udev.rules", "/etc/udev/rules.d", 1, ".rules"},
-			{"sysctl", "/etc/sysctl.d", 1, ".conf"},
-			{"modules-load", "/etc/modules-load.d", 1, ".conf"},
-			{"cdi", "/etc/cdi", 1, ""},
+			{class: "containerd.runtime", root: "/etc/containerd/conf.d/50-" + i.id + ".toml"},
+			{class: "dbus.system", root: "/etc/dbus-1/system.d", depth: 1, suffix: ".conf"},
+			{class: "udev.rules", root: "/etc/udev/rules.d", depth: 1, suffix: ".rules"},
+			{class: "sysctl", root: "/etc/sysctl.d", depth: 1, suffix: ".conf"},
+			{class: "modules-load", root: "/etc/modules-load.d", depth: 1, suffix: ".conf"},
+			{class: "cdi", root: "/etc/cdi", depth: 1},
 		}
 		if i.privateID {
-			rules = append(rules, layoutRule{"core", "/etc/" + i.id, -1, ""})
+			rules = append(rules, layoutRule{class: "core", root: "/etc/" + i.id, depth: -1})
 		}
 		return rules
 	}
 	rules = []layoutRule{
-		{"dbus.system", "/usr/share/dbus-1/system.d", 1, ".conf"},
-		{"dbus.system", "/usr/share/dbus-1/system-services", 1, ".service"},
-		{"udev.rules", "/usr/lib/udev/rules.d", 1, ".rules"},
-		{"firmware", "/usr/lib/firmware", -1, ""},
-		{"sysctl", "/usr/lib/sysctl.d", 1, ".conf"},
-		{"modules-load", "/usr/lib/modules-load.d", 1, ".conf"},
-		{"cdi", "/usr/share/cdi", 1, ""},
-		{"cni.plugin", "/usr/libexec/cni", 1, ""},
-		{"systemd.units", unitDirectory, 1, ""},
-		{"core", "/usr/bin", 1, ""},
+		{class: "dbus.system", root: "/usr/share/dbus-1/system.d", depth: 1, suffix: ".conf"},
+		{class: "dbus.system", root: "/usr/share/dbus-1/system-services", depth: 1, suffix: ".service"},
+		{class: "udev.rules", root: "/usr/lib/udev/rules.d", depth: 1, suffix: ".rules"},
+		{class: "firmware", root: "/usr/lib/firmware", depth: -1},
+		{class: "sysctl", root: "/usr/lib/sysctl.d", depth: 1, suffix: ".conf"},
+		{class: "modules-load", root: "/usr/lib/modules-load.d", depth: 1, suffix: ".conf"},
+		{class: "cdi", root: "/usr/share/cdi", depth: 1},
+		{class: "cni.plugin", root: "/usr/libexec/cni", depth: 1, named: true},
+		{class: "systemd.units", root: unitDirectory, depth: 1},
+		{class: "core", root: commandDirectory, depth: 1, named: true},
 	}
 	if i.privateID {
-		rules = append(rules,
-			layoutRule{"core", "/usr/lib/" + i.id, -1, ""},
-			layoutRule{"core", "/usr/share/" + i.id, -1, ""},
-			layoutRule{"core", "/usr/share/licenses/" + i.id, -1, ""},
-			layoutRule{"core", "/opt/" + i.id, -1, ""},
-		)
+		rules = append(rules, layoutRule{class: "core", root: i.prefix(), depth: -1})
 	}
 	return rules
 }
@@ -113,6 +117,14 @@ func (i *inspector) pathClass(entry extensionimage.Entry, class extensionrecord.
 		if rule.depth == -1 && (name != rule.root || dir) {
 			return rule.class
 		}
+		if rule.named {
+			// entryType judges where the link leads.
+			if entry.Type == extensionimage.TypeSymlink && path.Dir(name) == rule.root {
+				return rule.class
+			}
+			i.reject("named entry", name, "a command or plugin entry is a relative symbolic link. Install the program under %q and link this path to it", i.prefix())
+			return ""
+		}
 		if entry.Type == extensionimage.TypeRegular &&
 			(rule.depth == 0 && name == rule.root ||
 				rule.depth == 1 && path.Dir(name) == rule.root && strings.HasSuffix(name, rule.suffix)) {
@@ -121,7 +133,11 @@ func (i *inspector) pathClass(entry extensionimage.Entry, class extensionrecord.
 		// Once an integration subtree matches, no private rule may claim it.
 		break
 	}
-	i.reject("closed layout", name, "path or entry type is outside the allowed %s layout. Move it to a supported path class or remove it", class)
+	private := i.prefix()
+	if class == extensionrecord.Confext {
+		private = "/etc/" + i.id
+	}
+	i.reject("closed layout", name, "path or entry type is outside the allowed %s layout. Move private content under %q, or remove it", class, private)
 	return ""
 }
 
@@ -157,18 +173,7 @@ func (i *inspector) entryType(entry extensionimage.Entry, entries map[string]ext
 	switch entry.Type {
 	case extensionimage.TypeRegular, extensionimage.TypeDirectory:
 	case extensionimage.TypeSymlink:
-		root := ""
-		for _, rule := range rules {
-			if rule.class == "core" && rule.depth == -1 && entry.Path != rule.root && within(entry.Path, rule.root) {
-				root = rule.root
-				break
-			}
-		}
-		if root == "" {
-			i.reject("symlink", entry.Path, "symlinks must be inside a private prefix. Use a regular file")
-		} else if _, ok := resolvePrivateLink(entry.Path, root, entries); !ok {
-			i.reject("symlink", entry.Path, "target %q does not resolve within %q. Use a relative target that stays within this prefix", entry.Link, root)
-		}
+		i.symlink(entry, entries, rules)
 	case extensionimage.TypeCharDevice:
 		if entry.Rdev == 0 {
 			i.reject("whiteout", entry.Path, "overlay whiteouts are forbidden. Remove the device node")
@@ -180,12 +185,72 @@ func (i *inspector) entryType(entry extensionimage.Entry, entries map[string]ext
 	}
 }
 
-// Resolve one component at a time because cleaning "link/.." before following
-// link could miss an escape. Kernel pathname lookup permits at most 40 links.
+// ADR-020, Named entries. A link either stays within a private prefix or is a
+// named entry that leads into the private prefix.
+func (i *inspector) symlink(entry extensionimage.Entry, entries map[string]extensionimage.Entry, rules []layoutRule) {
+	for _, rule := range rules {
+		switch {
+		case rule.named && path.Dir(entry.Path) == rule.root:
+			if !i.namedEntry(entry, entries) {
+				i.reject("named entry", entry.Path, "target %q does not lead to an executable file under %q. Use a relative link to a program there", entry.Link, i.prefix())
+			}
+			return
+		case rule.class == "core" && rule.depth == -1 && entry.Path != rule.root && within(entry.Path, rule.root):
+			if _, ok := resolvePrivateLink(entry.Path, rule.root, entries); !ok {
+				i.reject("symlink", entry.Path, "target %q does not resolve within %q. Use a relative target that stays within this prefix", entry.Link, rule.root)
+			}
+			return
+		}
+	}
+	i.reject("symlink", entry.Path, "symlinks must be inside a private prefix. Use a regular file")
+}
+
+// namedEntry reports whether a link outside the private prefix climbs towards
+// the root, descends into the prefix, and there reaches an executable file.
+func (i *inspector) namedEntry(entry extensionimage.Entry, entries map[string]extensionimage.Entry) bool {
+	if path.IsAbs(entry.Link) {
+		return false
+	}
+	prefix := i.prefix()
+	current, pending := path.Dir(entry.Path), entry.Link
+	for current != prefix {
+		if pending == "" {
+			return false
+		}
+		var part string
+		part, pending, _ = strings.Cut(pending, "/")
+		switch part {
+		case "", ".":
+		case "..":
+			current = path.Dir(current)
+		default:
+			// Any other directory could be a link on the host.
+			current = path.Join(current, part)
+			if !within(prefix, current) {
+				return false
+			}
+		}
+	}
+	// The entry is the first link of the lookup.
+	target, ok := resolveWithin(prefix, pending, 1, entries)
+	return ok && executable(entries[target])
+}
+
+func executable(entry extensionimage.Entry) bool {
+	return entry.Type == extensionimage.TypeRegular && entry.Mode&0o111 != 0
+}
+
 func resolvePrivateLink(name, root string, entries map[string]extensionimage.Entry) (string, bool) {
+	return resolveWithin(root, strings.TrimPrefix(name, root+"/"), 0, entries)
+}
+
+// resolveWithin follows pending from root without leaving it, after links
+// already followed. It resolves one component at a time because cleaning
+// "link/.." before following link could miss an escape. Kernel pathname lookup
+// permits at most 40 links.
+func resolveWithin(root, pending string, links int, entries map[string]extensionimage.Entry) (string, bool) {
 	current := root
-	pending := strings.TrimPrefix(name, root+"/")
-	for links := 0; pending != ""; {
+	for pending != "" {
 		part, rest, more := strings.Cut(pending, "/")
 		pending = rest
 		switch part {

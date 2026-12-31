@@ -11,14 +11,19 @@ import (
 
 func writeGuestFile(t *testing.T, ctx context.Context, guest *GuestControl, path string, content []byte, mode fs.FileMode) {
 	t.Helper()
-	if _, err := guest.WriteFile(ctx, GuestFileRequest{
-		Name:     filepath.Base(path),
-		Path:     path,
-		Content:  content,
-		Mode:     mode,
-		Truncate: true,
-	}); err != nil {
-		t.Fatalf("write guest file %s: %v", path, err)
+	// The agent bounds one message, so larger files go in chunks.
+	const chunk = 512 << 10
+	for offset := 0; offset == 0 || offset < len(content); offset += chunk {
+		if _, err := guest.WriteFile(ctx, GuestFileRequest{
+			Name:     filepath.Base(path),
+			Path:     path,
+			Content:  content[offset:min(offset+chunk, len(content))],
+			Mode:     mode,
+			Offset:   uint64(offset),
+			Truncate: offset == 0,
+		}); err != nil {
+			t.Fatalf("write guest file %s: %v", path, err)
+		}
 	}
 }
 

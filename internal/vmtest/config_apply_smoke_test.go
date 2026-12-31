@@ -804,6 +804,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		"katl-system-extensions-activate.service: Failed with result 'exit-code'")
 	assertBootstrappedKubernetesSysextChangeRejected(t, ctx, guest, endpoint)
 	guest, client = runInterruptedBootMoveSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration, stagedGeneration)
+	guest, client = runExtensionPrefixSmoke(t, ctx, node, guest, client, result, katlctl, endpoint)
 	shutdownGuestThroughKatlctl(t, ctx, result, katlctl, endpoint, node, client)
 	return guest, nil
 }

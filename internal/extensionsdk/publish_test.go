@@ -104,7 +104,7 @@ func TestPublish(t *testing.T) {
 
 	// Changed content under the same revision would change what the tag means.
 	extra := filepath.Join("extensions", "demo", "rootfs", "usr", "lib", "systemd", "system", "extra.service")
-	if err := os.WriteFile(extra, []byte("[Service]\nExecStart=/usr/bin/demo\n"), 0o644); err != nil {
+	if err := os.WriteFile(extra, []byte("[Service]\nExecStart=/opt/katl/demo/bin/demo\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if output, err := runCommand(t, "build", "demo"); err != nil {

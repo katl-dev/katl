@@ -1,4 +1,5 @@
-// Package extensionrecord owns the names and contents of systemd extension release records.
+// Package extensionrecord owns the names of an extension's images and private
+// prefix, and the contents of systemd extension release records.
 package extensionrecord
 
 import (
@@ -22,7 +23,14 @@ const (
 	ConfextRole       = "systemd-confext"
 
 	ConfextReleaseDirectory = "etc/extension-release.d"
+
+	// PrefixRoot holds the private prefix of every extension.
+	PrefixRoot = "opt/katl"
 )
+
+// Prefix returns the root-relative directory that holds an extension's
+// programs, libraries, data and license texts.
+func Prefix(id string) string { return PrefixRoot + "/" + id }
 
 // ClassOf returns the class whose hierarchies hold a root-relative path:
 // systemd merges /usr and /opt from a sysext and /etc from a confext. No class

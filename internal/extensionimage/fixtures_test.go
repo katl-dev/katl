@@ -57,13 +57,13 @@ const (
 
 // The sysext and confext trees are the ones merged natively in E0.
 var sysextTree = []node{
-	dir("usr"), dir("usr/bin"), dir("usr/lib"), dir("usr/lib/e0demo"),
-	dir("usr/lib/extension-release.d"), dir("usr/share"), dir("usr/share/e0demo"),
+	dir("opt"), dir("opt/katl"), dir("opt/katl/e0demo"), dir("opt/katl/e0demo/bin"),
+	dir("usr"), dir("usr/bin"), dir("usr/lib"), dir("usr/lib/extension-release.d"),
 	file("usr/lib/extension-release.d/extension-release.e0demo", sysextRelease),
-	exe("usr/bin/e0demo", "#!/bin/sh\necho e0demo\n"),
-	file("usr/share/e0demo/hello.txt", "hello from the e0demo sysext\n"),
-	file("usr/share/e0demo/numbers.txt", numbers(2000)),
-	symlink("usr/lib/e0demo/hello", "../../share/e0demo/hello.txt"),
+	exe("opt/katl/e0demo/bin/e0demo", "#!/bin/sh\necho e0demo\n"),
+	file("opt/katl/e0demo/hello.txt", "hello from the e0demo sysext\n"),
+	file("opt/katl/e0demo/numbers.txt", numbers(2000)),
+	symlink("usr/bin/e0demo", "../../opt/katl/e0demo/bin/e0demo"),
 }
 
 var confextTree = []node{
@@ -102,7 +102,7 @@ var legacyTypesTree = []node{
 }
 
 func withXattr(tree []node) []node {
-	return append(append([]node{}, tree...), node{path: "usr/share/e0demo/tagged", mode: 0o644, content: "x\n", xattr: "user.katl.tag"})
+	return append(append([]node{}, tree...), node{path: "opt/katl/e0demo/tagged", mode: 0o644, content: "x\n", xattr: "user.katl.tag"})
 }
 
 // tailFiles are regular files whose sizes, each 29 bytes longer than the one
@@ -162,7 +162,7 @@ var fixtures = map[string]fixtureSpec{
 		{path: "acl", mode: 0o644, content: "x", xattr: "system.posix_acl_access", value: aclValue},
 		{path: "acldir", mode: os.ModeDir | 0o755, xattr: "system.posix_acl_default", value: aclValue},
 	}},
-	"loops":          {tree: append(append([]node{}, sysextTree...), symlink("usr/lib/e0demo/a", "b"), symlink("usr/lib/e0demo/b", "a"), symlink("usr/lib/e0demo/self", "self"), symlink("usr/lib/e0demo/up", "../../../../../.."))},
+	"loops":          {tree: append(append([]node{}, sysextTree...), symlink("opt/katl/e0demo/a", "b"), symlink("opt/katl/e0demo/b", "a"), symlink("opt/katl/e0demo/self", "self"), symlink("opt/katl/e0demo/up", "../../../../../.."))},
 	"many":           {tree: manyFiles(300)},
 	"deep":           {tree: deepTree(12)},
 	"root":           {},
@@ -320,7 +320,7 @@ func TestFixtureXattrLeak(t *testing.T) {
 	spec.tree[len(spec.tree)-1].xattr = ""
 
 	err := verifyFixtureXattrs(t, data, spec)
-	if err == nil || !strings.Contains(err.Error(), `/usr/share/e0demo/tagged: undeclared xattr "user.katl.tag"`) {
+	if err == nil || !strings.Contains(err.Error(), `/opt/katl/e0demo/tagged: undeclared xattr "user.katl.tag"`) {
 		t.Fatalf("fixture verification = %v, want undeclared xattr and its path", err)
 	}
 }

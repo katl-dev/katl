@@ -248,7 +248,7 @@ func (t tree) addInstall(source, member, to, file string) error {
 			return err
 		}
 		mode := fs.FileMode(0o644)
-		if dir := path.Dir(to); dir == "/usr/bin" || dir == "/usr/sbin" || strings.HasPrefix(dir, "/usr/libexec/") {
+		if programDirectory(path.Dir(to)) {
 			mode = 0o755
 		}
 		return t.add(name, item{mode: mode, size: info.Size(), origin: origin, source: source, open: func() (io.ReadCloser, error) { return os.Open(file) }})
@@ -265,6 +265,16 @@ func (t tree) addInstall(source, member, to, file string) error {
 	return t.add(name, item{mode: mode, size: header.Size, origin: origin, source: source, open: func() (io.ReadCloser, error) {
 		return openMember(file, member)
 	}})
+}
+
+// programDirectory reports whether dir is where a private prefix holds its
+// programs. A raw source installed there is made executable, because the
+// download carries no mode.
+func programDirectory(dir string) bool {
+	rest, ok := strings.CutPrefix(dir, "/"+extensionrecord.PrefixRoot+"/")
+	_, sub, _ := strings.Cut(rest, "/")
+	first, _, _ := strings.Cut(sub, "/")
+	return ok && (sub == "bin" || sub == "sbin" || first == "libexec")
 }
 
 var (

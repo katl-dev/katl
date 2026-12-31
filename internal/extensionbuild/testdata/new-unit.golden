@@ -2,5 +2,5 @@
 Description=demo
 
 [Service]
-ExecStart=/usr/bin/demo
+ExecStart=/opt/katl/demo/bin/demo
 DynamicUser=yes

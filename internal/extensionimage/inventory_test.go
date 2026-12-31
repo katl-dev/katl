@@ -20,18 +20,19 @@ func TestInventory(t *testing.T) {
 		want    pathinventory.Inventory
 	}{
 		{"e0demo", pathinventory.Inventory{
+			"opt":                         {Type: "directory"},
+			"opt/katl":                    {Type: "directory"},
+			"opt/katl/e0demo":             {Type: "directory"},
+			"opt/katl/e0demo/bin":         {Type: "directory"},
+			"opt/katl/e0demo/bin/e0demo":  {Type: "file"},
+			"opt/katl/e0demo/hello.txt":   {Type: "file"},
+			"opt/katl/e0demo/numbers.txt": {Type: "file"},
 			"usr":                         {Type: "directory"},
 			"usr/bin":                     {Type: "directory"},
-			"usr/bin/e0demo":              {Type: "file"},
+			"usr/bin/e0demo":              {Type: "symlink", Target: "../../opt/katl/e0demo/bin/e0demo"},
 			"usr/lib":                     {Type: "directory"},
-			"usr/lib/e0demo":              {Type: "directory"},
-			"usr/lib/e0demo/hello":        {Type: "symlink", Target: "../../share/e0demo/hello.txt"},
 			"usr/lib/extension-release.d": {Type: "directory"},
 			"usr/lib/extension-release.d/extension-release.e0demo": {Type: "file"},
-			"usr/share":                    {Type: "directory"},
-			"usr/share/e0demo":             {Type: "directory"},
-			"usr/share/e0demo/hello.txt":   {Type: "file"},
-			"usr/share/e0demo/numbers.txt": {Type: "file"},
 		}},
 		{"hardlink", pathinventory.Inventory{
 			"d":   {Type: "directory"},
@@ -85,7 +86,7 @@ func TestLegacyInventoryMatchesMeasure(t *testing.T) {
 func TestLegacyLimitsRequireLegacyForm(t *testing.T) {
 	const (
 		rootOffset = 1 << 18 // Where legacyDisk places the root partition.
-		large      = "usr/share/e0demo/numbers.txt"
+		large      = "opt/katl/e0demo/numbers.txt"
 		largeBytes = 256<<20 + blockSize
 		overV3     = largeBytes/blockSize + 16
 		atBound    = payloadbundle.MaxBundleBytes / blockSize

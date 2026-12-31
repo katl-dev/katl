@@ -25,7 +25,7 @@ kind: Extension
 name: demo   # keep this comment
 abi: katl-extension-1
 install:
-  - { from: main, path: "demo-${version}/demo", to: /usr/bin/demo }
+  - { from: main, path: "demo-${version}/demo", to: /opt/katl/demo/bin/demo }
 versions:
   # renovate: datasource=github-releases packageName=o/demo depName=demo extractVersion=^v(?<version>1\..+)$
   - version: "1.0.0"

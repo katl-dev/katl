@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/systemdtext"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
@@ -33,7 +34,68 @@ func (i *inspector) containerd(name string, data []byte) {
 	}
 	for _, handler := range slices.Sorted(maps.Keys(handlers)) {
 		i.claim(name, extensionfacts.Claim{Kind: "containerd.runtime", Name: handler}, i.target.Policy.ReservedHandlerNames)
+		i.handlers = append(i.handlers, runtimeHandler{path: name, name: handler, table: handlers[handler]})
 	}
+}
+
+type runtimeHandler struct {
+	path, name string
+	table      map[string]any
+}
+
+// ADR-020, Integration hooks. It runs after every image is read, because a
+// handler in the confext names programs of the sysext.
+func (i *inspector) runtimeHandlers() {
+	for _, handler := range i.handlers {
+		for _, key := range slices.Sorted(maps.Keys(handler.table)) {
+			// containerd matches these keys without regard to case.
+			for _, canonical := range []string{"runtime_type", "runtime_path"} {
+				if key != canonical && strings.EqualFold(key, canonical) {
+					i.reject("containerd.runtime", handler.path, "handler %q: containerd reads %q as %s. Write %s", handler.name, key, canonical, canonical)
+				}
+			}
+		}
+
+		runtimeType, _ := handler.table["runtime_type"].(string)
+		shim, ok := shimProgram(runtimeType)
+		switch {
+		case !ok:
+			i.reject("containerd.runtime", handler.path, "handler %q: runtime_type %q names no shim. Set it to a name such as io.containerd.<name>.v2", handler.name, runtimeType)
+		case i.sysext[commandDirectory+"/"+shim].Type == extensionimage.TypeSymlink:
+		case len(i.target.BasePaths) == 0:
+			i.lacks("base path inventory")
+			fallthrough
+		case !i.target.HasProgram(shim):
+			i.reject("containerd.runtime", handler.path, "handler %q needs %s, which neither this image nor the target provides. Link %s/%s to the shim under %q", handler.name, shim, commandDirectory, shim, i.prefix())
+		}
+
+		if value, set := handler.table["runtime_path"]; set {
+			if file, ok := value.(string); !ok || !i.privateProgram(file) {
+				i.reject("containerd.runtime", handler.path, "handler %q: runtime_path %q is not an executable file of this image. Name one under %q", handler.name, value, i.prefix())
+			}
+		}
+	}
+}
+
+// shimProgram returns the program that containerd looks for on its search path
+// for a runtime type: the shim named after the type's last two fields.
+func shimProgram(runtimeType string) (string, bool) {
+	fields := strings.Split(runtimeType, ".")
+	if len(fields) < 2 || fields[0] == "" || strings.Contains(runtimeType, "/") {
+		return "", false
+	}
+	return "containerd-shim-" + fields[len(fields)-2] + "-" + fields[len(fields)-1], true
+}
+
+// privateProgram reports whether name is the path of an executable file under
+// the private prefix.
+func (i *inspector) privateProgram(name string) bool {
+	rest, ok := strings.CutPrefix(name, i.prefix()+"/")
+	if !ok || path.Clean(name) != name {
+		return false
+	}
+	target, ok := resolveWithin(i.prefix(), rest, 0, i.sysext)
+	return ok && executable(i.sysext[target])
 }
 
 // ADR-020, Users, state, configuration and units. Inspect the directives that
@@ -82,6 +144,10 @@ func (i *inspector) unit(name string, data []byte) {
 			continue
 		}
 		key, value = strings.Trim(key, " \t\r"), strings.Trim(value, " \t\r")
+		if strings.HasPrefix(key, "Exec") {
+			i.execSetting(name, key, value)
+			continue
+		}
 		var kind string
 		switch key {
 		case "StateDirectory":
@@ -129,6 +195,47 @@ func (i *inspector) unit(name string, data []byte) {
 	}
 	if pending.Len() != 0 {
 		i.reject("systemd unit", name, "unfinished continuation. Complete the directive")
+	}
+}
+
+// ADR-020, Named entries. A unit names its image's programs by their paths
+// under the prefix, never through a command entry, whose location may change.
+func (i *inspector) execSetting(unit, key, value string) {
+	program := true // The next word starts a command.
+	for word := range strings.FieldsSeq(value) {
+		if i.exhausted(unit) {
+			return
+		}
+		if word == ";" {
+			program = true
+			continue
+		}
+		word = strings.Trim(word, `"'`)
+		var name string
+		if program {
+			word = strings.Trim(strings.TrimLeft(word, "@-:+!|"), `"'`)
+			// systemd finds a bare program name on its search path.
+			if !strings.Contains(word, "/") {
+				name = word
+			}
+			program = false
+		}
+		if _, argument, found := strings.Cut(word, "="); found && strings.HasPrefix(argument, "/") {
+			word = argument
+		}
+		if path.IsAbs(word) {
+			switch dir, base := path.Split(path.Clean(word)); dir {
+			case "/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/":
+				name = base
+			}
+		}
+		if entry, own := i.sysext[commandDirectory+"/"+name]; own && name != "" {
+			want := i.prefix()
+			if entry.Type == extensionimage.TypeSymlink && !path.IsAbs(entry.Link) {
+				want = path.Join(commandDirectory, entry.Link)
+			}
+			i.reject("systemd unit", unit, "%s names the command entry %q. Name the program by its path under the prefix, %q", key, name, want)
+		}
 	}
 }
 

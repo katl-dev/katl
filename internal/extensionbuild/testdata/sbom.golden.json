@@ -61,7 +61,7 @@
     },
     {
       "SPDXID": "SPDXRef-File-3",
-      "fileName": "./usr/bin/demo",
+      "fileName": "./opt/katl/demo/bin/demo",
       "checksums": [
         {"algorithm": "SHA1", "checksumValue": "3f223752b05395f17c829a31798701a9e8b5485f"},
         {"algorithm": "SHA256", "checksumValue": "c8d859dd47a0660fe56cf5b95adfd1c633cdea861a06f97401199eac318ab5bd"}
@@ -69,7 +69,7 @@
     },
     {
       "SPDXID": "SPDXRef-File-4",
-      "fileName": "./usr/bin/demo-helper",
+      "fileName": "./opt/katl/demo/bin/demo-helper",
       "checksums": [
         {"algorithm": "SHA1", "checksumValue": "2fa969b73b63e194bd4032d077765e0d26e49cc0"},
         {"algorithm": "SHA256", "checksumValue": "7b920614f751289852b59e0e80ddfeef9ddec7110f2984195b9a7cb9b22c70fe"}

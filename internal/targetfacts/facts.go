@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/pathinventory"
@@ -84,13 +85,24 @@ func ExtensionPolicy() Policy {
 // ExtensionIDConflicts finds the base paths reserved by ADR-020, Extension ids.
 func (f Facts) ExtensionIDConflicts(id string) []string {
 	var conflicts []string
-	for _, dir := range []string{"etc", "usr/lib", "usr/share", "opt"} {
-		name := path.Join(dir, id)
+	for _, name := range []string{path.Join("etc", id), extensionrecord.Prefix(id)} {
 		if _, exists := f.BasePaths[name]; exists {
 			conflicts = append(conflicts, "/"+name)
 		}
 	}
 	return conflicts
+}
+
+// HasProgram reports whether the base provides name on the service manager's
+// executable search path, where a service such as containerd finds it.
+func (f Facts) HasProgram(name string) bool {
+	for _, dir := range []string{"usr/local/sbin", "usr/local/bin", "usr/sbin", "usr/bin"} {
+		entry, exists := f.BasePaths[path.Join(dir, name)]
+		if exists && entry.Type != pathinventory.Directory {
+			return true
+		}
+	}
+	return false
 }
 
 type Interfaces struct {

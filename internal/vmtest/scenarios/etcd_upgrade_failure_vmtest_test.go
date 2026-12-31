@@ -62,7 +62,7 @@ func runEtcdUpgradeFailureProof(t *testing.T, ctx context.Context, result vmtest
 		return err
 	}
 	archive := filepath.Join(dir, "failed-etcd.tar")
-	if err := writeDockerArchive(archive, failingImage, filepath.Join(dir, "net-server"), "/net-server"); err != nil {
+	if err := vmtest.WriteDockerArchive(archive, failingImage, filepath.Join(dir, "net-server"), "/net-server"); err != nil {
 		return err
 	}
 	data, err := os.ReadFile(archive)

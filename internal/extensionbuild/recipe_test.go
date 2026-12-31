@@ -11,8 +11,12 @@ func TestNewWritesDefaultsThatParse(t *testing.T) {
 	directory := filepath.Join(t.TempDir(), "extensions", "demo")
 
 	created, err := New(directory, "demo")
-	if err != nil || len(created) != 2 {
-		t.Fatalf("New = %v, %v; want the recipe and a unit", created, err)
+	if err != nil || len(created) != 3 {
+		t.Fatalf("New = %v, %v; want the recipe, a unit and a command entry", created, err)
+	}
+	command, err := os.Readlink(filepath.Join(directory, RootfsDirectory, "usr", "bin", "demo"))
+	if err != nil || command != "../../opt/katl/demo/bin/demo" {
+		t.Errorf("command entry = %q, %v; want a relative link to the program under the prefix", command, err)
 	}
 
 	for file, golden := range map[string]string{

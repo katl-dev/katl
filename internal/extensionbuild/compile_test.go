@@ -33,9 +33,10 @@ func TestCompilePacksWhatTheScriptInstalls(t *testing.T) {
 	t.Setenv("LEAKED", "yes")
 	w := scripted(t, source, `./configure
 test "$PWD" = "$SOURCE_DIR"
-mkdir -p "$DESTDIR/usr/bin" "$DESTDIR/etc/demo"
+mkdir -p "$DESTDIR/opt/katl/demo/bin" "$DESTDIR/usr/bin" "$DESTDIR/etc/demo"
 { cat greeting; echo " $SOURCE_DATE_EPOCH ${LEAKED-unset} $SOURCE_DIR"; } >"$DESTDIR/etc/demo/built"
-cp configure "$DESTDIR/usr/bin/demo"
+cp configure "$DESTDIR/opt/katl/demo/bin/demo"
+ln -s ../../opt/katl/demo/bin/demo "$DESTDIR/usr/bin/demo"
 `)
 
 	first, err := w.buildVersion(t, "1.0.0")
@@ -55,8 +56,8 @@ cp configure "$DESTDIR/usr/bin/demo"
 	if got := images["demo-conf.raw"]["/etc/demo/built"].content; got != want {
 		t.Errorf("built file holds %q, want %q", got, want)
 	}
-	if program := images["demo.raw"]["/usr/bin/demo"]; program.mode.Perm() != 0o755 {
-		t.Errorf("usr/bin/demo = %+v, want the executable the script copied", program)
+	if program := images["demo.raw"]["/opt/katl/demo/bin/demo"]; program.mode.Perm() != 0o755 {
+		t.Errorf("opt/katl/demo/bin/demo = %+v, want the executable the script copied", program)
 	}
 	if !strings.Contains(w.output.String(), "configured") {
 		t.Errorf("output %q lacks the script's", w.output.String())
@@ -72,11 +73,11 @@ cp configure "$DESTDIR/usr/bin/demo"
 
 func TestCompileKeepsNothingFromAFailedScript(t *testing.T) {
 	source := archive(t, member{"demo-1.0.0/greeting", 0o644, "hello"})
-	w := scripted(t, source, `mkdir -p "$DESTDIR/usr/bin"; echo x >"$DESTDIR/usr/bin/demo"`)
+	w := scripted(t, source, `mkdir -p "$DESTDIR/opt/katl/demo/bin"; echo x >"$DESTDIR/opt/katl/demo/bin/demo"`)
 	if _, err := w.buildVersion(t, "1.0.0"); err != nil {
 		t.Fatal(err)
 	}
-	w.write(t, "build.sh", "mkdir -p \"$DESTDIR/usr/bin\"\necho half >\"$DESTDIR/usr/bin/demo\"\nexit 3\n", 0o644)
+	w.write(t, "build.sh", "mkdir -p \"$DESTDIR/opt/katl/demo/bin\"\necho half >\"$DESTDIR/opt/katl/demo/bin/demo\"\nexit 3\n", 0o644)
 
 	_, err := w.buildVersion(t, "1.0.0")
 
@@ -92,8 +93,8 @@ func TestCompileKeepsNothingFromAFailedScript(t *testing.T) {
 // one provider.
 func TestBuildCombinesRootfsAndTheScript(t *testing.T) {
 	source := archive(t, member{"demo-1.0.0/greeting", 0o644, "hello"})
-	w := scripted(t, source, `mkdir -p "$DESTDIR/usr/bin" "$DESTDIR/usr/lib"; echo x >"$DESTDIR/usr/bin/demo"`)
-	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/usr/bin/demo\n", 0o644)
+	w := scripted(t, source, `mkdir -p "$DESTDIR/opt/katl/demo/bin"; echo x >"$DESTDIR/opt/katl/demo/bin/demo"`)
+	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/opt/katl/demo/bin/demo\n", 0o644)
 
 	built, err := w.buildVersion(t, "1.0.0")
 	if err != nil {
@@ -101,14 +102,14 @@ func TestBuildCombinesRootfsAndTheScript(t *testing.T) {
 	}
 
 	_, images := readImages(t, built)
-	for _, name := range []string{"/usr/bin/demo", "/usr/lib/systemd/system/demo.service"} {
+	for _, name := range []string{"/opt/katl/demo/bin/demo", "/usr/lib/systemd/system/demo.service"} {
 		if _, ok := images["demo.raw"][name]; !ok {
 			t.Errorf("%s is missing", name)
 		}
 	}
-	w.write(t, "rootfs/usr/bin/demo", "other\n", 0o755)
-	if _, err := w.buildVersion(t, "1.0.0"); err == nil || !strings.Contains(err.Error(), "/usr/bin/demo is provided by both") {
-		t.Errorf("build = %v, want one provider for usr/bin/demo", err)
+	w.write(t, "rootfs/opt/katl/demo/bin/demo", "other\n", 0o755)
+	if _, err := w.buildVersion(t, "1.0.0"); err == nil || !strings.Contains(err.Error(), "/opt/katl/demo/bin/demo is provided by both") {
+		t.Errorf("build = %v, want one provider for opt/katl/demo/bin/demo", err)
 	}
 }
 
