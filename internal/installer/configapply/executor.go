@@ -57,32 +57,47 @@ type Executor struct {
 	ResolveHost func(ctx context.Context, host string) ([]netip.Addr, error)
 	Timeout     time.Duration
 	Now         func() time.Time
+	// statusWriter replaces the durable status write in tests.
+	statusWriter func(string, generation.ConfigApplyStatus) error
 }
 
-func (e Executor) ExecuteLive(ctx context.Context, plan Result) (generation.ConfigApplyStatus, error) {
+// Outcome is what a live apply did to the running system. It is decided by
+// what ran, so it holds even when the status could not be recorded.
+type Outcome int
+
+const (
+	// OutcomeRollbackNotAttempted claims nothing about the running system: no
+	// rollback ran, and changes may be live. It is the zero value so that an
+	// error without a decided outcome is never read as harmless.
+	OutcomeRollbackNotAttempted Outcome = iota
+	OutcomeApplied
+	OutcomeRefusedBeforeActivation
+	OutcomeRolledBack
+	OutcomeRollbackFailed
+)
+
+func (e Executor) ExecuteLive(ctx context.Context, plan Result) (generation.ConfigApplyStatus, Outcome, error) {
+	refuse := func(err error) (generation.ConfigApplyStatus, Outcome, error) {
+		return plan.Status, OutcomeRefusedBeforeActivation, err
+	}
 	if plan.Decision.AcceptedMode != generation.ApplyModeLive {
-		return plan.Status, fmt.Errorf("config apply executor requires accepted live plan, got %q", plan.Decision.AcceptedMode)
+		return refuse(fmt.Errorf("config apply executor requires accepted live plan, got %q", plan.Decision.AcceptedMode))
 	}
 	if plan.GenerationRecord.ConfigApply == nil {
-		return plan.Status, errors.New("config apply executor requires runtime config generation metadata")
+		return refuse(errors.New("config apply executor requires runtime config generation metadata"))
 	}
 	if e.Runner == nil {
-		return plan.Status, errors.New("config apply executor requires command runner")
+		return refuse(errors.New("config apply executor requires command runner"))
 	}
 	if e.Activator == nil {
-		return plan.Status, errors.New("config apply executor requires confext activator")
+		return refuse(errors.New("config apply executor requires confext activator"))
 	}
 	status := plan.Status
 	if len(status.DomainActions) == 0 {
 		status.DomainActions = domainActions(generation.ApplyModeLive, plan.Decision.ChangedDomains)
 	}
 	if err := e.preflight(status.DomainActions); err != nil {
-		status, markErr := generation.MarkConfigApplyFailed(status, err, e.now())
-		if markErr != nil {
-			return status, markErr
-		}
-		_ = e.writeStatus(status)
-		return status, err
+		return e.failBeforeActivation(status, err)
 	}
 	sysctlSnapshot, err := e.snapshotHostSysctls(ctx, status.DomainActions)
 	if err != nil {
@@ -110,10 +125,10 @@ func (e Executor) ExecuteLive(ctx context.Context, plan Result) (generation.Conf
 	}
 	status, err = generation.MarkConfigApplyPhase(status, generation.ConfigApplyPhaseActivating, e.now())
 	if err != nil {
-		return status, err
+		return e.failBeforeActivation(status, err)
 	}
 	if err := e.writeStatus(status); err != nil {
-		return status, err
+		return e.failBeforeActivation(status, err)
 	}
 
 	beforeActions := e.HostConfiguration != nil && len(e.HostConfiguration.beforeCommands) > 0
@@ -141,23 +156,26 @@ func (e Executor) ExecuteLive(ctx context.Context, plan Result) (generation.Conf
 
 	status, err = generation.MarkConfigApplyPhase(status, generation.ConfigApplyPhaseActive, e.now())
 	if err != nil {
-		return status, err
+		return e.failAndRollback(ctx, status, plan, err, true, sysctlSnapshot)
 	}
+	// An apply that cannot be recorded is not kept, like a failed action.
 	if err := e.writeStatus(status); err != nil {
-		return status, err
+		return e.failAndRollback(ctx, status, plan, err, true, sysctlSnapshot)
 	}
-	return status, nil
+	return status, OutcomeApplied, nil
 }
 
-func (e Executor) failBeforeActivation(status generation.ConfigApplyStatus, cause error) (generation.ConfigApplyStatus, error) {
-	status, err := generation.MarkConfigApplyFailed(status, cause, e.now())
-	if err != nil {
-		return status, err
+func (e Executor) failBeforeActivation(status generation.ConfigApplyStatus, cause error) (generation.ConfigApplyStatus, Outcome, error) {
+	status, markErr := generation.MarkConfigApplyFailed(status, cause, e.now())
+	return status, OutcomeRefusedBeforeActivation, withStatusError(cause, errors.Join(markErr, e.writeStatus(status)))
+}
+
+// withStatusError keeps cause first when the status could not be recorded too.
+func withStatusError(cause, statusErr error) error {
+	if statusErr == nil {
+		return cause
 	}
-	if err := e.writeStatus(status); err != nil {
-		return status, err
-	}
-	return status, cause
+	return fmt.Errorf("%w; record config apply status: %w", cause, statusErr)
 }
 
 func containsDomainAction(actions []generation.ConfigApplyDomainAction, domain string) bool {
@@ -498,27 +516,27 @@ func (e Executor) restoreHostSysctls(ctx context.Context, snapshot map[string]st
 	return nil
 }
 
-func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigApplyStatus, plan Result, cause error, replayActions bool, sysctlSnapshot map[string]string) (generation.ConfigApplyStatus, error) {
+func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigApplyStatus, plan Result, cause error, replayActions bool, sysctlSnapshot map[string]string) (generation.ConfigApplyStatus, Outcome, error) {
 	// A cancelled apply still needs a bounded opportunity to restore the last
 	// generation and its observed service state.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), max(e.timeout(), 2*time.Minute))
 	defer cancel()
-	status, err := generation.MarkConfigApplyFailed(status, cause, e.now())
-	if err != nil {
-		return status, err
+	// Recording the status never gates the rollback: the disk that refuses the
+	// write is often why the rollback is needed.
+	var statusErr error
+	record := func(markErr error) {
+		if err := errors.Join(markErr, e.writeStatus(status)); err != nil {
+			statusErr = err
+		}
 	}
-	if writeErr := e.writeStatus(status); writeErr != nil {
-		return status, writeErr
-	}
+	status, markErr := generation.MarkConfigApplyFailed(status, cause, e.now())
+	record(markErr)
 	target := plan.GenerationRecord.ConfigApply.PreviousGeneration
-	status.Phase = generation.ConfigApplyPhaseRollingBack
-	status.UpdatedAt = e.now().UTC()
-	if writeErr := e.writeStatus(status); writeErr != nil {
-		return status, writeErr
-	}
+	status, markErr = generation.MarkConfigApplyPhase(status, generation.ConfigApplyPhaseRollingBack, e.now())
+	record(markErr)
 	if replayActions {
 		if err := e.rollbackNetdevs(ctx); err != nil {
-			return e.markRollbackFailed(status, target, cause, err)
+			return e.markRollbackFailed(status, target, cause, err, statusErr)
 		}
 	}
 	if replayActions && e.HostConfiguration != nil {
@@ -532,13 +550,13 @@ func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigA
 				err = commandFailure(command, result)
 			}
 			if err != nil {
-				return e.markRollbackFailed(status, target, cause, err)
+				return e.markRollbackFailed(status, target, cause, err, statusErr)
 			}
 		}
 		for _, unit := range e.HostConfiguration.resetFailures {
 			state, err := e.systemdProperty(ctx, unit, "ActiveState")
 			if err != nil {
-				return e.markRollbackFailed(status, target, cause, err)
+				return e.markRollbackFailed(status, target, cause, err, statusErr)
 			}
 			if state != "failed" {
 				continue
@@ -549,32 +567,27 @@ func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigA
 				err = commandFailure(command, result)
 			}
 			if err != nil {
-				return e.markRollbackFailed(status, target, cause, err)
+				return e.markRollbackFailed(status, target, cause, err, statusErr)
 			}
 		}
 	}
 	if rollbackErr := e.Activator.Rollback(ctx, target); rollbackErr != nil {
-		return e.markRollbackFailed(status, target, cause, rollbackErr)
+		return e.markRollbackFailed(status, target, cause, rollbackErr, statusErr)
 	}
 	if refreshErr := e.refreshConfext(ctx); refreshErr != nil {
-		return e.markRollbackFailed(status, target, cause, refreshErr)
+		return e.markRollbackFailed(status, target, cause, refreshErr, statusErr)
 	}
 	if replayActions {
 		if replayErr := e.replayRollbackActions(ctx, status.DomainActions, sysctlSnapshot); replayErr != nil {
-			return e.markRollbackFailed(status, target, cause, replayErr)
+			return e.markRollbackFailed(status, target, cause, replayErr, statusErr)
 		}
 		if restoreErr := e.restoreNetdevs(ctx); restoreErr != nil {
-			return e.markRollbackFailed(status, target, cause, restoreErr)
+			return e.markRollbackFailed(status, target, cause, restoreErr, statusErr)
 		}
 	}
-	status, err = generation.MarkConfigApplyRollback(status, target, generation.ConfigApplyActionPassed, cause.Error(), e.now())
-	if err != nil {
-		return status, err
-	}
-	if writeErr := e.writeStatus(status); writeErr != nil {
-		return status, writeErr
-	}
-	return status, cause
+	status, markErr = generation.MarkConfigApplyRollback(status, target, generation.ConfigApplyActionPassed, cause.Error(), e.now())
+	record(markErr)
+	return status, OutcomeRolledBack, withStatusError(cause, statusErr)
 }
 
 func (e Executor) replayRollbackActions(ctx context.Context, actions []generation.ConfigApplyDomainAction, sysctlSnapshot map[string]string) error {
@@ -607,23 +620,25 @@ func (e Executor) replayRollbackActions(ctx context.Context, actions []generatio
 	return nil
 }
 
-func (e Executor) markRollbackFailed(status generation.ConfigApplyStatus, target string, cause error, rollbackErr error) (generation.ConfigApplyStatus, error) {
-	status.Phase = generation.ConfigApplyPhaseFailed
+func (e Executor) markRollbackFailed(status generation.ConfigApplyStatus, target string, cause, rollbackErr, statusErr error) (generation.ConfigApplyStatus, Outcome, error) {
+	status, markErr := generation.MarkConfigApplyPhase(status, generation.ConfigApplyPhaseFailed, e.now())
 	status.Rollback = &generation.ConfigApplyRollback{
 		TargetGenerationID: target,
 		Result:             generation.ConfigApplyActionFailed,
 		Reason:             generation.RedactConfigApplyMessage(rollbackErr.Error()),
 	}
-	status.UpdatedAt = e.now().UTC()
-	if writeErr := e.writeStatus(status); writeErr != nil {
-		return status, writeErr
+	if err := errors.Join(markErr, e.writeStatus(status)); err != nil {
+		statusErr = err
 	}
-	return status, fmt.Errorf("%w; rollback failed: %w", cause, rollbackErr)
+	return status, OutcomeRollbackFailed, withStatusError(fmt.Errorf("%w; rollback failed: %w", cause, rollbackErr), statusErr)
 }
 
 func (e Executor) writeStatus(status generation.ConfigApplyStatus) error {
 	if strings.TrimSpace(e.StatusPath) == "" {
 		return nil
+	}
+	if e.statusWriter != nil {
+		return e.statusWriter(e.StatusPath, status)
 	}
 	return generation.WriteConfigApplyStatus(e.StatusPath, status)
 }

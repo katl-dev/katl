@@ -164,6 +164,20 @@ func TestConfigApplyStatusPhaseTransitions(t *testing.T) {
 	if _, err := MarkConfigApplyPhase(status, "half-live", now); err == nil {
 		t.Fatal("MarkConfigApplyPhase() error = nil, want invalid phase")
 	}
+
+	for _, rejected := range [][2]string{
+		{ConfigApplyPhaseActive, ConfigApplyPhaseActivating},
+		{ConfigApplyPhaseActivating, ConfigApplyPhaseRolledBack},
+		{ConfigApplyPhaseRolledBack, ConfigApplyPhaseActive},
+		{ConfigApplyPhaseFailed, ConfigApplyPhaseActive},
+	} {
+		from := status
+		from.Phase = rejected[0]
+		got, err := MarkConfigApplyPhase(from, rejected[1], now)
+		if err == nil || got.Phase != rejected[0] {
+			t.Fatalf("%s to %s: phase = %q, error = %v; want a refused change", rejected[0], rejected[1], got.Phase, err)
+		}
+	}
 }
 
 func TestConfigApplyStatusRedactsFailureReason(t *testing.T) {
@@ -191,6 +205,7 @@ func TestConfigApplyStatusRedactsFailureReason(t *testing.T) {
 
 func TestConfigApplyRollbackFields(t *testing.T) {
 	status := validConfigApplyStatus(t)
+	status.Phase = ConfigApplyPhaseRollingBack
 	rolledBack, err := MarkConfigApplyRollback(status, "2026.06.05-001", "passed", "restored after token abcdef.0123456789abcdef", time.Date(2026, 6, 5, 16, 10, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatalf("MarkConfigApplyRollback() error = %v", err)

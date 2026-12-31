@@ -291,7 +291,8 @@ func runNetdevApply(t *testing.T, network *fakeNetwork, activator switchingActiv
 	host := planHostConfigurationChange(networkdFiles(current), networkdFiles(desired), t.TempDir())
 	host.netdevs.protected = protectedEndpoints{addresses: map[netip.Addr]string{}}
 	plan := liveExecutorPlan(t, []Change{{Domain: DomainHostConfiguration, LivePreflightOK: true, Effects: host.Effects}})
-	return Executor{Runner: network, Activator: activator, HostConfiguration: &host, Now: fixedNow, NetdevSettleTimeout: time.Millisecond}.ExecuteLive(t.Context(), plan)
+	status, _, err := Executor{Runner: network, Activator: activator, HostConfiguration: &host, Now: fixedNow, NetdevSettleTimeout: time.Millisecond}.ExecuteLive(t.Context(), plan)
+	return status, err
 }
 
 const (
@@ -538,7 +539,7 @@ func TestNetdevDeletionIsRecordedBeforeItRuns(t *testing.T) {
 		}
 	}
 
-	if _, err := (Executor{Runner: network, Activator: activator, HostConfiguration: &host, StatusPath: statusPath, Now: fixedNow, NetdevSettleTimeout: time.Millisecond}).ExecuteLive(t.Context(), plan); err != nil {
+	if _, _, err := (Executor{Runner: network, Activator: activator, HostConfiguration: &host, StatusPath: statusPath, Now: fixedNow, NetdevSettleTimeout: time.Millisecond}).ExecuteLive(t.Context(), plan); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(recorded, "deleting netdev katl0") || !strings.Contains(recorded, "reboot") {
@@ -625,7 +626,7 @@ func TestNetdevGuardRechecksBeforeEachDeletion(t *testing.T) {
 	plan := liveExecutorPlan(t, []Change{{Domain: DomainHostConfiguration, LivePreflightOK: true, Effects: host.Effects}})
 	executor := Executor{Runner: network, Activator: movingActivator{switchingActivator: activator, address: "192.0.2.10"}, HostConfiguration: &host, Now: fixedNow, NetdevSettleTimeout: time.Millisecond}
 
-	if _, err := executor.ExecuteLive(t.Context(), plan); err == nil || !strings.Contains(err.Error(), "refusing to delete netdev katl0") {
+	if _, _, err := executor.ExecuteLive(t.Context(), plan); err == nil || !strings.Contains(err.Error(), "refusing to delete netdev katl0") {
 		t.Fatalf("error = %v, want a refusal at deletion time", err)
 	}
 	if network.index("networkctl delete katl0") >= 0 {
