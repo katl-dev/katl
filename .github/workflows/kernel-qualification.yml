@@ -79,10 +79,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &drivers-checkout-with
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *drivers-checkout-with
       - name: Upload checkout Git trace
         if: failure()
         timeout-minutes: 2
@@ -120,7 +126,7 @@ jobs:
           echo "KATL_KERNEL_LOCK=$GITHUB_WORKSPACE/$lock" >> "$GITHUB_ENV"
           echo "KATL_VERSION=$(date -u +%Y.%-m).0-dev.0" >> "$GITHUB_ENV"
       - name: Build both boot artifacts and every release recipe
-        timeout-minutes: 30
+        timeout-minutes: 28
         run: |
           scripts/mkosi build-runtime
           scripts/mkosi build-installer
@@ -172,7 +178,7 @@ jobs:
       - name: Collect VM diagnostics
         timeout-minutes: 2
         id: diagnostics
-        if: always() && steps.checkout.outcome == 'success'
+        if: always() && (steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')
         shell: bash
         run: .github/scripts/hosted-vmtest-diagnostics
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

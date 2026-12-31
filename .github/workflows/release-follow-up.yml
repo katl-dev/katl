@@ -34,13 +34,20 @@ jobs:
       group: upgrade-baseline-${{ github.event.release.tag_name || inputs.tag }}
       cancel-in-progress: false
     runs-on: ubuntu-26.04
-    timeout-minutes: 13
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &baseline-checkout-with
           ref: refs/heads/main
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *baseline-checkout-with
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         timeout-minutes: 2
         with:
@@ -67,17 +74,24 @@ jobs:
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       startsWith(github.event.milestone.title || github.event.issue.milestone.title || github.event.pull_request.milestone.title, 'v')
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     permissions:
       contents: read
       issues: write
     steps:
       # Only trusted main code runs, including when a pull request event starts the job.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &milestone-checkout-with
           ref: refs/heads/main
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *milestone-checkout-with
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         timeout-minutes: 2
         with:

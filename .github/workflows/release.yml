@@ -44,7 +44,7 @@ jobs:
     name: Decide
     if: inputs.kernel-release == ''
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     permissions:
       contents: read
       actions: read
@@ -69,9 +69,16 @@ jobs:
       - &checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &decide-checkout-with
           persist-credentials: false
+      - &checkout-retry
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *decide-checkout-with
       - &setup-go
         uses: ./.github/actions/setup-go
         timeout-minutes: 2
@@ -132,6 +139,7 @@ jobs:
             exit 1
           fi
       - *checkout
+      - *checkout-retry
       - *setup-go
       - name: Record the start of the build
         timeout-minutes: 2
@@ -175,7 +183,7 @@ jobs:
       (needs.decide.outputs.action == 'candidate' || needs.decide.outputs.action == 'retry-candidate' ||
       needs.decide.outputs.action == 'final' || needs.decide.outputs.action == 'retry-final')
     runs-on: ubuntu-26.04
-    timeout-minutes: 35
+    timeout-minutes: 37
     permissions:
       contents: read
       actions: read
@@ -189,6 +197,7 @@ jobs:
     steps:
       - *attempt-guard
       - *checkout
+      - *checkout-retry
       - *setup-go
       - name: Require a validated bundle
         timeout-minutes: 2
@@ -246,7 +255,7 @@ jobs:
           scripts/katl-release record "$VERSION" qualified "$DIGEST"
       - name: Record failure before qualification
         timeout-minutes: 2
-        if: failure() && steps.checkout.outcome == 'success' && steps.qualification.outcome != 'success' && needs.decide.outputs.attempt == github.run_attempt
+        if: failure() && (steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success') && steps.qualification.outcome != 'success' && needs.decide.outputs.attempt == github.run_attempt
         env:
           GH_TOKEN: ${{ github.token }}
         run: scripts/katl-release record "$VERSION" failed
@@ -274,6 +283,7 @@ jobs:
     steps:
       - *attempt-guard
       - *checkout
+      - *checkout-retry
       - *setup-go
       - name: Require a release candidate
         timeout-minutes: 2
@@ -437,6 +447,7 @@ jobs:
     steps:
       - *attempt-guard
       - *checkout
+      - *checkout-retry
       - name: Verify the publishing credential
         timeout-minutes: 2
         id: credential
@@ -544,6 +555,7 @@ jobs:
       COMMIT: ${{ inputs.kernel-commit }}
     steps:
       - *checkout
+      - *checkout-retry
       - *setup-go
       - name: Confirm the kernel release
         timeout-minutes: 5
@@ -554,10 +566,18 @@ jobs:
           printf '%s\n' "$confirmed" >> "$GITHUB_ENV"
       - name: Check out the release commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-2
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &publish-kernel-checkout-2-with
           ref: ${{ env.COMMIT }}
           persist-credentials: false
+      - name: Retry checking out the release commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-2-retry
+        if: steps.checkout-2.outcome == 'failure'
+        timeout-minutes: 2
+        with: *publish-kernel-checkout-2-with
       - *setup-go
       - name: Resolve the release extension inventory
         timeout-minutes: 5

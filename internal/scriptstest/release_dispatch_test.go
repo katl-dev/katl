@@ -200,10 +200,10 @@ func TestReleaseCredential(t *testing.T) {
 		job.Environment.Kind != yaml.ScalarNode || job.Environment.Value != releasestate.ReleaseEnvironment {
 		t.Error("credential check must have one job in the release environment with inherited read permissions")
 	}
-	if len(job.Steps) != 3 || !strings.HasPrefix(job.Steps[0].Uses, "actions/checkout@") || job.Steps[2].Uses != "" {
+	if len(job.Steps) != 4 || !isCheckout(job.Steps[0].Uses) || !isCheckout(job.Steps[1].Uses) || job.Steps[3].Uses != "" {
 		t.Fatal("credential check must only check out the repository, verify the credential and write the summary")
 	}
-	requireCredential(t, job.Steps[1], releasestate.ReleaseEnvironment)
+	requireCredential(t, job.Steps[2], releasestate.ReleaseEnvironment)
 	secretReferences := regexp.MustCompile(`(?i)\bsecrets\s*[.\[]`)
 	if refs := secretReferences.FindAllString(source, -1); len(refs) != 1 {
 		t.Errorf("%s references %d secrets, want only the release App private key", checkFile, len(refs))
@@ -211,7 +211,7 @@ func TestReleaseCredential(t *testing.T) {
 
 	checkDir := t.TempDir()
 	checkSummary := filepath.Join(checkDir, "summary")
-	if output, err := runReleaseStep(checkDir, job.Steps[2].Run, "GITHUB_STEP_SUMMARY="+checkSummary); err != nil {
+	if output, err := runReleaseStep(checkDir, job.Steps[3].Run, "GITHUB_STEP_SUMMARY="+checkSummary); err != nil {
 		t.Fatalf("credential check summary: %v: %s", err, output)
 	}
 	const wantSummary = "The katl-release App minted a token scoped to this repository with Contents write permission. The token read repository contents.\n"
@@ -690,7 +690,7 @@ func TestReleaseQualification(t *testing.T) {
 			}
 		case strings.Contains(step.Run, `record "$VERSION" failed`):
 			failed = i
-			if step.If != "failure() && steps.checkout.outcome == 'success' && steps.qualification.outcome != 'success' && needs.decide.outputs.attempt == github.run_attempt" {
+			if step.If != "failure() && "+checkedOut+" && steps.qualification.outcome != 'success' && needs.decide.outputs.attempt == github.run_attempt" {
 				t.Errorf("the failed write can run on a completed qualification or stale decision: %s", step.If)
 			}
 		}
@@ -764,6 +764,11 @@ func TestReleasePublicationOrder(t *testing.T) {
 
 		var got []string
 		for _, step := range workflow.Jobs[id].Steps {
+			// TestCheckoutWorkflows makes a checkout and its second attempt one
+			// mandatory step.
+			if isCheckout(step.Uses) && strings.HasSuffix(step.ID, retrySuffix) {
+				continue
+			}
 			before := len(got)
 			switch {
 			case step.Env["DECISION_ATTEMPT"] != "":
@@ -793,7 +798,7 @@ func TestReleasePublicationOrder(t *testing.T) {
 			if len(got) == before {
 				continue
 			}
-			if len(got) != before+1 || step.If != "" || step.ContinueOnError {
+			if len(got) != before+1 || step.If != "" || step.ContinueOnError && !isCheckout(step.Uses) {
 				t.Errorf("%s requires a separate, mandatory step for %v", id, got[before:])
 			}
 			if id == "publish" && step.Env["DIGEST"] != "" {

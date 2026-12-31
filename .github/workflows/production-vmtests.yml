@@ -75,9 +75,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &qualification-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *qualification-checkout-with
       - &checkout-trace
         name: Upload checkout Git trace
         if: failure()
@@ -136,7 +142,7 @@ jobs:
           retention-days: 30
       - name: Collect diagnostics
         id: diagnostics
-        if: always() && steps.checkout.outcome == 'success'
+        if: always() && (steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')
         shell: bash
         timeout-minutes: 2
         run: .github/scripts/hosted-vmtest-diagnostics
@@ -174,9 +180,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &nonreader-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *nonreader-checkout-with
       - *checkout-trace
       - name: Set up tools
         uses: ./.github/actions/setup-tools
@@ -212,7 +224,7 @@ jobs:
             -run '^(TestReleaseNonReaderUpgrade|TestReleaseNonReaderUpgradeOldClient)$' -count=1 -json -timeout 15m
       - name: Collect diagnostics
         id: diagnostics
-        if: always() && steps.checkout.outcome == 'success'
+        if: always() && (steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')
         shell: bash
         timeout-minutes: 2
         run: .github/scripts/hosted-vmtest-diagnostics

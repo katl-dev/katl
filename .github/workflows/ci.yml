@@ -65,10 +65,17 @@ jobs:
       check-suffix: ${{ steps.plan.outputs.check-suffix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &plan-checkout-with
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *plan-checkout-with
       - &checkout-trace
         name: Upload checkout Git trace
         if: failure()
@@ -259,10 +266,17 @@ jobs:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &checks-checkout-with
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *checks-checkout-with
       - *checkout-trace
       - name: Set up tools
         id: tools
@@ -308,12 +322,19 @@ jobs:
           - system: aarch64-darwin
             runner: macos-26
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 16
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &nix-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *nix-checkout-with
       - *checkout-trace
       - name: Install Nix
         timeout-minutes: 2
@@ -404,15 +425,22 @@ jobs:
     needs: [plan, production]
     if: needs.plan.outputs.production-flavours != '[]'
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     permissions:
       contents: read
       actions: read # hosted-download reads this run's metadata artifacts.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &bundle-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *bundle-checkout-with
       - *checkout-trace
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2

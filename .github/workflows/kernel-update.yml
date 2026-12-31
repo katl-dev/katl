@@ -45,9 +45,16 @@ jobs:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &capture-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *capture-checkout-with
       - uses: ./.github/actions/setup-tools
         timeout-minutes: 11
       - uses: ./.github/actions/mkosi-builder
@@ -79,7 +86,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    timeout-minutes: 20
+    timeout-minutes: 22
     needs: capture
     runs-on: ubuntu-26.04
     permissions:
@@ -89,10 +96,17 @@ jobs:
     steps:
       # Publication executes only helper code from the trusted workflow source.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &publish-checkout-with
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *publish-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Download captured candidates
@@ -123,10 +137,17 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &verify-checkout-with
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *verify-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Download captured candidates
@@ -167,7 +188,7 @@ jobs:
             "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY" "$FEDORA_RELEASE" "$KATL_FLAVOUR" "$FEDORA_RELEASE" >> "$GITHUB_STEP_SUMMARY"
 
   propose:
-    timeout-minutes: 15
+    timeout-minutes: 17
     if: needs.capture.outputs.matches-base == 'true'
     needs: [capture, verify]
     runs-on: ubuntu-26.04
@@ -177,9 +198,16 @@ jobs:
       commit: ${{ steps.propose.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &propose-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *propose-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Download the verified lock
@@ -209,7 +237,7 @@ jobs:
           jq -r 'to_entries[] | "\(.key)=\(.value)"' proposal.json >> "$GITHUB_OUTPUT"
 
   pull-request:
-    timeout-minutes: 15
+    timeout-minutes: 17
     if: needs.propose.outputs.changed == 'true'
     needs: [capture, propose]
     runs-on: ubuntu-26.04
@@ -217,10 +245,17 @@ jobs:
       number: ${{ steps.proposal.outputs.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &pull-request-checkout-with
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *pull-request-checkout-with
       - name: Download the verified lock
         timeout-minutes: 5
         env:

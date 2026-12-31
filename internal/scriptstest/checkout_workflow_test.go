@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/cgi"
@@ -30,8 +31,10 @@ import (
 // runs before the repository exists, so no local action can wrap it. Every
 // workflow that checks out sets Git's low-speed abort in its env instead. The
 // abort covers waiting for an HTTP response and the transfer, not the TCP
-// connect or the TLS handshake. A failed checkout in a traced workflow uploads
-// Git's curl trace to show which of these stalled.
+// connect or the TLS handshake, which outlast the step's timeout. So every
+// checkout is a pair of steps: the first may fail, and the second repeats it
+// when it did. A job whose checkouts fail in a traced workflow uploads Git's
+// curl trace to show which phase stalled.
 const (
 	lowSpeedLimit    = "1"
 	lowSpeedSeconds  = 15
@@ -41,7 +44,22 @@ const (
 	// them. Each may spend a few seconds outside the stall window, and the step
 	// needs some time of its own.
 	checkoutSeconds = 3*(lowSpeedSeconds+7) + 2*20 + 10
+
+	retrySuffix = "-retry"
+	// checkedOut is the only condition under which a step that runs after a
+	// failure may use the repository. The first attempt's outcome stays failure
+	// when the second one succeeds.
+	checkedOut = "(steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')"
 )
+
+// checkoutRetried reports whether retry repeats the checkout first after it
+// failed.
+func checkoutRetried(first, retry workflowStep) bool {
+	return first.ID != "" && first.ContinueOnError && !retry.ContinueOnError &&
+		retry.ID == first.ID+retrySuffix &&
+		retry.If == "steps."+first.ID+".outcome == 'failure'" &&
+		retry.Uses == first.Uses && retry.Timeout == first.Timeout && maps.Equal(retry.With, first.With)
+}
 
 // tracedWorkflows run the checkouts of pull requests and merge groups.
 var tracedWorkflows = []string{
@@ -185,6 +203,13 @@ func checkoutViolations(name string, data []byte) ([]string, error) {
 				if traced && i > leading {
 					report("%s: checkout after other steps is not traced", where)
 				}
+				if first, ok := strings.CutSuffix(step.ID, retrySuffix); ok {
+					if i == 0 || job.Steps[i-1].ID != first || !checkoutRetried(job.Steps[i-1], step) {
+						report("%s: step %d does not retry the checkout before it", where, i)
+					}
+				} else if i+1 == len(job.Steps) || !checkoutRetried(step, job.Steps[i+1]) {
+					report("%s: checkout at step %d needs a second attempt: an id, continue-on-error: true and a next step with id <id>-retry, if: steps.<id>.outcome == 'failure' and the same uses, with and timeout", where, i)
+				}
 				continue
 			}
 
@@ -195,11 +220,10 @@ func checkoutViolations(name string, data []byte) ([]string, error) {
 				continue
 			}
 			conjuncts := strings.Split(step.If, "&&")
-			gated := !strings.Contains(step.If, "||") && slices.ContainsFunc(conjuncts, func(c string) bool {
-				return strings.TrimSpace(c) == "steps.checkout.outcome == 'success'"
-			})
+			gated := !strings.Contains(strings.ReplaceAll(step.If, checkedOut, ""), "||") &&
+				slices.ContainsFunc(conjuncts, func(c string) bool { return strings.TrimSpace(c) == checkedOut })
 			if !gated || !checkoutIDs["checkout"] {
-				report("%s: %s can run without a checkout; require steps.checkout.outcome == 'success' on a checkout with id checkout", where, cmp.Or(step.Name, step.Uses, "step "+strconv.Itoa(i)))
+				report("%s: %s can run without a checkout; require %s on a checkout with id checkout", where, cmp.Or(step.Name, step.Uses, "step "+strconv.Itoa(i)), checkedOut)
 			}
 		}
 
@@ -284,6 +308,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         id: checkout
+        continue-on-error: true
+        timeout-minutes: 2
+      - uses: actions/checkout@v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
         timeout-minutes: 2
       - name: Upload checkout Git trace
         if: failure()
@@ -293,7 +322,7 @@ jobs:
           name: checkout-git-trace-${{ job.check_run_id }}
           path: /tmp/katl-git-curl-trace.log
       - name: Collect diagnostics
-        if: always() && steps.checkout.outcome == 'success'
+        if: always() && (steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')
         run: .github/scripts/hosted-vmtest-diagnostics
 `
 	const upload = `      - name: Upload checkout Git trace
@@ -317,6 +346,14 @@ jobs:
 	unbounded := func(uses string) string {
 		return "on: push\njobs:\n  build:\n    steps:\n      - uses: " + uses + "\n        timeout-minutes: 2\n"
 	}
+	const first = "        id: checkout\n        continue-on-error: true\n        timeout-minutes: 2\n"
+	const retry = `      - uses: actions/checkout@v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+`
+	const needsRetry = "needs a second attempt"
+	const strayRetry = "does not retry the checkout before it"
 	const bound = "workflow env GIT_HTTP_LOW_SPEED_TIME"
 	const missingUpload = "must upload the checkout trace on failure()"
 	const forbidden = "so it must not upload the checkout trace"
@@ -340,10 +377,18 @@ jobs:
 		{"traced request bodies", "ci.yml", edit(`NO_DATA: "1"`, `NO_DATA: "0"`), "workflow env GIT_TRACE_CURL_NO_DATA"},
 		{"trace data override", "ci.yml", job("    env:\n      GIT_TRACE_CURL_NO_DATA: \"0\"\n"), "overrides GIT_TRACE_CURL"},
 		{"redaction setting", "ci.yml", edit("env:\n", "env:\n  GIT_TRACE_REDACT: 0\n"), "redaction must stay on"},
-		{"checkout too short to retry", "ci.yml", edit("id: checkout\n        timeout-minutes: 2", "id: checkout\n        timeout-minutes: 1"), "checkout has 1 minutes"},
+		{"checkout too short to retry", "ci.yml", edit(first, strings.Replace(first, "minutes: 2", "minutes: 1", 1)), "checkout has 1 minutes"},
 		{"lazy sparse checkout", "ci.yml", edit("        id: checkout\n", "        id: checkout\n        with:\n          sparse-checkout: scripts\n"), "needs filter blob:limit=1g"},
-		{"diagnostics without the gate", "ci.yml", edit(" && steps.checkout.outcome == 'success'", ""), "can run without a checkout"},
-		{"gate made optional", "ci.yml", edit("always() && steps", "always() || steps"), "can run without a checkout"},
+		{"checkout without a second attempt", "ci.yml", edit(retry, ""), needsRetry},
+		{"first attempt that ends the job", "ci.yml", edit("        continue-on-error: true\n", ""), needsRetry},
+		{"second attempt that always runs", "ci.yml", edit("        if: steps.checkout.outcome == 'failure'\n", ""), needsRetry},
+		{"second attempt on the conclusion", "ci.yml", edit("outcome == 'failure'", "conclusion == 'failure'"), needsRetry},
+		{"second attempt that may fail", "ci.yml", edit("id: checkout-retry\n", "id: checkout-retry\n        continue-on-error: true\n"), needsRetry},
+		{"second attempt of another ref", "ci.yml", edit(retry, retry+"        with:\n          ref: main\n"), needsRetry},
+		{"second attempt alone", "ci.yml", edit("id: checkout\n", "id: other\n"), strayRetry},
+		{"diagnostics without the gate", "ci.yml", edit(" && (steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')", ""), "can run without a checkout"},
+		{"gate on the first attempt only", "ci.yml", edit("(steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')", "steps.checkout.outcome == 'success'"), "can run without a checkout"},
+		{"gate made optional", "ci.yml", edit("always() && (", "always() || ("), "can run without a checkout"},
 		{"gate on a missing id", "ci.yml", edit("        id: checkout\n", ""), "can run without a checkout"},
 		{"job missing the upload", "ci.yml", edit(upload, ""), missingUpload},
 		{"upload that always runs", "ci.yml", edit("if: failure()", "if: always()"), missingUpload},
