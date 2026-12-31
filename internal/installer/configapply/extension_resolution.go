@@ -114,6 +114,7 @@ func resolveExtensionSelections(ctx context.Context, base TrustedBundleRequest, 
 	}
 	release := base.CurrentRecord.ExtensionRelease
 	target := extensionrelease.Target{
+		Version:          base.CurrentRecord.Root.RuntimeVersion,
 		Architecture:     base.CurrentRecord.Root.Architecture,
 		RuntimeInterface: base.CurrentRecord.Root.RuntimeInterface,
 	}
@@ -155,7 +156,8 @@ func resolveExtensionSelections(ctx context.Context, base TrustedBundleRequest, 
 					Digest:    content.Descriptor.Digest,
 					SizeBytes: content.Descriptor.SizeBytes,
 				},
-				Data: content.Data,
+				Data:           content.Data,
+				BundleManifest: systemextensionbundle.CarriedManifest(bundle.BundleManifest),
 			})
 		}
 	}

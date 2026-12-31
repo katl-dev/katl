@@ -80,6 +80,8 @@ func (records *admissionRecords) UnmarshalYAML(node *yaml.Node) error {
 type SystemExtensionPayload struct {
 	Ref  manifest.SystemExtensionPayloadRef `json:"ref" yaml:"ref"`
 	Data payloadData                        `json:"data" yaml:"data"`
+	// BundleManifest is set only for a selection that CarriedManifest names.
+	BundleManifest string `json:"bundleManifest,omitempty" yaml:"bundleManifest,omitempty"`
 }
 
 // Encode native images as one scalar, not one YAML node per byte. The latter

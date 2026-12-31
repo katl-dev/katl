@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/releaseversion"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
@@ -274,6 +275,20 @@ func evaluateTarget(bundle Bundle, target extensionrelease.Target) error {
 	return nil
 }
 
-func targetFacts(extensionrelease.Target) Facts {
-	return Facts{}
+// targetFacts is what a bundle's requirements are evaluated against before a
+// node inspects it. It measures no interface.
+func targetFacts(target extensionrelease.Target) Facts {
+	return abiFacts(target.Version)
+}
+
+// abiFacts is what a runtime of this version advertises of the extension ABI.
+// The ABI is not settled, so only a development build advertises it. No
+// published release has that stage, and a version outside the release grammar
+// advertises nothing.
+func abiFacts(version string) Facts {
+	parsed, err := releaseversion.Parse(version)
+	if err != nil || parsed.Stage != releaseversion.Dev {
+		return Facts{}
+	}
+	return Facts{ABIVersions: []string{ABI}, PathClasses: []string{"core", "systemd.units"}}
 }

@@ -226,7 +226,7 @@ func bundleRunnerContext(bundlePath, manifestPath, stateDir, inputMode, inputSou
 func installSystemExtensionPayloads(payloads []configbundle.SystemExtensionPayload) []configapply.SystemExtensionPayload {
 	out := make([]configapply.SystemExtensionPayload, 0, len(payloads))
 	for _, payload := range payloads {
-		out = append(out, configapply.SystemExtensionPayload{Ref: payload.Ref, Data: slices.Clone(payload.Data)})
+		out = append(out, configapply.SystemExtensionPayload{Ref: payload.Ref, Data: slices.Clone(payload.Data), BundleManifest: payload.BundleManifest})
 	}
 	return out
 }

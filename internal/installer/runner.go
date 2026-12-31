@@ -368,11 +368,20 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		// Recorded here so that an image that cannot be recorded stops the
 		// install before the disk is touched. The materials are validated, so
 		// each holds the bytes of its digest.
-		verified := make(map[string][]byte, len(install.SystemExtensionPayloads))
-		for _, material := range install.SystemExtensionPayloads {
-			verified[material.Ref.Digest] = material.Data
+		runtime := systemextensionbundle.Runtime{
+			Version: payload.Index.Version,
+			TargetFacts: func() (targetfacts.Facts, error) {
+				measured, err := payload.TargetFacts()
+				if err != nil {
+					return targetfacts.Facts{}, err
+				}
+				if measured == nil {
+					return targetfacts.Facts{}, errors.New("the KatlOS image carries no target facts")
+				}
+				return measured.Facts, nil
+			},
 		}
-		install.extensionEntries, err = systemextensionbundle.CandidateRecords(install.Manifest.Node.SystemExtensions, systemextensionbundle.SourceGeneration{}, verified)
+		install.extensionEntries, err = systemextensionbundle.CandidateRecords(install.Manifest.Node.SystemExtensions, systemextensionbundle.SourceGeneration{}, configapply.RecordContent(install.SystemExtensionPayloads), runtime)
 		if err != nil {
 			return fmt.Errorf("record selected extensions before disk preparation: %w. Remove the extension from systemExtensions or select another bundle of it, then run katlctl install apply again", err)
 		}
