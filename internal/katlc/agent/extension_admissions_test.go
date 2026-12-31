@@ -17,9 +17,6 @@ import (
 )
 
 func TestGetExtensionAdmissions(t *testing.T) {
-	generation.SetWriterVersion("2026.11.10")
-	t.Cleanup(func() { generation.SetWriterVersion("") })
-
 	// The evidence is neither text nor compact JSON, so any re-encoding of it shows.
 	evidence := []byte("{ \"bundle\": 1 }\n\x00\xff")
 	admissions := []extensionprovenance.Record{
@@ -86,7 +83,7 @@ func TestGetExtensionAdmissions(t *testing.T) {
 		{
 			name: "extension records from a newer release", records: withAdmissions, id: "generation-0", code: codes.FailedPrecondition, message: "newer release",
 			damage: func(t *testing.T, _, dir string) {
-				editExtensionRecords(t, dir, func(envelope map[string]any) { envelope["recordVersion"] = 2 })
+				editExtensionRecords(t, dir, func(envelope map[string]any) { envelope["recordVersion"] = 3 })
 			},
 		},
 		{

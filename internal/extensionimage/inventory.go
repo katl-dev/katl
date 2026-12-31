@@ -68,6 +68,14 @@ func LegacyInventory(r io.ReaderAt, size int64) (pathinventory.Inventory, error)
 // MaxMetadataBytes bounds the contents read from one extension metadata file.
 const MaxMetadataBytes = 1 << 20
 
+// UnreadableError reports a legacy image whose contents the reader rejects,
+// as distinct from a readable image whose release record is missing or wrong.
+type UnreadableError struct{ Err error }
+
+func (e *UnreadableError) Error() string { return e.Err.Error() }
+
+func (e *UnreadableError) Unwrap() error { return e.Err }
+
 // LegacyFacts reads the inventory and the one record named for the image's
 // activation filename. All other file contents are left unread.
 func LegacyFacts(r io.ReaderAt, size int64, fileName string, class extensionrecord.Class) (extensionfacts.Image, error) {
@@ -81,11 +89,15 @@ func LegacyFacts(r io.ReaderAt, size int64, fileName string, class extensionreco
 	}
 	image, err := OpenLegacy(r, size, legacyLimits())
 	if err != nil {
-		return extensionfacts.Image{}, err
+		return extensionfacts.Image{}, &UnreadableError{err}
 	}
 	entries, err := image.Entries()
 	if err != nil {
-		return extensionfacts.Image{}, err
+		return extensionfacts.Image{}, &UnreadableError{err}
+	}
+	paths, err := inventoryOf(entries)
+	if err != nil {
+		return extensionfacts.Image{}, &UnreadableError{err}
 	}
 	index := slices.IndexFunc(entries, func(entry Entry) bool { return entry.Path == "/"+recordPath })
 	if index < 0 {
@@ -94,7 +106,7 @@ func LegacyFacts(r io.ReaderAt, size int64, fileName string, class extensionreco
 	entry := entries[index]
 	data, err := image.ReadMetadata(entry)
 	if err != nil {
-		return extensionfacts.Image{}, err
+		return extensionfacts.Image{}, &UnreadableError{err}
 	}
 	record, err := extensionrecord.ParseAll(data)
 	if err != nil {
@@ -102,10 +114,6 @@ func LegacyFacts(r io.ReaderAt, size int64, fileName string, class extensionreco
 	}
 	if len(record) == 0 {
 		return extensionfacts.Image{}, fmt.Errorf("release record %q has no recognized fields", recordPath)
-	}
-	paths, err := inventoryOf(entries)
-	if err != nil {
-		return extensionfacts.Image{}, err
 	}
 	return extensionfacts.Image{FileName: fileName, Class: class, Paths: paths, ReleaseRecord: record}, nil
 }

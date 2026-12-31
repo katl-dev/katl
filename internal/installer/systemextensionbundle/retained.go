@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
@@ -11,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 // SelectionBinding names the record a selection's generation stores for it.
@@ -32,6 +35,99 @@ func SelectionBinding(selection manifest.SystemExtension) generation.ExtensionBi
 	}
 }
 
+// errImageWithoutRecord reports a payload in the v3 image form. Its record
+// holds facts that inspecting the image alone cannot establish.
+var errImageWithoutRecord = errors.New("it is a v3 image, whose record cannot be rebuilt from the image")
+
+// SourceGeneration is the generation that a candidate set of extensions derives
+// from. The zero value is the source of a first generation.
+type SourceGeneration struct {
+	// Node is the name an operator gives katlctl, used in refusals.
+	Node       string
+	ID         string
+	Selections []manifest.SystemExtension
+	// Records is nil for a generation whose writer predates attachments.
+	Records *generation.ExtensionRecords
+}
+
+// ReadSourceGeneration reads the records of the generation that a candidate
+// derives from. Damaged records and records that this release cannot read are
+// refused with what to run next.
+func ReadSourceGeneration(root, node, generationID string, selections []manifest.SystemExtension) (SourceGeneration, error) {
+	source := SourceGeneration{Node: node, ID: generationID, Selections: selections}
+	records, err := generation.ReadExtensionRecords(root, generationID)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, generation.ErrExtensionRecordsDamaged):
+		return SourceGeneration{}, source.refuseDamaged(err)
+	case errors.Is(err, persistedrecord.ErrUnsupportedRecord):
+		return SourceGeneration{}, fmt.Errorf("%w. Run katlctl node upgrade %s --config ./cluster.yaml --version VERSION with that release or later", err, source.node())
+	case err != nil:
+		return SourceGeneration{}, fmt.Errorf("read current extension records: %w", err)
+	default:
+		source.Records = records
+	}
+	return source, nil
+}
+
+func (s SourceGeneration) node() string {
+	if s.Node == "" {
+		return "NODE"
+	}
+	return s.Node
+}
+
+func (s SourceGeneration) refuseDamaged(err error) error {
+	node := s.node()
+	return fmt.Errorf("%w. Run katlctl node generations list %s --config cluster.yaml, then katlctl node generations select GENERATION %s --config cluster.yaml with an earlier generation, run katlctl node reboot %s --config cluster.yaml, and apply again", err, node, node, node)
+}
+
+// keeps reports whether the candidate keeps selection from the source.
+func (s SourceGeneration) keeps(selection manifest.SystemExtension) bool {
+	return slices.ContainsFunc(s.Selections, func(old manifest.SystemExtension) bool {
+		return !absent(old) && old.Repository() == selection.Repository() &&
+			old.OCIManifestDigest == selection.OCIManifestDigest && old.BundleManifestDigest == selection.BundleManifestDigest
+	})
+}
+
+func absent(selection manifest.SystemExtension) bool {
+	return strings.TrimSpace(selection.State) == manifest.SystemExtensionAbsent
+}
+
+// CandidateRecords returns the record of every selection of a candidate
+// generation. It is the one producer of the records a generation stores: a kept
+// selection takes RetainedRecord and a new one LegacyRecord. payloads holds
+// verified payload bytes by manifest digest.
+func CandidateRecords(candidate []manifest.SystemExtension, source SourceGeneration, payloads map[string][]byte) ([]generation.ExtensionEntry, error) {
+	var entries []generation.ExtensionEntry
+	for _, selection := range candidate {
+		if absent(selection) {
+			continue
+		}
+		named := make(map[string][]byte, len(selection.Payloads))
+		for _, payload := range selection.Payloads {
+			if data, ok := payloads[payload.Digest]; ok {
+				named[payload.Name] = data
+			}
+		}
+		var entry generation.ExtensionEntry
+		var err error
+		if source.keeps(selection) {
+			entry, err = RetainedRecord(selection, source.Records, named)
+		} else {
+			entry, err = LegacyRecord(selection, named)
+		}
+		if errors.Is(err, generation.ErrExtensionRecordsDamaged) {
+			return nil, source.refuseDamaged(fmt.Errorf("generation %s: %w", source.ID, err))
+		}
+		if err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
 // RetainedRecord returns the record of a selection that an apply keeps from the
 // current generation. stored is that generation's records, nil when it predates
 // the attachment, and payloads holds the selection's verified payload bytes by
@@ -42,7 +138,7 @@ func SelectionBinding(selection manifest.SystemExtension) generation.ExtensionBi
 // replace facts that it alone holds.
 func RetainedRecord(selection manifest.SystemExtension, stored *generation.ExtensionRecords, payloads map[string][]byte) (generation.ExtensionEntry, error) {
 	repository := selection.Repository()
-	if strings.TrimSpace(selection.State) == manifest.SystemExtensionAbsent {
+	if absent(selection) {
 		return generation.ExtensionEntry{}, fmt.Errorf("retained system extension %q is absent and has no record", repository)
 	}
 	if entry, found := stored.Lookup(SelectionBinding(selection)); found {
@@ -52,6 +148,9 @@ func RetainedRecord(selection manifest.SystemExtension, stored *generation.Exten
 		return generation.ExtensionEntry{}, fmt.Errorf("retained system extension %q has no record bound to its manifests and payloads: %w", repository, generation.ErrExtensionRecordsDamaged)
 	}
 	entry, err := LegacyRecord(selection, payloads)
+	if errors.Is(err, errImageWithoutRecord) {
+		return generation.ExtensionEntry{}, fmt.Errorf("retained %w: %w", err, generation.ErrExtensionRecordsDamaged)
+	}
 	if err != nil {
 		return generation.ExtensionEntry{}, fmt.Errorf("retained %w. Remove %q from systemExtensions or select a newer bundle of it, then run katlctl cluster apply again", err, repository)
 	}
@@ -60,8 +159,9 @@ func RetainedRecord(selection manifest.SystemExtension, stored *generation.Exten
 
 // LegacyRecord builds the record of a v1 or v2 selection from its verified
 // payload bytes, keyed by file name. It holds each image's path inventory and
-// release record. Every payload must be a legacy partitioned image,
-// so a v3 image is refused here.
+// release record, or why the reader rejects the image. A readable image without
+// a usable release record is refused, as is a v3 image, which only its own
+// writer can record.
 func LegacyRecord(selection manifest.SystemExtension, payloads map[string][]byte) (generation.ExtensionEntry, error) {
 	repository := selection.Repository()
 	kind := ArtifactKind
@@ -82,9 +182,19 @@ func LegacyRecord(selection manifest.SystemExtension, payloads map[string][]byte
 		if !known {
 			return refuse(fmt.Errorf("unsupported role %q", payload.Role))
 		}
-		image, err := extensionimage.LegacyFacts(bytes.NewReader(data), int64(len(data)), payload.Name, class)
+		reader := bytes.NewReader(data)
+		image, err := extensionimage.LegacyFacts(reader, reader.Size(), payload.Name, class)
 		if err != nil {
-			return refuse(err)
+			var unreadable *extensionimage.UnreadableError
+			if !errors.As(err, &unreadable) {
+				return refuse(err)
+			}
+			if _, bareErr := extensionimage.Open(reader, reader.Size(), extensionimage.DefaultLimits()); bareErr == nil {
+				return refuse(errImageWithoutRecord)
+			}
+			// The node may already run an image that the reader rejects, so
+			// the record states that instead of refusing the selection.
+			image = extensionfacts.Image{FileName: payload.Name, Class: class, Uninventoried: err.Error()}
 		}
 		images = append(images, image)
 	}

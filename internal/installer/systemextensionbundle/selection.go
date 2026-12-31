@@ -47,18 +47,7 @@ func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.
 	if err != nil {
 		return fmt.Errorf("systemExtensionPolicy: %w", err)
 	}
-	selected := make(map[string]string, len(node.SystemExtensions))
-	releaseOwned := make(map[string]bool)
-	for _, selection := range node.SystemExtensions {
-		if selection.State == manifest.SystemExtensionAbsent {
-			continue
-		}
-		if selection.Release != "" {
-			releaseOwned[selection.Repository()] = true
-			continue
-		}
-		selected[selection.Repository()] = selection.OCIManifestDigest
-	}
+	selected, releaseOwned := admissible(node)
 	for _, record := range records {
 		if releaseOwned[record.Repository] {
 			return fmt.Errorf("systemExtensionAdmissions: %q is a release-owned selection, which the release manifest binds and which takes no admission record", record.Repository)
@@ -71,6 +60,49 @@ func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.
 		}
 	}
 	return nil
+}
+
+// admissible returns the OCI manifest digest of each selection that takes an
+// admission record, by repository, and the release-owned repositories, which
+// take none.
+func admissible(node manifest.NodeConfig) (map[string]string, map[string]bool) {
+	selected := make(map[string]string, len(node.SystemExtensions))
+	releaseOwned := make(map[string]bool)
+	for _, selection := range node.SystemExtensions {
+		if selection.State == manifest.SystemExtensionAbsent {
+			continue
+		}
+		if selection.Release != "" {
+			releaseOwned[selection.Repository()] = true
+			continue
+		}
+		selected[selection.Repository()] = selection.OCIManifestDigest
+	}
+	return selected, releaseOwned
+}
+
+// CandidateAdmissions returns the admissions of a candidate generation: the
+// supplied ones, and every record of the source generation that still binds a
+// selection of node under its effective policy and that supplied does not
+// replace. supplied must have passed ValidateAdmissions.
+func CandidateAdmissions(node manifest.NodeConfig, source SourceGeneration, supplied []extensionprovenance.Record) ([]extensionprovenance.Record, error) {
+	admissions := slices.Clone(supplied)
+	if source.Records == nil {
+		return admissions, nil
+	}
+	policyDigest, err := node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
+	if err != nil {
+		return nil, fmt.Errorf("systemExtensionPolicy: %w", err)
+	}
+	selected, _ := admissible(node)
+	for _, record := range source.Records.Admissions {
+		replaced := slices.ContainsFunc(supplied, func(other extensionprovenance.Record) bool { return other.Repository == record.Repository })
+		if replaced || selected[record.Repository] != record.OCIManifestDigest || record.PolicyDigest != policyDigest || node.SystemExtensionPolicy.Refusal(record) != nil {
+			continue
+		}
+		admissions = append(admissions, record)
+	}
+	return admissions, nil
 }
 
 // ResolveSelection acquires an artifact using the same selection and target

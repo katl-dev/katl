@@ -41,6 +41,10 @@ type Image struct {
 	Class         extensionrecord.Class   `json:"class"`
 	ReleaseRecord extensionrecord.Record  `json:"releaseRecord"`
 	Paths         pathinventory.Inventory `json:"paths"`
+	// Uninventoried says why the image has neither an inventory nor a release
+	// record. It is empty when Paths is the image's inventory, which may itself
+	// be empty.
+	Uninventoried string `json:"uninventoried,omitempty"`
 }
 
 // ELFObject summarizes one ELF file of an image. Path is slash-separated and

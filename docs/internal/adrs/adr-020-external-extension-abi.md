@@ -787,6 +787,17 @@ contains the admission and enforcement code but does not yet advertise the
 ABI writes format 1. No release therefore expects admissions before the rule
 that permits `inherited` exists.
 
+The attachment's schema is versioned by its own envelope `recordVersion`,
+separately from every other record. A writer states the lowest version that
+holds what it writes, so that an older release still reads an attachment that
+uses nothing newer. Version 1 is the schema above. Version 2 adds an image
+without an inventory, with the reason it has none. A reader treats a version it
+does not know as unsupported, not damaged, and names the release in
+`writtenBy`; an unknown field at a version it knows is damage. A runtime that
+reads version 2 declares the node capability `extension-records-v2`. A writer
+writes the attachment at a `recordVersion` that the generation's runtime
+declares it reads, and otherwise writes admissions only.
+
 The format a generation must have is derived from who wrote it, recorded
 outside the attachment. The generation's runtime version cannot serve: the
 installer can write the first generation for a separately selected runtime
@@ -844,14 +855,17 @@ Two rules follow for an older writer and a newer runtime:
 
 ### Classifying retained selections
 
-A release that writes this attachment always records the artifact kind.
+A writer that records a generation's extensions always records the artifact
+kind.
 
 - A selection with a recorded kind is classified by it. A v3 selection whose
   attachment is absent, incomplete or does not match its digests is damaged
   and is rejected; it is never treated as legacy.
-- A selection in a generation whose spec has no `writtenBy` has no recorded
-  kind. Its kind follows from the invariant those releases
-  enforced: a selection with a kernel contract is v2, and one without is v1.
+- A selection in a generation that holds no records, with or without
+  `writtenBy`, has no recorded kind. A selection with a kernel contract is v2,
+  and one without is v1. This rests on the partitioned legacy image form as
+  well as on the kernel contract: a writer that holds only admissions accepts
+  v3 manifests, so a v3 selection in such a generation is refused as damaged.
 - A generation whose own integrity check fails is damaged, not legacy.
 
 ### Retained selections without a record
@@ -868,7 +882,9 @@ older installer, it is the running agent at its next apply or upgrade:
 - the kind, by the rule above;
 - the release records and the typed path inventory, by inspecting the
   retained images. For a legacy image this uses the reader described under
-  [Inventories for images outside the v3 profile](#inventories-for-images-outside-the-v3-profile);
+  [Inventories for images outside the v3 profile](#inventories-for-images-outside-the-v3-profile).
+  A completed legacy record carries the kind and these inventories only, with
+  no requirements or claims;
 - an admission record with the verdict `inherited`, described under
   [Inherited selections](#inherited-selections).
 
@@ -878,7 +894,10 @@ same way and the candidate keeps its admissions, but a v3 selection there is
 refused.
 
 A retained image that cannot be inspected stops the upgrade before staging
-and names the selection.
+and names the selection. A legacy image that the reader cannot inventory is not
+an image that cannot be inspected: its record is completed without an
+inventory, and it is judged under
+[Inventories for images outside the v3 profile](#inventories-for-images-outside-the-v3-profile).
 
 ### The decision
 

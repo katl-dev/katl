@@ -183,6 +183,12 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
 		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
 	}
+	records, err := request.candidateExtensionRecords(merged.Node, request.SystemExtensionPayloads)
+	if err != nil {
+		audit := request.audit(sourceID, desiredVersion, "", changes, nil, err, now)
+		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
+		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
+	}
 	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads); err != nil {
 		audit := request.audit(sourceID, desiredVersion, "", changes, nil, err, now)
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
@@ -358,7 +364,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 	if err != nil {
 		return TrustedBundleResult{}, err
 	}
-	if err := generation.WriteGeneration(request.Root, spec, generationStatus, generation.AdmissionRecords(request.SystemExtensionAdmissions)); err != nil {
+	if err := generation.WriteGeneration(request.Root, spec, generationStatus, records); err != nil {
 		return TrustedBundleResult{}, err
 	}
 	statusPath, err := generation.ConfigApplyStatusPath(request.Root, plan.GenerationRecord.GenerationID)
@@ -522,6 +528,9 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if err := manifest.Validate(merged); err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
+	if _, err := request.candidateExtensionRecords(merged.Node, request.SystemExtensionPayloads); err != nil {
+		return TrustedBundleResult{Manifest: merged}, err
+	}
 	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads); err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
@@ -680,15 +689,19 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		return manifest.Manifest{}, nil, nil, err
 	}
 	if len(request.SystemExtensionAdmissions) != 0 {
-		records, err := generation.ReadExtensionRecords(request.Root, request.CurrentRecord.GenerationID)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return manifest.Manifest{}, nil, nil, fmt.Errorf("read current extension records: %w", err)
+		source, err := request.sourceGeneration()
+		if err != nil {
+			return manifest.Manifest{}, nil, nil, err
+		}
+		candidate, err := systemextensionbundle.CandidateAdmissions(merged.Node, source, request.SystemExtensionAdmissions)
+		if err != nil {
+			return manifest.Manifest{}, nil, nil, err
 		}
 		var current []extensionprovenance.Record
-		if records != nil {
-			current = records.Admissions
+		if source.Records != nil {
+			current = source.Records.Admissions
 		}
-		if !reflect.DeepEqual(extensionprovenance.NewRecords(current), extensionprovenance.NewRecords(request.SystemExtensionAdmissions)) {
+		if !reflect.DeepEqual(extensionprovenance.NewRecords(current), extensionprovenance.NewRecords(candidate)) {
 			domains.add(DomainSystemExtensionAdmission)
 		}
 	}

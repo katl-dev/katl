@@ -24,9 +24,16 @@ const (
 
 	extensionRecordsFile = "extensions.json"
 
-	// extensionRecordsFormat is the format every writer writes. It is also the
-	// lowest format an attachment may state.
-	extensionRecordsFormat = 1
+	// extensionRecordsFormat is the format every writer writes, and
+	// lowestExtensionRecordsFormat the lowest that an attachment may state.
+	extensionRecordsFormat       = 1
+	lowestExtensionRecordsFormat = 1
+
+	// uninventoriedRecordsVersion is the envelope recordVersion of an
+	// attachment that holds an image without an inventory. A writer uses it
+	// only for such an attachment, so that releases that read only
+	// persistedRecordVersion still read every other one.
+	uninventoriedRecordsVersion = 2
 )
 
 var (
@@ -169,7 +176,20 @@ func marshalExtensionRecords(generationID, specDigest string, records ExtensionR
 	if err := validateExtensionAttachment(attachment); err != nil {
 		return nil, err
 	}
-	return marshalRecordEnvelope(ExtensionRecordsRecordType, attachment)
+	return marshalVersionedRecordEnvelope(ExtensionRecordsRecordType, attachmentRecordVersion(attachment), attachment, nil)
+}
+
+// attachmentRecordVersion is the lowest recordVersion whose schema holds
+// attachment.
+func attachmentRecordVersion(attachment extensionAttachment) int {
+	for _, entry := range attachment.Extensions {
+		for _, image := range entry.Record.Images {
+			if image.Uninventoried != "" {
+				return uninventoriedRecordsVersion
+			}
+		}
+	}
+	return persistedRecordVersion
 }
 
 func validateExtensionAttachment(attachment extensionAttachment) error {
@@ -189,6 +209,9 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 		}
 		if layer.Image.Class != extensionrecord.Sysext {
 			return fmt.Errorf("layer %q must be a sysext", name)
+		}
+		if layer.Image.Uninventoried != "" {
+			return fmt.Errorf("layer %q has no inventory", name)
 		}
 		if err := validateImageFacts(layer.Image); err != nil {
 			return fmt.Errorf("layer: %w", err)
@@ -258,6 +281,12 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 }
 
 func validateImageFacts(image extensionfacts.Image) error {
+	if image.Uninventoried != "" {
+		if image.Paths != nil || len(image.ReleaseRecord) != 0 {
+			return fmt.Errorf("image %q is uninventoried and has contents", image.FileName)
+		}
+		return nil
+	}
 	if image.Paths == nil {
 		return fmt.Errorf("image %q has no path inventory", image.FileName)
 	}
@@ -306,17 +335,24 @@ func ReadExtensionRecords(root string, generationID string) (*ExtensionRecords, 
 		return nil, damaged("%s is missing although the spec was written by %q", extensionRecordsFile, writer.KatlVersion)
 	}
 
-	attachment, _, ok, err := decodeWrittenRecordEnvelope[extensionAttachment](data, ExtensionRecordsRecordType)
+	attachment, _, ok, err := decodeWrittenRecordEnvelope[extensionAttachment](data, ExtensionRecordsRecordType, uninventoriedRecordsVersion)
 	switch {
 	case errors.Is(err, persistedrecord.ErrUnsupportedRecord):
-		return nil, err
+		return nil, fmt.Errorf("generation %s: extension records written by Katl %s: %w", spec.GenerationID, writer.KatlVersion, err)
 	case err != nil:
 		return nil, damaged("decode %s: %v", extensionRecordsFile, err)
 	case !ok:
 		return nil, damaged("%s is not a record envelope", extensionRecordsFile)
 	}
-	if attachment.Format < extensionRecordsFormat {
-		return nil, damaged("attachment format %d is lower than the %d its writer produces", attachment.Format, extensionRecordsFormat)
+	if attachment.Format < lowestExtensionRecordsFormat {
+		return nil, damaged("attachment format %d is lower than the %d its writer produces", attachment.Format, lowestExtensionRecordsFormat)
+	}
+	envelope, err := persistedrecord.DecodeEnvelope(data)
+	if err != nil {
+		return nil, damaged("decode %s: %v", extensionRecordsFile, err)
+	}
+	if need := attachmentRecordVersion(attachment); envelope.RecordVersion < need {
+		return nil, damaged("%s states recordVersion %d but holds recordVersion %d fields", extensionRecordsFile, envelope.RecordVersion, need)
 	}
 	if attachment.GenerationID != spec.GenerationID {
 		return nil, damaged("attachment belongs to generation %q", attachment.GenerationID)
