@@ -54,12 +54,18 @@ type Evidence struct {
 // ReasonLine folds the reason, which holds a line per attestation and can embed
 // text from registry-supplied attestations, into one printable line.
 func (r Record) ReasonLine() string {
+	return Printable(strings.ReplaceAll(r.Reason, "\n", "; "))
+}
+
+// Printable replaces each rune that is not printable with a space, so that
+// untrusted text in a reason cannot add lines or control characters.
+func Printable(text string) string {
 	return strings.Map(func(c rune) rune {
 		if unicode.IsPrint(c) {
 			return c
 		}
 		return ' '
-	}, strings.ReplaceAll(r.Reason, "\n", "; "))
+	}, text)
 }
 
 // Records is the ordered set of admissions in the generation's extension records.
