@@ -17,10 +17,62 @@ import (
 	"github.com/katl-dev/katl/internal/installer/apivip"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"google.golang.org/protobuf/proto"
 )
+
+// A live upgrade relinks only the Kubernetes sysext, so an unchanged extension
+// stays merged from the previous generation while the new one records its own
+// copy.
+func TestUpgradeLeavesUnchangedExtensionActive(t *testing.T) {
+	root, store, record, now := kubeadmUpgradeFixture(t, "apply")
+	booted, _, err := generation.ReadGeneration(root, "gen0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := booted.Sysexts[1]
+	link := filepath.Join(root, ref.ActivationPath)
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(ref.Path, link); err != nil {
+		t.Fatal(err)
+	}
+
+	executor := newUpgradeExecutor(root, store)
+	executor.Async = false
+	executor.Now = func() time.Time { return now.Add(time.Minute) }
+	executor.WaitBeforeKubeadm = func(context.Context, time.Duration) error { return nil }
+	executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
+	var commands [][]string
+	executor.RunTool = successfulUpgradeTool(&commands)
+	if err := executor.Execute(context.Background(), record); err != nil {
+		t.Fatalf("Execute() error = %v", err)
+	}
+
+	upgraded, _, err := generation.ReadGeneration(root, "gen1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension := manifest.SystemExtension{Payloads: []manifest.SystemExtensionPayloadRef{{
+		Name: filepath.Base(ref.ActivationPath), Role: "systemd-sysext", Digest: "sha256:" + ref.SHA256,
+	}}}
+	if got := extensionActivationState(root, upgraded, nil, extension); got != "active" {
+		t.Fatalf("activation state = %q, want active", got)
+	}
+	payloads := extensionPayloadStatus(root, upgraded, upgraded, nil, extension)
+	if !payloads[0].GetSelected() || !payloads[0].GetActive() {
+		t.Fatalf("payload status = %v, want selected and active", payloads[0])
+	}
+
+	// The image still merged is not the one this generation selects.
+	writeTestFile(t, filepath.Join(root, ref.Path), "another build")
+	if got := extensionActivationState(root, upgraded, nil, extension); got != "inactive" {
+		t.Fatalf("activation state with other content merged = %q, want inactive", got)
+	}
+}
 
 func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 	root, store, record, now := kubeadmUpgradeFixture(t, "apply")

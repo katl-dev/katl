@@ -160,8 +160,10 @@ func extensionStagingState(root string, spec generation.GenerationSpec, extensio
 }
 
 // payloadActive reports whether ref of the running generation is in effect: a
-// mounted sysext is mounted at its prefix, and every other image is linked where
-// systemd merges it from.
+// mounted sysext is mounted at its prefix, and for every other image the link
+// that systemd merges from leads to the content of ref. That link need not name
+// ref's own file: a live Kubernetes upgrade leaves an unchanged extension linked
+// into the previous generation.
 func payloadActive(root string, mounted []generation.MountedExtension, ref generation.ExtensionRef) bool {
 	for _, extension := range mounted {
 		if extension.Ref.ActivationPath == ref.ActivationPath {
@@ -171,7 +173,11 @@ func payloadActive(root string, mounted []generation.MountedExtension, ref gener
 	}
 	link := filepath.Join(filepath.Clean(root), strings.TrimPrefix(ref.ActivationPath, "/"))
 	target, err := os.Readlink(link)
-	return err == nil && filepath.ToSlash(target) == ref.Path
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Clean(root), target))
+	return err == nil && digestStatusBytes(data) == "sha256:"+ref.SHA256
 }
 
 func extensionActivationState(root string, spec generation.GenerationSpec, mounted []generation.MountedExtension, extension manifest.SystemExtension) string {
