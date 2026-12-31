@@ -1575,6 +1575,11 @@ Extension authors get a stated contract and a builder that enforces it.
 Operators see an incompatibility in a plan, before a node changes, on every
 path including a host upgrade that fetches nothing.
 
+A combined host upgrade document may carry the OCI manifest and blobs of an
+explicit selection, because its preparation cannot reach a registry. The node
+verifies them against the selection's manifest digest, as
+[ADR-016](adr-016-opaque-host-upgrade-handoff.md) describes.
+
 The first ABI version is narrow. Software that needs D-Bus policy, udev
 rules, firmware or bundled sysctl settings cannot be built for it until the
 corresponding path class is provided.

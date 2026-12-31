@@ -4590,6 +4590,35 @@ func TestLiveApplyPromotionFailure(t *testing.T) {
 	}
 }
 
+func TestApplyGenerationLiveRefusesSuppliedBundles(t *testing.T) {
+	server := newTestServer(t)
+	writeConfigApplyBaseState(t, server.Root)
+	executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+	executor.Async = false
+	server.Dispatcher = executor
+
+	accepted, err := server.ApplyGeneration(context.Background(), &agentapi.GenerationApplyRequest{
+		ApiVersion:            APIVersion,
+		Kind:                  "GenerationApplyRequest",
+		ClientRequestId:       "req-live-bundles",
+		Actor:                 "test-actor",
+		CandidateGenerationId: "generation-live-bundles",
+		ConfigYaml:            configApplyLiveYAML() + "  systemExtensionBundles:\n    - reference: registry.example/driver\n",
+	})
+
+	refusal := "accepted only with an OS upgrade"
+	if err != nil {
+		if !strings.Contains(err.Error(), refusal) {
+			t.Fatal(err)
+		}
+		return
+	}
+	record, err := server.Store.Read(accepted.OperationId)
+	if err != nil || record.Result != "failed" || record.ExternalMutationStarted || !strings.Contains(record.FailureReason, refusal) {
+		t.Fatalf("record = %+v, %v", record, err)
+	}
+}
+
 func TestApplyGenerationRefusedBeforeActivationAbandonsCandidate(t *testing.T) {
 	server := newTestServer(t)
 	writeConfigApplyBaseState(t, server.Root)

@@ -101,6 +101,13 @@ against its own image metadata and writes the resulting configuration,
 extensions, and generation state into the private candidate. No part of the
 configuration is applied live to the source generation.
 
+Preparation never contacts a registry. An extension resolves from the target
+image, from what the node retains, or from the document itself: it may carry
+the OCI manifest and blobs of an explicit selection pinned by digest. The target
+verifies them against the pin with the checks and limits of a registry fetch,
+and freezes only the resolved form. The source still treats the document as
+opaque.
+
 Combined preparation supports these generation-scoped domains:
 
 - generation retention;

@@ -129,3 +129,28 @@ func TestUpgradeConfigRejectsPrebootChanges(t *testing.T) {
 		t.Fatalf("refusal actions = %#v, want the kernel command line action", refusal.actions)
 	}
 }
+
+func TestUpgradeConfigNeverResolvesFromRegistry(t *testing.T) {
+	// An unroutable registry: any attempt to reach it fails with a dial error.
+	const repository = "127.0.0.1:1/driver"
+	for _, reference := range []string{repository + "@sha256:" + strings.Repeat("a", 64), repository + ":1"} {
+		t.Run(reference, func(t *testing.T) {
+			root := t.TempDir()
+			writeConfigApplyBaseState(t, root)
+			executor := &Executor{Root: root}
+			document := strings.Replace(configApplyNoChangesYAML(), "spec:\n", "spec:\n  systemExtensionSelections:\n    - bundle: "+reference+"\n", 1)
+
+			_, _, _, err := executor.planUpgradeConfig(context.Background(), "candidate", document, katlosimage.Payload{
+				Index: katlosimage.Index{
+					Version:          "2026.9.2",
+					Architecture:     "x86_64",
+					RuntimeInterface: "katl-runtime-1",
+				},
+			})
+
+			if err == nil || !strings.Contains(err.Error(), "host upgrade does not contact registries") || strings.Contains(err.Error(), "dial") {
+				t.Fatalf("unsupplied extension error = %v", err)
+			}
+		})
+	}
+}

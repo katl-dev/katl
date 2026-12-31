@@ -10,6 +10,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"gopkg.in/yaml.v3"
 )
@@ -28,6 +29,9 @@ func PrepareNodeConfigurationChange(ctx context.Context, input string, base Trus
 		return PreparedNodeConfiguration{}, err
 	}
 	freeze := document.Spec.SystemExtensionSelections != nil
+	if document.Spec.SystemExtensionBundles != nil && !freeze {
+		return PreparedNodeConfiguration{}, fmt.Errorf("system extension bundles require extension selections")
+	}
 	if selections := document.Spec.SystemExtensionSelections; selections != nil {
 		if base.NodeName == "" {
 			return PreparedNodeConfiguration{}, fmt.Errorf("node name is required to resolve system extension selections")
@@ -42,7 +46,7 @@ func PrepareNodeConfigurationChange(ctx context.Context, input string, base Trus
 				}
 			}
 		}
-		desired, materials, err := resolveExtensionSelections(ctx, base, *selections, fetch)
+		desired, materials, err := resolveExtensionSelections(ctx, base, *selections, document.Spec.SystemExtensionBundles, fetch)
 		if err != nil {
 			return PreparedNodeConfiguration{}, err
 		}
@@ -54,6 +58,7 @@ func PrepareNodeConfigurationChange(ctx context.Context, input string, base Trus
 		document.Spec.NodeOverrides[base.NodeName] = overlay
 		document.Spec.SystemExtensionPayloads = materials
 		document.Spec.SystemExtensionSelections = nil
+		document.Spec.SystemExtensionBundles = nil
 	}
 	request, err := document.request(base)
 	if err != nil {
@@ -86,7 +91,7 @@ func PrepareNodeConfigurationChange(ctx context.Context, input string, base Trus
 	}, nil
 }
 
-func resolveExtensionSelections(ctx context.Context, base TrustedBundleRequest, selections []systemextensionbundle.Selection, fetch func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)) ([]manifest.SystemExtension, []SystemExtensionPayload, error) {
+func resolveExtensionSelections(ctx context.Context, base TrustedBundleRequest, selections []systemextensionbundle.Selection, bundles []suppliedExtensionBundle, fetch func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)) ([]manifest.SystemExtension, []SystemExtensionPayload, error) {
 	desired := make([]manifest.SystemExtension, 0, len(selections))
 	for _, selection := range selections {
 		desired = append(desired, manifest.SystemExtension{
@@ -100,6 +105,10 @@ func resolveExtensionSelections(ctx context.Context, base TrustedBundleRequest, 
 	if err := manifest.ValidateSystemExtensions(desired, true); err != nil {
 		return nil, nil, err
 	}
+	supplied, err := suppliedBundles(desired, bundles)
+	if err != nil {
+		return nil, nil, err
+	}
 	release := base.CurrentRecord.ExtensionRelease
 	target := extensionrelease.Target{
 		Architecture:     base.CurrentRecord.Root.Architecture,
@@ -111,15 +120,25 @@ func resolveExtensionSelections(ctx context.Context, base TrustedBundleRequest, 
 	}
 	var materials []SystemExtensionPayload
 	for i, selection := range desired {
-		reused, ok, err := systemextensionbundle.ReuseSelection(target, release, selection, base.CurrentManifest.Node.SystemExtensions)
-		if err != nil {
-			return nil, nil, err
+		acquire := fetch
+		if content := supplied[selection.Bundle]; content != nil {
+			// Supplied content is verified even when the pin is retained, so
+			// that no input is accepted unread.
+			acquire = func(ctx context.Context, request systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
+				request.Supplied = content
+				return systemextensionbundle.Resolve(ctx, request)
+			}
+		} else {
+			reused, ok, err := systemextensionbundle.ReuseSelection(target, release, selection, base.CurrentManifest.Node.SystemExtensions)
+			if err != nil {
+				return nil, nil, err
+			}
+			if ok {
+				desired[i] = reused
+				continue
+			}
 		}
-		if ok {
-			desired[i] = reused
-			continue
-		}
-		resolved, bundle, err := systemextensionbundle.ResolveSelection(ctx, target, release, selection, fetch)
+		resolved, bundle, err := systemextensionbundle.ResolveSelection(ctx, target, release, selection, acquire)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -141,6 +160,41 @@ func resolveExtensionSelections(ctx context.Context, base TrustedBundleRequest, 
 		return extension.State == manifest.SystemExtensionAbsent
 	})
 	return desired, materials, nil
+}
+
+// suppliedBundles keys the supplied content by the reference of the one present
+// selection that consumes it.
+func suppliedBundles(selections []manifest.SystemExtension, bundles []suppliedExtensionBundle) (map[string]*payloadbundle.Supplied, error) {
+	supplied := make(map[string]*payloadbundle.Supplied, len(bundles))
+	for _, bundle := range bundles {
+		ref, err := payloadbundle.ParseReference(bundle.Reference)
+		if err != nil {
+			return nil, fmt.Errorf("system extension bundle %q: %w", bundle.Reference, err)
+		}
+		if payloadbundle.ManifestDigest(ref) == "" {
+			return nil, fmt.Errorf("system extension bundle %q requires a manifest digest pin", bundle.Reference)
+		}
+		if !slices.ContainsFunc(selections, func(selection manifest.SystemExtension) bool {
+			return selection.State != manifest.SystemExtensionAbsent && selection.Bundle == bundle.Reference
+		}) {
+			return nil, fmt.Errorf("system extension bundle %q is not selected", bundle.Reference)
+		}
+		if supplied[bundle.Reference] != nil {
+			return nil, fmt.Errorf("system extension bundle %q is supplied more than once", bundle.Reference)
+		}
+		blobs := make(map[string][]byte, len(bundle.Blobs))
+		for _, blob := range bundle.Blobs {
+			if _, ok := blobs[blob.Digest]; ok {
+				return nil, fmt.Errorf("system extension bundle %q supplies blob %q more than once", bundle.Reference, blob.Digest)
+			}
+			blobs[blob.Digest] = blob.Data
+		}
+		supplied[bundle.Reference] = &payloadbundle.Supplied{
+			Manifest: bundle.Manifest,
+			Blobs:    blobs,
+		}
+	}
+	return supplied, nil
 }
 
 func completeExtensionMaterials(base TrustedBundleRequest, desired []manifest.SystemExtension, supplied []SystemExtensionPayload) ([]SystemExtensionPayload, error) {
