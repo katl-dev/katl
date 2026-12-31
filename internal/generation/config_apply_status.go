@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -240,9 +241,23 @@ func validateConfigApplyStatusPath(path string, generationID string) error {
 	return nil
 }
 
+// configApplyTransitions lists the phases that may follow each phase. A live
+// apply that cannot be recorded as active is still rolled back.
+var configApplyTransitions = map[string][]string{
+	ConfigApplyPhasePlanned:     {ConfigApplyPhaseRendered, ConfigApplyPhaseNextBoot, ConfigApplyPhaseActivating, ConfigApplyPhaseFailed},
+	ConfigApplyPhaseRendered:    {ConfigApplyPhaseActivating, ConfigApplyPhaseFailed},
+	ConfigApplyPhaseActivating:  {ConfigApplyPhaseActive, ConfigApplyPhaseFailed},
+	ConfigApplyPhaseActive:      {ConfigApplyPhaseFailed},
+	ConfigApplyPhaseNextBoot:    {ConfigApplyPhaseActive, ConfigApplyPhaseFailed},
+	ConfigApplyPhaseFailed:      {ConfigApplyPhaseRollingBack},
+	ConfigApplyPhaseRollingBack: {ConfigApplyPhaseRolledBack, ConfigApplyPhaseFailed},
+}
+
+// MarkConfigApplyPhase is the only way to change the phase. A rejected
+// transition returns the status unchanged.
 func MarkConfigApplyPhase(status ConfigApplyStatus, phase string, now time.Time) (ConfigApplyStatus, error) {
-	if err := validateConfigApplyPhase(phase); err != nil {
-		return ConfigApplyStatus{}, err
+	if !slices.Contains(configApplyTransitions[status.Phase], phase) {
+		return status, fmt.Errorf("config apply phase cannot change from %q to %q", status.Phase, phase)
 	}
 	status.Phase = phase
 	status.UpdatedAt = nonzeroUTC(now)
@@ -250,10 +265,12 @@ func MarkConfigApplyPhase(status ConfigApplyStatus, phase string, now time.Time)
 }
 
 func MarkConfigApplyFailed(status ConfigApplyStatus, cause error, now time.Time) (ConfigApplyStatus, error) {
-	status.Phase = ConfigApplyPhaseFailed
+	status, err := MarkConfigApplyPhase(status, ConfigApplyPhaseFailed, now)
+	if err != nil {
+		return status, err
+	}
 	status.FailureReason = RedactConfigApplyMessage(errorString(cause))
-	status.UpdatedAt = nonzeroUTC(now)
-	return status, ValidateConfigApplyStatus(status)
+	return status, nil
 }
 
 func MarkConfigApplyRollback(status ConfigApplyStatus, targetGenerationID, result, reason string, now time.Time) (ConfigApplyStatus, error) {
@@ -263,13 +280,15 @@ func MarkConfigApplyRollback(status ConfigApplyStatus, targetGenerationID, resul
 	if strings.TrimSpace(result) == "" {
 		return ConfigApplyStatus{}, fmt.Errorf("rollback result is required")
 	}
-	status.Phase = ConfigApplyPhaseRolledBack
+	status, err := MarkConfigApplyPhase(status, ConfigApplyPhaseRolledBack, now)
+	if err != nil {
+		return status, err
+	}
 	status.Rollback = &ConfigApplyRollback{
 		TargetGenerationID: strings.TrimSpace(targetGenerationID),
 		Result:             strings.TrimSpace(result),
 		Reason:             RedactConfigApplyMessage(reason),
 	}
-	status.UpdatedAt = nonzeroUTC(now)
 	return status, ValidateConfigApplyStatus(status)
 }
 

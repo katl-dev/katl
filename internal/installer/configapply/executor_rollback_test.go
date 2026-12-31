@@ -19,6 +19,8 @@ type confextHost struct {
 	active   string
 	log      []string
 	failName string
+
+	rollbackErr error
 }
 
 func (h *confextHost) Activate(_ context.Context, record generation.Record) error {
@@ -30,7 +32,7 @@ func (h *confextHost) Activate(_ context.Context, record generation.Record) erro
 func (h *confextHost) Rollback(_ context.Context, target string) error {
 	h.active = target
 	h.log = append(h.log, "rollback "+target)
-	return nil
+	return h.rollbackErr
 }
 
 func (h *confextHost) Run(ctx context.Context, command Command) (CommandResult, error) {
@@ -55,7 +57,7 @@ func TestExecutorRestoresSysctlsAfterPartialFailure(t *testing.T) {
 	runtime := &confextHost{failName: "sysctl-apply-vm.swappiness"}
 	runtime.sysctls = map[string]string{"kernel.sysrq": "16", "vm.swappiness": "60"}
 
-	status, err := (Executor{Runner: runtime, Activator: runtime, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+	status, _, err := (Executor{Runner: runtime, Activator: runtime, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
 
 	if err == nil || status.Rollback == nil || status.Rollback.Result != generation.ConfigApplyActionPassed {
 		t.Fatalf("error = %v, rollback = %#v; want a passed rollback", err, status.Rollback)
@@ -83,7 +85,7 @@ func TestExecutorRollsBackAddedUdevRules(t *testing.T) {
 	host := planHostConfigurationChange(manifest.HostConfiguration{}, desired, t.TempDir())
 	runtime := &confextHost{failName: "udev-rules-reload"}
 
-	status, err := (Executor{Runner: runtime, Activator: runtime, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+	status, _, err := (Executor{Runner: runtime, Activator: runtime, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
 
 	if err == nil || status.Rollback == nil || status.Rollback.Result != generation.ConfigApplyActionPassed {
 		t.Fatalf("error = %v, rollback = %#v; want a passed rollback", err, status.Rollback)

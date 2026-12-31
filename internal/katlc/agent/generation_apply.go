@@ -902,8 +902,7 @@ func (e *Executor) markLiveConfigApplyStarted(operationID string, result configa
 }
 
 func (e *Executor) failConfigApplyRecord(operationID string, result configapply.TrustedBundleResult, eventID string, eventType string, phase string, nextAction string, cause error, now time.Time) (operation.OperationRecord, error) {
-	rolledBack := result.Status.Phase == generation.ConfigApplyPhaseRolledBack &&
-		result.Status.Rollback != nil && result.Status.Rollback.Result == generation.ConfigApplyActionPassed
+	rolledBack := result.Outcome == configapply.OutcomeRolledBack
 	if rolledBack {
 		candidate := result.Plan.GenerationRecord.GenerationID
 		if err := abandonCandidateGeneration(e.Root, candidate, operationID, "configuration apply rolled back", now); err != nil {
@@ -914,7 +913,7 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 	}
 	// A live apply refused before activation changed nothing outside the
 	// candidate, unless volumes were prepared first.
-	refused := !rolledBack && result.Status.Phase == generation.ConfigApplyPhaseFailed && result.Status.Rollback == nil &&
+	refused := result.Outcome == configapply.OutcomeRefusedBeforeActivation &&
 		result.Plan.GenerationRecord.GenerationID != "" && !slices.Contains(result.Status.ChangedDomains, configapply.DomainVolumes)
 	if refused {
 		if err := abandonCandidateGeneration(e.Root, result.Plan.GenerationRecord.GenerationID, operationID, "configuration apply refused before activation", now); err != nil {
@@ -948,13 +947,14 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 			record.Result = operation.ResultFailedRolledBack
 			record.RecoveryRequired = false
 			record.GenerationCommitState = operation.GenerationCommitAbandoned
-			record.HostRollback = result.Status.Rollback.TargetGenerationID
-			record.NextAction = fmt.Sprintf("previous generation %s and its runtime state were restored; correct the rejected configuration and retry", result.Status.Rollback.TargetGenerationID)
+			target := result.Plan.GenerationRecord.ConfigApply.PreviousGeneration
+			record.HostRollback = target
+			record.NextAction = fmt.Sprintf("previous generation %s and its runtime state were restored; correct the rejected configuration and retry", target)
 			if networkChanged {
 				// Native reloads restore saved inputs but can retain changed kernel devices.
 				record.Result = operation.ResultFailedNeedsRepair
 				record.RecoveryRequired = true
-				record.NextAction = fmt.Sprintf("previous generation %s was restored, but running networking may differ; inspect the network and recreate affected interfaces or reboot before retrying", result.Status.Rollback.TargetGenerationID)
+				record.NextAction = fmt.Sprintf("previous generation %s was restored, but running networking may differ; inspect the network and recreate affected interfaces or reboot before retrying", target)
 			}
 		}
 		if refused {

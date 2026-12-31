@@ -19,7 +19,7 @@ func TestExecutorActivatesSelectedConfextAndRecordsSuccess(t *testing.T) {
 	activator := &fakeActivator{}
 	runner := &fakeCommandRunner{}
 
-	status, err := Executor{
+	status, _, err := Executor{
 		Runner:     runner,
 		Activator:  activator,
 		StatusPath: statusPath,
@@ -55,7 +55,7 @@ func TestExecutorStagesKubeadmInput(t *testing.T) {
 	})
 	runner := &fakeCommandRunner{}
 
-	status, err := Executor{
+	status, _, err := Executor{
 		Runner:    runner,
 		Activator: &fakeActivator{},
 		Now:       fixedNow,
@@ -88,7 +88,7 @@ func TestExecutorActivatesPreparedVolumesBeforeReportingSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &fakeCommandRunner{}
-	status, err := Executor{
+	status, _, err := Executor{
 		Root: root, Runner: runner, Activator: &fakeActivator{}, Now: fixedNow,
 	}.ExecuteLive(context.Background(), plan)
 	if err != nil {
@@ -107,7 +107,7 @@ func TestExecutorAllowsKubeadmInputBeforeKubeletUnitExists(t *testing.T) {
 	runner := &fakeCommandRunner{}
 	activator := &fakeActivator{}
 
-	status, err := Executor{
+	status, _, err := Executor{
 		Runner:    runner,
 		Activator: activator,
 		Now:       fixedNow,
@@ -134,7 +134,7 @@ func TestExecutorFailureRecordsRollbackAndRedactsStatus(t *testing.T) {
 		},
 	}
 
-	status, err := Executor{
+	status, _, err := Executor{
 		Runner:     runner,
 		Activator:  activator,
 		StatusPath: statusPath,
@@ -185,7 +185,7 @@ func TestExecutorRecordsRollbackFailure(t *testing.T) {
 		},
 	}
 
-	status, err := Executor{
+	status, _, err := Executor{
 		Runner:    runner,
 		Activator: activator,
 		Now:       fixedNow,
@@ -212,7 +212,7 @@ func TestExecutorRecordsRollbackReplayFailure(t *testing.T) {
 		},
 	}
 
-	status, err := Executor{
+	status, _, err := Executor{
 		Runner:    runner,
 		Activator: &fakeActivator{},
 		Now:       fixedNow,
@@ -249,7 +249,7 @@ func TestExecutorRefusesForbiddenLiveActionsBeforeActivation(t *testing.T) {
 			plan := liveExecutorPlan(t, []Change{{Domain: DomainBootstrapNodeMetadata}})
 			activator := &fakeActivator{}
 			runner := &fakeCommandRunner{}
-			status, err := Executor{
+			status, _, err := Executor{
 				Runner:    runner,
 				Activator: activator,
 				ActionCommands: map[string][]Command{
@@ -287,7 +287,7 @@ func TestExecutorRejectsNonLivePlans(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanChange() error = %v", err)
 	}
-	status, err := Executor{
+	status, _, err := Executor{
 		Runner:    &fakeCommandRunner{},
 		Activator: &fakeActivator{},
 		Now:       fixedNow,
@@ -306,7 +306,7 @@ func TestExecutorDoesNotActivateVIPWithoutOwnership(t *testing.T) {
 	activator := &fakeActivator{}
 	runner := &fakeCommandRunner{}
 
-	status, err := Executor{
+	status, _, err := Executor{
 		Root:      root,
 		Runner:    runner,
 		Activator: activator,
@@ -335,7 +335,7 @@ func TestExecutorReloadsEnabledVIP(t *testing.T) {
 	}
 	runner := &fakeCommandRunner{}
 
-	_, err := Executor{
+	_, _, err := Executor{
 		Root:      root,
 		Runner:    runner,
 		Activator: &fakeActivator{},
@@ -353,7 +353,7 @@ func TestExecutorRestartsAPIProxyAfterConfextActivation(t *testing.T) {
 	plan := liveExecutorPlan(t, []Change{{Domain: DomainAPIProxy}})
 	runner := &fakeCommandRunner{}
 	executor := Executor{Runner: runner, Activator: &fakeActivator{}, Now: fixedNow}
-	if _, err := executor.ExecuteLive(context.Background(), plan); err != nil {
+	if _, _, err := executor.ExecuteLive(context.Background(), plan); err != nil {
 		t.Fatalf("ExecuteLive() error = %v", err)
 	}
 	if got, want := strings.Join(runner.commandNames(), ","), "systemd-confext-refresh,systemd-daemon-reload,api-proxy-restart"; got != want {
@@ -458,7 +458,7 @@ func TestMaskRollbackRestoresRunningState(t *testing.T) {
 				"systemd-mask-verify-bluetooth.service": {Stdout: "loaded"},
 			}}
 
-			status, err := (Executor{Runner: runner, Activator: activator, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+			status, _, err := (Executor{Runner: runner, Activator: activator, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
 			if err == nil || !strings.Contains(err.Error(), "want \"masked\"") {
 				t.Fatalf("error = %v", err)
 			}
@@ -492,7 +492,7 @@ func TestMasksRequireInactiveState(t *testing.T) {
 				"systemd-stop-verify-bluetooth.service": {Stdout: observed},
 			}}
 
-			_, err := (Executor{Runner: runner, Activator: &fakeActivator{}, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+			_, _, err := (Executor{Runner: runner, Activator: &fakeActivator{}, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
 			if (err == nil) != (observed == "inactive") {
 				t.Fatalf("observed %s: %v", observed, err)
 			}

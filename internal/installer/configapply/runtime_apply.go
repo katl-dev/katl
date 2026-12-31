@@ -107,6 +107,7 @@ type TrustedBundleResult struct {
 	Tree         confext.GenerationTree
 	Plan         Result
 	Status       generation.ConfigApplyStatus
+	Outcome      Outcome
 	Audit        ConfigRequestAudit
 	MetadataPath string
 	StatusPath   string
@@ -372,6 +373,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 	if err := generation.WriteConfigApplyStatus(statusPath, status); err != nil {
 		return TrustedBundleResult{}, err
 	}
+	var outcome Outcome
 	if plan.Decision.AcceptedMode == generation.ApplyModeLive {
 		if request.Executor == nil {
 			return TrustedBundleResult{}, fmt.Errorf("live apply executor is required")
@@ -386,7 +388,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 			hostPlan.netdevs.protected = protectedNetworkEndpoints(request.CurrentManifest.Node, merged.Node, executor.ManagementAddress)
 			executor.HostConfiguration = &hostPlan
 		}
-		status, err = executor.ExecuteLive(ctx, plan)
+		status, outcome, err = executor.ExecuteLive(ctx, plan)
 		if err != nil {
 			audit := request.audit(sourceID, desiredVersion, generation.ConfigApplyActionFailed, changes, nil, err, now)
 			audit.CandidateGeneration = plan.GenerationRecord.GenerationID
@@ -398,6 +400,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 				Tree:         tree,
 				Plan:         plan,
 				Status:       status,
+				Outcome:      outcome,
 				Audit:        audit,
 				MetadataPath: metadataPath,
 				StatusPath:   statusPath,
@@ -411,6 +414,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 		Tree:         tree,
 		Plan:         plan,
 		Status:       status,
+		Outcome:      outcome,
 		Audit:        audit,
 		MetadataPath: metadataPath,
 		StatusPath:   statusPath,

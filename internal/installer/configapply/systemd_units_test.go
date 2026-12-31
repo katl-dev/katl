@@ -123,7 +123,7 @@ func TestLiveUnitsShareStartTransaction(t *testing.T) {
 		"systemd-units-stop-for-restart":   {Stdout: "katl-systemd-transaction-complete"},
 		"systemd-units-restart":            {Stdout: "katl-systemd-transaction-complete"},
 	}}
-	_, err := (Executor{Runner: runner, Activator: &fakeActivator{}, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+	_, _, err := (Executor{Runner: runner, Activator: &fakeActivator{}, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestFailedEnablementRestoresStoppedUnit(t *testing.T) {
 		"systemd-units-restart":             {ExitStatus: 1, Stderr: "start failed"},
 	}}
 	activator := &fakeActivator{}
-	status, err := (Executor{Runner: runner, Activator: activator, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+	status, _, err := (Executor{Runner: runner, Activator: activator, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
 	if err == nil || !strings.Contains(err.Error(), "start failed") {
 		t.Fatalf("error = %v", err)
 	}
@@ -188,7 +188,7 @@ func TestCancelledApplyStillRollsBack(t *testing.T) {
 		}
 		return runner.Run(ctx, command)
 	})
-	status, err := (Executor{Runner: cancelling, Activator: &fakeActivator{}, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(ctx, plan)
+	status, _, err := (Executor{Runner: cancelling, Activator: &fakeActivator{}, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(ctx, plan)
 	if !errors.Is(err, context.Canceled) || status.Rollback == nil || status.Rollback.Result != generation.ConfigApplyActionPassed {
 		t.Fatalf("status=%#v error=%v", status, err)
 	}
@@ -310,7 +310,7 @@ func TestDependencyFailureRollsBack(t *testing.T) {
 		"systemd-units-restart": {ExitStatus: 0},
 		"systemd-units-stop":    {Stdout: "katl-systemd-transaction-complete"},
 	}}
-	status, err := (Executor{Runner: runner, Activator: &fakeActivator{}, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+	status, _, err := (Executor{Runner: runner, Activator: &fakeActivator{}, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
 	if err == nil || !strings.Contains(err.Error(), "dependency transaction did not complete") || status.Rollback == nil || status.Rollback.Result != generation.ConfigApplyActionPassed {
 		t.Fatalf("error=%v rollback=%#v", err, status.Rollback)
 	}
@@ -514,7 +514,7 @@ func TestLiveUnitFileRemoval(t *testing.T) {
 				model.broken, model.brokenIn = "other.service", candidate
 			}
 
-			status, err := (Executor{Runner: model, Activator: model, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+			status, _, err := (Executor{Runner: model, Activator: model, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
 
 			if test.failOther {
 				if err == nil || !strings.Contains(err.Error(), "other.service failed") {
