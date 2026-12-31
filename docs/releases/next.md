@@ -1,0 +1,12 @@
+## Time synchronisation is on by default
+
+Every node now runs `systemd-timesyncd` without any configuration, including a
+node you upgrade: it starts when the upgraded node boots. Earlier releases ran it
+only when `hostConfiguration.enabledUnits` listed it, and you can keep or remove
+that line.
+
+If your nodes keep time another way, such as with a time daemon that runs in
+Kubernetes, add `systemd-timesyncd.service` to
+[`hostConfiguration.maskedUnits`](https://github.com/katl-dev/katl/blob/main/docs/reference/cluster-config.md#masked-units)
+and run `katlctl cluster apply` before you upgrade, so that two daemons never
+adjust the same clock. Removing the unit from `enabledUnits` no longer stops it.

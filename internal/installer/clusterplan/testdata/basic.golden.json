@@ -149,7 +149,7 @@
         },
         {
           "path": "/etc/systemd/system/katl-configured-units.target",
-          "content": "[Unit]\nDescription=Configured Katl systemd units\nDefaultDependencies=no\nWants=\nRequires=\nAfter=\n",
+          "content": "[Unit]\nDescription=Configured Katl systemd units\nDefaultDependencies=no\nWants=systemd-timesyncd.service\nRequires=\nAfter=\n",
           "mode": 420
         }
       ],
@@ -279,7 +279,7 @@
         },
         {
           "path": "/etc/systemd/system/katl-configured-units.target",
-          "content": "[Unit]\nDescription=Configured Katl systemd units\nDefaultDependencies=no\nWants=\nRequires=\nAfter=\n",
+          "content": "[Unit]\nDescription=Configured Katl systemd units\nDefaultDependencies=no\nWants=systemd-timesyncd.service\nRequires=\nAfter=\n",
           "mode": 420
         }
       ],

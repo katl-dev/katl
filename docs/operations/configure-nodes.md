@@ -284,15 +284,24 @@ arguments Katl owns and rejects.
 ## Enable and configure systemd units
 
 Declare services, timers, sockets, or instantiated template units in
-`hostConfiguration.enabledUnits`. For example, enable the shipped time service
-and provide its native configuration:
+`hostConfiguration.enabledUnits`, as
+[Forward node journals](#forward-node-journals) does for the journal uploader.
+
+`katlctl cluster apply --config ./cluster.yaml` enables and starts newly listed
+units without a reboot. Listing order does not determine startup ordering, and
+removing a unit stops it without preventing other activation. See
+[Enabled units](../reference/cluster-config.md#enabled-units) for inheritance,
+removal, unit-file changes, and live-apply rollback.
+
+## Set the time source
+
+Nodes synchronise their clocks with `systemd-timesyncd` without any
+configuration. To use your own NTP servers, provide its native configuration:
 
 ```yaml
 spec:
   defaults:
     hostConfiguration:
-      enabledUnits:
-        - systemd-timesyncd.service
       fileSets:
         time:
           files:
@@ -302,11 +311,10 @@ spec:
                 NTP=192.0.2.123
 ```
 
-`katlctl cluster apply --config ./cluster.yaml` enables and starts newly listed
-units without a reboot. Listing order does not determine startup ordering, and
-removing a unit stops it without preventing other activation. See
-[Enabled units](../reference/cluster-config.md#enabled-units) for inheritance,
-removal, unit-file changes, and live-apply rollback.
+`katlctl cluster apply --config ./cluster.yaml` applies the change and restarts
+the service without a reboot. On a node that keeps time another way, such as
+with its own time daemon, add `systemd-timesyncd.service` to
+[`maskedUnits`](../reference/cluster-config.md#masked-units).
 
 ## Forward node journals
 

@@ -60,9 +60,10 @@ func TestSystemdBootTransaction(t *testing.T) {
 }
 
 // Boot health checks the configured target, so activation must start it even
-// when no unit is configured.
+// when no unit is enabled.
 func TestEmptyBootActivationStartsTarget(t *testing.T) {
-	plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), manifest.NodeConfig{}, &fakeCommandRunner{})
+	node := manifest.NodeConfig{HostConfiguration: manifest.HostConfiguration{MaskedUnits: []string{"systemd-timesyncd.service"}}}
+	plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), node, &fakeCommandRunner{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +208,8 @@ func TestBootNotificationsWaitForExtensions(t *testing.T) {
 			{Unit: "late.service", Action: "restart"},
 		}}},
 	}}}
+	// Nothing to enable, so the plan holds only the notifications.
+	node.HostConfiguration.MaskedUnits = []string{"systemd-timesyncd.service"}
 	runner := commandRunnerFunc(func(_ context.Context, command Command) (CommandResult, error) {
 		state := "active"
 		if slices.Contains(command.Argv, "late.service") {
@@ -228,6 +231,8 @@ func TestBootDerivesSystemdComponentNotification(t *testing.T) {
 	node := manifest.NodeConfig{HostConfiguration: testHostConfiguration(
 		"journal", "/etc/systemd/journald.conf.d/80-home-lab.conf", content,
 	)}
+	// Nothing to enable, so the plan holds only the notification.
+	node.HostConfiguration.MaskedUnits = []string{"systemd-timesyncd.service"}
 	runner := commandRunnerFunc(func(_ context.Context, command Command) (CommandResult, error) {
 		switch {
 		case command.Name == "systemd-state-systemd-journald.service":

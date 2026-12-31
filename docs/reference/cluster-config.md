@@ -547,8 +547,17 @@ waits until networkd reports the network online, and
 a first boot can include waiting for a missing management link. Omit a
 unit from the list when it should not start at boot at all.
 
+KatlOS also enables `systemd-timesyncd.service`, without it being listed, so
+that every node synchronises its clock. It uses NTP servers from DHCP or its
+built-in fallback servers; set your own with a
+`/etc/systemd/timesyncd.conf.d` drop-in in a [file set](#file-sets). Listing
+the unit is allowed and changes nothing, and removing it from the list does not
+stop it. A node that keeps time another way turns it off with
+[`maskedUnits`](#masked-units).
+
 A node's list replaces the defaults; `enabledUnits: []` clears inherited
-enablement. Removing a unit stops it and removes Katl's runtime enablement.
+enablement. Removing a unit stops it and removes Katl's runtime enablement,
+except for a unit KatlOS enables itself.
 Vendor enablement and activation through dependencies, sockets, or D-Bus still
 apply. Use [`maskedUnits`](#masked-units) when a unit must remain stopped. A unit
 cannot be both enabled and masked, or managed through both this list and an
@@ -582,9 +591,24 @@ release-critical units. Masking is stronger than disabling: disabling only
 removes enablement links and can still allow activation through sockets,
 dependencies, or D-Bus.
 
+To turn off time synchronisation, mask the unit KatlOS enables by default:
+
+```yaml
+spec:
+  defaults:
+    hostConfiguration:
+      maskedUnits:
+        - systemd-timesyncd.service
+```
+
+The mask stops the service in the same apply and stays across reboots, host
+upgrades and rollbacks.
+
 A node's `maskedUnits` list replaces the defaults. Set `maskedUnits: []` on a
 node to clear inherited masks. Removing a mask restores the vendor unit's
-normal activation behavior without starting it as part of the apply. Also mask
+normal activation behavior without starting it as part of the apply, unless the
+unit is also enabled: unmasking `systemd-timesyncd.service` enables and starts
+it again. Also mask
 triggering socket, timer, or path units when you want to suppress those
 activation attempts. Use concrete unit names, including an instance name for
 template units.

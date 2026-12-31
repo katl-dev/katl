@@ -16,6 +16,7 @@ spec:
       maskedUnits:
         - systemd-userdbd.service
         - systemd-userdbd.socket
+        - systemd-timesyncd.service
       sysfs:
         - name: /sys/module/printk/parameters/tim*
           value: N
