@@ -69,7 +69,8 @@ and dropped if it needs more rounds.
   the rest under the [issue intake rules](../README.md#issue-intake).
 - Follow the PR with `katl-queue enqueue PR`, then `katl-queue watch PR` or
   `katl-queue wait PR`, in a background command. After an ejection, read
-  `katl-queue why PR` before acting.
+  `katl-queue why PR` before acting. Use `katl-queue dequeue PR` to leave the
+  queue; never merge or dequeue with `gh pr merge` or a GraphQL mutation.
 - Follow a stack with `katl-queue watch` and its top PR number, and restack it as the [`katl-queue` README](../../../cmd/katl-queue/README.md#stack) describes.
 - Commission the journey for a `user-facing` PR from the Journey role and
   record its result as the journey rules in AGENTS.md require.

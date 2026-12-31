@@ -169,6 +169,19 @@ below it onto `main`.
 A branch that builds on another PR's branch without a native stack is not
 treated as stacked.
 
+### `dequeue`
+
+Run `katl-queue dequeue 123` to keep a PR out of the merge queue, for example
+before pushing to its branch. It removes the queue entry, turns off auto-merge
+and confirms that the entry is gone. In a stack, GitHub also removes the queued
+PRs above it, so queue them again with `enqueue` on the highest. GitHub records
+a manual removal, so `autopilot` and `watch` leave that head out until you push
+or run `enqueue`.
+
+The command exits with status 1 and reports GitHub's reason, with the PR's base
+branch, when GitHub refuses, and when the PR is merged or closed. A PR that is
+neither queued nor on auto-merge is reported and left alone.
+
 ### `review`
 
 After reviewing a pull request, save the verdict in a JSON file. Use the
@@ -268,6 +281,11 @@ and leaves the stack to a new `enqueue` when:
 - a PR is removed for `merge_conflict` and was queued deeper in its stack than
   the number of entries the queue builds at once. GitHub reports this limit as
   a conflict, so queue the PR after those below it have merged.
+
+`watch` waits ten minutes for GitHub to retarget the lowest open PR. GitHub
+sometimes does not, and can then refuse both to change that PR's base and to
+unstack it. `watch` stops and prints the commands that replace it with a new PR
+into `main` carrying only its own commits.
 
 A watch started without PR numbers only reports.
 

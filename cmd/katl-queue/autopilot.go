@@ -384,10 +384,9 @@ func (e ghEffects) Enqueue(ctx context.Context, number int, head string) error {
 // queue.
 const dequeueMutation = "mutation($id: ID!) { dequeuePullRequest(input: {id: $id}) { clientMutationId } }"
 
-// dequeueCommand is the command that messages give to dequeue the pull request
-// whose node ID is id.
-func dequeueCommand(id string) string {
-	return fmt.Sprintf("gh api graphql -f id=%s -f query='%s'", id, dequeueMutation)
+// dequeueCommand is the command that messages give to dequeue a pull request.
+func dequeueCommand(number int) string {
+	return fmt.Sprintf("katl-queue dequeue %d", number)
 }
 
 func (e ghEffects) Dequeue(ctx context.Context, id string) error {
