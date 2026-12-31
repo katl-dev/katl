@@ -43,6 +43,8 @@ func (r *OperationRecord) Fail(now time.Time, reason, nextAction string) {
 	if r.RecoveryRequired {
 		r.Result = ResultFailedNeedsRepair
 	}
+	// No boot trial follows a failed operation.
+	r.BootHealthPending = false
 	r.FailureReason = reason
 	r.NextAction = nextAction
 	r.Terminal = true

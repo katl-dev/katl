@@ -1244,7 +1244,7 @@ func TestAuditStartupClassifiesInterruptedOperation(t *testing.T) {
 	}
 }
 
-func TestAuditStartupFailsAcceptedButNotStartedOperation(t *testing.T) {
+func TestStartupEndsAcceptedButNotStartedOperation(t *testing.T) {
 	server := newTestServer(t)
 	record := createAgentOperation(t, server.Store, "op-not-started")
 	bundle, err := kubernetesidentity.Generate(kubernetesidentity.GenerateOptions{ClusterName: "homelab", Now: server.clock()})
@@ -1267,12 +1267,15 @@ func TestAuditStartupFailsAcceptedButNotStartedOperation(t *testing.T) {
 	if len(report.Operations) != 1 || report.Operations[0].StaleClass != operation.StaleAmbiguous {
 		t.Fatalf("report = %+v, want stale-ambiguous before terminal not-started classification", report)
 	}
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
 	read, err := server.Store.Read(record.OperationID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !read.Terminal || !read.RecoveryRequired || read.NextAction != "resubmit operation request; previous accepted attempt did not start" {
-		t.Fatalf("record = %+v, want terminal not-started classification", read)
+	if !read.Terminal || read.NextAction == "" {
+		t.Fatalf("record = %+v, want the never-started operation ended", read)
 	}
 	if _, err := os.Stat(stagingPath); !os.IsNotExist(err) {
 		t.Fatalf("staged identity remains after startup terminalized operation: %v", err)

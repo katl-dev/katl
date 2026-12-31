@@ -49,12 +49,13 @@ func TestFailureClassification(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := tc.record
+			record.BootHealthPending = true
 			record.Fail(time.Now(), "rejected", "correct configuration and retry")
 			if record.RecoveryRequired != tc.repair || (record.Result == ResultFailedNeedsRepair) != tc.repair {
 				t.Fatalf("failure=%+v, want recovery=%v", record, tc.repair)
 			}
-			if !record.Terminal || record.CompletedAt == nil {
-				t.Fatal("failure left operation active")
+			if !record.Terminal || record.CompletedAt == nil || record.BootHealthPending {
+				t.Fatal("failure left operation active or awaiting boot health")
 			}
 		})
 	}

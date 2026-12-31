@@ -216,3 +216,15 @@ func TestPendingReceiptReportsBootability(t *testing.T) {
 		})
 	}
 }
+
+// Released agents left the flag on operations that failed.
+func TestFailedOperationNeverReportsBootHealthPending(t *testing.T) {
+	server := newTestServer(t)
+	status := server.operationStatus(operation.OperationRecord{
+		OperationID: "failed-upgrade", OperationKind: OperationKindHostUpgrade,
+		Terminal: true, Result: operation.ResultFailedNeedsRepair, BootHealthPending: true,
+	}, false)
+	if status.BootHealthPending {
+		t.Fatalf("failed operation status = %+v", status)
+	}
+}

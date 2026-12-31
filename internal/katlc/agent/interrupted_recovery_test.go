@@ -94,6 +94,50 @@ func TestInterruptedConfigRenderReleasesLockAndCandidate(t *testing.T) {
 	}
 }
 
+// Bootstrap writes its candidate generation before it records any mutation
+// evidence, so a power cut there leaves a partial candidate behind.
+func TestPowerCutDuringBootstrapPreparationDiscardsCandidate(t *testing.T) {
+	server := newTestServer(t)
+	writeConfigApplyBaseState(t, server.Root)
+	server.Dispatcher = dispatchFunc(func(context.Context, operation.OperationRecord) error { return nil })
+	record, err := server.Store.Create(operation.OperationRecord{
+		OperationID: "interrupted-bootstrap", OperationKind: "bootstrap-init", Scope: operationScope("bootstrap-init"), RequestDigest: strings.Repeat("1", 64),
+		Phase: "prepare-bootstrap-runtime", ResourceLocks: resourceLocks("bootstrap-init"), CandidateGenerationID: "bootstrap-1",
+		ExecutorPlan: &operation.ExecutorPlan{Phase: "kubeadm-init", MarkerID: "kubeadm-init", Argv: []string{"/usr/bin/kubeadm", "init"}},
+	}, "accepted", server.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidateDir, err := generation.GenerationDir(server.Root, record.CandidateGenerationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(candidateDir, "confext"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(candidateDir); !os.IsNotExist(err) {
+		t.Fatalf("partial candidate remains: %v", err)
+	}
+	if _, err := server.ListGenerations(context.Background(), &agentapi.ListGenerationsRequest{}); err != nil {
+		t.Fatalf("list generations: %v", err)
+	}
+	if _, err := server.StageGeneration(context.Background(), &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "after-recovery",
+		Actor:                 "test",
+		CandidateGenerationId: "config-after", ConfigYaml: configApplyYAML(generation.ApplyModeNextBoot),
+	}); err != nil {
+		t.Fatalf("next configuration apply refused: %v", err)
+	}
+}
+
 // A power loss can interrupt an operation of any kind after it has started
 // changing the node. None may stay active: that refuses every later change.
 func TestInterruptedOperationOfEveryKindReleasesTheNode(t *testing.T) {

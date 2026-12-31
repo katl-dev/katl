@@ -447,6 +447,7 @@ func (e *Executor) failHostUpgrade(record operation.OperationRecord, phase strin
 		current.UpdatedAt = now
 		current.FailureReason = inventory.Redact(cause.Error())
 		current.Result = "failed"
+		current.BootHealthPending = false
 		current.GenerationCommitState = operation.GenerationCommitAbandoned
 		current.NextAction = "fix the pre-mutation failure and submit a new explicit host upgrade"
 		if mutated {

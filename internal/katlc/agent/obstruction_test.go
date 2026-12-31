@@ -130,9 +130,6 @@ func TestStartupRecoveryReadsPastObstructedOperation(t *testing.T) {
 	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
 		t.Fatalf("recoverInterruptedOperations() = %v", err)
 	}
-	if err := failAcceptedButNotStarted(server.Store, server.Now()); err != nil {
-		t.Fatalf("failAcceptedButNotStarted() = %v", err)
-	}
 }
 
 func TestObstructedOperationIsAPerOperationError(t *testing.T) {

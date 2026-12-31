@@ -7,13 +7,15 @@ import (
 	"slices"
 	"time"
 
+	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/operation"
 )
 
 // An interrupted operation has no executor left to finish it, and while it is
 // active the node refuses every change. Before serving new requests, end each
-// one, whatever its kind: complete what the boot selection shows was staged,
+// one, whatever its kind and whether or not its executor got as far as
+// recording mutation evidence: complete what the boot selection shows was staged,
 // discard a candidate generation that nothing selects, and fail the rest so
 // that the request can be run again. A deferred promotion is finished by a
 // later start.
@@ -57,6 +59,7 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 			return err
 		}
 	}
+	cleanupErr := removeOperationKubernetesIdentity(store, record.OperationID)
 	_, err := store.Update(record.OperationID, "interrupted-operation-recovered", "interrupted-operation-recovery", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		switch {
 		case disposition == generation.CandidateSelected && current.HostUpgradeRequest != nil:
@@ -80,9 +83,13 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 				current.Result = "failed"
 			}
 		}
+		if cleanupErr != nil {
+			current.FailureReason = inventory.Redact(errors.Join(errors.New(current.FailureReason), cleanupErr).Error())
+			current.NextAction += "; remove the operation-scoped Kubernetes identity from node storage"
+		}
 		return current, nil
 	})
-	return err
+	return errors.Join(cleanupErr, err)
 }
 
 func interruptedNextAction(record operation.OperationRecord) string {

@@ -159,6 +159,9 @@ func AuditStartup(store operation.Store, now time.Time, deferred ...string) (ope
 			// Startup has proved the executor is gone, and bootstrap already
 			// recorded its native invocation. Finish the attempt so retry can
 			// validate its receipt and continue health checks without reenrollment.
+			// Unlike other interrupted operations, which
+			// recoverInterruptedOperations ends, the candidate generation must
+			// survive for that retry.
 			_, err := store.Update(record.OperationID, "bootstrap-wait-interrupted", "bootstrap-wait-interrupted", func(next operation.OperationRecord) (operation.OperationRecord, error) {
 				next.Fail(now, "bootstrap health wait interrupted", "retry the unchanged bootstrap or node join command to validate its recorded startup and continue")
 				return next, nil
@@ -167,9 +170,6 @@ func AuditStartup(store operation.Store, now time.Time, deferred ...string) (ope
 				return operation.ReconcileReport{}, err
 			}
 		}
-	}
-	if err := failAcceptedButNotStarted(store, now, deferred...); err != nil {
-		return operation.ReconcileReport{}, err
 	}
 	return report, nil
 }
@@ -1472,45 +1472,6 @@ func liveAgentInvocation(invocation operation.InvocationRecord) bool {
 		return false
 	}
 	return process.Signal(syscall.Signal(0)) == nil
-}
-
-func failAcceptedButNotStarted(store operation.Store, now time.Time, deferred ...string) error {
-	records, err := readableOperations(store)
-	if err != nil {
-		return err
-	}
-	var cleanupErrors error
-	for _, record := range records {
-		if slices.Contains(deferred, record.OperationID) {
-			continue
-		}
-		if record.Terminal || record.ExecutorPlan == nil || record.ExternalMutationStarted || record.MutatingToolRan || len(record.PreExecMutationMarkers) > 0 || len(record.Invocations) > 0 {
-			continue
-		}
-		cleanupErr := removeOperationKubernetesIdentity(store, record.OperationID)
-		failureReason := "agent stopped before executor start"
-		nextAction := "resubmit operation request; previous accepted attempt did not start"
-		if cleanupErr != nil {
-			failureReason = errors.Join(errors.New(failureReason), cleanupErr).Error()
-			nextAction += "; remove the operation-scoped Kubernetes identity from node storage"
-			cleanupErrors = errors.Join(cleanupErrors, cleanupErr)
-		}
-		_, err = store.Update(record.OperationID, "startup-audit-not-started", "startup-audit-not-started", func(record operation.OperationRecord) (operation.OperationRecord, error) {
-			record.Phase = "startup-audit-not-started"
-			record.Terminal = true
-			record.CompletedAt = &now
-			record.RecoveryRequired = true
-			record.Result = operation.ResultFailedNeedsRepair
-			record.NextAction = nextAction
-			record.FailureReason = inventory.Redact(failureReason)
-			record.UpdatedAt = now
-			return record, nil
-		})
-		if err != nil {
-			return errors.Join(cleanupErrors, err)
-		}
-	}
-	return cleanupErrors
 }
 
 func removeOperationKubernetesIdentity(store operation.Store, operationID string) error {

@@ -75,6 +75,7 @@ func TestExecutorClassifiesHostUpgradeFailureByMutationBoundary(t *testing.T) {
 				ActivationState:         operation.ActivationStatePending,
 				GenerationCommitState:   operation.GenerationCommitCandidate,
 				ExternalMutationStarted: test.mutated,
+				BootHealthPending:       true,
 				HostUpgradeRequest: &operation.HostUpgrade{
 					ImageURL:              "https://updates.example.test/katlos-upgrade.squashfs",
 					CandidateGenerationID: "gen1",
@@ -95,6 +96,9 @@ func TestExecutorClassifiesHostUpgradeFailureByMutationBoundary(t *testing.T) {
 			}
 			if !failed.Terminal || failed.Result != test.wantResult || failed.RecoveryRequired != test.wantRepair {
 				t.Fatalf("failed record = %+v, want result %q repair=%t", failed, test.wantResult, test.wantRepair)
+			}
+			if failed.BootHealthPending {
+				t.Fatal("failed upgrade still waits for boot health")
 			}
 			if test.mutated {
 				if failed.GenerationCommitState != operation.GenerationCommitCandidate || failed.ActivationState != operation.ActivationStateFailed {
