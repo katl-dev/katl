@@ -286,7 +286,7 @@ func TestWaitNodeBootHealthFollowsCurrentBoot(t *testing.T) {
 				{agentStart: "fallback", running: "gen-old", health: "pending", candidate: unhealthy},
 			},
 			settled: 1,
-			err:     []string{"rejected generation gen-a during boot health and returned on generation gen-old"},
+			err:     []string{"rejected generation gen-a during boot health and returned on generation gen-old", "'katlctl node logs --boot=-1 cp-1 --config cluster.yaml'"},
 		},
 		{
 			name: "fallback lost a management link",

@@ -240,7 +240,7 @@ func waitNodeBootHealth(ctx context.Context, target bootWaitTarget, previousAgen
 		// Rejection is durable even while the fallback is still settling.
 		if running != "" && running != targetGeneration &&
 			(candidate.GetBootState() == generation.BootStateFailed || candidate.GetHealthState() == generation.HealthStateUnhealthy) {
-			return verifiedNodeBoot{}, true, fmt.Errorf("node %s rejected generation %s during boot health and returned on generation %s", nodeName, targetGeneration, running)
+			return verifiedNodeBoot{}, true, fmt.Errorf("node %s rejected generation %s during boot health and returned on generation %s. Find the failure with %s", nodeName, targetGeneration, running, target.command("logs --boot=-1"))
 		}
 		if status.GetBootHealthState() != bootHealthHealthy {
 			return verifiedNodeBoot{}, false, nil

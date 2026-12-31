@@ -43,6 +43,17 @@ func serveGuestSystemExtension(t *testing.T, ctx context.Context, guest *GuestCo
 func guestSysextRequest(t *testing.T, ctx context.Context, guest *GuestControl, name, version string, files map[string]string) systemextensionbundle.BuildRequest {
 	t.Helper()
 	level := guestOSReleaseValue(t, ctx, guest, "SYSEXT_LEVEL")
+	image := buildGuestSysext(t, ctx, level, name, files)
+	return systemextensionbundle.BuildRequest{
+		Name: name, ArtifactVersion: version, PayloadVersion: version, Architecture: "x86_64",
+		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
+		Payloads: []systemextensionbundle.Input{{Path: image, Role: systemextensionbundle.SysextRole, FileName: name + ".raw"}},
+	}
+}
+
+// buildGuestSysext builds a sysext image that the guest's runtime accepts.
+func buildGuestSysext(t *testing.T, ctx context.Context, level, name string, files map[string]string) string {
+	t.Helper()
 	tree := t.TempDir()
 	files["usr/lib/extension-release.d/extension-release."+name] = "ID=_any\nSYSEXT_LEVEL=" + level + "\nARCHITECTURE=x86-64\n"
 	for path, content := range files {
@@ -58,11 +69,7 @@ func guestSysextRequest(t *testing.T, ctx context.Context, guest *GuestControl, 
 	if output, err := exec.CommandContext(ctx, "mksquashfs", tree, image, "-noappend", "-all-root", "-no-xattrs", "-quiet").CombinedOutput(); err != nil {
 		t.Fatalf("build %s sysext: %v\n%s", name, err, output)
 	}
-	return systemextensionbundle.BuildRequest{
-		Name: name, ArtifactVersion: version, PayloadVersion: version, Architecture: "x86_64",
-		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
-		Payloads: []systemextensionbundle.Input{{Path: image, Role: systemextensionbundle.SysextRole, FileName: name + ".raw"}},
-	}
+	return image
 }
 
 // serveGuestExtensionBundle publishes the bundle that request describes and
@@ -279,7 +286,7 @@ spec:
 	}
 	// Recovery can reboot before the vsock agent is reachable on the rejected boot.
 	journal := guestCommandOutput(t, ctx, guest, scenario+"-journal", "journalctl", "-b", "-1", "--no-pager", "-o", "short-monotonic",
-		"-u", "katl-system-extensions-activate.service", "-u", "katl-configured-units-check.service", "-u", "katl-boot-health.service", "-u", "katl-boot-recovery.service")
+		"-u", "katl-extension-merge-check.service", "-u", "katl-system-extensions-activate.service", "-u", "katl-configured-units-check.service", "-u", "katl-boot-health.service", "-u", "katl-boot-recovery.service")
 	for _, want := range append(wantJournal, "Dependency failed for katl-boot-health.service", "rebootRequested=true") {
 		if !strings.Contains(journal, want) {
 			t.Fatalf("%s rejected boot journal lacks %q:\n%s", scenario, want, journal)
@@ -290,5 +297,70 @@ spec:
 	if status := string(runKatlctl(t, ctx, result, katlctl, scenario+"-status", "node", "status", "cp-1")); !strings.Contains(status, fallbackGeneration) {
 		t.Fatalf("%s katlctl status after fallback does not report %s:\n%s", scenario, fallbackGeneration, status)
 	}
+	return guest, client
+}
+
+// runExtensionMergeCheckSmoke requires that the merged set equals the
+// selection, as systemd reports it: a skipped confext, a same-name image from
+// another source and an unexpected image each fail, and the last one rejects a
+// boot trial and keeps containerd stopped until it is removed.
+func runExtensionMergeCheckSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, fallbackGeneration string) (*GuestControl, *AgentClient) {
+	t.Helper()
+	shell := func(name, script string) string {
+		t.Helper()
+		return guestCommandOutput(t, ctx, guest, name, "systemd-run", "--quiet", "--wait", "--collect", "--pipe", "/usr/bin/sh", "-ec", script)
+	}
+	live := shell("merge-check-live", `
+check() { /usr/lib/katl/runtime/katl-generation-activate --root=/ --observe-merge 2>&1 || true; }
+refresh() { systemd-confext refresh --always-refresh=yes >/dev/null 2>&1; }
+link=/run/confexts/`+generation.GeneratedConfextName+`
+source=$(readlink "$link")
+echo '== selected'; check
+cp -a "$source" /run/vmtest-confext
+ln -sfn /run/vmtest-confext "$link"; refresh
+echo '== other-source'; check
+sed -i 's/^ID=.*/ID=vmtest-other/' /run/vmtest-confext/etc/extension-release.d/extension-release.`+generation.GeneratedConfextName+`
+refresh
+echo '== skipped'; check
+ln -sfn "$source" "$link"; refresh
+echo '== restored'; check
+`)
+	_, rest, _ := strings.Cut(live, "== selected\n")
+	selected, rest, _ := strings.Cut(rest, "== other-source\n")
+	otherSource, rest, _ := strings.Cut(rest, "== skipped\n")
+	skipped, restored, _ := strings.Cut(rest, "== restored\n")
+	image := "confext image " + generation.GeneratedConfextName + ": "
+	for _, check := range []struct{ output, want string }{
+		{selected, "katl-extension-merge-check generation=" + fallbackGeneration},
+		{otherSource, image + "activation source is /run/vmtest-confext, want "},
+		{skipped, image + "selected but not merged"},
+		{restored, "katl-extension-merge-check generation=" + fallbackGeneration},
+	} {
+		if !strings.Contains(check.output, check.want) {
+			t.Fatalf("merge check output lacks %q:\n%s", check.want, live)
+		}
+	}
+
+	const stray = "/var/lib/extensions/vmtest-stray.raw"
+	strayImage, err := os.ReadFile(buildGuestSysext(t, ctx, guestOSReleaseValue(t, ctx, guest, "SYSEXT_LEVEL"), "vmtest-stray", map[string]string{"usr/share/vmtest-stray": "stray\n"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const staged = "/var/lib/katl/test-artifacts/vmtest-stray.raw"
+	writeGuestFile(t, ctx, guest, staged, strayImage, 0o644)
+	shell("plant-stray", "mkdir -p "+filepath.Dir(stray)+" && cp "+staged+" "+stray)
+	guest, client = runExtensionBootHealthSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, fallbackGeneration, "vmtest-merge", "29",
+		map[string]string{"usr/share/vmtest-merge": "selected\n"}, "",
+		"sysext image vmtest-stray: merged but not selected (from "+stray+")")
+	// The image is still there, so the fallback runs without consumers.
+	shell("containerd-refused", "! systemctl start containerd.service")
+
+	shell("remove-stray", "rm "+stray)
+	previousBootID := guestBootID(t, ctx, client)
+	runKatlctl(t, ctx, result, katlctl, "reboot-after-stray-removal", "node", "reboot", "cp-1", "--timeout", "5m")
+	_ = client.Close()
+	guest, client = reconnectGuestAfterBoot(t, ctx, node, previousBootID)
+	guestCommand(t, ctx, guest, "containerd-after-repair", "systemctl", "start", "containerd.service")
+	guestCommand(t, ctx, guest, "merge-check-after-repair", "systemctl", "is-active", "--quiet", generation.MergeCheckUnit)
 	return guest, client
 }

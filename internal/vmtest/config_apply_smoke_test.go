@@ -802,6 +802,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		"vmtest stall: configured unit activation blocked",
 		"extension-activation: context deadline exceeded",
 		"katl-system-extensions-activate.service: Failed with result 'exit-code'")
+	guest, client = runExtensionMergeCheckSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration)
 	assertBootstrappedKubernetesSysextChangeRejected(t, ctx, guest, endpoint)
 	guest, client = runInterruptedBootMoveSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration, stagedGeneration)
 	guest, client = runExtensionPrefixSmoke(t, ctx, node, guest, client, result, katlctl, endpoint)

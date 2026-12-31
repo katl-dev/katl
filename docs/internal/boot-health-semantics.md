@@ -117,6 +117,19 @@ the boot-health command from running successfully. An unrelated failed unit is
 reported through ordinary systemd and Katl status but does not invalidate the
 generation.
 
+`katl-extension-merge-check.service` is one of those requirements, and
+containerd and `katl-system-extensions-activate.service` require it too. It
+compares what `systemd-sysext` and `systemd-confext` report as merged with what
+the booted generation selects, as
+[ADR-020](adrs/adr-020-external-extension-abi.md) describes, and writes one
+line per failed image to its journal and the console. A trial that fails it is
+rejected like any other failed requirement. The operator reads those lines from
+the trial boot's journal once the fallback is running, with
+`katlctl node logs NODE --boot=-1 --unit katl-extension-merge-check.service`.
+The check also runs on every boot of an accepted generation, so an image placed
+in a system extension directory on a node stops containerd at the next boot
+until it is removed.
+
 Volume activation is the exception. `katl-volumes-activate.service` refuses to
 mount a volume whose recorded binding no longer matches the attached disks, as
 described in `docs/internal/storage-identity.md`. That refusal reflects what is

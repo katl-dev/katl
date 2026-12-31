@@ -134,6 +134,7 @@ func directRuntimeCommandLine(config DirectRuntimeConfig) []string {
 		"systemd.mask=katl-kubeadm-ready.target",
 		"systemd.mask=katlc-agent.service",
 		"systemd.mask=katl-generation-activate.service",
+		"systemd.mask=katl-extension-merge-check.service",
 	}
 	if !config.MountVar {
 		options = append(options, "systemd.mask=var.mount")
