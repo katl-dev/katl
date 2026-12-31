@@ -19,6 +19,13 @@ import (
 // standalone UKI discovery directory. Loader entries supply their root and generation.
 const UKIDirectory = "/efi/EFI/katl"
 
+// HostUpgradeEntryPath is the loader entry of a host-upgrade candidate. It is
+// known before the candidate's records are, so that an interrupted upgrade's
+// entry can be removed without them.
+func HostUpgradeEntryPath(generationID string) string {
+	return "loader/entries/katl-" + generationID + ".conf"
+}
+
 // unorderedSortKey is the sort key of an entry that carries no boot order.
 // systemd-boot ranks entries that share a sort key by comparing their version
 // strings, and that comparison puts a release candidate above its final.

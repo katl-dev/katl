@@ -1007,8 +1007,15 @@ resume is refused for kubeadm init/join/upgrade, kubectl, etcd mutation,
 multi-node workflow continuation, expired join material refresh, and all
 stale-ambiguous records.
 
-Stale-post-mutation and stale-ambiguous records must keep `recoveryRequired`
-until an explicit retry or repair operation succeeds. A classified
+No agent start leaves an interrupted operation holding its locks. After the
+audit, `katlc` ends every one of them, whatever its kind, so that the node
+accepts a new request. It first removes the candidate generation the operation
+was building, records and boot entry, unless the boot selection names it, so a
+partly written slot is never bootable. An operation whose staging the selection
+already reflects completes as staged. Ending an operation retries and repairs
+nothing: apart from a host upgrade that left nothing behind, a stale-post-mutation
+or stale-ambiguous record ends `failed-needs-repair`, keeps `recoveryRequired`
+and names the next command. A classified
 `failed-needs-repair` operation can still count as successful boot-time
 reconciliation; inability to classify, read, or write Katl state is a boot health
 failure.

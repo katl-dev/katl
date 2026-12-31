@@ -1,0 +1,275 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
+	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/katlc/agentapi"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+func TestConfigurationMutationRefusedDuringPendingBoot(t *testing.T) {
+	server := newTestServer(t)
+	writeConfigApplyBaseState(t, server.Root)
+	server.Dispatcher = dispatchFunc(func(context.Context, operation.OperationRecord) error { return nil })
+	selection, err := generation.ReadBootSelection(server.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A boot target awaiting its first healthy boot. Pending trials are refused
+	// by the trial authority; see generation.TestMutationBaseDuringTrial.
+	selection.TargetBootGenerationID = "upgrade-target"
+	selection.TargetBootEntry = "loader/entries/katl-upgrade-target.conf"
+	selection.PendingHealthValidation = true
+	selection.PendingTransactionID = "upgrade-operation"
+	selection.PersistentDefaultPromotion = generation.DefaultPromotionPending
+	if err := generation.WriteBootSelection(server.Root, selection); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"live", "next-boot"} {
+		t.Run(mode, func(t *testing.T) {
+			req := &agentapi.GenerationApplyRequest{
+				ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: mode,
+				Actor:                 "test",
+				CandidateGenerationId: "config-" + mode, ConfigYaml: configApplyYAML(mode),
+			}
+			if mode == "live" {
+				_, err = server.ApplyGeneration(context.Background(), req)
+			} else {
+				_, err = server.StageGeneration(context.Background(), req)
+			}
+			if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "the first boot of generation upgrade-target is not yet healthy") {
+				t.Fatalf("pending boot apply error = %v", err)
+			}
+		})
+	}
+	ids, err := server.Store.OperationIDs()
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("rejected configuration operations = %v, %v", ids, err)
+	}
+}
+
+func TestInterruptedConfigRenderReleasesLockAndCandidate(t *testing.T) {
+	server, id, candidateDir := interruptedConfigRenderFixture(t)
+	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	before, err := server.Store.Read(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Terminal || len(before.ResourceLocks) == 0 {
+		t.Fatalf("startup audit did not reproduce held lock: %+v", before)
+	}
+
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatalf("repeated recovery: %v", err)
+	}
+	if _, err := os.Stat(candidateDir); !os.IsNotExist(err) {
+		t.Fatalf("partial candidate remains: %v", err)
+	}
+	result, err := server.GetOperation(context.Background(), &agentapi.GetOperationRequest{OperationId: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Terminal || result.Result != "failed" || result.RecoveryRequired || !strings.Contains(result.NextAction, "katlctl cluster apply") {
+		t.Fatalf("recovered operation = %+v", result)
+	}
+	if _, err := server.StageGeneration(context.Background(), &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "retry-after-recovery",
+		Actor:                 "test",
+		CandidateGenerationId: "config-retry", ConfigYaml: configApplyYAML(generation.ApplyModeNextBoot),
+	}); err != nil {
+		t.Fatalf("public retry remained blocked: %v", err)
+	}
+}
+
+// A power loss can interrupt an operation of any kind after it has started
+// changing the node. None may stay active: that refuses every later change.
+func TestInterruptedOperationOfEveryKindReleasesTheNode(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	bodies := map[string]func(*operation.OperationRecord){
+		"bootstrap-init":               func(*operation.OperationRecord) {},
+		"bootstrap-join-control-plane": func(*operation.OperationRecord) {},
+		"bootstrap-join-worker":        func(*operation.OperationRecord) {},
+		"generation-apply":             func(*operation.OperationRecord) {},
+		"generation-stage":             func(*operation.OperationRecord) {},
+		"kubeadm-upgrade-prepare":      func(*operation.OperationRecord) {},
+		"kubeadm-upgrade": func(r *operation.OperationRecord) {
+			r.KubernetesSysextUpdate = &operation.KubernetesSysextUpdate{TargetPayloadVersion: "v1.34.1", TargetSysextPath: "/var/lib/katl/sysext.raw", TargetSysextSHA256: digest}
+		},
+		OperationKindKubeadmControlPlaneConfig: func(r *operation.OperationRecord) {
+			r.KubeadmControlPlaneConfig = &operation.KubeadmControlPlaneConfig{
+				Component: "control-plane", RolloutID: "rollout", NodeName: "cp-1", CoordinatorNode: "cp-1", NodeCount: 1, NodePosition: 1,
+				DesiredGenerationID: "config-1", ConfigName: "control-plane", ConfigPath: kubeadmconfig.ConfigPath("control-plane"),
+				DesiredConfigSHA256: digest, KubernetesPayloadVersion: "v1.34.1", KubernetesPayloadSHA256: digest,
+			}
+		},
+		OperationKindDestructiveReset: func(r *operation.OperationRecord) {
+			r.DestructiveResetRequest = &operation.DestructiveReset{InventoryNodeName: "cp-1", ResetScope: "node", DiscardClusterIdentity: true}
+		},
+		OperationKindHostUpgrade: func(r *operation.OperationRecord) {
+			r.HostUpgradeRequest = &operation.HostUpgrade{ImageLocalRef: "image.raw", CandidateGenerationID: "host-upgrade-1"}
+		},
+		operationKindHostUpgradeHandoff: func(r *operation.OperationRecord) {
+			r.HostUpgradeRequest = &operation.HostUpgrade{ImageLocalRef: "image.raw", CandidateGenerationID: "host-upgrade-1"}
+		},
+		OperationKindEtcdMemberRemove: func(r *operation.OperationRecord) {
+			r.EtcdMemberRemoveRequest = &operation.EtcdMemberRemove{TargetNodeName: "cp-2", TargetMemberID: "1", ExpectedClusterID: "2", TargetPeerURL: "https://10.0.0.2:2380", ExpectedMemberCount: 3}
+		},
+	}
+	for _, kind := range newTestServer(t).SupportedOperationKinds {
+		// Capability markers take no locks, and a v2 upgrade is recorded
+		// under the other host-upgrade kinds.
+		if resourceLocks(kind) == nil || kind == operationKindHostUpgradeV2 {
+			continue
+		}
+		t.Run(kind, func(t *testing.T) {
+			body, ok := bodies[kind]
+			if !ok {
+				t.Fatalf("no interrupted record for operation kind %s", kind)
+			}
+			server := newTestServer(t)
+			writeConfigApplyBaseState(t, server.Root)
+			record := operation.OperationRecord{
+				OperationID: "interrupted", OperationKind: kind, Scope: operationScope(kind),
+				RequestDigest: digest, Phase: "accepted", ResourceLocks: resourceLocks(kind),
+				ExternalMutationStarted: true,
+			}
+			body(&record)
+			if _, err := server.Store.Create(record, "accepted", server.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if active, err := server.activeOperationIDs(); err != nil || len(active) != 0 {
+				t.Fatalf("active operations after recovery = %v, %v", active, err)
+			}
+			recovered, err := server.Store.Read(record.OperationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recovered.Result == operation.ResultSucceeded || recovered.FailureReason == "" || recovered.NextAction == "" {
+				t.Fatalf("recovered operation = %+v", recovered)
+			}
+		})
+	}
+}
+
+// A live apply has changed volumes or services by the time it can be
+// interrupted; the same apply must still be accepted afterwards.
+func TestInterruptedLiveApplyAcceptsTheSameApplyAgain(t *testing.T) {
+	server, id, candidateDir := interruptedConfigRenderFixture(t)
+	if _, err := server.Store.Update(id, "live-apply-start", "render-generation", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		record.ExternalMutationStarted = true
+		record.ActivationState = operation.ActivationStateActivating
+		return record, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(candidateDir); !os.IsNotExist(err) {
+		t.Fatalf("partial candidate remains: %v", err)
+	}
+	record, err := server.Store.Read(id)
+	if err != nil || !record.Terminal || record.Result != operation.ResultFailedNeedsRepair || !strings.Contains(record.NextAction, "katlctl cluster apply") {
+		t.Fatalf("recovered apply = %+v, %v", record, err)
+	}
+	if _, err := server.ApplyGeneration(context.Background(), &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "retry", Actor: "test",
+		CandidateGenerationId: "config-retry", ConfigYaml: configApplyYAML(generation.ApplyModeLive),
+	}); err != nil {
+		t.Fatalf("public retry remained blocked: %v", err)
+	}
+}
+
+func TestInterruptedConfigRenderKeepsSelectedOrUnreadableCandidate(t *testing.T) {
+	for _, scenario := range []string{"selected", "unreadable published record"} {
+		t.Run(scenario, func(t *testing.T) {
+			server, id, candidateDir := interruptedConfigRenderFixture(t)
+			if scenario == "selected" {
+				selection, err := generation.ReadBootSelection(server.Root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				selection.TargetBootGenerationID = "config-interrupted"
+				selection.TargetBootEntry = "loader/entries/katl-config-interrupted.conf"
+				if err := generation.WriteBootSelection(server.Root, selection); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(filepath.Join(candidateDir, "status.json"), []byte("invalid"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(candidateDir); err != nil {
+				t.Fatalf("unsafe candidate was removed: %v", err)
+			}
+			record, err := server.Store.Read(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			staged := record.Result == operation.ResultSucceeded
+			if !record.Terminal || staged != (scenario == "selected") {
+				t.Fatalf("recovered operation = %+v", record)
+			}
+		})
+	}
+}
+
+func interruptedConfigRenderFixture(t *testing.T) (*testServer, string, string) {
+	t.Helper()
+	server := newTestServer(t)
+	writeConfigApplyBaseState(t, server.Root)
+	server.Dispatcher = dispatchFunc(func(context.Context, operation.OperationRecord) error { return nil })
+	accepted, err := server.StageGeneration(context.Background(), &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "interrupted",
+		Actor:                 "test",
+		CandidateGenerationId: "config-interrupted", ConfigYaml: configApplyYAML(generation.ApplyModeNextBoot),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.Store.Update(accepted.OperationId, "render-generation-start", "render-generation", func(record operation.OperationRecord) (operation.OperationRecord, error) {
+		record.Phase = "render-generation"
+		return record, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := generation.GenerationDir(server.Root, "config-interrupted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "confext"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "confext", "partial"), []byte("incomplete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return server, accepted.OperationId, dir
+}

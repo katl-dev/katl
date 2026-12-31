@@ -131,7 +131,7 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		RootSlot:          inactiveSlot,
 		RootPartitionUUID: slots.InactivePartUUID,
 		UKIPath:           ukiPath,
-		LoaderEntryPath:   "loader/entries/katl-" + candidate + ".conf",
+		LoaderEntryPath:   generation.HostUpgradeEntryPath(candidate),
 		OperationID:       record.OperationID,
 		Bootstrapped:      kubernetesState.bootstrapped,
 		CreatedAt:         e.clock(),

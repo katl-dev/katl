@@ -108,17 +108,17 @@ func TestExecutorClassifiesHostUpgradeFailureByMutationBoundary(t *testing.T) {
 }
 
 func TestExecutorStagesHostUpgradeAndArmsTrial(t *testing.T) {
-	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false)
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "")
 }
 
 func TestExecutorArmsHandoffTrial(t *testing.T) {
-	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, "", false)
+	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, "", false, "")
 }
 
 func TestExecutorPreservesFallbackWhenBootHealthBecomesUnknown(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
 		t.Run(kind, func(t *testing.T) {
-			exerciseHostUpgrade(t, kind, false, "", false)
+			exerciseHostUpgrade(t, kind, false, "", false, "")
 		})
 	}
 }
@@ -128,14 +128,50 @@ func TestExecutorUpgradesEncryptedNodeByDeclaredCapability(t *testing.T) {
 		for _, encrypted := range []string{"state", "volume"} {
 			for _, declares := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s %s declares=%t", kind, encrypted, declares), func(t *testing.T) {
-					exerciseHostUpgrade(t, kind, true, encrypted, declares)
+					exerciseHostUpgrade(t, kind, true, encrypted, declares, "")
 				})
 			}
 		}
 	}
 }
 
-func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted string, declares bool) {
+// Points at which a test cuts the power under an upgrade.
+const (
+	cutWhileStaging = "while staging the inactive slot"
+	cutAfterArming  = "after arming the trial"
+)
+
+type powerCut struct{}
+
+func TestInterruptedHostUpgradeStagingReleasesTheNode(t *testing.T) {
+	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
+		t.Run(kind, func(t *testing.T) {
+			exerciseHostUpgrade(t, kind, true, "", false, cutWhileStaging)
+		})
+	}
+}
+
+func TestInterruptedHostUpgradeKeepsAnArmedTrial(t *testing.T) {
+	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
+		t.Run(kind, func(t *testing.T) {
+			exerciseHostUpgrade(t, kind, true, "", false, cutAfterArming)
+		})
+	}
+}
+
+// runUntilPowerCut leaves the node as a power loss would: whatever run made
+// durable before the cut, and nothing it would have recorded afterwards.
+func runUntilPowerCut(t *testing.T, run func() error) {
+	t.Helper()
+	defer func() {
+		if cut := recover(); cut != (powerCut{}) {
+			t.Fatalf("upgrade ended with %v, want a power cut", cut)
+		}
+	}()
+	t.Fatalf("upgrade finished before the power cut: %v", run())
+}
+
+func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted string, declares bool, interrupt string) {
 	t.Helper()
 	nextVersion := "2026.7.0-local.version-longer-than-a-gpt-partition-label"
 	refused := !staysHealthy || encrypted != "" && !declares
@@ -361,6 +397,10 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			if argv[len(argv)-1] == "vacuum" {
 				return ToolResult{}
 			}
+			if interrupt == cutWhileStaging {
+				writeTestFile(t, inactiveDevice, "partly written root")
+				panic(powerCut{})
+			}
 			stagedRoot = append(append([]byte(nil), runtimeBytes...), make([]byte, 32)...)
 			if argv[len(argv)-1] != "1" {
 				t.Fatalf("sysupdate selected release version instead of local candidate: %v", argv)
@@ -387,8 +427,11 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			return ToolResult{Err: os.ErrNotExist, ExitStatus: -1}
 		}
 	}
-	if kind == operationKindHostUpgradeHandoff {
-		err = executor.executeHostUpgradeHandoff(t.Context(), record, executor.ResolveHostUpgrade,
+	execute := func(record operation.OperationRecord) error {
+		if kind != operationKindHostUpgradeHandoff {
+			return executor.Execute(t.Context(), record)
+		}
+		return executor.executeHostUpgradeHandoff(t.Context(), record, executor.ResolveHostUpgrade,
 			func(_ context.Context, _ katlosimage.Payload, handoff generation.UpgradeHandoff, _ string) (preparedUpgrade, error) {
 				// The target planner's output lives in a private state view.
 				prepared := preparedUpgrade{root: t.TempDir(), work: t.TempDir()}
@@ -417,9 +460,62 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 				}
 				return prepared, nil
 			})
-	} else {
-		err = executor.Execute(t.Context(), record)
 	}
+	if interrupt != "" {
+		if interrupt == cutAfterArming {
+			executor.updateRecord = func(id, eventID, eventType string, mutate func(operation.OperationRecord) (operation.OperationRecord, error)) (operation.OperationRecord, error) {
+				if strings.HasSuffix(eventID, "-staged") {
+					panic(powerCut{})
+				}
+				return store.Update(id, eventID, eventType, mutate)
+			}
+		}
+		runUntilPowerCut(t, func() error { return execute(record) })
+		executor.updateRecord = nil
+		// The power loss restarts the node; an agent that dies after arming
+		// restarts within the boot, before the node takes the trial.
+		if interrupt == cutWhileStaging {
+			mover = newBootMoverCommandLine(t, root, "boot-2", commandLine, efi)
+			server.BootMover, executor.BootMover = mover, mover
+		}
+		if _, err := AuditStartup(store, now.Add(2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if active, err := server.activeOperationIDs(); err != nil || len(active) != 1 {
+			t.Fatalf("active operations before recovery = %v, %v, want the interrupted upgrade", active, err)
+		}
+		if err := recoverInterruptedOperations(mover, store, now.Add(2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if active, err := server.activeOperationIDs(); err != nil || len(active) != 0 {
+			t.Fatalf("active operations after recovery = %v, %v", active, err)
+		}
+		recovered, err := store.Read(record.OperationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if interrupt == cutAfterArming {
+			assertTrialArmed(t, root, efi, store, record.OperationID)
+			return
+		}
+		if recovered.Result != "failed" || recovered.RecoveryRequired || !strings.Contains(recovered.NextAction, "run the same upgrade again") {
+			t.Fatalf("recovered upgrade = %+v", recovered)
+		}
+		if _, _, err := generation.ReadGeneration(root, "gen1"); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("interrupted candidate remains: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "efi/loader/entries/katl-gen1.conf")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("partly staged candidate has a boot entry: %v", err)
+		}
+		interrupt = ""
+		retry := record
+		retry.OperationID = "host-upgrade-2"
+		retry.Interruption = ""
+		if record, err = store.Create(retry, "accepted", now.Add(3*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = execute(record)
 	if refused {
 		failed, readErr := store.Read(record.OperationID)
 		if readErr != nil || !failed.Terminal || failed.Result != "failed" || failed.ExternalMutationStarted {
