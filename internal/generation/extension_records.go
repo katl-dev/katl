@@ -104,6 +104,16 @@ func AdmissionRecords(admissions []extensionprovenance.Record) *ExtensionRecords
 	return &ExtensionRecords{Admissions: admissions}
 }
 
+// RuntimeExtensionRecords returns what a writer stores for a generation whose
+// runtime may not read recordVersion 2. Records that such a runtime cannot read
+// are reduced to their admissions, never to a subset of the entries.
+func RuntimeExtensionRecords(records ExtensionRecords, readsUninventoried bool) *ExtensionRecords {
+	if readsUninventoried || attachmentRecordVersion(extensionAttachment{Extensions: records.Extensions}) == persistedRecordVersion {
+		return &records
+	}
+	return AdmissionRecords(records.Admissions)
+}
+
 // ExtensionBinding names a bundle by every digest its record depends on. The
 // manifest declares requirements, so payload bytes alone never identify a
 // record.

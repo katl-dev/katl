@@ -120,6 +120,14 @@ func Check(target Target, requirements ...Requirement) error {
 	return nil
 }
 
+// Declares reports whether the runtime read by read declares capability, for a
+// caller that adapts to the runtime instead of refusing it. A declaration that
+// cannot be read declares nothing.
+func Declares(read func(string) ([]byte, error), capability string) bool {
+	declared, err := declaredBy(read)
+	return err == nil && slices.Contains(declared, capability)
+}
+
 func declaredBy(read func(string) ([]byte, error)) ([]string, error) {
 	data, err := read(targetfacts.RecordPath)
 	switch {

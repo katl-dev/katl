@@ -766,7 +766,9 @@ does not know as unsupported, not damaged, and names the release in
 `writtenBy`; an unknown field at a version it knows is damage. A runtime that
 reads version 2 declares the node capability `extension-records-v2`. A writer
 writes the attachment at a `recordVersion` that the generation's runtime
-declares it reads, and otherwise writes admissions only.
+declares it reads, and otherwise writes admissions only. Version 1 needs no
+declaration: complete records that fit it are written for any runtime, and only
+a version 2 attachment needs `extension-records-v2`.
 
 The format a generation must have is derived from who wrote it, recorded
 outside the attachment. The generation's runtime version cannot serve: the
