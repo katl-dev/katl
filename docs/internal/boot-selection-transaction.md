@@ -180,7 +180,7 @@ The firmware variables belong to the motherboard, so replacing it or clearing
 them loses `LoaderEntryDefault`. Every loader entry has the same sort key and
 machine ID, so systemd-boot would then order generations by runtime version and
 name, and could boot one that the node has not selected, which activation
-refuses. The owner therefore keeps a copy of the published default in
+refuses while a trial is pending. The owner therefore keeps a copy of the published default in
 `loader/loader.conf`, which systemd-boot reads only when no EFI variable names
 an entry. The copy follows the default and never the one-shot or an unconfirmed
 candidate, so a node that loses its variables during a trial boots the previous

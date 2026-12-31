@@ -81,6 +81,12 @@ target; a staged `cluster apply` change, for example, is committed before its
 trial. Only a generation that has passed boot health on its trial boot, or the
 live checks of an online change, is a *healthy generation*.
 
+## Choosing a generation from the boot menu
+
+With no boot trial pending, you can boot any generation that the boot menu offers, at the console. When it passes boot health it becomes the default, and if it was the previous generation, the one you left becomes the previous generation, so you can go back the same way. During a boot trial, only the trial's own generations activate.
+
+Releases up to 2026.12.2 apply their own rules when booted: they activate only the default, the previous generation, or a generation selected with `katlctl`, unless the node reports that recovery is required. If a pick of another generation fails there with health `failed`, run `katlctl node reboot` to return to the default.
+
 ## Boot health and fallback
 
 Boot health passes when the node reaches `katl-boot-complete.target`, which is

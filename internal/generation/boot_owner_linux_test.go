@@ -476,6 +476,37 @@ func testActivateDefersEFIWrites(t *testing.T, interrupt func(*BootMover) error)
 	}
 }
 
+// The boot menu offers every retained generation, so picking any of them with no
+// trial pending activates it, and a healthy boot keeps the one it replaced as
+// the rollback target.
+func TestMenuBootsBackAndForth(t *testing.T) {
+	w := newMoveWorld(t)
+	// The default is gen1 and no rollback target is recorded, as a menu rollback
+	// on an earlier release leaves it, so gen3 is neither.
+	bootAndConfirm := func(bootID, id, replaced string) {
+		t.Helper()
+		activate(t, w, bootID, id)
+		result, err := w.mover(nil).ConfirmBoot("boot health passed")
+		if err != nil {
+			t.Fatalf("ConfirmBoot(%s) error = %v", id, err)
+		}
+		got := w.selection()
+		if !result.Promoted || got.DefaultGenerationID != id || got.BootedGenerationID != id || w.efi.entries.Default != "katl-"+id+".conf" {
+			t.Fatalf("menu boot of %s: result %#v, selection %#v, EFI %#v; want it promoted", id, result, got, w.efi.entries)
+		}
+		if got.PreviousKnownGoodGenerationID != replaced || got.PreviousKnownGoodBootEntry != "loader/entries/katl-"+replaced+".conf" {
+			t.Fatalf("menu boot of %s: rollback target %q %q, want %s", id, got.PreviousKnownGoodGenerationID, got.PreviousKnownGoodBootEntry, replaced)
+		}
+	}
+
+	bootAndConfirm("b-2", "gen3", "gen1")
+	// Picking the recorded rollback target, then the generation just left.
+	bootAndConfirm("b-3", "gen1", "gen3")
+	bootAndConfirm("b-4", "gen3", "gen1")
+	// A generation that is neither the default nor the rollback target.
+	bootAndConfirm("b-5", "outside", "gen3")
+}
+
 // While recovery is required, booting a known-good generation from the boot
 // menu is accepted, and its healthy boot makes it the default.
 func TestRecoveryBootFromMenu(t *testing.T) {
@@ -494,8 +525,8 @@ func TestRecoveryBootFromMenu(t *testing.T) {
 		t.Fatalf("ConfirmBoot() of a menu boot error = %v", err)
 	}
 	got := w.selection()
-	if got.RecoveryRequired || got.DefaultGenerationID != "gen3" || got.BootedGenerationID != "gen3" {
-		t.Fatalf("selection after a menu boot of gen3 = %#v, want gen3 default without recovery", got)
+	if got.RecoveryRequired || got.DefaultGenerationID != "gen3" || got.BootedGenerationID != "gen3" || got.PreviousKnownGoodGenerationID != "" {
+		t.Fatalf("selection after a menu boot of gen3 = %#v, want gen3 default without recovery or the failed rollback target", got)
 	}
 	if w.efi.entries.Default != "katl-gen3.conf" {
 		t.Fatalf("EFI default = %q, want gen3", w.efi.entries.Default)
@@ -584,7 +615,7 @@ func TestSecondLivePromotion(t *testing.T) {
 	if !result.Promoted {
 		t.Fatalf("ConfirmBoot() = %#v, want gen1 promoted", result)
 	}
-	assertPublished("menu boot of gen1", "gen1", "")
+	assertPublished("menu boot of gen1", "gen1", "gen2")
 	if got := w.selection(); got.BootedGenerationID != "gen1" || got.BootedBootEntry != "loader/entries/katl-gen1.conf" || got.RecoveryRequired {
 		t.Fatalf("selection = %+v, want gen1 booted with its own entry and no recovery", got)
 	}
@@ -601,7 +632,7 @@ func TestLivePromotionFallback(t *testing.T) {
 	}{
 		{
 			// The menu boots gen2, which has not passed boot health. Only the
-			// kernel names it; activation would refuse the unselected boot.
+			// kernel names it.
 			name:         "menu boot of an unproven generation",
 			boot:         func(t *testing.T, w *moveWorld) { w.reboot("b-2", "gen2") },
 			wantFallback: "gen1",
