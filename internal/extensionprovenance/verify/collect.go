@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/distribution/reference"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
@@ -222,10 +220,5 @@ func quoted(value string) string {
 }
 
 func printableLine(value string) string {
-	return fmt.Sprintf("%.*s", maxReasonValue, strings.Map(func(r rune) rune {
-		if unicode.IsPrint(r) {
-			return r
-		}
-		return ' '
-	}, value))
+	return fmt.Sprintf("%.*s", maxReasonValue, extensionprovenance.Printable(value))
 }

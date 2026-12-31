@@ -1,9 +1,12 @@
 package configbundle
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/installer/clusterplan"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
@@ -11,7 +14,8 @@ import (
 )
 
 // ConfigurationPlan renders host intent without selecting extension artifacts.
-// The node resolves selections against its current or upgrade-target runtime.
+// The node resolves selections against its current or upgrade-target runtime,
+// keeping any manifest digest that admission pinned.
 type ConfigurationPlan struct {
 	ClusterName string
 	Plan        clusterplan.Plan
@@ -19,6 +23,10 @@ type ConfigurationPlan struct {
 	// installs.
 	NodeKubeadmConfigs        map[string]kubeadmconfig.NodeInput
 	SystemExtensionSelections map[string][]systemextensionbundle.Selection
+	// SystemExtensionAdmissions holds, by node name, the records for the pinned
+	// bundle selections.
+	SystemExtensionAdmissions map[string][]extensionprovenance.Record
+	SystemExtensionReport     []ExtensionReportEntry
 }
 
 func PlanConfiguration(request BuildRequest) (ConfigurationPlan, error) {
@@ -38,12 +46,36 @@ func PlanConfiguration(request BuildRequest) (ConfigurationPlan, error) {
 		}
 		nodeConfigs[node.Name] = input
 	}
-	return ConfigurationPlan{
+	result := ConfigurationPlan{
 		ClusterName:               compiled.source.Metadata.Name,
 		Plan:                      compiled.plan,
 		NodeKubeadmConfigs:        nodeConfigs,
 		SystemExtensionSelections: compiled.selections,
-	}, nil
+	}
+	if request.ExtensionAdmitter == nil {
+		return result, nil
+	}
+
+	nodes := make([]admissionNode, 0, len(compiled.plan.Nodes))
+	for _, node := range compiled.plan.Nodes {
+		nodes = append(nodes, admissionNode{
+			name:       node.Name,
+			policy:     node.InstallManifest.Node.SystemExtensionPolicy,
+			selections: compiled.selections[node.Name],
+		})
+	}
+	ctx := request.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	admitted, err := admitExtensions(ctx, request.ExtensionAdmitter, nodes)
+	if err != nil {
+		return ConfigurationPlan{}, err
+	}
+	maps.Copy(result.SystemExtensionSelections, admitted.selections)
+	result.SystemExtensionAdmissions = admitted.records
+	result.SystemExtensionReport = admitted.report
+	return result, nil
 }
 
 func configurationSelections(source SourceConfig) (SourceConfig, map[string][]systemextensionbundle.Selection, error) {

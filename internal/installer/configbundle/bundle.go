@@ -54,11 +54,14 @@ type BuildRequest struct {
 	Context                   context.Context
 	ResolveSystemExtension    func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)
 	SystemExtensionAdmissions map[string][]extensionprovenance.Record
-	SourcePath                string
-	KatlctlVersion            string
-	KatlctlCommit             string
-	CreatedBy                 string
-	Planning                  PlanningInputs
+	// ExtensionAdmitter makes PlanConfiguration admit bundle selections. Nil
+	// performs no admission.
+	ExtensionAdmitter ExtensionAdmitter
+	SourcePath        string
+	KatlctlVersion    string
+	KatlctlCommit     string
+	CreatedBy         string
+	Planning          PlanningInputs
 }
 
 // PlanningInputs are operation-scoped mechanisms supplied by Katl, not

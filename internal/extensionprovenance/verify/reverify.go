@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
@@ -70,7 +69,7 @@ func Reverify(stored extensionprovenance.Record, policy extensionprovenance.Poli
 
 	if fresh.Verdict != stored.Verdict {
 		return Reverification{Reason: fmt.Sprintf("the retained evidence now gives verdict %s, but the record says %s: %s",
-			fresh.Verdict, stored.Verdict, strings.ReplaceAll(fresh.Reason, "\n", "; "))}
+			fresh.Verdict, stored.Verdict, fresh.ReasonLine())}
 	}
 	fresh.Reason = stored.Reason
 	if !reflect.DeepEqual(fresh, stored) {
