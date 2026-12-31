@@ -52,7 +52,15 @@ func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.
 		if releaseOwned[record.Repository] {
 			return fmt.Errorf("systemExtensionAdmissions: %q is a release-owned selection, which the release manifest binds and which takes no admission record", record.Repository)
 		}
-		if selected[record.Repository] != record.OCIManifestDigest || record.PolicyDigest != policyDigest {
+		selection, ok := selected[record.Repository]
+		if !ok || selection.OCIManifestDigest != record.OCIManifestDigest || record.PolicyDigest != policyDigest {
+			// Only an unpinned reference can resolve away from the admitted
+			// manifest, so its refusal has a remedy that needs no edit.
+			if ok && record.PolicyDigest == policyDigest {
+				if named, err := payloadbundle.ParseReference(selection.Bundle); err == nil && payloadbundle.ManifestDigest(named) == "" {
+					return fmt.Errorf("systemExtensionAdmissions: %q resolved to a different manifest from the admitted one, as happens when a tag moves; rerun `katlctl cluster apply` to admit the manifest it names now", selection.Bundle)
+				}
+			}
 			return fmt.Errorf("systemExtensionAdmissions: record for %q with manifest digest %s and policy digest %s matches no selected extension under the effective policy", record.Repository, record.OCIManifestDigest, record.PolicyDigest)
 		}
 		if err := node.SystemExtensionPolicy.Refusal(record); err != nil {
@@ -62,11 +70,11 @@ func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.
 	return nil
 }
 
-// admissible returns the OCI manifest digest of each selection that takes an
-// admission record, by repository, and the release-owned repositories, which
+// admissible returns each selection that takes an admission record, by
+// repository, and the release-owned repositories, which
 // take none.
-func admissible(node manifest.NodeConfig) (map[string]string, map[string]bool) {
-	selected := make(map[string]string, len(node.SystemExtensions))
+func admissible(node manifest.NodeConfig) (map[string]manifest.SystemExtension, map[string]bool) {
+	selected := make(map[string]manifest.SystemExtension, len(node.SystemExtensions))
 	releaseOwned := make(map[string]bool)
 	for _, selection := range node.SystemExtensions {
 		if selection.State == manifest.SystemExtensionAbsent {
@@ -76,7 +84,7 @@ func admissible(node manifest.NodeConfig) (map[string]string, map[string]bool) {
 			releaseOwned[selection.Repository()] = true
 			continue
 		}
-		selected[selection.Repository()] = selection.OCIManifestDigest
+		selected[selection.Repository()] = selection
 	}
 	return selected, releaseOwned
 }
@@ -97,7 +105,7 @@ func CandidateAdmissions(node manifest.NodeConfig, source SourceGeneration, supp
 	selected, _ := admissible(node)
 	for _, record := range source.Records.Admissions {
 		replaced := slices.ContainsFunc(supplied, func(other extensionprovenance.Record) bool { return other.Repository == record.Repository })
-		if replaced || selected[record.Repository] != record.OCIManifestDigest || record.PolicyDigest != policyDigest || node.SystemExtensionPolicy.Refusal(record) != nil {
+		if replaced || selected[record.Repository].OCIManifestDigest != record.OCIManifestDigest || record.PolicyDigest != policyDigest || node.SystemExtensionPolicy.Refusal(record) != nil {
 			continue
 		}
 		admissions = append(admissions, record)
