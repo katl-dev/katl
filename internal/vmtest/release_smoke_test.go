@@ -330,7 +330,7 @@ func runReleaseLifecycle(t *testing.T, source, candidate, extensionsDir string, 
 			// A generation the candidate applies carries extension records,
 			// which the source release must still list and boot.
 			desired := filepath.Join(filepath.Dir(config), "cluster.records.yaml")
-			if err := writeInstalledConfig(j.installed, j.address, desired, map[string]any{"sets": map[string]any{
+			if err := writeInstalledConfig(j.installed, j.address, desired, map[string]any{"fileSets": map[string]any{
 				"records": map[string]any{"files": []any{
 					map[string]any{"path": "/etc/modprobe.d/90-katl-records.conf", "content": "options loop max_loop=64\n"},
 				}},
