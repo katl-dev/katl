@@ -80,10 +80,25 @@ func nodeVolumeStatus(ctx context.Context, root, currentGeneration string, runne
 		names = append(names, volume.Name)
 	}
 	faults := volumeFaultDiagnostics(ctx, devices, discoveryRun, root, currentGeneration, names)
+	// A volume held back by a binding fault is not mounted by enrolling the TPM.
+	if len(faults) == 0 {
+		nameLockedVolumeRecovery(out)
+	}
 	for _, volume := range out {
 		if fault, ok := faults[volume.Name]; ok && volume.ActiveState != "active" {
 			volume.FailureDiagnostic = strings.TrimSpace(fault + "\n" + volume.FailureDiagnostic)
 		}
 	}
 	return out, nil
+}
+
+func nameLockedVolumeRecovery(volumes []*agentapi.VolumeStatus) {
+	const remedy = "The volume is locked. Run 'katlctl node encryption enroll-tpm' to unlock it with its saved recovery key and replace its TPM credential."
+	for _, volume := range volumes {
+		if volume.ActiveState == "active" || volume.Encryption.GetState() != "locked" {
+			continue
+		}
+		volume.Encryption.Diagnostic = strings.TrimSpace(remedy + "\n" + volume.Encryption.Diagnostic)
+		volume.FailureDiagnostic = strings.TrimSpace(remedy + "\n" + volume.FailureDiagnostic)
+	}
 }
