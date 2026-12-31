@@ -342,17 +342,17 @@ func TestCandidateRecordsTakesEachSelectionFromItsSource(t *testing.T) {
 	removed.State, removed.Payloads = manifest.SystemExtensionAbsent, nil
 	source := SourceGeneration{ID: "7", Selections: []manifest.SystemExtension{kept}, Records: &generation.ExtensionRecords{Extensions: []generation.ExtensionEntry{storedEntry()}}}
 
-	got, err := CandidateRecords([]manifest.SystemExtension{kept}, source, payloads)
+	got, err := CandidateRecords([]manifest.SystemExtension{kept}, source, payloads, Runtime{})
 	if err != nil || len(got) != 1 || !reflect.DeepEqual(got[0], storedEntry()) {
 		t.Fatalf("CandidateRecords(kept) = %+v, %v; want the stored record", got, err)
 	}
 
-	got, err = CandidateRecords([]manifest.SystemExtension{replaced}, source, payloads)
+	got, err = CandidateRecords([]manifest.SystemExtension{replaced}, source, payloads, Runtime{})
 	if err != nil || len(got) != 1 || got[0].BundleManifestDigest != replaced.BundleManifestDigest || got[0].Record.ArtifactKind != "katl.system-extension.v1" {
 		t.Fatalf("CandidateRecords(replaced) = %+v, %v; want a record of the new selection", got, err)
 	}
 
-	got, err = CandidateRecords([]manifest.SystemExtension{removed}, source, nil)
+	got, err = CandidateRecords([]manifest.SystemExtension{removed}, source, nil, Runtime{})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("CandidateRecords(removed) = %+v, %v; want no records", got, err)
 	}
@@ -365,7 +365,7 @@ func TestCandidateRecordsRefusesKeptSelectionWithoutItsRecord(t *testing.T) {
 	selection := retainedSelection()
 	source := SourceGeneration{Node: "cp-1", ID: "7", Selections: []manifest.SystemExtension{selection}, Records: &generation.ExtensionRecords{Extensions: []generation.ExtensionEntry{otherEntry("sha256:" + strings.Repeat("9", 64))}}}
 
-	got, err := CandidateRecords([]manifest.SystemExtension{selection}, source, map[string][]byte{"sha256:" + strings.Repeat("3", 64): image})
+	got, err := CandidateRecords([]manifest.SystemExtension{selection}, source, map[string][]byte{"sha256:" + strings.Repeat("3", 64): image}, Runtime{})
 
 	if !errors.Is(err, generation.ErrExtensionRecordsDamaged) {
 		t.Fatalf("CandidateRecords() = %+v, %v; want damaged records", got, err)

@@ -16,9 +16,11 @@ import (
 	"github.com/katl-dev/katl/internal/kernelmodule"
 )
 
-func TestReadSelectedNodeRefusesUnsatisfiedExtensionABI(t *testing.T) {
+// embeddedABIArchive compiles a config that selects a v3 bundle for image
+// without evaluating its requirements, as an external compiler could.
+func embeddedABIArchive(t *testing.T, image manifest.KatlosImage) ([]byte, string) {
+	t.Helper()
 	const repository = "registry.example/gvisor"
-	image := testKatlosImage()
 	payloadPath := filepath.Join(t.TempDir(), "gvisor.raw")
 	writeFile(t, payloadPath, "sysext bytes")
 	layout := t.TempDir()
@@ -50,10 +52,33 @@ func TestReadSelectedNodeRefusesUnsatisfiedExtensionABI(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err = ReadSelectedNode(bytes.NewReader(archive), ReadOptions{NodeName: "cp-1", ExpectedDigest: result.Digest})
+	return archive, result.Digest
+}
+
+func TestReadSelectedNodeRefusesUnsatisfiedExtensionABI(t *testing.T) {
+	archive, digest := embeddedABIArchive(t, testKatlosImage())
+
+	_, err := ReadSelectedNode(bytes.NewReader(archive), ReadOptions{NodeName: "cp-1", ExpectedDigest: digest})
 	const want = `requirement abi equals "katl-extension-1" is unsatisfied (target advertises [])`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("ReadSelectedNode() error = %v, want %s", err, want)
+	}
+}
+
+// The node records a v3 selection from its bundle manifest, so the manifest
+// travels with the payloads.
+func TestReadSelectedNodeCarriesABIBundleManifest(t *testing.T) {
+	image := testKatlosImage()
+	image.Version = "2026.12.0-dev.3"
+	archive, digest := embeddedABIArchive(t, image)
+
+	selected, err := ReadSelectedNode(bytes.NewReader(archive), ReadOptions{NodeName: "cp-1", ExpectedDigest: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloads := selected.SystemExtensionPayloads
+	if len(payloads) != 1 || !strings.Contains(payloads[0].BundleManifest, systemextensionbundle.ABIArtifactKind) {
+		t.Fatalf("payloads = %+v, want the v3 bundle manifest with the payload", payloads)
 	}
 }
 

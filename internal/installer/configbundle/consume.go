@@ -45,6 +45,8 @@ type SelectedNodeMaterial struct {
 type SystemExtensionPayload struct {
 	Ref  manifest.SystemExtensionPayloadRef
 	Data []byte
+	// BundleManifest is set only for a selection that CarriedManifest names.
+	BundleManifest string
 }
 
 type Bundle struct {
@@ -180,7 +182,7 @@ func ReadSelectedNode(reader io.Reader, options ReadOptions) (SelectedNodeMateri
 	if err := verifyEmbeddedExtensionSelections(archive, bundle.Cluster.SystemExtensions, installManifest); err != nil {
 		return SelectedNodeMaterial{}, fmt.Errorf("node %q: %w", node.Name, err)
 	}
-	systemExtensionPayloads, err := selectedSystemExtensionPayloads(archive, node, installManifest.Node.SystemExtensions)
+	systemExtensionPayloads, err := selectedSystemExtensionPayloads(archive, node, bundle.Cluster.SystemExtensions, installManifest.Node.SystemExtensions)
 	if err != nil {
 		return SelectedNodeMaterial{}, err
 	}
@@ -204,11 +206,21 @@ func ReadSelectedNode(reader io.Reader, options ReadOptions) (SelectedNodeMateri
 	}, nil
 }
 
-func selectedSystemExtensionPayloads(archive ociArchive, node NodeRecord, extensions []manifest.SystemExtension) ([]SystemExtensionPayload, error) {
+func selectedSystemExtensionPayloads(archive ociArchive, node NodeRecord, records []SystemExtensionBundleRecord, extensions []manifest.SystemExtension) ([]SystemExtensionPayload, error) {
 	refs := make(map[string]manifest.SystemExtensionPayloadRef)
+	carried := make(map[string]string)
 	for _, extension := range extensions {
+		var bundleManifest string
+		if extension.State != manifest.SystemExtensionAbsent {
+			data, err := embeddedBundleManifest(archive, records, extension)
+			if err != nil {
+				return nil, err
+			}
+			bundleManifest = systemextensionbundle.CarriedManifest(data)
+		}
 		for _, payload := range extension.Payloads {
 			refs[payload.Digest] = payload
+			carried[payload.Digest] = bundleManifest
 		}
 	}
 	out := make([]SystemExtensionPayload, 0, len(node.SystemExtensionPayloads))
@@ -224,7 +236,7 @@ func selectedSystemExtensionPayloads(archive ociArchive, node NodeRecord, extens
 		if ref.SizeBytes != int64(len(data)) || ref.MediaType != descriptor.MediaType {
 			return nil, fmt.Errorf("selected system extension payload %s descriptor does not match desired state", descriptor.Digest)
 		}
-		out = append(out, SystemExtensionPayload{Ref: ref, Data: data})
+		out = append(out, SystemExtensionPayload{Ref: ref, Data: data, BundleManifest: carried[descriptor.Digest]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Ref.Digest < out[j].Ref.Digest })
 	return out, nil

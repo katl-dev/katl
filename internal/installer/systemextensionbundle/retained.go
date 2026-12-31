@@ -96,9 +96,11 @@ func absent(selection manifest.SystemExtension) bool {
 
 // CandidateRecords returns the record of every selection of a candidate
 // generation. It is the one producer of the records a generation stores: a kept
-// selection takes RetainedRecord and a new one LegacyRecord. payloads holds
-// verified payload bytes by manifest digest.
-func CandidateRecords(candidate []manifest.SystemExtension, source SourceGeneration, payloads map[string][]byte) ([]generation.ExtensionEntry, error) {
+// selection takes RetainedRecord, and a new one is inspected when it is a v3
+// bundle that runtime admits and takes LegacyRecord otherwise. content holds
+// verified bytes by digest: the payloads, and the bundle manifest of each
+// selection that CarriedManifest names.
+func CandidateRecords(candidate []manifest.SystemExtension, source SourceGeneration, content map[string][]byte, runtime Runtime) ([]generation.ExtensionEntry, error) {
 	var entries []generation.ExtensionEntry
 	for _, selection := range candidate {
 		if absent(selection) {
@@ -106,7 +108,7 @@ func CandidateRecords(candidate []manifest.SystemExtension, source SourceGenerat
 		}
 		named := make(map[string][]byte, len(selection.Payloads))
 		for _, payload := range selection.Payloads {
-			if data, ok := payloads[payload.Digest]; ok {
+			if data, ok := content[payload.Digest]; ok {
 				named[payload.Name] = data
 			}
 		}
@@ -114,6 +116,8 @@ func CandidateRecords(candidate []manifest.SystemExtension, source SourceGenerat
 		var err error
 		if source.keeps(selection) {
 			entry, err = RetainedRecord(selection, source.Records, named)
+		} else if bundle, ok := abiBundle(content[selection.BundleManifestDigest], runtime.Version); ok {
+			entry, err = inspectedRecord(selection, bundle, named, runtime)
 		} else {
 			entry, err = LegacyRecord(selection, named)
 		}
