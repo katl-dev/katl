@@ -71,11 +71,9 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 	check.privateID = idError == nil && !reserved
 	if idError != nil {
 		check.reject("extension id", "manifest.name", "%v. Choose a valid, unused id", idError)
-	} else if reserved {
-		check.reject("extension id", "manifest.name", "%q is a reserved integration name on the target. Choose an unused id", bundle.Name)
 	}
-	for _, conflict := range target.ExtensionIDConflicts(bundle.Name) {
-		check.reject("extension id", conflict, "the target base already owns this prefix. Choose an unused id")
+	for _, refusal := range idRefusals(target, bundle.Name) {
+		check.reject("extension id", refusal.subject, "%s", refusal.reason)
 	}
 
 	architecture, err := extensionrecord.Architecture(bundle.Architecture)

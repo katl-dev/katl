@@ -93,8 +93,9 @@ func absent(selection manifest.SystemExtension) bool {
 // CandidateRecords returns the record of every selection of a candidate
 // generation. It is the one producer of the records a generation stores: a kept
 // selection takes RetainedRecord and a new one LegacyRecord, except that a
-// selection whose v3 bundle manifest content holds is inspected, and admitted
-// or refused by runtime, unless the source already holds records. content holds
+// selection whose v3 bundle manifest content holds is inspected under runtime's
+// facts unless the source already holds records. Decide judges whether runtime
+// admits the result. content holds
 // verified bytes by digest: the payloads, and the bundle manifest of each
 // selection that CarriedManifest names.
 func CandidateRecords(candidate []manifest.SystemExtension, source SourceGeneration, content map[string][]byte, runtime Runtime) ([]generation.ExtensionEntry, error) {

@@ -369,21 +369,15 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		// follow disk preparation. The materials are validated, so each holds
 		// the bytes of its digest.
 		runtime := systemextensionbundle.Runtime{
-			Version: payload.Index.Version,
-			TargetFacts: func() (targetfacts.Facts, error) {
-				measured, err := payload.TargetFacts()
-				if err != nil {
-					return targetfacts.Facts{}, err
-				}
-				if measured == nil {
-					return targetfacts.Facts{}, errors.New("the KatlOS image carries no target facts")
-				}
-				return measured.Facts, nil
-			},
+			Root:        target,
+			TargetFacts: payload.MeasuredFacts,
 		}
 		install.extensionEntries, err = systemextensionbundle.CandidateRecords(install.Manifest.Node.SystemExtensions, systemextensionbundle.SourceGeneration{}, configapply.RecordContent(install.SystemExtensionPayloads), runtime)
 		if err != nil {
 			return fmt.Errorf("record selected extensions before disk preparation: %w. Remove the extension from systemExtensions or select another bundle of it, then run katlctl install apply again", err)
+		}
+		if err := systemextensionbundle.Decide(runtime, install.Manifest.Node.SystemExtensions, install.extensionEntries); err != nil {
+			return fmt.Errorf("check selected extensions before disk preparation: %w", err)
 		}
 		install.runtimeReadsUninventoried = runtimecapability.Declares(payload.ReadRuntimeMember, targetfacts.ExtensionRecordsV2Capability)
 		sources := map[string]string{}

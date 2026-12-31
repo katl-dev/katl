@@ -1,0 +1,187 @@
+package systemextensionbundle
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/pathinventory"
+	"github.com/katl-dev/katl/internal/targetfacts"
+)
+
+// kept is a selection a generation already holds, with its record.
+type kept struct {
+	selection manifest.SystemExtension
+	record    extensionfacts.Record
+}
+
+func keptExtension(name, kind string, claims ...extensionfacts.Claim) kept {
+	selection := manifest.SystemExtension{
+		Bundle:                     "registry.example/" + name + "@sha256:" + strings.Repeat("1", 64),
+		OCIManifestDigest:          "sha256:" + strings.Repeat("1", 64),
+		BundleManifestDigest:       "sha256:" + strings.Repeat("2", 64),
+		Architecture:               "x86_64",
+		SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+		Payloads:                   []manifest.SystemExtensionPayloadRef{{Name: name + ".raw", Role: SysextRole, Digest: "sha256:" + strings.Repeat("3", 64)}},
+	}
+	record := extensionfacts.Record{ArtifactKind: kind, Claims: claims, Images: []extensionfacts.Image{{FileName: name + ".raw", Class: extensionrecord.Sysext}}}
+	if kind == ABIArtifactKind {
+		record.Requires = abiRequirements("core")
+	}
+	return kept{selection, record}
+}
+
+func decide(runtime Runtime, extensions ...kept) error {
+	var selections []manifest.SystemExtension
+	var records []generation.ExtensionEntry
+	for _, extension := range extensions {
+		binding := SelectionBinding(extension.selection)
+		selections = append(selections, extension.selection)
+		records = append(records, generation.ExtensionEntry{
+			Repository:        extension.selection.Repository(),
+			OCIManifestDigest: binding.OCIManifestDigest, BundleManifestDigest: binding.BundleManifestDigest,
+			Payloads: binding.Payloads, Record: extension.record,
+		})
+	}
+	return Decide(runtime, selections, records)
+}
+
+func TestDecideJudgesKeptSelectionsAgainstTheRuntime(t *testing.T) {
+	handler := extensionfacts.Claim{Kind: "containerd.runtime", Name: "kata"}
+	state := extensionfacts.Claim{Kind: "state-directory", Name: "kata"}
+	facts := func(change func(*targetfacts.Facts)) func() (targetfacts.Facts, error) {
+		return func() (targetfacts.Facts, error) {
+			measured := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{Systemd: 259}}
+			if change != nil {
+				change(&measured)
+			}
+			return measured, nil
+		}
+	}
+	noFacts := func() (targetfacts.Facts, error) {
+		return targetfacts.Facts{}, errors.New("no facts file")
+	}
+	module := keptExtension("demo", ABIArtifactKind)
+	module.record.Requires = append(module.record.Requires, extensionfacts.Requirement{Kind: "kernel-module", Comparison: "present", Operand: json.RawMessage(`"x"`)})
+
+	for _, test := range []struct {
+		name       string
+		facts      func() (targetfacts.Facts, error)
+		extensions []kept
+		want       []string
+	}{
+		{
+			name:  "unchanged target",
+			facts: facts(nil),
+			extensions: []kept{
+				keptExtension("demo", ABIArtifactKind, handler, state),
+				keptExtension("other", ArtifactKind),
+			},
+		},
+		{
+			name:       "handler the target now reserves",
+			facts:      facts(func(f *targetfacts.Facts) { f.Policy.ReservedHandlerNames = []string{"kata"} }),
+			extensions: []kept{keptExtension("demo", ABIArtifactKind, handler)},
+			want:       []string{`"registry.example/demo": claim containerd.runtime "kata" is reserved`},
+		},
+		{
+			name:       "directory the target now reserves",
+			facts:      facts(func(f *targetfacts.Facts) { f.Policy.ReservedStateDirectoryNames = []string{"kata"} }),
+			extensions: []kept{keptExtension("demo", ABIArtifactKind, extensionfacts.Claim{Kind: "cache-directory", Name: "kata"})},
+			want:       []string{`claim cache-directory "kata" is reserved`},
+		},
+		{
+			name: "id the target base now owns",
+			facts: facts(func(f *targetfacts.Facts) {
+				f.BasePaths = pathinventory.Inventory{"etc/demo": {Type: pathinventory.Directory}}
+			}),
+			extensions: []kept{keptExtension("demo", ABIArtifactKind)},
+			want:       []string{`extension id "demo": the target base already owns this prefix`},
+		},
+		{
+			name:       "two claimants",
+			facts:      facts(nil),
+			extensions: []kept{keptExtension("demo", ABIArtifactKind, handler), keptExtension("other", ABIArtifactKind, handler)},
+			want:       []string{`"registry.example/demo" and "registry.example/other" both claim containerd.runtime "kata"`},
+		},
+		{
+			name:       "requirement without an evaluator",
+			facts:      facts(nil),
+			extensions: []kept{module},
+			want:       []string{`requirement kernel-module present "x" is unsatisfied`, "This release cannot evaluate it"},
+		},
+		{
+			name:       "v3 on a runtime without facts",
+			facts:      noFacts,
+			extensions: []kept{keptExtension("demo", ABIArtifactKind)},
+			want:       []string{`"registry.example/demo": runtime 2026.12.0-dev.3 advertises no extension facts`, "no facts file"},
+		},
+		{
+			name:       "legacy on a runtime without facts",
+			facts:      noFacts,
+			extensions: []kept{keptExtension("demo", ArtifactKind)},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := runtimeOf("2026.12.0-dev.3")
+			runtime.TargetFacts = test.facts
+			err := decide(runtime, test.extensions...)
+			if len(test.want) == 0 {
+				if err != nil {
+					t.Fatalf("Decide() = %v, want admission", err)
+				}
+				return
+			}
+			for _, want := range test.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("Decide() = %v, want %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDecideBindsLegacySelectionsToTheRuntime(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*generation.RootSelection)
+		want   string
+	}{
+		{
+			name:   "architecture",
+			change: func(root *generation.RootSelection) { root.Architecture = "aarch64" },
+			want:   `"registry.example/demo" architecture "x86_64" is incompatible with runtime architecture "aarch64"`,
+		},
+		{
+			name:   "runtime interface",
+			change: func(root *generation.RootSelection) { root.RuntimeInterface = "katl-runtime-2" },
+			want:   `does not support runtime interface "katl-runtime-2" (it supports ["katl-runtime-1"])`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := runtimeOf("2026.12.0")
+			test.change(&runtime.Root)
+
+			err := decide(runtime, keptExtension("demo", ArtifactKind))
+
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Decide() = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestDecideRefusesASelectionWithoutARecord(t *testing.T) {
+	selection := keptExtension("demo", ArtifactKind).selection
+
+	err := Decide(runtimeOf("2026.12.0"), []manifest.SystemExtension{selection}, nil)
+
+	if err == nil || !strings.Contains(err.Error(), "holds no record") {
+		t.Fatalf("Decide() = %v, want the unrecorded selection refused", err)
+	}
+}

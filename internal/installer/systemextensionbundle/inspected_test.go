@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
@@ -38,10 +39,12 @@ func abiSelection(t *testing.T, requires ...extensionfacts.Requirement) (manifes
 	}
 	descriptor := built.Bundle.Payloads[0]
 	selection := manifest.SystemExtension{
-		Bundle:               "registry.example/demo@sha256:" + strings.Repeat("1", 64),
-		OCIManifestDigest:    "sha256:" + strings.Repeat("1", 64),
-		BundleManifestDigest: built.ManifestHash,
-		Payloads:             []manifest.SystemExtensionPayloadRef{payloadReference(descriptor)},
+		Architecture:               "x86_64",
+		SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+		Bundle:                     "registry.example/demo@sha256:" + strings.Repeat("1", 64),
+		OCIManifestDigest:          "sha256:" + strings.Repeat("1", 64),
+		BundleManifestDigest:       built.ManifestHash,
+		Payloads:                   []manifest.SystemExtensionPayloadRef{payloadReference(descriptor)},
 	}
 	return selection, map[string][]byte{descriptor.Digest: image, selection.BundleManifestDigest: built.Manifest}
 }
@@ -52,12 +55,22 @@ func abiRequirements(classes ...string) []extensionfacts.Requirement {
 }
 
 func runtimeOf(version string) Runtime {
-	return Runtime{Version: version, TargetFacts: func() (targetfacts.Facts, error) {
+	return Runtime{Root: generation.RootSelection{RuntimeVersion: version, Architecture: "x86_64", RuntimeInterface: "katl-runtime-1"}, TargetFacts: func() (targetfacts.Facts, error) {
 		return targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{Systemd: 259}}, nil
 	}}
 }
 
-func TestCandidateRecordsAdmitsABIOnlyOnDevelopmentBuilds(t *testing.T) {
+// admit records a new selection and decides it, as plan and apply do.
+func admit(selection manifest.SystemExtension, content map[string][]byte, runtime Runtime) ([]generation.ExtensionEntry, error) {
+	selections := []manifest.SystemExtension{selection}
+	records, err := CandidateRecords(selections, SourceGeneration{}, content, runtime)
+	if err != nil {
+		return nil, err
+	}
+	return records, Decide(runtime, selections, records)
+}
+
+func TestDecideAdmitsABIOnlyOnDevelopmentBuilds(t *testing.T) {
 	selection, content := abiSelection(t, abiRequirements("core", "systemd.units")...)
 	for _, test := range []struct {
 		version string
@@ -73,16 +86,16 @@ func TestCandidateRecordsAdmitsABIOnlyOnDevelopmentBuilds(t *testing.T) {
 		{"", false},
 	} {
 		t.Run(test.version, func(t *testing.T) {
-			got, err := CandidateRecords([]manifest.SystemExtension{selection}, SourceGeneration{}, content, runtimeOf(test.version))
+			got, err := admit(selection, content, runtimeOf(test.version))
 			if !test.admit {
 				if err == nil || !strings.Contains(err.Error(), `requirement abi equals "katl-extension-1" is unsatisfied`) {
-					t.Fatalf("CandidateRecords() = %+v, %v; want the v3 bundle refused", got, err)
+					t.Fatalf("admission = %+v, %v; want the v3 bundle refused", got, err)
 				}
 				return
 			}
 			if err != nil || len(got) != 1 || got[0].Record.ArtifactKind != ABIArtifactKind || got[0].BundleManifestDigest != selection.BundleManifestDigest ||
 				!slices.ContainsFunc(got[0].Record.Requires, func(r extensionfacts.Requirement) bool { return r.Kind == "abi" }) {
-				t.Fatalf("CandidateRecords() = %+v, %v; want an inspected record", got, err)
+				t.Fatalf("admission = %+v, %v; want an inspected record", got, err)
 			}
 		})
 	}
@@ -97,7 +110,7 @@ func TestCandidateRecordsInspectsKeptABISelectionWithoutRecords(t *testing.T) {
 	got, err := CandidateRecords([]manifest.SystemExtension{selection}, source, content, runtimeOf("2026.12.0-dev.3"))
 
 	if err != nil || len(got) != 1 || got[0].Record.ArtifactKind != ABIArtifactKind {
-		t.Fatalf("CandidateRecords() = %+v, %v; want an inspected record", got, err)
+		t.Fatalf("admission = %+v, %v; want an inspected record", got, err)
 	}
 }
 
@@ -115,9 +128,9 @@ func TestCandidateRecordsRefusesUnadmittedABIContent(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			selection, content := abiSelection(t, test.requires...)
-			got, err := CandidateRecords([]manifest.SystemExtension{selection}, SourceGeneration{}, content, runtimeOf("2026.12.0-dev.3"))
+			got, err := admit(selection, content, runtimeOf("2026.12.0-dev.3"))
 			if err == nil || !strings.Contains(err.Error(), test.want) {
-				t.Fatalf("CandidateRecords() = %+v, %v; want %q", got, err, test.want)
+				t.Fatalf("admission = %+v, %v; want %q", got, err, test.want)
 			}
 		})
 	}

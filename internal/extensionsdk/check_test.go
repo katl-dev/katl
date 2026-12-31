@@ -396,7 +396,7 @@ func TestCheckFailsUninspectableBundle(t *testing.T) {
 		t.Errorf("errors = %q", got)
 	}
 	other := targetImage(t, func(f *target) { f.index.Architecture, f.facts.Architecture = "aarch64", "aarch64" })
-	if got := staticErrors(t, other); !strings.Contains(got, `architecture "x86_64" does not match target "aarch64"`) {
+	if got := staticErrors(t, other); !strings.Contains(got, `architecture "x86_64" is incompatible with runtime architecture "aarch64"`) {
 		t.Errorf("errors for another architecture = %q", got)
 	}
 }

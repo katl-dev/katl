@@ -14,9 +14,9 @@ import (
 
 // Runtime is the runtime that a candidate generation boots.
 type Runtime struct {
-	Version string
+	Root generation.RootSelection
 	// TargetFacts reads the measured facts of that runtime. It is called only
-	// for a selection that has to be inspected.
+	// for a v3 selection.
 	TargetFacts func() (targetfacts.Facts, error)
 }
 
@@ -32,8 +32,9 @@ func CarriedManifest(data []byte) string {
 }
 
 // inspectedRecord builds the record of a v3 selection from its verified bundle
-// manifest and payloads, keyed by file name, and refuses one that the runtime
-// does not admit.
+// manifest and payloads, keyed by file name, and refuses one that fails
+// inspection under the runtime's facts. Whether the runtime admits the record is
+// Decide's.
 func inspectedRecord(selection manifest.SystemExtension, bundle Bundle, payloads map[string][]byte, runtime Runtime) (generation.ExtensionEntry, error) {
 	repository := selection.Repository()
 	refuse := func(err error) (generation.ExtensionEntry, error) {
@@ -59,11 +60,6 @@ func inspectedRecord(selection manifest.SystemExtension, bundle Bundle, payloads
 	if err != nil {
 		return refuse(err)
 	}
-	facts := abiFacts(runtime.Version)
-	facts.Interfaces = RequirementFacts(measured).Interfaces
-	if err := Evaluate(record.Requires, facts); err != nil {
-		return refuse(err)
-	}
 
 	binding := SelectionBinding(selection)
 	return generation.ExtensionEntry{
@@ -76,7 +72,7 @@ func inspectedRecord(selection manifest.SystemExtension, bundle Bundle, payloads
 }
 
 // abiBundle decodes data when it is the manifest of a v3 bundle. Whether a
-// runtime admits the bundle is inspectedRecord's decision.
+// runtime admits the bundle is Decide's.
 func abiBundle(data []byte) (Bundle, bool) {
 	if len(data) == 0 {
 		return Bundle{}, false

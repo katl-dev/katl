@@ -921,7 +921,8 @@ The decision takes:
   generated configuration layer, each with its record;
 - the target facts and the inventory contents they bind;
 - the effective operator configuration for the candidate: the paths the
-  operator's files provide and the claims derived from them.
+  operator's files provide. Operator files derive no claims
+  ([Integration hooks](#integration-hooks), rule 2).
 
 The operator's files are those whose paths the operator names: an extension
 entry's configuration files and drop-ins, host-configuration file sets, and

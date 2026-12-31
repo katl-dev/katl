@@ -54,6 +54,9 @@ func planHostExtensions(ctx context.Context, current manifest.Manifest, payload 
 		if err != nil {
 			return hostExtensionPlan{}, fmt.Errorf("resolve upgrade extension %q: %w", selected.Repository(), err)
 		}
+		if err := systemextensionbundle.EvaluateUnmeasured(resolved.Bundle, payload.Index.ExtensionRelease.Target); err != nil {
+			return hostExtensionPlan{}, fmt.Errorf("resolve upgrade extension %q: %w", selected.Repository(), err)
+		}
 		plan.manifest.Node.SystemExtensions[i] = desired
 		plan.desired = append(plan.desired, desired)
 		for _, previous := range selected.Payloads {

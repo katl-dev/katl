@@ -33,7 +33,7 @@ func (i *inspector) containerd(name string, data []byte) {
 		return
 	}
 	for _, handler := range slices.Sorted(maps.Keys(handlers)) {
-		i.claim(name, extensionfacts.Claim{Kind: "containerd.runtime", Name: handler}, i.target.Policy.ReservedHandlerNames)
+		i.claim(name, extensionfacts.Claim{Kind: "containerd.runtime", Name: handler})
 		i.handlers = append(i.handlers, runtimeHandler{path: name, name: handler, table: handlers[handler]})
 	}
 }
@@ -190,7 +190,7 @@ func (i *inspector) unit(name string, data []byte) {
 			continue
 		}
 		for _, directory := range strings.Fields(value) {
-			i.claim(name, extensionfacts.Claim{Kind: kind, Name: unquoteUnitWord(directory)}, i.target.Policy.ReservedStateDirectoryNames)
+			i.claim(name, extensionfacts.Claim{Kind: kind, Name: unquoteUnitWord(directory)})
 		}
 	}
 	if pending.Len() != 0 {
@@ -279,12 +279,12 @@ func (i *inspector) baseGroup(group string) bool {
 	return slices.Contains(i.target.BaseGroups, group)
 }
 
-func (i *inspector) claim(path string, claim extensionfacts.Claim, reserved []string) {
+func (i *inspector) claim(path string, claim extensionfacts.Claim) {
 	if err := validateClaim(claim); err != nil {
 		i.reject("claim", path, "%v. Use a literal, valid name", err)
 		return
 	}
-	if slices.Contains(reserved, claim.Name) {
+	if slices.Contains(reservedNames(i.target.Policy, claim.Kind), claim.Name) {
 		i.reject("reserved claim", path, "%s/%s is reserved by the target. Use an unused name", claim.Kind, claim.Name)
 	}
 	if _, exists := i.claims[claim]; !exists {

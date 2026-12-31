@@ -223,6 +223,8 @@ func Evaluate(requires []extensionfacts.Requirement, facts Facts) error {
 				message += ". Use a target that provides this path class or rebuild without the content that needs it"
 			case "interface":
 				message += fmt.Sprintf(". Use a target whose %s interface satisfies this or change what the extension needs", requirement.Name)
+			default:
+				message += ". This release cannot evaluate it. Select a bundle that does not declare it"
 			}
 			failures = append(failures, errors.New(message))
 		}
@@ -266,19 +268,23 @@ func satisfiedBy(r extensionfacts.Requirement, values []string) bool {
 	return false
 }
 
-func evaluateTarget(bundle Bundle, target extensionrelease.Target) error {
+// EvaluateUnmeasured evaluates a v3 bundle against what the target release
+// advertises without measured facts, which is no interface. It is for an
+// operation that reaches no Decide.
+func EvaluateUnmeasured(bundle Bundle, target extensionrelease.Target) error {
 	if bundle.ArtifactKind == ABIArtifactKind {
-		if err := Evaluate(bundle.Requires, targetFacts(target)); err != nil {
+		if err := Evaluate(bundle.Requires, abiFacts(target.Version)); err != nil {
 			return fmt.Errorf("extension %q: %w", bundle.Name, err)
 		}
 	}
 	return nil
 }
 
-// targetFacts is what a bundle's requirements are evaluated against before a
-// node inspects it. It measures no interface.
-func targetFacts(target extensionrelease.Target) Facts {
-	return abiFacts(target.Version)
+// evaluateRelease refuses at acquisition what the target's version alone
+// decides. Interfaces need the target's measured facts, which Decide reads.
+func evaluateRelease(bundle Bundle, target extensionrelease.Target) error {
+	bundle.Requires = slices.DeleteFunc(slices.Clone(bundle.Requires), func(r extensionfacts.Requirement) bool { return r.Kind == "interface" })
+	return EvaluateUnmeasured(bundle, target)
 }
 
 // abiFacts is what a runtime of this version advertises of the extension ABI.

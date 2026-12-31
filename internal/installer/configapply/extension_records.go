@@ -48,16 +48,35 @@ func RecordContent(materials []SystemExtensionPayload) map[string][]byte {
 	return content
 }
 
-// candidateRuntime is the running runtime, which an applied configuration keeps.
+// admitExtensions returns the records of the generation that applying node
+// creates, and refuses a selection that its runtime does not admit. Plan, apply
+// and preparation call it before anything is staged.
+func (request TrustedBundleRequest) admitExtensions(node manifest.NodeConfig, materials []SystemExtensionPayload) (*generation.ExtensionRecords, error) {
+	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, node.SystemExtensions, materials); err != nil {
+		return nil, err
+	}
+	records, err := request.candidateExtensionRecords(node, materials)
+	if err != nil {
+		return nil, err
+	}
+	if err := systemextensionbundle.Decide(request.candidateRuntime(), node.SystemExtensions, records.Extensions); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+// candidateRuntime is the runtime that the applied generation boots: the running
+// one, unless an upgrade carries the configuration to another.
 func (request TrustedBundleRequest) candidateRuntime() systemextensionbundle.Runtime {
-	return systemextensionbundle.Runtime{
-		Version: request.CurrentRecord.Root.RuntimeVersion,
-		TargetFacts: func() (targetfacts.Facts, error) {
+	runtime := systemextensionbundle.Runtime{Root: request.CurrentRecord.Root, TargetFacts: request.TargetFacts}
+	if runtime.TargetFacts == nil {
+		runtime.TargetFacts = func() (targetfacts.Facts, error) {
 			data, err := os.ReadFile(filepath.Join(request.Root, targetfacts.RecordPath))
 			if err != nil {
 				return targetfacts.Facts{}, err
 			}
 			return targetfacts.Decode(data)
-		},
+		}
 	}
+	return runtime
 }
