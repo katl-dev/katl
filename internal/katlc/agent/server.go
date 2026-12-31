@@ -1572,6 +1572,10 @@ func (s *Server) operationStatus(record operation.OperationRecord, includeDiagno
 	if record.KubeadmUpgradeEvidence != nil {
 		out.EtcdUpgrade = etcdEvidenceProto(record.KubeadmUpgradeEvidence.Etcd)
 	}
+	// Released agents left the flag on some failed operations.
+	if record.Terminal && record.Result != operation.ResultSucceeded {
+		out.BootHealthPending = false
+	}
 	if strings.TrimSpace(record.CandidateGenerationID) == "" {
 		return out
 	}
