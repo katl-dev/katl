@@ -258,7 +258,7 @@ func TestKubernetesUpgradeInterruptSaysWhatKeepsRunning(t *testing.T) {
 			return []string{"upgrade-cp-1 keeps running", follow(c), "rerun the upgrade"}
 		}},
 		"node upgrade": {interruptAt: "kubeadm-upgrade", cordon: true, want: func(c *rolloutCluster) []string {
-			return []string{"removed the cordon", "upgrade-cp-1 keeps running", follow(c), "rerun the upgrade"}
+			return []string{"restored scheduling on node cp-1", "upgrade-cp-1 keeps running", follow(c), "rerun the upgrade"}
 		}},
 		"control-plane check": {want: func(*rolloutCluster) []string { return []string{"rerun the upgrade"} }, absent: "keeps running"},
 	} {
