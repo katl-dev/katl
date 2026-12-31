@@ -123,13 +123,14 @@ func (c Collector) collectInstaller(snapshot *Snapshot, now time.Time) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		snapshot.StatusError = err.Error()
 	}
-	if snapshot.State == installstatus.StateRunning && !snapshot.UpdatedAt.IsZero() && now.Sub(snapshot.UpdatedAt) > 10*time.Minute {
+	installing := installstatus.PhaseOf(snapshot.State, snapshot.DestructiveMutation) == installstatus.PhaseInstalling
+	if installing && !snapshot.UpdatedAt.IsZero() && now.Sub(snapshot.UpdatedAt) > 10*time.Minute {
 		snapshot.StatusStale = true
 	}
 	if snapshot.State == "" {
 		snapshot.State = "starting-installer"
 	}
-	if snapshot.State == installstatus.StateRunning && snapshot.CurrentStep == "" && snapshot.InstallProgress == "" && !snapshot.DestructiveMutation {
+	if installing && snapshot.CurrentStep == "" && snapshot.InstallProgress == "" && !snapshot.DestructiveMutation {
 		snapshot.State = StatePreparingInstall
 	}
 	path := c.HandoffPath

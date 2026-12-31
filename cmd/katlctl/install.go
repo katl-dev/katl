@@ -397,7 +397,7 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster con
 	}
 	report.Handoff = status
 	recordVolumeKeys(newKeys, status.EncryptedVolumes, stderr)
-	rebooting := status.InstallStatus.State == installstatus.StateRebootRequested
+	rebooting := status.InstallStatus.Phase() == installstatus.PhaseRebooting
 	var target managementTarget
 	var targetErr error
 	if rebooting {
@@ -417,7 +417,7 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster con
 	if rebooting {
 		return "", &installedNode{name: selected.Node.Name, generationID: status.InstallStatus.InstalledGeneration, target: target}, nil
 	}
-	if installFailed(status.InstallStatus.State) {
+	if status.InstallStatus.Phase().Failed() {
 		// Text output has already printed the failure and its remedy.
 		if opts.output == "text" {
 			return "", nil, fmt.Errorf("installer finished in %s", status.InstallStatus.State)
@@ -998,14 +998,14 @@ func waitForInstall(ctx context.Context, client *http.Client, endpoint string, i
 			if p := last.InstallStatus.Progress; p != nil {
 				step = p.Summary(time.Now())
 			}
-			if installTerminal(last.InstallStatus.State) {
+			if last.InstallStatus.Phase().Ended() {
 				step = last.InstallStatus.State
 			}
 			fmt.Fprintf(stderr, "Install: %s\n", step)
 			lastProgress = progress
 			lastProgressAt = time.Now()
 		}
-		if installTerminal(last.InstallStatus.State) {
+		if last.InstallStatus.Phase().Ended() {
 			return last, nil
 		}
 		select {
@@ -1019,22 +1019,6 @@ func waitForInstall(ctx context.Context, client *http.Client, endpoint string, i
 			last = status
 		}
 	}
-}
-
-func installTerminal(state string) bool {
-	switch state {
-	case installstatus.StateRebootRequested,
-		installstatus.StateInstallRefused,
-		installstatus.StateFailedBeforeMutation,
-		installstatus.StateFailedAfterMutation:
-		return true
-	default:
-		return false
-	}
-}
-
-func installFailed(state string) bool {
-	return installTerminal(state) && state != installstatus.StateRebootRequested
 }
 
 func requestTimeout(overall time.Duration) time.Duration {
@@ -1089,12 +1073,12 @@ func writeInstallReport(stdout io.Writer, output string, report installHandoffRe
 				return err
 			}
 		}
-		if installFailed(report.Handoff.InstallStatus.State) {
+		if report.Handoff.InstallStatus.Phase().Failed() {
 			if _, err := fmt.Fprintf(stdout, "Failure: %s\n", report.Handoff.InstallStatus.FailureSummaryFor(report.configPath)); err != nil {
 				return err
 			}
 		}
-		if report.Handoff.InstallStatus.State == installstatus.StateRebootRequested {
+		if report.Handoff.InstallStatus.Phase() == installstatus.PhaseRebooting {
 			rebootNext := "the node is rebooting. Check 'katlctl node status' with the same config, then"
 			if report.awaitsBoot {
 				rebootNext = "the node is rebooting and katlctl is waiting for it to come back. Once it is healthy,"

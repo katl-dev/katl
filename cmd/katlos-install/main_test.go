@@ -36,7 +36,7 @@ func TestAutomaticRetryGuidance(t *testing.T) {
 	failure.CurrentStep = "PlanInstall"
 	writeConsoleInstallStatus(runDir, failure, io.Discard)
 
-	if !prepareHandoffRetry(server, runDir, "http://192.0.2.1:8080", fmt.Errorf("plan: %w", authority), io.Discard) {
+	if !prepareHandoffRetry(server, runDir, "http://192.0.2.1:8080", &installer.AttemptError{Record: failure, Err: fmt.Errorf("plan: %w", authority)}, io.Discard) {
 		t.Fatal("safe automatic refusal was not retryable")
 	}
 	observed, err := installstatus.ReadFile(filepath.Join(runDir, "state", "status.json"))
@@ -64,7 +64,7 @@ func TestRetryGuidanceWhileWaiting(t *testing.T) {
 	// API returning to waiting and the record being rewritten.
 	server.SetStatusReader(func() (installstatus.Record, error) { return failure, nil })
 
-	if !prepareHandoffRetry(server, runDir, "http://192.0.2.1:8080", errors.New("plan failed"), io.Discard) {
+	if !prepareHandoffRetry(server, runDir, "http://192.0.2.1:8080", &installer.AttemptError{Record: failure, Err: errors.New("plan failed")}, io.Discard) {
 		t.Fatal("safe automatic refusal was not retryable")
 	}
 
@@ -87,7 +87,7 @@ func TestRetryGuidanceOnConsole(t *testing.T) {
 		writeConsoleInstallStatus(runDir, failure, io.Discard)
 
 		var console bytes.Buffer
-		if !prepareHandoffRetry(server, runDir, "http://192.0.2.1:8080", errors.New("plan failed"), &console) {
+		if !prepareHandoffRetry(server, runDir, "http://192.0.2.1:8080", &installer.AttemptError{Record: failure, Err: errors.New("plan failed")}, &console) {
 			t.Fatalf("attempt %d: refusal was not retryable", attempt)
 		}
 		out := console.String()

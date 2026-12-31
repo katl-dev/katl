@@ -35,15 +35,18 @@ type handoffWaiter struct {
 	links      func() ([]handoffLink, error)
 	now        func() time.Time
 	sleep      func(ctx context.Context, d time.Duration) error
-	out        io.Writer
+	// alive is called with each progress report.
+	alive func(now time.Time)
+	out   io.Writer
 }
 
-func waitHandoffAnnouncementBaseURL(ctx context.Context, addr net.Addr, out io.Writer) (string, error) {
+func waitHandoffAnnouncementBaseURL(ctx context.Context, addr net.Addr, out io.Writer, alive func(time.Time)) (string, error) {
 	w := handoffWaiter{
 		detectHost: handoffAnnouncementHost,
 		links:      handoffLinks,
 		now:        time.Now,
 		sleep:      sleepContext,
+		alive:      alive,
 		out:        out,
 	}
 	return w.wait(ctx, addr)
@@ -92,6 +95,9 @@ func (w handoffWaiter) wait(ctx context.Context, addr net.Addr) (string, error) 
 				msg += fmt.Sprintf(" (%s elapsed)", elapsed.Round(time.Second))
 			}
 			reportInstallerProgress(w.out, msg, false)
+			if w.alive != nil {
+				w.alive(now)
+			}
 			lastState, lastReport = state, now
 		}
 

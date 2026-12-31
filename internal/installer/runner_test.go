@@ -119,27 +119,41 @@ func TestPreseededManifestPlanSkipsLocalConfigWait(t *testing.T) {
 	}
 }
 
-func TestRebootPersistsStatusBeforeRequest(t *testing.T) {
-	store := &MemoryStateStore{}
-	commands := &rebootCommandRunner{store: store}
-	install := &Context{Commands: commands, Store: store}
+// katlctl takes reboot-requested as a finished install, so no attempt may
+// publish it before the reboot is scheduled.
+func TestRebootRequestedOnlyOnceScheduled(t *testing.T) {
+	broken := errors.New("broken")
+	for name, commands := range map[string]*rebootCommandRunner{
+		"scheduled":      {},
+		"unmount fails":  {umountErr: broken},
+		"sync fails":     {syncErr: broken},
+		"schedule fails": {rebootErr: broken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := &MemoryStateStore{}
+			commands.store = store
+			install := &Context{Commands: commands, Store: store, TargetRoot: "/mnt/target", DiskLayout: bootLayout(), Completed: []StepID{PrepareDisk}}
+			fails := commands.umountErr != nil || commands.syncErr != nil || commands.rebootErr != nil
 
-	if err := (rebootStep{}).Run(context.Background(), install); err != nil {
-		t.Fatalf("Run() error = %v", err)
-	}
+			err := NewRunner(Plan{rebootStep{}}, install).Run(context.Background())
 
-	want := []CommandCall{
-		{Name: "sync"},
-		{Name: "systemd-run", Args: []string{"--unit=katl-installer-reboot", "--on-active=2s", "systemctl", "--no-block", "reboot"}},
-	}
-	if !reflect.DeepEqual(commands.calls, want) {
-		t.Fatalf("command calls = %#v, want %#v", commands.calls, want)
-	}
-	if commands.statusAtReboot != installstatus.StateRebootRequested {
-		t.Fatalf("status at reboot request = %q, want %q", commands.statusAtReboot, installstatus.StateRebootRequested)
-	}
-	if commands.statusAtSync != installstatus.StateRebootRequested {
-		t.Fatalf("status at sync = %q, want persisted reboot status", commands.statusAtSync)
+			last := store.Statuses[len(store.Statuses)-1]
+			if !fails {
+				if err != nil || last.Phase() != installstatus.PhaseRebooting || commands.statusAtReboot == installstatus.StateRebootRequested {
+					t.Fatalf("Run() = %v, last status %q, status at scheduling %q", err, last.State, commands.statusAtReboot)
+				}
+				return
+			}
+			var failure *AttemptError
+			if !errors.As(err, &failure) || failure.Record.State != installstatus.StateFailedAfterMutation || last.State != failure.Record.State {
+				t.Fatalf("Run() = %v, last status %q, want a published failure", err, last.State)
+			}
+			for _, status := range store.Statuses {
+				if status.State == installstatus.StateRebootRequested {
+					t.Fatalf("published reboot-requested for a node that does not reboot")
+				}
+			}
+		})
 	}
 }
 
@@ -217,28 +231,50 @@ func TestRebootNotRequestedWhenBootPartitionStaysMounted(t *testing.T) {
 	}
 }
 
-func TestRebootRequestFailureIsRecorded(t *testing.T) {
-	store := &MemoryStateStore{}
-	commands := &rebootCommandRunner{store: store, rebootErr: errors.New("reboot transaction rejected")}
-	install := &Context{
-		Commands:  commands,
-		Store:     store,
-		Completed: []StepID{PrepareDisk},
+type unpublishableRebootStore struct{ *MemoryStateStore }
+
+func (s unpublishableRebootStore) SaveStatus(ctx context.Context, record installstatus.Record) error {
+	if record.State == installstatus.StateRebootRequested {
+		return errors.New("no space left on device")
 	}
+	return s.MemoryStateStore.SaveStatus(ctx, record)
+}
+
+// An attempt that is reported failed must not then reboot.
+func TestUnpublishedRebootIsCancelled(t *testing.T) {
+	store := &MemoryStateStore{}
+	commands := &rebootCommandRunner{store: store}
+	install := &Context{Commands: commands, Store: unpublishableRebootStore{store}}
 
 	err := NewRunner(Plan{rebootStep{}}, install).Run(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "request system reboot: reboot transaction rejected") {
-		t.Fatalf("Run() error = %v, want reboot request failure", err)
+
+	if err == nil {
+		t.Fatal("Run() error = nil, want the status failure")
 	}
-	requested := false
-	for _, status := range store.Statuses {
-		requested = requested || status.State == installstatus.StateRebootRequested
+	if callIndex(commands.calls, "systemctl", "stop", "katl-installer-reboot.timer") < 0 {
+		t.Fatalf("scheduled reboot was not cancelled: %#v", commands.calls)
 	}
-	if !requested {
-		t.Fatal("reboot request was not recorded")
-	}
-	if got := store.Statuses[len(store.Statuses)-1]; got.State != installstatus.StateFailedAfterMutation || !strings.Contains(got.LastError, "request system reboot") {
-		t.Fatalf("failure status = %#v", got)
+}
+
+func TestFailedAttemptBeforeRunner(t *testing.T) {
+	accepted := installstatus.New(installstatus.StateRunning, time.Now())
+	cause := errors.New("fetch bundle URL: unexpected HTTP status 404 Not Found")
+
+	for name, test := range map[string]struct {
+		binding *DiskBinding
+		want    installstatus.Phase
+	}{
+		"unchanged disk": {want: installstatus.PhaseFailedUnchanged},
+		// An earlier attempt's change keeps the installer from taking another.
+		"changed disk": {binding: &DiskBinding{RequestDigest: "earlier"}, want: installstatus.PhaseFailedChanged},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failure := FailedAttempt(context.Background(), &MemoryStateStore{Binding: test.binding}, accepted, cause)
+
+			if failure.Record.Phase() != test.want || failure.Record.LastError != cause.Error() || !errors.Is(failure, cause) {
+				t.Fatalf("FailedAttempt() = %#v, want phase %v", failure.Record, test.want)
+			}
+		})
 	}
 }
 
@@ -2109,15 +2145,15 @@ type rebootCommandRunner struct {
 	store          *MemoryStateStore
 	calls          []CommandCall
 	statusAtReboot string
-	statusAtSync   string
 	rebootErr      error
 	umountErr      error
+	syncErr        error
 }
 
 func (r *rebootCommandRunner) Run(_ context.Context, name string, args ...string) error {
 	r.calls = append(r.calls, CommandCall{Name: name, Args: append([]string(nil), args...)})
-	if len(r.store.Statuses) > 0 && name == "sync" {
-		r.statusAtSync = r.store.Statuses[len(r.store.Statuses)-1].State
+	if name == "sync" {
+		return r.syncErr
 	}
 	if name == "umount" {
 		return r.umountErr

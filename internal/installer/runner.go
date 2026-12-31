@@ -202,10 +202,11 @@ func (r Runner) Run(ctx context.Context) (resultErr error) {
 			resultErr = errors.Join(resultErr, r.ctx.closeImage())
 		}
 		if resultErr != nil && currentStep != "" {
-			if statusErr := recordFailure(context.WithoutCancel(ctx), r.ctx, currentStep, resultErr); statusErr != nil {
+			record, statusErr := recordFailure(context.WithoutCancel(ctx), r.ctx, currentStep, resultErr)
+			if statusErr != nil {
 				resultErr = errors.Join(resultErr, fmt.Errorf("record failure status: %w", statusErr))
 			}
-			resultErr = fmt.Errorf("%s: %w", currentStep, resultErr)
+			resultErr = &AttemptError{Record: record, Err: fmt.Errorf("%s: %w", currentStep, resultErr)}
 		}
 	}()
 	if r.ctx.Commands == nil {
@@ -1216,9 +1217,6 @@ func (rebootStep) Run(ctx context.Context, install *Context) error {
 	if err := install.closeImage(); err != nil {
 		return fmt.Errorf("release install image before reboot: %w", err)
 	}
-	if err := recordStep(ctx, install, Reboot); err != nil {
-		return fmt.Errorf("persist reboot status: %w", err)
-	}
 	// The vfat boot partitions have no journal, so firmware reads whatever is
 	// on disk at the reset. Unmounting flushes them and leaves nothing that can
 	// write to them afterwards; the reboot is not requested if one stays mounted.
@@ -1232,11 +1230,18 @@ func (rebootStep) Run(ctx context.Context, install *Context) error {
 	if err := install.Commands.Run(ctx, "sync"); err != nil {
 		return fmt.Errorf("sync install state: %w", err)
 	}
-	// Leave the handoff API alive briefly after persisting reboot-requested so
-	// operators can observe the terminal state before the installer disappears.
-	// A transient timer keeps the delay outside the installer state machine.
+	// The delay leaves the handoff API alive long enough for operators to
+	// observe the terminal state before the installer disappears. A transient
+	// timer keeps it outside the installer state machine.
 	if err := install.Commands.Run(ctx, "systemd-run", "--unit=katl-installer-reboot", "--on-active=2s", "systemctl", "--no-block", "reboot"); err != nil {
 		return fmt.Errorf("request system reboot: %w", err)
+	}
+	// reboot-requested is published only once the reboot is scheduled, because
+	// katlctl takes it as a finished install. An attempt that cannot publish it
+	// is reported failed, so the node must then not reboot.
+	if err := recordStep(ctx, install, Reboot); err != nil {
+		cancelErr := install.Commands.Run(context.WithoutCancel(ctx), "systemctl", "stop", "katl-installer-reboot.timer")
+		return errors.Join(fmt.Errorf("persist reboot status: %w", err), cancelErr)
 	}
 	return nil
 }
@@ -1276,12 +1281,13 @@ func recordStep(ctx context.Context, install *Context, id StepID) error {
 	return writeTargetStatus(ctx, install, id, record)
 }
 
-func recordFailure(ctx context.Context, install *Context, id StepID, err error) error {
+// recordFailure returns the record even when it could not be saved.
+func recordFailure(ctx context.Context, install *Context, id StepID, err error) (installstatus.Record, error) {
 	record := statusFromContext(install, failureState(install, id, err), id, err)
 	if saveErr := saveStatus(ctx, install, record); saveErr != nil {
-		return saveErr
+		return record, saveErr
 	}
-	return writeTargetStatus(ctx, install, id, record)
+	return record, writeTargetStatus(ctx, install, id, record)
 }
 
 // saveStatus publishes the attempt's encrypted volumes before its record, so a
@@ -1324,17 +1330,7 @@ func statusFromContext(install *Context, state string, current StepID, err error
 		record.BootArtifactVersion = install.LoaderRecord.Boot.UKIPath
 	}
 	if err != nil {
-		record.LastError = installstatus.RedactError(err)
-		record.RefusalReason = record.LastError
-		if !record.DestructiveMutation && (state == installstatus.StateFailedBeforeMutation || state == installstatus.StateInstallRefused) {
-			record.RetryHint = "fix input or environment and rerun before disk mutation"
-		} else {
-			record.RetryHint = "inspect target state before rerun or repair"
-			record.DestructiveMutation = true
-		}
-		if errors.Is(err, ErrInstalledTarget) {
-			record.RetryHint = "boot the installed disk, run katlctl install apply to reinstall, or remove katl.halt-if-installed=1 from the PXE profile"
-		}
+		describeFailure(&record, err)
 	}
 	return record
 }

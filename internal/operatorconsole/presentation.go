@@ -23,16 +23,18 @@ func presentInstaller(snapshot *Snapshot) Presentation {
 	if snapshot.StatusError != "" {
 		return Presentation{State: PresentationUnknown, Label: "Unknown"}
 	}
-	switch snapshot.State {
-	case installstatus.StateFailedBeforeMutation, installstatus.StateFailedAfterMutation, installstatus.StateInstallRefused, StateInstallerFailed:
-		return Presentation{State: PresentationFailed, Label: stateLabel(snapshot.State)}
-	case installstatus.StateRebootRequested:
-		return Presentation{State: PresentationHealthy, Label: stateLabel(snapshot.State)}
-	case "starting-installer", StatePreparingInstall, installstatus.StateRunning, installstatus.StateWaitingForConfig, installstatus.StateDebugHold:
-		return Presentation{State: PresentationProgressing, Label: stateLabel(snapshot.State)}
-	default:
-		return Presentation{State: PresentationUnknown, Label: stateLabel(snapshot.State)}
+	phase := installstatus.PhaseOf(snapshot.State, snapshot.DestructiveMutation)
+	state := PresentationUnknown
+	switch {
+	case phase.Failed() || snapshot.State == StateInstallerFailed:
+		state = PresentationFailed
+	case phase == installstatus.PhaseRebooting:
+		state = PresentationHealthy
+	case phase == installstatus.PhasePending || phase == installstatus.PhaseInstalling ||
+		snapshot.State == "starting-installer" || snapshot.State == StatePreparingInstall:
+		state = PresentationProgressing
 	}
+	return Presentation{State: state, Label: stateLabel(snapshot.State)}
 }
 
 func presentHost(snapshot *Snapshot) Presentation {

@@ -85,9 +85,7 @@ func (c Collector) collectInstallerService(snapshot *Snapshot) {
 		return
 	}
 	snapshot.InstallerStopped = true
-	switch snapshot.State {
-	case installstatus.StateFailedBeforeMutation, installstatus.StateFailedAfterMutation, installstatus.StateInstallRefused:
-	default:
+	if !installstatus.PhaseOf(snapshot.State, snapshot.DestructiveMutation).Failed() {
 		snapshot.State = StateInstallerFailed
 		snapshot.StatusStale = false
 	}

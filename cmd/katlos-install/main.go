@@ -724,9 +724,12 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 	// Offline media can install without a network address. Only a handoff or
 	// retry needs an address to announce; the API is already reserved and serving.
 	wait := func() (string, error) {
-		return waitHandoffAnnouncementBaseURL(ctx, listener.Addr(), stdout)
+		return waitHandoffAnnouncementBaseURL(ctx, listener.Addr(), stdout, func(now time.Time) {
+			refreshRunningStatus(runDir, now, stdout)
+		})
 	}
 	var initialErr error
+	var initialFailure *installer.AttemptError
 	if initial != nil {
 		if err := waitForRemoteInputs(*initial, media, wait); err != nil {
 			return err
@@ -735,6 +738,9 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 		if ctx.Err() != nil {
 			return initialErr
 		}
+		// Published before waiting for an address, so the console does not
+		// show a failed attempt as running.
+		initialFailure = endAttempt(server, runDir, initialErr, stdout)
 	}
 
 	baseURL, err := waitForAnnouncementAddress(stdout, initialErr, wait)
@@ -745,7 +751,7 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 		fmt.Fprintf(stdout, "katlos-install console handoff projection: %v\n", err)
 	}
 	if initial != nil {
-		if !prepareHandoffRetry(server, runDir, baseURL, initialErr, stdout) {
+		if !prepareHandoffRetry(server, runDir, baseURL, initialFailure, stdout) {
 			return initialErr
 		}
 	}
@@ -754,38 +760,15 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 	for {
+		var install func() error
 		if bundle := server.Bundle(); len(bundle.Data) > 0 {
-			reportInstallerProgress(stdout, "configuration received for node "+bundle.NodeName, false)
-			bundlePath := filepath.Join(runDir, "config.katlcfg")
-			if err := os.MkdirAll(runDir, 0o755); err != nil {
-				return fmt.Errorf("create handoff dir: %w", err)
-			}
-			if err := os.WriteFile(bundlePath, bundle.Data, 0o600); err != nil {
-				return fmt.Errorf("write handoff config bundle: %w", err)
-			}
-			fmt.Fprintf(stdout, "katlos-install handoff accepted bundle=%s node=%s\n", bundlePath, bundle.NodeName)
-			err := runBundle(ctx, bundlePath, bundle.NodeName, "", filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, bundlePath, stdout, server.RecoveryKeys(), bundle.DestructiveStorageAcknowledgements...)
-			if prepareHandoffRetry(server, runDir, baseURL, err, stdout) {
-				continue
-			}
-			waitForHandoffStatusObservation(ctx)
-			return err
+			install = func() error { return installHandoffBundle(ctx, server, bundle, runDir, stdout) }
+		} else if data := server.Manifest(); len(data) > 0 {
+			install = func() error { return installHandoffManifest(ctx, server, data, runDir, stdout) }
 		}
-		if len(server.Manifest()) > 0 {
-			reportInstallerProgress(stdout, "install manifest received", false)
-			manifestPath := filepath.Join(runDir, "install-manifest.json")
-			if err := os.MkdirAll(runDir, 0o755); err != nil {
-				return fmt.Errorf("create handoff dir: %w", err)
-			}
-			if err := os.WriteFile(manifestPath, server.Manifest(), 0o600); err != nil {
-				return fmt.Errorf("write handoff manifest: %w", err)
-			}
-			if err := materializeHandoffPayloads(manifestPath, runDir, stdout); err != nil {
-				return err
-			}
-			fmt.Fprintf(stdout, "katlos-install handoff accepted manifest=%s\n", manifestPath)
-			err := runManifest(ctx, manifestPath, filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, manifestPath, stdout, server.RecoveryKeys(), server.DestructiveStorageAcknowledgements()...)
-			if prepareHandoffRetry(server, runDir, baseURL, err, stdout) {
+		if install != nil {
+			err := install()
+			if prepareHandoffRetry(server, runDir, baseURL, endAttempt(server, runDir, err, stdout), stdout) {
 				continue
 			}
 			waitForHandoffStatusObservation(ctx)
@@ -799,6 +782,35 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 		case <-ticker.C:
 		}
 	}
+}
+
+func installHandoffBundle(ctx context.Context, server *handoff.HandoffServer, bundle handoff.BundlePayload, runDir string, stdout io.Writer) error {
+	reportInstallerProgress(stdout, "configuration received for node "+bundle.NodeName, false)
+	bundlePath := filepath.Join(runDir, "config.katlcfg")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		return fmt.Errorf("create handoff dir: %w", err)
+	}
+	if err := os.WriteFile(bundlePath, bundle.Data, 0o600); err != nil {
+		return fmt.Errorf("write handoff config bundle: %w", err)
+	}
+	fmt.Fprintf(stdout, "katlos-install handoff accepted bundle=%s node=%s\n", bundlePath, bundle.NodeName)
+	return runBundle(ctx, bundlePath, bundle.NodeName, "", filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, bundlePath, stdout, server.RecoveryKeys(), bundle.DestructiveStorageAcknowledgements...)
+}
+
+func installHandoffManifest(ctx context.Context, server *handoff.HandoffServer, data []byte, runDir string, stdout io.Writer) error {
+	reportInstallerProgress(stdout, "install manifest received", false)
+	manifestPath := filepath.Join(runDir, "install-manifest.json")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		return fmt.Errorf("create handoff dir: %w", err)
+	}
+	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
+		return fmt.Errorf("write handoff manifest: %w", err)
+	}
+	if err := materializeHandoffPayloads(manifestPath, runDir, stdout); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "katlos-install handoff accepted manifest=%s\n", manifestPath)
+	return runManifest(ctx, manifestPath, filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, manifestPath, stdout, server.RecoveryKeys(), server.DestructiveStorageAcknowledgements()...)
 }
 
 func configureInstallerSSH(ctx context.Context, root string, commands installer.CommandRunner, keys []string) error {
@@ -833,14 +845,25 @@ func configureInstallerSSH(ctx context.Context, root string, commands installer.
 	return nil
 }
 
-func prepareHandoffRetry(server *handoff.HandoffServer, runDir, endpoint string, installErr error, stdout io.Writer) bool {
-	if installErr == nil {
+// endAttempt publishes the result of an attempt that ended with err, and
+// returns nil for a successful one.
+func endAttempt(server *handoff.HandoffServer, runDir string, err error, stdout io.Writer) *installer.AttemptError {
+	if err == nil {
+		return nil
+	}
+	store := installer.NewFileStateStore(filepath.Join(runDir, "state"))
+	failure := installer.FailedAttempt(context.Background(), store, server.Status().InstallStatus, err)
+	writeConsoleInstallStatus(runDir, failure.Record, stdout)
+	return failure
+}
+
+// prepareHandoffRetry returns the installer to waiting for configuration when
+// the failed attempt allows another.
+func prepareHandoffRetry(server *handoff.HandoffServer, runDir, endpoint string, failure *installer.AttemptError, stdout io.Writer) bool {
+	if failure == nil {
 		return false
 	}
-	status, err := installstatus.ReadFile(filepath.Join(runDir, "state", "status.json"))
-	if err != nil {
-		return false
-	}
+	status := failure.Record
 	command := "katlctl install apply --config " + installstatus.ConfigPlaceholder + " --endpoint " + endpoint
 	if nodeName := server.Status().SelectedNode; nodeName != "" {
 		command += " --node " + nodeName
@@ -858,6 +881,18 @@ func prepareHandoffRetry(server *handoff.HandoffServer, runDir, endpoint string,
 	fmt.Fprintf(stdout, "katlos-install install failed: %s\n", status.FailureSummary())
 	reportInstallerProgress(stdout, "install failed before disk mutation; waiting for corrected configuration", false)
 	return true
+}
+
+// refreshRunningStatus keeps the record of a running install current while it
+// waits for something that reports no steps, so the console can tell a waiting
+// installer from one that stopped updating.
+func refreshRunningStatus(runDir string, now time.Time, stdout io.Writer) {
+	status, err := installstatus.ReadFile(filepath.Join(runDir, "state", "status.json"))
+	if err != nil || status.Phase() != installstatus.PhaseInstalling {
+		return
+	}
+	status.UpdatedAt = now.UTC()
+	writeConsoleInstallStatus(runDir, status, stdout)
 }
 
 func writeConsoleInstallStatus(runDir string, status installstatus.Record, stdout io.Writer) {
