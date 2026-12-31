@@ -18,6 +18,7 @@ var (
 )
 
 func TestDocumentationLocalLinks(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	pages := publicMarkdownFiles(t, repo)
 	for _, path := range []string{

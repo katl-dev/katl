@@ -7,6 +7,7 @@ import (
 )
 
 func TestReleaseFollowUpRoutesEvents(t *testing.T) {
+	t.Parallel()
 	// A candidate, or a manual dispatch from a PR branch, must never
 	// reach the App. Closing a milestone item only checks closure.
 	workflow, _ := readWorkflow(t, "release-follow-up.yml")
@@ -62,6 +63,7 @@ func TestReleaseFollowUpRoutesEvents(t *testing.T) {
 }
 
 func TestReleaseFollowUpUsesTrustedCheckout(t *testing.T) {
+	t.Parallel()
 	// A milestone event may come from a PR, so neither job can execute
 	// the event's head or restore code from a shared build cache.
 	workflow, _ := readWorkflow(t, "release-follow-up.yml")

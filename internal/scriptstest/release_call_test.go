@@ -135,6 +135,7 @@ func publishes(t *testing.T, job workflowJob) bool {
 // A dispatch and a call run the nightly's build and qualification graph, and
 // none of them runs a publication job.
 func TestReleaseTriggerJobs(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 
 	qualify := []string{
@@ -166,6 +167,7 @@ func TestReleaseTriggerJobs(t *testing.T) {
 }
 
 func TestCalledReleaseCommitGateScheduling(t *testing.T) {
+	t.Parallel()
 	release, _ := readReleaseWorkflow(t)
 	artifacts, _ := readWorkflow(t, "release-artifacts.yml")
 	caller := release.Jobs["build"]
@@ -210,6 +212,7 @@ func TestCalledReleaseCommitGateScheduling(t *testing.T) {
 // The caller reads the bundle name, its checksum digest and the validation
 // verdict from job outputs that a step of a job on the called path sets.
 func TestReleaseCallContract(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 	var on struct {
 		Call struct {
@@ -282,6 +285,7 @@ func TestReleaseCallContract(t *testing.T) {
 // The digest names the bundle's SHA256SUMS file itself, so the caller can match
 // it against what it publishes.
 func TestReleaseCallDigest(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 	var script string
 	for _, step := range workflow.Jobs["bundle"].Steps {
@@ -325,6 +329,7 @@ func TestReleaseCallDigest(t *testing.T) {
 // A called run takes the caller's version whatever event started the caller,
 // and refuses to build any commit but the one it was asked for.
 func TestReleaseCallIdentity(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 	var step workflowStep
 	for _, candidate := range workflow.Jobs["identity"].Steps {
@@ -379,6 +384,7 @@ func TestReleaseCallIdentity(t *testing.T) {
 // any group its caller would take from the same context, or the two would wait
 // on each other.
 func TestReleaseCallConcurrency(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release-artifacts.yml")
 	var concurrency struct{ Group string }
 	if err := workflow.Concurrency.Decode(&concurrency); err != nil {

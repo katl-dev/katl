@@ -19,6 +19,7 @@ import (
 // This runs the real wrapper, and skips where the host cannot enter the
 // namespace, as it cannot inside the hermetic sandbox.
 func TestWorktreeCleanDecidesAsTheCallerAndDeletesSubordinateOwnedFiles(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	userns := filepath.Join(root, "scripts", "mkosi-userns")
 	if out, err := exec.Command(userns, "true").CombinedOutput(); err != nil {
@@ -127,6 +128,7 @@ func ownerUID(t *testing.T, info os.FileInfo) uint32 {
 // remount leaves the view writable. Like the test above, it skips where the
 // host cannot enter the build namespace.
 func TestMkosiUsernsMountsStayInTheCommandsNamespace(t *testing.T) {
+	t.Parallel()
 	userns := filepath.Join(repoRoot(t), "scripts", "mkosi-userns")
 	if out, err := exec.Command(userns, "true").CombinedOutput(); err != nil {
 		t.Skipf("scripts/mkosi-userns cannot enter the build namespace here: %v\n%s", err, out)

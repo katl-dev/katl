@@ -11,6 +11,7 @@ import (
 )
 
 func TestReleaseCoverageFalsification(t *testing.T) {
+	t.Parallel()
 	const shared = ".github/workflows/shared.yml"
 	const composite = ".github/actions/helper/action.yml"
 	leaf := workflowSite{composite, "(composite)", "leaf"}

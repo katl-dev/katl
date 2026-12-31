@@ -260,6 +260,7 @@ func checkoutViolations(name string, data []byte) ([]string, error) {
 }
 
 func TestCheckoutWorkflows(t *testing.T) {
+	t.Parallel()
 	t.Run("repository", func(t *testing.T) {
 		root := repoRoot(t)
 		actions, err := filepath.Glob(filepath.Join(root, ".github", "actions", "*", "action.yml"))

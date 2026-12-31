@@ -193,6 +193,7 @@ func TestWorktreeClean(t *testing.T) {
 // The scripts must see katl-devclean's own exit status, which go run replaces
 // with 1.
 func TestWorktreeCleanKeepsDevcleanExitStatus(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	target := t.TempDir()
 	cmd := exec.Command(filepath.Join(root, "scripts", "worktree-clean"), target)
@@ -223,6 +224,7 @@ func pathWithoutDevclean() string {
 }
 
 func TestCleanScriptsFailWhenBuildFails(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	path := pathWithoutDevclean()
 	tmp := t.TempDir()
@@ -255,6 +257,7 @@ func TestCleanScriptsFailWhenBuildFails(t *testing.T) {
 // regardless of what that directory holds; here it is not a repository at
 // all, which makes git exit 128.
 func TestCleanScriptsBuildBelowUnrelatedGitDir(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	path := pathWithoutDevclean()
 

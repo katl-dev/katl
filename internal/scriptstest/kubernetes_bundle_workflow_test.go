@@ -16,6 +16,7 @@ import (
 )
 
 func TestKubernetesReleaseAutomation(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/kubernetes-bundles.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -193,6 +194,7 @@ func TestKubernetesReleasePlan(t *testing.T) {
 }
 
 func TestPublicKubernetesBundleWorkflowUsesImmutableTag(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/public-kubernetes-bundle.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -257,6 +259,7 @@ printf '%s\n' "$@" > "$KATL_TEST_ARGS"
 }
 
 func TestPublicKubernetesBundleCheckRequiresUpstreamRelease(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, url, payload string
 		valid              bool

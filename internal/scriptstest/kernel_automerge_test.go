@@ -13,6 +13,7 @@ import (
 )
 
 func TestAutomationAutoMergeEvents(t *testing.T) {
+	t.Parallel()
 	// A trusted kernel capture can request auto-merge before PR CI. An
 	// attempt from outside main or against a different branch family cannot.
 	workflow, _ := readWorkflow(t, "kernel-automerge.yml")
@@ -58,6 +59,7 @@ func TestAutomationAutoMergeEvents(t *testing.T) {
 }
 
 func TestAutomationPullRequestNumber(t *testing.T) {
+	t.Parallel()
 	step := readActionSteps(t, ".github/actions/automation-pull-request")[0]
 	for _, existing := range []string{"", "82"} {
 		t.Run("existing="+existing, func(t *testing.T) {
@@ -95,6 +97,7 @@ esac`)
 }
 
 func TestAutomationPromotion(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/kernel-automerge.yml"))
 	if err != nil {
 		t.Fatal(err)

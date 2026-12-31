@@ -290,6 +290,7 @@ exit "$CODEX_TEST_STATUS"
 }
 
 func TestCodexRoleClaudeRefusal(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	var settings struct {
 		Permissions struct{ Deny []string }

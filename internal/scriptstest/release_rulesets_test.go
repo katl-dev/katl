@@ -92,6 +92,7 @@ func assertRulesetCoverage(t *testing.T, ruleset releaseRuleset, ref string, wan
 }
 
 func TestReleaseRulesetFinalTags(t *testing.T) {
+	t.Parallel()
 	ruleset := readReleaseRuleset(t, finalTagRuleset)
 	for _, ref := range []string{"refs/tags/v2026.12.1", "refs/tags/v2027.1.0"} {
 		assertRulesetCoverage(t, ruleset, ref, true)
@@ -115,6 +116,7 @@ func TestReleaseRulesetFinalTags(t *testing.T) {
 }
 
 func TestReleaseRulesetBranchCreation(t *testing.T) {
+	t.Parallel()
 	creation := readReleaseRuleset(t, branchCreationRuleset)
 	protection := readReleaseRuleset(t, releaseBranchRuleset)
 	for _, ref := range []string{
@@ -143,6 +145,7 @@ func TestReleaseRulesetBranchCreation(t *testing.T) {
 }
 
 func TestReleaseRulesetCreationBypass(t *testing.T) {
+	t.Parallel()
 	// Final tags come from the katl-release App and release branches from
 	// the katl-release-cut App.
 	for file, app := range map[string]int{finalTagRuleset: 5958368, branchCreationRuleset: 5964009} {
@@ -160,6 +163,7 @@ func TestReleaseRulesetCreationBypass(t *testing.T) {
 }
 
 func TestReleaseRulesetExistingProtections(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		file  string
 		rules []string
@@ -192,6 +196,7 @@ func TestReleaseRulesetExistingProtections(t *testing.T) {
 }
 
 func TestReleaseRulesetEnforcement(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		file, name, target string
 	}{
@@ -211,6 +216,7 @@ func TestReleaseRulesetEnforcement(t *testing.T) {
 }
 
 func TestReleaseRulesetProcedureInputs(t *testing.T) {
+	t.Parallel()
 	const doc = "docs/development/release-rulesets.md"
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), doc))
 	if err != nil {

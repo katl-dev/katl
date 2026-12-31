@@ -15,6 +15,7 @@ import (
 )
 
 func TestToolREADMECommands(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	for _, tool := range []struct {
 		name     string
@@ -82,6 +83,7 @@ func recordToolCommand(commands map[string]bool, expr ast.Expr) {
 }
 
 func TestScriptREADMEUsage(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join(repoRoot(t), "scripts")
 	readme, err := os.ReadFile(filepath.Join(dir, "README.md"))
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 )
 
 func TestCIChanges(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -91,6 +92,7 @@ esac
 }
 
 func TestCIGate(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -153,6 +155,7 @@ func TestCIGate(t *testing.T) {
 }
 
 func TestCIEventSelection(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -326,6 +329,7 @@ esac
 }
 
 func TestCIProseReleaseNotes(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	var workflow struct {
 		Jobs map[string]struct {
@@ -422,6 +426,7 @@ esac
 }
 
 func TestDriverStatusPublication(t *testing.T) {
+	t.Parallel()
 	caller, _ := readWorkflow(t, "ci.yml")
 	workflow, _ := readWorkflow(t, "kernel-qualification.yml")
 	for _, scope := range []struct {
@@ -548,6 +553,7 @@ func TestDriverStatusPublication(t *testing.T) {
 // The required CI check must never pass because a planned job did not run, for
 // any event the workflow handles.
 func TestCIGatesPlannedJobs(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -755,6 +761,7 @@ func runCIResult(script string, needs []byte) ([]byte, error) {
 // edit may publish a CI result of either name: a skipped or cancelled job counts
 // against the required check for the head SHA.
 func TestLabelWorkflowsPublishNoCI(t *testing.T) {
+	t.Parallel()
 	type workflowFile struct {
 		On struct {
 			PullRequest struct{ Types []string } `yaml:"pull_request"`
@@ -816,6 +823,7 @@ func TestLabelWorkflowsPublishNoCI(t *testing.T) {
 // The required check names the base its payload tested, so a rerun, a merge
 // group, a push or a dispatch can never publish the release check.
 func TestResultCheckNameFollowsPayloadBase(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -854,6 +862,7 @@ func TestResultCheckNameFollowsPayloadBase(t *testing.T) {
 // which a rerun cannot read from its frozen event payload. The base is the
 // branch it merges into, which for a member of a native stack is the stack's.
 func TestPlanReadsLiveState(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -946,6 +955,7 @@ jq -r "$expr" <<< "$PR_JSON"
 // Version-less series branches get fast checks on push and build no release
 // artifacts, which only the nightly schedule, a dispatch and Release calls produce.
 func TestReleaseBranchTriggers(t *testing.T) {
+	t.Parallel()
 	push := func(file string) (branches, tags, ignored []string) {
 		t.Helper()
 		data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows", file))
@@ -1011,6 +1021,7 @@ func TestReleaseBranchTriggers(t *testing.T) {
 // The tested branch is the payload's github.base_ref, which GitHub sets to the
 // stack's base for a stack member.
 func TestPlanRequiresTestedBase(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -1158,6 +1169,7 @@ func TestPlanRequiresTestedBase(t *testing.T) {
 
 // CI retains artifacts for one day for each planned production flavour.
 func TestCIProductionJobs(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -1186,6 +1198,7 @@ func TestCIProductionJobs(t *testing.T) {
 }
 
 func TestCIProductionBundleHandoff(t *testing.T) {
+	t.Parallel()
 	ci, _ := readWorkflow(t, "ci.yml")
 	build, _ := readWorkflow(t, productionBuild)
 	const metadata = "katl-release-metadata-${{ inputs.flavour }}-${{ github.sha }}"
@@ -1227,6 +1240,7 @@ func TestCIProductionBundleHandoff(t *testing.T) {
 }
 
 func TestCIProductionIdentity(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "ci.yml")
 	var identity workflowStep
 	for _, step := range workflow.Jobs["plan"].Steps {
@@ -1342,6 +1356,7 @@ func TestCIProductionIdentity(t *testing.T) {
 // A planned production build must succeed for CI to pass, and an unplanned one
 // must not run.
 func TestCIGateProduction(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)
@@ -1404,6 +1419,7 @@ func TestCIGateProduction(t *testing.T) {
 // Production VM qualifies the assembled bytes the production job uploaded for
 // the same commit, upgrading from the release the production identity chose.
 func TestCIQualificationJob(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile(filepath.Join(repoRoot(t), ".github/workflows/ci.yml"))
 	if err != nil {
 		t.Fatal(err)

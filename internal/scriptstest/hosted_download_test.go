@@ -319,6 +319,7 @@ func queueTimeoutViolations(files map[string][]byte) ([]string, error) {
 // budget policy, so one stalled step cannot consume its job's timeout and
 // go test reports a hung scenario before the job is cancelled.
 func TestWorkflowBudgets(t *testing.T) {
+	t.Parallel()
 	t.Run("repository", func(t *testing.T) {
 		root := repoRoot(t)
 		paths, err := filepath.Glob(filepath.Join(root, ".github", "workflows", "*.yml"))
@@ -1383,6 +1384,7 @@ func TestHostedDownloadSelection(t *testing.T) {
 // katl-release prints, so each bundle it names must be selectable from a
 // run's artifact listing and no other artifact is fetched.
 func TestReleaseExtensionDownloads(t *testing.T) {
+	t.Parallel()
 	workstationtest.Tool(t, "unzip")
 	workstationtest.Tool(t, "jq")
 	const commit = "0123456789abcdef0123456789abcdef01234567"

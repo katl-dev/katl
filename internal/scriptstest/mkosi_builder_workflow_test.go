@@ -30,6 +30,7 @@ var (
 // builds Containerfile.mkosi on its own and so uses a builder that is neither
 // pinned nor recorded.
 func TestImageJobsPrepareBuilder(t *testing.T) {
+	t.Parallel()
 	root := repoRoot(t)
 	entries, err := os.ReadDir(filepath.Join(root, ".github", "workflows"))
 	if err != nil {
@@ -76,6 +77,7 @@ func TestImageJobsPrepareBuilder(t *testing.T) {
 // this catches: a buildkit gha cache export or import surviving in any
 // workflow or action.
 func TestNoBuilderLayerCache(t *testing.T) {
+	t.Parallel()
 	root := os.DirFS(repoRoot(t))
 	gha := regexp.MustCompile(`type=gha|cache-(from|to):`)
 	err := fs.WalkDir(root, ".github", func(name string, entry fs.DirEntry, err error) error {
@@ -135,6 +137,7 @@ func logicalLines(data string) (lines []string, numbers []int) {
 }
 
 func TestLogicalLines(t *testing.T) {
+	t.Parallel()
 	lines, numbers := logicalLines("a \\\n  b\n# scripts/mkosi-builder publish push\n  # indented comment\nc\n")
 	if strings.Join(lines, "|") != "a    b|c|" || fmt.Sprint(numbers) != "[1 5 6]" {
 		t.Fatalf("lines = %q at %v", lines, numbers)
@@ -164,6 +167,7 @@ func grantsPackageWrite(t *testing.T, permissions yaml.Node) bool {
 // publishes the builder, including through a quoted, continued or
 // variable-separated owner invocation.
 func TestBuilderPublication(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "mkosi-builder.yml")
 	var on map[string]yaml.Node
 	if err := workflow.On.Decode(&on); err != nil {

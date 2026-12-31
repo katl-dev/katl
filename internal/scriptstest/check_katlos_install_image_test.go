@@ -10,6 +10,7 @@ import (
 )
 
 func TestCheckKatlOSInstallImageKernelCommandLine(t *testing.T) {
+	t.Parallel()
 	type testCase struct {
 		name    string
 		command []string

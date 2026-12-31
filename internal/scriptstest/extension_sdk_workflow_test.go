@@ -11,6 +11,7 @@ import (
 // behaviour this catches: attesting a nightly, taking the subject from a
 // literal, or granting the build package write access.
 func TestReleaseArtifactsBuildAndAttestTheSDKImage(t *testing.T) {
+	t.Parallel()
 	workflow, source := readWorkflow(t, "release-artifacts.yml")
 	job, ok := workflow.Jobs["extension-sdk"]
 	if !ok {
@@ -67,6 +68,7 @@ func TestReleaseArtifactsBuildAndAttestTheSDKImage(t *testing.T) {
 // before pushing, under that job's own credentials and gate, after the
 // registry login and before the release is published.
 func TestReleasePublishJobsPushTheSDKByAttestedDigest(t *testing.T) {
+	t.Parallel()
 	workflow, _ := readWorkflow(t, "release.yml")
 	for _, name := range []string{"publish-candidate", "publish"} {
 		job := workflow.Jobs[name]
@@ -111,6 +113,7 @@ func TestReleasePublishJobsPushTheSDKByAttestedDigest(t *testing.T) {
 }
 
 func TestSDKArtifactNameIsNotSpelledInWorkflows(t *testing.T) {
+	t.Parallel()
 	for _, name := range workflowNames(t) {
 		_, source := readWorkflow(t, name)
 		if strings.Contains(source, "katl-extension-sdk-") {

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -210,27 +211,50 @@ func seedKernelLocks(t *testing.T, repo string) {
 		t.Fatal(err)
 	}
 
-	layout := t.TempDir()
-	for _, flavour := range []string{"standard", "lts"} {
-		set := scriptKernelSet(flavour)
-		rpms := t.TempDir()
-		for _, pkg := range set.Packages {
-			if err := os.WriteFile(filepath.Join(rpms, pkg.FileName), []byte("retained "+pkg.Name), 0644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		lock, err := kernelrelease.Export(context.Background(), set, rpms, layout, "registry.example/kernel-inputs")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := kernelrelease.Write(filepath.Join(repo, "kernels/fedora-44/x86_64", flavour+".json"), lock); err != nil {
+	locks, err := kernelFixtureLocks()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, lock := range locks {
+		if err := kernelrelease.Write(filepath.Join(repo, "kernels/fedora-44/x86_64", lock.Flavour+".json"), lock); err != nil {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("KATL_KERNEL_LAYOUT", layout)
 }
 
+// kernelFixtureLocks fills the OCI layout that TestMain names in
+// KATL_KERNEL_LAYOUT. Every fixture shares it: setting the variable per test
+// would stop the tests that build fixtures from running in parallel.
+var kernelFixtureLocks = sync.OnceValues(func() ([]kernelrelease.Lock, error) {
+	rpms, err := os.MkdirTemp("", "kernel-rpms-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(rpms)
+
+	var locks []kernelrelease.Lock
+	for _, flavour := range []string{"standard", "lts"} {
+		set := scriptKernelSet(flavour)
+		dir := filepath.Join(rpms, flavour)
+		if err := os.Mkdir(dir, 0755); err != nil {
+			return nil, err
+		}
+		for _, pkg := range set.Packages {
+			if err := os.WriteFile(filepath.Join(dir, pkg.FileName), []byte("retained "+pkg.Name), 0644); err != nil {
+				return nil, err
+			}
+		}
+		lock, err := kernelrelease.Export(context.Background(), set, dir, os.Getenv("KATL_KERNEL_LAYOUT"), "registry.example/kernel-inputs")
+		if err != nil {
+			return nil, err
+		}
+		locks = append(locks, lock)
+	}
+	return locks, nil
+})
+
 func TestCommittedKernelLocks(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	release, err := exec.Command(filepath.Join(repo, "scripts/fedora-release")).Output()
 	if err != nil {

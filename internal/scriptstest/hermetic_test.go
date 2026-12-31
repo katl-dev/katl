@@ -152,6 +152,7 @@ func TestHermeticHidesHostSSHConfig(t *testing.T) {
 }
 
 func TestHermeticKatlctlConfig(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	outside := t.TempDir()
 	for _, config := range []string{filepath.Join(outside, "config.yaml"), filepath.Join(repo, "..", "config.yaml")} {
@@ -165,6 +166,7 @@ func TestHermeticKatlctlConfig(t *testing.T) {
 }
 
 func TestHermeticRequiresBubblewrap(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	bash := workstationtest.Tool(t, "bash")
 	bin := t.TempDir()

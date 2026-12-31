@@ -8,6 +8,7 @@ import (
 )
 
 func TestEndpointAdvertiserSysextOwnsOnlyTheAPIVIP(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	read := func(path string) string {
 		t.Helper()

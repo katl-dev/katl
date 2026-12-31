@@ -14,6 +14,7 @@ import (
 )
 
 func TestCutReleaseWorkflow(t *testing.T) {
+	t.Parallel()
 	// A second trigger or job, an approval wait, or another credential
 	// path would break the protected, unattended cut workflow.
 	workflow, _ := readWorkflow(t, "cut-release.yml")
@@ -95,6 +96,7 @@ func TestCutReleaseWorkflow(t *testing.T) {
 }
 
 func TestCutReleaseRestoresNoCache(t *testing.T) {
+	t.Parallel()
 	// A poisoned cache entry would run attacker-built code beside the
 	// cut App token, so the token job builds katl-release from source
 	// and reaches only actions known not to restore a cache.
@@ -159,6 +161,7 @@ func reachableUses(t *testing.T, uses string) []string {
 }
 
 func TestCutReleaseEnvironment(t *testing.T) {
+	t.Parallel()
 	// Another job using release-cut would also receive its environment secret.
 	entries, err := os.ReadDir(filepath.Join(repoRoot(t), ".github", "workflows"))
 	if err != nil {
@@ -200,6 +203,7 @@ func TestCutReleaseEnvironment(t *testing.T) {
 }
 
 func TestCutReleaseRequiresMain(t *testing.T) {
+	t.Parallel()
 	// A mistakenly dispatched feature-branch copy must stop before checkout.
 	workflow, _ := readWorkflow(t, "cut-release.yml")
 	steps := workflow.Jobs["cut"].Steps

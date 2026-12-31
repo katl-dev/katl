@@ -16,6 +16,7 @@ import (
 // only, so the warning never changes output that scripts parse. The test
 // environment suppresses the warning altogether.
 func TestCheckoutWarning(t *testing.T) {
+	t.Parallel()
 	tool := buildCommand(t, t.TempDir(), "katl-release")
 
 	fixtures := t.TempDir()

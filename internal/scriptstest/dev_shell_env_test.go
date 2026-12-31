@@ -26,6 +26,7 @@ func devShellWorkstationConfig(current string, contexts ...string) string {
 // way a katldev journey does, in a dev shell whose operator has their own
 // katlctl config selected, and checks that only the world's config changes.
 func TestDevShellKeepsKatlctlContextsInWorld(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	bin := t.TempDir()
 	buildCommand(t, bin, "katlctl")

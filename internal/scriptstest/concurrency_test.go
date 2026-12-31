@@ -19,6 +19,7 @@ import (
 // trigger must keep running to completion, so two candidate dispatches or
 // pushes on main both finish, and merge-group runs are distinct per queue ref.
 func TestWorkflowConcurrency(t *testing.T) {
+	t.Parallel()
 	type event map[string]string
 	pr := func(number, runID string) event {
 		return event{"github.event_name": "pull_request", "github.event.pull_request.number": number, "github.ref": "refs/pull/" + number + "/merge", "github.run_id": runID}
