@@ -23,7 +23,6 @@ type DiskExecutor struct {
 	Commands           CommandRunner
 	InstallRootSlot    RootSlotInstaller
 	InstallBoot        BootInstaller
-	RootSlotState      SlotStore
 	RecordStateMounted func(context.Context) error
 	BeforeOperation    func(DiskOperation) error
 	// Discovery rediscovers hardware to revalidate a volume disk before each
@@ -37,7 +36,6 @@ type DiskExecutor struct {
 type DiskExecutionRequest struct {
 	Plan              DiskLayoutPlan
 	RootSlotInstall   *RootSlotInstallRequest
-	RetryRootSlot     bool
 	AllowDestructive  bool
 	DryRun            bool
 	TargetMountPrefix string
@@ -170,7 +168,7 @@ func (e DiskExecutor) executeOperations(ctx context.Context, request DiskExecuti
 			if err := validateRootWrite(operation, request.RootSlotInstall.Plan); err != nil {
 				return DiskExecutionResult{}, err
 			}
-			if _, err := runRootSlot(ctx, e.RootSlotState, *request.RootSlotInstall, request.RetryRootSlot, installRootSlot); err != nil {
+			if _, err := installRootSlot(ctx, *request.RootSlotInstall); err != nil {
 				return DiskExecutionResult{}, fmt.Errorf("%s: %w", operation.Name, err)
 			}
 			continue

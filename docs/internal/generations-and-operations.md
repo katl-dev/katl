@@ -382,7 +382,7 @@ marker. After that marker exists, recovery must classify the operation as
 post-mutation or mutation-unknown unless later evidence proves a safer state.
 
 This shared model normalizes lifecycle vocabulary. Workflow-specific files such
-as install checkpoints, config apply status, bootstrap summaries, and upgrade
+as install status, config apply status, bootstrap summaries, and upgrade
 summaries may remain as compatibility read models, but once a workflow is an
 accepted operation, authoritative state and recovery data must be in the
 `katlc`-owned `OperationRecord`.
@@ -1083,7 +1083,7 @@ supported behavior. Each row must be completed with tests before implementation:
 
 | Operation kind | Required contract before support |
 | --- | --- |
-| `repair-install-state` | Scope `install-state`; preflight same request digest, target disk stable ID, GPT/filesystem/root-slot/generation 0/boot-entry probes; allow only same-request checkpoint/status/boot metadata repair; forbid request replacement, target disk switch, Kubernetes or etcd deletion, and destructive reinstall |
+| `repair-install-state` | Scope `install-state`; preflight same request digest, target disk stable ID, GPT/filesystem/root-slot/generation 0/boot-entry probes; allow only same-request status/boot metadata repair; forbid request replacement, target disk switch, Kubernetes or etcd deletion, and destructive reinstall |
 | `repair-generation-status` | Scope `host-generation`; preflight generation spec/status/journal/boot-entry consistency; allow commit/rollback bookkeeping repair only; forbid partial root, sysext, or confext switching |
 | `retry-operation` | Scope matches the original operation; preflight parent record, stale class, request digest, live probes, and material validity; allow rerun only of idempotent or kind-declared retryable phases as a child operation; forbid automatic retry, stale-ambiguous replay, request changes, and implicit cleanup |
 | `renew-certificates` | Scope `kubeadm-state`; preflight kubeadm version, certificate expiry, API/static pod state, and redacted kubeconfig access; allow explicit kubeadm certificate renewal and declared restarts; forbid upgrades, etcd membership changes, and config drift repair |

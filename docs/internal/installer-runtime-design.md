@@ -538,18 +538,16 @@ Each state should have typed inputs and outputs. Command execution should sit at
 explicit boundaries so unit tests can cover planning and validation without
 booting a VM.
 
-Before the state partition exists, progress is recoverable by inspecting the
-target disk. After it exists, `katlos-install` should persist checkpoints under:
+The installer does not resume from a checkpoint. `status.json` records the
+attempt, and once the target state partition is mounted it is also written under:
 
 ```text
-/mnt/target/var/lib/katl/install/state.json
-/mnt/target/var/lib/katl/install/manifest.json
-/mnt/target/var/lib/katl/install/logs/
+/mnt/target/var/lib/katl/install/status.json
 ```
 
-The installer should be safe to re-run against a partially installed target. It
-may continue, repair, or refuse, but it must not silently destroy data unless
-the manifest explicitly allows destructive install.
+An attempt that fails without changing a disk waits for a new configuration. One
+that changed a disk needs inspection and a reinstall. The installer must not
+silently destroy data unless the manifest explicitly allows destructive install.
 
 ## Does katlos-install Use mkosi?
 

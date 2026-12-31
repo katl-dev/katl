@@ -1268,12 +1268,6 @@ func recordStep(ctx context.Context, install *Context, id StepID) error {
 		return err
 	}
 	install.Completed = append(install.Completed, id)
-	if err := install.Store.SaveCheckpoint(ctx, Checkpoint{
-		CurrentStep:    id,
-		CompletedSteps: append([]StepID(nil), install.Completed...),
-	}); err != nil {
-		return err
-	}
 	record := statusFromContext(install, statusForStep(id), id, nil)
 	if err := saveStatus(ctx, install, record); err != nil {
 		return err
