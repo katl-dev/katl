@@ -28,6 +28,13 @@ const (
 	vaultMapping     = "/dev/mapper/katl-volume-vault"
 	vaultPartition   = "/dev/disk/by-partlabel/u-vault"
 	vaultMarker      = vaultMount + "/katl-marker"
+
+	// A second encrypted volume, so that one is still locked while enroll-tpm
+	// mounts the other.
+	walRecoveryKey = "vutrnlkj-ihgfedbc-vutrnlkj-ihgfedbc-vutrnlkj-ihgfedbc-vutrnlkj-ihgfedbc"
+	walMount       = "/var/mnt/wal"
+	walVolume      = "        - name: wal\n          selector:\n            disk:\n              serial: katl-wal\n" +
+		"          filesystem: xfs\n          encryption:\n            type: luks2\n            unlock:\n              tpm2: {}\n"
 )
 
 // encryptedVaultChange is a change that leaves the node with no volumes, or
@@ -49,8 +56,8 @@ func encryptedVaultChange(version int, vault, wipe bool) string {
 // runEncryptedVolumeSmoke takes an installed node through the life of an
 // encrypted data volume: created live with a staged recovery key, unlocked by
 // the TPM on the next boot, removed and added back with its data, locked once
-// the TPM is replaced, enrolled again with katlctl, and left untouched when it
-// does not unlock.
+// the TPM is replaced, enrolled again with katlctl beside a second volume, and
+// left untouched when it does not unlock.
 //
 // Beside it the node retains a generation whose runtime cannot unlock the
 // volume, which the boot menu offers only while there is no such volume.
@@ -61,7 +68,7 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	t.Helper()
 	original, err := runner.Plan(Scenario{
 		Name:  "installed-runtime-config-apply-encrypted-volume",
-		Disks: []DiskFixture{ExtraDisk("vault", "raw", "512M")},
+		Disks: []DiskFixture{ExtraDisk("vault", "raw", "512M"), ExtraDisk("wal", "raw", "512M")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -207,7 +214,7 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	if succeeds("vault-untouched-without-key", "test", "-e", vaultPartition) {
 		t.Fatal("the refused apply partitioned the volume's disk")
 	}
-	reference := func() string {
+	stageKey := func(volume, key string) string {
 		t.Helper()
 		conn, agentClient := dialKatlcAgentForVMTest(t, ctx, endpoint)
 		defer conn.Close()
@@ -218,13 +225,14 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		staged, err := agentClient.StageRecoveryKeys(ctx, &agentapi.StageRecoveryKeysRequest{
 			ExpectedEnrollmentId: state.GetEnrollmentId(), ExpectedInventoryNodeName: state.GetInventoryNodeName(),
 			ExpectedMachineId: state.GetMachineId(), ExpectedCurrentGenerationId: state.GetCurrentGenerationId(),
-			RecoveryKeys: map[string]string{"vault": vaultRecoveryKey},
+			RecoveryKeys: map[string]string{volume: key},
 		})
 		if err != nil {
 			t.Fatalf("stage recovery key: %v", err)
 		}
 		return staged.GetReference()
-	}()
+	}
+	reference := stageKey("vault", vaultRecoveryKey)
 	created := mustApply(encryptedVaultChange(2, true, true), reference).GetEncryptedVolumes()
 	if len(created) != 1 || created[0].GetName() != "vault" || created[0].GetLuksUuid() == "" {
 		t.Fatalf("encrypted volumes of the operation = %v, want vault and its LUKS UUID", created)
@@ -303,6 +311,7 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	requireUnlocked("re-added")
 	requireOffered("re-added", false)
 	guestCommand(t, ctx, guest, "re-added-vault-marker", "test", "-f", vaultMarker)
+	mustApply(encryptedVaultChange(6, true, false)+walVolume+"          wipe: true\n", stageKey("wal", walRecoveryKey))
 	stop()
 	// The GPT header is the control: it shows that the search reads the disk.
 	found, err := SearchDisk(ctx, filepath.Join(node.Result.VMDir, "vda.snapshot.qcow2"), DiskQCOW2, []byte("EFI PART"), []byte(vaultRecoveryKey))
@@ -340,7 +349,7 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 	katlctl := configApplyKatlctl(bin, original)
 	directory := filepath.Dir(katlctl.config)
 	keyFile := filepath.Join(directory, "management", recoverykey.FileName)
-	saved := fmt.Sprintf("apiVersion: katl.dev/v1alpha1\nkind: RecoveryKeys\nkeys:\n- {cluster: katl-smoke, node: cp-1, volume: vault, key: %s, createdAt: 2026-01-01T00:00:00Z, state: active}\n", vaultRecoveryKey)
+	saved := fmt.Sprintf("apiVersion: katl.dev/v1alpha1\nkind: RecoveryKeys\nkeys:\n- {cluster: katl-smoke, node: cp-1, volume: vault, key: %s, createdAt: 2026-01-01T00:00:00Z, state: active}\n- {cluster: katl-smoke, node: cp-1, volume: wal, key: %s, createdAt: 2026-01-01T00:00:00Z, state: active}\n", vaultRecoveryKey, walRecoveryKey)
 	if err := os.WriteFile(keyFile, []byte(saved), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -369,13 +378,14 @@ func runEncryptedVolumeSmoke(t *testing.T, ctx context.Context, runner Runner, c
 		t.Fatalf("enroll-tpm output = %q, want the vault volume enrolled", output)
 	}
 	requireUnlocked("enrolled")
+	guestCommand(t, ctx, guest, "enrolled-wal-mounted", "findmnt", "--mountpoint", walMount)
 	guestCommand(t, ctx, guest, "enrolled-vault-marker", "test", "-f", vaultMarker)
 	requireVaultStatus("enrolled-vault-status", "unlocked")
 
 	// A volume the TPM cannot unlock is refused and keeps its data.
 	guestCommand(t, ctx, guest, "wipe-vault-tpm-slot", "systemd-cryptenroll", "--wipe-slot=tpm2", vaultPartition)
-	mustApply(encryptedVaultChange(6, false, false), "")
-	refused, err := apply(encryptedVaultChange(7, true, false), "")
+	mustApply(encryptedVaultChange(7, false, false), "")
+	refused, err := apply(encryptedVaultChange(8, true, false), "")
 	if err != nil || refused.GetResult() == operation.ResultSucceeded || !strings.Contains(refused.GetFailureReason(), "enroll-tpm") {
 		t.Fatalf("keeping the locked volume = %+v, %v, want a refusal naming enroll-tpm", refused, err)
 	}
