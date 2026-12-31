@@ -359,7 +359,7 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 				}
 				var interrupt *upgradeInterrupt
 				if errors.As(resultErr, &interrupt) {
-					nodeReport.NextAction = fmt.Sprintf("removed the cordon this command set on node %s; %s", target.node.Name, nodeReport.NextAction)
+					nodeReport.NextAction = fmt.Sprintf("restored scheduling on node %s; %s", target.node.Name, nodeReport.NextAction)
 				}
 			}()
 			if !cordon.unschedulable {
