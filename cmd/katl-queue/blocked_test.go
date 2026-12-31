@@ -101,8 +101,8 @@ func TestStateLabel(t *testing.T) {
 // in which the states win independently of any pair of them.
 func TestStateLabelOrder(t *testing.T) {
 	pr := openPR{
-		candidate: candidate{ChecksFailed: true, Hold: "after #3", Labels: []string{blockedGate}},
-		StackWait: true, ChangesRequested: true, ReviewRequested: true, Removed: true, Stacked: true,
+		candidate: candidate{ChecksFailed: true, ChangesRequested: true, Hold: "after #3", Labels: []string{blockedGate}},
+		StackWait: true, ReviewRequested: true, Removed: true, Stacked: true,
 		Removal: &removalEvent{Reason: "failed_checks"},
 	}
 	steps := []struct {
@@ -427,7 +427,7 @@ func TestReadReview(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pr := openPR{candidate: candidate{Head: head}, ChangesRequested: tt.decided}
+			pr := openPR{candidate: candidate{Head: head, ChangesRequested: tt.decided}}
 
 			if err := pr.readReview(tt.comments, "", nil); err != nil {
 				t.Fatal(err)

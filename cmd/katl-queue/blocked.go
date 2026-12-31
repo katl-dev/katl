@@ -68,57 +68,45 @@ var (
 	holdMaintainer = regexp.MustCompile(`(?i)\bmaintainer\b`)
 )
 
-// stateLabel is the one state label the pull request carries. conflict is set
-// when it conflicts with the base branch or a queued pull request.
+// stateLabel is the one state label the pull request carries, the rendering of
+// its state. conflict is set when it conflicts with the base branch or a
+// queued pull request.
 //
-// The first state that applies decides, in this order. A pull request that is
-// queued, or on auto-merge with no failed required check, is labelAutomerge;
-// a failed check on an auto-merge pull request is shown as blocked/checks
-// because nothing else shows that it cannot join the queue. A pull request
-// waiting for a stack parent is dependent whatever else is true. A declared
-// hold decides alone: the author named what clears it, so the state behind it
-// says nothing more. Then come a review that requests changes, a failed
-// required check, a conflict, a review that is owed, and a removal from the
-// queue that no earlier state explains, which is a conflict when the queue
-// removed the entry for one.
-//
-// When nothing is derived, a blocked/gate or blocked/maintainer label a person
-// set stays, since only a person can know it to be true. Otherwise a stacked
-// pull request without a hold waits to be enqueued, since it has no auto-merge
-// to wait on, and for any other the reason is unknown.
+// A held pull request says only that it is held, since its author named what
+// clears the hold. A blocked/gate or blocked/maintainer label a person set
+// stays while nothing else is derived, since only a person can know it to be
+// true. A ready stacked pull request waits to be enqueued, having no
+// auto-merge to wait on, and for any other the reason is unknown.
 func stateLabel(pr openPR, conflict bool) string {
-	switch {
-	case pr.InQueue || (pr.AutoMerge && !pr.ChecksFailed):
+	switch pr.state(conflict) {
+	case stateQueued, stateLanding:
 		return labelAutomerge
-	case pr.StackWait:
+	case stateParentWait, stateHeldAfter:
 		return blockedDependency
-	case pr.Hold != "":
-		switch {
-		case holdAfter.MatchString(pr.Hold):
-			return blockedDependency
-		case holdMaintainer.MatchString(pr.Hold):
-			return blockedMaintainer
-		}
-	case pr.ChangesRequested:
+	case stateHeldMaintainer, stateMaintainerLabelled:
+		return blockedMaintainer
+	case stateChangesRequested:
 		return blockedFixRound
-	case pr.ChecksFailed:
+	case stateChecksFailed:
 		return blockedChecks
-	case conflict:
+	case stateConflicted, stateRemovedForConflict:
 		return blockedConflict
-	case pr.ReviewRequested || pr.ReviewOwed:
+	case stateReviewOwed, stateReviewRequested:
 		return blockedReview
-	case pr.Removed && (pr.Removal.Reason == removalMergeConflict || pr.Removal.Reason == removalStackInvalidated):
-		return blockedConflict
-	case pr.Removed:
+	case stateEjected, stateDequeued, stateSelfDequeued, stateRemoved:
 		return blockedEjected
-	}
-	for _, l := range []string{blockedGate, blockedMaintainer} {
-		if slices.Contains(pr.Labels, l) {
-			return l
+	case stateGated:
+		return blockedGate
+	case stateHeld:
+		for _, l := range []string{blockedGate, blockedMaintainer} {
+			if slices.Contains(pr.Labels, l) {
+				return l
+			}
 		}
-	}
-	if pr.Stacked && pr.Hold == "" {
-		return blockedEnqueue
+	case stateReady:
+		if pr.Stacked {
+			return blockedEnqueue
+		}
 	}
 	return blockedUnknown
 }

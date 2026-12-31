@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -194,17 +194,34 @@ func TestStackStatusLabel(t *testing.T) {
 	snap := queueSnapshot{Branch: "main", BaseOid: f.base, PRs: []prResponse{parent, child}}
 	native := nativeStackFile(t, snap, 1, 2)
 	stackCheckout(t, f.repo)
+	checks := map[string]any{"pr1": commitChecks(parent.HeadRefOid, nil), "pr2": commitChecks(child.HeadRefOid, nil)}
 	calls := fakeGHCases(t, fmt.Sprintf(`
   *'defaultBranchRef'*) cat '%s' ;;
   *'stacks?pull_request='*) cat '%s' ;;
+  *'{ commits: commits'*) cat '%s' ;;
+  *'/comments?'*) echo '[]' ;;
+  *'/files?'*) echo '[[]]' ;;
+  *'/dependencies/blocked_by'*) ;;
   'label create blocked/dependency '*) ;;
-  'pr edit 2 --add-label blocked/dependency --repo '*) ;;`, snapshotFile(t, snap), native))
+  'pr edit 2 --add-label blocked/dependency --repo '*) ;;`, snapshotFile(t, snap), native, stackResponse(t, checks)))
 
-	if err := status(t.Context(), newGH(), io.Discard); err != nil {
+	var out bytes.Buffer
+	if err := status(t.Context(), newGH(), &out); err != nil {
 		t.Fatal(err)
 	}
+
 	if !strings.Contains(strings.Join(calls(), "\n"), "pr edit 2 --add-label blocked/dependency") {
 		t.Fatalf("status did not apply blocked/dependency: %v", calls())
+	}
+	var states [][]string
+	for _, line := range strings.Split(out.String(), "\n") {
+		if fields := strings.Fields(line); len(fields) > 1 && (fields[1] == string(stateReady) || fields[1] == string(stateParentWait)) {
+			states = append(states, fields[:2])
+		}
+	}
+	want := [][]string{{"#1", string(stateReady)}, {"#2", string(stateParentWait)}}
+	if !reflect.DeepEqual(states, want) {
+		t.Errorf("states = %v, want %v; output:\n%s", states, want, &out)
 	}
 }
 

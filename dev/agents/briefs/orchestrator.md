@@ -7,7 +7,8 @@ Use these defaults unless the coordinator supplies a specific constraint.
 **Current release.** `<Release target or milestone>`
 
 **Operating model.** Follow the [Orchestrator role](../roles/orchestrator.md)
-and [shared agent workflow](../README.md). Select agents using the
+and [shared agent workflow](../README.md). Pull request states and recovery
+are in the [pull request lifecycle](../../../docs/internal/pr-lifecycle.md). Select agents using the
 [shared model and effort guidance](../README.md#model-and-effort).
 
 **Constraints.** Keep the starting checkout on its branch and use task

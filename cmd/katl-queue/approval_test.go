@@ -19,8 +19,8 @@ func reviewComments(verdict, head, base string) string {
 	return fmt.Sprintf(`[[{"id":1,"body":%q,"author_association":"MEMBER"}]]`, mark.String())
 }
 
-// A pull request outside a stack whose paths require review joins the queue
-// only with a recorded approval of what it changes.
+// A pull request outside a stack joins the queue only with a recorded approval
+// where its paths require one, and only from a state that allows it.
 func TestEnqueueRequiresOwnApproval(t *testing.T) {
 	const (
 		policy = ".github/workflows/ci.yml"
@@ -37,6 +37,8 @@ func TestEnqueueRequiresOwnApproval(t *testing.T) {
 		// bot opened the pull request, where a person did not.
 		bot, branch       string
 		queued, autopilot bool
+		body, label       string
+		draft             bool
 		// refused lists what a refusal says, if one is due.
 		refused []string
 	}{
@@ -57,6 +59,11 @@ func TestEnqueueRequiresOwnApproval(t *testing.T) {
 		{name: "automation outside its paths", file: policy, bot: "katl-bot", branch: "automation/kernels-fedora",
 			refused: []string{refusal}},
 		{name: "already queued", file: policy, queued: true},
+		{name: "changes requested where no review is needed", file: "a", verdict: "changes-requested", reviewed: "head",
+			refused: []string{"#4 has a review that requests changes"}},
+		{name: "held", file: "a", body: "Hold: after #3", refused: []string{"#4 is held: after #3"}},
+		{name: "draft", file: "a", draft: true, refused: []string{"#4 is a draft"}},
+		{name: "gated", file: "a", label: blockedGate, refused: []string{"#4 is labelled blocked/gate"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPlanFixture(t)
@@ -73,6 +80,12 @@ func TestEnqueueRequiresOwnApproval(t *testing.T) {
 			}{"someone", "User"}
 			if tc.bot != "" {
 				pr.Author.Login, pr.Author.Typename = tc.bot, "Bot"
+			}
+			pr.Body, pr.IsDraft = tc.body, tc.draft
+			if tc.label != "" {
+				pr.Labels.Nodes = append(pr.Labels.Nodes, struct {
+					Name string `json:"name"`
+				}{tc.label})
 			}
 			comments := "[]"
 			if tc.reviewed != "" {

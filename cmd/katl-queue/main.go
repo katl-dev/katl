@@ -32,9 +32,9 @@ import (
 const usage = `usage: katl-queue <command> [arguments]
 
 Commands:
-  status            list merge-queue entries and PRs waiting to join, and name
-                    queued PRs whose squash commit lacks their current title
-                    or description
+  status            list merge-queue entries, PRs waiting to join and the
+                    lifecycle state of each open PR, and name queued PRs whose
+                    squash commit lacks their current title or description
   check PR          simulate merging PR over main and the queue ahead of it,
                     and against each PR waiting to join the queue, in either order
   enqueue PR [--allow-pending-conflict]
@@ -426,15 +426,27 @@ func status(ctx context.Context, g *gh, out io.Writer) error {
 	if len(snap.PRs) == 0 {
 		return nil
 	}
-	graph, err := g.stacks(ctx, snap)
+	w, d, err := readDecision(ctx, g, "")
 	if err != nil {
 		return err
 	}
-	reportStacks(out, snap, graph)
-	w := worldFrom(snap, "")
-	w.Stacks = graph
-	w.markStackWaits()
+	reportStacks(out, w.Snapshot, w.Stacks)
+	reportStates(out, w, d.Conflicts)
 	return apply(ctx, ghEffects{g: g}, dependencyEdits(w), out)
+}
+
+// reportStates lists the state of every open pull request katl-queue manages,
+// and of drafts.
+func reportStates(out io.Writer, w world, conflicts map[int]bool) {
+	fmt.Fprintf(out, "\nopen pull requests:\n")
+	table := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "PR\tSTATE\tTITLE")
+	for _, pr := range w.PRs {
+		if pr.Draft || w.eligible(pr) {
+			fmt.Fprintf(table, "#%d\t%s\t%s\n", pr.Number, pr.state(conflicts[pr.Number]), pr.Title)
+		}
+	}
+	table.Flush()
 }
 
 func since(t, now time.Time) string {
@@ -526,6 +538,12 @@ func (r queueRead) admit(ctx context.Context, g *gh, pr prResponse, ahead []queu
 // errConflict, after reporting it, when the pull request conflicts with the
 // base or the queue, and otherwise the conflicts with waiting pull requests.
 func check(ctx context.Context, g *gh, number int, comparePending bool, out io.Writer) (prResponse, []pendingConflict, error) {
+	return checkFor(ctx, g, number, comparePending, false, out)
+}
+
+// checkFor is check, and when enqueuing also refuses a pull request that is
+// not yet queued and whose state does not allow it.
+func checkFor(ctx context.Context, g *gh, number int, comparePending, enqueuing bool, out io.Writer) (prResponse, []pendingConflict, error) {
 	snap, err := g.snapshot(ctx)
 	if err != nil {
 		return prResponse{}, nil, err
@@ -537,7 +555,8 @@ func check(ctx context.Context, g *gh, number int, comparePending bool, out io.W
 	if pr.Merged || pr.State != "OPEN" {
 		return pr, nil, fmt.Errorf("#%d is %s", number, strings.ToLower(pr.State))
 	}
-	if !slices.ContainsFunc(snap.PRs, func(p prResponse) bool { return p.Number == number && p.HeadRefOid == pr.HeadRefOid }) {
+	listed := slices.IndexFunc(snap.PRs, func(p prResponse) bool { return p.Number == number && p.HeadRefOid == pr.HeadRefOid })
+	if listed < 0 {
 		return pr, nil, fmt.Errorf("#%d changed while reading the queue; try again", number)
 	}
 	read, err := g.readQueue(ctx, snap)
@@ -546,6 +565,11 @@ func check(ctx context.Context, g *gh, number int, comparePending bool, out io.W
 	}
 	defer read.objects.Close()
 	refusal, pending, err := read.admit(ctx, g, pr, nil, comparePending, out)
+	if err == nil && refusal == "" && enqueuing && pr.MergeQueueEntry == nil {
+		if refusal, err = g.handRefusal(ctx, read.objects, snap, snap.PRs[listed]); refusal != "" {
+			fmt.Fprintf(out, "#%d %s\n", number, refusal)
+		}
+	}
 	if err == nil && refusal != "" {
 		err = errConflict
 	}
@@ -609,7 +633,7 @@ func enqueueAtHead(ctx context.Context, g *gh, number int, head string, allowPen
 		return enqueueStack(ctx, g, number, head, allowPending, g.recordAdmissions, out)
 	}
 
-	pr, pending, err := check(ctx, g, number, head == "", out)
+	pr, pending, err := checkFor(ctx, g, number, head == "", true, out)
 	if errors.Is(err, errConflict) {
 		fmt.Fprintf(out, "refusing to enqueue #%d\n", number)
 	}
