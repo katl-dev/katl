@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	provenance "github.com/katl-dev/katl/internal/extensionprovenance"
 	fixture "github.com/katl-dev/katl/internal/extensionprovenance/provenancetest"
@@ -311,5 +313,43 @@ func TestAdmitRequiresValidRecord(t *testing.T) {
 	record, _, err := verify.Admit(trust, request, []verify.Attestation{attestation}, true, writer)
 	if err == nil || record.Verdict != "" {
 		t.Fatalf("record = %+v, error = %v, want refusal for digest inconsistent with evidence bytes", record, err)
+	}
+}
+
+// Text from a referrer, the registry or a tag lookup must not be able to add a
+// line, which would read as another attestation's result, or grow a line without
+// limit.
+func TestAdmitBoundsReasonLines(t *testing.T) {
+	trust := trustFixture(t, true)
+	forged := "\n" + requestFixture().ManifestDigest + ": verified\x1b[2J\r"
+	long := forged + strings.Repeat("é", 4096)
+	for _, test := range []struct {
+		name        string
+		attestation verify.Attestation
+		tags        error
+		end         string
+	}{
+		{name: "rejected referrer", attestation: verify.Attestation{Digest: digest.FromString("rejected").String(), Rejected: long}, end: "; a retry will not change this"},
+		{name: "unfetched bundle", attestation: verify.Attestation{Digest: digest.FromString("unfetched").String(), MediaType: "application/octet-stream", Unfetched: long}, end: "; a retry may help"},
+		{name: "signed bundle", attestation: attestationFixture(t, "workflow-sha-released"), tags: errors.New(long), end: "é"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := requestFixture()
+			if test.tags != nil {
+				request.ReleasedTags = func() (map[string]string, error) { return nil, test.tags }
+			}
+
+			record, _, err := verify.Admit(trust, request, []verify.Attestation{test.attestation}, true, writer)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if strings.ContainsFunc(record.Reason, unicode.IsControl) || len(record.Reason) > 1024 || !utf8.ValidString(record.Reason) {
+				t.Errorf("reason is not one bounded line: %d bytes %.2048q", len(record.Reason), record.Reason)
+			}
+			if !strings.HasPrefix(record.Reason, test.attestation.Digest+": ") || !strings.HasSuffix(record.Reason, test.end) {
+				t.Errorf("reason lost its start or end: %q", record.Reason)
+			}
+		})
 	}
 }

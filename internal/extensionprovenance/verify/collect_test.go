@@ -878,7 +878,7 @@ func TestAdmitReleasesOutOfScopeBytes(t *testing.T) {
 	request := Request{Repository: fixture.Repository, ManifestDigest: fixture.ManifestDigest}
 	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: "v2026.11.10"}
 
-	record, _, err := admit(TrustRoot{Current: true}, request, attestations, true, writer)
+	record, _, err := admit(TrustRoot{Current: true}, request, attestations, true, "", writer)
 	if err != nil {
 		t.Fatal(err)
 	}
