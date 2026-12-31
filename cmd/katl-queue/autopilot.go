@@ -178,10 +178,13 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 		return d, err
 	}
 	d.Conflicts = map[int]bool{}
+	leaving := map[int]bool{}
 	for _, h := range d.Plan.Held {
 		pr := byNumber[h.Number]
 		d.Conflicts[h.Number] = h.Conflict
-		if pr.AutoMerge && !h.Advisory && !h.Rebase {
+		// A gate outlasts a rebase, which leaves auto-merge on.
+		if pr.AutoMerge && !h.Advisory && (!h.Rebase || slices.Contains(pr.Labels, blockedGate)) {
+			leaving[h.Number] = true
 			d.Actions = append(d.Actions, action{Kind: actionDisable, Number: pr.Number, Detail: "held, so auto-merge must not queue it: " + h.Reason})
 		}
 		// A recorded conflict means an earlier rebase of this head failed and
@@ -201,7 +204,7 @@ func decide(ctx context.Context, objects *scratchObjects, w world) (decision, er
 	for _, n := range d.Plan.Enqueue {
 		joining[n] = true
 	}
-	d.Actions = append(d.Actions, labelEdits(w, d.Conflicts, joining)...)
+	d.Actions = append(d.Actions, labelEdits(w, d.Conflicts, joining, leaving)...)
 
 	slices.SortStableFunc(d.Actions, func(a, b action) int {
 		return slices.Index(actionOrder, a.Kind) - slices.Index(actionOrder, b.Kind)
@@ -607,7 +610,7 @@ func labelsPass(ctx context.Context, g *gh, milestone string, dryRun bool, out i
 	}
 	// Nothing enqueues the pull requests that autopilot would, so none carries
 	// the label of a queued one.
-	actions := labelEdits(w, d.Conflicts, nil)
+	actions := labelEdits(w, d.Conflicts, nil, nil)
 	if len(actions) == 0 {
 		fmt.Fprintln(out, "labels are current")
 	} else if err := perform(ctx, g, w, actions, dryRun, out); err != nil {

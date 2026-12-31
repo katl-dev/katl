@@ -41,6 +41,9 @@ type candidate struct {
 	SelfDequeued bool
 	// Hold is the reason its body declares it not ready, or empty.
 	Hold string
+	// ChangesRequested is set when a review of the current head requests
+	// changes, as a review record or a GitHub review.
+	ChangesRequested bool
 }
 
 // externalRef is the state of an issue or pull request that a candidate
@@ -243,24 +246,14 @@ func planQueue(ctx context.Context, objects *scratchObjects, in planInput) (plan
 			p.Held = append(p.Held, h)
 		}
 
-		if c.Hold != "" {
-			hold(heldPR{Reason: "held: " + c.Hold})
-			continue
-		}
-		if c.Ejected {
-			hold(heldPR{Reason: "was removed from the merge queue for failed checks and no push since is recorded; fix it and push (katl-queue never retries)"})
-			continue
-		}
-		if c.Dequeued {
-			hold(heldPR{Reason: "was dequeued by hand; katl-queue leaves it out until a new head is pushed"})
-			continue
-		}
-		if c.SelfDequeued {
-			hold(heldPR{Reason: "was dequeued by katl-queue; autopilot leaves it out until a new head is pushed"})
-			continue
-		}
-		if c.ChecksFailed {
-			hold(heldPR{Reason: "checks failed; fix them and push (katl-queue never retries checks)"})
+		// Only the candidate's own facts are judged here; dependencies, stack
+		// order, conflicts and review approval follow.
+		facts := openPR{candidate: c}
+		states := facts.blockers(false)
+		gated := slices.Contains(states, stateGated)
+		states = slices.DeleteFunc(states, func(s prState) bool { return s == stateGated })
+		if s, refused := refusal(states, byAutopilot); refused {
+			hold(heldPR{Reason: s.reason(facts)})
 			continue
 		}
 		if len(c.OptionalFailed) > 0 && dependedOn[c.Number] {
@@ -294,6 +287,9 @@ func planQueue(ctx context.Context, objects *scratchObjects, in planInput) (plan
 			hold(heldPR{Blocker: sim.MissingParent, Reason: fmt.Sprintf("waits for parent #%d to merge or queue ahead without conflicts", sim.MissingParent)})
 		case sim.clean() && in.Unreviewed[c.Number] != "":
 			hold(heldPR{Reason: in.Unreviewed[c.Number]})
+		// A gate is judged last so that a conflict still shows.
+		case sim.clean() && gated:
+			hold(heldPR{Reason: stateGated.reason(facts)})
 		case sim.clean():
 			p.Enqueue = append(p.Enqueue, c.Number)
 			chosen = append(chosen, queuedPR{Number: c.Number, Head: c.Head, Parents: parentNumbers(stack.open)})

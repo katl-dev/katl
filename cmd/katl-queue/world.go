@@ -53,9 +53,6 @@ type openPR struct {
 	StackWait bool
 	// ReviewRequested is set when GitHub has a review request open.
 	ReviewRequested bool
-	// ChangesRequested is set when a review of the current head requests
-	// changes, as a review record or a GitHub review.
-	ChangesRequested bool
 	// ReviewApproved is set when a review record approves the current head.
 	ReviewApproved bool
 	// ReviewOwed is set when the changed paths require a review that has not
@@ -250,43 +247,50 @@ func worldFrom(snap queueSnapshot, milestone string) world {
 	}
 
 	for _, n := range snap.PRs {
-		obs := observe(n)
-		pr := openPR{
-			candidate: candidate{
-				Number:    n.Number,
-				Head:      n.HeadRefOid,
-				Created:   n.CreatedAt,
-				Closes:    n.ClosingIssuesReferences.numbers(),
-				AutoMerge: obs.AutoMerge,
-			},
-			ID: n.ID, Title: n.Title, Author: n.author(), HeadRef: n.HeadRefName, BaseRef: n.BaseRefName,
-			Draft: n.IsDraft, Fork: n.IsCrossRepository, InQueue: obs.InQueue, Stacked: n.Stack != nil,
-			ReviewRequested:  n.ReviewRequests.TotalCount > 0,
-			ChangesRequested: n.ReviewDecision == "CHANGES_REQUESTED",
-		}
-		if n.Milestone != nil {
-			pr.Milestone = n.Milestone.Title
-		}
+		pr := openPRFrom(n)
 		if milestone != "" && pr.Milestone != milestone {
 			continue
 		}
-		for _, l := range n.Labels.Nodes {
-			pr.Labels = append(pr.Labels, l.Name)
-		}
-
-		if obs.Removal != nil && !obs.Removal.mergeRecord() {
-			pr.Removal = obs.Removal
-			for _, p := range n.Pushes.Nodes {
-				if p.pushedAfter(obs.Removal.CreatedAt) {
-					pr.PushedAfterRemoval = true
-				}
-			}
-		}
-		pr.Deps = declaredDeps(n.Body)
-		pr.Hold, _ = queueadmission.DeclaredHold(n.Body)
 		w.PRs = append(w.PRs, pr)
 	}
 	return w
+}
+
+// openPRFrom reads what GitHub's own record of a pull request says about it.
+// Comments, checks, dependencies and stacks add the rest.
+func openPRFrom(n prResponse) openPR {
+	obs := observe(n)
+	pr := openPR{
+		candidate: candidate{
+			Number:           n.Number,
+			Head:             n.HeadRefOid,
+			Created:          n.CreatedAt,
+			Closes:           n.ClosingIssuesReferences.numbers(),
+			AutoMerge:        obs.AutoMerge,
+			ChangesRequested: n.ReviewDecision == "CHANGES_REQUESTED",
+		},
+		ID: n.ID, Title: n.Title, Author: n.author(), HeadRef: n.HeadRefName, BaseRef: n.BaseRefName,
+		Draft: n.IsDraft, Fork: n.IsCrossRepository, InQueue: obs.InQueue, Stacked: n.Stack != nil,
+		ReviewRequested: n.ReviewRequests.TotalCount > 0,
+	}
+	if n.Milestone != nil {
+		pr.Milestone = n.Milestone.Title
+	}
+	for _, l := range n.Labels.Nodes {
+		pr.Labels = append(pr.Labels, l.Name)
+	}
+
+	if obs.Removal != nil && !obs.Removal.mergeRecord() {
+		pr.Removal = obs.Removal
+		for _, p := range n.Pushes.Nodes {
+			if p.pushedAfter(obs.Removal.CreatedAt) {
+				pr.PushedAfterRemoval = true
+			}
+		}
+	}
+	pr.Deps = declaredDeps(n.Body)
+	pr.Hold, _ = queueadmission.DeclaredHold(n.Body)
+	return pr
 }
 
 // author is who opened the pull request, or nobody if GitHub names no one.

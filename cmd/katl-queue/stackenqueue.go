@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/katl-dev/katl/internal/queueadmission"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
@@ -140,30 +139,29 @@ func (g *gh) admitStack(ctx context.Context, number int, head string, allowPendi
 		return prefix, nil
 	}
 
-	// The request merges every change in the prefix, so one that is held or a
-	// draft holds all of it. Each is judged as what it adds to the one below,
+	// The request merges every change in the prefix, so one whose state refuses
+	// it holds all of it. Each is judged as what it adds to the one below,
 	// so it must be based on that one's branch.
+	read, err := g.readQueue(ctx, snap, native)
+	if err != nil {
+		return prefix, err
+	}
+	defer read.objects.Close()
 	below := native.Base.Ref
 	for _, pr := range prefix.prs {
 		if pr.BaseRefName != below {
 			return prefix, prefix.refuse(out, fmt.Sprintf("#%d is based on %s, not %s", pr.Number, pr.BaseRefName, below))
 		}
 		below = pr.HeadRefName
-		// The request names only the one asked for, so a draft below is named
-		// here.
-		if pr.IsDraft && pr.Number != number {
-			return prefix, prefix.refuse(out, fmt.Sprintf("#%d is a draft; mark it ready for review", pr.Number))
+		reason, err := g.handRefusal(ctx, read.objects, snap, pr)
+		if err != nil {
+			return prefix, err
 		}
-		if reason, held := queueadmission.DeclaredHold(pr.Body); held {
-			return prefix, prefix.refuse(out, fmt.Sprintf("#%d is held: %s", pr.Number, reason))
+		if reason != "" {
+			return prefix, prefix.refuse(out, fmt.Sprintf("#%d %s", pr.Number, reason))
 		}
 	}
 
-	read, err := g.readQueue(ctx, snap, native)
-	if err != nil {
-		return prefix, err
-	}
-	defer read.objects.Close()
 	var ahead []queuedPR
 	for _, pr := range prefix.joining {
 		refusal, pending, err := read.admit(ctx, g, pr, ahead, head == "", out)

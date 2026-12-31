@@ -60,10 +60,10 @@ defect: start it in the same cycle.
 
 ## Queue status
 
-Run `katl-queue status` each cycle and on resume. If an open,
-ready PR is in none of the [required states](../../../AGENTS.md#task-and-delivery-workflow),
-fix it immediately. In the same cycle, check every `Hold:` line against the
-PR, issue or precondition it names and remove it when that has cleared, and
+Run `katl-queue status` each cycle and on resume. It lists each open PR's
+state in the [pull request lifecycle](../../../docs/internal/pr-lifecycle.md).
+If an open PR is `ready` and in no stack, fix it immediately. In the same
+cycle, check every `Hold:` line against the PR, issue or precondition it names and remove it when that has cleared, and
 treat a PR with auto-merge on and a failed required check as an ejection.
 Keep this cycle running while a release is being cut; the Release agent
 owns the cut. [#795](https://github.com/katl-dev/katl/issues/795) tracks

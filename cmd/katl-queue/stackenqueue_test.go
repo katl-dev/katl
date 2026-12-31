@@ -44,6 +44,9 @@ type stackScenario struct {
 	// stack gives it.
 	bases map[int]string
 	draft []int
+	// changes and gated list the pull requests GitHub reports changes
+	// requested on, and those labelled blocked/gate.
+	changes, gated []int
 	// moved lists the pull requests whose head has changed by the time their
 	// queue entry shows.
 	moved []int
@@ -115,6 +118,14 @@ func runStackEnqueue(t *testing.T, number int, autopilotHead, allowPending bool,
 		heads[n] = below
 		pr := stackPR(n, below)
 		pr.Body = s.bodies[n]
+		if slices.Contains(s.changes, n) {
+			pr.ReviewDecision = "CHANGES_REQUESTED"
+		}
+		if slices.Contains(s.gated, n) {
+			pr.Labels.Nodes = append(pr.Labels.Nodes, struct {
+				Name string `json:"name"`
+			}{blockedGate})
+		}
 		prs = append(prs, pr)
 	}
 	prs = slices.DeleteFunc(prs, func(pr prResponse) bool { return !slices.Contains(s.members, pr.Number) })
@@ -346,6 +357,15 @@ func TestEnqueueStack(t *testing.T) {
 		{name: "a draft below", number: 3, refused: true,
 			setup: func(_ planFixture, s *stackScenario) { s.draft = []int{2} },
 			want:  []string{"refusing to enqueue stack #57: #2 is a draft"}},
+		{name: "autopilot with a draft below", number: 3, autopilot: true, refused: true,
+			setup: func(_ planFixture, s *stackScenario) { s.draft = []int{2} },
+			want:  []string{"refusing to enqueue stack #57: #2 is a draft"}},
+		{name: "changes requested below", number: 3, refused: true,
+			setup: func(_ planFixture, s *stackScenario) { s.changes = []int{2} },
+			want:  []string{"refusing to enqueue stack #57: #2 has a review that requests changes"}},
+		{name: "a gate below", number: 3, refused: true,
+			setup: func(_ planFixture, s *stackScenario) { s.gated = []int{1} },
+			want:  []string{"refusing to enqueue stack #57: #1 is labelled blocked/gate"}},
 		{name: "a lower head that changes while joining", number: 3, merge: 3, refused: true,
 			setup:    func(_ planFixture, s *stackScenario) { s.moved = []int{1} },
 			dequeued: []string{"id-3", "id-2", "id-1"},

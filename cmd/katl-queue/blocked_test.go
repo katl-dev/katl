@@ -81,9 +81,9 @@ func TestStateLabel(t *testing.T) {
 		{"conflict before review", func(p *openPR) { p.ReviewRequested = true; p.ReviewOwed = true }, true, blockedConflict},
 		{"review before removal", func(p *openPR) { removed("failed_checks")(p); p.ReviewOwed = true }, false, blockedReview},
 		{"failed check before removal", func(p *openPR) { removed("failed_checks")(p); p.ChecksFailed = true }, false, blockedChecks},
-		{"derived reason before a hand-set gate", func(p *openPR) { p.ReviewRequested = true; p.Labels = []string{blockedGate} }, false, blockedReview},
+		{"hand-set gate before a derived reason", func(p *openPR) { p.ReviewRequested = true; p.Labels = []string{blockedGate} }, false, blockedGate},
 		{"gate before maintainer when both are hand-set", func(p *openPR) { p.Labels = []string{blockedMaintainer, blockedGate} }, false, blockedGate},
-		{"removal before a hand-set gate", func(p *openPR) { removed("failed_checks")(p); p.Labels = []string{blockedGate} }, false, blockedEjected},
+		{"hand-set gate before auto-merge", func(p *openPR) { p.AutoMerge = true; p.Labels = []string{blockedGate} }, false, blockedGate},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -101,21 +101,21 @@ func TestStateLabel(t *testing.T) {
 // in which the states win independently of any pair of them.
 func TestStateLabelOrder(t *testing.T) {
 	pr := openPR{
-		candidate: candidate{ChecksFailed: true, Hold: "after #3", Labels: []string{blockedGate}},
-		StackWait: true, ChangesRequested: true, ReviewRequested: true, Removed: true, Stacked: true,
+		candidate: candidate{ChecksFailed: true, ChangesRequested: true, Hold: "after #3", Labels: []string{blockedGate}},
+		StackWait: true, ReviewRequested: true, Removed: true, Stacked: true,
 		Removal: &removalEvent{Reason: "failed_checks"},
 	}
 	steps := []struct {
 		want  string
 		clear func(*openPR)
 	}{
+		{blockedGate, func(p *openPR) { p.Labels = nil }},
 		{blockedDependency, func(p *openPR) { p.StackWait = false }},
 		{blockedDependency, func(p *openPR) { p.Hold = "" }},
 		{blockedFixRound, func(p *openPR) { p.ChangesRequested = false }},
 		{blockedChecks, func(p *openPR) { p.ChecksFailed = false }},
 		{blockedReview, func(p *openPR) { p.ReviewRequested = false }},
 		{blockedEjected, func(p *openPR) { p.Removed = false }},
-		{blockedGate, func(p *openPR) { p.Labels = nil }},
 		{blockedEnqueue, func(p *openPR) { p.Stacked = false }},
 		{blockedUnknown, func(p *openPR) {}},
 	}
@@ -179,8 +179,8 @@ func TestStateEdit(t *testing.T) {
 		{name: "hand-set gate stays", labels: []string{blockedGate}},
 		{name: "hand-set gate beats hand-set maintainer", labels: []string{blockedGate, blockedMaintainer}, wantRemove: []string{blockedMaintainer}},
 		{
-			name: "hand-set gate yields to a derived reason", labels: []string{blockedGate},
-			pr: func(p *openPR) { p.ReviewRequested = true }, wantAdd: blockedReview, wantRemove: []string{blockedGate},
+			name: "hand-set gate replaces a derived reason", labels: []string{blockedReview, blockedGate},
+			pr: func(p *openPR) { p.ReviewRequested = true }, wantRemove: []string{blockedReview},
 		},
 		{
 			name: "hand-set maintainer stays under a hold that names neither", labels: []string{blockedMaintainer},
@@ -188,8 +188,8 @@ func TestStateEdit(t *testing.T) {
 		},
 		{name: "unmanaged blocked label stays", labels: []string{"blocked/permission", blockedUnknown}},
 		{
-			name: "queued pull request carries automerge only", labels: []string{blockedReview, blockedGate, blockedMaintainer, "bug"},
-			pr: func(p *openPR) { p.InQueue = true }, wantAdd: labelAutomerge, wantRemove: []string{blockedReview, blockedGate, blockedMaintainer},
+			name: "queued pull request keeps only its gate", labels: []string{blockedReview, blockedGate, blockedMaintainer, "bug"},
+			pr: func(p *openPR) { p.InQueue = true }, wantRemove: []string{blockedReview, blockedMaintainer},
 		},
 		{
 			name: "automerge is replaced when auto-merge turns off", labels: []string{labelAutomerge},
@@ -265,7 +265,7 @@ func TestStateEditLeavesOneStateLabel(t *testing.T) {
 }
 
 func TestStateEditConverges(t *testing.T) {
-	pr := openPR{candidate: candidate{Labels: []string{"bug", blockedGate, legacyConflictLabel}}, ReviewRequested: true}
+	pr := openPR{candidate: candidate{Labels: []string{"bug", legacyConflictLabel}}, ReviewRequested: true}
 
 	edit := stateEdit(pr, true)
 	pr.Labels = slices.DeleteFunc(slices.Clone(pr.Labels), func(l string) bool { return slices.Contains(edit.Remove, l) })
@@ -344,7 +344,7 @@ func TestApplyLeavesOneStateLabel(t *testing.T) {
 		return got
 	}
 	want := map[int]string{
-		1: labelAutomerge,
+		1: blockedGate,
 		2: blockedChecks,
 		3: blockedReview,
 		4: blockedConflict,
@@ -427,7 +427,7 @@ func TestReadReview(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pr := openPR{candidate: candidate{Head: head}, ChangesRequested: tt.decided}
+			pr := openPR{candidate: candidate{Head: head, ChangesRequested: tt.decided}}
 
 			if err := pr.readReview(tt.comments, "", nil); err != nil {
 				t.Fatal(err)
@@ -521,8 +521,8 @@ func TestDecideLabels(t *testing.T) {
 func TestLabelEditsJoining(t *testing.T) {
 	w := world{Branch: "main", PRs: []openPR{{candidate: candidate{Number: 1}, BaseRef: "main"}}}
 
-	only := labelEdits(w, nil, nil)
-	joining := labelEdits(w, nil, map[int]bool{1: true})
+	only := labelEdits(w, nil, nil, nil)
+	joining := labelEdits(w, nil, map[int]bool{1: true}, nil)
 
 	if len(only) != 1 || only[0].Labels.Add != blockedUnknown {
 		t.Errorf("labels without an enqueue = %v, want +%s", only, blockedUnknown)
