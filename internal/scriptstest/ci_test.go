@@ -766,8 +766,10 @@ func TestLabelWorkflowsPublishNoCI(t *testing.T) {
 		On struct {
 			PullRequest struct{ Types []string } `yaml:"pull_request"`
 		} `yaml:"on"`
+		Permissions map[string]string
 		Concurrency yaml.Node
 		Jobs        map[string]struct {
+			Permissions yaml.Node
 			Name        string
 			If          string `yaml:"if"`
 			Concurrency yaml.Node
@@ -796,7 +798,8 @@ func TestLabelWorkflowsPublishNoCI(t *testing.T) {
 		if name == "ci.yml" {
 			t.Errorf("ci.yml pull request types %v include labeled or edited; any label or edit would cancel the run", types)
 		}
-		sawLabelWorkflow = true
+		labeled := slices.Contains(types, "labeled")
+		sawLabelWorkflow = sawLabelWorkflow || labeled
 		// A workflow-level group would admit runs whose jobs are skipped.
 		if !workflow.Concurrency.IsZero() {
 			t.Errorf("%s has workflow-level concurrency; put it on the job so skipped runs never enter the group", name)
@@ -806,6 +809,11 @@ func TestLabelWorkflowsPublishNoCI(t *testing.T) {
 				if job.Name == check || id == check {
 					t.Errorf("%s job %s publishes a check named %q", name, id, check)
 				}
+			}
+			// A read-only edit notification cannot restart CI. Its check
+			// name still matters even when its token has no permissions.
+			if !labeled && workflow.Permissions != nil && len(workflow.Permissions) == 0 && job.Permissions.IsZero() {
+				continue
 			}
 			if !strings.Contains(job.If, "github.event.label.name") || !strings.Contains(job.If, "'vmtest'") {
 				t.Errorf("%s job %s condition = %q, want it limited to the vmtest label", name, id, job.If)
