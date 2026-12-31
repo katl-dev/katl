@@ -12,8 +12,11 @@ const NodeCapabilities = "node"
 // Node capability names. They follow ADR-020's requirement token grammar, and a
 // name is never given another meaning.
 const (
-	SharedKubeletBaseCapability = "shared-kubelet-base-v1"
-	StorageEncryptionCapability = "storage-encryption-v1"
+	// ExtensionRecordsV2Capability says the runtime reads a generation's
+	// extension attachment at recordVersion 2.
+	ExtensionRecordsV2Capability = "extension-records-v2"
+	SharedKubeletBaseCapability  = "shared-kubelet-base-v1"
+	StorageEncryptionCapability  = "storage-encryption-v1"
 )
 
 // Capabilities is what a release declares its runtime can do, as names grouped
@@ -23,7 +26,7 @@ type Capabilities map[string][]string
 
 // DeclaredCapabilities is what the runtime built from this source declares.
 func DeclaredCapabilities() Capabilities {
-	return Capabilities{NodeCapabilities: {SharedKubeletBaseCapability, StorageEncryptionCapability}}
+	return Capabilities{NodeCapabilities: {ExtensionRecordsV2Capability, SharedKubeletBaseCapability, StorageEncryptionCapability}}
 }
 
 // Declaration is the stable envelope of the facts. Its fields keep their names

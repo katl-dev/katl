@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -117,6 +118,11 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 			facts, err := targetfacts.Read(extracted)
 			if err != nil {
 				t.Fatal(err)
+			}
+			// Installers write a later attachment only for a runtime that
+			// declares it reads one.
+			if declared := facts.Capabilities[targetfacts.NodeCapabilities]; !slices.Contains(declared, "extension-records-v2") {
+				t.Fatalf("declared node capabilities = %q, want extension-records-v2", declared)
 			}
 			wantInterfaces := targetfacts.Interfaces{Systemd: 262, ContainerdConfig: 4, ContainerdShim: []int{2, 3}, ContainerdRuntimePlugin: "io.containerd.cri.v1.runtime"}
 			if !reflect.DeepEqual(facts.Interfaces, wantInterfaces) || facts.Architecture != "x86_64" ||

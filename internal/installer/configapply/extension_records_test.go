@@ -43,6 +43,11 @@ func TestApplyWritesExtensionRecords(t *testing.T) {
 			if !ok || len(records.Extensions) != 1 || entry.Record.ArtifactKind != "katl.system-extension.v1" || len(entry.Record.Images) != 1 {
 				t.Fatalf("applied extension records = %+v, want the record of the retained selection", records.Extensions)
 			}
+			// The reader rejects the retained bytes, so the completed entry
+			// states that rather than holding an empty inventory.
+			if image := entry.Record.Images[0]; image.Uninventoried == "" || image.Paths != nil {
+				t.Fatalf("applied image record = %+v, want it not inventoried with its cause", image)
+			}
 			var want []extensionprovenance.Record
 			if sourceRecords != nil {
 				want = sourceRecords.Admissions

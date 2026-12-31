@@ -763,7 +763,10 @@ holds what it writes, so that an older release still reads an attachment that
 uses nothing newer. Version 1 is the schema above. Version 2 adds an image
 without an inventory, with the reason it has none. A reader treats a version it
 does not know as unsupported, not damaged, and names the release in
-`writtenBy`; an unknown field at a version it knows is damage.
+`writtenBy`; an unknown field at a version it knows is damage. A runtime that
+reads version 2 declares the node capability `extension-records-v2`. A writer
+writes the attachment at a `recordVersion` that the generation's runtime
+declares it reads, and otherwise writes admissions only.
 
 The format a generation must have is derived from who wrote it, recorded
 outside the attachment. The generation's runtime version cannot serve: the
