@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 
 	"github.com/katl-dev/katl/internal/extensionsdk"
+	"github.com/katl-dev/katl/internal/extensionsdk/launcher"
 	"github.com/spf13/cobra"
 )
 
@@ -33,15 +31,15 @@ func newSystemExtensionAuthorCommands(ctx context.Context, stdout, stderr io.Wri
 				return err
 			}
 			image, _ := cmd.Flags().GetString("sdk")
-			launcher := newExtensionSDK(workspace, image)
+			runner := launcher.New(version, workspace, image)
 			if verb == "test" {
 				// --target names a host file, so it is consumed here like --sdk.
 				target, _ := cmd.Flags().GetString("target")
-				if launcher.target, err = targetImage(target); err != nil {
+				if err := runner.MountTarget(target); err != nil {
 					return err
 				}
 			}
-			return launcher.Start(ctx, sdk, stdout, stderr)
+			return runner.Start(ctx, sdk, stdout, stderr)
 		}
 		// --sdk selects the image and is consumed here: it never reaches the SDK's argv.
 		command.Flags().String("sdk", "", "run this extension SDK image, "+extensionsdk.Repository+"@sha256:DIGEST, instead of the one of this katlctl's release")
@@ -92,36 +90,6 @@ func newSystemExtensionAuthorCommands(ctx context.Context, stdout, stderr io.Wri
 		}),
 		test,
 	}
-}
-
-// targetImage returns the absolute path of the file --target names, which the
-// launcher mounts for the SDK to read. The SDK decides whether it is a KatlOS
-// image.
-func targetImage(path string) (string, error) {
-	refuse := func(cause error) (string, error) {
-		return "", fmt.Errorf("--target must name a readable KatlOS install or upgrade image file, for example --target katlos-install-2026.11.9-x86_64.squashfs: %w", cause)
-	}
-	if path == "" {
-		return refuse(errors.New("--target is not set"))
-	}
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return refuse(err)
-	}
-	// Stat comes first: opening a named pipe would block.
-	info, err := os.Stat(absolute)
-	if err != nil {
-		return refuse(err)
-	}
-	if !info.Mode().IsRegular() {
-		return refuse(fmt.Errorf("%s is not a regular file", absolute))
-	}
-	file, err := os.Open(absolute)
-	if err != nil {
-		return refuse(err)
-	}
-	file.Close()
-	return absolute, nil
 }
 
 var sdkNote = "The command runs in the extension SDK image of this katlctl's release, with podman or docker. The container sees\n" +
