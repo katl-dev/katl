@@ -37,20 +37,34 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &prune-checkout-with
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *prune-checkout-with
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-2
+        continue-on-error: true
         timeout-minutes: 2
         if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
-        with:
+        with: &prune-checkout-2-with
           ref: ${{ github.workflow_sha }}
           path: _build/workflow-actions
           persist-credentials: false
           # Fetch blobs in the retried fetch, not in the unretried checkout.
           filter: blob:limit=1g
           sparse-checkout: .github/actions/setup-go
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-2-retry
+        if: steps.checkout-2.outcome == 'failure'
+        timeout-minutes: 2
+        with: *prune-checkout-2-with
       - uses: ./_build/workflow-actions/.github/actions/setup-go
         timeout-minutes: 2
         if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)

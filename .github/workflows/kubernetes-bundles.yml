@@ -38,10 +38,17 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &plan-checkout-with
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *plan-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Resolve release matrix
@@ -98,9 +105,16 @@ jobs:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &build-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *build-checkout-with
       - uses: ./.github/actions/setup-tools
         timeout-minutes: 11
       - name: Inspect published upstream release

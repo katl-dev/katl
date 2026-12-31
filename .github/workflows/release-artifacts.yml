@@ -76,9 +76,16 @@ jobs:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &unit-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *unit-checkout-with
       - name: Set up tools
         uses: ./.github/actions/setup-tools
         timeout-minutes: 11
@@ -118,9 +125,17 @@ jobs:
       - name: Check out repository
         timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
+        id: checkout
+        continue-on-error: true
+        with: &identity-checkout-with
           fetch-depth: 0
           persist-credentials: false
+      - name: Retry checking out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *identity-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
 
@@ -187,7 +202,7 @@ jobs:
     name: Bundle Kernel Flavours
     needs: [identity, build-standard, build-lts]
     runs-on: ubuntu-26.04
-    timeout-minutes: 40
+    timeout-minutes: 42
     permissions:
       actions: read # combine-flavours downloads with hosted-download.
       attestations: write
@@ -197,9 +212,16 @@ jobs:
       sha256sums: ${{ steps.digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &bundle-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *bundle-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - uses: ./.github/actions/combine-flavours
@@ -241,9 +263,16 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &extension-sdk-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *extension-sdk-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Name the SDK image
@@ -311,9 +340,16 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &qualified-bytes-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *qualified-bytes-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Download the bundle

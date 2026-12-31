@@ -54,9 +54,16 @@ jobs:
       REFRESH: ${{ github.event_name != 'push' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &publish-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *publish-checkout-with
       - name: Check the committed pin
         timeout-minutes: 2
         id: pin
@@ -116,7 +123,7 @@ jobs:
           if-no-files-found: error
 
   propose:
-    timeout-minutes: 15
+    timeout-minutes: 17
     if: needs.publish.outputs.changed == 'true'
     needs: publish
     runs-on: ubuntu-26.04
@@ -126,9 +133,16 @@ jobs:
       commit: ${{ steps.propose.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &propose-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *propose-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Download the proposed pin
@@ -153,16 +167,23 @@ jobs:
           jq -r 'to_entries[] | "\(.key)=\(.value)"' proposal.json >> "$GITHUB_OUTPUT"
 
   pull-request:
-    timeout-minutes: 20
+    timeout-minutes: 22
     if: needs.propose.outputs.changed == 'true'
     needs: propose
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &pull-request-checkout-with
           ref: ${{ github.sha }}
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *pull-request-checkout-with
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
       - name: Download the proposed pin

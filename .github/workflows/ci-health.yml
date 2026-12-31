@@ -28,7 +28,7 @@ jobs:
     name: Cache
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 27
     permissions:
       actions: write
       contents: read
@@ -38,10 +38,17 @@ jobs:
     # measure its own entries.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &cache-checkout-with
           ref: main
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *cache-checkout-with
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         timeout-minutes: 5
         with:

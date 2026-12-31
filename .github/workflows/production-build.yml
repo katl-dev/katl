@@ -59,8 +59,16 @@ jobs:
       - name: Check out repository
         timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
+        id: checkout
+        continue-on-error: true
+        with: &runtime-checkout-with
           persist-credentials: false
+      - name: Retry checking out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *runtime-checkout-with
 
       - &checkout-trace
         name: Upload checkout Git trace
@@ -163,8 +171,16 @@ jobs:
       - name: Check out repository
         timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
+        id: checkout
+        continue-on-error: true
+        with: &installer-checkout-with
           persist-credentials: false
+      - name: Retry checking out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *installer-checkout-with
 
       - *checkout-trace
 
@@ -231,9 +247,16 @@ jobs:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &extensions-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *extensions-checkout-with
       - *checkout-trace
       - uses: ./.github/actions/setup-tools
         timeout-minutes: 11
@@ -280,9 +303,17 @@ jobs:
       - name: Check out repository
         timeout-minutes: 2
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
+        id: checkout
+        continue-on-error: true
+        with: &assemble-checkout-with
           fetch-depth: 0
           persist-credentials: false
+      - name: Retry checking out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *assemble-checkout-with
 
       - name: Upload checkout Git trace
         if: failure()

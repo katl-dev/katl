@@ -36,7 +36,7 @@ jobs:
     name: Release kernel updates
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 27
     permissions:
       contents: read
       actions: write # Dispatches Cut release and Release.
@@ -48,9 +48,16 @@ jobs:
       deployments: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &advance-checkout-with
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *advance-checkout-with
       # This job holds tokens that start releases, so it restores no cache.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         timeout-minutes: 2
