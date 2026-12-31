@@ -1022,7 +1022,8 @@ partly written slot is never bootable. An operation whose staging the selection
 already reflects completes as staged. Ending an operation retries and repairs
 nothing: apart from a host upgrade that left nothing behind, a stale-post-mutation
 or stale-ambiguous record ends `failed-needs-repair`, keeps `recoveryRequired`
-and names the next command. An operation that never left acceptance changed
+and names the next command. An operation whose executor never began, which the
+store records with an `unstarted` marker file until execution starts, changed
 nothing and ends `failed`. A classified
 `failed-needs-repair` operation can still count as successful boot-time
 reconciliation; inability to classify, read, or write Katl state is a boot health

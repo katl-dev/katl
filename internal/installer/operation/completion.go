@@ -83,6 +83,13 @@ func (r *OperationRecord) FailNeedsRepair(now time.Time, reason, nextAction stri
 	r.fail(now, ResultFailedNeedsRepair, reason, nextAction)
 }
 
+// RollBack ends an operation whose changes were reverted, leaving nothing to
+// repair.
+func (r *OperationRecord) RollBack(now time.Time, reason, nextAction string) {
+	r.RecoveryRequired = false
+	r.fail(now, ResultFailedRolledBack, reason, nextAction)
+}
+
 // Abort ends an operation whose caller has established that nothing it did
 // needs repair, whatever it recorded on the way.
 func (r *OperationRecord) Abort(now time.Time, reason, nextAction string) {

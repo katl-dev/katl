@@ -17,12 +17,6 @@ import (
 	"testing"
 )
 
-// Functions outside this package that may still set outcome fields. See
-// docs/open-migrations.md.
-var outcomeWritersAwaitingMigration = []string{
-	"github.com/katl-dev/katl/internal/katlc/agent.failConfigApplyRecord",
-}
-
 func TestOnlyThisPackageEndsOperations(t *testing.T) {
 	const self = "github.com/katl-dev/katl/internal/installer/operation"
 	cmd := exec.Command("go", "list", "-export", "-deps", "-json=ImportPath,Dir,GoFiles,Imports,Export", "./...")
@@ -86,9 +80,6 @@ func TestOnlyThisPackageEndsOperations(t *testing.T) {
 				scope := "package declaration"
 				if function, ok := decl.(*ast.FuncDecl); ok {
 					scope = function.Name.Name
-				}
-				if slices.Contains(outcomeWritersAwaitingMigration, pkg.ImportPath+"."+scope) {
-					continue
 				}
 				report := func(node ast.Node, field string) {
 					t.Error(fmt.Sprintf("%s: %s sets OperationRecord.%s; end the operation with an outcome from %s", fset.Position(node.Pos()), scope, field, self))

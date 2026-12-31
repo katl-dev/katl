@@ -482,17 +482,10 @@ func (s Store) Begin(operationID string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(filepath.Join(dir, unstartedMarker)); errors.Is(err, os.ErrNotExist) {
-		return nil
-	} else if err != nil {
+	if err := persistedrecord.RemoveFile(filepath.Join(dir, unstartedMarker)); err != nil {
 		return fmt.Errorf("record the start of operation %q: %w", operationID, err)
 	}
-	handle, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer handle.Close()
-	return handle.Sync()
+	return nil
 }
 
 // Unstarted reports whether the executor of an operation never began.
