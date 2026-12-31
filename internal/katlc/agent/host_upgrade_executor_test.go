@@ -143,6 +143,8 @@ func TestExecutorUpgradesEncryptedNodeByDeclaredCapability(t *testing.T) {
 const (
 	cutWhileStaging = "while staging the inactive slot"
 	cutAfterArming  = "after arming the trial"
+	// The trial then fails, and the fallback boots, before an agent runs.
+	cutBeforeTrialFails = "before the trial fails"
 )
 
 type powerCut struct{}
@@ -159,6 +161,16 @@ func TestInterruptedHostUpgradeKeepsAnArmedTrial(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
 		t.Run(kind, func(t *testing.T) {
 			exerciseHostUpgrade(t, kind, true, "", false, cutAfterArming)
+		})
+	}
+}
+
+// A trial that failed before an agent could record the staging must not be
+// recovered as a successful upgrade.
+func TestInterruptedHostUpgradeWithFailedTrialFails(t *testing.T) {
+	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
+		t.Run(kind, func(t *testing.T) {
+			exerciseHostUpgrade(t, kind, true, "", false, cutBeforeTrialFails)
 		})
 	}
 }
@@ -479,7 +491,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			})
 	}
 	if interrupt != "" {
-		if interrupt == cutAfterArming {
+		if interrupt == cutAfterArming || interrupt == cutBeforeTrialFails {
 			executor.updateRecord = func(id, eventID, eventType string, mutate func(operation.OperationRecord) (operation.OperationRecord, error)) (operation.OperationRecord, error) {
 				if strings.HasSuffix(eventID, "-staged") {
 					panic(powerCut{})
@@ -493,6 +505,24 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		// restarts within the boot, before the node takes the trial.
 		if interrupt == cutWhileStaging {
 			mover = newBootMoverCommandLine(t, root, "boot-2", commandLine, efi)
+			server.BootMover, executor.BootMover = mover, mover
+		}
+		if interrupt == cutBeforeTrialFails {
+			// Firmware consumes the one-shot when it starts the trial.
+			efi.mu.Lock()
+			efi.entries.OneShot = ""
+			efi.mu.Unlock()
+			trial := newBootMoverCommandLine(t, root, "boot-2", "root=PARTUUID=bbbbbbbb-1111-2222-3333-444444444444 rootfstype=squashfs ro katl.generation=gen1 katl.root-slot=root-b", efi)
+			if _, _, err := trial.Activate("gen1"); err != nil {
+				t.Fatal(err)
+			}
+			if result, err := trial.FailTrial("boot health failed"); err != nil || !result.Failed {
+				t.Fatalf("trial failure = %+v, %v", result, err)
+			}
+			mover = newBootMoverCommandLine(t, root, "boot-3", commandLine, efi)
+			if _, _, err := mover.Activate("gen0"); err != nil {
+				t.Fatal(err)
+			}
 			server.BootMover, executor.BootMover = mover, mover
 		}
 		if _, err := AuditStartup(store, now.Add(2*time.Minute)); err != nil {
@@ -513,6 +543,16 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}
 		if interrupt == cutAfterArming {
 			assertTrialArmed(t, root, efi, store, record.OperationID)
+			return
+		}
+		if interrupt == cutBeforeTrialFails {
+			if recovered.Result != operation.ResultFailed || recovered.RecoveryRequired || !strings.Contains(recovered.FailureReason, "failed its boot trial") || !strings.Contains(recovered.NextAction, "katlctl node upgrade") {
+				t.Fatalf("recovered upgrade = %+v, want it failed with the node on gen0", recovered)
+			}
+			status, err := server.GetOperation(t.Context(), &agentapi.GetOperationRequest{OperationId: record.OperationID})
+			if err != nil || status.GetBootHealthPending() || status.GetResult() != operation.ResultFailed {
+				t.Fatalf("status = %+v, %v", status, err)
+			}
 			return
 		}
 		if recovered.Result != "failed" || recovered.RecoveryRequired || !strings.Contains(recovered.NextAction, "run the same upgrade again") {

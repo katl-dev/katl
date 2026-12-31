@@ -15,9 +15,10 @@ import (
 // An interrupted operation has no executor left to finish it, and while it is
 // active the node refuses every change. Before serving new requests, end each
 // one, whatever its kind and whether or not its executor got as far as
-// recording mutation evidence: complete what the boot selection shows was staged,
-// discard a candidate generation that nothing selects, and fail the rest so
-// that the request can be run again. A deferred promotion is finished by a
+// recording mutation evidence: fail what a boot trial has already rejected,
+// complete what the boot selection shows was staged, discard a candidate
+// generation that nothing selects, and fail the rest so that the request can be
+// run again. A deferred promotion is finished by a
 // later start.
 func recoverInterruptedOperations(mover *generation.BootMover, store operation.Store, now time.Time, deferred ...string) error {
 	lock, err := store.AcquireMutationLock()
@@ -48,6 +49,7 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 		candidate = ""
 	}
 	disposition := generation.CandidateDiscarded
+	var trial generation.Trial
 	if candidate != "" {
 		if mover == nil {
 			return fmt.Errorf("boot management is not configured")
@@ -58,11 +60,17 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 		if disposition, err = mover.DiscardCandidate(candidate); err != nil {
 			return err
 		}
+		// The selection names a failed candidate too, so the disposition alone
+		// does not show that staging succeeded. An unreadable generation is
+		// pending unless the selection records its failure.
+		trial, _ = mover.TrialOutcome(candidate, record.OperationID)
 	}
 	cleanupErr := removeOperationKubernetesIdentity(store, record.OperationID)
 	progress, progressErr := store.VolumeProgress(record.OperationID)
 	_, err := store.Update(record.OperationID, "interrupted-operation-recovered", "interrupted-operation-recovery", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		switch {
+		case trial.Outcome == generation.TrialFailed:
+			failInterruptedTrial(&current, trial, now)
 		case disposition == generation.CandidateSelected && current.HostUpgradeRequest != nil:
 			completeHostUpgradeStaging(&current, current.ExpectedCurrentGenerationID, now,
 				"the upgrade was staged before the agent stopped; check 'katlctl node status', and run 'katlctl node reboot' if the new release is not running")
@@ -92,6 +100,43 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 		return current, nil
 	})
 	return errors.Join(cleanupErr, err)
+}
+
+// failInterruptedTrial ends an operation whose candidate failed its boot trial
+// before the operation could record staging it.
+func failInterruptedTrial(current *operation.OperationRecord, trial generation.Trial, now time.Time) {
+	current.GenerationCommitState = trial.Status.CommitState
+	reason := failedTrialReason(current.CandidateGenerationID)
+	switch {
+	case trial.NoFallback:
+		current.FailNeedsRepair(now, reason, failedTrialNextAction(*current, trial))
+	case current.HostUpgradeRequest != nil || current.ConfigApplyRequest != nil:
+		// The node returned to its previous generation, which undoes all a
+		// staged host change did.
+		current.ActivationState = operation.ActivationStateFailed
+		current.Abort(now, reason, failedTrialNextAction(*current, trial))
+	default:
+		current.Fail(now, reason, failedTrialNextAction(*current, trial))
+	}
+}
+
+func failedTrialReason(generationID string) string {
+	return fmt.Sprintf("generation %s failed its boot trial", generationID)
+}
+
+func failedTrialNextAction(record operation.OperationRecord, trial generation.Trial) string {
+	if trial.NoFallback {
+		return "no known-good generation was left to return to; boot a healthy generation from the boot menu, or reinstall the node"
+	}
+	const inspect = "check 'katlctl node status' and the failed boot's journal, correct the cause, then "
+	switch {
+	case record.HostUpgradeRequest != nil:
+		return inspect + "run 'katlctl node upgrade' again"
+	case record.ConfigApplyRequest != nil:
+		return inspect + "run 'katlctl cluster apply' again"
+	default:
+		return inspect + "run the same command again"
+	}
 }
 
 func interruptedNextAction(record operation.OperationRecord) string {

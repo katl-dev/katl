@@ -1571,32 +1571,31 @@ func (s *Server) operationStatus(record operation.OperationRecord, includeDiagno
 	}
 	// The receipt records what remained at operation completion. Generation
 	// health owns the later boot result, including after it is superseded.
+	var trial generation.Trial
 	if out.BootHealthPending && record.Terminal && record.Result == operation.ResultSucceeded {
-		spec, state, err := generation.ReadGeneration(s.Root, record.CandidateGenerationID)
-		retired := err == nil && state.UnavailableReason != ""
-		if errors.Is(err, os.ErrNotExist) {
-			if selection, selectionErr := generation.ReadBootSelection(s.Root); selectionErr == nil {
-				id := record.CandidateGenerationID
-				retired = selection.ActiveGenerationID != id && selection.BootedGenerationID != id && selection.DefaultGenerationID != id && selection.TargetBootGenerationID != id && selection.TrialGenerationID != id
-			}
-		}
-		switch {
-		case retired:
+		var err error
+		trial, err = generation.ReadTrialOutcome(s.Root, record.CandidateGenerationID, record.OperationID)
+		switch trial.Outcome {
+		case generation.TrialRetired:
 			out.BootHealthPending = false
 			out.NextAction = "generation is no longer bootable; list generations to choose an available boot target"
-		case err == nil && generation.IsKnownGood(state) && state.CommittedByOperation == record.OperationID:
+		case generation.TrialPassed:
 			out.BootHealthPending = false
 			out.NextAction = "boot health completed; continue managing the node through its active generation"
-		default:
+		case generation.TrialFailed:
+			out.BootHealthPending = false
+			out.ActivationState = operation.ActivationStateFailed
+			out.NextAction = failedTrialReason(record.CandidateGenerationID) + "; " + failedTrialNextAction(record, trial)
+		case generation.TrialPending:
 			if err == nil {
 				targets, selectionErr := readNodeBootTargets(s.Root, efiboot.Reader{Statfs: s.efiStatfs})
 				switch {
 				case selectionErr != nil:
 					err = selectionErr
-				case targets.Next != spec.GenerationID:
+				case targets.Next != trial.Spec.GenerationID:
 					err = fmt.Errorf("is pending health validation and the next boot is %q", targets.Next)
 				default:
-					err = generation.CheckBootability(s.Root, spec, state)
+					err = generation.CheckBootability(s.Root, trial.Spec, trial.Status)
 				}
 			}
 			if err != nil {
@@ -1613,6 +1612,11 @@ func (s *Server) operationStatus(record operation.OperationRecord, includeDiagno
 		return out
 	}
 	out.ConfigApply = configApplyStatusToProto(statusRecord)
+	// Only a healthy boot moves the stored apply status on from next-boot.
+	if trial.Outcome == generation.TrialFailed && statusRecord.Phase == generation.ConfigApplyPhaseNextBoot {
+		out.ConfigApplyPhase = generation.ConfigApplyPhaseFailed
+		out.ConfigApply.Phase = generation.ConfigApplyPhaseFailed
+	}
 	if record.ConfigApplyPhase == generation.ConfigApplyPhaseNextBoot && statusRecord.Phase == generation.ConfigApplyPhaseActive {
 		out.ConfigApplyPhase = generation.ConfigApplyPhaseActive
 		out.ActivationState = operation.ActivationStateActiveLive

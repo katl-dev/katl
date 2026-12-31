@@ -22,7 +22,7 @@ func TestOperationBootHealthFollowsGeneration(t *testing.T) {
 		{"unbooted", generation.CommitStateCommitted, generation.BootStatePending, generation.HealthStateUnknown, "bootstrap", true},
 		{"healthy", generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, "bootstrap", false},
 		{"superseded", generation.CommitStateSuperseded, generation.BootStateGood, generation.HealthStateHealthy, "bootstrap", false},
-		{"failed", generation.CommitStateCommitted, generation.BootStateFailed, generation.HealthStateUnhealthy, "bootstrap", true},
+		{"failed", generation.CommitStateCommitted, generation.BootStateFailed, generation.HealthStateUnhealthy, "bootstrap", false},
 		{"other operation", generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, "another", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -214,6 +214,52 @@ func TestPendingReceiptReportsBootability(t *testing.T) {
 				t.Fatalf("reboot = %v, want refusal with %q", err, test.reason)
 			}
 		})
+	}
+}
+
+// A receipt that recorded staging must report the failure its trial later met.
+func TestOperationStatusReportsFailedTrial(t *testing.T) {
+	server := newTestServer(t)
+	writeCleanGenerationZeroState(t, server.Root)
+	spec, state, err := generation.ReadGeneration(server.Root, "generation-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.BootState, state.HealthState = generation.BootStateFailed, generation.HealthStateUnhealthy
+	if err := generation.WriteGenerationStatus(server.Root, spec, state); err != nil {
+		t.Fatal(err)
+	}
+	apply, err := generation.NewConfigApplyStatus(generation.ConfigApplyStatusRequest{
+		GenerationID: "generation-0", PreviousGeneration: "previous",
+		RequestedApplyMode: generation.ApplyModeNextBoot, AcceptedApplyMode: generation.ApplyModeNextBoot,
+		ChangedDomains: []string{"host-files"}, UpdatedAt: server.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply.Phase = generation.ConfigApplyPhaseNextBoot
+	applyPath, err := generation.ConfigApplyStatusPath(server.Root, "generation-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.WriteConfigApplyStatus(applyPath, apply); err != nil {
+		t.Fatal(err)
+	}
+
+	got := server.operationStatus(operation.OperationRecord{
+		OperationID: "apply", OperationKind: OperationKindGenerationApply, Terminal: true, Result: operation.ResultSucceeded,
+		CandidateGenerationID: "generation-0", BootHealthPending: true, ActivationState: operation.ActivationStatePending,
+		ConfigApplyPhase: generation.ConfigApplyPhaseNextBoot, ConfigApplyRequest: &operation.ConfigApplyRequest{},
+	}, false)
+
+	if got.BootHealthPending || got.ActivationState != operation.ActivationStateFailed {
+		t.Fatalf("trial still reported pending: %+v", got)
+	}
+	if got.ConfigApplyPhase != generation.ConfigApplyPhaseFailed || got.GetConfigApply().GetPhase() != generation.ConfigApplyPhaseFailed {
+		t.Fatalf("apply phase = %q, %q, want failed", got.ConfigApplyPhase, got.GetConfigApply().GetPhase())
+	}
+	if !strings.Contains(got.NextAction, "failed its boot trial") || !strings.Contains(got.NextAction, "katlctl cluster apply") {
+		t.Fatalf("next action = %q", got.NextAction)
 	}
 }
 
