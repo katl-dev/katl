@@ -60,6 +60,7 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 		}
 	}
 	cleanupErr := removeOperationKubernetesIdentity(store, record.OperationID)
+	progress, progressErr := store.VolumeProgress(record.OperationID)
 	_, err := store.Update(record.OperationID, "interrupted-operation-recovered", "interrupted-operation-recovery", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		switch {
 		case disposition == generation.CandidateSelected && current.HostUpgradeRequest != nil:
@@ -75,7 +76,8 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 			if candidate != "" && disposition == generation.CandidateDiscarded {
 				current.GenerationCommitState = operation.GenerationCommitAbandoned
 			}
-			current.Fail(now, "the agent stopped before this operation finished", interruptedNextAction(current))
+			reason, next := describeInterruptedVolumes(progress, progressErr, "the agent stopped before this operation finished", interruptedNextAction(current))
+			current.Fail(now, reason, next)
 			if current.HostUpgradeRequest != nil && disposition == generation.CandidateDiscarded {
 				// The partly written slot has no boot entry and the next
 				// attempt overwrites it, so nothing needs repair.

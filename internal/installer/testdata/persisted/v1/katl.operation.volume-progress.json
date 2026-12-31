@@ -1,0 +1,12 @@
+{
+  "recordType": "katl.operation.volume-progress",
+  "recordVersion": 1,
+  "payload": {
+    "operationID": "op-fixture",
+    "volumes": [{
+      "name": "data",
+      "stopped": true,
+      "rewritten": true
+    }]
+  }
+}

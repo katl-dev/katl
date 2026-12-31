@@ -653,6 +653,11 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 	// It runs before the outcome is recorded, so an operation reported finished
 	// has a settled menu; the defer covers the earlier returns.
 	settleOffer := func() {}
+	// volumes is what this apply has done to the node's volumes. Every failure
+	// after the first stop goes through it.
+	volumes := &volumeRecovery{record: func(progress []operation.VolumeProgress) error {
+		return e.Store.WriteVolumeProgress(record.OperationID, progress)
+	}}
 	if plan.Plan.Decision.AcceptedMode == generation.ApplyModeLive {
 		if err := e.markLiveConfigApplyStarted(record.OperationID, plan, startedAt); err != nil {
 			return err
@@ -674,20 +679,23 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 				return errorsJoin(err, markErr)
 			}
 		}
-		bindings, volumeErr := e.applyVolumes(ctx, e.volumeKeys(record.OperationID), base.CurrentManifest, desiredManifest, base.CurrentRecord.VolumeBindings, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.DestructiveStorageAcknowledgements, record.ConfigApplyRequest.VolumeRebinds)
+		bindings, volumeErr := e.applyVolumes(ctx, volumes, e.volumeKeys(record.OperationID), base.CurrentManifest, desiredManifest, base.CurrentRecord.VolumeBindings, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.DestructiveStorageAcknowledgements, record.ConfigApplyRequest.VolumeRebinds)
 		if volumeErr != nil {
-			_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", "volume transition failed before generation rendering", volumeErr)
+			_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", volumes.nextAction("volume transition failed before generation rendering"), volumeErr)
 			return errorsJoin(volumeErr, markErr)
 		}
 		if err := e.recordEncryptedVolumes(record.OperationID, volumePlan.encryptedCreations(), bindings); err != nil {
-			return err
+			err = volumes.restore(ctx, err)
+			_, markErr := e.failRecordPhase(record.OperationID, "volume-transition-failed", "render-generation", "render-generation", volumes.nextAction("correct the error and retry"), err)
+			return errorsJoin(err, markErr)
 		}
 		decoded.VolumeBindings = bindings
 		decoded.VolumeBindingsSet = true
 		decoded.SkipVolumeRendering = false
 		plan, err = configapply.PlanTrustedBundle(decoded)
 		if err != nil {
-			_, markErr := e.failRecordPhase(record.OperationID, "render-generation-refused", "render-generation", "render-generation", "config apply request failed exact volume rendering", err)
+			err = volumes.restore(ctx, err)
+			_, markErr := e.failRecordPhase(record.OperationID, "render-generation-refused", "render-generation", "render-generation", volumes.nextAction("config apply request failed exact volume rendering"), err)
 			return errorsJoin(err, markErr)
 		}
 		runner := e.ConfigApplyRunner
@@ -727,8 +735,15 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 	}
 	settleOffer()
 	if err != nil {
+		// The previous volumes can be mounted only while the previous
+		// configuration is the one in use.
+		if runsPreviousConfiguration(result) {
+			err = volumes.restore(ctx, err)
+		} else {
+			err = volumes.abandon(err)
+		}
 		_, artifactErr := e.Store.AddDiagnosticArtifact(record.OperationID, "config-apply-error", []byte(inventory.Redact(err.Error())), completedAt)
-		_, markErr := e.failConfigApplyRecord(record.OperationID, result, "render-generation-failed", "render-generation", "render-generation", "config apply failed before completion", errorsJoin(err, artifactErr), completedAt)
+		_, markErr := e.failConfigApplyRecord(record.OperationID, result, volumes, "render-generation-failed", "render-generation", "render-generation", "config apply failed before completion", errorsJoin(err, artifactErr), completedAt)
 		return errorsJoin(err, artifactErr, markErr)
 	}
 	return e.completeConfigApply(record.OperationID, generation.SpecFromRecord(result.Plan.GenerationRecord), result.Status, completedAt)
@@ -901,7 +916,16 @@ func (e *Executor) markLiveConfigApplyStarted(operationID string, result configa
 	return err
 }
 
-func (e *Executor) failConfigApplyRecord(operationID string, result configapply.TrustedBundleResult, eventID string, eventType string, phase string, nextAction string, cause error, now time.Time) (operation.OperationRecord, error) {
+// runsPreviousConfiguration reports whether a failed live apply left the
+// previous generation's configuration in use: it never activated, or it was
+// rolled back. A result without a status is from before the apply executor ran.
+func runsPreviousConfiguration(result configapply.TrustedBundleResult) bool {
+	return result.Status.Phase == "" ||
+		result.Outcome == configapply.OutcomeRefusedBeforeActivation ||
+		result.Outcome == configapply.OutcomeRolledBack
+}
+
+func (e *Executor) failConfigApplyRecord(operationID string, result configapply.TrustedBundleResult, volumes *volumeRecovery, eventID string, eventType string, phase string, nextAction string, cause error, now time.Time) (operation.OperationRecord, error) {
 	rolledBack := result.Outcome == configapply.OutcomeRolledBack
 	if rolledBack {
 		candidate := result.Plan.GenerationRecord.GenerationID
@@ -912,9 +936,9 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 		}
 	}
 	// A live apply refused before activation changed nothing outside the
-	// candidate, unless volumes were prepared first.
+	// candidate, unless it changed volumes first.
 	refused := result.Outcome == configapply.OutcomeRefusedBeforeActivation &&
-		result.Plan.GenerationRecord.GenerationID != "" && !slices.Contains(result.Status.ChangedDomains, configapply.DomainVolumes)
+		result.Plan.GenerationRecord.GenerationID != "" && !volumes.changed()
 	if refused {
 		if err := abandonCandidateGeneration(e.Root, result.Plan.GenerationRecord.GenerationID, operationID, "configuration apply refused before activation", now); err != nil {
 			cause = errorsJoin(cause, fmt.Errorf("abandon refused candidate: %w", err))
@@ -931,7 +955,7 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 		record.Phase = phase
 		record.Result = operation.ResultFailedNeedsRepair
 		record.RecoveryRequired = true
-		record.NextAction = nextAction
+		record.NextAction = volumes.nextAction(nextAction)
 		record.FailureReason = inventory.Redact(cause.Error())
 		if result.Plan.GenerationRecord.GenerationID != "" {
 			record.PreviousGenerationID = result.Plan.GenerationRecord.ConfigApply.PreviousGeneration
@@ -950,11 +974,16 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 			target := result.Plan.GenerationRecord.ConfigApply.PreviousGeneration
 			record.HostRollback = target
 			record.NextAction = fmt.Sprintf("previous generation %s and its runtime state were restored; correct the rejected configuration and retry", target)
+			if len(volumes.stopped) > 0 {
+				record.Result = operation.ResultFailedNeedsRepair
+				record.RecoveryRequired = true
+				record.NextAction = volumes.nextAction(fmt.Sprintf("previous generation %s was restored", target))
+			}
 			if networkChanged {
 				// Native reloads restore saved inputs but can retain changed kernel devices.
 				record.Result = operation.ResultFailedNeedsRepair
 				record.RecoveryRequired = true
-				record.NextAction = fmt.Sprintf("previous generation %s was restored, but running networking may differ; inspect the network and recreate affected interfaces or reboot before retrying", target)
+				record.NextAction = volumes.nextAction(fmt.Sprintf("previous generation %s was restored, but running networking may differ; inspect the network and recreate affected interfaces or reboot before retrying", target))
 			}
 		}
 		if refused {
