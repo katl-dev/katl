@@ -391,11 +391,11 @@ jobs:
           INSTALLER: katl-installer-${{ inputs.flavour }}-${{ github.sha }}
         run: .github/scripts/hosted-download artifact "$INSTALLER" _build/mkosi
 
-      - name: Build katlctl
-        timeout-minutes: 2
+      - name: Build katlctl and katl-extension
+        timeout-minutes: 3
         run: |
-          scripts/katl-release-artifacts build-katlctl "$KATL_VERSION"
-          scripts/katl-release-artifacts verify-katlctl "$KATL_VERSION"
+          scripts/katl-release-artifacts build-clis "$KATL_VERSION"
+          scripts/katl-release-artifacts verify-clis "$KATL_VERSION"
 
       - name: Assemble and verify installer ISO
         timeout-minutes: 2

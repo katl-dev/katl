@@ -114,7 +114,7 @@ func readPinned(request BuildRequest) (Recipe, Entry, error) {
 		return Recipe{}, Entry{}, err
 	}
 	if err := entry.Pinned(); err != nil {
-		return Recipe{}, Entry{}, fmt.Errorf("version %s: %w; run `katlctl system-extension pin %s %s`", entry.Version, err, recipe.Name, entry.Version)
+		return Recipe{}, Entry{}, fmt.Errorf("version %s: %w; run `katl-extension pin %s %s`", entry.Version, err, recipe.Name, entry.Version)
 	}
 	return recipe, entry, nil
 }

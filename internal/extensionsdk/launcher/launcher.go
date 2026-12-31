@@ -98,7 +98,7 @@ func (s *SDK) MountTarget(path string) error {
 
 // Start runs one author command in the SDK and relays its output.
 func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, stderr io.Writer) error {
-	// The image is selected and validated first: a bad --sdk or a katlctl with
+	// The image is selected and validated first: a bad --sdk or a tool with
 	// no SDK is refused the same way on a host with or without an engine.
 	image, err := s.image(ctx)
 	if err != nil {
@@ -197,7 +197,7 @@ func (s SDK) image(ctx context.Context) (string, error) {
 	}
 	parsed, err := releaseversion.Parse(s.version)
 	if err != nil || (!parsed.IsFinal() && parsed.Stage != releaseversion.Candidate) {
-		return "", fmt.Errorf("this katlctl (%s) is not a release, so it has no published extension SDK; pass --sdk %s@sha256:DIGEST to use one",
+		return "", fmt.Errorf("katl-extension %s is not a release, so it has no published extension SDK; pass --sdk %s@sha256:DIGEST to use one",
 			s.version, extensionsdk.Repository)
 	}
 	digest, err := s.resolve(ctx, extensionsdk.Repository+":"+s.version)
@@ -222,8 +222,8 @@ func (s SDK) require(ctx context.Context, engine, image string, stderr io.Writer
 		}
 	}
 	if got := strings.TrimSpace(label); got != extensionsdk.ContractVersion {
-		return fmt.Errorf("the extension SDK %s declares contract %q, but this katlctl speaks contract %s; install the katlctl release that matches the SDK, or select an SDK with contract %s",
-			image, got, extensionsdk.ContractVersion, extensionsdk.ContractVersion)
+		return fmt.Errorf("the extension SDK %s declares contract %q, but katl-extension %s speaks contract %s; install the katl-extension release that matches the SDK, or select an SDK with contract %s",
+			image, got, s.version, extensionsdk.ContractVersion, extensionsdk.ContractVersion)
 	}
 	return nil
 }

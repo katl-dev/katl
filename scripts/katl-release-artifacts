@@ -20,8 +20,8 @@ usage: scripts/katl-release-artifacts version EVENT [MANUAL_VERSION]
        scripts/katl-release-artifacts dev-version STABLE_TAG
        scripts/katl-release-artifacts notes VERSION
        scripts/katl-release-artifacts count-release-notes < MESSAGE
-       scripts/katl-release-artifacts build-katlctl VERSION
-       scripts/katl-release-artifacts verify-katlctl VERSION
+       scripts/katl-release-artifacts build-clis VERSION
+       scripts/katl-release-artifacts verify-clis VERSION
        scripts/katl-release-artifacts stage VERSION OUTPUT_DIR
        scripts/katl-release-artifacts combine OUTPUT_DIR FLAVOUR=DIR...
        scripts/katl-release-artifacts combine-metadata OUTPUT_DIR FLAVOUR=DIR...
@@ -294,55 +294,61 @@ verify_artifact() {
         fail "release metadata does not match artifact or release identity: $name.json"
 }
 
-build_katlctl() {
+# The programs that run on a workstation and ship as release binaries.
+release_clis=(katlctl katl-extension)
+
+build_clis() {
     local version="$1"
-    local target goos goarch name path digest size build_commit build_date
+    local cli target goos goarch name path digest size build_commit build_date
 
     validate_version "$version"
     case "$architecture" in
         x86_64 | amd64) ;;
         *)
-            fail "katlctl release architecture is unsupported: $architecture"
+            fail "release binary architecture is unsupported: $architecture"
             ;;
     esac
     build_commit="${KATL_BUILD_COMMIT:-$(git -C "$repo_root" rev-parse HEAD)}"
     build_date="${KATL_BUILD_DATE:-1970-01-01T00:00:00Z}"
     mkdir -p "$build_dir"
-    for target in linux:amd64 darwin:arm64; do
-        IFS=: read -r goos goarch <<<"$target"
-        name="katlctl-${version}-${goos}-${goarch}"
-        path="$build_dir/$name"
-        (
-            cd "$repo_root"
-            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" "$go_command" build \
-                -trimpath \
-                -ldflags="-s -w -X main.version=$version -X main.commit=$build_commit -X main.date=$build_date" \
-                -o "$path" ./cmd/katlctl
-        )
-        digest="$(sha256sum "$path" | awk '{print $1}')"
-        size="$(stat -c %s "$path")"
-        printf '%s  %s\n' "$digest" "$name" >"$path.sha256"
-        jq -n \
-            --arg version "$version" \
-            --arg commit "$build_commit" \
-            --arg buildDate "$build_date" \
-            --arg os "$goos" \
-            --arg architecture "$goarch" \
-            --arg sha256 "$digest" \
-            --argjson sizeBytes "$size" \
-            '{
-                schemaVersion: 1,
-                artifactKind: "katl.operator-cli.v1",
-                name: "katlctl",
-                version: $version,
-                commit: $commit,
-                buildDate: $buildDate,
-                os: $os,
-                architecture: $architecture,
-                sha256: $sha256,
-                sizeBytes: $sizeBytes
-            }' >"$path.json"
-        verify_artifact "$name" "$version" "$goarch" standard "$goos"
+    for cli in "${release_clis[@]}"; do
+        for target in linux:amd64 darwin:arm64; do
+            IFS=: read -r goos goarch <<<"$target"
+            name="${cli}-${version}-${goos}-${goarch}"
+            path="$build_dir/$name"
+            (
+                cd "$repo_root"
+                CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" "$go_command" build \
+                    -trimpath \
+                    -ldflags="-s -w -X main.version=$version -X main.commit=$build_commit -X main.date=$build_date" \
+                    -o "$path" "./cmd/$cli"
+            )
+            digest="$(sha256sum "$path" | awk '{print $1}')"
+            size="$(stat -c %s "$path")"
+            printf '%s  %s\n' "$digest" "$name" >"$path.sha256"
+            jq -n \
+                --arg name "$cli" \
+                --arg version "$version" \
+                --arg commit "$build_commit" \
+                --arg buildDate "$build_date" \
+                --arg os "$goos" \
+                --arg architecture "$goarch" \
+                --arg sha256 "$digest" \
+                --argjson sizeBytes "$size" \
+                '{
+                    schemaVersion: 1,
+                    artifactKind: "katl.operator-cli.v1",
+                    name: $name,
+                    version: $version,
+                    commit: $commit,
+                    buildDate: $buildDate,
+                    os: $os,
+                    architecture: $architecture,
+                    sha256: $sha256,
+                    sizeBytes: $sizeBytes
+                }' >"$path.json"
+            verify_artifact "$name" "$version" "$goarch" standard "$goos"
+        done
     done
 }
 
@@ -427,10 +433,8 @@ stage_artifacts() {
         "katlos-install-${version}-${architecture}.squashfs"
         "katlos-upgrade-${version}-${architecture}.squashfs"
     )
-    local -a operator_names=(
-        "katlctl-${version}-linux-amd64"
-        "katlctl-${version}-darwin-arm64"
-    )
+    local cli
+    local -a cli_names=()
     local build_inputs="katl-release-build-inputs.json"
     local -a package_inventories=(
         "katl-installer.packages.tsv"
@@ -454,15 +458,20 @@ stage_artifacts() {
         done
         verify_artifact "$name" "$version"
     done
-    for name in "${operator_names[@]}"; do
+    for cli in "${release_clis[@]}"; do
+        cli_names+=("${cli}-${version}-linux-amd64" "${cli}-${version}-darwin-arm64")
+    done
+    for name in "${cli_names[@]}"; do
         for suffix in "" .json .sha256; do
             path="$build_dir/$name$suffix"
             [[ -f "$path" ]] || fail "release artifact is missing: $path"
         done
     done
-    verify_artifact "${operator_names[0]}" "$version" amd64 standard linux
-    verify_artifact "${operator_names[1]}" "$version" arm64 standard darwin
-    names+=("${operator_names[@]}")
+    for cli in "${release_clis[@]}"; do
+        verify_artifact "${cli}-${version}-linux-amd64" "$version" amd64 standard linux
+        verify_artifact "${cli}-${version}-darwin-arm64" "$version" arm64 standard darwin
+    done
+    names+=("${cli_names[@]}")
     for name in "${package_inventories[@]}"; do
         [[ -f "$build_dir/$name" ]] || fail "release package inventory is missing: $build_dir/$name"
     done
@@ -506,20 +515,23 @@ EOF
     write_checksums "$output"
 }
 
-# A release katlctl must be built from a clean checkout of the revision being
+# A release binary must be built from a clean checkout of the revision being
 # released, so its embedded VCS stamp identifies exactly the source it came from.
-verify_katlctl() {
+verify_clis() {
     local version="$1"
-    local revision target info
+    local revision cli target name info
 
     validate_version "$version"
     revision="$(git -C "$repo_root" rev-parse HEAD)"
-    for target in linux-amd64 darwin-arm64; do
-        info="$("$go_command" version -m "$build_dir/katlctl-${version}-${target}")"
-        grep -qxP '\tbuild\tvcs\.modified=false' <<<"$info" ||
-            fail "katlctl-${version}-${target} was built from a modified tree; remove generated files from the checkout"
-        grep -qxF "$(printf '\tbuild\tvcs.revision=%s' "$revision")" <<<"$info" ||
-            fail "katlctl-${version}-${target} was not built from revision $revision"
+    for cli in "${release_clis[@]}"; do
+        for target in linux-amd64 darwin-arm64; do
+            name="${cli}-${version}-${target}"
+            info="$("$go_command" version -m "$build_dir/$name")"
+            grep -qxP '\tbuild\tvcs\.modified=false' <<<"$info" ||
+                fail "$name was built from a modified tree; remove generated files from the checkout"
+            grep -qxF "$(printf '\tbuild\tvcs.revision=%s' "$revision")" <<<"$info" ||
+                fail "$name was not built from revision $revision"
+        done
     done
 }
 
@@ -544,13 +556,13 @@ case "${1:-}" in
         [[ $# -eq 1 ]] || usage
         count_release_notes
         ;;
-    build-katlctl)
+    build-clis)
         [[ $# -eq 2 ]] || usage
-        build_katlctl "$2"
+        build_clis "$2"
         ;;
-    verify-katlctl)
+    verify-clis)
         [[ $# -eq 2 ]] || usage
-        verify_katlctl "$2"
+        verify_clis "$2"
         ;;
     stage)
         [[ $# -eq 3 ]] || usage

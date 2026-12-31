@@ -483,7 +483,7 @@ func TestBuildNeedsPinnedVerifiedSources(t *testing.T) {
 	main := archive(t, member{"demo-1.0.0/demo", 0o755, "one"})
 	versions := demoVersions(main)
 	for _, test := range []struct{ name, versions, want string }{
-		{"unpinned", strings.Replace(versions, digest(main), `""`, 1), "system-extension pin"},
+		{"unpinned", strings.Replace(versions, digest(main), `""`, 1), "katl-extension pin"},
 		{"digest of other bytes", strings.Replace(versions, digest(main), digest([]byte("other")), 1), "SHA-256"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

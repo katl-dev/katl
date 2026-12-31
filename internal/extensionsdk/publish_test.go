@@ -75,7 +75,7 @@ func TestPublish(t *testing.T) {
 	repository := strings.TrimPrefix(server.URL, "https://") + "/extensions/demo"
 	request := PublishRequest{Name: "demo", Repository: repository, Client: server.Client()}
 
-	if _, err := Publish(t.Context(), request); err == nil || !strings.Contains(err.Error(), "run katlctl system-extension build demo first") {
+	if _, err := Publish(t.Context(), request); err == nil || !strings.Contains(err.Error(), "run katl-extension build demo first") {
 		t.Fatalf("publish before build = %v, want the build command", err)
 	}
 	for _, args := range [][]string{{"pin", "demo", "1.0.0"}, {"fetch", "demo"}, {"build", "demo"}} {

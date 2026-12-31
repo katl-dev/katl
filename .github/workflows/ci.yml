@@ -344,9 +344,11 @@ jobs:
       - name: Install Nix
         timeout-minutes: 2
         uses: ./.github/actions/install-nix
-      - name: Build and test katlctl flake package
+      - name: Build and test workstation flake packages
         timeout-minutes: 8
-        run: nix build --option builders '' ".#packages.${{ matrix.system }}.katlctl" --out-link _build/katlctl --print-build-logs
+        run: |
+          nix build --option builders '' ".#packages.${{ matrix.system }}.katlctl" --out-link _build/katlctl --print-build-logs
+          nix build --option builders '' ".#packages.${{ matrix.system }}.katl-extension" --out-link _build/katl-extension --print-build-logs
       - name: Verify packaged CLI and completions
         timeout-minutes: 2
         run: |
@@ -354,6 +356,8 @@ jobs:
           test -s _build/katlctl/share/bash-completion/completions/katlctl.bash
           test -s _build/katlctl/share/fish/vendor_completions.d/katlctl.fish
           test -s _build/katlctl/share/zsh/site-functions/_katlctl
+          _build/katl-extension/bin/katl-extension --help
+          test -s _build/katl-extension/share/bash-completion/completions/katl-extension.bash
 
   vms:
     name: VM (${{ matrix.flavour }})

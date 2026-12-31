@@ -23,8 +23,8 @@ const (
 
 // Run executes one author command against the workspace in the current
 // directory and reports to stdout. It is the only implementation of the
-// author commands: the SDK image runs it, and `katlctl` and the build
-// workflow run the SDK.
+// author commands: the SDK image runs it, and `katl-extension` and the
+// build workflow run the SDK.
 func Run(ctx context.Context, c Command, stdout io.Writer) error {
 	directory := filepath.Join("extensions", c.Name)
 	client := &http.Client{Timeout: sourceAttemptTimeout}
@@ -40,7 +40,7 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(stdout, "next: edit %s, then run `katlctl system-extension pin %s 1.0.0`, `%s` and `%s --target IMAGE`\n",
+		fmt.Fprintf(stdout, "next: edit %s, then run `katl-extension pin %s 1.0.0`, `%s` and `%s --target IMAGE`\n",
 			filepath.Join(directory, extensionbuild.RecipeFile), c.Name, authorCommand("build", c), authorCommand("test", c))
 		return nil
 
@@ -124,7 +124,7 @@ func CompiledDirectory(name string) string {
 // authorCommand is the command line that runs verb for the extension and
 // version c names. A new extension has no version to name yet.
 func authorCommand(verb string, c Command) string {
-	command := "katlctl system-extension " + verb + " " + c.Name
+	command := "katl-extension " + verb + " " + c.Name
 	if c.Version != "" {
 		command += " " + c.Version
 	}
