@@ -391,8 +391,10 @@ func TestKubernetesUpgradeCordon(t *testing.T) {
 		{name: "omitted field", initial: `{"spec":{}}`, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
 		{name: "operator cordon", initial: `{"spec":{"unschedulable":true}}`, wantSubmit: true},
 		{name: "operator cordon with failed upgrade", initial: `{"spec":{"unschedulable":true}}`, upgradeFailed: true, wantErr: true, wantSubmit: true},
-		{name: "cordon from an earlier run", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"true"}},"spec":{"unschedulable":true}}`, wantSubmit: true, mutations: []string{"uncordon"}},
-		{name: "mark left on a schedulable node", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"true"}},"spec":{}}`, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
+		{name: "cordon from an earlier run", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"v1.36.1"}},"spec":{"unschedulable":true}}`, wantSubmit: true, mutations: []string{"uncordon"}},
+		{name: "mark left on a schedulable node", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"v1.36.1"}},"spec":{}}`, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
+		{name: "another rollout's mark on a cordoned node", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"v1.36.0"}},"spec":{"unschedulable":true}}`, wantSubmit: true, mutations: []string{"unmark"}},
+		{name: "another rollout's mark on a schedulable node", initial: `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":"v1.36.0"}},"spec":{}}`, wantSubmit: true, mutations: []string{"unmark", "cordon", "uncordon"}},
 		{name: "temporary cordon with failed upgrade", initial: `{"spec":{}}`, upgradeFailed: true, wantErr: true, wantSubmit: true, mutations: []string{"cordon", "uncordon"}},
 		{name: "read failure", readStatus: 1, wantErr: true},
 		{name: "runner failure", readErr: fmt.Errorf("runner unavailable"), wantErr: true},
@@ -446,7 +448,7 @@ func TestKubernetesUpgradeCordon(t *testing.T) {
 				if tc.upgradeFailed {
 					wantResult = operation.ResultFailedNeedsRepair
 				}
-				if report.Result != wantResult || report.NextAction != "uncordon the node after confirming it is healthy" || !strings.Contains(err.Error(), "cleanup rejected") {
+				if report.Result != wantResult || !strings.Contains(report.NextAction, "kubectl annotate node worker-1 katl.dev/upgrade-cordon-") || !strings.Contains(err.Error(), "cleanup rejected") {
 					t.Fatalf("cleanup report = %#v, error = %v", report, err)
 				}
 			} else if tc.wantSubmit && !tc.upgradeFailed && (report.Result != operation.ResultSucceeded || report.Phase != "healthy") {
@@ -459,10 +461,12 @@ func TestKubernetesUpgradeCordon(t *testing.T) {
 			var mutations []string
 			for _, call := range runner.calls[1:] {
 				switch patch := call[len(call)-1]; {
-				case strings.Contains(patch, `"unschedulable":true`) && strings.Contains(patch, `"katl.dev/upgrade-cordon":"true"`):
+				case strings.Contains(patch, `"unschedulable":true`) && strings.Contains(patch, `"katl.dev/upgrade-cordon":"v1.36.1"`):
 					mutations = append(mutations, "cordon")
 				case strings.Contains(patch, `"unschedulable":null`) && strings.Contains(patch, `"katl.dev/upgrade-cordon":null`):
 					mutations = append(mutations, "uncordon")
+				case patch == `{"metadata":{"annotations":{"katl.dev/upgrade-cordon":null}}}`:
+					mutations = append(mutations, "unmark")
 				default:
 					t.Fatalf("kubectl call = %#v", call)
 				}

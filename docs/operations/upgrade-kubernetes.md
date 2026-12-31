@@ -145,16 +145,16 @@ afterward, including when the upgrade fails or you interrupt the command. A
 node that you already cordoned remains cordoned. The flag does not evict running
 pods.
 
-Katl marks a cordon it sets with the `katl.dev/upgrade-cordon` node annotation.
-If the command dies before it can restore scheduling, or cannot reach the API
-while doing so, rerun it with `--cordon`: it uncordons marked nodes once they
-are upgraded and their checks pass. To keep such a node cordoned, remove the
-annotation first with `kubectl annotate node NODE katl.dev/upgrade-cordon-`.
-[Kubernetes upstream recommends draining before minor
-kubelet upgrades](https://kubernetes.io/docs/tasks/administer-cluster/kubeadm/kubeadm-upgrade/).
-Katl's no-drain default deliberately favors uninterrupted home-lab workloads;
-use an external maintenance workflow if your workloads or support policy
-require the conservative upstream procedure.
+Katl marks a cordon it sets with the `katl.dev/upgrade-cordon` node annotation,
+whose value is the upgrade's target version. If the command dies before it can
+restore scheduling, or cannot reach the API while doing so, rerun it with
+`--cordon`: it uncordons marked nodes once they are upgraded and their checks
+pass. To keep such a node cordoned, remove the annotation first with
+`kubectl annotate node NODE katl.dev/upgrade-cordon-`. If you uncordon a marked
+node by hand instead, remove the annotation too, or a cordon you set before the
+upgrade to that version finishes counts as Katl's. A mark from an upgrade to
+another version never restores scheduling; the next `--cordon` run that reaches
+the node removes it.
 
 The command stops immediately on the first failed or recovery-required node and
 does not send mutating upgrade requests to the remaining nodes. Their
@@ -166,7 +166,10 @@ has already accepted; the rerun refuses while one is running and names it. Nodes
 already at `spec.kubernetes.version` are not upgraded again, but the rerun
 repeats the etcd and endpoint checks on every such control plane, and does not
 change another node or report success until they pass. Repair what the failure
-names before you rerun. Every pending node must still report the rollout's common source
+names before you rerun. To drop a member that cannot be repaired, find it with
+`katlctl cluster etcd members`,
+[remove it](change-cluster-nodes.md) with `katlctl cluster etcd remove`, and
+take its node out of the ClusterConfig. Every pending node must still report the rollout's common source
 version, so Katl cannot silently resume with a different source/target pair.
 Do not change `spec.kubernetes.version` while a rollout is incomplete.
 

@@ -230,7 +230,7 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 		cancel()
 		if err != nil {
 			report.RecoveryRequired = true
-			report.NextAction = "repair the control plane's etcd member or API endpoint, then rerun the upgrade"
+			report.NextAction = etcdRepairNextAction
 			report.Nodes = []kubernetesUpgradeNodeReport{{Name: node.node.Name, Role: string(node.node.SystemRole), SourceVersion: node.source, TargetVersion: desiredVersion, Result: "cluster-health-failed", RecoveryRequired: true, NextAction: report.NextAction}}
 			_ = writeKubernetesUpgradeReport(stdout, opts.output, report)
 			return fmt.Errorf("Kubernetes upgrade stopped before changing another node: %w", err)
@@ -238,7 +238,7 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 		node.position = rolloutChecked
 	}
 	if opts.cordon && !opts.plan {
-		if err := restoreInterruptedCordons(ctx, opts.kubeconfig, nodes, stderr); err != nil {
+		if err := restoreInterruptedCordons(ctx, opts.kubeconfig, desiredVersion, nodes, stderr); err != nil {
 			return err
 		}
 	}
@@ -309,7 +309,7 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.ResolvedTopology, opts kubernetesUpgradeOptions, target kubernetesUpgradeTarget, image reference.Named, desiredVersion string, localArtifact *kubernetesUpgradeArtifact, stderr io.Writer) (nodeReport kubernetesUpgradeNodeReport, resultErr error) {
 	nodeReport = kubernetesUpgradeNodeReport{Name: target.node.Name, Role: string(target.node.SystemRole), SourceVersion: target.source, TargetVersion: desiredVersion}
 	if opts.cordon {
-		cordon, err := kubernetesNodeCordon(ctx, opts.kubeconfig, target.node.Name)
+		cordon, err := kubernetesRolloutCordon(ctx, opts.kubeconfig, target.node.Name, desiredVersion, stderr)
 		if err != nil {
 			nodeReport.Result = "cordon-failed"
 			return nodeReport, fmt.Errorf("read scheduling state for node %s: %w", target.node.Name, err)
@@ -322,12 +322,16 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 					if resultErr == nil {
 						nodeReport.Result = "uncordon-failed"
 					}
-					nodeReport.NextAction = "uncordon the node after confirming it is healthy"
+					next := fmt.Sprintf("rerun the upgrade with --cordon to restore scheduling, or run 'kubectl uncordon %s' and 'kubectl annotate node %s %s-'", target.node.Name, target.node.Name, upgradeCordonAnnotation)
+					if nodeReport.NextAction != "" {
+						next = nodeReport.NextAction + "; then " + next
+					}
+					nodeReport.NextAction = next
 					resultErr = errors.Join(resultErr, fmt.Errorf("uncordon node %s: %w", target.node.Name, err))
 				}
 			}()
 			if !cordon.unschedulable {
-				if err := setKubernetesNodeCordon(ctx, opts.kubeconfig, target.node.Name, true); err != nil {
+				if err := cordonKubernetesNode(ctx, opts.kubeconfig, target.node.Name, desiredVersion); err != nil {
 					nodeReport.Result = "cordon-failed"
 					return nodeReport, fmt.Errorf("Kubernetes upgrade stopped while cordoning node %s: %w", target.node.Name, err)
 				}
@@ -391,7 +395,7 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 			nodeReport.Result = "cluster-health-failed"
 			nodeReport.RecoveryRequired = true
 			nodeReport.RecoveryOperation = accepted.OperationId
-			nodeReport.NextAction = "inspect direct etcd and Kubernetes API health before continuing the rollout"
+			nodeReport.NextAction = etcdRepairNextAction
 			return nodeReport, fmt.Errorf("Kubernetes upgrade stopped after node %s: %w", target.node.Name, err)
 		}
 	}
@@ -443,16 +447,16 @@ func prepareKubernetesUpgradeTarget(ctx context.Context, opts kubernetesUpgradeO
 
 // restoreInterruptedCordons uncordons upgraded nodes that an earlier run
 // cordoned and did not restore. Pending nodes are restored by their upgrade.
-func restoreInterruptedCordons(ctx context.Context, kubeconfig string, nodes []kubernetesUpgradeTarget, progress io.Writer) error {
+func restoreInterruptedCordons(ctx context.Context, kubeconfig, targetVersion string, nodes []kubernetesUpgradeTarget, progress io.Writer) error {
 	for _, node := range nodes {
 		if node.position != rolloutChecked {
 			continue
 		}
-		cordon, err := kubernetesNodeCordon(ctx, kubeconfig, node.node.Name)
+		cordon, err := kubernetesRolloutCordon(ctx, kubeconfig, node.node.Name, targetVersion, progress)
 		if err != nil {
 			return fmt.Errorf("read scheduling state for node %s: %w", node.node.Name, err)
 		}
-		if !cordon.marked {
+		if cordon.rollout == "" {
 			continue
 		}
 		if err := restoreKubernetesNodeCordon(ctx, kubeconfig, node.node.Name); err != nil {

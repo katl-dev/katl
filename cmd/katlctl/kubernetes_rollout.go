@@ -61,6 +61,9 @@ func activeKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClie
 	return "", nil
 }
 
+// etcdRepairNextAction tells how to get past a failed control-plane check.
+const etcdRepairNextAction = "repair the control plane's etcd member or API endpoint, then rerun the upgrade; to drop a member that cannot be repaired, find it with 'katlctl cluster etcd members', remove it with 'katlctl cluster etcd remove', and take its node out of the ClusterConfig"
+
 // checkUpgradedControlPlane waits for the node's etcd member and the cluster
 // endpoint to be healthy. No control plane counts as upgraded until it passes.
 func checkUpgradedControlPlane(ctx context.Context, client agentapi.KatlcAgentClient, endpoint, node string, progress io.Writer) error {
@@ -117,18 +120,23 @@ func upgradedEtcdHealth(ctx context.Context, client agentapi.KatlcAgentClient, n
 }
 
 // upgradeCordonAnnotation marks a cordon that a rollout set, so that a later
-// run can restore it without touching a cordon that was already there.
+// run can restore it without touching a cordon that was already there. Its value
+// is the rollout's target version: the mark can outlive the cordon, when the
+// node is uncordoned by hand, and must not claim a cordon set afterwards.
 const upgradeCordonAnnotation = "katl.dev/upgrade-cordon"
 
 type nodeCordon struct {
 	unschedulable bool
-	marked        bool
+	// rollout is the target version of the rollout that marked the node.
+	rollout string
 }
 
 // heldByOperator reports a cordon that the rollout must leave in place.
-func (c nodeCordon) heldByOperator() bool { return c.unschedulable && !c.marked }
+func (c nodeCordon) heldByOperator() bool { return c.unschedulable && c.rollout == "" }
 
-func kubernetesNodeCordon(ctx context.Context, kubeconfig, node string) (nodeCordon, error) {
+// kubernetesRolloutCordon reads the node's scheduling state for the rollout to
+// targetVersion. It removes another rollout's mark, leaving scheduling alone.
+func kubernetesRolloutCordon(ctx context.Context, kubeconfig, node, targetVersion string, progress io.Writer) (nodeCordon, error) {
 	result, err := operatorKubectlRunner.Run(ctx, []string{"kubectl", "--kubeconfig", filepath.Clean(kubeconfig), "get", "node", node, "-o", "json"})
 	if err != nil {
 		return nodeCordon{}, err
@@ -147,25 +155,46 @@ func kubernetesNodeCordon(ctx context.Context, kubeconfig, node string) (nodeCor
 	if err := json.Unmarshal([]byte(result.Stdout), &object); err != nil || object.Spec == nil {
 		return nodeCordon{}, fmt.Errorf("kubectl returned an invalid node scheduling state")
 	}
-	_, marked := object.Metadata.Annotations[upgradeCordonAnnotation]
-	return nodeCordon{unschedulable: object.Spec.Unschedulable, marked: marked}, nil
+	cordon := nodeCordon{unschedulable: object.Spec.Unschedulable}
+	mark, marked := object.Metadata.Annotations[upgradeCordonAnnotation]
+	switch {
+	case !marked:
+	case mark == targetVersion:
+		cordon.rollout = mark
+	default:
+		if err := patchKubernetesNode(ctx, kubeconfig, node, "annotate", `{"metadata":{"annotations":{"`+upgradeCordonAnnotation+`":null}}}`); err != nil {
+			return nodeCordon{}, err
+		}
+		if cordon.unschedulable {
+			if _, err := fmt.Fprintf(progress, "kubernetes upgrade node=%s stays cordoned: removed the Katl mark from another upgrade\n", node); err != nil {
+				return nodeCordon{}, err
+			}
+		}
+	}
+	return cordon, nil
 }
 
-// setKubernetesNodeCordon changes the cordon and its mark in one API write, so
-// that no interruption can leave one without the other.
-func setKubernetesNodeCordon(ctx context.Context, kubeconfig, node string, cordon bool) error {
-	patch := `{"metadata":{"annotations":{"` + upgradeCordonAnnotation + `":null}},"spec":{"unschedulable":null}}`
-	verb := "uncordon"
-	if cordon {
-		patch = `{"metadata":{"annotations":{"` + upgradeCordonAnnotation + `":"true"}},"spec":{"unschedulable":true}}`
-		verb = "cordon"
+// cordonKubernetesNode and uncordonKubernetesNode change the cordon and its
+// mark in one API write, so that no interruption can leave one without the other.
+func cordonKubernetesNode(ctx context.Context, kubeconfig, node, targetVersion string) error {
+	value, err := json.Marshal(targetVersion)
+	if err != nil {
+		return err
 	}
+	return patchKubernetesNode(ctx, kubeconfig, node, "cordon", `{"metadata":{"annotations":{"`+upgradeCordonAnnotation+`":`+string(value)+`}},"spec":{"unschedulable":true}}`)
+}
+
+func uncordonKubernetesNode(ctx context.Context, kubeconfig, node string) error {
+	return patchKubernetesNode(ctx, kubeconfig, node, "uncordon", `{"metadata":{"annotations":{"`+upgradeCordonAnnotation+`":null}},"spec":{"unschedulable":null}}`)
+}
+
+func patchKubernetesNode(ctx context.Context, kubeconfig, node, action, patch string) error {
 	result, err := operatorKubectlRunner.Run(ctx, []string{"kubectl", "--kubeconfig", filepath.Clean(kubeconfig), "patch", "node", node, "--type=merge", "-p", patch})
 	if err != nil {
 		return err
 	}
 	if result.ExitStatus != 0 {
-		return fmt.Errorf("kubectl %s failed: %s", verb, inventory.Redact(strings.TrimSpace(result.Stderr)))
+		return fmt.Errorf("kubectl %s failed: %s", action, inventory.Redact(strings.TrimSpace(result.Stderr)))
 	}
 	return nil
 }
@@ -182,6 +211,6 @@ func restoreKubernetesNodeCordon(ctx context.Context, kubeconfig, node string) e
 	backoff := retry.NewBackoff(cordonRestoreRetryDelay, 5*cordonRestoreRetryDelay)
 	// kubectl reports only an exit status, and repeating the patch is safe.
 	return backoff.DoAttempts(ctx, 4, func(ctx context.Context) error {
-		return setKubernetesNodeCordon(ctx, kubeconfig, node, false)
+		return uncordonKubernetesNode(ctx, kubeconfig, node)
 	}, func(error) bool { return true })
 }

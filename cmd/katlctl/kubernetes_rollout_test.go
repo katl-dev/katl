@@ -89,30 +89,26 @@ func (c *rolloutCluster) Run(ctx context.Context, argv []string) (readiness.Comm
 	switch args[0] {
 	case "get":
 		node := args[2]
-		if args[len(args)-1] != "json" {
-			return readiness.CommandResult{Stdout: fmt.Sprint(c.unschedulable[node])}, nil
-		}
 		data, err := json.Marshal(map[string]any{
 			"metadata": map[string]any{"annotations": c.annotations[node]},
 			"spec":     map[string]any{"unschedulable": c.unschedulable[node]},
 		})
 		return readiness.CommandResult{Stdout: string(data)}, err
-	case "cordon", "uncordon":
-		c.unschedulable[args[1]] = args[0] == "cordon"
 	case "patch":
 		var patch struct {
 			Metadata struct {
 				Annotations map[string]*string `json:"annotations"`
 			} `json:"metadata"`
-			Spec struct {
-				Unschedulable *bool `json:"unschedulable"`
-			} `json:"spec"`
+			Spec map[string]*bool `json:"spec"`
 		}
 		if err := json.Unmarshal([]byte(args[len(args)-1]), &patch); err != nil {
 			c.t.Fatalf("patch %v: %v", args, err)
 		}
 		node := args[2]
-		c.unschedulable[node] = patch.Spec.Unschedulable != nil && *patch.Spec.Unschedulable
+		// A merge patch leaves what it does not name.
+		if value, ok := patch.Spec["unschedulable"]; ok {
+			c.unschedulable[node] = value != nil && *value
+		}
 		if c.annotations[node] == nil {
 			c.annotations[node] = map[string]string{}
 		}
@@ -226,7 +222,7 @@ func TestKubernetesUpgradeInterruptUncordons(t *testing.T) {
 // killedRollout leaves a node as a run that died without cleaning up would.
 func killedRollout(t *testing.T, cluster *rolloutCluster, node string) {
 	t.Helper()
-	if err := setKubernetesNodeCordon(context.Background(), "admin.conf", node, true); err != nil {
+	if err := cordonKubernetesNode(context.Background(), "admin.conf", node, "v1.36.1"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -310,6 +306,32 @@ func TestKubernetesUpgradeChecksRejectIncompleteEtcdEvidence(t *testing.T) {
 			cluster.agents["cp-1"].etcdStatus = status
 			if output, err := cluster.upgrade(context.Background(), kubernetesUpgradeOptions{}); err == nil {
 				t.Fatalf("accepted: %s", output)
+			}
+		})
+	}
+}
+
+func TestKubernetesUpgradeKeepsCordonSetAfterAnEarlierRolloutsMark(t *testing.T) {
+	for name, version := range map[string]string{"pending node": "v1.36.0", "upgraded node": "v1.36.1"} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newRolloutCluster(t, "cp-1", "worker-1")
+			cluster.agents["cp-1"].generation.Sysexts[0].PayloadVersion = version
+			cluster.agents["worker-1"].generation.Sysexts[0].PayloadVersion = version
+			// An earlier rollout died, the node was uncordoned by hand, which
+			// leaves the mark, and it was later cordoned by hand.
+			if err := cordonKubernetesNode(context.Background(), "admin.conf", "worker-1", "v1.36.0"); err != nil {
+				t.Fatal(err)
+			}
+			cluster.unschedulable["worker-1"] = true
+
+			if output, err := cluster.upgrade(context.Background(), kubernetesUpgradeOptions{cordon: true, kubeconfig: "admin.conf"}); err != nil {
+				t.Fatalf("upgrade: %v\n%s", err, output)
+			}
+			if !cluster.unschedulable["worker-1"] {
+				t.Fatal("uncordoned a node cordoned by hand")
+			}
+			if mark, ok := cluster.annotations["worker-1"][upgradeCordonAnnotation]; ok {
+				t.Fatalf("stale mark left: %q", mark)
 			}
 		})
 	}
