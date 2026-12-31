@@ -3,6 +3,10 @@ package kubernetescompat
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -120,6 +124,94 @@ func TestPublishedSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestAvailableSelectionReadsOnlyThePointer(t *testing.T) {
+	const version = "v1.99.0"
+	const pointer = "compatible-" + version + "-x86_64-katl-runtime-1"
+	for _, test := range []struct {
+		name string
+		bare bool
+	}{
+		{name: "no bare tag"},
+		{name: "bare tag names another build", bare: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			// Each tag or digest a registry serves, mapped to its bytes.
+			content := map[string][]byte{}
+			build := func(artifactVersion string, tags ...string) string {
+				bundle := sysextcatalog.KubernetesPayloadBundle{
+					APIVersion: "payload.katl.dev/v1alpha1", Kind: "KubernetesPayloadBundle", Name: "katl-kubernetes", ArtifactKind: "katl.kubernetes-payload.v1",
+					PayloadVersion: version, ArtifactVersion: artifactVersion, Architecture: "x86_64", SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+				}
+				var blobs []payloadbundle.Blob
+				for _, role := range []string{"systemd-sysext", "sysext-metadata", "package-provenance", "catalog-fragment"} {
+					blob := payloadbundle.DescribeBytes([]byte(role), role, "application/octet-stream", role)
+					blobs = append(blobs, blob)
+					bundle.Payloads = append(bundle.Payloads, blob.Descriptor)
+				}
+				config, err := json.Marshal(bundle)
+				if err != nil {
+					t.Fatal(err)
+				}
+				packed, err := payloadbundle.Pack(context.Background(), payloadbundle.PackRequest{ArtifactType: sysextcatalog.KubernetesBundleArtifactType, ConfigMediaType: sysextcatalog.KubernetesBundleConfigType, Config: config, Blobs: blobs})
+				if err != nil {
+					t.Fatal(err)
+				}
+				content[digest.FromBytes(config).String()] = config
+				for _, reference := range append(tags, packed.ManifestDigest) {
+					content[reference] = packed.Manifest
+				}
+				return packed.ManifestDigest
+			}
+			promoted := build(version+"-2", pointer)
+			if test.bare {
+				build(version+"-1", version)
+			}
+			serveRegistry(t, content)
+
+			entry, err := ResolveAvailable(context.Background(), Request{KubernetesVersion: version})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := Repository + "@" + promoted; entry.Bundle != want {
+				t.Fatalf("bundle = %s, want %s", entry.Bundle, want)
+			}
+		})
+	}
+}
+
+// serveRegistry answers every HTTPS request from content, so that a resolver of
+// the public repository reads this test's bundles.
+func serveRegistry(t *testing.T, content map[string][]byte) {
+	t.Helper()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, found := content[path.Base(r.URL.Path)]
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/manifests/") {
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
+		}
+		w.Header().Set("Docker-Content-Digest", digest.FromBytes(data).String())
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if r.Method != http.MethodHead {
+			w.Write(data)
+		}
+	}))
+	t.Cleanup(server.Close)
+	transport := http.DefaultTransport
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		r = r.Clone(r.Context())
+		r.URL.Host = server.Listener.Addr().String()
+		return server.Client().Transport.RoundTrip(r)
+	})
+	t.Cleanup(func() { http.DefaultTransport = transport })
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestOfflineSelection(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

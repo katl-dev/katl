@@ -279,6 +279,15 @@ func TestPlanInventoryRejectsInvalidInput(t *testing.T) {
 			},
 			want: "does not match Kubernetes version",
 		},
+		{
+			name: "bundle build tag version mismatch",
+			mut: func(inv Inventory) PlanRequest {
+				inv.KubernetesBundleSource = "https://artifacts.example.test/kubernetes"
+				inv.KubernetesBundleRef = "kubernetes:v1.36.0-1"
+				return PlanRequest{Inventory: inv}
+			},
+			want: `payload version "v1.36.0" does not match`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -287,6 +296,17 @@ func TestPlanInventoryRejectsInvalidInput(t *testing.T) {
 				t.Fatalf("PlanInventory() error = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestPlanInventoryAcceptsBundleBuildTag(t *testing.T) {
+	for _, tag := range []string{"v1.36.1-1", "v1.36.1-katl.1"} {
+		inv := validInventory(t)
+		inv.KubernetesBundleSource = "https://artifacts.example.test/kubernetes"
+		inv.KubernetesBundleRef = "kubernetes:" + tag
+		if _, err := PlanInventory(PlanRequest{Inventory: inv}); err != nil {
+			t.Errorf("PlanInventory(%q) = %v", inv.KubernetesBundleRef, err)
+		}
 	}
 }
 

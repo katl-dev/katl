@@ -545,8 +545,8 @@ future node-side trust-root, revocation, and downgrade policy.
 ## Kubernetes bundle artifacts
 
 `.github/workflows/kubernetes-bundles.yml` discovers upstream Kubernetes releases
-on a schedule. Each upstream patch is published once, using a short version tag
-such as `ghcr.io/katl-dev/kubernetes:v1.37.0`. Katl releases, source changes and
+on a schedule. Each upstream patch is published once, under a build tag such as
+`ghcr.io/katl-dev/kubernetes:v1.37.0-1`. Katl releases, source changes and
 RPM rebuilds do not create new Kubernetes release identities or replace an
 existing publication. See [Kubernetes release delivery](development/kubernetes-releases.md)
 for discovery, interrupted-publication recovery and compatibility selection.

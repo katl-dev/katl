@@ -76,7 +76,7 @@ kubelet activation gate are implemented and VM-tested.
 and a separate selector. The public reference shape is:
 
 ```text
-REGISTRY/REPOSITORY:vMAJOR.MINOR.PATCH-katl.BUILD[@sha256:<OCI-manifest-digest>]
+REGISTRY/REPOSITORY:vMAJOR.MINOR.PATCH-BUILD[@sha256:<OCI-manifest-digest>]
 ```
 
 The YAML-facing install or bootstrap intent uses:
@@ -84,7 +84,7 @@ The YAML-facing install or bootstrap intent uses:
 ```yaml
 node:
   bootstrap:
-    kubernetesBundle: ghcr.io/katl-dev/kubernetes:v1.36.0-katl.1@sha256:<OCI-manifest-digest>
+    kubernetesBundle: ghcr.io/katl-dev/kubernetes:v1.36.0-1@sha256:<OCI-manifest-digest>
 ```
 
 `katlctl cluster bootstrap` uses the same value through `--kubernetes-bundle`.
@@ -94,8 +94,8 @@ reference plus every resolved digest in the node-local operation record.
 Examples:
 
 ```text
-ghcr.io/katl-dev/kubernetes:v1.36.0-katl.1
-ghcr.io/katl-dev/kubernetes:v1.36.0-katl.1@sha256:<OCI-manifest-digest>
+ghcr.io/katl-dev/kubernetes:v1.36.0-1
+ghcr.io/katl-dev/kubernetes:v1.36.0-1@sha256:<OCI-manifest-digest>
 ```
 
 The digest pin is optional so the first-use path remains approachable, but it is
@@ -243,18 +243,27 @@ annotations:
   dev.katl.sysext.payload.digest: sha256:<sysext-payload-digest>
 ```
 
-Tags are convenience aliases only:
+Tags only locate a bundle. A build tag names one digest for ever, no tag without
+a build number and no `latest` is published, and only a named pointer moves, by
+its one owner and after the checks. These are the rules
+[ADR-020](adrs/adr-020-external-extension-abi.md) sets for extensions, whose
+build tags are `<version>-katl.<N>`; Kubernetes build tags are `vX.Y.Z-N`.
 
 ```text
-v1.36.0-katl.1
+v1.36.0-1
 sha256-<bundle-manifest-digest>
+compatible-v1.36.0-x86_64-katl-runtime-1
 ```
 
+The `sha256-` tag is named by its content. The `compatible-` tag is the named
+pointer to the build a release with that runtime interface uses, and only
+`katl-kubernetes-release promote` moves it, after the checks. Some versions also
+have a bare `vX.Y.Z` tag, which is never moved or deleted; none is added.
+
 Tags must never be recorded in generation metadata without resolving to the
-bundle manifest digest and sysext payload digest. A release tag must not be
-moved after publication. If a payload must be rebuilt for the same Kubernetes
-patch, publish a new `artifactVersion` and tag such as
-`v1.36.0-katl.2`; the `payloadVersion` remains `v1.36.0`.
+bundle manifest digest and sysext payload digest. If a payload must be rebuilt
+for the same Kubernetes patch, publish a new `artifactVersion` and build tag such
+as `v1.36.0-2`; the `payloadVersion` remains `v1.36.0`.
 
 The GitHub Releases or local fixture static layout uses the same custom
 manifest bytes and digest:
@@ -321,8 +330,8 @@ publish a new bundle manifest digest.
 The public GHCR references are:
 
 ```text
-ghcr.io/katl-dev/kubernetes:v1.36.0-katl.1
-ghcr.io/katl-dev/kubernetes:v1.36.0-katl.1@sha256:<OCI-manifest-digest>
+ghcr.io/katl-dev/kubernetes:v1.36.0-1
+ghcr.io/katl-dev/kubernetes:v1.36.0-1@sha256:<OCI-manifest-digest>
 ```
 
 The sysext payload digest, not the catalog digest, remains the activation digest
@@ -890,7 +899,7 @@ and node-local configuration remain in `katl-dev/katl`.
 
 OCI in GHCR is the canonical publication shape. Each project-minted bundle kind
 uses a clearly named package; Kubernetes is `ghcr.io/katl-dev/kubernetes`. A
-Kubernetes bundle has a human-facing `vMAJOR.MINOR.PATCH-katl.BUILD` tag and a
+Kubernetes bundle has a human-facing `vMAJOR.MINOR.PATCH-BUILD` tag and a
 mandatory `sha256-<bundle-manifest-digest>` resolver tag. End users provide the
 Kubernetes version; the matching Katl release resolves it to a readable OCI tag
 and immutable manifest digest. Expert operation APIs may still carry an
@@ -899,7 +908,7 @@ config. GitHub Releases or a static HTTPS layout may mirror the same bytes
 later, but they are not the primary store.
 
 The readable tag deliberately retains the exact Kubernetes patch version and
-an immutable Katl artifact revision, such as `v1.36.1-katl.2`. The supported
+an immutable Katl artifact revision, such as `v1.36.1-2`. The supported
 version policy advances that revision when package or bundle-recipe inputs
 change. The release catalog pairs that readable identity with its digest pin.
 Katl separately verifies and records the custom bundle manifest digest.
@@ -974,7 +983,8 @@ kubernetes payloadVersion
 
 bundle artifactVersion
   Immutable Katl build/revision identity for the bundle that carries that
-  payload, for example v1.36.0-katl.1 or a release-candidate build ID.
+  payload, for example v1.36.0-1. Older publications use
+  v1.36.0-katl.N.
 
 katlos runtimeInterface
   Compatibility contract consumed before selection, currently katl-runtime-1.

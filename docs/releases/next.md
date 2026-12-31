@@ -30,3 +30,10 @@ adjust the same clock. Removing the unit from `enabledUnits` no longer stops it.
 checked. A node on a release before v2026.11.9 stages that as a change to its
 extensions, so the first apply of a selection written with a tag takes effect
 after one reboot.
+
+## Kubernetes bundle tags
+
+New Kubernetes versions are published under build tags such as `v1.37.0-1`, with
+no bare version tag such as `v1.37.0`. If you run v2027.1.1, select Kubernetes by
+version with `spec.kubernetes.version` and do not write a bundle reference by
+hand: a bare tag is not found for a new version.

@@ -270,8 +270,20 @@ func TestParseImageReference(t *testing.T) {
 	if payloadbundle.Source(image) != "https://ghcr.io/v2/katl-dev/kubernetes" || payloadbundle.Tag(image) != "v1.36.0-katl.1" || payloadbundle.ManifestDigest(image) != digest {
 		t.Fatalf("image reference = %#v", image)
 	}
-	if version, err := PayloadVersionFromRef("ghcr.io/katl-dev/kubernetes:v1.36.0-katl.1"); err != nil || version != "v1.36.0" {
-		t.Fatalf("PayloadVersionFromRef() = %q, %v", version, err)
+}
+
+func TestPayloadVersionFromImageTag(t *testing.T) {
+	for tag, want := range map[string]string{
+		"v1.36.0-1":      "v1.36.0",
+		"v1.36.0-katl.1": "v1.36.0",
+		"v1.36.0":        "",
+		"v1.36.0-0":      "",
+		"compatible-v1.36.0-x86_64-katl-runtime-1": "",
+	} {
+		version, err := PayloadVersionFromRef("ghcr.io/katl-dev/kubernetes:" + tag)
+		if version != want || (err == nil) != (want != "") {
+			t.Errorf("PayloadVersionFromRef(%q) = %q, %v, want %q", tag, version, err, want)
+		}
 	}
 }
 
