@@ -320,6 +320,27 @@ func TestInstalledRuntimeSysupdateRootUKITransfer(t *testing.T) {
 	if previousSpec.RuntimeVersion == candidateSpec.RuntimeVersion || previousSpec.Boot.UKIPath == candidateSpec.Boot.UKIPath || previousSpec.Root.Slot == candidateSpec.Root.Slot {
 		t.Fatalf("upgrade did not produce distinct version, root slot, and UKI identities: previous=%#v candidate=%#v", previousSpec, candidateSpec)
 	}
+	// A boot-menu pick reaches KatlOS as a firmware one-shot that no selection
+	// records. Rolling forward and back that way alone must leave a healthy node
+	// each time, with the generation just left as the rollback target.
+	for _, pick := range []struct {
+		step         string
+		booted, left generation.GenerationSpec
+	}{
+		{"menu-roll-forward", candidateSpec, previousSpec},
+		{"menu-roll-back", previousSpec, candidateSpec},
+	} {
+		guestCommand(t, ctx, guest, pick.step+"-pick", "systemd-run", "--quiet", "--wait", "--collect", "--pipe",
+			"/usr/bin/bootctl", "set-oneshot", filepath.Base(pick.booted.Boot.LoaderEntryPath))
+		guest, client = restartGuestAndReconnect(t, ctx, &node, guest, client)
+		waitGenerationPromotion(t, ctx, guest, pick.booted.GenerationID)
+		assertBootedGenerationIdentity(t, ctx, guest, pick.booted)
+		assertHostUpgradeRuntimeReady(t, ctx, guest, pick.step)
+		got := bootSelectionFromGuest(t, ctx, guest)
+		if got.DefaultGenerationID != pick.booted.GenerationID || got.PreviousKnownGoodGenerationID != pick.left.GenerationID {
+			t.Fatalf("%s boot selection = %#v, want default %s with rollback to %s", pick.step, got, pick.booted.GenerationID, pick.left.GenerationID)
+		}
+	}
 	guest, client = upgradeAfterBootHealthRepair(t, ctx, &node, guest, client, endpoint, previousSpec, candidateSpec, upgrade)
 	waitHostUpgradeWorkspaceClean(t, ctx, guest, "repeat")
 	repeatedGeneration := currentGenerationFromGuest(t, ctx, guest)
