@@ -246,9 +246,9 @@ katlctl node upgrade cp-1 --config cluster.yaml --version VERSION --flavour stan
 ```
 
 Changing flavour stages a complete OS image and reboots. Repeating an upgrade
-to the identical active image without `--apply-config` returns unchanged
-without rebooting. The Kubernetes bundle is independent of the kernel
-flavour. With `--artifact`, Katl uses the flavour declared in the image
+to the identical active image returns unchanged without rebooting; with
+`--apply-config`, the configuration must also change nothing. The Kubernetes
+bundle is independent of the kernel flavour. With `--artifact`, Katl uses the flavour declared in the image
 metadata; a `--flavour` that disagrees is refused.
 
 Nodes running a release from before flavour support must first upgrade to the
