@@ -63,6 +63,26 @@ func activeKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClie
 	return "", nil
 }
 
+// unresolvedKubernetesUpgrade returns the node's latest upgrade operation when
+// it ended needing recovery. A later upgrade operation supersedes it.
+func unresolvedKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClient) (*agentapi.OperationStatus, error) {
+	// The agent lists the most recently updated operations first.
+	response, err := client.ListOperations(ctx, &agentapi.ListOperationsRequest{Limit: 100, IncludeDiagnostics: "normal"})
+	if err != nil {
+		return nil, fmt.Errorf("list operations: %w", err)
+	}
+	for _, status := range response.GetOperations() {
+		if status.GetOperationKind() != "kubeadm-upgrade" {
+			continue
+		}
+		if status.GetTerminal() && status.GetRecoveryRequired() {
+			return status, nil
+		}
+		break
+	}
+	return nil, nil
+}
+
 // followUpgradeCommand follows an operation that a node is still running.
 func followUpgradeCommand(clusterConfig, node, operationID string) string {
 	return fmt.Sprintf("katlctl operations status %s --config %s --node %s --watch", operationID, clusterConfig, node)

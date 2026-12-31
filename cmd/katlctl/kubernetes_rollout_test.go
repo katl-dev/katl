@@ -310,6 +310,46 @@ func TestKubernetesUpgradeInterruptSaysWhatKeepsRunning(t *testing.T) {
 	}
 }
 
+func TestKubernetesUpgradeRerunNamesUnresolvedOperation(t *testing.T) {
+	failed := &agentapi.OperationStatus{OperationId: "failed-1", OperationKind: "kubeadm-upgrade", Terminal: true, Result: operation.ResultFailedNeedsRepair, RecoveryRequired: true, FailureReason: "etcd did not return", NextAction: "repair the etcd member"}
+	preparation := &agentapi.OperationStatus{OperationId: "prepare-2", OperationKind: "kubeadm-upgrade-prepare", Terminal: true, Result: operation.ResultSucceeded}
+	succeeded := &agentapi.OperationStatus{OperationId: "upgrade-2", OperationKind: "kubeadm-upgrade", Terminal: true, Result: operation.ResultSucceeded}
+	for name, test := range map[string]struct {
+		// operations is newest first, as the agent lists them.
+		operations []*agentapi.OperationStatus
+		named      bool
+	}{
+		"failed upgrade":                {operations: []*agentapi.OperationStatus{preparation, failed}, named: true},
+		"superseded by a later upgrade": {operations: []*agentapi.OperationStatus{succeeded, failed}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newRolloutCluster(t, "cp-1")
+			agent := cluster.agents["cp-1"]
+			agent.operations = &agentapi.ListOperationsResponse{Operations: test.operations}
+			var stderr bytes.Buffer
+			var beforeRetry string
+			promote := agent.onSubmit
+			agent.onSubmit = func(req *agentapi.SubmitOperationRequest) {
+				if beforeRetry == "" {
+					beforeRetry = stderr.String() + "\n"
+				}
+				promote(req)
+			}
+
+			err := runKubernetesUpgrade(context.Background(), kubernetesUpgradeOptions{clusterConfig: cluster.config, configPath: cluster.context, timeout: time.Second, output: "text"}, &bytes.Buffer{}, &stderr)
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"failed-1", "etcd did not return", "repair the etcd member"} {
+				if strings.Contains(beforeRetry, want) != test.named {
+					t.Errorf("output before the retry names %q = %v, want %v: %s", want, !test.named, test.named, beforeRetry)
+				}
+			}
+		})
+	}
+}
+
 // killedRollout leaves a node as a run that died without cleaning up would.
 func killedRollout(t *testing.T, cluster *rolloutCluster, node string) {
 	t.Helper()
