@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,6 +134,11 @@ func newEncryptedVolumeNode(t *testing.T) *encryptedVolumeNode {
 			result := disks(ctx, argv, progress)
 			result.Stdout = []byte(strings.Replace(string(result.Stdout), `"fstype":"xfs","uuid":"data-fs"`, `"fstype":"crypto_LUKS","fsver":"2","uuid":"data-fs"`, 1))
 			return result
+		case argv[0] == "systemctl" && argv[1] == "show":
+			if node.restarted && node.mounts {
+				return ToolResult{Stdout: []byte("ActiveState=active\nJob=\n")}
+			}
+			return ToolResult{Stdout: []byte("ActiveState=inactive\nJob=\n")}
 		case argv[0] == "systemctl" && argv[1] == "is-active":
 			if node.restarted && node.mounts {
 				return ToolResult{}
@@ -188,6 +194,39 @@ func TestEnrollingTheTPMOfADataVolumeMountsIt(t *testing.T) {
 	}
 }
 
+// With logs still locked, the restart of activation fails at once while
+// systemd is still mounting data.
+func TestStartVolumeWaitsForItsMountWhileAnotherVolumeIsLocked(t *testing.T) {
+	for _, settled := range []string{"active", "failed"} {
+		t.Run(settled, func(t *testing.T) {
+			pending, restarted := 2, false
+			run := func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				switch argv[1] {
+				case "restart":
+					restarted = true
+					return ToolResult{ExitStatus: 1}
+				case "is-active":
+					return ToolResult{ExitStatus: 3}
+				}
+				if unit := argv[len(argv)-1]; !restarted || unit != "var-mnt-data.mount" {
+					return ToolResult{Err: fmt.Errorf("unexpected observation of %s", unit)}
+				}
+				if pending > 0 {
+					pending--
+					return ToolResult{Stdout: []byte("ActiveState=inactive\nJob=412\n")}
+				}
+				return ToolResult{Stdout: []byte("ActiveState=" + settled + "\nJob=\n")}
+			}
+
+			err := startVolume(t.Context(), "data", run)
+
+			if (err == nil) != (settled == "active") {
+				t.Fatalf("startVolume() = %v with a mount that ends %s", err, settled)
+			}
+		})
+	}
+}
+
 func TestEnrollTPMRefusesAVolumeThatIsNotEncrypted(t *testing.T) {
 	node := newEncryptedVolumeNode(t)
 
@@ -236,5 +275,21 @@ func TestCredentialChangesRefuseAStaleVolumeBinding(t *testing.T) {
 				t.Fatalf("refusal ran %q, activation restarted = %v", node.credentials.commands, node.restarted)
 			}
 		})
+	}
+}
+
+func TestNodeStatusNamesEnrollTPMForALockedVolume(t *testing.T) {
+	node := newEncryptedVolumeNode(t)
+
+	reply, err := node.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+
+	if err != nil || len(reply.GetVolumes()) != 1 {
+		t.Fatalf("GetNodeStatus() = %v, %v", reply.GetVolumes(), err)
+	}
+	volume := reply.GetVolumes()[0]
+	for surface, diagnostic := range map[string]string{"node status": volume.GetFailureDiagnostic(), "encryption status": volume.GetEncryption().GetDiagnostic()} {
+		if !strings.Contains(diagnostic, "katlctl node encryption enroll-tpm") {
+			t.Errorf("%s diagnostic = %q, want enroll-tpm named", surface, diagnostic)
+		}
 	}
 }
