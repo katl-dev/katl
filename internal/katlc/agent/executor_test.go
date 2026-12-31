@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/artifact"
@@ -1461,7 +1462,8 @@ func writeExecutorKubernetesBundleFixture(t *testing.T, payloadVersion string, p
 	sourceDir := t.TempDir()
 	outputDir := t.TempDir()
 	rawPath := filepath.Join(sourceDir, "katl-kubernetes-"+payloadVersion+".raw")
-	if err := os.WriteFile(rawPath, []byte(payload), 0o600); err != nil {
+	image := extensionimagetest.KatlSysext(t, "katl-kubernetes", payload)
+	if err := os.WriteFile(rawPath, image, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	meta := artifact.LocalMeta{
@@ -1469,8 +1471,8 @@ func writeExecutorKubernetesBundleFixture(t *testing.T, payloadVersion string, p
 		Kind:           artifact.ArtifactSysext,
 		Format:         "sysext",
 		Path:           filepath.Base(rawPath),
-		SizeBytes:      int64(len(payload)),
-		SHA256:         digestBytes([]byte(payload)),
+		SizeBytes:      int64(len(image)),
+		SHA256:         digestBytes(image),
 		Version:        payloadVersion + "-build.1",
 		PayloadVersion: payloadVersion,
 		Architecture:   "x86_64",

@@ -1,17 +1,19 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 )
 
-func commitPreparedHostUpgrade(root string, handoff generation.UpgradeHandoff, payload katlosimage.Payload, plan katlosimage.HostUpgradePlan, extensions hostExtensionPlan) error {
+func commitPreparedHostUpgrade(ctx context.Context, root string, handoff generation.UpgradeHandoff, payload katlosimage.Payload, plan katlosimage.HostUpgradePlan, extensions hostExtensionPlan, generated map[string]extensionfacts.Image) error {
 	if plan.Spec.Root.Slot != handoff.RootSlot || !strings.EqualFold(plan.Spec.Root.PartitionUUID, handoff.RootPartitionUUID) || plan.Spec.Boot.UKIPath != handoff.UKIPath || plan.Spec.Boot.LoaderEntryPath != handoff.LoaderEntryPath {
 		return fmt.Errorf("target generation changes the staged preboot contract")
 	}
@@ -38,7 +40,11 @@ func commitPreparedHostUpgrade(root string, handoff generation.UpgradeHandoff, p
 	if _, _, err := configapply.MaterializeSystemExtensions(root, handoff.CandidateGenerationID, plan.Spec.Root, plan.Spec.ExtensionRelease, extensions.desired, extensions.materials); err != nil {
 		return err
 	}
-	if err := generation.WriteGeneration(root, plan.Spec, plan.Status, generation.AdmissionRecords(extensions.admissions)); err != nil {
+	records, err := generation.AttachLayers(ctx, root, plan.Spec, generation.AdmissionRecords(extensions.admissions), generated)
+	if err != nil {
+		return err
+	}
+	if err := generation.WriteGeneration(root, plan.Spec, plan.Status, records); err != nil {
 		return err
 	}
 	if err := configapply.WriteGenerationConfiguration(root, handoff.CandidateGenerationID, configapply.GenerationConfiguration{Manifest: extensions.manifest, Kubeadm: extensions.kubeadm}); err != nil {

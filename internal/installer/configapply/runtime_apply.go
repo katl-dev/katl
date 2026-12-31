@@ -364,6 +364,10 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 	if err != nil {
 		return TrustedBundleResult{}, err
 	}
+	records, err = generation.AttachLayers(ctx, request.Root, spec, records, indexes.Generated())
+	if err != nil {
+		return TrustedBundleResult{}, err
+	}
 	if err := generation.WriteGeneration(request.Root, spec, generationStatus, records); err != nil {
 		return TrustedBundleResult{}, err
 	}

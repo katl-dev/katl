@@ -41,7 +41,7 @@ spec:
     cp-1:
       identity:
         hostname: cp-1-renamed
-`), trustedBundleRequest(root, TrustedBundleRequest{
+`), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 	}))

@@ -125,7 +125,7 @@ func TestBootstrapSelectedInput(t *testing.T) {
 			if err != nil {
 				t.Fatalf("installation cache replaced generation authority: %v", err)
 			}
-			result, err := bootstrapruntime.Prepare(server.Root, plan, time.Now())
+			result, err := bootstrapruntime.Prepare(context.Background(), server.Root, plan, time.Now())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -224,7 +224,7 @@ func TestBootstrapInputBinding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := bootstrapruntime.Prepare(server.Root, plan, time.Now()); err == nil || !strings.Contains(err.Error(), "katlctl cluster apply --config") {
+			if _, err := bootstrapruntime.Prepare(context.Background(), server.Root, plan, time.Now()); err == nil || !strings.Contains(err.Error(), "katlctl cluster apply --config") {
 				t.Fatalf("selected legacy input was published: %v", err)
 			}
 			if _, err := os.Stat(filepath.Join(server.Root, "var/lib/katl/generations", record.CandidateGenerationID)); !os.IsNotExist(err) {

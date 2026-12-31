@@ -251,6 +251,7 @@ func TestInstalledRuntimeSysupdateRootUKITransfer(t *testing.T) {
 	guest, client = restartGuestAndReconnect(t, ctx, &node, guest, client)
 	waitGenerationPromotion(t, ctx, guest, candidateGeneration)
 	assertBootedGenerationIdentity(t, ctx, guest, candidateSpec)
+	assertKatlLayerPaths(t, ctx, guest, candidateGeneration, "usr/bin/kubelet")
 	if got := guestFileSHA256(t, ctx, guest, "retained-rollback-uki", previousSpec.Boot.UKIPath); got != previousUKIDigest {
 		t.Fatalf("upgrade changed the previous generation UKI: %s, want %s", got, previousUKIDigest)
 	}

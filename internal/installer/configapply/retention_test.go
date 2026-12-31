@@ -11,7 +11,7 @@ import (
 
 func TestRetentionConfiguration(t *testing.T) {
 	count := 2
-	request := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{ApplyMode: generation.ApplyModeAuto, NodeOverrides: map[string]NodeOverlay{"cp-1": {GenerationRetention: &generation.Retention{KeepLast: &count, MaxAge: "7d"}}}})
+	request := trustedBundleRequest(t, t.TempDir(), TrustedBundleRequest{ApplyMode: generation.ApplyModeAuto, NodeOverrides: map[string]NodeOverlay{"cp-1": {GenerationRetention: &generation.Retention{KeepLast: &count, MaxAge: "7d"}}}})
 	result, err := PlanTrustedBundle(request)
 	if err != nil {
 		t.Fatal(err)

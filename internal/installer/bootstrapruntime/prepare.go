@@ -1,6 +1,7 @@
 package bootstrapruntime
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,7 +32,7 @@ type Result struct {
 	KubeadmPath    string
 }
 
-func Prepare(root string, plan bootstrapplan.Plan, now time.Time) (Result, error) {
+func Prepare(ctx context.Context, root string, plan bootstrapplan.Plan, now time.Time) (Result, error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
 		return Result{}, fmt.Errorf("runtime root is required")
@@ -129,7 +130,11 @@ func Prepare(root string, plan bootstrapplan.Plan, now time.Time) (Result, error
 	if err != nil {
 		return Result{}, err
 	}
-	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
+	records, err := generation.AttachLayers(ctx, root, spec, nil, nil)
+	if err != nil {
+		return Result{}, err
+	}
+	if err := generation.WriteGeneration(root, spec, status, records); err != nil {
 		return Result{}, err
 	}
 

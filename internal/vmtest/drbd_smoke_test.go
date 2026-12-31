@@ -322,6 +322,7 @@ resource katl-test {
 				} else if phase == "rollback" && current != previousGenerations[i] || phase == "return" && current != upgradedGenerations[i] {
 					t.Fatalf("%s selected unexpected generation %q", phase, current)
 				}
+				assertKatlLayerPaths(t, ctx, guests[i], current, "usr/bin/kubelet", "usr/lib/modules/"+metadata.ExtensionRelease.Target.Kernel.Release+"/modules.dep")
 				if version := assertDRBDProvider(t, ctx, guests[i], metadata); version != driverVersion {
 					t.Fatalf("kernel transition changed DRBD software version from %q to %q", driverVersion, version)
 				}

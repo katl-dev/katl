@@ -104,7 +104,7 @@ func renderedMetadataRequest(t *testing.T, current manifest.Manifest, registered
 	if hasMetadata := strings.Contains(string(data), "kubernetesMetadata:"); hasMetadata != (len(labels) > 0 || len(taints) > 0) {
 		t.Fatalf("rendered kubernetesMetadata presence = %t for labels %v taints %v:\n%s", hasMetadata, labels, taints, data)
 	}
-	base := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{CurrentManifest: current, KubeletRegistered: registered})
+	base := trustedBundleRequest(t, t.TempDir(), TrustedBundleRequest{CurrentManifest: current, KubeletRegistered: registered})
 	request, err := DecodeNodeConfigurationChange(strings.NewReader(string(data)), base)
 	if err != nil {
 		t.Fatalf("DecodeNodeConfigurationChange() error = %v\n%s", err, data)

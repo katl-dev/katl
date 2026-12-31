@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
@@ -23,7 +25,7 @@ import (
 )
 
 func TestExtensionPolicySourceChange(t *testing.T) {
-	base := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{})
+	base := trustedBundleRequest(t, t.TempDir(), TrustedBundleRequest{})
 	installed := extensionprovenance.Policy{
 		Sources: []extensionprovenance.Source{{Repository: "registry.example/driver", GitHub: "team/driver"}},
 	}
@@ -86,7 +88,7 @@ func TestExtensionPolicySourceChange(t *testing.T) {
 
 func TestPlanTrustedBundleAppliesNetworkdLive(t *testing.T) {
 	root := t.TempDir()
-	result, err := PlanTrustedBundle(trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := PlanTrustedBundle(trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeLive,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -108,7 +110,7 @@ func TestPlanTrustedBundleAppliesAPIProxyBackendChangesOnline(t *testing.T) {
 		{Name: "cp-1", Address: "192.0.2.11:6443", Local: true},
 		{Name: "cp-2", Address: "192.0.2.12:6443"},
 	})
-	request := trustedBundleRequest(root, TrustedBundleRequest{
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode: generation.ApplyModeAuto,
 		NodeOverrides: map[string]NodeOverlay{
 			"cp-1": {APIProxy: &desired},
@@ -131,7 +133,7 @@ func TestPlanTrustedBundlePreservesAPIProxyAcrossOtherChanges(t *testing.T) {
 	root := t.TempDir()
 	current := testAPIProxyConfig([]apiproxy.Backend{{Name: "cp-1", Address: "192.0.2.11:6443", Local: true}})
 	kernel := manifest.KernelConfig{CommandLine: []string{"iommu=pt"}}
-	request := trustedBundleRequest(root, TrustedBundleRequest{
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{
 		NodeOverrides: map[string]NodeOverlay{"cp-1": {Kernel: &kernel}},
 	})
 	writeCurrentAPIProxy(t, root, request.CurrentRecord, current)
@@ -157,7 +159,7 @@ func TestApplyTrustedBundleStagesKernelCommandLineReplacementForNextBoot(t *test
 	record.ConfiguredKernelCommandLine = []string{"intel_iommu=on"}
 	desired := manifest.KernelConfig{CommandLine: []string{"amd_iommu=on", "iommu=pt"}}
 
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeAuto,
 		CurrentManifest: current,
 		CurrentRecord:   record,
@@ -185,6 +187,11 @@ func TestApplyTrustedBundleStagesKernelCommandLineReplacementForNextBoot(t *test
 	if !slices.Equal(result.Plan.GenerationRecord.ConfiguredKernelCommandLine, desired.CommandLine) {
 		t.Fatalf("candidate configured kernel command line = %q", result.Plan.GenerationRecord.ConfiguredKernelCommandLine)
 	}
+	kubernetes, err := os.ReadFile(filepath.Join(root, strings.TrimPrefix(record.Sysexts[0].Path, "/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLayer(t, root, result.Plan.GenerationRecord.GenerationID, fmt.Sprintf("%x", sha256.Sum256(kubernetes)))
 }
 
 func TestApplyTrustedBundleCanClearConfiguredKernelCommandLine(t *testing.T) {
@@ -196,7 +203,7 @@ func TestApplyTrustedBundleCanClearConfiguredKernelCommandLine(t *testing.T) {
 	record.ConfiguredKernelCommandLine = []string{"intel_iommu=on"}
 	desired := manifest.KernelConfig{CommandLine: []string{}}
 
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeAuto,
 		CurrentManifest: current,
 		CurrentRecord:   record,
@@ -267,7 +274,7 @@ func TestControlPlaneEndpointApplyClassification(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			current := baseManifest()
 			current.Node.ControlPlaneEndpoint = tt.current
-			request := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{
+			request := trustedBundleRequest(t, t.TempDir(), TrustedBundleRequest{
 				ApplyMode:             generation.ApplyModeAuto,
 				CurrentManifest:       current,
 				KubernetesInitialized: tt.initialized,
@@ -314,7 +321,7 @@ func TestKubernetesAddressApply(t *testing.T) {
 			current.Node.Kubernetes.Address = tc.current
 			desired := current.Node.Kubernetes
 			desired.Address = tc.desired
-			request := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{
+			request := trustedBundleRequest(t, t.TempDir(), TrustedBundleRequest{
 				ApplyMode:         generation.ApplyModeAuto,
 				CurrentManifest:   current,
 				KubeletRegistered: true,
@@ -350,7 +357,7 @@ func TestPlanTrustedBundleRefreshesStaleRenderedEndpoint(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte("stale\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	request := trustedBundleRequest(root, TrustedBundleRequest{
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeAuto,
 		CurrentManifest: current,
 		CurrentRecord:   currentRecord,
@@ -379,7 +386,7 @@ func TestPlanTrustedBundleKeepsMatchingRenderedEndpointAsNoop(t *testing.T) {
 	selectEndpointAdvertiser(t, root, &currentRecord)
 	writeCurrentEndpointRendering(t, root, currentRecord, current)
 
-	_, err := PlanTrustedBundle(trustedBundleRequest(root, TrustedBundleRequest{
+	_, err := PlanTrustedBundle(trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeAuto,
 		CurrentManifest: current,
 		CurrentRecord:   currentRecord,
@@ -398,7 +405,7 @@ func TestApplyTrustedBundleRemovesEndpointAdvertiserBeforeBootstrap(t *testing.T
 	current.Node.ControlPlaneEndpoint = managedEndpoint("192.0.2.1")
 	currentRecord := currentRecord()
 	selectEndpointAdvertiser(t, root, &currentRecord)
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeAuto,
 		CurrentManifest: current,
 		CurrentRecord:   currentRecord,
@@ -424,7 +431,7 @@ func TestApplyTrustedBundleRemovesEndpointAdvertiserBeforeBootstrap(t *testing.T
 
 func TestApplyTrustedBundleStagesEndpointAdvertiserBeforeBootstrap(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:                generation.ApplyModeAuto,
 		EndpointAdvertiserSysext: testEndpointAdvertiserArtifact(t, root),
 		NodeOverrides: map[string]NodeOverlay{
@@ -449,11 +456,16 @@ func TestApplyTrustedBundleStagesEndpointAdvertiserBeforeBootstrap(t *testing.T)
 	if _, err := os.Stat(filepath.Join(root, strings.TrimPrefix(endpoint.Path, "/"))); err != nil {
 		t.Fatalf("candidate endpoint advertiser sysext: %v", err)
 	}
+	advertiser, err := os.ReadFile(filepath.Join(root, strings.TrimPrefix(endpoint.Path, "/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertLayer(t, root, result.Plan.GenerationRecord.GenerationID, fmt.Sprintf("%x", sha256.Sum256(advertiser)))
 }
 
 func TestApplyTrustedBundleExplainsMissingPreBootstrapEndpointArtifact(t *testing.T) {
 	root := t.TempDir()
-	_, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	_, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode: generation.ApplyModeAuto,
 		NodeOverrides: map[string]NodeOverlay{
 			"cp-1": {ControlPlaneEndpointSet: true, ControlPlaneEndpoint: managedEndpoint("192.0.2.1")},
@@ -471,7 +483,7 @@ func TestApplyTrustedBundleRendersAndExecutesLiveSysctl(t *testing.T) {
 	runner := &fakeCommandRunner{}
 	current := baseManifest()
 	current.Node.HostConfiguration = hostSysctlConfiguration("0")
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeLive,
 		GenerationID:    "2026.06.05-002",
 		CurrentManifest: current,
@@ -523,7 +535,7 @@ func TestApplyTrustedBundleDefaultsAutoToLiveForSysctl(t *testing.T) {
 	runner := &fakeCommandRunner{}
 	current := baseManifest()
 	current.Node.HostConfiguration = hostSysctlConfiguration("0")
-	request := trustedBundleRequest(root, TrustedBundleRequest{
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{
 		GenerationID:    "2026.06.05-002",
 		CurrentManifest: current,
 		ClusterDefaults: NodeOverlay{
@@ -553,7 +565,7 @@ func TestApplyTrustedBundleDefaultsAutoToLiveForSysctl(t *testing.T) {
 
 func TestApplyTrustedBundleStagesStrictNextBootSysctl(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -580,7 +592,7 @@ func TestApplyTrustedBundleStagesStrictNextBootSysctl(t *testing.T) {
 func TestApplyTrustedBundleDefaultsAutoToNextBootForBootOnlyFiles(t *testing.T) {
 	root := t.TempDir()
 	host := testHostConfiguration("modules", "/etc/modprobe.d/80-storage.conf", "options loop max_loop=64\n")
-	request := trustedBundleRequest(root, TrustedBundleRequest{
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
 			HostConfiguration: &host,
@@ -654,7 +666,7 @@ func TestApplyTrustedBundleDoesNotRestageUnchangedNetworkdDefaults(t *testing.T)
 			}},
 		},
 	}}
-	request := trustedBundleRequest(root, TrustedBundleRequest{
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{
 		CurrentManifest: current,
 		ClusterDefaults: NodeOverlay{HostConfiguration: &desired},
 		Executor: &Executor{
@@ -679,7 +691,7 @@ func TestApplyTrustedBundleDoesNotRestageUnchangedNetworkdDefaults(t *testing.T)
 
 func TestApplyTrustedBundleResolvesRoleAndNodeOverlaysForNextBoot(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -719,7 +731,7 @@ func TestApplyTrustedBundleStagesKubeadmInputWithoutSideEffects(t *testing.T) {
 	root := t.TempDir()
 	runner := &fakeCommandRunner{}
 	activator := &fakeActivator{}
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -760,7 +772,7 @@ func TestApplyTrustedBundleStagesKubeadmInputWithoutSideEffects(t *testing.T) {
 
 func TestApplyTrustedBundleReplaysSameRequestWithoutRenderingAgain(t *testing.T) {
 	root := t.TempDir()
-	request := trustedBundleRequest(root, TrustedBundleRequest{
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -813,7 +825,7 @@ func TestReadAuditRejectsUnsupportedEnvelopeVersion(t *testing.T) {
 
 func TestApplyTrustedBundleRejectsSameVersionDigestConflictBeforeRender(t *testing.T) {
 	root := t.TempDir()
-	first, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	first, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -823,7 +835,7 @@ func TestApplyTrustedBundleRejectsSameVersionDigestConflictBeforeRender(t *testi
 	if err != nil {
 		t.Fatalf("first ApplyTrustedBundle() error = %v", err)
 	}
-	conflict, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	conflict, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-003",
 		ClusterDefaults: NodeOverlay{
@@ -843,7 +855,7 @@ func TestApplyTrustedBundleRejectsSameVersionDigestConflictBeforeRender(t *testi
 
 func TestApplyTrustedBundleRejectsStaleVersionBeforeRender(t *testing.T) {
 	root := t.TempDir()
-	_, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	_, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		DesiredVersion: "10",
 		ApplyMode:      generation.ApplyModeNextBoot,
 		GenerationID:   "2026.06.05-010",
@@ -854,7 +866,7 @@ func TestApplyTrustedBundleRejectsStaleVersionBeforeRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newer ApplyTrustedBundle() error = %v", err)
 	}
-	stale, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	stale, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		DesiredVersion: "2",
 		ApplyMode:      generation.ApplyModeNextBoot,
 		GenerationID:   "2026.06.05-002",
@@ -899,7 +911,7 @@ func TestApplyTrustedBundleRejectsRuntimeSelectionOverridesBeforeRender(t *testi
 			override.ClusterDefaults = NodeOverlay{
 				HostConfiguration: networkHostConfiguration("10-common.network", "[Match]\nName=*\n[Network]\nDHCP=yes\n"),
 			}
-			result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, override))
+			result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, override))
 			if err == nil || !strings.Contains(err.Error(), tt.wantReason) {
 				t.Fatalf("ApplyTrustedBundle() error = %v, want %q; result = %#v", err, tt.wantReason, result)
 			}
@@ -915,7 +927,7 @@ func TestApplyTrustedBundleRejectsRuntimeSelectionOverridesBeforeRender(t *testi
 
 func TestApplyTrustedBundleRejectsRuntimeSelectionOverrideReplay(t *testing.T) {
 	root := t.TempDir()
-	request := trustedBundleRequest(root, TrustedBundleRequest{
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:         generation.ApplyModeNextBoot,
 		GenerationID:      "2026.06.05-002",
 		KubernetesVersion: "v1.37.0",
@@ -941,7 +953,7 @@ func TestApplyTrustedBundleRejectsRuntimeSelectionOverrideReplay(t *testing.T) {
 
 func TestApplyTrustedBundleRejectsLeadingZeroDesiredVersion(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		DesiredVersion: "02",
 		ApplyMode:      generation.ApplyModeNextBoot,
 		GenerationID:   "2026.06.05-002",
@@ -959,7 +971,7 @@ func TestApplyTrustedBundleRejectsLeadingZeroDesiredVersion(t *testing.T) {
 
 func TestApplyTrustedBundleRejectsNoSupportedDomainsBeforeRender(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 	}))
@@ -986,7 +998,7 @@ func TestApplyTrustedBundleRejectsWhenRejectionAuditCannotPersist(t *testing.T) 
 			t.Fatalf("restore audit dir mode: %v", err)
 		}
 	}()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 	}))
@@ -1004,7 +1016,7 @@ func TestApplyTrustedBundleRejectsWhenRejectionAuditCannotPersist(t *testing.T) 
 
 func TestApplyTrustedBundleRejectsUnsupportedApplyModeBeforeRender(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    "immediate",
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -1022,7 +1034,7 @@ func TestApplyTrustedBundleRejectsUnsupportedApplyModeBeforeRender(t *testing.T)
 
 func TestApplyTrustedBundleRejectsInvalidNetworkdFileSetBeforeRender(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -1041,7 +1053,7 @@ func TestApplyTrustedBundleRejectsInvalidNetworkdFileSetBeforeRender(t *testing.
 func TestApplyTrustedBundleRejectsProtectedHostConfigurationBeforeRender(t *testing.T) {
 	root := t.TempDir()
 	content := "not-cp-1\n"
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeLive,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -1063,7 +1075,7 @@ func TestApplyTrustedBundleRejectsProtectedHostConfigurationBeforeRender(t *test
 func TestApplyTrustedBundleRejectsDuplicateHostConfigurationOwnershipBeforeRender(t *testing.T) {
 	root := t.TempDir()
 	content := "net.ipv4.ip_forward = 1\n"
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeLive,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -1085,7 +1097,7 @@ func TestApplyTrustedBundleRejectsDuplicateHostConfigurationOwnershipBeforeRende
 
 func TestApplyTrustedBundleRejectsRawEtcInputBeforeRender(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -1105,7 +1117,7 @@ func TestApplyTrustedBundleRejectsUnsafeKubeadmRenderPath(t *testing.T) {
 	root := t.TempDir()
 	plan := kubeadmPlan("control-plane")
 	plan.Config.RenderPath = "/etc/kubernetes/admin.conf"
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -1127,7 +1139,7 @@ func TestApplyTrustedBundleRejectsUnsafeKubeadmRenderPath(t *testing.T) {
 
 func TestApplyTrustedBundleRejectsUnsafeEtcPathsBeforeRender(t *testing.T) {
 	root := t.TempDir()
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:    generation.ApplyModeNextBoot,
 		GenerationID: "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{
@@ -1155,7 +1167,7 @@ func TestApplyTrustedBundleRecordsRollbackStatusOnActivationFailure(t *testing.T
 	activator := &fakeActivator{activateErr: os.ErrPermission}
 	current := baseManifest()
 	current.Node.HostConfiguration = hostSysctlConfiguration("0")
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeLive,
 		GenerationID:    "2026.06.05-002",
 		CurrentManifest: current,
@@ -1193,7 +1205,7 @@ func writeKernelParameter(t *testing.T, root, key, value string) {
 	}
 }
 
-func trustedBundleRequest(root string, override TrustedBundleRequest) TrustedBundleRequest {
+func trustedBundleRequest(t *testing.T, root string, override TrustedBundleRequest) TrustedBundleRequest {
 	request := TrustedBundleRequest{
 		Root:            root,
 		SourceID:        "operator",
@@ -1243,31 +1255,66 @@ func trustedBundleRequest(root string, override TrustedBundleRequest) TrustedBun
 	if override.Now != nil {
 		request.Now = override.Now
 	}
-	ensureTestSysext(root, request.CurrentRecord)
+	ensureTestSysext(t, root, request.CurrentRecord)
 	return request
 }
 
-func ensureTestSysext(root string, record generation.Record) {
-	for _, ref := range record.Sysexts {
+// ensureTestSysext stages an image for every sysext of record that has none, and
+// binds refs that carry the placeholder digest of currentRecord to it.
+func ensureTestSysext(t *testing.T, root string, record generation.Record) {
+	t.Helper()
+	for i, ref := range record.Sysexts {
 		path := filepath.Join(filepath.Clean(root), strings.TrimPrefix(ref.Path, "/"))
-		if _, err := os.Stat(path); err == nil {
-			continue
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			data = extensionimagetest.KatlSysext(t, strings.TrimSuffix(filepath.Base(ref.ActivationPath), ".raw"))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			err = os.WriteFile(path, data, 0o644)
 		}
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			panic(err)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("test sysext "+ref.Name+"\n"), 0o644); err != nil {
-			panic(err)
+		if ref.SHA256 == strings.Repeat("b", 64) {
+			record.Sysexts[i].SHA256 = fmt.Sprintf("%x", sha256.Sum256(data))
 		}
 	}
 }
 
+// assertLayer checks that generation id records the path inventory of the Katl
+// image with digest.
+func assertLayer(t *testing.T, root, id, digest string) {
+	t.Helper()
+	records, err := generation.ReadExtensionRecords(root, id)
+	if err != nil {
+		t.Fatalf("ReadExtensionRecords(%s) error = %v", id, err)
+	}
+	if records != nil {
+		for _, layer := range records.Layers {
+			if layer.SHA256 != digest {
+				continue
+			}
+			if _, ok := layer.Image.Paths["usr/bin/kubelet"]; !ok {
+				t.Fatalf("generation %s layer %s paths = %v, want usr/bin/kubelet", id, digest, layer.Image.Paths)
+			}
+			return
+		}
+	}
+	t.Fatalf("generation %s records = %+v, want a layer for %s", id, records, digest)
+}
+
 func testEndpointAdvertiserArtifact(t *testing.T, root string) *generation.ExtensionRef {
 	t.Helper()
-	content := []byte("endpoint advertiser sysext\n")
-	sum := sha256.Sum256(content)
 	path := "/var/lib/katl/artifacts/katlos-image/katl-endpoint-advertiser.raw"
 	fullPath := filepath.Join(root, strings.TrimPrefix(path, "/"))
+	content, err := os.ReadFile(fullPath)
+	if errors.Is(err, os.ErrNotExist) {
+		content = extensionimagetest.KatlSysext(t, "katl-endpoint-advertiser")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(content)
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1505,7 +1552,7 @@ func (files confextFiles) native() []confext.NativeEtcFile {
 
 func TestExternalEndpointChange(t *testing.T) {
 	root := t.TempDir()
-	request := trustedBundleRequest(root, TrustedBundleRequest{GenerationID: "external-endpoint-change", ApplyMode: generation.ApplyModeLive})
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{GenerationID: "external-endpoint-change", ApplyMode: generation.ApplyModeLive})
 	request.CurrentManifest.Node.Kubernetes.External = true
 	request.CurrentManifest.Node.SystemRole = "worker"
 	request.CurrentManifest.Node.Bootstrap = &manifest.BootstrapIntent{ControlPlaneEndpoint: "api.original.test:6443"}

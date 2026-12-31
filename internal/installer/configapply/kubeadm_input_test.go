@@ -122,7 +122,7 @@ func TestApplyStoresNodeInputForSharedPayload(t *testing.T) {
 	current.Node.Kubernetes.Address = "10.0.0.21"
 	shared := kubeadmPlan("control-plane")
 
-	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	result, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeNextBoot,
 		GenerationID:    "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{KubeadmChanged: true},
@@ -164,7 +164,7 @@ func TestApplyStoresInlineReservedFieldsAsRegistered(t *testing.T) {
 	conflicting := kubeadmPlan("control-plane")
 	conflicting.Config.Content = []byte(staleInitInput)
 
-	if _, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(root, TrustedBundleRequest{
+	if _, err := ApplyTrustedBundle(context.Background(), trustedBundleRequest(t, root, TrustedBundleRequest{
 		ApplyMode:       generation.ApplyModeNextBoot,
 		GenerationID:    "2026.06.05-002",
 		ClusterDefaults: NodeOverlay{KubeadmChanged: true},
@@ -378,7 +378,7 @@ spec:
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			base := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{
+			base := trustedBundleRequest(t, t.TempDir(), TrustedBundleRequest{
 				CurrentManifest:   current,
 				KubeletRegistered: true,
 				KubeadmConfigs:    map[string]kubeadmconfig.Plan{"control-plane": installed},

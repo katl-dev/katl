@@ -22,6 +22,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/katl-dev/katl/internal/boothealth"
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/apivip"
@@ -4079,7 +4080,7 @@ func writeKernelParameter(t *testing.T, root, key, value string) {
 func writeConfigApplyBaseState(t *testing.T, root string) {
 	t.Helper()
 	writeKernelParameter(t, root, "net.ipv4.ip_forward", "0")
-	sysext := []byte("current kubernetes sysext\n")
+	sysext := extensionimagetest.KatlSysext(t, "kubernetes")
 	sysextPath := filepath.Join(root, "var/lib/katl/generations/generation-0/sysext/kubernetes.raw")
 	if err := os.MkdirAll(filepath.Dir(sysextPath), 0o755); err != nil {
 		t.Fatal(err)
@@ -4143,7 +4144,7 @@ func writeConfigApplyBaseState(t *testing.T, root string) {
 
 func writeRetainedEndpointAdvertiserArtifact(t *testing.T, root string) {
 	t.Helper()
-	content := []byte("endpoint advertiser sysext\n")
+	content := extensionimagetest.KatlSysext(t, "katl-endpoint-advertiser")
 	sum := sha256.Sum256(content)
 	digest := hex.EncodeToString(sum[:])
 	artifactPath := filepath.Join(root, strings.TrimPrefix(installer.EndpointAdvertiserArtifactPath, "/"))
