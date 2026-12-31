@@ -69,7 +69,7 @@ func TestInstalledRuntimeSysupdateRootUKITransfer(t *testing.T) {
 	vm.KVM = runner.options().KVM
 	vm.RAMMiB = 2048
 	vm.CPUs = 2
-	vm.Timeout = 8 * time.Minute
+	vm.Timeout = 15 * time.Minute
 	vm.VSock.Enabled = true
 	vm.Agent.RequireHealth = true
 	vm.PreserveNVRAM = true
@@ -406,10 +406,66 @@ func upgradeAfterBootHealthRepair(t *testing.T, ctx context.Context, node *Runni
 	guest, client = reconnectGuestAfterBoot(t, ctx, node, beforeReboot)
 	waitForGenerationPruning(t, ctx, guest, eligible)
 
+	guest, client = cutPowerWhileStaging(t, ctx, node, guest, client, katlctl, upgradeArgs, "/efi/"+fallback.Boot.LoaderEntryPath)
+
 	beforeUpgrade := guestBootID(t, ctx, client)
-	runKatlctl(t, ctx, result, katlctl, "upgrade-after-repair", upgradeArgs...)
+	runKatlctl(t, ctx, result, katlctl, "upgrade-after-power-cut", upgradeArgs...)
 	_ = client.Close()
 	return reconnectGuestAfterBoot(t, ctx, node, beforeUpgrade)
+}
+
+// cutPowerWhileStaging cuts the node's power while an upgrade writes the
+// inactive slot. The node must come back on the release it ran, offer nothing
+// new to boot and accept the same upgrade again.
+func cutPowerWhileStaging(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, katlctl katlctlRunner, upgradeArgs []string, replacedEntry string) (*GuestControl, *AgentClient) {
+	t.Helper()
+	running := currentGenerationFromGuest(t, ctx, guest)
+	entries := func(name string) []string {
+		return strings.Fields(guestCommandOutput(t, ctx, guest, name, "find", "/efi/loader/entries", "-name", "*.conf"))
+	}
+	offered := entries("entries-before-cut")
+	beforeCut := guestBootID(t, ctx, client)
+	guestCommand(t, ctx, guest, "replaced-entry-before-cut", "test", "-e", replacedEntry)
+
+	cutCtx, stopClient := context.WithCancel(ctx)
+	defer stopClient()
+	interrupted := make(chan error, 1)
+	go func() {
+		_, err := recordKatlctlOutcome(cutCtx, repoRoot(t), node.Result, katlctl, "interrupted-upgrade", upgradeArgs...)
+		interrupted <- err
+	}()
+	// Staging begins by dropping the entry of the generation whose slot it
+	// overwrites.
+	if _, err := AwaitState(ctx, 5*time.Minute, 100*time.Millisecond, func(ctx context.Context) (struct{}, bool, error) {
+		found, err := guest.RunCommand(ctx, GuestCommandRequest{Name: "staging-started", Argv: []string{"test", "-e", replacedEntry}, AllowFailure: true})
+		return struct{}{}, err == nil && found.ExitStatus == 1, err
+	}); err != nil {
+		t.Fatalf("upgrade never started staging: %v", err)
+	}
+	cycled, err := node.PowerCycle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	*node = cycled
+	stopClient()
+	if err := <-interrupted; err == nil {
+		t.Fatal("the upgrade finished before the power cut")
+	}
+	_ = client.Close()
+	guest, client = reconnectGuestAfterBoot(t, ctx, node, beforeCut)
+	if err := guest.WaitBootComplete(ctx); err != nil {
+		t.Fatalf("boot after interrupted upgrade did not complete: %v", err)
+	}
+
+	if got := currentGenerationFromGuest(t, ctx, guest); got != running {
+		t.Fatalf("node booted %s after the interrupted upgrade, want %s", got, running)
+	}
+	for _, entry := range entries("entries-after-cut") {
+		if !slices.Contains(offered, entry) {
+			t.Fatalf("interrupted upgrade left a boot entry %s", entry)
+		}
+	}
+	return guest, client
 }
 
 func sysupdateRepairConfig(t *testing.T, ctx context.Context, guest *GuestControl, dir, endpoint, nodeName string, source generation.GenerationSpec) string {

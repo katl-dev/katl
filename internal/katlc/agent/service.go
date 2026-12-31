@@ -78,10 +78,10 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 	if _, err := AuditStartup(store, timeNow(), deferredPromotions...); err != nil {
 		return err
 	}
-	if err := recoverInterruptedConfigApplies(agentServer.BootMover, root, store, timeNow()); err != nil {
+	if err := recoverInterruptedOperations(agentServer.BootMover, store, timeNow(), deferredPromotions...); err != nil {
 		// Keep management available so an operator can inspect and repair the
 		// interrupted operation; its resource locks still block mutation.
-		log.Printf("recover interrupted configuration apply: %v", err)
+		log.Printf("recover interrupted operations: %v", err)
 	}
 
 	agentServer.Dispatcher = dispatcher

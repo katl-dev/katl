@@ -90,7 +90,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 			ImageSHA256: payload.ImageSHA256, ImageSizeBytes: payload.ImageSizeBytes,
 			RootSlot: slot, RootPartitionUUID: slots.InactivePartUUID,
 			UKIPath:                generation.UKIDirectory + "/katl-" + slot + "-1.efi",
-			LoaderEntryPath:        "loader/entries/katl-" + request.CandidateGenerationID + ".conf",
+			LoaderEntryPath:        generation.HostUpgradeEntryPath(request.CandidateGenerationID),
 			CreatedAt:              time.Now().UTC(),
 			KubernetesBootstrapped: kubernetesState.bootstrapped,
 		}

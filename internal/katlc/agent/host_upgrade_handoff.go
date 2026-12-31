@@ -97,7 +97,7 @@ func (e *Executor) executeHostUpgradeHandoff(
 	}
 	candidate := record.HostUpgradeRequest.CandidateGenerationID
 	ukiPath := generation.UKIDirectory + "/katl-" + slot + "-1.efi"
-	entry := "loader/entries/katl-" + candidate + ".conf"
+	entry := generation.HostUpgradeEntryPath(candidate)
 	createdAt := e.clock()
 	bootRecord := generation.Record{
 		GenerationID: candidate, RuntimeVersion: payload.Index.Version,
@@ -193,20 +193,7 @@ func (e *Executor) executeHostUpgradeHandoff(
 		return fail("arm-trial-boot", err)
 	}
 	_, err = e.update(record.OperationID, "host-upgrade-handoff-staged", "arm-trial-boot", func(current operation.OperationRecord) (operation.OperationRecord, error) {
-		current.PreviousGenerationID = previous.GenerationID
-		current.CompletePhase("accepted")
-		current.CompletePhase("verify-katlos-image")
-		current.CompletePhase("stage-sysupdate-components")
-		current.CompletePhase("write-candidate-generation")
-		current.CompletePhase("arm-trial-boot")
-		current.Phase = "arm-trial-boot"
-		current.ExternalMutationStarted = true
-		current.MutationScopes = appendMissing(current.MutationScopes, "runtime-root", "runtime-uki", "boot-selection", "generation-state")
-		current.ActivationState = operation.ActivationStatePending
-		current.HostRollback = previous.GenerationID
-		current.PostMutationRollbackAllowed = true
-		current.NextAction = "reboot into the prepared target generation"
-		current.CompleteBootTrial(armedAt)
+		completeHostUpgradeStaging(&current, previous.GenerationID, armedAt, "reboot into the prepared target generation")
 		return current, nil
 	})
 	return err
