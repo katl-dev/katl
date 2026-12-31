@@ -2907,6 +2907,7 @@ func TestSubmitOperationRejectsConflictingLocks(t *testing.T) {
 
 func TestSubmitOperationRecordsWorkerJoinMaterializationFailureBeforeDispatch(t *testing.T) {
 	server := newTestServer(t)
+	server.RunKubernetesStatus = reportAPIServerVersion("v1.35.0")
 	server.seedBootstrapRuntime(t, "worker")
 	writeTestFile(t, filepath.Join(server.Root, "run/katl/bootstrap-join"), "blocked")
 	var dispatched atomic.Int32

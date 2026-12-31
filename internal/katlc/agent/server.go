@@ -767,6 +767,12 @@ func (s *Server) acceptOperation(ctx context.Context, req *agentapi.SubmitOperat
 		return operation.OperationRecord{}, nil, status.Errorf(codes.FailedPrecondition, "select bootstrap input: %v", err)
 	}
 	bootstrapRequest.KubeadmInputDigest = selection.Input.Digest
+	// Input selection has matched the requested version to the installed one.
+	if isJoinOperation(req.OperationKind) {
+		if err := s.checkJoinSkew(ctx, req.GetBootstrap()); err != nil {
+			return operation.OperationRecord{}, nil, status.Errorf(codes.FailedPrecondition, "join refused: %s", inventory.Redact(err.Error()))
+		}
+	}
 	plan, err := kubeadmPlanFromSubmit(req, id, temporaryJoinConfig)
 	if err != nil {
 		return operation.OperationRecord{}, nil, status.Errorf(codes.InvalidArgument, "operation request: %v", err)

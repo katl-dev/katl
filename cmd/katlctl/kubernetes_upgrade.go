@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/sysextcatalog"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/katlctl/workstation"
+	"github.com/katl-dev/katl/internal/kubernetesrelease"
 	"github.com/spf13/cobra"
 )
 
@@ -179,7 +180,7 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 			return fmt.Errorf("--bundle: %w", err)
 		}
 	}
-	nodes, err := connectKubernetesUpgradeTargets(ctx, topology, desiredVersion)
+	nodes, err := connectKubernetesUpgradeTargets(ctx, topology, desiredVersion, opts.clusterConfig, stderr)
 	if err != nil {
 		return err
 	}
@@ -628,7 +629,7 @@ func kubernetesUpgradeConfigVersion(path string) (string, error) {
 	return version, nil
 }
 
-func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.ResolvedTopology, targetVersion string) ([]kubernetesUpgradeTarget, error) {
+func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.ResolvedTopology, targetVersion, config string, stderr io.Writer) ([]kubernetesUpgradeTarget, error) {
 	nodes := append([]workstation.TopologyNode(nil), topology.Nodes...)
 	sort.Slice(nodes, func(i, j int) bool {
 		if nodes[i].SystemRole != nodes[j].SystemRole {
@@ -647,6 +648,7 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 	}
 	runID := fmt.Sprintf("%d", kubernetesUpgradeNow().Unix())
 	inspected := make([]kubernetesUpgradeTarget, 0, len(nodes))
+	var unjoined []workstation.TopologyNode
 	closeTargets := func() {
 		for _, target := range inspected {
 			_ = target.conn.Close()
@@ -725,20 +727,33 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 				return nil, fmt.Errorf("node %s: %w", node.Name, err)
 			}
 		}
+		// A node installed ahead of the cluster and not yet joined runs no
+		// kubelet, so it is neither upgraded nor evidence of the rollout.
+		if sourceVersion == targetVersion && status.GetKubernetes().GetState() == "not-configured" {
+			_ = conn.Close()
+			unjoined = append(unjoined, node)
+			continue
+		}
 		architecture, _ := nodeArtifactArchitecture(gen)
 		candidate := kubernetesUpgradeCandidate(targetVersion, node.Name, runID)
 		inspected = append(inspected, kubernetesUpgradeTarget{node: node, conn: conn, machineID: status.MachineId, generation: generationID, source: sourceVersion, candidate: candidate, architecture: architecture, activeOperationID: activeOperation, position: position, unresolved: unresolved})
 	}
+	for _, node := range unjoined {
+		if _, err := fmt.Fprintf(stderr, "kubernetes upgrade node=%s is not joined; join it with 'katlctl node join %s --config %s' after the upgrade\n", node.Name, node.Name, config); err != nil {
+			closeTargets()
+			return nil, err
+		}
+	}
 	baseVersion := ""
 	controlPlaneAtTarget := false
 	pendingControlPlanes := false
-	workerAtTarget := false
+	var workersAtTarget []string
 	for _, target := range inspected {
 		if target.source == targetVersion {
 			if target.node.SystemRole == inventory.RoleControlPlane {
 				controlPlaneAtTarget = true
 			} else {
-				workerAtTarget = true
+				workersAtTarget = append(workersAtTarget, target.node.Name)
 			}
 			continue
 		}
@@ -752,9 +767,15 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 			pendingControlPlanes = true
 		}
 	}
-	if workerAtTarget && pendingControlPlanes {
-		closeTargets()
-		return nil, fmt.Errorf("a worker already runs %s while a control plane is still pending", targetVersion)
+	if len(workersAtTarget) > 0 && pendingControlPlanes {
+		if err := kubernetesrelease.CheckKubeletSkew(targetVersion, baseVersion); err != nil {
+			closeTargets()
+			worker := "NODE"
+			if len(workersAtTarget) == 1 {
+				worker = workersAtTarget[0]
+			}
+			return nil, fmt.Errorf("a worker already runs %s while a control plane is still pending at %s; remove each such worker (%s) with 'katlctl node wipe %s --config %s --kubeconfig KUBECONFIG', set spec.kubernetes.version to %s, install and join it again, then set %s and rerun 'katlctl kubernetes upgrade'", targetVersion, baseVersion, strings.Join(workersAtTarget, ", "), worker, config, baseVersion, targetVersion)
+		}
 	}
 	applySelected := controlPlaneAtTarget
 	for i := range inspected {

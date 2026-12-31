@@ -65,6 +65,7 @@ func externalWorkerRequest(t *testing.T, server *testServer, executor *Executor)
 	req.Bootstrap.ControlPlaneEndpoint = "node-a.example.test:6443"
 	req.Bootstrap.BootstrapKubeconfig = []byte(bootstrap)
 	setSubmitRequestBundle(req, source, ref)
+	server.RunKubernetesStatus = reportAPIServerVersion("v1.35.0")
 	return req
 }
 
