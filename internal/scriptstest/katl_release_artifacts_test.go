@@ -1002,7 +1002,7 @@ func TestKatlReleaseArtifactNotesSiblingRelease(t *testing.T) {
 		writeReleaseScriptFixture(t, dir, "v2026.11.5")
 		runGit(t, dir, "add", productionBaselineFile)
 		runGit(t, dir, "commit", "--quiet", "-m", "New fix")
-		assertReleaseNoteSubjects(t, dir, "HEAD", "2026.11.6", []string{"New fix", "New feature"},
+		assertReleaseNoteSubjects(t, dir, "HEAD", "2026.11.6", []string{"New feature", "New fix"},
 			"PATH="+tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	})
 }

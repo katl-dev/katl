@@ -193,6 +193,8 @@ jobs:
               "$GITHUB_SHA" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             echo
             echo 'CI builds and tests every image with this builder on this pull request and again in the merge queue before merge.'
+            echo
+            echo 'Release-Note: skip'
           } > body.md
       - name: Open the proposal for CI
         timeout-minutes: 2

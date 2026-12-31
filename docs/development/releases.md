@@ -27,7 +27,9 @@ publication under the
    instructions, required actions, compatibility notices, known limitations, or
    recovery guidance. Merge the notes to `main` before the cut; the cut moves
    them to the version's file. The `Release-Note` trailers carried from PR bodies into
-   squash commits supply the release entries. The notes append guidance from
+   squash commits supply the release entries, sorted alphabetically; of the
+   entries that share a `Release-Note-Key` trailer, only the newest is kept.
+   The notes append guidance from
    the first file that exists among `docs/releases/VERSION.md`,
    `docs/releases/BASE.md` for a prerelease's final version BASE, and `next.md`. A
    release candidate and its final release therefore render the same

@@ -245,6 +245,8 @@ jobs:
             printf 'Update `%s` to `%s` with signed RPMs from [Kernel Updates](%s/%s/actions/runs/%s).\n\n' \
               "$KATL_FLAVOUR" "$kernel_release" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
             printf 'Release-Note: kernel: update %s to %s\n' "$KATL_FLAVOUR" "$kernel_release"
+            # Release notes keep only the newest update of each flavour.
+            printf 'Release-Note-Key: kernel-%s\n' "$KATL_FLAVOUR"
           } > body.md
       - name: Open the proposal for CI
         id: proposal

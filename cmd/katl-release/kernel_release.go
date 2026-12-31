@@ -488,6 +488,8 @@ type kernelUpdate struct {
 	files []automationpr.File
 	// kernels describes each changed flavour, such as "LTS to 6.18.9".
 	kernels []string
+	// noteKeys holds the Release-Note-Key of each changed flavour.
+	noteKeys []string
 }
 
 func (p *kernelPass) kernelUpdate(ctx context.Context, commit string) (kernelUpdate, error) {
@@ -521,6 +523,7 @@ func (p *kernelPass) kernelUpdate(ctx context.Context, commit string) (kernelUpd
 		}
 		update.files = append(update.files, automationpr.File{Path: path, Content: content})
 		update.kernels = append(update.kernels, label+" to "+wanted)
+		update.noteKeys = append(update.noteKeys, "kernel-"+name)
 	}
 	return update, nil
 }
@@ -676,6 +679,9 @@ func (p *kernelPass) backport(ctx context.Context, version releaseversion.Versio
 	run := p.proposals.runner()
 	title := "kernel: update " + summary
 	note := "Release-Note: " + title
+	for _, key := range update.noteKeys {
+		note += "\nRelease-Note-Key: " + key
+	}
 	first := update.files[0]
 	commit, err := automationpr.Publish(ctx, automationpr.Proposal{
 		Repository: p.r.repository, Base: head, Branch: branch, ExactBase: true,
