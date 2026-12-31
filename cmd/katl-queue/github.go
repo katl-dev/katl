@@ -37,9 +37,12 @@ const (
 type gh struct {
 	// viewer is the login of the authenticated user, set when a snapshot is
 	// read. It identifies the comments and dequeues katl-queue itself made.
-	viewer      string
-	owner, name string
-	host        string
+	viewer string
+	// The labels workflow reads queue markers written by the maintainer
+	// while authenticating as the workflow bot.
+	markerAuthor string
+	owner, name  string
+	host         string
 	// readDelay is the first delay before a read is retried; zero uses
 	// defaultReadDelay.
 	readDelay time.Duration
@@ -871,14 +874,14 @@ func (g *gh) markers(ctx context.Context, number int) ([]queuemarker.Marker, err
 	if err != nil {
 		return nil, err
 	}
-	return viewerMarkers(comments, g.viewer), nil
+	return g.queueMarkers(comments), nil
 }
 
-// viewerMarkers lists the markers in the comments the viewer wrote.
-func viewerMarkers(comments []reviewrecord.Comment, viewer string) []queuemarker.Marker {
+func (g *gh) queueMarkers(comments []reviewrecord.Comment) []queuemarker.Marker {
+	author := cmp.Or(g.markerAuthor, g.viewer)
 	var markers []queuemarker.Marker
 	for _, c := range comments {
-		if c.Author == viewer {
+		if c.Author == author && author != "" {
 			markers = append(markers, queuemarker.Parse(c.Body)...)
 		}
 	}

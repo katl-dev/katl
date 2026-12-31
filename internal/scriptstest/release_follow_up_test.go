@@ -66,14 +66,8 @@ func TestReleaseFollowUpUsesTrustedCheckout(t *testing.T) {
 	// the event's head or restore code from a shared build cache.
 	workflow, _ := readWorkflow(t, "release-follow-up.yml")
 	for name, job := range workflow.Jobs {
-		checkout := job.Steps[0]
-		if !isCheckout(checkout.Uses) || checkout.With["ref"] != "refs/heads/main" || checkout.With["persist-credentials"] != "false" {
-			t.Fatalf("%s must check out trusted main without persisting its credential", name)
-		}
+		requireTrustedCheckout(t, name, job)
 		for _, step := range job.Steps {
-			if strings.HasPrefix(step.Uses, "actions/cache") || strings.HasPrefix(step.Uses, "actions/setup-go@") && step.With["cache"] != "false" {
-				t.Fatalf("%s restores a shared build cache: %s", name, step.Uses)
-			}
 			if name == "milestone" && strings.HasPrefix(step.Uses, "actions/create-github-app-token") {
 				t.Fatal("milestone events must not mint the proposal App token")
 			}

@@ -540,3 +540,17 @@ func (w trickle) Write(data []byte) (int, error) {
 	}
 	return sent, nil
 }
+
+func requireTrustedCheckout(t *testing.T, name string, job workflowJob) {
+	t.Helper()
+	checkout := job.Steps[0]
+	if !isCheckout(checkout.Uses) || checkout.With["ref"] != "refs/heads/main" || checkout.With["persist-credentials"] != "false" {
+		t.Fatalf("%s must check out trusted main without persisting its credential", name)
+	}
+	for _, step := range job.Steps {
+		if strings.HasPrefix(step.Uses, "actions/cache") || strings.HasPrefix(step.Uses, "actions/setup-go@") && step.With["cache"] != "false" {
+			t.Fatalf("%s restores a shared build cache: %s", name, step.Uses)
+		}
+
+	}
+}

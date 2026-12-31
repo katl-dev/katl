@@ -361,7 +361,7 @@ func (g *gh) readComments(ctx context.Context, pr *openPR, base string, objects 
 	if err != nil {
 		return err
 	}
-	pr.settle(viewerMarkers(comments, g.viewer))
+	pr.settle(g.queueMarkers(comments))
 	if err := pr.readReview(comments, base, g.patchIdentity(ctx, objects)); err != nil {
 		return err
 	}
