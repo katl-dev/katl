@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/katlctl/workstation"
 	"github.com/katl-dev/katl/internal/retry"
 )
 
@@ -59,6 +61,64 @@ func activeKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClie
 		}
 	}
 	return "", nil
+}
+
+// followUpgradeCommand follows an operation that a node is still running.
+func followUpgradeCommand(clusterConfig, node, operationID string) string {
+	return fmt.Sprintf("katlctl operations status %s --config %s --node %s --watch", operationID, clusterConfig, node)
+}
+
+// upgradeInterrupt is an interrupt of the command. It ends katlctl's wait and
+// never an operation that a node has accepted, so it is not a recovery condition.
+type upgradeInterrupt struct {
+	node string
+	// operationID is the accepted operation that keeps running.
+	operationID string
+	// unconfirmed is a request that the node may or may not have accepted.
+	unconfirmed bool
+}
+
+func (i *upgradeInterrupt) Error() string {
+	return "Kubernetes upgrade interrupted at node " + i.node
+}
+
+func (i *upgradeInterrupt) nextAction(clusterConfig string) string {
+	switch {
+	case i.operationID != "":
+		return fmt.Sprintf("operation %s keeps running on node %s; follow it with '%s', then rerun the upgrade", i.operationID, i.node, followUpgradeCommand(clusterConfig, i.node, i.operationID))
+	case i.unconfirmed:
+		return fmt.Sprintf("node %s may have accepted an operation; check with 'katlctl operations list --active --config %s --node %s', then rerun the upgrade", i.node, clusterConfig, i.node)
+	default:
+		return "rerun the upgrade"
+	}
+}
+
+// commandInterrupted reports whether the command's own context was canceled,
+// which a per-node timeout does not do.
+func commandInterrupted(ctx context.Context) bool {
+	return errors.Is(ctx.Err(), context.Canceled)
+}
+
+// interrupt records an interrupt in place of the failure that it caused.
+func (r *kubernetesUpgradeNodeReport) interrupt(clusterConfig string, interrupt *upgradeInterrupt) error {
+	r.Result = "interrupted"
+	r.NextAction = interrupt.nextAction(clusterConfig)
+	return interrupt
+}
+
+// writeInterrupted writes the report of a rollout interrupted before it changed
+// the interrupted node's version.
+func (r *kubernetesUpgradeReport) writeInterrupted(stdout io.Writer, opts kubernetesUpgradeOptions, node workstation.TopologyNode, sourceVersion string, interrupt *upgradeInterrupt) error {
+	entry := kubernetesUpgradeNodeReport{Name: node.Name, Role: string(node.SystemRole), SourceVersion: sourceVersion, TargetVersion: r.TargetVersion}
+	err := entry.interrupt(opts.clusterConfig, interrupt)
+	i := slices.IndexFunc(r.Nodes, func(existing kubernetesUpgradeNodeReport) bool { return existing.Name == node.Name })
+	if i < 0 {
+		r.Nodes = append(r.Nodes, entry)
+	} else {
+		r.Nodes[i] = entry
+	}
+	r.NextAction = entry.NextAction
+	return errors.Join(err, writeKubernetesUpgradeReport(stdout, opts.output, *r))
 }
 
 // etcdRepairNextAction tells how to get past a failed control-plane check.

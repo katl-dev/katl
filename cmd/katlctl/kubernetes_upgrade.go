@@ -192,7 +192,7 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 	for _, node := range nodes {
 		switch node.position {
 		case rolloutSubmitted:
-			return fmt.Errorf("node %s is still running Kubernetes upgrade operation %s; follow it with 'katlctl operations status %s --config %s --node %s --watch', then rerun the upgrade", node.node.Name, node.activeOperationID, node.activeOperationID, opts.clusterConfig, node.node.Name)
+			return fmt.Errorf("node %s is still running Kubernetes upgrade operation %s; follow it with '%s', then rerun the upgrade", node.node.Name, node.activeOperationID, followUpgradeCommand(opts.clusterConfig, node.node.Name, node.activeOperationID))
 		case rolloutPending:
 			targets = append(targets, node)
 		}
@@ -229,6 +229,9 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 		err := checkUpgradedControlPlane(checkCtx, node.conn.Client, topology.ControlPlaneEndpoint.String(), node.node.Name, !opts.plan, stderr)
 		cancel()
 		if err != nil {
+			if commandInterrupted(ctx) {
+				return report.writeInterrupted(stdout, opts, node.node, node.source, &upgradeInterrupt{node: node.node.Name})
+			}
 			report.RecoveryRequired = true
 			report.NextAction = etcdRepairNextAction
 			report.Nodes = []kubernetesUpgradeNodeReport{{Name: node.node.Name, Role: string(node.node.SystemRole), SourceVersion: node.source, TargetVersion: desiredVersion, Result: "cluster-health-failed", RecoveryRequired: true, NextAction: report.NextAction}}
@@ -259,6 +262,10 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 			ExpectedCurrentGenerationId: target.generation, DryRun: true, KubernetesSysextUpdate: body,
 		})
 		if err != nil {
+			// A dry run leaves nothing running.
+			if commandInterrupted(ctx) {
+				return report.writeInterrupted(stdout, opts, target.node, target.source, &upgradeInterrupt{node: target.node.Name})
+			}
 			return fmt.Errorf("plan node %s: %w", target.node.Name, err)
 		}
 		if accepted.InitialStatus == nil || accepted.InitialStatus.Phase != "accepted" && accepted.InitialStatus.Phase != "dry-run" {
@@ -278,6 +285,10 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 			report.Etcd = append(report.Etcd, kubernetesUpgradeEtcdReport{Node: target.node.Name, Evidence: evidence})
 		}
 		if err != nil {
+			var interrupt *upgradeInterrupt
+			if errors.As(err, &interrupt) {
+				return report.writeInterrupted(stdout, opts, target.node, target.source, interrupt)
+			}
 			_ = writeKubernetesUpgradeReport(stdout, opts.output, report)
 			return err
 		}
@@ -314,6 +325,9 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 	if opts.cordon {
 		cordon, err := kubernetesRolloutCordon(ctx, opts.kubeconfig, target.node.Name, desiredVersion, stderr)
 		if err != nil {
+			if commandInterrupted(ctx) {
+				return nodeReport, nodeReport.interrupt(opts.clusterConfig, &upgradeInterrupt{node: target.node.Name})
+			}
 			nodeReport.Result = "cordon-failed"
 			return nodeReport, fmt.Errorf("read scheduling state for node %s: %w", target.node.Name, err)
 		}
@@ -331,10 +345,18 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 					}
 					nodeReport.NextAction = next
 					resultErr = errors.Join(resultErr, fmt.Errorf("uncordon node %s: %w", target.node.Name, err))
+					return
+				}
+				var interrupt *upgradeInterrupt
+				if errors.As(resultErr, &interrupt) {
+					nodeReport.NextAction = fmt.Sprintf("removed the cordon this command set on node %s; %s", target.node.Name, nodeReport.NextAction)
 				}
 			}()
 			if !cordon.unschedulable {
 				if err := cordonKubernetesNode(ctx, opts.kubeconfig, target.node.Name, desiredVersion); err != nil {
+					if commandInterrupted(ctx) {
+						return nodeReport, nodeReport.interrupt(opts.clusterConfig, &upgradeInterrupt{node: target.node.Name})
+					}
 					nodeReport.Result = "cordon-failed"
 					return nodeReport, fmt.Errorf("Kubernetes upgrade stopped while cordoning node %s: %w", target.node.Name, err)
 				}
@@ -345,6 +367,9 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 	if localArtifact != nil && target.preparedOperationID == "" {
 		localRef, err := stageKubernetesUpgradeArtifact(ctx, target.conn.Client, target, *localArtifact, target.node.Name, stderr)
 		if err != nil {
+			if commandInterrupted(ctx) {
+				return nodeReport, nodeReport.interrupt(opts.clusterConfig, &upgradeInterrupt{node: target.node.Name})
+			}
 			nodeReport.Result = "upload-failed"
 			return nodeReport, err
 		}
@@ -359,6 +384,9 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 		KubernetesSysextUpdate: body,
 	})
 	if err != nil {
+		if commandInterrupted(ctx) {
+			return nodeReport, nodeReport.interrupt(opts.clusterConfig, &upgradeInterrupt{node: target.node.Name, unconfirmed: true})
+		}
 		nodeReport.Result = "submit-failed"
 		nodeReport.RecoveryRequired = true
 		nodeReport.NextAction = "stop the rollout and inspect the node operation before retrying; request delivery is uncertain"
@@ -368,6 +396,9 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 	terminal, err := waitKubernetesUpgrade(waitCtx, target.conn.Client, accepted.OperationId, target.node.Name, stderr)
 	cancel()
 	if err != nil {
+		if commandInterrupted(ctx) {
+			return nodeReport, nodeReport.interrupt(opts.clusterConfig, &upgradeInterrupt{node: target.node.Name, operationID: accepted.OperationId})
+		}
 		nodeReport.Result = "wait-failed"
 		nodeReport.RecoveryOperation = accepted.OperationId
 		nodeReport.RecoveryRequired = true
@@ -395,6 +426,9 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 		err := checkUpgradedControlPlane(readyCtx, target.conn.Client, topology.ControlPlaneEndpoint.String(), target.node.Name, true, stderr)
 		cancel()
 		if err != nil {
+			if commandInterrupted(ctx) {
+				return nodeReport, nodeReport.interrupt(opts.clusterConfig, &upgradeInterrupt{node: target.node.Name})
+			}
 			nodeReport.Result = "cluster-health-failed"
 			nodeReport.RecoveryRequired = true
 			nodeReport.RecoveryOperation = accepted.OperationId
@@ -413,6 +447,9 @@ func prepareKubernetesUpgradeTarget(ctx context.Context, opts kubernetesUpgradeO
 	if localArtifact != nil {
 		localRef, err := stageKubernetesUpgradeArtifact(ctx, target.conn.Client, target, *localArtifact, target.node.Name, progress)
 		if err != nil {
+			if commandInterrupted(ctx) {
+				return nil, "", &upgradeInterrupt{node: target.node.Name}
+			}
 			return nil, "", err
 		}
 		body.TargetSysextPath = kubernetesUpgradeArtifactLogicalPath(localRef)
@@ -427,12 +464,18 @@ func prepareKubernetesUpgradeTarget(ctx context.Context, opts kubernetesUpgradeO
 		ExpectedCurrentGenerationId: target.generation, OperationTimeout: opts.timeout.String(), KubernetesSysextUpdate: body,
 	})
 	if err != nil {
+		if commandInterrupted(ctx) {
+			return nil, "", &upgradeInterrupt{node: target.node.Name, unconfirmed: true}
+		}
 		return nil, "", fmt.Errorf("prepare etcd on %s: %w", target.node.Name, err)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, opts.timeout)
 	defer cancel()
 	terminal, err := waitKubernetesUpgrade(waitCtx, target.conn.Client, accepted.OperationId, target.node.Name, progress)
 	if err != nil {
+		if commandInterrupted(ctx) {
+			return nil, "", &upgradeInterrupt{node: target.node.Name, operationID: accepted.OperationId}
+		}
 		return nil, "", fmt.Errorf("wait for etcd preparation on %s: %w", target.node.Name, err)
 	}
 	evidence := terminal.EtcdUpgrade
