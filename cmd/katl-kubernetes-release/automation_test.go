@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -87,6 +88,7 @@ func TestPublicationRecovery(t *testing.T) {
 	}
 	manifests := map[string][]byte{"v1.37.0-katl.123": packed.Manifest, packed.ManifestDigest: packed.Manifest}
 	var mu sync.Mutex
+	var written []string
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -105,6 +107,7 @@ func TestPublicationRecovery(t *testing.T) {
 					return
 				}
 				manifests[reference] = data
+				written = append(written, reference)
 				w.Header().Set("Docker-Content-Digest", digest.FromBytes(data).String())
 				w.Header().Set("Location", prefix+reference)
 				w.WriteHeader(201)
@@ -166,29 +169,36 @@ func TestPublicationRecovery(t *testing.T) {
 	}
 	mu.Lock()
 	actual := digest.FromBytes(manifests["compatible-v1.37.0-x86_64-katl-runtime-1"]).String()
+	published := slices.Clone(written)
 	mu.Unlock()
 	if actual != packed.ManifestDigest {
 		t.Fatalf("registry promotion = %s", actual)
 	}
-	for _, tag := range []string{"v1.37.0", "compatible-v1.37.0-x86_64-katl-runtime-1"} {
-		mu.Lock()
-		actual := digest.FromBytes(manifests[tag]).String()
-		mu.Unlock()
-		if actual != packed.ManifestDigest {
-			t.Fatalf("%s points to %s", tag, actual)
+	// A new version gains neither a bare version tag nor a second build tag.
+	for _, tag := range published {
+		if tag != "compatible-v1.37.0-x86_64-katl-runtime-1" {
+			t.Fatalf("promotion wrote tag %s", tag)
 		}
 	}
-	// A promoted legacy build is adopted without requiring the new fixed
-	// candidate identity or rebuilding its bytes.
-	mu.Lock()
-	delete(manifests, "v1.37.0")
-	mu.Unlock()
+	// A published version is found through the pointer alone, without the
+	// fixed candidate identity or rebuilding its bytes.
 	legacy, err := call("inspect", "")
 	if err != nil || legacy["exists"] != true || legacy["promoted"] != true || legacy["artifactVersion"] != "v1.37.0-katl.123" {
 		t.Fatalf("legacy release = %v, %v", legacy, err)
 	}
+	// A version published with a bare tag keeps it, unwritten.
+	mu.Lock()
+	manifests["v1.37.0"] = packed.Manifest
+	written = nil
+	mu.Unlock()
 	if _, err := call("promote", "v1.37.0-katl.123", "--manifest-digest", packed.ManifestDigest); err != nil {
 		t.Fatal(err)
+	}
+	mu.Lock()
+	rewritten := slices.Contains(written, "v1.37.0")
+	mu.Unlock()
+	if rewritten {
+		t.Fatal("promotion rewrote the bare version tag")
 	}
 	if _, err := call("promote", "v1.37.0-katl.2", "--manifest-digest", packed.ManifestDigest); err == nil {
 		t.Fatal("promoted a digest belonging to another candidate")

@@ -95,7 +95,7 @@ func runAutomation(args []string, stdout, stderr io.Writer, query packageQuery) 
 		}
 		identifier := *artifact
 		if identifier == "" {
-			identifier = *version
+			identifier = promotion
 		}
 		if args[0] == "promote" {
 			if digest.Digest(*manifestDigest).Validate() != nil || !strings.HasPrefix(*manifestDigest, "sha256:") {
@@ -104,9 +104,6 @@ func runAutomation(args []string, stdout, stderr io.Writer, query packageQuery) 
 			identifier = *manifestDigest
 		}
 		entry, err := kubernetescompat.ResolveTarget(ctx, repository, *repositoryName, identifier, request)
-		if args[0] == "inspect" && *artifact == "" && errors.Is(err, errdef.ErrNotFound) {
-			entry, err = kubernetescompat.ResolveTarget(ctx, repository, *repositoryName, promotion, request)
-		}
 		if err != nil {
 			if args[0] == "inspect" && errors.Is(err, errdef.ErrNotFound) {
 				return json.NewEncoder(stdout).Encode(map[string]any{"exists": false})
@@ -127,9 +124,12 @@ func runAutomation(args []string, stdout, stderr io.Writer, query packageQuery) 
 			promoted = err == nil && descriptor.Digest.String() == digest
 		}
 		if args[0] == "promote" {
-			// Check every alias before writing any: retries must not replace a
-			// previously verified upstream release. The workflow serializes writers.
-			for _, tag := range []string{*version, *version + "-1", promotion} {
+			// Only the compatibility pointer is written; publication pushes the
+			// build tag. Versions published with a bare tag keep it, and released
+			// clients prefer it, so the pointer must never disagree with one.
+			// Check both before writing so a retry cannot replace a verified
+			// release. The workflow serializes writers.
+			for _, tag := range []string{*version, promotion} {
 				existing, err := repository.Resolve(ctx, tag)
 				if err != nil && !errors.Is(err, errdef.ErrNotFound) {
 					return err
@@ -142,17 +142,15 @@ func runAutomation(args []string, stdout, stderr io.Writer, query packageQuery) 
 			if err != nil {
 				return err
 			}
-			for _, tag := range []string{promotion, *version + "-1", *version} {
-				if err := repository.Tag(ctx, descriptor, tag); err != nil {
-					return err
-				}
-				resolved, err := repository.Resolve(ctx, tag)
-				if err != nil {
-					return err
-				}
-				if resolved.Digest.String() != digest {
-					return fmt.Errorf("publication did not retain verified digest")
-				}
+			if err := repository.Tag(ctx, descriptor, promotion); err != nil {
+				return err
+			}
+			resolved, err := repository.Resolve(ctx, promotion)
+			if err != nil {
+				return err
+			}
+			if resolved.Digest.String() != digest {
+				return fmt.Errorf("publication did not retain verified digest")
 			}
 			promoted = true
 		}

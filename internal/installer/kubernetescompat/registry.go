@@ -3,7 +3,6 @@ package kubernetescompat
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -15,7 +14,6 @@ import (
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/sysextcatalog"
-	"oras.land/oras-go/v2/errdef"
 )
 
 const Repository = "ghcr.io/katl-dev/kubernetes"
@@ -57,10 +55,7 @@ func ResolveAvailable(ctx context.Context, request Request) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
-	entry, err := ResolveTarget(ctx, repository, Repository, request.KubernetesVersion, request)
-	if errors.Is(err, errdef.ErrNotFound) {
-		entry, err = ResolveTarget(ctx, repository, Repository, tag, request)
-	}
+	entry, err := ResolveTarget(ctx, repository, Repository, tag, request)
 	if err != nil {
 		return Entry{}, fmt.Errorf("Kubernetes %s is not available for this KatlOS runtime: %w; check registry access and choose a published compatible version", request.KubernetesVersion, err)
 	}

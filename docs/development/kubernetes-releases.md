@@ -19,25 +19,38 @@ Each version resolves exact kubeadm, kubelet, kubectl and cri-tools RPM versions
 from its upstream minor repository. Missing packages fail that version's job;
 the next scheduled run retries. Other versions continue independently.
 
-Each upstream patch has one immutable publication, exposed as an OCI tag such
-as `v1.37.0`. Katl releases, build recipe changes and RPM rebuilds do not create
-additional Kubernetes releases. Pull requests still validate affected build
-recipes; publication runs through scheduled upstream discovery or explicit
+## Tags
+
+Katl's published bundles follow one set of tag rules, stated in
+[ADR-020](../internal/adrs/adr-020-external-extension-abi.md) for extensions:
+a build tag names one digest for ever, no tag without a build number and no
+`latest` is published, and only a named pointer moves, by its one owner and
+after the checks. A Kubernetes build tag is `vX.Y.Z-N`; an extension build tag
+is `<version>-katl.<N>`.
+
+| Tag | Meaning | Changes |
+| --- | --- | --- |
+| `vX.Y.Z-N` | One build | Never |
+| `compatible-vX.Y.Z-ARCH-INTERFACE` | The build a KatlOS release with that runtime interface uses | Only `katl-kubernetes-release promote` moves it, after the checks |
+| `vX.Y.Z` | Versions already published with a bare tag | Never moved or deleted, and none is added |
+
+`spec.kubernetes.version` stays the upstream version, so nobody has to know a
+build number. A client does not list tags and take the highest build, because
+that build may not have passed its checks.
+
+The build suffix stays at `1` under the current policy, and each upstream patch
+has one publication: Katl releases, build recipe changes and RPM rebuilds do not
+create additional Kubernetes releases. Pull requests still validate affected
+build recipes; publication runs through scheduled upstream discovery or explicit
 workflow dispatch, not pushes to Katl main.
 
 The producer checks for a published version before resolving packages or
 building images. Existing publications are reused, including bundles published
-under the older numeric revision scheme. Missing short version tags are added
-to those same verified digests. A partially uploaded candidate resumes
-verification without replacing its bytes. Publication refuses to move an
-existing version or compatibility tag to a different digest.
-
-New bundles use an immutable build tag such as `v1.37.0-1`, alongside the short
-version tag `v1.37.0`. The build suffix stays at `1` under the current policy.
-Existing publications gain both aliases without changing their metadata or
-digest. The reference format requires a compatible Katl CLI and node release.
-A runtime compatibility change requires an explicit release policy decision;
-ordinary recipe changes do not make that decision.
+under the older numeric revision scheme. A partially uploaded candidate resumes
+verification without replacing its bytes. Promotion writes only the
+compatibility tag, and refuses to replace a digest already named by it or by the
+version's bare tag. A runtime compatibility change requires an explicit release
+policy decision; ordinary recipe changes do not make that decision.
 
 Publication checks the runtime and sysext, verifies the anonymous registry
 contents, and verifies GitHub provenance before moving the compatibility tag.
@@ -48,12 +61,13 @@ lifecycle guarantee for a newly released minor.
 
 ## Compatibility selection
 
-The registry's `vVERSION` tag points directly to a verified Kubernetes bundle.
-The resolver also supports existing compatibility aliases during
-migration. The bundle contains its payload version, architecture, runtime
-interfaces, and layer descriptors; no separate catalog
-or generated source pull request is needed for delivery. Promotion is per
-version, so another version's failure cannot withhold a successful release.
+The registry's `compatible-` tag for a version points directly to a verified
+Kubernetes bundle. The bundle contains its payload version, architecture,
+runtime interfaces, and layer descriptors; no separate catalog or generated
+source pull request is needed for delivery. Promotion is per version, so another
+version's failure cannot withhold a successful release. Released CLIs that ask
+for the bare `vX.Y.Z` tag first fall back to the `compatible-` tag when it is
+absent.
 
 `katlctl` keeps its embedded, digest-pinned selections for offline use. For a
 version absent from that snapshot, it reads the promoted bundle's metadata,
@@ -65,7 +79,6 @@ payload bytes while staging. Subsequent discovery does not change an operation
 already holding a digest. Clients predating registry discovery need a one-time
 Katl CLI update to use this path.
 
-Version, compatibility and candidate tags remain immutable once published.
 A weekly audit resolves current upstream versions
 through the same compatibility path used by operators, checks anonymous
 availability and verifies provenance; an upstream release that has not reached

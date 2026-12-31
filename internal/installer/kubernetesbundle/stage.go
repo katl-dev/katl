@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/distribution/reference"
@@ -123,8 +122,6 @@ type Signature struct {
 }
 
 var ErrInvalidBundle = errors.New("invalid Kubernetes payload bundle")
-
-var artifactVersionPattern = regexp.MustCompile(`^v([0-9]+\.[0-9]+\.[0-9]+)-katl\.[0-9]+$`)
 
 func ParseImageReference(value string) (reference.Named, error) {
 	ref, err := payloadbundle.ParseReference(value)
@@ -442,11 +439,11 @@ func matchingOCILayer(layers []ocispec.Descriptor, descriptor Descriptor) (ocisp
 
 func PayloadVersionFromRef(value string) (string, error) {
 	if image, err := ParseImageReference(value); err == nil {
-		match := artifactVersionPattern.FindStringSubmatch(payloadbundle.Tag(image))
-		if match == nil {
+		version, ok := sysextcatalog.KubernetesBuildPayload(payloadbundle.Tag(image))
+		if !ok {
 			return "", fmt.Errorf("Kubernetes version must be provided separately from the image reference")
 		}
-		return "v" + match[1], nil
+		return version, nil
 	}
 	ref, err := parseRef(value)
 	if err != nil {
