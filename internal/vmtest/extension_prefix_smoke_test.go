@@ -89,21 +89,35 @@ spec:
 	}
 
 	assertExtensionMounted(t, ctx, guest)
-	var report struct {
-		Extensions []struct {
-			ActivationState string `json:"activation_state"`
-		} `json:"extensions"`
-	}
-	output := runKatlctl(t, ctx, result, katlctl, prefixExtension+"-status", "system-extension", "status", prefixExtension, "--endpoint", endpoint, "--output", "json")
-	if err := json.Unmarshal(output, &report); err != nil {
-		t.Fatalf("decode extension status: %v: %s", err, output)
-	}
-	if len(report.Extensions) != 1 || report.Extensions[0].ActivationState != "active" {
-		t.Errorf("extension status = %s, want it active", output)
-	}
+	assertStatusActive(t, ctx, result, katlctl, endpoint)
 
 	assertPodOutlivesContainerdRestart(t, ctx, guest)
 	return guest, client
+}
+
+// assertStatusActive requires status, which names an extension by its
+// repository, to report the prefix extension active.
+func assertStatusActive(t *testing.T, ctx context.Context, result Result, katlctl katlctlRunner, endpoint string) {
+	t.Helper()
+	var report struct {
+		Extensions []struct {
+			Name            string `json:"name"`
+			ActivationState string `json:"activation_state"`
+		} `json:"extensions"`
+	}
+	output := runKatlctl(t, ctx, result, katlctl, prefixExtension+"-status", "system-extension", "status", "--endpoint", endpoint, "--output", "json")
+	if err := json.Unmarshal(output, &report); err != nil {
+		t.Fatalf("decode extension status: %v: %s", err, output)
+	}
+	for _, extension := range report.Extensions {
+		if strings.HasSuffix(extension.Name, "/"+prefixExtension) {
+			if extension.ActivationState != "active" {
+				t.Errorf("extension status = %s, want it active", output)
+			}
+			return
+		}
+	}
+	t.Errorf("extension status does not name %s: %s", prefixExtension, output)
 }
 
 // recordAsMounted records the generation's selection of the extension as a v3
