@@ -6,9 +6,9 @@ Date: 2026-12-19.
 
 This ADR decides how a release activates userspace extensions once it stops
 merging them. It specifies behavior to implement, and acceptance does not
-establish its availability: the first release that advertises the extension
-ABI still merges. The [open questions](#open-questions) are settled, and
-recorded here, before implementation starts.
+establish its availability: a release that advertises the extension ABI
+without mounting merges. The questions this ADR first left open are [settled
+below](#settled-questions).
 
 Nothing here changes what an extension image may contain. The design depends
 on the private prefix and the named entries of
@@ -58,13 +58,42 @@ an extension visible only to its own units cannot serve them.
    extension's units. No other extension is touched.
 3. Boot activation and a change on a running node call one owner with one
    set of rules. They differ in their inputs.
-4. The merge remains for release-owned kernel extensions and for legacy
-   bundles, at boot only. Nothing refreshes a sysext merge on a running
-   node.
+4. The merge remains for release-owned extensions that change only with the
+   release and for legacy bundles, at boot only. Nothing refreshes a sysext
+   merge on a running node.
 5. The Kubernetes payload moves to mounted activation first, because Katl
    owns both the payload and its consumers.
 
 ## Activation
+
+### What is mounted
+
+The running release decides from an image's class whether it mounts or merges
+it. It does not decide from a recorded `ActivationPath`, a link path or a file
+name, so a generation written by a release that merges is mounted by one that
+mounts, and merged again after a rollback, with no change to its record. One
+exported function in `generation`, beside `KatlLayer`, makes the decision.
+Activation planning, the mount owner, observation and status call it.
+
+The function reads facts that the generation records:
+
+- For a selected bundle, the class is the artifact kind, `record.artifactKind`
+  in the bundle's entry of the generation's
+  [extension records attachment](adr-020-external-extension-abi.md#persisted-inputs).
+  A `katl.system-extension.v3` image is mounted. A v1 or v2 image is merged.
+- Katl's own sysexts have no such entry, and their class follows from the name
+  the generation records for the sysext. `kubernetes` is mounted. The endpoint
+  advertiser and the module index layer are merged.
+- A selection without a record is classified as ADR-020's
+  [retained selections](adr-020-external-extension-abi.md#classifying-retained-selections)
+  are, so a generation from before the attachment holds only merged bundles. A
+  v3 selection without a matching record is damaged.
+
+The release that first advertises `katl-extension-1` writes the artifact kind.
+ADR-020 has a release that writes the attachment always record it, and a
+release advertises the ABI only with format 2 attachments. Before that
+delivery ([#1152](https://github.com/katl-dev/katl/issues/1152)), writers
+persist admission records but no bundle entries.
 
 ### Image, mount and prefix
 
@@ -106,6 +135,10 @@ handler files and operator overrides do not change with the version.
 | Runtime handler | The extension's `containerd.runtime` file, as today | containerd restarts when a handler table is added, changed or removed |
 | CNI plugin | A link in a directory Katl owns that containerd's `bin_dirs` lists | None; containerd looks a plugin up for each invocation |
 | Configuration | `/etc/<id>/` from the confext, with operator files above it, as today | The extension's units restart |
+| Mask of a replaced base unit | Masks the unit under `/run/systemd/system`, for an extension with a [`replaces-unit` claim](adr-020-external-extension-abi.md#replacing-a-base-service) | Set and removed in the same journaled step as the extension's other entries |
+
+Removing an extension deletes its mask, and the existing owner of configured
+units then starts the base unit if the generation enables it, as at boot.
 
 Unit files are copied because the service manager requires a linked unit
 file to be readable when it starts, which a file on a later mount is not.
@@ -117,8 +150,18 @@ that replaces the payload also redirects every command and plugin.
 
 The command directory has to be on containerd's search path as well as on a
 login session's. containerd reloads some containers after a restart by
-resolving their shim by name, as ADR-020's integration hooks describe, and
-its unit searches `/usr/local/bin` and `/usr/bin` only.
+resolving their shim by name, as ADR-020's integration hooks describe.
+`containerd.service` sets no `PATH`, so it searches the service manager's
+default. The base image ships `/usr/local/bin` as a symbolic link to a
+directory under `/run/katl`, which also serves storage drivers that enter the
+host's namespaces with their own search path.
+
+`/usr/local/bin` precedes `/usr/bin` on that path. ADR-020's
+[path conflicts](adr-020-external-extension-abi.md#path-conflicts) already
+refuse a command entry named like a base program in `/usr/bin`, so no name
+rule is added. The release's root check asserts what that relies on:
+`/usr/local/bin` is the expected link, and no other directory on the default
+search path holds a base program.
 
 Configuration that must match a payload belongs under the prefix, where the
 rename replaces it together with the payload. `/etc/<id>/` holds what an
@@ -128,10 +171,26 @@ previous `/etc/<id>/`.
 
 ### Boot
 
-Activation runs where it runs today, before `sysinit.target` and before
-containerd and the kubelet. It mounts each selected extension, creates the
-prefix links and the entries, and reloads the service manager once. A
-generation's rollback target is activated the same way from its own record.
+Activation runs before `sysinit.target` and before containerd and the kubelet.
+Katl mounts each image with `systemd-dissect`, in a oneshot unit of its own
+after `katl-generation-activate.service`, whose private mount namespace would
+keep the mounts from the host. The management agent calls the same function in
+its own process for a change on a running node. A generation's rollback target
+is activated the same way from its own record.
+
+- Verification moves with the mount. The process that mounts an image verifies
+  its digest, and `ApplyActivation` no longer verifies or links images of a
+  mounted class, so an image is hashed once and never mounted on another
+  process's check.
+- The mount unit orders before `katl-system-extensions-reload.service`, which
+  remains the owner of the boot reload, and does not reload the service manager
+  itself. The existing owner of configured units starts an extension's units,
+  at boot and on a running node.
+- The unit keeps the sandbox settings that imply no mount namespace: a
+  capability bound, a system call filter that allows mounts and an address
+  family restriction.
+- The mount owner checks that each mount is `ro,nodev,nosuid`. That
+  `systemd-dissect` sets these flags is not yet established.
 
 ### Observation
 
@@ -142,9 +201,12 @@ extensions, which runs before any consumer starts and gates boot health:
   digest, and the mount's backing file is the file whose digest activation
   verified;
 - the prefix link resolves into that mount, and each named entry resolves;
-- no extension is mounted or linked that the generation did not select.
+- no extension is mounted or linked that the generation did not select;
+- a replaced base unit is masked exactly when a selected extension claims it.
 
-Status reports an extension active only when all three hold.
+Status reports an extension active only when all of these hold. Mounted
+activation extends the observation that ADR-020 defines, so status, boot
+health and the live operation ask one function.
 
 ## Changes on a running node
 
@@ -163,6 +225,10 @@ health, then commit the generation or reverse the steps.
 
 The plan states, for each extension, whether the change applies now or at
 the next boot, which units restart, and whether containerd restarts.
+
+One apply has one mode. An apply that changes an extension which could change
+now, together with something that must wait for a boot, is staged whole, and
+the plan names the change that causes it.
 
 The rules for runtimes follow from how containerd behaves.
 
@@ -188,6 +254,10 @@ The rules for runtimes follow from how containerd behaves.
   One pair of releases is not a promise by the runtime, so an update waits
   by default while a sandbox of that handler exists.
 
+An update that waits for sandboxes to end has no override: the operator drains
+or deletes the pods the plan names and applies again. No runtime states that a
+running sandbox tolerates a newer payload, so every runtime update waits.
+
 The restart of containerd is the same step that
 [#1649](https://github.com/katl-dev/katl/issues/1649) needs for operator
 overlays, and it has one owner.
@@ -196,11 +266,16 @@ overlays, and it has one owner.
 
 The Kubernetes payload is a release-owned image and is outside ADR-020. It
 moves to mounted activation with its image unchanged. The base image ships
-fixed links for `kubelet`, `kubeadm`, `kubectl` and `crictl` that point into
-the payload's mount point, and Katl provides `kubelet.service` as it provides
-an extension's unit. A Kubernetes upgrade then stops the kubelet, replaces
-one link and starts the kubelet, where it runs `systemd-sysext refresh`
-today.
+fixed links for `kubelet`, `kubeadm`, `kubectl`, `crictl`, `ethtool` and
+`socat` that point into the payload through a stable path under `/run/katl`,
+which is not an extension's prefix. One list names the six, and the image
+build and its checks read it or are checked against it. Katl provides
+`kubelet.service` and its `10-kubeadm.conf` drop-in as it provides an
+extension's unit, and nothing else from the image: its `ssh.socket` and
+`ssh@.service` do not become units. `ethtool` and `socat` take their
+libraries from the base, which the change that adds the links has to check.
+A Kubernetes upgrade then stops the kubelet, replaces one link and starts
+the kubelet, where it runs `systemd-sysext refresh` today.
 
 After that move no code path refreshes a sysext merge on a running node, and
 the three refresh call sites reduce to the confext refresh in configuration
@@ -208,9 +283,24 @@ apply.
 
 ## What stays merged
 
-- Release-owned kernel extensions, whose modules the kernel finds only under
-  `/usr/lib/modules`. They are merged at boot and change at the next boot.
+- Release-owned extensions that change only with the release. These include
+  kernel extensions, whose modules the kernel finds only under
+  `/usr/lib/modules`, and the endpoint advertiser, whose content is under
+  `/usr/lib/katl/endpoint-advertiser`. They are merged at boot and change at
+  the next boot.
 - Legacy bundles, for as long as a release accepts them.
+
+All v3 extensions move to mounted activation in one change. A merged sysext
+that carries a directory at a path the base ships as a link would hide that
+link, and everything mounted behind it. A merged image may therefore provide
+no path that the base ships as a link into `/run/katl`, which covers
+`/opt/katl`, `/usr/local/bin` and the Kubernetes links. ADR-020's path
+conflict check owns the refusal.
+
+A root that merges v3 extensions keeps doing so from its own code, and a root
+that mounts them never merges them. The change that starts mounting v3
+extensions therefore removes their merge path, whether or not a release was
+cut that merges them.
 
 Userspace that must match a kernel module, such as a GPU driver's libraries,
 needs to activate at boot with its kernel extension. That is a later class
@@ -267,23 +357,17 @@ Every unit, handler file and operator override would then name a different
 path for each version, and a payload cannot contain a path derived from its
 own digest.
 
-## Open questions
+## Settled questions
 
-- Whether a runtime states that a running sandbox tolerates a newer payload.
-  If one does, its update need not wait for sandboxes to end.
-- Which directory Katl owns for commands. It has to be on containerd's
-  search path, and storage drivers that enter the host's namespaces search
-  the conventional directories with their own search path. Shipping
-  `/usr/local/bin` in the base image as a link to a directory under
-  `/run/katl` satisfies both; the prototype instead extended containerd's
-  search path with a drop-in.
-- How an extension's `/etc` content is delivered. Keeping the confext keeps
-  the unmerge and merge of `/etc` on every change, which configuration apply
-  already has; the alternative is to copy it into Katl's generated layer.
-- Whether Katl mounts the images itself or writes native mount units.
-- How an operator applies an update at once to a runtime that has sandboxes.
-- How an extension provides a file that other software reads at a fixed
-  `/etc` path outside `/etc/<id>/`.
+| Question | Decision |
+| --- | --- |
+| Whether a runtime states that a running sandbox tolerates a newer payload | No statement. Every runtime update [waits](#changes-on-a-running-node). One can be added later without breaking an image |
+| Which directory holds commands | [`/usr/local/bin` as a link under `/run/katl`](#named-entries), with no new name rule |
+| How `/etc` content is delivered | The confext is kept, with the refresh and rollback that configuration apply already owns. `/etc` keeps its momentary gap on a change |
+| Who mounts | Katl, with `systemd-dissect`, in [a separate boot unit](#boot), and no native mount units |
+| How an operator applies an update at once to a runtime with sandboxes | By draining or deleting the pods and applying again |
+| How an extension provides a file at a fixed `/etc` path outside `/etc/<id>/` | Not provided. An operator file set can write the path, and a later ADR-020 path class can add it |
+| What decides whether an image is mounted or merged | [The image's class](#what-is-mounted), decided by the running release |
 
 ## Evidence
 
@@ -342,11 +426,10 @@ Katl owns more of activation: the mounts, the links, the copied units and
 their observation. systemd no longer reports which userspace extensions are
 active, so status and boot health rely on Katl's own observation.
 
-The first release that advertises the ABI does not include this. It merges
-extensions built to the same layout and applies a change at the next boot.
+A release that advertises the ABI without mounting merges extensions built to
+the same layout and applies a change at the next boot.
 
 ## Follow-up
 
-- Settle the open questions and implement mounted activation, starting with
-  the Kubernetes payload
+- Implement mounted activation, starting with the Kubernetes payload
   ([#1686](https://github.com/katl-dev/katl/issues/1686)).
