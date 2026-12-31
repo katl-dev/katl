@@ -585,6 +585,11 @@ type fakeArtifact struct {
 // "stalled-partial" hangs after writing a fragment. "deaf" also ignores
 // SIGTERM, so only SIGKILL ends it. "whole" ignores the range. "error" answers
 // HTTP 500 with a body, and "gone" answers HTTP 410.
+//
+// The fake gh is one that reads a text-like body to its end before writing it,
+// so without --allow-escape-sequences a ranged request delivers nothing. The
+// file old-gh makes it one that predates the flag, and no-ranges makes every
+// ranged request deliver nothing whatever its flags.
 type downloadWorld struct {
 	dir string
 }
@@ -628,7 +633,19 @@ func newDownloadWorld(t *testing.T, run int, artifacts ...fakeArtifact) download
 	}
 	writeArtifact(t, dir, "listing.json", string(data))
 	writeFakeExecutable(t, bin, "gh", `state=`+dir+`
+if [[ "$*" == "api --help" ]]; then
+    [[ -e "$state/old-gh" ]] || echo '      --allow-escape-sequences   Allow printing terminal escape sequences'
+    exit 0
+fi
 printf '%s\n' "$*" >> "$state/calls"
+verbatim=
+if [[ " $* " == *" --allow-escape-sequences "* ]]; then
+    if [[ -e "$state/old-gh" ]]; then
+        echo 'unknown flag: --allow-escape-sequences' >&2
+        exit 1
+    fi
+    verbatim=1
+fi
 offset=0
 for arg in "$@"; do
     if [[ "$arg" == "Range: bytes="* ]]; then
@@ -652,6 +669,9 @@ transfer() {
         echo '<Error>InvalidRange</Error>'
         echo 'gh: HTTP 416' >&2
         exit 1
+    fi
+    if ((offset > 0)) && [[ -e "$state/no-ranges" || (! -e "$state/old-gh" && -z "$verbatim") ]]; then
+        exec sleep 60
     fi
     rest() { tail -c +"$((offset + 1))" "$file"; }
     fragment() { rest | head -c 20; }
@@ -972,6 +992,7 @@ func TestHostedDownloadResume(t *testing.T) {
 				failure string
 			}{
 				{name: "resumes a broken transfer", plan: []string{"partial", "ok"}, offsets: []int{0, 20}},
+				{name: "keeps what a stalled resume added", plan: []string{"partial", "stalled-partial", "ok"}, offsets: []int{0, 20, 40}},
 				{name: "keeps every byte of a transfer that broke at its end", plan: []string{"dropped"}, offsets: []int{0}},
 				{name: "fetches corrupt bytes again", plan: []string{"corrupt", "ok"}, offsets: []int{0, 0}},
 				{name: "discards a corrupt fragment once it is complete", plan: []string{"corrupt-partial", "ok", "ok"}, offsets: []int{0, 20, 0}},
@@ -1149,6 +1170,35 @@ func TestHostedDownloadRelease(t *testing.T) {
 func TestHostedDownload(t *testing.T) {
 	inputs := fakeArtifact{ID: 99, Name: "inputs-abc", Files: completeFiles}
 
+	t.Run("starts over when a resume receives nothing", func(t *testing.T) {
+		w := newDownloadWorld(t, 42, inputs)
+		writeArtifact(t, w.dir, "no-ranges", "")
+		stderr, err := w.runWith(t, []string{"KATL_DOWNLOAD_ATTEMPTS=3"}, []string{"partial", "ok", "ok"}, "artifact", "inputs-abc", "out")
+		if err != nil {
+			t.Fatalf("download failed: %v\n%s", err, stderr)
+		}
+		w.delivered(t, "out", completeFiles)
+		if got := w.transfers(t, 99); !slices.Equal(got, []int{0, 20, 0}) {
+			t.Errorf("transfers started at %v, want a resume and then the whole file\n%s", got, stderr)
+		}
+		if !strings.Contains(stderr, "at byte 20 received nothing; starting over") {
+			t.Errorf("starting over is not explained:\n%s", stderr)
+		}
+	})
+
+	t.Run("resumes with a gh that predates the escape flag", func(t *testing.T) {
+		w := newDownloadWorld(t, 42, inputs)
+		writeArtifact(t, w.dir, "old-gh", "")
+		stderr, err := w.run(t, []string{"partial", "ok"}, "artifact", "inputs-abc", "out")
+		if err != nil {
+			t.Fatalf("download failed: %v\n%s", err, stderr)
+		}
+		w.delivered(t, "out", completeFiles)
+		if got := w.transfers(t, 99); !slices.Equal(got, []int{0, 20}) {
+			t.Errorf("transfers started at %v, want the second to resume at byte 20\n%s", got, stderr)
+		}
+	})
+
 	t.Run("resumes after a killed attempt", func(t *testing.T) {
 		w := newDownloadWorld(t, 42, inputs)
 		stderr, err := w.run(t, []string{"deaf", "ok"}, "artifact", "inputs-abc", "out")
@@ -1224,12 +1274,12 @@ func TestHostedDownload(t *testing.T) {
 			args []string
 			want []string
 		}{
-			{[]string{"artifact", "inputs-abc", "out"}, []string{"api --paginate repos/katl-dev/katl/actions/runs/42/artifacts?per_page=100", "api repos/katl-dev/katl/actions/artifacts/99/zip"}},
-			{[]string{"artifact", "inputs-abc", "out", "7"}, []string{"api --paginate repos/katl-dev/katl/actions/runs/7/artifacts?per_page=100", "api repos/katl-dev/katl/actions/artifacts/99/zip"}},
+			{[]string{"artifact", "inputs-abc", "out"}, []string{"api --paginate repos/katl-dev/katl/actions/runs/42/artifacts?per_page=100", "api --allow-escape-sequences repos/katl-dev/katl/actions/artifacts/99/zip"}},
+			{[]string{"artifact", "inputs-abc", "out", "7"}, []string{"api --paginate repos/katl-dev/katl/actions/runs/7/artifacts?per_page=100", "api --allow-escape-sequences repos/katl-dev/katl/actions/artifacts/99/zip"}},
 			{[]string{"release", "v1.0.0", "out"}, []string{
 				"api repos/katl-dev/katl/releases/tags/v1.0.0\n",
 				"api --paginate repos/katl-dev/katl/releases/5/assets?per_page=100\n",
-				"api -H Accept: application/octet-stream repos/katl-dev/katl/releases/assets/70\n",
+				"api --allow-escape-sequences -H Accept: application/octet-stream repos/katl-dev/katl/releases/assets/70\n",
 			}},
 		} {
 			w := newDownloadWorld(t, 42, inputs)
@@ -1427,7 +1477,7 @@ func TestHostedDownloadByID(t *testing.T) {
 			t.Fatalf("download failed: %v\n%s", err, stderr)
 		}
 		w.delivered(t, "out", completeFiles)
-		if got := w.calls(t); !strings.Contains(got, "api repos/katl-dev/katl/actions/artifacts/99/zip\n") {
+		if got := w.calls(t); !strings.Contains(got, "api --allow-escape-sequences repos/katl-dev/katl/actions/artifacts/99/zip\n") {
 			t.Errorf("gh calls %q do not fetch artifact 99", got)
 		}
 	})

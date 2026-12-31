@@ -312,7 +312,9 @@ digest. A transfer aborts when it makes no useful progress for
 quarter of the bytes that window needs for the file to fit the budget, about
 0.5 MB/s for the VM inputs. The next attempt requests only the bytes still
 missing on a new connection, so a slow or broken link does not start the file
-over and a trickling connection does not use up the budget. A complete file
+over and a trickling connection does not use up the budget. If a resume is
+ended without receiving a byte, the next attempt asks for the whole file
+instead. A complete file
 is used only when it matches the digest GitHub reports for it. A mismatch
 discards its bytes and fetches the file again, and a file for which GitHub
 reports no `sha256` digest fails the call before any transfer starts. The
