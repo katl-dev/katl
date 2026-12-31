@@ -1,0 +1,66 @@
+name: PR labels
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft, closed, enqueued, dequeued, auto_merge_enabled, auto_merge_disabled, review_requested, review_request_removed]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  issue_comment:
+    types: [created, edited, deleted]
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  checks: read
+  statuses: read
+  actions: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: 1
+  GIT_HTTP_LOW_SPEED_TIME: 15
+
+jobs:
+  labels:
+    if: >-
+      github.repository == 'katl-dev/katl' &&
+      (github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    # A single pass covers all PRs, including those blocked by a changed parent.
+    concurrency:
+      group: katl-pr-labels
+      cancel-in-progress: false
+    # Only run trusted main code. The event is a wake-up, never a source of code or arguments.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 2
+        with: &labels-checkout-with
+          ref: refs/heads/main
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *labels-checkout-with
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        timeout-minutes: 2
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Reconcile PR labels
+        timeout-minutes: 6
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MARKER_AUTHOR: ${{ vars.KATL_QUEUE_MARKER_AUTHOR }}
+        run: scripts/katl-queue labels --apply --marker-author "${MARKER_AUTHOR:?configure KATL_QUEUE_MARKER_AUTHOR}"

@@ -393,7 +393,12 @@ label, adding `blocked/conflict` where the PR still conflicts. It manages the
 same PRs as `autopilot`. When no open PR carries `needs-rebase`, the command
 says the label is ready to delete.
 
-Nobody has to run the command. With Home Manager, set
+The PR labels workflow reconciles all open PRs when a PR opens or changes,
+after CI and on a schedule. It uses `--marker-author` with the repository
+variable `KATL_QUEUE_MARKER_AUTHOR` to recognise queue markers from the
+maintainer who runs autopilot. Review records retain their own author checks.
+
+For a local alternative with Home Manager, set
 `programs.katl-dev.labels.enable = true` to run `katl-queue labels --apply` from
 a systemd user timer one minute after login and then every
 `programs.katl-dev.labels.interval` (default `"2m"`, counted from the end of

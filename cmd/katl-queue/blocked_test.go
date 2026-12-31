@@ -573,13 +573,27 @@ func TestReadComments(t *testing.T) {
  {"id": 3, "body": "## Review: approved\n\n` + approval.String() + `", "author_association": "MEMBER", "user": {"login": "reviewer"}}
 ]]`
 	tests := []struct {
-		name string
-		file string
+		name         string
+		file         string
+		markerAuthor string
 		// comments overrides the conversation.
 		comments string
 		want     openPR
 		wantRead []string
 	}{
+		{
+			name:         "workflow ignores markers from the bot and unrelated authors",
+			markerAuthor: "maintainer",
+			want:         openPR{ReviewApproved: true},
+			wantRead:     []string{"issues/12/comments"},
+		},
+		{
+			name:         "workflow reads maintainer markers",
+			markerAuthor: "maintainer",
+			comments:     strings.ReplaceAll(comments, "queue-bot", "maintainer"),
+			want:         openPR{ReviewApproved: true, RebaseConflicted: true},
+			wantRead:     []string{"issues/12/comments"},
+		},
 		{
 			name:     "approved head, paths unread",
 			want:     openPR{RebaseConflicted: true, ReviewApproved: true},
@@ -614,6 +628,7 @@ func TestReadComments(t *testing.T) {
 			}, "", 0, "")
 			g := newGH()
 			g.viewer = "queue-bot"
+			g.markerAuthor = tt.markerAuthor
 			pr := openPR{candidate: candidate{Number: 12, Head: head}, HeadRef: "branch"}
 			baseTip := base
 			var objects *scratchObjects

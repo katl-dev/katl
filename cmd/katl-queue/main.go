@@ -73,7 +73,7 @@ Commands:
   autopilot [--milestone M] [--apply] [--once] [--interval D]
                     rebase held PRs, enqueue what merges cleanly, dequeue
                     unmergeable entries and explain ejections
-  labels [--milestone M] [--apply]
+  labels [--marker-author LOGIN] [--milestone M] [--apply]
                     set each open PR's state label (automerge or blocked/<reason>)
                     from its state and remove stale ones; autopilot --apply does
                     the same
@@ -215,7 +215,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	interval := time.Minute
 	var (
-		milestone                string
+		milestone, markerAuthor  string
 		applyChanges, next, once bool
 		notify, allowPending     bool
 		resume                   string
@@ -247,6 +247,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "prune-runs":
 		flags.BoolVar(&applyChanges, "apply", false, "cancel the runs instead of reporting them")
 	case "labels":
+		flags.StringVar(&markerAuthor, "marker-author", "", "read queue markers from this login (default: authenticated user)")
 		flags.StringVar(&milestone, "milestone", "", "limit to this milestone")
 		flags.BoolVar(&applyChanges, "apply", false, "change the labels instead of reporting the changes")
 	case "autopilot":
@@ -357,6 +358,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		return planCommand(ctx, g, milestone, applyChanges, stdout)
 	case "labels":
+		g.markerAuthor = markerAuthor
 		return labelsPass(ctx, g, milestone, !applyChanges, stdout)
 	case "prune-runs":
 		return pruneRuns(ctx, g, time.Now(), applyChanges, stdout)
