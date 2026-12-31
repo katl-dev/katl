@@ -65,8 +65,13 @@ func (registry *extensionRegistry) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	}
 }
 
-// serveExtensionRegistry answers every registry request with registry.
 func serveExtensionRegistry(t *testing.T, registry *extensionRegistry) {
+	t.Helper()
+	serveRegistry(t, registry)
+}
+
+// serveRegistry answers every registry request with registry.
+func serveRegistry(t *testing.T, registry http.Handler) {
 	t.Helper()
 	t.Setenv("DOCKER_CONFIG", t.TempDir())
 	server := httptest.NewTLSServer(registry)

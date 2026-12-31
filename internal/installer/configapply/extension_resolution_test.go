@@ -357,3 +357,52 @@ func retainedExtensionBase(t *testing.T, role string) (TrustedBundleRequest, str
 	}
 	return base, path
 }
+
+// A node records the tag an operator wrote, and katlctl sends that tag again
+// with the record of the digest it admitted. The node must resolve the tag on
+// every apply, so that a moved tag cannot use the earlier digest's admission.
+func TestPrepareRefusesAdmissionOfMovedTag(t *testing.T) {
+	base, installed := explicitExtensionBase(t)
+	current := &base.CurrentManifest.Node.SystemExtensions[0]
+	current.Bundle = current.Repository() + ":stable"
+	record := extensionAdmission(t, *current)
+	selections := []systemextensionbundle.Selection{{Bundle: current.Bundle}}
+	desired := base.CurrentManifest
+	desired.Node.SystemExtensions = nil
+	document, err := RenderNodeConfigurationChange(RenderNodeRequest{
+		Manifest: desired, SystemExtensionSelections: &selections,
+		SystemExtensionAdmissions: []extensionprovenance.Record{record}, ExtensionAdmission: true,
+		NodeName: base.NodeName, SourceID: base.SourceID, DesiredVersion: base.DesiredVersion,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
+		payload := current.Payloads[0]
+		return systemextensionbundle.Resolved{
+			OCIManifestDigest:    "sha256:" + strings.Repeat("d", 64),
+			BundleManifestDigest: current.BundleManifestDigest,
+			Bundle: systemextensionbundle.Bundle{
+				ArtifactVersion: current.ArtifactVersion, PayloadVersion: current.PayloadVersion,
+				Architecture: current.Architecture, SupportedRuntimeInterfaces: current.SupportedRuntimeInterfaces,
+			},
+			Payloads: []systemextensionbundle.Payload{{
+				Descriptor: systemextensionbundle.Descriptor{
+					Role: payload.Role, MediaType: payload.MediaType, Digest: payload.Digest,
+					SizeBytes: payload.SizeBytes, FileName: payload.Name,
+				},
+				Data: data,
+			}},
+		}, nil
+	}
+
+	_, err = PrepareNodeConfigurationChange(context.Background(), string(document), base, moved)
+
+	if err == nil || !strings.Contains(err.Error(), "matches no selected extension") {
+		t.Fatalf("preparation error = %v, want the moved tag's record refused", err)
+	}
+}

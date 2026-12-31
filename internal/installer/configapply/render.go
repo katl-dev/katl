@@ -2,6 +2,7 @@ package configapply
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"gopkg.in/yaml.v3"
 )
@@ -26,6 +28,9 @@ const OperationKindEncryptedVolumes = "encrypted-volumes/v1"
 
 type RenderNodeRequest struct {
 	SystemExtensionSelections *[]systemextensionbundle.Selection
+	// SystemExtensionBundles is the content of selections, keyed by bundle
+	// reference, for a preparation that cannot reach their registries.
+	SystemExtensionBundles    map[string]payloadbundle.Supplied
 	NodeName                  string
 	Manifest                  manifest.Manifest
 	Kubeadm                   kubeadmconfig.NodeInput
@@ -75,6 +80,7 @@ type renderedNodeConfigurationChangeSpec struct {
 	SystemExtensionPayloads   []SystemExtensionPayload                    `yaml:"systemExtensionPayloads,omitempty"`
 	SystemExtensionAdmissions *admissionRecords                           `yaml:"systemExtensionAdmissions,omitempty"`
 	SystemExtensionPolicy     *renderedExtensionPolicy                    `yaml:"systemExtensionPolicy,omitempty"`
+	SystemExtensionBundles    []suppliedExtensionBundle                   `yaml:"systemExtensionBundles,omitempty"`
 }
 
 // renderedExtensionPolicy drops Policy's IsZero, which omitempty would
@@ -173,6 +179,9 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 			overlay.SystemExtensions = nil
 		}
 	}
+	if len(request.SystemExtensionBundles) != 0 && request.SystemExtensionSelections == nil {
+		return nil, fmt.Errorf("system extension bundles require extension selections")
+	}
 	document := renderedNodeConfigurationChange{
 		APIVersion: NodeConfigurationChangeAPIVersion,
 		Kind:       NodeConfigurationChangeKind,
@@ -185,6 +194,7 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 			SystemExtensionSelections: request.SystemExtensionSelections,
 			KubeadmConfigs:            kubeadmConfigs,
 			SystemExtensionPayloads:   slices.Clone(request.SystemExtensionPayloads),
+			SystemExtensionBundles:    renderSuppliedBundles(request.SystemExtensionBundles),
 			NodeOverrides: map[string]renderedNodeConfigurationOverlay{
 				nodeName: overlay,
 			},
@@ -203,6 +213,25 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 		return nil, fmt.Errorf("marshal node configuration change: %w", err)
 	}
 	return data, nil
+}
+
+// renderSuppliedBundles orders the content so that equal inputs render equally.
+func renderSuppliedBundles(bundles map[string]payloadbundle.Supplied) []suppliedExtensionBundle {
+	var rendered []suppliedExtensionBundle
+	for _, reference := range slices.Sorted(maps.Keys(bundles)) {
+		bundle := suppliedExtensionBundle{
+			Reference: reference,
+			Manifest:  bundles[reference].Manifest,
+		}
+		for _, digest := range slices.Sorted(maps.Keys(bundles[reference].Blobs)) {
+			bundle.Blobs = append(bundle.Blobs, suppliedBlob{
+				Digest: digest,
+				Data:   bundles[reference].Blobs[digest],
+			})
+		}
+		rendered = append(rendered, bundle)
+	}
+	return rendered
 }
 
 // renderExtensionAdmission owns which agents receive the extension policy and

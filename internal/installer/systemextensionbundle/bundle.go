@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"path"
 	"sort"
 	"strings"
@@ -121,6 +123,27 @@ func Resolve(ctx context.Context, request ResolveRequest) (Resolved, error) {
 		Bundle:               bundle,
 		Payloads:             payloads,
 		Metadata:             metadata,
+	}, nil
+}
+
+// Download reads a pinned bundle's OCI content from its registry, to supply it
+// to a resolver that cannot reach one. The resolver verifies it against the pin.
+func Download(ctx context.Context, reference string, client *http.Client) (payloadbundle.Supplied, error) {
+	fetched, err := payloadbundle.Fetch(ctx, payloadbundle.FetchRequest{
+		Reference:            reference,
+		ArtifactType:         ArtifactType,
+		ConfigMediaType:      ConfigMediaType,
+		Client:               client,
+		UseDockerCredentials: true,
+	})
+	if err != nil {
+		return payloadbundle.Supplied{}, fmt.Errorf("download system extension bundle %q: %w", reference, err)
+	}
+	blobs := maps.Clone(fetched.Layers)
+	blobs[fetched.Manifest.Config.Digest.String()] = fetched.Config
+	return payloadbundle.Supplied{
+		Manifest: fetched.ManifestBytes,
+		Blobs:    blobs,
 	}, nil
 }
 

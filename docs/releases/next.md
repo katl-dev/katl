@@ -12,3 +12,10 @@ Kubernetes, add `systemd-timesyncd.service` to
 [`hostConfiguration.maskedUnits`](https://github.com/katl-dev/katl/blob/main/docs/reference/cluster-config.md#masked-units)
 and run `katlctl cluster apply` before you upgrade, so that two daemons never
 adjust the same clock. Removing the unit from `enabledUnits` no longer stops it.
+
+## Extensions selected by tag on older nodes
+
+`katlctl cluster apply` sends each `bundle:` selection with the digest it
+checked. A node on a release before v2026.11.9 stages that as a change to its
+extensions, so the first apply of a selection written with a tag takes effect
+after one reboot.
