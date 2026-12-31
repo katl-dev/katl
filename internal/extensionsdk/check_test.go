@@ -123,7 +123,7 @@ func staticErrors(t *testing.T, image string) string {
 func TestCheckBuiltExtension(t *testing.T) {
 	workstationtest.Tool(t, "mkfs.erofs")
 	scaffold(t)
-	for _, args := range [][]string{{"pin", "demo", "1.0.0"}, {"build", "demo"}} {
+	for _, args := range [][]string{{"pin", "demo", "1.0.0"}, {"fetch", "demo"}, {"build", "demo"}} {
 		if output, err := runCommand(t, args...); err != nil {
 			t.Fatalf("%v = %q, %v", args, output, err)
 		}

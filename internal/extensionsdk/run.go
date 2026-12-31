@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -25,10 +26,10 @@ const (
 // author commands: the SDK image runs it, and `katlctl` and the build
 // workflow run the SDK.
 func Run(ctx context.Context, c Command, stdout io.Writer) error {
-	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
-	defer cancel()
 	directory := filepath.Join("extensions", c.Name)
 	client := &http.Client{Timeout: sourceAttemptTimeout}
+
+	request := extensionbuild.BuildRequest{Directory: directory, Version: c.Version, BuildDirectory: buildDirectory}
 
 	switch c.Verb {
 	case "new":
@@ -45,6 +46,8 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 
 	case "pin":
 		recipe := filepath.Join(directory, extensionbuild.RecipeFile)
+		ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
+		defer cancel()
 		pinned, err := extensionbuild.PinFile(ctx, client, recipe, c.Version, c.ResetRevision)
 		if err != nil {
 			return err
@@ -62,13 +65,23 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		}
 		return nil
 
+	case "fetch":
+		ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
+		defer cancel()
+		return extensionbuild.Fetch(ctx, client, request)
+
+	case "compile":
+		recipe, _, err := extensionbuild.ReadEntry(directory, c.Version)
+		if err != nil || recipe.Build == nil {
+			return err
+		}
+		if err := requireNoNetwork(net.Interfaces); err != nil {
+			return err
+		}
+		return extensionbuild.Compile(ctx, request, Scratch, stdout)
+
 	case "build":
-		built, err := extensionbuild.Build(ctx, extensionbuild.BuildRequest{
-			Directory:      directory,
-			Version:        c.Version,
-			BuildDirectory: buildDirectory,
-			Client:         client,
-		})
+		built, err := extensionbuild.Build(ctx, request)
 		if err != nil {
 			return err
 		}
@@ -85,6 +98,27 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		return check(ctx, directory, buildDirectory, Target, c, stdout)
 	}
 	return fmt.Errorf("unknown command %s", c.Verb)
+}
+
+// requireNoNetwork refuses to run a build script where it could reach anything
+// but itself, whatever started the SDK.
+func requireNoNetwork(interfaces func() ([]net.Interface, error)) error {
+	found, err := interfaces()
+	if err != nil {
+		return fmt.Errorf("check that the build has no network: %w", err)
+	}
+	for _, i := range found {
+		if i.Flags&net.FlagUp != 0 && i.Flags&net.FlagLoopback == 0 {
+			return fmt.Errorf("the build script runs only without network, and the interface %s is up; run the SDK's compile command with --network=none", i.Name)
+		}
+	}
+	return nil
+}
+
+// CompiledDirectory is the workspace path that compile writes for the extension
+// name, and the only one that a build script can write.
+func CompiledDirectory(name string) string {
+	return extensionbuild.CompiledDirectory(buildDirectory, name)
 }
 
 // authorCommand is the command line that runs verb for the extension and

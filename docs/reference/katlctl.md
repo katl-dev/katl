@@ -151,10 +151,11 @@ supported instead of assuming nothing happened or immediately wiping the node.
 ## Build a system extension
 
 An extension author builds a bundle from a recipe and checks it against a KatlOS
-image, without root and without running any of the extension's code. The
-commands start the extension SDK image of this katlctl's release, by its digest,
-with rootless podman or docker. The container sees only the workspace and, for
-`test`, the target image, read-only. A katlctl and an SDK that declare different
+image, without root. The commands start the extension SDK image of this
+katlctl's release, by its digest, with rootless podman or docker. The only code
+of the extension that any of them runs is the build script of a recipe that has
+one, in a container without network. The container sees only the workspace and,
+for `test`, the target image, read-only. A katlctl and an SDK that declare different
 contracts refuse to run together; install the katlctl release that matches. A
 development build of katlctl has no published SDK: pass
 `--sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST` on `new`, `pin`,
@@ -180,6 +181,27 @@ the [SPDX License List](https://spdx.org/licenses/) and its exceptions, such as
 tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
 join the sysext. The files under `rootfs/etc` become a confext.
 
+To compile from source, add `build` to the recipe and write the script it names:
+
+```yaml
+build:
+  script: build.sh
+  sources: [source]
+```
+
+`sh` runs the script in the unpacked tar or gzip-compressed tar source that
+`sources` names, which every version must have. When the archive holds one
+top-level directory, the script starts inside it. It installs under `$DESTDIR`,
+for example `make DESTDIR="$DESTDIR" install`, and only the paths that an
+extension may hold are accepted. `$SOURCE_DIR` is the unpacked source and
+`SOURCE_DATE_EPOCH` is set to 0, so that a build that honours it is
+reproducible. The SDK has `gcc`, `make`, binutils and `pkg-config`, and builds
+against glibc only: a library that the SDK lacks is not available to the script.
+The script has no network and cannot change the workspace. A program or library
+that links dynamically needs one `$ORIGIN`-relative `RUNPATH` to
+`/usr/lib/NAME/lib`, also when it needs only glibc; for a program in `/usr/bin`,
+link with `-Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib/NAME/lib'`.
+
 `pin NAME VERSION` and `build NAME` read `extensions/NAME` under the current
 directory, the workspace root, where `build` also keeps `_build`.
 
@@ -188,7 +210,8 @@ every other entry, as written. `--reset-revision` also sets the entry's
 revision to 1, for a new upstream version. It never prompts, so a workflow can
 run it.
 
-`build NAME [VERSION]` fetches the pinned sources, builds the
+`build NAME [VERSION]` fetches the pinned sources, runs the build script when
+the recipe has one, builds the
 images with the SDK's `mkfs.erofs`, and writes an OCI layout to
 `_build/extensions/NAME/VERSION-katl.REVISION`. The bundle declares the
 requirements and claims that bundle inspection derives from those images, so

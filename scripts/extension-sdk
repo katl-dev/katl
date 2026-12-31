@@ -8,12 +8,32 @@
 # internal/glibcabi/x86-64.tsv; Containerfile.extension-sdk checks the copy
 # against the digest this script computes from the repository file. The image
 # digest is the manifest digest in DIRECTORY/index.json, printed as digest=.
-# Publication and attestation belong to the release workflows.
+# Before saving, the image builds internal/extensionsdk/testdata/probe as a
+# build runs it, so its toolchain, its sandbox and inspection are checked
+# together. Publication and attestation belong to the release workflows.
 set -euo pipefail
 
 repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 baseline="$repo_root/internal/glibcabi/x86-64.tsv"
 context=""
+
+# probe compiles without network and with a read-only workspace, then packs and
+# inspects what the toolchain produced.
+probe() {
+    local image="$1" from="$repo_root/internal/extensionsdk/testdata/probe" workspace="$context/probe" sha
+    local run=(podman run --rm --network=none --cap-drop=all --security-opt=no-new-privileges --security-opt=label=disable --workdir /workspace)
+    mkdir -p "$workspace/extensions/probe" "$workspace/_build/sources" "$workspace/_build/compiled/probe"
+    tar --create --file "$context/source.tar" --directory "$from" --sort=name --mtime=@0 --owner=0 --group=0 source
+    read -r sha _ < <(sha256sum "$context/source.tar")
+    cp "$context/source.tar" "$workspace/_build/sources/$sha"
+    cp "$from/build.sh" "$workspace/extensions/probe/"
+    sed "s/SHA256\$/$sha/" "$from/recipe.yaml" >"$workspace/extensions/probe/recipe.yaml"
+
+    "${run[@]}" --volume "$workspace:/workspace:ro" \
+        --volume "$workspace/_build/compiled/probe:/workspace/_build/compiled/probe" \
+        "$image" compile probe >&2
+    "${run[@]}" --volume "$workspace:/workspace" "$image" build probe >&2
+}
 
 build() {
     local directory="$1" baseline_sha tag=localhost/katl-extension-sdk:build
@@ -27,9 +47,9 @@ build() {
 
     podman build --signature-policy "$repo_root/containers-policy.json" --format oci \
         --file "$repo_root/Containerfile.extension-sdk" \
-        --build-arg "FEDORA_RELEASE=$("$repo_root/scripts/fedora-release")" \
         --build-arg "BASELINE_SHA256=$baseline_sha" \
         --tag "$tag" "$context" >&2
+    probe "$tag"
     podman save --format oci-dir --output "$directory" "$tag" >&2
     printf 'digest=%s\n' "$(jq -er '.manifests | if length == 1 then .[0].digest else error("the layout must hold one image") end' "$directory/index.json")"
 }

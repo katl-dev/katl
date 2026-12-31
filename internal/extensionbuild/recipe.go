@@ -1,7 +1,9 @@
 // Package extensionbuild builds an external system extension, an OCI layout
 // of a katl.system-extension.v3 bundle, from a recipe and its rootfs
-// directory. It runs unprivileged and executes no payload code: sources are
-// fetched, unpacked and copied, never run.
+// directory. It runs unprivileged in three steps: Fetch downloads the pinned
+// sources, Compile runs the recipe's build script, and Build packs the result.
+// Only Compile runs recipe code, and none of the three executes a file that it
+// packs.
 package extensionbuild
 
 import (
@@ -9,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -40,8 +43,17 @@ type Recipe struct {
 	Kind       string    `yaml:"kind"`
 	Name       string    `yaml:"name"`
 	ABI        string    `yaml:"abi"`
+	Build      *Script   `yaml:"build,omitempty"`
 	Install    []Install `yaml:"install,omitempty"`
 	Versions   []Entry   `yaml:"versions"`
+}
+
+// Script compiles content from source. Script is a shell script in the
+// extension's directory, and Sources names the one source that it finds
+// unpacked in SOURCE_DIR.
+type Script struct {
+	Script  string   `yaml:"script"`
+	Sources []string `yaml:"sources"`
 }
 
 // Install places a file from a source into the extension. A From with a Path
@@ -126,6 +138,10 @@ func (r Recipe) validate() error {
 		}
 	}
 
+	if err := r.validateBuild(); err != nil {
+		return fmt.Errorf("build: %w", err)
+	}
+
 	for _, install := range r.Install {
 		if install.From == "" || install.To == "" {
 			return errors.New("every install entry needs from and to")
@@ -137,6 +153,24 @@ func (r Recipe) validate() error {
 		}
 		if err := checkSubstitutions(install.Path); err != nil {
 			return fmt.Errorf("install from %q: path: %w", install.From, err)
+		}
+	}
+	return nil
+}
+
+func (r Recipe) validateBuild() error {
+	if r.Build == nil {
+		return nil
+	}
+	if !filepath.IsLocal(r.Build.Script) {
+		return fmt.Errorf("script %q must be a path inside the extension's directory", r.Build.Script)
+	}
+	if len(r.Build.Sources) != 1 {
+		return fmt.Errorf("sources must name exactly one source, not %d", len(r.Build.Sources))
+	}
+	for _, entry := range r.Versions {
+		if _, ok := entry.Sources[r.Build.Sources[0]]; !ok {
+			return fmt.Errorf("version %s has no source %q", entry.Version, r.Build.Sources[0])
 		}
 	}
 	return nil
