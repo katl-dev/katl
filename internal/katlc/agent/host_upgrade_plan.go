@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/systemdunit"
 )
 
 type preparedHostUpgrade struct {
@@ -140,6 +141,12 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 	if err != nil {
 		return preparedHostUpgrade{}, err
 	}
+	// The carried target is read before the carried layer is replaced.
+	_, carried, err := e.carriedActivationTarget(&plan)
+	if err != nil {
+		return preparedHostUpgrade{}, err
+	}
+	extensions.actions = configapply.UpgradeUnitActions(extensions.actions, systemdunit.TargetUnits(carried), extensions.manifest.Node)
 	var work string
 	if files != nil {
 		work, err = e.prepareUpgradeConfig(&plan, extensions.manifest, files)

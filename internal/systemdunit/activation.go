@@ -1,6 +1,9 @@
 package systemdunit
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 const TargetName = "katl-configured-units.target"
 
@@ -19,4 +22,17 @@ func (a Activation) Target() string {
 		"Wants=" + strings.Join(a.Enabled, " ") + "\n" +
 		"Requires=" + strings.Join(a.Required, " ") + "\n" +
 		"After=" + strings.Join(a.Required, " ") + "\n"
+}
+
+// TargetUnits returns the units a rendered activation target wants or requires.
+func TargetUnits(content []byte) []string {
+	var units []string
+	for line := range strings.Lines(string(content)) {
+		key, value, _ := strings.Cut(line, "=")
+		if key == "Wants" || key == "Requires" {
+			units = append(units, strings.Fields(value)...)
+		}
+	}
+	slices.Sort(units)
+	return slices.Compact(units)
 }

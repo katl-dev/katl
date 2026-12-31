@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -569,6 +570,21 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		retry.OperationID = "host-upgrade-2"
 		retry.Interruption = ""
 		if record, err = store.Create(retry, "accepted", now.Add(3*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if kind == OperationKindHostUpgrade && !refused && interrupt == "" {
+		// The previous release did not enable a time service, so the plan says
+		// that this one will.
+		planned, err := executor.planHostUpgrade(t.Context(), record, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := generation.ConfigApplyEffect{Action: "enable-and-start", Target: "systemd unit systemd-timesyncd.service", Status: generation.ConfigApplyActionPlanned}
+		if actions := planned.extensions.actions; len(actions) != 1 || !slices.Equal(actions[0].Effects, []generation.ConfigApplyEffect{want}) {
+			t.Fatalf("planned actions = %+v, want only %+v", actions, want)
+		}
+		if err := planned.close(); err != nil {
 			t.Fatal(err)
 		}
 	}
