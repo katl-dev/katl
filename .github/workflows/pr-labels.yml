@@ -1,13 +1,9 @@
 name: PR labels
 
 on:
-  pull_request_target:
-    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft, closed, enqueued, dequeued, auto_merge_enabled, auto_merge_disabled, review_requested, review_request_removed]
-  pull_request_review:
-    types: [submitted, edited, dismissed]
   workflow_run:
-    workflows: [CI]
-    types: [completed]
+    workflows: [CI, PR label events]
+    types: [requested, completed]
   issue_comment:
     types: [created, edited, deleted]
   schedule:
@@ -16,11 +12,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
-  checks: read
-  statuses: read
-  actions: read
 
 env:
   GIT_HTTP_LOW_SPEED_LIMIT: 1
@@ -28,19 +19,20 @@ env:
 
 jobs:
   labels:
+    environment: pr-labels
     if: >-
-      github.repository == 'katl-dev/katl' &&
-      (github.event_name != 'workflow_run' || github.event.workflow_run.event == 'pull_request') &&
-      (github.event_name != 'pull_request_review' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      (github.event_name != 'issue_comment' || (github.event.issue.pull_request && contains(github.event.comment.body, '<!-- katl-queue:')))  &&
-      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+      github.repository == 'katl-dev/katl' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.name == 'CI' && github.event.workflow_run.event == 'pull_request') ||
+        (github.event.workflow_run.name == 'PR label events' && github.event.action == 'requested')) &&
+      (github.event_name != 'issue_comment' || (github.event.issue.pull_request && contains(github.event.comment.body, '<!-- katl-queue:')))
     # A single pass covers all PRs, including those blocked by a changed parent.
     concurrency:
       group: katl-pr-labels
       cancel-in-progress: false
     # Only run trusted main code. The event is a wake-up, never a source of code or arguments.
     runs-on: ubuntu-26.04
-    timeout-minutes: 14
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         id: checkout
@@ -61,9 +53,22 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+      - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        id: labels
+        timeout-minutes: 2
+        with:
+          client-id: ${{ vars.LABELS_CLIENT_ID }}
+          private-key: ${{ secrets.LABELS_PRIVATE_KEY }}
+          permission-merge-queues: read
+          permission-contents: read
+          permission-checks: read
+          permission-statuses: read
+          permission-actions: read
+          permission-issues: write
+          permission-pull-requests: write
       - name: Reconcile PR labels
         timeout-minutes: 6
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.labels.outputs.token }}
           MARKER_AUTHOR: ${{ vars.KATL_QUEUE_MARKER_AUTHOR }}
         run: scripts/katl-queue labels --apply --marker-author "${MARKER_AUTHOR:?configure KATL_QUEUE_MARKER_AUTHOR}"

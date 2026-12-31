@@ -1,0 +1,19 @@
+name: PR label events
+
+# CI already signals opened, reopened and synchronize. These other events
+# wake the main-branch workflow without giving PR code a write credential.
+on:
+  pull_request:
+    types: [edited, ready_for_review, converted_to_draft, closed, enqueued, dequeued, auto_merge_enabled, auto_merge_disabled, review_requested, review_request_removed]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 2
+    steps:
+      - run: echo 'PR labels refresh requested'
+        timeout-minutes: 1

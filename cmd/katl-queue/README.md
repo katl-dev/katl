@@ -393,11 +393,16 @@ label, adding `blocked/conflict` where the PR still conflicts. It manages the
 same PRs as `autopilot`. When no open PR carries `needs-rebase`, the command
 says the label is ready to delete.
 
-The PR labels workflow reconciles all open PRs when a PR opens or changes,
-after CI and on a schedule. It uses `--marker-author` with the repository
+The PR labels workflow reconciles all open PRs when CI is requested for a
+PR, when CI completes, on PR state and review events and on a schedule.
+The PR label events workflow signals changes that do not start CI. It has
+no write permissions. The trusted job runs on main in the `pr-labels`
+environment. It uses `LABELS_CLIENT_ID` and `LABELS_PRIVATE_KEY` for a
+repository App because the default token cannot request merge queue reads.
+It uses `--marker-author` with the repository
 variable `KATL_QUEUE_MARKER_AUTHOR` to recognise queue markers from the
 login that runs autopilot, stack and watch commands. Other logins’ markers are ignored.
-Review records retain their own author checks. The Actions bot posts any
+Review records retain their own author checks. The labels App posts any
 blocked/unknown explanations. Leave the local timer off while Actions owns labels.
 
 For a local alternative with Home Manager, set
