@@ -72,7 +72,7 @@ func (Policy) Refusal(record Record) error {
 	if record.Verdict != Invalid {
 		return nil
 	}
-	return fmt.Errorf("system extension %s@%s failed provenance verification: %s", record.Repository, record.OCIManifestDigest, record.Reason)
+	return fmt.Errorf("system extension %s@%s failed provenance verification: %s", record.Repository, record.OCIManifestDigest, record.ReasonLine())
 }
 
 // IsZero reports whether p is the effective default policy, report with no

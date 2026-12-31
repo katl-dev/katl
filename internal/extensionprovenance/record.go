@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type Record struct {
@@ -48,6 +49,17 @@ type Evidence struct {
 	MediaType string `json:"mediaType"`
 	Class     Class  `json:"class"`
 	Data      []byte `json:"data,omitempty"`
+}
+
+// ReasonLine folds the reason, which holds a line per attestation and can embed
+// text from registry-supplied attestations, into one printable line.
+func (r Record) ReasonLine() string {
+	return strings.Map(func(c rune) rune {
+		if unicode.IsPrint(c) {
+			return c
+		}
+		return ' '
+	}, strings.ReplaceAll(r.Reason, "\n", "; "))
 }
 
 // Records is the ordered set of admissions in the generation's extension records.
