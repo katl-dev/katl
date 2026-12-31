@@ -80,6 +80,7 @@ func (install *Context) reportDiskOperation(operation disk.DiskOperation) error 
 			target = argument
 		}
 	}
+	progress.record.DestructiveMutation = install.binding != nil
 	progress.record.Progress = &installstatus.Progress{Operation: operation.Name, Target: target, StartedAt: timeNow()}
 	progress.record.UpdatedAt = timeNow()
 	progress.err = install.Store.SaveStatus(context.Background(), progress.record)

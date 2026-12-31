@@ -31,7 +31,8 @@ three runtime paths each derived the system disk in their own way.
 3. One planner sees the system disk, every kept volume binding and every
    desired volume. Install and live apply both use it, so a conflict refused
    at install is refused live as well.
-4. Bindings made within an installer boot or a live apply only accumulate. A
+4. Bindings made within a live apply only accumulate, as do those of an
+   installer boot once it has run a destructive command. A
    retry reuses them or refuses; it never resolves a selector again in their
    place.
 5. A volume binding mounts only if it resolves by the binding rule below.
