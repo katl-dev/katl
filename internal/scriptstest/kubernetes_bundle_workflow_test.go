@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/workstationtest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -131,9 +132,7 @@ func TestKubernetesReleasePlan(t *testing.T) {
 			dir := t.TempDir()
 			// Substitute only the external discovery process; execute the real workflow policy.
 			stub := "#!/bin/sh\n[ \"$3\" = \"$EXPECTED_COMMAND\" ] || exit 2\n[ \"$QUERY_FAILURE\" != true ] || exit 1\nprintf '%s\\n' \"$RELEASE_MATRIX\"\n"
-			if err := os.WriteFile(filepath.Join(dir, "go"), []byte(stub), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			workstationtest.WriteExecutable(t, filepath.Join(dir, "go"), stub)
 			output := filepath.Join(dir, "output")
 			matrix := `{"include":[{"payloadVersion":"v1.37.0"}]}`
 			if test.empty {

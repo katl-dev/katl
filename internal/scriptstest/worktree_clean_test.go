@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/gittest"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 func TestWorktreeClean(t *testing.T) {
@@ -144,9 +145,7 @@ func TestWorktreeClean(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(filepath.Dir(copied), name), body, 0o755); err != nil {
-				t.Fatal(err)
-			}
+			workstationtest.WriteExecutable(t, filepath.Join(filepath.Dir(copied), name), string(body))
 		}
 		cmd := exec.Command(copied, f.wt)
 		cmd.Env = append(f.env, "KATL_DEVCLEAN="+devclean)
@@ -169,9 +168,7 @@ func TestWorktreeClean(t *testing.T) {
 		f := setup(t)
 		git(f, f.wt, "push", "--quiet", "origin", "feature")
 		partial := filepath.Join(t.TempDir(), "katl-devclean")
-		if err := os.WriteFile(partial, []byte("#!/bin/sh\necho 'incomplete: could not remove x' >&2\nexit 1\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		workstationtest.WriteExecutable(t, partial, "#!/bin/sh\necho 'incomplete: could not remove x' >&2\nexit 1\n")
 		cmd := exec.Command(script, f.wt)
 		cmd.Env = append(f.env, "KATL_REPO_ROOT="+f.repo, "KATL_DEVCLEAN="+partial)
 

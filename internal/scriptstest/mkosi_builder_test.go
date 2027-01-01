@@ -26,14 +26,15 @@ const (
 func builderFixture(t *testing.T, release, containerfile string) string {
 	t.Helper()
 	repo, fixture := repoRoot(t), t.TempDir()
-	for name, mode := range map[string]os.FileMode{"scripts/mkosi-builder": 0o755, "scripts/katl-devstorage": 0o755, "scripts/retry": 0o755, "scripts/fedora-release": 0o755, "containers-policy.json": 0o644} {
-		path := filepath.Join(fixture, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, mustReadFile(t, filepath.Join(repo, name)), mode); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(filepath.Join(fixture, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"scripts/mkosi-builder", "scripts/katl-devstorage", "scripts/retry", "scripts/fedora-release"} {
+		workstationtest.WriteExecutable(t, filepath.Join(fixture, name), string(mustReadFile(t, filepath.Join(repo, name))))
+	}
+	policy := mustReadFile(t, filepath.Join(repo, "containers-policy.json"))
+	if err := os.WriteFile(filepath.Join(fixture, "containers-policy.json"), policy, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	runGit(t, fixture, "init", "--quiet")
 	writeBuilderInputs(t, fixture, release, containerfile)

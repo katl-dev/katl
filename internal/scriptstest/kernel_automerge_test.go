@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/workstationtest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -206,9 +207,7 @@ case "$1 $2" in
 esac
 `,
 			} {
-				if err := os.WriteFile(filepath.Join(directory, name), []byte(contents), 0o755); err != nil {
-					t.Fatal(err)
-				}
+				workstationtest.WriteExecutable(t, filepath.Join(directory, name), contents)
 			}
 			command := exec.Command("bash", "-euo", "pipefail", "-c", strings.Join(scripts, "\n"))
 			command.Dir = directory

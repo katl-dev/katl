@@ -270,7 +270,7 @@ func TestSetupToolsRejectsSourceWithoutCIShell(t *testing.T) {
 				if err := os.MkdirAll(filepath.Dir(filepath.Join(work, file)), 0o755); err != nil {
 					t.Fatal(err)
 				}
-				writeExecutable(t, filepath.Join(work, file), "#!/bin/sh\n")
+				workstationtest.WriteExecutable(t, filepath.Join(work, file), "#!/bin/sh\n")
 			}
 
 			// An empty PATH shows the check runs before Nix is installed.
@@ -374,7 +374,7 @@ func TestCIShellDropsSourceDateEpoch(t *testing.T) {
 func runCIShell(t *testing.T, record string, command ...string) string {
 	t.Helper()
 	bin := t.TempDir()
-	writeExecutable(t, filepath.Join(bin, "nix"), `#!/bin/sh
+	workstationtest.WriteExecutable(t, filepath.Join(bin, "nix"), `#!/bin/sh
 : > "`+record+`"
 while [ "$#" -gt 0 ] && [ "$1" != -c ]; do
     printf '%s\n' "$1" >> "`+record+`"
@@ -419,7 +419,7 @@ func TestHostedVMTestRunKeepsCallerPathAndRequiresSuite(t *testing.T) {
 	}
 	// Model sudo-rs, the stricter of the sudo implementations on hosted
 	// runners: PATH is always replaced, and only named variables are preserved.
-	writeExecutable(t, filepath.Join(sudoDir, "sudo"), `#!/bin/sh
+	workstationtest.WriteExecutable(t, filepath.Join(sudoDir, "sudo"), `#!/bin/sh
 preserve=
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -437,9 +437,9 @@ done
 exec `+env+` -i PATH=`+securePath+` "$@"
 `)
 	tool := filepath.Join(shellDir, "katl-shell-tool")
-	writeExecutable(t, tool, "#!/bin/sh\n")
+	workstationtest.WriteExecutable(t, tool, "#!/bin/sh\n")
 	report := filepath.Join(dir, "report")
-	writeExecutable(t, filepath.Join(work, "scripts", "vmtest-run"),
+	workstationtest.WriteExecutable(t, filepath.Join(work, "scripts", "vmtest-run"),
 		"#!/usr/bin/env bash\nprintf '%s\\n' \"$(command -v katl-shell-tool)\" \"$*\" \"$KATL_VMTEST_SUITE\" > \""+report+"\"\n")
 
 	var hostDirs []string
@@ -588,7 +588,7 @@ func TestDiagnosticsStageEvidenceInCIShell(t *testing.T) {
 			if err := os.MkdirAll(scripts, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			writeExecutable(t, filepath.Join(scripts, "ci-shell"), string(mustReadFile(t, filepath.Join(root, ciShell))))
+			workstationtest.WriteExecutable(t, filepath.Join(scripts, "ci-shell"), string(mustReadFile(t, filepath.Join(root, ciShell))))
 
 			bin := t.TempDir()
 			for _, tool := range []string{"awk", "bash", "cat", "cp", "df", "dirname", "env", "mkdir", "timeout", "true"} {
@@ -596,9 +596,9 @@ func TestDiagnosticsStageEvidenceInCIShell(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			writeExecutable(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n")
+			workstationtest.WriteExecutable(t, filepath.Join(bin, "sudo"), "#!/bin/sh\nexit 1\n")
 			goCalls := filepath.Join(work, "go-calls")
-			writeExecutable(t, filepath.Join(bin, "go"), `#!/bin/sh
+			workstationtest.WriteExecutable(t, filepath.Join(bin, "go"), `#!/bin/sh
 printf '%s %s\n' "${IN_CI_SHELL:-host}" "$*" >> "`+goCalls+`"
 case "$*" in
     "run ./cmd/katl-dev-evidence list") printf '%s\n' "$KATL_FAKE_EVIDENCE_LIST" ;;
@@ -609,7 +609,7 @@ esac
 			// substitution is disabled.
 			fetched := filepath.Join(work, "fetched")
 			if tc.nix {
-				writeExecutable(t, filepath.Join(bin, "nix"), `#!/bin/sh
+				workstationtest.WriteExecutable(t, filepath.Join(bin, "nix"), `#!/bin/sh
 if [ "$REALISED" != 1 ]; then
     case "$NIX_CONFIG" in
         *"substitute = false"*) echo 'cannot build the shell without substitution' >&2 ;;

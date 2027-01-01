@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/gittest"
+	"github.com/katl-dev/katl/internal/workstationtest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -176,9 +177,7 @@ func TestProductionBuildSelectsExtensionArtifact(t *testing.T) {
 [ "$*" = "extension-bundles $GITHUB_SHA" ] || exit 5
 printf '%s\n' '{"bundles":[{"flavour":"other","name":"inputs-first"},{"flavour":"example","name":"inputs-second"}]}'
 `
-	if err := os.WriteFile(filepath.Join(dir, "scripts", "katl-release"), []byte(stub), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	workstationtest.WriteExecutable(t, filepath.Join(dir, "scripts", "katl-release"), stub)
 	outputs := filepath.Join(dir, "output")
 	for _, track := range []string{"", "unsupported", "example"} {
 		out, err := runReleaseStep(dir, resolve, "KATL_FLAVOUR="+track, "GITHUB_SHA="+calledCommit, "GITHUB_OUTPUT="+outputs)

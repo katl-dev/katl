@@ -115,18 +115,16 @@ func newLockFixture(t *testing.T) lockFixture {
 		t.Fatal(err)
 	}
 	binary := filepath.Join(root, "scriptstest")
-	if err := os.WriteFile(binary, data, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	workstationtest.WriteExecutable(t, binary, string(data))
 	for _, name := range []string{"work", "retention"} {
 		if err := syscall.Mkfifo(filepath.Join(root, name+".fifo"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, mode := range []string{"go", "virsh", "rm"} {
-		writeExecutable(t, filepath.Join(root, mode), "#!/usr/bin/env bash\nexport KATL_LOCK_PROCESS="+mode+"\nexec \"$KATL_LOCK_TEST_BINARY\" -test.run='^TestVMTestLockProcess$' -- \"$@\"\n")
+		workstationtest.WriteExecutable(t, filepath.Join(root, mode), "#!/usr/bin/env bash\nexport KATL_LOCK_PROCESS="+mode+"\nexec \"$KATL_LOCK_TEST_BINARY\" -test.run='^TestVMTestLockProcess$' -- \"$@\"\n")
 	}
-	writeExecutable(t, filepath.Join(root, "tool"), "#!/usr/bin/env bash\nexit 0\n")
+	workstationtest.WriteExecutable(t, filepath.Join(root, "tool"), "#!/usr/bin/env bash\nexit 0\n")
 	goBin := prebuiltGo(t, root)
 	runID := "lock-" + filepath.Base(root)
 	lease := filepath.Join(os.Getenv("KATL_VMTEST_HOST_STATE_DIR"), fmt.Sprintf("katl-vmtest-leases-%d", os.Getuid()), runID)
@@ -154,7 +152,7 @@ func prebuiltGo(t *testing.T, root string) string {
 		buildCommand(t, bin, name)
 	}
 	path := filepath.Join(bin, "go")
-	writeExecutable(t, path, fmt.Sprintf(`#!/usr/bin/env bash
+	workstationtest.WriteExecutable(t, path, fmt.Sprintf(`#!/usr/bin/env bash
 case "$1 ${2-}" in
   "env "* | "telemetry off") exec %q "$@" ;;
   "run ./cmd/katl-vmtest-health" | "run ./cmd/katl-vmtest-ran")
