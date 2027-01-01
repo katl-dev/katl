@@ -107,7 +107,7 @@ var refusingUnitReferences = map[string]bool{
 	"BindTo": true, "BindsTo": true, "Conflicts": true, "JoinsNamespaceOf": true,
 	"OnFailure": true, "OnSuccess": true, "PropagateReloadFrom": true, "PropagateReloadTo": true,
 	"PropagatesReloadTo": true, "PropagatesStopTo": true, "ReloadPropagatedFrom": true,
-	"Requires": true, "Service": true, "Slice": true, "Sockets": true, "StopPropagatedFrom": true,
+	"Requires": true, "RequiresOverridable": true, "Service": true, "Slice": true, "Sockets": true, "StopPropagatedFrom": true,
 	"Unit": true, "Upholds": true, "WantedBy": true, "Wants": true,
 }
 

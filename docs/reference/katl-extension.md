@@ -94,7 +94,7 @@ It offers everything else to the host through a named entry:
   other directive that refers to a unit. The extension selection decides which
   units are enabled: `[Install]` may hold `WantedBy=` of an unprotected unit,
   which a release may ignore, and no `Alias=`, `Also=`, `RequiredBy=` or
-  `UpheldBy=`. A unit name cannot end in `-` before its suffix, and a socket,
+  `UpheldBy=`. A unit name cannot have `-` directly before its suffix or before `@`, and a socket,
   timer, path or automount unit cannot share the name of a protected service or
   mount. A service runs as root unless it sets `DynamicUser=yes`.
 - A containerd runtime handler goes in the confext. The shim that containerd

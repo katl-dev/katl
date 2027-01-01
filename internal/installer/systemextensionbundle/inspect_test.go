@@ -320,6 +320,7 @@ func TestInspectUnitRelations(t *testing.T) {
 		{"requires.service", unit + "Requires=containerd.service\n", protects("Requires", "containerd.service")},
 		{"stops.service", unit + "PropagatesStopTo=kubelet.service\n", protects("PropagatesStopTo", "kubelet.service")},
 		{"upholds.service", unit + "Upholds=kubelet.service\n", protects("Upholds", "kubelet.service")},
+		{"overridable.service", unit + "RequiresOverridable=containerd.service\n", protects("RequiresOverridable", "containerd.service")},
 		{"agent.service", unit + "Wants=katlc-agent.service\n", protects("Wants", "katlc-agent.service")},
 		{"timed.timer", "[Timer]\nUnit=kubelet.service\n", protects("Unit", "kubelet.service")},
 		{"wanted.service", "[Install]\nWantedBy=kubelet.service\n", protects("WantedBy", "kubelet.service")},
@@ -380,6 +381,7 @@ func TestInspectUnitNames(t *testing.T) {
 	refused := []string{
 		"kubelet.timer", "containerd.socket", "sshd.path", "var.automount",
 		"systemd-.service", "systemd-.service.d", "etc-.mount",
+		"systemd-@.service", "systemd-@.service.d",
 	}
 	sysext := inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
@@ -390,6 +392,8 @@ func TestInspectUnitNames(t *testing.T) {
 		{name: units + "systemd-.service", content: "[Service]\nType=oneshot\n"},
 		{name: units + "systemd-.service.d/10.conf", content: "[Service]\nType=oneshot\n"},
 		{name: units + "etc-.mount", content: "[Mount]\nWhat=tmpfs\n"},
+		{name: units + "systemd-@.service", content: "[Service]\nType=oneshot\n"},
+		{name: units + "systemd-@.service.d/10.conf", content: "[Service]\nType=oneshot\n"},
 	})
 	bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
 

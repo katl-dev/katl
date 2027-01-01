@@ -425,9 +425,9 @@ ignores `KATL_EXTENSION_ABI`.
   holds a backslash, because the name systemd would read cannot be judged.
 - **Unit names.** A socket, timer or path unit cannot be named after a
   protected service, nor an automount unit after a protected mount, because it
-  activates the unit of its own name. No unit name ends in `-` before its
-  suffix, because its drop-in directory would apply to every unit with that
-  prefix.
+  activates the unit of its own name. No unit name has `-` directly before its
+  suffix or before `@`, because its drop-in directory would apply to every unit
+  with that prefix.
 - **Enablement.** The selection decides which units are enabled, and a unit has
   one name. A release may ignore `[Install]`. `Alias=`, `Also=`,
   `RequiredBy=` and `UpheldBy=` are rejected whatever they name, and
@@ -451,8 +451,8 @@ files, and it does not judge:
   protected service requires;
 - an ordering cycle built from `After=` and `Before=`, which systemd breaks by
   dropping a job;
-- aliases of base units, `RequiresMountsFor=`, or `FailureAction=` and similar
-  settings;
+- aliases of base units, `RequiresMountsFor=`, `WantsMountsFor=`, or
+  `FailureAction=` and similar settings;
 - content other than unit files, such as `ENV{SYSTEMD_WANTS}` in udev rules and
   `SystemdService=` in D-Bus service files, which also start units.
 
