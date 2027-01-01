@@ -103,7 +103,6 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	// replaces Katl's default 10-lan.network.
 	const fixtureNetworkFile = "80-katl-vmtest-dhcp.network"
 	generationNetworkPath := "/var/lib/katl/generations/" + boot.generation + "/confext/etc/systemd/network/" + fixtureNetworkFile
-	selection := readGuestFile(t, ctx, boot.guest, selectionPath)
 	writeGuestFile(t, ctx, boot.guest, selectionPath, []byte(`{"truncated":`), 0o644)
 	boot.reboot()
 
@@ -121,10 +120,8 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 	}
 	boot.requireManaged("case-a")
 	status := boot.awaitStatus("case-a-status", "failed")
-	boot.requireDiagnostic("case A", status, activationUnit, "recovery network", "katlctl node logs", "katlctl cannot change, reboot or wipe the node")
-	if strings.Contains(status.BootHealthDiagnostic, "katlctl node reboot") {
-		t.Fatalf("case A diagnostic offers a reboot that an unreadable boot selection refuses: %q", status.BootHealthDiagnostic)
-	}
+	repair := "katlctl node generations select " + boot.generation
+	boot.requireDiagnostic("case A", status, activationUnit, "recovery network", "katlctl node logs", repair, "katlctl node reboot")
 	logs := runKatlctl(t, ctx, result, katlctl, "case-a-logs", "node", "logs", node.Name, "--unit", "katl-generation-activate", "--lines", "50")
 	if !strings.Contains(string(logs), "boot selection") {
 		t.Fatalf("case A node logs lack the activation error:\n%s", logs)
@@ -136,11 +133,15 @@ func TestInstalledRuntimeActivationFailureKeepsManagement(t *testing.T) {
 		t.Fatalf("case A changed boot ID from %s to %s", boot.bootID, got)
 	}
 
-	// Restoring the record makes the next activation healthy, which clears the
-	// recovery files that case A's state listed.
-	writeGuestFile(t, ctx, boot.guest, selectionPath, []byte(selection), 0o644)
-	boot.reboot()
-	boot.requireRestored("case-a-restore", state.Files, baselineRuntimeFiles)
+	// Selecting the running generation rebuilds the record, so that the next
+	// activation is healthy and clears the recovery files that case A's state
+	// listed. Only public katlctl commands repair the node.
+	listed := runKatlctl(t, ctx, result, katlctl, "case-a-generations", "node", "generations", "list", node.Name)
+	if !strings.Contains(string(listed), boot.generation) {
+		t.Fatalf("case A generations list lacks the running generation %s:\n%s", boot.generation, listed)
+	}
+	runKatlctl(t, ctx, result, katlctl, "case-a-select", "node", "generations", "select", boot.generation, node.Name)
+	boot.recover("case-a-restore", boot.generation, state.Files, baselineRuntimeFiles)
 
 	// Case B: a tampered confext fails the digest check, so the recovery
 	// network cannot trust the generation's files and writes Katl's default.

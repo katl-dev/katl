@@ -190,9 +190,8 @@ dashboard can start, a node with
 [encrypted state](storage-encryption.md#unlock-at-the-console) whose TPM cannot
 unlock it asks for the recovery key on `tty1`.
 
-Press `Ctrl+Alt+F2` for the local login console. Kernel and direct system
-console messages use `tty3` (`Ctrl+Alt+F3`) so they cannot scroll the dashboard
-or the login console. Serial output remains available on `ttyS0`. Katl owns
+An installed node has no local login shell. Kernel and direct system console
+messages use `tty3` (`Ctrl+Alt+F3`) so they cannot scroll the dashboard. Serial output remains available on `ttyS0`. Katl owns
 the graphical console kernel argument; custom serial consoles remain configurable.
 
 ## Check status and logs

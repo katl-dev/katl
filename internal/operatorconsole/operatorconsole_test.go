@@ -1559,6 +1559,14 @@ func TestDividerSkipsAlerts(t *testing.T) {
 	}
 }
 
+func TestRenderRuntimeDashboardOffersNoConsoleShell(t *testing.T) {
+	snapshot := Snapshot{Mode: ModeRuntime, SSHEnabled: true, ManagementAddress: "192.0.2.10"}
+	got := string(renderDashboard(&snapshot, nil, 80, 25, false))
+	if !consoletest.Contains(got, "SSH:root@192.0.2.10") || consoletest.Contains(got, "F2") {
+		t.Fatalf("runtime footer:\n%s", got)
+	}
+}
+
 func TestTerminalRenderDoesNotScrollCompletedFrame(t *testing.T) {
 	snapshot := Snapshot{
 		Mode:             ModeRuntime,
@@ -1571,6 +1579,7 @@ func TestTerminalRenderDoesNotScrollCompletedFrame(t *testing.T) {
 			Addresses: []string{"2001:db8:1234:5678::10/64", "192.0.2.10/24"},
 		}},
 	}
+	snapshot.SSHEnabled = true
 	const width, height = 40, 30
 	got := renderDashboard(&snapshot, testJournal{[]byte(strings.Repeat("j", width))}, width, height, true)
 	terminal := emulateTerminal(t, got, width, height)
@@ -1580,7 +1589,7 @@ func TestTerminalRenderDoesNotScrollCompletedFrame(t *testing.T) {
 	if row := strings.TrimSpace(string(terminal.rows[0])); row != "Node" {
 		t.Fatalf("first terminal row = %q", row)
 	}
-	if row := strings.TrimSpace(string(terminal.rows[height-1])); !strings.HasPrefix(row, "Ctrl+Alt+F2: console") {
+	if row := strings.TrimSpace(string(terminal.rows[height-1])); !strings.HasPrefix(row, "SSH enabled") {
 		t.Fatalf("footer terminal row = %q", row)
 	}
 }

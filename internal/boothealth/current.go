@@ -283,16 +283,12 @@ const (
 )
 
 // ActivationGuidance follows a failed generation activation with the commands
-// that work then. katlctl cannot change a node whose boot selection record is
-// unreadable.
+// that work then. With an unreadable boot selection record, the persisted
+// diagnostic names the repair, which is the only change the node accepts.
 func (r Reader) ActivationGuidance() string {
 	logs := activationFailure + ". Run 'katlctl node logs <node> --unit katl-generation-activate' to see why. "
 	if _, err := generation.ReadBootSelection(r.Root); err != nil {
-		return logs + "While the boot selection record is unreadable, 'katlctl node status <node>' and 'katlctl node logs <node>' work, but katlctl cannot change, reboot or wipe the node, so reinstall it (repairing the record in place is tracked in #1352). " +
-			"If it has joined Kubernetes, first remove a control plane's etcd member with 'katlctl cluster etcd members --config cluster.yaml --coordinator HEALTHY_NODE' and 'katlctl cluster etcd remove <node> --member-id ID --config cluster.yaml', and delete its Node object through the Kubernetes API. " +
-			"Then boot it from installer media and run 'katlctl install apply --config cluster.yaml --node <node>', which replaces its system disk; a node that had joined then needs 'katlctl context save --config cluster.yaml' and 'katlctl node join <node> --config cluster.yaml'. " +
-			"For the only control plane, or when removal is refused because etcd would lose quorum, katlctl cannot keep the cluster (#1388). " +
-			rebuildLoss + ": " + rebuildSteps + ". Skip 'katlctl cluster wipe', which refuses while this node cannot report its current generation"
+		return strings.TrimSuffix(logs, ". ")
 	}
 	return logs + "While activation has failed, live changes, upgrades and bootstrap are refused; rerun a configuration change with '--mode next-boot'. " +
 		"To recover, run 'katlctl node generations list <node>'. If it lists an earlier healthy generation, run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'. " +

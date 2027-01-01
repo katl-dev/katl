@@ -23,11 +23,23 @@ type BootTargets struct {
 // ReadBootTargets reports the pending move's desired target or the effective
 // selection when there is no intent. Without EFI evidence it reports the
 // recorded selection. Legacy callers may supply current-generation evidence
-// from outside the generation store.
+// from outside the generation store. An unreadable selection returns a
+// *SelectionUnreadableError with the running generation as Current.
 func ReadBootTargets(root string, legacyCurrent func(BootSelectionRecord) string, efi efiboot.Reader) (BootTargets, error) {
 	root = cleanRoot(root)
 	var targets BootTargets
 	err := withBootStateLock(root, func() error {
+		// Checked ahead of the intent, which cannot complete without the
+		// record and must not hide the repair.
+		selection, selectionErr := ReadBootSelection(root)
+		if selectionErr != nil {
+			if commandLine, err := kernelcmdline.ReadCurrent(root); err == nil {
+				if running, err := SelectedGenerationFromCommandLine(strings.Join(commandLine, " ")); err == nil {
+					targets = BootTargets{Current: running, Live: running}
+					return moveSelectionReadError(running, selectionErr)
+				}
+			}
+		}
 		intent, err := readBootMoveIntent(root)
 		if err != nil {
 			return err
@@ -42,9 +54,8 @@ func ReadBootTargets(root string, legacyCurrent func(BootSelectionRecord) string
 			}
 			return err
 		}
-		selection, err := ReadBootSelection(root)
-		if err != nil {
-			return err
+		if selectionErr != nil {
+			return selectionErr
 		}
 		var current string
 		if legacyCurrent != nil {

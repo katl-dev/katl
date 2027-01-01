@@ -1049,3 +1049,19 @@ func TestBootstrapObservesReinstalledNode(t *testing.T) {
 		t.Fatal("dry run submitted an operation")
 	}
 }
+
+func TestAgentBootstrapReadinessRefusesNodeWithoutCurrentGeneration(t *testing.T) {
+	status := readyAgentStatus("machine-cp-1")
+	status.CurrentGenerationId = ""
+	status.BootHealthDiagnostic = "boot selection record is unreadable"
+	connector := newFakeAgentConnector(map[string]*fakeAgentClient{"cp-1": {status: status}})
+
+	_, err := RunAgentBootstrap(t.Context(), Request{Inventory: validSingleNodeInventory(t), ControlPlaneEndpoint: mustHostPort(t, "api.test:6443")}, AgentBootstrapDependencies{Connector: connector})
+
+	if err == nil || !strings.Contains(err.Error(), "boot selection record is unreadable") {
+		t.Fatalf("RunAgentBootstrap() error = %v, want a refusal with the node's diagnostic", err)
+	}
+	if requests := connector.clients["cp-1"].submitRequests; len(requests) != 0 {
+		t.Fatalf("SubmitOperation requests = %#v, want none", requests)
+	}
+}

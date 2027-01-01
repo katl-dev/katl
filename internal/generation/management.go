@@ -22,7 +22,8 @@ type ManagedGeneration struct {
 }
 
 // Inspect lists the effective boot selection and checks artifact presence
-// without reading root images.
+// without reading root images. An unreadable selection lists every generation
+// with no boot role.
 func (m *BootMover) Inspect() ([]ManagedGeneration, BootSelectionRecord, error) {
 	var items []ManagedGeneration
 	var selection BootSelectionRecord
@@ -32,6 +33,13 @@ func (m *BootMover) Inspect() ([]ManagedGeneration, BootSelectionRecord, error) 
 		items, err = inspect(m.root, selection, false)
 		return err
 	})
+	if unreadable := (*SelectionUnreadableError)(nil); errors.As(err, &unreadable) {
+		err = withBootStateLock(m.root, func() error {
+			var err error
+			items, err = inspect(m.root, BootSelectionRecord{}, false)
+			return err
+		})
+	}
 	return items, selection, err
 }
 
