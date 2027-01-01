@@ -98,10 +98,29 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	// A standalone kubelet watches the static-pod directory as a bootstrapped
 	// node's does. A live extension change must leave its process and the
 	// startup evidence that cluster apply restarts it by.
-	writeGuestFile(t, ctx, guest, "/var/lib/kubelet/config.yaml", []byte(standaloneKubeletConfig), 0o600)
-	writeGuestFile(t, ctx, guest, "/run/systemd/system/kubelet.service.d/90-vmtest-standalone.conf", []byte("[Service]\nEnvironment=KUBELET_KUBECONFIG_ARGS=\n"), 0o644)
+	install := func(target, content string) {
+		t.Helper()
+		staged := "/var/lib/katl/test-artifacts/" + filepath.Base(target)
+		writeGuestFile(t, ctx, guest, staged, []byte(content), 0o600)
+		guestRun(t, ctx, guest, "live-install-"+filepath.Base(target), "/usr/bin/install", "-D", "-m", "0600", staged, target)
+	}
+	// runStaticPod proves that kubelet's watcher sees a new manifest.
+	runStaticPod := func(name string) {
+		t.Helper()
+		install("/etc/kubernetes/manifests/"+name+".yaml", fmt.Sprintf(watchedStaticPod, name))
+		for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(2 * time.Second) {
+			if strings.TrimSpace(guestRun(t, ctx, guest, name+"-pod", "/usr/bin/bash", "-c", "compgen -G '/var/log/pods/default_"+name+"-*' || true")) != "" {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatalf("kubelet did not start the static pod %s", name)
+			}
+		}
+	}
+	install("/var/lib/kubelet/config.yaml", standaloneKubeletConfig)
+	install("/run/systemd/system/kubelet.service.d/90-vmtest-standalone.conf", "[Service]\nEnvironment=KUBELET_KUBECONFIG_ARGS=\n")
 	guestCommand(t, ctx, guest, "live-kubelet-reload", "systemctl", "daemon-reload")
 	guestCommand(t, ctx, guest, "live-kubelet-start", "systemctl", "start", "kubelet.service")
+	runStaticPod("vmtest-before")
 	kubelet := mainPID(t, ctx, guest, "kubelet.service")
 	kubeletCurrent := func(stage string) {
 		t.Helper()
@@ -205,14 +224,7 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	kubeletCurrent("live-removal")
 	// The watcher that kubelet set up before the changes still sees the
 	// directory behind the remounted /etc.
-	writeGuestFile(t, ctx, guest, "/etc/kubernetes/manifests/vmtest-watched.yaml", []byte(watchedStaticPod), 0o600)
-	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(2 * time.Second) {
-		if strings.TrimSpace(guestCommandOutput(t, ctx, guest, "live-watched-pod", "find", "/var/log/pods", "-maxdepth", "1", "-name", "default_vmtest-watched*")) != "" {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatalf("kubelet did not start the static pod written after the live changes")
-		}
-	}
+	runStaticPod("vmtest-after")
 	kubeletCurrent("live-watched-pod")
 	assertReplaced(t, ctx, guest, false)
 	for _, name := range []string{daemonExtension, bystanderExtension} {
@@ -245,7 +257,7 @@ authorization:
 const watchedStaticPod = `apiVersion: v1
 kind: Pod
 metadata:
-  name: vmtest-watched
+  name: %s
   namespace: default
 spec:
   hostNetwork: true
