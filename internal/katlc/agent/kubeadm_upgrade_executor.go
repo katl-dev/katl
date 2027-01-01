@@ -1302,6 +1302,9 @@ func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase st
 				}
 			}
 		}
+		if current.GenerationCommitState == operation.GenerationCommitCandidate && record.CandidateGenerationID != "" {
+			nextAction = removeCandidateFirst(record.CandidateGenerationID, generation.NodeName(e.Root), nextAction)
+		}
 		if mutated || abandonErr != nil {
 			current.FailNeedsRepair(now, reason, nextAction)
 		} else {

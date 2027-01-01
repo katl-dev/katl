@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/nodeidentity"
 	"github.com/katl-dev/katl/internal/targetfacts"
 	"google.golang.org/protobuf/proto"
 )
@@ -501,6 +502,9 @@ func TestExecutorKeepsRecoveryRequiredAfterKubeadmMutationFailure(t *testing.T) 
 	executor := newUpgradeExecutor(root, store)
 	executor.Async = false
 	executor.Now = func() time.Time { return now.Add(time.Minute) }
+	if _, err := nodeidentity.WriteEnrollment(root, "worker-1", "0123456789abcdef0123456789abcdef", nil); err != nil {
+		t.Fatal(err)
+	}
 	sawUnmount := false
 	sawAPIServerDrain := false
 	executor.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
@@ -532,6 +536,16 @@ func TestExecutorKeepsRecoveryRequiredAfterKubeadmMutationFailure(t *testing.T) 
 	}
 	if !strings.Contains(failed.NextAction, "host rollback does not repair") {
 		t.Fatalf("next action = %q", failed.NextAction)
+	}
+	// The candidate left behind refuses the retry, so the failure and the
+	// refusal both give the command that removes it.
+	remove := "'katlctl node generations remove " + failed.CandidateGenerationID + " worker-1 --config cluster.yaml'"
+	if !strings.Contains(failed.NextAction, remove) {
+		t.Fatalf("next action = %q, want %s", failed.NextAction, remove)
+	}
+	executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
+	if err := executor.validateMutationBase(""); err == nil || !strings.Contains(err.Error(), remove) {
+		t.Fatalf("retry refusal = %v, want %s", err, remove)
 	}
 	if len(failed.DiagnosticArtifacts) == 0 {
 		t.Fatal("missing redacted diagnostic artifact")

@@ -982,13 +982,19 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 		default:
 			next := volumes.nextAction(nextAction)
 			if pending != "" {
-				next = fmt.Sprintf("before retrying, run 'katlctl node generations remove %s %s --config cluster.yaml'; %s", pending, record.ConfigApplyRequest.NodeName, next)
+				next = removeCandidateFirst(pending, record.ConfigApplyRequest.NodeName, next)
 			}
 			record.FailNeedsRepair(now, reason, next)
 		}
 		completeConfigApplyInvocation(record.Invocations, liveConfigApplyInvocationID(operationID), now, record.Result)
 		return record, nil
 	})
+}
+
+// removeCandidateFirst leads a next action with the removal of the candidate
+// generation that refuses every later change until it is gone.
+func removeCandidateFirst(candidate, node, next string) string {
+	return fmt.Sprintf("before retrying, run '%s'; %s", generation.RemoveCandidateCommand(candidate, node), next)
 }
 
 func configApplyRequestFromProto(req *agentapi.ConfigApplyOperationRequest) operation.ConfigApplyRequest {

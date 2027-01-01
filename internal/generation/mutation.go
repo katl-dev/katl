@@ -4,12 +4,37 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"strings"
+
+	"github.com/katl-dev/katl/internal/nodeidentity"
 )
 
 // RecoveryGuidance tells the operator how to leave required recovery.
 const RecoveryGuidance = "Repair the cause, then run 'katlctl node reboot <node>'; a healthy boot clears the recovery state. " +
 	"Otherwise boot a known-good generation from the boot menu; its healthy boot makes it the default and clears the recovery state. " +
 	"If none boots, reinstall the node"
+
+// RemoveCandidateCommand is the command that removes a pending candidate
+// generation from the node named node.
+func RemoveCandidateCommand(generationID, node string) string {
+	return fmt.Sprintf("katlctl node generations remove %s %s --config cluster.yaml", generationID, node)
+}
+
+// NodeName is the inventory name the node at root enrolled with, for commands
+// in operator messages. It is "<node>" when the enrollment cannot be read, so
+// that an unreadable record never hides the refusal it belongs to.
+func NodeName(root string) string {
+	enrollment, err := nodeidentity.ReadEnrollment(root)
+	if err != nil {
+		return "<node>"
+	}
+	return cmp.Or(enrollment.InventoryNodeName, "<node>")
+}
+
+// named fills the node's name into a message's commands.
+func (m *BootMover) named(message string) string {
+	return strings.ReplaceAll(message, "<node>", NodeName(m.root))
+}
 
 // ValidateMutationBase checks durable boot state as well as the active base.
 // Callers must exclude other mutations until they publish their candidate.
@@ -34,7 +59,7 @@ func (m *BootMover) ValidateMutationBase(expected string) error {
 		}
 		for _, item := range items {
 			if item.Status.CommitState == CommitStateCandidate {
-				return fmt.Errorf("candidate generation %q is pending; complete it or explicitly remove it before applying configuration or upgrading, with 'katlctl node generations remove %s <node> --config cluster.yaml'", item.Spec.GenerationID, item.Spec.GenerationID)
+				return fmt.Errorf("candidate generation %q is pending; complete it or explicitly remove it before applying configuration or upgrading, with '%s'", item.Spec.GenerationID, RemoveCandidateCommand(item.Spec.GenerationID, NodeName(m.root)))
 			}
 		}
 		return nil
@@ -59,7 +84,7 @@ func (m *BootMover) RefuseDuringTrial(action string) error {
 func (m *BootMover) unsettledBoot(selection BootSelectionRecord, action string) error {
 	switch {
 	case selection.RecoveryRequired:
-		return fmt.Errorf("recovery is required: generation %s failed boot health and no fallback could be used. %s", selection.DefaultGenerationID, RecoveryGuidance)
+		return fmt.Errorf("recovery is required: generation %s failed boot health and no fallback could be used. %s", selection.DefaultGenerationID, m.named(RecoveryGuidance))
 	case selection.PendingHealthValidation:
 		running, err := m.runningGenerationID()
 		if err != nil {
@@ -70,7 +95,7 @@ func (m *BootMover) unsettledBoot(selection BootSelectionRecord, action string) 
 		} else if waited && wait.State != LinkWaitConfirmed {
 			return errors.New(wait.Describe(selection))
 		}
-		return fmt.Errorf("the first boot of generation %s is not yet healthy; see 'katlctl node status <node>', fix the cause, then run 'katlctl node reboot <node>' before %s", cmp.Or(selection.TargetBootGenerationID, selection.DefaultGenerationID), action)
+		return fmt.Errorf(m.named("the first boot of generation %s is not yet healthy; see 'katlctl node status <node>', fix the cause, then run 'katlctl node reboot <node>' before %s"), cmp.Or(selection.TargetBootGenerationID, selection.DefaultGenerationID), action)
 	}
 	return nil
 }
