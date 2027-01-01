@@ -1,7 +1,8 @@
 // Package extensionmount owns the mounted activation of ADR-022: it mounts each
 // mounted extension of a generation read-only, links its private prefix into
-// that mount, and provides and withdraws its named entries. generation decides
-// which extensions are mounted.
+// that mount, and provides and withdraws its named entries, including the masks
+// of the base units it replaces. generation decides which extensions are
+// mounted.
 package extensionmount
 
 import (
@@ -33,6 +34,8 @@ const (
 	imageCommandDir = "usr/bin"
 	imageUnitDir    = "usr/lib/systemd/system"
 	imageReleaseDir = "usr/lib/extension-release.d"
+	// maskTarget is what systemd reads a unit linked to as masked.
+	maskTarget = "/dev/null"
 )
 
 // Activate mounts the mounted extensions of generation id and provides their
@@ -62,12 +65,22 @@ func Activate(ctx context.Context, root, id string, commands imagemount.CommandR
 	return nil
 }
 
-// Active reports whether extension is mounted at its recorded digest and its
-// prefix leads into that mount.
+// Active reports whether extension is mounted at its recorded digest, the base
+// units it replaces are masked and its prefix leads into that mount.
 func Active(root string, extension generation.MountedExtension) (bool, error) {
 	mount := MountPoint(extension)
 	if _, mounted, err := mountOptions(root, mount); err != nil || !mounted {
 		return false, err
+	}
+	for _, unit := range extension.ReplacedUnits {
+		// Anything but the mask, a unit file included, leaves the unit loadable.
+		target, err := os.Readlink(filepath.Join(root, unitDir, unit))
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
+			return false, nil
+		}
+		if err != nil || target != maskTarget {
+			return false, err
+		}
 	}
 	private := path.Join(mount, extensionrecord.Prefix(extension.ID))
 	if _, err := os.Stat(filepath.Join(root, private)); errors.Is(err, os.ErrNotExist) {
@@ -98,6 +111,7 @@ type Withdrawal struct {
 	root           string
 	commands       map[string]string
 	files, dirs    []string
+	masks          []string
 	prefix, target string
 }
 
@@ -146,6 +160,12 @@ func PlanWithdrawal(ctx context.Context, root string, previous generation.Mounte
 			withdrawal.commands[name] = target
 		}
 	}
+	// The base unit starts again only when the caller starts it.
+	for _, unit := range previous.ReplacedUnits {
+		if next == nil || !slices.Contains(next.ReplacedUnits, unit) {
+			withdrawal.masks = append(withdrawal.masks, unit)
+		}
+	}
 	for _, name := range old.unitDirs {
 		if !slices.Contains(kept.unitDirs, name) {
 			withdrawal.dirs = append(withdrawal.dirs, name)
@@ -175,6 +195,11 @@ func (w Withdrawal) Remove() error {
 	for _, name := range slices.Backward(w.dirs) {
 		err := os.Remove(filepath.Join(w.root, unitDir, name))
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
+		}
+	}
+	for _, unit := range w.masks {
+		if err := removeLink(filepath.Join(w.root, unitDir, unit), maskTarget); err != nil {
 			return err
 		}
 	}
@@ -234,6 +259,9 @@ func activate(ctx context.Context, root string, extension generation.MountedExte
 	}
 	mount := MountPoint(extension)
 	if err := linkPrefix(root, extension.ID, mount); err != nil {
+		return err
+	}
+	if err := maskUnits(root, extension.ReplacedUnits); err != nil {
 		return err
 	}
 	if err := linkCommands(root, provided.commands); err != nil {
@@ -366,6 +394,21 @@ func linkCommands(root string, commands map[string]string) error {
 		}
 		if err := os.Symlink(target, command); err != nil {
 			return fmt.Errorf("command %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// maskUnits masks the replaced base units. /etc/systemd/system takes precedence,
+// so operator drop-ins keep applying and admission refuses a unit file there.
+func maskUnits(root string, units []string) error {
+	for _, unit := range units {
+		mask := filepath.Join(root, unitDir, unit)
+		if existing, err := os.Readlink(mask); err == nil && existing == maskTarget {
+			continue
+		}
+		if err := os.Symlink(maskTarget, mask); err != nil {
+			return fmt.Errorf("mask replaced unit %s: %w", unit, err)
 		}
 	}
 	return nil

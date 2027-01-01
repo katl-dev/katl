@@ -103,6 +103,21 @@ It offers everything else to the host through a named entry:
   that KatlOS provides. A `runtime_path`, if set, names an executable under the
   prefix.
 
+An extension that takes over the job of a base service, as a time daemon takes
+over from `systemd-timesyncd.service`, lists that service in the recipe:
+
+```yaml
+replacesUnits: [systemd-timesyncd.service]
+```
+
+A unit of the extension must also set `Conflicts=` on it in `[Unit]`, or
+`build` fails. While the extension is selected, Katl masks the base service, so
+operator drop-ins still apply to it but do not configure the extension. A node
+admits the selection only when its release lets an extension replace that
+service, which today is `systemd-timesyncd.service` alone, when no other
+selected extension replaces it, and when the node configuration neither enables
+the service nor provides its unit file.
+
 Inspection refuses a regular file at a command or plugin path, and any other
 content outside the prefix. Bundled libraries go directly in
 `/opt/katl/NAME/lib`. Software that expects to be installed in `/usr` is built
@@ -166,7 +181,8 @@ included, and needs a new `revision` before it can be published.
 
 The bundle declares the
 requirements and claims that bundle inspection derives from those images, so
-the recipe lists neither. The command states the version entry, the
+the recipe lists neither. The one claim a recipe states is `replacesUnits`,
+which inspection checks against the images and never derives. The command states the version entry, the
 architecture, the layout's path, the bundle's manifest digest and the SBOM's
 digest and path, and names the `test` command that checks the extension against a
 target, which `build` does not do.

@@ -49,7 +49,10 @@ type Recipe struct {
 	ABI        string    `yaml:"abi" json:"abi"`
 	Build      *Script   `yaml:"build,omitempty" json:"build,omitempty"`
 	Install    []Install `yaml:"install,omitempty" json:"install,omitempty"`
-	Versions   []Entry   `yaml:"versions" json:"versions,omitempty"`
+	// ReplacesUnits names the base units the extension replaces. Each needs a
+	// unit of the extension with Conflicts= on it.
+	ReplacesUnits []string `yaml:"replacesUnits,omitempty" json:"replacesUnits,omitempty"`
+	Versions      []Entry  `yaml:"versions" json:"versions,omitempty"`
 }
 
 // Script compiles content from source. Script is a shell script in the

@@ -67,7 +67,7 @@ func admit(selection manifest.SystemExtension, content map[string][]byte, runtim
 	if err != nil {
 		return nil, err
 	}
-	return records, Decide(runtime, selections, records)
+	return records, Decide(runtime, manifest.NodeConfig{SystemExtensions: selections}, records)
 }
 
 func TestDecideAdmitsABIOnlyOnDevelopmentBuilds(t *testing.T) {

@@ -72,7 +72,11 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	plan := configapply.PlanHostConfigurationActivation(*root, value.Node.HostConfiguration, *phase)
 	if *phase == "units" {
-		plan, err = configapply.PrepareSystemdActivation(ctx, *root, value.Node, hostConfigRunner)
+		mounted, err := generation.MountedExtensions(*root, selected, spec.Sysexts)
+		if err != nil {
+			return err
+		}
+		plan, err = configapply.PrepareSystemdActivation(ctx, *root, value.Node, generation.ReplacedUnits(mounted), hostConfigRunner)
 		if err != nil {
 			return err
 		}

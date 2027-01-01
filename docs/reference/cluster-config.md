@@ -553,7 +553,9 @@ built-in fallback servers; set your own with a
 `/etc/systemd/timesyncd.conf.d` drop-in in a [file set](#file-sets). Listing
 the unit is allowed and changes nothing, and removing it from the list does not
 stop it. A node that keeps time another way turns it off with
-[`maskedUnits`](#masked-units).
+[`maskedUnits`](#masked-units). An extension that
+[replaces the service](katl-extension.md#build-a-system-extension) turns it off
+by itself; remove the unit from `enabledUnits` before you select one.
 
 A node's list replaces the defaults; `enabledUnits: []` clears inherited
 enablement. Removing a unit stops it and removes Katl's runtime enablement,

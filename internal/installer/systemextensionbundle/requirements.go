@@ -12,6 +12,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/releaseversion"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
@@ -173,6 +174,11 @@ func validateClaim(claim extensionfacts.Claim) error {
 		pattern = handlerName
 	case "state-directory", "cache-directory", "logs-directory", "runtime-directory":
 		pattern = directoryName
+	case extensionfacts.ReplacesUnitClaim:
+		if !manifest.ValidSystemdUnitName(claim.Name) || manifest.ProtectedSystemdUnit(claim.Name) {
+			return fmt.Errorf("invalid %s claim name %q: name a systemd unit that KatlOS does not protect", claim.Kind, claim.Name)
+		}
+		return nil
 	default:
 		return fmt.Errorf("unknown claim kind %q", claim.Kind)
 	}

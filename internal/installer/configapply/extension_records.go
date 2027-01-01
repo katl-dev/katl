@@ -59,7 +59,7 @@ func (request TrustedBundleRequest) admitExtensions(node manifest.NodeConfig, ma
 	if err != nil {
 		return nil, err
 	}
-	if err := systemextensionbundle.Decide(request.candidateRuntime(), node.SystemExtensions, records.Extensions); err != nil {
+	if err := systemextensionbundle.Decide(request.candidateRuntime(), node, records.Extensions); err != nil {
 		return nil, err
 	}
 	return records, nil

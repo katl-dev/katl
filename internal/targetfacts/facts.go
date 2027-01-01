@@ -24,7 +24,7 @@ const (
 	KernelConfigPath = "usr/lib/katl/kernel.config"
 	// schemaVersion is bumped by every change to the fields of Facts,
 	// including its nested types. A name added to Capabilities is not one.
-	schemaVersion = 2
+	schemaVersion = 3
 )
 
 // NewerSchemaError reports facts that a later release wrote under a schema
@@ -55,7 +55,10 @@ type Policy struct {
 	ReservedExtensionIDs        []string `json:"reservedExtensionIDs"`
 	ReservedHandlerNames        []string `json:"reservedHandlerNames"`
 	ReservedStateDirectoryNames []string `json:"reservedStateDirectoryNames"`
-	LegacyAcceptanceRule        string   `json:"legacyAcceptanceRule"`
+	// ReplaceableUnits are the base units an extension may replace. None of
+	// them is protected.
+	ReplaceableUnits     []string `json:"replaceableUnits"`
+	LegacyAcceptanceRule string   `json:"legacyAcceptanceRule"`
 }
 
 // legacyRuleNone is the rule of a release that states no transition rule.
@@ -77,6 +80,7 @@ func ExtensionPolicy() Policy {
 		// the base configuration.
 		ReservedHandlerNames:        []string{"runc"},
 		ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
+		ReplaceableUnits:            []string{"systemd-timesyncd.service"},
 		// ADR-020 assigns no transition rule before the first ABI-advertising release.
 		LegacyAcceptanceRule: legacyRuleNone,
 	}
@@ -276,6 +280,7 @@ func Compare(shipped, root Facts) error {
 	if !slices.Equal(shipped.Policy.ReservedExtensionIDs, root.Policy.ReservedExtensionIDs) ||
 		!slices.Equal(shipped.Policy.ReservedHandlerNames, root.Policy.ReservedHandlerNames) ||
 		!slices.Equal(shipped.Policy.ReservedStateDirectoryNames, root.Policy.ReservedStateDirectoryNames) ||
+		!slices.Equal(shipped.Policy.ReplaceableUnits, root.Policy.ReplaceableUnits) ||
 		shipped.Policy.LegacyAcceptanceRule != root.Policy.LegacyAcceptanceRule {
 		return fmt.Errorf("target facts: extension policy disagrees")
 	}

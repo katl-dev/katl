@@ -23,6 +23,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/targetfacts"
@@ -38,13 +39,18 @@ const (
 	prefixShim      = "containerd-shim-vmtest-v1"
 	// The kernel extension replaces this module of the base with a copy.
 	replacedModule = "dummy"
+	// replacedUnit is the base service that the first prefix extension
+	// replaces.
+	replacedUnit = "systemd-timesyncd.service"
 )
 
 // runExtensionPrefixSmoke activates two extensions built to the private prefix
 // layout and one kernel extension. The first two are mounted: the node finds
 // their commands by name, starts their units and runs a pod under the first
 // one's runtime handler, whose containers outlive a restart of containerd. Only
-// the kernel extension is merged.
+// the kernel extension is merged. The first extension replaces a base service,
+// which stays off while it is selected and runs again in a generation without
+// it.
 func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint string) (*GuestControl, *AgentClient) {
 	t.Helper()
 	fallback := currentGenerationFromGuest(t, ctx, guest)
@@ -65,15 +71,16 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 			t.Fatalf("management agent did not return after trusting the registry: %v", err)
 		}
 	}
-	change := `apiVersion: katl.dev/v1alpha1
-kind: NodeConfigurationChange
-metadata:
-  sourceID: operator
-  desiredVersion: "100"
-apply:
-  mode: next-boot
-spec:
-  systemExtensionSelections:
+	// The earlier stages leave the base service that the extension replaces
+	// masked by the configuration, which would hide the replacement.
+	configuration := readFile(t, filepath.Join(repoRoot(t), "internal/vmtest/testdata/config-apply/next-boot-networkd.yaml"))
+	const masked = "        - " + replacedUnit + "\n"
+	if !strings.Contains(configuration, masked) {
+		t.Fatalf("the node configuration does not mask %s:\n%s", replacedUnit, configuration)
+	}
+	configuration = strings.Replace(configuration, masked, "", 1)
+	configuration = strings.Replace(configuration, `desiredVersion: "22"`, `desiredVersion: "100"`, 1)
+	change := configuration + `  systemExtensionSelections:
     - bundle: ` + refs[0] + `
       units:
         - name: ` + prefixExtension + `.service
@@ -115,9 +122,60 @@ spec:
 	}
 	assertKernelExtensionMerged(t, ctx, guest, module)
 	assertStatusActive(t, ctx, result, katlctl, endpoint)
+	assertReplaced(t, ctx, guest, true)
 
 	assertPodOutlivesContainerdRestart(t, ctx, guest)
+
+	removal := strings.Replace(configuration, `desiredVersion: "100"`, `desiredVersion: "101"`, 1) + "  systemExtensionSelections: []\n"
+	if err := os.WriteFile(file, []byte(removal), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	without := candidate + "-removed"
+	submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, "config-apply-"+prefixExtension+"-removal", "next-boot", without, file, false)
+	reboot := func(name, generationID string) {
+		t.Helper()
+		previousBootID := guestBootID(t, ctx, client)
+		runKatlctl(t, ctx, result, katlctl, name, "node", "reboot", "cp-1", "--timeout", "10m")
+		_ = client.Close()
+		guest, client = reconnectGuestAfterGeneration(t, ctx, node, previousBootID, generationID)
+		waitGenerationPromotion(t, ctx, guest, generationID)
+	}
+	reboot("host-reboot-"+prefixExtension+"-removal", without)
+	assertReplaced(t, ctx, guest, false)
+
+	// Going back to the generation with the extension replaces the service
+	// again.
+	runKatlctl(t, ctx, result, katlctl, prefixExtension+"-rollback-select", "node", "generations", "select", candidate, "cp-1")
+	reboot("host-reboot-"+prefixExtension+"-rollback", candidate)
+	assertReplaced(t, ctx, guest, true)
 	return guest, client
+}
+
+// assertReplaced requires the replaced base service to be masked and stopped,
+// or to run again, and the units of the generation to have been activated
+// either way.
+func assertReplaced(t *testing.T, ctx context.Context, guest *GuestControl, replaced bool) {
+	t.Helper()
+	want := "LoadState=loaded\nActiveState=active"
+	if replaced {
+		want = "LoadState=masked\nActiveState=inactive"
+	}
+	name := "replaced-unit-" + strconv.FormatBool(replaced)
+	for _, unit := range []string{"katl-system-extensions-activate.service", "katl-configured-units.target"} {
+		guestCommand(t, ctx, guest, name+"-"+unit, "systemctl", "is-active", unit)
+	}
+	state := guestCommandOutput(t, ctx, guest, name, "systemctl", "show", "--property=LoadState", "--property=ActiveState", replacedUnit)
+	if got := strings.TrimSpace(state); got != want {
+		t.Errorf("%s = %q, want %q", replacedUnit, got, want)
+	}
+	if !replaced {
+		assertGuestMissing(t, ctx, guest, "/run/systemd/system/"+replacedUnit)
+		return
+	}
+	// The mask under /run is Katl's; the configuration masks under /etc.
+	if got := strings.TrimSpace(guestRun(t, ctx, guest, name+"-mask", "/usr/bin/readlink", "/run/systemd/system/"+replacedUnit)); got != "/dev/null" {
+		t.Errorf("mask of %s leads to %q, want /dev/null", replacedUnit, got)
+	}
 }
 
 // assertStatusActive requires status, which names an extension by its
@@ -146,8 +204,9 @@ func assertStatusActive(t *testing.T, ctx context.Context, result Result, katlct
 }
 
 // recordAsMounted records the generation's legacy bundles, the two prefix
-// extensions, as v3 bundles. A node does not admit one yet, and the artifact
-// kind is all that decides whether a sysext is mounted or merged.
+// extensions, as v3 bundles, and the first with its replacement claim. A node
+// does not admit one yet, and the artifact kind and claims are all that
+// activation reads from the record.
 func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, generationID string) {
 	t.Helper()
 	file := "/var/lib/katl/generations/" + generationID + "/extensions.json"
@@ -155,17 +214,30 @@ func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, gen
 	if err != nil || record.Truncated {
 		t.Fatalf("read extension records: truncated %t: %v", record.Truncated, err)
 	}
-	data := readFile(t, record.Artifact)
-	const legacy = `"artifactKind":"` + systemextensionbundle.ArtifactKind + `"`
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, []byte(data)); err != nil {
+	var records generation.ExtensionRecords
+	if err := json.Unmarshal([]byte(readFile(t, record.Artifact)), &records); err != nil {
 		t.Fatal(err)
 	}
-	if count := strings.Count(compact.String(), legacy); count != 2 {
-		t.Fatalf("extension records name %d legacy bundles, want the two prefix extensions: %s", count, data)
+	legacy := 0
+	for i := range records.Extensions {
+		entry := &records.Extensions[i]
+		if entry.Record.ArtifactKind != systemextensionbundle.ArtifactKind {
+			continue
+		}
+		legacy++
+		entry.Record.ArtifactKind = systemextensionbundle.ABIArtifactKind
+		if path.Base(entry.Repository) == prefixExtension {
+			entry.Record.Claims = []extensionfacts.Claim{{Kind: extensionfacts.ReplacesUnitClaim, Name: replacedUnit}}
+		}
 	}
-	mounted := strings.ReplaceAll(compact.String(), legacy, `"artifactKind":"`+systemextensionbundle.ABIArtifactKind+`"`)
-	writeGuestFile(t, ctx, guest, file, []byte(mounted), 0o644)
+	if legacy != 2 {
+		t.Fatalf("extension records name %d legacy bundles, want the two prefix extensions", legacy)
+	}
+	mounted, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGuestFile(t, ctx, guest, file, mounted, 0o644)
 }
 
 // kernelExtensionRequest builds a kernel extension that replaces a module of
@@ -390,7 +462,7 @@ func prefixExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 		prefix[1:] + "/bin/" + prefixExtension: {mode: 0o755, content: "#!/bin/sh\necho ran from " + prefix + "/bin\n"},
 		"usr/bin/" + prefixShim:                {link: "../.." + prefix + "/bin/" + prefixShim},
 		"usr/bin/" + prefixExtension:           {link: "../.." + prefix + "/bin/" + prefixExtension},
-		"usr/lib/systemd/system/" + prefixExtension + ".service": {content: "[Unit]\nDescription=Run a program from a private prefix\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" +
+		"usr/lib/systemd/system/" + prefixExtension + ".service": {content: "[Unit]\nDescription=Run a program from a private prefix\nConflicts=" + replacedUnit + "\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" +
 			prefix + "/bin/" + prefixExtension + "\n[Install]\nWantedBy=multi-user.target\n"},
 	})
 	confext, deliveredConfext := prefixImages(t, ctx, map[string]prefixEntry{
@@ -410,7 +482,8 @@ func prefixExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 	inspectV3Extension(t, request, facts, []extensionfacts.Requirement{
 		{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["` + version + `"]`)},
 		provided("containerd.runtime"), provided("core"), provided("systemd.units"),
-	}, extensionfacts.Claim{Kind: "containerd.runtime", Name: prefixHandler})
+	}, extensionfacts.Claim{Kind: "containerd.runtime", Name: prefixHandler},
+		extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: replacedUnit})
 	request.Payloads = slices.Clone(payloads)
 	request.Payloads[0].Path, request.Payloads[1].Path = deliveredSysext, deliveredConfext
 	return request

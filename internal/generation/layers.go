@@ -59,6 +59,17 @@ func KatlLayer(ref ExtensionRef) (LayerSource, bool) {
 type MountedExtension struct {
 	ID  string
 	Ref ExtensionRef
+	// ReplacedUnits are the base units that the extension's claims replace.
+	ReplacedUnits []string
+}
+
+// ReplacedUnits returns the base units that any of mounted replaces.
+func ReplacedUnits(mounted []MountedExtension) []string {
+	var units []string
+	for _, extension := range mounted {
+		units = append(units, extension.ReplacedUnits...)
+	}
+	return units
 }
 
 // MountedExtensions returns the refs of generation id that are mounted. The
@@ -89,14 +100,14 @@ func MountedExtensions(root, id string, refs []ExtensionRef) ([]MountedExtension
 		if _, katl := KatlLayer(ref); katl {
 			continue
 		}
-		if extensionID, ok := records.mountedID(ref); ok {
-			mounted = append(mounted, MountedExtension{ID: extensionID, Ref: ref})
+		if extension, ok := records.mounted(ref); ok {
+			mounted = append(mounted, extension)
 		}
 	}
 	return mounted, nil
 }
 
-func (r *ExtensionRecords) mountedID(ref ExtensionRef) (string, bool) {
+func (r *ExtensionRecords) mounted(ref ExtensionRef) (MountedExtension, bool) {
 	fileName := path.Base(ref.ActivationPath)
 	for _, entry := range r.Extensions {
 		if entry.Record.ArtifactKind != extensionfacts.ABIArtifactKind {
@@ -106,11 +117,17 @@ func (r *ExtensionRecords) mountedID(ref ExtensionRef) (string, bool) {
 			class, _ := extensionrecord.PayloadClass(payload.Role)
 			if class == extensionrecord.Sysext && payload.FileName == fileName && payload.SHA256 == ref.SHA256 {
 				// A v3 sysext is named after its extension.
-				return strings.TrimSuffix(fileName, ".raw"), true
+				extension := MountedExtension{ID: strings.TrimSuffix(fileName, ".raw"), Ref: ref}
+				for _, claim := range entry.Record.Claims {
+					if claim.Kind == extensionfacts.ReplacesUnitClaim {
+						extension.ReplacedUnits = append(extension.ReplacedUnits, claim.Name)
+					}
+				}
+				return extension, true
 			}
 		}
 	}
-	return "", false
+	return MountedExtension{}, false
 }
 
 // AttachLayers returns the records that a writer stores for spec: records plus

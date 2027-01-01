@@ -25,6 +25,10 @@ type Claim struct {
 	Name string `json:"name"`
 }
 
+// ReplacesUnitClaim is the kind of the claim by which a bundle replaces a base
+// unit. Its name is the unit.
+const ReplacesUnitClaim = "replaces-unit"
+
 // ABIArtifactKind is the artifact kind of a bundle built for the extension ABI.
 const ABIArtifactKind = "katl.system-extension.v3"
 

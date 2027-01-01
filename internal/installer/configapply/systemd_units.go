@@ -23,8 +23,11 @@ import (
 // which do not remain active. Activation only queues that transaction: units
 // may order themselves after services that boot reaches later, and
 // katl-configured-units-check.service waits for boot-health requirements.
-func PrepareSystemdActivation(ctx context.Context, root string, node manifest.NodeConfig, runner CommandRunner) (HostConfigurationActivationPlan, error) {
+// replaced names the base units that mounted extensions replace. They are masked,
+// so they are not enabled; the target's Wants= on one has no effect.
+func PrepareSystemdActivation(ctx context.Context, root string, node manifest.NodeConfig, replaced []string, runner CommandRunner) (HostConfigurationActivationPlan, error) {
 	activation := node.UnitActivation()
+	activation.Enabled = enablable(activation.Enabled, replaced)
 	var plan HostConfigurationActivationPlan
 	// Early services may have started before confext merging. Reapply their
 	// configuration only after all extensions are visible. Units not yet active
@@ -367,6 +370,20 @@ func UpgradeUnitActions(actions []generation.ConfigApplyDomainAction, source []s
 	}
 	action.Paths, action.PathKinds, action.Effects = change.Paths, change.PathKinds, change.Effects
 	return actions
+}
+
+// enablable returns the units that can be enabled while the replaced units are
+// masked. Enabling a masked unit fails.
+func enablable(units, replaced []string) []string {
+	return slices.DeleteFunc(slices.Clone(units), func(unit string) bool { return slices.Contains(replaced, unit) })
+}
+
+// runningHostConfiguration is the effective configuration of node on a running
+// system on which the replaced units are masked.
+func runningHostConfiguration(node manifest.NodeConfig, replaced []string) manifest.HostConfiguration {
+	config := effectiveHostConfiguration(node)
+	config.EnabledUnits = enablable(config.EnabledUnits, replaced)
+	return config
 }
 
 func effectiveHostConfiguration(node manifest.NodeConfig) manifest.HostConfiguration {

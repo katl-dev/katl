@@ -798,3 +798,28 @@ func TestBuildRecordsTheInputsAndTheSDK(t *testing.T) {
 		t.Errorf("build without an SDK = %v, want a refusal", err)
 	}
 }
+
+func TestBuildDeclaresTheReplacedUnits(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	const replaces = demoInstall + "replacesUnits: [systemd-timesyncd.service]\n"
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, replaces, demoVersions(main))
+	const unit = "rootfs/usr/lib/systemd/system/demo.service"
+
+	// Without the conflict the declared claim is refused, not dropped.
+	w.write(t, unit, "[Service]\nExecStart=/opt/katl/demo/bin/demo\n", 0o644)
+	if _, err := w.buildVersion(t, "1.0.0"); err == nil || !strings.Contains(err.Error(), "Conflicts=systemd-timesyncd.service") {
+		t.Fatalf("Build = %v, want the claim refused without its conflict", err)
+	}
+
+	w.write(t, unit, "[Unit]\nConflicts=systemd-timesyncd.service\n[Service]\nExecStart=/opt/katl/demo/bin/demo\n", 0o644)
+	built, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, _ := readImages(t, built)
+	want := []extensionfacts.Claim{{Kind: extensionfacts.ReplacesUnitClaim, Name: "systemd-timesyncd.service"}}
+	if !slices.Equal(resolved.Bundle.Claims, want) {
+		t.Errorf("claims = %v, want %v", resolved.Bundle.Claims, want)
+	}
+}
