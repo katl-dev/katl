@@ -149,6 +149,11 @@ func (request TrustedBundleRequest) admitUnfinished(merged manifest.Manifest, pr
 	if !reflect.DeepEqual(wanted, left) || !slices.Equal(proxyFiles, leftProxy) {
 		return refusal
 	}
+	// KubeadmChanged was decided against the selected generation. The file
+	// comparison above has already matched the kubeadm input.
+	request.ClusterDefaults.KubeadmChanged = false
+	request.SystemRoleOverrides = withoutKubeadmChange(request.SystemRoleOverrides)
+	request.NodeOverrides = withoutKubeadmChange(request.NodeOverrides)
 	_, _, _, _, err = mergeRuntimeConfig(request)
 	switch {
 	case errors.Is(err, ErrNoChanges):
@@ -157,6 +162,16 @@ func (request TrustedBundleRequest) admitUnfinished(merged manifest.Manifest, pr
 		return fmt.Errorf("%w: %w", refusal, err)
 	}
 	return refusal
+}
+
+// withoutKubeadmChange copies overlays, which the caller's request shares.
+func withoutKubeadmChange(overlays map[string]NodeOverlay) map[string]NodeOverlay {
+	out := maps.Clone(overlays)
+	for name, overlay := range out {
+		overlay.KubeadmChanged = false
+		out[name] = overlay
+	}
+	return out
 }
 
 type NodeOverlay struct {

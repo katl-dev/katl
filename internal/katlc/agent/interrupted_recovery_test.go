@@ -377,6 +377,76 @@ func requireRefusedUntilReboot(t *testing.T, server *testServer, name, document 
 	}
 }
 
+// The interrupted apply changed the inline kubeadm config as well as a sysctl.
+func TestInterruptedLiveApplyAcceptsTheSameKubeadmChangeAgain(t *testing.T) {
+	server := newTestServer(t)
+	writeConfigApplyBaseState(t, server.Root)
+	writeConfigApplyManifestWithKubeadmRef(t, server.Root, "control-plane")
+	writeStoredKubeadmConfig(t, server.Root, "control-plane")
+	link := filepath.Join(server.Root, "run/confexts/katl-node")
+	executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+	executor.Async = false
+	executor.ConfigApplyRunner = cutRunner{link: link, candidate: "generation-live"}
+	server.Dispatcher = executor
+	// The inline config ends the document, as it does in katlctl's rendering.
+	document := configApplyLiveYAML() + strings.Join([]string{
+		"    kubernetes:",
+		"      kubeadm:",
+		"        configRef: control-plane",
+		"  kubeadmConfigs:",
+		"    control-plane:",
+		"      config: |",
+		"        apiVersion: kubeadm.k8s.io/v1beta4",
+		"        kind: InitConfiguration",
+		"        ---",
+		"        apiVersion: kubeadm.k8s.io/v1beta4",
+		"        kind: ClusterConfiguration",
+		"        kubernetesVersion: v1.35.0",
+		"",
+	}, "\n")
+	apply := &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "interrupted", Actor: "test",
+		CandidateGenerationId: "generation-live", ConfigYaml: document,
+	}
+	runUntilPowerCut(t, func() error {
+		_, err := server.ApplyGeneration(context.Background(), apply)
+		return err
+	})
+	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	executor.ConfigApplyRunner = &fakeConfigApplyRunner{}
+	requireRefusedUntilReboot(t, server, "different kubeadm config", strings.Replace(document, "v1.35.0", "v1.35.1", 1))
+	planned, err := server.ValidateConfig(context.Background(), &agentapi.ValidateConfigRequest{
+		ApiVersion: APIVersion, Kind: "ValidateConfigRequest", ClientRequestId: "plan-retry", Actor: "test",
+		ExpectedMachineId: testMachineID, ApplyMode: generation.ApplyModeLive,
+		CandidateGenerationId: "generation-retry", NodeName: "node-a", ExpectedInventoryNodeName: "node-a",
+		ConfigYaml: document,
+	})
+	if err != nil || !planned.Accepted {
+		t.Fatalf("plan of the same apply = %+v, %v", planned, err)
+	}
+
+	apply.ClientRequestId, apply.CandidateGenerationId = "retry", "generation-retry"
+	// katlctl gives every apply its own desired version.
+	apply.ConfigYaml = strings.Replace(document, `desiredVersion: "3"`, `desiredVersion: "5"`, 1)
+	accepted, err := server.ApplyGeneration(context.Background(), apply)
+	if err != nil {
+		t.Fatalf("retry refused: %v", err)
+	}
+	retried, err := server.Store.Read(accepted.OperationId)
+	if err != nil || retried.Result != operation.ResultSucceeded {
+		t.Fatalf("retry = %+v, %v", retried, err)
+	}
+	if target, err := os.Readlink(link); err != nil || !strings.Contains(target, "/generation-retry/") {
+		t.Fatalf("link after retry = %q, %v", target, err)
+	}
+}
+
 // A reboot activates the selected generation, which ends the unfinished apply.
 func TestInterruptedLiveApplyAcceptsAnotherConfigurationAfterReboot(t *testing.T) {
 	server := newTestServer(t)

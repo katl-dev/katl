@@ -1009,7 +1009,7 @@ func configApplyRequestFromProto(req *agentapi.ConfigApplyOperationRequest) oper
 		ApplyMode:                          strings.TrimSpace(req.ApplyMode),
 		NodeName:                           strings.TrimSpace(req.NodeName),
 		CandidateGenerationID:              strings.TrimSpace(req.CandidateGenerationId),
-		ConfigYAML:                         strings.TrimSpace(req.ConfigYaml),
+		ConfigYAML:                         req.ConfigYaml,
 		DestructiveStorageAcknowledgements: append([]string(nil), req.DestructiveStorageAcknowledgements...),
 		VolumeRebinds:                      append([]string(nil), req.VolumeRebinds...),
 	}
