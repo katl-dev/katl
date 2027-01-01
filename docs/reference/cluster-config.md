@@ -1256,7 +1256,8 @@ Changing or removing an extension selects a next-boot generation. If the
 extension itself is unchanged, configuration, unit drop-ins, and
 enablement changes apply live. Katl reloads or restarts running consumers;
 unit definition changes restart them so the new definition takes effect.
-Native `[Install]` metadata controls enablement, and enabled extension units
+The selection decides which extension units are enabled. A release may ignore
+their `[Install]` sections, so do not rely on them. Enabled extension units
 start at boot like [enabled units](#enabled-units). `requiredForBootHealth`
 also makes the unit a boot health prerequisite; ordinary enabled units are not. Use `katlctl system-extension inspect` or `validate` for an
 extension bundle and `katlctl system-extension status --node NODE [NAME]`

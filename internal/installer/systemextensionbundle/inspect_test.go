@@ -301,6 +301,109 @@ func TestInspectUnitNamesProgramsByPrefix(t *testing.T) {
 	}
 }
 
+// An extension's unit must not be able to act on a unit that KatlOS protects.
+// Each refused unit would start, stop or rename one, or hides a directive that
+// would from a reader that does not parse as systemd does.
+func TestInspectUnitRelations(t *testing.T) {
+	const units = "/usr/lib/systemd/system/"
+	const unit = "[Unit]\n"
+	protects := func(directive, name string) string {
+		return directive + "= names " + name + ", which KatlOS protects"
+	}
+	unsupported := func(directive string) string { return directive + "= is not supported" }
+	unjudged := func(directive string) string { return directive + "= has the word" }
+	refused := []struct{ name, content, want string }{
+		{"conflicts.service", unit + "Conflicts=kubelet.service\n", protects("Conflicts", "kubelet.service")},
+		{"second-word.service", unit + "Wants=network.target containerd.service\n", protects("Wants", "containerd.service")},
+		{"continued.service", unit + "Wants=network.target \\\n# comment\n  sshd.service\n", protects("Wants", "sshd.service")},
+		{"binds.service", unit + "BindsTo=containerd.service\n", protects("BindsTo", "containerd.service")},
+		{"requires.service", unit + "Requires=containerd.service\n", protects("Requires", "containerd.service")},
+		{"stops.service", unit + "PropagatesStopTo=kubelet.service\n", protects("PropagatesStopTo", "kubelet.service")},
+		{"upholds.service", unit + "Upholds=kubelet.service\n", protects("Upholds", "kubelet.service")},
+		{"overridable.service", unit + "RequiresOverridable=containerd.service\n", protects("RequiresOverridable", "containerd.service")},
+		{"agent.service", unit + "Wants=katlc-agent.service\n", protects("Wants", "katlc-agent.service")},
+		{"timed.timer", "[Timer]\nUnit=kubelet.service\n", protects("Unit", "kubelet.service")},
+		{"wanted.service", "[Install]\nWantedBy=kubelet.service\n", protects("WantedBy", "kubelet.service")},
+		{"aliased.service", "[Install]\nAlias=demo2.service\n", unsupported("Alias")},
+		{"also.service", "[Install]\nAlso=other.service\n", unsupported("Also")},
+		{"required-by.service", "[Install]\nRequiredBy=multi-user.target\n", unsupported("RequiredBy")},
+		{"upheld-by.service", "[Install]\nUpheldBy=multi-user.target\n", unsupported("UpheldBy")},
+		{"specifier.target", unit + "Wants=%p.service\n", unjudged("Wants")},
+		{"quoted.service", unit + "Conflicts=\"kubelet.service\"\n", unjudged("Conflicts")},
+		{"escaped.service", "[Service]\nSockets=kat\\lc.socket\n", unjudged("Sockets")},
+		// systemd ends each of these lines before the refused directive.
+		{"blank.service", unit + "Description=a \\\n\nWants=kubelet.service\n", protects("Wants", "kubelet.service")},
+		{"even.service", unit + "Description=a\\\\\nWants=kubelet.service\n", protects("Wants", "kubelet.service")},
+		{"spaced.service", unit + "Description=a\\ \nWants=kubelet.service\n", protects("Wants", "kubelet.service")},
+		{"marked.service", unit + "\ufeffWants=kubelet.service\n", protects("Wants", "kubelet.service")},
+	}
+	accepted := []struct{ name, content string }{
+		{"ordered.service", unit + "Description=Works with kubelet.service\nAfter=containerd.service %i.service\nBefore=kubelet.service\nPartOf=containerd.service\nRequisite=containerd.service\n"},
+		{"escaped-name.service", unit + "Requires=dev-disk-by\\x2dlabel.device\n"},
+		{"demo.timer", "[Timer]\nUnit=demo.service\n"},
+		{"demo-worker.service", "[Service]\nUser=root\n"},
+		{"demo-worker.service.d/10.conf", "[Service]\nUser=root\n"},
+		// The chrony and BIRD recipes' relations.
+		{"chronyd.service", "[Unit]\nConflicts=systemd-timesyncd.service\nAfter=network.target\n[Service]\nDynamicUser=yes\nUser=chrony\n[Install]\nWantedBy=multi-user.target\n"},
+		{"chrony-wait.service", "[Unit]\nRequires=chronyd.service\nAfter=chronyd.service\nBefore=time-sync.target\nWants=time-sync.target\n[Install]\nWantedBy=multi-user.target\n"},
+		{"bird.service", "[Unit]\nWants=network-online.target\nAfter=network-online.target\n[Service]\nDynamicUser=yes\n[Install]\nWantedBy=multi-user.target\n"},
+	}
+	entries := []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: units + "drop-in.service", content: "[Service]\nType=oneshot\n"},
+		{name: units + "drop-in.service.d/10.conf", content: "[Unit]\nConflicts=kubelet.service\n"},
+	}
+	for _, test := range refused {
+		entries = append(entries, tarEntry{name: units + test.name, content: test.content})
+	}
+	for _, test := range accepted {
+		entries = append(entries, tarEntry{name: units + test.name, content: test.content})
+	}
+	bundle, readers := inspectionBundle(inspectionImage(t, entries), nil, "core", "systemd.units")
+
+	_, err := Inspect(bundle, readers, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}, nil)
+
+	for _, test := range refused {
+		expectInspection(t, err, `systemd unit at "`+units+test.name+`": `+test.want)
+	}
+	expectInspection(t, err, `systemd unit at "`+units+`drop-in.service.d/10.conf": `+protects("Conflicts", "kubelet.service"))
+	for _, test := range accepted {
+		if strings.Contains(err.Error(), `at "`+units+test.name+`":`) {
+			t.Errorf("inspection refused %s:\n%v", test.name, err)
+		}
+	}
+}
+
+// A unit's name alone can reach a protected unit: by activating the unit of the
+// same name, or by lending drop-ins to every unit with its prefix.
+func TestInspectUnitNames(t *testing.T) {
+	const units = "/usr/lib/systemd/system/"
+	refused := []string{
+		"kubelet.timer", "containerd.socket", "sshd.path", "var.automount",
+		"systemd-.service", "systemd-.service.d", "etc-.mount",
+		"systemd-@.service", "systemd-@.service.d",
+	}
+	sysext := inspectionImage(t, []tarEntry{
+		{name: inspectSysextPath, content: inspectSysextRelease},
+		{name: units + "kubelet.timer", content: "[Timer]\nOnBootSec=1\n"},
+		{name: units + "containerd.socket", content: "[Socket]\nListenStream=/run/demo.sock\n"},
+		{name: units + "sshd.path", content: "[Path]\nPathExists=/run/demo\n"},
+		{name: units + "var.automount", content: "[Automount]\n"},
+		{name: units + "systemd-.service", content: "[Service]\nType=oneshot\n"},
+		{name: units + "systemd-.service.d/10.conf", content: "[Service]\nType=oneshot\n"},
+		{name: units + "etc-.mount", content: "[Mount]\nWhat=tmpfs\n"},
+		{name: units + "systemd-@.service", content: "[Service]\nType=oneshot\n"},
+		{name: units + "systemd-@.service.d/10.conf", content: "[Service]\nType=oneshot\n"},
+	})
+	bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
+
+	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+
+	for _, name := range refused {
+		expectInspection(t, err, `systemd.units layout at "`+units+name+`"`)
+	}
+}
+
 func TestInspectRuntimeHandlerPrograms(t *testing.T) {
 	sysext := inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
@@ -529,14 +632,14 @@ func expectInspection(t *testing.T, err error, parts ...string) {
 func TestInspectLoneCarriageReturn(t *testing.T) {
 	sysext := inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: "#x\rID=_any\n" + inspectSysextRelease},
-		{name: "/usr/lib/systemd/system/demo.service", content: "[Service]\n#x\rStateDirectory=kubelet\n#y\rUser=root\n#z\rConfigurationDirectory=demo\n"},
+		{name: "/usr/lib/systemd/system/demo.service", content: "[Service]\n#x\rStateDirectory=kubelet\n#y\rUser=demo\n#z\rConfigurationDirectory=demo\n"},
 	})
 	bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}
 
 	_, err := Inspect(bundle, readers, facts, nil)
 
-	expectInspection(t, err, "state-directory/kubelet is reserved", "User=root", "immutable /etc", `release record at "`+inspectSysextPath+`"`)
+	expectInspection(t, err, "state-directory/kubelet is reserved", "User=demo", "immutable /etc", `release record at "`+inspectSysextPath+`"`)
 }
 
 func TestInspectContainerdHandlerShape(t *testing.T) {

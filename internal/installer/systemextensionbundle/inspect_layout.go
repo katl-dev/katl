@@ -147,6 +147,29 @@ func (i *inspector) unitPath(entry extensionimage.Entry, entries map[string]exte
 	first, rest, nested := strings.Cut(relative, "/")
 	unit, dropIn := strings.CutSuffix(first, ".d")
 	owned := !dropIn || entries[unitDirectory+"/"+unit].Type == extensionimage.TypeRegular
+	suffix := path.Ext(unit)
+	stem := strings.TrimSuffix(unit, suffix)
+	// systemd applies a drop-in directory such as "foo-.service.d" to every
+	// unit whose name starts with "foo-", and "foo-@.service.d" to every such
+	// template instance.
+	prefix, _, _ := strings.Cut(stem, "@")
+	if manifest.ValidSystemdUnitName(unit) && (strings.HasSuffix(stem, "-") || strings.HasSuffix(prefix, "-")) {
+		i.reject("systemd.units layout", name, `a unit name that has "-" before "@" or its suffix takes drop-ins for every unit with that prefix. Rename the unit`)
+		return ""
+	}
+	// A socket, timer, path or automount unit activates the unit of its own
+	// name unless it says otherwise.
+	var implied string
+	switch suffix {
+	case ".socket", ".timer", ".path":
+		implied = stem + ".service"
+	case ".automount":
+		implied = stem + ".mount"
+	}
+	if !dropIn && !nested && manifest.ProtectedSystemdUnit(implied) {
+		i.reject("systemd.units layout", name, "the unit activates %s by its name, which KatlOS protects. Rename the unit", implied)
+		return ""
+	}
 	if manifest.ValidSystemdUnitName(unit) && !manifest.ProtectedSystemdUnit(unit) && owned {
 		switch {
 		case dropIn && !nested && entry.Type == extensionimage.TypeDirectory:
