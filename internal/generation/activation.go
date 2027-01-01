@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -268,6 +269,40 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 		}
 	}
 	return plan, nil
+}
+
+// linkedGenerations returns the generations that the activation links lead
+// into. Their files back what systemd has merged and mounted until the links
+// are replaced, which need not happen when the boot selection moves on.
+func linkedGenerations(root string) (map[string]bool, error) {
+	linked := map[string]bool{}
+	for _, dir := range []string{DefaultExtensionsActivationDir, DefaultConfextsActivationDir} {
+		path, err := rootedPath(root, dir)
+		if err != nil {
+			return nil, err
+		}
+		err = filepath.WalkDir(path, func(name string, entry fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil || entry.Type()&fs.ModeSymlink == 0 {
+				return err
+			}
+			target, err := os.Readlink(name)
+			if err != nil {
+				return err
+			}
+			if rest, ok := strings.CutPrefix(target, GenerationRecordsDir+"/"); ok {
+				id, _, _ := strings.Cut(rest, "/")
+				linked[id] = true
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read activation links in %s: %w", dir, err)
+		}
+	}
+	return linked, nil
 }
 
 func verifyConfextDigest(path string, ref GeneratedConfext) error {
