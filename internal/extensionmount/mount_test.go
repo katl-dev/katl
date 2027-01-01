@@ -570,3 +570,18 @@ func TestMountedExtensionsCarryTheirReplacedUnits(t *testing.T) {
 		t.Fatalf("replaced units = %v, %v", generation.ReplacedUnits(mounted), err)
 	}
 }
+
+func TestActivateExtensionsLeavesTheOthers(t *testing.T) {
+	root := t.TempDir()
+	refs := writeGeneration(t, root, map[string]string{"chrony": extensionfacts.ABIArtifactKind, "bird": extensionfacts.ABIArtifactKind})
+	commands := &fakeMounts{t: t, root: root, image: map[string]string{"usr/lib/extension-release.d/extension-release.chrony": "ID=katlos\n"}}
+
+	if err := ActivateExtensions(t.Context(), root, generationID, []string{"chrony"}, commands); err != nil {
+		t.Fatalf("ActivateExtensions() error = %v", err)
+	}
+
+	want := []string{"/run/katl/extensions/chrony/" + refs["chrony"].SHA256}
+	if !slices.Equal(commands.mounted, want) {
+		t.Fatalf("mounted = %v, want %v", commands.mounted, want)
+	}
+}

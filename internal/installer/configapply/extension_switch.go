@@ -113,7 +113,7 @@ func (e Executor) switchExtensions(ctx context.Context, change ExtensionSwitch) 
 			return true, fmt.Errorf("withdraw extension entries: %w", err)
 		}
 	}
-	if err := extensionmount.Activate(ctx, e.Root, change.To, commands); err != nil {
+	if err := extensionmount.ActivateExtensions(ctx, e.Root, change.To, changed, commands); err != nil {
 		return true, err
 	}
 	var activation HostConfigurationActivationPlan
@@ -276,7 +276,7 @@ func (e Executor) DetachReplaced(ctx context.Context, change ExtensionSwitch) er
 			if _, err := os.Stat(mount); errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			failures = append(failures, imagemount.Detach(ctx, mountCommands{e}, mount))
+			failures = append(failures, imagemount.DissectDetach(mountCommands{e}, mount))
 		}
 	}
 	return errors.Join(failures...)
@@ -359,5 +359,21 @@ func templateOf(unit string) string {
 type mountCommands struct{ executor Executor }
 
 func (c mountCommands) Run(ctx context.Context, name string, args ...string) error {
-	return c.executor.runCommands(ctx, []Command{{Name: name, Argv: append([]string{name}, args...)}})
+	command := withDefaults([]Command{{Name: name, Argv: append([]string{name}, args...)}}, c.executor.timeout())[0]
+	result, err := c.executor.Runner.Run(ctx, command)
+	if err == nil && !commandSucceeded(command, result) {
+		// The mount owner reads the exit status of the commands it runs.
+		err = mountCommandError{error: commandFailure(command, result), status: result.ExitStatus}
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return nil
 }
+
+type mountCommandError struct {
+	error
+	status int
+}
+
+func (e mountCommandError) ExitCode() int { return e.status }
