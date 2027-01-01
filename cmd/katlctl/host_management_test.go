@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	grpcstatus "google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
 )
 
 func TestHostStatusUsesContextAndPrintsOperatorView(t *testing.T) {
@@ -222,33 +223,35 @@ func TestHostRebootDefaultAllowsBootDeadmanRecovery(t *testing.T) {
 }
 
 func TestHostRebootHonorsBootTargetAndWaits(t *testing.T) {
-	configPath := writeHostMutationContext(t, "machine-a")
-	fake := healthyHostClient("machine-a", "before", "generation-0")
-	fake.nodeStatus.BootTargetGenerationId = "generation-staged"
-	fake.onReboot = func(req *agentapi.RebootRequest) {
-		fake.nodeStatus.AgentStartId = "after"
-		fake.nodeStatus.CurrentGenerationId = req.GetTargetGenerationId()
-		fake.generation.GenerationId = req.GetTargetGenerationId()
-	}
-	installKatlcDial(t, nil, fake)
+	synctest.Test(t, func(t *testing.T) {
+		configPath := writeHostMutationContext(t, "machine-a")
+		fake := healthyHostClient("machine-a", "before", "generation-0")
+		fake.nodeStatus.BootTargetGenerationId = "generation-staged"
+		fake.onReboot = func(req *agentapi.RebootRequest) {
+			fake.nodeStatus.AgentStartId = "after"
+			fake.nodeStatus.CurrentGenerationId = req.GetTargetGenerationId()
+			fake.generation.GenerationId = req.GetTargetGenerationId()
+		}
+		installKatlcDial(t, nil, fake)
 
-	var stdout, stderr bytes.Buffer
-	if err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "1s"}, &stdout, &stderr); err != nil {
-		t.Fatalf("run() error = %v, stderr = %s", err, stderr.String())
-	}
-	if len(fake.rebootRequests) != 1 {
-		t.Fatalf("reboot requests = %d, want 1", len(fake.rebootRequests))
-	}
-	request := fake.rebootRequests[0]
-	if request.GetActor() != "katlctl node reboot" || request.GetExpectedMachineId() != "machine-a" || request.GetTargetGenerationId() != "generation-staged" {
-		t.Fatalf("reboot request = %#v", request)
-	}
-	if got := stdout.String(); got != "node-a rebooted successfully; health OK\n" {
-		t.Fatalf("stdout = %q", got)
-	}
-	if got := stderr.String(); !strings.Contains(got, "Reboot scheduled for node-a") || strings.Contains(got, "agent=") {
-		t.Fatalf("stderr = %q", got)
-	}
+		var stdout, stderr bytes.Buffer
+		if err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "1s"}, &stdout, &stderr); err != nil {
+			t.Fatalf("run() error = %v, stderr = %s", err, stderr.String())
+		}
+		if len(fake.rebootRequests) != 1 {
+			t.Fatalf("reboot requests = %d, want 1", len(fake.rebootRequests))
+		}
+		request := fake.rebootRequests[0]
+		if request.GetActor() != "katlctl node reboot" || request.GetExpectedMachineId() != "machine-a" || request.GetTargetGenerationId() != "generation-staged" {
+			t.Fatalf("reboot request = %#v", request)
+		}
+		if got := stdout.String(); got != "node-a rebooted successfully; health OK\n" {
+			t.Fatalf("stdout = %q", got)
+		}
+		if got := stderr.String(); !strings.Contains(got, "Reboot scheduled for node-a") || strings.Contains(got, "agent=") {
+			t.Fatalf("stderr = %q", got)
+		}
+	})
 }
 
 func TestHostRebootNoWaitJSON(t *testing.T) {
@@ -270,65 +273,71 @@ func TestHostRebootNoWaitJSON(t *testing.T) {
 }
 
 func TestHostRebootReportsUnhealthyReturn(t *testing.T) {
-	configPath := writeHostMutationContext(t, "machine-a")
-	fake := healthyHostClient("machine-a", "before", "generation-0")
-	fake.onReboot = func(*agentapi.RebootRequest) {
-		fake.nodeStatus.AgentStartId = "after"
-		fake.nodeStatus.BootHealthState = "failed"
-		fake.nodeStatus.BootHealthDiagnostic = "katl-boot-health.service failed in this boot; inspect the boot journal"
-	}
-	installKatlcDial(t, nil, fake)
+	synctest.Test(t, func(t *testing.T) {
+		configPath := writeHostMutationContext(t, "machine-a")
+		fake := healthyHostClient("machine-a", "before", "generation-0")
+		fake.onReboot = func(*agentapi.RebootRequest) {
+			fake.nodeStatus.AgentStartId = "after"
+			fake.nodeStatus.BootHealthState = "failed"
+			fake.nodeStatus.BootHealthDiagnostic = "katl-boot-health.service failed in this boot; inspect the boot journal"
+		}
+		installKatlcDial(t, nil, fake)
 
-	err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "1s"}, &bytes.Buffer{}, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "node-a failed boot health on generation generation-0: katl-boot-health.service failed in this boot") {
-		t.Fatalf("run() error = %v, want unhealthy boot error", err)
-	}
+		err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "1s"}, &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "node-a failed boot health on generation generation-0: katl-boot-health.service failed in this boot") {
+			t.Fatalf("run() error = %v, want unhealthy boot error", err)
+		}
+	})
 }
 
 func TestHostRebootTimesOutWhenAgentDoesNotRestart(t *testing.T) {
-	configPath := writeHostMutationContext(t, "machine-a")
-	fake := healthyHostClient("machine-a", "before", "generation-0")
-	installKatlcDial(t, nil, fake)
-	oldInterval := upgradeRebootPollInterval
-	upgradeRebootPollInterval = time.Millisecond
-	t.Cleanup(func() { upgradeRebootPollInterval = oldInterval })
+	synctest.Test(t, func(t *testing.T) {
+		configPath := writeHostMutationContext(t, "machine-a")
+		fake := healthyHostClient("machine-a", "before", "generation-0")
+		installKatlcDial(t, nil, fake)
+		oldInterval := upgradeRebootPollInterval
+		upgradeRebootPollInterval = time.Millisecond
+		t.Cleanup(func() { upgradeRebootPollInterval = oldInterval })
 
-	err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "10ms"}, &bytes.Buffer{}, &bytes.Buffer{})
-	if err == nil || !strings.Contains(err.Error(), "node node-a did not return healthy") {
-		t.Fatalf("run() error = %v, want reboot timeout", err)
-	}
+		err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "10ms"}, &bytes.Buffer{}, &bytes.Buffer{})
+		if err == nil || !strings.Contains(err.Error(), "node node-a did not return healthy") {
+			t.Fatalf("run() error = %v, want reboot timeout", err)
+		}
+	})
 }
 
 // The reboot of an obstructed node can strand it with an older agent that will
 // not start. The wait must say so before the timeout, and the timeout must name
 // the way out, instead of waiting in silence.
 func TestHostRebootAdvisesWhenNodeDoesNotReturn(t *testing.T) {
-	configPath := writeHostMutationContext(t, "machine-a")
-	fake := healthyHostClient("machine-a", "before", "generation-0")
-	fake.rebootWarnings = []string{"the journal of operation op-1 is obstructed; boot the installer media of a fixed KatlOS release"}
-	installKatlcDial(t, nil, fake)
-	oldInterval, oldSilence := upgradeRebootPollInterval, upgradeRebootSilence
-	upgradeRebootPollInterval, upgradeRebootSilence = time.Millisecond, 5*time.Millisecond
-	t.Cleanup(func() { upgradeRebootPollInterval, upgradeRebootSilence = oldInterval, oldSilence })
+	synctest.Test(t, func(t *testing.T) {
+		configPath := writeHostMutationContext(t, "machine-a")
+		fake := healthyHostClient("machine-a", "before", "generation-0")
+		fake.rebootWarnings = []string{"the journal of operation op-1 is obstructed; boot the installer media of a fixed KatlOS release"}
+		installKatlcDial(t, nil, fake)
+		oldInterval, oldSilence := upgradeRebootPollInterval, upgradeRebootSilence
+		upgradeRebootPollInterval, upgradeRebootSilence = time.Millisecond, 5*time.Millisecond
+		t.Cleanup(func() { upgradeRebootPollInterval, upgradeRebootSilence = oldInterval, oldSilence })
 
-	var stderr bytes.Buffer
-	err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "100ms"}, &bytes.Buffer{}, &stderr)
-	if err == nil {
-		t.Fatal("run() succeeded, want a timeout")
-	}
-	// The advice is printed once, after the silence delay; the timeout error
-	// stays short instead of repeating it.
-	for _, want := range []string{"check its console", "boot a generation whose agent starts"} {
-		if n := strings.Count(stderr.String()+err.Error(), want); n != 1 {
-			t.Errorf("%q appears %d times in progress and error, want once\nprogress: %s\nerror: %v", want, n, stderr.String(), err)
+		var stderr bytes.Buffer
+		err := run(context.Background(), []string{"node", "reboot", "node-a", "--context-file", configPath, "--timeout", "100ms"}, &bytes.Buffer{}, &stderr)
+		if err == nil {
+			t.Fatal("run() succeeded, want a timeout")
 		}
-	}
-	if !strings.Contains(stderr.String(), "has not answered from a new boot yet") {
-		t.Errorf("progress = %q, want the advice before the timeout", stderr.String())
-	}
-	if !strings.Contains(err.Error(), "did not return healthy") || !strings.Contains(err.Error(), "katlctl node status") {
-		t.Errorf("error = %v, want the timeout and the status command", err)
-	}
+		// The advice is printed once, after the silence delay; the timeout error
+		// stays short instead of repeating it.
+		for _, want := range []string{"check its console", "boot a generation whose agent starts"} {
+			if n := strings.Count(stderr.String()+err.Error(), want); n != 1 {
+				t.Errorf("%q appears %d times in progress and error, want once\nprogress: %s\nerror: %v", want, n, stderr.String(), err)
+			}
+		}
+		if !strings.Contains(stderr.String(), "has not answered from a new boot yet") {
+			t.Errorf("progress = %q, want the advice before the timeout", stderr.String())
+		}
+		if !strings.Contains(err.Error(), "did not return healthy") || !strings.Contains(err.Error(), "katlctl node status") {
+			t.Errorf("error = %v, want the timeout and the status command", err)
+		}
+	})
 }
 
 func TestHostShutdownWaitsForUnreachability(t *testing.T) {
@@ -349,86 +358,82 @@ func TestHostShutdownWaitsForUnreachability(t *testing.T) {
 		{name: "agent internal error", statusErr: grpcstatus.Error(codes.Internal, "status read failed")},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			listener, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			server := grpc.NewServer()
-			agent := &shutdownTestAgent{
-				status:    healthyHostClient("machine-a", "agent-a", "generation-0").nodeStatus,
-				statusErr: test.statusErr,
-				requests:  make(chan *agentapi.ShutdownRequest, 1),
-			}
-			if test.statusErr == nil && test.dialErr == nil {
-				// Stop accepting connections while the existing RPC can still acknowledge shutdown.
-				agent.stopListening = func() { _ = listener.Close() }
-			}
-			agentapi.RegisterKatlcAgentServer(server, agent)
-			go func() { _ = server.Serve(listener) }()
-			t.Cleanup(server.Stop)
-
-			if test.dialErr != nil {
-				var dropWrites atomic.Bool
-				if test.silent {
-					agent.afterProbe = func() { dropWrites.Store(true) }
+			synctest.Test(t, func(t *testing.T) {
+				server := grpc.NewServer()
+				agent := &shutdownTestAgent{
+					status:    healthyHostClient("machine-a", "agent-a", "generation-0").nodeStatus,
+					statusErr: test.statusErr,
+					requests:  make(chan *agentapi.ShutdownRequest, 1),
 				}
-				replaceShutdownDial(t, func(ctx context.Context, network, address string) (net.Conn, error) {
-					if test.dialErr == os.ErrDeadlineExceeded {
-						<-ctx.Done()
+				agentapi.RegisterKatlcAgentServer(server, agent)
+				listener, connect := serveManagementInMemory(t, server)
+				if test.statusErr == nil && test.dialErr == nil {
+					// Stop accepting connections while the existing RPC can still acknowledge shutdown.
+					agent.stopListening = func() { _ = listener.Close() }
+				}
+				if test.dialErr != nil {
+					var dropWrites atomic.Bool
+					if test.silent {
+						agent.afterProbe = func() { dropWrites.Store(true) }
 					}
-					if test.silent && !dropWrites.Load() {
-						conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-						if err != nil {
-							return nil, err
+					replaceShutdownDial(t, func(ctx context.Context, network, address string) (net.Conn, error) {
+						if test.dialErr == os.ErrDeadlineExceeded {
+							<-ctx.Done()
 						}
-						return &shutdownProbeConn{Conn: conn, dropWrites: &dropWrites}, nil
+						if test.silent && !dropWrites.Load() {
+							conn, err := connect(ctx, network, address)
+							if err != nil {
+								return nil, err
+							}
+							return &shutdownProbeConn{Conn: conn, dropWrites: &dropWrites}, nil
+						}
+						return nil, &net.OpError{Op: "dial", Net: network, Err: test.dialErr}
+					})
+				}
+
+				configPath := writeHostMutationContext(t, "machine-a")
+				var stdout, stderr bytes.Buffer
+				timeout := "1s"
+				if test.dialErr == os.ErrDeadlineExceeded || test.silent {
+					timeout = "4s"
+				}
+				args := []string{"node", "shutdown", "node-a", "--context-file", configPath, "--endpoint", "192.0.2.11:9443", "--timeout", timeout}
+				if test.json {
+					args = append(args, "--output", "json")
+				}
+				err := run(t.Context(), args, &stdout, &stderr)
+				select {
+				case request := <-agent.requests:
+					if request.GetActor() != "katlctl node shutdown" || request.GetExpectedMachineId() != "machine-a" {
+						t.Fatalf("shutdown request = %#v", request)
 					}
-					return nil, &net.OpError{Op: "dial", Net: network, Err: test.dialErr}
-				})
-			}
+				default:
+					t.Fatalf("agent did not receive a shutdown request: %v", err)
+				}
+				if !strings.Contains(stderr.String(), "Shutdown scheduled for node-a") {
+					t.Fatalf("stderr = %q", stderr.String())
+				}
 
-			configPath := writeHostMutationContext(t, "machine-a")
-			var stdout, stderr bytes.Buffer
-			timeout := "1s"
-			if test.dialErr == os.ErrDeadlineExceeded || test.silent {
-				timeout = "4s"
-			}
-			args := []string{"node", "shutdown", "node-a", "--context-file", configPath, "--endpoint", listener.Addr().String(), "--timeout", timeout}
-			if test.json {
-				args = append(args, "--output", "json")
-			}
-			err = run(t.Context(), args, &stdout, &stderr)
-			select {
-			case request := <-agent.requests:
-				if request.GetActor() != "katlctl node shutdown" || request.GetExpectedMachineId() != "machine-a" {
-					t.Fatalf("shutdown request = %#v", request)
+				if test.statusErr != nil {
+					if !agent.repliedWithError.Load() {
+						t.Fatal("the live agent did not return the application error during shutdown verification")
+					}
+					if err == nil || !strings.Contains(err.Error(), "Could not confirm shutdown") || !strings.Contains(err.Error(), "Check the node's console") || stdout.Len() != 0 {
+						t.Fatalf("stdout = %q, err = %v, want an unconfirmed shutdown with console guidance", stdout.String(), err)
+					}
+					return
 				}
-			default:
-				t.Fatalf("agent did not receive a shutdown request: %v", err)
-			}
-			if !strings.Contains(stderr.String(), "Shutdown scheduled for node-a") {
-				t.Fatalf("stderr = %q", stderr.String())
-			}
-
-			if test.statusErr != nil {
-				if !agent.repliedWithError.Load() {
-					t.Fatal("the live agent did not return the application error during shutdown verification")
+				if test.json {
+					var report hostShutdownReport
+					if decodeErr := json.Unmarshal(stdout.Bytes(), &report); err != nil || decodeErr != nil || report.Node != "node-a" || report.Result != "unreachable-after-ack" {
+						t.Fatalf("stdout = %q, err = %v, decode error = %v, want unreachable-after-ack", stdout.String(), err, decodeErr)
+					}
+					return
 				}
-				if err == nil || !strings.Contains(err.Error(), "Could not confirm shutdown") || !strings.Contains(err.Error(), "Check the node's console") || stdout.Len() != 0 {
-					t.Fatalf("stdout = %q, err = %v, want an unconfirmed shutdown with console guidance", stdout.String(), err)
+				if err != nil || stdout.String() != "node-a stopped responding after acknowledging shutdown\n" {
+					t.Fatalf("stdout = %q, err = %v, want acknowledgement followed by unreachability", stdout.String(), err)
 				}
-				return
-			}
-			if test.json {
-				var report hostShutdownReport
-				if decodeErr := json.Unmarshal(stdout.Bytes(), &report); err != nil || decodeErr != nil || report.Node != "node-a" || report.Result != "unreachable-after-ack" {
-					t.Fatalf("stdout = %q, err = %v, decode error = %v, want unreachable-after-ack", stdout.String(), err, decodeErr)
-				}
-				return
-			}
-			if err != nil || stdout.String() != "node-a stopped responding after acknowledging shutdown\n" {
-				t.Fatalf("stdout = %q, err = %v, want acknowledgement followed by unreachability", stdout.String(), err)
-			}
+			})
 		})
 	}
 }
@@ -570,45 +575,42 @@ func TestAcknowledgedShutdownSlowDial(t *testing.T) {
 }
 
 func TestAcknowledgedShutdownHandshakeRejection(t *testing.T) {
-	now := time.Now()
-	identity, err := managementidentity.Generate(managementidentity.GenerateOptions{ClusterName: "lab", Now: now})
-	if err != nil {
-		t.Fatal(err)
-	}
-	node, _, err := managementidentity.EnsureNode(&identity, "cp-1", now, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	serverTLS, _, err := transport.ServerTLSConfigForNode(node)
-	if err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)))
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-
-	var connections atomic.Int32
-	replaceShutdownDial(t, func(ctx context.Context, network, address string) (net.Conn, error) {
-		conn, err := (&net.Dialer{}).DialContext(ctx, network, address)
-		if err == nil {
-			connections.Add(1)
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now()
+		identity, err := managementidentity.Generate(managementidentity.GenerateOptions{ClusterName: "lab", Now: now})
+		if err != nil {
+			t.Fatal(err)
 		}
-		return conn, err
-	})
+		node, _, err := managementidentity.EnsureNode(&identity, "cp-1", now, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serverTLS, _, err := transport.ServerTLSConfigForNode(node)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := grpc.NewServer(grpc.Creds(credentials.NewTLS(serverTLS)))
+		_, connect := serveManagementInMemory(t, server)
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	target := managementTarget{nodeName: "cp-1", endpoint: mustHostPort(t, listener.Addr().String()), credentials: &trustedNetworkClient}
-	if err := (&acknowledgedShutdown{target: target}).waitUnreachable(ctx); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("shutdown verification against live mTLS listener = %v, want deadline exceeded", err)
-	}
-	if connections.Load() == 0 {
-		t.Fatal("the probe did not connect to the mTLS listener")
-	}
+		var connections atomic.Int32
+		replaceShutdownDial(t, func(ctx context.Context, network, address string) (net.Conn, error) {
+			conn, err := connect(ctx, network, address)
+			if err == nil {
+				connections.Add(1)
+			}
+			return conn, err
+		})
+
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		target := managementTarget{nodeName: "cp-1", endpoint: mustHostPort(t, "192.0.2.11:9443"), credentials: &trustedNetworkClient}
+		if err := (&acknowledgedShutdown{target: target}).waitUnreachable(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("shutdown verification against live mTLS listener = %v, want deadline exceeded", err)
+		}
+		if connections.Load() == 0 {
+			t.Fatal("the probe did not connect to the mTLS listener")
+		}
+	})
 }
 
 func replaceShutdownDial(t *testing.T, dial func(context.Context, string, string) (net.Conn, error)) {
@@ -616,6 +618,40 @@ func replaceShutdownDial(t *testing.T, dial func(context.Context, string, string
 	oldDial := dialShutdownTCP
 	dialShutdownTCP = dial
 	t.Cleanup(func() { dialShutdownTCP = oldDial })
+}
+
+// serveManagementInMemory routes management connections, including shutdown
+// probes, to server without sockets. Inside synctest the command's deadlines
+// then run on virtual time, so host load cannot spend them. Closing the
+// listener refuses new connections and leaves accepted ones open.
+func serveManagementInMemory(t *testing.T, server *grpc.Server) (*bufconn.Listener, func(context.Context, string, string) (net.Conn, error)) {
+	t.Helper()
+	listener := bufconn.Listen(32 << 10)
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(server.Stop)
+	connect := func(ctx context.Context, network, _ string) (net.Conn, error) {
+		conn, err := listener.DialContext(ctx)
+		if err != nil && ctx.Err() == nil {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: syscall.ECONNREFUSED}
+		}
+		return conn, err
+	}
+	replaceShutdownDial(t, connect)
+
+	oldDial := dialKatlcAgentWithTransport
+	t.Cleanup(func() { dialKatlcAgentWithTransport = oldDial })
+	dialKatlcAgentWithTransport = func(ctx context.Context, node, endpoint string, creds credentials.TransportCredentials) (katlcAgentConnection, error) {
+		// The probe's observed dialer in ManagementDialOptions overrides this one.
+		options := append(katlcAgentDialOptions(), grpc.WithContextDialer(func(ctx context.Context, address string) (net.Conn, error) {
+			return connect(ctx, "tcp", address)
+		}))
+		conn, err := grpc.NewClient("passthrough:///"+endpoint, append(options, transport.ManagementDialOptions(ctx, node, endpoint, creds)...)...)
+		if err != nil {
+			return katlcAgentConnection{}, err
+		}
+		return katlcAgentConnection{Client: agentapi.NewKatlcAgentClient(conn), Close: conn.Close}, nil
+	}
+	return listener, connect
 }
 
 type shutdownProbeConn struct {
