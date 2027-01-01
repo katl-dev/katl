@@ -23,7 +23,9 @@ The supported release surface is deliberately narrow:
   runs from RAM, and when it downloads the KatlOS image from a URL, as in PXE
   installs, it holds that image in memory until it reboots. An installer
   that lacks the memory refuses before changing any disk and names the RAM
-  the machine needs.
+  the machine needs. The installer also holds the configuration bundle, with
+  the selected system extensions, in memory: it needs about three times the
+  bundle's size free on top of 256 MiB, and refuses a larger one.
 - The self-contained installer ISO, or the matching loose UEFI/PXE artifacts.
 - One `config.katl.dev/v1alpha1` ClusterConfig compiled by the matching
   `katlctl` release.

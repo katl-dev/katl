@@ -25,7 +25,6 @@ import (
 )
 
 const (
-	maxInstallBundleSize   = 64 << 20
 	maxInstallResponseSize = 1 << 20
 	installApplyCreator    = "katlctl install apply"
 )
@@ -409,9 +408,6 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster con
 		return "", nil, fmt.Errorf("--katlos-image-url and --katlos-image-metadata need a ClusterConfig: config bundle %s already records its KatlOS image; pass the ClusterConfig it was compiled from with --config", opts.configPath)
 	}
 	archive := config.Archive
-	if len(archive) > maxInstallBundleSize {
-		return "", nil, fmt.Errorf("compiled config bundle size %d exceeds %d bytes", len(archive), maxInstallBundleSize)
-	}
 	selected, err := configbundle.ReadSelectedNode(bytes.NewReader(archive), configbundle.ReadOptions{
 		ExpectedDigest:          config.Bundle.Digest,
 		NodeName:                nodeName,
@@ -448,7 +444,10 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster con
 			return "", nil, err
 		}
 	}
-	accepted, err := submitInstallBundle(waitCtx, client, endpoint, archive, selected.BundleDigest, selected.Node.Name, keysReference, acknowledgements)
+	fmt.Fprintf(stderr, "%s: sending %d MiB of configuration to the installer\n", selected.Node.Name, (len(archive)+1<<20-1)>>20)
+	// The bundle carries extension images, so its transfer is bounded by
+	// --timeout rather than by the timeout for one status request.
+	accepted, err := submitInstallBundle(waitCtx, newInstallerClient(0), endpoint, archive, selected.BundleDigest, selected.Node.Name, keysReference, acknowledgements)
 	if err != nil {
 		return "", nil, withStorageNextStep(withImageNextStep(err, config.Source), opts, selected.Node.Name)
 	}
@@ -912,11 +911,17 @@ func submitInstallBundle(ctx context.Context, client *http.Client, endpoint stri
 	}
 	req.ContentLength = int64(len(archive))
 	req.Header.Set("Content-Type", "application/vnd.katl.config.bundle.v1")
+	// Lets the installer refuse a bundle it cannot hold before it is sent.
+	req.Header.Set("Expect", "100-continue")
 	req.Header.Set("Accept", "application/json")
 	status, err := doInstallRequest(client, req, "submit installer config bundle")
 	var rejection *installerRejection
 	if errors.As(err, &rejection) && rejection.status == http.StatusBadRequest && installerPredatesBundle(rejection.message) {
 		return status, fmt.Errorf("%w; this installer is older than this katlctl: %s", err, matchingInstallerNextStep)
+	}
+	// Earlier installers read at most 64 MiB and say only that the read failed.
+	if errors.As(err, &rejection) && rejection.message == "read config bundle" && len(archive) > 64<<20 {
+		return status, fmt.Errorf("%w; this installer accepts at most 64 MiB of configuration and this one, with its extensions, is larger: %s", err, matchingInstallerNextStep)
 	}
 	return status, err
 }

@@ -68,7 +68,11 @@ func ReadBundleFile(path, expectedDigest string) (Bundle, error) {
 }
 
 func ReadBundle(reader io.Reader, expectedDigest string) (Bundle, error) {
-	archive, err := readOCIArchive(reader)
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return Bundle{}, fmt.Errorf("read config bundle archive: %w", err)
+	}
+	archive, err := readOCIArchive(data)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -102,16 +106,26 @@ func ReadBundle(reader io.Reader, expectedDigest string) (Bundle, error) {
 }
 
 func ReadSelectedNodeFile(path string, options ReadOptions) (SelectedNodeMaterial, error) {
-	file, err := os.Open(path)
+	// ReadFile sizes its buffer from the file, so the bundle is held once.
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return SelectedNodeMaterial{}, fmt.Errorf("open config bundle: %w", err)
 	}
-	defer file.Close()
-	return ReadSelectedNode(file, options)
+	return ReadSelectedNodeData(data, options)
 }
 
 func ReadSelectedNode(reader io.Reader, options ReadOptions) (SelectedNodeMaterial, error) {
-	archive, err := readOCIArchive(reader)
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return SelectedNodeMaterial{}, fmt.Errorf("read config bundle archive: %w", err)
+	}
+	return ReadSelectedNodeData(data, options)
+}
+
+// ReadSelectedNodeData reads a bundle already in memory. The result shares
+// data rather than copying it, so the caller must not modify data afterwards.
+func ReadSelectedNodeData(data []byte, options ReadOptions) (SelectedNodeMaterial, error) {
+	archive, err := readOCIArchive(data)
 	if err != nil {
 		return SelectedNodeMaterial{}, err
 	}
@@ -259,9 +273,12 @@ type ociDescriptor struct {
 	Size         int    `json:"size"`
 }
 
-func readOCIArchive(reader io.Reader) (ociArchive, error) {
+// readOCIArchive indexes the members of data in place: a bundle carries
+// extension images, and the installer holds it in memory.
+func readOCIArchive(data []byte) (ociArchive, error) {
 	files := map[string][]byte{}
-	tr := tar.NewReader(reader)
+	remaining := bytes.NewReader(data)
+	tr := tar.NewReader(remaining)
 	for {
 		header, err := tr.Next()
 		if err != nil {
@@ -277,11 +294,18 @@ func readOCIArchive(reader io.Reader) (ociArchive, error) {
 		if strings.HasPrefix(name, "../") || name == ".." || filepath.IsAbs(name) {
 			return ociArchive{}, fmt.Errorf("config bundle archive contains unsafe path %q", header.Name)
 		}
-		var buf bytes.Buffer
-		if _, err := io.Copy(&buf, tr); err != nil {
-			return ociArchive{}, fmt.Errorf("read config bundle archive member %s: %w", header.Name, err)
+		// The tar reader does not read ahead, so the member starts at the
+		// first unread byte. A sparse member is not stored that way.
+		for key := range header.PAXRecords {
+			if strings.HasPrefix(key, "GNU.sparse.") {
+				return ociArchive{}, fmt.Errorf("config bundle archive member %s is sparse", header.Name)
+			}
 		}
-		files[name] = buf.Bytes()
+		start := int64(len(data) - remaining.Len())
+		if header.Size < 0 || header.Size > int64(len(data))-start {
+			return ociArchive{}, fmt.Errorf("read config bundle archive member %s: %w", header.Name, io.ErrUnexpectedEOF)
+		}
+		files[name] = data[start : start+header.Size : start+header.Size]
 	}
 	if _, ok := files["oci-layout"]; !ok {
 		return ociArchive{}, fmt.Errorf("config bundle missing oci-layout")

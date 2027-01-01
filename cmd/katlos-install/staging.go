@@ -28,6 +28,27 @@ const (
 	minimumInstallerRAMMiB = 2048
 )
 
+// configBundleCopies divides the spare memory for a config bundle. The
+// installer holds two copies at most: the file in its run directory, which is
+// kept in RAM, and either the upload or that file read back to install. The
+// third share covers buffers the Go runtime has not yet reclaimed.
+const configBundleCopies = 3
+
+// configBundleCapacity is the largest config bundle this installer can hold,
+// bounded by the memory it runs from and by the space in runDir.
+func configBundleCapacity(memInfo, runDir string) (uint64, error) {
+	memory, err := readMemInfo(memInfo, "MemAvailable")
+	if err != nil {
+		return 0, err
+	}
+	var stat unix.Statfs_t
+	if err := unix.Statfs(runDir, &stat); err != nil {
+		return 0, fmt.Errorf("inspect %s: %w", runDir, err)
+	}
+	spare := memory - min(memory, imageStagingReserve)
+	return min(spare/configBundleCopies, stat.Bavail*uint64(stat.Bsize)), nil
+}
+
 // memoryStagedResolver explains a staging refusal in terms of the
 // machine's RAM, which is the only thing the operator can change.
 type memoryStagedResolver struct {

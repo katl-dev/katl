@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -226,7 +228,7 @@ func bundleRunnerContext(bundlePath, manifestPath, stateDir, inputMode, inputSou
 func installSystemExtensionPayloads(payloads []configbundle.SystemExtensionPayload) []configapply.SystemExtensionPayload {
 	out := make([]configapply.SystemExtensionPayload, 0, len(payloads))
 	for _, payload := range payloads {
-		out = append(out, configapply.SystemExtensionPayload{Ref: payload.Ref, Data: slices.Clone(payload.Data), BundleManifest: payload.BundleManifest})
+		out = append(out, configapply.SystemExtensionPayload{Ref: payload.Ref, Data: payload.Data, BundleManifest: payload.BundleManifest})
 	}
 	return out
 }
@@ -421,12 +423,12 @@ func holdInstaller(ctx context.Context) error {
 }
 
 func fetchBundleURL(ctx context.Context, bundleURL, wantSHA256, runDir string) (string, error) {
-	body, err := fetchURLWithSHA256(ctx, bundleURL, wantSHA256, "bundle", 64<<20, false)
-	if err != nil {
-		return "", err
-	}
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return "", fmt.Errorf("create run dir: %w", err)
+	}
+	capacity, err := configBundleCapacity("/proc/meminfo", runDir)
+	if err != nil {
+		return "", fmt.Errorf("check memory for config bundle: %w", err)
 	}
 	path := filepath.Join(runDir, "config.katlcfg")
 	tmp, err := os.CreateTemp(runDir, ".config-bundle-*.katlcfg")
@@ -435,9 +437,17 @@ func fetchBundleURL(ctx context.Context, bundleURL, wantSHA256, runDir string) (
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(body); err != nil {
+	// Written as it arrives, so that the download is not also held in memory.
+	// The bundle carries extension images, so its transfer is given longer
+	// than a manifest's.
+	err = fetchURLWithSHA256(ctx, tmp, bundleURL, wantSHA256, "bundle", int64(capacity), 30*time.Minute, false)
+	if err != nil {
 		_ = tmp.Close()
-		return "", fmt.Errorf("write bundle temp file: %w", err)
+		var tooLarge *responseTooLargeError
+		if errors.As(err, &tooLarge) {
+			return "", errors.New(handoff.BundleCapacityMessage(tooLarge.size, capacity))
+		}
+		return "", err
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
@@ -453,8 +463,8 @@ func fetchBundleURL(ctx context.Context, bundleURL, wantSHA256, runDir string) (
 }
 
 func fetchManifestURL(ctx context.Context, manifestURL, wantSHA256, runDir string) (string, error) {
-	body, err := fetchURLWithSHA256(ctx, manifestURL, wantSHA256, "manifest", 1<<20, true)
-	if err != nil {
+	var body bytes.Buffer
+	if err := fetchURLWithSHA256(ctx, &body, manifestURL, wantSHA256, "manifest", 1<<20, 30*time.Second, true); err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
@@ -467,7 +477,7 @@ func fetchManifestURL(ctx context.Context, manifestURL, wantSHA256, runDir strin
 	}
 	tmpPath := tmp.Name()
 	defer os.Remove(tmpPath)
-	if _, err := tmp.Write(body); err != nil {
+	if _, err := tmp.Write(body.Bytes()); err != nil {
 		_ = tmp.Close()
 		return "", fmt.Errorf("write manifest temp file: %w", err)
 	}
@@ -484,59 +494,73 @@ func fetchManifestURL(ctx context.Context, manifestURL, wantSHA256, runDir strin
 	return path, nil
 }
 
-func fetchURLWithSHA256(ctx context.Context, rawURL, wantSHA256, label string, limit int64, requireDigest bool) ([]byte, error) {
+func fetchURLWithSHA256(ctx context.Context, dst io.Writer, rawURL, wantSHA256, label string, limit int64, timeout time.Duration, requireDigest bool) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return nil, fmt.Errorf("parse %s URL: invalid URL", label)
+		return fmt.Errorf("parse %s URL: invalid URL", label)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return nil, fmt.Errorf("%s URL must use http or https", label)
+		return fmt.Errorf("%s URL must use http or https", label)
 	}
 	if parsed.Host == "" {
-		return nil, fmt.Errorf("%s URL missing host", label)
+		return fmt.Errorf("%s URL missing host", label)
 	}
 	wantSHA256 = strings.ToLower(strings.TrimSpace(wantSHA256))
 	if requireDigest && wantSHA256 == "" {
-		return nil, fmt.Errorf("%s URL requires %sSHA256", label, label)
+		return fmt.Errorf("%s URL requires %sSHA256", label, label)
 	}
 	if wantSHA256 != "" {
 		if len(wantSHA256) != 64 {
-			return nil, fmt.Errorf("%sSHA256 must be 64 hexadecimal characters", label)
+			return fmt.Errorf("%sSHA256 must be 64 hexadecimal characters", label)
 		}
 		if _, err := hex.DecodeString(wantSHA256); err != nil {
-			return nil, fmt.Errorf("%sSHA256 is not valid hex: %w", label, err)
+			return fmt.Errorf("%sSHA256 is not valid hex: %w", label, err)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
-		return nil, fmt.Errorf("create %s request for %s: invalid URL", label, redactURL(rawURL))
+		return fmt.Errorf("create %s request for %s: invalid URL", label, redactURL(rawURL))
 	}
 	client := http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s URL %s: %w", label, redactURL(rawURL), fetcherr.Cause(err))
+		return fmt.Errorf("fetch %s URL %s: %w", label, redactURL(rawURL), fetcherr.Cause(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch %s URL: unexpected HTTP status %s", label, resp.Status)
+		return fmt.Errorf("fetch %s URL: unexpected HTTP status %s", label, resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if resp.ContentLength > limit {
+		return &responseTooLargeError{label: label, limit: limit, size: resp.ContentLength}
+	}
+	digest := sha256.New()
+	written, err := io.Copy(io.MultiWriter(dst, digest), io.LimitReader(resp.Body, limit+1))
 	if err != nil {
-		return nil, fmt.Errorf("read %s URL response: %w", label, err)
+		return fmt.Errorf("read %s URL response: %w", label, err)
 	}
-	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("%s URL response exceeds %d bytes", label, limit)
+	if written > limit {
+		return &responseTooLargeError{label: label, limit: limit}
 	}
-	gotSHA256 := sha256.Sum256(body)
-	if got := hex.EncodeToString(gotSHA256[:]); wantSHA256 != "" && got != wantSHA256 {
-		return nil, fmt.Errorf("%s URL digest mismatch: got %s want %s", label, got, wantSHA256)
+	if got := hex.EncodeToString(digest.Sum(nil)); wantSHA256 != "" && got != wantSHA256 {
+		return fmt.Errorf("%s URL digest mismatch: got %s want %s", label, got, wantSHA256)
 	}
-	return body, nil
+	return nil
+}
+
+// responseTooLargeError reports a download over its limit. size is zero when
+// the server did not declare it.
+type responseTooLargeError struct {
+	label       string
+	limit, size int64
+}
+
+func (e *responseTooLargeError) Error() string {
+	return fmt.Sprintf("%s URL response exceeds %d bytes", e.label, e.limit)
 }
 
 func redactURL(raw string) string {
@@ -650,6 +674,7 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 		return err
 	}
 	server := handoff.NewHandoffServerWithDefaultImage(nil, media.Image)
+	server.SetBundleCapacity(func() (uint64, error) { return configBundleCapacity("/proc/meminfo", runDir) })
 	var mediaPayload katlosimage.Payload
 	var extensionRoot *os.Root
 	mediaConsumersClosed := true
@@ -765,7 +790,7 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 	for {
 		var install func() error
 		if bundle := server.Bundle(); len(bundle.Data) > 0 {
-			install = func() error { return installHandoffBundle(ctx, server, bundle, runDir, stdout) }
+			install = func() error { return installHandoffBundle(ctx, server, &bundle, runDir, stdout) }
 		} else if data := server.Manifest(); len(data) > 0 {
 			install = func() error { return installHandoffManifest(ctx, server, data, runDir, stdout) }
 		}
@@ -787,17 +812,30 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 	}
 }
 
-func installHandoffBundle(ctx context.Context, server *handoff.HandoffServer, bundle handoff.BundlePayload, runDir string, stdout io.Writer) error {
+func installHandoffBundle(ctx context.Context, server *handoff.HandoffServer, bundle *handoff.BundlePayload, runDir string, stdout io.Writer) error {
 	reportInstallerProgress(stdout, "configuration received for node "+bundle.NodeName, false)
-	bundlePath := filepath.Join(runDir, "config.katlcfg")
-	if err := os.MkdirAll(runDir, 0o755); err != nil {
-		return fmt.Errorf("create handoff dir: %w", err)
-	}
-	if err := os.WriteFile(bundlePath, bundle.Data, 0o600); err != nil {
-		return fmt.Errorf("write handoff config bundle: %w", err)
+	bundlePath, err := storeHandoffBundle(server, bundle, runDir)
+	if err != nil {
+		return err
 	}
 	fmt.Fprintf(stdout, "katlos-install handoff accepted bundle=%s node=%s\n", bundlePath, bundle.NodeName)
 	return runBundle(ctx, bundlePath, bundle.NodeName, "", filepath.Join(runDir, "state"), installstatus.InputModeLocalHandoff, bundlePath, stdout, server.RecoveryKeys(), bundle.DestructiveStorageAcknowledgements...)
+}
+
+// storeHandoffBundle moves an accepted bundle from memory into runDir. The
+// install reads the file back, so the upload is released first.
+func storeHandoffBundle(server *handoff.HandoffServer, bundle *handoff.BundlePayload, runDir string) (string, error) {
+	path := filepath.Join(runDir, "config.katlcfg")
+	if err := os.MkdirAll(runDir, 0o755); err != nil {
+		return "", fmt.Errorf("create handoff dir: %w", err)
+	}
+	if err := os.WriteFile(path, bundle.Data, 0o600); err != nil {
+		return "", fmt.Errorf("write handoff config bundle: %w", err)
+	}
+	bundle.Data = nil
+	server.ReleaseBundle()
+	debug.FreeOSMemory()
+	return path, nil
 }
 
 func installHandoffManifest(ctx context.Context, server *handoff.HandoffServer, data []byte, runDir string, stdout io.Writer) error {
