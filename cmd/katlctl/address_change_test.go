@@ -378,6 +378,9 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 		// activationFailed makes every node report a failed generation
 		// activation.
 		activationFailed bool
+		// workerPinnedAndMoved pins worker-1's kubernetes.address and changes
+		// its management.address after the context is saved.
+		workerPinnedAndMoved bool
 		// saveThenRerun runs the context save the error names, and requires
 		// that the same apply then reaches config validation.
 		saveThenRerun bool
@@ -476,8 +479,31 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 		"control plane on its recovery network": {
 			args:             []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
 			routes:           map[string]string{"192.0.2.99:9443": "cp-1"},
+			management:       "saved",
 			activationFailed: true,
 			proceeds:         true,
+		},
+		"failed control plane, address edited": {
+			args:             []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
+			routes:           map[string]string{"192.0.2.99:9443": "cp-1"},
+			management:       "saved",
+			configured:       "192.0.2.51",
+			activationFailed: true,
+			want:             []string{"refusing to move control-plane node cp-1 from 192.0.2.99 to 192.0.2.51"},
+		},
+		"failed control plane, no saved address": {
+			args:             []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
+			routes:           map[string]string{"192.0.2.99:9443": "cp-1"},
+			activationFailed: true,
+			want:             []string{"refusing to move control-plane node cp-1", "the saved context does not record its configured address"},
+		},
+		"failed pinned worker, address edited": {
+			args:                 []string{"--node", "worker-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
+			routes:               map[string]string{"192.0.2.99:9443": "worker-1"},
+			management:           "saved",
+			workerPinnedAndMoved: true,
+			activationFailed:     true,
+			want:                 []string{"refusing to move worker worker-1 from 192.0.2.99 to 192.0.2.52"},
 		},
 		"live mode, nothing answers": {
 			args:   []string{"--node", "worker-1", "--endpoint", "192.0.2.99", "--mode", "live", "--timeout", "10s"},
@@ -536,6 +562,9 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 				}
 				if test.configured != "" {
 					config = strings.Replace(config, "address: 192.0.2.11\n", "address: "+test.configured+"\n", 1)
+				}
+				if test.workerPinnedAndMoved {
+					config = strings.Replace(config, "address: 192.0.2.12\n", "address: 192.0.2.52\n      kubernetes:\n        address: 192.0.2.52\n", 1)
 				}
 				if err := os.WriteFile(world.configPath, []byte(config), 0o600); err != nil {
 					t.Fatal(err)

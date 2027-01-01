@@ -488,8 +488,10 @@ address, read its current address from the status dashboard on the node's
 
 While activation has failed, `katlctl cluster apply --node NODE --endpoint
 ADDRESS` also treats the address as temporary, not as a move, so
-[repairing the node in place](#repair-the-node-in-place) works from there.
-Otherwise `--endpoint` on `cluster apply` declares an address move, and using it
+[repairing the node in place](#repair-the-node-in-place) works from there. This
+needs the saved context to record the node at the `management.address` that
+`cluster.yaml` still has, so leave that address unchanged until the node has
+recovered. Otherwise `--endpoint` on `cluster apply` declares an address move, and using it
 to change a node that is on its recovery network for another reason is not
 supported; this is tracked in #1389. `katlctl node join` has no `--endpoint`. If
 the wipe plan for a control plane reports an etcd member identity mismatch, set

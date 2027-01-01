@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"github.com/katl-dev/katl/internal/installer"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,7 +44,7 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, acti
 			return nil, err
 		}
 	} else {
-		nodeName = certifiedNodeName(root)
+		nodeName, _, _ = kubeletClientIdentity(root)
 	}
 	report = &agentapi.KubernetesStatus{
 		State:    "waiting-for-kubelet",
@@ -118,19 +121,25 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, acti
 	return report, nil
 }
 
-// certifiedNodeName is the Node the kubelet authenticates as, which the cluster
-// issued at join and which lives on the state volume, outside any generation.
-// It is empty when the certificate cannot be read.
-func certifiedNodeName(root string) string {
-	certificate, err := readKubeadmCertificate(rootedRuntimePath(root, "/var/lib/kubelet/pki/kubelet-client-current.pem"), false)
-	if err != nil {
-		return ""
+// kubeletClientIdentity returns the Node the kubelet authenticates as and the
+// certificate that says so, which the cluster issued at join and which lives on
+// the state volume, outside any generation. Validity is not checked: an expired
+// certificate still says which Node the host is enrolled as.
+func kubeletClientIdentity(root string) (string, *x509.Certificate, bool) {
+	path := rootedRuntimePath(root, "/var/lib/kubelet/pki/kubelet-client-current.pem")
+	pair, err := tls.LoadX509KeyPair(path, path)
+	if err != nil || len(pair.Certificate) == 0 {
+		return "", nil, false
+	}
+	certificate, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil || !slices.Contains(certificate.Subject.Organization, "system:nodes") {
+		return "", nil, false
 	}
 	name, ok := strings.CutPrefix(certificate.Subject.CommonName, "system:node:")
 	if !ok {
-		return ""
+		return "", nil, false
 	}
-	return name
+	return name, certificate, true
 }
 
 func kubernetesNodeName(root string) (string, error) {

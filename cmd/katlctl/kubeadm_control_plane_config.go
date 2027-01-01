@@ -144,13 +144,14 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 		}
 		m, moved := node.move()
 		switch {
-		case moved && node.status.GetGenerationActivationFailed():
-			// The node's network configuration is not active, so the address
-			// it answers at now is temporary and not a move.
+		case moved && m.temporary():
 			opts.recoveryEndpoint = strings.TrimSpace(opts.endpoint)
 		case moved:
 			change, err := clusterApplyMove(m, opts)
 			if err != nil {
+				if node.status.GetGenerationActivationFailed() && node.candidate.saved.configured.IsZero() {
+					err = fmt.Errorf("%w. %s failed generation activation, but the saved context does not record its configured address, so %s cannot be treated as a temporary address", err, name, strings.TrimSpace(opts.endpoint))
+				}
 				return err
 			}
 			// A worker moves only through a staged generation and reboot, so
