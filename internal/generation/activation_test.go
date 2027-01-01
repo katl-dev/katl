@@ -13,6 +13,11 @@ import (
 func TestApplyActivationExposesOnlySelectedGeneration(t *testing.T) {
 	root := t.TempDir()
 	record := activationRecord(t, root, "2026.06.05-001", "selected sysext\n")
+	// The Kubernetes payload is mounted; the advertiser is merged.
+	advertiser := record.Sysexts[0]
+	advertiser.Name = EndpointAdvertiserExtensionName
+	advertiser.ActivationPath = "/run/extensions/endpoint-advertiser.raw"
+	record.Sysexts = append(record.Sysexts, advertiser)
 	inactive := filepath.Join(root, "var/lib/katl/generations/2026.06.04-001/sysext/kubernetes.raw")
 	mustWrite(t, inactive, "inactive sysext\n", 0o644)
 	mustWrite(t, filepath.Join(root, "run/extensions/stale.raw"), "stale\n", 0o644)
@@ -26,7 +31,8 @@ func TestApplyActivationExposesOnlySelectedGeneration(t *testing.T) {
 	if plan.GenerationID != record.GenerationID || len(plan.Sysexts) != 1 || len(plan.Confexts) != 1 {
 		t.Fatalf("activation plan = %#v", plan)
 	}
-	assertSymlink(t, filepath.Join(root, "run/extensions/kubernetes.raw"), record.Sysexts[0].Path)
+	assertSymlink(t, filepath.Join(root, "run/extensions/endpoint-advertiser.raw"), advertiser.Path)
+	assertMissing(t, filepath.Join(root, "run/extensions/kubernetes.raw"))
 	assertSymlink(t, filepath.Join(root, "run/confexts/katl-node"), record.Confexts[0].Path)
 	assertMissing(t, filepath.Join(root, "run/extensions/stale.raw"))
 	assertMissing(t, filepath.Join(root, "run/confexts/stale"))
@@ -38,6 +44,7 @@ func TestApplyActivationExposesOnlySelectedGeneration(t *testing.T) {
 func TestApplyActivationRejectsDigestMismatch(t *testing.T) {
 	root := t.TempDir()
 	record := activationRecord(t, root, "2026.06.05-001", "selected sysext\n")
+	record.Sysexts[0].Name = EndpointAdvertiserExtensionName
 	mustWrite(t, filepath.Join(root, "run/extensions/stale.raw"), "stale\n", 0o644)
 	record.Sysexts[0].SHA256 = strings.Repeat("0", 64)
 
@@ -121,7 +128,7 @@ func TestApplyActivationUsesKnownGoodGenerationWithPrunedLineage(t *testing.T) {
 	if _, err := ApplyActivation(root, selected); err != nil {
 		t.Fatalf("ApplyActivation() error = %v, want self-contained known-good rollback", err)
 	}
-	assertSymlink(t, filepath.Join(root, "run/extensions/kubernetes.raw"), selected.Sysexts[0].Path)
+	assertSymlink(t, filepath.Join(root, "run/confexts/katl-node"), selected.Confexts[0].Path)
 }
 
 func TestKubernetesUpgradeActivationRecognizesSelectedGate(t *testing.T) {
@@ -300,7 +307,7 @@ func TestUpgradeActivationUsesGenerationHealth(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertSymlink(t, filepath.Join(root, "run/extensions/kubernetes.raw"), next.Sysexts[0].Path)
+			assertSymlink(t, filepath.Join(root, "run/confexts/katl-node"), next.Confexts[0].Path)
 			if _, err := os.Stat(filepath.Join(root, "var/lib/katl/operations")); !os.IsNotExist(err) {
 				t.Fatalf("activation created operation store: %v", err)
 			}

@@ -66,9 +66,10 @@ func (f mergeFixture) writeMergedRecord(t *testing.T, class extensionrecord.Clas
 	mustWrite(t, filepath.Join(f.root, path), content, 0o644)
 }
 
-// newMergeFixture publishes a generation that selects the kubernetes sysext, a
-// sysext bundle and a confext bundle both named alpha, and the generated
-// confext, on a system that merged exactly those.
+// newMergeFixture publishes a generation that selects the Kubernetes payload,
+// which is mounted, the endpoint advertiser sysext, a sysext bundle and a confext
+// bundle both named alpha, and the generated confext, on a system that merged
+// exactly what the generation merges.
 func newMergeFixture(t *testing.T, attach func(*ExtensionRecords) *ExtensionRecords) mergeFixture {
 	t.Helper()
 	useWriterVersion(t, "2026.11.9")
@@ -87,6 +88,11 @@ func newMergeFixture(t *testing.T, attach func(*ExtensionRecords) *ExtensionReco
 	ref.Path = filepath.Join(GenerationRecordsDir, mergeTestID, "bundled-confext", "alpha.raw")
 	ref.ActivationPath = "/run/confexts/alpha.raw"
 	record.BundledConfexts = []ExtensionRef{ref}
+	advertiser := record.Sysexts[0]
+	advertiser.Name = EndpointAdvertiserExtensionName
+	advertiser.Path = filepath.Join(GenerationRecordsDir, mergeTestID, "sysext", "endpoint-advertiser.raw")
+	advertiser.ActivationPath = "/run/extensions/endpoint-advertiser.raw"
+	record.Sysexts = append(record.Sysexts, advertiser)
 
 	bundle := func(repository, oci, role string, class extensionrecord.Class, release extensionrecord.Record) ExtensionEntry {
 		entry := testExtensionEntry(repository, oci, testBundleDigestA, "operator")
@@ -102,7 +108,7 @@ func newMergeFixture(t *testing.T, attach func(*ExtensionRecords) *ExtensionReco
 		bundle("ghcr.io/example/alpha-config", testOCIDigestB, extensionrecord.ConfextRole, extensionrecord.Confext,
 			extensionrecord.Record{extensionrecord.ID: "katlos", extensionrecord.VersionID: "1"}),
 	}
-	layer := testLayer(record.Sysexts[0].SHA256, "kubernetes.raw", kubeletPaths())
+	layer := testLayer(advertiser.SHA256, "endpoint-advertiser.raw", kubeletPaths())
 
 	spec := SpecFromRecord(record)
 	status, err := NewGenerationStatus(spec, CommitStateCandidate, BootStatePending, HealthStateUnknown, time.Date(2026, 6, 10, 8, 0, 0, 0, time.UTC))
@@ -131,13 +137,13 @@ func newMergeFixture(t *testing.T, attach func(*ExtensionRecords) *ExtensionReco
 	generation := filepath.Join(GenerationRecordsDir, mergeTestID)
 	fixture := mergeFixture{root: root, system: mergedSystem{
 		hierarchies: map[string]map[string][]string{
-			"systemd-sysext":  {"/usr": {"alpha"}, "/opt": {"kubernetes"}},
+			"systemd-sysext":  {"/usr": {"alpha"}, "/opt": {"endpoint-advertiser"}},
 			"systemd-confext": {"/etc": {"alpha", GeneratedConfextName}},
 		},
 		sources: map[string]map[string]string{
 			"systemd-sysext": {
-				"alpha":      generation + "/sysext/alpha.raw",
-				"kubernetes": generation + "/sysext/kubernetes.raw",
+				"alpha":               generation + "/sysext/alpha.raw",
+				"endpoint-advertiser": generation + "/sysext/endpoint-advertiser.raw",
 			},
 			"systemd-confext": {
 				"alpha":              generation + "/bundled-confext/alpha.raw",
@@ -146,7 +152,7 @@ func newMergeFixture(t *testing.T, attach func(*ExtensionRecords) *ExtensionReco
 		},
 	}}
 	fixture.writeMergedRecord(t, extensionrecord.Sysext, "alpha", "ID=_any\n")
-	fixture.writeMergedRecord(t, extensionrecord.Sysext, "kubernetes", "ID=katlos\nSYSEXT_ID=katl-kubernetes\n")
+	fixture.writeMergedRecord(t, extensionrecord.Sysext, "endpoint-advertiser", "ID=katlos\nSYSEXT_ID=katl-kubernetes\n")
 	fixture.writeMergedRecord(t, extensionrecord.Confext, "alpha", "ID=katlos\nVERSION_ID=1\n")
 	fixture.renderGeneratedConfext(t, record.Confexts[0].Compatibility)
 	return fixture
@@ -228,11 +234,11 @@ func TestObserveMerge(t *testing.T) {
 		{
 			name: "Katl layer and generated confext differ",
 			change: func(t *testing.T, f mergeFixture) {
-				f.writeMergedRecord(t, extensionrecord.Sysext, "kubernetes", "ID=katlos\nSYSEXT_ID=other\n")
+				f.writeMergedRecord(t, extensionrecord.Sysext, "endpoint-advertiser", "ID=katlos\nSYSEXT_ID=other\n")
 				f.writeMergedRecord(t, extensionrecord.Confext, GeneratedConfextName, "ID=katlos\nVERSION_ID=0.0.9\nCONFEXT_LEVEL=1\n")
 			},
 			want: []string{
-				`sysext image kubernetes: release record differs in SYSEXT_ID: "other", want "katl-kubernetes"`,
+				`sysext image endpoint-advertiser: release record differs in SYSEXT_ID: "other", want "katl-kubernetes"`,
 				`confext image zzzz-katl-node: release record differs in VERSION_ID: "0.0.9", want "0.1.0"`,
 			},
 		},
@@ -277,15 +283,15 @@ func TestObserveMerge(t *testing.T) {
 		{
 			name:    "records lack a selected Katl layer",
 			records: func(records *ExtensionRecords) *ExtensionRecords { records.Layers = nil; return records },
-			want:    []string{"sysext image kubernetes: the generation holds no record for it"},
+			want:    []string{"sysext image endpoint-advertiser: the generation holds no record for it"},
 		},
 		{
 			name:    "writer that recorded only layers",
 			records: func(records *ExtensionRecords) *ExtensionRecords { records.Extensions = nil; return records },
 			change: func(t *testing.T, f mergeFixture) {
-				f.writeMergedRecord(t, extensionrecord.Sysext, "kubernetes", "ID=katlos\nSYSEXT_ID=other\n")
+				f.writeMergedRecord(t, extensionrecord.Sysext, "endpoint-advertiser", "ID=katlos\nSYSEXT_ID=other\n")
 			},
-			want: []string{`sysext image kubernetes: release record differs in SYSEXT_ID: "other", want "katl-kubernetes"`},
+			want: []string{`sysext image endpoint-advertiser: release record differs in SYSEXT_ID: "other", want "katl-kubernetes"`},
 		},
 		{
 			name: "mounted extension is not expected in the merge",
@@ -310,7 +316,7 @@ func TestObserveMerge(t *testing.T) {
 		{
 			name:    "writer without records compares no Katl layer",
 			records: func(*ExtensionRecords) *ExtensionRecords { return nil },
-			summary: "generation=1 sysexts=2 confexts=2 records=none uncompared=confext:alpha,sysext:alpha,sysext:kubernetes",
+			summary: "generation=1 sysexts=2 confexts=2 records=none uncompared=confext:alpha,sysext:alpha,sysext:endpoint-advertiser",
 		},
 		{
 			name:    "writer without records still compares the generated confext",

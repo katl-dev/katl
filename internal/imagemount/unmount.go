@@ -32,6 +32,16 @@ func DissectUnmount(commands CommandRunner, mountPoint string) error {
 	return release(commands, mountPoint, "systemd-dissect", "--umount", mountPoint)
 }
 
+// DissectDetach removes a mount made by DissectMount from the mount table at
+// once, leaving processes that already use it running. The kernel releases the
+// file system and its loop device when the last of them exits. It is for
+// replacing a mount that programs may still run from; it does not prove the
+// backing image released, so a caller that removes backing data uses
+// DissectUnmount.
+func DissectDetach(commands CommandRunner, mountPoint string) error {
+	return release(commands, mountPoint, "umount", "--lazy", "--recursive", mountPoint)
+}
+
 func release(commands CommandRunner, mountPoint, name string, args ...string) (resultErr error) {
 	defer func() {
 		if resultErr != nil {

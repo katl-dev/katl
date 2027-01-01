@@ -728,12 +728,12 @@ func TestExecutorStopsBeforeKubeadmWhenReadinessFails(t *testing.T) {
 	}
 }
 
-func TestBootstrapReadinessReloadsSystemdAfterExtensionRefresh(t *testing.T) {
+func TestBootstrapReadinessReloadsSystemdAfterExtensionActivation(t *testing.T) {
 	commands := bootstrapReadinessCommands("candidate-1", "/etc/katl/bootstrap/kubeadm-init.yaml")
 	assertCommandOrder(
 		t, commands,
 		"katl-generation-activate --root=/ --generation candidate-1",
-		"systemd-sysext refresh",
+		"katlc extensions mount --root=/ --generation candidate-1",
 		"systemd-confext refresh",
 		"systemctl daemon-reload",
 		"test -x /usr/bin/kubelet",
@@ -1746,7 +1746,10 @@ func assertBootstrapRuntimePreparedForRole(t *testing.T, root string, candidate 
 	assertFileContains(t, filepath.Join(root, "var/lib/katl/generations", candidate, "confext/etc/katl/kubeadm/default/config.yaml"), kind)
 	assertFileContains(t, filepath.Join(root, "var/lib/katl/generations", candidate, "confext/etc/katl/bootstrap-runtime.json"), `"systemRole": "`+role+`"`)
 	assertFileContains(t, filepath.Join(root, "run/systemd/system/katl-generation-activate.service.d/10-katl-live-generation.conf"), "--generation "+candidate)
-	assertSymlinkTargetPrefix(t, filepath.Join(root, "run/extensions/katl-kubernetes.raw"), "/var/lib/katl/generations/"+candidate+"/sysext/katl-kubernetes-")
+	// Readiness mounts the payload, so preparing leaves it out of the merge.
+	if _, err := os.Lstat(filepath.Join(root, "run/extensions/katl-kubernetes.raw")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Kubernetes payload is set to merge: %v", err)
+	}
 	selection, err := generation.ReadBootSelection(root)
 	if err != nil {
 		t.Fatal(err)

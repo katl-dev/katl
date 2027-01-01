@@ -537,7 +537,7 @@ func saveVMTestManagementContext(t *testing.T, ctx context.Context, result Resul
 func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, currentGeneration string) (*GuestControl, *AgentClient) {
 	t.Helper()
 	beforeLiveBootID := guestBootID(t, ctx, client)
-	beforeSysext := readlinkOptional(t, ctx, guest, "/run/extensions/katl-kubernetes.raw")
+	beforePayload := readlinkOptional(t, ctx, guest, "/run/katl/kubernetes")
 	beforeBootSelection := readGuestFile(t, ctx, guest, "/var/lib/katl/boot/selection.json")
 	rejectedGeneration := "2026.06.06-vmtest-rejected"
 	liveGeneration := "2026.06.06-vmtest-live"
@@ -563,7 +563,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		t.Fatalf("rejected validation = %+v, want fail closed next-boot module diagnostic", &rejected)
 	}
 	assertGuestMissing(t, ctx, guest, "/var/lib/katl/generations/"+rejectedGeneration)
-	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforeSysext)
+	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforePayload)
 	if got := currentGenerationFromGuest(t, ctx, guest); got != currentGeneration {
 		t.Fatalf("current generation after rejected validation = %q, want %q", got, currentGeneration)
 	}
@@ -578,7 +578,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		t.Fatalf("rejected apply operation status = %+v, want fail closed before mutation", rejectedStatus)
 	}
 	assertGuestMissing(t, ctx, guest, "/var/lib/katl/generations/"+rejectedApplyGeneration)
-	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforeSysext)
+	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforePayload)
 	if got := currentGenerationFromGuest(t, ctx, guest); got != currentGeneration {
 		t.Fatalf("current generation after rejected apply = %q, want %q", got, currentGeneration)
 	}
@@ -610,7 +610,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		t.Fatalf("live katlctl generation status = %+v, want active auto->live config apply", liveGenerationStatus.GetConfigApply())
 	}
 	assertGuestFileContains(t, ctx, guest, "/var/lib/katl/generations/"+liveGeneration+"/spec.json", `"generationID": "`+liveGeneration+`"`, `"previousGenerationID": "`+currentGeneration+`"`)
-	if beforeSysext != "" {
+	if beforePayload != "" {
 		assertGuestFileContains(t, ctx, guest, "/var/lib/katl/generations/"+liveGeneration+"/spec.json", `"name": "kubernetes"`)
 	}
 	assertGuestFileContains(
@@ -705,7 +705,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	if retained.GetGenerationId() != currentGeneration {
 		t.Fatalf("retained generation = %q, want %q", retained.GetGenerationId(), currentGeneration)
 	}
-	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforeSysext)
+	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforePayload)
 	assertOperationRecordContains(t, ctx, guest, stagedAccepted.RecordPath, `"operationKind": "generation-stage"`, `"configApplyPhase": "next-boot"`)
 	if afterBootSelection := readGuestFile(t, ctx, guest, "/var/lib/katl/boot/selection.json"); afterBootSelection == beforeBootSelection {
 		t.Fatalf("boot selection did not change after staged config apply")
@@ -1876,7 +1876,7 @@ current-context: ""
 users: []
 `
 	assertGuestMissing(t, ctx, guest, kubeletConf)
-	beforeSysext := readlinkOptional(t, ctx, guest, "/run/extensions/katl-kubernetes.raw")
+	beforePayload := readlinkOptional(t, ctx, guest, "/run/katl/kubernetes")
 	beforeGeneration := currentGenerationFromGuest(t, ctx, guest)
 	markerSource := "/var/lib/katl/test-artifacts/config-apply/kubelet.conf"
 	if _, err := guest.WriteFile(ctx, GuestFileRequest{
@@ -1926,7 +1926,7 @@ users: []
 			TargetSysextSha256:   strings.Repeat("e", 64),
 		},
 	})
-	if beforeSysext == "" {
+	if beforePayload == "" {
 		if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "has no selected Kubernetes sysext") {
 			t.Fatalf("submit Kubernetes sysext update without a selected sysext: %v, want fail-closed precondition", err)
 		}
@@ -1965,7 +1965,7 @@ users: []
 	assertGuestMissing(t, ctx, guest, "/etc/kubernetes/admin.conf")
 	assertGuestMissing(t, ctx, guest, "/etc/kubernetes/manifests/kube-apiserver.yaml")
 	assertGuestMissing(t, ctx, guest, "/var/lib/kubelet/config.yaml")
-	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforeSysext)
+	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforePayload)
 	if got := currentGenerationFromGuest(t, ctx, guest); got != beforeGeneration {
 		t.Fatalf("current generation after rejected sysext update = %q, want %q", got, beforeGeneration)
 	}

@@ -148,6 +148,7 @@ func TestKubeadmUpgradeRetainsNewestSnapshots(t *testing.T) {
 			executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
 			executor.RunTool = successfulUpgradeTool(&commands)
 
+			executor.RunTool = mountingTool(executor.RunTool)
 			if err := executor.Execute(context.Background(), record); err != nil {
 				t.Fatalf("Execute() error = %v", err)
 			}

@@ -112,6 +112,9 @@ After=var.mount
 # Activation reads boot state on the EFI partition.
 RequiresMountsFor=/efi
 Before=systemd-sysext.service systemd-confext.service
+# Only systemd-confext.service pulls activation in. systemd-sysext.service stays
+# inactive when it has nothing to merge, so every later start job for it would
+# rerun activation over a configuration applied live.
 
 [Service]
 Type=oneshot
@@ -120,7 +123,6 @@ SyslogIdentifier=katl-generation-activate
 ExecStart=/usr/lib/katl/runtime/katl-generation-activate --root=/
 
 [Install]
-RequiredBy=systemd-sysext.service
 RequiredBy=systemd-confext.service
 `
 	if assets.GenerationActivate != want {
@@ -150,6 +152,8 @@ ConditionFileIsExecutable=/usr/bin/kubeadm
 ConditionFileIsExecutable=/usr/bin/crictl
 Requires=systemd-sysext.service systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service
 After=systemd-sysext.service systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service
+# kubeadm and the kubelet come from the mounted Kubernetes payload.
+After=katl-extension-mount.service
 
 [Install]
 `
@@ -192,6 +196,8 @@ After=var.mount containerd.service etc-kubernetes.mount systemd-logind.service s
 # A pod started before a volume mounts keeps the empty directory beneath it.
 # Ordering only: kubelet still starts when activation fails.
 After=katl-volumes-activate.service
+# The kubelet comes from the mounted Kubernetes payload.
+After=katl-extension-mount.service
 Before=katl-kubeadm-ready.target
 RequiresMountsFor=/var/lib/kubelet /etc/kubernetes
 
@@ -416,7 +422,7 @@ func TestWriteState(t *testing.T) {
 	assertFile(t, filepath.Join(root, "etc/systemd/system/containerd.service.d/10-katl-runtime.conf"), assets.ContainerdDropIn)
 	assertFile(t, filepath.Join(root, "etc/systemd/system/kubelet.service.d/10-katl-runtime.conf"), assets.KubeletDropIn)
 	assertSymlink(t, filepath.Join(root, "etc/systemd/logind.conf.d/99-kubelet.conf"), "/run/systemd/logind.conf.d/99-kubelet.conf")
-	assertSymlink(t, filepath.Join(root, "etc/systemd/system/systemd-sysext.service.requires/katl-generation-activate.service"), "../katl-generation-activate.service")
+	assertMissing(t, filepath.Join(root, "etc/systemd/system/systemd-sysext.service.requires/katl-generation-activate.service"))
 	assertSymlink(t, filepath.Join(root, "etc/systemd/system/systemd-confext.service.requires/katl-generation-activate.service"), "../katl-generation-activate.service")
 	assertFile(t, filepath.Join(root, "etc/systemd/system/katl-state-projection-check.service"), assets.StateCheckService)
 	assertMissing(t, filepath.Join(root, "etc/systemd/system/multi-user.target.wants/katl-state-projection-check.service"))
@@ -488,7 +494,7 @@ func TestRuntimeStaticStateUnits(t *testing.T) {
 	assertSymlink(t, filepath.Join(systemdRoot, "multi-user.target.wants/katlc-agent.service"), "../katlc-agent.service")
 	assertMissing(t, filepath.Join(systemdRoot, "multi-user.target.wants/katl-state-projection-check.service"))
 	assertMissing(t, filepath.Join(systemdRoot, "timers.target.wants/katl-boot-deadman.timer"))
-	assertSymlink(t, filepath.Join(systemdRoot, "systemd-sysext.service.requires/katl-generation-activate.service"), "../katl-generation-activate.service")
+	assertMissing(t, filepath.Join(systemdRoot, "systemd-sysext.service.requires/katl-generation-activate.service"))
 	assertSymlink(t, filepath.Join(systemdRoot, "systemd-confext.service.requires/katl-generation-activate.service"), "../katl-generation-activate.service")
 	assertSymlink(t, filepath.Join(systemdRoot, "katl-boot-complete.target.requires/katl-boot-health.service"), "../katl-boot-health.service")
 	assertMissing(t, filepath.Join(systemdRoot, "katl-operation@.service"))

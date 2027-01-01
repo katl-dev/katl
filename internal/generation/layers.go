@@ -7,7 +7,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
@@ -73,29 +72,36 @@ func ReplacedUnits(mounted []MountedExtension) []string {
 }
 
 // MountedExtensions returns the refs of generation id that are mounted. The
-// class comes from the artifact kind the generation records for the bundle,
-// never from a path or a file name. Katl's own sysexts, and selections without
-// a record, are merged. So is every extension of a generation whose records are
-// damaged or written by a newer release: boot, and with it rollback, must not
-// depend on the records attachment.
+// Kubernetes payload is mounted, under the ID "kubernetes", by the name the
+// generation records. The class of a bundle payload comes from the artifact
+// kind the generation records for the bundle, never from a path or a file name.
+// Katl's other sysexts, and selections without a record, are merged. So is
+// every bundle extension of a generation whose records are damaged or written
+// by a newer release: boot, and with it rollback, must not depend on the
+// records attachment.
 func MountedExtensions(root, id string, refs []ExtensionRef) ([]MountedExtension, error) {
-	if !slices.ContainsFunc(refs, func(ref ExtensionRef) bool {
+	var mounted []MountedExtension
+	var bundled bool
+	for _, ref := range refs {
+		if ref.Name == KubernetesExtensionName {
+			mounted = append(mounted, MountedExtension{ID: KubernetesExtensionName, Ref: ref})
+		}
 		_, katl := KatlLayer(ref)
-		return !katl
-	}) {
-		return nil, nil
+		bundled = bundled || !katl
+	}
+	if !bundled {
+		return mounted, nil
 	}
 	records, err := ReadExtensionRecords(root, id)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrExtensionRecordsDamaged) || errors.Is(err, persistedrecord.ErrUnsupportedRecord) {
-		return nil, nil
+		return mounted, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("classify extensions of generation %s: %w", id, err)
 	}
 	if records == nil {
-		return nil, nil
+		return mounted, nil
 	}
-	var mounted []MountedExtension
 	for _, ref := range refs {
 		if _, katl := KatlLayer(ref); katl {
 			continue

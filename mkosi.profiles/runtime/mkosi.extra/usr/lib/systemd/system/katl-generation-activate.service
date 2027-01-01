@@ -7,6 +7,9 @@ After=var.mount
 # Activation reads boot state on the EFI partition.
 RequiresMountsFor=/efi
 Before=systemd-sysext.service systemd-confext.service
+# Only systemd-confext.service pulls activation in. systemd-sysext.service stays
+# inactive when it has nothing to merge, so every later start job for it would
+# rerun activation over a configuration applied live.
 
 [Service]
 Type=oneshot
@@ -15,5 +18,4 @@ SyslogIdentifier=katl-generation-activate
 ExecStart=/usr/lib/katl/runtime/katl-generation-activate --root=/
 
 [Install]
-RequiredBy=systemd-sysext.service
 RequiredBy=systemd-confext.service

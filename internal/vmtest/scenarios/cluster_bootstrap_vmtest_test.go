@@ -1040,6 +1040,17 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 				return err
 			}
 		}
+		// The source payload is detached and, with nothing left running from
+		// it, its loop device is gone.
+		loops, err := runNodeCommand(ctx, item, []string{"losetup", "--list", "--noheadings", "--output", "BACK-FILE"}, 64<<10)
+		if err != nil || loops.ExitStatus != 0 {
+			return fmt.Errorf("list %s loop devices: %w", item.Name, errors.Join(err, commandErrorDetail(loops)))
+		}
+		// Each line is one device's backing file, which may name Kubernetes in
+		// its generation directory too.
+		if got := strings.Count(string(loops.Stdout), "/kubernetes.raw"); got != 1 {
+			return fmt.Errorf("%s holds %d Kubernetes payload loop devices after upgrade, want 1: %s", item.Name, got, loops.Stdout)
+		}
 		nodeStatus := postUpgradeStatus[item.Name]
 		if nodeStatus.GetCurrentGenerationId() != record.CandidateGenerationID || nodeStatus.GetBootHealthState() != "healthy" || nodeStatus.GetBootHealthDiagnostic() != "" {
 			return fmt.Errorf("%s live-promoted generation is not current and healthy: current=%s candidate=%s bootHealth=%s diagnostic=%q", item.Name, nodeStatus.GetCurrentGenerationId(), record.CandidateGenerationID, nodeStatus.GetBootHealthState(), nodeStatus.GetBootHealthDiagnostic())

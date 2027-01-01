@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/kubernetesrelease"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
@@ -323,12 +325,10 @@ func validateCleanPreBootstrapGeneration(root string, generationID string, allow
 	if len(kubeconfigs) > 0 {
 		return fmt.Errorf("%s is not clean: kubeadm kubeconfigs exist under /var/lib/katl/kubernetes/etc-kubernetes", generationLabel)
 	}
-	links, err := filepath.Glob(filepath.Join(filepath.Clean(root), "run/extensions", "*kubernetes*"))
-	if err != nil {
-		return fmt.Errorf("scan active Kubernetes sysext links: %w", err)
-	}
-	if len(links) > 0 {
-		return fmt.Errorf("%s is not clean: active Kubernetes sysext links exist", generationLabel)
+	if _, err := os.Lstat(filepath.Join(filepath.Clean(root), kubernetesrelease.MountedPayload)); err == nil {
+		return fmt.Errorf("%s is not clean: a Kubernetes payload is mounted", generationLabel)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect mounted Kubernetes payload: %w", err)
 	}
 	if err := validateNoDirtyPreBootstrapOperations(root, generationLabel, allowedOperationID, rejectAllMutationEvidence); err != nil {
 		return err

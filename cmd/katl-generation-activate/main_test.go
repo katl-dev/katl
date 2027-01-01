@@ -40,7 +40,10 @@ func TestGenerationActivateUsesSelectedMetadata(t *testing.T) {
 		t.Fatalf("run() error = %v", err)
 	}
 
-	assertCommandSymlink(t, filepath.Join(root, "run/extensions/kubernetes.raw"), record.Sysexts[0].Path)
+	// The Kubernetes payload is mounted by katlc, never set to merge.
+	if _, err := os.Lstat(filepath.Join(root, "run/extensions/kubernetes.raw")); !os.IsNotExist(err) {
+		t.Fatalf("Kubernetes payload is set to merge: %v", err)
+	}
 	assertCommandSymlink(t, filepath.Join(root, "run/confexts/katl-node"), record.Confexts[0].Path)
 	if !strings.Contains(stdout.String(), "generation=2026.06.05-001") {
 		t.Fatalf("stdout = %q, want selected generation", stdout.String())

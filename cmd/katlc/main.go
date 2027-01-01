@@ -138,7 +138,8 @@ func runVolumes(ctx context.Context, args []string, stderr io.Writer) error {
 	return agent.CheckActiveVolumes(ctx, *root)
 }
 
-// runExtensions mounts the booted generation's mounted extensions at boot.
+// runExtensions mounts the mounted extensions of a generation: at boot, of the
+// one the kernel selected.
 func runExtensions(ctx context.Context, args []string, stderr io.Writer) error {
 	if len(args) == 0 || args[0] != "mount" {
 		return fmt.Errorf("extensions command must be mount")
@@ -146,11 +147,15 @@ func runExtensions(ctx context.Context, args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet("katlc extensions mount", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	root := flags.String("root", "/", "runtime root containing /var/lib/katl")
+	id := flags.String("generation", "", "generation to mount instead of the booted one")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments: %s", strings.Join(flags.Args(), " "))
+	}
+	if *id != "" {
+		return extensionmount.Activate(ctx, *root, *id, systemCommands{})
 	}
 	data, err := os.ReadFile(filepath.Join(*root, "proc/cmdline"))
 	if err != nil {
@@ -160,7 +165,7 @@ func runExtensions(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return extensionmount.Activate(ctx, *root, selected, systemCommands{})
+	return extensionmount.ActivateBooted(ctx, *root, selected, systemCommands{})
 }
 
 type systemCommands struct{}

@@ -20,6 +20,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/imagemount"
+	"github.com/katl-dev/katl/internal/kubernetesrelease"
 )
 
 const (
@@ -42,6 +43,17 @@ const (
 // prefixes and entries. It does not reload the service manager. Repeating it
 // for the same generation changes nothing.
 func Activate(ctx context.Context, root, id string, commands imagemount.CommandRunner) error {
+	return activateGeneration(ctx, root, id, false, commands)
+}
+
+// ActivateBooted is Activate for the generation the kernel booted. It can run
+// again after a live operation, so it leaves a Kubernetes payload that
+// replaced the booted one in place.
+func ActivateBooted(ctx context.Context, root, id string, commands imagemount.CommandRunner) error {
+	return activateGeneration(ctx, root, id, true, commands)
+}
+
+func activateGeneration(ctx context.Context, root, id string, booted bool, commands imagemount.CommandRunner) error {
 	spec, _, err := generation.ReadGeneration(root, id)
 	if err != nil {
 		return err
@@ -58,6 +70,15 @@ func Activate(ctx context.Context, root, id string, commands imagemount.CommandR
 		}
 	}
 	for _, extension := range mounted {
+		if booted && extension.ID == generation.KubernetesExtensionName {
+			kept, err := keepsOtherPayload(root, extension.Ref)
+			if err != nil {
+				return err
+			}
+			if kept {
+				continue
+			}
+		}
 		if err := activate(ctx, root, extension, commands); err != nil {
 			return fmt.Errorf("mount extension %s: %w", extension.ID, err)
 		}
@@ -66,7 +87,8 @@ func Activate(ctx context.Context, root, id string, commands imagemount.CommandR
 }
 
 // Active reports whether extension is mounted at its recorded digest, the base
-// units it replaces are masked and its prefix leads into that mount.
+// units it replaces are masked and the link to its
+// prefix or payload leads into that mount.
 func Active(root string, extension generation.MountedExtension) (bool, error) {
 	mount := MountPoint(extension)
 	if _, mounted, err := mountOptions(root, mount); err != nil || !mounted {
@@ -81,6 +103,13 @@ func Active(root string, extension generation.MountedExtension) (bool, error) {
 		if err != nil || target != maskTarget {
 			return false, err
 		}
+	}
+	if extension.ID == generation.KubernetesExtensionName {
+		target, err := os.Readlink(filepath.Join(root, kubernetesrelease.MountedPayload))
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return target == mount, err
 	}
 	private := path.Join(mount, extensionrecord.Prefix(extension.ID))
 	if _, err := os.Stat(filepath.Join(root, private)); errors.Is(err, os.ErrNotExist) {
@@ -253,6 +282,9 @@ func mountEntries(ctx context.Context, root string, extension generation.Mounted
 }
 
 func activate(ctx context.Context, root string, extension generation.MountedExtension, commands imagemount.CommandRunner) error {
+	if extension.ID == generation.KubernetesExtensionName {
+		return ActivateKubernetes(ctx, root, extension.Ref, commands)
+	}
 	provided, err := mountEntries(ctx, root, extension, commands)
 	if err != nil {
 		return err
@@ -348,13 +380,17 @@ func linkPrefix(root, id, mount string) error {
 	} else if err != nil {
 		return err
 	}
-	// Renaming over the link leaves no moment at which the prefix is absent.
-	link := filepath.Join(root, prefixDir, id)
+	return replaceLink(filepath.Join(root, prefixDir, id), private)
+}
+
+// replaceLink points link at target. Renaming over the link leaves no moment at
+// which it is absent.
+func replaceLink(link, target string) error {
 	next := link + ".next"
 	if err := os.Remove(next); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	if err := os.Symlink(private, next); err != nil {
+	if err := os.Symlink(target, next); err != nil {
 		return err
 	}
 	return os.Rename(next, link)

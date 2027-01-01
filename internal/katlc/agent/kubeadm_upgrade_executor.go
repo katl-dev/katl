@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/extensionmount"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
@@ -1117,22 +1118,41 @@ func (e *Executor) installKubeletGate(gatePath, unit string) error {
 }
 
 func (e *Executor) activateKubernetesCandidate(ctx context.Context, candidate generation.ExtensionRef) error {
-	activation := rootedRuntimePath(e.Root, candidate.ActivationPath)
-	if err := os.MkdirAll(filepath.Dir(activation), 0o755); err != nil {
+	if err := e.mountKubernetes(ctx, candidate); err != nil {
 		return err
 	}
-	_ = os.Remove(activation)
-	if err := os.Symlink(candidate.Path, activation); err != nil {
-		return err
-	}
-	for _, argv := range [][]string{{"systemd-sysext", "refresh"}, {"systemctl", "daemon-reload"}} {
-		result := e.toolRunner()(ctx, argv, nil)
-		if result.Err != nil || result.ExitStatus != 0 {
-			return fmt.Errorf("%s: %s", argv[0], toolFailure(result))
-		}
+	result := e.toolRunner()(ctx, []string{"systemctl", "daemon-reload"}, nil)
+	if result.Err != nil || result.ExitStatus != 0 {
+		return fmt.Errorf("systemctl: %s", toolFailure(result))
 	}
 	return nil
 }
+
+// mountKubernetes has the mount owner replace the payload that the node runs
+// from with ref.
+func (e *Executor) mountKubernetes(ctx context.Context, ref generation.ExtensionRef) error {
+	return extensionmount.ActivateKubernetes(ctx, runtimeRoot(e.Root), ref, toolCommands{run: e.toolRunner()})
+}
+
+// toolCommands runs another owner's commands with the executor's tool runner.
+type toolCommands struct{ run ToolRunner }
+
+func (c toolCommands) Run(ctx context.Context, name string, args ...string) error {
+	result := c.run(ctx, append([]string{name}, args...), nil)
+	if result.Err != nil || result.ExitStatus != 0 {
+		return toolError{command: name, result: result}
+	}
+	return nil
+}
+
+type toolError struct {
+	command string
+	result  ToolResult
+}
+
+func (e toolError) Error() string { return e.command + ": " + toolFailure(e.result) }
+
+func (e toolError) ExitCode() int { return e.result.ExitStatus }
 
 func (e *Executor) checkKubeadmUpgradeHealth(ctx context.Context, request operation.KubernetesSysextUpdate) error {
 	commands := [][]string{{"systemctl", "is-active", "--quiet", "containerd.service"}, {"systemctl", "is-active", "--quiet", "kubelet.service"}, {"kubelet", "--version"}}
@@ -1296,20 +1316,17 @@ func (e *Executor) restoreSourceKubernetesAfterFailure(record operation.Operatio
 	var restoreErr error
 	restartKubelet := record.ActivationState == operation.ActivationStateActivating || record.ActivationState == operation.ActivationStateFailed
 	previous := strings.TrimSpace(record.PreviousGenerationID)
+	var restored bool
 	if previous != "" {
 		spec, _, err := generation.ReadGeneration(e.Root, previous)
 		if err == nil {
 			if ref, ok := kubernetesRef(spec.Sysexts); ok {
-				activation := rootedRuntimePath(e.Root, ref.ActivationPath)
-				_ = os.Remove(activation)
-				if err := os.MkdirAll(filepath.Dir(activation), 0o755); err != nil {
-					restoreErr = errors.Join(restoreErr, err)
-				} else if err := os.Symlink(ref.Path, activation); err != nil {
-					restoreErr = errors.Join(restoreErr, err)
-				}
-				result := e.toolRunner()(context.Background(), []string{"systemd-sysext", "refresh"}, nil)
-				if result.Err != nil || result.ExitStatus != 0 {
-					restoreErr = errors.Join(restoreErr, fmt.Errorf("restore source Kubernetes sysext: %s", toolFailure(result)))
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				defer cancel()
+				if err := e.mountKubernetes(ctx, ref); err != nil {
+					restoreErr = errors.Join(restoreErr, fmt.Errorf("restore source Kubernetes payload: %w", err))
+				} else {
+					restored = true
 				}
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
@@ -1327,10 +1344,11 @@ func (e *Executor) restoreSourceKubernetesAfterFailure(record operation.Operatio
 	} else if !errors.Is(err, os.ErrNotExist) {
 		restoreErr = errors.Join(restoreErr, err)
 	}
-	if removed {
+	// The restored payload's units and the removed gate both need a reload.
+	if removed || restored {
 		result := e.toolRunner()(context.Background(), []string{"systemctl", "daemon-reload"}, nil)
 		if result.Err != nil || result.ExitStatus != 0 {
-			restoreErr = errors.Join(restoreErr, fmt.Errorf("remove failed kubelet activation gate: %s", toolFailure(result)))
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("reload after restoring source Kubernetes: %s", toolFailure(result)))
 		}
 	}
 	if record.KubeadmUpgradeEvidence != nil && strings.TrimSpace(record.KubeadmUpgradeEvidence.KubeletGateTokenPath) != "" {

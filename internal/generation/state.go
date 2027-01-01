@@ -243,6 +243,9 @@ func renderGenerationActivateService() string {
 		"# Activation reads boot state on the EFI partition.",
 		"RequiresMountsFor=/efi",
 		"Before=systemd-sysext.service systemd-confext.service",
+		"# Only systemd-confext.service pulls activation in. systemd-sysext.service stays",
+		"# inactive when it has nothing to merge, so every later start job for it would",
+		"# rerun activation over a configuration applied live.",
 		"",
 		"[Service]",
 		"Type=oneshot",
@@ -251,7 +254,6 @@ func renderGenerationActivateService() string {
 		"ExecStart=/usr/lib/katl/runtime/katl-generation-activate --root=/",
 		"",
 		"[Install]",
-		"RequiredBy=systemd-sysext.service",
 		"RequiredBy=systemd-confext.service",
 		"",
 	}, "\n")
@@ -386,6 +388,8 @@ func renderKubeadmReadyTarget() string {
 		"ConditionFileIsExecutable=/usr/bin/crictl",
 		"Requires=systemd-sysext.service systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service",
 		"After=systemd-sysext.service systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service",
+		"# kubeadm and the kubelet come from the mounted Kubernetes payload.",
+		"After=katl-extension-mount.service",
 		"",
 		"[Install]",
 		"",
@@ -566,6 +570,8 @@ func renderKubeletDropIn() string {
 		"# A pod started before a volume mounts keeps the empty directory beneath it.",
 		"# Ordering only: kubelet still starts when activation fails.",
 		"After=katl-volumes-activate.service",
+		"# The kubelet comes from the mounted Kubernetes payload.",
+		"After=katl-extension-mount.service",
 		"Before=katl-kubeadm-ready.target",
 		"RequiresMountsFor=/var/lib/kubelet /etc/kubernetes",
 		"",
@@ -724,9 +730,6 @@ func WriteState(root string, request StateRequest) (StateAssets, error) {
 	}
 	// Kubelet owns the derived logind budget; only that file is writable.
 	if err := writeSymlink(root, "etc/systemd/logind.conf.d/99-kubelet.conf", "/run/systemd/logind.conf.d/99-kubelet.conf"); err != nil {
-		return StateAssets{}, err
-	}
-	if err := writeSymlink(root, "etc/systemd/system/systemd-sysext.service.requires/katl-generation-activate.service", "../katl-generation-activate.service"); err != nil {
 		return StateAssets{}, err
 	}
 	if err := writeSymlink(root, "etc/systemd/system/systemd-confext.service.requires/katl-generation-activate.service", "../katl-generation-activate.service"); err != nil {
