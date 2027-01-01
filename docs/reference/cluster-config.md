@@ -1206,7 +1206,11 @@ Enforcement of `required` is tracked separately. [Required provenance](https://g
 ### Route the API VIP with BIRD
 
 This operator-owned extension advertises the
-[Katl-managed API VIP](#kubernetes-api-endpoint):
+[Katl-managed API VIP](#kubernetes-api-endpoint). It is a `katl-extension-1`
+extension published from
+[katl-dev/extensions](https://github.com/katl-dev/extensions), so it needs a
+release that advertises that ABI. It reads its configuration from
+`/etc/bird/bird.conf`:
 
 ```yaml
 spec:
@@ -1216,10 +1220,10 @@ spec:
       vip: 10.40.0.10
   defaults:
     systemExtensions:
-      - bundle: registry.example/katl/extensions/bird:v3.3.1-katl.4
+      - bundle: ghcr.io/katl-dev/extensions/bird:3.4.0-katl.1
         configuration:
           files:
-            - path: /etc/bird.conf
+            - path: /etc/bird/bird.conf
               source: ./bird/bird.conf
         units:
           - name: bird.service
@@ -1229,13 +1233,63 @@ spec:
               - name: 10-site.conf
                 content: |
                   [Service]
-                  ExecStartPre=/usr/bin/bird -p -c /etc/bird.conf
+                  ExecStartPre=/opt/katl/bird/bin/bird -p -c /etc/bird/bird.conf
                   AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
                   CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE CAP_NET_RAW
 ```
 
 Katl does not interpret BIRD configuration or infer that an extension is
 related to the VIP.
+
+#### Replace the legacy BIRD extension
+
+Earlier releases documented the bundle at
+`ghcr.io/katl-dev/katl/extensions/bird`, which reads `/etc/bird.conf` and is
+merged into the OS. Nodes keep it across an upgrade, and a later release series
+refuses it. Replace it after every node runs a release that advertises
+`katl-extension-1`.
+
+1. In `cluster.yaml`, change the `bundle` to the new reference, the
+   configuration file `path` from `/etc/bird.conf` to `/etc/bird/bird.conf`,
+   and any drop-in that names `/usr/bin/bird` or `/etc/bird.conf` to
+   `/opt/katl/bird/bin/bird` and `/etc/bird/bird.conf`. Change any `include`
+   in your BIRD configuration that names the old location.
+2. Do this wherever the legacy entry appears. Entries are identified by
+   repository, so a legacy entry left in `spec.defaults` or on a node stays
+   selected beside the new one:
+   - In `spec.defaults.systemExtensions`, replace the entry. It needs no
+     `state: absent`.
+   - On a node that overrides the default, replace the node's entry too,
+     including its configuration path.
+   - A node entry with `state: absent` for the legacy repository, which removes
+     the inherited BIRD from that node, must name the new repository instead.
+     Otherwise the node gets the new extension from the defaults.
+3. Review the plan, apply, and reboot the nodes it says change at the next
+   boot:
+
+   ```sh
+   katlctl cluster apply --config ./cluster.yaml --plan
+   katlctl cluster apply --config ./cluster.yaml
+   katlctl node reboot NODE --config ./cluster.yaml
+   katlctl system-extension status --node NODE --config ./cluster.yaml bird
+   ```
+
+Removing the legacy extension cannot happen live, so the whole apply waits for
+the reboot, including any other change in it. Each node's BGP session is down
+while it reboots. Reboot one control-plane node at a time and check the route
+at your router before the next one, so that another node keeps advertising the
+VIP. With one control-plane node, the VIP is unreachable through BGP until the
+node is back.
+
+To go back, select the generation from before the change and reboot. It holds
+the legacy extension and its configuration. Restore `cluster.yaml` too, or the
+next apply replaces it again:
+
+```sh
+katlctl node generations list NODE --config ./cluster.yaml
+katlctl node generations select GENERATION --node NODE --config ./cluster.yaml
+katlctl node reboot NODE --config ./cluster.yaml
+```
 
 ### Release-owned extensions
 
@@ -1299,7 +1353,7 @@ once, verifies the content, and prints a warning for every affected node with
 the exact digest-pinned replacement:
 
 ```text
-registry.example/katl/extensions/bird:v3.3.1-katl.4@sha256:<OCI-manifest-digest>
+ghcr.io/katl-dev/extensions/bird:3.4.0-katl.1@sha256:<OCI-manifest-digest>
 ```
 
 Commit that value in `cluster.yaml` when repeatable selection matters. A
