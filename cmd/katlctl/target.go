@@ -364,12 +364,20 @@ func bindManagementStatus(target *managementTarget, status *agentapi.NodeStatus)
 		return err
 	}
 	if strings.TrimSpace(status.GetCurrentGenerationId()) == "" {
-		return fmt.Errorf("node %q did not report its current generation", target.nodeName)
+		return fmt.Errorf("node %q did not report its current generation%s", target.nodeName, statusExplanation(status))
 	}
 	target.observed = &observed
 	target.enrollmentID = status.GetEnrollmentId()
 	target.machineID = status.GetMachineId()
 	return nil
+}
+
+// statusExplanation is the node's own account of why a status field is missing.
+func statusExplanation(status *agentapi.NodeStatus) string {
+	if diagnostic := strings.TrimSpace(status.GetBootHealthDiagnostic()); diagnostic != "" {
+		return ": " + diagnostic
+	}
+	return ""
 }
 
 func verifyPlannedStatus(target managementTarget, status *agentapi.NodeStatus) error {

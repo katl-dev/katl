@@ -141,3 +141,18 @@ func TestGenerationSelectPrintsAgentWarnings(t *testing.T) {
 		t.Fatalf("select stderr = %q, want the warning", errOut.String())
 	}
 }
+
+func TestGenerationSelectBindsRunningGenerationOfUnreadableSelection(t *testing.T) {
+	fake := &generationClient{fakeKatlcAgentClient: healthyHostClient("machine-a", "agent-a", "current")}
+	fake.nodeStatus.CurrentGenerationId = ""
+	fake.nodeStatus.SelectedGenerationId = "current"
+	installKatlcDial(t, nil, fake)
+
+	args := []string{"node", "generations", "select", "current", "--node", "node-a", "--endpoint", "node-a.test:9443"}
+	if err := run(t.Context(), args, io.Discard, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if fake.request.GetExpectedCurrentGenerationId() != "current" {
+		t.Fatalf("request = %+v, want the running generation as the base", fake.request)
+	}
+}

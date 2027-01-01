@@ -3,6 +3,7 @@ package operatorconsole
 import (
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -325,19 +326,33 @@ func writeCompactAlerts(viewport *Viewport, alerts []alertSpec) {
 	}
 }
 
+// paintFooter offers a console shell only on installer media, the one image
+// that starts a getty on tty2.
 func (render *Renderer) paintFooter(snapshot *Snapshot) {
-	footerText := "Ctrl+Alt+F2: console"
-	if render.frame.Width < minimumWidth || render.frame.Height < minimumHeight {
-		footerText = "F2: console"
-	} else if snapshot.SSHEnabled {
-		if address := snapshot.ManagementAddress; address != "" && displayWidth(footerText+" | SSH: root@"+address) <= render.frame.Width {
-			footerText += " | SSH: root@" + address
+	var parts []string
+	narrow := render.frame.Width < minimumWidth || render.frame.Height < minimumHeight
+	if snapshot.Mode == ModeInstaller {
+		if narrow {
+			parts = append(parts, "F2: console")
 		} else {
-			footerText += " | SSH enabled"
+			parts = append(parts, "Ctrl+Alt+F2: console")
 		}
-	} else if snapshot.Mode == ModeInstaller {
-		footerText += " | SSH disabled"
 	}
+	switch {
+	case narrow:
+	case snapshot.SSHEnabled:
+		ssh := "SSH enabled"
+		if address := snapshot.ManagementAddress; address != "" {
+			full := "SSH: root@" + address
+			if displayWidth(strings.Join(append(slices.Clone(parts), full), " | ")) <= render.frame.Width {
+				ssh = full
+			}
+		}
+		parts = append(parts, ssh)
+	case snapshot.Mode == ModeInstaller:
+		parts = append(parts, "SSH disabled")
+	}
+	footerText := strings.Join(parts, " | ")
 	footer := NewViewport(&render.frame, Rect{Y: render.frame.Height - 1, Width: render.frame.Width, Height: 1})
 	footer.Write(footerText, WrapOptions{Style: styleDim})
 }

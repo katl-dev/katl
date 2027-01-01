@@ -345,6 +345,12 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	}
 	targets, targetErr := readNodeBootTargets(s.Root, efiboot.Reader{Statfs: s.efiStatfs})
 	currentGenerationID, bootTargetGenerationID := targets.Current, targets.Next
+	// An unreadable boot selection reports no current generation, so that
+	// multi-node commands refuse the node before their first side effect. Only
+	// generation commands bind to the selected generation instead.
+	if unreadable := (*generation.SelectionUnreadableError)(nil); errors.As(targetErr, &unreadable) {
+		currentGenerationID = ""
+	}
 	bootHealth := s.nodeBootHealth(ctx)
 	if errors.Is(targetErr, generation.ErrBootMoveBlocked) {
 		// The blocked move leads because it refuses changes. The boot health
@@ -1395,6 +1401,12 @@ func (s *Server) enrollment() (nodeidentity.Enrollment, error) {
 }
 
 func (s *Server) validateMutationTarget(enrollmentID, nodeName, machineID, currentGenerationID string) error {
+	return s.validateMutationTargetAt(enrollmentID, nodeName, machineID, currentGenerationID, s.validateExpectedCurrentGeneration)
+}
+
+// validateMutationTargetAt is validateMutationTarget with the caller's rule for
+// the current generation.
+func (s *Server) validateMutationTargetAt(enrollmentID, nodeName, machineID, currentGenerationID string, validateBase func(string) error) error {
 	if err := s.validateEnrolledTarget(enrollmentID, nodeName, machineID); err != nil {
 		return err
 	}
@@ -1411,7 +1423,7 @@ func (s *Server) validateMutationTarget(enrollmentID, nodeName, machineID, curre
 	if err := cleanPublicID("expectedCurrentGenerationID", currentGenerationID); err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
-	return s.validateExpectedCurrentGeneration(currentGenerationID)
+	return validateBase(currentGenerationID)
 }
 
 // validateEnrolledTarget binds a mutating request to the installation the
