@@ -8,17 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/test/bufconn"
 
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 
@@ -28,10 +28,18 @@ import (
 	"github.com/katl-dev/katl/internal/managementidentity"
 )
 
-// rebootingInstaller serves a waiting installer that requests its reboot,
-// having installed generation, once it accepts a configuration.
-func rebootingInstaller(t *testing.T, node, generation string) *httptest.Server {
+// serveRebootingInstaller serves one rebootingInstaller in memory and returns
+// its URL.
+func serveRebootingInstaller(t *testing.T, node, generation string) string {
 	t.Helper()
+	// localhost is exempt from any proxy the environment names.
+	serveInstallersInMemory(t, map[string]http.Handler{"localhost:8080": rebootingInstaller(node, generation)})
+	return "http://localhost:8080"
+}
+
+// rebootingInstaller is a waiting installer that requests its reboot, having
+// installed generation, once it accepts a configuration.
+func rebootingInstaller(node, generation string) http.Handler {
 	var accepted atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, _ *http.Request) {
@@ -52,9 +60,7 @@ func rebootingInstaller(t *testing.T, node, generation string) *httptest.Server 
 		status.SelectedNode = node
 		_ = json.NewEncoder(w).Encode(status)
 	})
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	return server
+	return mux
 }
 
 // installKatlcDialPerEndpoint answers each management endpoint with the client
@@ -80,146 +86,159 @@ func firstBootClient(generation string) *fakeKatlcAgentClient {
 
 func TestInstallApplyWaitsForFirstBoot(t *testing.T) {
 	t.Run("node answers after reboot", func(t *testing.T) {
-		sourcePath := writeClusterConfig(t)
-		installer := rebootingInstaller(t, "cp-1", "gen-0")
-		var downFor atomic.Int32
-		downFor.Store(3)
-		var endpoints []string
-		installKatlcDialPerEndpoint(t, func(endpoint string) (agentapi.KatlcAgentClient, error) {
-			endpoints = append(endpoints, endpoint)
-			if downFor.Add(-1) >= 0 {
-				return nil, errors.New("connection refused")
+		synctest.Test(t, func(t *testing.T) {
+			sourcePath := writeClusterConfig(t)
+			installer := serveRebootingInstaller(t, "cp-1", "gen-0")
+			var downFor atomic.Int32
+			downFor.Store(3)
+			var endpoints []string
+			installKatlcDialPerEndpoint(t, func(endpoint string) (agentapi.KatlcAgentClient, error) {
+				endpoints = append(endpoints, endpoint)
+				if downFor.Add(-1) >= 0 {
+					return nil, errors.New("connection refused")
+				}
+				return firstBootClient("gen-0"), nil
+			})
+			fastBootHealthPolls(t)
+
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
+
+			if err != nil {
+				t.Fatalf("run() error = %v, stderr=%s", err, stderr.String())
 			}
-			return firstBootClient("gen-0"), nil
+			// The node was down when the installer reported, and the command still
+			// returned success once it answered at the configuration's address.
+			if !strings.Contains(stdout.String(), "waiting for it to come back") || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") {
+				t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
+			}
+			if len(endpoints) == 0 || endpoints[0] != "10.0.0.11:9443" {
+				t.Fatalf("management endpoints dialled = %v, want the configured 10.0.0.11:9443", endpoints)
+			}
 		})
-		fastBootHealthPolls(t)
-
-		var stdout, stderr bytes.Buffer
-		err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
-
-		if err != nil {
-			t.Fatalf("run() error = %v, stderr=%s", err, stderr.String())
-		}
-		// The node was down when the installer reported, and the command still
-		// returned success once it answered at the configuration's address.
-		if !strings.Contains(stdout.String(), "waiting for it to come back") || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") {
-			t.Fatalf("stdout=%q stderr=%q", stdout.String(), stderr.String())
-		}
-		if len(endpoints) == 0 || endpoints[0] != "10.0.0.11:9443" {
-			t.Fatalf("management endpoints dialled = %v, want the configured 10.0.0.11:9443", endpoints)
-		}
 	})
 
 	t.Run("node never answers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sourcePath := writeClusterConfig(t)
+			installer := serveRebootingInstaller(t, "cp-1", "gen-0")
+			installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+				return nil, errors.New("connection refused")
+			})
+			fastBootHealthPolls(t)
+
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer, "--node", "cp-1", "--output", "json", "--timeout", "1500ms"}, &stdout, &stderr)
+
+			// Reporting success here would send the operator on to bootstrap a node
+			// that is not running.
+			if err == nil {
+				t.Fatalf("run() succeeded for a node that never came back; stderr=%s", stderr.String())
+			}
+			for _, want := range []string{"install finished, but node cp-1 did not return healthy on generation gen-0", "check its console", "katlctl node status cp-1 --config " + sourcePath} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error = %v, want %q", err, want)
+				}
+			}
+			// The installer's own report is still delivered.
+			var report installHandoffReport
+			if jsonErr := json.Unmarshal(stdout.Bytes(), &report); jsonErr != nil || report.Handoff.InstallStatus.State != installstatus.StateRebootRequested {
+				t.Fatalf("stdout = %q, decode error = %v", stdout.String(), jsonErr)
+			}
+		})
+	})
+
+	t.Run("node reports a stale boot", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sourcePath := writeClusterConfig(t)
+			installer := serveRebootingInstaller(t, "cp-1", "gen-0")
+			installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+				client := firstBootClient("gen-0")
+				client.nodeStatus.AgentStartId = ""
+				return client, nil
+			})
+			fastBootHealthPolls(t)
+
+			err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer, "--node", "cp-1", "--timeout", "1500ms"}, io.Discard, io.Discard)
+
+			if err == nil || !strings.Contains(err.Error(), "did not return healthy") {
+				t.Fatalf("run() error = %v, want a stall for an agent with no start identity", err)
+			}
+		})
+	})
+
+	t.Run("no-wait does not look for the node", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sourcePath := writeClusterConfig(t)
+			installer := serveRebootingInstaller(t, "cp-1", "gen-0")
+			installKatlcDialPerEndpoint(t, func(endpoint string) (agentapi.KatlcAgentClient, error) {
+				t.Errorf("dialled %s with --no-wait", endpoint)
+				return nil, errors.New("unexpected dial")
+			})
+
+			err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer, "--node", "cp-1", "--no-wait"}, io.Discard, io.Discard)
+
+			if err != nil {
+				t.Fatalf("run() error = %v", err)
+			}
+		})
+	})
+
+	t.Run("missing installed generation", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			sourcePath := writeClusterConfig(t)
+			installer := serveRebootingInstaller(t, "cp-1", "")
+			installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+				return firstBootClient("gen-0"), nil
+			})
+
+			err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer, "--node", "cp-1", "--timeout", "5s"}, io.Discard, io.Discard)
+
+			if err == nil || !strings.Contains(err.Error(), "did not report the installed generation") {
+				t.Fatalf("run() error = %v", err)
+			}
+		})
+	})
+}
+
+func TestInstallApplyBulkWaitsForEveryNode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 		sourcePath := writeClusterConfig(t)
-		installer := rebootingInstaller(t, "cp-1", "gen-0")
-		installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+		source := strings.Replace(configBundleSource(), "      install:\n", "      kubernetes:\n        address: 192.0.2.11\n      install:\n", 1)
+		source += "    - name: worker-1\n      management:\n        address: 10.0.0.12\n      kubernetes:\n        address: 192.0.2.12\n      install:\n        systemDisk:\n          byID: /dev/disk/by-id/worker-1\n"
+		if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		serveInstallersInMemory(t, map[string]http.Handler{
+			"10.0.0.11:8080": rebootingInstaller("cp-1", "gen-0"),
+			"10.0.0.12:8080": rebootingInstaller("worker-1", "gen-0"),
+		})
+		var cpAsked atomic.Bool
+		installKatlcDialPerEndpoint(t, func(endpoint string) (agentapi.KatlcAgentClient, error) {
+			if endpoint == "10.0.0.11:9443" {
+				cpAsked.Store(true)
+				return firstBootClient("gen-0"), nil
+			}
 			return nil, errors.New("connection refused")
 		})
 		fastBootHealthPolls(t)
 
 		var stdout, stderr bytes.Buffer
-		err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--output", "json", "--timeout", "1500ms"}, &stdout, &stderr)
+		err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--output", "json", "--timeout", "1500ms"}, &stdout, &stderr)
 
-		// Reporting success here would send the operator on to bootstrap a node
-		// that is not running.
-		if err == nil {
-			t.Fatalf("run() succeeded for a node that never came back; stderr=%s", stderr.String())
+		// One stalled node must not stop the others from being waited on and
+		// reported, and must still fail the command.
+		if err == nil || !strings.Contains(err.Error(), "node worker-1: install finished, but node worker-1 did not return healthy") || strings.Contains(err.Error(), "node cp-1") {
+			t.Fatalf("run() error = %v, want only worker-1 reported as stalled", err)
 		}
-		for _, want := range []string{"install finished, but node cp-1 did not return healthy on generation gen-0", "check its console", "katlctl node status cp-1 --config " + sourcePath} {
-			if !strings.Contains(err.Error(), want) {
-				t.Fatalf("error = %v, want %q", err, want)
-			}
+		if !cpAsked.Load() || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy") {
+			t.Fatalf("cp-1 was not waited for; stderr=%s", stderr.String())
 		}
-		// The installer's own report is still delivered.
-		var report installHandoffReport
-		if jsonErr := json.Unmarshal(stdout.Bytes(), &report); jsonErr != nil || report.Handoff.InstallStatus.State != installstatus.StateRebootRequested {
+		var reports []installHandoffReport
+		if jsonErr := json.Unmarshal(stdout.Bytes(), &reports); jsonErr != nil || len(reports) != 2 {
 			t.Fatalf("stdout = %q, decode error = %v", stdout.String(), jsonErr)
 		}
 	})
-
-	t.Run("node reports a stale boot", func(t *testing.T) {
-		sourcePath := writeClusterConfig(t)
-		installer := rebootingInstaller(t, "cp-1", "gen-0")
-		installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
-			client := firstBootClient("gen-0")
-			client.nodeStatus.AgentStartId = ""
-			return client, nil
-		})
-		fastBootHealthPolls(t)
-
-		err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "1500ms"}, io.Discard, io.Discard)
-
-		if err == nil || !strings.Contains(err.Error(), "did not return healthy") {
-			t.Fatalf("run() error = %v, want a stall for an agent with no start identity", err)
-		}
-	})
-
-	t.Run("no-wait does not look for the node", func(t *testing.T) {
-		sourcePath := writeClusterConfig(t)
-		installer := rebootingInstaller(t, "cp-1", "gen-0")
-		installKatlcDialPerEndpoint(t, func(endpoint string) (agentapi.KatlcAgentClient, error) {
-			t.Errorf("dialled %s with --no-wait", endpoint)
-			return nil, errors.New("unexpected dial")
-		})
-
-		err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--no-wait"}, io.Discard, io.Discard)
-
-		if err != nil {
-			t.Fatalf("run() error = %v", err)
-		}
-	})
-
-	t.Run("missing installed generation", func(t *testing.T) {
-		sourcePath := writeClusterConfig(t)
-		installer := rebootingInstaller(t, "cp-1", "")
-		installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
-			return firstBootClient("gen-0"), nil
-		})
-
-		err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "5s"}, io.Discard, io.Discard)
-
-		if err == nil || !strings.Contains(err.Error(), "did not report the installed generation") {
-			t.Fatalf("run() error = %v", err)
-		}
-	})
-}
-
-func TestInstallApplyBulkWaitsForEveryNode(t *testing.T) {
-	sourcePath := writeClusterConfig(t)
-	source := strings.Replace(configBundleSource(), "      install:\n", "      kubernetes:\n        address: 192.0.2.11\n      install:\n", 1)
-	source += "    - name: worker-1\n      management:\n        address: 10.0.0.12\n      kubernetes:\n        address: 192.0.2.12\n      install:\n        systemDisk:\n          byID: /dev/disk/by-id/worker-1\n"
-	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cp := rebootingInstaller(t, "cp-1", "gen-0")
-	worker := rebootingInstaller(t, "worker-1", "gen-0")
-	routeInstallers(t, map[string]string{"10.0.0.11:8080": cp.Listener.Addr().String(), "10.0.0.12:8080": worker.Listener.Addr().String()})
-	var cpAsked atomic.Bool
-	installKatlcDialPerEndpoint(t, func(endpoint string) (agentapi.KatlcAgentClient, error) {
-		if endpoint == "10.0.0.11:9443" {
-			cpAsked.Store(true)
-			return firstBootClient("gen-0"), nil
-		}
-		return nil, errors.New("connection refused")
-	})
-	fastBootHealthPolls(t)
-
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), []string{"install", "apply", "--config", sourcePath, "--output", "json", "--timeout", "1500ms"}, &stdout, &stderr)
-
-	// One stalled node must not stop the others from being waited on and
-	// reported, and must still fail the command.
-	if err == nil || !strings.Contains(err.Error(), "node worker-1: install finished, but node worker-1 did not return healthy") || strings.Contains(err.Error(), "node cp-1") {
-		t.Fatalf("run() error = %v, want only worker-1 reported as stalled", err)
-	}
-	if !cpAsked.Load() || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy") {
-		t.Fatalf("cp-1 was not waited for; stderr=%s", stderr.String())
-	}
-	var reports []installHandoffReport
-	if jsonErr := json.Unmarshal(stdout.Bytes(), &reports); jsonErr != nil || len(reports) != 2 {
-		t.Fatalf("stdout = %q, decode error = %v", stdout.String(), jsonErr)
-	}
 }
 
 // installFirstBootAgent answers every management endpoint as a healthy node
@@ -302,10 +321,8 @@ func installMTLSAgent(t *testing.T, secretsPath, node string, client agentapi.Ka
 	previous := dialKatlcAgentWithTransport
 	dialKatlcAgentWithTransport = func(ctx context.Context, _, _ string, creds credentials.TransportCredentials) (katlcAgentConnection, error) {
 		agent.attempts.Add(1)
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			return katlcAgentConnection{}, err
-		}
+		// Buffered, because a TLS 1.3 server writes after the client has finished.
+		listener := bufconn.Listen(32 << 10)
 		defer listener.Close()
 		serverDone := make(chan error, 1)
 		go func() {
@@ -316,10 +333,12 @@ func installMTLSAgent(t *testing.T, secretsPath, node string, client agentapi.Ka
 			}
 			server := tls.Server(conn, serverConfig)
 			serverDone <- server.HandshakeContext(ctx)
-			// The handshake outcome is all the test reads, so the server side can go.
+			// The client closes first: unlike a socket, this link fails a
+			// closing write to a peer that has already gone.
+			_, _ = io.Copy(io.Discard, server)
 			_ = conn.Close()
 		}()
-		raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
+		raw, err := listener.DialContext(ctx)
 		if err != nil {
 			return katlcAgentConnection{}, err
 		}
@@ -346,34 +365,36 @@ func installMTLSAgent(t *testing.T, secretsPath, node string, client agentapi.Ka
 // next, succeed because the install did, and never dial without credentials,
 // which would ask the operator to import an identity they never lost.
 func TestInstallApplyFromBundleWithoutSavedContextDoesNotWait(t *testing.T) {
-	cluster := freshWorkstation(t)
-	installer := rebootingInstaller(t, "cp-1", "gen-0")
-	var dials atomic.Int32
-	installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
-		dials.Add(1)
-		return nil, errors.New("dialled without credentials")
+	synctest.Test(t, func(t *testing.T) {
+		cluster := freshWorkstation(t)
+		installer := serveRebootingInstaller(t, "cp-1", "gen-0")
+		var dials atomic.Int32
+		installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+			dials.Add(1)
+			return nil, errors.New("dialled without credentials")
+		})
+
+		var stdout, stderr bytes.Buffer
+		err := run(context.Background(), []string{"install", "apply", "--config", cluster.bundlePath, "--endpoint", installer, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
+
+		if err != nil {
+			t.Fatalf("run() error = %v, stderr=%s", err, stderr.String())
+		}
+		output := stdout.String() + stderr.String()
+		for _, want := range []string{"node cp-1 installed and rebooting into generation gen-0", "katlctl context save --config CLUSTER.yaml"} {
+			if !strings.Contains(output, want) {
+				t.Fatalf("output missing %q:\n%s", want, output)
+			}
+		}
+		for _, refuse := range []string{"identity import", "waiting for it to come back", "node-down"} {
+			if strings.Contains(output, refuse) {
+				t.Fatalf("output contains %q:\n%s", refuse, output)
+			}
+		}
+		if dials.Load() != 0 {
+			t.Fatalf("dialled the node %d times without credentials", dials.Load())
+		}
 	})
-
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), []string{"install", "apply", "--config", cluster.bundlePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
-
-	if err != nil {
-		t.Fatalf("run() error = %v, stderr=%s", err, stderr.String())
-	}
-	output := stdout.String() + stderr.String()
-	for _, want := range []string{"node cp-1 installed and rebooting into generation gen-0", "katlctl context save --config CLUSTER.yaml"} {
-		if !strings.Contains(output, want) {
-			t.Fatalf("output missing %q:\n%s", want, output)
-		}
-	}
-	for _, refuse := range []string{"identity import", "waiting for it to come back", "node-down"} {
-		if strings.Contains(output, refuse) {
-			t.Fatalf("output contains %q:\n%s", refuse, output)
-		}
-	}
-	if dials.Load() != 0 {
-		t.Fatalf("dialled the node %d times without credentials", dials.Load())
-	}
 }
 
 // The source configuration names its own secrets file, so its first install
@@ -381,39 +402,45 @@ func TestInstallApplyFromBundleWithoutSavedContextDoesNotWait(t *testing.T) {
 // with any other credentials, or accepts any server certificate, is refused by
 // the node here as a real node would refuse it.
 func TestInstallApplyFromSourceWaitsWithItsOwnIdentity(t *testing.T) {
-	cluster := freshWorkstation(t)
-	other := newInitCluster(t, t.TempDir())
 	tests := []struct {
-		name        string
-		secretsPath string
-		node        string
-		wantHealthy bool
+		name         string
+		otherCluster bool
+		node         string
+		wantHealthy  bool
 	}{
-		{name: "node of this cluster", secretsPath: cluster.secretsPath, node: "cp-1", wantHealthy: true},
-		{name: "node of another cluster", secretsPath: other.secretsPath, node: "cp-1"},
-		{name: "another node of this cluster", secretsPath: cluster.secretsPath, node: "cp-2"},
+		{name: "node of this cluster", node: "cp-1", wantHealthy: true},
+		{name: "node of another cluster", otherCluster: true, node: "cp-1"},
+		{name: "another node of this cluster", node: "cp-2"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			installer := rebootingInstaller(t, "cp-1", "gen-0")
-			agent := installMTLSAgent(t, test.secretsPath, test.node, firstBootClient("gen-0"))
-			fastBootHealthPolls(t)
-
-			var stderr bytes.Buffer
-			err := run(context.Background(), []string{"install", "apply", "--config", cluster.sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "1500ms"}, io.Discard, &stderr)
-
-			if test.wantHealthy {
-				if err != nil || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") || agent.handshakes.Load() == 0 {
-					t.Fatalf("run() error = %v after %d handshakes, stderr=%s", err, agent.handshakes.Load(), stderr.String())
+			synctest.Test(t, func(t *testing.T) {
+				cluster := freshWorkstation(t)
+				secretsPath := cluster.secretsPath
+				if test.otherCluster {
+					secretsPath = newInitCluster(t, t.TempDir()).secretsPath
 				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), "install finished, but node cp-1 did not return healthy") {
-				t.Fatalf("run() error = %v, want a stall for a node this identity does not match", err)
-			}
-			if agent.attempts.Load() == 0 || agent.handshakes.Load() != 0 {
-				t.Fatalf("%d attempts and %d handshakes, want attempts that were all refused", agent.attempts.Load(), agent.handshakes.Load())
-			}
+				installer := serveRebootingInstaller(t, "cp-1", "gen-0")
+				// The production poll interval: virtual time makes it free, and a
+				// shorter one would spend real CPU on refused handshakes.
+				agent := installMTLSAgent(t, secretsPath, test.node, firstBootClient("gen-0"))
+
+				var stderr bytes.Buffer
+				err := run(context.Background(), []string{"install", "apply", "--config", cluster.sourcePath, "--endpoint", installer, "--node", "cp-1", "--timeout", "1500ms"}, io.Discard, &stderr)
+
+				if test.wantHealthy {
+					if err != nil || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") || agent.handshakes.Load() == 0 {
+						t.Fatalf("run() error = %v after %d handshakes, stderr=%s", err, agent.handshakes.Load(), stderr.String())
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), "install finished, but node cp-1 did not return healthy") {
+					t.Fatalf("run() error = %v, want a stall for a node this identity does not match", err)
+				}
+				if agent.attempts.Load() == 0 || agent.handshakes.Load() != 0 {
+					t.Fatalf("%d attempts and %d handshakes, want attempts that were all refused", agent.attempts.Load(), agent.handshakes.Load())
+				}
+			})
 		})
 	}
 }
@@ -422,24 +449,25 @@ func TestInstallApplyFromSourceWaitsWithItsOwnIdentity(t *testing.T) {
 // reinstall gets its credentials from that saved context, because the bundle
 // has none of its own and its identity sits beside the source.
 func TestInstallApplyFromBundleWaitsWithSavedContext(t *testing.T) {
-	cluster := freshWorkstation(t)
-	agent := installMTLSAgent(t, cluster.secretsPath, "cp-1", firstBootClient("gen-0"))
-	if err := run(context.Background(), []string{"context", "save", "--config", cluster.sourcePath}, io.Discard, io.Discard); err != nil {
-		t.Fatalf("context save: %v", err)
-	}
-	saved := agent.handshakes.Load()
-	installer := rebootingInstaller(t, "cp-1", "gen-0")
-	fastBootHealthPolls(t)
+	synctest.Test(t, func(t *testing.T) {
+		cluster := freshWorkstation(t)
+		agent := installMTLSAgent(t, cluster.secretsPath, "cp-1", firstBootClient("gen-0"))
+		if err := run(context.Background(), []string{"context", "save", "--config", cluster.sourcePath}, io.Discard, io.Discard); err != nil {
+			t.Fatalf("context save: %v", err)
+		}
+		saved := agent.handshakes.Load()
+		installer := serveRebootingInstaller(t, "cp-1", "gen-0")
 
-	var stdout, stderr bytes.Buffer
-	err := run(context.Background(), []string{"install", "apply", "--config", cluster.bundlePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
+		var stdout, stderr bytes.Buffer
+		err := run(context.Background(), []string{"install", "apply", "--config", cluster.bundlePath, "--endpoint", installer, "--node", "cp-1", "--timeout", "5s"}, &stdout, &stderr)
 
-	if err != nil || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") || strings.Contains(stderr.String(), "context save") {
-		t.Fatalf("run() error = %v, stdout=%s stderr=%s", err, stdout.String(), stderr.String())
-	}
-	if agent.handshakes.Load() == saved {
-		t.Fatal("the wait did not complete a handshake with the saved credentials")
-	}
+		if err != nil || !strings.Contains(stderr.String(), "Node cp-1 is back and healthy on generation gen-0") || strings.Contains(stderr.String(), "context save") {
+			t.Fatalf("run() error = %v, stdout=%s stderr=%s", err, stdout.String(), stderr.String())
+		}
+		if agent.handshakes.Load() == saved {
+			t.Fatal("the wait did not complete a handshake with the saved credentials")
+		}
+	})
 }
 
 // Without the cluster's secrets the source configuration cannot reach its
@@ -450,14 +478,14 @@ func TestInstallApplyFromSourceWithoutSecretsNamesThem(t *testing.T) {
 	if err := os.Remove(cluster.secretsPath); err != nil {
 		t.Fatal(err)
 	}
-	installer := rebootingInstaller(t, "cp-1", "gen-0")
+	installer := serveRebootingInstaller(t, "cp-1", "gen-0")
 	var dials atomic.Int32
 	installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
 		dials.Add(1)
 		return nil, errors.New("unexpected dial")
 	})
 
-	err := run(context.Background(), []string{"install", "apply", "--config", cluster.sourcePath, "--endpoint", installer.URL, "--node", "cp-1", "--timeout", "1m"}, io.Discard, io.Discard)
+	err := run(context.Background(), []string{"install", "apply", "--config", cluster.sourcePath, "--endpoint", installer, "--node", "cp-1", "--timeout", "1m"}, io.Discard, io.Discard)
 
 	if err == nil || !strings.Contains(err.Error(), cluster.secretsPath) || dials.Load() != 0 {
 		t.Fatalf("run() error = %v after %d dials, want the secrets path %s", err, dials.Load(), cluster.secretsPath)
@@ -482,37 +510,41 @@ func TestNodeWaitsClassifyDialErrors(t *testing.T) {
 	}
 	for name, wait := range waits {
 		t.Run(name+"/credential error ends the wait", func(t *testing.T) {
-			var dials atomic.Int32
-			installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
-				dials.Add(1)
-				return nil, managementCredentialError{remedy}
+			synctest.Test(t, func(t *testing.T) {
+				var dials atomic.Int32
+				installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+					dials.Add(1)
+					return nil, managementCredentialError{remedy}
+				})
+				fastBootHealthPolls(t)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+
+				err := wait(ctx)
+
+				if !errors.Is(err, remedy) || !strings.Contains(err.Error(), "cannot check node cp-1") || dials.Load() != 1 {
+					t.Fatalf("error = %v after %d dials, want the remedy after one dial", err, dials.Load())
+				}
 			})
-			fastBootHealthPolls(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-
-			err := wait(ctx)
-
-			if !errors.Is(err, remedy) || !strings.Contains(err.Error(), "cannot check node cp-1") || dials.Load() != 1 {
-				t.Fatalf("error = %v after %d dials, want the remedy after one dial", err, dials.Load())
-			}
 		})
 
 		t.Run(name+"/transport error keeps waiting", func(t *testing.T) {
-			var dials atomic.Int32
-			installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
-				dials.Add(1)
-				return nil, errors.New("connection refused")
+			synctest.Test(t, func(t *testing.T) {
+				var dials atomic.Int32
+				installKatlcDialPerEndpoint(t, func(string) (agentapi.KatlcAgentClient, error) {
+					dials.Add(1)
+					return nil, errors.New("connection refused")
+				})
+				fastBootHealthPolls(t)
+				ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+				defer cancel()
+
+				err := wait(ctx)
+
+				if !errors.Is(err, context.DeadlineExceeded) || dials.Load() < 3 {
+					t.Fatalf("error = %v after %d dials, want a timeout after repeated dials", err, dials.Load())
+				}
 			})
-			fastBootHealthPolls(t)
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-			defer cancel()
-
-			err := wait(ctx)
-
-			if !errors.Is(err, context.DeadlineExceeded) || dials.Load() < 3 {
-				t.Fatalf("error = %v after %d dials, want a timeout after repeated dials", err, dials.Load())
-			}
 		})
 	}
 }

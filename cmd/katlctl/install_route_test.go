@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc/test/bufconn"
 
 	"github.com/katl-dev/katl/internal/installer/handoff"
 	"github.com/katl-dev/katl/internal/installer/manifest"
@@ -29,6 +32,29 @@ func routeInstallers(t *testing.T, routes map[string]string) {
 			return nil, fmt.Errorf("no fake installer at %s", address)
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, target)
+	}
+	t.Cleanup(func() { installerDialContext = previous })
+}
+
+// serveInstallersInMemory serves each installer at its address without
+// sockets, so that inside synctest the command's deadlines run on virtual time.
+func serveInstallersInMemory(t *testing.T, installers map[string]http.Handler) {
+	t.Helper()
+	listeners := make(map[string]*bufconn.Listener, len(installers))
+	for address, installer := range installers {
+		listener := bufconn.Listen(32 << 10)
+		server := &http.Server{Handler: installer}
+		go func() { _ = server.Serve(listener) }()
+		t.Cleanup(func() { _ = server.Close() })
+		listeners[address] = listener
+	}
+	previous := installerDialContext
+	installerDialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+		listener, ok := listeners[address]
+		if !ok {
+			return nil, fmt.Errorf("no fake installer at %s", address)
+		}
+		return listener.DialContext(ctx)
 	}
 	t.Cleanup(func() { installerDialContext = previous })
 }
