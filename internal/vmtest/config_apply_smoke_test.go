@@ -911,6 +911,14 @@ func assertDeadmanTimerInactive(t *testing.T, ctx context.Context, guest *GuestC
 	}
 }
 
+// stopAgentBeforePlanting stops the agent until the next boot: its generation
+// maintenance completes a pending boot move, which would take a planted intent
+// away from the boot under test.
+func stopAgentBeforePlanting(t *testing.T, ctx context.Context, guest *GuestControl) {
+	t.Helper()
+	guestCommand(t, ctx, guest, "stop-agent-before-planting", "systemctl", "stop", "katlc-agent.service")
+}
+
 // runInterruptedBootMoveSmoke plants boot-move intents that this runtime must
 // complete, each followed by a reboot: an interrupted move that republishes
 // the settled selection unchanged, an interrupted persistent selection of
@@ -922,6 +930,7 @@ func runInterruptedBootMoveSmoke(t *testing.T, ctx context.Context, node *Runnin
 	// An interrupted move that republishes the settled selection, with the
 	// fallback as its default and no queued target. EFI already matches, so
 	// activation completes it.
+	stopAgentBeforePlanting(t, ctx, guest)
 	current := bootSelectionFromGuest(t, ctx, guest)
 	if current.DefaultGenerationID != fallback || current.TrialGenerationID != "" || current.TargetBootGenerationID != "" {
 		t.Fatalf("settled selection = %+v, want default %s without a one-shot", current, fallback)
@@ -960,6 +969,7 @@ func runInterruptedBootMoveSmoke(t *testing.T, ctx context.Context, node *Runnin
 	// An interrupted persistent selection of another known-good generation,
 	// in the shape Select publishes. Firmware still boots the prior default,
 	// so activation defers the EFI write and boot health completes it.
+	stopAgentBeforePlanting(t, ctx, guest)
 	current = resolved
 	desiredSpec, desiredStatus := generationRecordsFromGuest(t, ctx, guest, desired)
 	if !generation.IsKnownGood(desiredStatus) || desiredSpec.Boot.LoaderEntryPath == "" || desired == fallback {
