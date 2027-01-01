@@ -93,21 +93,23 @@ func (r *guestExtensionRegistry) connectionsFrom(client netip.Addr) int {
 }
 
 // serveGuestExtensionRegistry publishes each request, tagged by its artifact
-// version, into the repository named after the first. The node resolves
-// extension selections itself, so its management agent is restarted to trust
-// the registry CA for the rest of this boot.
+// version, into the repository named after it. The node resolves extension
+// selections itself, so its management agent is restarted to trust the
+// registry CA for the rest of this boot.
 func serveGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *GuestControl, requests ...systemextensionbundle.BuildRequest) *guestExtensionRegistry {
 	t.Helper()
-	name := requests[0].Name
+	repository := func(request systemextensionbundle.BuildRequest) string { return "katl-vmtest/" + request.Name }
+	// published is keyed by manifest path.
 	published := make(map[string]payloadbundle.Packed)
 	var layouts []string
 	for _, request := range requests {
 		layout := t.TempDir()
 		packed, _, err := systemextensionbundle.Export(ctx, layout, request, nil)
 		if err != nil {
-			t.Fatalf("export %s %s bundle: %v", name, request.ArtifactVersion, err)
+			t.Fatalf("export %s %s bundle: %v", request.Name, request.ArtifactVersion, err)
 		}
-		published[request.ArtifactVersion], published[packed.ManifestDigest] = packed, packed
+		manifests := "/v2/" + repository(request) + "/manifests/"
+		published[manifests+request.ArtifactVersion], published[manifests+packed.ManifestDigest] = packed, packed
 		layouts = append(layouts, layout)
 	}
 
@@ -121,14 +123,12 @@ func serveGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *Guest
 	if err != nil {
 		t.Fatal(err)
 	}
-	repository := "katl-vmtest/" + name
-	manifestPath, blobPath := "/v2/"+repository+"/manifests/", "/v2/"+repository+"/blobs/"
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v2/":
 			w.WriteHeader(http.StatusOK)
-		case strings.HasPrefix(r.URL.Path, manifestPath):
-			packed, ok := published[strings.TrimPrefix(r.URL.Path, manifestPath)]
+		case strings.Contains(r.URL.Path, "/manifests/"):
+			packed, ok := published[r.URL.Path]
 			if !ok {
 				http.NotFound(w, r)
 				return
@@ -136,8 +136,8 @@ func serveGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *Guest
 			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
 			w.Header().Set("Docker-Content-Digest", packed.ManifestDigest)
 			http.ServeContent(w, r, "manifest.json", time.Time{}, bytes.NewReader(packed.Manifest))
-		case strings.HasPrefix(r.URL.Path, blobPath):
-			digest := strings.TrimPrefix(r.URL.Path, blobPath)
+		case strings.Contains(r.URL.Path, "/blobs/"):
+			_, digest, _ := strings.Cut(r.URL.Path, "/blobs/")
 			if !strings.HasPrefix(digest, "sha256:") || strings.Contains(digest, "/") {
 				http.NotFound(w, r)
 				return
@@ -175,7 +175,8 @@ func serveGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *Guest
 	host := net.JoinHostPort(gateway, strconv.Itoa(port))
 	for _, request := range requests {
 		version := request.ArtifactVersion
-		registry.refs = append(registry.refs, host+"/"+repository+":"+version+"@"+published[version].ManifestDigest)
+		digest := published["/v2/"+repository(request)+"/manifests/"+version].ManifestDigest
+		registry.refs = append(registry.refs, host+"/"+repository(request)+":"+version+"@"+digest)
 	}
 	return registry
 }
