@@ -327,59 +327,104 @@ var ErrImmutableTag = errors.New("immutable OCI tag")
 // PublishLayout publishes the verified digest-pinned closure without repacking
 // it. A digest-derived tag keeps the manifest reachable in registries that
 // collect untagged artifacts. An optional tag on the pinned reference becomes
-// an immutable alias for the same manifest.
+// an immutable alias for the same manifest. It is PushLayout followed by
+// TagLayout, for a caller that publishes nothing in between.
 func PublishLayout(ctx context.Context, request FetchRequest) (Published, error) {
+	layout, err := openPublication(ctx, request)
+	if err != nil {
+		return Published{}, err
+	}
+	defer layout.close()
+
+	published, err := layout.publish(ctx, layout.digestTag)
+	if err != nil {
+		return Published{}, err
+	}
+	if alias := Tag(layout.ref); alias != "" && alias != layout.digestTag {
+		tagged, err := layout.publish(ctx, alias)
+		if err != nil {
+			return Published{}, err
+		}
+		tagged.Existing = tagged.Existing && published.Existing
+		published = tagged
+	}
+	return published, nil
+}
+
+// PushLayout publishes the verified closure under its digest-derived tag only,
+// so that a caller can attach referrers before TagLayout names the bundle.
+func PushLayout(ctx context.Context, request FetchRequest) (Published, error) {
+	layout, err := openPublication(ctx, request)
+	if err != nil {
+		return Published{}, err
+	}
+	defer layout.close()
+	return layout.publish(ctx, layout.digestTag)
+}
+
+// TagLayout writes the immutable tag of the pinned reference.
+func TagLayout(ctx context.Context, request FetchRequest) (Published, error) {
+	layout, err := openPublication(ctx, request)
+	if err != nil {
+		return Published{}, err
+	}
+	defer layout.close()
+	alias := Tag(layout.ref)
+	if alias == "" {
+		return Published{}, fmt.Errorf("reference %s names no tag", request.Reference)
+	}
+	return layout.publish(ctx, alias)
+}
+
+// publication is a verified local layout and the manifest of it to publish.
+type publication struct {
+	request    FetchRequest
+	ref        reference.Named
+	digestTag  string
+	source     oras.ReadOnlyTarget
+	descriptor ocispec.Descriptor
+	close      func() error
+}
+
+func openPublication(ctx context.Context, request FetchRequest) (publication, error) {
 	if request.LayoutDir == "" || request.LayoutURL != "" {
-		return Published{}, fmt.Errorf("publication requires a local OCI layout")
+		return publication{}, fmt.Errorf("publication requires a local OCI layout")
 	}
 	if _, err := Fetch(ctx, request); err != nil {
-		return Published{}, err
+		return publication{}, err
 	}
 	ref, err := ParseReference(request.Reference)
 	if err != nil {
-		return Published{}, err
+		return publication{}, err
 	}
 	pin := ManifestDigest(ref)
-	tag, err := ManifestDigestTag(pin)
+	digestTag, err := ManifestDigestTag(pin)
 	if err != nil {
-		return Published{}, err
-	}
-	tags := []string{tag}
-	if alias := Tag(ref); alias != "" && alias != tag {
-		tags = append(tags, alias)
-	}
-	destinations := make([]reference.Named, 0, len(tags))
-	for _, tag := range tags {
-		destination, err := reference.WithTag(reference.TrimNamed(ref), tag)
-		if err != nil {
-			return Published{}, err
-		}
-		destinations = append(destinations, destination)
+		return publication{}, err
 	}
 	root, err := os.OpenRoot(request.LayoutDir)
 	if err != nil {
-		return Published{}, err
+		return publication{}, err
 	}
-	defer root.Close()
 	source, err := oci.NewFromFS(ctx, root.FS())
 	if err != nil {
-		return Published{}, err
+		root.Close()
+		return publication{}, err
 	}
 	descriptor, err := source.Resolve(ctx, pin)
 	if err != nil {
+		root.Close()
+		return publication{}, err
+	}
+	return publication{request: request, ref: ref, digestTag: digestTag, source: source, descriptor: descriptor, close: root.Close}, nil
+}
+
+func (p publication) publish(ctx context.Context, tag string) (Published, error) {
+	destination, err := reference.WithTag(reference.TrimNamed(p.ref), tag)
+	if err != nil {
 		return Published{}, err
 	}
-	existing := true
-	var published Published
-	for _, destination := range destinations {
-		published, err = publishTarget(ctx, source, descriptor, destination, request.Client, request.UseDockerCredentials)
-		if err != nil {
-			return Published{}, err
-		}
-		existing = existing && published.Existing
-	}
-	published.Existing = existing
-	return published, nil
+	return publishTarget(ctx, p.source, p.descriptor, destination, p.request.Client, p.request.UseDockerCredentials)
 }
 
 // ImageLayoutDigest returns the manifest digest of the one image in the OCI
@@ -581,6 +626,25 @@ func ListReferrers(ctx context.Context, repository *remote.Repository, subject d
 		return nil, err
 	}
 	return descriptors, nil
+}
+
+// UnknownRepository reports whether the registry answered that it has no such
+// repository, from its token endpoint or its tag list.
+func UnknownRepository(err error) bool {
+	var response *errcode.ErrorResponse
+	if !errors.As(err, &response) {
+		return false
+	}
+	if response.StatusCode == http.StatusNotFound {
+		return true
+	}
+	return slices.ContainsFunc(response.Errors, func(e errcode.Error) bool { return e.Code == errcode.ErrorCodeNameUnknown })
+}
+
+// RetryRead repeats a registry read through transient failures, for a read
+// that this package does not make itself. read must start over on each call.
+func RetryRead(ctx context.Context, read func(context.Context) error) error {
+	return retryBundleRead(ctx, read)
 }
 
 func retryableBundleRead(err error) bool {

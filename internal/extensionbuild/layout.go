@@ -23,10 +23,12 @@ type Contents struct {
 	// older builder carries neither.
 	Fingerprint string
 	SDK         string
-	// SBOMDigest is the digest of the SPDX document, and SBOM the path of that
+	// SBOMManifestDigest is the manifest of the referrer that holds the SPDX
+	// document, SBOMDigest the digest of the document and SBOM the path of that
 	// blob in the layout.
-	SBOMDigest string
-	SBOM       string
+	SBOMManifestDigest string
+	SBOMDigest         string
+	SBOM               string
 }
 
 // ReadLayout reads the layout at directory. It refuses a layout that holds
@@ -54,6 +56,7 @@ func ReadLayout(ctx context.Context, directory string) (Contents, error) {
 	var bundles []ocispec.Descriptor
 	var sboms []ocispec.Manifest
 	var record map[string]string
+	var sbomManifest string
 	for _, descriptor := range index.Manifests {
 		if descriptor.MediaType != ocispec.MediaTypeImageManifest || descriptor.Size > payloadbundle.MaxManifestBytes {
 			return Contents{}, fmt.Errorf("the layout lists %s, which is not a manifest the builder writes", descriptor.Digest)
@@ -72,6 +75,7 @@ func ReadLayout(ctx context.Context, directory string) (Contents, error) {
 			record = manifest.Annotations
 		case manifest.ArtifactType == SBOMMediaType:
 			sboms = append(sboms, manifest)
+			sbomManifest = descriptor.Digest.String()
 		default:
 			return Contents{}, fmt.Errorf("the layout lists %s, which is not a manifest the builder writes", descriptor.Digest)
 		}
@@ -89,10 +93,11 @@ func ReadLayout(ctx context.Context, directory string) (Contents, error) {
 	}
 	document := sbom.Layers[0].Digest
 	return Contents{
-		ManifestDigest: bundle.String(),
-		Fingerprint:    record[FingerprintAnnotation],
-		SDK:            record[SDKAnnotation],
-		SBOMDigest:     document.String(),
-		SBOM:           filepath.Join(directory, ocispec.ImageBlobsDir, document.Algorithm().String(), document.Encoded()),
+		ManifestDigest:     bundle.String(),
+		Fingerprint:        record[FingerprintAnnotation],
+		SDK:                record[SDKAnnotation],
+		SBOMManifestDigest: sbomManifest,
+		SBOMDigest:         document.String(),
+		SBOM:               filepath.Join(directory, ocispec.ImageBlobsDir, document.Algorithm().String(), document.Encoded()),
 	}, nil
 }

@@ -26,7 +26,8 @@ func newPublishCommand(ctx context.Context, stdout io.Writer) *cobra.Command {
 		Short: "Immutably publish a system extension OCI bundle",
 		Long: "With NAME, publish the layout that build wrote for one recipe version of extensions/NAME in the current\n" +
 			"directory to the repository that --ref names, under the tag VERSION-katl.REVISION, and print the reference with\n" +
-			"its digest for systemExtensions[].bundle. Nothing is built, and a tag that names another digest is refused.\n" +
+			"its digest for systemExtensions[].bundle. Nothing is built. A tag of the same inputs is left alone, and a tag of\n" +
+			"other inputs is refused.\n" +
 			"Registry credentials come from the Docker configuration. VERSION may be omitted when the recipe lists one\n" +
 			"version.\n\n" +
 			"Without NAME, build and publish a legacy bundle from raw --sysext and --confext images to the tagged --ref.",
@@ -66,6 +67,9 @@ func newPublishCommand(ctx context.Context, stdout io.Writer) *cobra.Command {
 					action = "already-published"
 				}
 				fmt.Fprintf(stdout, "%s: %s@%s\n", action, published.Reference, published.ManifestDigest)
+				if published.PublishedSDK != "" {
+					fmt.Fprintf(stdout, "published with SDK %s; raise the revision to rebuild with %s\n", published.PublishedSDK, published.BuiltSDK)
+				}
 				return nil
 			}
 			created, err := time.Parse(time.RFC3339, createdAt)

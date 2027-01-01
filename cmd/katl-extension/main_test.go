@@ -79,7 +79,7 @@ versions:
 `
 
 // The two forms of publish take different inputs, and the layout form pushes
-// only what build wrote.
+// only what build wrote. The last case is refused before any registry is read.
 func TestPublishNamedExtension(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
@@ -88,7 +88,7 @@ func TestPublishNamedExtension(t *testing.T) {
 		{[]string{"demo"}, "--ref is required"},
 		{[]string{"demo", "--ref", "registry.example/demo", "--sysext", "demo.raw"}, "--sysext builds a legacy bundle"},
 		{[]string{"demo", "--ref", "registry.example/demo", "--pack-only"}, "--pack-only builds a legacy bundle"},
-		{[]string{"demo", "1.0.0", "--ref", "registry.example/demo"}, "run katl-extension build demo 1.0.0 first"},
+		{[]string{"demo", "1.0.0", "--ref", "ghcr.io/katl-dev/demo"}, "publish to ghcr.io/katl-dev/extensions/NAME"},
 	} {
 		authorWorkspace(t)
 		if err := os.MkdirAll("extensions/demo", 0o755); err != nil {

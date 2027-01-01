@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionbuild"
+	"github.com/opencontainers/image-spec/specs-go"
+
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	digest "github.com/opencontainers/go-digest"
@@ -52,9 +55,22 @@ func TestSystemExtensionInspectAndValidate(t *testing.T) {
 		}
 		pins[test.name] = packed.ManifestDigest
 	}
+	sbom := digest.FromString("sbom")
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		suffix, ok := strings.CutPrefix(r.URL.Path, "/v2/extensions/gvisor/")
 		collection, pin, split := strings.Cut(suffix, "/")
+		if ok && collection == "referrers" && pin == pins["valid"] {
+			w.Header().Set("Content-Type", ocispec.MediaTypeImageIndex)
+			_ = json.NewEncoder(w).Encode(ocispec.Index{
+				Versioned: specs.Versioned{SchemaVersion: 2},
+				MediaType: ocispec.MediaTypeImageIndex,
+				Manifests: []ocispec.Descriptor{
+					{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: extensionbuild.SBOMMediaType, Digest: sbom, Size: 1},
+					{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: "application/vnd.example.signature", Digest: digest.FromString("other"), Size: 1},
+				},
+			})
+			return
+		}
 		id, err := digest.Parse(pin)
 		if !ok || !split || err != nil || id.Algorithm() != digest.SHA256 || (collection != "manifests" && collection != "blobs") {
 			http.NotFound(w, r)
@@ -125,6 +141,9 @@ func TestSystemExtensionInspectAndValidate(t *testing.T) {
 					}
 					if got := strings.Count(out.String(), "\nrequires: "); got != 2 {
 						t.Errorf("command printed %d requirements, want 2", got)
+					}
+					if strings.Count(out.String(), "\nsbom: ") != 1 || !strings.Contains(out.String(), "\nsbom: "+sbom.String()+"\n") {
+						t.Errorf("command output does not list the one SBOM referrer:\n%s", &out)
 					}
 				})
 			}

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/katl-dev/katl/internal/automationpr"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/katl-dev/katl/internal/automationpr"
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
@@ -392,14 +393,18 @@ func (r *reader) records(ctx context.Context, version releaseversion.Version, in
 			if raw.Context != prefix && !strings.HasPrefix(raw.Context, prefix+"-rc.") {
 				continue
 			}
-			status := releasestate.Status{Context: raw.Context, TargetURL: raw.TargetURL,
-				Creator: runstatus.RESTCreator(raw.Creator.Login, raw.Creator.Type, raw.Creator.ID)}
+			status := releasestate.Status{
+				Context: raw.Context, TargetURL: raw.TargetURL,
+				Creator: runstatus.RESTCreator(raw.Creator.Login, raw.Creator.Type, raw.Creator.ID),
+			}
 			parsed, err := releaserecord.Parse(raw.Status)
 			if err != nil {
 				status.Problem = err.Error()
 			} else {
-				status.Record = &releasestate.Record{Tag: "v" + parsed.Version, Phase: releasestate.Phase(parsed.Phase), Digest: parsed.Digest,
-					Attempt: runstatus.Attempt{Run: parsed.Run.ID, Number: parsed.Run.Attempt}}
+				status.Record = &releasestate.Record{
+					Tag: "v" + parsed.Version, Phase: releasestate.Phase(parsed.Phase), Digest: parsed.Digest,
+					Attempt: runstatus.Attempt{Run: parsed.Run.ID, Number: parsed.Run.Attempt},
+				}
 			}
 			in.Statuses[commit] = append(in.Statuses[commit], status)
 			// Only a record of a run in this repository names an attempt to read.
@@ -835,7 +840,7 @@ func (r *reader) releaseTags(ctx context.Context, name string, belongs func(tag 
 			}
 			return nil
 		})
-		if unknownRepository(err) || tokenDenied(err) {
+		if payloadbundle.UnknownRepository(err) || tokenDenied(err) {
 			return nil
 		}
 		if err != nil {
@@ -851,19 +856,6 @@ func (r *reader) releaseTags(ctx context.Context, name string, belongs func(tag 
 		return nil
 	})
 	return references, err
-}
-
-// unknownRepository reports whether the registry answered that it has no such
-// repository, from its token endpoint or its tag list.
-func unknownRepository(err error) bool {
-	var response *errcode.ErrorResponse
-	if !errors.As(err, &response) {
-		return false
-	}
-	if response.StatusCode == http.StatusNotFound {
-		return true
-	}
-	return slices.ContainsFunc(response.Errors, func(e errcode.Error) bool { return e.Code == errcode.ErrorCodeNameUnknown })
 }
 
 // tokenDenied reports whether the registry's token endpoint refused an
