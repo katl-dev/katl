@@ -100,6 +100,74 @@ func TestConfextChanged(t *testing.T) {
 	}
 }
 
+func TestRetain(t *testing.T) {
+	record := Record{InvocationID: "0123456789abcdef0123456789abcdef", BootID: "boot-1", ConfextTarget: "/generation/1", NotBefore: time.Date(2026, 1, 1, 0, 0, 1, 0, time.UTC)}
+	for _, tt := range []struct {
+		name    string
+		started string
+		write   string
+		changed bool
+	}{
+		{name: "inputs unchanged", started: "/generation/1"},
+		{name: "environment file changed", started: "/generation/1", write: "/etc/sysconfig/kubelet", changed: true},
+		{name: "drop-in added", started: "/generation/1", write: "/etc/systemd/system/kubelet.service.d/50-extension.conf", changed: true},
+		{name: "kubelet already behind", started: "/generation/0", changed: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			mountConfext(t, root, "/generation/1")
+			started := record
+			started.ConfextTarget = tt.started
+			if err := started.write(root); err != nil {
+				t.Fatal(err)
+			}
+			before, err := ReadInputs(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			mountConfext(t, root, "/generation/2")
+			if tt.write != "" {
+				file := rooted(root, tt.write)
+				if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(file, []byte("KUBELET_EXTRA_ARGS=--v=4\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := Retain(root, before); err != nil {
+				t.Fatal(err)
+			}
+
+			retained, err := Read(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := retained.ConfextChanged(root); changed != tt.changed || err != nil {
+				t.Fatalf("ConfextChanged() = %v, %v, want %v", changed, err, tt.changed)
+			}
+			if retained.InvocationID != record.InvocationID || !retained.NotBefore.Equal(record.NotBefore) {
+				t.Fatalf("retained record = %+v", retained)
+			}
+		})
+	}
+}
+
+func mountConfext(t *testing.T, root, target string) {
+	t.Helper()
+	link := rooted(root, "/run/confexts/zzzz-katl-node")
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(link); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestReadRefusesInvalidEvidence(t *testing.T) {
 	for _, content := range []string{
 		`{`,

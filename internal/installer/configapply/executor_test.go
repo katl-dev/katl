@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/kubeletstartup"
 )
 
 func TestExecutorActivatesSelectedConfextAndRecordsSuccess(t *testing.T) {
@@ -46,6 +47,64 @@ func TestExecutorActivatesSelectedConfextAndRecordsSuccess(t *testing.T) {
 	if persisted.Phase != generation.ConfigApplyPhaseActive || persisted.DomainActions[0].Status != generation.ConfigApplyActionPassed {
 		t.Fatalf("persisted status = %#v", persisted)
 	}
+}
+
+func TestExecutorRestartsKubeletOnlyForChangesItReads(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		domains []Change
+		restart bool
+	}{
+		{name: "extensions", domains: []Change{{Domain: DomainSystemExtensions, LivePreflightOK: true}, {Domain: DomainSystemExtensionAdmission, LivePreflightOK: true}}},
+		{name: "extensions and node metadata", domains: []Change{{Domain: DomainSystemExtensions, LivePreflightOK: true}, {Domain: DomainBootstrapNodeMetadata}}, restart: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			link := filepath.Join(root, "run/confexts", generation.GeneratedConfextName)
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("/generation/1", link); err != nil {
+				t.Fatal(err)
+			}
+			record := filepath.Join(root, "run/katl/kubelet-startup.json")
+			if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(record, []byte(`{"invocationID":"0123456789abcdef0123456789abcdef","bootID":"boot-1","confextTarget":"/generation/1","notBefore":"2026-01-01T00:00:01Z"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			activator := &relinkingActivator{link: link, target: "/generation/2"}
+
+			_, _, err := Executor{
+				Root: root, Runner: &fakeCommandRunner{}, Activator: activator, Now: fixedNow,
+			}.ExecuteLive(context.Background(), liveExecutorPlan(t, tt.domains))
+			if err != nil {
+				t.Fatalf("ExecuteLive() error = %v", err)
+			}
+
+			startup, err := kubeletstartup.Read(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if changed, err := startup.ConfextChanged(root); changed != tt.restart || err != nil {
+				t.Fatalf("ConfextChanged() = %v, %v, want %v", changed, err, tt.restart)
+			}
+		})
+	}
+}
+
+// relinkingActivator moves the active node configuration, as activation does.
+type relinkingActivator struct {
+	fakeActivator
+	link, target string
+}
+
+func (a *relinkingActivator) Activate(context.Context, generation.Record) error {
+	if err := os.Remove(a.link); err != nil {
+		return err
+	}
+	return os.Symlink(a.target, a.link)
 }
 
 func TestExecutorStagesKubeadmInput(t *testing.T) {
