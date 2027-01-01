@@ -266,7 +266,7 @@ func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.
 			}
 		}
 		if object := i.readELF(image, entry); object != nil {
-			object.image = fileName
+			object.image, object.path = fileName, p
 			i.objects[p] = object
 		}
 	}

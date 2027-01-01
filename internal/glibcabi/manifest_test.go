@@ -74,3 +74,15 @@ func TestHasExport(t *testing.T) {
 		}
 	}
 }
+
+func TestExportingSONAMEs(t *testing.T) {
+	m, err := parseManifest(interpreterHeader + "\nlibm.so.6\tshared\tV1\tfunc\t0\nlibc.so.6\tshared\tV2\tfunc\t0\nlibc.so.6\tonly\tV1\tfunc\t0\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string][]string{"shared": {"libc.so.6", "libm.so.6"}, "only": {"libc.so.6"}, "missing": nil} {
+		if got := m.ExportingSONAMEs(name); !slices.Equal(got, want) {
+			t.Errorf("ExportingSONAMEs(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

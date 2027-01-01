@@ -130,6 +130,19 @@ outside the baseline, makes the image invalid, as does an undefined symbol
 bound to the baseline that the manifest does not list. Libraries an extension
 loads with `dlopen` are declared as plugins and inspected the same way.
 
+A strong undefined symbol that carries no version must be defined by a bundled
+library in the object's own transitive `DT_NEEDED` closure, or be listed in the
+baseline manifest for a baseline library that the object or one of those
+bundled libraries names in `DT_NEEDED`. A baseline library's own dependencies
+do not count. Nor does a definition in an executable, or in a library that only
+the loading program needs, although the dynamic loader might find it: an object
+must be valid whichever program loads it. Inspection does not check weak
+references. Accepting a host program's definitions needs a declaration in the
+bundle that an earlier reader rejects, as a reader that predates the
+[`replaces-unit`](#replacing-a-base-service) claim rejects that kind. An
+earlier release then does not report such a bundle as missing a symbol. The
+declaration needs no new ABI version.
+
 A bundle carries an inventory of its bundled libraries by package, version
 and digest. A fix to a bundled library reaches nodes only through a new
 immutable revision of the extension, and the extension's publisher owns that

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
@@ -81,6 +82,96 @@ func TestInspectELFBaseline(t *testing.T) {
 		"private_api@GLIBC_PRIVATE", "future_api@GLIBC_99.0", `ELF ISA note at "/opt/katl/demo/bin/isa"`,
 		`bundled SONAME at "/opt/katl/demo/lib/renamed.so"`, `ELF dynamic metadata at "/opt/katl/demo/bin/hidden-dynamic"`,
 		`ELF dynamic metadata at "/opt/katl/demo/bin/hidden-symbol"`, "outside the dynamic symbol table")
+}
+
+// ADR-020, Library closure: an unversioned symbol binds only from the object's
+// own needed libraries, whatever a program that loads the object defines.
+func TestInspectELFExecutableSymbols(t *testing.T) {
+	link := fixtureLinker(t)
+	const lib, bin = "/opt/katl/demo/lib/", "/opt/katl/demo/bin/"
+	library := func(name, source string, flags ...string) {
+		link(name, source, append([]string{"-shared", "-Wl,-soname," + name, "-Wl,-rpath,$ORIGIN"}, flags...)...)
+	}
+	program := func(name, source string, flags ...string) {
+		link(name, source, append([]string{"-pie", "-Wl,--export-dynamic", "-Wl,--dynamic-linker,/lib64/ld-linux-x86-64.so.2", "-Wl,-rpath,$ORIGIN/../lib", "-Wl,--unresolved-symbols=ignore-all"}, flags...)...)
+	}
+	library("b.so", "void helper(void) {}")
+	library("p.so", "void helper(void); void plugin(void) { helper(); }")
+	// The fake libc carries no versions, so references to it carry none.
+	library("libc.so.6", "int puts(const char *s) {return 0;}")
+	program("loads-b", "void _start(void) {}", "-Wl,--no-as-needed", "-l:b.so")
+	program("host", "void helper(void) {} void _start(void) {}")
+	program("loads-p", "void helper(void) {} void _start(void) {}", "-Wl,--no-as-needed", "-l:p.so")
+	program("borrows", "void helper(void); void _start(void) { helper(); }")
+	program("prints", "int puts(const char *); void _start(void) { puts(\"\"); }", "-l:libc.so.6")
+
+	const defined = "helper is defined only by the executable "
+	for _, test := range []struct {
+		name                string
+		libraries, programs []string
+		plugins             []string
+		want                []string
+		reject              string
+	}{
+		{
+			name:      "library that only the loading program needs",
+			libraries: []string{"p.so", "b.so"}, programs: []string{"loads-b"},
+			want: []string{"Link " + lib + "b.so, which defines it"},
+		},
+		{
+			name:      "defined by the program that needs the library",
+			libraries: []string{"p.so"}, programs: []string{"loads-p"},
+			want:   []string{defined + bin + "loads-p, and a library cannot rely"},
+			reject: "Link " + bin,
+		},
+		{
+			name:      "defined by a program that does not need the library",
+			libraries: []string{"p.so"}, programs: []string{"host"},
+			want: []string{defined + bin + "host,"},
+		},
+		{
+			name:      "declared plugin",
+			libraries: []string{"p.so"}, programs: []string{"host"}, plugins: []string{"p.so"},
+			want: []string{defined + bin + "host,"},
+		},
+		{
+			name:     "program using another program's symbol",
+			programs: []string{"borrows", "host"},
+			want:     []string{bin + "borrows", "helper is undefined and no bundled or baseline library defines it"},
+		},
+		{
+			name:     "program that needs only libc",
+			programs: []string{"prints"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			entries := []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}
+			for _, name := range test.libraries {
+				entries = append(entries, tarEntry{name: lib + name, content: link(name, "")})
+			}
+			for _, name := range test.programs {
+				entries = append(entries, tarEntry{name: bin + name, content: link(name, "")})
+			}
+			var plugins []string
+			for _, name := range test.plugins {
+				plugins = append(plugins, lib+name)
+			}
+			bundle, readers := inspectionBundle(inspectionImage(t, entries), nil, "core")
+
+			_, err := Inspect(bundle, readers, targetfacts.Facts{}, plugins)
+
+			if len(test.want) == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			expectInspection(t, err, append([]string{"ELF symbols"}, test.want...)...)
+			if test.reject != "" && strings.Contains(err.Error(), test.reject) {
+				t.Errorf("inspection reported %q:\n%v", test.reject, err)
+			}
+		})
+	}
 }
 
 func fixtureLinker(t *testing.T) func(string, string, ...string) string {
