@@ -108,7 +108,65 @@ func TestKubernetesStatusOmitsCertificateExpiryOnWorkers(t *testing.T) {
 	}
 }
 
+// A failed activation leaves no generation hostname, so the node name has to
+// come from what the cluster issued, or be withheld.
+func TestKubernetesStatusNamesNodeAfterFailedActivation(t *testing.T) {
+	nodes := []string{"system:nodes"}
+	for name, test := range map[string]struct {
+		subject pkix.Name
+		expired bool
+		want    string
+	}{
+		"kubelet certificate":         {subject: pkix.Name{CommonName: "system:node:worker-1", Organization: nodes}, want: "worker-1"},
+		"expired kubelet certificate": {subject: pkix.Name{CommonName: "system:node:worker-1", Organization: nodes}, expired: true, want: "worker-1"},
+		"not a node name":             {subject: pkix.Name{CommonName: "kubernetes-admin", Organization: nodes}},
+		"not in the nodes group":      {subject: pkix.Name{CommonName: "system:node:worker-1"}},
+		"no certificate":              {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeKubernetesStatusFile(t, root, "etc/hostname", "katlos\n")
+			writeKubernetesStatusFile(t, root, "etc/kubernetes/kubelet.conf", "kubelet\n")
+			if test.subject.CommonName != "" {
+				notAfter := time.Now().Add(time.Hour)
+				if test.expired {
+					notAfter = time.Now().Add(-time.Hour)
+				}
+				writeKubernetesStatusFile(t, root, "var/lib/kubelet/pki/kubelet-client-current.pem", kubeletClientPEM(t, test.subject, notAfter))
+			}
+
+			status, err := nodeKubernetesStatus(t.Context(), root, func(context.Context, []string, func(int)) ToolResult {
+				return ToolResult{}
+			}, "activation failed")
+
+			if err != nil {
+				t.Fatal(err)
+			}
+			if status.GetNodeName() != test.want {
+				t.Fatalf("node name = %q, want %q", status.GetNodeName(), test.want)
+			}
+		})
+	}
+}
+
 func certificateExpiringAt(t *testing.T, notAfter time.Time, ca bool) string {
+	t.Helper()
+	certificate, _ := issueCertificate(t, pkix.Name{CommonName: "test"}, notAfter, ca)
+	return certificate
+}
+
+// kubeletClientPEM is a certificate and its key, as the kubelet stores them.
+func kubeletClientPEM(t *testing.T, subject pkix.Name, notAfter time.Time) string {
+	t.Helper()
+	certificate, key := issueCertificate(t, subject, notAfter, false)
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return certificate + string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}))
+}
+
+func issueCertificate(t *testing.T, subject pkix.Name, notAfter time.Time, ca bool) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -116,7 +174,7 @@ func certificateExpiringAt(t *testing.T, notAfter time.Time, ca bool) string {
 	}
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "test"},
+		Subject:               subject,
 		NotBefore:             notAfter.Add(-365 * 24 * time.Hour),
 		NotAfter:              notAfter,
 		IsCA:                  ca,
@@ -126,7 +184,7 @@ func certificateExpiringAt(t *testing.T, notAfter time.Time, ca bool) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), key
 }
 
 func kubeconfigExpiringAt(t *testing.T, notAfter time.Time) string {

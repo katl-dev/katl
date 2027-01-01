@@ -3,8 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -12,7 +10,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -184,13 +181,8 @@ func externalKubeletConfig(data []byte) ([]byte, error) {
 }
 
 func externalWorkerCertificate(root, node string, now time.Time) bool {
-	path := rootedRuntimePath(root, "/var/lib/kubelet/pki/kubelet-client-current.pem")
-	pair, err := tls.LoadX509KeyPair(path, path)
-	if err != nil || len(pair.Certificate) == 0 {
-		return false
-	}
-	certificate, err := x509.ParseCertificate(pair.Certificate[0])
-	return err == nil && certificate.Subject.CommonName == "system:node:"+node && slices.Contains(certificate.Subject.Organization, "system:nodes") && now.After(certificate.NotBefore) && now.Before(certificate.NotAfter)
+	name, certificate, ok := kubeletClientIdentity(root)
+	return ok && name == node && now.After(certificate.NotBefore) && now.Before(certificate.NotAfter)
 }
 
 func externalBootstrapCA(root string, bootstrap []byte, endpoint string) error {

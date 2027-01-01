@@ -339,6 +339,12 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	// A node runs for the whole scenario, so the scenario's deadline bounds it.
+	nodeVM := func(network vmtest.VMNetworkConfig) vmtest.VMConfig {
+		config := operationBackedVMConfigForRun(smoke, network, 0)
+		config.Timeout = timeout
+		return config
+	}
 	cpNode, err := vmtest.StartInstalledRuntimeNode(ctx, result, vmtest.InstalledRuntimeNodeConfig{
 		Name: "cp-1",
 		Runtime: vmtest.InstalledRuntimeConfig{
@@ -347,7 +353,7 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 			ESPArtifacts:    inputs.ControlPlaneESP,
 			FixtureManifest: inputs.ControlPlaneFixture,
 			NodeMetadata:    inputs.ControlPlaneMetadata,
-			VM:              operationBackedVMConfigForRun(smoke, inputs.ControlPlaneNetwork, 0),
+			VM:              nodeVM(inputs.ControlPlaneNetwork),
 		},
 	}, vmtest.VMRunner{})
 	if err != nil {
@@ -364,7 +370,7 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 			ESPArtifacts:    inputs.WorkerESP,
 			FixtureManifest: inputs.WorkerFixture,
 			NodeMetadata:    inputs.WorkerMetadata,
-			VM:              operationBackedVMConfigForRun(smoke, inputs.WorkerNetwork, 0),
+			VM:              nodeVM(inputs.WorkerNetwork),
 		},
 	}, vmtest.VMRunner{})
 	if err != nil {
@@ -832,6 +838,14 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 		cancel()
 		if err != nil {
 			t.Fatalf("%s kubelet configuration after reboot: %v", node.Name, err)
+		}
+	}
+	if proof == bootstrapProof {
+		if err := runWorkerActivationRecovery(t, ctx, smoke, contextPath, workerNode, workerAddress, kubeconfigPath, kubernetesBundle, cniFixtures["worker-1"]); err != nil {
+			collectKubectlDiagnostics(kubeconfigPath, result.RunDir)
+			collectTwoNodeDiagnostics("", nodes...)
+			finishTwoNodeResult(t, runner, scenario, result, vmtest.StatusFailed, err.Error())
+			t.Fatalf("worker failed-activation recovery: %v", err)
 		}
 	}
 	if proof == readdressProof {

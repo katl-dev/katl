@@ -36,6 +36,9 @@ type kubeadmControlPlaneConfigOptions struct {
 	// configuration moves it to management.address.
 	endpoint      string
 	addressChange *clusterApplyAddressChange
+	// recoveryEndpoint is the --endpoint of a node that failed generation
+	// activation and answers away from its management.address.
+	recoveryEndpoint string
 }
 
 var kubeadmConfigNow = func() time.Time { return time.Now().UTC() }
@@ -139,9 +142,16 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 		if !ok {
 			return fmt.Errorf("internal error: %s was not checked at %s", name, endpoints[name])
 		}
-		if m, ok := node.move(); ok {
+		m, moved := node.move()
+		switch {
+		case moved && m.temporary():
+			opts.recoveryEndpoint = strings.TrimSpace(opts.endpoint)
+		case moved:
 			change, err := clusterApplyMove(m, opts)
 			if err != nil {
+				if node.status.GetGenerationActivationFailed() && node.candidate.saved.configured.IsZero() {
+					err = fmt.Errorf("%w. %s failed generation activation, but the saved context does not record its configured address, so %s cannot be treated as a temporary address", err, name, strings.TrimSpace(opts.endpoint))
+				}
 				return err
 			}
 			// A worker moves only through a staged generation and reboot, so
@@ -255,7 +265,7 @@ func runClusterApply(ctx context.Context, opts kubeadmControlPlaneConfigOptions,
 			return err
 		}
 	}
-	return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Extensions: extensions, Kubernetes: results, Result: "succeeded", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes})
+	return writeClusterApplyReport(stdout, opts.output, clusterApplyReport{Nodes: len(selected), NodePlans: nodePlans, Extensions: extensions, Kubernetes: results, Result: "succeeded", RebootRequired: len(stagedNodes) > 0, StagedNodes: stagedNodes, AddressChange: opts.addressChange, configPath: opts.configPath, selectedNodes: opts.selectedNodes, recoveryEndpoint: opts.recoveryEndpoint})
 }
 
 type clusterConfigNodePlan struct {
@@ -285,6 +295,8 @@ type clusterApplyReport struct {
 	// selectedNodes are the --node values the operator gave, repeated in the
 	// commands the output suggests.
 	selectedNodes []string
+	// recoveryEndpoint is where the one staged node has to be rebooted.
+	recoveryEndpoint string
 }
 
 func writeClusterApplyReport(stdout io.Writer, format string, report clusterApplyReport) error {
@@ -373,7 +385,11 @@ func writeStagedGuidance(stdout io.Writer, report clusterApplyReport) error {
 		return err
 	}
 	for _, node := range report.StagedNodes {
-		if _, err := fmt.Fprintf(stdout, "  katlctl node reboot %s --config %s\n", node, report.configPath); err != nil {
+		endpoint := ""
+		if report.recoveryEndpoint != "" {
+			endpoint = " --endpoint " + report.recoveryEndpoint
+		}
+		if _, err := fmt.Fprintf(stdout, "  katlctl node reboot %s --config %s%s\n", node, report.configPath, endpoint); err != nil {
 			return err
 		}
 	}

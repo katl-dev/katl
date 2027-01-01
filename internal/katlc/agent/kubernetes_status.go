@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"github.com/katl-dev/katl/internal/installer"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,8 +20,9 @@ const kubernetesStatusProbeTimeout = 5 * time.Second
 
 // nodeKubernetesStatus reports the node's Kubernetes enrollment. A non-empty
 // activationFailure is boot health's reason that the selected generation is not
-// active. The node name comes from that generation's configuration, so the
-// report then omits it and runs no probe that needs it.
+// active. The hostname comes from that generation's configuration, so the node
+// name then comes from the kubelet's client certificate, or is omitted if that
+// cannot be read, and no probe that needs the configuration runs.
 func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, activationFailure string) (report *agentapi.KubernetesStatus, err error) {
 	defer func() {
 		if report != nil {
@@ -39,6 +43,8 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, acti
 		if nodeName, err = kubernetesNodeName(root); err != nil {
 			return nil, err
 		}
+	} else {
+		nodeName, _, _ = kubeletClientIdentity(root)
 	}
 	report = &agentapi.KubernetesStatus{
 		State:    "waiting-for-kubelet",
@@ -113,6 +119,27 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, acti
 	report.NodeReady = true
 	report.State = "ready"
 	return report, nil
+}
+
+// kubeletClientIdentity returns the Node the kubelet authenticates as and the
+// certificate that says so, which the cluster issued at join and which lives on
+// the state volume, outside any generation. Validity is not checked: an expired
+// certificate still says which Node the host is enrolled as.
+func kubeletClientIdentity(root string) (string, *x509.Certificate, bool) {
+	path := rootedRuntimePath(root, "/var/lib/kubelet/pki/kubelet-client-current.pem")
+	pair, err := tls.LoadX509KeyPair(path, path)
+	if err != nil || len(pair.Certificate) == 0 {
+		return "", nil, false
+	}
+	certificate, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil || !slices.Contains(certificate.Subject.Organization, "system:nodes") {
+		return "", nil, false
+	}
+	name, ok := strings.CutPrefix(certificate.Subject.CommonName, "system:node:")
+	if !ok {
+		return "", nil, false
+	}
+	return name, certificate, true
 }
 
 func kubernetesNodeName(root string) (string, error) {

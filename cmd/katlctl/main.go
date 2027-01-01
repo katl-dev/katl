@@ -1310,6 +1310,9 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 				moved = m.addressMove(kubernetesPin(fullInventory, target.Name))
 			}
 			refusal := lastControlPlaneRefusal(target.Name, opts.configPath, clusterShapeOf(fullInventory), moved)
+			if statuses[target.Name].GetGenerationActivationFailed() {
+				refusal = fmt.Errorf("%w\nTo keep the cluster instead, %s", refusal, recoverInPlace(target.Name, opts.configPath, opts.endpoint))
+			}
 			report.EtcdCleanup = "refused"
 			report.Nodes = append(report.Nodes, wipeClusterNodeResult{Node: target.Name, Result: "refused"})
 			// The returned error carries the refusal, so the report does not repeat it.
@@ -1335,6 +1338,9 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 		observeKubernetesAddress(fullInventory, target.Name, statuses[target.Name])
 		etcdPlan, err = planWipeEtcdRemoval(ctx, fullInventory, target.Name, "")
 		if err != nil {
+			if statuses[target.Name].GetGenerationActivationFailed() {
+				err = fmt.Errorf("%w; %s", err, recoverInPlace(target.Name, opts.configPath, opts.endpoint))
+			}
 			report.EtcdCleanup = "refused"
 			report.Nodes = append(report.Nodes, wipeClusterNodeResult{Node: target.Name, Result: "refused"})
 			report.Refusals = append(report.Refusals, inventory.Redact(err.Error()))

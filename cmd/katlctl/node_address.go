@@ -268,6 +268,15 @@ func (v verified) move() (move, bool) {
 	return move{from: v, to: to}, true
 }
 
+// temporary reports whether the node answers away from management.address only
+// because its configuration is not active. The saved context has to show that
+// management.address is still where the node was configured; otherwise, or
+// without that record, the configuration may be moving the node.
+func (m move) temporary() bool {
+	recorded := m.from.candidate.saved.configured
+	return m.from.status.GetGenerationActivationFailed() && !recorded.IsZero() && recorded.Host.Equal(m.to.Host)
+}
+
 // moveRefusal names a policy that refuses a move.
 type moveRefusal uint8
 

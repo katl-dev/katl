@@ -375,6 +375,12 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 		onlyRead string
 		// proceeds requires that apply reached the node's config validation.
 		proceeds bool
+		// activationFailed makes every node report a failed generation
+		// activation.
+		activationFailed bool
+		// workerPinnedAndMoved pins worker-1's kubernetes.address and changes
+		// its management.address after the context is saved.
+		workerPinnedAndMoved bool
 		// saveThenRerun runs the context save the error names, and requires
 		// that the same apply then reaches config validation.
 		saveThenRerun bool
@@ -470,6 +476,35 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 			refuse:        []string{"refusing to move", "node wipe"},
 			saveThenRerun: true,
 		},
+		"control plane on its recovery network": {
+			args:             []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
+			routes:           map[string]string{"192.0.2.99:9443": "cp-1"},
+			management:       "saved",
+			activationFailed: true,
+			proceeds:         true,
+		},
+		"failed control plane, address edited": {
+			args:             []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
+			routes:           map[string]string{"192.0.2.99:9443": "cp-1"},
+			management:       "saved",
+			configured:       "192.0.2.51",
+			activationFailed: true,
+			want:             []string{"refusing to move control-plane node cp-1 from 192.0.2.99 to 192.0.2.51"},
+		},
+		"failed control plane, no saved address": {
+			args:             []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
+			routes:           map[string]string{"192.0.2.99:9443": "cp-1"},
+			activationFailed: true,
+			want:             []string{"refusing to move control-plane node cp-1", "the saved context does not record its configured address"},
+		},
+		"failed pinned worker, address edited": {
+			args:                 []string{"--node", "worker-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
+			routes:               map[string]string{"192.0.2.99:9443": "worker-1"},
+			management:           "saved",
+			workerPinnedAndMoved: true,
+			activationFailed:     true,
+			want:                 []string{"refusing to move worker worker-1 from 192.0.2.99 to 192.0.2.52"},
+		},
 		"live mode, nothing answers": {
 			args:   []string{"--node", "worker-1", "--endpoint", "192.0.2.99", "--mode", "live", "--timeout", "10s"},
 			routes: map[string]string{"192.0.2.99:9443": down},
@@ -528,6 +563,9 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 				if test.configured != "" {
 					config = strings.Replace(config, "address: 192.0.2.11\n", "address: "+test.configured+"\n", 1)
 				}
+				if test.workerPinnedAndMoved {
+					config = strings.Replace(config, "address: 192.0.2.12\n", "address: 192.0.2.52\n      kubernetes:\n        address: 192.0.2.52\n", 1)
+				}
 				if err := os.WriteFile(world.configPath, []byte(config), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -575,7 +613,11 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 						mu.Lock()
 						calls = append(calls, cc.Target()+" "+method)
 						mu.Unlock()
-						return invoker(ctx, method, req, reply, cc, opts...)
+						err := invoker(ctx, method, req, reply, cc, opts...)
+						if status, ok := reply.(*agentapi.NodeStatus); ok && test.activationFailed {
+							status.GenerationActivationFailed = true
+						}
+						return err
 					}
 				}
 				routeManagement(listeners)
@@ -691,5 +733,20 @@ func TestClusterApplyExplainsStatusFailureBeforeApply(t *testing.T) {
 	}
 	if len(cp.submitRequests) != 0 {
 		t.Fatal("a node whose status could not be read was changed")
+	}
+}
+
+// A node on its recovery network answers only at --endpoint, so the reboot that
+// finishes its repair has to be sent there too.
+func TestStagedGuidanceKeepsRecoveryEndpoint(t *testing.T) {
+	report := clusterApplyReport{StagedNodes: []string{"cp-1"}, configPath: "cluster.yaml", recoveryEndpoint: "192.0.2.99"}
+	var out strings.Builder
+
+	if err := writeStagedGuidance(&out, report); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "katlctl node reboot cp-1 --config cluster.yaml --endpoint 192.0.2.99\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("guidance = %q, want %q", out.String(), want)
 	}
 }
