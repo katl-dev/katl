@@ -118,7 +118,7 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 	}
 	if record.HostUpgradeRequest.ConfigYAML == "" || errors.Is(err, configapply.ErrNoChanges) {
 		document := extensions.document
-		extensions, err = planHostExtensions(ctx, current, payload, candidate, e.ResolveSystemExtension)
+		extensions, err = planHostExtensions(ctx, e.Root, previous, current, payload, candidate, e.ResolveSystemExtension)
 		extensions.document = document
 	}
 	if err != nil {
@@ -154,12 +154,13 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		Materials: extensions.materials, Admissions: extensions.admissions,
 	})
 	if err != nil {
-		return preparedHostUpgrade{}, err
+		return preparedHostUpgrade{}, refuseUpgradeExtensions(payload, err)
 	}
+	selectedRecords := records.Extensions
 	var warnings []string
 	// An image without measured facts states no rule.
 	if facts, err := payload.MeasuredFacts(); err == nil {
-		warnings = systemextensionbundle.LegacyWarnings(facts.Policy, extensions.manifest.Node.SystemExtensions, records.Extensions)
+		warnings = systemextensionbundle.LegacyWarnings(facts.Policy, extensions.manifest.Node.SystemExtensions, selectedRecords)
 	}
 	// The candidate boots the target runtime, which may be older than this one.
 	records = generation.RuntimeExtensionRecords(records, runtimecapability.Declares(payload.ReadRuntimeMember, targetfacts.ExtensionRecordsV2Capability))
@@ -191,6 +192,14 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		}
 		return preparedHostUpgrade{}, err
 	}
+	pathWarnings, err := e.checkHostExtensionPaths(ctx, payload, plan, extensions, selectedRecords, indexes)
+	if err != nil {
+		closeErr := indexes.Close()
+		if work != "" && !imagemount.Retained(closeErr) {
+			_ = os.RemoveAll(work)
+		}
+		return preparedHostUpgrade{}, errors.Join(refuseUpgradeExtensions(payload, err), closeErr)
+	}
 	return preparedHostUpgrade{
 		indexes:    indexes,
 		workDir:    work,
@@ -198,7 +207,7 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		plan:       plan,
 		extensions: extensions,
 		records:    records,
-		warnings:   warnings,
+		warnings:   append(warnings, pathWarnings...),
 		slots:      slots,
 		previous:   previous,
 	}, nil

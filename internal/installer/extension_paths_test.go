@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -57,7 +58,7 @@ func TestInstallRefusesExtensionOverKatlImage(t *testing.T) {
 	sum := sha256.Sum256(image)
 	ref := generation.ExtensionRef{Name: "endpoint-advertiser", Path: "/var/lib/katl/generations/0/sysext/endpoint-advertiser.raw", ActivationPath: "/run/extensions/katl-endpoint-advertiser.raw", SHA256: hex.EncodeToString(sum[:])}
 
-	_, err := checkInstallExtensionPaths(install, runtime, []generation.ExtensionRef{ref}, map[string]string{ref.Path: source})
+	_, err := checkInstallExtensionPaths(context.Background(), install, runtime, []generation.ExtensionRef{ref}, map[string]string{ref.Path: source})
 
 	var conflict systemextensionbundle.PathConflict
 	if !errors.As(err, &conflict) || conflict.Path != provided || !strings.HasPrefix(conflict.Other, "Katl layer") {
@@ -66,7 +67,7 @@ func TestInstallRefusesExtensionOverKatlImage(t *testing.T) {
 
 	// A target without a legacy rule admits the selection and says what conflicts.
 	policy.LegacyAcceptanceRule = "none"
-	warnings, err := checkInstallExtensionPaths(install, runtime, []generation.ExtensionRef{ref}, map[string]string{ref.Path: source})
+	warnings, err := checkInstallExtensionPaths(context.Background(), install, runtime, []generation.ExtensionRef{ref}, map[string]string{ref.Path: source})
 	if err != nil || !strings.Contains(strings.Join(warnings, "\n"), provided) {
 		t.Fatalf("checkInstallExtensionPaths() = %q, %v, want a warning over %s", warnings, err, provided)
 	}

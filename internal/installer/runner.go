@@ -409,7 +409,7 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		if err != nil {
 			return fmt.Errorf("prepare selected modules before disk preparation: %w", err)
 		}
-		pathWarnings, err := checkInstallExtensionPaths(install, runtime, sysexts, sources)
+		pathWarnings, err := checkInstallExtensionPaths(ctx, install, runtime, sysexts, sources)
 		if err != nil {
 			return fmt.Errorf("check selected extensions before disk preparation: %w", err)
 		}
@@ -422,25 +422,13 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 // image being installed, and returns what the operator is told about one that it
 // admits. sources holds the Katl images that are not yet at their generation
 // paths.
-func checkInstallExtensionPaths(install *Context, runtime systemextensionbundle.Runtime, sysexts []generation.ExtensionRef, sources map[string]string) ([]string, error) {
+func checkInstallExtensionPaths(ctx context.Context, install *Context, runtime systemextensionbundle.Runtime, sysexts []generation.ExtensionRef, sources map[string]string) ([]string, error) {
 	if len(install.extensionEntries) == 0 {
 		return nil, nil
 	}
-	var layers []generation.LayerEntry
-	for _, ref := range sysexts {
-		source, ok := sources[ref.Path]
-		if !ok {
-			continue
-		}
-		ref.Path = "/" + filepath.Base(source)
-		recorded, err := generation.RecordLayers(filepath.Dir(source), []generation.ExtensionRef{ref}, nil, nil, nil)
-		if err != nil {
-			return nil, err
-		}
-		layers = append(layers, recorded...)
-	}
-	for digest, image := range install.moduleIndexes.Generated() {
-		layers = append(layers, generation.LayerEntry{SHA256: digest, Image: image})
+	layers, err := generation.RecordStagedLayers(ctx, sysexts, sources, nil, install.moduleIndexes.Generated())
+	if err != nil {
+		return nil, err
 	}
 	return configapply.CheckSystemExtensionPaths(configapply.SystemExtensionPaths{
 		TargetFacts: runtime.TargetFacts,

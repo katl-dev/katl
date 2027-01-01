@@ -105,13 +105,7 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 		admissions: request.SystemExtensionAdmissions,
 		actions:    result.Plan.Status.DomainActions,
 	}
-	for _, selected := range base.CurrentManifest.Node.SystemExtensions {
-		for _, old := range selected.Payloads {
-			plan.replace = append(plan.replace, selected.PayloadID(old.Name))
-		}
-	}
-	plan.sysexts, plan.confexts, err = configapply.PlanSystemExtensions(candidate, base.CurrentRecord.Root, payload.Index.ExtensionRelease, plan.desired, plan.materials)
-	if err != nil {
+	if err := plan.selectPayloads(candidate, base.CurrentRecord.Root, payload.Index.ExtensionRelease, base.CurrentManifest); err != nil {
 		return hostExtensionPlan{}, nil, nil, err
 	}
 	return plan, result.Files, result.Plan.Decision.ChangedDomains, nil

@@ -274,7 +274,7 @@ func WriteSplitRecords(dir string, spec GenerationSpec, status GenerationStatus,
 	if _, err := PlanActivation(RecordFromSplit(spec, status)); err != nil {
 		return err
 	}
-	version := currentWriterVersion()
+	version := WriterVersion()
 	if version == "" {
 		return fmt.Errorf("%w: cannot write extension records for generation %s", ErrWriterVersionUnset, spec.GenerationID)
 	}

@@ -61,7 +61,9 @@ func SetWriterVersion(version string) {
 	writerVersion.Store(&version)
 }
 
-func currentWriterVersion() string {
+// WriterVersion returns the release that this process writes generations as,
+// empty if it never stated one.
+func WriterVersion() string {
 	if version := writerVersion.Load(); version != nil {
 		return *version
 	}

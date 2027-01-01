@@ -411,3 +411,38 @@ func TestPlanWarnsAboutLegacyBundles(t *testing.T) {
 		})
 	}
 }
+
+// An apply over a generation that a release without records wrote records what
+// the node inherits, when the runtime's legacy rule accepts the selection.
+func TestApplyRecordsInheritedSelections(t *testing.T) {
+	for name, test := range map[string]struct {
+		rule string
+		want int
+	}{
+		"accept and warn": {rule: "accept-and-warn", want: 1},
+		"no rule":         {rule: "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, _ := explicitExtensionBase(t)
+			base.TargetFacts = func() (targetfacts.Facts, error) {
+				policy := targetfacts.ExtensionPolicy()
+				policy.LegacyAcceptanceRule = test.rule
+				return targetfacts.Facts{Policy: policy}, nil
+			}
+			writeSourceGeneration(t, base, nil)
+
+			result, err := ApplyTrustedBundle(context.Background(), changedSysctl(base))
+			if err != nil {
+				t.Fatalf("ApplyTrustedBundle() error = %v", err)
+			}
+
+			records, err := generation.ReadExtensionRecords(base.Root, result.Plan.GenerationRecord.GenerationID)
+			if err != nil || records == nil || len(records.Admissions) != test.want {
+				t.Fatalf("applied records = %+v, %v; want %d admissions", records, err, test.want)
+			}
+			if test.want == 1 && records.Admissions[0].Verdict != extensionprovenance.Inherited {
+				t.Fatalf("applied admission = %+v, want it inherited", records.Admissions[0])
+			}
+		})
+	}
+}
