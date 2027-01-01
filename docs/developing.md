@@ -532,7 +532,8 @@ for every release asset using the `katl-dev/katl` workflow identity. The
 workflow verifies each attestation against its exact signer workflow, tag ref,
 and source commit before publishing. `SHA256SUMS` covers the staged asset set and
 `PROVENANCE.md` documents user verification and the remaining trust boundary.
-The staged `RELEASE_NOTES.md` is generated from commits since the previous
+The staged `RELEASE_NOTES.md` opens with the release's operator guidance, when
+there is any, followed by a changelog generated from commits since the previous
 canonical KatlOS CalVer tag. It links each commit, includes the full comparison,
 and becomes the GitHub release body. Its component tables use the staged RPM
 inventories and the digest-pinned release extension bundles, including each
