@@ -143,9 +143,33 @@ func assertNoCandidate(t *testing.T, request TrustedBundleRequest) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(candidate, "spec.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(candidate); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("candidate exists after refusal: %v", err)
 	}
+}
+
+// An apply that fails after it started staging leaves nothing of its candidate.
+func TestApplyDiscardsACandidateItCouldNotPublish(t *testing.T) {
+	base, _ := explicitExtensionBase(t)
+	writeSourceGeneration(t, base, nil)
+	request := changedSysctl(base)
+	candidate, err := generation.GenerationDir(request.Root, request.GenerationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A file where the candidate's images belong fails their copy.
+	if err := os.MkdirAll(candidate, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(candidate, "sysext"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ApplyTrustedBundle(context.Background(), request); err == nil || !strings.Contains(err.Error(), "sysext") {
+		t.Fatalf("ApplyTrustedBundle() error = %v, want the image copy to fail", err)
+	}
+
+	assertNoCandidate(t, request)
 }
 
 // systemd does not merge an image whose name lacks .raw, so a selection of one is

@@ -136,7 +136,7 @@ type ConfigRequestAudit struct {
 	UpdatedAt           time.Time                        `json:"updatedAt"`
 }
 
-func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (TrustedBundleResult, error) {
+func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (_ TrustedBundleResult, retErr error) {
 	if request.SkipVolumeRendering {
 		return TrustedBundleResult{}, fmt.Errorf("volume rendering may only be skipped during hardware preflight")
 	}
@@ -156,6 +156,11 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 	if strings.TrimSpace(request.GenerationID) == "" {
 		return TrustedBundleResult{}, fmt.Errorf("generation id is required")
 	}
+	defer func() {
+		if retErr != nil {
+			retErr = errors.Join(retErr, generation.DiscardUnpublished(request.Root, request.GenerationID))
+		}
+	}()
 	now := request.now()
 	applyMode, err := normalizeRequestedMode(request.ApplyMode)
 	if err != nil {
