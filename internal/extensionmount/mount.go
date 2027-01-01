@@ -1,7 +1,7 @@
 // Package extensionmount owns the mounted activation of ADR-022: it mounts each
 // mounted extension of a generation read-only, links its private prefix into
-// that mount and provides its named entries. generation decides which
-// extensions are mounted.
+// that mount, and provides and withdraws its named entries. generation decides
+// which extensions are mounted.
 package extensionmount
 
 import (
@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
@@ -86,24 +87,159 @@ func MountPoint(extension generation.MountedExtension) string {
 	return path.Join(mountRoot, extension.ID, extension.Ref.SHA256)
 }
 
-func activate(ctx context.Context, root string, extension generation.MountedExtension, commands imagemount.CommandRunner) error {
+// Withdrawal is what replacing one image of an extension with another, or
+// removing the extension, takes away. It stops nothing: the caller stops Units
+// and then calls Remove, while the service manager can still load them.
+type Withdrawal struct {
+	// Units are the provided units that will be removed. A template is listed
+	// by its own name, and any instances of it are the units to stop.
+	Units []string
+
+	root           string
+	commands       map[string]string
+	files, dirs    []string
+	prefix, target string
+}
+
+// PlanWithdrawal returns what previous provides and next does not keep, so that
+// activating next after Remove leaves only its own entries. A nil next removes
+// the extension. Files that the extension did not provide, such as an
+// operator's drop-ins, are not part of it.
+//
+// It mounts both images and fails if next cannot be provided, changing no entry.
+func PlanWithdrawal(ctx context.Context, root string, previous generation.MountedExtension, next *generation.MountedExtension, commands imagemount.CommandRunner) (Withdrawal, error) {
+	old, err := mountEntries(ctx, root, previous, commands)
+	if err != nil {
+		return Withdrawal{}, err
+	}
+	var kept entries
+	var keepsPrefix bool
+	if next != nil {
+		if kept, err = mountEntries(ctx, root, *next, commands); err != nil {
+			return Withdrawal{}, err
+		}
+		_, err = os.Stat(filepath.Join(root, MountPoint(*next), extensionrecord.Prefix(next.ID)))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Withdrawal{}, err
+		}
+		keepsPrefix = err == nil
+	}
+
+	withdrawal := Withdrawal{root: root, commands: map[string]string{}}
+	for _, name := range old.unitFiles {
+		if slices.Contains(kept.unitFiles, name) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(root, unitDir, name)); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return Withdrawal{}, err
+		}
+		withdrawal.files = append(withdrawal.files, name)
+		// A file in a subdirectory is a drop-in, not a unit.
+		if !strings.Contains(name, "/") {
+			withdrawal.Units = append(withdrawal.Units, name)
+		}
+	}
+	for name, target := range old.commands {
+		if kept.commands[name] != target {
+			withdrawal.commands[name] = target
+		}
+	}
+	for _, name := range old.unitDirs {
+		if !slices.Contains(kept.unitDirs, name) {
+			withdrawal.dirs = append(withdrawal.dirs, name)
+		}
+	}
+	if !keepsPrefix {
+		withdrawal.prefix = filepath.Join(root, prefixDir, previous.ID)
+		withdrawal.target = path.Join(MountPoint(previous), extensionrecord.Prefix(previous.ID))
+	}
+	return withdrawal, nil
+}
+
+// Remove removes the withdrawn entries. It does not reload the service manager,
+// and can be repeated after an interruption.
+func (w Withdrawal) Remove() error {
+	for name, target := range w.commands {
+		if err := removeLink(filepath.Join(w.root, commandDir, name), target); err != nil {
+			return err
+		}
+	}
+	for _, name := range w.files {
+		if err := os.Remove(filepath.Join(w.root, unitDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	// Deepest first. A directory that holds anything else stays.
+	for _, name := range slices.Backward(w.dirs) {
+		err := os.Remove(filepath.Join(w.root, unitDir, name))
+		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
+			return err
+		}
+	}
+	if w.prefix == "" {
+		return nil
+	}
+	return removeLink(w.prefix, w.target)
+}
+
+// removeLink removes link if it still leads to target.
+func removeLink(link, target string) error {
+	existing, err := os.Readlink(link)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if existing != target {
+		return nil
+	}
+	return os.Remove(link)
+}
+
+// entries are the named entries of one mounted image.
+type entries struct {
+	// commands maps each command name to the prefix path its link points at.
+	commands map[string]string
+	// unitFiles and unitDirs are relative to the unit directory, each directory
+	// after its parent.
+	unitFiles, unitDirs []string
+}
+
+func mountEntries(ctx context.Context, root string, extension generation.MountedExtension, commands imagemount.CommandRunner) (entries, error) {
 	mount := MountPoint(extension)
 	if err := mountImage(ctx, root, extension.Ref, mount, commands); err != nil {
-		return err
+		return entries{}, err
 	}
 	content := filepath.Join(root, mount)
 	// Refuse before providing anything: an entry that nothing provides would
 	// otherwise be silently absent from the node.
 	if err := checkProvided(content, extension.ID); err != nil {
+		return entries{}, err
+	}
+	provided, err := unitEntries(content)
+	if err != nil {
+		return entries{}, err
+	}
+	provided.commands, err = commandEntries(content, extension.ID)
+	return provided, err
+}
+
+func activate(ctx context.Context, root string, extension generation.MountedExtension, commands imagemount.CommandRunner) error {
+	provided, err := mountEntries(ctx, root, extension, commands)
+	if err != nil {
 		return err
 	}
+	mount := MountPoint(extension)
 	if err := linkPrefix(root, extension.ID, mount); err != nil {
 		return err
 	}
-	if err := linkCommands(root, content, extension.ID); err != nil {
+	if err := linkCommands(root, provided.commands); err != nil {
 		return err
 	}
-	return copyUnits(root, content)
+	return copyUnits(root, filepath.Join(root, mount), provided)
 }
 
 func mountImage(ctx context.Context, root string, ref generation.ExtensionRef, mount string, commands imagemount.CommandRunner) error {
@@ -196,60 +332,85 @@ func linkPrefix(root, id, mount string) error {
 	return os.Rename(next, link)
 }
 
-// linkCommands links each command entry at its path under the prefix, so it
-// follows the prefix when the payload is replaced.
-func linkCommands(root, content, id string) error {
-	entries, err := os.ReadDir(filepath.Join(content, imageCommandDir))
+// commandEntries returns each command's path under the prefix, which follows
+// the prefix link when the payload is replaced.
+func commandEntries(content, id string) (map[string]string, error) {
+	links, err := os.ReadDir(filepath.Join(content, imageCommandDir))
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, nil
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
+	commands := make(map[string]string, len(links))
 	prefix := "/" + extensionrecord.Prefix(id) + "/"
-	for _, entry := range entries {
+	for _, entry := range links {
 		link, err := os.Readlink(filepath.Join(content, imageCommandDir, entry.Name()))
 		if err != nil {
-			return fmt.Errorf("command %s: %w", entry.Name(), err)
+			return nil, fmt.Errorf("command %s: %w", entry.Name(), err)
 		}
 		target := path.Join("/", imageCommandDir, link)
 		if path.IsAbs(link) || !strings.HasPrefix(target, prefix) {
-			return fmt.Errorf("command %s: target %q is not a relative link into %s", entry.Name(), link, prefix)
+			return nil, fmt.Errorf("command %s: target %q is not a relative link into %s", entry.Name(), link, prefix)
 		}
-		command := filepath.Join(root, commandDir, entry.Name())
+		commands[entry.Name()] = target
+	}
+	return commands, nil
+}
+
+func linkCommands(root string, commands map[string]string) error {
+	for name, target := range commands {
+		command := filepath.Join(root, commandDir, name)
 		if existing, err := os.Readlink(command); err == nil && existing == target {
 			continue
 		}
 		if err := os.Symlink(target, command); err != nil {
-			return fmt.Errorf("command %s: %w", entry.Name(), err)
+			return fmt.Errorf("command %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-// copyUnits copies the unit files and their drop-ins.
-func copyUnits(root, content string) error {
+// unitEntries lists the unit files and their drop-ins.
+func unitEntries(content string) (entries, error) {
+	var units entries
 	source := filepath.Join(content, imageUnitDir)
 	if _, err := os.Stat(source); errors.Is(err, os.ErrNotExist) {
-		return nil
+		return units, nil
 	} else if err != nil {
-		return err
+		return units, err
 	}
-	return fs.WalkDir(os.DirFS(source), ".", func(name string, entry fs.DirEntry, err error) error {
+	err := fs.WalkDir(os.DirFS(source), ".", func(name string, entry fs.DirEntry, err error) error {
 		if err != nil || name == "." {
 			return err
 		}
-		target := filepath.Join(root, unitDir, name)
 		if entry.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			units.unitDirs = append(units.unitDirs, name)
+			return nil
 		}
 		if !entry.Type().IsRegular() {
 			return fmt.Errorf("unit %s is not a regular file", name)
 		}
-		data, err := os.ReadFile(filepath.Join(source, name))
+		units.unitFiles = append(units.unitFiles, name)
+		return nil
+	})
+	return units, err
+}
+
+func copyUnits(root, content string, provided entries) error {
+	for _, name := range provided.unitDirs {
+		if err := os.MkdirAll(filepath.Join(root, unitDir, name), 0o755); err != nil {
+			return err
+		}
+	}
+	for _, name := range provided.unitFiles {
+		data, err := os.ReadFile(filepath.Join(content, imageUnitDir, name))
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, data, 0o644)
-	})
+		if err := os.WriteFile(filepath.Join(root, unitDir, name), data, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }

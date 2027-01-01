@@ -156,6 +156,167 @@ func TestActivateMergesWithUnreadableRecords(t *testing.T) {
 	}
 }
 
+func TestWithdrawal(t *testing.T) {
+	first := map[string]string{
+		"usr/bin/chronyc":                                         "-> ../../opt/katl/chrony/bin/chronyc",
+		"usr/bin/moved":                                           "-> ../../opt/katl/chrony/bin/old",
+		"usr/bin/chrony-helper":                                   "-> ../../opt/katl/chrony/bin/helper",
+		"usr/lib/systemd/system/chronyd.service":                  "[Service]\n",
+		"usr/lib/systemd/system/chronyd.service.d/a.conf":         "[Unit]\n",
+		"usr/lib/systemd/system/wait.service":                     "[Service]\n",
+		"usr/lib/systemd/system/wait.service.d/a.conf":            "[Unit]\n",
+		"usr/lib/systemd/system/poll@.service":                    "[Service]\n",
+		"usr/lib/systemd/system/containerd.service.d/chrony.conf": "[Unit]\n",
+		"opt/katl/chrony/bin/chronyc":                             "program\n",
+	}
+	second := map[string]string{
+		"usr/bin/moved":                          "-> ../../opt/katl/chrony/bin/new",
+		"usr/bin/chronyc":                        "-> ../../opt/katl/chrony/bin/chronyc",
+		"usr/lib/systemd/system/chronyd.service": "[Service]\nType=notify\n",
+		"opt/katl/chrony/bin/chronyc":            "program\n",
+	}
+
+	for name, test := range map[string]struct {
+		remove   bool
+		noPrefix bool
+		units    []string
+		gone     []string
+		kept     []string
+	}{
+		"next version": {
+			units: []string{"poll@.service", "wait.service"},
+			gone: []string{
+				"run/systemd/system/wait.service", "run/systemd/system/poll@.service",
+				"run/systemd/system/chronyd.service.d", "run/systemd/system/wait.service.d/a.conf",
+				"run/systemd/system/containerd.service.d", "run/katl/bin/chrony-helper",
+			},
+			kept: []string{"run/systemd/system/chronyd.service", "run/katl/bin/chronyc", "run/katl/prefixes/chrony"},
+		},
+		"next version without a prefix": {
+			noPrefix: true,
+			units:    []string{"chronyd.service", "poll@.service", "wait.service"},
+			gone:     []string{"run/katl/prefixes/chrony", "run/katl/bin/chronyc"},
+		},
+		"removal": {
+			remove: true,
+			units:  []string{"chronyd.service", "poll@.service", "wait.service"},
+			gone: []string{
+				"run/systemd/system/chronyd.service", "run/systemd/system/wait.service",
+				"run/katl/bin/chronyc", "run/katl/bin/chrony-helper", "run/katl/prefixes/chrony",
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, filepath.Join(root, "proc/self/mountinfo"), "")
+			previous := writeImage(t, root, "first")
+			next := writeImage(t, root, "second")
+			nextImage := second
+			if test.noPrefix {
+				nextImage = map[string]string{"usr/lib/extension-release.d/extension-release.chrony": "ID=katlos\n"}
+			}
+			commands := &fakeMounts{t: t, root: root, images: map[string]map[string]string{
+				previous.Ref.SHA256: first,
+				next.Ref.SHA256:     nextImage,
+			}}
+			for _, dir := range []string{prefixDir, commandDir, unitDir} {
+				if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := activate(t.Context(), root, previous, commands); err != nil {
+				t.Fatalf("activate() error = %v", err)
+			}
+			// An operator's drop-in can be in /etc, or beside a provided one.
+			operator := []string{"etc/systemd/system/wait.service.d/op.conf", "run/systemd/system/wait.service.d/op.conf"}
+			for _, file := range operator {
+				write(t, filepath.Join(root, file), "[Unit]\n")
+			}
+			target := &next
+			if test.remove {
+				target = nil
+			}
+
+			withdrawal, err := PlanWithdrawal(t.Context(), root, previous, target, commands)
+			if err != nil {
+				t.Fatalf("PlanWithdrawal() error = %v", err)
+			}
+			if !slices.Equal(withdrawal.Units, test.units) {
+				t.Errorf("Units = %v, want %v", withdrawal.Units, test.units)
+			}
+			// The caller stops the units first, so planning removes nothing.
+			for _, unit := range withdrawal.Units {
+				if _, err := os.Stat(filepath.Join(root, unitDir, unit)); err != nil {
+					t.Errorf("unit %s cannot be stopped: %v", unit, err)
+				}
+			}
+			for range 2 {
+				if err := withdrawal.Remove(); err != nil {
+					t.Fatalf("Remove() error = %v", err)
+				}
+			}
+			repeated, err := PlanWithdrawal(t.Context(), root, previous, target, commands)
+			if err != nil || len(repeated.Units) != 0 {
+				t.Errorf("PlanWithdrawal() after removal = %v, %v, want no units", repeated.Units, err)
+			}
+			for _, file := range test.gone {
+				if _, err := os.Lstat(filepath.Join(root, file)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("%s remains: %v", file, err)
+				}
+			}
+			for _, file := range append(test.kept, operator...) {
+				if _, err := os.Lstat(filepath.Join(root, file)); err != nil {
+					t.Errorf("%s was removed: %v", file, err)
+				}
+			}
+			if test.remove || test.noPrefix {
+				return
+			}
+			if err := activate(t.Context(), root, next, commands); err != nil {
+				t.Fatalf("activate(next) error = %v", err)
+			}
+			if got, err := os.Readlink(filepath.Join(root, "run/katl/bin/moved")); err != nil || got != "/opt/katl/chrony/bin/new" {
+				t.Errorf("command moved = %q, %v, want the next version's target", got, err)
+			}
+		})
+	}
+}
+
+func TestPlanWithdrawalRefusesNext(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "proc/self/mountinfo"), "")
+	previous := writeImage(t, root, "first")
+	next := writeImage(t, root, "second")
+	commands := &fakeMounts{t: t, root: root, images: map[string]map[string]string{
+		previous.Ref.SHA256: {"usr/lib/systemd/system/chronyd.service": "[Service]\n"},
+		next.Ref.SHA256:     {"usr/lib/udev/rules.d/a.rules": ""},
+	}}
+	if err := os.MkdirAll(filepath.Join(root, unitDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := activate(t.Context(), root, previous, commands); err != nil {
+		t.Fatalf("activate() error = %v", err)
+	}
+
+	if _, err := PlanWithdrawal(t.Context(), root, previous, &next, commands); err == nil {
+		t.Fatal("PlanWithdrawal() accepted an image with an entry nothing provides")
+	}
+
+	if _, err := os.Stat(filepath.Join(root, unitDir, "chronyd.service")); err != nil {
+		t.Errorf("unit was removed: %v", err)
+	}
+}
+
+// writeImage writes an image file of extension chrony.
+func writeImage(t *testing.T, root, version string) generation.MountedExtension {
+	t.Helper()
+	content := version + " image\n"
+	sum := sha256.Sum256([]byte(content))
+	ref := generation.ExtensionRef{Path: "/var/lib/katl/images/" + version + ".raw", SHA256: hex.EncodeToString(sum[:])}
+	write(t, filepath.Join(root, ref.Path), content)
+	return generation.MountedExtension{ID: "chrony", Ref: ref}
+}
+
 // writeGeneration writes a generation that selects one sysext per name, each
 // recorded with the given artifact kind.
 func writeGeneration(t *testing.T, root string, kinds map[string]string) map[string]generation.ExtensionRef {
@@ -212,12 +373,15 @@ func writeGeneration(t *testing.T, root string, kinds map[string]string) map[str
 	return refs
 }
 
-// fakeMounts stands in for systemd-dissect and mount: it unpacks image at the
-// mount point and reports the mount in mountinfo.
+// fakeMounts stands in for systemd-dissect and mount: it unpacks an image at
+// the mount point and reports the mount in mountinfo.
 type fakeMounts struct {
-	t       *testing.T
-	root    string
+	t    *testing.T
+	root string
+	// image is the content of every image, unless images holds one for the
+	// digest in the mount point.
 	image   map[string]string
+	images  map[string]map[string]string
 	flags   string
 	mounted []string
 }
@@ -227,7 +391,11 @@ func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
 	mount := strings.TrimPrefix(target, f.root)
 	if name == "systemd-dissect" {
 		f.mounted = append(f.mounted, mount)
-		for path, content := range f.image {
+		image := f.image
+		if content, ok := f.images[filepath.Base(mount)]; ok {
+			image = content
+		}
+		for path, content := range image {
 			full := filepath.Join(target, path)
 			if link, ok := strings.CutPrefix(content, "-> "); ok {
 				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -246,7 +414,12 @@ func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
 	if flags == "" {
 		flags = "ro,nosuid,nodev,relatime"
 	}
-	write(f.t, filepath.Join(f.root, "proc/self/mountinfo"), "90 1 7:0 / "+mount+" "+flags+" shared:1 - erofs /dev/loop0 ro\n")
+	info := filepath.Join(f.root, "proc/self/mountinfo")
+	mounts, err := os.ReadFile(info)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	write(f.t, info, string(mounts)+"90 1 7:0 / "+mount+" "+flags+" shared:1 - erofs /dev/loop0 ro\n")
 	return nil
 }
 
