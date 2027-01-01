@@ -317,3 +317,72 @@ func TestBootstrapPromotionRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestBootstrapStoppedBeforeLocalAPIAccess(t *testing.T) {
+	for _, kind := range []string{"bootstrap-init", "bootstrap-join-worker"} {
+		t.Run(kind, func(t *testing.T) {
+			server := newTestServer(t)
+			role := "control-plane"
+			if kind == "bootstrap-join-worker" {
+				role = "worker"
+			}
+			server.seedBootstrapRuntime(t, role)
+			executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+			executor.Async, executor.Now = false, server.Now
+			source, ref := configureExecutorBundle(t, executor, "v1.35.0", "stopped runtime")
+			server.Dispatcher = executor
+			kubeadmRuns := 0
+			executor.RunReadiness = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
+			executor.RunTool = func(_ context.Context, _ []string, started func(int)) ToolResult {
+				kubeadmRuns++
+				started(123)
+				writeTestFile(t, filepath.Join(server.Root, "etc/kubernetes/kubelet.conf"), "kubelet identity")
+				return ToolResult{}
+			}
+			executor.ConfigureLocalAPI = func(context.Context, string, operation.BootstrapRequest, ToolRunner) error { panic(powerCut{}) }
+			executor.RunPostHealth = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
+			req := submitRequest("bootstrap-stopped")
+			req.OperationKind, req.Bootstrap.SystemRole = kind, role
+			if role == "worker" {
+				req.Bootstrap.WorkerJoinMaterial = validWorkerJoinMaterial()
+			}
+			setSubmitRequestBundle(req, source, ref)
+
+			runUntilPowerCut(t, func() error {
+				_, err := server.SubmitOperation(context.Background(), req)
+				return err
+			})
+			if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+				t.Fatal(err)
+			}
+			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+				t.Fatal(err)
+			}
+
+			ids, err := server.Store.OperationIDs()
+			if err != nil || len(ids) != 1 {
+				t.Fatalf("operations = %v, %v", ids, err)
+			}
+			stopped, err := server.GetOperation(context.Background(), &agentapi.GetOperationRequest{OperationId: ids[0]})
+			if err != nil || !stopped.Terminal || !stopped.ResumeSupported {
+				t.Fatalf("stopped bootstrap = %+v, %v; want it resumable", stopped, err)
+			}
+			executor.ConfigureLocalAPI = func(context.Context, string, operation.BootstrapRequest, ToolRunner) error { return nil }
+			rerun := proto.Clone(req).(*agentapi.SubmitOperationRequest)
+			rerun.RequestDigest, rerun.ClientRequestId = "", "bootstrap-stopped-retry"
+			rerun.Bootstrap.ResumeOperationId = ids[0]
+			rerun.Bootstrap.WorkerJoinMaterial = nil
+			accepted, err := server.SubmitOperation(context.Background(), rerun)
+			if err != nil {
+				t.Fatal(err)
+			}
+			finished, err := server.Store.Read(accepted.OperationId)
+			if err != nil || finished.Result != operation.ResultSucceeded {
+				t.Fatalf("rerun = %+v, %v", finished, err)
+			}
+			if kubeadmRuns != 1 {
+				t.Fatalf("kubeadm ran %d times", kubeadmRuns)
+			}
+		})
+	}
+}
