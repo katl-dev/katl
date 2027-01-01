@@ -212,6 +212,8 @@ package xz
 package xz-libs
 package zlib-ng-compat
 package zstd
+# /usr/bin/{crictl,ethtool,kubeadm,kubectl,kubelet,socat} are links into the
+# mounted Kubernetes payload, not programs of the base (mkosi-artifact-steps).
 program /usr/bin/[
 program /usr/bin/addpart
 program /usr/bin/adduser
@@ -306,6 +308,7 @@ program /usr/bin/cracklib-packer
 program /usr/bin/cracklib-unpacker
 program /usr/bin/cracklib-update
 program /usr/bin/create-cracklib-dict
+program /usr/bin/crictl
 program /usr/bin/crun
 program /usr/bin/csplit
 program /usr/bin/ctrlaltdel
@@ -362,6 +365,7 @@ program /usr/bin/era_check
 program /usr/bin/era_dump
 program /usr/bin/era_invalidate
 program /usr/bin/era_restore
+program /usr/bin/ethtool
 program /usr/bin/exch
 program /usr/bin/expand
 program /usr/bin/expr
@@ -494,6 +498,9 @@ program /usr/bin/kcapi-hasher
 program /usr/bin/kill
 program /usr/bin/killall
 program /usr/bin/kmod
+program /usr/bin/kubeadm
+program /usr/bin/kubectl
+program /usr/bin/kubelet
 program /usr/bin/last
 program /usr/bin/lastb
 program /usr/bin/lastlog2
@@ -724,6 +731,7 @@ program /usr/bin/sm3hmac
 program /usr/bin/smartctl
 program /usr/bin/smartd
 program /usr/bin/snice
+program /usr/bin/socat
 program /usr/bin/sort
 program /usr/bin/sotruss
 program /usr/bin/split

@@ -114,6 +114,10 @@ func TestRuntimeCheck(t *testing.T) {
 		"the program link a root mounts the payload through": {
 			change: func(_, root *fixtureTree) { root.link("usr/bin/kubeadm", "/run/katl/kubernetes/usr/bin/kubeadm") },
 		},
+		"a program link to another place": {
+			change: func(_, root *fixtureTree) { root.link("usr/bin/kubeadm", "/run/katl/bin/kubeadm") },
+			want:   []string{"/usr/bin/kubeadm: replaces a path of the root"},
+		},
 	}
 
 	for name, test := range tests {
@@ -141,6 +145,63 @@ func TestRuntimeCheck(t *testing.T) {
 			for _, want := range test.want {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("Run() error = %v, want %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCheckProgramLinks(t *testing.T) {
+	programs := []string{"kubeadm", "kubelet", "kubectl", "crictl", "ethtool", "socat"}
+	tests := map[string]struct {
+		change func(root *fixtureTree)
+		want   []string
+	}{
+		"every program linked": {},
+		"the helpers left out": {
+			change: func(root *fixtureTree) {
+				root.remove("usr/bin/ethtool")
+				root.remove("usr/bin/socat")
+			},
+			want: []string{"/usr/bin/ethtool: is not a link", "/usr/bin/socat: is not a link"},
+		},
+		"a program in the base": {
+			change: func(root *fixtureTree) { root.file("usr/bin/socat", "socat") },
+			want:   []string{"/usr/bin/socat: is not a link"},
+		},
+		"a link to another program": {
+			change: func(root *fixtureTree) { root.link("usr/bin/kubelet", "/run/katl/kubernetes/usr/bin/kubeadm") },
+			want:   []string{"/usr/bin/kubelet: links to /run/katl/kubernetes/usr/bin/kubeadm"},
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			root := &fixtureTree{t: t, dir: t.TempDir()}
+			for _, program := range programs {
+				root.link("usr/bin/"+program, "/run/katl/kubernetes/usr/bin/"+program)
+			}
+			if test.change != nil {
+				test.change(root)
+			}
+
+			err := CheckProgramLinks(root.dir)
+
+			if len(test.want) == 0 {
+				if err != nil {
+					t.Fatalf("CheckProgramLinks() error = %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("CheckProgramLinks() accepted the root, want %q", test.want)
+			}
+			if lines := strings.Split(err.Error(), "\n"); len(lines) != len(test.want) {
+				t.Fatalf("CheckProgramLinks() problems = %q, want %q", lines, test.want)
+			}
+			for _, want := range test.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("CheckProgramLinks() error = %v, want %q", err, want)
 				}
 			}
 		})

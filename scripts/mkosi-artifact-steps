@@ -188,7 +188,18 @@ if [[ "$status" -eq 0 && "${KATL_EMIT_RUNTIME_ARTIFACT:-0}" == 1 ]]; then
                 component_args+=(--test-lock internal/vmtest/image/components.lock)
             fi
             runtime_pack_exclusions=(usr/lib/sysimage/rpm usr/lib/sysimage/libdnf5 usr/share/dnf5)
-            if ! go run ./cmd/katl-runtime-components verify "${component_args[@]}"; then
+            # A node that mounts the Kubernetes payload finds its programs through
+            # these links; on one that merges it, the payload's files cover them.
+            # check-runtime-root holds the names to kubernetesrelease.Programs.
+            program_links=()
+            for program in kubeadm kubelet kubectl crictl ethtool socat; do
+                if ln -s "/run/katl/kubernetes/usr/bin/$program" "$root/usr/bin/$program"; then
+                    program_links+=("$root/usr/bin/$program")
+                else
+                    status=1
+                fi
+            done
+            if [[ "$status" -ne 0 ]] || ! go run ./cmd/katl-runtime-components verify "${component_args[@]}"; then
                 status=1
             elif ! mkosi_artifacts prepare-runtime-target-facts "$root" "${runtime_pack_exclusions[@]}"; then
                 status=1
@@ -211,6 +222,9 @@ if [[ "$status" -eq 0 && "${KATL_EMIT_RUNTIME_ARTIFACT:-0}" == 1 ]]; then
             elif ! mkosi_artifacts bind-kernel-inputs; then
                 status=1
             fi
+            # Extensions are built over $root, and mkosi drops from an extension
+            # any path its base has, so the links must not stay here.
+            rm -f -- "${program_links[@]}"
         fi
     fi
 fi

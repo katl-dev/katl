@@ -57,6 +57,19 @@ func runCheckRuntime(args []string, stdout, stderr io.Writer) error {
 	return err
 }
 
+func runCheckProgramLinks(args []string, stderr io.Writer) error {
+	flags := flag.NewFlagSet("katl-kubernetes-release check-program-links", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	root := flags.String("runtime-root", "", "extracted KatlOS runtime root directory")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || *root == "" {
+		return errors.New("check-program-links requires --runtime-root DIR")
+	}
+	return kubernetesrelease.CheckProgramLinks(*root)
+}
+
 func runCheckBundle(args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("katl-kubernetes-release check-bundle", flag.ContinueOnError)
 	flags.SetOutput(stderr)

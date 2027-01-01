@@ -18,6 +18,36 @@ import (
 // Programs are the programs a Kubernetes payload provides to a node.
 var Programs = []string{"kubeadm", "kubelet", "kubectl", "crictl", "ethtool", "socat"}
 
+// mountedPayload is the stable path under which a node that mounts the payload,
+// rather than merging it, provides it (ADR-022).
+const mountedPayload = "/run/katl/kubernetes"
+
+// CheckProgramLinks checks that an extracted KatlOS runtime root finds each of
+// Programs in a mounted payload.
+func CheckProgramLinks(runtimeRoot string) error {
+	root, err := os.OpenRoot(runtimeRoot)
+	if err != nil {
+		return fmt.Errorf("open runtime root: %w", err)
+	}
+	defer root.Close()
+
+	var problems []error
+	for _, program := range Programs {
+		name := path.Join("usr/bin", program)
+		target, err := root.Readlink(name)
+		if err != nil {
+			problems = append(problems, fmt.Errorf("/%s: is not a link to %s: %w", name, programTarget(program), err))
+		} else if target != programTarget(program) {
+			problems = append(problems, fmt.Errorf("/%s: links to %s, not %s", name, target, programTarget(program)))
+		}
+	}
+	return errors.Join(problems...)
+}
+
+func programTarget(program string) string {
+	return path.Join(mountedPayload, "usr/bin", program)
+}
+
 const releaseRecordPath = "usr/lib/extension-release.d/extension-release.katl-kubernetes"
 
 // requiredUnits are the units a payload must hold besides Programs.
@@ -196,7 +226,7 @@ func linksProgram(root *os.Root, name string) bool {
 		return false
 	}
 	target, err := root.Readlink(name)
-	return err == nil && strings.HasPrefix(target, "/run/katl/")
+	return err == nil && target == programTarget(path.Base(name))
 }
 
 func readRelease(tree *os.Root, name string) (extensionrecord.Record, error) {
