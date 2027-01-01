@@ -739,6 +739,40 @@ func TestExecutorStopsBeforeKubeadmWhenReadinessFails(t *testing.T) {
 	if got := readFirstArtifact(t, server.Store, read); !strings.Contains(got, "containerd.service failed") {
 		t.Fatalf("readiness artifact = %q", got)
 	}
+
+	// The candidate stays pending with the activation links leading into it,
+	// so its removal is refused and every message has to start with a reboot.
+	_, status, err := generation.ReadGeneration(server.Root, "candidate-ready-fail")
+	if err != nil || status.CommitState != generation.CommitStateCandidate {
+		t.Fatalf("candidate status = %+v, %v, want pending candidate", status, err)
+	}
+	if err := server.BootMover.Remove("candidate-ready-fail"); err == nil || !strings.Contains(err.Error(), "in use") {
+		t.Fatalf("Remove of linked candidate = %v, want it protected as in use", err)
+	}
+	const reboot = "run 'katlctl node reboot <node> --config cluster.yaml', then run 'katlctl node generations remove candidate-ready-fail <node> --config cluster.yaml'"
+	if !strings.Contains(read.NextAction, reboot) {
+		t.Fatalf("next action = %q, want reboot before removal", read.NextAction)
+	}
+	if err := server.BootMover.ValidateMutationBase(""); err == nil || !strings.Contains(err.Error(), reboot) {
+		t.Fatalf("refusal = %v, want reboot before removal", err)
+	}
+
+	// A reboot empties /run, which releases the candidate.
+	for _, dir := range []string{generation.DefaultExtensionsActivationDir, generation.DefaultConfextsActivationDir} {
+		if err := os.RemoveAll(filepath.Join(server.Root, dir)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = server.BootMover.ValidateMutationBase("")
+	if err == nil || !strings.Contains(err.Error(), "generations remove candidate-ready-fail") || strings.Contains(err.Error(), "node reboot") {
+		t.Fatalf("refusal after reboot = %v, want removal alone", err)
+	}
+	if err := server.BootMover.Remove("candidate-ready-fail"); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.BootMover.ValidateMutationBase(""); err != nil {
+		t.Fatalf("refusal after removal = %v", err)
+	}
 }
 
 func TestBootstrapReadinessReloadsSystemdAfterExtensionActivation(t *testing.T) {
