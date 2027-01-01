@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/nodeidentity"
+	"github.com/katl-dev/katl/internal/retry"
 
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 
@@ -113,9 +114,10 @@ type Server struct {
 	// encryptionCommands changes the unlock credentials of encrypted volumes.
 	encryptionCommands disk.CredentialRunner
 	stateTPM           stateTPMObservation
-	// unrecovered holds why startup recovery left an operation active. It is
-	// written only before management is served.
-	unrecovered map[string]string
+	// unrecovered holds why startup recovery left an operation active.
+	unrecoveredMu   sync.Mutex
+	unrecovered     map[string]string
+	recoveryBackoff retry.Backoff
 	// recoveryKeys is shared with the executor that runs the applies.
 	recoveryKeys          *recoveryKeyStage
 	RunEtcd               ToolRunner
@@ -152,6 +154,7 @@ func NewServer(root string, store operation.Store) *Server {
 		SupportedOperationKinds:  slices.Clone(bootstrapOperationKinds),
 		encryptionCommands:       installer.NewExecCommandRunner(),
 		recoveryKeys:             &recoveryKeyStage{},
+		recoveryBackoff:          retry.NewBackoff(5*time.Second, time.Minute),
 		RunJoinMaterial:          runChildProcess,
 		RunEndpointLifecycle:     runChildProcess,
 		RunKubernetesStatus:      runChildProcess,
@@ -412,7 +415,7 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	records := inventory.Records
 	ids := activeOperationIDs(records)
 	for _, record := range records {
-		_, unrecovered := s.unrecovered[record.OperationID]
+		_, unrecovered := s.unrecoveredReason(record.OperationID)
 		if !record.Terminal && (record.Interruption != "" || unrecovered) && len(record.ResourceLocks) > 0 {
 			bootHealth.Diagnostic = boothealth.AppendSentence(bootHealth.Diagnostic, fmt.Sprintf("Operation %s was interrupted and still blocks changes; see 'katlctl operations status %s <node>'", record.OperationID, record.OperationID))
 		}
@@ -1591,7 +1594,7 @@ func (s *Server) operationStatus(record operation.OperationRecord, includeDiagno
 	if record.KubeadmUpgradeEvidence != nil {
 		out.EtcdUpgrade = etcdEvidenceProto(record.KubeadmUpgradeEvidence.Etcd)
 	}
-	if reason, ok := s.unrecovered[record.OperationID]; ok && !record.Terminal {
+	if reason, ok := s.unrecoveredReason(record.OperationID); ok && !record.Terminal {
 		out.RecoveryRequired = true
 		out.FailureReason = inventory.Redact("startup recovery failed: " + reason)
 		out.NextAction = unrecoveredNextAction
