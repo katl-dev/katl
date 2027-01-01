@@ -1070,11 +1070,12 @@ The `katlctl system-extension` author commands `new`, `pin`, `build`, `test`
 and `publish` are removed outright, without stubs or delegating paths, in the
 first release that advertises `katl-extension-1`.
 
-That release does not include the reusable workflow or its attestation, which
-follow it. Until then every extension, including those in
-`katl-dev/extensions`, is published from a workstation with
-`katl-extension publish` and is admitted as
-[`unsigned`](#workstation-publication).
+Every release that advertises `katl-extension-1` can publish from a
+workstation with `katl-extension publish`, and a bundle published that way is
+admitted as [`unsigned`](#workstation-publication). A release provides the
+reusable workflow and its attestation only when it cuts the tag
+`extension-workflow/v<version>`. Until a workflow tag exists, every extension,
+including those in `katl-dev/extensions`, is published from a workstation.
 
 The SDK image is published to `ghcr.io/katl-dev/katl/extension-sdk`, tagged
 with the release or candidate version, and `release-artifacts.yml` attests
@@ -1334,9 +1335,9 @@ reserved for proven failures.
 ### Workstation publication
 
 `katl-extension publish` attaches no attestation, so a bundle published from a
-workstation is `unsigned`. It is admitted like any other `unsigned` selection:
-the default policy admits it and the plan shows the verdict, and
-`provenance: required` refuses it.
+workstation is `unsigned` until the reusable workflow attests the same digest.
+It is admitted like any other `unsigned` selection: the default policy admits
+it and the plan shows the verdict, and `provenance: required` refuses it.
 
 ### The admission record
 
