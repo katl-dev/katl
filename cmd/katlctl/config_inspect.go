@@ -87,7 +87,7 @@ func resolveNodeConfig(sourcePath, nodeName string, stderr io.Writer) (configbun
 		CreatedBy:      "katlctl config resolve",
 	})
 	if err != nil {
-		return configbundle.NodeResolution{}, err
+		return configbundle.NodeResolution{}, withTargetImageFlags(err)
 	}
 	if err := writeCompilationWarnings(stderr, result.Warnings); err != nil {
 		return configbundle.NodeResolution{}, err

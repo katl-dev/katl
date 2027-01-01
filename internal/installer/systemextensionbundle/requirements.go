@@ -274,11 +274,18 @@ func satisfiedBy(r extensionfacts.Requirement, values []string) bool {
 	return false
 }
 
+// ErrUnknownTargetVersion refuses a v3 bundle that has no target version to be
+// judged against, which is not a target that lacks the ABI.
+var ErrUnknownTargetVersion = errors.New("the target KatlOS version is unknown, and a v3 extension is admitted only against a known one")
+
 // evaluateRelease refuses at acquisition what the target's version alone
 // decides. Interfaces need the target's measured facts, which Decide reads.
 func evaluateRelease(bundle Bundle, target extensionrelease.Target) error {
 	if bundle.ArtifactKind != ABIArtifactKind {
 		return nil
+	}
+	if target.Version == "" {
+		return fmt.Errorf("extension %q: %w", bundle.Name, ErrUnknownTargetVersion)
 	}
 	requires := slices.DeleteFunc(slices.Clone(bundle.Requires), func(r extensionfacts.Requirement) bool { return r.Kind == "interface" })
 	if err := Evaluate(requires, abiFacts(target.Version)); err != nil {
