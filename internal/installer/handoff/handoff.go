@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -57,6 +56,7 @@ type HandoffServer struct {
 	state                              HandoffState
 	manifest                           []byte
 	bundle                             []byte
+	bundleAccepted                     bool
 	nodeName                           string
 	destructiveStorageAcknowledgements []string
 	// staged is the latest posted key set; recoveryKeys is the one the
@@ -166,6 +166,14 @@ func (s *HandoffServer) Bundle() BundlePayload {
 	}
 }
 
+// ReleaseBundle drops the server's reference to the accepted bundle once the
+// installer has stored it, so that it is not held in memory twice.
+func (s *HandoffServer) ReleaseBundle() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bundle = nil
+}
+
 func (s *HandoffServer) Status() HandoffStatus {
 	return s.statusAt(context.Background())
 }
@@ -179,7 +187,7 @@ func (s *HandoffServer) statusAt(ctx context.Context) HandoffStatus {
 		Image:            s.defaultKatlosImage,
 		State:            s.state,
 		ManifestAccepted: len(s.manifest) > 0,
-		BundleAccepted:   len(s.bundle) > 0,
+		BundleAccepted:   s.bundleAccepted,
 		SelectedNode:     s.nodeName,
 		InstallStatus:    s.status,
 		SSHAccess:        s.sshAccess,
@@ -232,6 +240,7 @@ func (s *HandoffServer) PrepareRetry(status installstatus.Record) bool {
 	s.state = HandoffWaiting
 	s.manifest = nil
 	s.bundle = nil
+	s.bundleAccepted = false
 	s.nodeName = ""
 	s.destructiveStorageAcknowledgements = nil
 	s.staged = stagedKeys{}
@@ -481,7 +490,7 @@ func (s *HandoffServer) handleConfigBundle(w http.ResponseWriter, r *http.Reques
 		http.Error(w, refusal.Error(), refusal.status)
 		return
 	}
-	selected, err := configbundle.ReadSelectedNode(bytes.NewReader(body), configbundle.ReadOptions{
+	selected, err := configbundle.ReadSelectedNodeData(body, configbundle.ReadOptions{
 		ExpectedDigest:     expectedDigest,
 		NodeName:           nodeName,
 		DefaultKatlosImage: s.defaultKatlosImage,
@@ -520,6 +529,7 @@ func (s *HandoffServer) handleConfigBundle(w http.ResponseWriter, r *http.Reques
 	}
 	s.recoveryKeys = recoveryKeys
 	s.bundle = body
+	s.bundleAccepted = true
 	s.nodeName = selected.Node.Name
 	s.destructiveStorageAcknowledgements = acknowledgements
 	s.state = HandoffAccepted
@@ -556,27 +566,26 @@ func (s *HandoffServer) receiveBundle(w http.ResponseWriter, r *http.Request) ([
 	if !waiting {
 		return nil, &requestError{http.StatusConflict, "install already started"}
 	}
-	capacity := uint64(math.MaxInt64 - 1)
+	// A declared length lets the bundle be refused before it is sent and read
+	// into a buffer of exactly its size.
+	if r.ContentLength < 0 {
+		return nil, &requestError{http.StatusLengthRequired, "config bundle upload needs a Content-Length"}
+	}
+	capacity := uint64(math.MaxInt64)
 	if s.bundleCapacity != nil {
 		var err error
 		if capacity, err = s.bundleCapacity(); err != nil {
 			return nil, &requestError{http.StatusInternalServerError, "check memory for config bundle: " + err.Error()}
 		}
 	}
-	tooLarge := &requestError{http.StatusRequestEntityTooLarge, BundleCapacityMessage(r.ContentLength, capacity)}
-	if r.ContentLength > 0 && uint64(r.ContentLength) > capacity {
-		return nil, tooLarge
+	if uint64(r.ContentLength) > capacity {
+		return nil, &requestError{http.StatusRequestEntityTooLarge, BundleCapacityMessage(r.ContentLength, capacity)}
 	}
-	// Sized up front so that the buffer is not copied as it grows.
-	body := bytes.NewBuffer(make([]byte, 0, max(r.ContentLength, 0)+bytes.MinRead))
-	if _, err := body.ReadFrom(http.MaxBytesReader(w, r.Body, int64(capacity))); err != nil {
-		var limit *http.MaxBytesError
-		if errors.As(err, &limit) {
-			return nil, tooLarge
-		}
+	body := make([]byte, r.ContentLength)
+	if _, err := io.ReadFull(r.Body, body); err != nil {
 		return nil, &requestError{http.StatusBadRequest, "read config bundle"}
 	}
-	return body.Bytes(), nil
+	return body, nil
 }
 
 // BundleCapacityMessage explains that a config bundle of size bytes, or of

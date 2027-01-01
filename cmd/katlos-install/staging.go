@@ -28,9 +28,10 @@ const (
 	minimumInstallerRAMMiB = 2048
 )
 
-// configBundleCopies is how many times the installer holds a config bundle at
-// once: the file in its run directory, which is kept in RAM, the parsed
-// archive, and the upload or download it came from.
+// configBundleCopies divides the spare memory for a config bundle. The
+// installer holds two copies at most: the file in its run directory, which is
+// kept in RAM, and either the upload or that file read back to install. The
+// third share covers buffers the Go runtime has not yet reclaimed.
 const configBundleCopies = 3
 
 // configBundleCapacity is the largest config bundle this installer can hold,

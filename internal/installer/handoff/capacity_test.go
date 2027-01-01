@@ -22,7 +22,7 @@ func TestConfigBundleCapacity(t *testing.T) {
 	}{
 		{name: "fits", capacity: uint64(len(large)), status: http.StatusOK},
 		{name: "declared size too large", capacity: uint64(len(large)) - 1, status: http.StatusRequestEntityTooLarge},
-		{name: "undeclared size too large", capacity: uint64(len(large)) - 1, chunked: true, status: http.StatusRequestEntityTooLarge},
+		{name: "undeclared size", capacity: uint64(len(large)), chunked: true, status: http.StatusLengthRequired},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := newTestHandoffServer(t)
@@ -54,7 +54,7 @@ func TestConfigBundleCapacity(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(string(message), "not enough installer memory") {
+			if test.status == http.StatusRequestEntityTooLarge && !strings.Contains(string(message), "not enough installer memory") {
 				t.Fatalf("refusal = %q, want it to name installer memory", message)
 			}
 			if len(accepted) != 0 || server.Status().State != HandoffWaiting {
