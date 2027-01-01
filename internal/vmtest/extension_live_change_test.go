@@ -254,7 +254,7 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	if got := readlinkOptional(t, ctx, guest, "/run/confexts/"+generation.GeneratedConfextName); !strings.Contains(got, "/generations/2026.11.22-live-second-removal/") {
 		t.Errorf("configuration link after the restart = %q, want the applied generation", got)
 	}
-	guestCommand(t, ctx, guest, "live-observe-merge", "/usr/lib/katl/runtime/katl-generation-activate", "--root=/", "--observe-merge")
+	guestCommand(t, ctx, guest, "live-observe-merge", "systemctl", "restart", generation.MergeCheckUnit)
 }
 
 func mainPID(t *testing.T, ctx context.Context, guest *GuestControl, unit string) string {
