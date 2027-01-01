@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -249,7 +250,10 @@ func newSystemExtensionStatusCommand(ctx context.Context, stdout, stderr io.Writ
 	cmd := &cobra.Command{
 		Use:   "status [NAME]",
 		Short: "Show extension state and failures; use --verbose for details",
-		Args:  cobra.MaximumNArgs(1),
+		Long: "Show extension state and failures; use --verbose for details.\n\n" +
+			"NAME is a name from the NAME column, such as registry.example/extensions/chrony, " +
+			"or its last segment, such as chrony, when no other extension on the node ends in it.",
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			name := ""
 			if len(args) == 1 {
@@ -282,16 +286,11 @@ func runSystemExtensionStatus(ctx context.Context, opts systemExtensionStatusOpt
 	}
 	extensions := status.GetSystemExtensions()
 	if selectedName != "" {
-		filtered := extensions[:0]
-		for _, extension := range extensions {
-			if extension.GetName() == selectedName {
-				filtered = append(filtered, extension)
-			}
+		selected, err := selectSystemExtension(extensions, node, selectedName)
+		if err != nil {
+			return err
 		}
-		if len(filtered) == 0 {
-			return fmt.Errorf("node %s has no desired or observed system extension named %q", node, selectedName)
-		}
-		extensions = filtered
+		extensions = []*agentapi.SystemExtensionStatus{selected}
 	}
 	admissions, err := readExtensionAdmissions(ctx, session, opts.target.clusterConfigPath, extensions, status.GetCurrentGenerationId())
 	if err != nil {
@@ -310,6 +309,32 @@ func runSystemExtensionStatus(ctx context.Context, opts systemExtensionStatusOpt
 		return err
 	}
 	return admissions.reverificationError(node)
+}
+
+// selectSystemExtension returns the extension that selected names: by its full
+// name, or else by the last segment of exactly one name.
+func selectSystemExtension(extensions []*agentapi.SystemExtensionStatus, node, selected string) (*agentapi.SystemExtensionStatus, error) {
+	var names, matched []string
+	var match *agentapi.SystemExtensionStatus
+	for _, extension := range extensions {
+		name := extension.GetName()
+		if name == selected {
+			return extension, nil
+		}
+		names = append(names, name)
+		if path.Base(name) == selected {
+			match, matched = extension, append(matched, name)
+		}
+	}
+	switch {
+	case len(matched) == 1:
+		return match, nil
+	case len(matched) > 1:
+		return nil, fmt.Errorf("node %s has more than one system extension named %q; give one of these full names: %s", node, selected, strings.Join(matched, ", "))
+	case len(names) == 0:
+		return nil, fmt.Errorf("node %s has no desired or observed system extensions", node)
+	}
+	return nil, fmt.Errorf("node %s has no desired or observed system extension named %q; it has: %s", node, selected, strings.Join(names, ", "))
 }
 
 func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusReport, verbose bool) error {

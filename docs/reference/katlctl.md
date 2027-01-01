@@ -44,7 +44,9 @@ than parse human progress lines.
 Use `--verbose` to include artifact digests, payloads, files, and healthy units.
 JSON output includes the full report regardless of `--verbose`. See
 [System extension admissions](#system-extension-admissions) for what it reports
-about each extension's provenance.
+about each extension's provenance. `status NAME` takes the name from the `NAME`
+column, or its last segment, such as `chrony`, when only one extension on the
+node ends in it.
 
 `node status` includes API proxy details when a configured cluster has a proxy
 problem. Use `--verbose` to also show healthy proxy details and listener
