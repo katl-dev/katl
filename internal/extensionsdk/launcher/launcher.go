@@ -16,7 +16,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -29,9 +28,6 @@ import (
 
 // resolveTimeout bounds each registry request that resolves the SDK.
 const resolveTimeout = 30 * time.Second
-
-// sdkReference is the only form --sdk accepts: the SDK repository and a full digest.
-var sdkReference = regexp.MustCompile("^" + regexp.QuoteMeta(extensionsdk.Repository) + "@sha256:[0-9a-f]{64}$")
 
 // SDK runs the extension SDK image for the author commands. Every author
 // command goes through the image, so a tool older or newer than the SDK runs
@@ -118,10 +114,12 @@ func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, st
 	for _, verb := range phases(command.Verb) {
 		phase := command
 		phase.Verb = verb
-		if verb == "compile" {
-			if err := s.prepareCompiled(command.Name); err != nil {
-				return err
-			}
+		if verb == "build" {
+			// The bundle records the SDK that built it.
+			phase.SDK = image
+		}
+		if err := s.prepare(verb, command.Name); err != nil {
+			return err
 		}
 		err = s.run(ctx, engine, s.runArgs(user, image, phase), stdout, stderr)
 		// The SDK has already reported why it failed; name what exited.
@@ -147,10 +145,14 @@ func phases(verb string) []string {
 	return []string{verb}
 }
 
-// prepareCompiled makes the directory that the engine mounts writable for a
-// build script. A symbolic link on the way would mount its target instead, so a
-// workspace must not choose what the script can write through one.
-func (s SDK) prepareCompiled(name string) error {
+// prepare makes ready the workspace directories that one phase writes or that
+// the engine mounts for it. A symbolic link on the way would mount or write its
+// target instead, so a workspace must not choose, through one, what a build
+// script can read or write.
+func (s SDK) prepare(verb, name string) error {
+	if verb != "fetch" && verb != "compile" {
+		return nil
+	}
 	if err := systemextensionbundle.ValidateID(name); err != nil {
 		return err
 	}
@@ -159,11 +161,29 @@ func (s SDK) prepareCompiled(name string) error {
 		return err
 	}
 	defer root.Close()
+
+	if err := s.directory(root, extensionsdk.InputsDirectory(name), true); err != nil {
+		return err
+	}
+	if verb == "fetch" {
+		return nil
+	}
+	if err := s.directory(root, extensionsdk.ExtensionDirectory(name), false); err != nil {
+		return err
+	}
+	return s.directory(root, extensionsdk.CompiledDirectory(name), true)
+}
+
+// directory checks that every component of the workspace path relative is a
+// real directory, making the missing ones when create is set.
+func (s SDK) directory(root *os.Root, relative string, create bool) error {
 	path := ""
-	for _, part := range strings.Split(filepath.ToSlash(extensionsdk.CompiledDirectory(name)), "/") {
+	for _, part := range strings.Split(filepath.ToSlash(relative), "/") {
 		path = filepath.Join(path, part)
-		if err := root.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
-			return err
+		if create {
+			if err := root.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+				return err
+			}
 		}
 		info, err := root.Lstat(path)
 		if err != nil {
@@ -190,7 +210,7 @@ func (s SDK) engine() (string, error) {
 // the digest is what runs, so the image cannot change under a command.
 func (s SDK) image(ctx context.Context) (string, error) {
 	if s.override != "" {
-		if !sdkReference.MatchString(s.override) {
+		if !extensionsdk.IsImage(s.override) {
 			return "", fmt.Errorf("--sdk must name %s@sha256:DIGEST; a tag can move", extensionsdk.Repository)
 		}
 		return s.override, nil
@@ -247,8 +267,10 @@ func (s SDK) user(ctx context.Context, engine string) ([]string, error) {
 
 // runArgs is the engine's argv for one SDK command. The container sees only the
 // workspace and the read-only target when one is set, has no capabilities, and
-// is removed when it exits. A build's later phases have no network, and the
-// build script's sees the workspace read-only except for what it installs.
+// is removed when it exits. A build's later phases have no network. The build
+// script's sees of the workspace only its extension's directory and the entry's
+// sources, both read-only, and the directory it installs into, so that what it
+// can read is what the bundle's fingerprint covers.
 // SELinux labels are disabled for the run instead of relabeling the author's
 // files.
 func (s SDK) runArgs(user []string, image string, command extensionsdk.Command) []string {
@@ -258,10 +280,13 @@ func (s SDK) runArgs(user []string, image string, command extensionsdk.Command) 
 	}
 	args = append(args, user...)
 	if command.Verb == "compile" {
-		compiled := extensionsdk.CompiledDirectory(command.Name)
-		args = append(args,
-			"--volume", s.workspace+":"+extensionsdk.Workspace+":ro",
-			"--volume", filepath.Join(s.workspace, compiled)+":"+path.Join(extensionsdk.Workspace, filepath.ToSlash(compiled)))
+		mount := func(host, inside, options string) {
+			args = append(args, "--volume", filepath.Join(s.workspace, host)+":"+path.Join(extensionsdk.Workspace, filepath.ToSlash(inside))+options)
+		}
+		extension, compiled := extensionsdk.ExtensionDirectory(command.Name), extensionsdk.CompiledDirectory(command.Name)
+		mount(extension, extension, ":ro")
+		mount(extensionsdk.InputsDirectory(command.Name), extensionsdk.SourcesDirectory(), ":ro")
+		mount(compiled, compiled, "")
 	} else {
 		args = append(args, "--volume", s.workspace+":"+extensionsdk.Workspace)
 	}

@@ -49,7 +49,7 @@ func Publish(ctx context.Context, request PublishRequest) (Publication, error) {
 	if err != nil || !reference.IsNameOnly(repository) {
 		return Publication{}, fmt.Errorf("%q must name a repository as REGISTRY/REPOSITORY, without a tag or digest", request.Repository)
 	}
-	built, err := readBuilt(ctx, filepath.Join("extensions", c.Name), buildDirectory, c)
+	built, err := readBuilt(ctx, ExtensionDirectory(c.Name), buildDirectory, c)
 	if err != nil {
 		return Publication{}, err
 	}
@@ -68,7 +68,7 @@ func Publish(ctx context.Context, request PublishRequest) (Publication, error) {
 	})
 	if errors.Is(err, payloadbundle.ErrImmutableTag) {
 		return Publication{}, fmt.Errorf("%w; raise the revision of version %s in %s and run %s",
-			err, built.entry.Version, filepath.Join("extensions", c.Name, extensionbuild.RecipeFile), authorCommand("build", c))
+			err, built.entry.Version, filepath.Join(ExtensionDirectory(c.Name), extensionbuild.RecipeFile), authorCommand("build", c))
 	}
 	if err != nil {
 		return Publication{}, err

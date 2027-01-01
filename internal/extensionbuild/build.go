@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -31,6 +32,9 @@ type BuildRequest struct {
 	Directory      string
 	Version        string
 	BuildDirectory string
+	// SDK is the reference by digest of the SDK image that runs the build.
+	// Build records it with the bundle.
+	SDK string
 }
 
 // Built describes a layout the builder wrote. Inspection accepted its bundle
@@ -76,9 +80,13 @@ func ReadEntry(directory, version string) (Recipe, Entry, error) {
 // under /etc, from the fetched sources, the recipe's directory and what Compile
 // installed, and writes the bundle as an OCI layout. The bundle declares the
 // requirements and claims that inspection derives from the images, and content
-// that inspection refuses writes no layout. It needs mkfs.erofs, no privilege
-// and no network, and it runs no recipe code.
+// that inspection refuses writes no layout. The bundle also records the
+// fingerprint of the extension's directory and request.SDK. Build needs
+// mkfs.erofs, no privilege and no network, and it runs no recipe code.
 func Build(ctx context.Context, request BuildRequest) (Built, error) {
+	if request.SDK == "" {
+		return Built{}, errors.New("build records the extension SDK image it runs in; pass --sdk with its reference by digest")
+	}
 	recipe, entry, files, err := fetched(request)
 	if err != nil {
 		return Built{}, err
@@ -92,13 +100,23 @@ func Build(ctx context.Context, request BuildRequest) (Built, error) {
 	if err != nil {
 		return Built{}, err
 	}
+	fingerprint, err := Fingerprint(request.Directory, recipe, entry)
+	if err != nil {
+		return Built{}, err
+	}
+	if recipe.Build != nil {
+		if err := compiledFrom(request, entry, fingerprint); err != nil {
+			return Built{}, err
+		}
+	}
 
 	layout := LayoutDirectory(request.BuildDirectory, recipe.Name, entry)
 	built := Built{
 		Name: recipe.Name, Version: entry.Version, Revision: entry.Revision, Tag: entry.Tag(),
 		Architecture: Architecture, Layout: layout,
 	}
-	if err := writeLayout(ctx, mkfs, recipe.Name, entry, trees, layout); err != nil {
+	record := map[string]string{FingerprintAnnotation: fingerprint, SDKAnnotation: request.SDK}
+	if err := writeLayout(ctx, mkfs, recipe.Name, entry, trees, record, layout); err != nil {
 		return Built{}, err
 	}
 	if built.Contents, err = ReadLayout(ctx, layout); err != nil {
@@ -119,25 +137,51 @@ func readPinned(request BuildRequest) (Recipe, Entry, error) {
 	return recipe, entry, nil
 }
 
-// sourceFile is where Fetch keeps a source, by its digest.
+// SourcesDirectory is where Fetch keeps every source, by its digest.
+func SourcesDirectory(buildDirectory string) string {
+	return filepath.Join(buildDirectory, "sources")
+}
+
+// InputsDirectory is where Fetch leaves the sources of one entry and no other,
+// for a sandbox to show Compile as its SourcesDirectory.
+func InputsDirectory(buildDirectory, name string) string {
+	return filepath.Join(buildDirectory, "inputs", name)
+}
+
 func sourceFile(buildDirectory string, source Source) string {
-	return filepath.Join(buildDirectory, "sources", source.SHA256)
+	return filepath.Join(SourcesDirectory(buildDirectory), source.SHA256)
 }
 
 // Fetch makes every source of the entry available by digest under the build
-// directory, through the one owner of pinned downloads. It runs no recipe code.
+// directory, through the one owner of pinned downloads, and puts those of this
+// entry alone into InputsDirectory. It runs no recipe code.
 func Fetch(ctx context.Context, client *http.Client, request BuildRequest) error {
 	_, entry, err := readPinned(request)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(request.BuildDirectory, "sources"), 0o755); err != nil {
+	if err := os.MkdirAll(SourcesDirectory(request.BuildDirectory), 0o755); err != nil {
 		return err
 	}
 	for _, name := range entry.SourceNames() {
 		source := entry.Sources[name]
 		destination := sourceFile(request.BuildDirectory, source)
 		if err := sourcefetch.Fetch(ctx, client, entry.Expand(source.URL, Architecture), destination, source.SHA256, maxSourceBytes); err != nil {
+			return fmt.Errorf("source %s: %w", name, err)
+		}
+	}
+
+	inputs := InputsDirectory(request.BuildDirectory, filepath.Base(request.Directory))
+	if err := os.RemoveAll(inputs); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(inputs, 0o755); err != nil {
+		return err
+	}
+	for _, name := range entry.SourceNames() {
+		source := entry.Sources[name]
+		// Two names can pin the same content.
+		if err := os.Link(sourceFile(request.BuildDirectory, source), filepath.Join(inputs, source.SHA256)); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("source %s: %w", name, err)
 		}
 	}
@@ -236,8 +280,9 @@ func memoryFile(content []byte, origin string) item {
 }
 
 // writeLayout builds the images, packs the bundle and replaces layout with
-// the result, returning the OCI manifest digest.
-func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[string]tree, layout string) error {
+// the result. record is the annotations of the bundle manifest, which the
+// manifest digest covers.
+func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[string]tree, record map[string]string, layout string) error {
 	parent := filepath.Dir(layout)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
@@ -292,7 +337,7 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 	}
 
 	staged := filepath.Join(work, "layout")
-	packed, _, err := systemextensionbundle.Export(ctx, staged, request, nil)
+	packed, _, err := systemextensionbundle.Export(ctx, staged, request, record)
 	if err != nil {
 		return fmt.Errorf("pack %s: %w", path.Base(layout), err)
 	}

@@ -16,9 +16,16 @@ import (
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
-// runCommand runs the SDK's argv in the current workspace.
+// testSDK is the image a build names.
+const testSDK = Repository + "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+// runCommand runs the SDK's argv in the current workspace. A build names
+// testSDK, as the launcher names its image.
 func runCommand(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	if len(args) > 0 && args[0] == "build" {
+		args = append(args, "--sdk", testSDK)
+	}
 	command, err := Parse(args)
 	if err != nil {
 		return "", err

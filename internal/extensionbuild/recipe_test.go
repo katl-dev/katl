@@ -86,7 +86,7 @@ func TestParseRecipeRejects(t *testing.T) {
 		{"wrong abi", strings.Replace(valid, "katl-extension-1", "katl-extension-2", 1), "abi must be"},
 		{"no versions", strings.Split(valid, "versions:")[0], "at least one entry"},
 		{"revision zero", strings.Replace(valid, "revision: 1", "revision: 0", 1), "revision must be at least 1"},
-		{"version that is not a tag", strings.Replace(valid, `"1.0.0"`, `"1.0.0+build"`, 1), "tag-safe"},
+		{"version that is not a tag", strings.Replace(valid, `"1.0.0"`, `"1.0.0+build"`, 1), "is not accepted"},
 		{"unknown substitution", strings.Replace(valid, "v${version}", "v${tag}", 1), "${tag} is not a substitution"},
 		{"install from a missing source", strings.Replace(valid, "from: main", "from: other", 1), `no such source`},
 		{"source over ftp", strings.Replace(valid, "https://github.com", "ftp://github.com", 1), "http or https"},
