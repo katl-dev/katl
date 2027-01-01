@@ -3,12 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"path"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/katl-dev/katl/internal/extensionbuild"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	digest "github.com/opencontainers/go-digest"
 
 	"github.com/katl-dev/katl/internal/extensionsdk"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
@@ -57,6 +62,32 @@ type systemExtensionInspectReport struct {
 	BundleManifestDigest string                             `json:"bundleManifestDigest"`
 	Bundle               systemextensionbundle.Bundle       `json:"bundle"`
 	Payloads             []systemextensionbundle.Descriptor `json:"payloads"`
+	// SBOMs are the SBOM manifests that the registry lists with a v3 bundle.
+	SBOMs []string `json:"sboms,omitempty"`
+}
+
+// bundleSBOMs lists the SBOM referrers of a bundle, each by manifest digest.
+func bundleSBOMs(ctx context.Context, reference, manifestDigest string) ([]string, error) {
+	named, err := payloadbundle.ParseReference(reference)
+	if err != nil {
+		return nil, err
+	}
+	repository, err := payloadbundle.NewRepository(named.Name(), nil, true)
+	if err != nil {
+		return nil, err
+	}
+	referrers, err := payloadbundle.ListReferrers(ctx, repository, digest.Digest(manifestDigest), extensionbuild.SBOMMediaType, 16)
+	if err != nil && !errors.Is(err, payloadbundle.ErrReferrerLimit) {
+		return nil, fmt.Errorf("list the SBOMs of %s: %w", reference, err)
+	}
+	var sboms []string
+	for _, referrer := range referrers {
+		// A registry without the referrers API does not filter by type.
+		if referrer.ArtifactType == extensionbuild.SBOMMediaType {
+			sboms = append(sboms, referrer.Digest.String())
+		}
+	}
+	return sboms, nil
 }
 
 func newSystemExtensionInspectCommand(ctx context.Context, stdout io.Writer, validate bool) *cobra.Command {
@@ -89,6 +120,11 @@ func newSystemExtensionInspectCommand(ctx context.Context, stdout io.Writer, val
 			for _, payload := range resolved.Payloads {
 				report.Payloads = append(report.Payloads, payload.Descriptor)
 			}
+			if resolved.Bundle.ArtifactKind == systemextensionbundle.ABIArtifactKind {
+				if report.SBOMs, err = bundleSBOMs(ctx, args[0], resolved.OCIManifestDigest); err != nil {
+					return err
+				}
+			}
 			if output == "json" {
 				return json.NewEncoder(stdout).Encode(report)
 			}
@@ -114,6 +150,9 @@ func newSystemExtensionInspectCommand(ctx context.Context, stdout io.Writer, val
 					fmt.Fprintf(stdout, "claims: %s %s\n", claim.Kind, claim.Name)
 				}
 				fmt.Fprintln(stdout, "compatibility: not evaluated; requirements are decided against a target")
+				for _, sbom := range report.SBOMs {
+					fmt.Fprintf(stdout, "sbom: %s\n", sbom)
+				}
 			}
 			for _, payload := range report.Payloads {
 				fmt.Fprintf(stdout, "payload: %s %s %s %d\n", payload.Role, payload.FileName, payload.Digest, payload.SizeBytes)

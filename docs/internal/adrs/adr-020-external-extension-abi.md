@@ -1356,6 +1356,19 @@ workstation is `unsigned` until the reusable workflow attests the same digest.
 It is admitted like any other `unsigned` selection: the default policy admits
 it and the plan shows the verdict, and `provenance: required` refuses it.
 
+A publication writes the build tag last: the bundle under its digest-derived
+tag, then the SBOM referrer, then `<version>-katl.<revision>`. A tag that
+exists is compared by its recorded fingerprint. An equal one is left alone
+without an attestation query, and a different or missing one is refused. The
+OCI API has no conditional tag write, so two publishers of one tag can still
+race between that read and the write.
+
+One repository serves one extension ABI, and a v3 bundle never joins legacy
+bundles. Under `ghcr.io/katl-dev/`, v3 bundles are published only to
+`ghcr.io/katl-dev/extensions/*`, which holds the extensions Katl publishes for
+use, and to `ghcr.io/katl-dev/extensions-test/katl-journey`, which holds the
+publication journey's test packages and nothing else.
+
 ### The admission record
 
 The record binds, together:

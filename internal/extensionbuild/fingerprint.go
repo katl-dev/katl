@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -19,6 +20,12 @@ const (
 
 	fingerprintPrefix = "v1:sha256:"
 )
+
+// ComparableFingerprints reports whether two fingerprints are of one version,
+// so that a difference between them means different inputs.
+func ComparableFingerprints(a, b string) bool {
+	return strings.HasPrefix(a, fingerprintPrefix) && strings.HasPrefix(b, fingerprintPrefix)
+}
 
 // fingerprinted is the canonical form that a v1 fingerprint hashes. A change to
 // it is a new version: published tags are compared on the values it gave.

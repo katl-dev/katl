@@ -198,15 +198,38 @@ katl-extension publish node-exporter 1.0.0 --ref registry.example/extensions/nod
 
 It builds nothing and starts no container. The tag is `VERSION-katl.REVISION`,
 and the command prints `REPOSITORY:TAG@sha256:DIGEST`, which is a
-`systemExtensions[].bundle` value. Repeating it succeeds and changes nothing.
-A tag that already names another digest is refused: raise the entry's
-`revision` in the recipe and build again. `VERSION` may be omitted when the
-recipe lists one version.
+`systemExtensions[].bundle` value. `VERSION` may be omitted when the recipe
+lists one version.
+
+What the command does depends on the fingerprint of `extensions/NAME` that the
+tag records:
+
+| The tag | Result |
+| --- | --- |
+| does not exist | the built layout is published; `build` first when there is none or the directory changed since |
+| records the same fingerprint | succeeds and changes nothing; no layout is needed |
+| records another fingerprint, or none it can compare | refused: raise the entry's `revision` |
+
+When the tag's bundle was built by another SDK image than your layout, the
+command says so. The tag keeps its bundle; raise the revision to publish the
+new build.
+
+The bundle is pushed first, then its SBOM as a referrer, and the tag last, so a
+tag never names an incomplete publication. Repeating a failed `publish`
+completes it. A registry has no way to write a tag only when it is absent, so
+do not publish the same tag from two places at once.
+
+A repository holds one extension of one ABI: `publish` refuses a repository
+that holds legacy bundles or bundles of another extension ABI. Under
+`ghcr.io/katl-dev/`, it publishes only to `ghcr.io/katl-dev/extensions/*`,
+apart from Katl's own publication test package.
+
+`katlctl system-extension inspect REFERENCE` reads the published bundle and
+prints the digest of each attached SBOM.
 
 Registry credentials come from the Docker configuration, as `docker login` or
 `podman login --compat-auth-file` writes it. The registry must serve HTTPS. For
-a private certificate authority, set `SSL_CERT_FILE` to its certificate. The
-SBOM stays in the layout; `publish` uploads the bundle alone.
+a private certificate authority, set `SSL_CERT_FILE` to its certificate.
 
 ## Publish prebuilt images
 
