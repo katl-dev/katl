@@ -47,12 +47,12 @@ func runWorkerActivationRecovery(t *testing.T, ctx context.Context, smoke operat
 	}
 	failed := status.GetCurrentGenerationId()
 	hostname := "/var/lib/katl/generations/" + failed + "/confext/etc/hostname"
-	tamper, err := runNodeCommand(ctx, worker, []string{"/usr/bin/sh", "-ec", "test -f " + hostname + "; echo tampered >>" + hostname}, 4<<10)
+	original, err := readNodeFile(ctx, worker, hostname, 4<<10)
 	if err != nil {
-		return err
+		return fmt.Errorf("read %s: %w", hostname, err)
 	}
-	if tamper.ExitStatus != 0 {
-		return fmt.Errorf("damage %s: %w", hostname, commandErrorDetail(tamper))
+	if err := writeNodeFile(ctx, worker, hostname, append(original, "tampered\n"...), 0o644, false); err != nil {
+		return fmt.Errorf("damage %s: %w", hostname, err)
 	}
 	if err := rebootIntoGeneration(ctx, worker, failed); err != nil {
 		return err

@@ -63,27 +63,39 @@ type guestProgram struct {
 }
 
 // guestPrograms returns the literal argv[0] of a guest command expressed as a
-// guestCommand or guestCommandOutput call or as an Argv field literal.
+// guestCommand or guestCommandOutput call, as an argv literal passed to
+// runNodeCommand or runNodeCommandWithin, or as an Argv field literal.
 func guestPrograms(node ast.Node) []guestProgram {
 	switch node := node.(type) {
 	case *ast.CallExpr:
 		name, ok := node.Fun.(*ast.Ident)
-		if !ok || (name.Name != "guestCommand" && name.Name != "guestCommandOutput") || len(node.Args) < 5 {
+		if !ok {
 			return nil
 		}
-		return literalProgram(node.Args[4])
+		switch {
+		case (name.Name == "guestCommand" || name.Name == "guestCommandOutput") && len(node.Args) >= 5:
+			return literalProgram(node.Args[4])
+		case name.Name == "runNodeCommand" && len(node.Args) == 4:
+			return literalArgv(node.Args[2])
+		case name.Name == "runNodeCommandWithin" && len(node.Args) == 5:
+			return literalArgv(node.Args[3])
+		}
 	case *ast.KeyValueExpr:
 		key, ok := node.Key.(*ast.Ident)
 		if !ok || key.Name != "Argv" {
 			return nil
 		}
-		argv, ok := node.Value.(*ast.CompositeLit)
-		if !ok || len(argv.Elts) == 0 {
-			return nil
-		}
-		return literalProgram(argv.Elts[0])
+		return literalArgv(node.Value)
 	}
 	return nil
+}
+
+func literalArgv(expr ast.Expr) []guestProgram {
+	argv, ok := expr.(*ast.CompositeLit)
+	if !ok || len(argv.Elts) == 0 {
+		return nil
+	}
+	return literalProgram(argv.Elts[0])
 }
 
 func literalProgram(expr ast.Expr) []guestProgram {
