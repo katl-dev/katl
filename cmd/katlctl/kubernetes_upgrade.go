@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -706,6 +707,14 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 				break
 			}
 		}
+		// A node that has not joined runs no kubelet, so it is neither upgraded
+		// nor evidence of the rollout. Its generation gains the Kubernetes
+		// sysext only with the join.
+		if status.GetKubernetes().GetState() == "not-configured" && (sourceVersion == "" || sourceVersion == targetVersion) {
+			_ = conn.Close()
+			unjoined = append(unjoined, node)
+			continue
+		}
 		if sourceVersion == "" {
 			_ = conn.Close()
 			closeTargets()
@@ -727,16 +736,13 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 				return nil, fmt.Errorf("node %s: %w", node.Name, err)
 			}
 		}
-		// A node installed ahead of the cluster and not yet joined runs no
-		// kubelet, so it is neither upgraded nor evidence of the rollout.
-		if sourceVersion == targetVersion && status.GetKubernetes().GetState() == "not-configured" {
-			_ = conn.Close()
-			unjoined = append(unjoined, node)
-			continue
-		}
 		architecture, _ := nodeArtifactArchitecture(gen)
 		candidate := kubernetesUpgradeCandidate(targetVersion, node.Name, runID)
 		inspected = append(inspected, kubernetesUpgradeTarget{node: node, conn: conn, machineID: status.MachineId, generation: generationID, source: sourceVersion, candidate: candidate, architecture: architecture, activeOperationID: activeOperation, position: position, unresolved: unresolved})
+	}
+	if !topology.ExternalControlPlane && !slices.ContainsFunc(inspected, func(target kubernetesUpgradeTarget) bool { return target.node.SystemRole == inventory.RoleControlPlane }) {
+		closeTargets()
+		return nil, fmt.Errorf("no control plane in this cluster has joined, so there is nothing to upgrade; run 'katlctl cluster bootstrap --config %s' first", config)
 	}
 	for _, node := range unjoined {
 		if _, err := fmt.Fprintf(stderr, "kubernetes upgrade node=%s is not joined; join it with 'katlctl node join %s --config %s' after the upgrade\n", node.Name, node.Name, config); err != nil {
