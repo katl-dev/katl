@@ -2,6 +2,8 @@ package generation
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -29,11 +31,11 @@ const (
 	extensionRecordsFormat       = 1
 	lowestExtensionRecordsFormat = 1
 
-	// uninventoriedRecordsVersion is the envelope recordVersion of an
-	// attachment that holds an image without an inventory. A writer uses it
-	// only for such an attachment, so that releases that read only
-	// persistedRecordVersion still read every other one.
-	uninventoriedRecordsVersion = 2
+	// extensionRecordsVersion2 is the envelope recordVersion of an attachment
+	// that holds an image without an inventory or the content of a hooked file.
+	// A writer uses it only for such an attachment, so that releases that read
+	// only persistedRecordVersion still read every other one.
+	extensionRecordsVersion2 = 2
 )
 
 var (
@@ -107,8 +109,8 @@ func AdmissionRecords(admissions []extensionprovenance.Record) *ExtensionRecords
 // RuntimeExtensionRecords returns what a writer stores for a generation whose
 // runtime may not read recordVersion 2. Records that such a runtime cannot read
 // are reduced to their admissions, never to a subset of the entries.
-func RuntimeExtensionRecords(records ExtensionRecords, readsUninventoried bool) *ExtensionRecords {
-	if readsUninventoried || attachmentRecordVersion(extensionAttachment{Extensions: records.Extensions}) == persistedRecordVersion {
+func RuntimeExtensionRecords(records ExtensionRecords, readsVersion2 bool) *ExtensionRecords {
+	if readsVersion2 || attachmentRecordVersion(extensionAttachment{Extensions: records.Extensions}) == persistedRecordVersion {
 		return &records
 	}
 	return AdmissionRecords(records.Admissions)
@@ -195,7 +197,12 @@ func attachmentRecordVersion(attachment extensionAttachment) int {
 	for _, entry := range attachment.Extensions {
 		for _, image := range entry.Record.Images {
 			if image.Uninventoried != "" {
-				return uninventoriedRecordsVersion
+				return extensionRecordsVersion2
+			}
+		}
+		for _, file := range entry.Record.HookedFiles {
+			if len(file.Content) > 0 {
+				return extensionRecordsVersion2
 			}
 		}
 	}
@@ -281,6 +288,14 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 		if len(names) != 0 {
 			return fmt.Errorf("extension %s: a payload has no image record", entry.Repository)
 		}
+		for _, file := range entry.Record.HookedFiles {
+			if len(file.Content) == 0 {
+				continue
+			}
+			if sum := sha256.Sum256(file.Content); hex.EncodeToString(sum[:]) != file.SHA256 {
+				return fmt.Errorf("extension %s: content of hooked file %q does not match its digest", entry.Repository, file.Path)
+			}
+		}
 		key := entry.OCIManifestDigest + " " + entry.BundleManifestDigest
 		if seen[key] {
 			return fmt.Errorf("extension %s: duplicate binding %s", entry.Repository, key)
@@ -345,7 +360,7 @@ func ReadExtensionRecords(root string, generationID string) (*ExtensionRecords, 
 		return nil, damaged("%s is missing although the spec was written by %q", extensionRecordsFile, writer.KatlVersion)
 	}
 
-	attachment, _, ok, err := decodeWrittenRecordEnvelope[extensionAttachment](data, ExtensionRecordsRecordType, uninventoriedRecordsVersion)
+	attachment, _, ok, err := decodeWrittenRecordEnvelope[extensionAttachment](data, ExtensionRecordsRecordType, extensionRecordsVersion2)
 	switch {
 	case errors.Is(err, persistedrecord.ErrUnsupportedRecord):
 		return nil, fmt.Errorf("generation %s: extension records written by Katl %s: %w", spec.GenerationID, writer.KatlVersion, err)

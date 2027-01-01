@@ -778,7 +778,7 @@ expected to hold:
 | Format | Written by | Holds |
 | --- | --- | --- |
 | None | A release that predates the attachment | Nothing |
-| 1 | A release that persists records but has no workstation admission | Kinds, requirements, claims, release records, inventories, hooked-file contents |
+| 1 | A release that persists records but has no workstation admission | Kinds, requirements, claims, release records, inventories, hooked files (their contents from attachment `recordVersion` 2) |
 | 2 | A release that advertises the ABI | Everything in format 1, and an admission record for every explicit selection |
 
 Format 2 begins with the first release that advertises the ABI, which is
@@ -789,16 +789,18 @@ that permits `inherited` exists.
 
 The attachment's schema is versioned by its own envelope `recordVersion`,
 separately from every other record. A writer states the lowest version that
-holds what it writes, so that an older release still reads an attachment that
-uses nothing newer. Version 1 is the schema above. Version 2 adds an image
-without an inventory, with the reason it has none. A reader treats a version it
-does not know as unsupported, not damaged, and names the release in
-`writtenBy`; an unknown field at a version it knows is damage. A runtime that
-reads version 2 declares the node capability `extension-records-v2`. A writer
-writes the attachment at a `recordVersion` that the generation's runtime
-declares it reads, and otherwise writes admissions only. Version 1 needs no
-declaration: complete records that fit it are written for any runtime, and only
-a version 2 attachment needs `extension-records-v2`.
+holds what it writes, so that an older release still reads an attachment
+that uses nothing newer. Version 1 is the schema above without hooked-file
+contents. Version 2 adds an image without an inventory, with the reason it
+has none, and the contents of a hooked containerd runtime file. A reader
+treats a version it does not know as unsupported, not damaged, and names the
+release in `writtenBy`; an unknown field at a version it knows is damage. A
+runtime that reads version 2 declares the node capability
+`extension-records-v2`. A writer writes the attachment at a `recordVersion`
+that the generation's runtime declares it reads, and otherwise writes
+admissions only. Version 1 needs no declaration: complete records that fit
+it are written for any runtime, and only a version 2 attachment needs
+`extension-records-v2`.
 
 The format a generation must have is derived from who wrote it, recorded
 outside the attachment. The generation's runtime version cannot serve: the

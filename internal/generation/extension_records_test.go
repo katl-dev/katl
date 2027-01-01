@@ -2,6 +2,9 @@ package generation
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -273,9 +276,9 @@ func TestReadExtensionRecordsClassifiesAttachment(t *testing.T) {
 	}
 }
 
-// A release that predates an image without an inventory reads only
-// recordVersion 1, so only an attachment that holds one may state a higher
-// version, and no other record changes its version.
+// A release that predates an image without an inventory, or the content of a
+// hooked file, reads only recordVersion 1, so only an attachment that holds one
+// may state a higher version, and no other record changes its version.
 func TestExtensionRecordsVersionFollowsTheSchema(t *testing.T) {
 	useWriterVersion(t, "2026.11.9")
 	root := t.TempDir()
@@ -563,5 +566,51 @@ func TestWriteGenerationAdmissions(t *testing.T) {
 	}
 	if err := WriteGeneration(root, spec, status, AdmissionRecords([]extensionprovenance.Record{first})); err == nil || !strings.Contains(err.Error(), "immutable") {
 		t.Fatalf("published generation allowed an admission to be removed: %v", err)
+	}
+}
+
+func TestExtensionRecordsKeepHookedFileContent(t *testing.T) {
+	useWriterVersion(t, "2026.11.9")
+	root := t.TempDir()
+	content := []byte("version=3\n")
+	sum := sha256.Sum256(content)
+	digestOnly := testExtensionEntry("registry.example/ext/demo", testOCIDigestA, testBundleDigestA, "systemd.units")
+	digestOnly.Record.HookedFiles = []extensionfacts.HookedFile{{Path: "usr/lib/systemd/system/demo.service", SHA256: hex.EncodeToString(sum[:])}}
+	withContent := testExtensionEntry("registry.example/ext/demo", testOCIDigestA, testBundleDigestA, "containerd.runtime")
+	withContent.Record.HookedFiles = []extensionfacts.HookedFile{{Path: "etc/containerd/conf.d/50-demo.toml", SHA256: hex.EncodeToString(sum[:]), Content: content}}
+
+	_, plain := writeTestGeneration(t, root, "plain", &ExtensionRecords{Extensions: []ExtensionEntry{digestOnly}})
+	_, dir := writeTestGeneration(t, root, "gen", &ExtensionRecords{Extensions: []ExtensionEntry{withContent}})
+
+	read := func(dir string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, "extensions.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if !bytes.Contains(read(plain), []byte(`"recordVersion": 1`)) {
+		t.Fatalf("attachment without content = %s, want recordVersion 1", read(plain))
+	}
+	data := read(dir)
+	if !bytes.Contains(data, []byte(`"recordVersion": 2`)) {
+		t.Fatalf("attachment with content = %s, want recordVersion 2", data)
+	}
+	records, err := ReadExtensionRecords(root, "gen")
+	if err != nil || records == nil || !reflect.DeepEqual(records.Extensions, []ExtensionEntry{withContent}) {
+		t.Fatalf("ReadExtensionRecords() = %+v, %v; want the content back", records, err)
+	}
+
+	encode := base64.StdEncoding.EncodeToString
+	altered := bytes.Replace(data, []byte(encode(content)), []byte(encode([]byte("version=4\n"))), 1)
+	if bytes.Equal(altered, data) {
+		t.Fatalf("attachment %s does not hold the content", data)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "extensions.json"), altered, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadExtensionRecords(root, "gen"); !errors.Is(err, ErrExtensionRecordsDamaged) {
+		t.Fatalf("ReadExtensionRecords() of altered content = %v, want damage", err)
 	}
 }
