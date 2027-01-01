@@ -13,26 +13,34 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 const extensionRegistryCAPath = "/var/lib/katl/test-artifacts/extension-registry-ca.pem"
 
-// serveGuestSystemExtension publishes a sysext containing files to a TLS
-// registry on the guest's default gateway and returns a pinned bundle
-// reference. The node resolves extension selections itself, so its management
-// agent is restarted to trust the registry CA for the rest of this boot.
+// serveGuestSystemExtension publishes a sysext containing files and returns a
+// pinned bundle reference, as serveGuestExtensionBundle does.
 func serveGuestSystemExtension(t *testing.T, ctx context.Context, guest *GuestControl, name string, files map[string]string) string {
+	t.Helper()
+	return serveGuestExtensionBundle(t, ctx, guest, guestSysextRequest(t, ctx, guest, name, "v1", files))
+}
+
+// guestSysextRequest describes a bundle holding one sysext, built from files
+// for the guest's extension level.
+func guestSysextRequest(t *testing.T, ctx context.Context, guest *GuestControl, name, version string, files map[string]string) systemextensionbundle.BuildRequest {
 	t.Helper()
 	level := guestOSReleaseValue(t, ctx, guest, "SYSEXT_LEVEL")
 	tree := t.TempDir()
@@ -50,58 +58,111 @@ func serveGuestSystemExtension(t *testing.T, ctx context.Context, guest *GuestCo
 	if output, err := exec.CommandContext(ctx, "mksquashfs", tree, image, "-noappend", "-all-root", "-no-xattrs", "-quiet").CombinedOutput(); err != nil {
 		t.Fatalf("build %s sysext: %v\n%s", name, err, output)
 	}
-	return serveGuestExtensionBundle(t, ctx, guest, systemextensionbundle.BuildRequest{
-		Name: name, ArtifactVersion: "v1", PayloadVersion: "v1", Architecture: "x86_64",
+	return systemextensionbundle.BuildRequest{
+		Name: name, ArtifactVersion: version, PayloadVersion: version, Architecture: "x86_64",
 		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
 		Payloads: []systemextensionbundle.Input{{Path: image, Role: systemextensionbundle.SysextRole, FileName: name + ".raw"}},
-	})
+	}
 }
 
-// serveGuestExtensionBundle publishes the bundle that request describes, as
-// serveGuestSystemExtension does.
+// serveGuestExtensionBundle publishes the bundle that request describes and
+// returns its pinned reference, as serveGuestExtensionRegistry does.
 func serveGuestExtensionBundle(t *testing.T, ctx context.Context, guest *GuestControl, request systemextensionbundle.BuildRequest) string {
 	t.Helper()
-	name := request.Name
-	layout := t.TempDir()
-	packed, _, err := systemextensionbundle.Export(ctx, layout, request, nil)
-	if err != nil {
-		t.Fatalf("export %s bundle: %v", name, err)
+	return serveGuestExtensionRegistry(t, ctx, guest, request).refs[0]
+}
+
+// guestExtensionRegistry is a TLS bundle registry on the guest's default
+// gateway, so the guest and the workstation reach it by the same references.
+type guestExtensionRegistry struct {
+	// refs pins each published version in the order requested.
+	refs []string
+	// caDir holds the workstation's copy of the registry CA.
+	caDir string
+
+	mu          sync.Mutex
+	connections map[netip.Addr]int
+}
+
+// connectionsFrom counts accepted connections, including those of a client
+// that does not trust the registry CA and so never sends a request.
+func (r *guestExtensionRegistry) connectionsFrom(client netip.Addr) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.connections[client]
+}
+
+// serveGuestExtensionRegistry publishes each request, tagged by its artifact
+// version, into the repository named after the first. The node resolves
+// extension selections itself, so its management agent is restarted to trust
+// the registry CA for the rest of this boot.
+func serveGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *GuestControl, requests ...systemextensionbundle.BuildRequest) *guestExtensionRegistry {
+	t.Helper()
+	name := requests[0].Name
+	published := make(map[string]payloadbundle.Packed)
+	var layouts []string
+	for _, request := range requests {
+		layout := t.TempDir()
+		packed, _, err := systemextensionbundle.Export(ctx, layout, request, nil)
+		if err != nil {
+			t.Fatalf("export %s %s bundle: %v", name, request.ArtifactVersion, err)
+		}
+		published[request.ArtifactVersion], published[packed.ManifestDigest] = packed, packed
+		layouts = append(layouts, layout)
 	}
 
 	gateway := guestDefaultGateway(t, ctx, guest)
 	cert, caPEM := extensionRegistryCertificate(t, gateway)
+	registry := &guestExtensionRegistry{caDir: t.TempDir(), connections: make(map[netip.Addr]int)}
+	if err := os.WriteFile(filepath.Join(registry.caDir, "extension-registry-ca.pem"), caPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	listener, err := net.Listen("tcp4", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	repository := "katl-vmtest/" + name
-	manifests, blobs := "/v2/"+repository+"/manifests/", "/v2/"+repository+"/blobs/"
+	manifestPath, blobPath := "/v2/"+repository+"/manifests/", "/v2/"+repository+"/blobs/"
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v2/":
 			w.WriteHeader(http.StatusOK)
-		case strings.HasPrefix(r.URL.Path, manifests):
-			if ref := strings.TrimPrefix(r.URL.Path, manifests); ref != "v1" && ref != packed.ManifestDigest {
+		case strings.HasPrefix(r.URL.Path, manifestPath):
+			packed, ok := published[strings.TrimPrefix(r.URL.Path, manifestPath)]
+			if !ok {
 				http.NotFound(w, r)
 				return
 			}
 			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
 			w.Header().Set("Docker-Content-Digest", packed.ManifestDigest)
 			http.ServeContent(w, r, "manifest.json", time.Time{}, bytes.NewReader(packed.Manifest))
-		case strings.HasPrefix(r.URL.Path, blobs):
-			digest := strings.TrimPrefix(r.URL.Path, blobs)
-			path := filepath.Join(layout, "blobs", "sha256", strings.TrimPrefix(digest, "sha256:"))
+		case strings.HasPrefix(r.URL.Path, blobPath):
+			digest := strings.TrimPrefix(r.URL.Path, blobPath)
 			if !strings.HasPrefix(digest, "sha256:") || strings.Contains(digest, "/") {
 				http.NotFound(w, r)
 				return
 			}
-			w.Header().Set("Docker-Content-Digest", digest)
-			http.ServeFile(w, r, path)
+			for _, layout := range layouts {
+				path := filepath.Join(layout, "blobs", "sha256", strings.TrimPrefix(digest, "sha256:"))
+				if _, err := os.Stat(path); err == nil {
+					w.Header().Set("Docker-Content-Digest", digest)
+					http.ServeFile(w, r, path)
+					return
+				}
+			}
+			http.NotFound(w, r)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	server.Listener = listener
+	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if client, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil && state == http.StateNew {
+			registry.mu.Lock()
+			defer registry.mu.Unlock()
+			registry.connections[client.Addr().Unmap()]++
+		}
+	}
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
 	t.Cleanup(server.Close)
@@ -111,7 +172,12 @@ func serveGuestExtensionBundle(t *testing.T, ctx context.Context, guest *GuestCo
 	guestCommand(t, ctx, guest, "restart-agent-for-extension-registry", "systemctl", "restart", "katlc-agent.service")
 	guestCommand(t, ctx, guest, "agent-after-extension-registry", "systemctl", "is-active", "--quiet", "katlc-agent.service")
 	port := listener.Addr().(*net.TCPAddr).Port
-	return net.JoinHostPort(gateway, strconv.Itoa(port)) + "/" + repository + ":v1@" + packed.ManifestDigest
+	host := net.JoinHostPort(gateway, strconv.Itoa(port))
+	for _, request := range requests {
+		version := request.ArtifactVersion
+		registry.refs = append(registry.refs, host+"/"+repository+":"+version+"@"+published[version].ManifestDigest)
+	}
+	return registry
 }
 
 func guestOSReleaseValue(t *testing.T, ctx context.Context, guest *GuestControl, key string) string {
