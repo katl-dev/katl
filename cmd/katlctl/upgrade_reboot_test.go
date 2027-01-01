@@ -307,7 +307,7 @@ func TestWaitNodeBootHealthFollowsCurrentBoot(t *testing.T) {
 			observations: []bootObservation{
 				{agentStart: "fallback", running: "gen-old", health: "failed", diagnostic: skipped, candidate: unhealthy},
 			},
-			err: []string{"booted generation gen-old instead of gen-a, and it failed boot health"},
+			err: []string{"booted generation gen-old instead of gen-a, and it failed boot health", "Generation gen-a was rejected", "'katlctl node logs --boot=-1 cp-1 --config cluster.yaml'"},
 		},
 		{
 			name: "another generation booted",

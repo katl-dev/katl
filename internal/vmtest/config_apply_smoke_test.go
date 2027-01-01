@@ -788,13 +788,13 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	guest, client = runOrdinaryBootFailureSmoke(t, ctx, node, guest, client, result, katlctl, optionalGeneration)
 	guest, client = runManagementNetworkFailureSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration)
 	guest, client = runFailedTrialRecoverySmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration)
-	guest, client = runExtensionBootHealthSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration, "vmtest-required", "27",
+	guest, client = runExtensionBootHealthSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration, "vmtest-required", "27", false,
 		map[string]string{"usr/lib/systemd/system/vmtest-required.service": "[Unit]\nDescription=Fail a unit required for boot health\n[Service]\nType=oneshot\nExecStart=/usr/bin/false\n[Install]\nWantedBy=multi-user.target\n"},
 		"      units:\n        - name: vmtest-required.service\n          enable: true\n          requiredForBootHealth: true\n",
 		"Failed to start katl-configured-units-check.service")
 	// A stall before sysinit.target must fail so management can start and
 	// boot health can reject the trial.
-	guest, client = runExtensionBootHealthSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration, "vmtest-stall", "28",
+	guest, client = runExtensionBootHealthSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, optionalGeneration, "vmtest-stall", "28", false,
 		map[string]string{
 			"usr/lib/systemd/system/katl-system-extensions-activate.service.d/50-vmtest-stall.conf":     extensionActivationStallDropIn,
 			"usr/lib/systemd/system/katl-deadline-extension-activation@.timer.d/90-vmtest-disable.conf": DeadlineTimerDisabled,

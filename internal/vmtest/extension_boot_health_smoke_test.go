@@ -240,8 +240,8 @@ func extensionRegistryCertificate(t *testing.T, gateway string) (tls.Certificate
 // runExtensionBootHealthSmoke stages a trial generation whose extension
 // breaks configured-unit activation at boot, then requires that boot health
 // rejects it and Katl returns to the fallback generation with management
-// access.
-func runExtensionBootHealthSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, fallbackGeneration, scenario, version string, files map[string]string, units string, wantJournal ...string) (*GuestControl, *AgentClient) {
+// access. fallbackFails says that the fallback cannot pass boot health either.
+func runExtensionBootHealthSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, fallbackGeneration, scenario, version string, fallbackFails bool, files map[string]string, units string, wantJournal ...string) (*GuestControl, *AgentClient) {
 	t.Helper()
 	ref := serveGuestSystemExtension(t, ctx, guest, scenario, files)
 	// The restarted agent is active before it accepts management connections.
@@ -275,8 +275,14 @@ spec:
 
 	previousBootID := guestBootID(t, ctx, client)
 	_, rebootErr := runKatlctlOutcome(t, ctx, result, katlctl, "host-reboot-"+scenario, "node", "reboot", "cp-1", "--timeout", "10m")
-	if rebootErr == nil || !strings.Contains(rebootErr.Error(), "rejected generation "+candidate+" during boot health and returned on generation "+fallbackGeneration) {
-		t.Fatalf("%s reboot error = %v, want actionable fallback report", scenario, rebootErr)
+	report := []string{"rejected generation " + candidate + " during boot health and returned on generation " + fallbackGeneration}
+	if fallbackFails {
+		report = []string{"booted generation " + fallbackGeneration + " instead of " + candidate + ", and it failed boot health", "Generation " + candidate + " was rejected"}
+	}
+	for _, want := range append(report, "--boot=-1") {
+		if rebootErr == nil || !strings.Contains(rebootErr.Error(), want) {
+			t.Fatalf("%s reboot error = %v, want a fallback report with %q", scenario, rebootErr, want)
+		}
 	}
 	_ = client.Close()
 	guest, client = reconnectGuestAfterGeneration(t, ctx, node, previousBootID, fallbackGeneration)
@@ -349,7 +355,7 @@ echo '== restored'; check
 	const staged = "/var/lib/katl/test-artifacts/vmtest-stray.raw"
 	writeGuestFile(t, ctx, guest, staged, strayImage, 0o644)
 	shell("plant-stray", "mkdir -p "+filepath.Dir(stray)+" && cp "+staged+" "+stray)
-	guest, client = runExtensionBootHealthSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, fallbackGeneration, "vmtest-merge", "29",
+	guest, client = runExtensionBootHealthSmoke(t, ctx, node, guest, client, result, katlctl, endpoint, fallbackGeneration, "vmtest-merge", "29", true,
 		map[string]string{"usr/share/vmtest-merge": "selected\n"}, "",
 		"sysext image vmtest-stray: merged but not selected (from "+stray+")")
 	// The image is still there, so the fallback runs without consumers.

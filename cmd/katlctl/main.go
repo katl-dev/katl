@@ -728,7 +728,7 @@ func reportInstalledHostUpgrade(ctx context.Context, client agentapi.KatlcAgentC
 		_ = recoveryConn.Close()
 	}
 	if status.GetBootHealthState() == bootHealthFailed {
-		return bootHealthFailure(ctx, client, bootWaitTarget{nodeName: node, flags: opts.target.guidanceFlags()}, runningGeneration(status), status)
+		return bootHealthFailure(ctx, client, bootWaitTarget{nodeName: node, flags: opts.target.guidanceFlags()}, runningGeneration(status), status, false)
 	}
 	report := hostUpgradeReport{
 		Node: node, Version: opts.version, Flavour: opts.flavour, Image: image, Result: result,
