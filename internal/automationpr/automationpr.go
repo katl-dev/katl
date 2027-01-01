@@ -246,15 +246,25 @@ func OpenPull(ctx context.Context, run Runner, repository, branch, base, title, 
 	return pr, err
 }
 
-// EnableAutoMerge turns on auto-merge for a pull request, pinned to head so a
-// push after the decision is not merged unreviewed. Enabling it again is
+// EnableAutoMerge turns on squash auto-merge for a pull request, pinned to head
+// so a push after the decision is not merged unreviewed. Enabling it again is
 // harmless.
 func EnableAutoMerge(ctx context.Context, run Runner, repository string, number int, head string) error {
+	return enableAutoMerge(ctx, run, "--squash", repository, number, head)
+}
+
+// EnableRebaseAutoMerge is EnableAutoMerge for a pull request whose commits
+// must land as they are, such as a batch of backports to a release branch.
+func EnableRebaseAutoMerge(ctx context.Context, run Runner, repository string, number int, head string) error {
+	return enableAutoMerge(ctx, run, "--rebase", repository, number, head)
+}
+
+func enableAutoMerge(ctx context.Context, run Runner, method, repository string, number int, head string) error {
 	if run == nil {
 		run = ExecGH
 	}
 	// A branch without a merge queue refuses a merge that names no method.
-	_, err := run(ctx, nil, "pr", "merge", strconv.Itoa(number), "--auto", "--squash", "--match-head-commit", head, "--repo", repository)
+	_, err := run(ctx, nil, "pr", "merge", strconv.Itoa(number), "--auto", method, "--match-head-commit", head, "--repo", repository)
 	return err
 }
 
