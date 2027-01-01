@@ -422,6 +422,21 @@ func TestLastControlPlaneWipeRefusalPrintsOnceWithEndpointNote(t *testing.T) {
 	}
 }
 
+// A control plane that cannot be wiped but failed activation is told how to
+// keep the cluster.
+func TestWipeRefusalAfterFailedActivationNamesInPlaceRepair(t *testing.T) {
+	world := newMoveWorld(t, []moveNode{{name: "cp-1", controlPlane: true, old: "10.0.0.11"}}, false)
+	world.agent("10.0.0.11").nodeStatus.GenerationActivationFailed = true
+
+	err := run(t.Context(), []string{"node", "wipe", "cp-1", "--config", world.configPath, "--kubeconfig", "kubeconfig", "--plan"}, io.Discard, io.Discard)
+
+	want := "katlctl cluster apply --config " + world.configPath + " --node cp-1 --mode next-boot"
+	var refusal *refusalError
+	if !errors.As(err, &refusal) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %v, want the refusal and %q", err, want)
+	}
+}
+
 // TestPinnedWorkerRemedyEdit moves kubernetes.address only when it is the
 // address the worker leaves, and only between the wipe and the reinstall.
 func TestPinnedWorkerRemedyEdit(t *testing.T) {

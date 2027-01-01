@@ -17,8 +17,9 @@ const kubernetesStatusProbeTimeout = 5 * time.Second
 
 // nodeKubernetesStatus reports the node's Kubernetes enrollment. A non-empty
 // activationFailure is boot health's reason that the selected generation is not
-// active. The node name comes from that generation's configuration, so the
-// report then omits it and runs no probe that needs it.
+// active. The hostname comes from that generation's configuration, so the node
+// name then comes from the kubelet's client certificate, or is omitted if that
+// cannot be read, and no probe that needs the configuration runs.
 func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, activationFailure string) (report *agentapi.KubernetesStatus, err error) {
 	defer func() {
 		if report != nil {
@@ -39,6 +40,8 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, acti
 		if nodeName, err = kubernetesNodeName(root); err != nil {
 			return nil, err
 		}
+	} else {
+		nodeName = certifiedNodeName(root)
 	}
 	report = &agentapi.KubernetesStatus{
 		State:    "waiting-for-kubelet",
@@ -113,6 +116,21 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, acti
 	report.NodeReady = true
 	report.State = "ready"
 	return report, nil
+}
+
+// certifiedNodeName is the Node the kubelet authenticates as, which the cluster
+// issued at join and which lives on the state volume, outside any generation.
+// It is empty when the certificate cannot be read.
+func certifiedNodeName(root string) string {
+	certificate, err := readKubeadmCertificate(rootedRuntimePath(root, "/var/lib/kubelet/pki/kubelet-client-current.pem"), false)
+	if err != nil {
+		return ""
+	}
+	name, ok := strings.CutPrefix(certificate.Subject.CommonName, "system:node:")
+	if !ok {
+		return ""
+	}
+	return name
 }
 
 func kubernetesNodeName(root string) (string, error) {

@@ -375,6 +375,9 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 		onlyRead string
 		// proceeds requires that apply reached the node's config validation.
 		proceeds bool
+		// activationFailed makes every node report a failed generation
+		// activation.
+		activationFailed bool
 		// saveThenRerun runs the context save the error names, and requires
 		// that the same apply then reaches config validation.
 		saveThenRerun bool
@@ -469,6 +472,12 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 			want:          []string{"; if cp-1 was reinstalled, run katlctl context save --config 'CONFIG' first to record it"},
 			refuse:        []string{"refusing to move", "node wipe"},
 			saveThenRerun: true,
+		},
+		"control plane on its recovery network": {
+			args:             []string{"--node", "cp-1", "--endpoint", "192.0.2.99", "--mode", "next-boot", "--plan"},
+			routes:           map[string]string{"192.0.2.99:9443": "cp-1"},
+			activationFailed: true,
+			proceeds:         true,
 		},
 		"live mode, nothing answers": {
 			args:   []string{"--node", "worker-1", "--endpoint", "192.0.2.99", "--mode", "live", "--timeout", "10s"},
@@ -575,7 +584,11 @@ func TestClusterApplyChecksEndpointBeforeMove(t *testing.T) {
 						mu.Lock()
 						calls = append(calls, cc.Target()+" "+method)
 						mu.Unlock()
-						return invoker(ctx, method, req, reply, cc, opts...)
+						err := invoker(ctx, method, req, reply, cc, opts...)
+						if status, ok := reply.(*agentapi.NodeStatus); ok && test.activationFailed {
+							status.GenerationActivationFailed = true
+						}
+						return err
 					}
 				}
 				routeManagement(listeners)
@@ -691,5 +704,20 @@ func TestClusterApplyExplainsStatusFailureBeforeApply(t *testing.T) {
 	}
 	if len(cp.submitRequests) != 0 {
 		t.Fatal("a node whose status could not be read was changed")
+	}
+}
+
+// A node on its recovery network answers only at --endpoint, so the reboot that
+// finishes its repair has to be sent there too.
+func TestStagedGuidanceKeepsRecoveryEndpoint(t *testing.T) {
+	report := clusterApplyReport{StagedNodes: []string{"cp-1"}, configPath: "cluster.yaml", recoveryEndpoint: "192.0.2.99"}
+	var out strings.Builder
+
+	if err := writeStagedGuidance(&out, report); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "katlctl node reboot cp-1 --config cluster.yaml --endpoint 192.0.2.99\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("guidance = %q, want %q", out.String(), want)
 	}
 }

@@ -834,6 +834,14 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 			t.Fatalf("%s kubelet configuration after reboot: %v", node.Name, err)
 		}
 	}
+	if proof == bootstrapProof {
+		if err := runWorkerActivationRecovery(t, ctx, smoke, contextPath, workerNode, workerAddress, kubeconfigPath, kubernetesBundle, cniFixtures["worker-1"]); err != nil {
+			collectKubectlDiagnostics(kubeconfigPath, result.RunDir)
+			collectTwoNodeDiagnostics("", nodes...)
+			finishTwoNodeResult(t, runner, scenario, result, vmtest.StatusFailed, err.Error())
+			t.Fatalf("worker failed-activation recovery: %v", err)
+		}
+	}
 	if proof == readdressProof {
 		if err := runWorkerDHCPReaddress(t, ctx, smoke, contextPath, nodes, addresses, kubeconfigPath, kubernetesBundle, cniFixtures); err != nil {
 			collectKubectlDiagnostics(kubeconfigPath, result.RunDir)

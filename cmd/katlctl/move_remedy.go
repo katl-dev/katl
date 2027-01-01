@@ -231,6 +231,21 @@ func replaceCluster(configPath string, shape clusterShape, moved *addressMove) r
 	return r
 }
 
+// recoverInPlace is the route that keeps a node whose generation activation
+// failed: a corrected configuration staged for the next boot.
+func recoverInPlace(node, configPath, endpoint string) remedy {
+	apply := []string{"cluster", "apply", "--config", configArg(configPath), "--node", node, "--mode", "next-boot"}
+	reboot := []string{"node", "reboot", node, "--config", configArg(configPath)}
+	if endpoint != "" {
+		apply = append(apply, "--endpoint", endpoint)
+		reboot = append(reboot, "--endpoint", endpoint)
+	}
+	return remedy{
+		scope: fmt.Sprintf("%s failed generation activation, which is repaired in place: remove the cause in cluster.yaml", node),
+		steps: []remedyStep{{argv: apply}, {argv: reboot}},
+	}
+}
+
 // addressMove is where a node answers now and where cluster.yaml places it.
 type addressMove struct {
 	node     string

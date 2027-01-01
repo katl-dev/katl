@@ -293,11 +293,10 @@ func (r Reader) ActivationGuidance() string {
 	return logs + "While activation has failed, live changes, upgrades and bootstrap are refused; rerun a configuration change with '--mode next-boot'. " +
 		"To recover, run 'katlctl node generations list <node>'. If it lists an earlier healthy generation, run 'katlctl node generations select GENERATION <node>', then 'katlctl node reboot <node>'. " +
 		"If the cause has gone, 'katlctl node reboot <node>' is enough. " +
-		"Otherwise, for a node that has not joined Kubernetes and answers at its management.address, change its configuration, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node>'. " +
-		"katlctl has no supported way to change any other node, or one whose first boot never became healthy: reinstall it by booting installer media and running 'katlctl install apply --config cluster.yaml --node <node>'. " +
+		"Otherwise, for a node that has booted healthy before, whether or not it has joined Kubernetes, remove the cause in cluster.yaml, run 'katlctl cluster apply --config cluster.yaml --node <node> --mode next-boot', then 'katlctl node reboot <node> --config cluster.yaml'; if the node answers away from its management.address, add '--endpoint ADDRESS' to both. " +
+		"If that cannot repair it, or its first boot never became healthy, reinstall it by booting installer media and running 'katlctl install apply --config cluster.yaml --node <node>'. " +
 		"First remove a node that has joined Kubernetes with 'katlctl node wipe <node> --config cluster.yaml --kubeconfig kubeconfig' ('--plan' previews it; add '--endpoint ADDRESS' at another address), and after the reinstall run 'katlctl context save --config cluster.yaml' and 'katlctl node join <node> --config cluster.yaml'. " +
-		"A control plane can be wiped only while the other control planes keep etcd quorum: katlctl refuses to wipe the only control plane, or one of two whose etcd member is down. " +
-		"If selecting an earlier generation or rebooting recovers the node, etcd regains quorum. Otherwise katlctl cannot keep the cluster (#1388). " +
+		"katlctl refuses to wipe the only control plane, or one of two whose etcd member is down; if such a node cannot be repaired in place, katlctl cannot keep the cluster. " +
 		rebuildLoss + ": run 'katlctl cluster wipe --config cluster.yaml --all' ('--plan' previews it), " + rebuildSteps + ". " +
 		"'katlctl cluster wipe' reaches a node only at its management.address, so for a node at another address set that field to it for the wipe and restore it before 'install apply'"
 }

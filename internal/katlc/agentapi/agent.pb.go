@@ -292,8 +292,11 @@ type NodeStatus struct {
 	LegacyExtensionAcceptanceRule string `protobuf:"bytes,22,opt,name=legacy_extension_acceptance_rule,json=legacyExtensionAcceptanceRule,proto3" json:"legacy_extension_acceptance_rule,omitempty"`
 	// Unset when the node records no requested state encryption.
 	StateEncryption *EncryptionStatus `protobuf:"bytes,23,opt,name=state_encryption,json=stateEncryption,proto3" json:"state_encryption,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// This boot's generation activation failed, so the node's network
+	// configuration is not the selected generation's.
+	GenerationActivationFailed bool `protobuf:"varint,24,opt,name=generation_activation_failed,json=generationActivationFailed,proto3" json:"generation_activation_failed,omitempty"`
+	unknownFields              protoimpl.UnknownFields
+	sizeCache                  protoimpl.SizeCache
 }
 
 func (x *NodeStatus) Reset() {
@@ -485,6 +488,13 @@ func (x *NodeStatus) GetStateEncryption() *EncryptionStatus {
 		return x.StateEncryption
 	}
 	return nil
+}
+
+func (x *NodeStatus) GetGenerationActivationFailed() bool {
+	if x != nil {
+		return x.GenerationActivationFailed
+	}
+	return false
 }
 
 type ManagementStatus struct {
@@ -8658,7 +8668,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x05since\x18\x05 \x01(\tR\x05since\x12\x16\n" +
 	"\x06format\x18\x06 \x01(\tR\x06format\"\"\n" +
 	"\fJournalEntry\x12\x12\n" +
-	"\x04line\x18\x01 \x01(\tR\x04line\"\x8a\n" +
+	"\x04line\x18\x01 \x01(\tR\x04line\"\xcc\n" +
 	"\n" +
 	"\n" +
 	"NodeStatus\x12\x1f\n" +
@@ -8691,7 +8701,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"management\x18\x15 \x01(\v2\x1f.katl.agent.v1.ManagementStatusR\n" +
 	"management\x12G\n" +
 	" legacy_extension_acceptance_rule\x18\x16 \x01(\tR\x1dlegacyExtensionAcceptanceRule\x12J\n" +
-	"\x10state_encryption\x18\x17 \x01(\v2\x1f.katl.agent.v1.EncryptionStatusR\x0fstateEncryption\"\x90\x02\n" +
+	"\x10state_encryption\x18\x17 \x01(\v2\x1f.katl.agent.v1.EncryptionStatusR\x0fstateEncryption\x12@\n" +
+	"\x1cgeneration_activation_failed\x18\x18 \x01(\bR\x1agenerationActivationFailed\"\x90\x02\n" +
 	"\x10ManagementStatus\x12&\n" +
 	"\x0eauthentication\x18\x01 \x01(\tR\x0eauthentication\x12\x1c\n" +
 	"\tauthority\x18\x02 \x01(\tR\tauthority\x12C\n" +

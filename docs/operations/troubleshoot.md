@@ -259,37 +259,37 @@ image into the new generation. Recover the node first in either case.
 If no earlier healthy generation is listed, for example on a node that has only
 generation `0`, there is nothing to select. If the cause has already gone,
 `katlctl node reboot` alone is enough, because it runs activation of the same
-generation again. Otherwise the way forward depends on whether the node has
-joined Kubernetes and where it answers.
+generation again. Otherwise repair the node in place, or replace it if that
+cannot work.
 
-### Change a node that has not joined Kubernetes
+### Repair the node in place
 
-Change the node's configuration in `cluster.yaml` to remove the cause, stage the
-change for the next boot, and reboot:
+This keeps the node's name and its Kubernetes and etcd membership. Change the
+node's configuration in `cluster.yaml` to remove the cause, stage the change for
+the next boot, and reboot:
 
 ```sh
 katlctl cluster apply --config ./cluster.yaml --node cp-1 --mode next-boot
 katlctl node reboot cp-1 --config ./cluster.yaml
 ```
 
-An unchanged configuration stages nothing. This works for a node that answers at
-its `management.address` and has booted healthy before. A node whose first boot
-never became healthy refuses the change: correct `cluster.yaml` if the cause is
-there, then [reinstall it from the installer](wipe-reinstall.md#reinstall-from-the-installer).
+A node on its recovery network can answer at an address other than its
+`management.address`. Add `--endpoint ADDRESS` to both commands then. The reboot
+waits for the node at either address.
 
-### Replace a node that has joined Kubernetes
+An unchanged configuration stages nothing. The node has to have booted healthy
+before. A node whose first boot never became healthy refuses the change: correct
+`cluster.yaml` if the cause is there, then
+[reinstall it from the installer](wipe-reinstall.md#reinstall-from-the-installer).
 
-`katlctl cluster apply` refuses to change a joined node until a generation
-activates, and reports the activation failure. The node's name comes from that
-generation's configuration, so the missing name is not a rename. KatlOS has no
-supported command that stages a configuration change on this node; this is
-tracked in #1388.
+### Replace the node
 
-[Replace the node](change-cluster-nodes.md#replace-one-node-without-renaming-it)
-instead. The wipe removes it from Kubernetes, including its etcd member on a
-control plane, and erases its boot artifacts. The reinstall replaces the system
-disk, and data volumes follow their configured wipe policy, so first secure any
-data that exists only on this node. Correct `cluster.yaml` if the cause is there.
+If a configuration change cannot repair a node that has joined Kubernetes,
+[replace it](change-cluster-nodes.md#replace-one-node-without-renaming-it).
+The wipe removes it from Kubernetes, including its etcd member on a control
+plane, and erases its boot artifacts. The reinstall replaces the system disk,
+and data volumes follow their configured wipe policy, so first secure any data
+that exists only on this node.
 
 ```sh
 katlctl node wipe worker-1 --config ./cluster.yaml \
@@ -317,14 +317,13 @@ A control plane can be wiped only while etcd keeps quorum without it:
 - In a cluster with three or more control planes, the others must be healthy
   enough to keep quorum. Katl refuses the wipe otherwise.
 - In a cluster with two control planes, Katl refuses to wipe one whose etcd
-  member is down, because the other alone is below quorum. Selecting an earlier
-  healthy generation or rebooting, as above, restores quorum if it recovers the
-  node. If neither does, KatlOS has no supported way to replace the node and keep
-  the cluster (#1388): [rebuild the cluster](#rebuild-the-cluster).
+  member is down, because the other alone is below quorum. Repairing the node in
+  place, selecting an earlier healthy generation or rebooting restores quorum if
+  it recovers the node. If none does, KatlOS has no supported way to replace the
+  node and keep the cluster: [rebuild the cluster](#rebuild-the-cluster).
 - Katl refuses to wipe the only control plane. No KatlOS command replaces it and
-  keeps the cluster, and KatlOS cannot restore etcd from a snapshot (#1388). If
-  neither an earlier generation nor a reboot recovers it,
-  [rebuild the cluster](#rebuild-the-cluster).
+  keeps the cluster, and KatlOS cannot restore etcd from a snapshot. If the node
+  cannot be repaired, [rebuild the cluster](#rebuild-the-cluster).
 
 ### Rebuild the cluster
 
@@ -465,7 +464,7 @@ katlctl install apply --config ./cluster.yaml --node cp-1
 ```
 
 A node that had joined then has its new installation recorded, for the reason
-given [above](#replace-a-node-that-has-joined-kubernetes), and joins again:
+given [above](#replace-the-node), and joins again:
 
 ```sh
 katlctl context save --config ./cluster.yaml
@@ -487,15 +486,14 @@ address, read its current address from the status dashboard on the node's
 `tty1` console. `katlctl node status`, `logs`, `generations`, `reboot`,
 `upgrade` and `wipe` accept it as `--endpoint ADDRESS`.
 
-`--endpoint` on `katlctl cluster apply` declares an address move, and using it to
-change a node on its recovery network is not supported; this is tracked in #1389.
-`katlctl node join` has no `--endpoint`. If an earlier healthy generation cannot
-recover the node, either have your network give it its `management.address`
-again and follow the section above that matches it, or replace it: wipe a joined
-node with `--endpoint ADDRESS`, then reinstall and join it as above. A node that
-has not joined needs only the reinstall. If the wipe plan for a control plane
-reports an etcd member identity mismatch, set `nodes[].kubernetes.address` as the
-error says.
+While activation has failed, `katlctl cluster apply --node NODE --endpoint
+ADDRESS` also treats the address as temporary, not as a move, so
+[repairing the node in place](#repair-the-node-in-place) works from there.
+Otherwise `--endpoint` on `cluster apply` declares an address move, and using it
+to change a node that is on its recovery network for another reason is not
+supported; this is tracked in #1389. `katlctl node join` has no `--endpoint`. If
+the wipe plan for a control plane reports an etcd member identity mismatch, set
+`nodes[].kubernetes.address` as the error says.
 
 ### What the recovery network does not restore
 

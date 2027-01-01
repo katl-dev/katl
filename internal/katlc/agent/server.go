@@ -440,6 +440,7 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 		EnrollmentId:                  enrollment.ID,
 		InventoryNodeName:             enrollment.InventoryNodeName,
 		Management:                    management,
+		GenerationActivationFailed:    bootHealth.ActivationFailure != "",
 	}, nil
 }
 

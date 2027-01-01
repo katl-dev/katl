@@ -100,6 +100,9 @@ message NodeStatus {
   string legacy_extension_acceptance_rule = 22;
   // Unset when the node records no requested state encryption.
   EncryptionStatus state_encryption = 23;
+  // This boot's generation activation failed, so the node's network
+  // configuration is not the selected generation's.
+  bool generation_activation_failed = 24;
 }
 
 message ManagementStatus {
