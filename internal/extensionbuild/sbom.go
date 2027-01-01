@@ -14,10 +14,6 @@ import (
 	digest "github.com/opencontainers/go-digest"
 )
 
-// SBOMMediaType is the artifact type of the SBOM referrer and the media type
-// of its SPDX 2.3 JSON document.
-const SBOMMediaType = "application/spdx+json"
-
 const spdxNoAssertion = "NOASSERTION"
 
 // The document's types declare their fields in output order and hold no map,

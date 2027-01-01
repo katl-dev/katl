@@ -37,3 +37,15 @@ New Kubernetes versions are published under build tags such as `v1.37.0-1`, with
 no bare version tag such as `v1.37.0`. If you run v2027.1.1, select Kubernetes by
 version with `spec.kubernetes.version` and do not write a bundle reference by
 hand: a bare tag is not found for a new version.
+
+## Extension authoring moved to `katl-extension`
+
+`katlctl system-extension new`, `pin`, `build`, `test` and `publish` are
+removed. Use `katl-extension new`, `pin`, `build`, `test` and `publish`, which
+take the same arguments. `katlctl system-extension status`, `inspect` and
+`validate` are unchanged. An operator's `katlctl` follows the cluster's release,
+while a recipe repository pins its tool together with its SDK, and one program
+cannot follow both.
+[Install `katl-extension`](https://github.com/katl-dev/katl/blob/main/docs/reference/katl-extension.md#install)
+from a KatlOS release, and change any script or workflow that calls the removed
+commands. A `katlctl` up to v2027.1.1 that you already have keeps its commands.

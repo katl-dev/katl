@@ -345,8 +345,8 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 	if err != nil {
 		return fmt.Errorf("describe %s %s: %w", name, entry.Tag(), err)
 	}
-	sbom := payloadbundle.DescribeBytes(document, "sbom", SBOMMediaType, name+".spdx.json")
-	if _, err := payloadbundle.ExportReferrer(ctx, staged, packed.ManifestDigest, SBOMMediaType, sbom, buildTime); err != nil {
+	sbom := payloadbundle.DescribeBytes(document, "sbom", systemextensionbundle.SBOMMediaType, name+".spdx.json")
+	if _, err := payloadbundle.ExportReferrer(ctx, staged, packed.ManifestDigest, systemextensionbundle.SBOMMediaType, sbom, buildTime); err != nil {
 		return fmt.Errorf("attach the SBOM of %s %s: %w", name, entry.Tag(), err)
 	}
 	if err := os.RemoveAll(layout); err != nil {

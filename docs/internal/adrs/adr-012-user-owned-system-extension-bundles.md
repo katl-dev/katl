@@ -757,8 +757,12 @@ Katl should provide:
 ```text
 katlctl system-extension inspect <oci-reference>
 katlctl system-extension validate <oci-reference>
-katlctl system-extension publish --ref <oci-reference> <bundle-inputs>
+katl-extension publish --ref <oci-reference> <bundle-inputs>
 ```
+
+Publication is a command of `katl-extension`, the program an extension author
+runs, as [ADR-020](adr-020-external-extension-abi.md#build-and-provenance)
+defines. `inspect` and `validate` stay in `katlctl`.
 
 These commands report format, architecture, compatibility, contained paths,
 units, protected-path conflicts and calculated digests. `validate` is

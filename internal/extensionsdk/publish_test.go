@@ -144,7 +144,7 @@ func referrers(t *testing.T, request PublishRequest, manifestDigest string) []oc
 	if err != nil {
 		t.Fatal(err)
 	}
-	found, err := payloadbundle.ListReferrers(t.Context(), repository, digest.Digest(manifestDigest), extensionbuild.SBOMMediaType, 8)
+	found, err := payloadbundle.ListReferrers(t.Context(), repository, digest.Digest(manifestDigest), systemextensionbundle.SBOMMediaType, 8)
 	if err != nil {
 		t.Fatal(err)
 	}

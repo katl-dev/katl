@@ -230,8 +230,8 @@ func exportBundle(t *testing.T, layout string, requires []extensionfacts.Require
 // attachSBOM attaches document to the bundle subject as its SBOM.
 func attachSBOM(t *testing.T, layout, subject, document string) {
 	t.Helper()
-	sbom := payloadbundle.DescribeBytes([]byte(document), "sbom", extensionbuild.SBOMMediaType, "demo.spdx.json")
-	if _, err := payloadbundle.ExportReferrer(t.Context(), layout, subject, extensionbuild.SBOMMediaType, sbom, time.Unix(0, 0)); err != nil {
+	sbom := payloadbundle.DescribeBytes([]byte(document), "sbom", systemextensionbundle.SBOMMediaType, "demo.spdx.json")
+	if _, err := payloadbundle.ExportReferrer(t.Context(), layout, subject, systemextensionbundle.SBOMMediaType, sbom, time.Unix(0, 0)); err != nil {
 		t.Fatal(err)
 	}
 }
