@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -45,6 +47,11 @@ type HandoffServer struct {
 	statusReader       func() (installstatus.Record, error)
 	encryptedReader    func() ([]installstatus.EncryptedVolume, error)
 	extensionLayout    fs.FS
+	bundleCapacity     func() (uint64, error)
+
+	// receiving admits one config bundle at a time, so that each is measured
+	// against memory that no other upload is about to take.
+	receiving sync.Mutex
 
 	mu                                 sync.Mutex
 	state                              HandoffState
@@ -151,7 +158,9 @@ func (s *HandoffServer) Bundle() BundlePayload {
 	defer s.mu.Unlock()
 
 	return BundlePayload{
-		Data:                               append([]byte(nil), s.bundle...),
+		// Shared rather than copied: the bundle is held in memory, and
+		// nothing modifies it once it is accepted.
+		Data:                               s.bundle,
 		NodeName:                           s.nodeName,
 		DestructiveStorageAcknowledgements: append([]string(nil), s.destructiveStorageAcknowledgements...),
 	}
@@ -229,6 +238,14 @@ func (s *HandoffServer) PrepareRetry(status installstatus.Record) bool {
 	s.recoveryKeys = nil
 	s.status = status
 	return true
+}
+
+// SetBundleCapacity bounds config bundles by the largest one this machine can
+// hold. A server that runs from memory must set it before serving.
+func (s *HandoffServer) SetBundleCapacity(capacity func() (uint64, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bundleCapacity = capacity
 }
 
 // SetDiscovery sets the source of the disk inventory. Each status and
@@ -457,9 +474,11 @@ func (s *HandoffServer) handleInstall(w http.ResponseWriter, r *http.Request) {
 func (s *HandoffServer) handleConfigBundle(w http.ResponseWriter, r *http.Request) {
 	nodeName := strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("node"), r.Header.Get("X-Katl-Node-Name")))
 	expectedDigest := strings.TrimSpace(firstNonEmpty(r.URL.Query().Get("digest"), r.Header.Get("X-Katl-Bundle-Digest")))
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
-	if err != nil {
-		http.Error(w, "read config bundle", http.StatusBadRequest)
+	s.receiving.Lock()
+	defer s.receiving.Unlock()
+	body, refusal := s.receiveBundle(w, r)
+	if refusal != nil {
+		http.Error(w, refusal.Error(), refusal.status)
 		return
 	}
 	selected, err := configbundle.ReadSelectedNode(bytes.NewReader(body), configbundle.ReadOptions{
@@ -500,7 +519,7 @@ func (s *HandoffServer) handleConfigBundle(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.recoveryKeys = recoveryKeys
-	s.bundle = append([]byte(nil), body...)
+	s.bundle = body
 	s.nodeName = selected.Node.Name
 	s.destructiveStorageAcknowledgements = acknowledgements
 	s.state = HandoffAccepted
@@ -526,6 +545,48 @@ func (s *HandoffServer) handleConfigBundle(w http.ResponseWriter, r *http.Reques
 	s.mu.Unlock()
 
 	writeJSON(w, response)
+}
+
+// receiveBundle reads the posted config bundle, refusing one that this machine
+// cannot hold before reading it.
+func (s *HandoffServer) receiveBundle(w http.ResponseWriter, r *http.Request) ([]byte, *requestError) {
+	s.mu.Lock()
+	waiting := s.state == HandoffWaiting
+	s.mu.Unlock()
+	if !waiting {
+		return nil, &requestError{http.StatusConflict, "install already started"}
+	}
+	capacity := uint64(math.MaxInt64 - 1)
+	if s.bundleCapacity != nil {
+		var err error
+		if capacity, err = s.bundleCapacity(); err != nil {
+			return nil, &requestError{http.StatusInternalServerError, "check memory for config bundle: " + err.Error()}
+		}
+	}
+	tooLarge := &requestError{http.StatusRequestEntityTooLarge, BundleCapacityMessage(r.ContentLength, capacity)}
+	if r.ContentLength > 0 && uint64(r.ContentLength) > capacity {
+		return nil, tooLarge
+	}
+	// Sized up front so that the buffer is not copied as it grows.
+	body := bytes.NewBuffer(make([]byte, 0, max(r.ContentLength, 0)+bytes.MinRead))
+	if _, err := body.ReadFrom(http.MaxBytesReader(w, r.Body, int64(capacity))); err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			return nil, tooLarge
+		}
+		return nil, &requestError{http.StatusBadRequest, "read config bundle"}
+	}
+	return body.Bytes(), nil
+}
+
+// BundleCapacityMessage explains that a config bundle of size bytes, or of
+// unknown size when size is not positive, does not fit in capacity bytes.
+func BundleCapacityMessage(size int64, capacity uint64) string {
+	bundle := "the config bundle"
+	if size > 0 {
+		bundle = fmt.Sprintf("the %d MiB config bundle", (size+1<<20-1)>>20)
+	}
+	return fmt.Sprintf("not enough installer memory for %s, which carries the selected system extensions: it has room for %d MiB; select fewer or smaller extensions, or boot the installer on a machine with more RAM; no disk changes were made", bundle, capacity>>20)
 }
 
 func destructiveStorageAcknowledgements(r *http.Request) ([]string, error) {

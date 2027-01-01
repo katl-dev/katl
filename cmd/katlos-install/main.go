@@ -226,7 +226,7 @@ func bundleRunnerContext(bundlePath, manifestPath, stateDir, inputMode, inputSou
 func installSystemExtensionPayloads(payloads []configbundle.SystemExtensionPayload) []configapply.SystemExtensionPayload {
 	out := make([]configapply.SystemExtensionPayload, 0, len(payloads))
 	for _, payload := range payloads {
-		out = append(out, configapply.SystemExtensionPayload{Ref: payload.Ref, Data: slices.Clone(payload.Data), BundleManifest: payload.BundleManifest})
+		out = append(out, configapply.SystemExtensionPayload{Ref: payload.Ref, Data: payload.Data, BundleManifest: payload.BundleManifest})
 	}
 	return out
 }
@@ -421,12 +421,22 @@ func holdInstaller(ctx context.Context) error {
 }
 
 func fetchBundleURL(ctx context.Context, bundleURL, wantSHA256, runDir string) (string, error) {
-	body, err := fetchURLWithSHA256(ctx, bundleURL, wantSHA256, "bundle", 64<<20, false)
-	if err != nil {
-		return "", err
-	}
 	if err := os.MkdirAll(runDir, 0o755); err != nil {
 		return "", fmt.Errorf("create run dir: %w", err)
+	}
+	capacity, err := configBundleCapacity("/proc/meminfo", runDir)
+	if err != nil {
+		return "", fmt.Errorf("check memory for config bundle: %w", err)
+	}
+	// The bundle carries extension images, so its transfer is given longer
+	// than a manifest's.
+	body, err := fetchURLWithSHA256(ctx, bundleURL, wantSHA256, "bundle", int64(capacity), 30*time.Minute, false)
+	var tooLarge *responseTooLargeError
+	if errors.As(err, &tooLarge) {
+		return "", errors.New(handoff.BundleCapacityMessage(tooLarge.size, capacity))
+	}
+	if err != nil {
+		return "", err
 	}
 	path := filepath.Join(runDir, "config.katlcfg")
 	tmp, err := os.CreateTemp(runDir, ".config-bundle-*.katlcfg")
@@ -453,7 +463,7 @@ func fetchBundleURL(ctx context.Context, bundleURL, wantSHA256, runDir string) (
 }
 
 func fetchManifestURL(ctx context.Context, manifestURL, wantSHA256, runDir string) (string, error) {
-	body, err := fetchURLWithSHA256(ctx, manifestURL, wantSHA256, "manifest", 1<<20, true)
+	body, err := fetchURLWithSHA256(ctx, manifestURL, wantSHA256, "manifest", 1<<20, 30*time.Second, true)
 	if err != nil {
 		return "", err
 	}
@@ -484,7 +494,7 @@ func fetchManifestURL(ctx context.Context, manifestURL, wantSHA256, runDir strin
 	return path, nil
 }
 
-func fetchURLWithSHA256(ctx context.Context, rawURL, wantSHA256, label string, limit int64, requireDigest bool) ([]byte, error) {
+func fetchURLWithSHA256(ctx context.Context, rawURL, wantSHA256, label string, limit int64, timeout time.Duration, requireDigest bool) ([]byte, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, fmt.Errorf("parse %s URL: invalid URL", label)
@@ -512,7 +522,7 @@ func fetchURLWithSHA256(ctx context.Context, rawURL, wantSHA256, label string, l
 		return nil, fmt.Errorf("create %s request for %s: invalid URL", label, redactURL(rawURL))
 	}
 	client := http.Client{
-		Timeout: 30 * time.Second,
+		Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -525,18 +535,32 @@ func fetchURLWithSHA256(ctx context.Context, rawURL, wantSHA256, label string, l
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch %s URL: unexpected HTTP status %s", label, resp.Status)
 	}
+	if resp.ContentLength > limit {
+		return nil, &responseTooLargeError{label: label, limit: limit, size: resp.ContentLength}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return nil, fmt.Errorf("read %s URL response: %w", label, err)
 	}
 	if int64(len(body)) > limit {
-		return nil, fmt.Errorf("%s URL response exceeds %d bytes", label, limit)
+		return nil, &responseTooLargeError{label: label, limit: limit}
 	}
 	gotSHA256 := sha256.Sum256(body)
 	if got := hex.EncodeToString(gotSHA256[:]); wantSHA256 != "" && got != wantSHA256 {
 		return nil, fmt.Errorf("%s URL digest mismatch: got %s want %s", label, got, wantSHA256)
 	}
 	return body, nil
+}
+
+// responseTooLargeError reports a download over its limit. size is zero when
+// the server did not declare it.
+type responseTooLargeError struct {
+	label       string
+	limit, size int64
+}
+
+func (e *responseTooLargeError) Error() string {
+	return fmt.Sprintf("%s URL response exceeds %d bytes", e.label, e.limit)
 }
 
 func redactURL(raw string) string {
@@ -650,6 +674,7 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 		return err
 	}
 	server := handoff.NewHandoffServerWithDefaultImage(nil, media.Image)
+	server.SetBundleCapacity(func() (uint64, error) { return configBundleCapacity("/proc/meminfo", runDir) })
 	var mediaPayload katlosimage.Payload
 	var extensionRoot *os.Root
 	mediaConsumersClosed := true

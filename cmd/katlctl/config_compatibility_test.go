@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -157,6 +158,19 @@ func TestInstallBundleCompatibilityDiagnostic(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("old installer with a large bundle", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+			// Reading the body first keeps the response from racing the upload.
+			_, _ = io.Copy(io.Discard, request.Body)
+			http.Error(w, "read config bundle", http.StatusBadRequest)
+		}))
+		defer server.Close()
+		_, err := submitInstallBundle(context.Background(), server.Client(), server.URL, make([]byte, 64<<20+1), "digest", "cp-1", "", nil)
+		if err == nil || !strings.Contains(err.Error(), "boot installer media") {
+			t.Fatalf("error = %v, want installer media guidance", err)
+		}
+	})
 
 	t.Run("network failure", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())

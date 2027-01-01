@@ -796,3 +796,23 @@ func TestFetchBundleURLNamesConnectCause(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchBundleURLAcceptsLargeBundle(t *testing.T) {
+	bundle := make([]byte, 65<<20)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(bundle)
+	}))
+	t.Cleanup(server.Close)
+
+	path, err := fetchBundleURL(context.Background(), server.URL+"/cluster.katlcfg", "", t.TempDir())
+	if err != nil {
+		t.Fatalf("fetchBundleURL() error = %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("Stat() error = %v", err)
+	}
+	if info.Size() != int64(len(bundle)) {
+		t.Fatalf("bundle size = %d, want %d", info.Size(), len(bundle))
+	}
+}
