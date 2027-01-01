@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	fixture "github.com/katl-dev/katl/internal/extensionprovenance/provenancetest"
 	"github.com/katl-dev/katl/internal/extensionprovenance/verify"
+	"github.com/katl-dev/katl/internal/installer/configbundle"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	digest "github.com/opencontainers/go-digest"
 	specs "github.com/opencontainers/image-spec/specs-go"
@@ -204,6 +206,44 @@ func TestClusterApplyAdmitsExtensions(t *testing.T) {
 				t.Fatalf("records sent = %v:\n%s", got, document)
 			}
 		})
+	}
+}
+
+// Inspection commits nothing to a node, so a required policy does not refuse a
+// selection it has not admitted.
+func TestConfigInspectionUnderRequiredProvenance(t *testing.T) {
+	serveRegistry(t, exportedBundle(t, "driver"))
+	config := writeExtensionClusterConfig(t)
+	requireProvenance(t, config)
+
+	for _, args := range [][]string{{"config", "resolve", config}, {"config", "diff", config, config}} {
+		if err := run(t.Context(), args, io.Discard, io.Discard); err != nil {
+			t.Errorf("%s %s error = %v", args[0], args[1], err)
+		}
+	}
+}
+
+// A bundle compiled before the policy was enforced is inventory to a command
+// that sends nothing, and refused by one that does.
+func TestBundleInputUnderRequiredProvenance(t *testing.T) {
+	serveRegistry(t, exportedBundle(t, "driver"))
+	config := writeExtensionClusterConfig(t)
+	requireProvenance(t, config)
+	archive, _, err := configbundle.BuildArchive(configbundle.BuildRequest{SourcePath: config, ResolveSystemExtension: fetchExtension})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "cluster.katlcfg")
+	if err := os.WriteFile(path, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := loadNodeConfiguration(t.Context(), path, configbundle.PlanningInputs{}, nil); err != nil {
+		t.Fatalf("inventory read error = %v", err)
+	}
+	_, err = loadNodeConfiguration(t.Context(), path, configbundle.PlanningInputs{}, newExtensionAdmitter(t.Context(), io.Discard, nil))
+	if err == nil || !strings.Contains(err.Error(), "requires verified provenance") {
+		t.Fatalf("send error = %v, want a refusal", err)
 	}
 }
 

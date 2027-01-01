@@ -85,6 +85,8 @@ func resolveNodeConfig(sourcePath, nodeName string, stderr io.Writer) (configbun
 		KatlctlVersion: version,
 		KatlctlCommit:  commit,
 		CreatedBy:      "katlctl config resolve",
+
+		ResolveSystemExtension: fetchExtension,
 	})
 	if err != nil {
 		return configbundle.NodeResolution{}, withTargetImageFlags(err)

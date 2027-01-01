@@ -1260,9 +1260,6 @@ func buildMembers(source SourceConfig, normalized []byte, sourceDigest string, p
 		if err := systemextensionbundle.ValidateAdmissions(node.InstallManifest.Node, admissions); err != nil {
 			return nil, BundleManifest{}, fmt.Errorf("node %q: %w", node.Name, err)
 		}
-		if err := systemextensionbundle.RequireAdmissions(node.InstallManifest.Node, admissions, node.InstallManifest.KatlosImage.ExtensionRelease); err != nil {
-			return nil, BundleManifest{}, fmt.Errorf("node %q: %w; remove it from spec.nodes[].systemExtensions, or compile the ClusterConfig with katlctl config bundle", node.Name, err)
-		}
 		materialDesc, err := add("node-material", node.Name, "application/vnd.katl.node-material.v1+json", "nodes/"+node.Name+"/material.json", node, nil)
 		if err != nil {
 			return nil, BundleManifest{}, err

@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/spf13/cobra"
 )
 
@@ -415,6 +416,10 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster con
 	})
 	if err != nil {
 		return "", nil, fmt.Errorf("select node from compiled cluster config: %w", err)
+	}
+	// An installer of an earlier release does not enforce the policy.
+	if err := systemextensionbundle.RequireAdmissions(selected.InstallManifest.Node, selected.Node.SystemExtensionAdmissions, selected.InstallManifest.KatlosImage.ExtensionRelease); err != nil {
+		return "", nil, fmt.Errorf("node %s: %w; no node was changed. Install from the original ClusterConfig with the current katlctl", nodeName, err)
 	}
 	if selected.InstallManifest.Node.Identity.Management.Empty() {
 		return "", nil, fmt.Errorf("selected install bundle has no management identity; rebuild it with this katlctl release before installing")

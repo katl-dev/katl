@@ -164,7 +164,7 @@ func (request TrustedBundleRequest) admitExtensions(node manifest.NodeConfig, ma
 	// already admitted needs no record in the request.
 	if err := systemextensionbundle.RequireAdmissions(node, records.Admissions, request.CurrentRecord.ExtensionRelease); err != nil {
 		name := node.Identity.Hostname
-		return generation.ExtensionRecords{}, fmt.Errorf("node %s: %w; no node was changed. Apply it with katlctl cluster apply --config CLUSTER.yaml --node %s, or remove it from spec.nodes[].systemExtensions", name, err, name)
+		return generation.ExtensionRecords{}, fmt.Errorf("node %s: %w; no node was changed. Select a bundle whose attestation verifies, remove it from spec.nodes[].systemExtensions, or set systemExtensionPolicy.provenance to report, then run katlctl cluster apply --config CLUSTER.yaml --node %s", name, err, name)
 	}
 	return records, nil
 }

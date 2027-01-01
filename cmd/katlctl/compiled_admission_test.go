@@ -241,6 +241,35 @@ func TestInstallApplyAdmitsExtensions(t *testing.T) {
 		}
 	})
 
+	// An installer of an earlier release would install it.
+	t.Run("unverified bundle under required", func(t *testing.T) {
+		serveRegistry(t, exportedBundle(t, "driver"))
+		source := writeExtensionClusterConfig(t)
+		requireProvenance(t, source)
+		archive, _, err := configbundle.BuildArchive(configbundle.BuildRequest{
+			SourcePath: source, Planning: configbundle.PlanningInputs{KatlosImage: image}, ResolveSystemExtension: fetchExtension,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "cluster.katlcfg")
+		if err := os.WriteFile(path, archive, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		server := handoff.NewHandoffServerWithDefaultImage(nil, image)
+		installer := httptest.NewServer(server.Handler())
+		defer installer.Close()
+
+		err = run(t.Context(), []string{"install", "apply", "--config", path, "--endpoint", installer.URL, "--no-wait"}, io.Discard, io.Discard)
+
+		if err == nil || !strings.Contains(err.Error(), "requires verified provenance") {
+			t.Fatalf("error = %v, want a refusal", err)
+		}
+		if len(server.Bundle().Data) != 0 {
+			t.Fatal("the refused bundle reached the installer")
+		}
+	})
+
 	t.Run("unsigned", func(t *testing.T) {
 		fixtureLookups(t)
 		registry := &movingTag{judged: exportedBundle(t, "judged driver"), moved: exportedBundle(t, "moved driver")}

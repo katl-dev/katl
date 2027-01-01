@@ -194,6 +194,14 @@ func TestAdmissionRefusesInvalid(t *testing.T) {
 	}
 }
 
+func TestAdmissionRefusesUnverifiedUnderRequiredPolicy(t *testing.T) {
+	nodes := []admissionNode{{name: "a", policy: extensionprovenance.Policy{Provenance: extensionprovenance.Required}, selections: bundleSelections("registry.invalid/driver:stable")}}
+	_, err := admitExtensions(context.Background(), &fakeAdmitter{}, nodes)
+	if err == nil || !strings.Contains(err.Error(), "requires verified provenance") {
+		t.Fatalf("error = %v, want a refusal", err)
+	}
+}
+
 func TestAdmissionCutShortIsNotAVerdict(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
