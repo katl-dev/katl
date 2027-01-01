@@ -26,6 +26,9 @@ type ServeConfig struct {
 	Root       string
 	Listen     string
 	Dispatcher Dispatcher
+
+	// configure adjusts the server before startup recovery, in tests.
+	configure func(*Server)
 }
 
 type dispatcherShutdown interface {
@@ -62,34 +65,20 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 		return err
 	}
 	agentServer := NewServer(root, store)
+	if config.configure != nil {
+		config.configure(agentServer)
+	}
 	dispatcher := config.Dispatcher
-	var deferredPromotions []string
-	var recovering *Executor
+	var executor *Executor
 	if dispatcher == nil {
-		executor := NewExecutor(root, store, agentServer.AgentStartID)
+		executor = NewExecutor(root, store, agentServer.AgentStartID)
 		executor.nodeBootHealth = agentServer.nodeBootHealth
 		executor.BootMover = agentServer.BootMover
 		executor.recoveryKeys = agentServer.recoveryKeys
-		deferredPromotions, err = executor.recoverLivePromotions(ctx, currentBootID())
-		if err != nil {
-			return err
-		}
+		executor.unrecovered = agentServer.noteUnrecovered
 		dispatcher = executor
-		recovering = executor
 	}
-	if _, err := AuditStartup(store, timeNow(), deferredPromotions...); err != nil {
-		return err
-	}
-	if recovering != nil {
-		if err := recovering.restoreInterruptedExtensions(ctx, currentBootID(), deferredPromotions); err != nil {
-			log.Printf("recover interrupted operations: %v", err)
-		}
-	}
-	if err := recoverInterruptedOperations(agentServer.BootMover, store, timeNow(), deferredPromotions...); err != nil {
-		// Keep management available so an operator can inspect and repair the
-		// interrupted operation; its resource locks still block mutation.
-		log.Printf("recover interrupted operations: %v", err)
-	}
+	agentServer.recoverStartup(ctx, executor)
 
 	agentServer.Dispatcher = dispatcher
 	maintenanceCtx, stopMaintenance := context.WithCancel(ctx)
@@ -98,6 +87,56 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 	go func() { defer close(maintenanceDone); agentServer.maintainGenerations(maintenanceCtx, 5*time.Second) }()
 	err = agentServer.serveReloadable(ctx, network, address, ready)
 	return errors.Join(err, shutdownDispatcher(dispatcher))
+}
+
+// recoverStartup settles what an earlier agent left unfinished. No failure here
+// stops the agent: management is how the operator inspects and repairs the
+// node, and an operation that stays active still blocks mutation.
+func (s *Server) recoverStartup(ctx context.Context, executor *Executor) {
+	var deferred []string
+	if executor != nil {
+		var err error
+		deferred, err = executor.recoverLivePromotions(ctx, currentBootID())
+		if err != nil {
+			// Without knowing which promotions to defer, the later passes
+			// could discard a committed candidate.
+			log.Printf("recover live promotions: %v", err)
+			return
+		}
+	}
+	report, err := AuditStartup(s.Store, timeNow(), deferred...)
+	if err != nil {
+		log.Printf("audit startup: %v", err)
+		return
+	}
+	for _, failure := range report.Failed {
+		s.noteUnrecovered(failure.OperationID, failure.Err)
+		// An operation the audit could not settle is left to a later start.
+		deferred = append(deferred, failure.OperationID)
+	}
+	if executor != nil {
+		if err := executor.restoreInterruptedExtensions(ctx, currentBootID(), deferred); err != nil {
+			log.Printf("recover interrupted operations: %v", err)
+		}
+	}
+	if err := recoverInterruptedOperations(s.BootMover, s.Store, timeNow(), deferred...); err != nil {
+		log.Printf("recover interrupted operations: %v", err)
+	}
+}
+
+// unrecoveredNextAction is the way to run startup recovery again. 'katlctl node
+// reboot' cannot be it, because an active operation refuses it.
+const unrecoveredNextAction = "correct the cause in the failure reason, then reboot or power-cycle the node from its console so that startup recovery runs again"
+
+// noteUnrecovered records why startup recovery left an operation active. It is
+// held in memory because every start tries again, and is only called before
+// management is served.
+func (s *Server) noteUnrecovered(operationID string, err error) {
+	log.Printf("recover operation %s: %v", operationID, err)
+	if s.unrecovered == nil {
+		s.unrecovered = map[string]string{}
+	}
+	s.unrecovered[operationID] = err.Error()
 }
 
 // serveReloadable serves management and re-serves it on SIGHUP.

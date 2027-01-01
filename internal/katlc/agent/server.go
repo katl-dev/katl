@@ -114,6 +114,9 @@ type Server struct {
 	// encryptionCommands changes the unlock credentials of encrypted volumes.
 	encryptionCommands disk.CredentialRunner
 	stateTPM           stateTPMObservation
+	// unrecovered holds why startup recovery left an operation active. It is
+	// written only before management is served.
+	unrecovered map[string]string
 	// recoveryKeys is shared with the executor that runs the applies.
 	recoveryKeys          *recoveryKeyStage
 	RunEtcd               ToolRunner
@@ -411,7 +414,8 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	records := inventory.Records
 	ids := activeOperationIDs(records)
 	for _, record := range records {
-		if !record.Terminal && record.Interruption != "" && len(record.ResourceLocks) > 0 {
+		_, unrecovered := s.unrecovered[record.OperationID]
+		if !record.Terminal && (record.Interruption != "" || unrecovered) && len(record.ResourceLocks) > 0 {
 			bootHealth.Diagnostic = boothealth.AppendSentence(bootHealth.Diagnostic, fmt.Sprintf("Operation %s was interrupted and still blocks changes; see 'katlctl operations status %s <node>'", record.OperationID, record.OperationID))
 		}
 	}
@@ -1584,6 +1588,11 @@ func (s *Server) operationStatus(record operation.OperationRecord, includeDiagno
 	}
 	if record.KubeadmUpgradeEvidence != nil {
 		out.EtcdUpgrade = etcdEvidenceProto(record.KubeadmUpgradeEvidence.Etcd)
+	}
+	if reason, ok := s.unrecovered[record.OperationID]; ok && !record.Terminal {
+		out.RecoveryRequired = true
+		out.FailureReason = inventory.Redact("startup recovery failed: " + reason)
+		out.NextAction = unrecoveredNextAction
 	}
 	// Released agents left the flag on some failed operations.
 	if record.Terminal && record.Result != operation.ResultSucceeded {
