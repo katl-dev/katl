@@ -985,6 +985,15 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 	if err != nil || planted.ExitStatus != 0 {
 		return fmt.Errorf("plant earlier etcd snapshots: %w", errors.Join(err, commandErrorDetail(planted)))
 	}
+	// Processes with their own copy of the host's mounts, as pods holding the
+	// host root have, must still find a kubelet there after the upgrade.
+	for _, node := range []vmtest.RunningInstalledRuntimeNode{cpNode, workerNode} {
+		for _, propagation := range hostRootPropagations {
+			if err := runNodeScript(ctx, node, "systemd-run --quiet --collect --unit="+hostRootUnit(propagation)+" /usr/bin/unshare --mount --propagation "+propagation+" /usr/bin/sleep infinity"); err != nil {
+				return fmt.Errorf("%s: hold a %s copy of the host root: %w", node.Name, propagation, err)
+			}
+		}
+	}
 	command, err := katlctl.command(ctx, append(args, "--cordon", "--kubeconfig", kubeconfigPath)...)
 	if err != nil {
 		return err
@@ -1074,6 +1083,15 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 		if item.Name == cpNode.Name {
 			if err := verifyRetainedRecoveryPoints(ctx, item, record.KubernetesSysextUpdate.SnapshotStorageLocation, report.Nodes[0].Etcd.RetainedSnapshots); err != nil {
 				return err
+			}
+		}
+		// A private copy keeps the payload it was made with, and one that
+		// receives the host's mounts follows the upgrade.
+		for i, want := range []string{sourceVersion, targetVersion} {
+			propagation := hostRootPropagations[i]
+			unit := hostRootUnit(propagation)
+			if err := runNodeScript(ctx, item, fmt.Sprintf("test \"$(systemd-run --quiet --collect --wait --pipe /usr/bin/nsenter --target \"$(systemctl show --property=MainPID --value %s)\" --mount /usr/bin/kubelet --version)\" = 'Kubernetes %s' && systemctl stop %s", unit, want, unit)); err != nil {
+				return fmt.Errorf("%s: kubelet in a %s copy of the host root, want %s: %w", item.Name, propagation, want, err)
 			}
 		}
 		// The source payload is detached and, with nothing left running from
@@ -1175,13 +1193,27 @@ func assertUpgradeKeptMounts(ctx context.Context, merged map[string]string, node
 		if err != nil || mounted.ExitStatus != 0 {
 			return fmt.Errorf("list %s Kubernetes payloads: %w", node.Name, errors.Join(err, commandErrorDetail(mounted)))
 		}
-		active, err := runNodeCommand(ctx, node, []string{"readlink", "/run/katl/kubernetes"}, 4<<10)
-		if err != nil || active.ExitStatus != 0 {
-			return fmt.Errorf("read %s active Kubernetes payload: %w", node.Name, errors.Join(err, commandErrorDetail(active)))
+		dirs := strings.Fields(string(mounted.Stdout))
+		if len(dirs) != 1 {
+			return fmt.Errorf("%s holds Kubernetes payloads %v, want only the one it runs from", node.Name, dirs)
 		}
-		if got, want := strings.Fields(string(mounted.Stdout)), strings.Fields(string(active.Stdout)); !slices.Equal(got, want) {
-			return fmt.Errorf("%s holds Kubernetes payloads %v, want only the one it runs from, %v", node.Name, got, want)
+		if err := runNodeScript(ctx, node, fmt.Sprintf("test \"$(findmnt -no MAJ:MIN --mountpoint %s)\" = \"$(findmnt -no MAJ:MIN --mountpoint /run/katl/kubernetes)\"", dirs[0])); err != nil {
+			return fmt.Errorf("%s does not run from its only Kubernetes payload %s: %w", node.Name, dirs[0], err)
 		}
+	}
+	return nil
+}
+
+var hostRootPropagations = []string{"private", "slave"}
+
+func hostRootUnit(propagation string) string {
+	return "katl-vmtest-host-root-" + propagation + ".service"
+}
+
+func runNodeScript(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, script string) error {
+	result, err := runNodeCommand(ctx, node, []string{"systemd-run", "--quiet", "--collect", "--wait", "--pipe", "/bin/sh", "-c", script}, 4<<10)
+	if err != nil || result.ExitStatus != 0 {
+		return errors.Join(err, commandErrorDetail(result))
 	}
 	return nil
 }

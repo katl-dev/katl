@@ -385,6 +385,7 @@ type fakeMounts struct {
 	images  map[string]map[string]string
 	flags   string
 	mounted []string
+	devices int
 }
 
 func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
@@ -423,7 +424,26 @@ func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	write(f.t, info, string(mounts)+"90 1 7:0 / "+mount+" "+flags+" shared:1 - erofs /dev/loop0 ro\n")
+	// Each image has its own loop device, which a bind of it shares.
+	var device string
+	if source := args[len(args)-2]; slices.Contains(args, "--bind") {
+		for line := range strings.Lines(string(mounts)) {
+			if fields := strings.Fields(line); fields[4] == strings.TrimPrefix(source, f.root) {
+				device = fields[2]
+			}
+		}
+	} else {
+		for line := range strings.Lines(string(mounts)) {
+			if fields := strings.Fields(line); fields[4] == mount {
+				device = fields[2]
+			}
+		}
+		if device == "" {
+			f.devices++
+			device = fmt.Sprintf("7:%d", f.devices)
+		}
+	}
+	write(f.t, info, string(mounts)+"90 1 "+device+" / "+mount+" "+flags+" shared:1 - erofs /dev/loop0 ro\n")
 	return nil
 }
 

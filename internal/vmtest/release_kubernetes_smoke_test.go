@@ -46,7 +46,7 @@ func TestReleaseKubernetesUpgradeRollback(t *testing.T) {
 			ready, binary, _ := strings.Cut(text, "\n")
 			want := "/usr/bin/kubelet"
 			if mounted {
-				want = "/run/katl/extensions/kubernetes/"
+				want = "/run/katl/kubernetes/"
 			}
 			if ready != "ok" || !strings.HasPrefix(binary, want) {
 				return fmt.Errorf("%s: API server = %q, kubelet runs from %q, want %s", stage, ready, binary, want)
@@ -54,7 +54,7 @@ func TestReleaseKubernetesUpgradeRollback(t *testing.T) {
 			if !mounted {
 				return nil
 			}
-			options, err := j.observe("findmnt --noheadings --output OPTIONS --mountpoint \"$(readlink /run/katl/kubernetes)\"; test ! -e /run/extensions/kubernetes.raw && test ! -e /run/extensions/katl-kubernetes.raw")
+			options, err := j.observe("findmnt --noheadings --output OPTIONS --mountpoint /run/katl/kubernetes; test ! -e /run/extensions/kubernetes.raw && test ! -e /run/extensions/katl-kubernetes.raw")
 			if err != nil {
 				return fmt.Errorf("%s: payload mount: %w", stage, err)
 			}

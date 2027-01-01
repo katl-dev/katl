@@ -288,8 +288,14 @@ build and its checks read it or are checked against it. Katl provides
 extension's unit, and nothing else from the image: its `ssh.socket` and
 `ssh@.service` do not become units. `ethtool` and `socat` take their
 libraries from the base, which the change that adds the links has to check.
-A Kubernetes upgrade then stops the kubelet, replaces one link and starts
-the kubelet, where it runs `systemd-sysext refresh` today.
+The stable path is a mount of the selected payload and not a link to it. A
+process with a private copy of the host's mounts, such as a pod holding the
+host root, never sees a mount made after its copy, so a link would lead it to
+an empty directory. A mount keeps it on the payload it copied, as a merged
+payload does, and one that receives the host's mounts sees the new payload.
+
+A Kubernetes upgrade then stops the kubelet, replaces the mount at the stable
+path and starts the kubelet, where it runs `systemd-sysext refresh` today.
 
 After that move no code path refreshes a sysext merge on a running node, and
 the three refresh call sites reduce to the confext refresh in configuration

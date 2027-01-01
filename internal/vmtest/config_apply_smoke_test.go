@@ -537,7 +537,7 @@ func saveVMTestManagementContext(t *testing.T, ctx context.Context, result Resul
 func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, currentGeneration string) (*GuestControl, *AgentClient) {
 	t.Helper()
 	beforeLiveBootID := guestBootID(t, ctx, client)
-	beforePayload := readlinkOptional(t, ctx, guest, "/run/katl/kubernetes")
+	beforePayload := mountedPayload(t, ctx, guest)
 	beforeBootSelection := readGuestFile(t, ctx, guest, "/var/lib/katl/boot/selection.json")
 	rejectedGeneration := "2026.06.06-vmtest-rejected"
 	liveGeneration := "2026.06.06-vmtest-live"
@@ -563,7 +563,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		t.Fatalf("rejected validation = %+v, want fail closed next-boot module diagnostic", &rejected)
 	}
 	assertGuestMissing(t, ctx, guest, "/var/lib/katl/generations/"+rejectedGeneration)
-	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforePayload)
+	assertMountedPayload(t, ctx, guest, beforePayload)
 	if got := currentGenerationFromGuest(t, ctx, guest); got != currentGeneration {
 		t.Fatalf("current generation after rejected validation = %q, want %q", got, currentGeneration)
 	}
@@ -578,7 +578,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		t.Fatalf("rejected apply operation status = %+v, want fail closed before mutation", rejectedStatus)
 	}
 	assertGuestMissing(t, ctx, guest, "/var/lib/katl/generations/"+rejectedApplyGeneration)
-	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforePayload)
+	assertMountedPayload(t, ctx, guest, beforePayload)
 	if got := currentGenerationFromGuest(t, ctx, guest); got != currentGeneration {
 		t.Fatalf("current generation after rejected apply = %q, want %q", got, currentGeneration)
 	}
@@ -705,7 +705,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	if retained.GetGenerationId() != currentGeneration {
 		t.Fatalf("retained generation = %q, want %q", retained.GetGenerationId(), currentGeneration)
 	}
-	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforePayload)
+	assertMountedPayload(t, ctx, guest, beforePayload)
 	assertOperationRecordContains(t, ctx, guest, stagedAccepted.RecordPath, `"operationKind": "generation-stage"`, `"configApplyPhase": "next-boot"`)
 	if afterBootSelection := readGuestFile(t, ctx, guest, "/var/lib/katl/boot/selection.json"); afterBootSelection == beforeBootSelection {
 		t.Fatalf("boot selection did not change after staged config apply")
@@ -1876,7 +1876,7 @@ current-context: ""
 users: []
 `
 	assertGuestMissing(t, ctx, guest, kubeletConf)
-	beforePayload := readlinkOptional(t, ctx, guest, "/run/katl/kubernetes")
+	beforePayload := mountedPayload(t, ctx, guest)
 	beforeGeneration := currentGenerationFromGuest(t, ctx, guest)
 	markerSource := "/var/lib/katl/test-artifacts/config-apply/kubelet.conf"
 	if _, err := guest.WriteFile(ctx, GuestFileRequest{
@@ -1965,7 +1965,7 @@ users: []
 	assertGuestMissing(t, ctx, guest, "/etc/kubernetes/admin.conf")
 	assertGuestMissing(t, ctx, guest, "/etc/kubernetes/manifests/kube-apiserver.yaml")
 	assertGuestMissing(t, ctx, guest, "/var/lib/kubelet/config.yaml")
-	assertOptionalReadlink(t, ctx, guest, "/run/extensions/katl-kubernetes.raw", beforePayload)
+	assertMountedPayload(t, ctx, guest, beforePayload)
 	if got := currentGenerationFromGuest(t, ctx, guest); got != beforeGeneration {
 		t.Fatalf("current generation after rejected sysext update = %q, want %q", got, beforeGeneration)
 	}
@@ -2036,11 +2036,13 @@ func readlink(t *testing.T, ctx context.Context, guest *GuestControl, path strin
 	return strings.TrimSpace(readFile(t, record.Stdout))
 }
 
-func readlinkOptional(t *testing.T, ctx context.Context, guest *GuestControl, path string) string {
+// mountedPayload identifies the Kubernetes payload the node runs from, or
+// returns "" where none is mounted.
+func mountedPayload(t *testing.T, ctx context.Context, guest *GuestControl) string {
 	t.Helper()
 	record, err := guest.RunCommand(ctx, GuestCommandRequest{
-		Name:         "readlink-" + filepath.Base(path),
-		Argv:         []string{"readlink", path},
+		Name:         "mounted-payload",
+		Argv:         []string{"findmnt", "--noheadings", "--output", "MAJ:MIN", "--mountpoint", "/run/katl/kubernetes"},
 		AllowFailure: true,
 	})
 	if err != nil {
@@ -2049,20 +2051,18 @@ func readlinkOptional(t *testing.T, ctx context.Context, guest *GuestControl, pa
 	return strings.TrimSpace(readFile(t, record.Stdout))
 }
 
+func assertMountedPayload(t *testing.T, ctx context.Context, guest *GuestControl, want string) {
+	t.Helper()
+	if got := mountedPayload(t, ctx, guest); got != want {
+		t.Fatalf("mounted Kubernetes payload = %q, want %q", got, want)
+	}
+}
+
 func assertReadlink(t *testing.T, ctx context.Context, guest *GuestControl, path, want string) {
 	t.Helper()
 	if got := readlink(t, ctx, guest, path); got != want {
 		t.Fatalf("readlink %s = %q, want %q", path, got, want)
 	}
-}
-
-func assertOptionalReadlink(t *testing.T, ctx context.Context, guest *GuestControl, path, want string) {
-	t.Helper()
-	if want == "" {
-		assertGuestMissing(t, ctx, guest, path)
-		return
-	}
-	assertReadlink(t, ctx, guest, path, want)
 }
 
 func readGuestFile(t *testing.T, ctx context.Context, guest *GuestControl, path string) string {
