@@ -25,7 +25,7 @@ func TestRetentionConfiguration(t *testing.T) {
 	}
 
 	request.CurrentManifest = result.Manifest
-	if _, _, _, err := mergeRuntimeConfig(request); !errors.Is(err, ErrNoChanges) {
+	if _, _, _, _, err := mergeRuntimeConfig(request); !errors.Is(err, ErrNoChanges) {
 		t.Fatalf("repeat changed configuration: %v", err)
 	}
 	data, err := RenderNodeConfigurationChange(RenderNodeRequest{NodeName: "cp-1", Manifest: result.Manifest, SourceID: "lab", DesiredVersion: "3"})
