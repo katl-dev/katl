@@ -25,6 +25,10 @@ type Claim struct {
 	Name string `json:"name"`
 }
 
+// ReplacesUnitClaim is the kind of the claim by which a bundle replaces a base
+// unit. Its name is the unit.
+const ReplacesUnitClaim = "replaces-unit"
+
 // ABIArtifactKind is the artifact kind of a bundle built for the extension ABI.
 const ABIArtifactKind = "katl.system-extension.v3"
 
@@ -36,6 +40,17 @@ type Record struct {
 	Images       []Image       `json:"images,omitempty"`
 	ELFObjects   []ELFObject   `json:"elfObjects,omitempty"`
 	HookedFiles  []HookedFile  `json:"hookedFiles,omitempty"`
+}
+
+// ReplacedUnits returns the base units that the extension replaces.
+func (r Record) ReplacedUnits() []string {
+	var units []string
+	for _, claim := range r.Claims {
+		if claim.Kind == ReplacesUnitClaim {
+			units = append(units, claim.Name)
+		}
+	}
+	return units
 }
 
 // Image records the contents of one image under its activation file name.

@@ -199,6 +199,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
 		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
 	}
+	matrixDecision.Warnings = append(matrixDecision.Warnings, replacementWarnings(merged.Node, records.Extensions)...)
 	plannedSysexts, _, err := PlanSystemExtensions(request.GenerationID, request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads)
 	if err != nil {
 		return TrustedBundleResult{}, err
@@ -393,7 +394,11 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 		}
 		executor.StatusPath = statusPath
 		if containsChangeDomain(changes, DomainHostConfiguration) {
-			hostPlan := planHostConfigurationChange(effectiveHostConfiguration(request.CurrentManifest.Node), effectiveHostConfiguration(merged.Node), request.Root)
+			replaced, err := request.replacedUnits()
+			if err != nil {
+				return TrustedBundleResult{}, err
+			}
+			hostPlan := planHostConfigurationChange(runningHostConfiguration(request.CurrentManifest.Node, replaced), runningHostConfiguration(merged.Node, replaced), request.Root)
 			hostPlan.netdevs.protected = protectedNetworkEndpoints(request.CurrentManifest.Node, merged.Node, executor.ManagementAddress)
 			executor.HostConfiguration = &hostPlan
 		}
@@ -531,7 +536,8 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if err := manifest.Validate(merged); err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
-	if _, err := request.admitExtensions(merged.Node, request.SystemExtensionPayloads); err != nil {
+	records, err := request.admitExtensions(merged.Node, request.SystemExtensionPayloads)
+	if err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
 	matrixDecision, err := Plan(request.ApplyMode, changes)
@@ -552,6 +558,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if registrationWarning != "" && !slices.Contains(matrixDecision.Warnings, registrationWarning) {
 		matrixDecision.Warnings = append(matrixDecision.Warnings, registrationWarning)
 	}
+	matrixDecision.Warnings = append(matrixDecision.Warnings, replacementWarnings(merged.Node, records.Extensions)...)
 	files, err := configdomain.NativeEtcFiles(configdomain.RenderRequest{
 		Manifest:                 merged,
 		Kubeadm:                  kubeadm,
@@ -626,7 +633,11 @@ func declaresSystemExtensions(overlays ...NodeOverlay) bool {
 
 func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Change, []confext.NativeEtcFile, error) {
 	merged := request.CurrentManifest
-	currentHostConfiguration := effectiveHostConfiguration(request.CurrentManifest.Node)
+	replaced, err := request.replacedUnits()
+	if err != nil {
+		return manifest.Manifest{}, nil, nil, err
+	}
+	currentHostConfiguration := runningHostConfiguration(request.CurrentManifest.Node, replaced)
 	domains := domainAccumulator{}
 	var unsafeFiles []confext.NativeEtcFile
 	if err := validateOverlay("clusterDefaults", request.ClusterDefaults); err != nil {
@@ -754,7 +765,7 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		return merged, nil, nil, ErrNoChanges
 	}
 	if _, changed := domains.seen[DomainHostConfiguration]; changed {
-		hostPlan := planHostConfigurationChange(currentHostConfiguration, effectiveHostConfiguration(merged.Node), request.Root)
+		hostPlan := planHostConfigurationChange(currentHostConfiguration, runningHostConfiguration(merged.Node, replaced), request.Root)
 		domains.hostConfiguration = &hostPlan
 	}
 	return merged, domains.changes(request.ClusterDefaults, roleOverlay, nodeOverlay), slices.Concat(unsafeFiles, proxyFiles), nil

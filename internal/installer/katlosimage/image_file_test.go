@@ -120,7 +120,7 @@ func TestTargetFactsFromNewerRelease(t *testing.T) {
 	root := fixture.write(t, RoleInstall, nil)
 	writeFactsJSON(t, filepath.Join(root, RuntimeMetadataPath), map[string]any{
 		"sha256":      fixture.index.Components[0].SHA256,
-		"targetFacts": map[string]any{"schemaVersion": 3, "kernel": "changed shape"},
+		"targetFacts": map[string]any{"schemaVersion": 4, "kernel": "changed shape"},
 	})
 
 	var newer *targetfacts.NewerSchemaError

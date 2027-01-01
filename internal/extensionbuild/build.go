@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -116,7 +117,7 @@ func Build(ctx context.Context, request BuildRequest) (Built, error) {
 		Architecture: Architecture, Layout: layout,
 	}
 	record := map[string]string{FingerprintAnnotation: fingerprint, SDKAnnotation: request.SDK}
-	if err := writeLayout(ctx, mkfs, recipe.Name, entry, trees, record, layout); err != nil {
+	if err := writeLayout(ctx, mkfs, recipe, entry, trees, record, layout); err != nil {
 		return Built{}, err
 	}
 	if built.Contents, err = ReadLayout(ctx, layout); err != nil {
@@ -282,7 +283,8 @@ func memoryFile(content []byte, origin string) item {
 // writeLayout builds the images, packs the bundle and replaces layout with
 // the result. record is the annotations of the bundle manifest, which the
 // manifest digest covers.
-func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[string]tree, record map[string]string, layout string) error {
+func writeLayout(ctx context.Context, mkfs string, recipe Recipe, entry Entry, trees map[string]tree, record map[string]string, layout string) error {
+	name := recipe.Name
 	parent := filepath.Dir(layout)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
@@ -303,6 +305,9 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 		Requires: []extensionfacts.Requirement{
 			{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + systemextensionbundle.ABI + `"`)},
 		},
+	}
+	for _, unit := range recipe.ReplacesUnits {
+		request.Claims = append(request.Claims, extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: unit})
 	}
 	for _, image := range []struct {
 		class, file, role string
@@ -360,7 +365,8 @@ func writeLayout(ctx context.Context, mkfs, name string, entry Entry, trees map[
 
 // declare replaces the requirements and claims of request with those that
 // inspection derives from its images, and returns inspection's error for the
-// result. The request must already require the ABI: inspection derives nothing
+// result. Claims that the request already holds are the author's own, which
+// inspection verifies and never derives, and they stay. The request must already require the ABI: inspection derives nothing
 // from a bundle without requirements.
 func declare(request *systemextensionbundle.BuildRequest) error {
 	images := make(map[string]io.ReaderAt, len(request.Payloads))
@@ -382,6 +388,7 @@ func declare(request *systemextensionbundle.BuildRequest) error {
 		return systemextensionbundle.Inspect(built.Bundle, images, target, nil)
 	}
 
+	declared := request.Claims
 	// The first pass refuses the request as understated. Only its record
 	// matters, unless inspection stopped before deriving one.
 	record, err := inspect()
@@ -389,6 +396,12 @@ func declare(request *systemextensionbundle.BuildRequest) error {
 		return err
 	}
 	request.Requires, request.Claims = record.Requires, record.Claims
+	// A claim that inspection refused stays, so that the second pass refuses it.
+	for _, claim := range declared {
+		if !slices.Contains(request.Claims, claim) {
+			request.Claims = append(request.Claims, claim)
+		}
+	}
 
 	_, err = inspect()
 	return err

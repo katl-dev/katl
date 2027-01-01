@@ -77,8 +77,8 @@ so the code paths that refresh the sysext merge for the Kubernetes payload
 neither merge nor unmount it.
 
 The spike covers boot activation of commands and units, and the active state
-in status. It does not cover a change on a running node, which takes effect at
-the next boot, replacement of a base service, the boot-health observation
+in status, and replacement of a base service at boot. It does not cover a
+change on a running node, which takes effect at the next boot, the boot-health observation
 described under [Observation](#observation), or the CNI plugin entry. Boot
 activation refuses an image that holds an entry it does not provide.
 

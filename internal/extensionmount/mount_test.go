@@ -319,7 +319,7 @@ func writeImage(t *testing.T, root, version string) generation.MountedExtension 
 
 // writeGeneration writes a generation that selects one sysext per name, each
 // recorded with the given artifact kind.
-func writeGeneration(t *testing.T, root string, kinds map[string]string) map[string]generation.ExtensionRef {
+func writeGeneration(t *testing.T, root string, kinds map[string]string, claims ...extensionfacts.Claim) map[string]generation.ExtensionRef {
 	t.Helper()
 	generation.SetWriterVersion("test")
 	refs := map[string]generation.ExtensionRef{}
@@ -344,7 +344,7 @@ func writeGeneration(t *testing.T, root string, kinds map[string]string) map[str
 			OCIManifestDigest:    "sha256:" + ref.SHA256,
 			BundleManifestDigest: "sha256:" + ref.SHA256,
 			Payloads:             []generation.ExtensionPayload{{FileName: name + ".raw", Role: "systemd-sysext", SHA256: ref.SHA256}},
-			Record: extensionfacts.Record{ArtifactKind: kind, Images: []extensionfacts.Image{{
+			Record: extensionfacts.Record{ArtifactKind: kind, Claims: claims, Images: []extensionfacts.Image{{
 				FileName:      name + ".raw",
 				Class:         extensionrecord.Sysext,
 				ReleaseRecord: extensionrecord.Record{extensionrecord.ID: "katlos"},
@@ -430,5 +430,104 @@ func write(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestReplacedUnitMask(t *testing.T) {
+	const unit = "systemd-timesyncd.service"
+	root := t.TempDir()
+	write(t, filepath.Join(root, "proc/self/mountinfo"), "")
+	previous := writeImage(t, root, "first")
+	previous.ReplacedUnits = []string{unit}
+	kept := writeImage(t, root, "second")
+	kept.ReplacedUnits = []string{unit}
+	dropped := writeImage(t, root, "second")
+	image := map[string]string{
+		"usr/lib/systemd/system/chronyd.service":               "[Service]\n",
+		"usr/lib/extension-release.d/extension-release.chrony": "ID=katlos\n",
+	}
+	commands := &fakeMounts{t: t, root: root, images: map[string]map[string]string{previous.Ref.SHA256: image, kept.Ref.SHA256: image}}
+	if err := os.MkdirAll(filepath.Join(root, unitDir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mask := filepath.Join(root, unitDir, unit)
+
+	for range 2 {
+		if err := activate(t.Context(), root, previous, commands); err != nil {
+			t.Fatalf("activate() error = %v", err)
+		}
+	}
+	if target, err := os.Readlink(mask); err != nil || target != "/dev/null" {
+		t.Fatalf("mask = %q, %v, want /dev/null", target, err)
+	}
+	active := func() bool {
+		t.Helper()
+		got, err := Active(root, previous)
+		if err != nil {
+			t.Fatalf("Active() error = %v", err)
+		}
+		return got
+	}
+	if !active() {
+		t.Error("Active() = false with the unit masked")
+	}
+	if err := os.Remove(mask); err != nil {
+		t.Fatal(err)
+	}
+	if active() {
+		t.Error("Active() = true without the mask")
+	}
+	write(t, mask, "[Service]\n")
+	if active() {
+		t.Error("Active() = true with a unit file in place of the mask")
+	}
+	if err := activate(t.Context(), root, previous, commands); err == nil {
+		t.Error("activate() accepted a unit file in place of the mask")
+	}
+	if err := os.Remove(mask); err != nil {
+		t.Fatal(err)
+	}
+	if err := activate(t.Context(), root, previous, commands); err != nil {
+		t.Fatalf("activate() error = %v", err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		next   *generation.MountedExtension
+		masked bool
+	}{
+		{name: "next version still replaces", next: &kept, masked: true},
+		{name: "next version no longer replaces", next: &dropped},
+		{name: "removal"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := activate(t.Context(), root, previous, commands); err != nil {
+				t.Fatalf("activate() error = %v", err)
+			}
+			withdrawal, err := PlanWithdrawal(t.Context(), root, previous, test.next, commands)
+			if err != nil {
+				t.Fatalf("PlanWithdrawal() error = %v", err)
+			}
+			if err := withdrawal.Remove(); err != nil {
+				t.Fatalf("Remove() error = %v", err)
+			}
+			if _, err := os.Lstat(mask); (err == nil) != test.masked {
+				t.Errorf("mask remains: %v, want %v", err == nil, test.masked)
+			}
+		})
+	}
+}
+
+func TestMountedExtensionsCarryTheirReplacedUnits(t *testing.T) {
+	root := t.TempDir()
+	refs := writeGeneration(t, root, map[string]string{"chrony": "katl.system-extension.v3"},
+		extensionfacts.Claim{Kind: "state-directory", Name: "chrony"},
+		extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: "systemd-timesyncd.service"},
+	)
+
+	mounted, err := generation.MountedExtensions(root, generationID, []generation.ExtensionRef{refs["chrony"]})
+
+	if err != nil || !slices.Equal(generation.ReplacedUnits(mounted), []string{"systemd-timesyncd.service"}) {
+		t.Fatalf("replaced units = %v, %v", generation.ReplacedUnits(mounted), err)
 	}
 }

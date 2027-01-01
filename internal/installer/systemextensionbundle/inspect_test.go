@@ -840,3 +840,62 @@ func TestInspectRecordIgnoresTarget(t *testing.T) {
 		t.Fatalf("record depends on the target:\n%s\n%s", firstBytes, secondBytes)
 	}
 }
+
+// A replacement is what the bundle declares, and it holds only beside the
+// Conflicts= that makes systemd exclude the two units.
+func TestInspectReplacesUnitClaim(t *testing.T) {
+	const (
+		unit     = "/usr/lib/systemd/system/chronyd.service"
+		conflict = "[Unit]\nConflicts=systemd-timesyncd.service\n"
+	)
+	claim := extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: "systemd-timesyncd.service"}
+	for _, test := range []struct {
+		name, content string
+		claims        []extensionfacts.Claim
+		want          string
+		replaces      bool
+	}{
+		{name: "declared beside the conflict", content: conflict, claims: []extensionfacts.Claim{claim}, replaces: true},
+		{name: "conflict without the claim", content: conflict},
+		{
+			name:    "claim without the conflict",
+			content: "[Unit]\nAfter=systemd-timesyncd.service\n",
+			claims:  []extensionfacts.Claim{claim},
+			want:    "claim replaces-unit/systemd-timesyncd.service needs a unit of the image with Conflicts=",
+		},
+		{
+			name:    "conflict outside the unit section",
+			content: "[Service]\nConflicts=systemd-timesyncd.service\n",
+			claims:  []extensionfacts.Claim{claim},
+			want:    "needs a unit of the image with Conflicts=",
+		},
+		{
+			name:    "protected unit",
+			content: "[Unit]\nConflicts=sshd.service\n",
+			claims:  []extensionfacts.Claim{{Kind: extensionfacts.ReplacesUnitClaim, Name: "sshd.service"}},
+			want:    `invalid replaces-unit claim name "sshd.service"`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sysext := inspectionImage(t, []tarEntry{
+				{name: inspectSysextPath, content: inspectSysextRelease},
+				{name: unit, content: test.content},
+			})
+			bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
+			bundle.Claims = test.claims
+
+			result, err := Inspect(bundle, readers, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}, nil)
+
+			if test.want != "" {
+				expectInspection(t, err, test.want)
+				return
+			}
+			if err != nil {
+				t.Fatalf("Inspect() error = %v", err)
+			}
+			if got := slices.Contains(result.Claims, claim); got != test.replaces {
+				t.Fatalf("claims = %v, want replacement %v", result.Claims, test.replaces)
+			}
+		})
+	}
+}

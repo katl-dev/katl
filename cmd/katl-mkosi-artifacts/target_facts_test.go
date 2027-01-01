@@ -133,6 +133,7 @@ func TestRuntimeTargetFactsReleaseCheck(t *testing.T) {
 				ReservedExtensionIDs:        []string{"cdi", "cni", "containerd", "dbus-1", "extension-release.d", "firmware", "modules-load.d", "sysctl.d", "systemd", "udev"},
 				ReservedHandlerNames:        tt.reserved,
 				ReservedStateDirectoryNames: []string{"containerd", "etcd", "katl", "kubelet"},
+				ReplaceableUnits:            []string{"systemd-timesyncd.service"},
 				LegacyAcceptanceRule:        "none",
 			}
 			if !reflect.DeepEqual(facts.Policy, wantPolicy) {

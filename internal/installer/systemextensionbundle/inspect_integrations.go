@@ -196,6 +196,11 @@ func (i *inspector) unit(name string, data []byte) {
 		}
 		key, value = strings.Trim(key, " \t\r"), strings.Trim(value, " \t\r")
 		i.unitReference(name, key, value)
+		if section == "Unit" && key == "Conflicts" {
+			for _, word := range strings.Fields(value) {
+				i.conflicts[word] = name
+			}
+		}
 		if section != "Service" && section != "Socket" && section != "Mount" && section != "Swap" {
 			continue
 		}
@@ -250,6 +255,22 @@ func (i *inspector) unit(name string, data []byte) {
 	}
 	if pending.Len() != 0 {
 		i.reject("systemd unit", name, "unfinished continuation. Complete the directive")
+	}
+}
+
+// ADR-020, Replacing a base service. The claim is declared, never derived, and
+// holds only beside a Conflicts= on the unit, so that systemd excludes the two
+// from each other whatever Katl does.
+func (i *inspector) replacements(declared []extensionfacts.Claim) {
+	for _, claim := range declared {
+		if claim.Kind != extensionfacts.ReplacesUnitClaim {
+			continue
+		}
+		if unit, found := i.conflicts[claim.Name]; found {
+			i.claim(unit, claim)
+		} else {
+			i.reject("claim", "manifest.claims", "claim %s/%s needs a unit of the image with Conflicts=%s in [Unit]. Add it, or remove the claim", claim.Kind, claim.Name, claim.Name)
+		}
 	}
 }
 

@@ -15,12 +15,14 @@ import (
 )
 
 // Decide returns why the runtime that a candidate generation boots does not
-// admit its extension selection, joining every reason. records holds the record
+// admit the extension selection of node, its configuration, joining every
+// reason. records holds the record
 // of each selection that is not absent, as CandidateRecords returns them, so a
 // kept selection is judged by the same rules as a new one.
 //
 // Operator files derive no claims, and typed path conflicts are CheckPaths'.
-func Decide(runtime Runtime, selections []manifest.SystemExtension, records []generation.ExtensionEntry) error {
+func Decide(runtime Runtime, node manifest.NodeConfig, records []generation.ExtensionEntry) error {
+	selections := node.SystemExtensions
 	stored := generation.ExtensionRecords{Extensions: records}
 	var measured targetfacts.Facts
 	var measureErr error
@@ -48,6 +50,10 @@ func Decide(runtime Runtime, selections []manifest.SystemExtension, records []ge
 		// Claims are compared across the whole selection, whatever its kinds.
 		for _, claim := range record.Claims {
 			if owner, claimed := owners[claim]; claimed {
+				if claim.Kind == extensionfacts.ReplacesUnitClaim {
+					failures = append(failures, fmt.Errorf("system extensions %q and %q both replace %s. Deselect one", owner, repository, claim.Name))
+					continue
+				}
 				failures = append(failures, fmt.Errorf("system extensions %q and %q both claim %s %q. Deselect one, or rebuild one bundle with another name", owner, repository, claim.Kind, claim.Name))
 				continue
 			}
@@ -72,6 +78,9 @@ func Decide(runtime Runtime, selections []manifest.SystemExtension, records []ge
 			refuse("%w", err)
 		}
 		for _, claim := range record.Claims {
+			if claim.Kind == extensionfacts.ReplacesUnitClaim && !slices.Contains(measured.Policy.ReplaceableUnits, claim.Name) {
+				refuse("runtime %s does not let an extension replace %s (it lists %q). Deselect the extension, or upgrade the host to a release that lists the unit", runtime.Root.RuntimeVersion, claim.Name, measured.Policy.ReplaceableUnits)
+			}
 			if slices.Contains(reservedNames(measured.Policy, claim.Kind), claim.Name) {
 				refuse("claim %s %q is reserved by the target. Rebuild the bundle with an unused name", claim.Kind, claim.Name)
 			}
@@ -82,7 +91,59 @@ func Decide(runtime Runtime, selections []manifest.SystemExtension, records []ge
 			}
 		}
 	}
+	failures = append(failures, replacementContradictions(node, records)...)
 	return errors.Join(failures...)
+}
+
+// Replacement is a base unit that a selected extension replaces.
+type Replacement struct{ Unit, Repository string }
+
+// Replacements returns what the selected extensions of node replace.
+func Replacements(node manifest.NodeConfig, records []generation.ExtensionEntry) []Replacement {
+	stored := generation.ExtensionRecords{Extensions: records}
+	var replacements []Replacement
+	for _, selection := range node.SystemExtensions {
+		if absent(selection) {
+			continue
+		}
+		entry, found := stored.Lookup(SelectionBinding(selection))
+		if !found {
+			continue
+		}
+		for _, unit := range entry.Record.ReplacedUnits() {
+			replacements = append(replacements, Replacement{Unit: unit, Repository: selection.Repository()})
+		}
+	}
+	return replacements
+}
+
+// replacementContradictions refuses a configuration that asks for a unit that a
+// selected extension replaces. Katl masks it under /run, so the configuration
+// cannot have it enabled, and a unit file under /etc would override the mask.
+func replacementContradictions(node manifest.NodeConfig, records []generation.ExtensionEntry) []error {
+	config := manifest.NormalizeHostConfiguration(node.HostConfiguration)
+	var failures []error
+	for _, replaced := range Replacements(node, records) {
+		refuse := func(format string, args ...any) {
+			failures = append(failures, fmt.Errorf("system extension %q replaces %s: "+format, append([]any{replaced.Repository, replaced.Unit}, args...)...))
+		}
+		if slices.Contains(config.EnabledUnits, replaced.Unit) {
+			refuse("remove %q from hostConfiguration.enabledUnits", replaced.Unit)
+		}
+		for _, selection := range node.SystemExtensions {
+			for _, unit := range selection.Units {
+				if !absent(selection) && unit.Name == replaced.Unit && (unit.Enable || unit.RequiredForBootHealth) {
+					refuse("remove %q from the units of system extension %q", replaced.Unit, selection.Repository())
+				}
+			}
+		}
+		for _, file := range node.OperatorFiles() {
+			if file.Path == "/etc/systemd/system/"+replaced.Unit {
+				refuse("remove the file %s from %s", file.Path, file.Origin)
+			}
+		}
+	}
+	return failures
 }
 
 // CheckBinding compares the architecture, runtime interface and kernel that a
@@ -115,8 +176,12 @@ func checkPlatform(targetArchitecture, targetInterface, architecture string, int
 // reservedNames returns the names that a target keeps claims of a kind from
 // taking. The state directory names apply to all four directory kinds.
 func reservedNames(policy targetfacts.Policy, kind string) []string {
-	if kind == "containerd.runtime" {
+	switch kind {
+	case "containerd.runtime":
 		return policy.ReservedHandlerNames
+	case extensionfacts.ReplacesUnitClaim:
+		// A target lists what may be replaced instead of reserving names.
+		return nil
 	}
 	return policy.ReservedStateDirectoryNames
 }

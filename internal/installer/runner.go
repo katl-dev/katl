@@ -376,7 +376,7 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		if err != nil {
 			return fmt.Errorf("record selected extensions before disk preparation: %w. Remove the extension from systemExtensions or select another bundle of it, then run katlctl install apply again", err)
 		}
-		if err := systemextensionbundle.Decide(runtime, install.Manifest.Node.SystemExtensions, install.extensionEntries); err != nil {
+		if err := systemextensionbundle.Decide(runtime, install.Manifest.Node, install.extensionEntries); err != nil {
 			return fmt.Errorf("check selected extensions before disk preparation: %w", err)
 		}
 		install.runtimeReadsUninventoried = runtimecapability.Declares(payload.ReadRuntimeMember, targetfacts.ExtensionRecordsV2Capability)

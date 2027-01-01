@@ -41,7 +41,7 @@ func TestSystemdBootTransaction(t *testing.T) {
 		t.Fatalf("configured target files = %#v, want:\n%s", target, want)
 	}
 
-	plan, err := PrepareSystemdActivation(context.Background(), mergedGenerationRoot(t), node, &fakeCommandRunner{})
+	plan, err := PrepareSystemdActivation(context.Background(), mergedGenerationRoot(t), node, nil, &fakeCommandRunner{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestSystemdBootTransaction(t *testing.T) {
 // when no unit is enabled.
 func TestEmptyBootActivationStartsTarget(t *testing.T) {
 	node := manifest.NodeConfig{HostConfiguration: manifest.HostConfiguration{MaskedUnits: []string{"systemd-timesyncd.service"}}}
-	plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), node, &fakeCommandRunner{})
+	plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), node, nil, &fakeCommandRunner{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestBootActivationRejectsGenerationWithoutTarget(t *testing.T) {
 	root := t.TempDir()
 	node := manifest.NodeConfig{HostConfiguration: manifest.HostConfiguration{EnabledUnits: []string{"systemd-timesyncd.service"}}}
 
-	_, err := PrepareSystemdActivation(t.Context(), root, node, &fakeCommandRunner{})
+	_, err := PrepareSystemdActivation(t.Context(), root, node, nil, &fakeCommandRunner{})
 	if err == nil || !strings.Contains(err.Error(), "older than v2026.10.0") {
 		t.Fatalf("error = %v, want unsupported generation guidance", err)
 	}
@@ -217,7 +217,7 @@ func TestBootNotificationsWaitForExtensions(t *testing.T) {
 		}
 		return CommandResult{Stdout: state}, nil
 	})
-	plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), node, runner)
+	plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), node, nil, runner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestBootDerivesSystemdComponentNotification(t *testing.T) {
 			return CommandResult{}, nil
 		}
 	})
-	plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), node, runner)
+	plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), node, nil, runner)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -48,7 +48,7 @@ func decide(runtime Runtime, extensions ...kept) error {
 			Payloads: binding.Payloads, Record: extension.record,
 		})
 	}
-	return Decide(runtime, selections, records)
+	return Decide(runtime, manifest.NodeConfig{SystemExtensions: selections}, records)
 }
 
 func TestDecideJudgesKeptSelectionsAgainstTheRuntime(t *testing.T) {
@@ -179,9 +179,124 @@ func TestDecideBindsLegacySelectionsToTheRuntime(t *testing.T) {
 func TestDecideRefusesASelectionWithoutARecord(t *testing.T) {
 	selection := keptExtension("demo", ArtifactKind).selection
 
-	err := Decide(runtimeOf("2026.12.0"), []manifest.SystemExtension{selection}, nil)
+	err := Decide(runtimeOf("2026.12.0"), manifest.NodeConfig{SystemExtensions: []manifest.SystemExtension{selection}}, nil)
 
 	if err == nil || !strings.Contains(err.Error(), "holds no record") {
 		t.Fatalf("Decide() = %v, want the unrecorded selection refused", err)
+	}
+}
+
+func TestDecideReplacements(t *testing.T) {
+	timesync := extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: "systemd-timesyncd.service"}
+	resolved := extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: "systemd-resolved.service"}
+	chrony := keptExtension("chrony", ABIArtifactKind, timesync)
+
+	host := func(config manifest.HostConfiguration) manifest.NodeConfig {
+		return manifest.NodeConfig{HostConfiguration: config}
+	}
+	unitFile := manifest.HostConfiguration{Sets: map[string]manifest.HostConfigurationSet{
+		"clock": {Files: []manifest.HostConfigurationFile{{Path: "/etc/systemd/system/systemd-timesyncd.service", Content: new("[Service]\n")}}},
+	}}
+	dropIn := manifest.HostConfiguration{Sets: map[string]manifest.HostConfigurationSet{
+		"clock": {Files: []manifest.HostConfigurationFile{{Path: "/etc/systemd/system/systemd-timesyncd.service.d/a.conf", Content: new("[Unit]\n")}}},
+	}}
+
+	for _, test := range []struct {
+		name       string
+		node       manifest.NodeConfig
+		extensions []kept
+		selected   []manifest.SystemExtensionUnit
+		// files are the configuration files of the last selection.
+		files []manifest.HostConfigurationFile
+		want  string
+	}{
+		// timesyncd is enabled by default, which is not a contradiction.
+		{name: "listed unit", extensions: []kept{chrony}},
+		{name: "drop-in and configuration of the replaced service", node: host(dropIn), extensions: []kept{chrony}},
+		{
+			name:       "masked by the configuration too",
+			node:       host(manifest.HostConfiguration{MaskedUnits: []string{"systemd-timesyncd.service"}}),
+			extensions: []kept{chrony},
+		},
+		{
+			name:       "unit the target does not list",
+			extensions: []kept{keptExtension("chrony", ABIArtifactKind, resolved)},
+			want:       "does not let an extension replace systemd-resolved.service",
+		},
+		{
+			name:       "two replacements of one unit",
+			extensions: []kept{chrony, keptExtension("ntpsec", ABIArtifactKind, timesync)},
+			want:       `"registry.example/chrony" and "registry.example/ntpsec" both replace systemd-timesyncd.service. Deselect one`,
+		},
+		{
+			name:       "enabled by the configuration",
+			node:       host(manifest.HostConfiguration{EnabledUnits: []string{"systemd-timesyncd.service"}}),
+			extensions: []kept{chrony},
+			want:       `remove "systemd-timesyncd.service" from hostConfiguration.enabledUnits`,
+		},
+		{
+			name:       "enabled by a selection",
+			extensions: []kept{chrony},
+			selected:   []manifest.SystemExtensionUnit{{Name: "systemd-timesyncd.service", Enable: true}},
+			want:       `remove "systemd-timesyncd.service" from the units of system extension "registry.example/chrony"`,
+		},
+		{
+			name:       "unit file that would override the mask",
+			node:       host(unitFile),
+			extensions: []kept{chrony},
+			want:       `remove the file /etc/systemd/system/systemd-timesyncd.service from hostConfiguration set "clock"`,
+		},
+		{
+			name:       "unit file from a selection's configuration",
+			extensions: []kept{chrony, keptExtension("demo", ABIArtifactKind)},
+			files:      []manifest.HostConfigurationFile{{Path: "/etc/systemd/system/systemd-timesyncd.service", Content: new("[Service]\n")}},
+			want:       `remove the file /etc/systemd/system/systemd-timesyncd.service from system extension "registry.example/demo"`,
+		},
+		{name: "unit file without the replacement", node: host(unitFile), extensions: []kept{keptExtension("demo", ABIArtifactKind)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := runtimeOf("2026.12.0-dev.3")
+			runtime.TargetFacts = func() (targetfacts.Facts, error) {
+				return targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{Systemd: 259}}, nil
+			}
+			node := test.node
+			var records []generation.ExtensionEntry
+			for i, extension := range test.extensions {
+				selection := extension.selection
+				if i == 0 {
+					selection.Units = test.selected
+				}
+				if i == len(test.extensions)-1 {
+					selection.Configuration.Files = test.files
+				}
+				binding := SelectionBinding(selection)
+				node.SystemExtensions = append(node.SystemExtensions, selection)
+				records = append(records, generation.ExtensionEntry{
+					Repository:        selection.Repository(),
+					OCIManifestDigest: binding.OCIManifestDigest, BundleManifestDigest: binding.BundleManifestDigest,
+					Payloads: binding.Payloads, Record: extension.record,
+				})
+			}
+
+			err := Decide(runtime, node, records)
+
+			if test.want == "" {
+				if err != nil {
+					t.Fatalf("Decide() = %v, want admission", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("Decide() = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestReplaceableUnitsAreNotProtected(t *testing.T) {
+	for _, unit := range targetfacts.ExtensionPolicy().ReplaceableUnits {
+		if manifest.ProtectedSystemdUnit(unit) {
+			t.Errorf("%s is both replaceable and protected", unit)
+		}
 	}
 }
