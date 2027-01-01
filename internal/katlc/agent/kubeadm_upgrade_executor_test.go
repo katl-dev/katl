@@ -261,7 +261,7 @@ func TestKubeadmUpgradeCarriesExtensionRecords(t *testing.T) {
 	executor.WaitBeforeKubeadm = func(context.Context, time.Duration) error { return nil }
 	executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
 	var commands [][]string
-	executor.RunTool = successfulUpgradeTool(&commands)
+	executor.RunTool = mountingTool(successfulUpgradeTool(&commands))
 
 	if err := executor.Execute(t.Context(), record); err != nil {
 		t.Fatalf("Execute() error = %v", err)
@@ -300,7 +300,7 @@ func TestKubeadmUpgradeLeavesAMountedExtensionActive(t *testing.T) {
 	executor.WaitBeforeKubeadm = func(context.Context, time.Duration) error { return nil }
 	executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
 	var commands [][]string
-	executor.RunTool = successfulUpgradeTool(&commands)
+	executor.RunTool = mountingTool(successfulUpgradeTool(&commands))
 
 	if err := executor.Execute(t.Context(), record); err != nil {
 		t.Fatalf("Execute() error = %v", err)
