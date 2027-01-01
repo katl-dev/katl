@@ -81,6 +81,10 @@ func TestBootstrapContinuation(t *testing.T) {
 			if !bootstrapContinuationEligible(original) {
 				t.Fatalf("not resumable: %+v", original)
 			}
+			// A rerun completes this candidate, so nothing may advise removing it.
+			if strings.Contains(original.NextAction, "generations remove") {
+				t.Fatalf("next action = %q, want the resumable candidate kept", original.NextAction)
+			}
 			pinnedInput := original.BootstrapRequest.KubeadmInputDigest
 			if strings.HasPrefix(failure, "legacy-") {
 				// Recreate the persisted receipt shape from before input pinning;

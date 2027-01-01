@@ -975,7 +975,7 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 		default:
 			next := volumes.nextAction(nextAction)
 			if pending != "" {
-				next = removeCandidateFirst(pending, record.ConfigApplyRequest.NodeName, next)
+				next = removeCandidateFirst(e.Root, pending, next)
 			}
 			record.FailNeedsRepair(now, reason, next)
 		}
@@ -986,8 +986,8 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 
 // removeCandidateFirst leads a next action with the removal of the candidate
 // generation that refuses every later change until it is gone.
-func removeCandidateFirst(candidate, node, next string) string {
-	return fmt.Sprintf("before retrying, run '%s'; %s", generation.RemoveCandidateCommand(candidate, node), next)
+func removeCandidateFirst(root, candidate, next string) string {
+	return fmt.Sprintf("before retrying, %s; %s", generation.CandidateRemovalSteps(root, candidate), next)
 }
 
 func configApplyRequestFromProto(req *agentapi.ConfigApplyOperationRequest) operation.ConfigApplyRequest {

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -725,14 +726,32 @@ func (e *Executor) failRecordPhase(operationID string, eventID string, eventType
 	}
 	updated, updateErr := e.update(operationID, eventID, eventType, func(record operation.OperationRecord) (operation.OperationRecord, error) {
 		record.Phase = phase
+		next := nextAction + e.pendingBootstrapCandidate(record)
 		if cleanupErr != nil {
-			record.FailNeedsRepair(now, inventory.Redact(cause.Error()), nextAction)
+			record.FailNeedsRepair(now, inventory.Redact(cause.Error()), next)
 		} else {
-			record.Fail(now, inventory.Redact(cause.Error()), nextAction)
+			record.Fail(now, inventory.Redact(cause.Error()), next)
 		}
 		return record, nil
 	})
 	return updated, errors.Join(cleanupErr, updateErr)
+}
+
+// pendingBootstrapCandidate is what the next action of a bootstrap or join that
+// failed before kubeadm adds about the candidate generation it leaves. After
+// kubeadm the candidate is what a rerun completes, so it must not be removed.
+func (e *Executor) pendingBootstrapCandidate(record operation.OperationRecord) string {
+	if record.BootstrapRequest == nil || record.ExternalMutationStarted {
+		return ""
+	}
+	id := cmp.Or(record.CandidateGenerationID, record.BootstrapRequest.CandidateGenerationID)
+	if id == "" {
+		return ""
+	}
+	if _, status, err := generation.ReadGeneration(e.Root, id); err != nil || status.CommitState != generation.CommitStateCandidate {
+		return ""
+	}
+	return fmt.Sprintf(". Candidate generation %q is left pending, which refuses configuration apply and upgrades until it is removed; running the same command again is still possible. To remove it, %s", id, generation.CandidateRemovalSteps(e.Root, id))
 }
 
 func (e *Executor) gateBootstrapReadiness(ctx context.Context, record operation.OperationRecord, plan toolPlan) (operation.OperationRecord, error) {

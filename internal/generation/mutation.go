@@ -14,10 +14,23 @@ const RecoveryGuidance = "Repair the cause, then run 'katlctl node reboot <node>
 	"Otherwise boot a known-good generation from the boot menu; its healthy boot makes it the default and clears the recovery state. " +
 	"If none boots, reinstall the node"
 
-// RemoveCandidateCommand is the command that removes a pending candidate
+// removeCandidateCommand is the command that removes a pending candidate
 // generation from the node named node.
-func RemoveCandidateCommand(generationID, node string) string {
+func removeCandidateCommand(generationID, node string) string {
 	return fmt.Sprintf("katlctl node generations remove %s %s --config cluster.yaml", generationID, node)
+}
+
+// CandidateRemovalSteps tells the operator how to remove pending candidate
+// generation id. Removal is refused while the activation links lead into the
+// candidate, as a failed live change leaves them, until a reboot releases it.
+func CandidateRemovalSteps(root, id string) string {
+	node := NodeName(root)
+	steps := fmt.Sprintf("run '%s'", removeCandidateCommand(id, node))
+	// Rebooting is safe when the links cannot be read; a refused removal is not.
+	if linked, err := linkedGenerations(root); err != nil || linked[id] {
+		steps = fmt.Sprintf("run 'katlctl node reboot %s --config cluster.yaml', then %s", node, steps)
+	}
+	return steps
 }
 
 // NodeName is the inventory name the node at root enrolled with, for commands
@@ -59,7 +72,7 @@ func (m *BootMover) ValidateMutationBase(expected string) error {
 		}
 		for _, item := range items {
 			if item.Status.CommitState == CommitStateCandidate {
-				return fmt.Errorf("candidate generation %q is pending; complete it or explicitly remove it before applying configuration or upgrading, with '%s'", item.Spec.GenerationID, RemoveCandidateCommand(item.Spec.GenerationID, NodeName(m.root)))
+				return fmt.Errorf("candidate generation %q is pending, which refuses configuration apply and upgrades. A failed bootstrap or join can be run again. To remove the candidate, %s", item.Spec.GenerationID, CandidateRemovalSteps(m.root, item.Spec.GenerationID))
 			}
 		}
 		return nil
