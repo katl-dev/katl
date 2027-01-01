@@ -49,3 +49,9 @@ cannot follow both.
 [Install `katl-extension`](https://github.com/katl-dev/katl/blob/main/docs/reference/katl-extension.md#install)
 from a KatlOS release, and change any script or workflow that calls the removed
 commands. A `katlctl` up to v2027.1.1 that you already have keeps its commands.
+
+`katl-extension` runs the extension SDK that the workspace's
+`katl-extensions.yaml` names, whatever the tool's own version. A file with
+`sdk: "1"`, which the extension template carried, names no SDK and is refused:
+delete that line, or set it to a KatlOS release.
+[Read how a workspace names its SDK](https://github.com/katl-dev/katl/blob/main/docs/reference/katl-extension.md#the-workspaces-sdk).

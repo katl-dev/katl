@@ -42,7 +42,7 @@ func newAuthorCommands(ctx context.Context, stdout, stderr io.Writer) []*cobra.C
 			return runner.Start(ctx, sdk, stdout, stderr)
 		}
 		// --sdk selects the image and is consumed here: it never reaches the SDK's argv.
-		command.Flags().String("sdk", "", "run this extension SDK image, "+extensionsdk.Repository+"@sha256:DIGEST, instead of the one of this katl-extension's release")
+		command.Flags().String("sdk", "", "run this extension SDK image, "+extensionsdk.Repository+"@sha256:DIGEST, for this command only")
 		command.Example = "katl-extension " + command.Use + " --sdk " + extensionsdk.Repository + "@sha256:DIGEST"
 		return command
 	}
@@ -76,8 +76,9 @@ func newAuthorCommands(ctx context.Context, stdout, stderr io.Writer) []*cobra.C
 		author("new", &cobra.Command{
 			Use:   "new NAME",
 			Short: "Create a recipe and unit skeleton for a new system extension in extensions/NAME",
-			Long:  "Create extensions/NAME with a recipe and a unit skeleton.\n\n" + sdkNote,
-			Args:  cobra.ExactArgs(1),
+			Long: "Create extensions/NAME with a recipe and a unit skeleton. In a workspace without " + extensionsdk.WorkspaceFile + ", also write\n" +
+				"it with the version and digest of the SDK that ran, unless --sdk selected it.\n\n" + sdkNote,
+			Args: cobra.ExactArgs(1),
 		}),
 		pin,
 		author("build", &cobra.Command{
@@ -93,6 +94,7 @@ func newAuthorCommands(ctx context.Context, stdout, stderr io.Writer) []*cobra.C
 	}
 }
 
-var sdkNote = "The command runs in the extension SDK image of this katl-extension's release, with podman or docker. The container sees\n" +
-	"the current directory, which is the workspace, and for test the --target image, read-only. A katl-extension that is\n" +
-	"not a release, such as a development build, needs --sdk to name an image by digest."
+var sdkNote = "The command runs in the extension SDK image of the release that " + extensionsdk.WorkspaceFile + " names, or without one\n" +
+	"of this katl-extension's release, with podman or docker. The container sees the current directory, which is the\n" +
+	"workspace, and for test the --target image, read-only. A katl-extension that is not a release, such as a development\n" +
+	"build, needs " + extensionsdk.WorkspaceFile + " or --sdk to name the SDK."

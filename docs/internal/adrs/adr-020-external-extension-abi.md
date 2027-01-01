@@ -1164,12 +1164,14 @@ install or upgrade image mounted read-only at `/target`. The label
 `dev.katl.extension-sdk.contract=4` names that contract; a committed argv
 fixture tests it, and the launcher refuses an image whose label differs.
 `katl-extension` runs the SDK rootless with podman or docker. In a workspace it
-runs the SDK version that `katl-extensions.yaml` names, by the digest in the
-workspace lock, or by a digest resolved from that version's tag until a lock
-records it. Its own version never replaces the workspace's. Outside a workspace
-that names one, it runs the SDK of its own version. It refuses an SDK whose
-contract label differs from the one it speaks before any container starts, and
-names the `katl-extension` version to install. It passes the builder the
+runs the SDK that `katl-extensions.yaml` names as `sdk: VERSION[@sha256:DIGEST]`,
+by that digest, or by a digest resolved from the version's tag while the file
+holds none. Its own version never replaces the workspace's. Outside a workspace
+that names one, it runs the SDK of its own version, and `new` writes the file
+with that version and digest. `--sdk` with a digest overrides both for one
+command and is never written. It refuses an SDK whose contract label differs
+from the one it speaks before any container starts, and names the
+`katl-extension` version to install. It passes the builder the
 reference of the image that runs it, as `build`'s `--sdk`, and the bundle
 records it.
 The release inventory owner names the SDK's artifact beside the extension
