@@ -15,7 +15,7 @@ var payload = map[string]string{
 	"usr/lib/systemd/system/kubelet.service":                   "[Service]\n",
 	"usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf": "[Service]\n",
 	// A published payload also holds units that the node must not run.
-	"usr/lib/systemd/system/ssh.socket": "[Socket]\n",
+	"usr/lib/systemd/system/ssh.socket":  "[Socket]\n",
 	"usr/share/licenses/ethtool/LICENSE": "text\n",
 }
 
