@@ -190,10 +190,12 @@ always passes its scoped validator; it can never be admitted as private
 content.
 
 A class that is not provided is a requirement no target satisfies, so an
-image that uses it is rejected. A later release provides a class by adding it
-to its target facts once the behavior is established: a boot observation for
-`dbus.system` and `udev.rules`, the existing activation owner taking the
-files as input for `sysctl` and `modules-load`, and a decision under
+image that uses it is rejected. Inspection also refuses an image that uses a
+class it has no validator for, whatever the files say, so no such bundle is
+built. A release provides a class together with its validator, by adding the
+class to its target facts once the behavior is established: a boot
+observation for `dbus.system` and `udev.rules`, the existing activation owner
+taking the files as input for `sysctl` and `modules-load`, and a decision under
 [ADR-013](adr-013-firmware-and-cpu-microcode-support.md) for `firmware`.
 
 No ABI version allows `/usr/lib/modules`, `/usr/lib/katl`,
@@ -423,6 +425,8 @@ ignores `KATL_EXTENSION_ABI`.
   among them because it starts the unit it names. The refusing directives also
   reject a word that holds a specifier or a quote, and `Sockets=` one that
   holds a backslash, because the name systemd would read cannot be judged.
+  Neither a udev rule nor a D-Bus service file may cause a protected unit to
+  start either.
 - **Unit names.** A socket, timer or path unit cannot be named after a
   protected service, nor an automount unit after a protected mount, because it
   activates the unit of its own name. No unit name has `-` directly before its
@@ -452,9 +456,7 @@ files, and it does not judge:
 - an ordering cycle built from `After=` and `Before=`, which systemd breaks by
   dropping a job;
 - aliases of base units, `RequiresMountsFor=`, `WantsMountsFor=`, or
-  `FailureAction=` and similar settings;
-- content other than unit files, such as `ENV{SYSTEMD_WANTS}` in udev rules and
-  `SystemdService=` in D-Bus service files, which also start units.
+  `FailureAction=` and similar settings.
 
 The protected names belong to the release, as the other unit name rules do, and
 a release can protect further names.

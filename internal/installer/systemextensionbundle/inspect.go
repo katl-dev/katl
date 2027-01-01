@@ -105,6 +105,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 		}
 		check.image(reader, descriptor.SizeBytes, class, descriptor.FileName, name, expected)
 	}
+	check.unvalidatedClasses()
 	check.closure(plugins)
 	check.accounts()
 	check.runtimeHandlers()
@@ -271,6 +272,16 @@ func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.
 		}
 	}
 	i.images = append(i.images, facts)
+}
+
+// ADR-020, Layout. Content that nothing judges is refused whatever it says, so
+// that no published bundle holds what a later validator would refuse.
+func (i *inspector) unvalidatedClasses() {
+	for _, class := range slices.Sorted(maps.Keys(i.classes)) {
+		if !slices.Contains(inspectedClasses, class) {
+			i.reject("path class", i.classes[class], "%s content is not supported in an extension yet. Remove the files of this class", class)
+		}
+	}
 }
 
 func (i *inspector) metadata(image *extensionimage.Image, entry extensionimage.Entry) ([]byte, bool) {

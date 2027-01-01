@@ -3,6 +3,7 @@ package systemextensionbundle
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -525,15 +526,74 @@ func TestInspectRefusesBaseHandler(t *testing.T) {
 	}
 }
 
+// A class without a validator is refused whatever its files say, including when
+// the manifest declares it.
 func TestInspectDeferredPathClass(t *testing.T) {
-	bundle, readers := inspectionBundle(inspectionImage(t, []tarEntry{
+	const rule = `ACTION=="add", ENV{DEMO}="1"` + "\n"
+	const service = "[D-BUS Service]\nName=dev.katl.Demo\nExec=/opt/katl/demo/bin/demo\n"
+	for _, test := range []struct{ class, path, content, refused string }{
+		{class: "dbus.system", path: "/usr/share/dbus-1/system.d/demo.conf", content: "<busconfig/>\n"},
+		{class: "dbus.system", path: "/usr/share/dbus-1/system-services/dev.katl.Demo.service", content: service},
+		{class: "dbus.system", path: "/etc/dbus-1/system.d/demo.conf", content: "<busconfig/>\n"},
+		{class: "udev.rules", path: "/usr/lib/udev/rules.d/90-demo.rules", content: rule},
+		{class: "udev.rules", path: "/etc/udev/rules.d/90-demo.rules", content: rule},
+		// A tree class starts at its root directory.
+		{class: "firmware", path: "/usr/lib/firmware/demo/blob", content: "firmware", refused: "/usr/lib/firmware"},
+		{class: "sysctl", path: "/usr/lib/sysctl.d/90-demo.conf", content: "vm.swappiness=1\n"},
+		{class: "sysctl", path: "/etc/sysctl.d/90-demo.conf", content: "vm.swappiness=1\n"},
+		{class: "modules-load", path: "/usr/lib/modules-load.d/demo.conf", content: "dummy\n"},
+		{class: "modules-load", path: "/etc/modules-load.d/demo.conf", content: "dummy\n"},
+		{class: "cdi", path: "/usr/share/cdi/demo.json", content: "{}\n"},
+		{class: "cdi", path: "/etc/cdi/demo.json", content: "{}\n"},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			sysext := []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}
+			var confext []byte
+			if entry := (tarEntry{name: test.path, content: test.content}); strings.HasPrefix(test.path, "/etc/") {
+				confext = inspectionImage(t, []tarEntry{{name: inspectConfextPath, content: inspectConfextRelease}, entry})
+			} else {
+				sysext = append(sysext, entry)
+			}
+			bundle, readers := inspectionBundle(inspectionImage(t, sysext), confext, "core", test.class)
+
+			result, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+
+			refused := cmp.Or(test.refused, test.path)
+			expectInspection(t, err, fmt.Sprintf("path class at %q: %s content is not supported", refused, test.class))
+			// A release that does not provide the class refuses the bundle too.
+			if err := Evaluate(result.Requires, Facts{ABIVersions: []string{ABI}, PathClasses: []string{"core"}}); err == nil || !strings.Contains(err.Error(), test.class) {
+				t.Errorf("target admitted a deferred path class: %v", err)
+			}
+		})
+	}
+}
+
+func TestInspectReportsADeferredClassOnce(t *testing.T) {
+	sysext := inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
-		{name: "/usr/lib/firmware/demo/blob", content: "firmware"},
-	}), nil, "core")
-	result, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
-	expectInspection(t, err, "manifest understates requirements", "firmware")
-	if err := Evaluate(result.Requires, Facts{ABIVersions: []string{ABI}, PathClasses: []string{"core"}}); err == nil || !strings.Contains(err.Error(), "firmware") {
-		t.Fatalf("target admitted a deferred path class: %v", err)
+		{name: "/usr/lib/udev/rules.d/90-demo.rules"},
+		{name: "/usr/lib/udev/rules.d/91-demo.rules"},
+	})
+	bundle, readers := inspectionBundle(sysext, nil, "core", "udev.rules")
+
+	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+
+	expectInspection(t, err, "udev.rules content is not supported")
+	if got := strings.Count(err.Error(), "content is not supported"); got != 1 {
+		t.Errorf("refusals = %d, want 1:\n%v", got, err)
+	}
+}
+
+// A release must not advertise a class whose content nothing judges.
+func TestAdvertisedPathClassesAreInspected(t *testing.T) {
+	facts := abiFacts("2027.1.0-dev.0")
+	if len(facts.PathClasses) == 0 {
+		t.Fatal("a development build advertises no path class")
+	}
+	for _, class := range facts.PathClasses {
+		if !slices.Contains(inspectedClasses, class) {
+			t.Errorf("advertised path class %q has no validator", class)
+		}
 	}
 }
 

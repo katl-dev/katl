@@ -110,6 +110,10 @@ for the prefix instead, for example with `--prefix=/opt/katl/NAME`. A source
 that is not an archive is made executable when it is installed under the
 prefix's `bin`, `sbin` or `libexec`; an archive member keeps its mode.
 
+An extension cannot yet ship udev rules, D-Bus policy or service files,
+firmware, `sysctl.d` or `modules-load.d` fragments, or CDI specifications.
+Inspection refuses them, so the build fails. Remove these files.
+
 To compile from source, add `build` to the recipe and write the script it names:
 
 ```yaml
