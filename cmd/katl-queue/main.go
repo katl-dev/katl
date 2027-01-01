@@ -113,8 +113,9 @@ first that applies:
                       checks or for enqueue
   blocked/unknown     nothing above explains it; katl-queue comments on what to check
 A Hold: line that names neither dependency nor maintainer gives no reason of
-its own. blocked/gate and blocked/maintainer set by hand stay while no reason
-is derived.
+its own. blocked/gate set by hand stays until someone removes it, and no reason
+above replaces it. blocked/maintainer set by hand stays while no reason is
+derived.
 cache exits 1 when usage that remains exceeds a family budget or the alert
 threshold.
 
