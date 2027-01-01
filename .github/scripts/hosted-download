@@ -84,13 +84,34 @@ if [[ "${1:-}" == --select || "${1:-}" == --fetch ]]; then
             : > "$part"
             have=0
         fi
+        # The marker holds the offset of a resume while its request runs, so one
+        # left behind means that attempt was ended. If it added nothing, ask
+        # for the whole file rather than the same offset again.
+        resumed=$part.resumed
+        if [[ -e "$resumed" ]]; then
+            if ((have > 0 && have == $(< "$resumed"))); then
+                echo "resuming $noun $id at byte $have received nothing; starting over" >&2
+                : > "$part"
+                have=0
+            fi
+            rm -f -- "$resumed"
+        fi
         if ((have < size)); then
             if ((have > 0)); then
                 echo "resuming $noun $id at byte $have of $size" >&2
                 request=(-H "Range: bytes=$have-" "${request[@]}")
+                echo "$have" > "$resumed"
+            fi
+            # gh 2.97 and later read a body that starts like text to its end
+            # before writing any of it, to search it for terminal escapes, and
+            # refuse one that has them. A resumed body can start like anything.
+            # The ci shell of an older source ref has a gh without the flag.
+            if [[ "$(gh api --help)" == *--allow-escape-sequences* ]]; then
+                request=(--allow-escape-sequences "${request[@]}")
             fi
             status=0
             api "${request[@]}" >> "$part" || status=$?
+            rm -f -- "$resumed"
             if ((status != 0)); then
                 http=$(cat -- "$scratch/api.status")
                 # gh writes the body of an HTTP error to the output too.
