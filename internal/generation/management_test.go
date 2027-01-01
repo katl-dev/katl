@@ -694,3 +694,36 @@ func TestSelectOtherRuntimeRecordsNoOwner(t *testing.T) {
 		t.Fatalf("owner marker for other: %v, want none", err)
 	}
 }
+
+// The files under a mounted confext or merged sysext must outlive the selection
+// that activated them: Kubernetes upgrades and manual selections move the
+// selection on without relinking.
+func TestLinkedGenerationIsKept(t *testing.T) {
+	for link, source := range map[string]string{
+		DefaultConfextsActivationDir + "/katl-node":  "confext",
+		DefaultExtensionsActivationDir + "/tool.raw": "sysext/tool.raw",
+	} {
+		t.Run(link, func(t *testing.T) {
+			root, now := managementFixture(t)
+			for i := range 7 {
+				managedFixture(t, root, fmt.Sprintf("gen-%d", i), "root-a", "1", now.Add(time.Duration(i-100)*24*time.Hour))
+			}
+			path := rootedPathUnchecked(root, link)
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(GenerationRecordsDir+"/gen-0/"+source, path); err != nil {
+				t.Fatal(err)
+			}
+			m, _ := moverOn(t, root, "current")
+
+			removed, err := m.Prune(Retention{}, now)
+			if err != nil || !slices.Contains(removed, "gen-1") || slices.Contains(removed, "gen-0") {
+				t.Fatalf("Prune() = %v, %v; want gen-1 removed and linked gen-0 kept", removed, err)
+			}
+			if err := m.Remove("gen-0"); err == nil {
+				t.Fatal("removed a linked generation")
+			}
+		})
+	}
+}
