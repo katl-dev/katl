@@ -14,6 +14,10 @@ import (
 // Recovery derives eligibility from the durable health receipt written before
 // promotion's external boot-default change. It never reruns workload mutation
 // or infers success from a stale operation phase.
+//
+// A promotion that cannot be recovered is deferred: it keeps its record and
+// locks for a later start, and never fails the others or this call. The error
+// is only for the operation store as a whole.
 func (e *Executor) recoverLivePromotions(ctx context.Context, bootID string) ([]string, error) {
 	records, err := readableOperations(e.Store)
 	if err != nil {
@@ -37,16 +41,19 @@ func (e *Executor) recoverLivePromotions(ctx context.Context, bootID string) ([]
 		}
 		// Boot identity and apply evidence can reflect a partially projected
 		// promotion. Keep its receipt eligible for recovery on a later startup.
-		mover, err := e.bootMover()
-		if err != nil {
-			return nil, err
-		}
-		if err := mover.Read(func(generation.BootSelectionRecord) error { return nil }); err != nil {
-			if errors.Is(err, generation.ErrBootMoveBlocked) {
-				deferred = append(deferred, id)
-				continue
+		deferPromotion := func(err error) {
+			deferred = append(deferred, id)
+			if e.unrecovered != nil {
+				e.unrecovered(id, err)
 			}
-			return nil, err
+		}
+		mover, err := e.bootMover()
+		if err == nil {
+			err = mover.Read(func(generation.BootSelectionRecord) error { return nil })
+		}
+		if err != nil {
+			deferPromotion(err)
+			continue
 		}
 		// Live health from another boot cannot establish which payload is active
 		// now. Resume across a reboot only when this boot's activation recorded
@@ -73,7 +80,7 @@ func (e *Executor) recoverLivePromotions(ctx context.Context, bootID string) ([]
 		}
 		if err := e.recoverLivePromotion(ctx, record, spec); err != nil {
 			if errors.Is(err, generation.ErrBootMoveBlocked) {
-				deferred = append(deferred, id)
+				deferPromotion(err)
 				continue
 			}
 			_, persistErr := e.update(id, "promotion-recovery-failed", "promotion-recovery-failed", func(record operation.OperationRecord) (operation.OperationRecord, error) {
@@ -82,7 +89,7 @@ func (e *Executor) recoverLivePromotions(ctx context.Context, bootID string) ([]
 				return record, nil
 			})
 			if persistErr != nil {
-				return nil, persistErr
+				deferPromotion(errors.Join(err, persistErr))
 			}
 		}
 	}
