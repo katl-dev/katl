@@ -193,8 +193,8 @@ not built for this KatlOS release. A configuration apply that keeps it is refuse
 Remove its extension from `systemExtensions`, or select a release of it built
 for this KatlOS version, then apply again.
 
-A live configuration apply and a Kubernetes upgrade run the same check after
-they merge again, and fail with the same lines.
+A live configuration apply runs the same check after it merges configuration
+extensions again, and fails with the same lines.
 
 ## Agent access failures
 
