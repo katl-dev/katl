@@ -160,7 +160,7 @@ management; trusted-network is opt-in. Run any command with --help for examples 
 	configCmd.AddCommand(newConfigAddNodeCommand(ctx, stdout))
 	configCmd.AddCommand(newConfigValidateCommand(stdout, stderr))
 	configCmd.AddCommand(newConfigSchemaCommand(stdout, stderr))
-	configCmd.AddCommand(newConfigBundleCommand(stdout, stderr))
+	configCmd.AddCommand(newConfigBundleCommand(ctx, stdout, stderr))
 	configCmd.AddCommand(newConfigResolveCommand(stdout, stderr))
 	configCmd.AddCommand(newConfigDiffCommand(stdout, stderr))
 	renderNodeCmd := newConfigRenderNodeCommand(stdout, stderr)
@@ -2390,13 +2390,19 @@ type configBundleReport struct {
 	Output      string                            `json:"output"`
 	ArchiveSize int64                             `json:"archiveSizeBytes"`
 	Warnings    []configbundle.CompilationWarning `json:"warnings,omitempty"`
+	Extensions  []extensionPlanEntry              `json:"extensions,omitempty"`
 }
 
-func newConfigBundleCommand(stdout, stderr io.Writer) *cobra.Command {
+func newConfigBundleCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Command {
 	opts := configBundleOptions{}
 	cmd := &cobra.Command{
 		Use:   "bundle SOURCE --output PATH",
 		Short: "Compile a cluster config into a Katl config bundle",
+		Long: `Compile a cluster config into a Katl config bundle.
+
+The command checks the provenance of every bundle: selection before it downloads
+the extension, lists the verdicts and stores them in the bundle. An invalid
+attestation stops it without writing the bundle.`,
 		Args: func(_ *cobra.Command, args []string) error {
 			if len(args) != 1 {
 				return fmt.Errorf("exactly one source config path is required")
@@ -2405,7 +2411,7 @@ func newConfigBundleCommand(stdout, stderr io.Writer) *cobra.Command {
 			return nil
 		},
 		RunE: func(_ *cobra.Command, _ []string) error {
-			return runConfigBundle(opts, stdout, stderr)
+			return runConfigBundle(ctx, opts, stdout, stderr)
 		},
 	}
 	cmd.Flags().StringVar(&opts.outputPath, "output", "", "bundle output path")
@@ -2414,7 +2420,7 @@ func newConfigBundleCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-func runConfigBundle(opts configBundleOptions, stdout, stderr io.Writer) error {
+func runConfigBundle(ctx context.Context, opts configBundleOptions, stdout, stderr io.Writer) error {
 	if strings.TrimSpace(opts.outputPath) == "" {
 		return fmt.Errorf("--output is required")
 	}
@@ -2427,11 +2433,15 @@ func runConfigBundle(opts configBundleOptions, stdout, stderr io.Writer) error {
 		return fmt.Errorf("prepare management access: %w", err)
 	}
 	result, err := configbundle.WriteArchive(opts.outputPath, configbundle.BuildRequest{
-		SourcePath:     opts.sourcePath,
-		KatlctlVersion: version,
-		KatlctlCommit:  commit,
-		CreatedBy:      configBundleCreator,
-		Planning:       configbundle.PlanningInputs{KatlosImage: katlosImage, ManagementIdentities: managementIdentities},
+		Context:           ctx,
+		SourcePath:        opts.sourcePath,
+		KatlctlVersion:    version,
+		KatlctlCommit:     commit,
+		CreatedBy:         configBundleCreator,
+		Planning:          configbundle.PlanningInputs{KatlosImage: katlosImage, ManagementIdentities: managementIdentities},
+		ExtensionAdmitter: newExtensionAdmitter(ctx, stderr, nil),
+
+		ResolveSystemExtension: fetchExtension,
 	})
 	if err != nil {
 		return err
@@ -2442,6 +2452,10 @@ func runConfigBundle(opts configBundleOptions, stdout, stderr io.Writer) error {
 		Output:      opts.outputPath,
 		ArchiveSize: result.ArchiveSize,
 		Warnings:    result.Warnings,
+		Extensions:  compiledExtensionEntries(result.SystemExtensionReport),
+	}
+	if err := writeExtensionPlan(stderr, report.Extensions); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {

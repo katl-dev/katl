@@ -54,8 +54,9 @@ type BuildRequest struct {
 	Context                   context.Context
 	ResolveSystemExtension    func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)
 	SystemExtensionAdmissions map[string][]extensionprovenance.Record
-	// ExtensionAdmitter makes PlanConfiguration admit bundle selections. Nil
-	// performs no admission.
+	// ExtensionAdmitter makes PlanConfiguration and BuildArchive admit bundle
+	// selections. Nil performs no admission. BuildArchive replaces
+	// SystemExtensionAdmissions with the records it admits.
 	ExtensionAdmitter ExtensionAdmitter
 	SourcePath        string
 	KatlctlVersion    string
@@ -81,6 +82,9 @@ type Result struct {
 	Manifest    BundleManifest
 	ArchiveSize int64
 	Warnings    []CompilationWarning
+	// SystemExtensionReport lists the admission of each selection, when
+	// BuildArchive admitted them.
+	SystemExtensionReport []ExtensionReportEntry
 }
 
 type CompilationWarning struct {
@@ -424,10 +428,18 @@ func compileSource(request BuildRequest, deferExtensions bool) (compiledSource, 
 	}
 	var extensionBundles map[string]systemextensionbundle.Resolved
 	var selections map[string][]systemextensionbundle.Selection
+	var admitted admissions
 	if deferExtensions {
 		source, selections, err = configurationSelections(source)
 	} else {
-		source, extensionBundles, err = resolveSystemExtensionBundles(buildContext, source, request.Planning, request.ResolveSystemExtension)
+		fetch := request.ResolveSystemExtension
+		if request.ExtensionAdmitter != nil {
+			admitted, fetch, err = admitAcquisition(buildContext, request.ExtensionAdmitter, source, request.Planning.Nodes, fetch)
+			if err != nil {
+				return compiledSource{}, err
+			}
+		}
+		source, extensionBundles, err = resolveSystemExtensionBundles(buildContext, source, request.Planning, fetch)
 	}
 	if err != nil {
 		return compiledSource{}, err
@@ -514,6 +526,7 @@ func compileSource(request BuildRequest, deferExtensions bool) (compiledSource, 
 		kubeadmConfigs:   kubeadmConfigs,
 		extensionBundles: extensionBundles,
 		selections:       selections,
+		admitted:         admitted,
 		warnings:         warnings,
 	}, nil
 }
@@ -526,6 +539,7 @@ type compiledSource struct {
 	kubeadmConfigs   map[string]kubeadmconfig.Plan
 	extensionBundles map[string]systemextensionbundle.Resolved
 	selections       map[string][]systemextensionbundle.Selection
+	admitted         admissions
 	warnings         []CompilationWarning
 }
 
@@ -533,6 +547,9 @@ func BuildArchive(request BuildRequest) ([]byte, Result, error) {
 	compiled, err := compileSource(request, false)
 	if err != nil {
 		return nil, Result{}, err
+	}
+	if request.ExtensionAdmitter != nil {
+		request.SystemExtensionAdmissions = compiled.admitted.records
 	}
 	members, manifest, err := buildMembers(compiled.source, compiled.normalized, compiled.sourceDigest, compiled.plan, compiled.kubeadmConfigs, compiled.extensionBundles, request)
 	if err != nil {
@@ -563,7 +580,7 @@ func BuildArchive(request BuildRequest) ([]byte, Result, error) {
 	if err != nil {
 		return nil, Result{}, err
 	}
-	return archive, Result{Digest: manifestDigest, Manifest: manifest, ArchiveSize: int64(len(archive)), Warnings: compiled.warnings}, nil
+	return archive, Result{Digest: manifestDigest, Manifest: manifest, ArchiveSize: int64(len(archive)), Warnings: compiled.warnings, SystemExtensionReport: compiled.admitted.report}, nil
 }
 
 func systemExtensionReferenceWarnings(config clusterplan.Config) []CompilationWarning {

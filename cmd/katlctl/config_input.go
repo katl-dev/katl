@@ -46,12 +46,8 @@ func loadNodeConfiguration(ctx context.Context, path string, planning configbund
 			Planning:          planning,
 			ExtensionAdmitter: admitter,
 		})
-		var incomplete *configbundle.IncompleteAdmissionError
-		if errors.As(err, &incomplete) && errors.Is(incomplete, context.DeadlineExceeded) {
-			return nodeConfigurationInput{}, fmt.Errorf("admission of %s did not finish within --timeout; no node was changed. Rerun with a longer --timeout.", incomplete.Reference)
-		}
 		if err != nil {
-			return nodeConfigurationInput{}, err
+			return nodeConfigurationInput{}, explainAdmissionError(err)
 		}
 		result.Extensions = compiled.SystemExtensionReport
 		result.ClusterName = compiled.ClusterName
@@ -71,7 +67,7 @@ func loadNodeConfiguration(ctx context.Context, path string, planning configbund
 		}
 		return result, nil
 	}
-	loaded, err := loadKatlConfig(path, configBundleCreator, configbundle.PlanningInputs{}, nil)
+	loaded, err := loadKatlConfig(ctx, path, configBundleCreator, configbundle.PlanningInputs{}, nil, nil)
 	if err != nil {
 		return nodeConfigurationInput{}, err
 	}
@@ -109,7 +105,19 @@ func loadNodeConfiguration(ctx context.Context, path string, planning configbund
 	return result, nil
 }
 
-func loadKatlConfig(path, createdBy string, planning configbundle.PlanningInputs, stderr io.Writer) (katlConfigInput, error) {
+// explainAdmissionError names the remedy for an admission that --timeout cut
+// short.
+func explainAdmissionError(err error) error {
+	var incomplete *configbundle.IncompleteAdmissionError
+	if errors.As(err, &incomplete) && errors.Is(incomplete, context.DeadlineExceeded) {
+		return fmt.Errorf("admission of %s did not finish within --timeout; no node was changed. Rerun with a longer --timeout.", incomplete.Reference)
+	}
+	return err
+}
+
+// loadKatlConfig returns path as a config bundle, compiling ClusterConfig YAML.
+// admitter admits the bundle selections of the YAML before they are fetched.
+func loadKatlConfig(ctx context.Context, path, createdBy string, planning configbundle.PlanningInputs, admitter configbundle.ExtensionAdmitter, stderr io.Writer) (katlConfigInput, error) {
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return katlConfigInput{}, fmt.Errorf("--config is required")
@@ -122,14 +130,18 @@ func loadKatlConfig(path, createdBy string, planning configbundle.PlanningInputs
 	_, sourceErr := configbundle.DecodeSource(bytes.NewReader(data))
 	if sourceErr == nil {
 		archive, result, err := configbundle.BuildArchive(configbundle.BuildRequest{
-			SourcePath:     path,
-			KatlctlVersion: version,
-			KatlctlCommit:  commit,
-			CreatedBy:      createdBy,
-			Planning:       planning,
+			Context:           ctx,
+			SourcePath:        path,
+			KatlctlVersion:    version,
+			KatlctlCommit:     commit,
+			CreatedBy:         createdBy,
+			Planning:          planning,
+			ExtensionAdmitter: admitter,
+
+			ResolveSystemExtension: fetchExtension,
 		})
 		if err != nil {
-			return katlConfigInput{}, fmt.Errorf("compile --config %s: %w", path, err)
+			return katlConfigInput{}, fmt.Errorf("compile --config %s: %w", path, explainAdmissionError(err))
 		}
 		bundle, err := configbundle.ReadBundle(bytes.NewReader(archive), result.Digest)
 		if err != nil {

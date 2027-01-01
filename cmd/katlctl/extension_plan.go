@@ -37,15 +37,8 @@ func extensionPlanEntries(report []configbundle.ExtensionReportEntry, node strin
 		if admitted.Node != node {
 			continue
 		}
-		entry := extensionPlanEntry{Node: node, Repository: admitted.Repository, Verdict: releaseOwnedVerdict}
-		if record := admitted.Record; record != nil {
-			entry.Digest = record.OCIManifestDigest
-			entry.Verdict = string(record.Verdict)
-			entry.Reverified = admitted.Reverified
-			if record.Verdict != extensionprovenance.Verified {
-				entry.Reason = record.ReasonLine()
-				entry.Sources = admitted.Hints
-			}
+		entry := extensionVerdictEntry(admitted)
+		if admitted.Record != nil {
 			entry.Recorded = &recorded
 			if !recorded {
 				entry.NotRecordedReason = fmt.Sprintf("not recorded: %s runs a release without extension admission; upgrade %s to record it", node, node)
@@ -54,6 +47,32 @@ func extensionPlanEntries(report []configbundle.ExtensionReportEntry, node strin
 		entries = append(entries, entry)
 	}
 	return entries
+}
+
+// compiledExtensionEntries describes the admissions of a compilation, which has
+// no node to say whether it stores them.
+func compiledExtensionEntries(report []configbundle.ExtensionReportEntry) []extensionPlanEntry {
+	var entries []extensionPlanEntry
+	for _, admitted := range report {
+		entries = append(entries, extensionVerdictEntry(admitted))
+	}
+	return entries
+}
+
+func extensionVerdictEntry(admitted configbundle.ExtensionReportEntry) extensionPlanEntry {
+	entry := extensionPlanEntry{Node: admitted.Node, Repository: admitted.Repository, Verdict: releaseOwnedVerdict}
+	record := admitted.Record
+	if record == nil {
+		return entry
+	}
+	entry.Digest = record.OCIManifestDigest
+	entry.Verdict = string(record.Verdict)
+	entry.Reverified = admitted.Reverified
+	if record.Verdict != extensionprovenance.Verified {
+		entry.Reason = record.ReasonLine()
+		entry.Sources = admitted.Hints
+	}
+	return entry
 }
 
 func writeExtensionPlan(out io.Writer, entries []extensionPlanEntry) error {

@@ -73,6 +73,8 @@ type ResolveRequest struct {
 	RuntimeInterface string
 	// Supplied holds bundle bytes that stand in for the registry.
 	Supplied *payloadbundle.Supplied
+	// Client reaches the registry. Nil uses the default.
+	Client *http.Client
 }
 
 type Resolved struct {
@@ -95,6 +97,7 @@ func Resolve(ctx context.Context, request ResolveRequest) (Resolved, error) {
 		LayoutDir:            request.LayoutDir,
 		LayoutURL:            request.LayoutURL,
 		Supplied:             request.Supplied,
+		Client:               request.Client,
 		Reference:            request.Reference,
 		ArtifactType:         ArtifactType,
 		ConfigMediaType:      ConfigMediaType,
