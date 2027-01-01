@@ -178,6 +178,8 @@ jq -e \
 unsquashfs -no-xattrs -no-progress -d "$work/runtime" "$artifact" >/dev/null ||
     fail "extract runtime for target facts verification failed"
 go run "$repo_root/cmd/katl-mkosi-artifacts" check-runtime-target-facts "$work/runtime" "$metadata"
+go run "$repo_root/cmd/katl-kubernetes-release" check-program-links --runtime-root "$work/runtime" ||
+    fail "runtime does not link the Kubernetes programs to the mounted payload"
 
 runtime_inventory="$(unsquashfs -ll "$artifact")" || fail "list runtime root failed"
 if grep -Eiq 'squashfs-root/[^[:space:]]*(vmtest|vm-test)' <<<"$runtime_inventory"; then
@@ -408,10 +410,6 @@ for path in \
     /usr/bin/go \
     /usr/bin/make \
     /usr/bin/cc \
-    /usr/bin/kubeadm \
-    /usr/bin/kubelet \
-    /usr/bin/kubectl \
-    /usr/bin/crictl \
     /usr/bin/helm \
     /usr/bin/flux \
     /usr/bin/cilium \

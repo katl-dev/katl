@@ -44,13 +44,15 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer, query packageQuery) error {
 	if len(args) == 0 {
-		return errors.New("command is required: discover, candidate, inspect, promote, resolve, presubmit, check-runtime, check-bundle, promoted, fetch-payload, identity, matrix, prepare, prepare-supported, recipe-digest, record-compatibility, refresh-rebuilds, or verify-recipe")
+		return errors.New("command is required: discover, candidate, inspect, promote, resolve, presubmit, check-runtime, check-program-links, check-bundle, promoted, fetch-payload, identity, matrix, prepare, prepare-supported, recipe-digest, record-compatibility, refresh-rebuilds, or verify-recipe")
 	}
 	switch args[0] {
 	case "discover", "candidate", "inspect", "promote", "resolve", "presubmit":
 		return runAutomation(args, stdout, stderr, query)
 	case "check-runtime":
 		return runCheckRuntime(args[1:], stdout, stderr)
+	case "check-program-links":
+		return runCheckProgramLinks(args[1:], stderr)
 	case "check-bundle":
 		return runCheckBundle(args[1:], stdout, stderr)
 	case "promoted":

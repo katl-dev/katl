@@ -663,7 +663,11 @@ The base runtime declares its capability surface through runtime metadata,
 `/usr/lib/os-release` extension compatibility fields, artifact metadata, and
 artifact verification gates such as `scripts/check-runtime-root`. The base does
 not carry Kubernetes binaries, BIRD binaries, BGP API VIP helpers, Helm, Flux,
-Cilium CLI, or arbitrary app daemons as supported runtime userland.
+Cilium CLI, or arbitrary app daemons as supported runtime userland. For each
+program of the Kubernetes payload it carries only a link in `/usr/bin` into
+`/run/katl/kubernetes`, which [mounted
+activation](adrs/adr-022-mounted-extension-activation.md#the-kubernetes-payload)
+fills. A merged payload's files cover the links.
 
 The v0.1 container-runtime boundary is intentionally conservative:
 `containerd`, `crun`, required CNI plugins, and the corresponding systemd
