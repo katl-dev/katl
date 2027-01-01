@@ -251,25 +251,64 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 			return ActivationPlan{}, err
 		}
 	}
-	if err := resetActivationDirs(root); err != nil {
+	confexts := append(append([]ActivationLink{}, plan.BundledConfexts...), plan.Confexts...)
+	if err := switchActivationLinks(root, plan.Sysexts, confexts); err != nil {
 		return ActivationPlan{}, err
 	}
-	links = append([]ActivationLink{}, plan.Sysexts...)
-	links = append(links, plan.BundledConfexts...)
-	links = append(links, plan.Confexts...)
-	for _, link := range links {
-		target, err := rootedPath(root, link.ActivationPath)
+	return plan, nil
+}
+
+// switchActivationLinks replaces each activation directory with a complete new
+// one in one rename, so that it is never empty or partly filled and a link that
+// cannot be created changes nothing.
+//
+// The two renames are ordered: confexts change last, so that an interrupted
+// switch leaves the previous confext links, which keep their generation in
+// linkedGenerations while its files can still back the merged /etc.
+func switchActivationLinks(root string, sysexts, confexts []ActivationLink) error {
+	sets := []struct {
+		dir, live, next string
+		links           []ActivationLink
+	}{
+		{dir: DefaultExtensionsActivationDir, links: sysexts},
+		{dir: DefaultConfextsActivationDir, links: confexts},
+	}
+	for i := range sets {
+		set := &sets[i]
+		live, err := rootedPath(root, set.dir)
 		if err != nil {
-			return ActivationPlan{}, err
+			return err
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return ActivationPlan{}, fmt.Errorf("create parent for %s: %w", link.ActivationPath, err)
+		set.live, set.next = live, live+".next"
+		// An interrupted switch can leave either the new or the previous set here.
+		if err := os.RemoveAll(set.next); err != nil {
+			return fmt.Errorf("clear staged activation directory %s: %w", set.dir, err)
 		}
-		if err := os.Symlink(link.SourcePath, target); err != nil {
-			return ActivationPlan{}, fmt.Errorf("activate %s: %w", link.ActivationPath, err)
+		for _, path := range []string{set.live, set.next} {
+			if err := os.MkdirAll(path, 0o755); err != nil {
+				return fmt.Errorf("create activation directory %s: %w", set.dir, err)
+			}
+		}
+		for _, link := range set.links {
+			target := filepath.Join(set.next, strings.TrimPrefix(link.ActivationPath, set.dir+"/"))
+			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+				return fmt.Errorf("create parent for %s: %w", link.ActivationPath, err)
+			}
+			if err := os.Symlink(link.SourcePath, target); err != nil {
+				return fmt.Errorf("activate %s: %w", link.ActivationPath, err)
+			}
 		}
 	}
-	return plan, nil
+	for _, set := range sets {
+		if err := exchangeDirs(set.next, set.live); err != nil {
+			return fmt.Errorf("replace activation directory %s: %w", set.dir, err)
+		}
+	}
+	for _, set := range sets {
+		// The switch has happened, and the next one removes what stays behind.
+		_ = os.RemoveAll(set.next)
+	}
+	return nil
 }
 
 // linkedGenerations returns the generations that the activation links lead
@@ -481,22 +520,6 @@ func selectedKubernetesSysext(refs []ExtensionRef) (ExtensionRef, bool) {
 		}
 	}
 	return ExtensionRef{}, false
-}
-
-func resetActivationDirs(root string) error {
-	for _, dir := range []string{DefaultExtensionsActivationDir, DefaultConfextsActivationDir} {
-		path, err := rootedPath(root, dir)
-		if err != nil {
-			return err
-		}
-		if err := os.RemoveAll(path); err != nil {
-			return fmt.Errorf("clear activation directory %s: %w", dir, err)
-		}
-		if err := os.MkdirAll(path, 0o755); err != nil {
-			return fmt.Errorf("create activation directory %s: %w", dir, err)
-		}
-	}
-	return nil
 }
 
 func cleanGenerationPath(name string, generationID string, value string, kind string) (string, error) {

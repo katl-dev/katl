@@ -3,6 +3,7 @@ package generation
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,6 +40,59 @@ func TestApplyActivationExposesOnlySelectedGeneration(t *testing.T) {
 	if entries, err := os.ReadDir(filepath.Join(root, "run/extensions")); err != nil || len(entries) != 1 {
 		t.Fatalf("active sysext entries = %v, %v; want exactly selected generation", entries, err)
 	}
+}
+
+func TestApplyActivationKeepsPreviousSetWhenALinkFails(t *testing.T) {
+	root := t.TempDir()
+	previous := activationRecord(t, root, "2026.06.04-001", "previous sysext\n")
+	if _, err := ApplyActivation(root, previous); err != nil {
+		t.Fatal(err)
+	}
+	next := activationRecord(t, root, "2026.06.05-001", "next sysext\n")
+	next.Sysexts[0].Name = EndpointAdvertiserExtensionName
+	unlinkable := next.Confexts[0]
+	unlinkable.Name = "unlinkable"
+	unlinkable.ActivationPath = DefaultConfextsActivationDir + "/" + strings.Repeat("x", 256)
+	next.Confexts = append(next.Confexts, unlinkable)
+
+	if _, err := ApplyActivation(root, next); err == nil {
+		t.Fatal("ApplyActivation() error = nil, want link failure")
+	}
+
+	assertMissing(t, filepath.Join(root, "run/extensions/kubernetes.raw"))
+	assertSymlink(t, filepath.Join(root, "run/confexts/katl-node"), previous.Confexts[0].Path)
+}
+
+func TestInterruptedActivationSwitchKeepsPreviousGenerationLinked(t *testing.T) {
+	root := t.TempDir()
+	previous := activationRecord(t, root, "2026.06.04-001", "previous sysext\n")
+	if _, err := ApplyActivation(root, previous); err != nil {
+		t.Fatal(err)
+	}
+	next := activationRecord(t, root, "2026.06.05-001", "next sysext\n")
+	next.Sysexts[0].Name = EndpointAdvertiserExtensionName
+	exchange := exchangeDirs
+	t.Cleanup(func() { exchangeDirs = exchange })
+	exchanges := 0
+	exchangeDirs = func(a, b string) error {
+		if exchanges++; exchanges > 1 {
+			return errors.New("interrupted")
+		}
+		return exchange(a, b)
+	}
+
+	if _, err := ApplyActivation(root, next); err == nil {
+		t.Fatal("ApplyActivation() error = nil, want interruption")
+	}
+
+	linked, err := linkedGenerations(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !linked[previous.GenerationID] {
+		t.Fatalf("linked generations = %v, want %s kept", linked, previous.GenerationID)
+	}
+	assertSymlink(t, filepath.Join(root, "run/extensions/kubernetes.raw"), next.Sysexts[0].Path)
 }
 
 func TestApplyActivationRejectsDigestMismatch(t *testing.T) {
