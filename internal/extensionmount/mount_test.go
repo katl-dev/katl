@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -389,6 +390,9 @@ type fakeMounts struct {
 func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
 	target := args[len(args)-1]
 	mount := strings.TrimPrefix(target, f.root)
+	if name == "mountpoint" || name == "umount" {
+		return f.release(name, target, mount)
+	}
 	if name == "systemd-dissect" {
 		f.mounted = append(f.mounted, mount)
 		image := f.image
@@ -422,6 +426,41 @@ func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
 	write(f.t, info, string(mounts)+"90 1 7:0 / "+mount+" "+flags+" shared:1 - erofs /dev/loop0 ro\n")
 	return nil
 }
+
+// release answers whether mount is in the mount table, and takes it out.
+func (f *fakeMounts) release(name, target, mount string) error {
+	info := filepath.Join(f.root, "proc/self/mountinfo")
+	data, err := os.ReadFile(info)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var kept strings.Builder
+	var found bool
+	for line := range strings.Lines(string(data)) {
+		if strings.Fields(line)[4] == mount {
+			found = true
+			continue
+		}
+		kept.WriteString(line)
+	}
+	if name == "mountpoint" {
+		if !found {
+			return exitStatus(32)
+		}
+		return nil
+	}
+	write(f.t, info, kept.String())
+	if err := os.RemoveAll(target); err != nil {
+		return err
+	}
+	return os.Mkdir(target, 0o755)
+}
+
+type exitStatus int
+
+func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+
+func (e exitStatus) ExitCode() int { return int(e) }
 
 func write(t *testing.T, path, content string) {
 	t.Helper()

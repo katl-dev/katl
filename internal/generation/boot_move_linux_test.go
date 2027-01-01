@@ -199,7 +199,7 @@ func TestBootMoveActivatesWithInvalidatedPredecessor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	assertSymlink(t, filepath.Join(root, "run/extensions/kubernetes.raw"), target.Sysexts[0].Path)
+	assertSymlink(t, filepath.Join(root, "run/confexts/katl-node"), target.Confexts[0].Path)
 }
 
 func TestIncompletableIntentRefusesMovesAndReads(t *testing.T) {

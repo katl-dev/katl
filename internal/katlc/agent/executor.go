@@ -1129,17 +1129,18 @@ func runReadinessCommand(ctx context.Context, argv []string, started func(int)) 
 
 func bootstrapReadinessCommands(candidate, configPath string) [][]string {
 	var commands [][]string
+	// The payload is mounted, so readiness leaves the sysext merge alone.
 	if candidate != "" {
 		commands = append(
 			commands,
 			[]string{"/usr/lib/katl/runtime/katl-generation-activate", "--root=/", "--generation", candidate},
-			[]string{"/usr/bin/systemd-sysext", "refresh"},
+			[]string{"/usr/bin/katlc", "extensions", "mount", "--root=/", "--generation", candidate},
 			[]string{"/usr/bin/systemd-confext", "refresh"},
 		)
 	} else {
 		commands = append(
 			commands,
-			[]string{"/usr/bin/systemctl", "restart", "systemd-sysext.service"},
+			[]string{"/usr/bin/katlc", "extensions", "mount", "--root=/"},
 			[]string{"/usr/bin/systemctl", "restart", "systemd-confext.service"},
 		)
 	}

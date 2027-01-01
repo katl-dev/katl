@@ -18,9 +18,9 @@ import (
 // Programs are the programs a Kubernetes payload provides to a node.
 var Programs = []string{"kubeadm", "kubelet", "kubectl", "crictl", "ethtool", "socat"}
 
-// mountedPayload is the stable path under which a node that mounts the payload,
+// MountedPayload is the stable path under which a node that mounts the payload,
 // rather than merging it, provides it (ADR-022).
-const mountedPayload = "/run/katl/kubernetes"
+const MountedPayload = "/run/katl/kubernetes"
 
 // CheckProgramLinks checks that an extracted KatlOS runtime root finds each of
 // Programs in a mounted payload.
@@ -45,19 +45,20 @@ func CheckProgramLinks(runtimeRoot string) error {
 }
 
 func programTarget(program string) string {
-	return path.Join(mountedPayload, "usr/bin", program)
+	return path.Join(MountedPayload, "usr/bin", program)
 }
 
 const releaseRecordPath = "usr/lib/extension-release.d/extension-release.katl-kubernetes"
 
-// requiredUnits are the units a payload must hold besides Programs.
-var requiredUnits = []string{
+// Units are the units a payload must hold besides Programs, and the only ones
+// KatlOS takes from it.
+var Units = []string{
 	"usr/lib/systemd/system/kubelet.service",
 	"usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf",
 }
 
 // optionalPaths are what the payload packages install besides Programs and
-// requiredUnits.
+// Units.
 var optionalPaths = []string{
 	// socat's own programs and scripts.
 	"usr/bin/filan",
@@ -212,7 +213,7 @@ func (c RuntimeCheck) allows(name string, kind fs.FileMode) bool {
 }
 
 func requiredPaths() []string {
-	paths := append([]string{releaseRecordPath}, requiredUnits...)
+	paths := append([]string{releaseRecordPath}, Units...)
 	for _, program := range Programs {
 		paths = append(paths, path.Join("usr/bin", program))
 	}

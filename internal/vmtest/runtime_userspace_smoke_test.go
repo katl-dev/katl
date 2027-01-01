@@ -43,10 +43,13 @@ func TestRuntimeUserspaceSmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyActivation() error = %v", err)
 	}
-	if len(plan.Sysexts) != 1 || len(plan.Confexts) != 1 {
+	// The Kubernetes payload is mounted, not merged.
+	if len(plan.Sysexts) != 0 || len(plan.Confexts) != 1 {
 		t.Fatalf("activation plan = %#v", plan)
 	}
-	assertSymlinkTarget(t, filepath.Join(work, "run/extensions/kubernetes.raw"), "/var/lib/katl/generations/"+fixture.GenerationID+"/sysext/kubernetes.raw")
+	if _, err := os.Lstat(filepath.Join(work, "run/extensions/kubernetes.raw")); !os.IsNotExist(err) {
+		t.Fatalf("Kubernetes payload is set to merge: %v", err)
+	}
 	assertSymlinkTarget(t, filepath.Join(work, "run/confexts/katl-node"), "/var/lib/katl/generations/"+fixture.GenerationID+"/confext")
 
 	networkPath := filepath.Join(work, "var/lib/katl/generations", fixture.GenerationID, "confext/etc/systemd/network/10-smoke.network")

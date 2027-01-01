@@ -68,13 +68,9 @@ an extension visible only to its own units cannot serve them.
 ## Spike: v3 extensions mount first
 
 This is an explicit spike decision, made to validate an external extension
-early: v3 extensions mount at boot before the Kubernetes payload moves. The
-Kubernetes payload stays merged meanwhile. Its move is still required before
-a release advertises the extension ABI.
-
-The order is safe because a mounted image is kept out of `/run/extensions`,
-so the code paths that refresh the sysext merge for the Kubernetes payload
-neither merge nor unmount it.
+early: v3 extensions mounted at boot before the Kubernetes payload moved, and
+the payload is [mounted](#the-kubernetes-payload) now
+([#1948](https://github.com/katl-dev/katl/issues/1948)).
 
 The spike covers boot activation of commands and units, and the active state
 in status, and replacement of a base service at boot. It does not cover a

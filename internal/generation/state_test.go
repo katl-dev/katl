@@ -150,6 +150,8 @@ ConditionFileIsExecutable=/usr/bin/kubeadm
 ConditionFileIsExecutable=/usr/bin/crictl
 Requires=systemd-sysext.service systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service
 After=systemd-sysext.service systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service
+# kubeadm and the kubelet come from the mounted Kubernetes payload.
+After=katl-extension-mount.service
 
 [Install]
 `
@@ -192,6 +194,8 @@ After=var.mount containerd.service etc-kubernetes.mount systemd-logind.service s
 # A pod started before a volume mounts keeps the empty directory beneath it.
 # Ordering only: kubelet still starts when activation fails.
 After=katl-volumes-activate.service
+# The kubelet comes from the mounted Kubernetes payload.
+After=katl-extension-mount.service
 Before=katl-kubeadm-ready.target
 RequiresMountsFor=/var/lib/kubelet /etc/kubernetes
 

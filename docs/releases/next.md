@@ -55,3 +55,14 @@ commands. A `katlctl` up to v2027.1.1 that you already have keeps its commands.
 `sdk: "1"`, which the extension template carried, names no SDK and is refused:
 delete that line, or set it to a KatlOS release.
 [Read how a workspace names its SDK](https://github.com/katl-dev/katl/blob/main/docs/reference/katl-extension.md#the-workspaces-sdk).
+
+## Kubernetes is mounted, not merged
+
+A node now mounts the Kubernetes image read-only instead of merging it into `/usr` with `systemd-sysext`. Published Kubernetes bundles and `cluster.yaml` do not change, and a node that returns to the previous release merges the same image again. A Kubernetes upgrade no longer refreshes the sysext merge, so it leaves other extensions in place.
+
+What changes on a node:
+
+- `kubeadm`, `kubelet`, `kubectl`, `crictl`, `ethtool` and `socat` in `/usr/bin` are links into `/run/katl/kubernetes`. A pod that mounts the host's `/usr/bin` cannot follow them; one that mounts a single program, such as `/usr/bin/kubectl`, or enters the host root gets the program.
+- The other files of the socat package (`filan`, `procan`, `socat1` and the `socat-*.sh` scripts) and the `ethtool` shell completion are no longer on the host.
+- `kubelet.service` and its kubeadm drop-in are in `/run/systemd/system`.
+- `systemd-sysext status` no longer lists `katl-kubernetes`.

@@ -58,6 +58,7 @@ func TestKubeadmUpgradePatches(t *testing.T) {
 					}
 					return ToolResult{}
 				}
+				executor.RunTool = mountingTool(executor.RunTool)
 				if err := executor.Execute(context.Background(), record); err != nil {
 					t.Fatal(err)
 				}
@@ -96,6 +97,7 @@ func TestKubeadmUpgradeRejectsBrokenInput(t *testing.T) {
 				return ToolResult{Stdout: []byte("v1.36.2\n")}
 			}
 
+			executor.RunTool = mountingTool(executor.RunTool)
 			if err := executor.Execute(context.Background(), record); err == nil || !strings.Contains(err.Error(), "read selected kubeadm patches") {
 				t.Fatalf("upgrade error = %v", err)
 			}

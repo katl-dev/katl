@@ -1,0 +1,134 @@
+package extensionmount
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/katl-dev/katl/internal/generation"
+)
+
+var payload = map[string]string{
+	"usr/lib/systemd/system/kubelet.service":                   "[Service]\n",
+	"usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf": "[Service]\n",
+	// A published payload also holds units that the node must not run.
+	"usr/lib/systemd/system/ssh.socket": "[Socket]\n",
+	"usr/share/licenses/ethtool/LICENSE": "text\n",
+}
+
+func TestActivateMountsTheKubernetesPayload(t *testing.T) {
+	root := t.TempDir()
+	// The record's activation path is where a merging release links it.
+	ref := writeGeneration(t, root, map[string]string{"kubernetes": "katl.system-extension.v1"})["kubernetes"]
+	spec, status, err := generation.ReadGeneration(root, generationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := &fakeMounts{t: t, root: root, image: payload}
+
+	if _, err := generation.ApplyActivation(root, generation.RecordFromSplit(spec, status)); err != nil {
+		t.Fatalf("ApplyActivation() error = %v", err)
+	}
+	if err := ActivateBooted(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("ActivateBooted() error = %v", err)
+	}
+
+	if _, err := os.Lstat(filepath.Join(root, ref.ActivationPath)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the payload is set to merge: %v", err)
+	}
+	assertPayload(t, root, ref)
+	for _, unit := range []string{"kubelet.service", "kubelet.service.d/10-kubeadm.conf"} {
+		if _, err := os.Stat(filepath.Join(root, unitDir, unit)); err != nil {
+			t.Errorf("unit %s was not provided: %v", unit, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, unitDir, "ssh.socket")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("another payload unit was provided: %v", err)
+	}
+}
+
+func TestActivateKubernetesReplacesThePayload(t *testing.T) {
+	root := t.TempDir()
+	booted := writeGeneration(t, root, map[string]string{"kubernetes": "katl.system-extension.v1"})["kubernetes"]
+	upgrade := writeImage(t, root, "upgrade").Ref
+	commands := &fakeMounts{t: t, root: root, image: payload}
+	if err := ActivateBooted(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("ActivateBooted() error = %v", err)
+	}
+
+	if err := ActivateKubernetes(t.Context(), root, upgrade, commands); err != nil {
+		t.Fatalf("ActivateKubernetes() error = %v", err)
+	}
+	// The boot unit can run again; it must not undo the replacement.
+	if err := ActivateBooted(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("ActivateBooted() after the replacement error = %v", err)
+	}
+
+	assertPayload(t, root, upgrade)
+	if _, err := os.Lstat(filepath.Join(root, mountRoot, "kubernetes", booted.SHA256)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the superseded payload is still mounted: %v", err)
+	}
+
+	// Naming a generation puts its payload back.
+	if err := Activate(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("Activate() error = %v", err)
+	}
+	assertPayload(t, root, booted)
+}
+
+func TestActivateKubernetesRefusesAnotherImage(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "proc/self/mountinfo"), "")
+	ref := writeImage(t, root, "payload").Ref
+	write(t, filepath.Join(root, ref.Path), "other\n")
+	commands := &fakeMounts{t: t, root: root, image: payload}
+
+	err := ActivateKubernetes(t.Context(), root, ref, commands)
+
+	if err == nil || !strings.Contains(err.Error(), "SHA-256 mismatch") || len(commands.mounted) != 0 {
+		t.Fatalf("ActivateKubernetes() error = %v, mounted = %v", err, commands.mounted)
+	}
+}
+
+func TestReplaceLinkNeverRemovesTheLink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	if err := replaceLink(link, "first"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer close(done)
+		for _, target := range []string{"second", "first"} {
+			for range 500 {
+				if err := replaceLink(link, target); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		}
+	})
+	for running := true; running; {
+		select {
+		case <-done:
+			running = false
+		default:
+		}
+		if _, err := os.Readlink(link); err != nil {
+			t.Errorf("lookup failed during replacement: %v", err)
+			break
+		}
+	}
+	wg.Wait()
+}
+
+func assertPayload(t *testing.T, root string, ref generation.ExtensionRef) {
+	t.Helper()
+	extension := generation.MountedExtension{ID: "kubernetes", Ref: ref}
+	if active, err := Active(root, extension); err != nil || !active {
+		t.Fatalf("Active(%s) = %t, %v, want true", ref.Path, active, err)
+	}
+}

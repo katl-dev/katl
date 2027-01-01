@@ -392,6 +392,7 @@ func TestExternalWorkerUpgrade(t *testing.T) {
 		}
 		return ToolResult{}
 	}
+	executor.RunTool = mountingTool(executor.RunTool)
 	if err := executor.Execute(context.Background(), record); err != nil {
 		t.Fatal(err)
 	}
@@ -453,6 +454,7 @@ func TestExternalWorkerKubeletConfig(t *testing.T) {
 		t.Fatalf("unexpected external kubelet command: %v", argv)
 		return ToolResult{}
 	}
+	executor.RunTool = mountingTool(executor.RunTool)
 	if err := executor.Execute(context.Background(), record); err != nil {
 		t.Fatal(err)
 	}
