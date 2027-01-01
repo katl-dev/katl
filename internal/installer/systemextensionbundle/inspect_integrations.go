@@ -8,6 +8,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/systemdtext"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
@@ -98,8 +99,53 @@ func (i *inspector) privateProgram(name string) bool {
 	return ok && executable(i.sysext[target])
 }
 
-// ADR-020, Users, state, configuration and units. Inspect the directives that
-// claim directories on the host from the unit and each of its own drop-ins.
+// ADR-020, Users, state, configuration and units. An extension's unit may name
+// a protected unit only where that cannot act on it. These are the other
+// directives that systemd types as unit references, with its former spellings
+// and the [Install] keys that enablement follows.
+var refusingUnitReferences = map[string]bool{
+	"BindTo": true, "BindsTo": true, "Conflicts": true, "JoinsNamespaceOf": true,
+	"OnFailure": true, "OnSuccess": true, "PropagateReloadFrom": true, "PropagateReloadTo": true,
+	"PropagatesReloadTo": true, "PropagatesStopTo": true, "ReloadPropagatedFrom": true,
+	"Requires": true, "Service": true, "Slice": true, "Sockets": true, "StopPropagatedFrom": true,
+	"Unit": true, "Upholds": true, "WantedBy": true, "Wants": true,
+}
+
+// unitReference judges one directive in any section. systemd expands specifiers
+// and quotes in some of these, so only literal names can be judged.
+func (i *inspector) unitReference(unit, key, value string) {
+	switch key {
+	case "Alias", "Also", "RequiredBy", "UpheldBy":
+		if value != "" {
+			i.reject("systemd unit", unit, "%s= is not supported in an extension's unit. Remove it; the selection decides which units are enabled and a unit has one name", key)
+		}
+		return
+	}
+	if !refusingUnitReferences[key] {
+		return
+	}
+	// systemd also drops backslashes from the names in Sockets=. Elsewhere it
+	// keeps them, and escaped unit names need them.
+	unjudged := `%"'`
+	if key == "Sockets" {
+		unjudged += `\`
+	}
+	for word := range strings.FieldsSeq(value) {
+		if i.exhausted(unit) {
+			return
+		}
+		switch {
+		case strings.ContainsAny(word, unjudged):
+			i.reject("systemd unit", unit, "%s= has the word %q, which cannot be judged. Write the unit name literally", key, word)
+		case manifest.ProtectedSystemdUnit(word):
+			i.reject("systemd unit", unit, "%s= names %s, which KatlOS protects. Order the unit with After= or Before=, follow it with PartOf= or Requisite=, or remove the name", key, word)
+		}
+	}
+}
+
+// Inspect the unit relations and the directives that claim directories on the
+// host from the unit and each of its own drop-ins. Lines are joined as systemd
+// joins them, so that no directive hides in the text of another.
 func (i *inspector) unit(name string, data []byte) {
 	if strings.ContainsRune(string(data), 0) {
 		i.reject("systemd unit", name, "unit contains NUL. Remove the unexpected bytes")
@@ -117,13 +163,20 @@ func (i *inspector) unit(name string, data []byte) {
 
 	section := ""
 	var pending strings.Builder
+	bom := false
 	for line := range systemdtext.Lines(string(data)) {
-		line = strings.Trim(line, " \t\r")
-		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+		text := strings.TrimLeft(line, " \t\r")
+		if strings.HasPrefix(text, "#") || strings.HasPrefix(text, ";") {
 			continue
 		}
-		if prefix, more := strings.CutSuffix(line, "\\"); more {
-			pending.WriteString(prefix)
+		// systemd drops one byte order mark, from the first line that has one.
+		if !bom {
+			line, bom = strings.CutPrefix(line, "\ufeff")
+		}
+		// An odd number of backslashes at the very end continues the line. A
+		// blank line therefore ends a continuation.
+		if (len(line)-len(strings.TrimRight(line, `\`)))%2 == 1 {
+			pending.WriteString(line[:len(line)-1])
 			pending.WriteByte(' ')
 			continue
 		}
@@ -132,11 +185,9 @@ func (i *inspector) unit(name string, data []byte) {
 			line = pending.String()
 			pending.Reset()
 		}
+		line = strings.Trim(line, " \t\r")
 		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
 			section = line[1 : len(line)-1]
-			continue
-		}
-		if section != "Service" && section != "Socket" && section != "Mount" && section != "Swap" {
 			continue
 		}
 		key, value, found := strings.Cut(line, "=")
@@ -144,6 +195,10 @@ func (i *inspector) unit(name string, data []byte) {
 			continue
 		}
 		key, value = strings.Trim(key, " \t\r"), strings.Trim(value, " \t\r")
+		i.unitReference(name, key, value)
+		if section != "Service" && section != "Socket" && section != "Mount" && section != "Swap" {
+			continue
+		}
 		if strings.HasPrefix(key, "Exec") {
 			i.execSetting(name, key, value)
 			continue
@@ -256,7 +311,8 @@ type unitAccount struct {
 func (i *inspector) accounts() {
 	for _, unit := range slices.Sorted(maps.Keys(i.unitAccounts)) {
 		account := i.unitAccounts[unit]
-		if account.user != "" && !account.dynamic {
+		// A unit without User= runs as root, so naming root adds nothing.
+		if account.user != "" && account.user != "root" && !account.dynamic {
 			i.reject("systemd account", account.userPath, "User=%s needs a static account. Use DynamicUser=yes", account.user)
 		}
 		if account.group != "" && !account.dynamic && !i.baseGroup(account.group) {

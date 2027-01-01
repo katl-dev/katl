@@ -88,7 +88,15 @@ It offers everything else to the host through a named entry:
 - A CNI plugin is the same kind of link at `/usr/libexec/cni/<plugin>`.
 - A unit file goes in `/usr/lib/systemd/system`. Its `Exec*=` settings name the
   extension's programs by their paths under the prefix, not by their command
-  entries.
+  entries. It may name a unit that KatlOS protects, such as
+  `containerd.service`, only in `After=`, `Before=`, `PartOf=` and `Requisite=`,
+  and it writes unit names literally, without specifiers or quotes, in every
+  other directive that refers to a unit. The extension selection decides which
+  units are enabled: `[Install]` may hold `WantedBy=` of an unprotected unit,
+  which a release may ignore, and no `Alias=`, `Also=`, `RequiredBy=` or
+  `UpheldBy=`. A unit name cannot end in `-` before its suffix, and a socket,
+  timer, path or automount unit cannot share the name of a protected service or
+  mount. A service runs as root unless it sets `DynamicUser=yes`.
 - A containerd runtime handler goes in the confext. The shim that containerd
   derives from its `runtime_type`, such as `containerd-shim-runsc-v1` for
   `io.containerd.runsc.v1`, is a command entry of the extension or a program

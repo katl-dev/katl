@@ -415,6 +415,25 @@ ignores `KATL_EXTENSION_ABI`.
   `/etc/<id>/` and layer above the confext, as ADR-012 defines.
 - **Units.** Unit names do not begin with `katl` and are not protected base
   units. Directives that cannot work on an immutable `/etc` are rejected.
+- **Unit relations.** An extension's unit never causes a protected unit to
+  start, stop, restart, reload or be renamed. It may order itself around one
+  and follow its lifecycle, so `After=`, `Before=`, `PartOf=` and `Requisite=`
+  may name it. Every other directive that systemd reads as a unit reference
+  refuses the name, in units and drop-ins and in any section. `BindsTo=` is
+  among them because it starts the unit it names. The refusing directives also
+  reject a word that holds a specifier or a quote, and `Sockets=` one that
+  holds a backslash, because the name systemd would read cannot be judged.
+- **Unit names.** A socket, timer or path unit cannot be named after a
+  protected service, nor an automount unit after a protected mount, because it
+  activates the unit of its own name. No unit name ends in `-` before its
+  suffix, because its drop-in directory would apply to every unit with that
+  prefix.
+- **Enablement.** The selection decides which units are enabled, and a unit has
+  one name. A release may ignore `[Install]`. `Alias=`, `Also=`,
+  `RequiredBy=` and `UpheldBy=` are rejected whatever they name, and
+  `WantedBy=` may name only an unprotected unit.
+- **Root.** A service with neither `User=` nor `DynamicUser=yes` runs as root,
+  and `User=root` says the same.
 - **Health.** A unit that the selection marks `requiredForBootHealth` gates
   promotion of the generation. The bundle carries no activation defaults.
 
@@ -422,6 +441,23 @@ Because state is not rolled back, a newer extension version that migrates
 its state can leave an older version unable to read it. A plan flags a
 version decrease. Recovery is the extension's to document; Katl restores the
 recorded payload and configuration and nothing else.
+
+The unit relation rule catches mistakes and is not a sandbox: a program that
+runs as root can still call `systemctl`. It judges direct references in unit
+files, and it does not judge:
+
+- effects through an unprotected base unit that a protected unit depends on,
+  such as `Conflicts=sysinit.target`, or `Conflicts=` on a socket that a
+  protected service requires;
+- an ordering cycle built from `After=` and `Before=`, which systemd breaks by
+  dropping a job;
+- aliases of base units, `RequiresMountsFor=`, or `FailureAction=` and similar
+  settings;
+- content other than unit files, such as `ENV{SYSTEMD_WANTS}` in udev rules and
+  `SystemdService=` in D-Bus service files, which also start units.
+
+The protected names belong to the release, as the other unit name rules do, and
+a release can protect further names.
 
 ### Activation ordering
 
@@ -719,6 +755,11 @@ A claim has `kind` and `name`. Each pair appears at most once.
 | `replaces-unit` | Name of a base unit the extension [replaces](#replacing-a-base-service), such as `systemd-timesyncd.service` |
 
 The target's reserved state-directory names apply to all four directory claim kinds.
+
+The kinds that are derived from content the first version admits are closed:
+`containerd.runtime` and the four directory kinds. A kind may be added later
+when it comes with new content, or when it is declared and only verified, as
+`replaces-unit` is, so that an image without it stays admissible.
 
 ### Replacing a base service
 
