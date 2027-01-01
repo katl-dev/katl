@@ -44,6 +44,7 @@ type StateAssets struct {
 	GenerationActivate   string
 	HostConfigPrepare    string
 	HostConfigVerify     string
+	ExtensionMergeCheck  string
 	ExtensionReload      string
 	ExtensionActivate    string
 	ConfiguredUnitsCheck string
@@ -91,6 +92,7 @@ func RenderState(request StateRequest) (StateAssets, error) {
 		HostConfigPrepare:    renderHostConfigPrepareService(),
 		HostConfigVerify:     renderHostConfigVerifyService(),
 		ExtensionReload:      renderSystemExtensionReloadService(),
+		ExtensionMergeCheck:  renderExtensionMergeCheckService(),
 		ExtensionActivate:    string(extensionActivate),
 		ConfiguredUnitsCheck: renderConfiguredUnitsCheckService(),
 		VolumesTarget:        renderVolumesTarget(),
@@ -251,6 +253,34 @@ func renderGenerationActivateService() string {
 		"[Install]",
 		"RequiredBy=systemd-sysext.service",
 		"RequiredBy=systemd-confext.service",
+		"",
+	}, "\n")
+}
+
+func renderExtensionMergeCheckService() string {
+	return strings.Join([]string{
+		"[Unit]",
+		"Description=Check that the merged extensions are the selected ones",
+		"Documentation=man:systemd-sysext(8) man:systemd-confext(8)",
+		"DefaultDependencies=no",
+		"Requires=var.mount",
+		"# Wants= rather than Requires=: a failed merge is still reported by image,",
+		"# and restarting a merge does not restart containerd through this unit.",
+		"Wants=systemd-sysext.service systemd-confext.service",
+		"After=var.mount systemd-sysext.service systemd-confext.service",
+		"Before=katl-host-config-prepare.service katl-system-extensions-reload.service katl-system-extensions-activate.service containerd.service katl-boot-health.service",
+		"Conflicts=shutdown.target",
+		"Before=shutdown.target",
+		"",
+		"[Service]",
+		"Type=oneshot",
+		"RemainAfterExit=yes",
+		"StandardOutput=journal+console",
+		"SyslogIdentifier=katl-extension-merge-check",
+		"# Boot reaches sysinit.target only after this unit; a stall must fail",
+		"# so networking and management start and boot health can recover.",
+		"TimeoutStartSec=90s",
+		"ExecStart=/usr/lib/katl/runtime/katl-generation-activate --root=/ --observe-merge",
 		"",
 	}, "\n")
 }
@@ -453,14 +483,14 @@ func renderBootHealthService() string {
 		"[Unit]",
 		"Description=Record successful Katl boot health",
 		"Documentation=man:systemd.service(5)",
-		"Requires=etc-kubernetes.mount katl-system-extensions-activate.service katl-configured-units-check.service katlc-agent.service systemd-networkd.service sshd.service",
+		"Requires=etc-kubernetes.mount " + MergeCheckUnit + " katl-system-extensions-activate.service katl-configured-units-check.service katlc-agent.service systemd-networkd.service sshd.service",
 		"# Volume identity is disk state, not generation health: a refused volume is",
 		"# reported in node status without failing or rolling back the generation.",
 		"Wants=katl-volumes-activate.service",
 		"# Pulls the success barrier into the boot. Unlike a target's, a service's",
 		"# Wants= adds no ordering, so a link wait holds only units ordered after it.",
 		"Wants=katl-boot-complete.target",
-		"After=etc-kubernetes.mount katl-system-extensions-activate.service katl-configured-units-check.service katl-volumes-activate.service katlc-agent.service systemd-networkd.service sshd.service",
+		"After=etc-kubernetes.mount " + MergeCheckUnit + " katl-system-extensions-activate.service katl-configured-units-check.service katl-volumes-activate.service katlc-agent.service systemd-networkd.service sshd.service",
 		"Before=katl-boot-complete.target",
 		"OnFailure=katl-boot-recovery.service",
 		"RequiresMountsFor=/efi /var/lib/katl",
@@ -518,8 +548,8 @@ func renderBootDeadmanService() string {
 func renderContainerdDropIn() string {
 	return strings.Join([]string{
 		"[Unit]",
-		"Requires=var.mount",
-		"After=var.mount",
+		"Requires=var.mount " + MergeCheckUnit,
+		"After=var.mount " + MergeCheckUnit,
 		"Before=katl-kubeadm-ready.target",
 		"RequiresMountsFor=/var/lib/containerd",
 		"",
@@ -629,6 +659,9 @@ func WriteState(root string, request StateRequest) (StateAssets, error) {
 		return StateAssets{}, err
 	}
 	if err := writeFile(root, "etc/systemd/system/katl-system-extensions-reload.service", assets.ExtensionReload, 0o644); err != nil {
+		return StateAssets{}, err
+	}
+	if err := writeFile(root, "etc/systemd/system/"+MergeCheckUnit, assets.ExtensionMergeCheck, 0o644); err != nil {
 		return StateAssets{}, err
 	}
 	units, err := systemdunit.RuntimeUnits.ReadDir("units")
@@ -811,7 +844,7 @@ func kubernetesProjectionPaths(request KubernetesProjectionRequest) (string, str
 	return source, target, nil
 }
 
-func cleanProjectionPath(value string, fallback string) string {
+func cleanProjectionPath(value, fallback string) string {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		value = fallback
@@ -819,7 +852,7 @@ func cleanProjectionPath(value string, fallback string) string {
 	return path.Clean("/" + strings.TrimPrefix(value, "/"))
 }
 
-func writeFile(root string, rel string, content string, mode os.FileMode) error {
+func writeFile(root, rel, content string, mode os.FileMode) error {
 	path := filepath.Join(root, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create parent for %s: %w", rel, err)
@@ -830,7 +863,7 @@ func writeFile(root string, rel string, content string, mode os.FileMode) error 
 	return nil
 }
 
-func writeSymlink(root string, rel string, target string) error {
+func writeSymlink(root, rel, target string) error {
 	path := filepath.Join(root, filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create parent for %s: %w", rel, err)
@@ -851,7 +884,7 @@ func writeSymlink(root string, rel string, target string) error {
 	return nil
 }
 
-func removePath(root string, rel string) error {
+func removePath(root, rel string) error {
 	path := filepath.Join(root, filepath.FromSlash(rel))
 	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("remove %s: %w", rel, err)

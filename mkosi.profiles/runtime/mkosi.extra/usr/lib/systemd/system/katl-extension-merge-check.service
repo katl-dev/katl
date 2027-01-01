@@ -1,0 +1,22 @@
+[Unit]
+Description=Check that the merged extensions are the selected ones
+Documentation=man:systemd-sysext(8) man:systemd-confext(8)
+DefaultDependencies=no
+Requires=var.mount
+# Wants= rather than Requires=: a failed merge is still reported by image,
+# and restarting a merge does not restart containerd through this unit.
+Wants=systemd-sysext.service systemd-confext.service
+After=var.mount systemd-sysext.service systemd-confext.service
+Before=katl-host-config-prepare.service katl-system-extensions-reload.service katl-system-extensions-activate.service containerd.service katl-boot-health.service
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardOutput=journal+console
+SyslogIdentifier=katl-extension-merge-check
+# Boot reaches sysinit.target only after this unit; a stall must fail
+# so networking and management start and boot health can recover.
+TimeoutStartSec=90s
+ExecStart=/usr/lib/katl/runtime/katl-generation-activate --root=/ --observe-merge

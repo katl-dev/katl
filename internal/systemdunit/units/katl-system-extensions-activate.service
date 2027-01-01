@@ -2,8 +2,8 @@
 Description=Activate configured systemd units
 Documentation=man:systemd.service(5)
 DefaultDependencies=no
-Requires=katl-system-extensions-reload.service katl-host-config-verify.service
-After=katl-system-extensions-reload.service katl-host-config-verify.service
+Requires=katl-system-extensions-reload.service katl-host-config-verify.service katl-extension-merge-check.service
+After=katl-system-extensions-reload.service katl-host-config-verify.service katl-extension-merge-check.service
 # Queue configured units while the services they may order themselves
 # before are still waiting, so native Before= ordering holds.
 Before=sysinit.target network-pre.target systemd-networkd.service katl-boot-health.service

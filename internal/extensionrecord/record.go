@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -84,6 +85,15 @@ func ImageName(fileName string) (string, error) {
 func safeName(name string) bool {
 	return name != "" && name != "." && name != ".." && path.Base(name) == name &&
 		!strings.ContainsAny(name, "\\\x00") && strings.TrimSpace(name) == name
+}
+
+// GeneratedConfext returns the release record of the confext that Katl
+// generates. The boot check compares every field with the merged record, and on
+// a host upgrade the confext it reads was rendered by the release being
+// upgraded from: adding, removing or renaming a field rejects every candidate
+// written by a release that does not agree.
+func GeneratedConfext(id, versionID string, level int) Record {
+	return Record{ID: id, VersionID: versionID, ConfextLevel: strconv.Itoa(level)}
 }
 
 func Architecture(katl string) (string, error) {

@@ -176,8 +176,8 @@ WantedBy=multi-user.target
 		t.Fatalf("katl-kubeadm-activate.service:\n%s\nwant:\n%s", assets.KubeadmActivate, wantActivate)
 	}
 	wantContainerd := `[Unit]
-Requires=var.mount
-After=var.mount
+Requires=var.mount katl-extension-merge-check.service
+After=var.mount katl-extension-merge-check.service
 Before=katl-kubeadm-ready.target
 RequiresMountsFor=/var/lib/containerd
 `
@@ -242,14 +242,14 @@ WantedBy=multi-user.target
 	wantHealth := `[Unit]
 Description=Record successful Katl boot health
 Documentation=man:systemd.service(5)
-Requires=etc-kubernetes.mount katl-system-extensions-activate.service katl-configured-units-check.service katlc-agent.service systemd-networkd.service sshd.service
+Requires=etc-kubernetes.mount katl-extension-merge-check.service katl-system-extensions-activate.service katl-configured-units-check.service katlc-agent.service systemd-networkd.service sshd.service
 # Volume identity is disk state, not generation health: a refused volume is
 # reported in node status without failing or rolling back the generation.
 Wants=katl-volumes-activate.service
 # Pulls the success barrier into the boot. Unlike a target's, a service's
 # Wants= adds no ordering, so a link wait holds only units ordered after it.
 Wants=katl-boot-complete.target
-After=etc-kubernetes.mount katl-system-extensions-activate.service katl-configured-units-check.service katl-volumes-activate.service katlc-agent.service systemd-networkd.service sshd.service
+After=etc-kubernetes.mount katl-extension-merge-check.service katl-system-extensions-activate.service katl-configured-units-check.service katl-volumes-activate.service katlc-agent.service systemd-networkd.service sshd.service
 Before=katl-boot-complete.target
 OnFailure=katl-boot-recovery.service
 RequiresMountsFor=/efi /var/lib/katl
@@ -460,6 +460,7 @@ func TestRuntimeStaticStateUnits(t *testing.T) {
 	assertRepoFile(t, filepath.Join(systemdRoot, "etc-kubernetes.mount"), assets.EtcKubernetesMount)
 	assertRepoFile(t, filepath.Join(systemdRoot, "katl-generation-activate.service"), assets.GenerationActivate)
 	assertRepoFile(t, filepath.Join(systemdRoot, "katl-host-config-prepare.service"), assets.HostConfigPrepare)
+	assertRepoFile(t, filepath.Join(systemdRoot, "katl-extension-merge-check.service"), assets.ExtensionMergeCheck)
 	assertRepoFile(t, filepath.Join(systemdRoot, "katl-host-config-verify.service"), assets.HostConfigVerify)
 	assertRepoFile(t, filepath.Join(systemdRoot, "katl-system-extensions-reload.service"), assets.ExtensionReload)
 	assertRepoFile(t, filepath.Join(systemdRoot, "katl-configured-units-check.service"), assets.ConfiguredUnitsCheck)
@@ -601,6 +602,7 @@ func stateVerifyUnits() []string {
 		"/etc/systemd/system/etc-kubernetes.mount",
 		"/etc/systemd/system/katl-generation-activate.service",
 		"/etc/systemd/system/katl-host-config-prepare.service",
+		"/etc/systemd/system/katl-extension-merge-check.service",
 		"/etc/systemd/system/katl-host-config-verify.service",
 		"/etc/systemd/system/katl-system-extensions-reload.service",
 		"/etc/systemd/system/katl-system-extensions-activate.service",

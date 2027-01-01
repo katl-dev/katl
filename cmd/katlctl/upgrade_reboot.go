@@ -52,10 +52,15 @@ func runningGeneration(status *agentapi.NodeStatus) string {
 	return firstNonEmpty(strings.TrimSpace(status.GetSelectedGenerationId()), strings.TrimSpace(status.GetCurrentGenerationId()))
 }
 
+// rejected reports whether a boot of the generation failed boot health.
+func rejected(candidate *agentapi.Generation) bool {
+	return candidate.GetBootState() == generation.BootStateFailed || candidate.GetHealthState() == generation.HealthStateUnhealthy
+}
+
 // bootHealthFailure explains a boot that finished boot health unsuccessfully.
 // The agent reports pending while boot recovery runs, so a failed boot is
 // final: no automatic reboot follows it.
-func bootHealthFailure(ctx context.Context, client agentapi.KatlcAgentClient, target bootWaitTarget, targetGeneration string, status *agentapi.NodeStatus) error {
+func bootHealthFailure(ctx context.Context, client agentapi.KatlcAgentClient, target bootWaitTarget, targetGeneration string, status *agentapi.NodeStatus, targetRejected bool) error {
 	nodeName := target.nodeName
 	running := runningGeneration(status)
 	reason := firstNonEmpty(strings.TrimSpace(status.GetBootHealthDiagnostic()), "boot health is "+firstNonEmpty(strings.TrimSpace(status.GetBootHealthState()), "not reported"))
@@ -77,7 +82,12 @@ func bootHealthFailure(ctx context.Context, client agentapi.KatlcAgentClient, ta
 	} else {
 		message += fmt.Sprintf(". Fix the failure or check %s and select an available generation with %s before rebooting", target.command("generations list"), target.command("generations select GENERATION"))
 	}
-	return fmt.Errorf("%s. Find the failed unit with %s and %s", message, target.command("logs"), target.command("status"))
+	message += fmt.Sprintf(". Find the failed unit with %s and %s", target.command("logs"), target.command("status"))
+	// The fallback failed too, so the boot before it is the rejected one.
+	if running != targetGeneration && targetRejected {
+		message += fmt.Sprintf(". Generation %s was rejected; find why with %s", targetGeneration, target.command("logs --boot=-1"))
+	}
+	return errors.New(message)
 }
 
 type nodeRecovery struct {
@@ -234,13 +244,12 @@ func waitNodeBootHealth(ctx context.Context, target bootWaitTarget, previousAgen
 		observed.Generation = candidate
 
 		if status.GetBootHealthState() == bootHealthFailed {
-			return verifiedNodeBoot{}, true, bootHealthFailure(ctx, conn.Client, target, targetGeneration, status)
+			return verifiedNodeBoot{}, true, bootHealthFailure(ctx, conn.Client, target, targetGeneration, status, rejected(candidate))
 		}
 		running := runningGeneration(status)
 		// Rejection is durable even while the fallback is still settling.
-		if running != "" && running != targetGeneration &&
-			(candidate.GetBootState() == generation.BootStateFailed || candidate.GetHealthState() == generation.HealthStateUnhealthy) {
-			return verifiedNodeBoot{}, true, fmt.Errorf("node %s rejected generation %s during boot health and returned on generation %s", nodeName, targetGeneration, running)
+		if running != "" && running != targetGeneration && rejected(candidate) {
+			return verifiedNodeBoot{}, true, fmt.Errorf("node %s rejected generation %s during boot health and returned on generation %s. Find the failure with %s", nodeName, targetGeneration, running, target.command("logs --boot=-1"))
 		}
 		if status.GetBootHealthState() != bootHealthHealthy {
 			return verifiedNodeBoot{}, false, nil

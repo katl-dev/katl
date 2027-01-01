@@ -3,10 +3,12 @@ package main
 import (
 	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -36,6 +38,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	preflightSource := flags.String("prepare-upgrade-source", "", "source generation for isolated generation preparation")
 	preflightOperation := flags.String("prepare-upgrade-operation", "", "operation ID for isolated generation preparation")
 	preflightConfig := flags.String("prepare-upgrade-config", "", "configuration document for generation preparation")
+	observeMerge := flags.Bool("observe-merge", false, "check that the merged extensions are the ones the booted generation selects, without activating anything")
 	recovery := flags.Bool("recovery-network", false, "write the recovery network configuration instead of activating a generation")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -45,6 +48,9 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if *recovery {
 		return applyRecoveryNetwork(*root, *cmdline, stdout)
+	}
+	if *observeMerge {
+		return checkMerge(ctx, *root, *cmdline, commandOutput, stdout)
 	}
 	if *preflightImage != "" {
 		if *generationID == "" || *preflightSource == "" || *preflightOperation == "" {
@@ -132,6 +138,44 @@ var (
 	newBootMover = generation.NewBootMover
 	armBootTrial = deadline.ArmBootTrial
 )
+
+// checkMerge fails when the merged extensions differ from what the booted
+// generation selects, naming each image.
+func checkMerge(ctx context.Context, root, cmdline string, run generation.MergeRunner, stdout io.Writer) error {
+	data, err := os.ReadFile(cmdline)
+	if err != nil {
+		return fmt.Errorf("read kernel command line: %w", err)
+	}
+	selected, err := generation.SelectedGenerationFromCommandLine(string(data))
+	if err != nil {
+		return err
+	}
+	observation, err := generation.ObserveMerge(ctx, root, selected, run)
+	if err != nil {
+		return fmt.Errorf("check the merged extensions of generation %s: %w", selected, err)
+	}
+	if observation.RecordsUnreadable != "" {
+		fmt.Fprintf(stdout, "release records not compared: %s\n", observation.RecordsUnreadable)
+	}
+	failures := observation.Failures()
+	for _, failure := range failures {
+		fmt.Fprintln(stdout, failure)
+	}
+	if len(failures) > 0 {
+		return fmt.Errorf("the merged extensions differ from the selection of generation %s", selected)
+	}
+	fmt.Fprintf(stdout, "katl-extension-merge-check %s\n", observation.Summary())
+	return nil
+}
+
+func commandOutput(ctx context.Context, argv []string) ([]byte, error) {
+	output, err := exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
+	var failed *exec.ExitError
+	if errors.As(err, &failed) {
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(failed.Stderr)))
+	}
+	return output, err
+}
 
 func applyRecoveryNetwork(root, cmdline string, stdout io.Writer) error {
 	data, err := os.ReadFile(cmdline)
