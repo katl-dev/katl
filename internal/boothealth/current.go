@@ -188,8 +188,9 @@ func (r Reader) Read(ctx context.Context) Status {
 		health.State = Pending
 		health.Diagnostic = unfinishedDiagnostic
 	}
+	const volumesDiagnostic = volumesActivateUnit + " failed in this boot, so volumes are unmounted. See the volume status and boot journal"
 	if volumesFailed {
-		diagnostics = append(diagnostics, volumesActivateUnit+" failed in this boot, so volumes are unmounted. See the volume status and boot journal")
+		diagnostics = append(diagnostics, volumesDiagnostic)
 	}
 	// A wait is this boot's outcome only once boot health ran and passed; a
 	// failure of boot health or of a unit it requires reports as before.
@@ -242,21 +243,32 @@ func (r Reader) Read(ctx context.Context) Status {
 		health.State, health.Guided = Failed, false
 		health.Diagnostic = strings.Join(diagnostics, ". ")
 	}
+	// A first boot that failed on an interface the node does not have cannot be
+	// repaired by the configuration apply the failure text above suggests.
+	if !waitReported && !activationFailed && (run == bootHealthRunFailed || run == bootHealthRunSkipped) && len(failedRequired()) == 0 {
+		if absent := r.absentFirstBootLinks(ctx); absent != "" {
+			health.Diagnostic = "management network unavailable: " + absent + ". " + generation.ReinstallForAbsentLink
+			if volumesFailed {
+				health.Diagnostic = AppendSentence(health.Diagnostic, volumesDiagnostic)
+			}
+			health.Guided = true
+		}
+	}
 	if run == bootHealthRunSucceeded && health.State == Healthy {
 		// A live observation reports reachability without changing boot selection.
 		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
-		readNetwork := r.ReadNetwork
-		if readNetwork == nil {
-			readNetwork = managementnetwork.ReadState
-		}
-		ready, reason, err := managementnetwork.Ready(probeCtx, readNetwork)
+		observation, err := managementnetwork.Observe(probeCtx, r.networkReader())
 		switch {
 		case err != nil:
 			health.State = Unknown
 			health.Diagnostic = "cannot read management link state from systemd-networkd: " + err.Error()
-		case !ready:
+		case !observation.Ready:
 			health.State = Unhealthy
+			reason := observation.Reason
+			if absent := managementnetwork.AbsentLinks(r.Root, observation.PresentNames); absent != "" {
+				reason = absent + ". " + reason
+			}
 			health.Diagnostic = "management network unavailable: " + reason +
 				". Check the link and the node's network configuration, then run 'katlctl node status <node>' again"
 			health.Guided = true
@@ -299,6 +311,29 @@ func (r Reader) ActivationGuidance() string {
 		"katlctl refuses to wipe the only control plane, or one of two whose etcd member is down; if such a node cannot be repaired in place, katlctl cannot keep the cluster. " +
 		rebuildLoss + ": run 'katlctl cluster wipe --config cluster.yaml --all' ('--plan' previews it), " + rebuildSteps + ". " +
 		"'katlctl cluster wipe' reaches a node only at its management.address, so for a node at another address set that field to it for the wipe and restore it before 'install apply'"
+}
+
+// absentFirstBootLinks describes the interfaces that keep an unproven first
+// boot's management network unready because the node does not have them.
+func (r Reader) absentFirstBootLinks(ctx context.Context) string {
+	selection, err := generation.ReadBootSelection(r.Root)
+	if err != nil || !selection.FirstBootUnproven() {
+		return ""
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	observation, err := managementnetwork.Observe(probeCtx, r.networkReader())
+	if err != nil || observation.Ready {
+		return ""
+	}
+	return managementnetwork.AbsentLinks(r.Root, observation.PresentNames)
+}
+
+func (r Reader) networkReader() func(context.Context) ([]byte, error) {
+	if r.ReadNetwork != nil {
+		return r.ReadNetwork
+	}
+	return managementnetwork.ReadState
 }
 
 // withRecoveryNetwork reports that this boot's network configuration came from

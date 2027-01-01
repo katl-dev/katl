@@ -65,7 +65,7 @@ func waitingRoot(t *testing.T, wait generation.LinkWait, promoted bool) string {
 		DefaultGenerationID: "gen0", DefaultBootEntry: spec.Boot.LoaderEntryPath,
 		TargetBootGenerationID: "gen0", TargetBootEntry: spec.Boot.LoaderEntryPath,
 		BootedGenerationID: "gen0", BootedBootEntry: spec.Boot.LoaderEntryPath,
-		PendingHealthValidation: true, PersistentDefaultPromotion: generation.DefaultPromotionPending,
+		Generation0FallbackID: "gen0", PendingHealthValidation: true, PersistentDefaultPromotion: generation.DefaultPromotionPending,
 	}
 	if promoted {
 		selection.DefaultGenerationID, selection.DefaultBootEntry = "gen1", "loader/entries/katl-gen1.conf"
@@ -196,6 +196,63 @@ func TestReadWaitQueuedWithoutRecord(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A first boot whose configuration names an interface the node does not have
+// cannot take the apply that other boot health failures suggest.
+func TestReadAbsentLink(t *testing.T) {
+	const repair = "katlctl install apply --config cluster.yaml --node <node>"
+	const absent = "10-lan.network names interface enp9s0, which this node does not have"
+	failedUnits := "Id=katl-boot-health-settled.target\nLoadState=loaded\nActiveState=active\nJob=\n\n" +
+		"Id=katl-boot-health.service\nLoadState=loaded\nActiveState=failed\nJob=\n"
+	waiting := generation.LinkWait{
+		BootID: "boot-1", GenerationID: "gen0", State: generation.LinkWaitWaiting, ConfirmOperationID: "health-boot-1",
+		Reason: "systemd-networkd reports required link bond0 not online", Links: []string{"bond0"}, Absent: absent,
+	}
+	for _, tc := range []struct {
+		name      string
+		unitName  string
+		promoted  bool
+		units     string
+		state     string
+		reinstall bool
+	}{
+		{name: "failed first boot", unitName: "enp9s0", units: failedUnits, state: Failed, reinstall: true},
+		{name: "failed first boot, interface present", unitName: "enp1s0", units: failedUnits, state: Failed},
+		{name: "failed boot of a node that can apply", unitName: "enp9s0", promoted: true, units: failedUnits, state: Failed},
+		{name: "waiting first boot", unitName: "enp9s0", units: waitUnits("2611", "activating", "", "active"), state: Pending, reinstall: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := waitingRoot(t, waiting, tc.promoted)
+			if tc.units == failedUnits {
+				if err := os.Remove(filepath.Join(root, "run/katl/boot-health/link-wait")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			unit := filepath.Join(root, "etc/systemd/network/10-lan.network")
+			if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(unit, []byte("[Match]\nName="+tc.unitName+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			reader := Reader{Root: root, RunCommand: fakeSystemctl(tc.units), ReadNetwork: func(context.Context) ([]byte, error) {
+				return []byte(`{"Interfaces":[{"Name":"lo"},{"Name":"enp1s0"}]}`), nil
+			}}
+
+			health := reader.Read(t.Context())
+
+			if health.State != tc.state {
+				t.Fatalf("Read() = %s (%s), want %s", health.State, health.Diagnostic, tc.state)
+			}
+			if got := strings.Contains(health.Diagnostic, repair); got != tc.reinstall {
+				t.Errorf("diagnostic %q names reinstall = %t, want %t", health.Diagnostic, got, tc.reinstall)
+			}
+			if tc.reinstall && !strings.Contains(health.Diagnostic, absent) {
+				t.Errorf("diagnostic %q lacks %q", health.Diagnostic, absent)
+			}
+		})
 	}
 }
 

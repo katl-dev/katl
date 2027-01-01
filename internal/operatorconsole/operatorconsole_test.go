@@ -997,6 +997,33 @@ func TestRenderRuntimeFailure(t *testing.T) {
 	}
 }
 
+// A node whose only link is misnamed is unreachable, so the console alone must
+// name the interface and the whole repair command.
+func TestRenderAbsentLinkRepair(t *testing.T) {
+	const absent = "10-lan.network names interface enp9s0, which this node does not have"
+	wait := generation.LinkWait{State: generation.LinkWaitWaiting, Absent: absent, Reason: "systemd-networkd reports required link bond0 not online"}
+	unproven := generation.BootSelectionRecord{PendingHealthValidation: true}
+	for name, diagnostic := range map[string]string{
+		"failed":  "management network unavailable: " + absent + ". " + generation.ReinstallForAbsentLink,
+		"waiting": wait.Describe(unproven),
+	} {
+		t.Run(name, func(t *testing.T) {
+			snapshot := Snapshot{
+				Mode: ModeRuntime, Hostname: "cp-1", State: installstatus.StateRuntimeFailedNeedsRepair,
+				BootHealth: boothealth.Status{State: boothealth.Failed, Diagnostic: diagnostic},
+			}
+
+			got := string(renderDashboard(&snapshot, nil, 80, 25, false))
+
+			for _, want := range []string{"enp9s0,whichthisnodedoesnothave", "katlctlinstallapply--configcluster.yaml--node<node>"} {
+				if !consoletest.Contains(got, want) {
+					t.Errorf("render missing %q:\n%s", want, got)
+				}
+			}
+		})
+	}
+}
+
 func TestRenderReservesFailureAndRecoveryAtShortHeight(t *testing.T) {
 	interfaces := make([]NetworkInterface, 20)
 	for index := range interfaces {

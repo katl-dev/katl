@@ -34,7 +34,7 @@ func newWaitWorld(t *testing.T, firstInstall bool) *moveWorld {
 
 func beginWait(t *testing.T, w *moveWorld) LinkWait {
 	t.Helper()
-	wait, began, err := w.mover(nil).BeginLinkWait(waitReason, []string{"enp1s0"})
+	wait, began, err := w.mover(nil).BeginLinkWait(waitReason, []string{"enp1s0"}, "")
 	if err != nil || !began {
 		t.Fatalf("BeginLinkWait() = %v, %v, want a wait", began, err)
 	}
@@ -128,7 +128,7 @@ func TestLinkWaitWithdrawnByCommit(t *testing.T) {
 				}
 
 				if link == "down" {
-					if wait, err := w.mover(nil).UpdateLinkWait(waitReason, []string{"enp1s0"}); err != nil || wait.State != LinkWaitWithdrawn {
+					if wait, err := w.mover(nil).UpdateLinkWait(waitReason, []string{"enp1s0"}, ""); err != nil || wait.State != LinkWaitWithdrawn {
 						t.Fatalf("UpdateLinkWait() = %s, %v, want withdrawn", wait.State, err)
 					}
 				} else {
@@ -224,7 +224,7 @@ func TestBeginLinkWaitRefusesAfterInterruptedMove(t *testing.T) {
 	restart(t, w.root, w.efi)
 	w.bootID = "b-3"
 
-	if _, began, err := w.mover(nil).BeginLinkWait(waitReason, []string{"enp1s0"}); err != nil || began {
+	if _, began, err := w.mover(nil).BeginLinkWait(waitReason, []string{"enp1s0"}, ""); err != nil || began {
 		t.Fatalf("BeginLinkWait() = %v, %v, want not eligible", began, err)
 	}
 	if _, present, _ := readLinkWait(w.root); present {
@@ -252,7 +252,7 @@ func TestLinkWaitOutstandingIntent(t *testing.T) {
 			}
 
 			if path == "update" {
-				if wait, err := w.mover(nil).UpdateLinkWait("", nil); err != nil || wait.State != LinkWaitWithdrawn || wait.WithdrawnBy != "apply-8" {
+				if wait, err := w.mover(nil).UpdateLinkWait("", nil, ""); err != nil || wait.State != LinkWaitWithdrawn || wait.WithdrawnBy != "apply-8" {
 					t.Fatalf("UpdateLinkWait() = %+v, %v, want withdrawn by apply-8", wait, err)
 				}
 			} else if result, err := w.mover(nil).ConfirmBoot("link online"); err != nil || !result.Superseded {
@@ -327,7 +327,7 @@ func TestBeginLinkWaitEligibility(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := tc.world(t)
 			before, efi := bootStateFiles(t, w.root), w.efi.entries
-			_, began, err := w.mover(nil).BeginLinkWait(waitReason, []string{"enp1s0"})
+			_, began, err := w.mover(nil).BeginLinkWait(waitReason, []string{"enp1s0"}, "")
 			if err != nil || began != tc.eligible {
 				t.Fatalf("BeginLinkWait() = %v, %v, want %v", began, err, tc.eligible)
 			}
@@ -352,7 +352,7 @@ func TestUpdateLinkWaitKeepsToken(t *testing.T) {
 		{"systemd-networkd reports required link enp2s0 not online", []string{"enp2s0"}},
 		{"no systemd-networkd link is required for online", nil},
 	} {
-		wait, err := w.mover(nil).UpdateLinkWait(update.reason, update.links)
+		wait, err := w.mover(nil).UpdateLinkWait(update.reason, update.links, "")
 		if err != nil || wait.State != LinkWaitWaiting || wait.Reason != update.reason || len(wait.Links) != len(update.links) {
 			t.Fatalf("UpdateLinkWait(%q) = %+v, %v", update.reason, wait, err)
 		}
@@ -362,7 +362,7 @@ func TestUpdateLinkWaitKeepsToken(t *testing.T) {
 	}
 
 	_, before := linkWaitRecord(t, w.root)
-	if _, err := w.mover(nil).UpdateLinkWait("", nil); err != nil {
+	if _, err := w.mover(nil).UpdateLinkWait("", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, after := linkWaitRecord(t, w.root); string(after) != string(before) {

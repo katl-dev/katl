@@ -125,6 +125,8 @@ type LinkWait struct {
 	State              LinkWaitState `json:"state"`
 	Reason             string        `json:"reason"`
 	Links              []string      `json:"links"`
+	// Absent describes the required interfaces the node does not have.
+	Absent string `json:"absent,omitempty"`
 	// WithdrawnBy names the operation whose commit ended the wait.
 	WithdrawnBy string `json:"withdrawnBy,omitempty"`
 	// Problem says why the wait ended when no operation ended it.
@@ -161,8 +163,16 @@ func (w LinkWait) Describe(selection BootSelectionRecord) string {
 		}
 		return text + " Run 'katlctl node reboot <node>'"
 	default:
-		return "waiting for management link: " + w.Reason +
-			". Connect the link or check the switch port; boot health completes on this boot without a reboot"
+		const connect = "onnect the link or check the switch port; boot health completes on this boot without a reboot"
+		if w.Absent == "" {
+			return "waiting for management link: " + w.Reason + ". C" + connect
+		}
+		// The absent interface leads: the console cuts the end of a long text.
+		text := "waiting for management link: " + w.Absent
+		if selection.FirstBootUnproven() {
+			text += ". " + ReinstallForAbsentLink
+		}
+		return text + ". " + w.Reason + ". If the name is right, c" + connect
 	}
 }
 

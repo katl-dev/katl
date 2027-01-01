@@ -26,7 +26,8 @@ type Reference struct {
 // References returns, per netdev name, the .network units that reference it.
 func References(files map[string]string) map[string][]Reference {
 	references := map[string][]Reference{}
-	for _, settings := range mergedUnits(files, ".network") {
+	for _, unit := range mergedUnits(files, ".network") {
+		settings := unit.settings
 		var names []string
 		nameOnly := true
 		for _, setting := range settings {
@@ -69,9 +70,14 @@ func MatchesName(patterns []string, name string) bool {
 	return false
 }
 
-// mergedUnits returns the flattened settings of each top-level unit with the
-// given suffix followed by its drop-ins, in networkd's file-name order.
-func mergedUnits(files map[string]string, suffix string) [][]string {
+type mergedUnit struct {
+	path     string
+	settings []string
+}
+
+// mergedUnits returns each top-level unit with the given suffix, its settings
+// flattened with those of its drop-ins, in networkd's file-name order.
+func mergedUnits(files map[string]string, suffix string) []mergedUnit {
 	var units []string
 	dropIns := map[string][]string{}
 	for filePath := range files {
@@ -89,7 +95,7 @@ func mergedUnits(files map[string]string, suffix string) [][]string {
 		}
 	}
 	sort.Slice(units, func(i, j int) bool { return path.Base(units[i]) < path.Base(units[j]) })
-	out := make([][]string, 0, len(units))
+	out := make([]mergedUnit, 0, len(units))
 	for _, unit := range units {
 		paths := dropIns[path.Base(unit)]
 		sort.Slice(paths, func(i, j int) bool { return path.Base(paths[i]) < path.Base(paths[j]) })
@@ -97,7 +103,7 @@ func mergedUnits(files map[string]string, suffix string) [][]string {
 		for _, filePath := range append([]string{unit}, paths...) {
 			settings = append(settings, unitSettings(files[filePath])...)
 		}
-		out = append(out, settings)
+		out = append(out, mergedUnit{path: unit, settings: settings})
 	}
 	return out
 }

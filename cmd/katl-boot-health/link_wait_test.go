@@ -143,6 +143,7 @@ func expireOffline(t *testing.T) {
 	waitForManagementNetwork = func(context.Context) error {
 		return &managementExpiry{reason: "required link enp1s0 not online", observation: &managementnetwork.Observation{
 			Reason: "systemd-networkd reports required link enp1s0 not online", OfflineLinks: []string{"enp1s0"},
+			PresentNames: []string{"lo", "enp1s0"},
 		}}
 	}
 	t.Cleanup(func() { waitForManagementNetwork = old })
@@ -192,6 +193,31 @@ func TestRunWaitsWithoutTrial(t *testing.T) {
 	}
 	if _, statusAfter, err := generation.ReadGeneration(root, "gen0"); err != nil || !reflect.DeepEqual(statusAfter, statusBefore) {
 		t.Fatalf("beginning the wait changed gen0 status: %+v", statusAfter)
+	}
+}
+
+// A wait on a bond whose port name matches no interface says so and gives the
+// repair, because connecting a link cannot end it.
+func TestRunWaitNamesAbsentLink(t *testing.T) {
+	root, cmdline, _ := waitingNode(t, false)
+	unit := filepath.Join(root, "etc/systemd/network/10-port.network")
+	if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unit, []byte("[Match]\nName=enp9s0\n[Network]\nBond=bond0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	expireOffline(t)
+
+	var stdout bytes.Buffer
+	if err := run(t.Context(), []string{"--root", root, "--cmdline", cmdline}, &stdout); err != nil {
+		t.Fatalf("run() error = %v, want a wait", err)
+	}
+
+	for _, want := range []string{"10-port.network names interface enp9s0, which this node does not have", "katlctl install apply"} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("stdout = %q, want %q", stdout.String(), want)
+		}
 	}
 }
 
@@ -265,7 +291,7 @@ func TestRunReportsSupersededConfirm(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, began, err := mover.BeginLinkWait("required link is offline", []string{"enp1s0"}); err != nil || !began {
+		if _, began, err := mover.BeginLinkWait("required link is offline", []string{"enp1s0"}, ""); err != nil || !began {
 			t.Fatalf("BeginLinkWait() = %t, %v, want a wait", began, err)
 		}
 		if _, err := mover.EndLinkWait("the retry deadline failed"); err != nil {

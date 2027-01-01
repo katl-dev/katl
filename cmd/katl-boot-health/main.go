@@ -77,6 +77,12 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 					return err
 				}
 				failure := "management network unavailable: " + err.Error()
+				var expiry *managementExpiry
+				if errors.As(err, &expiry) && expiry.observation != nil {
+					if absent := managementnetwork.AbsentLinks(*root, expiry.observation.PresentNames); absent != "" {
+						failure += "; " + absent
+					}
+				}
 				if errors.Is(err, errManagementDeadlineNotArmed) {
 					// Without its deadline the link check never ran, so the
 					// trial is unproven rather than offline.
@@ -189,8 +195,8 @@ func disarm(ctx context.Context) {
 type bootOwner interface {
 	ConfirmBoot(reason string) (generation.BootHealthResult, error)
 	FailTrial(reason string) (generation.BootHealthResult, error)
-	BeginLinkWait(reason string, links []string) (generation.LinkWait, bool, error)
-	UpdateLinkWait(reason string, links []string) (generation.LinkWait, error)
+	BeginLinkWait(reason string, links []string, absent string) (generation.LinkWait, bool, error)
+	UpdateLinkWait(reason string, links []string, absent string) (generation.LinkWait, error)
 	EndLinkWait(problem string) (generation.LinkWait, error)
 }
 
@@ -214,7 +220,8 @@ func beginLinkWait(root, commandLine string, cause error, stdout io.Writer) (boo
 	if err != nil {
 		return false, err
 	}
-	wait, began, err := mover.BeginLinkWait(expiry.observation.Reason, expiry.observation.OfflineLinks)
+	wait, began, err := mover.BeginLinkWait(expiry.observation.Reason, expiry.observation.OfflineLinks,
+		managementnetwork.AbsentLinks(root, expiry.observation.PresentNames))
 	if err != nil || !began {
 		return false, err
 	}
@@ -251,7 +258,7 @@ func awaitManagementLink(ctx context.Context, root, commandLine, selected, reaso
 				fmt.Fprintf(os.Stderr, "waiting for management link: %v\n", err)
 				lastReadError = err.Error()
 			}
-			wait, err = mover.UpdateLinkWait("", nil)
+			wait, err = mover.UpdateLinkWait("", nil, "")
 		case observation.Ready:
 			record, err := mover.ConfirmBoot(reason)
 			if err != nil {
@@ -266,7 +273,8 @@ func awaitManagementLink(ctx context.Context, root, commandLine, selected, reaso
 			printResult(stdout, record)
 			return nil
 		default:
-			wait, err = mover.UpdateLinkWait(observation.Reason, observation.OfflineLinks)
+			wait, err = mover.UpdateLinkWait(observation.Reason, observation.OfflineLinks,
+				managementnetwork.AbsentLinks(root, observation.PresentNames))
 		}
 		if err != nil {
 			return err
