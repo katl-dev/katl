@@ -54,6 +54,8 @@ Add `--endpoint ADDRESS` to override the node's address from `cluster.yaml`.
 Use `katlctl operations status ID --diagnostics verbose` when an exact record
 needs deeper inspection.
 
+An active operation whose failure reason starts with `startup recovery failed` is one the agent could not settle when it started. It keeps its locks, so the node refuses other changes, including `katlctl node reboot`. Correct the cause the reason names, then reboot or power-cycle the node from its console; the agent tries the recovery again at every start.
+
 Then run these commands on the affected node and preserve timestamps:
 
 ```sh

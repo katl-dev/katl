@@ -93,6 +93,8 @@ type Executor struct {
 	workerCtx              context.Context
 	workerCancel           context.CancelFunc
 	stopped                bool
+	// unrecovered is told why startup recovery deferred a live promotion.
+	unrecovered func(operationID string, err error)
 	// updateRecord replaces Store.Update in tests that make one update fail.
 	updateRecord func(operationID, eventID, eventType string, mutate func(operation.OperationRecord) (operation.OperationRecord, error)) (operation.OperationRecord, error)
 }
@@ -154,7 +156,8 @@ func AuditStartup(store operation.Store, now time.Time, deferred ...string) (ope
 		}
 		record, err := store.Read(interrupted.OperationID)
 		if err != nil {
-			return operation.ReconcileReport{}, err
+			report.Failed = append(report.Failed, operation.ReconcileFailure{OperationID: interrupted.OperationID, Err: err})
+			continue
 		}
 		if !record.Terminal && bootstrapInvocationComplete(record) {
 			// Startup has proved the executor is gone, and bootstrap already
@@ -168,7 +171,7 @@ func AuditStartup(store operation.Store, now time.Time, deferred ...string) (ope
 				return next, nil
 			})
 			if err != nil {
-				return operation.ReconcileReport{}, err
+				report.Failed = append(report.Failed, operation.ReconcileFailure{OperationID: record.OperationID, Err: fmt.Errorf("finish interrupted bootstrap wait: %w", err)})
 			}
 		}
 	}
