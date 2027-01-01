@@ -96,20 +96,35 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	containerd := mainPID(t, ctx, guest, "containerd.service")
 
 	// This node has no Kubernetes, so a startup record stands in for a running
-	// kubelet. cluster apply restarts kubelet by that record, and kubelet's
-	// static-pod watcher follows the mount at /etc/kubernetes.
+	// kubelet, and cluster apply restarts kubelet by that record. A watch set up
+	// once on the static-pod directory stands in for kubelet's.
 	activeConfext := func(stage string) string {
 		t.Helper()
 		return strings.TrimSpace(guestRun(t, ctx, guest, stage+"-confext", "/usr/bin/readlink", "/run/confexts/"+generation.GeneratedConfextName))
 	}
-	projectionMount := func(stage string) string {
+	projected := func(stage string) string {
 		t.Helper()
-		return strings.TrimSpace(guestRun(t, ctx, guest, stage+"-projection", "/usr/bin/findmnt", "--noheadings", "--output", "ID", "--mountpoint", "/etc/kubernetes"))
+		return strings.TrimSpace(guestRun(t, ctx, guest, stage+"-projection", "/usr/bin/findmnt", "--noheadings", "--output", "SOURCE", "--mountpoint", "/etc/kubernetes"))
 	}
 	record := "/var/lib/katl/test-artifacts/kubelet-startup.json"
 	writeGuestFile(t, ctx, guest, record, fmt.Appendf(nil, `{"invocationID":"0123456789abcdef0123456789abcdef","bootID":%q,"confextTarget":%q,"notBefore":"2026-01-01T00:00:01Z"}`, bootID, activeConfext("live-before")), 0o600)
 	guestRun(t, ctx, guest, "live-kubelet-record", "/usr/bin/install", "-D", "-m", "0600", record, "/run/katl/kubelet-startup.json")
-	projection := projectionMount("live-before")
+	projection := projected("live-before")
+	const manifests, watcher = "/etc/kubernetes/manifests", "/var/lib/katl/test-artifacts/watch"
+	writeGuestFile(t, ctx, guest, watcher, buildGuestProgram(t, ctx, "watch"), 0o755)
+	guestRun(t, ctx, guest, "live-manifests", "/usr/bin/install", "-d", manifests)
+	guestCommand(t, ctx, guest, "live-watch", "systemd-run", "--unit=vmtest-watch", watcher, manifests)
+	watched := func(stage, want string) {
+		t.Helper()
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(time.Second) {
+			if strings.Contains(guestRun(t, ctx, guest, stage+"-watch", "/usr/bin/journalctl", "--unit=vmtest-watch", "--output=cat"), want) {
+				return
+			} else if time.Now().After(deadline) {
+				t.Fatalf("%s: the watch on %s did not report %q", stage, manifests, want)
+			}
+		}
+	}
+	watched("live-before", "watching")
 	kubeletCurrent := func(stage string) {
 		t.Helper()
 		var startup struct {
@@ -121,8 +136,8 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 		if active := activeConfext(stage + "-active"); startup.ConfextTarget != active {
 			t.Errorf("%s leaves kubelet due a restart: it started with %s, active is %s", stage, startup.ConfextTarget, active)
 		}
-		if mount := projectionMount(stage); mount != projection {
-			t.Errorf("%s replaced the /etc/kubernetes mount: %s, want %s", stage, mount, projection)
+		if source := projected(stage); source != projection {
+			t.Errorf("%s mounts %s at /etc/kubernetes, want %s", stage, source, projection)
 		}
 	}
 
@@ -210,6 +225,8 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 
 	apply("live-removal", false, "", "")
 	kubeletCurrent("live-removal")
+	guestRun(t, ctx, guest, "live-manifest", "/usr/bin/install", "-m", "0600", record, manifests+"/vmtest-watched.yaml")
+	watched("live-removal", "vmtest-watched.yaml")
 	assertReplaced(t, ctx, guest, false)
 	for _, name := range []string{daemonExtension, bystanderExtension} {
 		assertGuestMissing(t, ctx, guest, "/run/systemd/system/"+name+".service")

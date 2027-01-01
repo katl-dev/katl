@@ -45,9 +45,9 @@ execution phases, not operator-selected commands.
 Cluster apply activates a generation containing changed desired kubeadm input
 live. Generation activation first changes the selected immutable input
 under `/etc/katl/kubeadm`; it records `kubeadm action required` and never invokes
-kubeadm or writes kubeadm-owned live state. The `/etc/kubernetes` mount stays in
-place across a confext refresh, so a running kubelet keeps watching its static
-Pod directory. Cluster apply then runs every affected kubeadm-aware phase online
+kubeadm or writes kubeadm-owned live state. A confext refresh mounts the same
+writable directory at `/etc/kubernetes` again, so the watch a running kubelet
+holds on its static Pod directory stays valid. Cluster apply then runs every affected kubeadm-aware phase online
 before it reports success.
 
 A kubelet phase restarts kubelet when the node configuration it started with has
