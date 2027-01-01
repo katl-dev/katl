@@ -56,6 +56,18 @@ What changes on a node:
 - `kubelet.service` and its kubeadm drop-in are in `/run/systemd/system`.
 - `systemd-sysext status` no longer lists `katl-kubernetes`.
 
+## Replace the legacy BIRD extension
+
+BIRD is now published for `katl-extension-1` at
+`ghcr.io/katl-dev/extensions/bird`. It reads `/etc/bird/bird.conf`, not
+`/etc/bird.conf`. A node that you upgrade keeps the legacy bundle from
+`ghcr.io/katl-dev/katl/extensions/bird` and its routes, and a later release
+series refuses that bundle. After upgrading, change the bundle reference, the
+configuration path and any unit drop-in together, in `spec.defaults` and in
+every node that overrides or removes the entry. The change takes effect at a
+reboot, so reboot one control-plane node at a time.
+[Follow the replacement steps](https://github.com/katl-dev/katl/blob/main/docs/reference/cluster-config.md#replace-the-legacy-bird-extension).
+
 ## BIRD extension tags
 
 Katl qualified the published `ghcr.io/katl-dev/katl/extensions/bird` tags
