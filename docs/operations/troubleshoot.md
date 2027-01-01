@@ -380,7 +380,73 @@ The selection is refused in two cases. If a live change promoted another
 generation since the node booted, restart the node from its console or
 out-of-band management and repeat the steps. If the running generation has not
 passed boot health, boot a known-good generation from the boot menu and repeat
-the steps. When neither is possible, reinstall the node.
+the steps. When neither is possible, reinstall the node. A node that still runs
+KatlOS 2027.1.1 needs [the repair from installer media](#repair-a-node-that-still-runs-katlos-202711).
+
+### Repair a node that still runs KatlOS 2027.1.1
+
+KatlOS 2027.1.1 cannot rebuild the record, and its status diagnostic says to
+reinstall the node. Rewrite the record from installer media instead, which keeps
+the node's state and replaces that advice.
+
+This repair was verified on a single control-plane node with the standard kernel,
+unencrypted state, a truncated record, no upgrade, trial boot or next boot
+pending, and `generations/0` still present. Encrypted state, the LTS kernel,
+workers, clusters with several control planes and other kinds of damage have not
+been verified.
+
+1. Read the status and note the value under `GENERATION`:
+
+   ```sh
+   katlctl node status cp-1 --config ./cluster.yaml
+   ```
+
+2. Power the node off and boot the 2027.1.1 installer media. Do not run
+   `install apply`. Open a shell on the installer, which has its own SSH host
+   key:
+
+   ```sh
+   katlctl install ssh --config ./cluster.yaml --node cp-1
+   ssh root@192.0.2.11
+   ```
+
+3. In that shell, set `G` to the generation from step 1 and rewrite the record:
+
+   ```sh
+   set -e
+   G=GENERATION_FROM_STATUS
+   mkdir -p /mnt/katl-var
+   mount /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
+   cd /mnt/katl-var/lib/katl
+   test -f generations/$G/spec.json
+   E=$(sed -n 's/.*"loaderEntryPath": *"\([^"]*\)".*/\1/p' generations/$G/spec.json)
+   test -n "$E"
+   cp -a boot/selection.json boot/selection.json.damaged
+   cat > boot/selection.json <<REC
+   {
+     "recordType": "katl.boot.selection",
+     "recordVersion": 1,
+     "payload": {
+       "apiVersion": "katl.dev/v1alpha1",
+       "kind": "BootSelection",
+       "defaultGenerationID": "$G",
+       "bootedGenerationID": "$G",
+       "generation0FallbackID": "0",
+       "defaultBootEntry": "$E",
+       "bootedBootEntry": "$E",
+       "updatedAt": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+     }
+   }
+   REC
+   chmod 644 boot/selection.json
+   cd /
+   sync
+   umount /mnt/katl-var
+   ```
+
+4. Power the node off, boot it from its system disk, and repeat the status
+   command until health is `OK` and Kubernetes is `ready`, which takes a few
+   minutes.
 
 ### Reinstall a node with an unreadable boot selection record
 
