@@ -26,7 +26,8 @@ type Netdev struct {
 func Netdevs(files map[string]string) map[string]Netdev {
 	netdevs := map[string]Netdev{}
 	// networkd orders units by file name; the first unit naming a device wins.
-	for _, settings := range mergedUnits(files, ".netdev") {
+	for _, unit := range mergedUnits(files, ".netdev") {
+		settings := unit.settings
 		netdev := Netdev{Definition: strings.Join(settings, "\n")}
 		for _, setting := range settings {
 			switch {

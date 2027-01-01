@@ -22,6 +22,7 @@ type networkctlState struct {
 
 type networkctlLink struct {
 	Name                     string     `json:"Name"`
+	AlternativeNames         []string   `json:"AlternativeNames"`
 	OperationalState         string     `json:"OperationalState"`
 	CarrierState             string     `json:"CarrierState"`
 	AddressState             string     `json:"AddressState"`
@@ -45,6 +46,8 @@ type Observation struct {
 	// OfflineLinks lists the required links that keep the snapshot unready:
 	// each unready link, or every required link when none is routable.
 	OfflineLinks []string
+	// PresentNames lists every link's name and alternative names.
+	PresentNames []string
 }
 
 // PollBackoff paces repeated reads of networkd state by every watcher of the
@@ -85,6 +88,7 @@ func observe(ctx context.Context, read func(context.Context) ([]byte, error), sy
 	var required, reasons []string
 	routable := false
 	for _, link := range state.Interfaces {
+		observation.PresentNames = append(append(observation.PresentNames, link.Name), link.AlternativeNames...)
 		if link.NetworkFile == "" || !link.RequiredForOnline {
 			continue
 		}

@@ -53,6 +53,19 @@ func (selection BootSelectionRecord) IsPendingBootTarget(generationID string) bo
 			generationID == strings.TrimSpace(selection.TargetBootGenerationID))
 }
 
+// FirstBootUnproven reports that the node's first generation has never passed
+// boot health. Configuration apply is refused and no fallback exists, so its
+// configuration can only be replaced by installing again.
+func (selection BootSelectionRecord) FirstBootUnproven() bool {
+	first := selection.Generation0FallbackID
+	return selection.PendingHealthValidation && selection.PreviousKnownGoodGenerationID == "" &&
+		selection.DefaultGenerationID == first && selection.NextBootGenerationID() == first
+}
+
+// ReinstallForAbsentLink is the repair for a first boot whose configuration
+// names an interface the node does not have.
+const ReinstallForAbsentLink = "Fix the name in cluster.yaml, boot installer media and run 'katlctl install apply --config cluster.yaml --node <node>'; this first boot accepts no configuration change"
+
 // NextBootGenerationID returns the recorded target or the persistent default.
 func (selection BootSelectionRecord) NextBootGenerationID() string {
 	if target := strings.TrimSpace(selection.TargetBootGenerationID); target != "" {

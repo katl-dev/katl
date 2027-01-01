@@ -1809,7 +1809,7 @@ func (m *BootMover) decideLinkWaitConfirm(wait *LinkWait, running string) (linkW
 // has not passed boot health, and a selection whose confirm would make the
 // running generation the default. It reports false for any other boot, which
 // takes the failure path.
-func (m *BootMover) BeginLinkWait(reason string, links []string) (LinkWait, bool, error) {
+func (m *BootMover) BeginLinkWait(reason string, links []string, absent string) (LinkWait, bool, error) {
 	var wait LinkWait
 	began := false
 	err := withBootStateLock(m.root, func() error {
@@ -1866,7 +1866,7 @@ func (m *BootMover) BeginLinkWait(reason string, links []string) (LinkWait, bool
 		wait = LinkWait{
 			BootID: m.bootID, GenerationID: running, Revision: selection.Revision,
 			ConfirmOperationID: m.confirmOperationID(), State: LinkWaitWaiting,
-			Reason: reason, Links: slices.Clone(links),
+			Reason: reason, Links: slices.Clone(links), Absent: absent,
 		}
 		if err := writeLinkWait(m.root, wait); err != nil {
 			return err
@@ -1879,9 +1879,9 @@ func (m *BootMover) BeginLinkWait(reason string, links []string) (LinkWait, bool
 
 // UpdateLinkWait validates this boot's wait on each retry and withdraws it
 // when a move or commit invalidated it, completing any outstanding move. A
-// waiting wait takes a non-empty reason and its links; empty arguments only
-// validate. The token never changes.
-func (m *BootMover) UpdateLinkWait(reason string, links []string) (LinkWait, error) {
+// waiting wait takes a non-empty reason with its links and absent interfaces;
+// an empty reason only validates. The token never changes.
+func (m *BootMover) UpdateLinkWait(reason string, links []string, absent string) (LinkWait, error) {
 	var wait LinkWait
 	err := withBootStateLock(m.root, func() error {
 		running, err := m.runningGenerationID()
@@ -1915,10 +1915,10 @@ func (m *BootMover) UpdateLinkWait(reason string, links []string) (LinkWait, err
 			}
 			return err
 		}
-		if reason == "" || reason == wait.Reason && slices.Equal(links, wait.Links) {
+		if reason == "" || reason == wait.Reason && slices.Equal(links, wait.Links) && absent == wait.Absent {
 			return nil
 		}
-		wait.Reason, wait.Links = reason, slices.Clone(links)
+		wait.Reason, wait.Links, wait.Absent = reason, slices.Clone(links), absent
 		return writeLinkWait(m.root, wait)
 	})
 	return wait, err

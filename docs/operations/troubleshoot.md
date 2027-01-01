@@ -110,6 +110,16 @@ the generation that boots next, and a late link changes nothing. The
 later. Run `katlctl node reboot <node>`. If status reports that the wait stopped, inspect
 `journalctl -b -u katl-boot-link-wait` on the node, then reboot.
 
+If status or the console says that a `.network` unit names an interface that
+the node does not have, the name in `cluster.yaml` is wrong. A first boot that
+never passed boot health refuses configuration changes, so correct the name,
+boot the node from installer media and run
+`katlctl install apply --config cluster.yaml --node <node>`. Read
+[wipe and reinstall](wipe-reinstall.md) first for what reinstalling erases,
+including data volumes with `wipe: true`. On a node that has
+booted healthy before, correct the name with `katlctl cluster apply` if the
+node is still reachable.
+
 If a failed trial has no usable fallback, Katl does not reboot and reports that
 recovery is required. Repair the cause and run `katlctl node reboot`; a healthy
 boot of the generation clears the state. Otherwise preserve the journal and use

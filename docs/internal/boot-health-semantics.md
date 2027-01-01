@@ -527,6 +527,18 @@ the barrier and `multi-user.target` is active.
 `katl-boot-recovery.service` or `katl-boot-deadman.service` by hand changes
 nothing.
 
+A required interface that a `.network` unit names and the node does not have is
+not a link networkd can list, so readiness alone cannot report it. For units
+that match by literal name only, boot health and node status compare those
+names with the node's interface names, including alternative names, whenever
+the management network is not ready, and name the absent interface. On a first
+boot that has never passed boot health they also give the only repair, which is
+to correct the configuration and reinstall: configuration apply is refused and
+there is no generation to fall back to. That covers both the wait, where
+another required link such as a bond is offline, and the failure, where no link
+is required because the only configured name matches nothing. The comparison
+never changes whether a boot waits, passes or fails.
+
 Node status reports `pending` with the offline link and the connect action
 while the wait holds the target, `unhealthy` with the operation that withdrew
 the wait and the generation that boots next, and `failed` when the wait
