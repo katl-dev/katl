@@ -16,10 +16,12 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/generation/generationtest"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/pathinventory"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
@@ -258,6 +260,42 @@ func changedSysctl(request TrustedBundleRequest) TrustedBundleRequest {
 	request.ClusterDefaults = NodeOverlay{HostConfiguration: hostConfigurationPointer(hostSysctlConfiguration("1"))}
 	request.SystemExtensionPayloads = []SystemExtensionPayload{{Ref: request.CurrentManifest.Node.SystemExtensions[0].Payloads[0], Data: []byte("retained driver image")}}
 	return request
+}
+
+// A derived write from a generation without records, such as one that
+// v2027.1.1 wrote, completes them from the retained payloads.
+func TestCarriedRecordsCompleteASourceWithoutRecords(t *testing.T) {
+	for name, sourceRecords := range map[string]*generation.ExtensionRecords{
+		"no attachment": nil,
+		"layers only": {Layers: []generation.LayerEntry{{
+			SHA256: strings.Repeat("c", 64),
+			Image: extensionfacts.Image{FileName: "kubernetes.raw", Class: extensionrecord.Sysext, Paths: pathinventory.Inventory{"usr": {Type: "directory"}},
+				ReleaseRecord: extensionrecord.Record{extensionrecord.ID: "katlos"}},
+		}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, _ := explicitExtensionBase(t)
+			selection := base.CurrentManifest.Node.SystemExtensions[0]
+			writeSourceGeneration(t, base, sourceRecords)
+			source, _, err := generation.ReadGeneration(base.Root, base.CurrentRecord.GenerationID)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			records, err := CarriedExtensionRecords(CarriedExtensions{
+				Root: base.Root, Source: source, Target: source,
+				SourceManifest: base.CurrentManifest, Node: base.CurrentManifest.Node,
+			})
+			if err != nil {
+				t.Fatalf("CarriedExtensionRecords() error = %v", err)
+			}
+
+			entry, ok := records.Lookup(systemextensionbundle.SelectionBinding(selection))
+			if !ok || len(records.Extensions) != 1 || entry.Record.ArtifactKind != "katl.system-extension.v1" {
+				t.Fatalf("carried records = %+v, want the record of the retained selection", records.Extensions)
+			}
+		})
+	}
 }
 
 // The records of a derived generation are judged against the runtime that it
