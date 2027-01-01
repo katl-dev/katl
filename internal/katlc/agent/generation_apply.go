@@ -520,6 +520,10 @@ func (s *Server) acceptConfigApplyOperation(ctx context.Context, req *agentapi.S
 	decoded.VolumeBindingsSet = len(desiredManifest.Install.Volumes) == 0 || len(volumePlan.prepare) == 0
 	decoded.SkipVolumeRendering = len(volumePlan.prepare) > 0
 	plan, err := configapply.PlanTrustedBundle(decoded)
+	var unfinished *configapply.UnfinishedApplyError
+	if errors.As(err, &unfinished) {
+		return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, err.Error())
+	}
 	if err == nil {
 		if modeErr := volumePlan.validateApplyMode(plan.Plan.Decision.AcceptedMode); modeErr != nil {
 			return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, modeErr.Error())
@@ -598,7 +602,7 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 	}); err != nil {
 		return err
 	}
-	base, err := configApplyBase(e.Root, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.CandidateGenerationID, e.clock)
+	base, err := gatedConfigApplyBase(e.Root, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.CandidateGenerationID, e.clock)
 	if err != nil {
 		_, markErr := e.failRecordPhase(record.OperationID, "render-generation-refused", "render-generation", "render-generation", "config apply base state could not be loaded", err)
 		return errorsJoin(err, markErr)
@@ -979,7 +983,7 @@ func configApplyRequestFromProto(req *agentapi.ConfigApplyOperationRequest) oper
 		ApplyMode:                          strings.TrimSpace(req.ApplyMode),
 		NodeName:                           strings.TrimSpace(req.NodeName),
 		CandidateGenerationID:              strings.TrimSpace(req.CandidateGenerationId),
-		ConfigYAML:                         strings.TrimSpace(req.ConfigYaml),
+		ConfigYAML:                         req.ConfigYaml,
 		DestructiveStorageAcknowledgements: append([]string(nil), req.DestructiveStorageAcknowledgements...),
 		VolumeRebinds:                      append([]string(nil), req.VolumeRebinds...),
 	}
@@ -1054,7 +1058,7 @@ func requestActivationMode(req *agentapi.SubmitOperationRequest) string {
 }
 
 func (s *Server) configApplyBase(nodeName string, generationID string) (configapply.TrustedBundleRequest, error) {
-	return configApplyBase(s.Root, nodeName, generationID, s.clock)
+	return gatedConfigApplyBase(s.Root, nodeName, generationID, s.clock)
 }
 
 func configApplyBase(root string, nodeName string, generationID string, now func() time.Time) (configapply.TrustedBundleRequest, error) {
@@ -1113,6 +1117,40 @@ func configApplyBase(root string, nodeName string, generationID string, now func
 		EndpointAdvertiserSysext:        endpointAdvertiserSysext,
 		Chown:                           func(string, int, int) error { return nil },
 		Now:                             now,
+	}, nil
+}
+
+// gatedConfigApplyBase is the base of a configuration apply, which an
+// unfinished live apply restricts. A host upgrade reboots out of that state, so
+// it plans from configApplyBase.
+func gatedConfigApplyBase(root, nodeName, generationID string, now func() time.Time) (configapply.TrustedBundleRequest, error) {
+	base, err := configApplyBase(root, nodeName, generationID, now)
+	if err != nil {
+		return configapply.TrustedBundleRequest{}, err
+	}
+	base.Unfinished, err = unfinishedGeneration(root, base.CurrentRecord.GenerationID)
+	if err != nil {
+		return configapply.TrustedBundleRequest{}, err
+	}
+	return base, nil
+}
+
+func unfinishedGeneration(root, currentID string) (*configapply.UnfinishedGeneration, error) {
+	id, err := generation.UnfinishedLinkedApply(root)
+	if err != nil || id == "" || id == currentID {
+		return nil, err
+	}
+	spec, status, err := generation.ReadGeneration(root, id)
+	if err != nil {
+		return nil, fmt.Errorf("read unfinished generation: %w", err)
+	}
+	configuration, err := configapply.ReadGenerationConfiguration(root, id)
+	if err != nil {
+		return nil, fmt.Errorf("read unfinished generation configuration: %w", err)
+	}
+	return &configapply.UnfinishedGeneration{
+		Record:        generation.RecordFromSplit(spec, status),
+		Configuration: configuration,
 	}, nil
 }
 

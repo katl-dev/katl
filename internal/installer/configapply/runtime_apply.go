@@ -65,15 +65,112 @@ type TrustedBundleRequest struct {
 	SystemExtensionAdmissions       []extensionprovenance.Record
 	SystemExtensionPolicy           *extensionprovenance.Policy
 	Executor                        *Executor
-	VolumeBindings                  []generation.VolumeBinding
-	VolumeBindingsSet               bool
-	SkipVolumeRendering             bool
-	Chown                           func(path string, uid int, gid int) error
-	Now                             func() time.Time
+	// Unfinished is the generation the node uses although no apply finished it.
+	// While it is set, only its own configuration can be applied.
+	Unfinished          *UnfinishedGeneration
+	VolumeBindings      []generation.VolumeBinding
+	VolumeBindingsSet   bool
+	SkipVolumeRendering bool
+	Chown               func(path string, uid int, gid int) error
+	Now                 func() time.Time
 
 	// inlineKubeadmRefs names the KubeadmConfigs entries the request carried
 	// inline, as opposed to installed input it inherited.
 	inlineKubeadmRefs map[string]struct{}
+}
+
+// UnfinishedGeneration is a generation that an interrupted live apply left in
+// use: its record and the configuration it was rendered from.
+type UnfinishedGeneration struct {
+	Record        generation.Record
+	Configuration GenerationConfiguration
+}
+
+// UnfinishedApplyError refuses a configuration that differs from the one an
+// interrupted live apply left in use.
+type UnfinishedApplyError struct {
+	NodeName   string
+	Generation string
+	Previous   string
+}
+
+func (e *UnfinishedApplyError) Error() string {
+	return fmt.Sprintf("the node still uses generation %s, which an unfinished live apply left in use. Run that 'katlctl cluster apply' again with the same configuration, or run 'katlctl node reboot %s' to return to generation %s; then apply this configuration", e.Generation, e.NodeName, e.Previous)
+}
+
+// admitUnfinished refuses every configuration but the unfinished generation's
+// own. Planning compares a request with the selected generation only, so any
+// other configuration would leave in place what only the interrupted apply
+// changed. merged, files and changed are the request's result against the
+// selected generation; a request that does not differ from it would never
+// replace the unfinished one.
+//
+// The request must match both ways: merged into the unfinished generation it
+// changes nothing, and merged into the selected one it yields the same
+// configuration. A section the request omits is inherited from whichever it is
+// merged into, so the first alone admits a subset of the interrupted apply.
+func (request TrustedBundleRequest) admitUnfinished(merged manifest.Manifest, files []confext.NativeEtcFile, changed bool) error {
+	unfinished := request.Unfinished
+	if unfinished == nil {
+		return nil
+	}
+	refusal := &UnfinishedApplyError{
+		NodeName:   request.NodeName,
+		Generation: unfinished.Record.GenerationID,
+		Previous:   request.CurrentRecord.GenerationID,
+	}
+	if !changed {
+		return refusal
+	}
+	kubeadm, err := request.nodeKubeadmInput(merged)
+	if err != nil {
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	wanted, err := GenerationConfiguration{Manifest: merged, Kubeadm: kubeadm}.files()
+	if err != nil {
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	left, err := unfinished.Configuration.files()
+	if err != nil {
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	request.CurrentManifest = unfinished.Configuration.Manifest
+	request.CurrentRecord = unfinished.Record
+	// Bindings follow from the volumes the manifest declares.
+	request.VolumeBindingsSet = false
+	leftProxy, _, err := apiProxyFiles(request, nil)
+	if err != nil {
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	proxy := slices.DeleteFunc(slices.Clone(files), func(file confext.NativeEtcFile) bool {
+		return file.Path != apiproxy.ConfigPath
+	})
+	if !reflect.DeepEqual(wanted, left) || !slices.Equal(proxy, leftProxy) {
+		return refusal
+	}
+	// KubeadmChanged was decided against the selected generation. The file
+	// comparison above has already matched the kubeadm input.
+	request.ClusterDefaults.KubeadmChanged = false
+	request.SystemRoleOverrides = withoutKubeadmChange(request.SystemRoleOverrides)
+	request.NodeOverrides = withoutKubeadmChange(request.NodeOverrides)
+	_, _, _, err = mergeRuntimeConfig(request)
+	switch {
+	case errors.Is(err, ErrNoChanges):
+		return nil
+	case err != nil:
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	return refusal
+}
+
+// withoutKubeadmChange copies overlays, which the caller's request shares.
+func withoutKubeadmChange(overlays map[string]NodeOverlay) map[string]NodeOverlay {
+	out := maps.Clone(overlays)
+	for name, overlay := range out {
+		overlay.KubeadmChanged = false
+		out[name] = overlay
+	}
+	return out
 }
 
 type NodeOverlay struct {
@@ -509,6 +606,11 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 		return TrustedBundleResult{}, err
 	}
 	merged, changes, unsafeFiles, err := mergeRuntimeConfig(request)
+	if err == nil || errors.Is(err, ErrNoChanges) {
+		if refusal := request.admitUnfinished(merged, unsafeFiles, err == nil); refusal != nil {
+			return TrustedBundleResult{Manifest: merged}, refusal
+		}
+	}
 	if err != nil {
 		result := TrustedBundleResult{Manifest: merged}
 		if errors.Is(err, ErrNoChanges) {
