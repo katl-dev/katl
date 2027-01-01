@@ -91,7 +91,6 @@ func TestInstallerReinstallBesideOldKatlDisk(t *testing.T) {
 		KVM:           options.KVM,
 		RAMMiB:        2048,
 		CPUs:          2,
-		Timeout:       30 * time.Minute,
 	}
 	journey := oldDiskJourney{installerESPJourney: installerESPJourney{
 		katlctl:    katlctl,
@@ -110,7 +109,6 @@ func TestInstallerReinstallBesideOldKatlDisk(t *testing.T) {
 	}
 
 	vm.OVMFVars = filepath.Join(result.VMDir, "OVMF_VARS.fd")
-	vm.Timeout = 10 * time.Minute
 	result = vmtest.VMRunner{}.RunWithVM(ctx, result, vm, func(*vmtest.VMHandle) error {
 		if _, err := journey.waitInstalledBoot(ctx, ""); err != nil {
 			return err
@@ -148,7 +146,6 @@ func TestInstallerReinstallBesideOldKatlDisk(t *testing.T) {
 	}
 	copyVM := vm
 	copyVM.OVMFVars = filepath.Join(result.VMDir, "OVMF_VARS.fd")
-	copyVM.Timeout = 5 * time.Minute
 	copyResult = vmtest.VMRunner{}.RunWithVM(ctx, copyResult, copyVM, func(handle *vmtest.VMHandle) error {
 		// Kernel messages can interleave with long console lines, so match
 		// short markers; the guidance text itself is unit tested.

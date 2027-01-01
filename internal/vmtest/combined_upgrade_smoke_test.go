@@ -51,7 +51,6 @@ func TestInstalledRuntimeCombinedUpgradeExtension(t *testing.T) {
 	runtime := run.Config
 	runtime.VM.KVM = options.KVM
 	runtime.VM.RAMMiB, runtime.VM.CPUs = 2048, 2
-	runtime.VM.Timeout = 20 * time.Minute
 	runtime.VM.VSock.Enabled = true
 	runtime.VM.Agent.RequireHealth = true
 	runtime.VM.PreserveNVRAM = true

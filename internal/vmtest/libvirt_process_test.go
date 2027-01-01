@@ -192,7 +192,6 @@ func TestVMConsoleAppend(t *testing.T) {
 	root := consoleFixture(t)
 	result, config := vmFixture(t)
 	config.VirshPath = filepath.Join(root, "virsh")
-	config.Timeout = 5 * time.Second
 	runner := VMRunner{probe: probe{
 		stat:   os.Stat,
 		access: func(string) error { return nil },
@@ -204,10 +203,12 @@ func TestVMConsoleAppend(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	for _, marker := range []string{"first boot", "second boot"} {
 		t.Setenv("KATL_CONSOLE_MARKER", marker)
 		config.Expect = marker
-		updated := runner.Run(context.Background(), result, config)
+		updated := runner.Run(ctx, result, config)
 		if updated.Status != StatusPassed {
 			t.Fatalf("VM console run: %s", updated.FailureSummary)
 		}

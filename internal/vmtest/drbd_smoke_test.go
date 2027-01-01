@@ -139,7 +139,6 @@ func TestInstalledRuntimeDRBDReplication(t *testing.T) {
 		runtime := world.Config
 		runtime.VM.RAMMiB = 2048
 		runtime.VM.CPUs = 2
-		runtime.VM.Timeout = 25 * time.Minute
 		runtime.VM.PreserveNVRAM = true
 		nodes[i], err = StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{
 			Name:    name,

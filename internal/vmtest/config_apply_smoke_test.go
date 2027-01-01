@@ -80,7 +80,6 @@ func TestInstalledRuntimeConfigApplyModesSmoke(t *testing.T) {
 	vm.KVM = runner.options().KVM
 	vm.RAMMiB = 2048
 	vm.CPUs = 2
-	vm.Timeout = 35 * time.Minute
 	vm.VSock.Enabled = true
 	vm.Agent.RequireHealth = true
 	vm.PreserveNVRAM = true

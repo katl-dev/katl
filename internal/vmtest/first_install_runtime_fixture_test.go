@@ -3,15 +3,13 @@ package vmtest
 import (
 	"path/filepath"
 	"testing"
-	"time"
 )
 
 func TestFirstInstallFixtureVMConfigsKeepAgentRuntimeOnly(t *testing.T) {
 	base := VMConfig{
-		KVM:     KVMAuto,
-		RAMMiB:  2048,
-		CPUs:    2,
-		Timeout: 12 * time.Minute,
+		KVM:    KVMAuto,
+		RAMMiB: 2048,
+		CPUs:   2,
 		VSock: VSockConfig{
 			Enabled:  true,
 			GuestCID: 2048,

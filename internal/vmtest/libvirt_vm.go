@@ -61,7 +61,6 @@ type VMConfig struct {
 	CPUs              int
 	Phase             string
 	Expect            string
-	Timeout           time.Duration
 	SerialIdleTimeout time.Duration
 	PollInterval      time.Duration
 	Network           VMNetworkConfig
@@ -715,15 +714,14 @@ type VMHandle struct {
 	Plan    VMPlan
 	Started time.Time
 
-	ctx           context.Context
-	cancel        context.CancelCauseFunc
-	timeoutCancel context.CancelFunc
-	done          <-chan struct{}
-	waitMu        sync.Mutex
-	waitErr       error
-	runner        VMRunner
-	preservation  *DomainPreservation
-	notify        *notifyRecorder
+	ctx          context.Context
+	cancel       context.CancelCauseFunc
+	done         <-chan struct{}
+	waitMu       sync.Mutex
+	waitErr      error
+	runner       VMRunner
+	preservation *DomainPreservation
+	notify       *notifyRecorder
 	// blockStats is nil when the executor cannot sample guest block I/O.
 	blockStats blockStatsSource
 	// cycler is nil when the executor cannot power cycle its domain.
@@ -791,6 +789,9 @@ func (r VMRunner) RunWithVM(ctx context.Context, result Result, config VMConfig,
 	return
 }
 
+// startVM boots a VM that runs until it is stopped or ctx ends. The caller's
+// context is the only bound on its lifetime, so a VM kept across a scenario
+// lasts as long as the scenario.
 func (r VMRunner) startVM(ctx context.Context, result Result, config VMConfig) (*VMHandle, Result, bool) {
 	started := time.Now().UTC()
 	// The listener must exist before planning because the domain XML carries
@@ -826,18 +827,11 @@ func (r VMRunner) startVM(ctx context.Context, result Result, config VMConfig) (
 		closeNotify()
 		return nil, finishVM(result, phaseName(config), StatusFailed, err.Error(), started, time.Now().UTC()), false
 	}
-	var timeoutCancel context.CancelFunc
-	if config.Timeout > 0 {
-		ctx, timeoutCancel = context.WithTimeout(ctx, config.Timeout)
-	}
 	runCtx, cancel := context.WithCancelCause(ctx)
 	file, err := os.OpenFile(plan.SerialLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		closeNotify()
 		cancel(errVMRunFailed)
-		if timeoutCancel != nil {
-			timeoutCancel()
-		}
 		return nil, finishVM(result, phaseName(config), StatusFailed, err.Error(), started, time.Now().UTC()), false
 	}
 	var recorder *notifyRecorder
@@ -848,9 +842,6 @@ func (r VMRunner) startVM(ctx context.Context, result Result, config VMConfig) (
 			closeNotify()
 			_ = file.Close()
 			cancel(errVMRunFailed)
-			if timeoutCancel != nil {
-				timeoutCancel()
-			}
 			return nil, finishVM(result, phaseName(config), StatusFailed, err.Error(), started, time.Now().UTC()), false
 		}
 		recorder = &notifyRecorder{log: json.NewEncoder(notifyLog)}
@@ -883,7 +874,6 @@ func (r VMRunner) startVM(ctx context.Context, result Result, config VMConfig) (
 		Started:        started,
 		ctx:            runCtx,
 		cancel:         cancel,
-		timeoutCancel:  timeoutCancel,
 		done:           done,
 		runner:         r,
 		preservation:   preservation,
@@ -1079,9 +1069,6 @@ func (h *VMHandle) StopFailure() {
 func (h *VMHandle) stop(cause error) {
 	if h.cancel != nil {
 		h.cancel(cause)
-	}
-	if h.timeoutCancel != nil {
-		h.timeoutCancel()
 	}
 }
 

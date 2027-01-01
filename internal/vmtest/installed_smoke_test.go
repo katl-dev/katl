@@ -38,7 +38,6 @@ func TestFirstInstallTargetDiskFixtureContract(t *testing.T) {
 			Network: contract.WorldNode.VMNetwork(),
 			RAMMiB:  2048,
 			CPUs:    2,
-			Timeout: 8 * time.Minute,
 			VSock: VSockConfig{
 				Enabled: true,
 			},
@@ -77,7 +76,6 @@ func TestFirstInstallTargetDiskFixtureContract(t *testing.T) {
 			Network: contract.WorldNode.VMNetwork(),
 			RAMMiB:  2048,
 			CPUs:    2,
-			Timeout: 8 * time.Minute,
 			VSock: VSockConfig{
 				Enabled: true,
 			},
@@ -180,7 +178,6 @@ func TestFirstInstallTargetDiskBootSmoke(t *testing.T) {
 		KVM:     runner.options().KVM,
 		RAMMiB:  2048,
 		CPUs:    2,
-		Timeout: 12 * time.Minute,
 	}
 	result, err = RunFirstInstall(ctx, runner, scenario, FirstInstallConfig{
 		Installer: InstallerBootConfig{
@@ -240,10 +237,9 @@ func TestFirstInstallTargetDiskLocalHandoffSmoke(t *testing.T) {
 	defer cancel()
 
 	vm := VMConfig{
-		KVM:     runner.options().KVM,
-		RAMMiB:  2048,
-		CPUs:    2,
-		Timeout: 12 * time.Minute,
+		KVM:    runner.options().KVM,
+		RAMMiB: 2048,
+		CPUs:   2,
 	}
 	result, err = RunFirstInstall(ctx, runner, scenario, FirstInstallConfig{
 		Installer: InstallerBootConfig{
@@ -305,7 +301,6 @@ func TestInstalledRuntimeKubeadmAPISmoke(t *testing.T) {
 			KVM:     worldRun.Runner.options().KVM,
 			RAMMiB:  2048,
 			CPUs:    2,
-			Timeout: 18 * time.Minute,
 			VSock: VSockConfig{
 				Enabled: true,
 			},
@@ -416,10 +411,9 @@ func TestFirstInstallOfflinePreseedWithoutLink(t *testing.T) {
 	defer cancel()
 
 	vm := VMConfig{
-		KVM:     runner.options().KVM,
-		RAMMiB:  2048,
-		CPUs:    2,
-		Timeout: 12 * time.Minute,
+		KVM:    runner.options().KVM,
+		RAMMiB: 2048,
+		CPUs:   2,
 	}
 	installerVM := vm
 	installerVM.Network.LinkDown = true

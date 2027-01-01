@@ -85,7 +85,6 @@ func TestManagementEnableMTLS(t *testing.T) {
 		KVM:           options.KVM,
 		RAMMiB:        2048,
 		CPUs:          2,
-		Timeout:       30 * time.Minute,
 	}
 	journey := enableMTLSJourney{installerESPJourney: installerESPJourney{
 		katlctl:    katlctl,
@@ -105,7 +104,6 @@ func TestManagementEnableMTLS(t *testing.T) {
 	}
 
 	vm.OVMFVars = filepath.Join(result.VMDir, "OVMF_VARS.fd")
-	vm.Timeout = 25 * time.Minute
 	result = vmtest.VMRunner{}.RunWithVM(ctx, result, vm, func(*vmtest.VMHandle) error {
 		return journey.migrate(ctx)
 	})

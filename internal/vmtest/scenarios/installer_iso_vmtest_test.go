@@ -37,8 +37,10 @@ func TestInstallerISOBootSmoke(t *testing.T) {
 		iso = filepath.Join(world.MkosiDir(katlRepoRoot(t)), "katl-installer.iso")
 	}
 	runner := vmtest.NewRunner(options)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
 	result, err := vmtest.RunInstallerBoot(
-		context.Background(),
+		ctx,
 		runner,
 		vmtest.Scenario{Name: "installer-iso-boot"},
 		vmtest.InstallerBootConfig{
@@ -58,10 +60,9 @@ func TestInstallerISOBootSmoke(t *testing.T) {
 						return nil
 					},
 				}},
-				KVM:     options.KVM,
-				RAMMiB:  2048,
-				CPUs:    2,
-				Timeout: 3 * time.Minute,
+				KVM:    options.KVM,
+				RAMMiB: 2048,
+				CPUs:   2,
 			},
 		},
 		vmtest.VMRunner{},
@@ -133,8 +134,10 @@ spec:
 	if initrd == "" {
 		initrd = filepath.Join(world.MkosiDir(repo), "katl-installer.initrd")
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
 	result, err := vmtest.RunInstallerBoot(
-		context.Background(),
+		ctx,
 		vmtest.NewRunner(options),
 		vmtest.Scenario{Name: "installer-pxe-boot"},
 		vmtest.InstallerBootConfig{
@@ -180,10 +183,9 @@ spec:
 						return nil
 					},
 				}},
-				KVM:     options.KVM,
-				RAMMiB:  2048,
-				CPUs:    2,
-				Timeout: 3 * time.Minute,
+				KVM:    options.KVM,
+				RAMMiB: 2048,
+				CPUs:   2,
 			},
 		},
 		vmtest.VMRunner{},
@@ -351,10 +353,9 @@ install:
 		t.Fatal(err)
 	}
 	vm := vmtest.VMConfig{
-		KVM:     options.KVM,
-		RAMMiB:  2048,
-		CPUs:    2,
-		Timeout: 12 * time.Minute,
+		KVM:    options.KVM,
+		RAMMiB: 2048,
+		CPUs:   2,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
 	defer cancel()
