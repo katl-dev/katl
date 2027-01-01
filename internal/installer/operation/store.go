@@ -896,16 +896,22 @@ func (s Store) Inventory() (Inventory, error) {
 	return inventory, nil
 }
 
+// Blocking are the obstructed operations that may have changed the node, which
+// therefore cannot be proven finished.
+func (i Inventory) Blocking() []*JournalError {
+	return slices.DeleteFunc(slices.Clone(i.Obstructed), func(obstruction *JournalError) bool { return obstruction.Unaccepted })
+}
+
 // List returns every operation record, most recently updated first, and fails
-// with the first *JournalError when any journal is obstructed. Callers that
-// must keep working past an obstructed operation use Inventory.
+// with the first blocking *JournalError. Callers that must keep working past
+// an obstructed operation use Inventory.
 func (s Store) List() ([]OperationRecord, error) {
 	inventory, err := s.Inventory()
 	if err != nil {
 		return nil, err
 	}
-	if len(inventory.Obstructed) > 0 {
-		return nil, inventory.Obstructed[0]
+	if blocking := inventory.Blocking(); len(blocking) > 0 {
+		return nil, blocking[0]
 	}
 	return inventory.Records, nil
 }
@@ -1722,6 +1728,17 @@ type JournalError struct {
 	// the obstructed sequence, or the undecodable ones; none for a gap.
 	Files []string
 	Cause error
+	// Unaccepted marks a directory that never held an operation: no journal
+	// entry and no record were published, as an interrupted Create leaves it.
+	// Nothing ran for it, so it blocks no other operation.
+	Unaccepted bool
+}
+
+// Unaccepted reports whether err is that of a directory that never held an
+// operation.
+func Unaccepted(err error) bool {
+	var obstruction *JournalError
+	return errors.As(err, &obstruction) && obstruction.Unaccepted
 }
 
 func (e *JournalError) Error() string {
@@ -1796,10 +1813,30 @@ func scanJournal(dir string) (journalScan, error) {
 // writers issued claims that the current ValidateTransition refuses.
 func readJournal(operationDir string) ([]JournalEvent, error) {
 	scan, err := scanJournal(filepath.Join(operationDir, "journal"))
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	if len(scan.events) == 0 && len(scan.undecodable) == 0 {
+		return nil, emptyJournalError(operationDir, err)
+	}
 	return verifyChain(filepath.Base(operationDir), scan)
+}
+
+// emptyJournalError classifies a journal that is missing or publishes nothing.
+// A directory that does not exist is no operation and keeps its read error.
+func emptyJournalError(operationDir string, readErr error) error {
+	if _, err := os.Stat(operationDir); err != nil {
+		return fmt.Errorf("read operation: %w", err)
+	}
+	cause := readErr
+	if cause == nil {
+		cause = errors.New("no journal events")
+	}
+	_, err := os.Lstat(filepath.Join(operationDir, "record.json"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return &JournalError{OperationID: filepath.Base(operationDir), Cause: cause, Unaccepted: err != nil}
 }
 
 // verifyChain is the one chain reader: readJournal applies it to what is
@@ -1813,7 +1850,7 @@ func verifyChain(operationID string, scan journalScan) ([]JournalEvent, error) {
 		highest = max(highest, published.event.Sequence)
 	}
 	if highest == 0 && len(scan.undecodable) == 0 {
-		return nil, fmt.Errorf("operation %q has no valid journal events", operationID)
+		return nil, &JournalError{OperationID: operationID, Cause: errors.New("no journal events")}
 	}
 	events := make([]JournalEvent, 0, highest)
 	for seq := 1; seq <= highest; seq++ {
