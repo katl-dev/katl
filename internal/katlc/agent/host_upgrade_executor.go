@@ -112,6 +112,11 @@ func (e *Executor) executeHostUpgrade(ctx context.Context, record operation.Oper
 		return fail("verify-katlos-image", err)
 	}
 	candidate := plan.Spec.GenerationID
+	defer func() {
+		if resultErr != nil {
+			resultErr = errors.Join(resultErr, generation.DiscardUnpublished(e.Root, candidate))
+		}
+	}()
 	inactiveSlot, ukiPath, entry := plan.Spec.Root.Slot, plan.Spec.Boot.UKIPath, plan.Spec.Boot.LoaderEntryPath
 	bootRoot := filepath.Join(runtimeRoot(e.Root), "efi")
 	if e.MountBootRoot != nil {

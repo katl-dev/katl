@@ -277,6 +277,33 @@ func TestKubeadmUpgradeCarriesExtensionRecords(t *testing.T) {
 	}
 }
 
+func TestKubeadmUpgradeRefusedWhileStagingLeavesNoCandidate(t *testing.T) {
+	root, store, record, now := kubeadmUpgradeFixture(t, "apply", func(root string, spec *generation.GenerationSpec, node *manifest.NodeConfig) generation.ExtensionRecords {
+		return bundletest.Select(t, root, spec, node)
+	})
+	if err := os.Remove(filepath.Join(root, "var/lib/katl/generations/gen0/extensions.json")); err != nil {
+		t.Fatal(err)
+	}
+	executor := newUpgradeExecutor(root, store)
+	executor.Async = false
+	executor.Now = func() time.Time { return now.Add(time.Minute) }
+	executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
+	var commands [][]string
+	executor.RunTool = mountingTool(successfulUpgradeTool(&commands))
+
+	if err := executor.Execute(t.Context(), record); !errors.Is(err, generation.ErrExtensionRecordsDamaged) {
+		t.Fatalf("Execute() error = %v, want damaged extension records", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, "var/lib/katl/generations/gen1")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("candidate exists after refusal: %v", err)
+	}
+	items, _, err := executor.BootMover.Inspect()
+	if err != nil || len(items) != 1 || items[0].Spec.GenerationID != "gen0" {
+		t.Fatalf("Inspect() = %+v, %v; want gen0 alone", items, err)
+	}
+}
+
 // A live upgrade leaves the extension mounted from the booted generation, and
 // the new generation has to record it as mounted to report it.
 func TestKubeadmUpgradeLeavesAMountedExtensionActive(t *testing.T) {

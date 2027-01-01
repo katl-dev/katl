@@ -150,6 +150,7 @@ const (
 	targetReadsUninventoried = "target that reads uninventoried records"
 	targetPredatesThem       = "target that predates uninventoried records"
 	targetRefusesThem        = "target that does not admit the extension"
+	publicationFails         = "candidate that cannot be published"
 )
 
 func TestHostUpgradeCarriesExtensionRecords(t *testing.T) {
@@ -160,6 +161,10 @@ func TestHostUpgradeCarriesExtensionRecords(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestFailedHostUpgradeStagingLeavesNoCandidate(t *testing.T) {
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", publicationFails)
 }
 
 // Points at which a test cuts the power under an upgrade.
@@ -469,6 +474,13 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 				writeTestFile(t, inactiveDevice, "partly written root")
 				panic(powerCut{})
 			}
+			if extensions == publicationFails {
+				// A directory where the spec belongs fails publication, after
+				// the candidate's images are staged.
+				if err := os.MkdirAll(filepath.Join(root, "var/lib/katl/generations/gen1/spec.json"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			stagedRoot = append(append([]byte(nil), runtimeBytes...), make([]byte, 32)...)
 			if argv[len(argv)-1] != "1" {
 				t.Fatalf("sysupdate selected release version instead of local candidate: %v", argv)
@@ -692,6 +704,15 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}
 		if got, err := os.ReadFile(inactiveUKI); err != nil || string(got) != "stale inactive kernel" {
 			t.Fatalf("inactive UKI changed before mutation: %q, %v", got, err)
+		}
+		return
+	}
+	if extensions == publicationFails {
+		if err == nil || !strings.Contains(err.Error(), "spec.json") {
+			t.Fatalf("Execute() error = %v, want publication to fail", err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "var/lib/katl/generations/gen1")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("candidate exists after failed staging: %v", err)
 		}
 		return
 	}
