@@ -2,6 +2,7 @@ package katlosimage
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 
@@ -50,6 +51,19 @@ func (p Payload) TargetFacts() (*RuntimeTargetFacts, error) {
 		return nil, err
 	}
 	return boundTargetFacts(data, p.Index, p.Runtime.SHA256)
+}
+
+// MeasuredFacts returns the measured facts of the image's runtime, and an error
+// when the image carries none.
+func (p Payload) MeasuredFacts() (targetfacts.Facts, error) {
+	facts, err := p.TargetFacts()
+	if err != nil {
+		return targetfacts.Facts{}, err
+	}
+	if facts == nil {
+		return targetfacts.Facts{}, errors.New("the KatlOS image carries no target facts")
+	}
+	return facts.Facts, nil
 }
 
 // boundTargetFacts decodes the facts of runtime metadata and refuses facts

@@ -47,7 +47,7 @@ func VerifyLocal(ctx context.Context, layoutDir, ref, repository string, target 
 	if _, err := resolvedSelection(target, ref, resolved.Desired(manifest.SystemExtension{Release: repository})); err != nil {
 		return err
 	}
-	if err := evaluateTarget(bundle, target); err != nil {
+	if err := evaluateRelease(bundle, target); err != nil {
 		return err
 	}
 	// The manifest and selection checks above bind every advertised descriptor.

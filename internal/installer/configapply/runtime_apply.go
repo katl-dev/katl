@@ -30,6 +30,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelcmdline"
 	"github.com/katl-dev/katl/internal/persistedrecord"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 const (
@@ -63,13 +64,16 @@ type TrustedBundleRequest struct {
 	EndpointAdvertiserSysext        *generation.ExtensionRef
 	SystemExtensionPayloads         []SystemExtensionPayload
 	SystemExtensionAdmissions       []extensionprovenance.Record
-	SystemExtensionPolicy           *extensionprovenance.Policy
-	Executor                        *Executor
-	VolumeBindings                  []generation.VolumeBinding
-	VolumeBindingsSet               bool
-	SkipVolumeRendering             bool
-	Chown                           func(path string, uid int, gid int) error
-	Now                             func() time.Time
+	// TargetFacts reads the facts of the runtime that the applied generation
+	// boots. It is nil for the running runtime.
+	TargetFacts           func() (targetfacts.Facts, error)
+	SystemExtensionPolicy *extensionprovenance.Policy
+	Executor              *Executor
+	VolumeBindings        []generation.VolumeBinding
+	VolumeBindingsSet     bool
+	SkipVolumeRendering   bool
+	Chown                 func(path string, uid int, gid int) error
+	Now                   func() time.Time
 
 	// inlineKubeadmRefs names the KubeadmConfigs entries the request carried
 	// inline, as opposed to installed input it inherited.
@@ -183,12 +187,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
 		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
 	}
-	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads); err != nil {
-		audit := request.audit(sourceID, desiredVersion, "", changes, nil, err, now)
-		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
-		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
-	}
-	records, err := request.candidateExtensionRecords(merged.Node, request.SystemExtensionPayloads)
+	records, err := request.admitExtensions(merged.Node, request.SystemExtensionPayloads)
 	if err != nil {
 		audit := request.audit(sourceID, desiredVersion, "", changes, nil, err, now)
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
@@ -528,10 +527,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if err := manifest.Validate(merged); err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
-	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads); err != nil {
-		return TrustedBundleResult{Manifest: merged}, err
-	}
-	if _, err := request.candidateExtensionRecords(merged.Node, request.SystemExtensionPayloads); err != nil {
+	if _, err := request.admitExtensions(merged.Node, request.SystemExtensionPayloads); err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
 	matrixDecision, err := Plan(request.ApplyMode, changes)

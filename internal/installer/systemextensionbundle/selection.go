@@ -7,6 +7,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 )
@@ -30,7 +31,7 @@ func VerifyEmbeddedSelection(data []byte, desired manifest.SystemExtension, targ
 			return fmt.Errorf("embedded manifest payload %q does not match the selected extension", descriptor.FileName)
 		}
 	}
-	return evaluateTarget(bundle, target)
+	return evaluateRelease(bundle, target)
 }
 
 // ValidateAdmissions binds each supplied record to one resolved selection and
@@ -139,7 +140,7 @@ func ResolveSelection(ctx context.Context, target extensionrelease.Target, relea
 	if err != nil {
 		return desired, resolved, err
 	}
-	if err := evaluateTarget(resolved.Bundle, target); err != nil {
+	if err := evaluateRelease(resolved.Bundle, target); err != nil {
 		return manifest.SystemExtension{}, Resolved{}, err
 	}
 	return desired, resolved, nil
@@ -196,19 +197,15 @@ func selectionReference(target extensionrelease.Target, release *extensionreleas
 }
 
 func resolvedSelection(target extensionrelease.Target, ref string, desired manifest.SystemExtension) (manifest.SystemExtension, error) {
-	if target.Architecture != "" && desired.Architecture != target.Architecture {
-		return manifest.SystemExtension{}, fmt.Errorf("extension %q architecture does not match target", desired.Repository())
+	if err := CheckBinding(generation.RootSelection{
+		Architecture:          target.Architecture,
+		RuntimeInterface:      target.RuntimeInterface,
+		RuntimeArtifactSHA256: target.Kernel.RuntimeSHA256,
+	}, desired); err != nil {
+		return manifest.SystemExtension{}, err
 	}
-	if target.RuntimeInterface != "" && !contains(desired.SupportedRuntimeInterfaces, target.RuntimeInterface) {
-		return manifest.SystemExtension{}, fmt.Errorf("extension %q runtime interface does not match target", desired.Repository())
-	}
-	if desired.Kernel != nil {
-		if err := desired.Kernel.ValidateRuntime(target.Kernel.RuntimeSHA256); err != nil {
-			return manifest.SystemExtension{}, err
-		}
-		if target.Kernel.Release != desired.Kernel.Target.Release {
-			return manifest.SystemExtension{}, fmt.Errorf("extension %q kernel release does not match target", desired.Repository())
-		}
+	if desired.Kernel != nil && target.Kernel.Release != desired.Kernel.Target.Release {
+		return manifest.SystemExtension{}, fmt.Errorf("extension %q kernel release does not match target", desired.Repository())
 	}
 	parsed, err := payloadbundle.ParseReference(ref)
 	if err != nil {

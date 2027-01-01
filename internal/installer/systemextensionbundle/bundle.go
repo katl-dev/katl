@@ -207,11 +207,8 @@ func validateManifest(bundle Bundle, request ResolveRequest) error {
 	if createdAt, err := time.Parse(time.RFC3339, bundle.CreatedAt); err != nil || createdAt.Format(time.RFC3339) != bundle.CreatedAt {
 		return fmt.Errorf("%w: createdAt must be canonical RFC3339", ErrInvalidBundle)
 	}
-	if request.Architecture != "" && bundle.Architecture != request.Architecture {
-		return fmt.Errorf("%w: architecture %q does not match target %q", ErrInvalidBundle, bundle.Architecture, request.Architecture)
-	}
-	if request.RuntimeInterface != "" && !contains(bundle.SupportedRuntimeInterfaces, request.RuntimeInterface) {
-		return fmt.Errorf("%w: runtime interface %q is unsupported", ErrInvalidBundle, request.RuntimeInterface)
+	if err := checkPlatform(request.Architecture, request.RuntimeInterface, bundle.Architecture, bundle.SupportedRuntimeInterfaces); err != nil {
+		return fmt.Errorf("%w: bundle %w", ErrInvalidBundle, err)
 	}
 	if len(bundle.Payloads)+len(bundle.Metadata) == 0 {
 		return fmt.Errorf("%w: custom manifest declares no layers", ErrInvalidBundle)

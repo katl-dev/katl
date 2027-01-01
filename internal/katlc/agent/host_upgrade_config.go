@@ -54,6 +54,7 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 	base.CurrentRecord.Root.RuntimeArtifactSHA256 = payload.Runtime.SHA256
 	base.CurrentRecord.RuntimeVersion = payload.Index.Version
 	base.CurrentRecord.ExtensionRelease = payload.Index.ExtensionRelease
+	base.TargetFacts = payload.MeasuredFacts
 	base.VolumeBindings = slices.Clone(base.CurrentRecord.VolumeBindings)
 	base.VolumeBindingsSet = true
 	fetch := e.ResolveSystemExtension

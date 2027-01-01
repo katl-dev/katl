@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/systemdunit"
 )
 
@@ -58,16 +59,8 @@ func ValidateSystemExtensionMaterials(root generation.RootSelection, release *ex
 				return fmt.Errorf("system extension %q: %w", extension.Repository(), err)
 			}
 		}
-		if extension.Kernel != nil {
-			if err := extension.Kernel.ValidateRuntime(root.RuntimeArtifactSHA256); err != nil {
-				return fmt.Errorf("system extension %q: %w", extension.Repository(), err)
-			}
-		}
-		if extension.Architecture != root.Architecture {
-			return fmt.Errorf("system extension %q architecture %q is incompatible with runtime architecture %q", extension.Repository(), extension.Architecture, root.Architecture)
-		}
-		if !containsString(extension.SupportedRuntimeInterfaces, root.RuntimeInterface) {
-			return fmt.Errorf("system extension %q does not support runtime interface %q", extension.Repository(), root.RuntimeInterface)
+		if err := systemextensionbundle.CheckBinding(root, extension); err != nil {
+			return err
 		}
 		for _, payload := range extension.Payloads {
 			if _, ok := available[payload.Digest]; !ok {
@@ -173,13 +166,4 @@ func PlanSystemExtensions(generationID string, runtime generation.RootSelection,
 func digestPayload(data []byte) string {
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:])
-}
-
-func containsString(values []string, want string) bool {
-	for _, value := range values {
-		if strings.TrimSpace(value) == strings.TrimSpace(want) {
-			return true
-		}
-	}
-	return false
 }
