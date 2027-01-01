@@ -235,6 +235,9 @@ func (s *Server) validateBootstrapContinuation(previous operation.OperationRecor
 	}
 	for _, otherID := range ids {
 		other, err := s.Store.Read(otherID)
+		if operation.Unaccepted(err) {
+			continue
+		}
 		if err != nil {
 			return err
 		}
