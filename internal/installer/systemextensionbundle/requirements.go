@@ -274,23 +274,17 @@ func satisfiedBy(r extensionfacts.Requirement, values []string) bool {
 	return false
 }
 
-// EvaluateUnmeasured evaluates a v3 bundle against what the target release
-// advertises without measured facts, which is no interface. It is for an
-// operation that reaches no Decide.
-func EvaluateUnmeasured(bundle Bundle, target extensionrelease.Target) error {
-	if bundle.ArtifactKind == ABIArtifactKind {
-		if err := Evaluate(bundle.Requires, abiFacts(target.Version)); err != nil {
-			return fmt.Errorf("extension %q: %w", bundle.Name, err)
-		}
-	}
-	return nil
-}
-
 // evaluateRelease refuses at acquisition what the target's version alone
 // decides. Interfaces need the target's measured facts, which Decide reads.
 func evaluateRelease(bundle Bundle, target extensionrelease.Target) error {
-	bundle.Requires = slices.DeleteFunc(slices.Clone(bundle.Requires), func(r extensionfacts.Requirement) bool { return r.Kind == "interface" })
-	return EvaluateUnmeasured(bundle, target)
+	if bundle.ArtifactKind != ABIArtifactKind {
+		return nil
+	}
+	requires := slices.DeleteFunc(slices.Clone(bundle.Requires), func(r extensionfacts.Requirement) bool { return r.Kind == "interface" })
+	if err := Evaluate(requires, abiFacts(target.Version)); err != nil {
+		return fmt.Errorf("extension %q: %w", bundle.Name, err)
+	}
+	return nil
 }
 
 // abiFacts is what a runtime of this version advertises of the extension ABI.

@@ -130,7 +130,14 @@ func Prepare(ctx context.Context, root string, plan bootstrapplan.Plan, now time
 	if err != nil {
 		return Result{}, err
 	}
-	records, err := generation.AttachLayers(ctx, root, spec, nil, nil)
+	source := plan.SelectedInput.Configuration.Manifest
+	records, err := configapply.CarriedExtensionRecords(configapply.CarriedExtensions{
+		Root: root, Source: plan.Previous, SourceManifest: source, Node: source.Node, Target: spec,
+	})
+	if err != nil {
+		return Result{}, err
+	}
+	records, err = generation.AttachLayers(ctx, root, spec, records, nil)
 	if err != nil {
 		return Result{}, err
 	}

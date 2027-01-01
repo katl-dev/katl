@@ -103,7 +103,7 @@ func TestExtensionRecordsRefuseInvalidLayers(t *testing.T) {
 				t.Fatalf("NewGenerationStatus() error = %v", err)
 			}
 
-			if err := WriteGeneration(root, spec, status, &ExtensionRecords{Layers: layers}); err == nil {
+			if err := WriteGeneration(root, spec, status, ExtensionRecords{Layers: layers}); err == nil {
 				t.Fatal("WriteGeneration() accepted the layers")
 			}
 		})
@@ -301,7 +301,7 @@ func TestAttachLayers(t *testing.T) {
 				}
 			}
 			spec := GenerationSpec{GenerationID: "next", PreviousGenerationID: "previous", Sysexts: []ExtensionRef{ref}}
-			held := &ExtensionRecords{Admissions: make([]extensionprovenance.Record, 1)}
+			held := ExtensionRecords{Admissions: make([]extensionprovenance.Record, 1)}
 
 			got, err := AttachLayers(t.Context(), root, spec, held, nil)
 			if tc.wantErr {
@@ -320,9 +320,6 @@ func TestAttachLayers(t *testing.T) {
 			if len(got.Layers) != 1 || !reflect.DeepEqual(got.Layers[0].Image.Paths, tc.want) {
 				t.Fatalf("Layers = %+v, want paths %+v", got.Layers, tc.want)
 			}
-			if held.Layers != nil {
-				t.Fatalf("AttachLayers() changed its input: %+v", held)
-			}
 		})
 	}
 }
@@ -330,8 +327,8 @@ func TestAttachLayers(t *testing.T) {
 func TestAttachLayersWithoutKatlSysexts(t *testing.T) {
 	spec := GenerationSpec{GenerationID: "next", Sysexts: []ExtensionRef{layerRef("registry.example/driver#driver", "driver.raw", strings.Repeat("a", 64))}}
 
-	got, err := AttachLayers(t.Context(), t.TempDir(), spec, nil, nil)
-	if err != nil || got != nil {
+	got, err := AttachLayers(t.Context(), t.TempDir(), spec, ExtensionRecords{}, nil)
+	if err != nil || len(got.Layers) != 0 {
 		t.Fatalf("AttachLayers() = %+v, %v, want no records", got, err)
 	}
 }

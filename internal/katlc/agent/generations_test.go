@@ -41,7 +41,7 @@ func TestSelectionAfterRPCCancellation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := generation.WriteGeneration(root, spec, state, nil); err != nil {
+			if err := generation.WriteGeneration(root, spec, state, generation.ExtensionRecords{}); err != nil {
 				t.Fatal(err)
 			}
 			writeTestBootArtifacts(t, root, spec)
@@ -115,7 +115,7 @@ func TestGenerationFallbackAfterEtcdMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(server.Root, spec, state, nil); err != nil {
+	if err := generation.WriteGeneration(server.Root, spec, state, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
@@ -154,7 +154,7 @@ func TestGenerationManagementAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(server.Root, other, oldState, nil); err != nil {
+	if err := generation.WriteGeneration(server.Root, other, oldState, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	// Initial generation's fixture has not passed health yet. Removal still
@@ -270,7 +270,7 @@ func TestGenerationCleanupFollowsBootHealth(t *testing.T) {
 	}
 	current := generation.SpecFromRecord(record)
 	current.Boot.LoaderEntryPath = "loader/entries/katl-generation-0.conf"
-	if err := generation.Initialize(root, current, nil); err != nil {
+	if err := generation.Initialize(root, current, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootDisk(t, root, current.Root.PartitionUUID)
@@ -294,7 +294,7 @@ func TestGenerationCleanupFollowsBootHealth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, fallback, status, nil); err != nil {
+	if err := generation.WriteGeneration(root, fallback, status, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootArtifacts(t, root, fallback)

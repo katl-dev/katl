@@ -12,12 +12,15 @@ import (
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/runtimecapability"
 	"github.com/katl-dev/katl/internal/systemdunit"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 type preparedHostUpgrade struct {
 	plan       katlosimage.HostUpgradePlan
 	extensions hostExtensionPlan
+	records    generation.ExtensionRecords
 	slots      rootSlots
 	previous   generation.GenerationSpec
 	workDir    string
@@ -141,6 +144,16 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 	if err != nil {
 		return preparedHostUpgrade{}, err
 	}
+	records, err := configapply.CarriedExtensionRecords(configapply.CarriedExtensions{
+		Root: e.Root, Source: previous, SourceManifest: current, Node: extensions.manifest.Node,
+		Target: plan.Spec, TargetFacts: payload.MeasuredFacts,
+		Materials: extensions.materials, Admissions: extensions.admissions,
+	})
+	if err != nil {
+		return preparedHostUpgrade{}, err
+	}
+	// The candidate boots the target runtime, which may be older than this one.
+	records = generation.RuntimeExtensionRecords(records, runtimecapability.Declares(payload.ReadRuntimeMember, targetfacts.ExtensionRecordsV2Capability))
 	// The carried target is read before the carried layer is replaced.
 	_, carried, err := e.carriedActivationTarget(&plan)
 	if err != nil {
@@ -175,6 +188,7 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		domains:    domains,
 		plan:       plan,
 		extensions: extensions,
+		records:    records,
 		slots:      slots,
 		previous:   previous,
 	}, nil

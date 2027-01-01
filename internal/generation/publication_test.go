@@ -21,7 +21,7 @@ func TestGenerationPublication(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := WriteGeneration(root, spec, status, nil); err != nil {
+			if err := WriteGeneration(root, spec, status, ExtensionRecords{}); err != nil {
 				t.Fatal(err)
 			}
 			dir, err := GenerationDir(root, spec.GenerationID)
@@ -37,7 +37,7 @@ func TestGenerationPublication(t *testing.T) {
 				}
 			}
 
-			if err := WriteGeneration(root, spec, status, nil); err != nil {
+			if err := WriteGeneration(root, spec, status, ExtensionRecords{}); err != nil {
 				t.Fatalf("resume publication: %v", err)
 			}
 			_, observed, err := ReadGeneration(root, spec.GenerationID)
@@ -54,7 +54,7 @@ func TestGenerationPublication(t *testing.T) {
 			if err := WriteGenerationStatus(root, spec, committed); err != nil {
 				t.Fatal(err)
 			}
-			if err := WriteGeneration(root, spec, status, nil); err != nil {
+			if err := WriteGeneration(root, spec, status, ExtensionRecords{}); err != nil {
 				t.Fatalf("repeat after progress: %v", err)
 			}
 			_, observed, err = ReadGeneration(root, spec.GenerationID)
@@ -71,7 +71,7 @@ func TestGenerationPublication(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := WriteGeneration(root, changed, changedStatus, nil); err == nil {
+			if err := WriteGeneration(root, changed, changedStatus, ExtensionRecords{}); err == nil {
 				t.Fatal("conflicting generation replaced immutable spec")
 			}
 		})

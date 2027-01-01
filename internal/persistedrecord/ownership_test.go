@@ -32,8 +32,9 @@ var bootTreeMarkers = []string{
 // directBootTreeWriters write into a boot tree without the owner and are
 // safe for the stated reason.
 var directBootTreeWriters = map[string]string{
-	"internal/generation/lock.go:withStateLock": "creates an empty lock file; no reader depends on its content",
-	"internal/generation/state.go:writeFile":    "writes systemd units into a runtime or install root, not a boot tree",
+	"internal/generation/lock.go:withStateLock":                             "creates an empty lock file; no reader depends on its content",
+	"internal/installer/systemextensionbundle/bundletest/carried.go:Select": "places a payload image in a test fixture; only tests import the package",
+	"internal/generation/state.go:writeFile":                                "writes systemd units into a runtime or install root, not a boot tree",
 	// Generation content: WriteGeneration syncs the generation directory
 	// before it publishes the spec that makes the generation visible.
 	"internal/installer/bootstrapruntime/prepare.go:materializeSysext":              "generation content made durable by WriteGeneration",

@@ -155,7 +155,7 @@ func recordVolumeGeneration(t *testing.T, root, id string, bindings ...generatio
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, state, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, state, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 }

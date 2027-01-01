@@ -88,7 +88,7 @@ func PreflightHostUpgrade(ctx context.Context, root, imageRoot, candidate, sourc
 		return generation.GenerationSpec{}, err
 	}
 	defer prepared.close()
-	if err := commitPreparedHostUpgrade(ctx, root, handoff, payload, prepared.plan, prepared.extensions, prepared.indexes.Generated()); err != nil {
+	if err := commitPreparedHostUpgrade(ctx, root, handoff, payload, prepared.plan, prepared.extensions, prepared.records, prepared.indexes.Generated()); err != nil {
 		return generation.GenerationSpec{}, err
 	}
 	if err := writePreparedUpgradeResult(root, handoff, prepared.plan.Spec, prepared.domains, prepared.extensions.actions); err != nil {

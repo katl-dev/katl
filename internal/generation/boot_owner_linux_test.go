@@ -90,7 +90,7 @@ func TestFailTrialReportOnly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := WriteGeneration(w.root, spec, status, nil); err != nil {
+			if err := WriteGeneration(w.root, spec, status, ExtensionRecords{}); err != nil {
 				t.Fatal(err)
 			}
 		}},
@@ -262,7 +262,7 @@ func writeReleaseGeneration(t *testing.T, root, id, version string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(root, spec, status, nil); err != nil {
+	if err := WriteGeneration(root, spec, status, ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{spec.Boot.UKIPath, filepath.Join("/efi", spec.Boot.LoaderEntryPath)} {

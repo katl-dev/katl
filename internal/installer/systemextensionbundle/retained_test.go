@@ -74,7 +74,7 @@ func storedEntry() generation.ExtensionEntry {
 }
 
 func admissionsOnly() *generation.ExtensionRecords {
-	return generation.AdmissionRecords([]extensionprovenance.Record{{}})
+	return &generation.ExtensionRecords{Admissions: []extensionprovenance.Record{{}}}
 }
 
 // otherEntry is the record of a selection that shares no digest with
@@ -383,7 +383,7 @@ func TestCandidateAdmissionsKeepsRecordsThatStillBind(t *testing.T) {
 	moved.OCIManifestDigest = "sha256:" + strings.Repeat("8", 64)
 	gone := selected
 	gone.State = manifest.SystemExtensionAbsent
-	source := SourceGeneration{Records: generation.AdmissionRecords([]extensionprovenance.Record{stored})}
+	source := SourceGeneration{Records: &generation.ExtensionRecords{Admissions: []extensionprovenance.Record{stored}}}
 
 	for name, tc := range map[string]struct {
 		selection manifest.SystemExtension

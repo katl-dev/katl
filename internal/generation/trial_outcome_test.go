@@ -50,7 +50,7 @@ func TestReadTrialOutcome(t *testing.T) {
 					t.Fatal(err)
 				}
 				status.CommittedByOperation, status.UnavailableReason = test.owner, test.unavailable
-				if err := WriteGeneration(root, spec, status, nil); err != nil {
+				if err := WriteGeneration(root, spec, status, ExtensionRecords{}); err != nil {
 					t.Fatal(err)
 				}
 			}

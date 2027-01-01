@@ -11,6 +11,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/generation/generationtest"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -46,7 +47,7 @@ func TestGetExtensionAdmissions(t *testing.T) {
 			Evidence:          []extensionprovenance.Evidence{},
 		},
 	}
-	withAdmissions := generation.AdmissionRecords(admissions)
+	withAdmissions := &generation.ExtensionRecords{Admissions: admissions}
 
 	for _, test := range []struct {
 		name string
@@ -159,8 +160,15 @@ func rewriteGenerationZero(t *testing.T, root string, records *generation.Extens
 	if err := os.RemoveAll(dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, state, records); err != nil {
+	var written generation.ExtensionRecords
+	if records != nil {
+		written = *records
+	}
+	if err := generation.WriteGeneration(root, spec, state, written); err != nil {
 		t.Fatal(err)
+	}
+	if records == nil {
+		generationtest.PredateAttachments(t, dir)
 	}
 	return dir
 }

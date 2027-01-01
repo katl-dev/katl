@@ -84,7 +84,7 @@ func TestWriteGenerationContentDurableBeforeSpec(t *testing.T) {
 			fs.SeedVolatile(path, data)
 		}
 	}, func() error {
-		return generation.WriteGeneration(root, spec, status, nil)
+		return generation.WriteGeneration(root, spec, status, generation.ExtensionRecords{})
 	}, func(t *testing.T, fs *persistedrecord.CrashFS, returned bool) {
 		published, ok := fs.Read(specPath)
 		if returned {

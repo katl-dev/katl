@@ -396,7 +396,7 @@ func managedFixture(t *testing.T, root, id, slot, version string, created time.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(root, spec, state, nil); err != nil {
+	if err := WriteGeneration(root, spec, state, ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	paths := []string{spec.Boot.UKIPath, "/efi/" + spec.Boot.LoaderEntryPath}
@@ -430,7 +430,7 @@ func TestReplaceStagedSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGeneration(root, spec, candidate, nil); err != nil {
+	if err := WriteGeneration(root, spec, candidate, ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	m, efi := moverOn(t, root, "current")
@@ -630,7 +630,7 @@ func TestSelectOtherRuntimeRecordsNoOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	removeBootFixture(t, filepath.Join(dir, "status.json"))
-	if err := WriteGeneration(root, next, pending, nil); err != nil {
+	if err := WriteGeneration(root, next, pending, ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 

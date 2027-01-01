@@ -59,7 +59,7 @@ func TestReadEffectiveGenerationManifestInheritsRuntimeUpgradeConfiguration(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, status, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, status, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 

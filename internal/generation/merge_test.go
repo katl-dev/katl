@@ -16,6 +16,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/generation/generationtest"
 	"github.com/katl-dev/katl/internal/installer/confext"
 )
 
@@ -112,8 +113,19 @@ func newMergeFixture(t *testing.T, attach func(*ExtensionRecords) *ExtensionReco
 	if attach != nil {
 		records = attach(records)
 	}
-	if err := WriteGeneration(root, spec, status, records); err != nil {
+	var written ExtensionRecords
+	if records != nil {
+		written = *records
+	}
+	if err := WriteGeneration(root, spec, status, written); err != nil {
 		t.Fatal(err)
+	}
+	if records == nil {
+		dir, err := GenerationDir(root, mergeTestID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		generationtest.PredateAttachments(t, dir)
 	}
 
 	generation := filepath.Join(GenerationRecordsDir, mergeTestID)

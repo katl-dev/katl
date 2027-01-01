@@ -13,7 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 )
 
-func commitPreparedHostUpgrade(ctx context.Context, root string, handoff generation.UpgradeHandoff, payload katlosimage.Payload, plan katlosimage.HostUpgradePlan, extensions hostExtensionPlan, generated map[string]extensionfacts.Image) error {
+func commitPreparedHostUpgrade(ctx context.Context, root string, handoff generation.UpgradeHandoff, payload katlosimage.Payload, plan katlosimage.HostUpgradePlan, extensions hostExtensionPlan, records generation.ExtensionRecords, generated map[string]extensionfacts.Image) error {
 	if plan.Spec.Root.Slot != handoff.RootSlot || !strings.EqualFold(plan.Spec.Root.PartitionUUID, handoff.RootPartitionUUID) || plan.Spec.Boot.UKIPath != handoff.UKIPath || plan.Spec.Boot.LoaderEntryPath != handoff.LoaderEntryPath {
 		return fmt.Errorf("target generation changes the staged preboot contract")
 	}
@@ -40,7 +40,7 @@ func commitPreparedHostUpgrade(ctx context.Context, root string, handoff generat
 	if _, _, err := configapply.MaterializeSystemExtensions(root, handoff.CandidateGenerationID, plan.Spec.Root, plan.Spec.ExtensionRelease, extensions.desired, extensions.materials); err != nil {
 		return err
 	}
-	records, err := generation.AttachLayers(ctx, root, plan.Spec, generation.AdmissionRecords(extensions.admissions), generated)
+	records, err = generation.AttachLayers(ctx, root, plan.Spec, records, generated)
 	if err != nil {
 		return err
 	}

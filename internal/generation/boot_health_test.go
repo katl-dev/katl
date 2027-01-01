@@ -1037,7 +1037,7 @@ func writeBootHealthGeneration(t *testing.T, root string, id string, previous st
 	if err != nil {
 		t.Fatalf("NewGenerationStatus(%s) error = %v", id, err)
 	}
-	if err := WriteGeneration(root, spec, status, nil); err != nil {
+	if err := WriteGeneration(root, spec, status, ExtensionRecords{}); err != nil {
 		t.Fatalf("WriteGeneration(%s) error = %v", id, err)
 	}
 	for _, path := range []string{spec.Boot.UKIPath, filepath.Join("/efi", spec.Boot.LoaderEntryPath)} {
@@ -1077,7 +1077,7 @@ func writeBootHealthGenerationWithoutLoaderEntry(t *testing.T, root string, id s
 	if err != nil {
 		t.Fatalf("NewGenerationStatus(%s) error = %v", id, err)
 	}
-	if err := WriteGeneration(root, spec, status, nil); err != nil {
+	if err := WriteGeneration(root, spec, status, ExtensionRecords{}); err != nil {
 		t.Fatalf("WriteGeneration(%s) error = %v", id, err)
 	}
 }

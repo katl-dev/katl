@@ -100,7 +100,7 @@ func knownGoodNode(t *testing.T, unitProperties string) (*testServer, *healthUni
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, knownGood, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, knownGood, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootArtifacts(t, root, spec)
@@ -311,7 +311,7 @@ func failedOneShotBoot(t *testing.T) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := generation.WriteGeneration(root, spec, state, nil); err != nil {
+	if err := generation.WriteGeneration(root, spec, state, generation.ExtensionRecords{}); err != nil {
 		t.Fatal(err)
 	}
 	writeTestBootArtifacts(t, root, spec)

@@ -143,7 +143,7 @@ func (e *Executor) executeHostUpgrade(ctx context.Context, record operation.Oper
 	if _, _, err := configapply.MaterializeSystemExtensions(e.Root, candidate, plan.Spec.Root, plan.Spec.ExtensionRelease, extensions.desired, extensions.materials); err != nil {
 		return fail("write-candidate-generation", err)
 	}
-	records, err := generation.AttachLayers(ctx, e.Root, plan.Spec, generation.AdmissionRecords(extensions.admissions), prepared.indexes.Generated())
+	records, err := generation.AttachLayers(ctx, e.Root, plan.Spec, prepared.records, prepared.indexes.Generated())
 	if err != nil {
 		return fail("write-candidate-generation", err)
 	}

@@ -339,7 +339,7 @@ func TestPublicationRejectsForeignGenerationPaths(t *testing.T) {
 				t.Run(format, func(t *testing.T) {
 					root := t.TempDir()
 					if format == "split" {
-						err = WriteGeneration(root, spec, status, nil)
+						err = WriteGeneration(root, spec, status, ExtensionRecords{})
 					} else {
 						err = WriteRecord(filepath.Join(root, "metadata.json"), record)
 					}
