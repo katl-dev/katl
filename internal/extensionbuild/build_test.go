@@ -679,6 +679,23 @@ func TestBuildRefusesWhatInspectionRefuses(t *testing.T) {
 	}
 }
 
+func TestBuildRefusesContentWithoutAValidator(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, demoInstall, demoVersions(main))
+	w.write(t, "rootfs/usr/lib/udev/rules.d/90-demo.rules", `ACTION=="add", ENV{DEMO}="1"`+"\n", 0o644)
+
+	_, err := w.buildVersion(t, "1.0.0")
+
+	const want = `path class at "/usr/lib/udev/rules.d/90-demo.rules": udev.rules content is not supported in an extension yet. Remove the files of this class`
+	if err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("Build = %v, want %q", err, want)
+	}
+	if _, err := os.Stat(filepath.Join(w.build, "extensions", "demo", "1.0.0-katl.3")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("refused build left a layout: %v", err)
+	}
+}
+
 func TestBuildRefusesContentOutsideThePrefix(t *testing.T) {
 	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
 	for _, test := range []struct{ name, to, path, want string }{

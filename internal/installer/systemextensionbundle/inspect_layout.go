@@ -15,6 +15,10 @@ const (
 	commandDirectory = "/usr/bin"
 )
 
+// inspectedClasses are the path classes whose content the inspector judges. The
+// layout also classifies paths of other classes, which inspection refuses.
+var inspectedClasses = []string{"core", "systemd.units", "containerd.runtime", "cni.plugin"}
+
 type layoutRule struct {
 	class  string
 	root   string
