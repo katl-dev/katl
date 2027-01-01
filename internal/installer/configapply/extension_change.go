@@ -147,7 +147,9 @@ func nextBootOnly(record extensionfacts.Record) string {
 	if record.ArtifactKind != extensionfacts.ABIArtifactKind {
 		return "its bundle is merged into the OS, not mounted"
 	}
-	if len(record.HookedFiles) > 0 || slices.ContainsFunc(record.Claims, func(claim extensionfacts.Claim) bool { return claim.Kind == "containerd.runtime" }) {
+	// Units are hooked files too. Only a containerd drop-in keeps its content.
+	if slices.ContainsFunc(record.HookedFiles, func(file extensionfacts.HookedFile) bool { return len(file.Content) > 0 }) ||
+		slices.ContainsFunc(record.Claims, func(claim extensionfacts.Claim) bool { return claim.Kind == "containerd.runtime" }) {
 		return "it configures containerd"
 	}
 	for _, image := range record.Images {

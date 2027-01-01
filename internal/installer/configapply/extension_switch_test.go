@@ -204,6 +204,7 @@ func (n *switchNode) writeGeneration(id, version string, units ...string) {
 
 		image := map[string]string{"opt/katl/chrony/version": version}
 		paths := pathinventory.Inventory{}
+		var hooked []extensionfacts.HookedFile
 		extension := manifest.SystemExtension{
 			Bundle:            "registry.example/chrony:" + version,
 			OCIManifestDigest: "sha256:" + digest, BundleManifestDigest: "sha256:" + digest,
@@ -213,6 +214,9 @@ func (n *switchNode) writeGeneration(id, version string, units ...string) {
 		for _, unit := range units {
 			image["usr/lib/systemd/system/"+unit] = "[Unit]\n"
 			paths["usr/lib/systemd/system/"+unit] = pathinventory.Entry{Type: pathinventory.File}
+			// Inspection records every unit file as hooked.
+			unitSum := sha256.Sum256([]byte("[Unit]\n"))
+			hooked = append(hooked, extensionfacts.HookedFile{Path: "usr/lib/systemd/system/" + unit, SHA256: hex.EncodeToString(unitSum[:])})
 			extension.Units = append(extension.Units, manifest.SystemExtensionUnit{Name: unit, Enable: true})
 		}
 		n.images[digest] = image
@@ -222,6 +226,7 @@ func (n *switchNode) writeGeneration(id, version string, units ...string) {
 			Payloads: []generation.ExtensionPayload{{FileName: "chrony.raw", Role: "systemd-sysext", SHA256: digest}},
 			Record: extensionfacts.Record{
 				ArtifactKind: extensionfacts.ABIArtifactKind,
+				HookedFiles:  hooked,
 				Claims:       []extensionfacts.Claim{{Kind: extensionfacts.ReplacesUnitClaim, Name: timesync}},
 				Images: []extensionfacts.Image{{
 					FileName: "chrony.raw", Class: extensionrecord.Sysext,

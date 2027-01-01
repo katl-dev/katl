@@ -1,6 +1,8 @@
 package configapply
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"slices"
 	"strings"
 	"testing"
@@ -51,6 +53,14 @@ func TestPlanExtensionChange(t *testing.T) {
 		"containerd configuration": {
 			candidate: func(r *extensionfacts.Record) {
 				r.Claims = append(r.Claims, extensionfacts.Claim{Kind: "containerd.runtime", Name: "kata"})
+			},
+			reason: "it configures containerd",
+		},
+		"containerd drop-in without a handler": {
+			candidate: func(r *extensionfacts.Record) {
+				content := []byte("version = 3\n")
+				sum := sha256.Sum256(content)
+				r.HookedFiles = append(r.HookedFiles, extensionfacts.HookedFile{Path: "etc/containerd/conf.d/50-chrony.toml", SHA256: hex.EncodeToString(sum[:]), Content: content})
 			},
 			reason: "it configures containerd",
 		},
