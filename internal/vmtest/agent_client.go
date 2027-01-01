@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/katl-dev/katl/internal/redact"
 	vmtestpb "github.com/katl-dev/katl/internal/vmtest/proto"
 )
 
@@ -45,7 +46,6 @@ type transcriptEntry struct {
 
 var (
 	transcriptBootstrapTokenPattern      = regexp.MustCompile(`(?i)\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
-	transcriptDiscoveryTokenHashPattern  = regexp.MustCompile(`(?i)\bsha256:[a-f0-9]{64}\b`)
 	transcriptCertificateKeyValuePattern = regexp.MustCompile(`(?i)^[a-f0-9]{64}$`)
 )
 
@@ -356,7 +356,7 @@ func sensitiveArgvFlag(flag string) bool {
 func replacementForArgvFlag(flag string) string {
 	switch flag {
 	case "--discovery-token-ca-cert-hash":
-		return "[REDACTED DISCOVERY TOKEN HASH]"
+		return redact.DiscoveryHashMarker
 	case "--certificate-key":
 		return "[REDACTED CERTIFICATE KEY]"
 	default:
@@ -366,7 +366,7 @@ func replacementForArgvFlag(flag string) string {
 
 func redactTranscriptTokenText(value string) string {
 	value = transcriptBootstrapTokenPattern.ReplaceAllString(value, "[REDACTED BOOTSTRAP TOKEN]")
-	value = transcriptDiscoveryTokenHashPattern.ReplaceAllString(value, "[REDACTED DISCOVERY TOKEN HASH]")
+	value = redact.DiscoveryHashes(value)
 	if transcriptCertificateKeyValuePattern.MatchString(value) {
 		return "[REDACTED CERTIFICATE KEY]"
 	}

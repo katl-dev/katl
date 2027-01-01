@@ -420,6 +420,16 @@ func TestRedactRemovesBootstrapSecretMaterial(t *testing.T) {
 	}
 }
 
+// Operators diagnose registry failures from these messages.
+func TestRedactKeepsContentDigests(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("0123456789abcdef", 4)
+	message := "resolve ghcr.io/katl-dev/extensions/chrony@" + digest + ": GET https://ghcr.io/v2/katl-dev/extensions/chrony/manifests/" + digest + ": connection refused"
+
+	if got := Redact(message); got != message {
+		t.Fatalf("Redact() = %q, want %q", got, message)
+	}
+}
+
 func validInventory(t *testing.T) Inventory {
 	return Inventory{
 		ControlPlaneEndpoint: mustHostPort(t, "api.katl.test:6443"),

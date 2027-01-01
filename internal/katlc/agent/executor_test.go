@@ -271,6 +271,18 @@ func TestSubmitOperationExecutesThroughAgentExecutor(t *testing.T) {
 	}
 }
 
+// Invocation records redact argv one element at a time, apart from the flag
+// that identifies its value.
+func TestRedactArgvRedactsDiscoveryHashValue(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	got := redactArgv([]string{"kubeadm", "join", "--discovery-token-ca-cert-hash", digest, "--image", digest})
+
+	want := []string{"kubeadm", "join", "--discovery-token-ca-cert-hash", "[REDACTED DISCOVERY TOKEN HASH]", "--image", digest}
+	if !slices.Equal(got, want) {
+		t.Fatalf("redactArgv() = %q, want %q", got, want)
+	}
+}
+
 func TestNewExecutorProvidesBundleHTTPClient(t *testing.T) {
 	executor := NewExecutor(t.TempDir(), operation.Store{}, "agent-test")
 	if executor.BundleClient == nil {

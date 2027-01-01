@@ -32,6 +32,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelcmdline"
 	"github.com/katl-dev/katl/internal/kubernetesidentity"
+	"github.com/katl-dev/katl/internal/redact"
 )
 
 const (
@@ -1550,7 +1551,11 @@ func appendMissing(values []string, additions ...string) []string {
 
 func redactArgv(argv []string) []string {
 	out := make([]string, 0, len(argv))
-	for _, arg := range argv {
+	for i, arg := range argv {
+		if i > 0 && argv[i-1] == redact.DiscoveryHashFlag {
+			out = append(out, redact.DiscoveryHashMarker)
+			continue
+		}
 		out = append(out, inventory.Redact(arg))
 	}
 	return out
