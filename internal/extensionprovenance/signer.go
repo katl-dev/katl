@@ -77,5 +77,5 @@ func workflowTagVersion(tag string) (releaseversion.Version, bool) {
 		return releaseversion.Version{}, false
 	}
 	version, err := releaseversion.ParseTag(suffix)
-	return version, err == nil && (version.Stage == releaseversion.Final || version.Stage == releaseversion.Candidate)
+	return version, err == nil && version.IsPublished()
 }

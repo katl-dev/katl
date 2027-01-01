@@ -74,6 +74,10 @@ func ParseTag(tag string) (Version, error) {
 // IsFinal reports whether the version has no prerelease suffix.
 func (v Version) IsFinal() bool { return v.Stage == Final }
 
+// IsPublished reports whether releases of this stage are published, which holds
+// for finals and release candidates.
+func (v Version) IsPublished() bool { return v.Stage == Final || v.Stage == Candidate }
+
 // Base is the final version that the version precedes or is.
 func (v Version) Base() Version { return Version{Year: v.Year, Month: v.Month, Patch: v.Patch} }
 

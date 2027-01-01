@@ -44,20 +44,45 @@ On macOS, use `shasum -a 256 --check` in place of `sha256sum --check`.
 
 With Nix flakes, `nix profile add "github:katl-dev/katl/v$VERSION#katl-extension"`
 builds the tool of a release instead. That build reports a Git commit rather
-than the release version, so it has no published extension SDK and needs `--sdk`.
+than the release version, so it has no published extension SDK of its own and
+needs a workspace that names one, or `--sdk`.
+
+## The workspace's SDK
+
+The author commands start an extension SDK image, and the workspace says which.
+`katl-extensions.yaml` at the workspace root names it by the KatlOS release or
+candidate that published it, and its digest:
+
+```yaml
+apiVersion: extensions.katl.dev/v1alpha1
+kind: Workspace
+sdk: 2027.2.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+```
+
+`new` writes this file when the workspace has none, with the version and digest
+of the SDK it ran, and never changes a file that exists. Commit it, so that two
+authors and a workflow build the same bytes from one commit.
+
+A `katl-extension` of any version runs the SDK that the file names. The digest
+selects the image. A version without a digest is looked up by its tag on each
+command. Without the file, or without `sdk` in it, the commands run the SDK of
+`katl-extension`'s own release.
+
+When the named SDK and `katl-extension` declare different contracts, the command
+stops before any container starts and names the `katl-extension` version to
+install.
+
+`--sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST` runs another image for
+one command, such as a development build of the SDK. It is never written to the
+file, so `new --sdk` does not create one.
 
 ## Build a system extension
 
 An extension author builds a bundle from a recipe and checks it against a KatlOS
-image, without root. The commands start the extension SDK image of this `katl-extension`'s release, by its digest, with rootless podman or docker. The only code
+image, without root. The commands start the [workspace's extension SDK](#the-workspaces-sdk), by its digest, with rootless podman or docker. The only code
 of the extension that any of them runs is the build script of a recipe that has
 one, in a container without network. The container sees only the workspace and,
-for `test`, the target image, read-only. A `katl-extension`
-and an SDK that declare different contracts refuse to run together; install the
-`katl-extension` release that matches. A development build of `katl-extension`
-has no published SDK: pass
-`--sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST` on `new`, `pin`,
-`build` and `test`.
+for `test`, the target image, read-only.
 
 ```sh
 katl-extension new node-exporter

@@ -141,7 +141,9 @@ func TestExtensionSDKRefusesAnUnknownContract(t *testing.T) {
 
 func TestExtensionSDKPullsAnImageTheEngineLacks(t *testing.T) {
 	engine := &sdkEngine{label: "4"}
-	if err := engine.sdk("2026.11.9-rc.1").Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard); err != nil {
+	sdk := engine.sdk("2026.11.9-rc.1")
+	sdk.workspace = t.TempDir()
+	if err := sdk.Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	var verbs []string
@@ -164,6 +166,7 @@ func TestExtensionSDKSelection(t *testing.T) {
 	}
 
 	sdk := engine.sdk("git-1a2b3c4d")
+	sdk.workspace = t.TempDir()
 	sdk.override = pinned
 	if err := sdk.Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard); err != nil || len(engine.resolved) != 0 {
 		t.Errorf("override by digest: %v, resolved %v; want it used without resolution", err, engine.resolved)
@@ -193,6 +196,106 @@ func TestExtensionSDKValidatesTheImageBeforeTheEngine(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--sdk must name") {
 		t.Errorf("error = %v, want the --sdk refusal on a host without an engine", err)
 	}
+}
+
+// The workspace's SDK runs whatever the tool's own version, by the digest in the
+// file when it has one.
+func TestExtensionSDKRunsTheWorkspacePin(t *testing.T) {
+	const other = "sha256:" + "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+	for _, tc := range []struct {
+		name, tool, content, wantImage, wantResolved string
+	}{
+		{"digest", "2027.3.0", "sdk: 2027.2.0@" + other, other, ""},
+		{"version alone", "2027.3.0", "sdk: 2027.2.0", sdkDigest, extensionsdk.Repository + ":2027.2.0"},
+		{"development tool", "git-1a2b3c4d", "sdk: 2027.2.0@" + other, other, ""},
+		{"no sdk key", "2027.3.0", "targets: {}", sdkDigest, extensionsdk.Repository + ":2027.3.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := &sdkEngine{label: "4", present: true}
+			sdk := engine.sdk(tc.tool)
+			sdk.workspace = pinnedWorkspace(t, tc.content)
+			if err := sdk.Start(t.Context(), extensionsdk.Command{Verb: "pin", Name: "a", Version: "1.0.0"}, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			want := " --workdir /workspace " + extensionsdk.Repository + "@" + tc.wantImage + " pin a 1.0.0"
+			if last := engine.calls[len(engine.calls)-1]; !strings.HasSuffix(last, want) {
+				t.Errorf("run = %q, want suffix %q", last, want)
+			}
+			if got := strings.Join(engine.resolved, ","); got != tc.wantResolved {
+				t.Errorf("resolved %q, want %q", got, tc.wantResolved)
+			}
+		})
+	}
+}
+
+func TestExtensionSDKNamesTheVersionToInstall(t *testing.T) {
+	engine := &sdkEngine{label: "5"}
+	sdk := engine.sdk("2027.2.0")
+	sdk.workspace = pinnedWorkspace(t, "sdk: 2027.4.0@"+sdkDigest)
+
+	err := sdk.Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard)
+
+	if err == nil || !strings.HasSuffix(err.Error(), "install katl-extension 2027.4.0") {
+		t.Errorf("error = %v, want it to name 2027.4.0", err)
+	}
+	for _, call := range engine.calls {
+		if strings.HasPrefix(call, "podman run") {
+			t.Errorf("a container ran: %q", call)
+		}
+	}
+}
+
+func TestExtensionSDKNewWritesTheWorkspaceFile(t *testing.T) {
+	const written = "apiVersion: extensions.katl.dev/v1alpha1\nkind: Workspace\nsdk: 2027.2.0@" + sdkDigest + "\n"
+	for _, tc := range []struct {
+		name, verb, existing, override, want string
+	}{
+		{name: "absent", verb: "new", want: written},
+		{name: "existing", verb: "new", existing: "sdk: 2027.1.0 # mine\n", want: "sdk: 2027.1.0 # mine\n"},
+		{name: "override", verb: "new", override: extensionsdk.Repository + "@" + sdkDigest},
+		{name: "another command", verb: "pin"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := &sdkEngine{label: "4", present: true}
+			sdk := engine.sdk("2027.2.0")
+			sdk.workspace, sdk.override = t.TempDir(), tc.override
+			file := filepath.Join(sdk.workspace, extensionsdk.WorkspaceFile)
+			if tc.existing != "" {
+				if err := os.WriteFile(file, []byte(tc.existing), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command := extensionsdk.Command{Verb: tc.verb, Name: "a"}
+			if tc.verb == "pin" {
+				command.Version = "1.0.0"
+			}
+
+			if err := sdk.Start(t.Context(), command, io.Discard, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+
+			got, err := os.ReadFile(file)
+			if tc.want == "" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("file = %q, %v; want none", got, err)
+				}
+				return
+			}
+			if string(got) != tc.want {
+				t.Errorf("file = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// pinnedWorkspace is a workspace whose file holds content.
+func pinnedWorkspace(t *testing.T, content string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, extensionsdk.WorkspaceFile), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 // workspace is a workspace that holds the extension name.

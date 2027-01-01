@@ -30,13 +30,16 @@ import (
 const resolveTimeout = 30 * time.Second
 
 // SDK runs the extension SDK image for the author commands. Every author
-// command goes through the image, so a tool older or newer than the SDK runs
-// the builder that SDK was released with, as long as the image declares the
-// contract this launcher speaks.
+// command goes through the image, and the workspace chooses which, so that two
+// authors and a workflow build the same bytes from one commit. A tool older or
+// newer than the SDK runs the builder that SDK was released with, as long as the
+// image declares the contract this launcher speaks.
 type SDK struct {
-	// version is the calling tool's release version, which names the SDK tag.
+	// version is the calling tool's release version, which names the SDK tag
+	// when the workspace names none.
 	version string
-	// override is the --sdk reference by digest, which replaces the version.
+	// override is the --sdk reference by digest, which replaces both for one
+	// command and is never written to the workspace.
 	override string
 	// workspace is the directory mounted at extensionsdk.Workspace.
 	workspace string
@@ -53,7 +56,8 @@ type SDK struct {
 
 // New returns the SDK for the author commands of one workspace. version is the
 // calling tool's own release version, and override is the --sdk reference, or
-// empty to run the SDK of that release.
+// empty to run the SDK that the workspace file names, or without one the SDK of
+// that release.
 func New(version, workspace, override string) SDK {
 	return SDK{
 		version:   version,
@@ -96,15 +100,16 @@ func (s *SDK) MountTarget(path string) error {
 func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, stderr io.Writer) error {
 	// The image is selected and validated first: a bad --sdk or a tool with
 	// no SDK is refused the same way on a host with or without an engine.
-	image, err := s.image(ctx)
+	selected, err := s.image(ctx)
 	if err != nil {
 		return err
 	}
+	image := selected.image
 	engine, err := s.engine()
 	if err != nil {
 		return err
 	}
-	if err := s.require(ctx, engine, image, stderr); err != nil {
+	if err := s.require(ctx, engine, selected, stderr); err != nil {
 		return err
 	}
 	user, err := s.user(ctx, engine)
@@ -130,6 +135,27 @@ func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, st
 		if err != nil {
 			return err
 		}
+	}
+	// A new workspace records the SDK that made its first extension. An
+	// override selected no version, so there is nothing to record for it.
+	if command.Verb == "new" {
+		return s.record(selected.pin, stdout, stderr)
+	}
+	return nil
+}
+
+// record writes the workspace file when the workspace has none.
+func (s SDK) record(pin extensionsdk.SDKPin, stdout, stderr io.Writer) error {
+	if s.override != "" {
+		fmt.Fprintf(stderr, "%s was not written: --sdk applies to this command only\n", extensionsdk.WorkspaceFile)
+		return nil
+	}
+	created, err := extensionsdk.CreateWorkspaceConfig(s.workspace, pin)
+	if err != nil {
+		return err
+	}
+	if created {
+		fmt.Fprintf(stdout, "created %s\n", extensionsdk.WorkspaceFile)
 	}
 	return nil
 }
@@ -206,30 +232,52 @@ func (s SDK) engine() (string, error) {
 	return "", errors.New("the extension SDK runs in a container: install podman or docker, then run this command again")
 }
 
-// image names the SDK by digest. The version's tag is resolved once here and
-// the digest is what runs, so the image cannot change under a command.
-func (s SDK) image(ctx context.Context) (string, error) {
+// selection is the SDK image that one command runs, by digest, and the release
+// it came from. The pin is empty for an override.
+type selection struct {
+	image string
+	pin   extensionsdk.SDKPin
+}
+
+// image selects the SDK once for a command: the override, else the release that
+// the workspace file names, else the tool's own. A digest in the workspace file
+// selects the image; a version alone is resolved by its tag, here, and the
+// digest is what runs, so the image cannot change under a command.
+func (s SDK) image(ctx context.Context) (selection, error) {
 	if s.override != "" {
 		if !extensionsdk.IsImage(s.override) {
-			return "", fmt.Errorf("--sdk must name %s@sha256:DIGEST; a tag can move", extensionsdk.Repository)
+			return selection{}, fmt.Errorf("--sdk must name %s@sha256:DIGEST; a tag can move", extensionsdk.Repository)
 		}
-		return s.override, nil
+		return selection{image: s.override}, nil
 	}
-	parsed, err := releaseversion.Parse(s.version)
-	if err != nil || (!parsed.IsFinal() && parsed.Stage != releaseversion.Candidate) {
-		return "", fmt.Errorf("katl-extension %s is not a release, so it has no published extension SDK; pass --sdk %s@sha256:DIGEST to use one",
-			s.version, extensionsdk.Repository)
-	}
-	digest, err := s.resolve(ctx, extensionsdk.Repository+":"+s.version)
+	config, err := extensionsdk.ReadWorkspaceConfig(s.workspace)
 	if err != nil {
-		return "", fmt.Errorf("find the extension SDK for %s; check network access to ghcr.io and run this command again: %w", s.version, err)
+		return selection{}, err
 	}
-	return extensionsdk.Repository + "@" + digest, nil
+	pin := config.SDK
+	if pin.Version == "" {
+		parsed, err := releaseversion.Parse(s.version)
+		if err != nil || !parsed.IsPublished() {
+			return selection{}, fmt.Errorf("katl-extension %s is not a release, so it has no published extension SDK; pass --sdk %s@sha256:DIGEST to use one",
+				s.version, extensionsdk.Repository)
+		}
+		pin.Version = s.version
+	}
+	if pin.Digest == "" {
+		digest, err := s.resolve(ctx, extensionsdk.Repository+":"+pin.Version)
+		if err != nil {
+			return selection{}, fmt.Errorf("find the extension SDK for %s; check network access to ghcr.io and run this command again: %w", pin.Version, err)
+		}
+		pin.Digest = digest
+	}
+	return selection{image: extensionsdk.Repository + "@" + pin.Digest, pin: pin}, nil
 }
 
 // require pulls the image when the engine lacks it and refuses one that
-// declares another contract than this launcher speaks.
-func (s SDK) require(ctx context.Context, engine, image string, stderr io.Writer) error {
+// declares another contract than this launcher speaks. No container has started
+// when it does.
+func (s SDK) require(ctx context.Context, engine string, selected selection, stderr io.Writer) error {
+	image := selected.image
 	inspect := []string{"image", "inspect", "--format", `{{ index .Config.Labels "` + extensionsdk.ContractLabel + `" }}`, image}
 	label, err := s.output(ctx, engine, inspect...)
 	if err != nil {
@@ -241,11 +289,17 @@ func (s SDK) require(ctx context.Context, engine, image string, stderr io.Writer
 			return err
 		}
 	}
-	if got := strings.TrimSpace(label); got != extensionsdk.ContractVersion {
-		return fmt.Errorf("the extension SDK %s declares contract %q, but katl-extension %s speaks contract %s; install the katl-extension release that matches the SDK, or select an SDK with contract %s",
-			image, got, s.version, extensionsdk.ContractVersion, extensionsdk.ContractVersion)
+	got := strings.TrimSpace(label)
+	if got == extensionsdk.ContractVersion {
+		return nil
 	}
-	return nil
+	// Installing the release already running would not help.
+	if version := selected.pin.Version; version != "" && version != s.version {
+		return fmt.Errorf("the extension SDK %s declares contract %q, but katl-extension %s speaks contract %s; install katl-extension %s",
+			version, got, s.version, extensionsdk.ContractVersion, version)
+	}
+	return fmt.Errorf("the extension SDK %s declares contract %q, but katl-extension %s speaks contract %s; install the katl-extension release that matches the SDK, or select an SDK with contract %s",
+		image, got, s.version, extensionsdk.ContractVersion, extensionsdk.ContractVersion)
 }
 
 // user returns the engine's user options so files the SDK writes belong to
