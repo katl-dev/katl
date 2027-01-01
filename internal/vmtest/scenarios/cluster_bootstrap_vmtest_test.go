@@ -1046,7 +1046,9 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 		if err != nil || loops.ExitStatus != 0 {
 			return fmt.Errorf("list %s loop devices: %w", item.Name, errors.Join(err, commandErrorDetail(loops)))
 		}
-		if got := strings.Count(string(loops.Stdout), "kubernetes"); got != 1 {
+		// Each line is one device's backing file, which may name Kubernetes in
+		// its generation directory too.
+		if got := strings.Count(string(loops.Stdout), "/kubernetes.raw"); got != 1 {
 			return fmt.Errorf("%s holds %d Kubernetes payload loop devices after upgrade, want 1: %s", item.Name, got, loops.Stdout)
 		}
 		nodeStatus := postUpgradeStatus[item.Name]
