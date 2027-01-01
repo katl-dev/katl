@@ -298,9 +298,14 @@ identity, and errors. Failure collection uses surviving endpoints even when the
 local member is down. The report carries this evidence and snapshot locations;
 a lost response is uncertainty, never permission to advance.
 
-On failure after any control-plane mutation, stop with `recoveryRequired`, keep
-the managed endpoint withdrawn, preserve the observed state and tool view, and
-leave other voters serving.
+On failure after any control-plane mutation, stop with `recoveryRequired`,
+preserve the observed state and tool view, and leave other voters serving.
+A failed or stopped upgrade gives back the runtime state it holds, after an
+in-process failure or at the next agent start: it removes the kubelet gate and
+API handoff, deletes the peer kubeconfigs, restarts kubelet on the payload the
+node runs, and resumes the managed endpoint, which the advertiser takes only
+while the local API server is ready. If kubelet or the endpoint cannot be
+restored, the operation's next action asks for a node reboot.
 Kubeadm can attempt its own local etcd manifest or data rollback before returning
 a failure; record the actual resulting state rather than infer that it worked.
 Katl must not restore the source sysext, select an older Kubernetes payload
