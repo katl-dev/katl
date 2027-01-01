@@ -15,7 +15,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/katl-dev/katl/internal/apiproxy"
+	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"gopkg.in/yaml.v3"
 )
@@ -94,7 +94,7 @@ func readInitAPIEndpoint(root string, ipv6 bool) (netip.AddrPort, error) {
 	if ipv6 {
 		address = netip.IPv6Loopback()
 	}
-	port := uint16(apiproxy.DefaultBackendPort)
+	port := uint16(inventory.KubernetesPort)
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	for {
 		var document struct {

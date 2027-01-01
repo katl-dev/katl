@@ -50,6 +50,10 @@ var endpointLiteralAllowlist = []endpointAllowance{
 	// kube-apiserver does; neither is an inventory address.
 	{"internal/katlc/agent/kubeadm_upgrade_executor.go", "net.JoinHostPort(e.Address, ...)"},
 	{"internal/katlc/agent/kubeadm_upgrade_executor.go", "inventory.KubernetesPort"},
+	// Bootstrap init reads the node's own API server from the init config it
+	// hands kubeadm, before any static pod exists, defaulting the port as
+	// kubeadm does.
+	{"internal/katlc/agent/direct_api_path.go", "inventory.KubernetesPort"},
 	// Display only: a suggested command omits the default agent port, as the
 	// documented form of management.address does.
 	{"cmd/katlctl/enroll.go", "inventory.ManagementPort"},
