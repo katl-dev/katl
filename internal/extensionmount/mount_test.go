@@ -585,3 +585,183 @@ func TestActivateExtensionsLeavesTheOthers(t *testing.T) {
 		t.Fatalf("mounted = %v, want %v", commands.mounted, want)
 	}
 }
+
+// A switch that stopped part way leaves entries of another image of the same
+// extension behind, and the next activation meets them.
+func TestActivateOverEntriesAtItsPaths(t *testing.T) {
+	const (
+		replaced = "systemd-timesyncd.service"
+		command  = "run/katl/bin/chronyc"
+		unit     = "run/systemd/system/chronyd.service"
+		dropIn   = "run/systemd/system/chronyd.service.d"
+	)
+	image := map[string]string{
+		"usr/bin/chronyc":                                 "-> ../../opt/katl/chrony/bin/chronyc",
+		"usr/lib/systemd/system/chronyd.service":          "[Service]\n",
+		"usr/lib/systemd/system/chronyd.service.d/a.conf": "[Unit]\n",
+		"opt/katl/chrony/bin/chronyc":                     "program\n",
+	}
+	for name, test := range map[string]struct {
+		leave   func(t *testing.T, root string)
+		wantErr string
+	}{
+		"command of another image": {leave: func(t *testing.T, root string) {
+			link(t, "/opt/katl/chrony/sbin/chronyc", filepath.Join(root, command))
+		}},
+		"mask at a unit path": {leave: func(t *testing.T, root string) {
+			link(t, "/dev/null", filepath.Join(root, unit))
+		}},
+		"link at a unit path": {leave: func(t *testing.T, root string) {
+			link(t, filepath.Join(root, "other"), filepath.Join(root, unit))
+		}},
+		"command of another extension": {
+			leave: func(t *testing.T, root string) {
+				link(t, "/opt/katl/bird/bin/chronyc", filepath.Join(root, command))
+			},
+			wantErr: "/run/katl/bin/chronyc exists",
+		},
+		"file at a command path": {
+			leave:   func(t *testing.T, root string) { write(t, filepath.Join(root, command), "other\n") },
+			wantErr: "/run/katl/bin/chronyc exists",
+		},
+		"unit file at a mask path": {
+			leave: func(t *testing.T, root string) {
+				write(t, filepath.Join(root, unitDir, replaced), "[Service]\n")
+			},
+			wantErr: "/run/systemd/system/" + replaced + " exists",
+		},
+		"link at a mask path": {
+			leave: func(t *testing.T, root string) {
+				link(t, filepath.Join(root, "other"), filepath.Join(root, unitDir, replaced))
+			},
+			wantErr: "/run/systemd/system/" + replaced + " exists",
+		},
+		"link at a drop-in directory": {
+			leave: func(t *testing.T, root string) {
+				link(t, root, filepath.Join(root, dropIn))
+			},
+			wantErr: "chronyd.service.d is a link",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			write(t, filepath.Join(root, "proc/self/mountinfo"), "")
+			write(t, filepath.Join(root, "other"), "other\n")
+			extension := writeImage(t, root, "first")
+			extension.ReplacedUnits = []string{replaced}
+			for _, dir := range []string{prefixDir, commandDir, unitDir} {
+				if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			test.leave(t, root)
+
+			err := activate(t.Context(), root, extension, &fakeMounts{t: t, root: root, image: image})
+
+			if data, err := os.ReadFile(filepath.Join(root, "other")); err != nil || string(data) != "other\n" {
+				t.Errorf("link target = %q, %v, want it untouched", data, err)
+			}
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("activate() error = %v, want %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("activate() error = %v", err)
+			}
+			if got, err := os.Readlink(filepath.Join(root, command)); err != nil || got != "/opt/katl/chrony/bin/chronyc" {
+				t.Errorf("command = %q, %v, want this image's target", got, err)
+			}
+			info, err := os.Lstat(filepath.Join(root, unit))
+			if err != nil || !info.Mode().IsRegular() || info.Mode().Perm() != 0o644 {
+				t.Fatalf("unit = %v, %v, want a regular file", info, err)
+			}
+			if data, err := os.ReadFile(filepath.Join(root, unit)); err != nil || string(data) != "[Service]\n" {
+				t.Errorf("unit = %q, %v", data, err)
+			}
+		})
+	}
+}
+
+// A unit that the service manager has open keeps its whole content.
+func TestActivateReplacesUnitFiles(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "proc/self/mountinfo"), "")
+	unit := filepath.Join(root, unitDir, "chronyd.service")
+	write(t, unit, "old\n")
+	held := filepath.Join(root, "held")
+	if err := os.Link(unit, held); err != nil {
+		t.Fatal(err)
+	}
+	commands := &fakeMounts{t: t, root: root, image: map[string]string{"usr/lib/systemd/system/chronyd.service": "new\n"}}
+
+	if err := activate(t.Context(), root, writeImage(t, root, "first"), commands); err != nil {
+		t.Fatalf("activate() error = %v", err)
+	}
+
+	if data, err := os.ReadFile(held); err != nil || string(data) != "old\n" {
+		t.Errorf("replaced file = %q, %v, want it unchanged", data, err)
+	}
+	if data, err := os.ReadFile(unit); err != nil || string(data) != "new\n" {
+		t.Errorf("unit = %q, %v", data, err)
+	}
+}
+
+func TestWithdrawalLeavesWhatTheImageDidNotProvide(t *testing.T) {
+	for name, replace := range map[string]func(t *testing.T, root, unit string){
+		"mask":          func(t *testing.T, _, unit string) { link(t, "/dev/null", unit) },
+		"other content": func(t *testing.T, _, unit string) { write(t, unit, "other\n") },
+		"link to the same content": func(t *testing.T, root, unit string) {
+			write(t, filepath.Join(root, "other"), "[Service]\n")
+			link(t, filepath.Join(root, "other"), unit)
+		},
+	} {
+		for _, when := range []string{"before planning", "after planning"} {
+			t.Run(name+" "+when, func(t *testing.T) {
+				root := t.TempDir()
+				write(t, filepath.Join(root, "proc/self/mountinfo"), "")
+				previous := writeImage(t, root, "first")
+				commands := &fakeMounts{t: t, root: root, image: map[string]string{"usr/lib/systemd/system/chronyd.service": "[Service]\n"}}
+				if err := activate(t.Context(), root, previous, commands); err != nil {
+					t.Fatalf("activate() error = %v", err)
+				}
+				unit := filepath.Join(root, unitDir, "chronyd.service")
+				change := func() {
+					if err := os.Remove(unit); err != nil {
+						t.Fatal(err)
+					}
+					replace(t, root, unit)
+				}
+				if when == "before planning" {
+					change()
+				}
+
+				withdrawal, err := PlanWithdrawal(t.Context(), root, previous, nil, commands)
+				if err != nil {
+					t.Fatalf("PlanWithdrawal() error = %v", err)
+				}
+				if when == "before planning" && len(withdrawal.Units) != 0 {
+					t.Errorf("Units = %v, want none", withdrawal.Units)
+				}
+				if when == "after planning" {
+					change()
+				}
+				if err := withdrawal.Remove(); err != nil {
+					t.Fatalf("Remove() error = %v", err)
+				}
+
+				if _, err := os.Lstat(unit); err != nil {
+					t.Errorf("entry was removed: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func link(t *testing.T, target, name string) {
+	t.Helper()
+	if err := os.Symlink(target, name); err != nil {
+		t.Fatal(err)
+	}
+}
