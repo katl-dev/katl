@@ -375,7 +375,7 @@ func TestInspectELFLargeTables(t *testing.T) {
 // ADR-020, Library closure: a strong undefined symbol without a version binds
 // to the first definition the loader finds.
 func TestInspectELFUnversionedSymbols(t *testing.T) {
-	table, offsets := newStrtab("libc.so.6", "b.so", "c.so", "helper", "not_in_glibc", "memcpy")
+	table, offsets := newStrtab("libc.so.6", "b.so", "c.so", "helper", "not_in_glibc", "memcpy", "a.so", "mid.so", "libm.so.6", "other")
 	needs := func(needed ...uint32) syntheticSharedObject {
 		return syntheticSharedObject{strtab: table, needed: needed}
 	}
@@ -384,6 +384,7 @@ func TestInspectELFUnversionedSymbols(t *testing.T) {
 		name      string
 		libraries map[string][]byte
 		want      []string
+		reject    string
 	}{
 		{
 			name: "defined in a needed bundled library",
@@ -409,7 +410,8 @@ func TestInspectELFUnversionedSymbols(t *testing.T) {
 			libraries: map[string][]byte{
 				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[0]}, symbols: []syntheticSymbol{{offsets[4], globalFunc, 0}}}.build(),
 			},
-			want: []string{"not_in_glibc", `/opt/katl/demo/lib/a.so`},
+			want:   []string{`/opt/katl/demo/lib/a.so`, "not_in_glibc is undefined and no bundled or baseline library defines it"},
+			reject: "which",
 		},
 		{
 			name: "defined by a library the object does not need",
@@ -417,7 +419,7 @@ func TestInspectELFUnversionedSymbols(t *testing.T) {
 				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[0]}, symbols: []syntheticSymbol{{offsets[3], globalFunc, 0}}}.build(),
 				"b.so": provider,
 			},
-			want: []string{"helper", `/opt/katl/demo/lib/a.so`},
+			want: []string{`/opt/katl/demo/lib/a.so`, "Link /opt/katl/demo/lib/b.so, which defines it"},
 		},
 		{
 			name: "defined only by a baseline library the object does not need",
@@ -426,6 +428,36 @@ func TestInspectELFUnversionedSymbols(t *testing.T) {
 				"b.so": needs().build(),
 			},
 			want: []string{"memcpy", `/opt/katl/demo/lib/a.so`},
+		},
+		{
+			name: "baseline library's own dependency",
+			libraries: map[string][]byte{
+				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[8]}, symbols: []syntheticSymbol{{offsets[5], globalFunc, 0}}}.build(),
+			},
+			want: []string{"Link libc.so.6, which exports it"},
+		},
+		{
+			name: "defined by more libraries than a refusal names",
+			libraries: map[string][]byte{
+				"a.so":  syntheticSharedObject{strtab: table, symbols: []syntheticSymbol{{offsets[3], globalFunc, 0}}}.build(),
+				"e1.so": provider, "e2.so": provider, "e3.so": provider, "e4.so": provider, "e5.so": provider,
+			},
+			want: []string{"one of /opt/katl/demo/lib/e1.so, /opt/katl/demo/lib/e2.so, /opt/katl/demo/lib/e3.so and 2 more, each of which defines it"},
+		},
+		{
+			name: "defined by a transitively needed library",
+			libraries: map[string][]byte{
+				"a.so":   syntheticSharedObject{strtab: table, needed: []uint32{offsets[7]}, symbols: []syntheticSymbol{{offsets[3], globalFunc, 0}}}.build(),
+				"mid.so": needs(offsets[1]).build(),
+				"b.so":   provider,
+			},
+		},
+		{
+			name: "libraries that need each other",
+			libraries: map[string][]byte{
+				"a.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[1]}, symbols: []syntheticSymbol{{offsets[3], globalFunc, 0}, {offsets[9], globalFunc, 1}}}.build(),
+				"b.so": syntheticSharedObject{strtab: table, needed: []uint32{offsets[6]}, symbols: []syntheticSymbol{{offsets[9], globalFunc, 0}, {offsets[3], globalFunc, 1}}}.build(),
+			},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -437,6 +469,9 @@ func TestInspectELFUnversionedSymbols(t *testing.T) {
 				return
 			}
 			expectInspection(t, err, append([]string{"ELF symbols"}, test.want...)...)
+			if test.reject != "" && strings.Contains(err.Error(), test.reject) {
+				t.Errorf("inspection reported %q:\n%v", test.reject, err)
+			}
 		})
 	}
 }

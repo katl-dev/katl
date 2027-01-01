@@ -134,6 +134,9 @@ and link each command into `$DESTDIR/usr/bin` or `rootfs/usr/bin`. A program or
 library that links dynamically needs one `$ORIGIN`-relative `RUNPATH` to
 `/opt/katl/NAME/lib`, also when it needs only glibc; for a program in the
 prefix's `bin`, link with `-Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib'`.
+Link each bundled library against every library whose symbols it uses. A library
+cannot use symbols of the program that loads it, even when that program exports
+them.
 
 `pin NAME VERSION` and `build NAME` read `extensions/NAME` under the current
 directory, the workspace root, where `build` also keeps `_build`.

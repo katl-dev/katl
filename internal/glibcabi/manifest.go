@@ -74,6 +74,19 @@ func (m *Manifest) HasExport(soname, name string) bool {
 	return m.names[[2]string{soname, name}]
 }
 
+// ExportingSONAMEs returns, sorted, the baseline libraries that export a symbol
+// under any version.
+func (m *Manifest) ExportingSONAMEs(name string) []string {
+	var sonames []string
+	for soname := range m.libraries {
+		if m.HasExport(soname, name) {
+			sonames = append(sonames, soname)
+		}
+	}
+	slices.Sort(sonames)
+	return sonames
+}
+
 // HasSONAME reports whether the baseline provides a host library.
 func (m *Manifest) HasSONAME(soname string) bool {
 	return m.libraries[soname]

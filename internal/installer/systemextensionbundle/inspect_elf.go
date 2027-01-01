@@ -3,6 +3,7 @@ package systemextensionbundle
 import (
 	"debug/elf"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"path"
@@ -15,10 +16,11 @@ import (
 )
 
 type elfObject struct {
-	// image is the file name of the image the object comes from.
-	image  string
-	shared bool
-	needed []string
+	// image is the file name of the image the object comes from, and path is
+	// the object's path in it.
+	image, path string
+	shared      bool
+	needed      []string
 	// defined lists the symbols the object exports. unbound lists the
 	// strong undefined symbols that carry no version, which bind to whatever
 	// definition the loader finds first.
@@ -338,7 +340,7 @@ func plainSONAME(dependency string) bool {
 func (i *inspector) closure(plugins []string) {
 	// Every object is a root, including libraries loaded through dlopen.
 	// Checking each outgoing edge once covers grandchildren and cycles.
-	symbols := i.bundleSymbols()
+	definers := i.definers()
 	for _, name := range slices.Sorted(maps.Keys(i.objects)) {
 		links, err := i.links(i.objects[name])
 		if err != nil {
@@ -351,7 +353,7 @@ func (i *inspector) closure(plugins []string) {
 		for _, dependency := range links.missing {
 			i.reject("ELF library closure", name, "%q is unavailable. Bundle it at %q and relink", abbreviate(dependency), abbreviate(i.libraryDir+"/"+dependency))
 		}
-		i.bindSymbols(name, i.objects[name], symbols)
+		i.bindSymbols(name, i.objects[name], definers)
 	}
 	for _, plugin := range plugins {
 		if path.Dir(plugin) != i.libraryDir || path.Clean(plugin) != plugin || i.bundledLibrary(plugin) == nil {
@@ -362,11 +364,12 @@ func (i *inspector) closure(plugins []string) {
 
 // bindSymbols checks the strong undefined symbols that carry no version. They
 // bind to the first definition the loader finds, so ADR-020, Library closure,
-// requires one in the object's resolution set: the bundled libraries it needs
-// transitively, the baseline libraries any of them needs when the baseline
-// manifest lists the symbol, and the bundle's executables for a shared object,
-// which they load.
-func (i *inspector) bindSymbols(name string, object *elfObject, symbols bundleSymbols) {
+// requires one in the object's own resolution set: the bundled libraries it
+// needs transitively, and the baseline libraries that it or any of those needs
+// when the baseline manifest lists the symbol. The set does not depend on which
+// program loads the object, so a definition in an executable never resolves a
+// shared object's reference.
+func (i *inspector) bindSymbols(name string, object *elfObject, definers map[string][]*elfObject) {
 	if len(object.unbound) == 0 {
 		return
 	}
@@ -397,15 +400,70 @@ func (i *inspector) bindSymbols(name string, object *elfObject, symbols bundleSy
 		if i.exhausted(name) {
 			return
 		}
-		if slices.ContainsFunc(symbols.definers[symbol], func(provider *elfObject) bool { return provider != object && resolution[provider] }) ||
+		if slices.ContainsFunc(definers[symbol], func(provider *elfObject) bool { return provider != object && resolution[provider] }) ||
 			slices.ContainsFunc(sonames, func(soname string) bool { return i.baselineExports(soname, symbol) }) {
 			continue
 		}
-		if _, ok := symbols.executables[symbol]; ok && object.shared {
-			continue
-		}
-		i.reject("ELF symbols", name, "%s is undefined and no bundled library or baseline export in its closure defines it. Link the defining library or remove the reference", abbreviate(symbol))
+		i.reject("ELF symbols", name, "%s", i.unresolved(object, symbol, definers[symbol]))
 	}
+}
+
+// unresolved explains why a symbol does not bind and what the author can do. It
+// looks beyond the object's resolution set only to name a definer.
+func (i *inspector) unresolved(object *elfObject, symbol string, definers []*elfObject) string {
+	quoted := abbreviate(symbol)
+	var libraries []string
+	for _, provider := range definers {
+		if provider != object {
+			libraries = append(libraries, provider.path)
+		}
+	}
+	if len(libraries) > 0 {
+		return fmt.Sprintf("%s is undefined in the object's DT_NEEDED closure. Link %s", quoted, linkChoice(libraries, "defines"))
+	}
+	i.exportLookups++
+	if sonames := i.baseline.ExportingSONAMEs(symbol); len(sonames) > 0 {
+		return fmt.Sprintf("%s is undefined in the object's DT_NEEDED closure. Link %s", quoted, linkChoice(sonames, "exports"))
+	}
+	if object.shared {
+		var executables []string
+		for _, other := range i.objects {
+			if _, ok := other.defined[symbol]; ok && !other.shared {
+				executables = append(executables, other.path)
+			}
+		}
+		if len(executables) > 0 {
+			slices.Sort(executables)
+			noun := "the executable"
+			if len(executables) > 1 {
+				noun = "the executables"
+			}
+			return fmt.Sprintf("%s is defined only by %s %s, and a library cannot rely on the program that loads it. Move the definition to a bundled library and link it", quoted, noun, nameList(executables))
+		}
+	}
+	return fmt.Sprintf("%s is undefined and no bundled or baseline library defines it. Link the defining library or remove the reference", quoted)
+}
+
+// linkChoice names the libraries of which an object has to link one.
+func linkChoice(names []string, verb string) string {
+	if len(names) == 1 {
+		return fmt.Sprintf("%s, which %s it", nameList(names), verb)
+	}
+	return fmt.Sprintf("one of %s, each of which %s it", nameList(names), verb)
+}
+
+// nameList bounds the names that a refusal quotes.
+func nameList(names []string) string {
+	const limit = 3
+	quoted := make([]string, 0, limit)
+	for _, name := range names[:min(len(names), limit)] {
+		quoted = append(quoted, abbreviate(name))
+	}
+	list := strings.Join(quoted, ", ")
+	if more := len(names) - len(quoted); more > 0 {
+		list += fmt.Sprintf(" and %d more", more)
+	}
+	return list
 }
 
 // baselineExports is the one lookup of a symbol in a baseline library's exports.
@@ -451,39 +509,25 @@ func (i *inspector) links(object *elfObject) (*elfLinks, error) {
 // linkOverhead approximates the memory that one resolved library costs.
 const linkOverhead = 16
 
-// bundleSymbols indexes what the bundle's objects define.
-type bundleSymbols struct {
-	// executables are the symbols that the bundle's executables define. A
-	// shared object's loader finds them, so they resolve its unversioned
-	// references.
-	executables map[string]struct{}
-	// definers lists the shared objects that define each symbol.
-	definers map[string][]*elfObject
-}
-
-// bundleSymbols builds the index once per bundle and charges it to the
-// inspection budget.
-func (i *inspector) bundleSymbols() bundleSymbols {
-	symbols := bundleSymbols{executables: make(map[string]struct{}), definers: make(map[string][]*elfObject)}
+// definers lists the shared objects that define each symbol, which are all that
+// can resolve an unversioned reference. It is built once per bundle and charged
+// to the inspection budget.
+func (i *inspector) definers() map[string][]*elfObject {
+	definers := make(map[string][]*elfObject)
 	for _, name := range slices.Sorted(maps.Keys(i.objects)) {
 		object := i.objects[name]
+		if !object.shared {
+			continue
+		}
 		for symbol := range object.defined {
-			if object.shared {
-				if err := i.spendELF(len(symbol) + linkOverhead); err != nil {
-					i.reject("ELF symbols", name, "%v. Reduce the bundle's symbols", err)
-					return symbols
-				}
-				symbols.definers[symbol] = append(symbols.definers[symbol], object)
-			} else if _, ok := symbols.executables[symbol]; !ok {
-				if err := i.spendELF(len(symbol)); err != nil {
-					i.reject("ELF symbols", name, "%v. Reduce the bundle's symbols", err)
-					return symbols
-				}
-				symbols.executables[symbol] = struct{}{}
+			if err := i.spendELF(len(symbol) + linkOverhead); err != nil {
+				i.reject("ELF symbols", name, "%v. Reduce the bundle's symbols", err)
+				return definers
 			}
+			definers[symbol] = append(definers[symbol], object)
 		}
 	}
-	return symbols
+	return definers
 }
 
 // bundledLibrary returns the shared object that a path resolves to within the
