@@ -206,7 +206,9 @@ func TestDecideReplacements(t *testing.T) {
 		node       manifest.NodeConfig
 		extensions []kept
 		selected   []manifest.SystemExtensionUnit
-		want       string
+		// files are the configuration files of the last selection.
+		files []manifest.HostConfigurationFile
+		want  string
 	}{
 		// timesyncd is enabled by default, which is not a contradiction.
 		{name: "listed unit", extensions: []kept{chrony}},
@@ -244,6 +246,12 @@ func TestDecideReplacements(t *testing.T) {
 			extensions: []kept{chrony},
 			want:       `remove the file /etc/systemd/system/systemd-timesyncd.service from hostConfiguration set "clock"`,
 		},
+		{
+			name:       "unit file from a selection's configuration",
+			extensions: []kept{chrony, keptExtension("demo", ABIArtifactKind)},
+			files:      []manifest.HostConfigurationFile{{Path: "/etc/systemd/system/systemd-timesyncd.service", Content: new("[Service]\n")}},
+			want:       `remove the file /etc/systemd/system/systemd-timesyncd.service from system extension "registry.example/demo"`,
+		},
 		{name: "unit file without the replacement", node: host(unitFile), extensions: []kept{keptExtension("demo", ABIArtifactKind)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -257,6 +265,9 @@ func TestDecideReplacements(t *testing.T) {
 				selection := extension.selection
 				if i == 0 {
 					selection.Units = test.selected
+				}
+				if i == len(test.extensions)-1 {
+					selection.Configuration.Files = test.files
 				}
 				binding := SelectionBinding(selection)
 				node.SystemExtensions = append(node.SystemExtensions, selection)
@@ -279,5 +290,13 @@ func TestDecideReplacements(t *testing.T) {
 				t.Fatalf("Decide() = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+func TestReplaceableUnitsAreNotProtected(t *testing.T) {
+	for _, unit := range targetfacts.ExtensionPolicy().ReplaceableUnits {
+		if manifest.ProtectedSystemdUnit(unit) {
+			t.Errorf("%s is both replaceable and protected", unit)
+		}
 	}
 }

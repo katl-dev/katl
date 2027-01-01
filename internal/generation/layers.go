@@ -118,11 +118,7 @@ func (r *ExtensionRecords) mounted(ref ExtensionRef) (MountedExtension, bool) {
 			if class == extensionrecord.Sysext && payload.FileName == fileName && payload.SHA256 == ref.SHA256 {
 				// A v3 sysext is named after its extension.
 				extension := MountedExtension{ID: strings.TrimSuffix(fileName, ".raw"), Ref: ref}
-				for _, claim := range entry.Record.Claims {
-					if claim.Kind == extensionfacts.ReplacesUnitClaim {
-						extension.ReplacedUnits = append(extension.ReplacedUnits, claim.Name)
-					}
-				}
+				extension.ReplacedUnits = entry.Record.ReplacedUnits()
 				return extension, true
 			}
 		}

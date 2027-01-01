@@ -403,14 +403,8 @@ func effectiveHostConfiguration(node manifest.NodeConfig) manifest.HostConfigura
 		if extension.State == manifest.SystemExtensionAbsent {
 			continue
 		}
-		set := manifest.HostConfigurationSet{Files: slices.Clone(extension.Configuration.Files)}
+		set := manifest.HostConfigurationSet{Files: extension.EtcFiles()}
 		for _, unit := range extension.Units {
-			for _, dropIn := range unit.DropIns {
-				set.Files = append(set.Files, manifest.HostConfigurationFile{
-					Path:    "/etc/systemd/system/" + unit.Name + ".d/" + dropIn.Name,
-					Content: dropIn.Content, Source: dropIn.Source,
-				})
-			}
 			if (unit.Enable || unit.RequiredForBootHealth) && !slices.Contains(config.MaskedUnits, unit.Name) {
 				set.Notify.Systemd = append(set.Notify.Systemd, manifest.HostConfigurationSystemdNotification{Unit: unit.Name, Action: "try-reload-or-restart"})
 			}

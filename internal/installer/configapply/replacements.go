@@ -25,20 +25,15 @@ func (request TrustedBundleRequest) replacedUnits() ([]string, error) {
 // replacementWarnings states what the candidate's extensions replace, and which
 // operator files configure a replaced unit.
 func replacementWarnings(node manifest.NodeConfig, records []generation.ExtensionEntry) []string {
-	config := effectiveHostConfiguration(node)
+	operator := node.OperatorFiles()
 	var warnings []string
 	for _, replaced := range systemextensionbundle.Replacements(node, records) {
 		warnings = append(warnings, fmt.Sprintf("system extension %q replaces %s, which is masked while the extension is selected", replaced.Repository, replaced.Unit))
 
 		var files []string
-		for _, set := range config.Sets {
-			if set.State == manifest.HostConfigurationAbsent {
-				continue
-			}
-			for _, file := range set.Files {
-				if configuresUnit(file.Path, replaced.Unit) {
-					files = append(files, file.Path)
-				}
+		for _, file := range operator {
+			if configuresUnit(file.Path, replaced.Unit) {
+				files = append(files, file.Path)
 			}
 		}
 		if len(files) > 0 {

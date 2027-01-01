@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
 	"path"
 	"path/filepath"
@@ -307,6 +308,49 @@ func (extension SystemExtension) Repository() string {
 		return extension.Bundle
 	}
 	return ref.Name()
+}
+
+// EtcFiles returns the files that the selection places under /etc: its
+// configuration files and the drop-ins of its units.
+func (extension SystemExtension) EtcFiles() []HostConfigurationFile {
+	files := slices.Clone(extension.Configuration.Files)
+	for _, unit := range extension.Units {
+		for _, dropIn := range unit.DropIns {
+			files = append(files, HostConfigurationFile{
+				Path:    "/etc/systemd/system/" + unit.Name + ".d/" + dropIn.Name,
+				Content: dropIn.Content, Source: dropIn.Source,
+			})
+		}
+	}
+	return files
+}
+
+// OperatorFile is a file that a node's configuration places under /etc.
+type OperatorFile struct {
+	// Origin names the part of the configuration that states the file.
+	Origin string
+	Path   string
+}
+
+// OperatorFiles returns the files that the host configuration and the selected
+// extensions of node place under /etc.
+func (node NodeConfig) OperatorFiles() []OperatorFile {
+	var files []OperatorFile
+	add := func(origin string, declared []HostConfigurationFile) {
+		for _, file := range declared {
+			files = append(files, OperatorFile{Origin: origin, Path: file.Path})
+		}
+	}
+	sets := NormalizeHostConfiguration(node.HostConfiguration).Sets
+	for _, name := range slices.Sorted(maps.Keys(sets)) {
+		add(fmt.Sprintf("hostConfiguration set %q", name), sets[name].Files)
+	}
+	for _, extension := range node.SystemExtensions {
+		if extension.State != SystemExtensionAbsent {
+			add(fmt.Sprintf("system extension %q", extension.Repository()), extension.EtcFiles())
+		}
+	}
+	return files
 }
 
 // PayloadID identifies a repository-owned image in a generation, not a filesystem

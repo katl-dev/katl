@@ -3,7 +3,6 @@ package systemextensionbundle
 import (
 	"errors"
 	"fmt"
-	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -111,10 +110,8 @@ func Replacements(node manifest.NodeConfig, records []generation.ExtensionEntry)
 		if !found {
 			continue
 		}
-		for _, claim := range entry.Record.Claims {
-			if claim.Kind == extensionfacts.ReplacesUnitClaim {
-				replacements = append(replacements, Replacement{Unit: claim.Name, Repository: selection.Repository()})
-			}
+		for _, unit := range entry.Record.ReplacedUnits() {
+			replacements = append(replacements, Replacement{Unit: unit, Repository: selection.Repository()})
 		}
 	}
 	return replacements
@@ -140,11 +137,9 @@ func replacementContradictions(node manifest.NodeConfig, records []generation.Ex
 				}
 			}
 		}
-		file := "/etc/systemd/system/" + replaced.Unit
-		for _, name := range slices.Sorted(maps.Keys(config.Sets)) {
-			set := config.Sets[name]
-			if set.State != manifest.HostConfigurationAbsent && slices.ContainsFunc(set.Files, func(f manifest.HostConfigurationFile) bool { return f.Path == file }) {
-				refuse("remove the file %s from hostConfiguration set %q", file, name)
+		for _, file := range node.OperatorFiles() {
+			if file.Path == "/etc/systemd/system/"+replaced.Unit {
+				refuse("remove the file %s from %s", file.Path, file.Origin)
 			}
 		}
 	}

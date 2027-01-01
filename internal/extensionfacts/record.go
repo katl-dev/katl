@@ -42,6 +42,17 @@ type Record struct {
 	HookedFiles  []HookedFile  `json:"hookedFiles,omitempty"`
 }
 
+// ReplacedUnits returns the base units that the extension replaces.
+func (r Record) ReplacedUnits() []string {
+	var units []string
+	for _, claim := range r.Claims {
+		if claim.Kind == ReplacesUnitClaim {
+			units = append(units, claim.Name)
+		}
+	}
+	return units
+}
+
 // Image records the contents of one image under its activation file name.
 type Image struct {
 	FileName      string                  `json:"fileName"`
