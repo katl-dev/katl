@@ -1016,10 +1016,11 @@ compares what is mounted with what the generation selected.
   contributes an image.
 
 Membership and source are checked for every generation. An image for which the
-generation holds no record is not compared with one: every image of a writer
-without extension records, a legacy image recorded as uninventoried, and a Katl
-layer whose inventory the writer did not record. The check names those images in
-its success line. Generated confexts are compared on every generation.
+generation holds no record is not compared with one: a legacy image recorded as
+uninventoried, a bundle image of a writer without extension records, and a Katl
+layer of a writer that recorded neither extensions nor layers. The check names
+those images in its success line. Generated confexts are compared on every
+generation.
 
 A failure names the image, its class and the reason. The step is required by
 containerd and by the units a generation enables, so a failure stops

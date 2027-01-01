@@ -88,6 +88,8 @@ func newMergeFixture(t *testing.T, attach func(*ExtensionRecords) *ExtensionReco
 
 	bundle := func(repository, oci, role string, class extensionrecord.Class, release extensionrecord.Record) ExtensionEntry {
 		entry := testExtensionEntry(repository, oci, testBundleDigestA, "operator")
+		// A kind that activation merges.
+		entry.Record.ArtifactKind, entry.Record.Requires = "katl.system-extension.v1", nil
 		entry.Payloads = []ExtensionPayload{{FileName: "alpha.raw", Role: role, SHA256: digest}}
 		entry.Record.Images = []extensionfacts.Image{{FileName: "alpha.raw", Class: class, ReleaseRecord: release, Paths: kubeletPaths()}}
 		return entry
@@ -235,9 +237,42 @@ func TestObserveMerge(t *testing.T) {
 			want: []string{"sysext image alpha: selected but not merged"},
 		},
 		{
-			name:    "no layer record written",
+			name:    "records lack a selected Katl layer",
 			records: func(records *ExtensionRecords) *ExtensionRecords { records.Layers = nil; return records },
-			summary: "generation=1 sysexts=2 confexts=2 records=compared uncompared=sysext:kubernetes",
+			want:    []string{"sysext image kubernetes: the generation holds no record for it"},
+		},
+		{
+			name:    "writer that recorded only layers",
+			records: func(records *ExtensionRecords) *ExtensionRecords { records.Extensions = nil; return records },
+			change: func(t *testing.T, f mergeFixture) {
+				f.writeMergedRecord(t, extensionrecord.Sysext, "kubernetes", "ID=katlos\nSYSEXT_ID=other\n")
+			},
+			want: []string{`sysext image kubernetes: release record differs in SYSEXT_ID: "other", want "katl-kubernetes"`},
+		},
+		{
+			name: "mounted extension is not expected in the merge",
+			records: func(records *ExtensionRecords) *ExtensionRecords {
+				records.Extensions[0].Record.ArtifactKind = extensionfacts.ABIArtifactKind
+				return records
+			},
+			change: func(_ *testing.T, f mergeFixture) {
+				f.system.hierarchies["systemd-sysext"]["/usr"] = nil
+				delete(f.system.sources["systemd-sysext"], "alpha")
+			},
+			summary: "generation=1 sysexts=1 confexts=2 records=compared",
+		},
+		{
+			name: "mounted extension merged as well",
+			records: func(records *ExtensionRecords) *ExtensionRecords {
+				records.Extensions[0].Record.ArtifactKind = extensionfacts.ABIArtifactKind
+				return records
+			},
+			want: []string{"sysext image alpha: merged although the generation mounts it (from " + generation + "/sysext/alpha.raw)"},
+		},
+		{
+			name:    "writer without records compares no Katl layer",
+			records: func(*ExtensionRecords) *ExtensionRecords { return nil },
+			summary: "generation=1 sysexts=2 confexts=2 records=none uncompared=confext:alpha,sysext:alpha,sysext:kubernetes",
 		},
 		{
 			name:    "writer without records still compares the generated confext",

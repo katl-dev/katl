@@ -36,8 +36,9 @@ type MergeImage struct {
 	Failures []string
 }
 
-// MergeObservation compares the merged extensions with a generation's
-// selection. It is the only statement of whether a selected image is active.
+// MergeObservation compares the merged extensions with the images that a
+// generation selects for the merge. Extensions that the generation mounts are
+// outside it.
 type MergeObservation struct {
 	GenerationID string
 	// Images holds every selected and every merged image, sysexts first and by
@@ -137,7 +138,16 @@ func ObserveMerge(ctx context.Context, root, id string, run MergeRunner) (MergeO
 	}
 	observation.RecordsHeld = records.HoldsRecords()
 
-	selected := selectedImages(record, plan, records)
+	mounted, err := MountedExtensions(root, id, record.Sysexts)
+	if err != nil {
+		return MergeObservation{}, err
+	}
+	selected := selectedImages(record, plan, records, mounted)
+	// A mounted sysext is named after its extension.
+	mountedNames := map[imageKey]bool{}
+	for _, extension := range mounted {
+		mountedNames[imageKey{class: extensionrecord.Sysext, name: extension.ID}] = true
+	}
 	images := map[imageKey]*MergeImage{}
 	image := func(key imageKey) *MergeImage {
 		if images[key] == nil {
@@ -174,7 +184,11 @@ func ObserveMerge(ctx context.Context, root, id string, run MergeRunner) (MergeO
 				if paths := sources[name]; len(paths) > 0 {
 					source = " (from " + strings.Join(paths, ", ") + ")"
 				}
-				fail(key, "merged but not selected%s", source)
+				reason := "merged but not selected"
+				if mountedNames[key] {
+					reason = "merged although the generation mounts it"
+				}
+				fail(key, "%s%s", reason, source)
 				continue
 			}
 			// systemd reports the file or directory an entry resolves to, so
@@ -213,22 +227,28 @@ func ObserveMerge(ctx context.Context, root, id string, run MergeRunner) (MergeO
 
 // selectedImages returns every image that activation links, with the release
 // record that records holds for it.
-func selectedImages(record Record, plan ActivationPlan, records *ExtensionRecords) map[imageKey]selectedImage {
+func selectedImages(record Record, plan ActivationPlan, records *ExtensionRecords, mounted []MountedExtension) map[imageKey]selectedImage {
+	// A writer that records extensions or layers records every Katl layer. One
+	// that recorded neither, such as a host upgrade from an earlier release,
+	// leaves nothing to compare them with.
+	layersRecorded := records.HoldsRecords() || records != nil && len(records.Layers) > 0
 	selected := map[imageKey]selectedImage{}
 	payload := func(class extensionrecord.Class, ref ExtensionRef, link ActivationLink) {
 		fileName := path.Base(link.ActivationPath)
 		want := selectedImage{link: link}
 		if _, ok := KatlLayer(ref); ok && class == extensionrecord.Sysext {
-			if facts := records.layerFacts(ref.SHA256, fileName); facts.FileName != "" {
-				want.record = facts.ReleaseRecord
-			}
+			facts := records.layerFacts(ref.SHA256, fileName)
+			want.record = facts.ReleaseRecord
+			want.unrecorded = facts.FileName == "" && layersRecorded
 		} else if records.HoldsRecords() {
 			want.record, want.unrecorded = records.payloadRecord(class, fileName, ref.SHA256)
 		}
 		selected[imageKey{class: class, name: strings.TrimSuffix(fileName, ".raw")}] = want
 	}
 	for i, ref := range record.Sysexts {
-		payload(extensionrecord.Sysext, ref, plan.Sysexts[i])
+		if !isMounted(mounted, ref) {
+			payload(extensionrecord.Sysext, ref, plan.Sysexts[i])
+		}
 	}
 	for i, ref := range record.BundledConfexts {
 		payload(extensionrecord.Confext, ref, plan.BundledConfexts[i])

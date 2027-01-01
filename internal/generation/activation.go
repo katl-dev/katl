@@ -207,7 +207,7 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 		return ActivationPlan{}, err
 	}
 	merged := slices.DeleteFunc(slices.Clone(record.Sysexts), func(ref ExtensionRef) bool {
-		return slices.ContainsFunc(mounted, func(m MountedExtension) bool { return m.Ref.ActivationPath == ref.ActivationPath })
+		return isMounted(mounted, ref)
 	})
 	plan.Sysexts = slices.DeleteFunc(plan.Sysexts, func(link ActivationLink) bool {
 		return !slices.ContainsFunc(merged, func(ref ExtensionRef) bool { return ref.Name == link.Name })

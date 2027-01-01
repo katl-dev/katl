@@ -96,6 +96,12 @@ func MountedExtensions(root, id string, refs []ExtensionRef) ([]MountedExtension
 	return mounted, nil
 }
 
+// isMounted reports whether ref is one of mounted, and so is neither linked for
+// systemd to merge nor expected in the merge.
+func isMounted(mounted []MountedExtension, ref ExtensionRef) bool {
+	return slices.ContainsFunc(mounted, func(m MountedExtension) bool { return m.Ref.ActivationPath == ref.ActivationPath })
+}
+
 func (r *ExtensionRecords) mountedID(ref ExtensionRef) (string, bool) {
 	fileName := path.Base(ref.ActivationPath)
 	for _, entry := range r.Extensions {

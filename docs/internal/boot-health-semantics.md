@@ -129,6 +129,9 @@ the trial boot's journal once the fallback is running, with
 The check also runs on every boot of an accepted generation, so an image placed
 in a system extension directory on a node stops containerd at the next boot
 until it is removed.
+Extensions that a generation mounts instead of merging
+([ADR-022](adrs/adr-022-mounted-extension-activation.md)) are not expected in
+the merge, and the check does not observe their mounts.
 
 Volume activation is the exception. `katl-volumes-activate.service` refuses to
 mount a volume whose recorded binding no longer matches the attached disks, as
