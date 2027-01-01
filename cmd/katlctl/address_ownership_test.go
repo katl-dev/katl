@@ -107,6 +107,7 @@ var addressAllowlist = []addressAllowance{
 	{"cmd/katlctl/main.go", "node wipe", 6, "the node wipe command's own name, usage example, usage error and report"},
 	{"cmd/katlctl/kubeadm_control_plane_config.go", "node wipe", 3, "the rename and role refusals, decided from a status read after the node is verified"},
 	{"cmd/katlctl/kubeadm_control_plane_config.go", "still answers at", 1, "the apply report, printed only after this run verified the node at its current address and built the address change from a move"},
+	{"cmd/katlctl/kubernetes_upgrade.go", "node wipe", 1, "the worker-ahead refusal, decided from status reads after every node is verified"},
 	{"cmd/katlctl/management_recovery.go", "identity recover", 1, "the command's own usage example"},
 	{"cmd/katlctl/management_recovery.go", "management authority", 6, "the recovery command's help, progress and claims name the authority it reads and replaces over SSH, a channel with its own trust root"},
 	{"cmd/katlctl/management_rotation.go", "management authority", 1, "a malformed replacement authority in the command's own input, not a claim about a node"},

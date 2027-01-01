@@ -3851,6 +3851,7 @@ func newTestServer(t *testing.T) *testServer {
 	// Tests opt in to a boot health unit; the host running them has none.
 	server.RunBootHealthStatus = nil
 	server.readManagementNetwork = readReadyManagementNetwork
+	server.readAPIServerVersion = reportAPIServerVersion("v1.35.0")
 	server.EnrollmentID = testEnrollmentID
 	server.InventoryNodeName = testInventoryNodeName
 	now := time.Date(2026, 6, 15, 12, 0, 0, 0, time.UTC)

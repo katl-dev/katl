@@ -605,3 +605,52 @@ func testKubernetesUpgradeEtcd() *agentapi.EtcdUpgradeEvidence {
 	observed := &agentapi.EtcdObservation{ClusterId: "c1", LocalMemberId: "m1", LeaderId: "m2", BarrierIndex: 100, LocalImage: "registry.k8s.io/etcd:3.6.5-0", LocalContainerId: "etcd-container", Members: []*agentapi.EtcdMemberObservation{{Id: "m1", Name: "cp-1", Healthy: true, Version: "3.6.5", ClusterVersion: "3.6.0", StorageVersion: "3.6.0", AppliedIndex: 100}}}
 	return &agentapi.EtcdUpgradeEvidence{SourceImage: "registry.k8s.io/etcd:3.6.5-0", TargetImage: "registry.k8s.io/etcd:3.6.5-0", Before: observed, After: observed, Snapshot: &agentapi.EtcdSnapshot{Path: "/var/lib/etcd/katl-snapshots/before.db", Sha256: strings.Repeat("e", 64), Revision: 42, Hash: 123, TotalKeys: 7}}
 }
+
+func TestKubernetesUpgradeWithWorkerAlreadyAtTarget(t *testing.T) {
+	nodes := []workstation.Node{
+		{Name: "cp-1", ManagementEndpoint: "192.0.2.1:9443", SystemRole: inventory.RoleControlPlane, EnrollmentID: "enrollment-cp-1", MachineID: "machine-cp-1"},
+		{Name: "worker-1", ManagementEndpoint: "192.0.2.3:9443", SystemRole: inventory.RoleWorker, EnrollmentID: "enrollment-worker-1", MachineID: "machine-worker-1"},
+	}
+	for _, test := range []struct {
+		name, source, target, state, refusal string
+	}{
+		{name: "not joined", source: "v1.35.0", target: "v1.36.1", state: "not-configured"},
+		{name: "newer patch", source: "v1.36.1", target: "v1.36.2", state: "ready"},
+		{name: "newer minor", source: "v1.35.0", target: "v1.36.1", state: "ready", refusal: "katlctl node wipe worker-1 --config "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clusterConfig, contextPath := writeKubernetesUpgradeConfig(t, test.target, nodes...)
+			clients := map[string]*fakeKatlcAgentClient{}
+			for _, node := range nodes {
+				version, state := test.source, "ready"
+				if node.Name == "worker-1" {
+					version, state = test.target, test.state
+				}
+				clients[node.ManagementEndpoint] = &fakeKatlcAgentClient{
+					nodeStatus: &agentapi.NodeStatus{MachineId: node.MachineID, EnrollmentId: node.EnrollmentID, InventoryNodeName: node.Name, CurrentGenerationId: "gen-1", Kubernetes: &agentapi.KubernetesStatus{State: state}},
+					generation: &agentapi.Generation{GenerationId: "gen-1", CommitState: "committed", HealthState: "healthy", Sysexts: []*agentapi.ExtensionRef{{Name: "kubernetes", PayloadVersion: version}}},
+					etcdStatus: healthyRolloutEtcd(),
+				}
+			}
+			previous, previousEndpoint := dialKatlcAgent, dialKubernetesEndpoint
+			t.Cleanup(func() { dialKatlcAgent, dialKubernetesEndpoint = previous, previousEndpoint })
+			dialKatlcAgent = func(_ context.Context, endpoint string) (katlcAgentConnection, error) {
+				return katlcAgentConnection{Client: clients[endpoint], Close: func() error { return nil }}, nil
+			}
+			dialKubernetesEndpoint = func(context.Context, string) error { return nil }
+
+			err := run(context.Background(), []string{"kubernetes", "upgrade", "--config", clusterConfig, "--context-file", contextPath, "--plan", "--timeout", "1m"}, io.Discard, io.Discard)
+
+			planned := len(clients["192.0.2.1:9443"].submitRequests) > 0
+			if test.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), test.refusal) || !strings.Contains(err.Error(), "spec.kubernetes.version to "+test.source) || planned {
+					t.Fatalf("error = %v, planned = %t", err, planned)
+				}
+				return
+			}
+			if err != nil || !planned || len(clients["192.0.2.3:9443"].submitRequests) != 0 {
+				t.Fatalf("error = %v, control plane planned = %t, worker requests = %v", err, planned, clients["192.0.2.3:9443"].submitRequests)
+			}
+		})
+	}
+}

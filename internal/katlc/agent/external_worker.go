@@ -22,6 +22,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/kubernetesrelease"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 	"gopkg.in/yaml.v3"
 )
@@ -222,17 +223,8 @@ func externalAPIServerVersion(ctx context.Context, root string, run ToolRunner, 
 	if err := json.Unmarshal(result.Stdout, &observed); err != nil {
 		return "", fmt.Errorf("decode API server version: %w", err)
 	}
-	version := strings.SplitN(strings.SplitN(observed.GitVersion, "+", 2)[0], "-", 2)[0]
-	serverMajor, serverMinor, _, err := parseKubernetesVersion(version)
-	if err != nil {
-		return "", fmt.Errorf("invalid API server version %q", observed.GitVersion)
-	}
-	major, minor, _, err := parseKubernetesVersion(target)
-	if err != nil {
-		return "", err
-	}
-	if major != serverMajor || minor > serverMinor || serverMinor-minor > 3 {
-		return "", fmt.Errorf("worker target %s is incompatible with observed API server %s; upgrade the external control plane first and keep kubelet within its supported version skew", target, observed.GitVersion)
+	if err := kubernetesrelease.CheckKubeletSkew(target, observed.GitVersion); err != nil {
+		return "", fmt.Errorf("worker target %s is incompatible with observed API server %s; upgrade the external control plane first and keep kubelet within its supported version skew: %w", target, observed.GitVersion, err)
 	}
 	return observed.GitVersion, nil
 }
