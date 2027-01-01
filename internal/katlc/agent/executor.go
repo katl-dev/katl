@@ -376,7 +376,7 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 		}
 	}
 	var managedRoute *managedJoinRoute
-	var directJoinPath *directControlPlaneJoinPath
+	var directPath *directAPIPath
 	if useManagedEndpoint {
 		lifecycleCtx, lifecycleCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		managedRoute, err = pinManagedEndpointForJoin(lifecycleCtx, e.Root, joinDiscoveryConfigPath(record), e.endpointLifecycleRunner())
@@ -387,10 +387,18 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 		}
 	} else if record.OperationKind == bootstrapplan.OperationKindJoinControlPlane && record.BootstrapRequest != nil {
 		lifecycleCtx, lifecycleCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		directJoinPath, err = installDirectControlPlaneJoinPath(lifecycleCtx, e.Root, record.BootstrapRequest.ControlPlaneEndpoint, joinDiscoveryConfigPath(record), e.endpointLifecycleRunner())
+		directPath, err = installDirectControlPlaneJoinPath(lifecycleCtx, e.Root, record.BootstrapRequest.ControlPlaneEndpoint, joinDiscoveryConfigPath(record), e.endpointLifecycleRunner())
 		lifecycleCancel()
 		if err != nil {
 			_, markErr := e.failRecordPhase(record.OperationID, "direct-control-plane-join-path-failed", "bootstrap-runtime-ready", "bootstrap-runtime-ready", "repair direct access to the init control plane before retrying the control-plane join", err)
+			return errors.Join(err, markErr)
+		}
+	} else if record.OperationKind == bootstrapplan.OperationKindInit && record.BootstrapRequest != nil && !record.BootstrapRequest.ExternalWorker {
+		lifecycleCtx, lifecycleCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		directPath, err = installDirectControlPlaneInitPath(lifecycleCtx, e.Root, record.BootstrapRequest.ControlPlaneEndpoint, record.OperationID, e.endpointLifecycleRunner())
+		lifecycleCancel()
+		if err != nil {
+			_, markErr := e.failRecordPhase(record.OperationID, "direct-control-plane-init-path-failed", "bootstrap-runtime-ready", "bootstrap-runtime-ready", "repair the control-plane endpoint or node address before retrying bootstrap", err)
 			return errors.Join(err, markErr)
 		}
 	}
@@ -468,9 +476,9 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 			}
 		}
 	}
-	if directJoinPath != nil {
+	if directPath != nil {
 		lifecycleCtx, lifecycleCancel := context.WithTimeout(context.Background(), 30*time.Second)
-		pathErr := directJoinPath.cleanup(lifecycleCtx, e.Root, e.endpointLifecycleRunner())
+		pathErr := directPath.cleanup(lifecycleCtx, e.Root, e.endpointLifecycleRunner())
 		lifecycleCancel()
 		if pathErr != nil {
 			result.Err = errors.Join(result.Err, pathErr)
