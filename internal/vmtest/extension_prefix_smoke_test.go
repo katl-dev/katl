@@ -23,7 +23,6 @@ import (
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
-	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/targetfacts"
@@ -214,30 +213,24 @@ func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, gen
 	if err != nil || record.Truncated {
 		t.Fatalf("read extension records: truncated %t: %v", record.Truncated, err)
 	}
-	var records generation.ExtensionRecords
-	if err := json.Unmarshal([]byte(readFile(t, record.Artifact)), &records); err != nil {
+	data := readFile(t, record.Artifact)
+	const legacy = `"artifactKind":"` + systemextensionbundle.ArtifactKind + `"`
+	const abi = `"artifactKind":"` + systemextensionbundle.ABIArtifactKind + `"`
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(data)); err != nil {
 		t.Fatal(err)
 	}
-	legacy := 0
-	for i := range records.Extensions {
-		entry := &records.Extensions[i]
-		if entry.Record.ArtifactKind != systemextensionbundle.ArtifactKind {
-			continue
-		}
-		legacy++
-		entry.Record.ArtifactKind = systemextensionbundle.ABIArtifactKind
-		if path.Base(entry.Repository) == prefixExtension {
-			entry.Record.Claims = []extensionfacts.Claim{{Kind: extensionfacts.ReplacesUnitClaim, Name: replacedUnit}}
-		}
+	if count := strings.Count(compact.String(), legacy); count != 2 {
+		t.Fatalf("extension records name %d legacy bundles, want the two prefix extensions: %s", count, data)
 	}
-	if legacy != 2 {
-		t.Fatalf("extension records name %d legacy bundles, want the two prefix extensions", legacy)
+	// An entry names its repository ahead of its record.
+	others, replacing, found := strings.Cut(compact.String(), "/"+prefixExtension+`"`)
+	if !found || !strings.Contains(replacing, legacy) {
+		t.Fatalf("extension records do not record %s: %s", prefixExtension, data)
 	}
-	mounted, err := json.Marshal(records)
-	if err != nil {
-		t.Fatal(err)
-	}
-	writeGuestFile(t, ctx, guest, file, mounted, 0o644)
+	replacing = strings.Replace(replacing, legacy, abi+`,"claims":[{"kind":"`+extensionfacts.ReplacesUnitClaim+`","name":"`+replacedUnit+`"}]`, 1)
+	mounted := strings.ReplaceAll(others+"/"+prefixExtension+`"`+replacing, legacy, abi)
+	writeGuestFile(t, ctx, guest, file, []byte(mounted), 0o644)
 }
 
 // kernelExtensionRequest builds a kernel extension that replaces a module of
