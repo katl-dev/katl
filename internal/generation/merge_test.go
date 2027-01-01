@@ -16,6 +16,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/installer/confext"
 )
 
 const mergeTestID = "1"
@@ -135,8 +136,33 @@ func newMergeFixture(t *testing.T, attach func(*ExtensionRecords) *ExtensionReco
 	fixture.writeMergedRecord(t, extensionrecord.Sysext, "alpha", "ID=_any\n")
 	fixture.writeMergedRecord(t, extensionrecord.Sysext, "kubernetes", "ID=katlos\nSYSEXT_ID=katl-kubernetes\n")
 	fixture.writeMergedRecord(t, extensionrecord.Confext, "alpha", "ID=katlos\nVERSION_ID=1\n")
-	fixture.writeMergedRecord(t, extensionrecord.Confext, GeneratedConfextName, "ID=katlos\nVERSION_ID=0.1.0\nCONFEXT_LEVEL=1\n")
+	fixture.renderGeneratedConfext(t, record.Confexts[0].Compatibility)
 	return fixture
+}
+
+// renderGeneratedConfext merges the release record that the confext renderer
+// writes for a generation.
+func (f mergeFixture) renderGeneratedConfext(t *testing.T, compatibility ConfextCompatibility) {
+	t.Helper()
+	tree, err := confext.RenderGenerationTree(confext.GenerationTreeRequest{
+		GenerationsRoot: t.TempDir(),
+		GenerationID:    mergeTestID,
+		Extension: confext.ExtensionRelease{
+			Name:         GeneratedConfextName,
+			ID:           compatibility.ID,
+			VersionID:    compatibility.VersionID,
+			ConfextLevel: compatibility.ConfextLevel,
+		},
+		Chown: func(string, int, int) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := os.ReadFile(tree.ExtensionReleasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.writeMergedRecord(t, extensionrecord.Confext, GeneratedConfextName, string(record))
 }
 
 func TestObserveMerge(t *testing.T) {

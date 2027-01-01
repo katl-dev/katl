@@ -11,7 +11,6 @@ import (
 	"os"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionrecord"
@@ -135,7 +134,10 @@ func ObserveMerge(ctx context.Context, root, id string, run MergeRunner) (MergeO
 	if err != nil {
 		return MergeObservation{}, err
 	}
-	selected := selectedImages(record, plan, records, mounted)
+	selected, err := selectedImages(record, plan, records, mounted)
+	if err != nil {
+		return MergeObservation{}, err
+	}
 	// A mounted sysext is named after its extension.
 	mountedNames := map[imageKey]bool{}
 	for _, extension := range mounted {
@@ -220,14 +222,18 @@ func ObserveMerge(ctx context.Context, root, id string, run MergeRunner) (MergeO
 
 // selectedImages returns every image that activation links, with the release
 // record that records holds for it.
-func selectedImages(record Record, plan ActivationPlan, records *ExtensionRecords, mounted []MountedExtension) map[imageKey]selectedImage {
+func selectedImages(record Record, plan ActivationPlan, records *ExtensionRecords, mounted []MountedExtension) (map[imageKey]selectedImage, error) {
 	// A writer that records extensions or layers records every Katl layer. One
 	// that recorded neither, such as a host upgrade from an earlier release,
 	// leaves nothing to compare them with.
 	layersRecorded := records.HoldsRecords() || records != nil && len(records.Layers) > 0
 	selected := map[imageKey]selectedImage{}
-	payload := func(class extensionrecord.Class, ref ExtensionRef, link ActivationLink) {
+	payload := func(class extensionrecord.Class, ref ExtensionRef, link ActivationLink) error {
 		fileName := path.Base(link.ActivationPath)
+		name, err := extensionrecord.ImageName(fileName)
+		if err != nil {
+			return fmt.Errorf("%s %q: %w", class, ref.Name, err)
+		}
 		want := selectedImage{link: link}
 		if _, ok := KatlLayer(ref); ok && class == extensionrecord.Sysext {
 			facts := records.layerFacts(ref.SHA256, fileName)
@@ -236,27 +242,26 @@ func selectedImages(record Record, plan ActivationPlan, records *ExtensionRecord
 		} else if records.HoldsRecords() {
 			want.record, want.unrecorded = records.payloadRecord(class, fileName, ref.SHA256)
 		}
-		selected[imageKey{class: class, name: strings.TrimSuffix(fileName, ".raw")}] = want
+		selected[imageKey{class: class, name: name}] = want
+		return nil
 	}
-	for i, ref := range record.Sysexts {
-		if !isMounted(mounted, ref) {
-			payload(extensionrecord.Sysext, ref, plan.Sysexts[i])
+	sysexts, links := mergedSysexts(record, plan, mounted)
+	for i, ref := range sysexts {
+		if err := payload(extensionrecord.Sysext, ref, links[i]); err != nil {
+			return nil, err
 		}
 	}
 	for i, ref := range record.BundledConfexts {
-		payload(extensionrecord.Confext, ref, plan.BundledConfexts[i])
+		if err := payload(extensionrecord.Confext, ref, plan.BundledConfexts[i]); err != nil {
+			return nil, err
+		}
 	}
 	for i, ref := range record.Confexts {
 		link := plan.Confexts[i]
-		// Katl renders this layer's release record from these values.
-		want := extensionrecord.Record{
-			extensionrecord.ID:           ref.Compatibility.ID,
-			extensionrecord.VersionID:    ref.Compatibility.VersionID,
-			extensionrecord.ConfextLevel: strconv.Itoa(ref.Compatibility.ConfextLevel),
-		}
+		want := extensionrecord.GeneratedConfext(ref.Compatibility.ID, ref.Compatibility.VersionID, ref.Compatibility.ConfextLevel)
 		selected[imageKey{class: extensionrecord.Confext, name: path.Base(link.ActivationPath)}] = selectedImage{link: link, record: want}
 	}
-	return selected
+	return selected, nil
 }
 
 // payloadRecord returns the release record of the bundle image with this file

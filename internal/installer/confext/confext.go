@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -168,9 +167,7 @@ func RenderGenerationTree(request GenerationTreeRequest) (GenerationTree, error)
 	if err != nil {
 		return GenerationTree{}, err
 	}
-	record, err := (extensionrecord.Record{
-		extensionrecord.ID: extension.ID, extensionrecord.VersionID: extension.VersionID, extensionrecord.ConfextLevel: strconv.Itoa(extension.ConfextLevel),
-	}).Render()
+	record, err := extensionrecord.GeneratedConfext(extension.ID, extension.VersionID, extension.ConfextLevel).Render()
 	if err != nil {
 		return GenerationTree{}, fmt.Errorf("render extension-release metadata: %w", err)
 	}

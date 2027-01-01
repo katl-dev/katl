@@ -1020,7 +1020,9 @@ generation holds no record is not compared with one: a legacy image recorded as
 uninventoried, a bundle image of a writer without extension records, and a Katl
 layer of a writer that recorded neither extensions nor layers. The check names
 those images in its success line. Generated confexts are compared on every
-generation.
+generation. On a host upgrade the release being upgraded from renders the
+candidate's generated confext and the target release checks it, so the field set
+of that release record cannot change without accepting the previous one.
 
 A failure names the image, its class and the reason. The step is required by
 containerd and by the units a generation enables, so a failure stops

@@ -192,6 +192,20 @@ func PlanActivation(record Record) (ActivationPlan, error) {
 	return plan, nil
 }
 
+// mergedSysexts returns the selected sysexts that systemd merges, each with the
+// link at the same index that activation publishes for it. The rest are mounted.
+func mergedSysexts(record Record, plan ActivationPlan, mounted []MountedExtension) ([]ExtensionRef, []ActivationLink) {
+	var refs []ExtensionRef
+	var links []ActivationLink
+	for i, ref := range record.Sysexts {
+		if !slices.ContainsFunc(mounted, func(m MountedExtension) bool { return m.Ref.ActivationPath == ref.ActivationPath }) {
+			refs = append(refs, ref)
+			links = append(links, plan.Sysexts[i])
+		}
+	}
+	return refs, links
+}
+
 func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 	plan, err := PlanActivation(record)
 	if err != nil {
@@ -206,12 +220,8 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 	if err != nil {
 		return ActivationPlan{}, err
 	}
-	merged := slices.DeleteFunc(slices.Clone(record.Sysexts), func(ref ExtensionRef) bool {
-		return isMounted(mounted, ref)
-	})
-	plan.Sysexts = slices.DeleteFunc(plan.Sysexts, func(link ActivationLink) bool {
-		return !slices.ContainsFunc(merged, func(ref ExtensionRef) bool { return ref.Name == link.Name })
-	})
+	merged, links := mergedSysexts(record, plan, mounted)
+	plan.Sysexts = links
 	for _, ref := range merged {
 		path, err := rootedPath(root, ref.Path)
 		if err != nil {
@@ -242,7 +252,7 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 	if err := resetActivationDirs(root); err != nil {
 		return ActivationPlan{}, err
 	}
-	links := append([]ActivationLink{}, plan.Sysexts...)
+	links = append([]ActivationLink{}, plan.Sysexts...)
 	links = append(links, plan.BundledConfexts...)
 	links = append(links, plan.Confexts...)
 	for _, link := range links {
