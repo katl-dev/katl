@@ -156,10 +156,16 @@ func TestHandoffStatusUsesDurableInstallerState(t *testing.T) {
 	server.SetEncryptedVolumesReader(func() ([]installstatus.EncryptedVolume, error) {
 		return []installstatus.EncryptedVolume{{Name: "data"}}, nil
 	})
+	server.SetWarningsReader(func() ([]string, error) {
+		return []string{"legacy bundle"}, nil
+	})
 
 	status := server.Status()
 	if len(status.EncryptedVolumes) != 1 || status.EncryptedVolumes[0].Name != "data" {
 		t.Fatalf("encrypted volumes = %#v", status.EncryptedVolumes)
+	}
+	if len(status.Warnings) != 1 || status.Warnings[0] != "legacy bundle" {
+		t.Fatalf("warnings = %q", status.Warnings)
 	}
 	if status.InstallStatus.State != "reboot-requested" || status.InstallStatus.CurrentStep != "Reboot" || status.InstallStatus.InstalledGeneration != "0" {
 		t.Fatalf("durable install status = %#v", status.InstallStatus)

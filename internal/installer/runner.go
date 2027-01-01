@@ -1360,10 +1360,13 @@ func recordFailure(ctx context.Context, install *Context, id StepID, err error) 
 	return record, writeTargetStatus(ctx, install, id, record)
 }
 
-// saveStatus publishes the attempt's encrypted volumes before its record, so a
-// reader that sees the record sees them too.
+// saveStatus publishes the attempt's encrypted volumes and warnings before its
+// record, so a reader that sees the record sees them too.
 func saveStatus(ctx context.Context, install *Context, record installstatus.Record) error {
 	if err := install.Store.SaveEncryptedVolumes(ctx, install.encryptedVolumes); err != nil {
+		return err
+	}
+	if err := install.Store.SaveWarnings(ctx, install.warnings); err != nil {
 		return err
 	}
 	return install.Store.SaveStatus(ctx, record)
@@ -1381,7 +1384,6 @@ func statusFromContext(install *Context, state string, current StepID, err error
 	record.NodeMaterialDigest = install.NodeMaterialDigest
 	record.InstallMaterialDigest = install.InstallMaterialDigest
 	record.KatlosImage = installstatus.ImageFromManifest(install.Manifest)
-	record.Warnings = install.warnings
 	record.TargetDiskStableID = targetDiskStableID(install.Manifest.Install.TargetDisk)
 	switch {
 	case install.binding != nil:

@@ -76,9 +76,6 @@ type Record struct {
 	RefusalReason       string                  `json:"refusalReason,omitempty"`
 	RetryHint           string                  `json:"retryHint,omitempty"`
 	LastError           string                  `json:"lastError,omitempty"`
-	// Warnings are conditions the operator should act on that did not stop the
-	// install.
-	Warnings []string `json:"warnings,omitempty"`
 	// FinalHandoff is diagnostic data in archived v1 installation records.
 	// Runtime readiness is derived from generation and service state.
 	FinalHandoff        string    `json:"finalHandoff,omitempty"`

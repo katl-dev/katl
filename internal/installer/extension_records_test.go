@@ -356,8 +356,7 @@ func TestInstallWarnsAboutLegacyBundle(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 
-	statuses := install.Store.(*MemoryStateStore).Statuses
-	warnings := statuses[len(statuses)-1].Warnings
+	warnings := install.Store.(*MemoryStateStore).Warnings
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "2030.2") {
 		t.Fatalf("final install warnings = %q, want the legacy bundle warning", warnings)
 	}

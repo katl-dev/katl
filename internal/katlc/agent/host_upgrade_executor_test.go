@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/kernelcmdline"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 func TestCleanupManagedHostUpgradeArtifactRemovesOnlyUploadedImage(t *testing.T) {
@@ -151,6 +153,7 @@ const (
 	targetPredatesThem       = "target that predates uninventoried records"
 	targetRefusesThem        = "target that does not admit the extension"
 	publicationFails         = "candidate that cannot be published"
+	targetWarnsAboutThem     = "target that will stop accepting the extension"
 )
 
 func TestHostUpgradeCarriesExtensionRecords(t *testing.T) {
@@ -219,6 +222,10 @@ func runUntilPowerCut(t *testing.T, run func() error) {
 // the node's extension needs.
 func TestHostUpgradeRefusesAnExtensionTheTargetDoesNotAdmit(t *testing.T) {
 	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", targetRefusesThem)
+}
+
+func TestHostUpgradePlanWarnsAboutLegacyBundles(t *testing.T) {
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", targetWarnsAboutThem)
 }
 
 func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted string, declares bool, interrupt, extensions string) {
@@ -378,6 +385,18 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			Compatibility: katlosimage.Compatibility{RuntimeInterface: "katl-runtime-1"},
 		},
 	}
+	if extensions == targetWarnsAboutThem {
+		policy := targetfacts.ExtensionPolicy()
+		policy.LegacyAcceptanceRule, policy.LegacyRefusalSeries = "accept-and-warn", "2030.2"
+		metadata, err := json.Marshal(map[string]any{"sha256": payload.Runtime.SHA256, "targetFacts": targetfacts.Facts{
+			SchemaVersion: 3, Architecture: "x86_64", Policy: policy,
+			Kernel: targetfacts.Kernel{Flavour: "standard", Release: "6.12.0"},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, filepath.Join(payloadRoot, katlosimage.RuntimeMetadataPath), string(metadata))
+	}
 	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
 	if err != nil {
 		t.Fatal(err)
@@ -506,6 +525,20 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		default:
 			return ToolResult{Err: os.ErrNotExist, ExitStatus: -1}
 		}
+	}
+	if extensions == targetWarnsAboutThem {
+		server.Dispatcher = executor
+		preview, err := server.previewHostUpgrade(t.Context(), &agentapi.SubmitOperationRequest{
+			OperationKind: kind, ExpectedCurrentGenerationId: previous.GenerationID, DryRun: true,
+			HostUpgrade: &agentapi.HostUpgradeOperationRequest{ImageLocalRef: "upgrade.squashfs", CandidateGenerationId: "gen1"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if warnings := preview.GetWarnings(); len(warnings) != 1 || !strings.Contains(warnings[0], "2030.2") {
+			t.Fatalf("upgrade plan warnings = %q, want the legacy bundle warning", warnings)
+		}
+		return
 	}
 	execute := func(record operation.OperationRecord) error {
 		if kind != operationKindHostUpgradeHandoff {

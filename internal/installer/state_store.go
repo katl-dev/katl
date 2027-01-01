@@ -21,6 +21,9 @@ type StateStore interface {
 	// SaveEncryptedVolumes replaces the volumes the attempt has encrypted.
 	// None removes them.
 	SaveEncryptedVolumes(context.Context, []installstatus.EncryptedVolume) error
+	// SaveWarnings replaces the conditions the operator should act on that do
+	// not stop the install. None removes them.
+	SaveWarnings(context.Context, []string) error
 	SaveDiskBinding(context.Context, DiskBinding) error
 	// LoadDiskBinding returns an error wrapping os.ErrNotExist while no
 	// attempt has changed a disk.
@@ -131,6 +134,54 @@ func (s *FileStateStore) LoadEncryptedVolumes(ctx context.Context) ([]installsta
 	return volumes, nil
 }
 
+// SaveWarnings keeps the list apart from the status record, whose shape
+// published releases decode strictly.
+func (s *FileStateStore) SaveWarnings(ctx context.Context, warnings []string) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	default:
+	}
+
+	if len(warnings) == 0 {
+		if err := os.Remove(s.warningsPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove install warnings: %w", err)
+		}
+		return nil
+	}
+	data, err := json.MarshalIndent(warnings, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal install warnings: %w", err)
+	}
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return fmt.Errorf("create state directory: %w", err)
+	}
+	if err := persistedrecord.WriteFileAtomic(s.warningsPath(), append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write install warnings: %w", err)
+	}
+	return nil
+}
+
+// LoadWarnings returns an error wrapping os.ErrNotExist while the attempt has
+// no warning.
+func (s *FileStateStore) LoadWarnings(ctx context.Context) ([]string, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	default:
+	}
+
+	data, err := os.ReadFile(s.warningsPath())
+	if err != nil {
+		return nil, fmt.Errorf("read install warnings: %w", err)
+	}
+	var warnings []string
+	if err := json.Unmarshal(data, &warnings); err != nil {
+		return nil, fmt.Errorf("decode install warnings: %w", err)
+	}
+	return warnings, nil
+}
+
 func (s *FileStateStore) SaveDiskBinding(ctx context.Context, binding DiskBinding) error {
 	select {
 	case <-ctx.Done():
@@ -173,6 +224,10 @@ func (s *FileStateStore) encryptedVolumesPath() string {
 	return filepath.Join(s.dir, "encrypted-volumes.json")
 }
 
+func (s *FileStateStore) warningsPath() string {
+	return filepath.Join(s.dir, "warnings.json")
+}
+
 func (s *FileStateStore) bindingPath() string {
 	return filepath.Join(s.dir, "disk-binding.json")
 }
@@ -186,6 +241,8 @@ type MemoryStateStore struct {
 	Binding  *DiskBinding
 	// EncryptedVolumes is what the last save replaced them with.
 	EncryptedVolumes []installstatus.EncryptedVolume
+	// Warnings is what the last save replaced them with.
+	Warnings []string
 }
 
 func (s *MemoryStateStore) SaveStatus(ctx context.Context, record installstatus.Record) error {
@@ -209,6 +266,11 @@ func (s *MemoryStateStore) LoadStatus(context.Context) (installstatus.Record, er
 
 func (s *MemoryStateStore) SaveEncryptedVolumes(_ context.Context, volumes []installstatus.EncryptedVolume) error {
 	s.EncryptedVolumes = slices.Clone(volumes)
+	return nil
+}
+
+func (s *MemoryStateStore) SaveWarnings(_ context.Context, warnings []string) error {
+	s.Warnings = slices.Clone(warnings)
 	return nil
 }
 
