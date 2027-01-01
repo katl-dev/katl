@@ -59,10 +59,24 @@ type Policy struct {
 	// them is protected.
 	ReplaceableUnits     []string `json:"replaceableUnits"`
 	LegacyAcceptanceRule string   `json:"legacyAcceptanceRule"`
+	// LegacyRefusalSeries is the release series that will refuse legacy
+	// bundles, stated with the accept-and-warn rule.
+	LegacyRefusalSeries string `json:"legacyRefusalSeries,omitempty"`
 }
 
-// legacyRuleNone is the rule of a release that states no transition rule.
-const legacyRuleNone = "none"
+// legacyRuleNone is the rule of a release that states no transition rule, and
+// legacyRuleAcceptAndWarn that of one that admits legacy bundles for a limited
+// time.
+const (
+	legacyRuleNone          = "none"
+	legacyRuleAcceptAndWarn = "accept-and-warn"
+)
+
+// LegacyRefusal returns the release series that will refuse legacy userspace
+// bundles. warns is false when the target's rule has nothing to warn about.
+func (p Policy) LegacyRefusal() (series string, warns bool) {
+	return p.LegacyRefusalSeries, p.LegacyAcceptanceRule == legacyRuleAcceptAndWarn
+}
 
 // RefusesLegacyConflicts reports whether a path conflict that involves a legacy
 // bundle rejects the selection. A target that states no legacy rule only warns.
@@ -281,7 +295,8 @@ func Compare(shipped, root Facts) error {
 		!slices.Equal(shipped.Policy.ReservedHandlerNames, root.Policy.ReservedHandlerNames) ||
 		!slices.Equal(shipped.Policy.ReservedStateDirectoryNames, root.Policy.ReservedStateDirectoryNames) ||
 		!slices.Equal(shipped.Policy.ReplaceableUnits, root.Policy.ReplaceableUnits) ||
-		shipped.Policy.LegacyAcceptanceRule != root.Policy.LegacyAcceptanceRule {
+		shipped.Policy.LegacyAcceptanceRule != root.Policy.LegacyAcceptanceRule ||
+		shipped.Policy.LegacyRefusalSeries != root.Policy.LegacyRefusalSeries {
 		return fmt.Errorf("target facts: extension policy disagrees")
 	}
 	if !maps.EqualFunc(shipped.Capabilities, root.Capabilities, slices.Equal) {

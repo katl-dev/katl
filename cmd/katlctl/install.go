@@ -1053,6 +1053,7 @@ func waitForInstall(ctx context.Context, client *http.Client, endpoint string, i
 	last := initial
 	lastProgress := ""
 	lastProgressAt := time.Time{}
+	printedWarnings := 0
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -1071,6 +1072,10 @@ func waitForInstall(ctx context.Context, client *http.Client, endpoint string, i
 			fmt.Fprintf(stderr, "Install: %s\n", step)
 			lastProgress = progress
 			lastProgressAt = time.Now()
+		}
+		// The installer only adds warnings, so the ones already printed lead.
+		for ; printedWarnings < len(last.InstallStatus.Warnings); printedWarnings++ {
+			fmt.Fprintf(stderr, "warning: %s\n", last.InstallStatus.Warnings[printedWarnings])
 		}
 		if last.InstallStatus.Phase().Ended() {
 			return last, nil

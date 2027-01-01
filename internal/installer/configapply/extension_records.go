@@ -98,6 +98,20 @@ func ResolvedMaterials(resolved systemextensionbundle.Resolved) []SystemExtensio
 	return materials
 }
 
+// legacyExtensionWarnings returns the legacy bundle warnings of the generation
+// that applying node creates, under the policy of the runtime that boots it.
+func (request TrustedBundleRequest) legacyExtensionWarnings(node manifest.NodeConfig, records []generation.ExtensionEntry) []string {
+	if len(node.SystemExtensions) == 0 {
+		return nil
+	}
+	// A runtime without readable facts states no rule.
+	facts, err := request.candidateRuntime().TargetFacts()
+	if err != nil {
+		return nil
+	}
+	return systemextensionbundle.LegacyWarnings(facts.Policy, node.SystemExtensions, records)
+}
+
 // RecordContent is what CandidateRecords reads of materials. It is keyed by the
 // digest of the bytes, so that records come only from bytes that are what the
 // selection names.

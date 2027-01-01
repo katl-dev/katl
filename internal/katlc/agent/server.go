@@ -374,13 +374,13 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 			desiredGenerationID = ""
 		}
 	}
-	systemExtensions, err := nodeSystemExtensionStatus(ctx, s.Root, currentGenerationID, desiredGenerationID, s.RunSystemExtensionStatus)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "read system extension status: %v", err)
-	}
 	facts, err := targetfacts.Read(s.Root)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, status.Errorf(codes.Internal, "read running target facts: %v", err)
+	}
+	systemExtensions, err := nodeSystemExtensionStatus(ctx, s.Root, currentGenerationID, desiredGenerationID, facts.Policy, s.RunSystemExtensionStatus)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "read system extension status: %v", err)
 	}
 	volumeRun := s.RunVolumeDiscovery
 	if volumeRun == nil {

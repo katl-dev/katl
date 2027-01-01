@@ -21,6 +21,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/flavour"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/discovery"
@@ -326,4 +327,38 @@ func extensionFileSystem(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return root
+}
+
+func TestInstallWarnsAboutLegacyBundle(t *testing.T) {
+	install, selection := demoExtensionInstall(t, legacyExtensionImage(t))
+	install.SystemExtensionAdmissions = []extensionprovenance.Record{demoAdmission(t, selection)}
+	payload := install.KatlosResolver.(*recordingKatlosResolver).payload
+	flavourName, err := flavour.Normalize(payload.Index.Flavour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := targetfacts.Facts{
+		SchemaVersion: 3,
+		Architecture:  payload.Index.Architecture,
+		Kernel:        targetfacts.Kernel{Flavour: flavourName, Release: "6.12.0"},
+		Policy:        targetfacts.Policy{LegacyAcceptanceRule: "accept-and-warn", LegacyRefusalSeries: "2030.2"},
+	}
+	if release := payload.Index.ExtensionRelease; release != nil {
+		facts.Kernel.Release = release.Target.Kernel.Release
+	}
+	metadata, err := json.Marshal(map[string]any{"sha256": payload.Runtime.SHA256, "targetFacts": facts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePayloadComponent(t, payload.Root, katlosimage.RuntimeMetadataPath, metadata)
+
+	if err := NewRunner(PreseededManifestPlan(), install).Run(context.Background()); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+
+	statuses := install.Store.(*MemoryStateStore).Statuses
+	warnings := statuses[len(statuses)-1].Warnings
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "2030.2") {
+		t.Fatalf("final install warnings = %q, want the legacy bundle warning", warnings)
+	}
 }

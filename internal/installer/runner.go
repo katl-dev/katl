@@ -105,6 +105,7 @@ type Context struct {
 	// RecoveryKeys holds the keys of the volumes this install encrypts. They
 	// are never written to the manifest, the records or a log.
 	RecoveryKeys     map[string]recoverykey.Key
+	warnings         []string
 	encryptedVolumes []installstatus.EncryptedVolume
 	// encryptionDir overrides disk.DefaultKeyDir.
 	encryptionDir    string
@@ -378,6 +379,10 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		}
 		if err := systemextensionbundle.Decide(runtime, install.Manifest.Node, install.extensionEntries); err != nil {
 			return fmt.Errorf("check selected extensions before disk preparation: %w", err)
+		}
+		// An image without readable facts states no legacy rule.
+		if facts, err := payload.MeasuredFacts(); err == nil {
+			install.warnings = systemextensionbundle.LegacyWarnings(facts.Policy, install.Manifest.Node.SystemExtensions, install.extensionEntries)
 		}
 		install.runtimeReadsUninventoried = runtimecapability.Declares(payload.ReadRuntimeMember, targetfacts.ExtensionRecordsV2Capability)
 		sources := map[string]string{}
@@ -1376,6 +1381,7 @@ func statusFromContext(install *Context, state string, current StepID, err error
 	record.NodeMaterialDigest = install.NodeMaterialDigest
 	record.InstallMaterialDigest = install.InstallMaterialDigest
 	record.KatlosImage = installstatus.ImageFromManifest(install.Manifest)
+	record.Warnings = install.warnings
 	record.TargetDiskStableID = targetDiskStableID(install.Manifest.Install.TargetDisk)
 	switch {
 	case install.binding != nil:

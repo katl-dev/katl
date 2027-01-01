@@ -12,3 +12,11 @@ func TestPolicyRefusesLegacyConflicts(t *testing.T) {
 		}
 	}
 }
+
+// A warning that names no series tells an operator nothing, so the release that
+// sets the rule must state the series with it.
+func TestShippedPolicyNamesTheRefusingSeries(t *testing.T) {
+	if series, warns := ExtensionPolicy().LegacyRefusal(); warns && series == "" {
+		t.Error("the shipped policy warns about legacy bundles without naming the series that refuses them")
+	}
+}

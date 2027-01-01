@@ -824,6 +824,51 @@ func TestNodeStatusReadsRunningExtensionRule(t *testing.T) {
 	}
 }
 
+// The kept generation predates extension records, as the one an upgrade from a
+// legacy-only release leaves behind.
+func TestNodeStatusWarnsAboutLegacyBundle(t *testing.T) {
+	server := newTestServer(t)
+	writeCleanGenerationZeroState(t, server.Root)
+	directory, err := generation.GenerationDir(server.Root, "generation-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{
+		filepath.Join(server.Root, targetfacts.RecordPath): `{
+			"schemaVersion": 3,
+			"architecture": "x86_64",
+			"kernel": {"flavour": "standard", "release": "6.12.0"},
+			"policy": {"legacyAcceptanceRule": "accept-and-warn", "legacyRefusalSeries": "2030.2"}
+		}`,
+		filepath.Join(directory, "manifest.json"): `{
+			"apiVersion": "install.katl.dev/v1alpha1",
+			"kind": "InstallManifest",
+			"node": {
+				"identity": {"hostname": "node-1", "ssh": {"authorizedKeys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl test"]}},
+				"systemRole": "control-plane",
+				"systemExtensions": [{"bundle": "registry.example/extensions/bird:v1", "ociManifestDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bundleManifestDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "artifactVersion": "1.0.0-katl.1", "payloadVersion": "1.0.0", "architecture": "x86_64", "supportedRuntimeInterfaces": ["katl-runtime-1"], "payloads": [{"name": "katl-bird.raw", "role": "systemd-sysext", "mediaType": "application/vnd.katl.sysext.raw.v1", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sizeBytes": 4096}]}]
+			},
+			"install": {"wipeTarget": true, "targetDisk": {"byID": "/dev/disk/by-id/test"}}
+		}`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	nodeStatus, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	extensions := nodeStatus.GetSystemExtensions()
+	if len(extensions) != 1 || !strings.Contains(extensions[0].GetLegacyRefusalWarning(), "2030.2") {
+		t.Fatalf("system extensions = %v, want the legacy bundle warned about", extensions)
+	}
+}
+
 func TestNodeStatusReportsSelectedBootTarget(t *testing.T) {
 	server := newTestServer(t)
 	writeCleanGenerationZeroState(t, server.Root)

@@ -194,6 +194,9 @@ message SystemExtensionStatus {
   repeated SystemExtensionPayloadStatus payloads = 16;
   repeated SystemExtensionFileStatus files = 17;
   repeated SystemExtensionUnitStatus units = 18;
+  // legacy_refusal_warning says which release series will refuse the desired
+  // bundle. Empty when the running release has nothing to warn about.
+  string legacy_refusal_warning = 19;
 }
 
 message SystemExtensionPayloadStatus {
@@ -571,6 +574,8 @@ message HostUpgradePreview {
   string refusal = 11;
   // refused_domains are the changed domains an OS upgrade cannot carry.
   repeated string refused_domains = 12;
+  // warnings are conditions of the resulting node that do not stop the upgrade.
+  repeated string warnings = 13;
 }
 
 message HostUpgradeExtensionChange {
