@@ -36,6 +36,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/katlc/transport"
 	"github.com/katl-dev/katl/internal/katlctl/workstation"
@@ -2440,7 +2441,7 @@ func runConfigBundle(ctx context.Context, opts configBundleOptions, stdout, stde
 		ResolveSystemExtension: fetchExtension,
 	})
 	if err != nil {
-		return err
+		return withTargetImageFlags(err)
 	}
 	report := configBundleReport{
 		APIVersion:  configbundle.APIVersion,
@@ -2461,6 +2462,15 @@ func runConfigBundle(ctx context.Context, opts configBundleOptions, stdout, stde
 		return err
 	}
 	return writeCompilationWarnings(stderr, result.Warnings)
+}
+
+// withTargetImageFlags says how to name the target version when a refusal is
+// for want of it.
+func withTargetImageFlags(err error) error {
+	if !errors.Is(err, systemextensionbundle.ErrUnknownTargetVersion) {
+		return err
+	}
+	return fmt.Errorf("%w; name the target KatlOS image with the --katlos-image-url and --katlos-image-metadata flags of 'katlctl config bundle'", err)
 }
 
 func loadKatlosImagePlanningInput(imageURL, metadataPath string) (manifest.KatlosImage, error) {
