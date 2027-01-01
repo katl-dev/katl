@@ -292,12 +292,18 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (_ Tr
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
 		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
 	}
+	extensions, err := request.planExtensionChange(merged.Node, records)
+	if err != nil {
+		return TrustedBundleResult{}, err
+	}
+	extensions.applyTo(changes)
 	matrixDecision, err := Plan(request.ApplyMode, changes)
 	if err != nil {
 		audit := request.audit(sourceID, desiredVersion, "", changes, matrixDecision.Diagnostics, err, now)
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
 		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
 	}
+	extensions.explain(&matrixDecision)
 	matrixDecision.Warnings = append(matrixDecision.Warnings, replacementWarnings(merged.Node, records.Extensions)...)
 	plannedSysexts, _, err := PlanSystemExtensions(request.GenerationID, request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads)
 	if err != nil {
@@ -508,6 +514,9 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (_ Tr
 			hostPlan.netdevs.protected = protectedNetworkEndpoints(request.CurrentManifest.Node, merged.Node, executor.ManagementAddress)
 			executor.HostConfiguration = &hostPlan
 		}
+		if containsChangeDomain(changes, DomainSystemExtensions) {
+			executor.Extensions = &ExtensionSwitch{From: request.CurrentRecord.GenerationID, To: plan.GenerationRecord.GenerationID}
+		}
 		status, outcome, err = executor.ExecuteLive(ctx, plan)
 		if err != nil {
 			audit := request.audit(sourceID, desiredVersion, generation.ConfigApplyActionFailed, changes, nil, err, now)
@@ -659,6 +668,11 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
+	extensions, err := request.planExtensionChange(merged.Node, records)
+	if err != nil {
+		return TrustedBundleResult{Manifest: merged}, err
+	}
+	extensions.applyTo(changes)
 	matrixDecision, err := Plan(request.ApplyMode, changes)
 	if err != nil {
 		return TrustedBundleResult{
@@ -678,6 +692,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if registrationWarning != "" && !slices.Contains(matrixDecision.Warnings, registrationWarning) {
 		matrixDecision.Warnings = append(matrixDecision.Warnings, registrationWarning)
 	}
+	extensions.explain(&matrixDecision)
 	matrixDecision.Warnings = append(matrixDecision.Warnings, replacementWarnings(merged.Node, records.Extensions)...)
 	matrixDecision.Warnings = append(matrixDecision.Warnings, request.legacyExtensionWarnings(merged.Node, records.Extensions)...)
 	files, err := configdomain.NativeEtcFiles(configdomain.RenderRequest{

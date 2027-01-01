@@ -64,6 +64,7 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 	agentServer := NewServer(root, store)
 	dispatcher := config.Dispatcher
 	var deferredPromotions []string
+	var recovering *Executor
 	if dispatcher == nil {
 		executor := NewExecutor(root, store, agentServer.AgentStartID)
 		executor.nodeBootHealth = agentServer.nodeBootHealth
@@ -74,9 +75,15 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 			return err
 		}
 		dispatcher = executor
+		recovering = executor
 	}
 	if _, err := AuditStartup(store, timeNow(), deferredPromotions...); err != nil {
 		return err
+	}
+	if recovering != nil {
+		if err := recovering.restoreInterruptedExtensions(ctx, currentBootID(), deferredPromotions); err != nil {
+			log.Printf("recover interrupted operations: %v", err)
+		}
 	}
 	if err := recoverInterruptedOperations(agentServer.BootMover, store, timeNow(), deferredPromotions...); err != nil {
 		// Keep management available so an operator can inspect and repair the

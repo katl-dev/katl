@@ -30,7 +30,7 @@ and "—" means the field has no default.
 | `spec.defaults.hostConfiguration.maskedUnits` | [Units to mask](#masked-units) | — | Live |
 | `spec.defaults.hostConfiguration.preservedNetdevs` | [Netdevs left to plain networkd behavior](#virtual-network-devices) | — | Live |
 | `spec.defaults.hostConfiguration.sysfs` | [Typed sysfs values](#sysfs-settings) | — | Next boot |
-| `spec.defaults.systemExtensions` | [System extensions](#system-extensions) by OCI repository | — | Extension change or removal: next boot; configuration and units: live |
+| `spec.defaults.systemExtensions` | [System extensions](#system-extensions) by OCI repository | — | [Extension change or removal](#when-an-extension-change-applies): live for daemons and commands, otherwise next boot; configuration and units: live |
 | `spec.defaults.storage.state.encryption` | [State encryption](#state-encryption) with a TPM and a recovery key | `type: none` | Installation only; changes require a wipe and reinstall |
 | `spec.defaults.storage.volumes` | [Data volumes](#data-volumes) | `wipe: false` | Live |
 | `spec.defaults.storage.volumes[].encryption` | [Data volume encryption](#encrypt-a-data-volume) with a TPM and a recovery key | `type: none` | Set when the volume is created; changes erase the volume |
@@ -1141,6 +1141,30 @@ Defaults merge into nodes by repository, excluding the tag or digest. A node
 item replaces the complete default item for that repository. To remove an
 inherited item, repeat its selector with `state: absent`; Katl does not download
 the artifact for removal.
+
+### When an extension change applies
+
+`katlctl cluster apply` installs, updates or removes a mounted extension that
+provides daemons or commands without a reboot. It stops the extension's units,
+replaces its payload, starts them again and checks that none of them failed; if
+one did, the previous payload runs again. `katlctl cluster apply --plan` names,
+for each extension, whether it changes now or at the next boot and which units
+restart.
+
+An extension that configures containerd, provides a runtime shim, holds a
+kernel image, or comes from a bundle that Katl merges into the OS changes at the
+next boot. A change of an extension's image also waits when the same apply
+changes the host configuration or another extension's units or configuration, or
+when the changed extension's selection configures units it does not provide or
+files that a restart does not apply, such as sysctl or udev rules. Apply those
+separately to change the extension without a reboot. An apply has one mode, so a
+change that must wait also makes every other change in it wait, and the plan
+says which change causes that.
+
+If the node's agent restarts during a live extension change, the node returns to
+the previous extensions. If the same apply also changed another setting that
+applies live, it does not, and the operation says to run the apply again or
+reboot the node.
 
 ### Payload images
 

@@ -52,7 +52,7 @@ func (e *Executor) recoverLivePromotions(ctx context.Context, bootID string) ([]
 		// now. Resume across a reboot only when this boot's activation recorded
 		// the candidate. The agent also starts after a failed activation, so the
 		// durable booted generation can still describe an earlier boot.
-		sameBoot := len(record.Invocations) > 0 && bootID != "" && record.Invocations[len(record.Invocations)-1].BootID == bootID
+		sameBoot := ranInBoot(record, bootID)
 		if !sameBoot {
 			commandLine, err := kernelcmdline.ReadCurrent(e.Root)
 			if err != nil {
@@ -119,4 +119,9 @@ func (e *Executor) recoverLivePromotion(ctx context.Context, record operation.Op
 		return err
 	}
 	return e.completeConfigApply(id, spec, apply, e.clock())
+}
+
+// ranInBoot reports whether the last executor of record ran in boot bootID.
+func ranInBoot(record operation.OperationRecord, bootID string) bool {
+	return len(record.Invocations) > 0 && bootID != "" && record.Invocations[len(record.Invocations)-1].BootID == bootID
 }

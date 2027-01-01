@@ -175,9 +175,7 @@ func serveGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *Guest
 	t.Cleanup(server.Close)
 
 	writeGuestFile(t, ctx, guest, extensionRegistryCAPath, caPEM, 0o644)
-	guestCommand(t, ctx, guest, "trust-extension-registry", "systemctl", "set-environment", "SSL_CERT_FILE="+extensionRegistryCAPath)
-	guestCommand(t, ctx, guest, "restart-agent-for-extension-registry", "systemctl", "restart", "katlc-agent.service")
-	guestCommand(t, ctx, guest, "agent-after-extension-registry", "systemctl", "is-active", "--quiet", "katlc-agent.service")
+	trustGuestExtensionRegistry(t, ctx, guest)
 	port := listener.Addr().(*net.TCPAddr).Port
 	host := net.JoinHostPort(gateway, strconv.Itoa(port))
 	for _, request := range requests {
@@ -186,6 +184,15 @@ func serveGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *Guest
 		registry.refs = append(registry.refs, host+"/"+repository(request)+":"+version+"@"+digest)
 	}
 	return registry
+}
+
+// trustGuestExtensionRegistry makes the agent trust the registry until the
+// node next boots.
+func trustGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *GuestControl) {
+	t.Helper()
+	guestCommand(t, ctx, guest, "trust-extension-registry", "systemctl", "set-environment", "SSL_CERT_FILE="+extensionRegistryCAPath)
+	guestCommand(t, ctx, guest, "restart-agent-for-extension-registry", "systemctl", "restart", "katlc-agent.service")
+	guestCommand(t, ctx, guest, "agent-after-extension-registry", "systemctl", "is-active", "--quiet", "katlc-agent.service")
 }
 
 func guestOSReleaseValue(t *testing.T, ctx context.Context, guest *GuestControl, key string) string {

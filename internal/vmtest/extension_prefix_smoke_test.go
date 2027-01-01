@@ -57,12 +57,18 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	facts := guestTargetFacts(t, ctx, guest)
 	level := guestOSReleaseValue(t, ctx, guest, "SYSEXT_LEVEL")
 	kernel, module := kernelExtensionRequest(t, ctx, guest, fallback)
-	// A node does not admit a bundle that declares its requirements until a
-	// release advertises the ABI, so the images of the prefix extensions reach
+	replacement := extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: replacedUnit}
+	// A node of a released version does not admit a bundle that declares its
+	// requirements until a release advertises the ABI, so the images of the prefix extensions reach
 	// it in bundles that declare none. Such a bundle does not hold v3 images,
 	// so the node gets the inspected entries packed as squashfs.
-	refs := serveGuestExtensionRegistry(t, ctx, guest,
-		prefixExtensionRequest(t, ctx, facts, level), secondExtensionRequest(t, ctx, facts, level), kernel).refs
+	registry := serveGuestExtensionRegistry(t, ctx, guest,
+		prefixExtensionRequest(t, ctx, facts, level), secondExtensionRequest(t, ctx, facts, level), kernel,
+		daemonExtensionRequest(t, ctx, facts, level, daemonExtension, "v1", false, replacement),
+		daemonExtensionRequest(t, ctx, facts, level, daemonExtension, "v2", false, replacement),
+		daemonExtensionRequest(t, ctx, facts, level, daemonExtension, "v3", true, replacement),
+		daemonExtensionRequest(t, ctx, facts, level, bystanderExtension, "v1", false))
+	refs := registry.refs
 	// The restarted agent is active before it accepts management connections.
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {
 		if _, err := runKatlctlOutcome(t, ctx, result, katlctl, prefixExtension+"-agent-ready", "node", "status", "cp-1"); err == nil {
@@ -151,6 +157,10 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	// The node selected a legacy bundle, and the next plan admits it as one.
 	restoreRecord(guest)
 	assertPlanShowsPathConflict(t, ctx, guest, result, katlctl)
+
+	runKatlctl(t, ctx, result, katlctl, prefixExtension+"-live-select", "node", "generations", "select", without, "cp-1")
+	reboot("host-reboot-"+prefixExtension+"-live", without)
+	runExtensionLiveChange(t, ctx, guest, client, result, katlctl, endpoint, strings.Replace(configuration, `desiredVersion: "100"`, `desiredVersion: "101"`, 1), registry)
 	return guest, client
 }
 

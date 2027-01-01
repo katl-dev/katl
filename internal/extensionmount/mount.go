@@ -43,17 +43,31 @@ const (
 // prefixes and entries. It does not reload the service manager. Repeating it
 // for the same generation changes nothing.
 func Activate(ctx context.Context, root, id string, commands imagemount.CommandRunner) error {
-	return activateGeneration(ctx, root, id, false, commands)
+	return activateGeneration(ctx, root, id, func(generation.MountedExtension) (bool, error) { return true, nil }, commands)
+}
+
+// ActivateExtensions is Activate for the extensions named by ids alone. A live
+// change uses it, so that it does not move an extension it does not change.
+func ActivateExtensions(ctx context.Context, root, id string, ids []string, commands imagemount.CommandRunner) error {
+	return activateGeneration(ctx, root, id, func(extension generation.MountedExtension) (bool, error) {
+		return slices.Contains(ids, extension.ID), nil
+	}, commands)
 }
 
 // ActivateBooted is Activate for the generation the kernel booted. It can run
 // again after a live operation, so it leaves a Kubernetes payload that
 // replaced the booted one in place.
 func ActivateBooted(ctx context.Context, root, id string, commands imagemount.CommandRunner) error {
-	return activateGeneration(ctx, root, id, true, commands)
+	return activateGeneration(ctx, root, id, func(extension generation.MountedExtension) (bool, error) {
+		if extension.ID != generation.KubernetesExtensionName {
+			return true, nil
+		}
+		kept, err := keepsOtherPayload(root, extension.Ref)
+		return !kept, err
+	}, commands)
 }
 
-func activateGeneration(ctx context.Context, root, id string, booted bool, commands imagemount.CommandRunner) error {
+func activateGeneration(ctx context.Context, root, id string, include func(generation.MountedExtension) (bool, error), commands imagemount.CommandRunner) error {
 	spec, _, err := generation.ReadGeneration(root, id)
 	if err != nil {
 		return err
@@ -70,14 +84,12 @@ func activateGeneration(ctx context.Context, root, id string, booted bool, comma
 		}
 	}
 	for _, extension := range mounted {
-		if booted && extension.ID == generation.KubernetesExtensionName {
-			kept, err := keepsOtherPayload(root, extension.Ref)
-			if err != nil {
-				return err
-			}
-			if kept {
-				continue
-			}
+		included, err := include(extension)
+		if err != nil {
+			return err
+		}
+		if !included {
+			continue
 		}
 		if err := activate(ctx, root, extension, commands); err != nil {
 			return fmt.Errorf("mount extension %s: %w", extension.ID, err)

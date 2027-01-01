@@ -28,7 +28,7 @@ Other extension tags, references by digest alone and `release:` selections are n
 Merging changes your files only. No node changes until you apply the change:
 
 - For a Kubernetes version, plan and run the [Kubernetes upgrade](upgrade-kubernetes.md).
-- For an extension bundle, [apply the cluster configuration](configure-nodes.md). An extension change takes effect at the node's next boot.
+- For an extension bundle, [apply the cluster configuration](configure-nodes.md). The plan says whether the change [applies now or at the next boot](../reference/cluster-config.md#when-an-extension-change-applies).
 
 The preset does not know which KatlOS release your nodes run. A Kubernetes build is guaranteed to work on the current release, and an extension build can need a newer release than yours, which `katlctl cluster apply` refuses before it changes any node. [Upgrade KatlOS](upgrade-host.md) first.
 
