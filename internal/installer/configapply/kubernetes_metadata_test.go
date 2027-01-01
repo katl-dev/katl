@@ -78,14 +78,14 @@ func TestKubernetesMetadataUnchanged(t *testing.T) {
 	taints := []manifest.NodeTaint{{Key: "dedicated", Effect: "NoSchedule"}}
 	request := renderedMetadataRequest(t, manifestWithMetadata(labels, taints), true, labels, taints)
 
-	if _, _, _, err := mergeRuntimeConfig(request); !errors.Is(err, ErrNoChanges) {
+	if _, _, _, _, err := mergeRuntimeConfig(request); !errors.Is(err, ErrNoChanges) {
 		t.Fatalf("mergeRuntimeConfig() error = %v, want ErrNoChanges", err)
 	}
 }
 
 func mergeRenderedMetadata(t *testing.T, current manifest.Manifest, registered bool, labels map[string]string, taints []manifest.NodeTaint) (manifest.Manifest, []Change) {
 	t.Helper()
-	merged, changes, _, err := mergeRuntimeConfig(renderedMetadataRequest(t, current, registered, labels, taints))
+	merged, changes, _, _, err := mergeRuntimeConfig(renderedMetadataRequest(t, current, registered, labels, taints))
 	if err != nil {
 		t.Fatalf("mergeRuntimeConfig() error = %v", err)
 	}

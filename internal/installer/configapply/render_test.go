@@ -286,7 +286,7 @@ func TestRenderedNodeConfigurationDoesNotPlanUnchangedDomains(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeNodeConfigurationChange() error = %v", err)
 	}
-	if _, _, _, err := mergeRuntimeConfig(request); !errors.Is(err, ErrNoChanges) {
+	if _, _, _, _, err := mergeRuntimeConfig(request); !errors.Is(err, ErrNoChanges) {
 		t.Fatalf("mergeRuntimeConfig() error = %v, want unchanged desired state", err)
 	}
 }
@@ -327,7 +327,7 @@ func TestRenderedNodeConfigurationClearsDesiredDomains(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DecodeNodeConfigurationChange() error = %v", err)
 	}
-	merged, changes, _, err := mergeRuntimeConfig(request)
+	merged, changes, _, _, err := mergeRuntimeConfig(request)
 	if err != nil {
 		t.Fatalf("mergeRuntimeConfig() error = %v", err)
 	}

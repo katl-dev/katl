@@ -282,7 +282,7 @@ func TestControlPlaneEndpointApplyClassification(t *testing.T) {
 					"cp-1": {ControlPlaneEndpointSet: true, ControlPlaneEndpoint: tt.desired},
 				},
 			})
-			_, changes, _, err := mergeRuntimeConfig(request)
+			_, changes, _, _, err := mergeRuntimeConfig(request)
 			if err != nil {
 				t.Fatalf("mergeRuntimeConfig() error = %v", err)
 			}

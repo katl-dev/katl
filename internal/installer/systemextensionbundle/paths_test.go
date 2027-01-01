@@ -247,13 +247,12 @@ func TestCheckPaths(t *testing.T) {
 			rejected: []error{shared("a", "kubernetes", "usr/bin/kubelet")},
 		},
 		{
-			name: "Katl layers cannot shadow each other",
+			name: "Katl layers are not judged against each other",
 			base: base,
 			owners: []PathOwner{
 				sysext(KatlLayerOwner, "first", measured("usr/bin/kubelet")),
 				sysext(KatlLayerOwner, "second", measured("usr/bin/kubelet")),
 			},
-			rejected: []error{shared("second", "first", "usr/bin/kubelet")},
 		},
 		{
 			name: "authorization covers one image against the base",

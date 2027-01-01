@@ -22,6 +22,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
@@ -101,7 +102,7 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	if selection := bootSelectionFromGuest(t, ctx, guest); selection.TrialGenerationID != candidate || selection.PreviousKnownGoodGenerationID != fallback {
 		t.Fatalf("%s selection = %#v", prefixExtension, selection)
 	}
-	recordAsMounted(t, ctx, guest, candidate)
+	restoreRecord := recordAsMounted(t, ctx, guest, candidate)
 	previousBootID := guestBootID(t, ctx, client)
 	runKatlctl(t, ctx, result, katlctl, "host-reboot-"+prefixExtension, "node", "reboot", "cp-1", "--timeout", "10m")
 	_ = client.Close()
@@ -147,6 +148,9 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	runKatlctl(t, ctx, result, katlctl, prefixExtension+"-rollback-select", "node", "generations", "select", candidate, "cp-1")
 	reboot("host-reboot-"+prefixExtension+"-rollback", candidate)
 	assertReplaced(t, ctx, guest, true)
+	// The node selected a legacy bundle, and the next plan admits it as one.
+	restoreRecord(guest)
+	assertPlanShowsPathConflict(t, ctx, guest, result, katlctl)
 	return guest, client
 }
 
@@ -177,6 +181,57 @@ func assertReplaced(t *testing.T, ctx context.Context, guest *GuestControl, repl
 	}
 }
 
+// assertPlanShowsPathConflict plans a second selection, beside the extension
+// that is already active, whose bundle provides a program the base links into the
+// Kubernetes payload. A legacy bundle is admitted with the conflict shown, and
+// planning stages nothing.
+func assertPlanShowsPathConflict(t *testing.T, ctx context.Context, guest *GuestControl, result Result, katlctl katlctlRunner) {
+	t.Helper()
+	const name = "vmtest-conflict"
+	current := currentGenerationFromGuest(t, ctx, guest)
+	// The node inventories a legacy image only as a disk image, so the payload is
+	// one shaped like Katl's own, which holds usr/bin/kubelet.
+	request := guestSysextRequest(t, ctx, guest, name, "v1", map[string]string{})
+	if err := os.WriteFile(request.Payloads[0].Path, extensionimagetest.KatlSysext(t, name), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ref := serveGuestExtensionBundle(t, ctx, guest, request)
+	// The restarted agent is active before it accepts management connections.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {
+		if _, err := runKatlctlOutcome(t, ctx, result, katlctl, name+"-agent-ready", "node", "status", "cp-1"); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("management agent did not return after trusting the registry: %v", err)
+		}
+	}
+	file := filepath.Join(t.TempDir(), name+".yaml")
+	change := `apiVersion: katl.dev/v1alpha1
+kind: NodeConfigurationChange
+metadata:
+  sourceID: operator
+  desiredVersion: "102"
+apply:
+  mode: next-boot
+spec:
+  systemExtensionSelections:
+    - bundle: ` + ref + "\n"
+	if err := os.WriteFile(file, []byte(change), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	args := append([]string{"node", "apply", "--node", "cp-1"}, configApplyConfigArgs(file)...)
+	output := string(runKatlctl(t, ctx, result, katlctl, name+"-plan", append(args, "--plan")...))
+
+	for _, want := range []string{name, `"/usr/bin/kubelet"`, "the KatlOS base"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("plan does not name %q:\n%s", want, output)
+		}
+	}
+	if got := currentGenerationFromGuest(t, ctx, guest); got != current {
+		t.Errorf("current generation after plan = %s, want %s", got, current)
+	}
+}
+
 // assertStatusActive requires status, which names an extension by its
 // repository, to report each selected extension active.
 func assertStatusActive(t *testing.T, ctx context.Context, result Result, katlctl katlctlRunner, endpoint string) {
@@ -203,10 +258,11 @@ func assertStatusActive(t *testing.T, ctx context.Context, result Result, katlct
 }
 
 // recordAsMounted records the generation's legacy bundles, the two prefix
-// extensions, as v3 bundles, and the first with its replacement claim. A node
-// does not admit one yet, and the artifact kind and claims are all that
-// activation reads from the record.
-func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, generationID string) {
+// extensions, as v3 bundles, and the first with its replacement claim, until
+// restore puts back what the node recorded, through the guest of the boot that
+// calls it. A node does not admit one yet, and the artifact kind and claims are
+// all that activation reads from the record.
+func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, generationID string) (restore func(*GuestControl)) {
 	t.Helper()
 	file := "/var/lib/katl/generations/" + generationID + "/extensions.json"
 	record, err := guest.ReadFile(ctx, GuestFileRequest{Path: file, MaxBytes: 6 << 20, StoreContent: true})
@@ -231,6 +287,7 @@ func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, gen
 	replacing = strings.Replace(replacing, legacy, abi+`,"claims":[{"kind":"`+extensionfacts.ReplacesUnitClaim+`","name":"`+replacedUnit+`"}]`, 1)
 	mounted := strings.ReplaceAll(others+"/"+prefixExtension+`"`+replacing, legacy, abi)
 	writeGuestFile(t, ctx, guest, file, []byte(mounted), 0o644)
+	return func(guest *GuestControl) { writeGuestFile(t, ctx, guest, file, []byte(data), 0o644) }
 }
 
 // kernelExtensionRequest builds a kernel extension that replaces a module of

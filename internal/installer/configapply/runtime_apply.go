@@ -176,7 +176,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 	if ok {
 		return replay, nil
 	}
-	merged, changes, unsafeFiles, err := mergeRuntimeConfig(request)
+	merged, changes, unsafeFiles, proxyFiles, err := mergeRuntimeConfig(request)
 	if err != nil {
 		audit := request.audit(sourceID, desiredVersion, "", nil, nil, err, now)
 		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
@@ -222,6 +222,12 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 		return TrustedBundleResult{}, fmt.Errorf("prepare selected module indexes: %w", err)
 	}
 	defer indexes.Close()
+	// Validation already showed the warnings of this selection.
+	if _, err := request.checkExtensionPaths(merged, records.Extensions, unsafeFiles, indexes); err != nil {
+		audit := request.audit(sourceID, desiredVersion, "", changes, nil, err, now)
+		auditPath, auditErr := writeAudit(request.Root, sourceID, desiredVersion, audit)
+		return TrustedBundleResult{Manifest: merged, Audit: audit, AuditPath: auditPath}, joinAuditError(err, auditErr)
+	}
 	kubeadm, err := request.nodeKubeadmInput(merged)
 	if err != nil {
 		audit := request.audit(sourceID, desiredVersion, "", changes, nil, err, now)
@@ -247,6 +253,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (Trus
 	}
 	files = append(files, volumeFiles...)
 	files = append(files, unsafeFiles...)
+	files = append(files, proxyFiles...)
 	audit := request.audit(sourceID, desiredVersion, DecisionAccepted, changes, matrixDecision.Diagnostics, nil, now)
 	audit.CandidateGeneration = request.GenerationID
 	audit.AcceptedApplyMode = matrixDecision.AcceptedMode
@@ -521,7 +528,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if err := rejectRuntimeSelectionOverrides(request); err != nil {
 		return TrustedBundleResult{}, err
 	}
-	merged, changes, unsafeFiles, err := mergeRuntimeConfig(request)
+	merged, changes, unsafeFiles, proxyFiles, err := mergeRuntimeConfig(request)
 	if err != nil {
 		result := TrustedBundleResult{Manifest: merged}
 		if errors.Is(err, ErrNoChanges) {
@@ -540,6 +547,12 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
+	// The module indexes do not exist yet. A bundle cannot carry index files,
+	// so they can only collide where apply authorizes them.
+	pathWarnings, err := request.checkExtensionPaths(merged, records.Extensions, unsafeFiles, PreparedModuleIndexes{})
+	if err != nil {
+		return TrustedBundleResult{Manifest: merged}, err
+	}
 	matrixDecision, err := Plan(request.ApplyMode, changes)
 	if err != nil {
 		return TrustedBundleResult{
@@ -547,6 +560,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 			Plan:     Result{Decision: matrixDecision},
 		}, err
 	}
+	matrixDecision.Warnings = append(matrixDecision.Warnings, pathWarnings...)
 	kubeadm, err := request.nodeKubeadmInput(merged)
 	if err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
@@ -577,6 +591,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	}
 	files = append(files, volumeFiles...)
 	files = append(files, unsafeFiles...)
+	files = append(files, proxyFiles...)
 	status, err := generation.NewConfigApplyStatus(generation.ConfigApplyStatusRequest{
 		GenerationID:       request.GenerationID,
 		PreviousGeneration: request.CurrentRecord.GenerationID,
@@ -609,7 +624,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 // generation. Hardware-dependent callers use it to bind volume selectors to
 // exact device identities before the final generation is planned.
 func DesiredManifest(request TrustedBundleRequest) (manifest.Manifest, error) {
-	merged, _, _, err := mergeRuntimeConfig(request)
+	merged, _, _, _, err := mergeRuntimeConfig(request)
 	if err != nil && !errors.Is(err, ErrNoChanges) {
 		return merged, err
 	}
@@ -631,22 +646,24 @@ func declaresSystemExtensions(overlays ...NodeOverlay) bool {
 	return false
 }
 
-func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Change, []confext.NativeEtcFile, error) {
+// mergeRuntimeConfig returns the desired manifest, what changes, the operator's
+// arbitrary-etc files and the API proxy files that Katl renders.
+func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Change, []confext.NativeEtcFile, []confext.NativeEtcFile, error) {
 	merged := request.CurrentManifest
 	replaced, err := request.replacedUnits()
 	if err != nil {
-		return manifest.Manifest{}, nil, nil, err
+		return manifest.Manifest{}, nil, nil, nil, err
 	}
 	currentHostConfiguration := runningHostConfiguration(request.CurrentManifest.Node, replaced)
 	domains := domainAccumulator{}
 	var unsafeFiles []confext.NativeEtcFile
 	if err := validateOverlay("clusterDefaults", request.ClusterDefaults); err != nil {
-		return manifest.Manifest{}, nil, nil, err
+		return manifest.Manifest{}, nil, nil, nil, err
 	}
 	applyOverlay(&merged, request.ClusterDefaults, request.KubernetesInitialized, &domains, &unsafeFiles)
 	roleOverlay := request.SystemRoleOverrides[merged.Node.SystemRole]
 	if err := validateOverlay("systemRoleOverrides."+merged.Node.SystemRole, roleOverlay); err != nil {
-		return manifest.Manifest{}, nil, nil, err
+		return manifest.Manifest{}, nil, nil, nil, err
 	}
 	applyOverlay(&merged, roleOverlay, request.KubernetesInitialized, &domains, &unsafeFiles)
 	nodeOverlay := request.NodeOverrides[request.NodeName]
@@ -656,17 +673,17 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		}
 		installed := request.CurrentManifest.Node.Bootstrap
 		if installed == nil {
-			return manifest.Manifest{}, nil, nil, fmt.Errorf("changing an external worker endpoint requires reprovisioning the node")
+			return manifest.Manifest{}, nil, nil, nil, fmt.Errorf("changing an external worker endpoint requires reprovisioning the node")
 		}
 		current, currentErr := inventory.DecodeHostPort(installed.ControlPlaneEndpoint)
 		desired, desiredErr := inventory.ParseHostPort(*overlay.ExternalEndpoint)
 		if currentErr != nil || desiredErr != nil || !current.Equal(desired) {
-			return manifest.Manifest{}, nil, nil, fmt.Errorf("changing an external worker endpoint requires reprovisioning the node")
+			return manifest.Manifest{}, nil, nil, nil, fmt.Errorf("changing an external worker endpoint requires reprovisioning the node")
 		}
 	}
 	if request.NodeName != "" {
 		if err := validateOverlay("nodeOverrides."+request.NodeName, nodeOverlay); err != nil {
-			return manifest.Manifest{}, nil, nil, err
+			return manifest.Manifest{}, nil, nil, nil, err
 		}
 		applyOverlay(&merged, nodeOverlay, request.KubernetesInitialized, &domains, &unsafeFiles)
 		applyKubernetesMetadata(&merged, nodeOverlay, request.KubeletRegistered, &domains)
@@ -685,11 +702,11 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 	if policy != nil {
 		currentDigest, err := merged.Node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
 		if err != nil {
-			return manifest.Manifest{}, nil, nil, fmt.Errorf("installed systemExtensionPolicy: %w", err)
+			return manifest.Manifest{}, nil, nil, nil, fmt.Errorf("installed systemExtensionPolicy: %w", err)
 		}
 		desiredDigest, err := policy.Digest(extensionrelease.ValidateRepository)
 		if err != nil {
-			return manifest.Manifest{}, nil, nil, fmt.Errorf("systemExtensionPolicy: %w", err)
+			return manifest.Manifest{}, nil, nil, nil, fmt.Errorf("systemExtensionPolicy: %w", err)
 		}
 		if desiredDigest != currentDigest {
 			merged.Node.SystemExtensionPolicy = *policy
@@ -697,16 +714,16 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		}
 	}
 	if err := systemextensionbundle.ValidateAdmissions(merged.Node, request.SystemExtensionAdmissions); err != nil {
-		return manifest.Manifest{}, nil, nil, err
+		return manifest.Manifest{}, nil, nil, nil, err
 	}
 	if len(request.SystemExtensionAdmissions) != 0 {
 		source, err := request.sourceGeneration()
 		if err != nil {
-			return manifest.Manifest{}, nil, nil, err
+			return manifest.Manifest{}, nil, nil, nil, err
 		}
 		candidate, err := systemextensionbundle.CandidateAdmissions(merged.Node, source, request.SystemExtensionAdmissions)
 		if err != nil {
-			return manifest.Manifest{}, nil, nil, err
+			return manifest.Manifest{}, nil, nil, nil, err
 		}
 		var current []extensionprovenance.Record
 		if source.Records != nil {
@@ -720,11 +737,11 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 	// management address changes.
 	currentKubernetesHost, err := request.CurrentManifest.Node.KubernetesHost()
 	if err != nil {
-		return manifest.Manifest{}, nil, nil, fmt.Errorf("installed node kubernetes.address: %w", err)
+		return manifest.Manifest{}, nil, nil, nil, fmt.Errorf("installed node kubernetes.address: %w", err)
 	}
 	desiredKubernetesHost, err := merged.Node.KubernetesHost()
 	if err != nil {
-		return manifest.Manifest{}, nil, nil, fmt.Errorf("desired node kubernetes.address: %w", err)
+		return manifest.Manifest{}, nil, nil, nil, fmt.Errorf("desired node kubernetes.address: %w", err)
 	}
 	if !currentKubernetesHost.Equal(desiredKubernetesHost) {
 		domains.add(DomainKubeletNodeIdentity)
@@ -737,7 +754,7 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 	if len(domains.domains) == 0 {
 		endpointDrifted, err := endpointRenderingDrifted(request, merged)
 		if err != nil {
-			return manifest.Manifest{}, nil, nil, err
+			return manifest.Manifest{}, nil, nil, nil, err
 		}
 		if endpointDrifted {
 			domains.addEndpointVIP(EndpointVIPImpact{MayInterruptEndpoint: true})
@@ -745,30 +762,30 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 	}
 	proxyConfig := lastAPIProxy(request.ClusterDefaults, roleOverlay, nodeOverlay)
 	if merged.Node.Kubernetes.External != request.CurrentManifest.Node.Kubernetes.External {
-		return manifest.Manifest{}, nil, nil, fmt.Errorf("changing Kubernetes control-plane ownership requires reprovisioning the node")
+		return manifest.Manifest{}, nil, nil, nil, fmt.Errorf("changing Kubernetes control-plane ownership requires reprovisioning the node")
 	}
 	if merged.Node.Kubernetes.External {
 		for _, domain := range []string{DomainKubeletNodeIdentity, DomainBootstrapNodeMetadata} {
 			if _, changed := domains.seen[domain]; changed {
-				return manifest.Manifest{}, nil, nil, fmt.Errorf("changing external worker enrollment identity requires reprovisioning; kubelet configuration can be applied independently")
+				return manifest.Manifest{}, nil, nil, nil, fmt.Errorf("changing external worker enrollment identity requires reprovisioning; kubelet configuration can be applied independently")
 			}
 		}
 	}
 	proxyFiles, proxyChanged, err := apiProxyFiles(request, proxyConfig)
 	if err != nil {
-		return manifest.Manifest{}, nil, nil, err
+		return manifest.Manifest{}, nil, nil, nil, err
 	}
 	if proxyChanged {
 		domains.add(DomainAPIProxy)
 	}
 	if len(domains.domains) == 0 {
-		return merged, nil, nil, ErrNoChanges
+		return merged, nil, nil, nil, ErrNoChanges
 	}
 	if _, changed := domains.seen[DomainHostConfiguration]; changed {
 		hostPlan := planHostConfigurationChange(currentHostConfiguration, runningHostConfiguration(merged.Node, replaced), request.Root)
 		domains.hostConfiguration = &hostPlan
 	}
-	return merged, domains.changes(request.ClusterDefaults, roleOverlay, nodeOverlay), slices.Concat(unsafeFiles, proxyFiles), nil
+	return merged, domains.changes(request.ClusterDefaults, roleOverlay, nodeOverlay), unsafeFiles, proxyFiles, nil
 }
 
 func lastAPIProxy(overlays ...NodeOverlay) *apiproxy.Config {

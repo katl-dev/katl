@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/pathinventory"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
@@ -35,7 +36,7 @@ func keptABIExtensionBase(t *testing.T, reservedHandlers ...string) TrustedBundl
 			Requires:     []extensionfacts.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}},
 			Claims:       []extensionfacts.Claim{{Kind: "containerd.runtime", Name: "kata"}},
 			Images: []extensionfacts.Image{{
-				FileName: "driver.raw", Class: extensionrecord.Sysext, Uninventoried: "not inspected in this test",
+				FileName: "driver.raw", Class: extensionrecord.Sysext, Paths: pathinventory.Inventory{}, ReleaseRecord: extensionrecord.Record{"ID": "katlos"},
 			}},
 		},
 	}}})
