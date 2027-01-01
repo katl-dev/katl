@@ -4448,8 +4448,9 @@ func (r *fakeConfigApplyRunner) Run(ctx context.Context, command configapply.Com
 }
 
 type fakeConfigApplyActivator struct {
-	activated      string
-	rollbackTarget string
+	activated       string
+	rollbackTarget  string
+	rollbackTargets []string
 }
 
 func (a *fakeConfigApplyActivator) Activate(ctx context.Context, record generation.Record) error {
@@ -4459,6 +4460,7 @@ func (a *fakeConfigApplyActivator) Activate(ctx context.Context, record generati
 
 func (a *fakeConfigApplyActivator) Rollback(ctx context.Context, targetGenerationID string) error {
 	a.rollbackTarget = targetGenerationID
+	a.rollbackTargets = append(a.rollbackTargets, targetGenerationID)
 	return nil
 }
 

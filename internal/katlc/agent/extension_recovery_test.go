@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"slices"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/generation"
@@ -16,6 +17,7 @@ func TestRestoreInterruptedExtensions(t *testing.T) {
 		phase    string
 		mode     string
 		bootID   string
+		domains  []string
 		restored bool
 	}{
 		"activating":     {phase: generation.ConfigApplyPhaseActivating, mode: generation.ApplyModeLive, bootID: "boot-1", restored: true},
@@ -24,6 +26,15 @@ func TestRestoreInterruptedExtensions(t *testing.T) {
 		"finished":       {phase: generation.ConfigApplyPhaseActive, mode: generation.ApplyModeLive, bootID: "boot-1"},
 		"after a reboot": {phase: generation.ConfigApplyPhaseActivating, mode: generation.ApplyModeLive, bootID: "boot-2"},
 		"staged":         {phase: generation.ConfigApplyPhaseActivating, mode: generation.ApplyModeNextBoot, bootID: "boot-1"},
+		"with a domain that has no action": {
+			phase: generation.ConfigApplyPhaseActivating, mode: generation.ApplyModeLive, bootID: "boot-1",
+			domains: []string{configapply.DomainSystemExtensionAdmission}, restored: true,
+		},
+		// Only a running apply can replay the actions of another domain.
+		"with a domain that has an action": {
+			phase: generation.ConfigApplyPhaseActivating, mode: generation.ApplyModeLive, bootID: "boot-1",
+			domains: []string{configapply.DomainResolved},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, id, _ := interruptedConfigRenderFixture(t)
@@ -41,7 +52,7 @@ func TestRestoreInterruptedExtensions(t *testing.T) {
 			}
 			status, err := generation.NewConfigApplyStatus(generation.ConfigApplyStatusRequest{
 				GenerationID: record.CandidateGenerationID, PreviousGeneration: record.ExpectedCurrentGenerationID,
-				RequestedApplyMode: test.mode, ChangedDomains: []string{configapply.DomainSystemExtensions},
+				RequestedApplyMode: test.mode, ChangedDomains: append([]string{configapply.DomainSystemExtensions}, test.domains...),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -53,13 +64,22 @@ func TestRestoreInterruptedExtensions(t *testing.T) {
 			activator := &fakeConfigApplyActivator{}
 			executor := NewExecutor(server.Root, server.Store, "agent")
 			executor.ConfigApplyActivator = activator
+			executor.ConfigApplyRunner = commandRunnerFunc(func(context.Context, configapply.Command) (configapply.CommandResult, error) {
+				return configapply.CommandResult{}, nil
+			})
 
 			// The fixture's generations hold no extension state, so the
-			// switch itself fails; whether it was attempted is what matters.
+			// reverse switch itself fails.
 			_ = executor.restoreInterruptedExtensions(context.Background(), test.bootID, nil)
 
-			if restored := activator.rollbackTarget == record.ExpectedCurrentGenerationID; restored != test.restored {
-				t.Fatalf("restored = %t, want %t", restored, test.restored)
+			// A failed reversal leaves the candidate linked, which keeps the
+			// images that may still be mounted.
+			var want []string
+			if test.restored {
+				want = []string{record.ExpectedCurrentGenerationID, record.CandidateGenerationID}
+			}
+			if !slices.Equal(activator.rollbackTargets, want) {
+				t.Fatalf("relinked %q, want %q", activator.rollbackTargets, want)
 			}
 		})
 	}

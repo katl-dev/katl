@@ -250,16 +250,36 @@ func (e Executor) runCommands(ctx context.Context, commands []Command) error {
 }
 
 // RevertExtensions restores the generation configuration and extensions of the
-// generation change.To after an apply of change.From was interrupted.
-func (e Executor) RevertExtensions(ctx context.Context, change ExtensionSwitch) error {
-	if err := e.Activator.Rollback(ctx, change.To); err != nil {
+// generation change.To after an apply of change.From that changed the domains
+// was interrupted.
+//
+// It changes nothing when another of the domains has actions, which only a
+// running apply can replay. The candidate then stays linked, which keeps it and
+// tells the operator what to run. A reverse switch that fails links the
+// candidate again for the same reason, since its images can still be mounted.
+func (e Executor) RevertExtensions(ctx context.Context, change ExtensionSwitch, domains []string) error {
+	for _, domain := range domains {
+		commands, err := e.commandsForDomain(domain)
+		if err != nil {
+			return err
+		}
+		if len(commands) > 0 {
+			return nil
+		}
+	}
+	relink := func(id string) error {
+		if err := e.Activator.Rollback(ctx, id); err != nil {
+			return err
+		}
+		return e.refreshConfext(ctx)
+	}
+	if err := relink(change.To); err != nil {
 		return err
 	}
-	if err := e.refreshConfext(ctx); err != nil {
-		return err
+	if _, err := e.switchExtensions(ctx, change); err != nil {
+		return errors.Join(err, relink(change.From))
 	}
-	_, err := e.switchExtensions(ctx, change)
-	return err
+	return nil
 }
 
 // DetachReplaced drops the mounts of the payloads that the change replaced. Call

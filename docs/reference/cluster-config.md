@@ -1161,6 +1161,11 @@ separately to change the extension without a reboot. An apply has one mode, so a
 change that must wait also makes every other change in it wait, and the plan
 says which change causes that.
 
+If the node's agent restarts during a live extension change, the node returns to
+the previous extensions. If the same apply also changed another setting that
+applies live, it does not, and the operation says to run the apply again or
+reboot the node.
+
 ### Payload images
 
 Every payload file name in a bundle must end in `.raw`. systemd does not merge

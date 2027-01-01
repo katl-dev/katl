@@ -14,7 +14,8 @@ import (
 )
 
 // restoreInterruptedExtensions returns the extensions of a live apply that the
-// agent did not finish to those of the generation it started from. It runs
+// agent did not finish to those of the generation it started from, where
+// RevertExtensions can reverse the apply. It runs
 // before the candidate is discarded, because that reads the candidate's images.
 // After a reboot there is nothing to restore: the boot activated the selected
 // generation.
@@ -65,7 +66,7 @@ func (e *Executor) restoreExtensions(ctx context.Context, record operation.Opera
 	if status.AcceptedApplyMode != generation.ApplyModeLive || !slices.Contains(status.ChangedDomains, configapply.DomainSystemExtensions) {
 		return nil
 	}
-	return e.configApplyExecutor().RevertExtensions(ctx, configapply.ExtensionSwitch{From: record.CandidateGenerationID, To: record.ExpectedCurrentGenerationID})
+	return e.configApplyExecutor().RevertExtensions(ctx, configapply.ExtensionSwitch{From: record.CandidateGenerationID, To: record.ExpectedCurrentGenerationID}, status.ChangedDomains)
 }
 
 // detachReplacedExtensions releases the payloads that a committed live apply
