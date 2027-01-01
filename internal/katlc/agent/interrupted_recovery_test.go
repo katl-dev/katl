@@ -310,6 +310,15 @@ func interruptedLinkedApply(t *testing.T, abandoned bool) {
 		t.Fatalf("the interrupted generation is still bootable: %v", err)
 	}
 	executor.ConfigApplyRunner = &fakeConfigApplyRunner{}
+	// The installed node forwards no packets; the interrupted apply turns it on.
+	previous := strings.Replace(configApplyLiveYAML(), "ip_forward = 1", "ip_forward = 0", 1)
+	previous = strings.Replace(previous, `desiredVersion: "3"`, `desiredVersion: "4"`, 1)
+	for name, document := range map[string]string{
+		"previous configuration":  previous,
+		"different configuration": previous + "    generationRetention:\n      keepLast: 7\n",
+	} {
+		requireRefusedUntilReboot(t, server, name, document)
+	}
 	apply.ClientRequestId, apply.CandidateGenerationId = "retry", "generation-retry"
 	// katlctl gives every apply its own desired version.
 	apply.ConfigYaml = strings.Replace(apply.ConfigYaml, `desiredVersion: "3"`, `desiredVersion: "5"`, 1)
@@ -320,6 +329,86 @@ func interruptedLinkedApply(t *testing.T, abandoned bool) {
 	retried, err := server.Store.Read(accepted.OperationId)
 	if err != nil || retried.Result != operation.ResultSucceeded {
 		t.Fatalf("retry = %+v, %v", retried, err)
+	}
+	if target, err := os.Readlink(link); err != nil || !strings.Contains(target, "/generation-retry/") {
+		t.Fatalf("link after retry = %q, %v", target, err)
+	}
+
+	// A later boot selection need not relink, so links into a committed
+	// generation that is not selected refuse nothing.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/var/lib/katl/generations/generation-0/confext", link); err != nil {
+		t.Fatal(err)
+	}
+	apply.ClientRequestId, apply.CandidateGenerationId = "again", "generation-again"
+	apply.ExpectedCurrentGenerationId = "generation-retry"
+	apply.ConfigYaml = strings.Replace(apply.ConfigYaml, `desiredVersion: "5"`, `desiredVersion: "6"`, 1)
+	if _, err := server.ApplyGeneration(context.Background(), apply); err != nil {
+		t.Fatalf("apply with a committed generation linked: %v", err)
+	}
+}
+
+func requireRefusedUntilReboot(t *testing.T, server *testServer, name, document string) {
+	t.Helper()
+	const guidance = "katlctl node reboot node-a"
+	id := "refused-" + strings.Fields(name)[0]
+	planned, err := server.ValidateConfig(context.Background(), &agentapi.ValidateConfigRequest{
+		ApiVersion: APIVersion, Kind: "ValidateConfigRequest", ClientRequestId: id, Actor: "test",
+		ExpectedMachineId: testMachineID, ApplyMode: generation.ApplyModeLive,
+		CandidateGenerationId: id, NodeName: "node-a", ExpectedInventoryNodeName: "node-a",
+		ConfigYaml: document,
+	})
+	if err != nil || planned.Accepted || !strings.Contains(planned.FailureReason, guidance) {
+		t.Fatalf("%s: plan = %+v, %v", name, planned, err)
+	}
+	_, err = server.ApplyGeneration(context.Background(), &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: id, Actor: "test",
+		CandidateGenerationId: id, ConfigYaml: document,
+	})
+	if err == nil || !strings.Contains(err.Error(), guidance) {
+		t.Fatalf("%s: apply error = %v", name, err)
+	}
+}
+
+// A reboot activates the selected generation, which ends the unfinished apply.
+func TestInterruptedLiveApplyAcceptsAnotherConfigurationAfterReboot(t *testing.T) {
+	server := newTestServer(t)
+	writeConfigApplyBaseState(t, server.Root)
+	link := filepath.Join(server.Root, "run/confexts/katl-node")
+	executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+	executor.Async = false
+	executor.ConfigApplyRunner = cutRunner{link: link, candidate: "generation-live"}
+	server.Dispatcher = executor
+	apply := &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "interrupted", Actor: "test",
+		CandidateGenerationId: "generation-live", ConfigYaml: configApplyLiveYAML(),
+	}
+	runUntilPowerCut(t, func() error {
+		_, err := server.ApplyGeneration(context.Background(), apply)
+		return err
+	})
+	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(server.Root, "run")); err != nil {
+		t.Fatal(err)
+	}
+
+	executor.ConfigApplyRunner = &fakeConfigApplyRunner{}
+	apply.ClientRequestId, apply.CandidateGenerationId = "after-reboot", "generation-after-reboot"
+	apply.ConfigYaml = strings.Replace(configApplyNoChangesYAML(), "mode: auto", "mode: live", 1)
+	accepted, err := server.ApplyGeneration(context.Background(), apply)
+	if err != nil {
+		t.Fatalf("apply after reboot refused: %v", err)
+	}
+	record, err := server.Store.Read(accepted.OperationId)
+	if err != nil || record.Result != operation.ResultSucceeded {
+		t.Fatalf("apply after reboot = %+v, %v", record, err)
 	}
 }
 

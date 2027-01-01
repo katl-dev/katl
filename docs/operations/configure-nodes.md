@@ -150,8 +150,12 @@ restart.
 
 If the node's agent restarts while a live apply is changing the node, the
 operation fails and Katl keeps its generation, marked abandoned, because the
-node may still be using its files. Run the apply again, or run
-`katlctl node reboot` to return to the previous configuration.
+node may still be using its files. Run the apply again with the same
+configuration, or run `katlctl node reboot` to return to the previous one.
+Until one of the two, `katlctl cluster apply` and its `--plan` refuse any other
+configuration for the node, including the previous one: a live apply compares
+with the selected generation, so it would leave in place what the interrupted
+apply changed.
 
 If the configuration has already been compiled, pass the configuration bundle
 through the same flag:
