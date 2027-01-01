@@ -167,6 +167,29 @@ func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 	}
 }
 
+func TestKubeadmUpgradeRefusedWhileStagingLeavesNoCandidate(t *testing.T) {
+	root, store, record, now := kubeadmUpgradeFixture(t, "apply")
+	writeTestFile(t, filepath.Join(root, "var/lib/katl/generations/gen0/sysext/endpoint-advertiser.raw"), "damaged")
+	executor := newUpgradeExecutor(root, store)
+	executor.Async = false
+	executor.Now = func() time.Time { return now.Add(time.Minute) }
+	executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
+	var commands [][]string
+	executor.RunTool = successfulUpgradeTool(&commands)
+
+	if err := executor.Execute(t.Context(), record); err == nil || !strings.Contains(err.Error(), "inherit sysext endpoint-advertiser") {
+		t.Fatalf("Execute() error = %v, want the damaged image to be refused", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(root, "var/lib/katl/generations/gen1")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("candidate exists after refusal: %v", err)
+	}
+	items, _, err := executor.BootMover.Inspect()
+	if err != nil || len(items) != 1 || items[0].Spec.GenerationID != "gen0" {
+		t.Fatalf("Inspect() = %+v, %v; want gen0 alone", items, err)
+	}
+}
+
 func TestKubeadmUpgradeDNSOwnership(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

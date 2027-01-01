@@ -222,6 +222,29 @@ func TestPrepareRejectsTamperedKubeadmInput(t *testing.T) {
 	}
 }
 
+func TestPrepareDiscardsACandidateItCouldNotPublish(t *testing.T) {
+	root := t.TempDir()
+	plan := preparePlan(t, root)
+	candidate := filepath.Join(root, "var/lib/katl/generations/1")
+	inputDir, err := installer.StoredKubeadmInputDir(root, "control-plane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(inputDir, "config.yaml"), "apiVersion: kubeadm.k8s.io/v1beta4\nkind: InitConfiguration\n---\napiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\n")
+	plan.RuntimeInputs.KubeadmInput.Digest = storedInputDigest(t, root, plan.RuntimeInputs.KubeadmInput)
+	// A file where the candidate's confext belongs fails its rendering, after
+	// the Kubernetes image was copied.
+	writeFile(t, filepath.Join(candidate, "confext"), "")
+
+	if _, err := prepareSnapshot(t, root, plan, time.Date(2026, 6, 16, 12, 5, 0, 0, time.UTC)); err == nil || !strings.Contains(err.Error(), "confext") {
+		t.Fatalf("Prepare() error = %v, want the confext to fail", err)
+	}
+
+	if _, err := os.Stat(candidate); !os.IsNotExist(err) {
+		t.Fatalf("candidate exists after failure: %v", err)
+	}
+}
+
 func TestPrepareInitHealthOwnership(t *testing.T) {
 	for _, tt := range []struct {
 		name            string
