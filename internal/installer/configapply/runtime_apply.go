@@ -75,7 +75,7 @@ type TrustedBundleRequest struct {
 	VolumeBindings      []generation.VolumeBinding
 	VolumeBindingsSet   bool
 	SkipVolumeRendering bool
-	Chown               func(path string, uid, gid int) error
+	Chown               func(path string, uid int, gid int) error
 	Now                 func() time.Time
 
 	// inlineKubeadmRefs names the KubeadmConfigs entries the request carried
@@ -86,8 +86,8 @@ type TrustedBundleRequest struct {
 // UnfinishedGeneration is a generation that an interrupted live apply left in
 // use: its record and the configuration it was rendered from.
 type UnfinishedGeneration struct {
-	Record   generation.Record
-	Manifest manifest.Manifest
+	Record        generation.Record
+	Configuration GenerationConfiguration
 }
 
 // UnfinishedApplyError refuses a configuration that differs from the one an
@@ -105,9 +105,15 @@ func (e *UnfinishedApplyError) Error() string {
 // admitUnfinished refuses every configuration but the unfinished generation's
 // own. Planning compares a request with the selected generation only, so any
 // other configuration would leave in place what only the interrupted apply
-// changed. changed reports whether the request differs from the selected
-// generation; one that does not would never replace the unfinished one.
-func (request TrustedBundleRequest) admitUnfinished(changed bool) error {
+// changed. merged, proxyFiles and changed are the request's result against the
+// selected generation; a request that does not differ from it would never
+// replace the unfinished one.
+//
+// The request must match both ways: merged into the unfinished generation it
+// changes nothing, and merged into the selected one it yields the same
+// configuration. A section the request omits is inherited from whichever it is
+// merged into, so the first alone admits a subset of the interrupted apply.
+func (request TrustedBundleRequest) admitUnfinished(merged manifest.Manifest, proxyFiles []confext.NativeEtcFile, changed bool) error {
 	unfinished := request.Unfinished
 	if unfinished == nil {
 		return nil
@@ -120,11 +126,30 @@ func (request TrustedBundleRequest) admitUnfinished(changed bool) error {
 	if !changed {
 		return refusal
 	}
-	request.CurrentManifest = unfinished.Manifest
+	kubeadm, err := request.nodeKubeadmInput(merged)
+	if err != nil {
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	wanted, err := GenerationConfiguration{Manifest: merged, Kubeadm: kubeadm}.files()
+	if err != nil {
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	left, err := unfinished.Configuration.files()
+	if err != nil {
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	request.CurrentManifest = unfinished.Configuration.Manifest
 	request.CurrentRecord = unfinished.Record
 	// Bindings follow from the volumes the manifest declares.
 	request.VolumeBindingsSet = false
-	_, _, _, _, err := mergeRuntimeConfig(request)
+	leftProxy, _, err := apiProxyFiles(request, nil)
+	if err != nil {
+		return fmt.Errorf("%w: %w", refusal, err)
+	}
+	if !reflect.DeepEqual(wanted, left) || !slices.Equal(proxyFiles, leftProxy) {
+		return refusal
+	}
+	_, _, _, _, err = mergeRuntimeConfig(request)
 	switch {
 	case errors.Is(err, ErrNoChanges):
 		return nil
@@ -589,7 +614,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	}
 	merged, changes, unsafeFiles, proxyFiles, err := mergeRuntimeConfig(request)
 	if err == nil || errors.Is(err, ErrNoChanges) {
-		if refusal := request.admitUnfinished(err == nil); refusal != nil {
+		if refusal := request.admitUnfinished(merged, proxyFiles, err == nil); refusal != nil {
 			return TrustedBundleResult{Manifest: merged}, refusal
 		}
 	}

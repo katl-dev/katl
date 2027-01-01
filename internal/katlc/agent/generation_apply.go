@@ -602,7 +602,7 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 	}); err != nil {
 		return err
 	}
-	base, err := configApplyBase(e.Root, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.CandidateGenerationID, e.clock)
+	base, err := gatedConfigApplyBase(e.Root, record.ConfigApplyRequest.NodeName, record.ConfigApplyRequest.CandidateGenerationID, e.clock)
 	if err != nil {
 		_, markErr := e.failRecordPhase(record.OperationID, "render-generation-refused", "render-generation", "render-generation", "config apply base state could not be loaded", err)
 		return errorsJoin(err, markErr)
@@ -1084,7 +1084,7 @@ func requestActivationMode(req *agentapi.SubmitOperationRequest) string {
 }
 
 func (s *Server) configApplyBase(nodeName string, generationID string) (configapply.TrustedBundleRequest, error) {
-	return configApplyBase(s.Root, nodeName, generationID, s.clock)
+	return gatedConfigApplyBase(s.Root, nodeName, generationID, s.clock)
 }
 
 func configApplyBase(root string, nodeName string, generationID string, now func() time.Time) (configapply.TrustedBundleRequest, error) {
@@ -1129,17 +1129,12 @@ func configApplyBase(root string, nodeName string, generationID string, now func
 		}
 	}
 	current = inheritCurrentKernelCommandLine(root, current, current.ConfiguredKernelCommandLine)
-	unfinished, err := unfinishedGeneration(root, currentID)
-	if err != nil {
-		return configapply.TrustedBundleRequest{}, err
-	}
 	return configapply.TrustedBundleRequest{
 		Root:                            root,
 		NodeName:                        strings.TrimSpace(nodeName),
 		GenerationID:                    strings.TrimSpace(generationID),
 		CurrentManifest:                 currentManifest,
 		CurrentRecord:                   current,
-		Unfinished:                      unfinished,
 		KubeadmConfigs:                  kubeadmPlans(configuration),
 		RuntimeKubernetesVersion:        kubernetesVersion,
 		RuntimeKubernetesActivationPath: kubernetesActivationPath,
@@ -1151,8 +1146,23 @@ func configApplyBase(root string, nodeName string, generationID string, now func
 	}, nil
 }
 
+// gatedConfigApplyBase is the base of a configuration apply, which an
+// unfinished live apply restricts. A host upgrade reboots out of that state, so
+// it plans from configApplyBase.
+func gatedConfigApplyBase(root, nodeName, generationID string, now func() time.Time) (configapply.TrustedBundleRequest, error) {
+	base, err := configApplyBase(root, nodeName, generationID, now)
+	if err != nil {
+		return configapply.TrustedBundleRequest{}, err
+	}
+	base.Unfinished, err = unfinishedGeneration(root, base.CurrentRecord.GenerationID)
+	if err != nil {
+		return configapply.TrustedBundleRequest{}, err
+	}
+	return base, nil
+}
+
 func unfinishedGeneration(root, currentID string) (*configapply.UnfinishedGeneration, error) {
-	id, err := generation.UnfinishedLinkedGeneration(root)
+	id, err := generation.UnfinishedLinkedApply(root)
 	if err != nil || id == "" || id == currentID {
 		return nil, err
 	}
@@ -1165,8 +1175,8 @@ func unfinishedGeneration(root, currentID string) (*configapply.UnfinishedGenera
 		return nil, fmt.Errorf("read unfinished generation configuration: %w", err)
 	}
 	return &configapply.UnfinishedGeneration{
-		Record:   generation.RecordFromSplit(spec, status),
-		Manifest: configuration.Manifest,
+		Record:        generation.RecordFromSplit(spec, status),
+		Configuration: configuration,
 	}, nil
 }
 

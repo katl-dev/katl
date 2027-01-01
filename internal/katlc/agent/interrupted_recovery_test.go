@@ -257,6 +257,8 @@ func TestInterruptedLiveApplyKeepsTheLinkedCandidate(t *testing.T) {
 	t.Run("already abandoned", func(t *testing.T) { interruptedLinkedApply(t, true) })
 }
 
+const retention = "    generationRetention:\n      keepLast: 7\n"
+
 func interruptedLinkedApply(t *testing.T, abandoned bool) {
 	t.Helper()
 	server := newTestServer(t)
@@ -268,7 +270,7 @@ func interruptedLinkedApply(t *testing.T, abandoned bool) {
 	server.Dispatcher = executor
 	apply := &agentapi.GenerationApplyRequest{
 		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "interrupted", Actor: "test",
-		CandidateGenerationId: "generation-live", ConfigYaml: configApplyLiveYAML(),
+		CandidateGenerationId: "generation-live", ConfigYaml: configApplyLiveYAML() + retention,
 	}
 	runUntilPowerCut(t, func() error {
 		_, err := server.ApplyGeneration(context.Background(), apply)
@@ -315,7 +317,10 @@ func interruptedLinkedApply(t *testing.T, abandoned bool) {
 	previous = strings.Replace(previous, `desiredVersion: "3"`, `desiredVersion: "4"`, 1)
 	for name, document := range map[string]string{
 		"previous configuration":  previous,
-		"different configuration": previous + "    generationRetention:\n      keepLast: 7\n",
+		"different configuration": previous + retention,
+		// Omitted sections are inherited, so this matches the interrupted
+		// generation without being the same apply.
+		"subset configuration": previous[:strings.Index(previous, "    hostConfiguration:")] + retention,
 	} {
 		requireRefusedUntilReboot(t, server, name, document)
 	}
@@ -556,5 +561,11 @@ func TestInterruptedBootstrapKeepsTheLiveCandidate(t *testing.T) {
 	}
 	if err := server.BootMover.ValidateMutationBase(""); err != nil {
 		t.Fatalf("the next change is refused: %v", err)
+	}
+	// The candidate is still linked, but no configuration apply left it, so
+	// config apply is not restricted.
+	base, err := server.configApplyBase("node-a", "next")
+	if err != nil || base.Unfinished != nil {
+		t.Fatalf("config apply base = %+v, %v; want no unfinished apply", base.Unfinished, err)
 	}
 }
