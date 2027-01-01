@@ -36,6 +36,7 @@ func TestLegacyWarning(t *testing.T) {
 	}{
 		{name: "recorded legacy bundle", policy: warn, selection: selection, records: recorded(ArtifactKind), warns: true},
 		{name: "bundle from a generation without records", policy: warn, selection: selection, warns: true},
+		{name: "selection that the records lack", policy: warn, selection: selection, records: []generation.ExtensionEntry{{Repository: "registry.example/extensions/other"}}},
 		{name: "v3 bundle", policy: warn, selection: selection, records: recorded(ABIArtifactKind)},
 		{name: "recorded kernel extension", policy: warn, selection: selection, records: recorded(KernelArtifactKind)},
 		{name: "kernel extension without records", policy: warn, selection: kernel},

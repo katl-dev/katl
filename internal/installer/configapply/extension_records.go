@@ -112,6 +112,21 @@ func (request TrustedBundleRequest) legacyExtensionWarnings(node manifest.NodeCo
 	return systemextensionbundle.LegacyWarnings(facts.Policy, node.SystemExtensions, records)
 }
 
+// unchangedLegacyWarnings is legacyExtensionWarnings for a plan that changes
+// nothing, which has no candidate records and reads the source's. The warning
+// never fails such a plan: records that cannot be read leave every kind unknown.
+func (request TrustedBundleRequest) unchangedLegacyWarnings(node manifest.NodeConfig) []string {
+	source, err := request.sourceGeneration()
+	if err != nil {
+		return nil
+	}
+	var records []generation.ExtensionEntry
+	if source.Records != nil {
+		records = source.Records.Extensions
+	}
+	return request.legacyExtensionWarnings(node, records)
+}
+
 // RecordContent is what CandidateRecords reads of materials. It is keyed by the
 // digest of the bytes, so that records come only from bytes that are what the
 // selection names.

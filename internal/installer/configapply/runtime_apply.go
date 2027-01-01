@@ -543,15 +543,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 				result.Plan.Decision.Warnings = []string{warning}
 			}
 			// An unchanged selection is still part of the plan.
-			source, sourceErr := request.sourceGeneration()
-			if sourceErr != nil {
-				return result, sourceErr
-			}
-			var records []generation.ExtensionEntry
-			if source.Records != nil {
-				records = source.Records.Extensions
-			}
-			result.Plan.Decision.Warnings = append(result.Plan.Decision.Warnings, request.legacyExtensionWarnings(merged.Node, records)...)
+			result.Plan.Decision.Warnings = append(result.Plan.Decision.Warnings, request.unchangedLegacyWarnings(merged.Node)...)
 		}
 		return result, err
 	}

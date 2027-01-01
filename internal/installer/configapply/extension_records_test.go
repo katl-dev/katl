@@ -360,15 +360,27 @@ func TestPlanWarnsAboutLegacyBundles(t *testing.T) {
 	for name, test := range map[string]struct {
 		facts   func() (targetfacts.Facts, error)
 		changed bool
+		damaged bool
 		warns   bool
 	}{
 		"changed":        {facts: warn, changed: true, warns: true},
 		"unchanged":      {facts: warn, warns: true},
 		"without a rule": {facts: silent, changed: true},
+		// Records that cannot be read do not refuse a plan with nothing to do.
+		"unchanged over damaged records": {facts: warn, damaged: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			base, _ := explicitExtensionBase(t)
-			writeSourceGeneration(t, base, nil)
+			var records *generation.ExtensionRecords
+			if test.damaged {
+				records = &generation.ExtensionRecords{}
+			}
+			dir := writeSourceGeneration(t, base, records)
+			if test.damaged {
+				if err := os.WriteFile(filepath.Join(dir, "extensions.json"), []byte("{"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 			base.TargetFacts = test.facts
 			request := changedSysctl(base)
 			if !test.changed {
