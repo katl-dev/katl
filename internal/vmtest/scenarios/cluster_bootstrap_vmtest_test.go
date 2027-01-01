@@ -953,7 +953,8 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 		}
 		mergedMounts[item.Name] = id
 	}
-	if err := proveFailedKubernetesUpgrade(ctx, katlctl, repoRoot, args, evidenceDir, cpNode); err != nil {
+	failedOperationID, err := proveFailedKubernetesUpgrade(ctx, katlctl, repoRoot, args, evidenceDir, cpNode)
+	if err != nil {
 		return err
 	}
 	if err := verifyKubernetesVersions(ctx, kubeconfigPath, evidenceDir, sourceVersion); err != nil {
@@ -1042,7 +1043,7 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		_, record, err := collectOperationEvidence(ctx, item, dir, "kubeadm-upgrade")
+		_, record, err := collectOperationEvidence(ctx, item, dir, "kubeadm-upgrade", failedOperationID)
 		if err != nil {
 			return err
 		}
@@ -1081,42 +1082,46 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 }
 
 // proveFailedKubernetesUpgrade runs an upgrade that fails on the control plane
-// after it has mounted the target payload and before kubeadm changes the node.
-func proveFailedKubernetesUpgrade(ctx context.Context, katlctl katlctlRunner, repoRoot string, args []string, evidenceDir string, node vmtest.RunningInstalledRuntimeNode) error {
+// after it has mounted the target payload and before kubeadm changes the node,
+// and returns the ID of the failed operation.
+func proveFailedKubernetesUpgrade(ctx context.Context, katlctl katlctlRunner, repoRoot string, args []string, evidenceDir string, node vmtest.RunningInstalledRuntimeNode) (string, error) {
 	// A directory where the agent writes its kubelet gate fails that write.
 	const gate = "/run/systemd/system/kubelet.service.d/20-katl-upgrade-gate.conf"
-	created, err := runNodeCommand(ctx, node, []string{"mkdir", "-p", gate}, 4<<10)
+	created, err := runNodeCommand(ctx, node, []string{"install", "-d", gate}, 4<<10)
 	if err != nil || created.ExitStatus != 0 {
-		return fmt.Errorf("obstruct %s kubelet gate: %w", node.Name, errors.Join(err, commandErrorDetail(created)))
+		return "", fmt.Errorf("obstruct %s kubelet gate: %w", node.Name, errors.Join(err, commandErrorDetail(created)))
 	}
 	command, err := katlctl.command(ctx, args...)
 	if err != nil {
-		return err
+		return "", err
 	}
 	command.Dir = repoRoot
 	output, err := command.CombinedOutput()
 	if writeErr := os.WriteFile(filepath.Join(evidenceDir, "katlctl-kubernetes-upgrade-failed.log"), output, 0o600); writeErr != nil {
-		return writeErr
+		return "", writeErr
 	}
 	if err == nil || !strings.Contains(string(output), filepath.Base(gate)) {
-		return fmt.Errorf("Kubernetes upgrade with an obstructed kubelet gate = %v: %s", err, output)
+		return "", fmt.Errorf("Kubernetes upgrade with an obstructed kubelet gate = %v: %s", err, output)
 	}
 	// The failure restore removes the gate, here the empty directory.
 	left, err := runNodeCommand(ctx, node, []string{"test", "!", "-e", gate}, 4<<10)
 	if err != nil || left.ExitStatus != 0 {
-		return fmt.Errorf("%s kubelet gate was left behind: %w", node.Name, errors.Join(err, commandErrorDetail(left)))
+		return "", fmt.Errorf("%s kubelet gate was left behind: %w", node.Name, errors.Join(err, commandErrorDetail(left)))
 	}
-	return nil
+	_, record, err := collectOperationEvidence(ctx, node, filepath.Join(evidenceDir, node.Name, "failed-upgrade"), "kubeadm-upgrade")
+	if err != nil {
+		return "", err
+	}
+	return record.OperationID, nil
 }
 
 // mergeUnrelatedSysext merges a system extension of its own on node and returns
 // the mount ID of the merged /usr. A process holds that mount open, so that a
 // later mount cannot reuse the ID.
 func mergeUnrelatedSysext(ctx context.Context, node vmtest.RunningInstalledRuntimeNode) (string, error) {
+	const merge = "cd /run/extensions && install -d katl-vmtest-merged/usr/lib/extension-release.d katl-vmtest-merged/usr/share/katl-vmtest-merged && echo ID=_any > katl-vmtest-merged/usr/lib/extension-release.d/extension-release.katl-vmtest-merged && systemctl restart systemd-sysext.service"
 	for _, argv := range [][]string{
-		{"mkdir", "-p", "/run/extensions/katl-vmtest-merged/usr/lib/extension-release.d", "/run/extensions/katl-vmtest-merged/usr/share/katl-vmtest-merged"},
-		{"/bin/sh", "-c", "echo ID=_any > /run/extensions/katl-vmtest-merged/usr/lib/extension-release.d/extension-release.katl-vmtest-merged"},
-		{"systemctl", "restart", "systemd-sysext.service"},
+		{"systemd-run", "--quiet", "--collect", "--wait", "--unit=katl-vmtest-merge", "/bin/sh", "-c", merge},
 		{"systemd-run", "--quiet", "--collect", "--unit=katl-vmtest-merge-pin", "--working-directory=/usr/share/katl-vmtest-merged", "sleep", "infinity"},
 	} {
 		result, err := runNodeCommand(ctx, node, argv, 16<<10)
@@ -1128,24 +1133,17 @@ func mergeUnrelatedSysext(ctx context.Context, node vmtest.RunningInstalledRunti
 }
 
 func usrOverlayMountID(ctx context.Context, node vmtest.RunningInstalledRuntimeNode) (string, error) {
-	result, err := runNodeCommand(ctx, node, []string{"cat", "/proc/self/mountinfo"}, 1<<20)
+	result, err := runNodeCommand(ctx, node, []string{"findmnt", "--noheadings", "--output", "ID,FSTYPE", "--mountpoint", "/usr"}, 4<<10)
 	if err != nil || result.ExitStatus != 0 {
-		return "", fmt.Errorf("read %s mounts: %w", node.Name, errors.Join(err, commandErrorDetail(result)))
+		return "", fmt.Errorf("read %s /usr mount: %w", node.Name, errors.Join(err, commandErrorDetail(result)))
 	}
-	var id string
-	for line := range strings.Lines(string(result.Stdout)) {
-		// The last mount at /usr is the visible one.
-		if fields := strings.Fields(line); len(fields) > 4 && fields[4] == "/usr" {
-			id = ""
-			if strings.Contains(line, " - overlay ") {
-				id = fields[0]
-			}
-		}
-	}
-	if id == "" {
+	// The last mount at /usr is the visible one.
+	lines := strings.Split(strings.TrimSpace(string(result.Stdout)), "\n")
+	fields := strings.Fields(lines[len(lines)-1])
+	if len(fields) != 2 || fields[1] != "overlay" {
 		return "", fmt.Errorf("%s has no overlay on /usr: %s", node.Name, result.Stdout)
 	}
-	return id, nil
+	return fields[0], nil
 }
 
 // assertUpgradeKeptMounts checks that each node still has the merged /usr it had
@@ -1159,9 +1157,16 @@ func assertUpgradeKeptMounts(ctx context.Context, merged map[string]string, node
 		if id != merged[node.Name] {
 			return fmt.Errorf("%s /usr overlay mount ID = %s, want %s: the merge was refreshed", node.Name, id, merged[node.Name])
 		}
-		result, err := runNodeCommand(ctx, node, []string{"/bin/sh", "-c", `test "$(echo /run/katl/extensions/kubernetes/*)" = "$(readlink /run/katl/kubernetes)" || { ls /run/katl/extensions/kubernetes; exit 1; }`}, 16<<10)
-		if err != nil || result.ExitStatus != 0 {
-			return fmt.Errorf("%s holds another Kubernetes payload than the one it runs from: %s: %w", node.Name, result.Stdout, errors.Join(err, commandErrorDetail(result)))
+		mounted, err := runNodeCommand(ctx, node, []string{"find", "/run/katl/extensions/kubernetes", "-mindepth", "1", "-maxdepth", "1"}, 16<<10)
+		if err != nil || mounted.ExitStatus != 0 {
+			return fmt.Errorf("list %s Kubernetes payloads: %w", node.Name, errors.Join(err, commandErrorDetail(mounted)))
+		}
+		active, err := runNodeCommand(ctx, node, []string{"readlink", "/run/katl/kubernetes"}, 4<<10)
+		if err != nil || active.ExitStatus != 0 {
+			return fmt.Errorf("read %s active Kubernetes payload: %w", node.Name, errors.Join(err, commandErrorDetail(active)))
+		}
+		if got, want := strings.Fields(string(mounted.Stdout)), strings.Fields(string(active.Stdout)); !slices.Equal(got, want) {
+			return fmt.Errorf("%s holds Kubernetes payloads %v, want only the one it runs from, %v", node.Name, got, want)
 		}
 	}
 	return nil
@@ -3161,11 +3166,11 @@ func assertGeneration0Selection(t *testing.T, data []byte) {
 	}
 }
 
-func collectOperationEvidence(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, evidenceDir, expectedKind string) (string, operation.OperationRecord, error) {
-	return collectOperationEvidenceForRollout(ctx, node, evidenceDir, expectedKind, "")
+func collectOperationEvidence(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, evidenceDir, expectedKind string, earlierIDs ...string) (string, operation.OperationRecord, error) {
+	return collectOperationEvidenceForRollout(ctx, node, evidenceDir, expectedKind, "", earlierIDs...)
 }
 
-func collectOperationEvidenceForRollout(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, evidenceDir, expectedKind, expectedRolloutID string) (string, operation.OperationRecord, error) {
+func collectOperationEvidenceForRollout(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, evidenceDir, expectedKind, expectedRolloutID string, earlierIDs ...string) (string, operation.OperationRecord, error) {
 	if err := os.MkdirAll(evidenceDir, 0o755); err != nil {
 		return "", operation.OperationRecord{}, err
 	}
@@ -3192,7 +3197,7 @@ func collectOperationEvidenceForRollout(ctx context.Context, node vmtest.Running
 		if err := os.WriteFile(filepath.Join(evidenceDir, "operation-record-"+firstString(record.OperationID, filepath.Base(filepath.Dir(path)))+".json"), data, 0o600); err != nil {
 			return "", operation.OperationRecord{}, err
 		}
-		if record.OperationKind != expectedKind || expectedRolloutID != "" && (record.KubeadmControlPlaneConfig == nil || record.KubeadmControlPlaneConfig.RolloutID != expectedRolloutID) {
+		if record.OperationKind != expectedKind || slices.Contains(earlierIDs, record.OperationID) || expectedRolloutID != "" && (record.KubeadmControlPlaneConfig == nil || record.KubeadmControlPlaneConfig.RolloutID != expectedRolloutID) {
 			continue
 		}
 		if selectedPath != "" {
