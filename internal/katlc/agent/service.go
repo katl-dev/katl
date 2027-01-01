@@ -9,13 +9,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/nodeidentity"
+	"github.com/katl-dev/katl/internal/retry"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 )
@@ -75,63 +78,135 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 		executor.nodeBootHealth = agentServer.nodeBootHealth
 		executor.BootMover = agentServer.BootMover
 		executor.recoveryKeys = agentServer.recoveryKeys
-		executor.unrecovered = agentServer.noteUnrecovered
 		dispatcher = executor
 	}
-	agentServer.recoverStartup(ctx, executor)
+	// Only operations an earlier agent accepted are ever recovered: this one
+	// runs its own.
+	earlier, err := store.OperationIDs()
+	if err != nil {
+		log.Printf("list operations to recover: %v", err)
+	}
+	settled := agentServer.recoverStartup(ctx, executor, earlier)
 
 	agentServer.Dispatcher = dispatcher
 	maintenanceCtx, stopMaintenance := context.WithCancel(ctx)
-	maintenanceDone := make(chan struct{})
-	defer func() { stopMaintenance(); <-maintenanceDone }()
-	go func() { defer close(maintenanceDone); agentServer.maintainGenerations(maintenanceCtx, 5*time.Second) }()
+	var maintenance sync.WaitGroup
+	defer func() { stopMaintenance(); maintenance.Wait() }()
+	maintenance.Go(func() { agentServer.maintainGenerations(maintenanceCtx, 5*time.Second) })
+	if !settled && len(earlier) > 0 {
+		maintenance.Go(func() { agentServer.retryStartupRecovery(maintenanceCtx, executor, earlier) })
+	}
 	err = agentServer.serveReloadable(ctx, network, address, ready)
 	return errors.Join(err, shutdownDispatcher(dispatcher))
 }
 
-// recoverStartup settles what an earlier agent left unfinished. No failure here
-// stops the agent: management is how the operator inspects and repairs the
-// node, and an operation that stays active still blocks mutation.
-func (s *Server) recoverStartup(ctx context.Context, executor *Executor) {
-	var deferred []string
+// recoverStartup settles what an earlier agent left unfinished, and reports
+// whether nothing is left to try again. No failure here stops the agent:
+// management is how the operator inspects and repairs the node, and an
+// operation that stays active still blocks mutation.
+//
+// Each pass derives what to do from durable state, as a restarted agent would,
+// so it is safe to repeat. It touches only the earlier operations, and holds off
+// admission and other node mutations while it runs.
+func (s *Server) recoverStartup(ctx context.Context, executor *Executor, earlier []string) bool {
+	s.submitMu.Lock()
+	defer s.submitMu.Unlock()
+	if len(earlier) == 0 {
+		return true
+	}
+	lock, err := s.Store.AcquireMutationLock()
+	if err != nil {
+		log.Printf("recover operations: %v", err)
+		return false
+	}
+	defer lock.Close()
+	ids, err := s.Store.OperationIDs()
+	if err != nil {
+		log.Printf("recover operations: %v", err)
+		return false
+	}
+	deferred := slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(earlier, id) })
+	settled := true
+	unrecovered := func(operationID string, err error) {
+		settled = false
+		s.noteUnrecovered(operationID, err)
+	}
 	if executor != nil {
-		var err error
-		deferred, err = executor.recoverLivePromotions(ctx, currentBootID())
+		executor.unrecovered = unrecovered
+		promotions, err := executor.recoverLivePromotions(ctx, currentBootID())
 		if err != nil {
 			// Without knowing which promotions to defer, the later passes
 			// could discard a committed candidate.
 			log.Printf("recover live promotions: %v", err)
-			return
+			return false
 		}
+		deferred = append(deferred, promotions...)
 	}
 	report, err := AuditStartup(s.Store, timeNow(), deferred...)
 	if err != nil {
 		log.Printf("audit startup: %v", err)
-		return
+		return false
 	}
 	for _, failure := range report.Failed {
-		s.noteUnrecovered(failure.OperationID, failure.Err)
-		// An operation the audit could not settle is left to a later start.
+		unrecovered(failure.OperationID, failure.Err)
+		// An operation the audit could not settle is left to a later pass.
 		deferred = append(deferred, failure.OperationID)
 	}
-	if err := recoverInterruptedOperations(s.BootMover, s.Store, timeNow(), deferred...); err != nil {
-		log.Printf("recover interrupted operations: %v", err)
+	err = recoverInterruptedOperations(s.BootMover, s.Store, timeNow(), deferred...)
+	if err != nil {
+		var joined interface{ Unwrap() []error }
+		if !errors.As(err, &joined) {
+			log.Printf("recover interrupted operations: %v", err)
+			return false
+		}
+		for _, failure := range joined.Unwrap() {
+			var failed *operationRecoveryError
+			if errors.As(failure, &failed) {
+				unrecovered(failed.operationID, failed.err)
+			}
+		}
+		return false
 	}
+	return settled
 }
 
-// unrecoveredNextAction is the way to run startup recovery again. 'katlctl node
-// reboot' cannot be it, because an active operation refuses it.
-const unrecoveredNextAction = "correct the cause in the failure reason, then reboot or power-cycle the node from its console so that startup recovery runs again"
+// retryStartupRecovery repeats startup recovery until it settles, so that a
+// failure that clears needs no restart or console access.
+func (s *Server) retryStartupRecovery(ctx context.Context, executor *Executor, earlier []string) {
+	// Startup has just made the first attempt, so wait before the next one.
+	attempted := true
+	// It ends only when recovery settles or the agent stops.
+	_, _ = retry.Await(ctx, &s.recoveryBackoff, func(ctx context.Context) (struct{}, bool, error) {
+		if attempted {
+			attempted = false
+			return struct{}{}, false, nil
+		}
+		return struct{}{}, s.recoverStartup(ctx, executor, earlier), nil
+	}, nil)
+}
+
+// unrecoveredNextAction needs no operator command: 'katlctl node reboot' is
+// refused while the operation is active, and the agent retries by itself.
+const unrecoveredNextAction = "the agent retries startup recovery at least once a minute; correct the cause in the failure reason, then check this operation again"
 
 // noteUnrecovered records why startup recovery left an operation active. It is
-// held in memory because every start tries again, and is only called before
-// management is served.
+// held in memory because recovery derives it again, and is shown only while the
+// operation is active.
 func (s *Server) noteUnrecovered(operationID string, err error) {
 	log.Printf("recover operation %s: %v", operationID, err)
+	s.unrecoveredMu.Lock()
+	defer s.unrecoveredMu.Unlock()
 	if s.unrecovered == nil {
 		s.unrecovered = map[string]string{}
 	}
 	s.unrecovered[operationID] = err.Error()
+}
+
+func (s *Server) unrecoveredReason(operationID string) (string, bool) {
+	s.unrecoveredMu.Lock()
+	defer s.unrecoveredMu.Unlock()
+	reason, ok := s.unrecovered[operationID]
+	return reason, ok
 }
 
 // serveReloadable serves management and re-serves it on SIGHUP.
