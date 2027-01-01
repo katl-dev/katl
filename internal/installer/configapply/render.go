@@ -26,6 +26,11 @@ const OperationKindExtensionAdmission = "extension-admission/v1"
 // unlock encrypted data volumes.
 const OperationKindEncryptedVolumes = "encrypted-volumes/v1"
 
+// OperationKindTimeSyncProvider is advertised by agents that read timeSync in
+// a node configuration change. Released agents decode requests strictly and
+// refuse the field.
+const OperationKindTimeSyncProvider = "time-sync-provider/v1"
+
 type RenderNodeRequest struct {
 	SystemExtensionSelections *[]systemextensionbundle.Selection
 	// SystemExtensionBundles is the content of selections, keyed by bundle
@@ -41,10 +46,11 @@ type RenderNodeRequest struct {
 	SystemExtensionPayloads   []SystemExtensionPayload
 	SystemExtensionAdmissions []extensionprovenance.Record
 	APIProxy                  apiproxy.Config
-	// ExtensionAdmission and StorageEncryption record what the receiving
-	// agent advertises; ForAgent and ForThisRelease set them.
+	// ExtensionAdmission, StorageEncryption and TimeSyncProvider record what
+	// the receiving agent advertises; ForAgent and ForThisRelease set them.
 	ExtensionAdmission bool
 	StorageEncryption  bool
+	TimeSyncProvider   bool
 }
 
 // ForAgent limits the rendering to what an agent that advertises
@@ -52,12 +58,13 @@ type RenderNodeRequest struct {
 func (r *RenderNodeRequest) ForAgent(operationKinds []string) {
 	r.ExtensionAdmission = slices.Contains(operationKinds, OperationKindExtensionAdmission)
 	r.StorageEncryption = slices.Contains(operationKinds, OperationKindEncryptedVolumes)
+	r.TimeSyncProvider = slices.Contains(operationKinds, OperationKindTimeSyncProvider)
 }
 
 // ForThisRelease renders for an agent of this release, when there is no node
 // to ask.
 func (r *RenderNodeRequest) ForThisRelease() {
-	r.ForAgent([]string{OperationKindExtensionAdmission, OperationKindEncryptedVolumes})
+	r.ForAgent([]string{OperationKindExtensionAdmission, OperationKindEncryptedVolumes, OperationKindTimeSyncProvider})
 }
 
 type renderedNodeConfigurationChange struct {
@@ -94,6 +101,7 @@ type renderedNodeConfigurationOverlay struct {
 	SystemRole           string                       `yaml:"systemRole,omitempty"`
 	Kernel               *manifest.KernelConfig       `yaml:"kernel"`
 	HostConfiguration    *manifest.HostConfiguration  `yaml:"hostConfiguration"`
+	TimeSync             *manifest.TimeSync           `yaml:"timeSync,omitempty"`
 	SystemExtensions     *[]manifest.SystemExtension  `yaml:"systemExtensions,omitempty"`
 	Volumes              *[]manifest.Volume           `yaml:"volumes"`
 	Kubernetes           *manifest.KubernetesConfig   `yaml:"kubernetes,omitempty"`
@@ -201,6 +209,9 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 		},
 	}
 	if !request.KubeadmOnly {
+		if err := renderTimeSync(document.Spec.NodeOverrides, nodeName, node, request.TimeSyncProvider); err != nil {
+			return nil, err
+		}
 		if err := checkVolumeEncryption(nodeName, volumes, request.StorageEncryption); err != nil {
 			return nil, err
 		}
@@ -213,6 +224,23 @@ func RenderNodeConfigurationChange(request RenderNodeRequest) ([]byte, error) {
 		return nil, fmt.Errorf("marshal node configuration change: %w", err)
 	}
 	return data, nil
+}
+
+// renderTimeSync owns which agents receive the time service setting. An agent
+// that advertises OperationKindTimeSyncProvider always receives it, so
+// dropping the provider reverts it there. A released agent refuses the field,
+// so it receives none and cannot be asked for a provider.
+func renderTimeSync(overrides map[string]renderedNodeConfigurationOverlay, nodeName string, node manifest.NodeConfig, supported bool) error {
+	if !supported {
+		if len(node.Replacers()) == 0 {
+			return nil
+		}
+		return fmt.Errorf("node %s does not support timeSync.provider; upgrade %s to a release that supports it first, then apply this configuration", nodeName, nodeName)
+	}
+	overlay := overrides[nodeName]
+	overlay.TimeSync = &node.TimeSync
+	overrides[nodeName] = overlay
+	return nil
 }
 
 // renderSuppliedBundles orders the content so that equal inputs render equally.

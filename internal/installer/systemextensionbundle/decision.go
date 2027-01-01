@@ -3,6 +3,7 @@ package systemextensionbundle
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -28,6 +29,8 @@ func Decide(runtime Runtime, node manifest.NodeConfig, records []generation.Exte
 	var measureErr error
 	read := false
 	owners := map[extensionfacts.Claim]string{}
+	replacers := node.Replacers()
+	claimed := map[string]bool{} // base units that a selected extension claims
 	var failures []error
 	for _, selection := range selections {
 		if absent(selection) {
@@ -58,6 +61,9 @@ func Decide(runtime Runtime, node manifest.NodeConfig, records []generation.Exte
 				continue
 			}
 			owners[claim] = repository
+			if claim.Kind == extensionfacts.ReplacesUnitClaim {
+				claimed[claim.Name] = true
+			}
 		}
 		if record.ArtifactKind != ABIArtifactKind {
 			continue
@@ -78,8 +84,19 @@ func Decide(runtime Runtime, node manifest.NodeConfig, records []generation.Exte
 			refuse("%w", err)
 		}
 		for _, claim := range record.Claims {
-			if claim.Kind == extensionfacts.ReplacesUnitClaim && !slices.Contains(measured.Policy.ReplaceableUnits, claim.Name) {
-				refuse("runtime %s does not let an extension replace %s (it lists %q). Deselect the extension, or upgrade the host to a release that lists the unit", runtime.Root.RuntimeVersion, claim.Name, measured.Policy.ReplaceableUnits)
+			if claim.Kind == extensionfacts.ReplacesUnitClaim {
+				unit := record.Replacers[claim.Name]
+				field, setting := manifest.ReplacerSetting(claim.Name, unit)
+				switch {
+				case !slices.Contains(measured.Policy.ReplaceableUnits, claim.Name):
+					refuse("runtime %s does not let an extension replace %s (it lists %q). Deselect the extension, or upgrade the host to a release that lists the unit", runtime.Root.RuntimeVersion, claim.Name, measured.Policy.ReplaceableUnits)
+				case field == "":
+					refuse("can replace %s, but this release has no setting that selects a replacement of it. Deselect the extension", claim.Name)
+				case unit == "":
+					refuse("can replace %s, but its record does not name the replacing unit. Select a newer bundle of the extension", claim.Name)
+				case replacers[claim.Name] != unit:
+					refuse("can replace %s, but %s does not name its unit. Add %q to the node or to spec.defaults, or deselect the extension", claim.Name, field, setting)
+				}
 			}
 			if slices.Contains(reservedNames(measured.Policy, claim.Kind), claim.Name) {
 				refuse("claim %s %q is reserved by the target. Rebuild the bundle with an unused name", claim.Kind, claim.Name)
@@ -89,6 +106,13 @@ func Decide(runtime Runtime, node manifest.NodeConfig, records []generation.Exte
 			for _, reason := range idRefusals(measured, id) {
 				refuse("extension id %q: %s", id, reason.reason)
 			}
+		}
+	}
+	for _, base := range slices.Sorted(maps.Keys(replacers)) {
+		if !claimed[base] {
+			field, _ := manifest.ReplacerSetting(base, replacers[base])
+			setting, _, _ := strings.Cut(field, ".")
+			failures = append(failures, fmt.Errorf("%s %q: no selected extension provides it as a replacement for %s. Select the extension that does, or remove %s", field, replacers[base], base, setting))
 		}
 	}
 	failures = append(failures, replacementContradictions(node, records)...)

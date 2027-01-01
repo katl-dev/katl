@@ -195,6 +195,7 @@ func compileNode(config Config, located inventory.Node, layer NodeLayer, kuberne
 			SystemRole:            string(role),
 			Kernel:                kernelConfig(layer.Kernel),
 			HostConfiguration:     layer.HostConfiguration,
+			TimeSync:              valueOrZero(layer.TimeSync),
 			GenerationRetention:   layer.GenerationRetention,
 			SystemExtensions:      slices.Clone(layer.SystemExtensions),
 			SystemExtensionPolicy: config.Spec.SystemExtensionPolicy,
@@ -515,4 +516,12 @@ func rejectHostSpecificText(text string) error {
 
 func same(a, b any) bool {
 	return reflect.DeepEqual(a, b)
+}
+
+func valueOrZero[T any](value *T) T {
+	if value == nil {
+		var zero T
+		return zero
+	}
+	return *value
 }

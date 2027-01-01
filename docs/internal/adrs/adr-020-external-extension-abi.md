@@ -799,6 +799,15 @@ An extension can take over from a base service, and it says so with a claim:
   present. A unit with `Conflicts=` and no claim replaces nothing.
 - Two selected extensions that claim one unit conflict. The claim is persisted
   with the generation like any other.
+- Exactly one unit of the image replaces a claimed unit: a service with a
+  concrete name. Inspection records its name beside the claim.
+- The decision admits a `replaces-unit` claim only when configuration names the
+  replacing unit, so selecting an extension never stops a base service on its
+  own. For `systemd-timesyncd.service` the setting is `timeSync.provider`, and a
+  named provider that no selected extension provides is refused. Configuration
+  enables the named unit while its extension is mounted; the base service stays
+  in the activation list and the mask decides which of the two runs, so no
+  transition leaves the node without the daemon.
 - A selection is refused when the candidate configuration lists the replaced
   unit in `enabledUnits`, naming the unit and the line to remove. Operator
   files that configure the replaced service produce a plan warning.

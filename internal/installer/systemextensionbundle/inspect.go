@@ -61,7 +61,8 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 		libraryDir:   path.Join("/", extensionrecord.Prefix(bundle.Name), "lib"),
 		classes:      make(map[string]string),
 		claims:       make(map[extensionfacts.Claim]string),
-		conflicts:    make(map[string]string),
+		conflicts:    make(map[string]map[string]string),
+		replacers:    make(map[string]string),
 		objects:      make(map[string]*elfObject),
 		unitAccounts: make(map[string]*unitAccount),
 		elfBudget:    1 << 30,
@@ -110,7 +111,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 	check.accounts()
 	check.runtimeHandlers()
 	check.replacements(bundle.Claims)
-	record := extensionfacts.Record{ArtifactKind: bundle.ArtifactKind, Images: check.images}
+	record := extensionfacts.Record{ArtifactKind: bundle.ArtifactKind, Images: check.images, Replacers: check.replacers}
 	check.requirements(bundle, &record)
 	check.elfSummary(&record)
 	sortImages(record.Images)
@@ -129,8 +130,11 @@ func sortImages(images []extensionfacts.Image) {
 }
 
 type inspector struct {
-	// conflicts maps each unit named by Conflicts= to a file that names it.
-	conflicts      map[string]string
+	// conflicts maps each unit named by Conflicts= to the units that name it,
+	// each with a file that does.
+	conflicts map[string]map[string]string
+	// replacers is the Replacers of the record.
+	replacers      map[string]string
 	id, libraryDir string
 	privateID      bool
 	target         targetfacts.Facts

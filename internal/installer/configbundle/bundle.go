@@ -118,6 +118,7 @@ type SourceSpec struct {
 
 type SourceNode struct {
 	GenerationRetention *generation.Retention             `json:"generationRetention,omitempty" yaml:"generationRetention,omitempty"`
+	TimeSync            *manifest.TimeSync                `json:"timeSync,omitempty" yaml:"timeSync,omitempty"`
 	Name                string                            `yaml:"name" json:"name"`
 	ControlPlane        bool                              `yaml:"controlPlane,omitempty" json:"controlPlane,omitempty"`
 	Access              SourceAccess                      `yaml:"access,omitempty" json:"access,omitempty"`
@@ -132,6 +133,7 @@ type SourceNode struct {
 
 type SourceNodeLayer struct {
 	GenerationRetention *generation.Retention             `json:"generationRetention,omitempty" yaml:"generationRetention,omitempty"`
+	TimeSync            *manifest.TimeSync                `json:"timeSync,omitempty" yaml:"timeSync,omitempty"`
 	Access              SourceAccess                      `yaml:"access,omitempty" json:"access,omitempty"`
 	Kernel              *SourceKernelConfig               `yaml:"kernel,omitempty" json:"kernel,omitempty"`
 	HostConfiguration   SourceHostConfiguration           `yaml:"hostConfiguration,omitempty" json:"hostConfiguration,omitempty"`
@@ -799,6 +801,7 @@ func lowerNodeLayer(layer SourceNodeLayer) clusterplan.NodeLayer {
 		SSH:                 lowerSSHAccess(layer.Access.SSH),
 		Kernel:              lowerKernelConfig(layer.Kernel),
 		GenerationRetention: layer.GenerationRetention,
+		TimeSync:            layer.TimeSync,
 		HostConfiguration:   lowerHostConfiguration(layer.HostConfiguration),
 		SystemExtensions:    lowerSystemExtensions(layer.SystemExtensions),
 		Install: clusterplan.InstallLayer{
@@ -819,6 +822,7 @@ func sourceNodeLayer(node SourceNode) SourceNodeLayer {
 		Access:              node.Access,
 		Kernel:              cloneSourceKernelConfig(node.Kernel),
 		GenerationRetention: node.GenerationRetention,
+		TimeSync:            node.TimeSync,
 		HostConfiguration:   node.HostConfiguration,
 		SystemExtensions:    cloneOptionalSourceSystemExtensions(node.SystemExtensions),
 		Install:             node.Install,

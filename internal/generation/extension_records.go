@@ -32,7 +32,8 @@ const (
 	lowestExtensionRecordsFormat = 1
 
 	// extensionRecordsVersion2 is the envelope recordVersion of an attachment
-	// that holds an image without an inventory or the content of a hooked file.
+	// that holds an image without an inventory, the content of a hooked file or
+	// the unit that replaces a base unit.
 	// A writer uses it only for such an attachment, so that releases that read
 	// only persistedRecordVersion still read every other one.
 	extensionRecordsVersion2 = 2
@@ -188,6 +189,9 @@ func marshalExtensionRecords(generationID, specDigest string, records ExtensionR
 // attachment.
 func attachmentRecordVersion(attachment extensionAttachment) int {
 	for _, entry := range attachment.Extensions {
+		if len(entry.Record.Replacers) > 0 {
+			return extensionRecordsVersion2
+		}
 		for _, image := range entry.Record.Images {
 			if image.Uninventoried != "" {
 				return extensionRecordsVersion2
@@ -244,6 +248,11 @@ func validateExtensionAttachment(attachment extensionAttachment) error {
 		}
 		if len(entry.Payloads) == 0 {
 			return fmt.Errorf("extension %s: payloads are required", entry.Repository)
+		}
+		for base, unit := range entry.Record.Replacers {
+			if !slices.Contains(entry.Record.ReplacedUnits(), base) || unit == "" {
+				return fmt.Errorf("extension %s: replacer %q of %q needs a replaces-unit claim and a unit", entry.Repository, unit, base)
+			}
 		}
 		names := make(map[string]extensionrecord.Class, len(entry.Payloads))
 		for _, payload := range entry.Payloads {

@@ -96,3 +96,14 @@ on a node stops `containerd` at the first boot of the new release. The upgrade
 then fails boot health and the node returns to the previous release. Remove such
 images before you upgrade, or select the extension in `cluster.yaml`. See
 [merged extensions differ from the generation](https://github.com/katl-dev/katl/blob/main/docs/operations/troubleshoot.md#merged-extensions-differ-from-the-generation).
+
+## Name the time daemon that replaces timesyncd
+
+To run a time daemon from a system extension, such as chrony, set
+`timeSync.provider` to its service, for example `chronyd.service`, and select an
+extension that declares it replaces `systemd-timesyncd.service`. Katl starts the
+provider and masks `systemd-timesyncd.service`. Upgrade a node before you apply
+the setting to it. If your nodes have `systemd-timesyncd.service` in
+`hostConfiguration.maskedUnits` for an extension you already run, remove that
+line in the same apply. See
+[the time sync provider](https://github.com/katl-dev/katl/blob/main/docs/reference/cluster-config.md#time-sync-provider).

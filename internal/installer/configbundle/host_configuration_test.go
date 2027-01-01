@@ -235,3 +235,31 @@ func TestGenerationRetentionLayering(t *testing.T) {
 		t.Fatalf("replacement retention %d %s %v", keep, age, err)
 	}
 }
+
+func TestTimeSyncLayering(t *testing.T) {
+	source, err := DecodeSource(strings.NewReader(validSourceConfig()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.Spec.Defaults.TimeSync = &manifest.TimeSync{Provider: "chronyd.service"}
+	for _, test := range []struct {
+		name string
+		node *manifest.TimeSync
+		want string
+	}{
+		{name: "inherited", want: "chronyd.service"},
+		{name: "node returns to timesyncd", node: &manifest.TimeSync{Provider: "systemd-timesyncd.service"}, want: "systemd-timesyncd.service"},
+		{name: "node states none", node: &manifest.TimeSync{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			node := source.Spec.Nodes[0]
+			node.TimeSync = test.node
+
+			layer, err := ResolveNodeLayer(source.Spec.Defaults, node)
+
+			if err != nil || layer.TimeSync == nil || layer.TimeSync.Provider != test.want {
+				t.Fatalf("ResolveNodeLayer() time setting = %+v, %v; want provider %q", layer.TimeSync, err, test.want)
+			}
+		})
+	}
+}

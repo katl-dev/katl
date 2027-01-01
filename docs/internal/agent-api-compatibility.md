@@ -114,6 +114,13 @@ these cases it still exits successfully unless
 `--fail-on-reverification-failure` is set, while any other status, including
 `NotFound`, `InvalidArgument` and `Internal`, always fails the command.
 
+## Time sync provider transition
+
+Agents that advertise `time-sync-provider/v1` accept `timeSync` in rendered
+node configuration. `katlctl` renders it only for such agents and only when it
+is set, and otherwise stops before changing the node, naming the node to
+upgrade first.
+
 ## Management trust transition
 
 `BeginManagementTransition` and `ConfirmManagementTransition` are RPC methods

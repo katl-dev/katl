@@ -132,6 +132,7 @@ type nodeConfigurationOverlay struct {
 	SystemRole           string                       `json:"systemRole,omitempty" yaml:"systemRole,omitempty"`
 	Kernel               *manifest.KernelConfig       `json:"kernel,omitempty" yaml:"kernel,omitempty"`
 	HostConfiguration    *manifest.HostConfiguration  `json:"hostConfiguration,omitempty" yaml:"hostConfiguration,omitempty"`
+	TimeSync             *manifest.TimeSync           `json:"timeSync,omitempty" yaml:"timeSync,omitempty"`
 	SystemExtensions     *[]manifest.SystemExtension  `json:"systemExtensions,omitempty" yaml:"systemExtensions,omitempty"`
 	Volumes              *[]manifest.Volume           `json:"volumes,omitempty" yaml:"volumes,omitempty"`
 	Kubernetes           *manifest.KubernetesConfig   `json:"kubernetes,omitempty" yaml:"kubernetes,omitempty"`
@@ -273,6 +274,7 @@ func (overlay nodeConfigurationOverlay) nodeOverlay(changedConfigs map[string]st
 		Kernel:              overlay.Kernel,
 		GenerationRetention: overlay.GenerationRetention,
 		HostConfiguration:   overlay.HostConfiguration,
+		TimeSync:            overlay.TimeSync,
 		SystemExtensions:    overlay.SystemExtensions,
 		Volumes:             overlay.Volumes,
 		Kubernetes:          overlay.Kubernetes,

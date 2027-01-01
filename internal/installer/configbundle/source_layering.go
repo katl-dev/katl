@@ -16,6 +16,10 @@ func mergeSourceNodeLayer(base, next SourceNodeLayer) (SourceNodeLayer, error) {
 		policy := *next.GenerationRetention
 		out.GenerationRetention = &policy
 	}
+	if next.TimeSync != nil {
+		timeSync := *next.TimeSync
+		out.TimeSync = &timeSync
+	}
 	if keys, ok := next.Access.SSH.AuthorizedKeys.Get(); ok {
 		out.Access.SSH.AuthorizedKeys = supplied(slices.Clone(keys))
 	}
@@ -650,6 +654,12 @@ func validateResolvedSourceNodeLayerIssues(path string, layer SourceNodeLayer) [
 	if layer.GenerationRetention != nil {
 		if _, _, err := layer.GenerationRetention.Limits(); err != nil {
 			errs = append(errs, fmt.Errorf("%s.generationRetention: %w", path, err))
+		}
+	}
+	if layer.TimeSync != nil {
+		// The masked units are merged later; the manifest checks the two together.
+		if err := layer.TimeSync.Validate(nil); err != nil {
+			errs = append(errs, fmt.Errorf("%s.%w", path, err))
 		}
 	}
 	if err := validateSourceHostConfiguration(path+".hostConfiguration", layer.HostConfiguration); err != nil {

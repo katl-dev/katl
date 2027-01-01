@@ -152,7 +152,8 @@ handler files and operator overrides do not change with the version.
 | Mask of a replaced base unit | Masks the unit under `/run/systemd/system`, for an extension with a [`replaces-unit` claim](adr-020-external-extension-abi.md#replacing-a-base-service) | Set and removed in the same journaled step as the extension's other entries |
 
 Removing an extension deletes its mask, and the existing owner of configured
-units then starts the base unit if the generation enables it, as at boot.
+units then starts the base unit if the generation enables it, as at boot. The
+unit that replaces it is enabled only while its extension is mounted.
 
 Unit files are copied because the service manager requires a linked unit
 file to be readable when it starts, which a file on a later mount is not.

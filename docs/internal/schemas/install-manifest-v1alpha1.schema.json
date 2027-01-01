@@ -65,6 +65,16 @@
         "hostConfiguration": {
           "$ref": "#/$defs/hostConfiguration"
         },
+        "timeSync": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": "string",
+              "description": "Service of a selected extension that replaces systemd-timesyncd.service."
+            }
+          }
+        },
         "kubernetes": {
           "$ref": "#/$defs/kubernetesConfig"
         },

@@ -852,10 +852,33 @@ func TestInspectReplacesUnitClaim(t *testing.T) {
 	for _, test := range []struct {
 		name, content string
 		claims        []extensionfacts.Claim
-		want          string
-		replaces      bool
+		// others maps further unit files of the image to their content.
+		others   map[string]string
+		want     string
+		replaces bool
 	}{
 		{name: "declared beside the conflict", content: conflict, claims: []extensionfacts.Claim{claim}, replaces: true},
+		{
+			name:    "two units with the conflict",
+			content: conflict,
+			others:  map[string]string{"/usr/lib/systemd/system/chrony-wait.service": conflict},
+			claims:  []extensionfacts.Claim{claim},
+			want:    "claim replaces-unit/systemd-timesyncd.service has units chrony-wait.service, chronyd.service with Conflicts=",
+		},
+		{
+			name:     "conflict repeated in a drop-in of the unit",
+			content:  conflict,
+			others:   map[string]string{"/usr/lib/systemd/system/chronyd.service.d/10-a.conf": conflict},
+			claims:   []extensionfacts.Claim{claim},
+			replaces: true,
+		},
+		{
+			name:    "conflict in a unit that is not a service",
+			content: "[Unit]\n",
+			others:  map[string]string{"/usr/lib/systemd/system/chrony.timer": conflict},
+			claims:  []extensionfacts.Claim{claim},
+			want:    "is replaced by chrony.timer, which is not a service with a concrete name",
+		},
 		{name: "conflict without the claim", content: conflict},
 		{
 			name:    "claim without the conflict",
@@ -877,11 +900,14 @@ func TestInspectReplacesUnitClaim(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			sysext := inspectionImage(t, []tarEntry{
+			entries := []tarEntry{
 				{name: inspectSysextPath, content: inspectSysextRelease},
 				{name: unit, content: test.content},
-			})
-			bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
+			}
+			for name, content := range test.others {
+				entries = append(entries, tarEntry{name: name, content: content})
+			}
+			bundle, readers := inspectionBundle(inspectionImage(t, entries), nil, "core", "systemd.units")
 			bundle.Claims = test.claims
 
 			result, err := Inspect(bundle, readers, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()})
@@ -893,8 +919,12 @@ func TestInspectReplacesUnitClaim(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Inspect() error = %v", err)
 			}
-			if got := slices.Contains(result.Claims, claim); got != test.replaces {
-				t.Fatalf("claims = %v, want replacement %v", result.Claims, test.replaces)
+			var replacer string
+			if test.replaces {
+				replacer = "chronyd.service"
+			}
+			if got := slices.Contains(result.Claims, claim); got != test.replaces || result.Replacers[claim.Name] != replacer {
+				t.Fatalf("claims = %v, replacers = %v, want replacement %v", result.Claims, result.Replacers, test.replaces)
 			}
 		})
 	}

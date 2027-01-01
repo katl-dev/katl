@@ -113,6 +113,7 @@ func InspectSelectedNode(selected SelectedNodeMaterial) (NodeResolution, error) 
 		Access:              resolved.Access,
 		Kernel:              resolved.Kernel,
 		GenerationRetention: resolved.GenerationRetention,
+		TimeSync:            resolved.TimeSync,
 		HostConfiguration:   resolved.HostConfiguration,
 		SystemExtensions:    resolved.SystemExtensions,
 		Install:             resolved.Install,
@@ -210,6 +211,9 @@ func nodeProvenance(node SourceNode, resolved SourceNodeLayer, base string) []Fi
 	}
 	if resolved.GenerationRetention != nil {
 		choose("generationRetention", node.GenerationRetention != nil)
+	}
+	if resolved.TimeSync != nil {
+		choose("timeSync", node.TimeSync != nil)
 	}
 	if resolved.Kernel != nil {
 		choose("kernel", node.Kernel != nil)
@@ -538,6 +542,7 @@ func DiffNodeResolutions(before, after NodeResolution) (ConfigDiff, error) {
 	add(base+".controlPlane", before.Effective.ControlPlane, after.Effective.ControlPlane)
 	add(base+".access.ssh.authorizedKeys", before.Effective.Access.SSH.AuthorizedKeys.Value(), after.Effective.Access.SSH.AuthorizedKeys.Value())
 	add(base+".generationRetention", before.Effective.GenerationRetention, after.Effective.GenerationRetention)
+	add(base+".timeSync", before.Effective.TimeSync, after.Effective.TimeSync)
 	add(base+".kernel", before.Effective.Kernel, after.Effective.Kernel)
 	add(base+".hostConfiguration.sysfs", before.Effective.HostConfiguration.Sysfs.Value(), after.Effective.HostConfiguration.Sysfs.Value())
 	add(base+".hostConfiguration.maskedUnits", before.Effective.HostConfiguration.MaskedUnits.Value(), after.Effective.HostConfiguration.MaskedUnits.Value())
@@ -655,6 +660,8 @@ func classifyDiffPath(path string) (string, string, string) {
 		return "online-applicable", "", "preserved netdevs change only how later netdev changes apply"
 	case strings.Contains(path, ".hostConfiguration"):
 		return "online-or-next-boot", "", "the concrete file or sysfs change determines whether live preflight succeeds"
+	case strings.HasSuffix(path, ".timeSync"):
+		return "online-or-next-boot", "", "a time service changes with the extension that provides it"
 	case strings.Contains(path, ".systemExtensions"):
 		return "online-or-next-boot", "", "configuration and unit changes can apply live; replacing extension payloads requires next boot"
 	case strings.Contains(path, ".kernel"), strings.Contains(path, ".authorizedKeys"):

@@ -22,6 +22,33 @@ func (request TrustedBundleRequest) replacedUnits() ([]string, error) {
 	return generation.ReplacedUnits(mounted), nil
 }
 
+// replacements returns the units that replacedUnits returns, each with the
+// repository of the extension that replaces it.
+func (request TrustedBundleRequest) replacements() ([]systemextensionbundle.Replacement, error) {
+	units, err := request.replacedUnits()
+	if err != nil || len(units) == 0 {
+		return nil, err
+	}
+	source, err := request.sourceGeneration()
+	if err != nil {
+		return nil, err
+	}
+	var records []generation.ExtensionEntry
+	if source.Records != nil {
+		records = source.Records.Extensions
+	}
+	selected := systemextensionbundle.Replacements(request.CurrentManifest.Node, records)
+	replaced := make([]systemextensionbundle.Replacement, 0, len(units))
+	for _, unit := range units {
+		replacement := systemextensionbundle.Replacement{Unit: unit}
+		if i := slices.IndexFunc(selected, func(r systemextensionbundle.Replacement) bool { return r.Unit == unit }); i >= 0 {
+			replacement = selected[i]
+		}
+		replaced = append(replaced, replacement)
+	}
+	return replaced, nil
+}
+
 // replacementWarnings states what the candidate's extensions replace, and which
 // operator files configure a replaced unit.
 func replacementWarnings(node manifest.NodeConfig, records []generation.ExtensionEntry) []string {
