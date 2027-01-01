@@ -252,6 +252,13 @@ func TestInterruptedLiveApplyAcceptsTheSameApplyAgain(t *testing.T) {
 
 // A live apply is interrupted after systemd may have mounted its candidate.
 func TestInterruptedLiveApplyKeepsTheLinkedCandidate(t *testing.T) {
+	t.Run("candidate", func(t *testing.T) { interruptedLinkedApply(t, false) })
+	// A first recovery pass stopped before it released the operation.
+	t.Run("already abandoned", func(t *testing.T) { interruptedLinkedApply(t, true) })
+}
+
+func interruptedLinkedApply(t *testing.T, abandoned bool) {
+	t.Helper()
 	server := newTestServer(t)
 	writeConfigApplyBaseState(t, server.Root)
 	link := filepath.Join(server.Root, "run/confexts/katl-node")
@@ -267,6 +274,16 @@ func TestInterruptedLiveApplyKeepsTheLinkedCandidate(t *testing.T) {
 		_, err := server.ApplyGeneration(context.Background(), apply)
 		return err
 	})
+	// The cut may also fall after promotion wrote the loader entry.
+	_, _, entry, err := executor.writeCandidateLoaderEntry(context.Background(), "generation-live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if abandoned {
+		if err := abandonCandidateGeneration(server.Root, "generation-live", "generation-apply-01", "interrupted", server.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -288,6 +305,9 @@ func TestInterruptedLiveApplyKeepsTheLinkedCandidate(t *testing.T) {
 	record, err := server.Store.Read(ids[0])
 	if err != nil || !record.Terminal || record.GenerationCommitState != operation.GenerationCommitAbandoned || !strings.Contains(record.NextAction, "katlctl node reboot") {
 		t.Fatalf("recovered apply = %+v, %v", record, err)
+	}
+	if _, err := os.Stat(filepath.Join(server.Root, "efi", entry)); !os.IsNotExist(err) {
+		t.Fatalf("the interrupted generation is still bootable: %v", err)
 	}
 	executor.ConfigApplyRunner = &fakeConfigApplyRunner{}
 	apply.ClientRequestId, apply.CandidateGenerationId = "retry", "generation-retry"
