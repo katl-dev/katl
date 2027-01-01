@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"gopkg.in/yaml.v3"
 )
@@ -33,17 +34,12 @@ func (e *Executor) executeKubeadmUpgradePrepare(ctx context.Context, record oper
 	if err := verifyFileDigest(rootedRuntimePath(e.Root, request.TargetSysextPath), request.TargetSysextSHA256, request.TargetSysextSize); err != nil {
 		return e.failKubeadmUpgrade(record, "etcd-prepare", err, false)
 	}
-	toolRoot := rootedRuntimePath(e.Root, filepath.Join("/var/lib/katl/operations", record.OperationID, "tools/kubernetes"))
-	if err := os.MkdirAll(toolRoot, 0o700); err != nil {
-		return e.failKubeadmUpgrade(record, "etcd-prepare", err, false)
+	toolMount, releaseTool, err := e.mountTargetKubernetes(ctx, generation.ExtensionRef{Path: request.TargetSysextPath, SHA256: request.TargetSysextSHA256})
+	defer releaseTool()
+	if err != nil {
+		return e.failKubeadmUpgrade(record, "etcd-prepare", fmt.Errorf("mount target Kubernetes payload: %w", err), false)
 	}
-	// Register cleanup before acquisition: a failed mount can still leave a view.
-	defer e.toolRunner()(context.Background(), []string{"systemd-dissect", "--umount", toolRoot}, nil)
-	result := e.toolRunner()(ctx, []string{"systemd-dissect", "--mount", "--read-only", rootedRuntimePath(e.Root, request.TargetSysextPath), toolRoot}, nil)
-	if result.Err != nil || result.ExitStatus != 0 {
-		return e.failKubeadmUpgrade(record, "etcd-prepare", fmt.Errorf("mount target kubeadm: %s", toolFailure(result)), false)
-	}
-	kubeadm := filepath.Join(toolRoot, "usr/bin/kubeadm")
+	kubeadm := filepath.Join(rootedRuntimePath(e.Root, toolMount), "usr/bin/kubeadm")
 	version := e.toolRunner()(ctx, []string{kubeadm, "version", "-o", "short"}, nil)
 	if version.Err != nil || version.ExitStatus != 0 || strings.TrimSpace(string(version.Stdout)) != request.TargetPayloadVersion {
 		return e.failKubeadmUpgrade(record, "etcd-prepare", fmt.Errorf("target kubeadm version does not match %s", request.TargetPayloadVersion), false)

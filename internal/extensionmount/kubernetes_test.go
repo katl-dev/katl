@@ -79,6 +79,36 @@ func TestActivateKubernetesReplacesThePayload(t *testing.T) {
 	assertPayload(t, root, booted)
 }
 
+func TestMountedKubernetesIsNotSwitchedTo(t *testing.T) {
+	root := t.TempDir()
+	booted := writeGeneration(t, root, map[string]string{"kubernetes": "katl.system-extension.v1"})["kubernetes"]
+	target := writeImage(t, root, "upgrade").Ref
+	commands := &fakeMounts{t: t, root: root, image: payload}
+	if err := ActivateBooted(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("ActivateBooted() error = %v", err)
+	}
+
+	mount, err := MountKubernetes(t.Context(), root, target, commands)
+
+	if err != nil {
+		t.Fatalf("MountKubernetes() error = %v", err)
+	}
+	assertPayload(t, root, booted)
+	// Releasing the payload the node runs from leaves it in place.
+	for _, ref := range []generation.ExtensionRef{booted, target} {
+		if err := ReleaseKubernetes(root, ref, commands); err != nil {
+			t.Fatalf("ReleaseKubernetes(%s) error = %v", ref.Path, err)
+		}
+	}
+	assertPayload(t, root, booted)
+	if _, err := os.Lstat(filepath.Join(root, mount)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the released payload is still mounted: %v", err)
+	}
+	if _, mounted, err := mountOptions(root, mount); err != nil || mounted {
+		t.Errorf("mount table holds the released payload: %t, %v", mounted, err)
+	}
+}
+
 func TestActivateKubernetesRefusesAnotherImage(t *testing.T) {
 	root := t.TempDir()
 	write(t, filepath.Join(root, "proc/self/mountinfo"), "")

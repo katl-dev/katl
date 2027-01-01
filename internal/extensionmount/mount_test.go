@@ -390,7 +390,7 @@ type fakeMounts struct {
 func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
 	target := args[len(args)-1]
 	mount := strings.TrimPrefix(target, f.root)
-	if name == "mountpoint" || name == "umount" {
+	if name == "mountpoint" || name == "umount" || args[0] == "--umount" {
 		return f.release(name, target, mount)
 	}
 	if name == "systemd-dissect" {

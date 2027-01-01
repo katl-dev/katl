@@ -532,15 +532,11 @@ func TestExecutorKeepsRecoveryRequiredAfterKubeadmMutationFailure(t *testing.T) 
 	if _, err := nodeidentity.WriteEnrollment(root, "worker-1", "0123456789abcdef0123456789abcdef", nil); err != nil {
 		t.Fatal(err)
 	}
-	sawUnmount := false
 	sawAPIServerDrain := false
 	executor.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
 		joined := strings.Join(argv, " ")
 		if strings.Contains(joined, "/usr/bin/killall") {
 			sawAPIServerDrain = true
-		}
-		if strings.Contains(joined, "systemd-dissect --umount") {
-			sawUnmount = true
 		}
 		if strings.Contains(joined, "/usr/bin/kubeadm version") {
 			return ToolResult{Stdout: []byte("v1.36.2\n")}
@@ -583,9 +579,6 @@ func TestExecutorKeepsRecoveryRequiredAfterKubeadmMutationFailure(t *testing.T) 
 	}
 	if strings.Contains(string(data), "0123456789abcdef") {
 		t.Fatalf("diagnostic leaked secret: %q", data)
-	}
-	if sawUnmount {
-		t.Fatal("operation-private target kubeadm repair view was removed after mutation failure")
 	}
 	if sawAPIServerDrain {
 		t.Fatal("worker upgrade drained kube-apiserver")
@@ -1144,7 +1137,7 @@ func TestExecutorRefusesUpgradeBeforeMutationWhenSafetyGateFails(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: "verify referenced etcd snapshot"},
-		{name: "private sysext mount", failCommand: "systemd-dissect --mount", want: "mount operation-private target sysext"},
+		{name: "target payload mount", failCommand: "--mount --mkdir", want: "mount target Kubernetes payload"},
 		{name: "kubelet gate reload", failCommand: "systemctl daemon-reload", want: "load target kubelet activation gate"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
