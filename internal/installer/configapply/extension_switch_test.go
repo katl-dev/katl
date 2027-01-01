@@ -89,6 +89,76 @@ func TestSwitchExtensionsReportsAFailedUnit(t *testing.T) {
 	}
 }
 
+func TestSwitchExtensionsEnablesTemplateInstances(t *testing.T) {
+	const instance = "worker@a.service"
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.writeGeneration("none", "")
+	node.writeGeneration("v1", "v1", "worker@.service")
+	node.writeGeneration("v2", "v2", instance)
+	executor := Executor{Root: node.root, Runner: node}
+	change := func(from, to string) {
+		t.Helper()
+		node.log = nil
+		if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: from, To: to}); err != nil {
+			t.Fatalf("switch %s to %s: %v", from, to, err)
+		}
+	}
+
+	change("none", "v2")
+	node.assertOrder("reenable "+instance, "restart "+instance)
+
+	change("v2", "none")
+	node.assertOrder("disable " + instance)
+
+	change("none", "v1")
+	change("v1", "v2")
+	node.assertOrder("reenable "+instance, "restart "+instance)
+}
+
+// A configuration image can change while the sysext stays the same.
+func TestSwitchExtensionsRestartsOnAConfextChange(t *testing.T) {
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.writeGeneration("v1", "v1", "chronyd.service")
+	node.writeGeneration("reconfigured", "v1", "chronyd.service")
+	changed, err := ReadGenerationManifest(node.root, "reconfigured")
+	if err != nil {
+		t.Fatal(err)
+	}
+	extension := &changed.Node.SystemExtensions[0]
+	extension.Payloads = append(extension.Payloads, manifest.SystemExtensionPayloadRef{
+		Name: "chrony.confext.raw", Role: "systemd-confext", MediaType: "application/vnd.katl.confext", Digest: "sha256:" + strings.Repeat("c", 64), SizeBytes: 1,
+	})
+	if err := WriteGenerationManifest(node.root, "reconfigured", changed); err != nil {
+		t.Fatal(err)
+	}
+	executor := Executor{Root: node.root, Runner: node}
+	change := ExtensionSwitch{From: "v1", To: "reconfigured"}
+	if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	node.active = map[string]string{"chronyd.service": "active"}
+	node.log = nil
+
+	if _, err := executor.switchExtensions(t.Context(), change); err != nil {
+		t.Fatal(err)
+	}
+	node.assertOrder("stop chronyd.service", "restart chronyd.service")
+
+	// The sysext mount is still the running one.
+	node.log = nil
+	node.detached = false
+	if err := executor.DetachReplaced(t.Context(), change); err != nil {
+		t.Fatal(err)
+	}
+	if node.detached {
+		t.Error("DetachReplaced detached the mounted sysext")
+	}
+}
+
 // A oneshot that waits for the network, like chrony-wait, never finishes
 // starting while its servers are unreachable.
 func TestSwitchExtensionsDoesNotWaitForAOneshot(t *testing.T) {
@@ -124,6 +194,7 @@ type switchNode struct {
 	active         map[string]string
 	failAfterStart string
 	oneshot        string
+	detached       bool
 	log            []string
 }
 
@@ -135,6 +206,8 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 		for name, content := range n.images[filepath.Base(last)] {
 			writeConfigurationFile(n.t, filepath.Join(last, name), content)
 		}
+	case argv[0] == "mountpoint" || argv[0] == "umount" || argv[0] == "systemd-dissect" && argv[1] == "--umount":
+		n.detached = true
 	case argv[0] == "mount":
 		n.writeMountinfo("90 1 7:0 / " + strings.TrimPrefix(last, n.root) + " ro,nosuid,nodev - erofs /dev/loop0 ro\n")
 	case argv[0] == "systemctl" && argv[1] == "show" && argv[2] == "--property=Type":
@@ -221,13 +294,17 @@ func (n *switchNode) writeGeneration(id, version string, units ...string) {
 			ArtifactVersion: version, PayloadVersion: version, Architecture: "x86_64", SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
 			Payloads: []manifest.SystemExtensionPayloadRef{{Name: "chrony.raw", Role: "systemd-sysext", MediaType: "application/vnd.katl.sysext", Digest: "sha256:" + digest, SizeBytes: 1}},
 		}
+		// An instance in units enables that instance of a provided template.
 		for _, unit := range units {
-			image["usr/lib/systemd/system/"+unit] = "[Unit]\n"
-			paths["usr/lib/systemd/system/"+unit] = pathinventory.Entry{Type: pathinventory.File}
+			file := templateOf(unit)
+			image["usr/lib/systemd/system/"+file] = "[Unit]\n"
+			paths["usr/lib/systemd/system/"+file] = pathinventory.Entry{Type: pathinventory.File}
 			// Inspection records every unit file as hooked.
 			unitSum := sha256.Sum256([]byte("[Unit]\n"))
-			hooked = append(hooked, extensionfacts.HookedFile{Path: "usr/lib/systemd/system/" + unit, SHA256: hex.EncodeToString(unitSum[:])})
-			extension.Units = append(extension.Units, manifest.SystemExtensionUnit{Name: unit, Enable: true})
+			hooked = append(hooked, extensionfacts.HookedFile{Path: "usr/lib/systemd/system/" + file, SHA256: hex.EncodeToString(unitSum[:])})
+			if !isTemplate(unit) {
+				extension.Units = append(extension.Units, manifest.SystemExtensionUnit{Name: unit, Enable: true})
+			}
 		}
 		n.images[digest] = image
 		node.Node.SystemExtensions = []manifest.SystemExtension{extension}

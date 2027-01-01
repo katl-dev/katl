@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionmount"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/imagemount"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 )
 
 // A unit that is not running this long after it started fails the change. A
@@ -27,10 +28,14 @@ type ExtensionSwitch struct {
 }
 
 type generationExtensions struct {
-	mounted  map[string]generation.MountedExtension
-	replaced []string
-	units    map[string][]string
-	enabled  []string
+	mounted map[string]generation.MountedExtension
+	// selections and ids are the selected extensions and the IDs they are
+	// mounted under, by repository.
+	selections map[string]manifest.SystemExtension
+	ids        map[string]string
+	replaced   []string
+	units      map[string][]string
+	enabled    []string
 }
 
 // switchExtensions stops the units of the changed extensions, replaces their
@@ -103,7 +108,7 @@ func (e Executor) switchExtensions(ctx context.Context, change ExtensionSwitch) 
 			return true, err
 		}
 	}
-	disable := slices.Concat(intersection(from.enabled, old), intersection(from.enabled, newlyReplaced))
+	disable := providedBy(from.enabled, slices.Concat(old, newlyReplaced))
 	if err := e.runCommands(ctx, runtimeDisableCommands(disable)); err != nil {
 		return true, err
 	}
@@ -118,7 +123,7 @@ func (e Executor) switchExtensions(ctx context.Context, change ExtensionSwitch) 
 	}
 	var activation HostConfigurationActivationPlan
 	activation.addCommand("systemd-daemon-reload", "reload", "systemd manager", "systemctl", "daemon-reload")
-	enable := slices.Concat(intersection(to.enabled, provided), intersection(to.enabled, released))
+	enable := providedBy(to.enabled, slices.Concat(provided, released))
 	activation.addUnitEnablement(enable)
 	if len(enable) > 0 {
 		activation.addCommand("systemd-enable-reload", "reload", "systemd manager", "systemctl", "daemon-reload")
@@ -129,7 +134,7 @@ func (e Executor) switchExtensions(ctx context.Context, change ExtensionSwitch) 
 
 	restart := slices.Clone(enable)
 	for _, unit := range active {
-		if slices.Contains(provided, templateOf(unit)) && !slices.Contains(restart, unit) {
+		if provides(provided, unit) && !slices.Contains(restart, unit) {
 			restart = append(restart, unit)
 		}
 	}
@@ -271,7 +276,8 @@ func (e Executor) DetachReplaced(ctx context.Context, change ExtensionSwitch) er
 	}
 	var failures []error
 	for _, id := range changedExtensions(from, to) {
-		if previous, ok := from.mounted[id]; ok {
+		// A change of configuration alone leaves the running image mounted.
+		if previous, ok := from.mounted[id]; ok && to.mounted[id].Ref.SHA256 != previous.Ref.SHA256 {
 			mount := filepath.Join(e.Root, extensionmount.MountPoint(previous))
 			if _, err := os.Stat(mount); errors.Is(err, os.ErrNotExist) {
 				continue
@@ -299,6 +305,9 @@ func readGenerationExtensions(root, id string) (generationExtensions, error) {
 		mounted:  make(map[string]generation.MountedExtension, len(mounted)),
 		replaced: generation.ReplacedUnits(mounted),
 		units:    make(map[string][]string, len(mounted)),
+
+		selections: selectionsByRepository(node.Node.SystemExtensions),
+		ids:        make(map[string]string, len(mounted)),
 	}
 	activation := node.Node.UnitActivation()
 	extensions.enabled = enablable(slices.Concat(activation.Enabled, activation.Required), extensions.replaced)
@@ -315,6 +324,7 @@ func readGenerationExtensions(root, id string) (generationExtensions, error) {
 			for _, payload := range entry.Payloads {
 				if payload.SHA256 == extension.Ref.SHA256 {
 					extensions.units[extension.ID] = providedUnits(entry.Record)
+					extensions.ids[entry.Repository] = extension.ID
 				}
 			}
 		}
@@ -322,24 +332,19 @@ func readGenerationExtensions(root, id string) (generationExtensions, error) {
 	return extensions, nil
 }
 
+// changedExtensions returns the IDs of the mounted extensions whose selection
+// changes.
 func changedExtensions(from, to generationExtensions) []string {
 	var changed []string
-	for id, previous := range from.mounted {
-		if next, ok := to.mounted[id]; !ok || next.Ref.SHA256 != previous.Ref.SHA256 {
-			changed = append(changed, id)
-		}
-	}
-	for id := range to.mounted {
-		if _, ok := from.mounted[id]; !ok {
-			changed = append(changed, id)
+	for _, repository := range changedSelections(from.selections, to.selections) {
+		for _, side := range []generationExtensions{from, to} {
+			if id, ok := side.ids[repository]; ok {
+				changed = append(changed, id)
+			}
 		}
 	}
 	slices.Sort(changed)
-	return changed
-}
-
-func intersection(left, right []string) []string {
-	return slices.DeleteFunc(slices.Clone(left), func(value string) bool { return !slices.Contains(right, value) })
+	return slices.Compact(changed)
 }
 
 func isTemplate(unit string) bool {

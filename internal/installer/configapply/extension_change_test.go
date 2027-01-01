@@ -20,6 +20,14 @@ func TestPlanExtensionChange(t *testing.T) {
 	node.writeGeneration("v1", "v1", "chronyd.service", "helper.service", "old.service")
 	node.writeGeneration("v2", "v2", "chronyd.service", "helper.service")
 
+	provideWorker := func(r *extensionfacts.Record) {
+		r.Images[0].Paths["usr/lib/systemd/system/worker@.service"] = pathinventory.Entry{Type: pathinventory.File}
+	}
+	enableWorker := func(_, desired *manifest.Manifest) {
+		extension := &desired.Node.SystemExtensions[0]
+		extension.Units = append(extension.Units, manifest.SystemExtensionUnit{Name: "worker@a.service", Enable: true})
+	}
+
 	for name, test := range map[string]struct {
 		candidate func(*extensionfacts.Record)
 		install   bool
@@ -80,6 +88,22 @@ func TestPlanExtensionChange(t *testing.T) {
 				desired.Node.SystemExtensions[0].Configuration.Files = []manifest.HostConfigurationFile{{Path: "/etc/sysctl.d/90-chrony.conf", Content: &content}}
 			},
 			reason: "restarting its units does not apply",
+		},
+		"install that enables a template instance": {
+			install: true, live: true, selection: enableWorker, candidate: provideWorker,
+			effects: []string{
+				"install system extension registry.example/chrony",
+				"start systemd unit chronyd.service", "start systemd unit helper.service", "stop systemd unit " + timesync,
+				"start systemd unit worker@a.service",
+			},
+		},
+		"update that enables a template instance": {
+			live: true, selection: enableWorker, candidate: provideWorker,
+			effects: []string{
+				"update system extension registry.example/chrony",
+				"restart systemd unit chronyd.service", "restart systemd unit helper.service", "stop systemd unit old.service",
+				"start systemd unit worker@a.service",
+			},
 		},
 		"containerd configuration": {
 			candidate: func(r *extensionfacts.Record) {

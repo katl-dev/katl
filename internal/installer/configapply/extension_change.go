@@ -67,11 +67,12 @@ func (request TrustedBundleRequest) planExtensionChange(node manifest.NodeConfig
 		}
 	}
 	slices.Sort(repositories)
+	changed := changedSelections(before, after)
 
 	for _, repository := range repositories {
 		old, wasSelected := before[repository]
 		next, selected := after[repository]
-		if wasSelected && selected && reflect.DeepEqual(old.Payloads, next.Payloads) {
+		if !slices.Contains(changed, repository) {
 			if len(changedUnitEntries(old, next)) > 0 || len(changedFiles(old, next)) > 0 {
 				change.reasons = append(change.reasons, fmt.Sprintf("the apply also changes the units or configuration of system extension %q, which does not apply together with another extension's image", repository))
 			}
@@ -118,17 +119,25 @@ func (request TrustedBundleRequest) planExtensionChange(node manifest.NodeConfig
 		change.effects = append(change.effects, plannedEffect(action, "system extension "+repository))
 
 		units := make(map[string]string)
+		activation := node.UnitActivation()
+		enabled := slices.Concat(activation.Enabled, activation.Required)
+		var instances []string
 		if previous != nil {
-			for _, unit := range providedUnits(previous.Record) {
+			running := request.CurrentManifest.Node.UnitActivation()
+			provided := providedUnits(previous.Record)
+			instances = providedBy(slices.Concat(running.Enabled, running.Required), provided)
+			for _, unit := range slices.Concat(provided, instances) {
 				units[unit] = "stop"
 			}
 		}
 		if candidate != nil {
-			activation := node.UnitActivation()
-			for _, unit := range providedUnits(candidate.Record) {
+			provided := providedUnits(candidate.Record)
+			// A running instance of a template restarts whether or not it is
+			// enabled, so the instances of both selections are listed.
+			for _, unit := range slices.Concat(provided, providedBy(slices.Concat(instances, enabled), provided)) {
 				switch {
-				case slices.Contains(activation.Enabled, unit) || slices.Contains(activation.Required, unit):
-					units[unit] = cmp.Or(map[string]string{"stop": "restart"}[units[unit]], "start")
+				case slices.Contains(enabled, unit):
+					units[unit] = cmp.Or(map[string]string{"stop": "restart", "restart": "restart"}[units[unit]], "start")
 				case units[unit] == "stop":
 					units[unit] = "restart-if-active"
 				}
@@ -165,13 +174,13 @@ func outsideSwitch(old, next manifest.SystemExtension, previous, candidate *gene
 	}
 	var blockers []string
 	for _, name := range changedUnitEntries(old, next) {
-		if !slices.Contains(provided, templateOf(name)) {
+		if !provides(provided, name) {
 			blockers = append(blockers, fmt.Sprintf("it configures unit %s, which it does not provide", name))
 		}
 	}
 	for _, file := range changedFiles(old, next) {
 		if dropIn, ok := strings.CutPrefix(file, "/etc/systemd/system/"); ok {
-			if unit, _, nested := strings.Cut(dropIn, ".d/"); nested && slices.Contains(provided, templateOf(unit)) {
+			if unit, _, nested := strings.Cut(dropIn, ".d/"); nested && provides(provided, unit) {
 				continue
 			}
 		}
@@ -276,6 +285,36 @@ func selectionsByRepository(extensions []manifest.SystemExtension) map[string]ma
 		}
 	}
 	return selected
+}
+
+// changedSelections returns, sorted, the repositories whose payloads differ
+// between two selections, including those installed or removed. Planning and
+// switching both take the changed extensions from it.
+func changedSelections(before, after map[string]manifest.SystemExtension) []string {
+	var changed []string
+	for repository, old := range before {
+		if next, ok := after[repository]; !ok || !reflect.DeepEqual(old.Payloads, next.Payloads) {
+			changed = append(changed, repository)
+		}
+	}
+	for repository := range after {
+		if _, ok := before[repository]; !ok {
+			changed = append(changed, repository)
+		}
+	}
+	slices.Sort(changed)
+	return changed
+}
+
+// provides reports whether one of the unit files in provided defines unit,
+// either by its name or as the template it is an instance of.
+func provides(provided []string, unit string) bool {
+	return slices.Contains(provided, unit) || slices.Contains(provided, templateOf(unit))
+}
+
+// providedBy returns the units that the unit files in provided define.
+func providedBy(units, provided []string) []string {
+	return slices.DeleteFunc(slices.Clone(units), func(unit string) bool { return !provides(provided, unit) })
 }
 
 // applyTo states the extension change on the planner's domain change, so that
