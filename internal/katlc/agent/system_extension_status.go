@@ -16,10 +16,12 @@ import (
 	"github.com/katl-dev/katl/internal/extensionmount"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
-func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, desiredGeneration string, runner ToolRunner) ([]*agentapi.SystemExtensionStatus, error) {
+func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, desiredGeneration string, policy targetfacts.Policy, runner ToolRunner) ([]*agentapi.SystemExtensionStatus, error) {
 	currentManifest, currentErr := generationManifest(root, currentGeneration)
 	if currentErr != nil && !errors.Is(currentErr, os.ErrNotExist) {
 		return nil, currentErr
@@ -49,6 +51,7 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 			return nil, err
 		}
 	}
+	warn := legacyExtensionWarner(root, desiredGeneration, currentGeneration, policy)
 	current := extensionsByRepository(currentManifest.Node.SystemExtensions)
 	desired := extensionsByRepository(desiredManifest.Node.SystemExtensions)
 	names := make([]string, 0, len(current)+len(desired))
@@ -93,6 +96,7 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 			status.StagingState = extensionStagingState(root, desiredSpec, want)
 			status.Files = extensionFileStatus(want)
 			status.Payloads = extensionPayloadStatus(root, currentSpec, desiredSpec, mounted, want)
+			status.LegacyRefusalWarning = warn(want)
 		}
 		if observedNow {
 			status.ActivationState = extensionActivationState(root, currentSpec, mounted, observed)
@@ -107,6 +111,29 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 		out = append(out, status)
 	}
 	return out, nil
+}
+
+// legacyExtensionWarner warns about the selections of the desired generation,
+// which is the current one unless another is committed to boot. Records that
+// cannot be read leave a bundle's kind unknown, so nothing is said about it.
+func legacyExtensionWarner(root, desiredGeneration, currentGeneration string, policy targetfacts.Policy) func(manifest.SystemExtension) string {
+	id := desiredGeneration
+	if id == "" {
+		id = currentGeneration
+	}
+	var records []generation.ExtensionEntry
+	if _, warns := policy.LegacyRefusal(); warns && id != "" {
+		stored, err := generation.ReadExtensionRecords(root, id)
+		if err != nil {
+			return func(manifest.SystemExtension) string { return "" }
+		}
+		if stored != nil {
+			records = stored.Extensions
+		}
+	}
+	return func(selection manifest.SystemExtension) string {
+		return systemextensionbundle.LegacyWarning(policy, selection, records)
+	}
 }
 
 func generationManifest(root, generationID string) (manifest.Manifest, error) {

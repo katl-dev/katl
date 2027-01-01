@@ -34,6 +34,9 @@ type preparedUpgradeResult struct {
 	// configuration. The domains and actions then describe what it refused.
 	Refusal        string   `json:"refusal,omitempty"`
 	RefusedDomains []string `json:"refusedDomains,omitempty"`
+	// Warnings are target-owned, informational plan output. A source release
+	// that predates them ignores the field.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 const preparedUpgradeResultVersion = 1
@@ -42,7 +45,7 @@ func preparedUpgradeResultPath(root, candidate string) string {
 	return filepath.Join(runtimeRoot(root), "var/lib/katl/upgrade-handoffs", candidate, "prepare-result.json")
 }
 
-func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, spec generation.GenerationSpec, changedDomains []string, actions []generation.ConfigApplyDomainAction) error {
+func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, spec generation.GenerationSpec, changedDomains []string, actions []generation.ConfigApplyDomainAction, warnings []string) error {
 	dir, err := generation.GenerationDir(root, handoff.CandidateGenerationID)
 	if err != nil {
 		return err
@@ -59,6 +62,7 @@ func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, 
 		RootSlot:              handoff.RootSlot, RootPartitionUUID: handoff.RootPartitionUUID,
 		UKIPath: handoff.UKIPath, LoaderEntryPath: handoff.LoaderEntryPath,
 		CandidateSHA256: digest, ChangedDomains: changedDomains, DomainActions: actions,
+		Warnings: warnings,
 	}
 	data, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {

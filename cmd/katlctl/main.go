@@ -748,6 +748,11 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 	if err := writeExtensionPlan(stdout, report.Extensions); err != nil {
 		return err
 	}
+	for _, warning := range report.Plan.GetWarnings() {
+		if _, err := fmt.Fprintf(stdout, "warning: %s\n", warning); err != nil {
+			return err
+		}
+	}
 	if report.Result == "planned" {
 		if report.Plan == nil {
 			_, err := fmt.Fprintf(stdout, "%s passed source upgrade prerequisites for %s %s; the target image will be checked during staging\n", report.Node, label, report.Version)

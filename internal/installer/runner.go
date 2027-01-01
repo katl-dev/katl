@@ -105,6 +105,7 @@ type Context struct {
 	// RecoveryKeys holds the keys of the volumes this install encrypts. They
 	// are never written to the manifest, the records or a log.
 	RecoveryKeys     map[string]recoverykey.Key
+	warnings         []string
 	encryptedVolumes []installstatus.EncryptedVolume
 	// encryptionDir overrides disk.DefaultKeyDir.
 	encryptionDir    string
@@ -379,6 +380,10 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		if err := systemextensionbundle.Decide(runtime, install.Manifest.Node, install.extensionEntries); err != nil {
 			return fmt.Errorf("check selected extensions before disk preparation: %w", err)
 		}
+		// An image without readable facts states no legacy rule.
+		if facts, err := payload.MeasuredFacts(); err == nil {
+			install.warnings = systemextensionbundle.LegacyWarnings(facts.Policy, install.Manifest.Node.SystemExtensions, install.extensionEntries)
+		}
 		install.runtimeReadsUninventoried = runtimecapability.Declares(payload.ReadRuntimeMember, targetfacts.ExtensionRecordsV2Capability)
 		sources := map[string]string{}
 		if install.Manifest.Node.ControlPlaneEndpoint != nil {
@@ -404,20 +409,22 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		if err != nil {
 			return fmt.Errorf("prepare selected modules before disk preparation: %w", err)
 		}
-		if err := checkInstallExtensionPaths(install, runtime, sysexts, sources); err != nil {
+		pathWarnings, err := checkInstallExtensionPaths(install, runtime, sysexts, sources)
+		if err != nil {
 			return fmt.Errorf("check selected extensions before disk preparation: %w", err)
 		}
+		install.warnings = append(install.warnings, pathWarnings...)
 	}
 	return recordStep(ctx, install, VerifyTrust)
 }
 
 // checkInstallExtensionPaths refuses a selection whose paths conflict on the
-// image being installed. sources holds the Katl images that are not yet at their
-// generation paths. The installer has no channel for warnings, so the next
-// configuration plan reports what is admitted here.
-func checkInstallExtensionPaths(install *Context, runtime systemextensionbundle.Runtime, sysexts []generation.ExtensionRef, sources map[string]string) error {
+// image being installed, and returns what the operator is told about one that it
+// admits. sources holds the Katl images that are not yet at their generation
+// paths.
+func checkInstallExtensionPaths(install *Context, runtime systemextensionbundle.Runtime, sysexts []generation.ExtensionRef, sources map[string]string) ([]string, error) {
 	if len(install.extensionEntries) == 0 {
-		return nil
+		return nil, nil
 	}
 	var layers []generation.LayerEntry
 	for _, ref := range sysexts {
@@ -428,20 +435,19 @@ func checkInstallExtensionPaths(install *Context, runtime systemextensionbundle.
 		ref.Path = "/" + filepath.Base(source)
 		recorded, err := generation.RecordLayers(filepath.Dir(source), []generation.ExtensionRef{ref}, nil, nil, nil)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		layers = append(layers, recorded...)
 	}
 	for digest, image := range install.moduleIndexes.Generated() {
 		layers = append(layers, generation.LayerEntry{SHA256: digest, Image: image})
 	}
-	_, err := configapply.CheckSystemExtensionPaths(configapply.SystemExtensionPaths{
+	return configapply.CheckSystemExtensionPaths(configapply.SystemExtensionPaths{
 		TargetFacts: runtime.TargetFacts,
 		Node:        install.Manifest.Node,
 		Records:     install.extensionEntries,
 		Layers:      layers,
 	})
-	return err
 }
 
 type planInstallStep struct{}
@@ -1355,10 +1361,13 @@ func recordFailure(ctx context.Context, install *Context, id StepID, err error) 
 	return record, writeTargetStatus(ctx, install, id, record)
 }
 
-// saveStatus publishes the attempt's encrypted volumes before its record, so a
-// reader that sees the record sees them too.
+// saveStatus publishes the attempt's encrypted volumes and warnings before its
+// record, so a reader that sees the record sees them too.
 func saveStatus(ctx context.Context, install *Context, record installstatus.Record) error {
 	if err := install.Store.SaveEncryptedVolumes(ctx, install.encryptedVolumes); err != nil {
+		return err
+	}
+	if err := install.Store.SaveWarnings(ctx, install.warnings); err != nil {
 		return err
 	}
 	return install.Store.SaveStatus(ctx, record)

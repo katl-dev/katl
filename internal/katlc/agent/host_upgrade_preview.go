@@ -119,6 +119,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		// Only the target planner can tell whether a configuration changes
 		// the effective one, so an installed image is reported after it.
 		if active && len(prepared.result.ChangedDomains) == 0 {
+			unchanged.Warnings = prepared.result.Warnings
 			return unchanged, nil
 		}
 		return &agentapi.HostUpgradePreview{
@@ -126,6 +127,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 			PreviousVersion: previous.RuntimeVersion, Version: payload.Index.Version,
 			ChangedDomains: prepared.result.ChangedDomains,
 			DomainActions:  configApplyDomainActionsToProto(prepared.result.DomainActions),
+			Warnings:       prepared.result.Warnings,
 		}, nil
 	}
 	resolve := executor.ResolveHostUpgrade
@@ -182,6 +184,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		return nil, err
 	}
 	if active && len(prepared.domains) == 0 {
+		unchanged.Warnings = prepared.warnings
 		return unchanged, nil
 	}
 	if !req.DryRun && len(prepared.extensions.document) != 0 {
@@ -197,6 +200,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		PreviousVersion:  prepared.previous.RuntimeVersion,
 		Version:          payload.Index.Version,
 		ExtensionRelease: agentapi.ExtensionReleaseFromManifest(payload.Index.ExtensionRelease),
+		Warnings:         prepared.warnings,
 	}
 	if prepared.previous.ExtensionRelease != nil {
 		preview.PreviousKernel = prepared.previous.ExtensionRelease.Target.Kernel.Release

@@ -64,6 +64,7 @@ type hostStatusReport struct {
 	Volumes              []volumeStatusReport        `json:"volumes,omitempty"`
 	Management           *managementStatusReport     `json:"management,omitempty"`
 	LegacyAcceptanceRule string                      `json:"legacyAcceptanceRule,omitempty"`
+	Warnings             []string                    `json:"warnings,omitempty"`
 }
 
 // managementStatusReport describes installed management state and listener trust.
@@ -581,6 +582,11 @@ func newHostStatusReport(node, endpoint string, status *agentapi.NodeStatus, cur
 		Management:           newManagementStatusReport(status.GetManagement(), observedAt),
 		LegacyAcceptanceRule: status.GetLegacyExtensionAcceptanceRule(),
 	}
+	for _, extension := range status.GetSystemExtensions() {
+		if warning := extension.GetLegacyRefusalWarning(); warning != "" {
+			report.Warnings = append(report.Warnings, warning)
+		}
+	}
 	if generationErr != nil {
 		report.Generation = statusGenerationID(status)
 		report.GenerationNote = generationErr.Error()
@@ -716,6 +722,9 @@ func writeHostStatus(stdout io.Writer, output string, report hostStatusReport, v
 	}
 	if report.LegacyAcceptanceRule != "" {
 		w.row("", legacyExtensionRuleLabel+": "+report.LegacyAcceptanceRule)
+	}
+	for _, warning := range report.Warnings {
+		w.row("", "Warning: "+warning)
 	}
 	if report.Kubernetes != nil && report.Kubernetes.FailureReason != "" {
 		w.row("", "", report.Kubernetes.FailureReason)

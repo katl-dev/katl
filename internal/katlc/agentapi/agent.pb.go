@@ -1057,8 +1057,11 @@ type SystemExtensionStatus struct {
 	Payloads                   []*SystemExtensionPayloadStatus `protobuf:"bytes,16,rep,name=payloads,proto3" json:"payloads,omitempty"`
 	Files                      []*SystemExtensionFileStatus    `protobuf:"bytes,17,rep,name=files,proto3" json:"files,omitempty"`
 	Units                      []*SystemExtensionUnitStatus    `protobuf:"bytes,18,rep,name=units,proto3" json:"units,omitempty"`
-	unknownFields              protoimpl.UnknownFields
-	sizeCache                  protoimpl.SizeCache
+	// legacy_refusal_warning says which release series will refuse the desired
+	// bundle. Empty when the running release has nothing to warn about.
+	LegacyRefusalWarning string `protobuf:"bytes,19,opt,name=legacy_refusal_warning,json=legacyRefusalWarning,proto3" json:"legacy_refusal_warning,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *SystemExtensionStatus) Reset() {
@@ -1215,6 +1218,13 @@ func (x *SystemExtensionStatus) GetUnits() []*SystemExtensionUnitStatus {
 		return x.Units
 	}
 	return nil
+}
+
+func (x *SystemExtensionStatus) GetLegacyRefusalWarning() string {
+	if x != nil {
+		return x.LegacyRefusalWarning
+	}
+	return ""
 }
 
 type SystemExtensionPayloadStatus struct {
@@ -4356,8 +4366,10 @@ type HostUpgradePreview struct {
 	Refusal string `protobuf:"bytes,11,opt,name=refusal,proto3" json:"refusal,omitempty"`
 	// refused_domains are the changed domains an OS upgrade cannot carry.
 	RefusedDomains []string `protobuf:"bytes,12,rep,name=refused_domains,json=refusedDomains,proto3" json:"refused_domains,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// warnings are conditions of the resulting node that do not stop the upgrade.
+	Warnings      []string `protobuf:"bytes,13,rep,name=warnings,proto3" json:"warnings,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HostUpgradePreview) Reset() {
@@ -4470,6 +4482,13 @@ func (x *HostUpgradePreview) GetRefusal() string {
 func (x *HostUpgradePreview) GetRefusedDomains() []string {
 	if x != nil {
 		return x.RefusedDomains
+	}
+	return nil
+}
+
+func (x *HostUpgradePreview) GetWarnings() []string {
+	if x != nil {
+		return x.Warnings
 	}
 	return nil
 }
@@ -8732,7 +8751,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\fmount_source\x18\r \x01(\tR\vmountSource\x12?\n" +
 	"\n" +
 	"encryption\x18\x0e \x01(\v2\x1f.katl.agent.v1.EncryptionStatusR\n" +
-	"encryptionJ\x04\b\v\x10\fJ\x04\b\f\x10\r\"\xf3\x06\n" +
+	"encryptionJ\x04\b\v\x10\fJ\x04\b\f\x10\r\"\xa9\a\n" +
 	"\x15SystemExtensionStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12#\n" +
 	"\rdesired_state\x18\x02 \x01(\tR\fdesiredState\x12/\n" +
@@ -8752,7 +8771,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x0freboot_required\x18\x0f \x01(\bR\x0erebootRequired\x12G\n" +
 	"\bpayloads\x18\x10 \x03(\v2+.katl.agent.v1.SystemExtensionPayloadStatusR\bpayloads\x12>\n" +
 	"\x05files\x18\x11 \x03(\v2(.katl.agent.v1.SystemExtensionFileStatusR\x05files\x12>\n" +
-	"\x05units\x18\x12 \x03(\v2(.katl.agent.v1.SystemExtensionUnitStatusR\x05units\"\xf9\x01\n" +
+	"\x05units\x18\x12 \x03(\v2(.katl.agent.v1.SystemExtensionUnitStatusR\x05units\x124\n" +
+	"\x16legacy_refusal_warning\x18\x13 \x01(\tR\x14legacyRefusalWarning\"\xf9\x01\n" +
 	"\x1cSystemExtensionPayloadStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x16\n" +
@@ -9074,7 +9094,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\vconfig_yaml\x18\x06 \x01(\tR\n" +
 	"configYaml\x12.\n" +
 	"\x13resolve_target_only\x18\a \x01(\bR\x11resolveTargetOnly\x12%\n" +
-	"\x0ereport_refusal\x18\b \x01(\bR\rreportRefusal\"\xc2\x04\n" +
+	"\x0ereport_refusal\x18\b \x01(\bR\rreportRefusal\"\xde\x04\n" +
 	"\x12HostUpgradePreview\x12!\n" +
 	"\fimage_sha256\x18\x01 \x01(\tR\vimageSha256\x12(\n" +
 	"\x10image_size_bytes\x18\x02 \x01(\x04R\x0eimageSizeBytes\x12)\n" +
@@ -9091,7 +9111,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x0edomain_actions\x18\n" +
 	" \x03(\v2&.katl.agent.v1.ConfigApplyDomainActionR\rdomainActions\x12\x18\n" +
 	"\arefusal\x18\v \x01(\tR\arefusal\x12'\n" +
-	"\x0frefused_domains\x18\f \x03(\tR\x0erefusedDomains\"q\n" +
+	"\x0frefused_domains\x18\f \x03(\tR\x0erefusedDomains\x12\x1a\n" +
+	"\bwarnings\x18\r \x03(\tR\bwarnings\"q\n" +
 	"\x1aHostUpgradeExtensionChange\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12'\n" +
 	"\x0fprevious_digest\x18\x02 \x01(\tR\x0epreviousDigest\x12\x16\n" +

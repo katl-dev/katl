@@ -281,6 +281,9 @@ func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusRe
 		case report.AdmissionNote == "":
 			w.row("", "admission", describeMissingAdmission(extension))
 		}
+		if warning := extension.GetLegacyRefusalWarning(); warning != "" {
+			w.row("", "warning", warning)
+		}
 		if verbose && extension.GetSubmittedReference() != "" {
 			w.row("", "bundle", extension.GetSubmittedReference())
 			w.row("", "digests", fmt.Sprintf("oci=%s bundle=%s", extension.GetOciManifestDigest(), extension.GetBundleManifestDigest()))

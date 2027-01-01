@@ -2238,6 +2238,10 @@ func (failingStatusStore) SaveEncryptedVolumes(context.Context, []installstatus.
 	return nil
 }
 
+func (failingStatusStore) SaveWarnings(context.Context, []string) error {
+	return nil
+}
+
 func (failingStatusStore) SaveDiskBinding(context.Context, DiskBinding) error {
 	return nil
 }

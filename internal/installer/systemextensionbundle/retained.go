@@ -158,6 +158,16 @@ func RetainedRecord(selection manifest.SystemExtension, stored *generation.Exten
 	return entry, nil
 }
 
+// unrecordedKind is the kind of a selection that has no record. A generation
+// without records was written before any release admitted v3, so what is not a
+// kernel extension is v1.
+func unrecordedKind(selection manifest.SystemExtension) string {
+	if selection.Kernel != nil {
+		return KernelArtifactKind
+	}
+	return ArtifactKind
+}
+
 // LegacyRecord builds the record of a v1 or v2 selection from its verified
 // payload bytes, keyed by file name. It holds each image's path inventory and
 // release record, or why the image has neither. What an image contains never
@@ -171,10 +181,7 @@ func RetainedRecord(selection manifest.SystemExtension, stored *generation.Exten
 // v3; no published release admits v3.
 func LegacyRecord(selection manifest.SystemExtension, payloads map[string][]byte) (generation.ExtensionEntry, error) {
 	repository := selection.Repository()
-	kind := ArtifactKind
-	if selection.Kernel != nil {
-		kind = KernelArtifactKind
-	}
+	kind := unrecordedKind(selection)
 
 	images := make([]extensionfacts.Image, 0, len(selection.Payloads))
 	for _, payload := range selection.Payloads {

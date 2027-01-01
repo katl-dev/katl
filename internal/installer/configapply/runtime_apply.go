@@ -542,6 +542,8 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 			if warning, warnErr := request.replacedRegistrationWarning(merged); warnErr == nil && warning != "" {
 				result.Plan.Decision.Warnings = []string{warning}
 			}
+			// An unchanged selection is still part of the plan.
+			result.Plan.Decision.Warnings = append(result.Plan.Decision.Warnings, request.unchangedLegacyWarnings(merged.Node)...)
 		}
 		return result, err
 	}
@@ -578,6 +580,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 		matrixDecision.Warnings = append(matrixDecision.Warnings, registrationWarning)
 	}
 	matrixDecision.Warnings = append(matrixDecision.Warnings, replacementWarnings(merged.Node, records.Extensions)...)
+	matrixDecision.Warnings = append(matrixDecision.Warnings, request.legacyExtensionWarnings(merged.Node, records.Extensions)...)
 	files, err := configdomain.NativeEtcFiles(configdomain.RenderRequest{
 		Manifest:                 merged,
 		Kubeadm:                  kubeadm,

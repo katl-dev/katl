@@ -41,7 +41,7 @@ func TestPreparedUpgradeResultAcceptsOpaqueCandidate(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePreparedUpgradeResult(root, handoff, spec, nil, nil); err != nil {
+	if err := writePreparedUpgradeResult(root, handoff, spec, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	resultData, err := os.ReadFile(resultPath)
@@ -77,7 +77,7 @@ func TestPreparedUpgradeResultRejectsChangedBootAndCandidate(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePreparedUpgradeResult(root, handoff, spec, nil, nil); err != nil {
+	if err := writePreparedUpgradeResult(root, handoff, spec, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(resultPath)
@@ -135,7 +135,7 @@ func TestPreparedUpgradeResultBindsConfiguration(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(resultPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writePreparedUpgradeResult(root, handoff, spec, []string{"host-configuration"}, nil); err != nil {
+	if err := writePreparedUpgradeResult(root, handoff, spec, []string{"host-configuration"}, nil, []string{"legacy bundle"}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(resultPath)
@@ -148,6 +148,9 @@ func TestPreparedUpgradeResultBindsConfiguration(t *testing.T) {
 	}
 	if len(result.ChangedDomains) != 1 || result.ChangedDomains[0] != "host-configuration" {
 		t.Fatalf("changed domains = %v", result.ChangedDomains)
+	}
+	if len(result.Warnings) != 1 || result.Warnings[0] != "legacy bundle" {
+		t.Fatalf("warnings = %q, want the target's", result.Warnings)
 	}
 	result.ConfigurationSHA256 = strings.Repeat("b", 64)
 	changed, err := json.Marshal(result)

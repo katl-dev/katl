@@ -116,3 +116,25 @@ What changes on a node:
 - The other files of the socat package (`filan`, `procan`, `socat1` and the `socat-*.sh` scripts) and the `ethtool` shell completion are no longer on the host.
 - `kubelet.service` and its kubeadm drop-in are in `/run/systemd/system`.
 - `systemd-sysext status` no longer lists `katl-kubernetes`.
+
+## BIRD extension tags
+
+Katl qualified the published `ghcr.io/katl-dev/katl/extensions/bird` tags
+against this release's standard and LTS runtime roots: every program and
+library in the extension resolves against the runtime. These OCI manifest
+digests passed, and Katl claims continued operation for no others:
+
+| Tag | Digest |
+| --- | --- |
+| `v3.4.0-katl.1` | `sha256:27defdbce1872d39f69b2582657b6db7c3c0441a27a9cb94288e28865d46f401` |
+| `v3.4.0-katl.3` | `sha256:e6831445ecefdc82adb4d7215ca4c3b9b62db945c4d4d815753ea0abfaf234a4` |
+| `v3.4.0-katl.4` | `sha256:04591ee6aec7083ef126e9b4bb5c4244e615190b0ade3d5ce32fbc8da7add7ba` |
+| `v3.4.0-katl.5` | `sha256:5b9f0e9d64b17a495d3a65fb3ef587c1dacffac8b26242f1f15024a3da0471a4` |
+| `v3.4.0-katl.6` | `sha256:f4520d4e8a39f48296b3ddbbb2cd40b5f402a6d12ab19d1781acd6300fe6d76d` |
+| `v3.4.0-katl.7` | `sha256:8e458b8b530fe4ebb03ed3f147a118c9659a8bba2aab50804cb76262e36abb78` |
+| `v3.4.0-katl.8` | `sha256:eabb84ba5abecde4004e5a1d4b8aab2958afc031a93c1d171dc2b80af38e4170` |
+| `v3.4.0-katl.9` | `sha256:d8275987fc71a7faaf9e69e4c6795e9e1069cecae796de31a1d5955a7caaa32a` |
+
+The `v3.3.1-katl.*` tags do not start on this release, because they need the
+OpenSSL 3 library and the runtime does not ship it. If you select one,
+move to a passing tag before you upgrade.

@@ -334,7 +334,7 @@ func TestKubeadmUpgradeLeavesAMountedExtensionActive(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 
-	statuses, err := nodeSystemExtensionStatus(t.Context(), root, "gen1", "gen1", nil)
+	statuses, err := nodeSystemExtensionStatus(t.Context(), root, "gen1", "gen1", targetfacts.Policy{}, nil)
 	if err != nil || len(statuses) != 1 || statuses[0].ActivationState != "active" {
 		t.Fatalf("extension status = %+v, %v; want one active extension", statuses, err)
 	}

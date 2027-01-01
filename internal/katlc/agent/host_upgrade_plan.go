@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/runtimecapability"
 	"github.com/katl-dev/katl/internal/systemdunit"
 	"github.com/katl-dev/katl/internal/targetfacts"
@@ -21,11 +22,14 @@ type preparedHostUpgrade struct {
 	plan       katlosimage.HostUpgradePlan
 	extensions hostExtensionPlan
 	records    generation.ExtensionRecords
-	slots      rootSlots
-	previous   generation.GenerationSpec
-	workDir    string
-	domains    []string
-	indexes    configapply.PreparedModuleIndexes
+	// warnings are what an operator should know about the candidate before
+	// upgrading to it.
+	warnings []string
+	slots    rootSlots
+	previous generation.GenerationSpec
+	workDir  string
+	domains  []string
+	indexes  configapply.PreparedModuleIndexes
 }
 
 func (p preparedHostUpgrade) close() error {
@@ -152,6 +156,11 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 	if err != nil {
 		return preparedHostUpgrade{}, err
 	}
+	var warnings []string
+	// An image without measured facts states no rule.
+	if facts, err := payload.MeasuredFacts(); err == nil {
+		warnings = systemextensionbundle.LegacyWarnings(facts.Policy, extensions.manifest.Node.SystemExtensions, records.Extensions)
+	}
 	// The candidate boots the target runtime, which may be older than this one.
 	records = generation.RuntimeExtensionRecords(records, runtimecapability.Declares(payload.ReadRuntimeMember, targetfacts.ExtensionRecordsV2Capability))
 	// The carried target is read before the carried layer is replaced.
@@ -189,6 +198,7 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		plan:       plan,
 		extensions: extensions,
 		records:    records,
+		warnings:   warnings,
 		slots:      slots,
 		previous:   previous,
 	}, nil

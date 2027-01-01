@@ -44,6 +44,7 @@ type HandoffServer struct {
 	defaultKatlosImage manifest.KatlosImage
 	statusReader       func() (installstatus.Record, error)
 	encryptedReader    func() ([]installstatus.EncryptedVolume, error)
+	warningsReader     func() ([]string, error)
 	extensionLayout    fs.FS
 
 	mu                                 sync.Mutex
@@ -71,7 +72,10 @@ type HandoffStatus struct {
 	InstallStatus    installstatus.Record `json:"installStatus"`
 	// EncryptedVolumes are the volumes the install encrypted.
 	EncryptedVolumes []installstatus.EncryptedVolume `json:"encryptedVolumes,omitempty"`
-	Disks            []HandoffDisk                   `json:"disks,omitempty"`
+	// Warnings are conditions the operator should act on that did not stop the
+	// install.
+	Warnings []string      `json:"warnings,omitempty"`
+	Disks    []HandoffDisk `json:"disks,omitempty"`
 	// DiskInventoryError reports why the disks could not be discovered.
 	DiskInventoryError string          `json:"diskInventoryError,omitempty"`
 	SSHAccess          SSHAccessStatus `json:"sshAccess,omitzero"`
@@ -175,7 +179,7 @@ func (s *HandoffServer) statusAt(ctx context.Context) HandoffStatus {
 		InstallStatus:    s.status,
 		SSHAccess:        s.sshAccess,
 	}
-	reader, encryptedReader := s.statusReader, s.encryptedReader
+	reader, encryptedReader, warningsReader := s.statusReader, s.encryptedReader, s.warningsReader
 	s.mu.Unlock()
 
 	if status.State == HandoffWaiting {
@@ -189,6 +193,9 @@ func (s *HandoffServer) statusAt(ctx context.Context) HandoffStatus {
 				// Read after the record: the installer writes them first.
 				if encryptedReader != nil {
 					status.EncryptedVolumes, _ = encryptedReader()
+				}
+				if warningsReader != nil {
+					status.Warnings, _ = warningsReader()
 				}
 			}
 		}
@@ -302,6 +309,14 @@ func (s *HandoffServer) SetEncryptedVolumesReader(reader func() ([]installstatus
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.encryptedReader = reader
+}
+
+// SetWarningsReader sets the source of the warnings reported beside the status
+// SetStatusReader supplies.
+func (s *HandoffServer) SetWarningsReader(reader func() ([]string, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.warningsReader = reader
 }
 
 func (s *HandoffServer) SetSSHConfigurer(configure func(context.Context, []string) error) {

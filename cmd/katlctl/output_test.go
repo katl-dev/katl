@@ -157,6 +157,23 @@ func TestExtensionStatusName(t *testing.T) {
 	}
 }
 
+func TestStatusShowsLegacyBundleWarning(t *testing.T) {
+	const warning = "system extension \"registry.example/extensions/bird\" will be refused by 2030.2"
+	client := &fakeKatlcAgentClient{nodeStatus: &agentapi.NodeStatus{SystemExtensions: []*agentapi.SystemExtensionStatus{{
+		Name: "registry.example/extensions/bird", LegacyRefusalWarning: warning,
+	}}}}
+	installKatlcDial(t, nil, client)
+	for _, command := range [][]string{{"node", "status"}, {"system-extension", "status"}} {
+		var out bytes.Buffer
+		if err := run(t.Context(), append(command, "--endpoint", "192.0.2.1"), &out, io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), warning) {
+			t.Errorf("%s omits the legacy warning: %s", strings.Join(command, " "), &out)
+		}
+	}
+}
+
 func TestNodeStatusShowsLegacyExtensionRule(t *testing.T) {
 	client := &fakeKatlcAgentClient{nodeStatus: &agentapi.NodeStatus{
 		LegacyExtensionAcceptanceRule: "none",

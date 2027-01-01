@@ -347,3 +347,67 @@ func TestCarriedRecordsAreAdmittedByTheDerivedRuntime(t *testing.T) {
 		t.Fatalf("CarriedExtensionRecords() error = %v, want the reserved claim", err)
 	}
 }
+
+// A plan that changes nothing still includes the selection, and an apply over a
+// runtime that states no rule says nothing.
+func TestPlanWarnsAboutLegacyBundles(t *testing.T) {
+	warn := func() (targetfacts.Facts, error) {
+		return targetfacts.Facts{Policy: targetfacts.Policy{LegacyAcceptanceRule: "accept-and-warn", LegacyRefusalSeries: "2030.2"}}, nil
+	}
+	silent := func() (targetfacts.Facts, error) {
+		return targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}, nil
+	}
+	for name, test := range map[string]struct {
+		facts   func() (targetfacts.Facts, error)
+		changed bool
+		damaged bool
+		warns   bool
+	}{
+		"changed":        {facts: warn, changed: true, warns: true},
+		"unchanged":      {facts: warn, warns: true},
+		"without a rule": {facts: silent, changed: true},
+		// Records that cannot be read do not refuse a plan with nothing to do.
+		"unchanged over damaged records": {facts: warn, damaged: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, _ := explicitExtensionBase(t)
+			var records *generation.ExtensionRecords
+			if test.damaged {
+				records = &generation.ExtensionRecords{}
+			}
+			dir := writeSourceGeneration(t, base, records)
+			if test.damaged {
+				if err := os.WriteFile(filepath.Join(dir, "extensions.json"), []byte("{"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			base.TargetFacts = test.facts
+			request := changedSysctl(base)
+			if !test.changed {
+				request.ClusterDefaults = NodeOverlay{}
+			}
+
+			result, err := PlanTrustedBundle(request)
+			if test.changed && err != nil {
+				t.Fatalf("PlanTrustedBundle() error = %v", err)
+			}
+			if !test.changed && !errors.Is(err, ErrNoChanges) {
+				t.Fatalf("PlanTrustedBundle() error = %v, want no changes", err)
+			}
+
+			var got []string
+			for _, warning := range result.Plan.Decision.Warnings {
+				if strings.Contains(warning, "2030.2") {
+					got = append(got, warning)
+				}
+			}
+			want := 0
+			if test.warns {
+				want = 1
+			}
+			if len(got) != want {
+				t.Fatalf("legacy warnings = %q, want %d", got, want)
+			}
+		})
+	}
+}
