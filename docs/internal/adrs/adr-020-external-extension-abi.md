@@ -1093,15 +1093,16 @@ holds a pinned Fedora base with the compile toolchain and `erofs-utils`, the
 statically linked builder `cmd/katl-extension-builder` as its entrypoint, and a byte copy of
 `internal/glibcabi/x86-64.tsv` at
 `/usr/share/katl/extension-sdk/baseline/x86-64.tsv`. The entrypoint takes
-`new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json]`
+`new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]`
 with the workspace mounted at `/workspace` and, for `test` only, a KatlOS
 install or upgrade image mounted read-only at `/target`. The label
-`dev.katl.extension-sdk.contract=3` names that contract; a committed argv
+`dev.katl.extension-sdk.contract=4` names that contract; a committed argv
 fixture tests it, and the launcher refuses an image whose label differs.
 `katl-extension` runs the SDK rootless with
 podman or docker by a digest resolved from the version until the workspace
 lock records it, so a `katl-extension` older than the SDK still runs the SDK's
-builder.
+builder. It passes the builder the reference of the image that runs it, as
+`build`'s `--sdk`, and the bundle records it.
 The release inventory owner names the SDK's artifact beside the extension
 bundles.
 
@@ -1128,9 +1129,11 @@ none of its code executed.
 One `build` is three runs of the SDK, each in its own container:
 
 1. `fetch` downloads the sources with network and runs no recipe code.
-2. `compile` runs the script without network. The workspace is read-only except
-   for the directory that receives `DESTDIR`, and `compile` refuses to run the
-   script while a network interface other than loopback is up.
+2. `compile` runs the script without network. Of the workspace it mounts only
+   the extension's directory and the entry's fetched sources, both read-only,
+   and the directory that receives `DESTDIR`, so that what the script can read
+   is what the fingerprint covers. It refuses to run the script while a network
+   interface other than loopback is up.
 3. `build` packs and inspects without network, after the script's container and
    every process in it are gone.
 
@@ -1178,12 +1181,18 @@ An entry holds a `version`, a `revision` and its `sources`. A source is a
 `${arch}` are the only substitutions in a URL. The recipe entry is
 authoritative for a source digest, and the workspace lock derives its digests
 from the recipe. Each entry publishes under its own
-tag, `<version>-katl.<revision>`, and its payload fingerprint covers the
+tag, `<version>-katl.<revision>`. A `version` is up to three numeric parts and
+an optional prerelease, without a leading `v`, so that the extension versioning
+of the Renovate preset orders the tags.
+
+A published tag stays immutable, and a node selects exactly one version. A tag
+is compared on a payload fingerprint of the extension's directory: the
 recipe's content other than the `versions:` list, the selected entry (its
-version, revision and sources), `rootfs/`, the build script and the SDK
-version. The other
-entries are excluded, so adding another entry does not change it. A published tag stays immutable, and a node selects exactly one
-version.
+version, revision and sources), and every other file under `extensions/NAME/`,
+with modes and link targets. Comments in the recipe, other entries and the SDK
+are not inputs. The bundle manifest records the fingerprint as
+`dev.katl.extension.fingerprint`, `v1:sha256:HEX`, and the SDK image as
+`dev.katl.extension.sdk`, so the manifest digest covers both.
 
 Several entries are several supported lines, for example two major versions,
 and each line is updated separately. The `# renovate:` annotation on the line

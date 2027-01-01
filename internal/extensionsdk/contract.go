@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -16,7 +17,7 @@ const (
 	// ContractLabel and ContractVersion identify the argv and mount contract
 	// below. A launcher refuses an image that carries any other value.
 	ContractLabel   = "dev.katl.extension-sdk.contract"
-	ContractVersion = "3"
+	ContractVersion = "4"
 
 	// Workspace is where the launcher mounts the author's workspace.
 	Workspace = "/workspace"
@@ -31,23 +32,35 @@ const (
 	// is fixed so that a compiler that records it builds the same bytes again.
 	Scratch = "/tmp/katl-build"
 
-	usage = "new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json]"
+	usage = "new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]"
 )
 
+var imageReference = regexp.MustCompile("^" + regexp.QuoteMeta(Repository) + "@sha256:[0-9a-f]{64}$")
+
+// IsImage reports whether reference names an SDK image by digest: the SDK
+// repository and a full digest, which is the only form that cannot move.
+func IsImage(reference string) bool {
+	return imageReference.MatchString(reference)
+}
+
 // Command is one author command in the SDK's argv, which is
-// `new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json]`.
-// A build is fetch, then compile and build without network. It names no host path: test reads its image at Target.
+// `new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]`.
+// A build is fetch, then compile and build without network, and its last phase
+// names the SDK image it runs in. It names no host path: test reads its image
+// at Target.
 type Command struct {
 	Verb          string
 	Name          string
 	Version       string
 	ResetRevision bool
 	Output        string
+	SDK           string
 }
 
 // Parse reads the argv after the entrypoint. new takes only NAME, pin
 // requires VERSION and accepts --reset-revision, fetch, compile and build take
-// an optional VERSION, and test takes an optional VERSION and accepts --output.
+// an optional VERSION, build also accepts --sdk, and test takes an optional
+// VERSION and accepts --output.
 func Parse(args []string) (Command, error) {
 	var command Command
 	var positional []string
@@ -61,6 +74,12 @@ func Parse(args []string) (Command, error) {
 				return Command{}, errors.New("--output takes text or json")
 			}
 			command.Output = args[i]
+		case arg == "--sdk":
+			i++
+			if i == len(args) || !IsImage(args[i]) {
+				return Command{}, fmt.Errorf("--sdk must name %s@sha256:DIGEST; a tag can move", Repository)
+			}
+			command.SDK = args[i]
 		case strings.HasPrefix(arg, "-"):
 			return Command{}, fmt.Errorf("unknown flag %s", arg)
 		default:
@@ -77,6 +96,10 @@ func Parse(args []string) (Command, error) {
 	command.Name, positional = positional[0], positional[1:]
 	if command.Name != filepath.Base(command.Name) || command.Name == "." || command.Name == ".." {
 		return Command{}, fmt.Errorf("extension name %q must be a name, not a path; recipes live in extensions/NAME", command.Name)
+	}
+
+	if command.SDK != "" && command.Verb != "build" {
+		return Command{}, fmt.Errorf("%s does not take --sdk", command.Verb)
 	}
 
 	switch command.Verb {
@@ -116,6 +139,9 @@ func (c Command) Args() []string {
 	}
 	if c.Output != "" {
 		args = append(args, "--output", c.Output)
+	}
+	if c.SDK != "" {
+		args = append(args, "--sdk", c.SDK)
 	}
 	return args
 }

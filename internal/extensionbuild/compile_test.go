@@ -3,6 +3,8 @@ package extensionbuild_test
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"slices"
@@ -241,6 +243,45 @@ func TestParseRecipeChecksTheBuildStep(t *testing.T) {
 	} {
 		if _, err := extensionbuild.ParseRecipe([]byte(recipe(tc.build))); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s = %v, want %q", tc.build, err, tc.want)
+		}
+	}
+}
+
+// A file edited after the script ran would be recorded as what was compiled.
+func TestBuildRefusesWhatChangedAfterTheScriptRan(t *testing.T) {
+	source := archive(t, member{"demo-1.0.0/greeting", 0o644, "hello"})
+	w := scripted(t, source, `mkdir -p "$DESTDIR/opt/katl/demo/bin"; echo x >"$DESTDIR/opt/katl/demo/bin/demo"`)
+	if _, err := w.buildVersion(t, "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	w.write(t, "build.sh", "exit 0\n", 0o644)
+
+	if _, err := extensionbuild.Build(t.Context(), w.request("1.0.0")); err == nil || !strings.Contains(err.Error(), "changed after its build script ran") {
+		t.Errorf("build = %v, want a refusal", err)
+	}
+}
+
+// The sandbox shows a build script the inputs directory in place of every
+// fetched source, so it must hold those of the entry and no other.
+func TestFetchKeepsOnlyTheEntrysSourcesAsInputs(t *testing.T) {
+	first := archive(t, member{"demo-1.0.0/demo", 0o755, "one"})
+	second := archive(t, member{"demo-2.0.0/demo", 0o755, "two"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": first, "/demo-2.0.0.tar.gz": second})
+	line1, line2, _ := strings.Cut(demoVersions(first), `version: "2.0.0"`)
+	sum1, sum2 := sha256.Sum256(first), sha256.Sum256(second)
+	w.recipe(t, demoInstall, line1+`version: "2.0.0"`+strings.Replace(line2, hex.EncodeToString(sum1[:]), hex.EncodeToString(sum2[:]), 1))
+
+	for version, source := range map[string][]byte{"1.0.0": first, "2.0.0": second} {
+		if err := extensionbuild.Fetch(t.Context(), w.server.Client(), w.request(version)); err != nil {
+			t.Fatal(err)
+		}
+		inputs, err := os.ReadDir(extensionbuild.InputsDirectory(w.build, "demo"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(source)
+		if len(inputs) != 1 || inputs[0].Name() != hex.EncodeToString(sum[:]) {
+			t.Errorf("inputs of %s = %v, want only its source", version, inputs)
 		}
 	}
 }

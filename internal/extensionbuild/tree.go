@@ -173,11 +173,33 @@ func (t tree) addCompiled(script *Script, dir string) error {
 }
 
 // addDirectory adds the files under dir, each with the path it has below dir.
-// It never follows a symbolic link and reads only regular files, so a build
-// cannot be redirected out of the directory or run anything in it. origin names
-// a file in errors and in the SBOM, and hint completes the refusal of a path
-// that no image holds.
+// origin names a file in errors and in the SBOM, and hint completes the refusal
+// of a path that no image holds.
 func (t tree) addDirectory(dir, source string, originOf func(relative string) string, hint string) error {
+	return walkDirectory(dir, func(name, location string, d fs.DirEntry) error {
+		origin := originOf(filepath.FromSlash(name))
+		if _, err := classOf(name); err != nil {
+			return fmt.Errorf("%s: %w%s", origin, err, hint)
+		}
+		e, err := readItem(location, d)
+		if err != nil {
+			return fmt.Errorf("%s: %w", origin, err)
+		}
+		if path.IsAbs(e.link) || filepath.IsAbs(e.link) {
+			return fmt.Errorf("%s: symbolic link target %q must be relative", origin, e.link)
+		}
+		e.origin = origin
+		if e.mode.IsRegular() {
+			e.source = source
+		}
+		return t.add(name, e)
+	})
+}
+
+// walkDirectory calls visit for everything under dir, in a fixed order, with
+// its slash-separated path below dir. It never follows a symbolic link, so
+// nothing outside the directory is visited.
+func walkDirectory(dir string, visit func(name, location string, d fs.DirEntry) error) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -196,37 +218,35 @@ func (t tree) addDirectory(dir, source string, originOf func(relative string) st
 		if relative == "." {
 			return nil
 		}
-		name := filepath.ToSlash(relative)
-		origin := originOf(relative)
-		if _, err := classOf(name); err != nil {
-			return fmt.Errorf("%s: %w%s", origin, err, hint)
-		}
-		switch {
-		case d.IsDir():
-			return t.add(name, item{mode: fs.ModeDir | 0o755, origin: origin})
-		case d.Type()&fs.ModeSymlink != 0:
-			target, err := os.Readlink(location)
-			if err != nil {
-				return err
-			}
-			if path.IsAbs(target) || filepath.IsAbs(target) {
-				return fmt.Errorf("%s: symbolic link target %q must be relative", origin, target)
-			}
-			return t.add(name, item{mode: fs.ModeSymlink | 0o777, link: target, origin: origin})
-		case d.Type().IsRegular():
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			mode, err := fileMode(info.Mode())
-			if err != nil {
-				return fmt.Errorf("%s: %w", origin, err)
-			}
-			return t.add(name, item{mode: mode, size: info.Size(), origin: origin, source: source, open: func() (io.ReadCloser, error) { return os.Open(location) }})
-		default:
-			return fmt.Errorf("%s: only directories, regular files and symbolic links can be part of an extension", origin)
-		}
+		return visit(filepath.ToSlash(relative), location, d)
 	})
+}
+
+// readItem returns what an image or a fingerprint holds of one entry: its type,
+// its executable bit and its contents or link target.
+func readItem(location string, d fs.DirEntry) (item, error) {
+	switch {
+	case d.IsDir():
+		return item{mode: fs.ModeDir | 0o755}, nil
+	case d.Type()&fs.ModeSymlink != 0:
+		target, err := os.Readlink(location)
+		if err != nil {
+			return item{}, err
+		}
+		return item{mode: fs.ModeSymlink | 0o777, link: target}, nil
+	case d.Type().IsRegular():
+		info, err := d.Info()
+		if err != nil {
+			return item{}, err
+		}
+		mode, err := fileMode(info.Mode())
+		if err != nil {
+			return item{}, err
+		}
+		return item{mode: mode, size: info.Size(), open: func() (io.ReadCloser, error) { return os.Open(location) }}, nil
+	default:
+		return item{}, errors.New("only directories, regular files and symbolic links can be part of an extension")
+	}
 }
 
 // addInstall adds the file an install entry names, from a source already

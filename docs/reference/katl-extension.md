@@ -118,7 +118,9 @@ unpacked source and
 `SOURCE_DATE_EPOCH` is set to 0, so that a build that honours it is
 reproducible. The SDK has `gcc`, `make`, binutils and `pkg-config`, and builds
 against glibc only: a library that the SDK lacks is not available to the script.
-The script has no network and cannot change the workspace. Configure it for the
+The script has no network. Of the workspace it sees only `extensions/NAME`, read-only, the
+version's fetched sources and `$DESTDIR`, so keep patches and helper files in
+the extension's directory. Configure it for the
 prefix, such as with `make DESTDIR="$DESTDIR" prefix=/opt/katl/NAME install`,
 and link each command into `$DESTDIR/usr/bin` or `rootfs/usr/bin`. A program or
 library that links dynamically needs one `$ORIGIN`-relative `RUNPATH` to
@@ -136,7 +138,18 @@ run it.
 `build NAME [VERSION]` fetches the pinned sources, runs the build script when
 the recipe has one, builds the
 images with the SDK's `mkfs.erofs`, and writes an OCI layout to
-`_build/extensions/NAME/VERSION-katl.REVISION`. The bundle declares the
+`_build/extensions/NAME/VERSION-katl.REVISION`.
+
+A `version` is up to three numeric parts and an optional prerelease, such as
+`1.2.3` or `1.2.3-rc.1`, without a leading `v`.
+
+The bundle records the SDK image that built it and a fingerprint of the inputs:
+the recipe's content, the selected version entry and every other file under
+`extensions/NAME`, with modes and link targets. Comments in `recipe.yaml`, other
+version entries and the SDK do not change it. Any other change does, a README
+included, and needs a new `revision` before it can be published.
+
+The bundle declares the
 requirements and claims that bundle inspection derives from those images, so
 the recipe lists neither. The command states the version entry, the
 architecture, the layout's path, the bundle's manifest digest and the SBOM's

@@ -38,51 +38,57 @@ const (
 
 // Recipe is the content and the versions of one extension. Each entry of
 // Versions is a supported line, published under its own tag.
+//
+// The json names of Recipe and of the types it holds are part of the v1
+// fingerprint: a new field must carry omitempty, so that a recipe without it
+// keeps its fingerprint.
 type Recipe struct {
-	APIVersion string    `yaml:"apiVersion"`
-	Kind       string    `yaml:"kind"`
-	Name       string    `yaml:"name"`
-	ABI        string    `yaml:"abi"`
-	Build      *Script   `yaml:"build,omitempty"`
-	Install    []Install `yaml:"install,omitempty"`
-	Versions   []Entry   `yaml:"versions"`
+	APIVersion string    `yaml:"apiVersion" json:"apiVersion"`
+	Kind       string    `yaml:"kind" json:"kind"`
+	Name       string    `yaml:"name" json:"name"`
+	ABI        string    `yaml:"abi" json:"abi"`
+	Build      *Script   `yaml:"build,omitempty" json:"build,omitempty"`
+	Install    []Install `yaml:"install,omitempty" json:"install,omitempty"`
+	Versions   []Entry   `yaml:"versions" json:"versions,omitempty"`
 }
 
 // Script compiles content from source. Script is a shell script in the
 // extension's directory, and Sources names the one source that it finds
 // unpacked in SOURCE_DIR.
 type Script struct {
-	Script  string   `yaml:"script"`
-	Sources []string `yaml:"sources"`
+	Script  string   `yaml:"script" json:"script"`
+	Sources []string `yaml:"sources" json:"sources"`
 }
 
 // Install places a file from a source into the extension. A From with a Path
 // names a member of an archive source; without one, the source is the file.
 type Install struct {
-	From string `yaml:"from"`
-	Path string `yaml:"path,omitempty"`
-	To   string `yaml:"to"`
+	From string `yaml:"from" json:"from"`
+	Path string `yaml:"path,omitempty" json:"path,omitempty"`
+	To   string `yaml:"to" json:"to"`
 }
 
 // Entry is one version of an extension. Its source digests are the authority
 // the build verifies against.
 type Entry struct {
-	Version  string            `yaml:"version"`
-	Revision int               `yaml:"revision"`
-	Sources  map[string]Source `yaml:"sources"`
+	Version  string            `yaml:"version" json:"version"`
+	Revision int               `yaml:"revision" json:"revision"`
+	Sources  map[string]Source `yaml:"sources" json:"sources,omitempty"`
 }
 
 type Source struct {
-	URL    string `yaml:"url"`
-	SHA256 string `yaml:"sha256"`
+	URL    string `yaml:"url" json:"url"`
+	SHA256 string `yaml:"sha256" json:"sha256"`
 	// License is the SPDX license expression the author declares for what the
 	// source holds. The SBOM records it as written, and an empty one as
 	// NOASSERTION.
-	License string `yaml:"license,omitempty"`
+	License string `yaml:"license,omitempty" json:"license,omitempty"`
 }
 
 var (
-	versionPattern    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	// versionPattern is what the extension versioning of renovate/cluster.json
+	// can order, before the -katl.REVISION that a tag appends.
+	versionPattern    = regexp.MustCompile(`^[0-9]+(\.[0-9]+){0,2}(-[0-9A-Za-z.-]+)?$`)
 	sourceNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 	digestPattern     = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	substitution      = regexp.MustCompile(`\$\{[^}]*\}`)
@@ -123,8 +129,9 @@ func (r Recipe) validate() error {
 
 	seen := make(map[string]bool, len(r.Versions))
 	for _, entry := range r.Versions {
-		if !versionPattern.MatchString(entry.Version) {
-			return fmt.Errorf("version %q must be a tag-safe string of letters, digits, dots, underscores and hyphens", entry.Version)
+		// A prerelease holding -katl. would read as part of the revision.
+		if !versionPattern.MatchString(entry.Version) || strings.Contains(entry.Version, "-katl.") {
+			return fmt.Errorf("version %q is not accepted: use up to three numeric parts and an optional prerelease, such as 1.2.3 or 1.2.3-rc.1", entry.Version)
 		}
 		if seen[entry.Version] {
 			return fmt.Errorf("version %q is listed twice", entry.Version)

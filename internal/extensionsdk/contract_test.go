@@ -26,6 +26,7 @@ func TestParseArgv(t *testing.T) {
 		{"compile gvisor 20261102.0", Command{Verb: "compile", Name: "gvisor", Version: "20261102.0"}},
 		{"build gvisor", Command{Verb: "build", Name: "gvisor"}},
 		{"build gvisor 20261102.0", Command{Verb: "build", Name: "gvisor", Version: "20261102.0"}},
+		{"build gvisor --sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Command{Verb: "build", Name: "gvisor", SDK: Repository + "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
 		{"test gvisor", Command{Verb: "test", Name: "gvisor"}},
 		{"test gvisor 20261102.0", Command{Verb: "test", Name: "gvisor", Version: "20261102.0"}},
 		{"test gvisor --output json", Command{Verb: "test", Name: "gvisor", Output: "json"}},
@@ -70,6 +71,9 @@ func TestParseRefusesOutsideContract(t *testing.T) {
 		"new gvisor --output json",
 		"pin gvisor 1.0.0 --output json",
 		"build gvisor --output json",
+		"build gvisor --sdk",
+		"build gvisor --sdk ghcr.io/katl-dev/katl/extension-sdk:2027.1.1",
+		"compile gvisor --sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	} {
 		if got, err := Parse(strings.Fields(argv)); err == nil {
 			t.Errorf("Parse(%q) = %+v, want an error", argv, got)

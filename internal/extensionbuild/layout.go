@@ -18,6 +18,11 @@ import (
 type Contents struct {
 	// ManifestDigest is the OCI manifest digest of the bundle.
 	ManifestDigest string
+	// Fingerprint and SDK are the record of the bundle manifest: what the
+	// extension was built from and the SDK image that built it. A layout of an
+	// older builder carries neither.
+	Fingerprint string
+	SDK         string
 	// SBOMDigest is the digest of the SPDX document, and SBOM the path of that
 	// blob in the layout.
 	SBOMDigest string
@@ -48,6 +53,7 @@ func ReadLayout(ctx context.Context, directory string) (Contents, error) {
 
 	var bundles []ocispec.Descriptor
 	var sboms []ocispec.Manifest
+	var record map[string]string
 	for _, descriptor := range index.Manifests {
 		if descriptor.MediaType != ocispec.MediaTypeImageManifest || descriptor.Size > payloadbundle.MaxManifestBytes {
 			return Contents{}, fmt.Errorf("the layout lists %s, which is not a manifest the builder writes", descriptor.Digest)
@@ -63,6 +69,7 @@ func ReadLayout(ctx context.Context, directory string) (Contents, error) {
 		switch {
 		case manifest.ArtifactType == systemextensionbundle.ArtifactType && descriptor.Annotations[ocispec.AnnotationRefName] == payloadbundle.LayoutTag:
 			bundles = append(bundles, descriptor)
+			record = manifest.Annotations
 		case manifest.ArtifactType == SBOMMediaType:
 			sboms = append(sboms, manifest)
 		default:
@@ -83,6 +90,8 @@ func ReadLayout(ctx context.Context, directory string) (Contents, error) {
 	document := sbom.Layers[0].Digest
 	return Contents{
 		ManifestDigest: bundle.String(),
+		Fingerprint:    record[FingerprintAnnotation],
+		SDK:            record[SDKAnnotation],
 		SBOMDigest:     document.String(),
 		SBOM:           filepath.Join(directory, ocispec.ImageBlobsDir, document.Algorithm().String(), document.Encoded()),
 	}, nil

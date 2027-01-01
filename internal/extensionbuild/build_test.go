@@ -149,8 +149,10 @@ func (w *workspace) buildVersion(t *testing.T, version string) (extensionbuild.B
 }
 
 func (w *workspace) request(version string) extensionbuild.BuildRequest {
-	return extensionbuild.BuildRequest{Directory: w.directory, Version: version, BuildDirectory: w.build}
+	return extensionbuild.BuildRequest{Directory: w.directory, Version: version, BuildDirectory: w.build, SDK: testSDK}
 }
+
+const testSDK = "ghcr.io/katl-dev/katl/extension-sdk@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 const demoInstall = `install:
   - from: main
@@ -738,5 +740,44 @@ func TestBuildRefusesWhatNeedsTargetFacts(t *testing.T) {
 				t.Errorf("refused build left a layout: %v", err)
 			}
 		})
+	}
+}
+
+// The manifest digest covers the record, so a registry's copy of the bundle
+// says what it was built from.
+func TestBuildRecordsTheInputsAndTheSDK(t *testing.T) {
+	source := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": source})
+	w.recipe(t, demoInstall, demoVersions(source))
+
+	first, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipe, entry, err := extensionbuild.ReadEntry(w.directory, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := extensionbuild.Fingerprint(w.directory, recipe, entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Fingerprint != want || first.SDK != testSDK {
+		t.Errorf("record = %q, %q; want %q, %q", first.Fingerprint, first.SDK, want, testSDK)
+	}
+
+	request := w.request("1.0.0")
+	request.SDK = strings.Replace(testSDK, "0123", "4567", 1)
+	other, err := extensionbuild.Build(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Fingerprint != first.Fingerprint || other.ManifestDigest == first.ManifestDigest || other.SDK != request.SDK {
+		t.Errorf("another SDK built %+v after %+v; want the same fingerprint and another manifest", other.Contents, first.Contents)
+	}
+
+	request.SDK = ""
+	if _, err := extensionbuild.Build(t.Context(), request); err == nil || !strings.Contains(err.Error(), "--sdk") {
+		t.Errorf("build without an SDK = %v, want a refusal", err)
 	}
 }

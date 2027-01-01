@@ -26,10 +26,10 @@ const (
 // author commands: the SDK image runs it, and `katl-extension` and the
 // build workflow run the SDK.
 func Run(ctx context.Context, c Command, stdout io.Writer) error {
-	directory := filepath.Join("extensions", c.Name)
+	directory := ExtensionDirectory(c.Name)
 	client := &http.Client{Timeout: sourceAttemptTimeout}
 
-	request := extensionbuild.BuildRequest{Directory: directory, Version: c.Version, BuildDirectory: buildDirectory}
+	request := extensionbuild.BuildRequest{Directory: directory, Version: c.Version, BuildDirectory: buildDirectory, SDK: c.SDK}
 
 	switch c.Verb {
 	case "new":
@@ -90,6 +90,8 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "  architecture  %s\n", built.Architecture)
 		fmt.Fprintf(stdout, "  layout        %s (OCI layout)\n", built.Layout)
 		fmt.Fprintf(stdout, "  manifest      %s\n", built.ManifestDigest)
+		fmt.Fprintf(stdout, "  fingerprint   %s\n", built.Fingerprint)
+		fmt.Fprintf(stdout, "  sdk           %s\n", built.SDK)
 		fmt.Fprintf(stdout, "  sbom          %s %s\n", built.SBOMDigest, built.SBOM)
 		fmt.Fprintf(stdout, "  check         not run; run `%s --target IMAGE`\n", authorCommand("test", c))
 		return nil
@@ -115,8 +117,18 @@ func requireNoNetwork(interfaces func() ([]net.Interface, error)) error {
 	return nil
 }
 
-// CompiledDirectory is the workspace path that compile writes for the extension
-// name, and the only one that a build script can write.
+// The workspace paths that compile sees, and no other: the extension's own
+// directory, the sources of the entry being built at SourcesDirectory, and
+// CompiledDirectory, the only one a build script can write. fetch leaves those
+// sources in InputsDirectory.
+func ExtensionDirectory(name string) string { return filepath.Join("extensions", name) }
+
+func SourcesDirectory() string { return extensionbuild.SourcesDirectory(buildDirectory) }
+
+func InputsDirectory(name string) string {
+	return extensionbuild.InputsDirectory(buildDirectory, name)
+}
+
 func CompiledDirectory(name string) string {
 	return extensionbuild.CompiledDirectory(buildDirectory, name)
 }

@@ -17,22 +17,29 @@ repo_root="${KATL_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 baseline="$repo_root/internal/glibcabi/x86-64.tsv"
 context=""
 
-# probe compiles without network and with a read-only workspace, then packs and
-# inspects what the toolchain produced.
+# probe runs the three phases of a build with the mounts the launcher gives
+# them: the script sees its extension and its sources, and nothing else of the
+# workspace. What it compiles is then packed and inspected.
 probe() {
     local image="$1" from="$repo_root/internal/extensionsdk/testdata/probe" workspace="$context/probe" sha
     local run=(podman run --rm --network=none --cap-drop=all --security-opt=no-new-privileges --security-opt=label=disable --workdir /workspace)
-    mkdir -p "$workspace/extensions/probe" "$workspace/_build/sources" "$workspace/_build/compiled/probe"
+    mkdir -p "$workspace/extensions/probe" "$workspace/extensions/other" "$workspace/_build/sources" "$workspace/_build/compiled/probe"
+    touch "$workspace/canary" "$workspace/extensions/other/canary"
     tar --create --file "$context/source.tar" --directory "$from" --sort=name --mtime=@0 --owner=0 --group=0 source
     read -r sha _ < <(sha256sum "$context/source.tar")
     cp "$context/source.tar" "$workspace/_build/sources/$sha"
     cp "$from/build.sh" "$workspace/extensions/probe/"
     sed "s/SHA256\$/$sha/" "$from/recipe.yaml" >"$workspace/extensions/probe/recipe.yaml"
 
-    "${run[@]}" --volume "$workspace:/workspace:ro" \
+    # The source is already there, so fetch needs no network.
+    "${run[@]}" --volume "$workspace:/workspace" "$image" fetch probe >&2
+    "${run[@]}" --volume "$workspace/extensions/probe:/workspace/extensions/probe:ro" \
+        --volume "$workspace/_build/inputs/probe:/workspace/_build/sources:ro" \
         --volume "$workspace/_build/compiled/probe:/workspace/_build/compiled/probe" \
         "$image" compile probe >&2
-    "${run[@]}" --volume "$workspace:/workspace" "$image" build probe >&2
+    # The probe's layout is never published, so it names no real image.
+    "${run[@]}" --volume "$workspace:/workspace" "$image" build probe \
+        --sdk "ghcr.io/katl-dev/katl/extension-sdk@sha256:$(printf '0%.0s' {1..64})" >&2
 }
 
 build() {

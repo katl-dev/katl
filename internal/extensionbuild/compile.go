@@ -20,6 +20,25 @@ func CompiledDirectory(buildDirectory, name string) string {
 	return filepath.Join(buildDirectory, "compiled", name)
 }
 
+// compiledFingerprint holds the fingerprint of the inputs that filled an
+// entry's DESTDIR.
+func compiledFingerprint(request BuildRequest, entry Entry) string {
+	return compiledEntry(request, entry) + ".fingerprint"
+}
+
+// compiledFrom refuses a DESTDIR that the build script filled from other inputs
+// than fingerprint names, such as a file edited while the script ran.
+func compiledFrom(request BuildRequest, entry Entry, fingerprint string) error {
+	recorded, err := os.ReadFile(compiledFingerprint(request, entry))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if string(recorded) != fingerprint {
+		return fmt.Errorf("version %s: %s changed after its build script ran; build again", entry.Version, request.Directory)
+	}
+	return nil
+}
+
 // compiledEntry is the DESTDIR of an entry's last successful build script.
 func compiledEntry(request BuildRequest, entry Entry) string {
 	return filepath.Join(CompiledDirectory(request.BuildDirectory, filepath.Base(request.Directory)), entry.Tag())
@@ -55,6 +74,12 @@ func Compile(ctx context.Context, request BuildRequest, scratch string, output i
 	if err := os.RemoveAll(sourceDirectory); err != nil {
 		return err
 	}
+	// Taken before the script runs, so that a later edit cannot be recorded as
+	// what it compiled.
+	fingerprint, err := Fingerprint(request.Directory, recipe, entry)
+	if err != nil {
+		return err
+	}
 	root, err := unpack(sources[recipe.Build.Sources[0]], sourceDirectory)
 	if err != nil {
 		return fmt.Errorf("unpack source %s: %w", recipe.Build.Sources[0], err)
@@ -66,7 +91,8 @@ func Compile(ctx context.Context, request BuildRequest, scratch string, output i
 		return err
 	}
 	partial := destination + ".partial"
-	for _, stale := range []string{destination, partial} {
+	stamp := compiledFingerprint(request, entry)
+	for _, stale := range []string{destination, partial, stamp} {
 		if err := os.RemoveAll(stale); err != nil {
 			return err
 		}
@@ -96,7 +122,14 @@ func Compile(ctx context.Context, request BuildRequest, scratch string, output i
 		}
 		return fmt.Errorf("%s %s: %s: %w", recipe.Name, entry.Tag(), recipe.Build.Script, err)
 	}
-	return os.Rename(partial, destination)
+	if err := os.Rename(partial, destination); err != nil {
+		return err
+	}
+	// The script could have left a link here, which a write would follow.
+	if err := os.RemoveAll(stamp); err != nil {
+		return err
+	}
+	return os.WriteFile(stamp, []byte(fingerprint), 0o644)
 }
 
 // unpack extracts a tar source into directory, which must not exist, and
