@@ -2,6 +2,7 @@ package vmtest
 
 import (
 	"context"
+	"fmt"
 	"encoding/json"
 	"os"
 	"path"
@@ -91,6 +92,8 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	guestCommand(t, ctx, guest, "live-start-containerd", "systemctl", "start", "containerd.service")
 	containerd := mainPID(t, ctx, guest, "containerd.service")
 
+	// Each apply is a new desired state, which needs a version of its own.
+	version := 101
 	apply := func(name string, wantFailure bool, daemon, bystander string) {
 		t.Helper()
 		selections := "  systemExtensionSelections: []\n"
@@ -103,8 +106,9 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 				}
 			}
 		}
+		version++
 		file := filepath.Join(t.TempDir(), name+".yaml")
-		if err := os.WriteFile(file, []byte(configuration+selections), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(strings.Replace(configuration, `desiredVersion: "101"`, fmt.Sprintf(`desiredVersion: "%d"`, version), 1)+selections), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, name, "", "2026.11.22-"+name, file, wantFailure)
