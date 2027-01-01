@@ -1393,6 +1393,12 @@ func (s *Server) enrollment() (nodeidentity.Enrollment, error) {
 }
 
 func (s *Server) validateMutationTarget(enrollmentID, nodeName, machineID, currentGenerationID string) error {
+	return s.validateMutationTargetAt(enrollmentID, nodeName, machineID, currentGenerationID, s.validateExpectedCurrentGeneration)
+}
+
+// validateMutationTargetAt is validateMutationTarget with the caller's rule for
+// the current generation.
+func (s *Server) validateMutationTargetAt(enrollmentID, nodeName, machineID, currentGenerationID string, validateBase func(string) error) error {
 	if err := s.validateEnrolledTarget(enrollmentID, nodeName, machineID); err != nil {
 		return err
 	}
@@ -1409,7 +1415,7 @@ func (s *Server) validateMutationTarget(enrollmentID, nodeName, machineID, curre
 	if err := cleanPublicID("expectedCurrentGenerationID", currentGenerationID); err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
-	return s.validateExpectedCurrentGeneration(currentGenerationID)
+	return validateBase(currentGenerationID)
 }
 
 // validateEnrolledTarget binds a mutating request to the installation the

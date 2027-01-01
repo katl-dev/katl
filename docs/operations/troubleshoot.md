@@ -30,16 +30,16 @@ katlctl operations status --config ./cluster.yaml --node cp-1 --watch
 ```
 
 Use `--follow` to stream new journal entries and Ctrl+C to stop. JSON logs use
-one native journal object per line. Console access remains available when the
-agent or network is unavailable, and SSH works while the selected generation is
+one native journal object per line. The console dashboard remains visible when
+the agent or network is unavailable, and SSH works while the selected generation is
 active. After a failed generation activation, SSH key login is unavailable
 because the authorized keys come from that generation; see
 [Generation activation failed](#generation-activation-failed).
 
 On an attached VGA or ipKVM console, `tty1` is the KatlOS status dashboard and
-includes current network addresses plus a live journal tail. Use
-`Ctrl+Alt+F2` for a local shell. On installer media the dashboard also shows what the installer is waiting
-for or why it stopped. The last rendered dashboard is also available at
+includes current network addresses plus a live journal tail. An installed node
+has no local login shell. On installer media the dashboard also shows what the
+installer is waiting for or why it stopped. The last rendered dashboard is also available at
 `/run/katl/console/rendered.txt` for collection over SSH.
 
 ## Collect installed-node evidence
@@ -216,7 +216,7 @@ address comes from DHCP or from the generation's own verified network files.
    ```
 
 If the diagnostic says that the boot selection record is unreadable,
-[reinstall the node](#reinstall-a-node-with-an-unreadable-boot-selection-record)
+[rebuild the record](#rebuild-an-unreadable-boot-selection-record)
 instead of continuing with these steps.
 
 Otherwise, continue. While activation has failed, the node refuses live
@@ -357,13 +357,35 @@ node that answers only at another address, set its `management.address` in
 `katlctl node wipe NODE --config ./cluster.yaml --endpoint ADDRESS --plan`
 prints these steps with that edit.
 
+### Rebuild an unreadable boot selection record
+
+While the record is unreadable, `katlctl node status`, `katlctl node logs` and
+`katlctl node generations list` work, and every change to the node is refused.
+The status diagnostic names the generation that the node is running. Select
+that generation and reboot:
+
+```sh
+katlctl node generations list cp-1 --config ./cluster.yaml
+katlctl node generations select RUNNING_GENERATION cp-1 --config ./cluster.yaml
+katlctl node reboot cp-1 --config ./cluster.yaml
+katlctl node status cp-1 --config ./cluster.yaml
+```
+
+The selection rebuilds the record with the running generation as the boot
+default, and warns that it did so. The record of the previous known-good
+generation is lost with the damaged one, so the list shows no boot roles until
+then, and a boot trial that was pending is discarded.
+
+The selection is refused in two cases. If a live change promoted another
+generation since the node booted, restart the node from its console or
+out-of-band management and repeat the steps. If the running generation has not
+passed boot health, boot a known-good generation from the boot menu and repeat
+the steps. When neither is possible, reinstall the node.
+
 ### Reinstall a node with an unreadable boot selection record
 
-`katlctl node status` and `katlctl node logs` work on this node, but
-`katlctl node generations list` and `select`, `katlctl cluster apply`,
-`katlctl node reboot`, `katlctl node wipe` and `katlctl cluster wipe` refuse it,
-and its console has no login shell. KatlOS has no supported way to repair the
-record in place; this is tracked in #1352. Reinstalling replaces the node's
+Use this only when the record cannot be [rebuilt](#rebuild-an-unreadable-boot-selection-record).
+Reinstalling replaces the node's
 system disk, and data volumes follow their `wipe` setting.
 
 If the node has joined Kubernetes, first remove it from the cluster. For a

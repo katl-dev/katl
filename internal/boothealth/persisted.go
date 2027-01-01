@@ -47,7 +47,8 @@ func ReadPersisted(root string) Status {
 	selection, err := generation.ReadBootSelection(root)
 	if err != nil {
 		result.State = Unknown
-		result.Diagnostic = "durable boot selection is unavailable"
+		result.Diagnostic = (&generation.SelectionUnreadableError{Running: selected, Cause: err}).Error()
+		result.Guided = true
 		return result
 	}
 
