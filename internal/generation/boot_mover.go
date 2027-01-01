@@ -1148,9 +1148,9 @@ func removeBootMoveIntent(root string) error {
 func (m *BootMover) pendingTrialError(authority *bootMoveIntent, action string) error {
 	candidate := *authority.DestinationGenerationID
 	if running, err := m.runningGenerationID(); err == nil && m.boundTrial(authority, running) {
-		return fmt.Errorf("%w: generation %s is in its boot trial and boot health has not decided it; wait for 'katlctl node status <node>' to report the result, then retry %s", ErrBootMoveBlocked, candidate, action)
+		return fmt.Errorf("%w: generation %s is in its boot trial and boot health has not decided it; wait for 'katlctl node status %s' to report the result, then retry %s", ErrBootMoveBlocked, candidate, NodeName(m.root), action)
 	}
-	return fmt.Errorf("%w: a boot trial of generation %s is pending; run 'katlctl node reboot <node>' to try it, then retry %s once boot health has decided it", ErrBootMoveBlocked, candidate, action)
+	return fmt.Errorf("%w: a boot trial of generation %s is pending; run 'katlctl node reboot %s' to try it, then retry %s once boot health has decided it", ErrBootMoveBlocked, candidate, NodeName(m.root), action)
 }
 
 // FirstBootMoveReader is the first KatlOS release that reads boot-move records.
@@ -1968,8 +1968,8 @@ func (m *BootMover) ArmTrial(request TrialRequest) (time.Time, error) {
 				return nil, err
 			}
 			if !owner {
-				return nil, fmt.Errorf("generation %s runs while generation %s is the boot default, and generation %s has not run a KatlOS release that can return from a failed trial; select the running generation first with 'katlctl node generations select %s <node>', then retry",
-					running, selection.DefaultGenerationID, selection.DefaultGenerationID, running)
+				return nil, fmt.Errorf("generation %s runs while generation %s is the boot default, and generation %s has not run a KatlOS release that can return from a failed trial; select the running generation first with 'katlctl node generations select %s %s', then retry",
+					running, selection.DefaultGenerationID, selection.DefaultGenerationID, running, NodeName(m.root))
 			}
 		}
 		entry := spec.Boot.LoaderEntryPath

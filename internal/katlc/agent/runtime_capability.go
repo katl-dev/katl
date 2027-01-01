@@ -142,7 +142,7 @@ func unreadableCommittedGeneration(root, running, id string, cause error) error 
 	advice := ""
 	if running != id {
 		if _, err := encryptedVolumes(root, running); err == nil {
-			advice = fmt.Sprintf("; select the running generation first with 'katlctl node generations select %s <node>', then retry", running)
+			advice = fmt.Sprintf("; select the running generation first with 'katlctl node generations select %s %s', then retry", running, generation.NodeName(root))
 		}
 	}
 	// The cause can span several lines, so the advice goes ahead of it.
