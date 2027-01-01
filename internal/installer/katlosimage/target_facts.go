@@ -62,10 +62,19 @@ func boundTargetFacts(data []byte, index Index, runtimeSHA256 string) (*RuntimeT
 	if err := facts.Validate(runtimeSHA256, index.Architecture, index.Flavour); err != nil {
 		return nil, err
 	}
-	if release := index.ExtensionRelease; release != nil && facts.Facts.Kernel.Release != release.Target.Kernel.Release {
-		return nil, fmt.Errorf("target facts: kernel release does not match the image target")
+	if release := index.ExtensionRelease; release != nil {
+		if err := validateKernelRelease(*facts, release.Target.Kernel.Release); err != nil {
+			return nil, err
+		}
 	}
 	return facts, nil
+}
+
+func validateKernelRelease(facts RuntimeTargetFacts, release string) error {
+	if facts.Facts.Kernel.Release != release {
+		return fmt.Errorf("target facts: kernel release does not match the image target")
+	}
+	return nil
 }
 
 // ReadRuntimeMetadataFacts reads facts from the runtime component's metadata,

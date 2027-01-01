@@ -523,8 +523,13 @@ extension documents the entries it needs.
 
 ### Target facts
 
-Target facts describe what a runtime provides. They ship in the image and in
-its upgrade metadata, in three parts with different sources.
+Target facts describe what a runtime provides. They ship in the image, and in
+one release asset, `katlos-target-facts-<version>.json`, that holds the facts of
+every published flavour. A reader of the asset binds each entry to that
+flavour's upgrade metadata by runtime digest, architecture, flavour and kernel
+release before it relies on it. Each entry records its facts digest, the
+SHA-256 of the facts as compact JSON, which identifies the facts without the
+image. The facts have three parts with different sources.
 
 | Part | Contents | Source |
 | --- | --- | --- |

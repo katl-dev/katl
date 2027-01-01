@@ -1225,6 +1225,7 @@ func TestCIProductionBundleHandoff(t *testing.T) {
 		"dist/katl-installer*.packages.tsv",
 		"dist/katl-runtime*.extensions.json",
 		"dist/katl-runtime*.packages.tsv",
+		"dist/katlos-target-facts-*.json",
 	}
 	if !slices.Equal(paths, want) {
 		t.Errorf("bundle metadata paths = %v, want %v", paths, want)

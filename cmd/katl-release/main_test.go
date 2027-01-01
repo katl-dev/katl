@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,7 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/releasebundle"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 const testCommit = "1234567890abcdef1234567890abcdef12345678"
@@ -428,6 +431,88 @@ func TestEquivalent(t *testing.T) {
 			}
 
 			err := run(append([]string{"equivalent", bundle}, args...), io.Discard, io.Discard, nil)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("equivalent = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestEquivalentTargetFacts(t *testing.T) {
+	const version = "2026.7.0-rc.0"
+	name := katlosimage.ReleaseTargetFactsName(version)
+	facts := func(kernelFlavour, runtime string) katlosimage.RuntimeTargetFacts {
+		return katlosimage.RuntimeTargetFacts{RuntimeSHA256: strings.Repeat(runtime, 64), Facts: targetfacts.Facts{
+			SchemaVersion: 2, Architecture: "x86_64",
+			Kernel: targetfacts.Kernel{Release: "6.1", Flavour: kernelFlavour},
+		}}
+	}
+	encode := func(t *testing.T, flavours map[string]katlosimage.RuntimeTargetFacts) []byte {
+		t.Helper()
+		document, err := katlosimage.NewReleaseTargetFacts(version, flavours)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := document.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	standard, lts := facts("standard", "a"), facts("lts", "b")
+	for _, tc := range []struct {
+		name          string
+		published     map[string]katlosimage.RuntimeTargetFacts // nil publishes no asset
+		unqualifiedBy string
+		want          string
+	}{
+		{name: "joined", published: map[string]katlosimage.RuntimeTargetFacts{"standard": standard, "lts": lts}},
+		{name: "changed entry", published: map[string]katlosimage.RuntimeTargetFacts{"standard": standard, "lts": facts("lts", "c")}, want: "(lts) differs from qualified bytes"},
+		{name: "dropped flavour", published: map[string]katlosimage.RuntimeTargetFacts{"standard": standard}, want: "(lts) was qualified but is missing from the bundle"},
+		{name: "dropped asset", want: "(standard) was qualified but is missing from the bundle"},
+		{name: "unqualified flavour", published: map[string]katlosimage.RuntimeTargetFacts{"standard": standard, "lts": lts}, unqualifiedBy: "lts", want: "published file was not qualified: " + name},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bundle, evidence := t.TempDir(), t.TempDir()
+			writeBundle(t, bundle)
+			initial, err := os.ReadFile(filepath.Join(bundle, "SHA256SUMS"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sums := string(initial)
+			if tc.published != nil {
+				data := encode(t, tc.published)
+				if err := os.WriteFile(filepath.Join(bundle, name), data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				sums += fmt.Sprintf("%x  %s\n", sha256.Sum256(data), name)
+			}
+			if err := os.WriteFile(filepath.Join(bundle, "SHA256SUMS"), []byte(sums), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"equivalent", bundle}
+			for _, part := range []struct {
+				flavour string
+				facts   katlosimage.RuntimeTargetFacts
+			}{{"standard", standard}, {"lts", lts}} {
+				content := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  payload\n"
+				if part.flavour != tc.unqualifiedBy {
+					content += fmt.Sprintf("%x  %s\n", sha256.Sum256(encode(t, map[string]katlosimage.RuntimeTargetFacts{part.flavour: part.facts})), name)
+				}
+				path := filepath.Join(evidence, part.flavour)
+				if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				args = append(args, part.flavour+"="+path)
+			}
+
+			err = run(args, io.Discard, io.Discard, nil)
 			if tc.want == "" {
 				if err != nil {
 					t.Fatal(err)

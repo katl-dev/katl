@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/flavour"
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/releasebundle"
 	"github.com/katl-dev/katl/internal/releaseextensions"
 )
@@ -31,6 +32,7 @@ func combineRelease(cwd, output string, specs []string, metadataOnly bool) error
 
 	var names []string
 	files := make(map[string]releaseFile)
+	targetFacts := make(releaseTargetFactsMerge)
 	for _, spec := range specs {
 		name, dir, ok := strings.Cut(spec, "=")
 		if !ok || name == "" || dir == "" {
@@ -47,6 +49,13 @@ func combineRelease(cwd, output string, specs []string, metadataOnly bool) error
 		}
 		for _, file := range slices.Sorted(maps.Keys(input)) {
 			asset := input[file]
+			if version, ok := katlosimage.ReleaseTargetFactsVersion(file); ok {
+				if err := targetFacts.add(file, version, name, asset.source); err != nil {
+					return fmt.Errorf("%s: %w", name, err)
+				}
+				files[file] = releaseFile{}
+				continue
+			}
 			if previous, exists := files[file]; exists {
 				// The combined notes are rendered from the first flavour's copy.
 				if file != releasebundle.NotesName && previous.digest != asset.digest {
@@ -59,6 +68,9 @@ func combineRelease(cwd, output string, specs []string, metadataOnly bool) error
 	}
 
 	if err := os.MkdirAll(output, 0o755); err != nil {
+		return err
+	}
+	if err := targetFacts.write(output, names, files); err != nil {
 		return err
 	}
 	filenames := slices.Sorted(maps.Keys(files))

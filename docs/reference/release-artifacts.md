@@ -25,7 +25,9 @@ release files for every node and supply the node's configuration when it boots.
 
 The release also contains adjacent `.json` descriptors and `.sha256` files,
 `SHA256SUMS`, `PROVENANCE.md`, resolved package inventories, and a release
-extension inventory. Use [Verify release artifacts](../operations/verify-release.md)
+extension inventory. `katlos-target-facts-<version>.json` states what the
+runtime of each flavour provides to a system extension, so that this can be read
+without downloading an image. Use [Verify release artifacts](../operations/verify-release.md)
 if you want to check the bytes against the release manifest and verify their
 build provenance.
 

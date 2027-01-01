@@ -1,6 +1,7 @@
 package scriptstest
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"debug/macho"
 	"encoding/hex"
@@ -574,16 +575,7 @@ func TestKatlReleaseArtifactStage(t *testing.T) {
 	buildDir := t.TempDir()
 	output := filepath.Join(t.TempDir(), "dist")
 	version := "2026.7.0-rc.0"
-	names := writeRequiredReleaseArtifacts(t, buildDir)
-	for _, name := range []string{"katl-installer.packages.tsv", "katl-runtime.packages.tsv"} {
-		if err := os.WriteFile(filepath.Join(buildDir, name), []byte("kernel-core\t0:6.19.1-1.fc44.x86_64\nsystemd\t0:259.9-1.fc44.x86_64\ncontainerd\t0:2.2.0-1.fc44.x86_64\ncrun\t0:1.26-1.fc44.x86_64\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeReleaseExtensionInventory(t, buildDir, "standard")
-	if err := os.WriteFile(filepath.Join(buildDir, "katl-release-build-inputs.json"), []byte("{\"kind\":\"ResourceTestManifest\"}\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	names := writeStageInputs(t, buildDir)
 	writeReleaseArtifact(t, buildDir, "katl-runtime.efi")
 	if err := os.WriteFile(filepath.Join(buildDir, "artifacts.json"), []byte("{}\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -611,13 +603,20 @@ func TestKatlReleaseArtifactStage(t *testing.T) {
 	}
 	sort.Strings(got)
 	evidence := []string{"katl-installer.packages.tsv", "katl-runtime.packages.tsv", "katl-runtime.extensions.json", "katl-release-build-inputs.json"}
-	want := append([]string{"PROVENANCE.md", "RELEASE_NOTES.md", "SHA256SUMS", "SUPPORT.md"}, evidence...)
+	const facts = "katlos-target-facts-2026.7.0-rc.0.json"
+	want := append([]string{"PROVENANCE.md", "RELEASE_NOTES.md", "SHA256SUMS", "SUPPORT.md", facts}, evidence...)
 	for _, name := range names {
 		want = append(want, name, name+".json", name+".sha256")
 	}
 	sort.Strings(want)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("staged files = %#v, want %#v", got, want)
+	}
+	requirePublishedTargetFacts(t, output, "standard")
+	for _, name := range names {
+		if !bytes.Equal(mustReadFile(t, filepath.Join(output, name+".json")), mustReadFile(t, filepath.Join(buildDir, name+".json"))) {
+			t.Fatalf("stage changed %s.json", name)
+		}
 	}
 	provenance, err := os.ReadFile(filepath.Join(output, "PROVENANCE.md"))
 	if err != nil {
@@ -641,12 +640,12 @@ func TestKatlReleaseArtifactStage(t *testing.T) {
 	}
 
 	checksums := mustReadFile(t, filepath.Join(output, "SHA256SUMS"))
-	for _, name := range append(append([]string{"PROVENANCE.md", "RELEASE_NOTES.md", "SUPPORT.md"}, evidence...), names...) {
+	for _, name := range append(append([]string{"PROVENANCE.md", "RELEASE_NOTES.md", "SUPPORT.md", facts}, evidence...), names...) {
 		if !strings.Contains(string(checksums), "  "+name+"\n") {
 			t.Fatalf("SHA256SUMS missing %q: %q", name, checksums)
 		}
 		for _, suffix := range []string{".json", ".sha256"} {
-			if name == "PROVENANCE.md" || name == "RELEASE_NOTES.md" || name == "SUPPORT.md" || slices.Contains(evidence, name) {
+			if name == "PROVENANCE.md" || name == "RELEASE_NOTES.md" || name == "SUPPORT.md" || name == facts || slices.Contains(evidence, name) {
 				continue
 			}
 			if !strings.Contains(string(checksums), "  "+name+suffix+"\n") {
@@ -858,6 +857,7 @@ func TestKatlReleaseLTSStage(t *testing.T) {
 		}
 	}
 	writeReleaseExtensionInventory(t, buildDir, "lts")
+	writeReleaseRuntime(t, buildDir, "lts")
 	output := filepath.Join(t.TempDir(), "dist")
 	cmd := exec.Command(filepath.Join(repo, "scripts/katl-release-artifacts"), "stage", "2026.7.0-rc.0", output)
 	history := stageHistory(t)
@@ -879,6 +879,7 @@ func TestKatlReleaseLTSStage(t *testing.T) {
 			t.Fatalf("%s checksum: %v\n%s", name, err, out)
 		}
 	}
+	requirePublishedTargetFacts(t, output, "lts")
 	check := exec.Command("sha256sum", "-c", "SHA256SUMS")
 	check.Dir = output
 	if out, err := check.CombinedOutput(); err != nil {
