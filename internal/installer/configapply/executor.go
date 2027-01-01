@@ -14,6 +14,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
+	"github.com/katl-dev/katl/internal/kubeletstartup"
 )
 
 type Command struct {
@@ -147,6 +148,9 @@ func (e Executor) ExecuteLive(ctx context.Context, plan Result) (generation.Conf
 			}
 		}
 	}
+	// A node whose inputs cannot be read keeps its record, which at worst
+	// restarts kubelet.
+	kubeletInputs, kubeletInputsErr := kubeletstartup.ReadInputs(e.Root)
 	if err := e.Activator.Activate(ctx, plan.GenerationRecord); err != nil {
 		return e.failAndRollback(ctx, status, plan, fmt.Errorf("activate selected confext: %w", err), beforeActions, sysctlSnapshot)
 	}
@@ -172,7 +176,19 @@ func (e Executor) ExecuteLive(ctx context.Context, plan Result) (generation.Conf
 	if err := e.writeStatus(status); err != nil {
 		return e.failAndRollback(ctx, status, plan, err, true, sysctlSnapshot)
 	}
+	if kubeletInputsErr == nil && onlyExtensionDomains(status.DomainActions) {
+		// The apply has succeeded; failing to retain costs a kubelet restart.
+		_ = kubeletstartup.Retain(e.Root, kubeletInputs)
+	}
 	return status, OutcomeApplied, nil
+}
+
+// onlyExtensionDomains reports whether an apply changes nothing but system
+// extensions, none of which kubelet reads beyond its startup inputs.
+func onlyExtensionDomains(actions []generation.ConfigApplyDomainAction) bool {
+	return !slices.ContainsFunc(actions, func(action generation.ConfigApplyDomainAction) bool {
+		return action.Domain != DomainSystemExtensions && action.Domain != DomainSystemExtensionAdmission
+	})
 }
 
 func (e Executor) failBeforeActivation(status generation.ConfigApplyStatus, cause error) (generation.ConfigApplyStatus, Outcome, error) {

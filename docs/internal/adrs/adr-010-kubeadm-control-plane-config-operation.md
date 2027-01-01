@@ -45,11 +45,17 @@ execution phases, not operator-selected commands.
 Cluster apply activates a generation containing changed desired kubeadm input
 live. Generation activation first changes the selected immutable input
 under `/etc/katl/kubeadm`; it records `kubeadm action required` and never invokes
-kubeadm or writes kubeadm-owned live state. After refreshing the confext overlay,
-Katl uses `systemctl try-restart kubelet.service` so an already-active kubelet
-rebinds its static-pod watcher to the restored `/etc/kubernetes` mount. This is a
-no-op before kubelet is active. Cluster apply then runs every affected
-kubeadm-aware phase online before it reports success.
+kubeadm or writes kubeadm-owned live state. The `/etc/kubernetes` mount stays in
+place across a confext refresh, so a running kubelet keeps watching its static
+Pod directory. Cluster apply then runs every affected kubeadm-aware phase online
+before it reports success.
+
+A kubelet phase restarts kubelet when the node configuration it started with has
+been replaced. A live apply that changes only system extensions is not such a
+replacement while `/etc/sysconfig/kubelet` and the kubelet unit drop-ins under
+`/etc` read as before: Katl records the running kubelet as current, and cluster
+apply leaves its process alone. A change to either, or an apply that also changes
+other node configuration, restarts kubelet.
 Live generation activation refreshes the systemd confext overlay after moving
 the generation link, and does the same after a pre-mutation rollback. A
 generation is not reported active-live while `/etc` still exposes the previous

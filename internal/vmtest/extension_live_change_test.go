@@ -95,6 +95,30 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	guestCommand(t, ctx, guest, "live-start-containerd", "systemctl", "start", "containerd.service")
 	containerd := mainPID(t, ctx, guest, "containerd.service")
 
+	// A standalone kubelet watches the static-pod directory as a bootstrapped
+	// node's does. A live extension change must leave its process and the
+	// startup evidence that cluster apply restarts it by.
+	writeGuestFile(t, ctx, guest, "/var/lib/kubelet/config.yaml", []byte(standaloneKubeletConfig), 0o600)
+	writeGuestFile(t, ctx, guest, "/run/systemd/system/kubelet.service.d/90-vmtest-standalone.conf", []byte("[Service]\nEnvironment=KUBELET_KUBECONFIG_ARGS=\n"), 0o644)
+	guestCommand(t, ctx, guest, "live-kubelet-reload", "systemctl", "daemon-reload")
+	guestCommand(t, ctx, guest, "live-kubelet-start", "systemctl", "start", "kubelet.service")
+	kubelet := mainPID(t, ctx, guest, "kubelet.service")
+	kubeletCurrent := func(stage string) {
+		t.Helper()
+		if pid := mainPID(t, ctx, guest, "kubelet.service"); pid != kubelet {
+			t.Errorf("%s restarted kubelet: process %s, want %s", stage, pid, kubelet)
+		}
+		var startup struct {
+			ConfextTarget string `json:"confextTarget"`
+		}
+		if err := json.Unmarshal([]byte(guestRun(t, ctx, guest, stage+"-kubelet-startup", "/usr/bin/cat", "/run/katl/kubelet-startup.json")), &startup); err != nil {
+			t.Fatal(err)
+		}
+		if active := strings.TrimSpace(guestRun(t, ctx, guest, stage+"-confext", "/usr/bin/readlink", "/run/confexts/"+generation.GeneratedConfextName)); startup.ConfextTarget != active {
+			t.Errorf("%s leaves kubelet due a restart: it started with %s, active is %s", stage, startup.ConfextTarget, active)
+		}
+	}
+
 	// Each apply is a new desired state, which needs a version of its own.
 	version := 101
 	apply := func(name string, wantFailure bool, daemon, bystander string) {
@@ -150,7 +174,10 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 		}
 	}
 
+	kubeletCurrent("live-install")
+
 	apply("live-update", false, refs[1], refs[3])
+	kubeletCurrent("live-update")
 	secondPID, secondMount := running("live-update")
 	if secondPID == firstPID || secondMount == firstMount {
 		t.Errorf("after the update the daemon is process %s from %s, want a new one from another image", secondPID, secondMount)
@@ -172,8 +199,21 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 		t.Errorf("the failed update left generation %s, want %s", after, current)
 	}
 	untouched("live-broken")
+	kubeletCurrent("live-broken")
 
 	apply("live-removal", false, "", "")
+	kubeletCurrent("live-removal")
+	// The watcher that kubelet set up before the changes still sees the
+	// directory behind the remounted /etc.
+	writeGuestFile(t, ctx, guest, "/etc/kubernetes/manifests/vmtest-watched.yaml", []byte(watchedStaticPod), 0o600)
+	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(2 * time.Second) {
+		if strings.TrimSpace(guestCommandOutput(t, ctx, guest, "live-watched-pod", "find", "/var/log/pods", "-maxdepth", "1", "-name", "default_vmtest-watched*")) != "" {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("kubelet did not start the static pod written after the live changes")
+		}
+	}
+	kubeletCurrent("live-watched-pod")
 	assertReplaced(t, ctx, guest, false)
 	for _, name := range []string{daemonExtension, bystanderExtension} {
 		assertGuestMissing(t, ctx, guest, "/run/systemd/system/"+name+".service")
@@ -184,6 +224,35 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 		t.Errorf("the removal restarted containerd: process %s, want %s", pid, containerd)
 	}
 }
+
+// fileCheckFrequency outlasts the test, so that only the watcher can find a
+// new manifest.
+const standaloneKubeletConfig = `apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: systemd
+containerRuntimeEndpoint: unix:///run/containerd/containerd.sock
+staticPodPath: /etc/kubernetes/manifests
+fileCheckFrequency: 1h
+authentication:
+  anonymous:
+    enabled: true
+  webhook:
+    enabled: false
+authorization:
+  mode: AlwaysAllow
+`
+
+const watchedStaticPod = `apiVersion: v1
+kind: Pod
+metadata:
+  name: vmtest-watched
+  namespace: default
+spec:
+  hostNetwork: true
+  containers:
+    - name: pause
+      image: registry.k8s.io/pause:3.10
+`
 
 func mainPID(t *testing.T, ctx context.Context, guest *GuestControl, unit string) string {
 	t.Helper()

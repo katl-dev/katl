@@ -2,16 +2,19 @@ package kubeletstartup
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/katl-dev/katl/internal/bootid"
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 const recordPath = "/run/katl/kubelet-startup.json"
@@ -69,23 +72,24 @@ func Prepare(ctx context.Context, root, invocationID string) (Record, error) {
 		return Record{}, fmt.Errorf("clock changed while preparing kubelet startup; synchronize the node clock and restart kubelet")
 	}
 	record := Record{InvocationID: invocationID, BootID: boot, ConfextTarget: confext, NotBefore: boundary.UTC()}
-	data, err := json.Marshal(record)
-	if err != nil {
-		return Record{}, err
-	}
-	path := rooted(root, recordPath)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return Record{}, err
-	}
-	// A reader must see either the old complete invocation or the new complete
-	// invocation. A mismatch with systemd never authorizes startup completion.
-	if err := os.WriteFile(path+".tmp", data, 0o600); err != nil {
-		return Record{}, err
-	}
-	if err := os.Rename(path+".tmp", path); err != nil {
+	if err := record.write(root); err != nil {
 		return Record{}, err
 	}
 	return record, nil
+}
+
+func (r Record) write(root string) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	path := rooted(root, recordPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	// A reader must see either the old complete invocation or the new complete
+	// invocation. A mismatch with systemd never authorizes startup completion.
+	return persistedrecord.WriteFileAtomic(path, data, 0o600)
 }
 
 func Read(root string) (Record, error) {
@@ -130,6 +134,73 @@ func (r Record) Verify(root, invocationID, nodeBootID string, heartbeat, now tim
 func (r Record) ConfextChanged(root string) (bool, error) {
 	target, err := confextTarget(root)
 	return target != r.ConfextTarget, err
+}
+
+// Inputs is what kubelet reads at startup from the node configuration in /etc,
+// as one mounted configuration holds it. Its static-pod watcher is not among
+// them: it watches writable state that stays bound at /etc/kubernetes when the
+// configuration is remounted.
+type Inputs struct {
+	confextTarget string
+	digest        [sha256.Size]byte
+}
+
+// ReadInputs reads the kubelet inputs of the mounted node configuration.
+func ReadInputs(root string) (Inputs, error) {
+	target, err := confextTarget(root)
+	if err != nil {
+		return Inputs{}, err
+	}
+	// The unit itself comes from the Kubernetes payload and no node
+	// configuration may replace it, but its environment file and drop-ins can
+	// arrive through /etc.
+	const dropIns = "/etc/systemd/system/kubelet.service.d"
+	entries, err := os.ReadDir(rooted(root, dropIns))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Inputs{}, err
+	}
+	paths := []string{"/etc/sysconfig/kubelet"}
+	for _, entry := range entries {
+		paths = append(paths, path.Join(dropIns, entry.Name()))
+	}
+	hash := sha256.New()
+	for _, name := range paths {
+		data, err := os.ReadFile(rooted(root, name))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return Inputs{}, err
+		}
+		fmt.Fprintf(hash, "%q %d\n%s", name, len(data), data)
+	}
+	return Inputs{confextTarget: target, digest: [sha256.Size]byte(hash.Sum(nil))}, nil
+}
+
+// Retain records that a running kubelet is still current after a change of the
+// mounted node configuration that left its inputs as before. A kubelet that
+// was already behind before the change, or whose inputs changed, keeps its
+// record and so still counts as needing a restart. The caller vouches that the
+// change concerns nothing kubelet reads beyond Inputs.
+func Retain(root string, before Inputs) error {
+	record, err := Read(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	after, err := ReadInputs(root)
+	if err != nil {
+		return err
+	}
+	if record.ConfextTarget != before.confextTarget || after.digest != before.digest {
+		return nil
+	}
+	record.ConfextTarget = after.confextTarget
+	// A kubelet that starts between the read and this write loses its own
+	// record; its invocation then differs, which restarts it again.
+	return record.write(root)
 }
 
 func validateInvocation(id string) error {
