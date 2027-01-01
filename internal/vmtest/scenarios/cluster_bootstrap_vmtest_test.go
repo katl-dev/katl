@@ -943,9 +943,10 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 	if _, err := kubectlOutput(ctx, kubeconfigPath, "cordon", "worker-1"); err != nil {
 		return err
 	}
-	// Older upgrade snapshots and an operator file let the rollout prove that
-	// retention prunes by age and leaves files it did not create.
-	planted, err := runNodeCommand(ctx, cpNode, []string{"systemd-run", "--quiet", "--collect", "--wait", "--unit=katl-vmtest-plant-etcd-snapshots", "/bin/sh", "-c", "install -d -m 0700 /var/lib/etcd/katl-snapshots && cd /var/lib/etcd/katl-snapshots && touch -d '-3 hours' kubeadm-upgrade-vmtest-oldest.db manual-vmtest.db && touch -d '-2 hours' kubeadm-upgrade-vmtest-older.db"}, 4<<10)
+	// Older upgrade snapshots and kubeadm backups, as earlier releases left
+	// them, and an operator file let the rollout prove that retention prunes by
+	// age and leaves files it did not create.
+	planted, err := runNodeCommand(ctx, cpNode, []string{"systemd-run", "--quiet", "--collect", "--wait", "--unit=katl-vmtest-plant-etcd-snapshots", "/bin/sh", "-c", "install -d -m 0700 /var/lib/etcd/katl-snapshots && cd /var/lib/etcd/katl-snapshots && touch -d '-3 hours' kubeadm-upgrade-vmtest-oldest.db manual-vmtest.db && touch -d '-2 hours' kubeadm-upgrade-vmtest-older.db && touch -d '-4 hours' ../katl-upgrade-kubeadm-upgrade-vmtest-legacy.db && for age in 3 2 1; do dir=/etc/kubernetes/tmp/kubeadm-backup-etcd-2026-01-0$age-00-00-00; mkdir -p $dir/etcd/member/snap $dir/etcd/katl-snapshots && touch $dir/etcd/member/snap/db $dir/etcd/katl-snapshots/kubeadm-upgrade-vmtest-copy.db && touch -d \"-$age hours\" $dir || exit 1; done"}, 4<<10)
 	if err != nil || planted.ExitStatus != 0 {
 		return fmt.Errorf("plant earlier etcd snapshots: %w", errors.Join(err, commandErrorDetail(planted)))
 	}
@@ -1036,20 +1037,8 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 			return fmt.Errorf("%s upgrade did not capture etcd snapshot evidence", item.Name)
 		}
 		if item.Name == cpNode.Name {
-			want := []string{record.KubernetesSysextUpdate.SnapshotStorageLocation, "/var/lib/etcd/katl-snapshots/kubeadm-upgrade-vmtest-older.db"}
-			if got := report.Nodes[0].Etcd.RetainedSnapshots; !slices.Equal(got, want) {
-				return fmt.Errorf("%s reported retained etcd snapshots %v, want %v", item.Name, got, want)
-			}
-			listing, err := runNodeCommand(ctx, item, []string{"find", "/var/lib/etcd/katl-snapshots", "-mindepth", "1", "-maxdepth", "1", "-printf", "%f\n"}, 16<<10)
-			if err != nil || listing.ExitStatus != 0 {
-				return fmt.Errorf("list %s etcd snapshots: %w", item.Name, errors.Join(err, commandErrorDetail(listing)))
-			}
-			files := strings.Fields(string(listing.Stdout))
-			wantFiles := []string{filepath.Base(record.KubernetesSysextUpdate.SnapshotStorageLocation), "kubeadm-upgrade-vmtest-older.db", "manual-vmtest.db"}
-			slices.Sort(files)
-			slices.Sort(wantFiles)
-			if !slices.Equal(files, wantFiles) {
-				return fmt.Errorf("%s etcd snapshot directory holds %v after upgrade, want %v", item.Name, files, wantFiles)
+			if err := verifyRetainedRecoveryPoints(ctx, item, record.KubernetesSysextUpdate.SnapshotStorageLocation, report.Nodes[0].Etcd.RetainedSnapshots); err != nil {
+				return err
 			}
 		}
 		nodeStatus := postUpgradeStatus[item.Name]
@@ -1058,6 +1047,53 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 		}
 	}
 	return verifyEtcdSnapshotDownload(ctx, katlctl, repoRoot, configPath, evidenceDir, cpNode)
+}
+
+// verifyRetainedRecoveryPoints checks what an upgrade of a control plane with
+// planted older snapshots and kubeadm backups reports and leaves on disk. The
+// target kubeadm adds a backup of its own only when it changes etcd.
+func verifyRetainedRecoveryPoints(ctx context.Context, node vmtest.RunningInstalledRuntimeNode, snapshot string, retained []string) error {
+	wantSnapshots := []string{snapshot, "/var/lib/etcd/katl-snapshots/kubeadm-upgrade-vmtest-older.db"}
+	if filepath.Dir(snapshot) != "/var/lib/katl/etcd-snapshots" {
+		return fmt.Errorf("%s saved its pre-upgrade snapshot at %s, want it outside the etcd data directory", node.Name, snapshot)
+	}
+	if len(retained) != 4 || !slices.Equal(retained[:2], wantSnapshots) {
+		return fmt.Errorf("%s reported retained recovery points %v, want %v and two kubeadm backups", node.Name, retained, wantSnapshots)
+	}
+	list := func(argv ...string) ([]string, error) {
+		result, err := runNodeCommand(ctx, node, argv, 64<<10)
+		if err != nil || result.ExitStatus != 0 {
+			return nil, fmt.Errorf("list %s recovery points: %w", node.Name, errors.Join(err, commandErrorDetail(result)))
+		}
+		files := strings.Fields(string(result.Stdout))
+		slices.Sort(files)
+		return files, nil
+	}
+	files, err := list("find", "/var/lib/katl/etcd-snapshots", "/var/lib/etcd", "-name", "*.db", "-not", "-path", "*/member/*", "-not", "-path", "*/katl-snapshot-export/*")
+	if err != nil {
+		return err
+	}
+	wantFiles := append(slices.Clone(wantSnapshots), "/var/lib/etcd/katl-snapshots/manual-vmtest.db")
+	slices.Sort(wantFiles)
+	if !slices.Equal(files, wantFiles) {
+		return fmt.Errorf("%s snapshots after upgrade = %v, want %v", node.Name, files, wantFiles)
+	}
+	backups, err := list("find", "/etc/kubernetes/tmp", "-mindepth", "1", "-maxdepth", "1", "-name", "*kubeadm-backup-etcd-*")
+	if err != nil {
+		return err
+	}
+	reported := slices.Sorted(slices.Values(retained[2:]))
+	if !slices.Equal(backups, reported) || !slices.Contains(backups, "/etc/kubernetes/tmp/kubeadm-backup-etcd-2026-01-01-00-00-00") {
+		return fmt.Errorf("%s etcd backups after upgrade = %v, reported %v, want two including the newest planted one", node.Name, backups, reported)
+	}
+	copies, err := list("find", "/etc/kubernetes/tmp", "-name", filepath.Base(snapshot))
+	if err != nil {
+		return err
+	}
+	if len(copies) != 0 {
+		return fmt.Errorf("%s kubeadm backup copied the current snapshot: %v", node.Name, copies)
+	}
+	return nil
 }
 
 // verifyEtcdSnapshotDownload saves a snapshot through the public command and
