@@ -130,6 +130,9 @@ type BootMoverOptions struct {
 	SetOneShot  BootDefaultSetter
 }
 
+// Root returns the root of the node this mover manages.
+func (m *BootMover) Root() string { return m.root }
+
 // NewBootMover returns the boot-state owner for root and the running boot.
 func NewBootMover(root string, options BootMoverOptions) (*BootMover, error) {
 	root = cleanRoot(root)
