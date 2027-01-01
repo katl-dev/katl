@@ -255,8 +255,9 @@ func (e Executor) runCommands(ctx context.Context, commands []Command) error {
 //
 // It changes nothing when another of the domains has actions, which only a
 // running apply can replay. The candidate then stays linked, which keeps it and
-// tells the operator what to run. A reverse switch that fails links the
-// candidate again for the same reason, since its images can still be mounted.
+// tells the operator what to run. A merge that differs from the selection of
+// change.To, or a reverse switch that fails, links the candidate again for the
+// same reason, since its images can still be mounted.
 func (e Executor) RevertExtensions(ctx context.Context, change ExtensionSwitch, domains []string) error {
 	for _, domain := range domains {
 		commands, err := e.commandsForDomain(domain)
@@ -267,17 +268,12 @@ func (e Executor) RevertExtensions(ctx context.Context, change ExtensionSwitch, 
 			return nil
 		}
 	}
-	relink := func(id string) error {
-		if err := e.Activator.Rollback(ctx, id); err != nil {
-			return err
-		}
-		return e.refreshConfext(ctx)
+	err := e.relinkConfexts(ctx, change.To)
+	if err == nil {
+		_, err = e.switchExtensions(ctx, change)
 	}
-	if err := relink(change.To); err != nil {
-		return err
-	}
-	if _, err := e.switchExtensions(ctx, change); err != nil {
-		return errors.Join(err, relink(change.From))
+	if err != nil {
+		return errors.Join(err, e.relinkConfexts(ctx, change.From))
 	}
 	return nil
 }

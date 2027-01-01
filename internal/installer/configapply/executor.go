@@ -588,11 +588,8 @@ func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigA
 			}
 		}
 	}
-	if rollbackErr := e.Activator.Rollback(ctx, target); rollbackErr != nil {
-		return e.markRollbackFailed(status, target, cause, rollbackErr, statusErr)
-	}
-	if refreshErr := e.refreshConfext(ctx); refreshErr != nil {
-		return e.markRollbackFailed(status, target, cause, refreshErr, statusErr)
+	if relinkErr := e.relinkConfexts(ctx, target); relinkErr != nil {
+		return e.markRollbackFailed(status, target, cause, relinkErr, statusErr)
 	}
 	if e.switched {
 		reverse := ExtensionSwitch{From: e.Extensions.To, To: e.Extensions.From}
@@ -608,12 +605,22 @@ func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigA
 			return e.markRollbackFailed(status, target, cause, restoreErr, statusErr)
 		}
 	}
-	if mergeErr := e.Activator.CheckConfextMerge(ctx, target); mergeErr != nil {
-		return e.markRollbackFailed(status, target, cause, mergeErr, statusErr)
-	}
 	status, markErr = generation.MarkConfigApplyRollback(status, target, generation.ConfigApplyActionPassed, cause.Error(), e.now())
 	record(markErr)
 	return status, OutcomeRolledBack, withStatusError(cause, statusErr)
+}
+
+// relinkConfexts links the generation id and merges its confexts again. It fails
+// when the merge differs from the selection, so a caller must not start or
+// reload anything that reads the merge until it succeeds.
+func (e Executor) relinkConfexts(ctx context.Context, id string) error {
+	if err := e.Activator.Rollback(ctx, id); err != nil {
+		return err
+	}
+	if err := e.refreshConfext(ctx); err != nil {
+		return err
+	}
+	return e.Activator.CheckConfextMerge(ctx, id)
 }
 
 func (e Executor) replayRollbackActions(ctx context.Context, actions []generation.ConfigApplyDomainAction, sysctlSnapshot map[string]string) error {

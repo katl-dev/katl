@@ -194,7 +194,11 @@ Remove its extension from `systemExtensions`, or select a release of it built
 for this KatlOS version, then apply again.
 
 A live configuration apply runs the same check after it merges configuration
-extensions again, and fails with the same lines.
+extensions again, and fails with the same lines. Rolling an apply back runs the
+check before it restarts anything, and reports the rollback as failed when it
+fails. The agent runs it too before it reverses an apply that it did not finish.
+When it fails there, the node keeps the interrupted configuration: run
+`katlctl cluster apply` again, or reboot the node.
 
 ## Agent access failures
 

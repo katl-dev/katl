@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,6 +184,76 @@ func TestSwitchExtensionsDoesNotWaitForAOneshot(t *testing.T) {
 	if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v2", To: "v1"}); err == nil || !strings.Contains(err.Error(), waiter+" is failed") {
 		t.Fatalf("switchExtensions() error = %v, want the failed oneshot", err)
 	}
+}
+
+// No unit is started on a merge that differs from the selection, whether a
+// running apply rolls back or the agent reverses an interrupted one.
+func TestRelinkRefusesADifferingMergeBeforeUnitsStart(t *testing.T) {
+	differs := errors.New("confext image stray: merged but not selected")
+	setup := func(t *testing.T) (*switchNode, Executor) {
+		node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
+		generation.SetWriterVersion("test")
+		node.writeMountinfo("")
+		node.writeGeneration("v1", "v1", "chronyd.service")
+		node.writeGeneration("v2", "v2", "chronyd.service")
+		executor := Executor{Root: node.root, Runner: node, Now: fixedNow}
+		if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v1"}); err != nil {
+			t.Fatal(err)
+		}
+		return node, executor
+	}
+
+	t.Run("recovery", func(t *testing.T) {
+		node, executor := setup(t)
+		if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v2"}); err != nil {
+			t.Fatal(err)
+		}
+		activator := &fakeActivator{mergeErrs: map[string]error{"v1": differs}}
+		executor.Activator = activator
+		node.log = nil
+
+		err := executor.RevertExtensions(t.Context(), ExtensionSwitch{From: "v2", To: "v1"}, []string{DomainSystemExtensions})
+
+		if !errors.Is(err, differs) {
+			t.Fatalf("RevertExtensions() error = %v, want the differing merge", err)
+		}
+		if len(node.log) != 0 {
+			t.Fatalf("unit commands = %q, want none", node.log)
+		}
+		// The candidate is linked again, as after a failed reverse switch.
+		if activator.rollbackTarget != "v2" {
+			t.Fatalf("linked %q, want the candidate v2", activator.rollbackTarget)
+		}
+		node.assertPayload("v2")
+	})
+
+	t.Run("rollback", func(t *testing.T) {
+		node, executor := setup(t)
+		plan := liveExecutorPlan(t, []Change{{Domain: DomainSystemExtensions, LivePreflightOK: true}})
+		executor.Activator = &fakeActivator{mergeErrs: map[string]error{plan.GenerationRecord.ConfigApply.PreviousGeneration: differs}}
+		executor.Extensions = &ExtensionSwitch{From: "v1", To: "v2"}
+		node.failAfterStart = "chronyd.service"
+		node.log = nil
+
+		status, outcome, err := executor.ExecuteLive(t.Context(), plan)
+
+		if !errors.Is(err, differs) || outcome != OutcomeRollbackFailed {
+			t.Fatalf("ExecuteLive() = %v, %v, want a failed rollback for the differing merge", outcome, err)
+		}
+		if status.Rollback == nil || status.Rollback.Result == generation.ConfigApplyActionPassed {
+			t.Fatalf("rollback = %#v, want it recorded as failed", status.Rollback)
+		}
+		starts := 0
+		for _, line := range node.log {
+			if strings.HasPrefix(line, "restart ") {
+				starts++
+			}
+		}
+		if starts != 1 {
+			t.Fatalf("unit commands = %q, want only the forward switch to start units", node.log)
+		}
+		node.assertPayload("v2")
+	})
 }
 
 // switchNode stands in for the host: it unpacks images that are mounted and
