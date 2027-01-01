@@ -186,9 +186,7 @@ func TestSwitchExtensionsDoesNotWaitForAOneshot(t *testing.T) {
 	}
 }
 
-// No unit is started on a merge that differs from the selection, whether a
-// running apply rolls back or the agent reverses an interrupted one.
-func TestRelinkRefusesADifferingMergeBeforeUnitsStart(t *testing.T) {
+func TestDifferingMergeWhileReversingASwitch(t *testing.T) {
 	differs := errors.New("confext image stray: merged but not selected")
 	setup := func(t *testing.T) (*switchNode, Executor) {
 		node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
@@ -203,6 +201,7 @@ func TestRelinkRefusesADifferingMergeBeforeUnitsStart(t *testing.T) {
 		return node, executor
 	}
 
+	// The agent reversing an interrupted apply starts no unit on the difference.
 	t.Run("recovery", func(t *testing.T) {
 		node, executor := setup(t)
 		if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v2"}); err != nil {
@@ -227,12 +226,13 @@ func TestRelinkRefusesADifferingMergeBeforeUnitsStart(t *testing.T) {
 		node.assertPayload("v2")
 	})
 
-	t.Run("rollback", func(t *testing.T) {
+	// A running rollback restores everything and then reports the difference.
+	rollback := func(t *testing.T, failOnce bool) (*switchNode, error) {
 		node, executor := setup(t)
 		plan := liveExecutorPlan(t, []Change{{Domain: DomainSystemExtensions, LivePreflightOK: true}})
 		executor.Activator = &fakeActivator{mergeErrs: map[string]error{plan.GenerationRecord.ConfigApply.PreviousGeneration: differs}}
 		executor.Extensions = &ExtensionSwitch{From: "v1", To: "v2"}
-		node.failAfterStart = "chronyd.service"
+		node.failAfterStart, node.failOnce = "chronyd.service", failOnce
 		node.log = nil
 
 		status, outcome, err := executor.ExecuteLive(t.Context(), plan)
@@ -240,19 +240,30 @@ func TestRelinkRefusesADifferingMergeBeforeUnitsStart(t *testing.T) {
 		if !errors.Is(err, differs) || outcome != OutcomeRollbackFailed {
 			t.Fatalf("ExecuteLive() = %v, %v, want a failed rollback for the differing merge", outcome, err)
 		}
-		if status.Rollback == nil || status.Rollback.Result == generation.ConfigApplyActionPassed {
-			t.Fatalf("rollback = %#v, want it recorded as failed", status.Rollback)
+		if status.Rollback == nil || status.Rollback.Result != generation.ConfigApplyActionFailed || !strings.Contains(status.Rollback.Reason, differs.Error()) {
+			t.Fatalf("rollback = %#v, want it recorded as failed for the differing merge", status.Rollback)
 		}
-		starts := 0
-		for _, line := range node.log {
-			if strings.HasPrefix(line, "restart ") {
-				starts++
-			}
+		return node, err
+	}
+
+	t.Run("rollback", func(t *testing.T) {
+		node, _ := rollback(t, true)
+
+		node.assertPayload("v1")
+		// The forward switch, then the reverse one.
+		node.assertOrder("restart chronyd.service", "stop chronyd.service", "restart chronyd.service")
+		if state := node.active["chronyd.service"]; state == "failed" {
+			t.Fatalf("chronyd.service is %s, want the previous unit started again", state)
 		}
-		if starts != 1 {
-			t.Fatalf("unit commands = %q, want only the forward switch to start units", node.log)
+	})
+
+	t.Run("rollback with a failing unit", func(t *testing.T) {
+		_, err := rollback(t, false)
+
+		_, after, _ := strings.Cut(err.Error(), "rollback failed:")
+		if !strings.Contains(after, "chronyd.service is failed") {
+			t.Fatalf("error = %v, want the reverse switch failure joined to the difference", err)
 		}
-		node.assertPayload("v2")
 	})
 }
 
@@ -264,6 +275,7 @@ type switchNode struct {
 	images         map[string]map[string]string
 	active         map[string]string
 	failAfterStart string
+	failOnce       bool
 	oneshot        string
 	detached       bool
 	log            []string
@@ -326,6 +338,9 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 		}
 		if words[0] == "restart" && slices.Contains(words, n.failAfterStart) {
 			n.active[n.failAfterStart] = "failed"
+			if n.failOnce {
+				n.failAfterStart = ""
+			}
 		}
 	}
 	return CommandResult{}, nil

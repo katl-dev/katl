@@ -195,8 +195,11 @@ for this KatlOS version, then apply again.
 
 A live configuration apply runs the same check after it merges configuration
 extensions again, and fails with the same lines. Rolling an apply back runs the
-check before it restarts anything, and reports the rollback as failed when it
-fails. The agent runs it too before it reverses an apply that it did not finish.
+check too. A difference does not stop the rollback: it restores the previous
+configuration and its units, then reports itself failed because the running
+system still differs. Fix the difference as described above, then apply again.
+
+The agent also runs the check before it reverses an apply that it did not finish.
 When it fails there, the node keeps the interrupted configuration: run
 `katlctl cluster apply` again, or reboot the node.
 

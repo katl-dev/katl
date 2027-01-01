@@ -588,36 +588,51 @@ func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigA
 			}
 		}
 	}
-	if relinkErr := e.relinkConfexts(ctx, target); relinkErr != nil {
-		return e.markRollbackFailed(status, target, cause, relinkErr, statusErr)
+	if err := e.relink(ctx, target); err != nil {
+		return e.markRollbackFailed(status, target, cause, err, statusErr)
+	}
+	// A differing merge does not stop a running rollback. Stopping here would
+	// leave the node between the two generations, so restore the rest and then
+	// report the difference.
+	mergeErr := e.Activator.CheckConfextMerge(ctx, target)
+	failed := func(err error) (generation.ConfigApplyStatus, Outcome, error) {
+		return e.markRollbackFailed(status, target, cause, errors.Join(mergeErr, err), statusErr)
 	}
 	if e.switched {
 		reverse := ExtensionSwitch{From: e.Extensions.To, To: e.Extensions.From}
 		if _, err := e.switchExtensions(ctx, reverse); err != nil {
-			return e.markRollbackFailed(status, target, cause, err, statusErr)
+			return failed(err)
 		}
 	}
 	if replayActions {
 		if replayErr := e.replayRollbackActions(ctx, status.DomainActions, sysctlSnapshot); replayErr != nil {
-			return e.markRollbackFailed(status, target, cause, replayErr, statusErr)
+			return failed(replayErr)
 		}
 		if restoreErr := e.restoreNetdevs(ctx); restoreErr != nil {
-			return e.markRollbackFailed(status, target, cause, restoreErr, statusErr)
+			return failed(restoreErr)
 		}
+	}
+	if mergeErr != nil {
+		return failed(nil)
 	}
 	status, markErr = generation.MarkConfigApplyRollback(status, target, generation.ConfigApplyActionPassed, cause.Error(), e.now())
 	record(markErr)
 	return status, OutcomeRolledBack, withStatusError(cause, statusErr)
 }
 
-// relinkConfexts links the generation id and merges its confexts again. It fails
-// when the merge differs from the selection, so a caller must not start or
-// reload anything that reads the merge until it succeeds.
-func (e Executor) relinkConfexts(ctx context.Context, id string) error {
+// relink links the generation id and merges its confexts again.
+func (e Executor) relink(ctx context.Context, id string) error {
 	if err := e.Activator.Rollback(ctx, id); err != nil {
 		return err
 	}
-	if err := e.refreshConfext(ctx); err != nil {
+	return e.refreshConfext(ctx)
+}
+
+// relinkConfexts is relink that also fails when the merge differs from the
+// selection, for a caller that must not start or reload anything that reads a
+// differing merge.
+func (e Executor) relinkConfexts(ctx context.Context, id string) error {
+	if err := e.relink(ctx, id); err != nil {
 		return err
 	}
 	return e.Activator.CheckConfextMerge(ctx, id)
