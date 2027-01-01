@@ -24,6 +24,7 @@ func TestPlanExtensionChange(t *testing.T) {
 		candidate func(*extensionfacts.Record)
 		install   bool
 		remove    bool
+		selection func(current, desired *manifest.Manifest)
 		live      bool
 		reason    string
 		effects   []string
@@ -49,6 +50,36 @@ func TestPlanExtensionChange(t *testing.T) {
 				"stop systemd unit chronyd.service", "stop systemd unit helper.service", "stop systemd unit old.service",
 				"start systemd unit " + timesync,
 			},
+		},
+		"another extension's unit enabled by the same apply": {
+			selection: func(current, desired *manifest.Manifest) {
+				other := manifest.SystemExtension{Bundle: "registry.example/bird:v1"}
+				current.Node.SystemExtensions = append(current.Node.SystemExtensions, other)
+				other.Units = []manifest.SystemExtensionUnit{{Name: "bird.service", Enable: true}}
+				desired.Node.SystemExtensions = append(desired.Node.SystemExtensions, other)
+			},
+			reason: "units or configuration of system extension",
+			effects: []string{
+				"update system extension registry.example/chrony",
+				"restart systemd unit chronyd.service", "restart systemd unit helper.service", "stop systemd unit old.service",
+			},
+		},
+		"host configuration in the same apply": {
+			selection: func(_, desired *manifest.Manifest) {
+				desired.Node.HostConfiguration.EnabledUnits = []string{"bluetooth.service"}
+			},
+			reason: "also changes the host configuration",
+			effects: []string{
+				"update system extension registry.example/chrony",
+				"restart systemd unit chronyd.service", "restart systemd unit helper.service", "stop systemd unit old.service",
+			},
+		},
+		"sysctl file of the updated extension": {
+			selection: func(_, desired *manifest.Manifest) {
+				content := "vm.swappiness = 1\n"
+				desired.Node.SystemExtensions[0].Configuration.Files = []manifest.HostConfigurationFile{{Path: "/etc/sysctl.d/90-chrony.conf", Content: &content}}
+			},
+			reason: "restarting its units does not apply",
 		},
 		"containerd configuration": {
 			candidate: func(r *extensionfacts.Record) {
@@ -98,6 +129,9 @@ func TestPlanExtensionChange(t *testing.T) {
 			}
 			if test.remove {
 				desired.Node.SystemExtensions, records.Extensions = nil, nil
+			}
+			if test.selection != nil {
+				test.selection(&current, &desired)
 			}
 			request := TrustedBundleRequest{Root: node.root, CurrentRecord: generation.Record{GenerationID: source}, CurrentManifest: current}
 

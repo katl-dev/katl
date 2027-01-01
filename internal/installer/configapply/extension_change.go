@@ -36,6 +36,11 @@ type extensionChange struct {
 
 // planExtensionChange compares the extensions of the running generation with
 // those of the candidate that records describes.
+//
+// The switch replaces the entries of the changed extensions and restarts the
+// units they provide, which is all it applies. An apply that changes a changed
+// extension's image together with any other units or host files stages as a
+// whole, so that none of them is accepted and then left unapplied.
 func (request TrustedBundleRequest) planExtensionChange(node manifest.NodeConfig, records generation.ExtensionRecords) (extensionChange, error) {
 	source, err := request.sourceGeneration()
 	if err != nil {
@@ -46,6 +51,9 @@ func (request TrustedBundleRequest) planExtensionChange(node manifest.NodeConfig
 		running = source.Records.Extensions
 	}
 	var change extensionChange
+	if !hostConfigurationsEqual(manifest.NormalizeHostConfiguration(request.CurrentManifest.Node.HostConfiguration), manifest.NormalizeHostConfiguration(node.HostConfiguration)) {
+		change.reasons = append(change.reasons, "the apply also changes the host configuration, which does not apply together with an extension image")
+	}
 	for _, replacement := range systemextensionbundle.Replacements(node, records.Extensions) {
 		change.replaced = append(change.replaced, replacement.Unit)
 	}
@@ -64,6 +72,9 @@ func (request TrustedBundleRequest) planExtensionChange(node manifest.NodeConfig
 		old, wasSelected := before[repository]
 		next, selected := after[repository]
 		if wasSelected && selected && reflect.DeepEqual(old.Payloads, next.Payloads) {
+			if len(changedUnitEntries(old, next)) > 0 || len(changedFiles(old, next)) > 0 {
+				change.reasons = append(change.reasons, fmt.Sprintf("the apply also changes the units or configuration of system extension %q, which does not apply together with another extension's image", repository))
+			}
 			continue
 		}
 
@@ -86,6 +97,9 @@ func (request TrustedBundleRequest) planExtensionChange(node manifest.NodeConfig
 			if blocker := nextBootOnly(side.entries[index].Record); blocker != "" {
 				blockers = append(blockers, blocker)
 			}
+		}
+		if len(blockers) == 0 {
+			blockers = outsideSwitch(old, next, previous, candidate)
 		}
 		if len(blockers) > 0 {
 			slices.Sort(blockers)
@@ -138,6 +152,75 @@ func (request TrustedBundleRequest) planExtensionChange(node manifest.NodeConfig
 	}
 	change.live = len(change.names) > 0 && len(change.reasons) == 0
 	return change, nil
+}
+
+// outsideSwitch says what the selection of a changed extension changes beyond
+// what restarting the units it provides applies, or nothing.
+func outsideSwitch(old, next manifest.SystemExtension, previous, candidate *generation.ExtensionEntry) []string {
+	var provided []string
+	for _, entry := range []*generation.ExtensionEntry{previous, candidate} {
+		if entry != nil {
+			provided = append(provided, providedUnits(entry.Record)...)
+		}
+	}
+	var blockers []string
+	for _, name := range changedUnitEntries(old, next) {
+		if !slices.Contains(provided, templateOf(name)) {
+			blockers = append(blockers, fmt.Sprintf("it configures unit %s, which it does not provide", name))
+		}
+	}
+	for _, file := range changedFiles(old, next) {
+		if dropIn, ok := strings.CutPrefix(file, "/etc/systemd/system/"); ok {
+			if unit, _, nested := strings.Cut(dropIn, ".d/"); nested && slices.Contains(provided, templateOf(unit)) {
+				continue
+			}
+		}
+		if isSysctlPath(file) || slices.ContainsFunc(hostAppliedDirectories, func(directory string) bool { return strings.HasPrefix(file, directory) }) {
+			blockers = append(blockers, fmt.Sprintf("it changes %s, which restarting its units does not apply", file))
+		}
+	}
+	return blockers
+}
+
+// hostAppliedDirectories hold files that take effect through a host
+// configuration action rather than a restart of the unit that ships them.
+var hostAppliedDirectories = []string{
+	"/etc/systemd/", "/etc/udev/", "/etc/tmpfiles.d/", "/etc/modules-load.d/", "/etc/modprobe.d/", "/etc/containerd/",
+}
+
+func changedUnitEntries(old, next manifest.SystemExtension) []string {
+	return changedByKey(old.Units, next.Units, func(unit manifest.SystemExtensionUnit) string { return unit.Name })
+}
+
+// changedFiles returns the paths under /etc that the two selections state
+// differently, including unit drop-ins.
+func changedFiles(old, next manifest.SystemExtension) []string {
+	return changedByKey(old.EtcFiles(), next.EtcFiles(), func(file manifest.HostConfigurationFile) string { return file.Path })
+}
+
+// changedByKey returns, sorted, the keys whose values differ between old and next.
+func changedByKey[T any](old, next []T, key func(T) string) []string {
+	values := func(list []T) map[string]T {
+		byKey := make(map[string]T, len(list))
+		for _, value := range list {
+			byKey[key(value)] = value
+		}
+		return byKey
+	}
+	before, after := values(old), values(next)
+	var changed []string
+	for name, value := range before {
+		if other, ok := after[name]; !ok || !reflect.DeepEqual(value, other) {
+			changed = append(changed, name)
+		}
+	}
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }
 
 // nextBootOnly says why an extension with this record cannot change on a

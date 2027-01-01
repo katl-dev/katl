@@ -1153,8 +1153,13 @@ restart.
 
 An extension that configures containerd, provides a runtime shim, holds a
 kernel image, or comes from a bundle that Katl merges into the OS changes at the
-next boot. An apply has one mode, so a change that must wait also makes every
-other change in it wait, and the plan says which change causes that.
+next boot. A change of an extension's image also waits when the same apply
+changes the host configuration or another extension's units or configuration, or
+when the changed extension's selection configures units it does not provide or
+files that a restart does not apply, such as sysctl or udev rules. Apply those
+separately to change the extension without a reboot. An apply has one mode, so a
+change that must wait also makes every other change in it wait, and the plan
+says which change causes that.
 
 ### Payload images
 

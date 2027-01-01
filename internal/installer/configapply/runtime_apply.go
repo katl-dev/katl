@@ -416,11 +416,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (_ Tr
 			if err != nil {
 				return TrustedBundleResult{}, err
 			}
-			candidate := replaced
-			if containsChangeDomain(changes, DomainSystemExtensions) {
-				candidate = extensions.replaced
-			}
-			hostPlan := planHostConfigurationChange(runningHostConfiguration(request.CurrentManifest.Node, replaced), runningHostConfiguration(merged.Node, candidate), request.Root)
+			hostPlan := planHostConfigurationChange(runningHostConfiguration(request.CurrentManifest.Node, replaced), runningHostConfiguration(merged.Node, replaced), request.Root)
 			hostPlan.netdevs.protected = protectedNetworkEndpoints(request.CurrentManifest.Node, merged.Node, executor.ManagementAddress)
 			executor.HostConfiguration = &hostPlan
 		}
