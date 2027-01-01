@@ -385,7 +385,7 @@ func declare(request *systemextensionbundle.BuildRequest) error {
 		if err != nil {
 			return extensionfacts.Record{}, err
 		}
-		return systemextensionbundle.Inspect(built.Bundle, images, target, nil)
+		return systemextensionbundle.Inspect(built.Bundle, images, target)
 	}
 
 	declared := request.Claims

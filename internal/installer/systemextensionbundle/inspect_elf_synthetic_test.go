@@ -162,7 +162,7 @@ func inspectSynthetic(t *testing.T, libraries map[string][]byte) error {
 func inspectSyntheticStats(t *testing.T, libraries map[string][]byte) (*inspector, error) {
 	t.Helper()
 	bundle, readers := inspectionBundle(inspectionImage(t, syntheticEntries(libraries)), nil, "core")
-	_, check, err := inspect(bundle, readers, targetfacts.Facts{}, nil)
+	_, check, err := inspect(bundle, readers, targetfacts.Facts{})
 	return check, err
 }
 
@@ -187,7 +187,7 @@ func TestInspectELFNamesAreNotAmplified(t *testing.T) {
 
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{})
 	runtime.ReadMemStats(&after)
 
 	expectInspection(t, err, `ELF dynamic metadata at "/opt/katl/demo/lib/lib.so"`, "name exceeds")

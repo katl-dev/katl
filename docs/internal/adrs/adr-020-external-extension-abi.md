@@ -127,8 +127,8 @@ Inspection resolves each object's dependencies transitively as the dynamic
 loader would, through its `RUNPATH` and then the baseline objects, without
 executing anything. A dependency that resolves nowhere, or to a host soname
 outside the baseline, makes the image invalid, as does an undefined symbol
-bound to the baseline that the manifest does not list. Libraries an extension
-loads with `dlopen` are declared as plugins and inspected the same way.
+bound to the baseline that the manifest does not list. Every bundled shared
+object is inspected, including one that no other object names in `DT_NEEDED`.
 
 A strong undefined symbol that carries no version must be defined by a bundled
 library in the object's own transitive `DT_NEEDED` closure, or be listed in the
