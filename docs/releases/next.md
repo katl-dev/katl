@@ -24,6 +24,15 @@ Kubernetes, add `systemd-timesyncd.service` to
 and run `katlctl cluster apply` before you upgrade, so that two daemons never
 adjust the same clock. Removing the unit from `enabledUnits` no longer stops it.
 
+## Recover a node whose agent stopped after a power loss
+
+On v2027.1.1 or earlier, a node that loses power while it records a request can
+come back with its management agent stopped, so that `katlctl` cannot upgrade
+it. The agent log reports `read operation` followed by `no such file or
+directory` or `has no valid journal events`. Nothing ran for that request. Move
+the directory aside over SSH and reboot; the node keeps its state. Follow
+[an operation directory without a journal](https://github.com/katl-dev/katl/blob/main/docs/operations/recover-operation-journal.md#operation-directory-without-a-journal).
+
 ## Extensions selected by tag on older nodes
 
 `katlctl cluster apply` sends each `bundle:` selection with the digest it
