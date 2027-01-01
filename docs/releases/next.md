@@ -1,3 +1,44 @@
+## Recover a node that cannot list its generations
+
+On v2027.1.1 and earlier, a Kubernetes upgrade that fails while it prepares the
+new generation, for example on a full disk, can leave that generation's
+directory without all of its records. The node keeps running and `katlctl node
+status` still reports it healthy, but `katlctl node generations list`, `node
+upgrade`, `cluster apply` and `kubernetes upgrade` fail with an error that ends
+like one of these:
+
+```
+open /var/lib/katl/generations/kubernetes-1-37-1-cp-1-1798807312/metadata.json: no such file or directory
+open /var/lib/katl/generations/kubernetes-1-37-1-cp-1-1798807312/status.json: no such file or directory
+```
+
+The directory to recover is the part of that path between `generations/` and the
+file name, here `kubernetes-1-37-1-cp-1-1798807312`.
+
+A reboot does not clear it, and neither does upgrading KatlOS, because the
+installed release refuses the upgrade. Move the directory out of the way first.
+Check that no operation is still running on the node:
+
+```sh
+katlctl operations list --config cluster.yaml --node cp-1 --active
+```
+
+Then connect as root with an SSH key from `cluster.yaml`, set `id` to that
+directory name, and move it:
+
+```sh
+ssh root@192.0.2.11
+id=kubernetes-1-37-1-cp-1-1798807312
+cd /var/lib/katl/generations
+if [ -e "$id/status.json" ] || [ -e "$id/metadata.json" ]; then echo "$id is a generation: leave it"; else mv "$id" "/var/lib/katl/incomplete-$id"; fi
+```
+
+Never move or remove a directory that holds `status.json` or `metadata.json`.
+Run `katlctl node generations list cp-1 --config cluster.yaml` again. If it
+names another directory, check and move that one the same way. Once the list
+succeeds, fix what stopped the Kubernetes upgrade and run it again, or upgrade
+the node. You can then delete the `/var/lib/katl/incomplete-*` directories.
+
 ## Kubernetes upgrades prune old etcd recovery data
 
 After a successful control-plane upgrade, Katl now keeps the two newest
