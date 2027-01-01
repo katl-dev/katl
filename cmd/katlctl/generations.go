@@ -53,6 +53,12 @@ func newGenerationsCommand(ctx context.Context, stdout io.Writer) *cobra.Command
 			if err != nil {
 				return err
 			}
+			// With an unreadable boot selection the node reports no current
+			// generation. It still lists generations and accepts the selection
+			// of the one it booted.
+			if state.CurrentGenerationId == "" {
+				state.CurrentGenerationId = state.SelectedGenerationId
+			}
 			if err := bindManagementStatus(&session.target, state); err != nil {
 				return err
 			}
@@ -85,6 +91,11 @@ func newGenerationsCommand(ctx context.Context, stdout io.Writer) *cobra.Command
 				}
 				if err := w.flush(); err != nil {
 					return err
+				}
+				if result.DefaultGenerationId == "" && result.NextBootGenerationId == "" {
+					if err := writeWarnings(command.ErrOrStderr(), []string{"the node reports no boot roles; 'katlctl node status <node>' explains why and what to run"}); err != nil {
+						return err
+					}
 				}
 				if result.KeepLast > 0 {
 					_, err = fmt.Fprintf(stdout, "Retention per OS version: newest %d generations plus those younger than %s; protected generations are always kept.\n", result.KeepLast, result.MaxAge)

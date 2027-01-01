@@ -633,7 +633,9 @@ and reports the failed boot health; its mutation hold ends when boot health
 settles, as for any other failed boot. When `katl-generation-activate.service`
 is failed, status names it, points to
 `katlctl node logs NODE --unit katl-generation-activate`, and names only the
-commands that work with the boot-selection record as it is.
+commands that work with the boot-selection record as it is. With an unreadable
+record those include the generation selection that
+[rebuilds it](boot-selection-transaction.md#unreadable-record).
 
 Boot health reports a failed activation unit whatever its own progress, also
 when a later run of the unit fails after the boot passed. While it does, the

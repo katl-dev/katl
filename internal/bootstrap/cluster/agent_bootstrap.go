@@ -405,7 +405,11 @@ func readinessFromStatuses(plan inventory.Plan, statuses map[string]*agentapi.No
 				nodeReport.Diagnostics = append(nodeReport.Diagnostics, inventory.Diagnostic{Field: "machine-id", Message: "node did not report a machine identity"})
 			}
 			if strings.TrimSpace(status.GetCurrentGenerationId()) == "" {
-				nodeReport.Diagnostics = append(nodeReport.Diagnostics, inventory.Diagnostic{Field: "current-generation", Message: "node did not report its current generation"})
+				message := "node did not report its current generation"
+				if diagnostic := strings.TrimSpace(status.GetBootHealthDiagnostic()); diagnostic != "" {
+					message += ": " + diagnostic
+				}
+				nodeReport.Diagnostics = append(nodeReport.Diagnostics, inventory.Diagnostic{Field: "current-generation", Message: message})
 			}
 		}
 		nodeReport.Ready = len(nodeReport.Diagnostics) == 0

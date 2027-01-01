@@ -750,16 +750,32 @@ func TestNodeStatusAnswersAfterFailedActivation(t *testing.T) {
 		!strings.Contains(diagnostic, "katl-generation-activate.service") {
 		t.Fatalf("boot health = %q for %q (%s), want failed activation of generation-0", report.GetBootHealthState(), report.GetSelectedGenerationId(), diagnostic)
 	}
-	// Without the boot selection record the node can only be inspected.
-	for _, want := range []string{"'katlctl node status <node>'", "'katlctl node logs <node> --unit katl-generation-activate'", "katlctl cannot change, reboot or wipe the node", "'katlctl install apply --config cluster.yaml --node <node>'", "'katlctl context save --config cluster.yaml' and 'katlctl node join <node> --config cluster.yaml'"} {
+	for _, want := range []string{"'katlctl node logs <node> --unit katl-generation-activate'", "'katlctl node generations select generation-0 <node>'", "'katlctl node reboot <node>'"} {
 		if !strings.Contains(diagnostic, want) {
 			t.Fatalf("boot health diagnostic = %q, want it to contain %q", diagnostic, want)
 		}
 	}
-	for _, unwanted := range []string{"cluster apply", "node generations", "katlctl node reboot", "katlctl node wipe", "cluster wipe --config"} {
-		if strings.Contains(diagnostic, unwanted) {
-			t.Fatalf("boot health diagnostic = %q names %q, which fails in this state", diagnostic, unwanted)
-		}
+	// Commands with effects elsewhere in the cluster refuse a node with no
+	// current generation before they start.
+	if current := report.GetCurrentGenerationId(); current != "" {
+		t.Fatalf("current generation = %q, want none while the selection is unreadable", current)
+	}
+	listed, err := server.ListGenerations(t.Context(), &agentapi.ListGenerationsRequest{})
+	if err != nil || len(listed.GetGenerations()) != 1 || listed.GetDefaultGenerationId() != "" {
+		t.Fatalf("ListGenerations() = %v, %v, want generation-0 with no boot roles", listed, err)
+	}
+	request := &agentapi.GenerationMutationRequest{GenerationId: "generation-0", ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName, ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0"}
+	_, err = server.RemoveGeneration(t.Context(), request)
+	if status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "'katlctl node generations select generation-0 <node>'") {
+		t.Fatalf("RemoveGeneration() = %v, want a refusal that names the repair", err)
+	}
+	selected, err := server.SelectGeneration(t.Context(), request)
+	if err != nil || !strings.Contains(strings.Join(selected.GetWarnings(), "\n"), "rebuilt the boot selection record") {
+		t.Fatalf("SelectGeneration() = %v, %v, want a warned rebuild", selected, err)
+	}
+	selection, err := generation.ReadBootSelection(server.Root)
+	if err != nil || selection.DefaultGenerationID != "generation-0" {
+		t.Fatalf("boot selection = %+v, %v, want generation-0 as the default", selection, err)
 	}
 }
 

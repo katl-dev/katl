@@ -3879,3 +3879,27 @@ func TestReleaseVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestWipeNodeRefusesUnreadableSelectionBeforeKubernetesCleanup(t *testing.T) {
+	inventoryPath := writeInventory(t)
+	client := readyWipeClusterClient("worker-machine")
+	client.nodeStatus.CurrentGenerationId = ""
+	client.nodeStatus.SelectedGenerationId = "generation-0"
+	client.nodeStatus.BootHealthDiagnostic = "boot selection record is unreadable"
+	connector := newFakeWipeClusterConnector(map[string]*fakeKatlcAgentClient{"worker-1": client})
+	oldConnector, oldKubectl := newWipeClusterConnector, operatorKubectlRunner
+	newWipeClusterConnector = func() cluster.AgentConnector { return connector }
+	kubectl := &fakeKubectlRunner{}
+	operatorKubectlRunner = kubectl
+	t.Cleanup(func() { newWipeClusterConnector, operatorKubectlRunner = oldConnector, oldKubectl })
+
+	var stdout, stderr bytes.Buffer
+	err := run(t.Context(), []string{"node", "wipe", "worker-1", "--output", "json", "--inventory", inventoryPath, "--kubeconfig", "admin.conf"}, &stdout, &stderr)
+
+	if err == nil || !strings.Contains(stdout.String()+err.Error(), "boot selection record is unreadable") {
+		t.Fatalf("run() error = %v, stdout = %s, want a refusal with the node's diagnostic", err, stdout.String())
+	}
+	if len(kubectl.calls) != 0 || client.submitRequest != nil {
+		t.Fatalf("refused wipe ran kubectl %#v and submitted %+v", kubectl.calls, client.submitRequest)
+	}
+}

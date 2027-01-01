@@ -1332,8 +1332,8 @@ func TestBootMoveReadRefusals(t *testing.T) {
 		w := newMoveWorld(t)
 		armFromGen3(w)
 		writeBootFixture(t, rootedPathUnchecked(w.root, bootStateDir+"/selection.json"), []byte("{"))
-		assertBootMoveRefused(t, w, w.mover(nil).reconcile, "cannot read boot selection for generation gen3",
-			"Boot state is unchanged", "Restore access to intact boot state and retry")
+		assertBootMoveRefused(t, w, w.mover(nil).reconcile, "only gen3 can be selected until the record is rebuilt",
+			"'katlctl node generations select gen3 <node>'")
 	})
 	t.Run("generation record", func(t *testing.T) {
 		w := newMoveWorld(t)

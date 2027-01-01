@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/boothealth"
+	"github.com/katl-dev/katl/internal/efiboot"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/operation"
@@ -23,16 +24,25 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 	}
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
-	if err := s.validateGenerationMutation(ctx, req); err != nil {
+	if err := s.validateGenerationMutation(ctx, req, s.validateSelectionBase); err != nil {
 		return nil, err
 	}
+	// An unreadable boot selection admits only the selection of the running
+	// generation, which rebuilds the record.
+	targets, targetsErr := readNodeBootTargets(s.Root, efiboot.Reader{})
+	var unreadable *generation.SelectionUnreadableError
+	rebuilding := errors.As(targetsErr, &unreadable)
+	if rebuilding && req.GenerationId != targets.Current {
+		return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", targetsErr)
+	}
+	selectsCurrent := (targetsErr == nil || rebuilding) && targets.Current == req.GenerationId
 	if err := s.validateEtcdGeneration(req.GenerationId); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
 	}
 	// Selecting the running generation, as when cancelling a pending trial,
 	// changes neither its runtime nor its mounts, so only another generation
 	// is checked against the state volume and the attached disks.
-	if current, err := currentGenerationID(s.Root); err != nil || current != req.GenerationId {
+	if !selectsCurrent {
 		run := s.RunVolumeDiscovery
 		if run == nil {
 			run = runChildProcess
@@ -57,7 +67,7 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 		return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
 	}
 	var unbootable []string
-	if current, err := currentGenerationID(s.Root); err != nil || current != req.GenerationId {
+	if !selectsCurrent {
 		unbootable, err = s.unbootableWarnings(encrypted)
 		if err != nil {
 			return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
@@ -73,7 +83,11 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 	if err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
 	}
-	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId, OneShot: req.OneShot, Warnings: append(unbootable, s.obstructionWarnings()...)}, nil
+	warnings := append(unbootable, s.obstructionWarnings()...)
+	if rebuilding {
+		warnings = append(warnings, "rebuilt the boot selection record from the running generation; any pending boot trial was discarded")
+	}
+	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId, OneShot: req.OneShot, Warnings: warnings}, nil
 }
 
 // Persistent etcd manifests and data outlive host generations. A boot fallback
@@ -116,7 +130,7 @@ func (s *Server) RemoveGeneration(ctx context.Context, req *agentapi.GenerationM
 	}
 	s.submitMu.Lock()
 	defer s.submitMu.Unlock()
-	if err := s.validateGenerationMutation(ctx, req); err != nil {
+	if err := s.validateGenerationMutation(ctx, req, s.validateExpectedCurrentGeneration); err != nil {
 		return nil, err
 	}
 	if req.OneShot {
@@ -131,7 +145,18 @@ func (s *Server) RemoveGeneration(ctx context.Context, req *agentapi.GenerationM
 	return &agentapi.GenerationMutationResult{GenerationId: req.GenerationId}, nil
 }
 
-func (s *Server) validateGenerationMutation(ctx context.Context, req *agentapi.GenerationMutationRequest) error {
+// validateSelectionBase also accepts the running generation as current while
+// the boot selection record is unreadable.
+func (s *Server) validateSelectionBase(expected string) error {
+	targets, err := readNodeBootTargets(s.Root, efiboot.Reader{})
+	var unreadable *generation.SelectionUnreadableError
+	if errors.As(err, &unreadable) && expected == targets.Current {
+		return nil
+	}
+	return s.validateExpectedCurrentGeneration(expected)
+}
+
+func (s *Server) validateGenerationMutation(ctx context.Context, req *agentapi.GenerationMutationRequest, validateBase func(string) error) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -141,7 +166,7 @@ func (s *Server) validateGenerationMutation(ctx context.Context, req *agentapi.G
 	if err := cleanPublicID("generationID", req.GenerationId); err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}
-	if err := s.validateMutationTarget(req.ExpectedEnrollmentId, req.ExpectedInventoryNodeName, req.ExpectedMachineId, req.ExpectedCurrentGenerationId); err != nil {
+	if err := s.validateMutationTargetAt(req.ExpectedEnrollmentId, req.ExpectedInventoryNodeName, req.ExpectedMachineId, req.ExpectedCurrentGenerationId, validateBase); err != nil {
 		return err
 	}
 	ids, err := s.activeOperationIDs()

@@ -585,3 +585,16 @@ only root, sysext, confext, or kubeadm-owned runtime state.
 `katlctl` may request or observe selection-changing operations through
 node-local `katlc`, but it must not write `selection.json`, loader entries,
 kernel arguments, or generation status.
+
+## Unreadable record
+
+A record that cannot be decoded blocks every boot-state change except one: an
+explicit selection of the running generation, which the kernel command line
+names. The owner then removes any outstanding move intent, publishes a record
+with that generation as the default, and completes the selection as usual. No
+boot rebuilds the record on its own. The previous known-good and generation 0
+fallback pointers and any trial authority are lost with it.
+
+The rebuild refuses a running generation that has not passed boot health, and a
+boot in which a live change promoted another generation, because the EFI default
+already names that one.

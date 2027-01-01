@@ -752,7 +752,7 @@ func (m *BootMover) unconfirmedTrial(authority *bootMoveIntent, running, running
 	trialID := *authority.Reboot.TrialID
 	selection, err := readOwnerSelection(m.root, running)
 	if err != nil {
-		return bootMoveIntent{}, fmt.Errorf("resolve trial %s: %w", trialID, moveSelectionReadError(candidate, err))
+		return bootMoveIntent{}, fmt.Errorf("resolve trial %s: %w", trialID, moveSelectionReadError(running, err))
 	}
 	_, status, err := m.readMoveGeneration(candidate)
 	if err != nil {
@@ -786,8 +786,22 @@ func (m *BootMover) unconfirmedTrial(authority *bootMoveIntent, running, running
 	return intent, nil
 }
 
-func moveSelectionReadError(id string, err error) error {
-	return fmt.Errorf("cannot read boot selection for generation %s: %w. Boot state is unchanged. Restore access to intact boot state and retry", id, err)
+// SelectionUnreadableError reports that the boot selection record cannot be
+// read. Selecting Running rebuilds it; no other change is possible until then.
+type SelectionUnreadableError struct {
+	Running string // from the kernel command line
+	Cause   error
+}
+
+func (e *SelectionUnreadableError) Error() string {
+	return fmt.Sprintf("boot selection record %s is unreadable (%v); the node runs generation %s, and only %s can be selected until the record is rebuilt: run 'katlctl node generations select %s <node>', then 'katlctl node reboot <node>'",
+		bootStateDir+"/selection.json", e.Cause, e.Running, e.Running, e.Running)
+}
+
+func (e *SelectionUnreadableError) Unwrap() error { return e.Cause }
+
+func moveSelectionReadError(running string, err error) error {
+	return &SelectionUnreadableError{Running: running, Cause: err}
 }
 
 func (m *BootMover) readMoveGeneration(id string) (GenerationSpec, GenerationStatus, error) {
@@ -2045,10 +2059,11 @@ type SelectRequest struct {
 	OneShot      bool
 }
 
-// Select records a manual boot selection. A cancelled context leaves either
-// nothing or a complete move.
+// Select records a manual boot selection. Selecting the running generation
+// first rebuilds an unreadable selection record. A cancelled context leaves
+// either nothing or a complete move, possibly after the rebuild.
 func (m *BootMover) Select(ctx context.Context, request SelectRequest) error {
-	_, err := m.moveWith(func(selection BootSelectionRecord, authority *bootMoveIntent) (*bootMoveRequest, error) {
+	build := func(selection BootSelectionRecord, authority *bootMoveIntent) (*bootMoveRequest, error) {
 		if authority != nil {
 			return nil, m.pendingTrialError(authority, "the generation selection")
 		}
@@ -2064,8 +2079,14 @@ func (m *BootMover) Select(ctx context.Context, request SelectRequest) error {
 		}
 		next.OperationID = fmt.Sprintf("select-%d", selection.Revision+1)
 		return next, nil
+	}
+	return withBootStateLock(m.root, func() error {
+		if err := m.rebuildSelectionLocked(ctx, request.GenerationID); err != nil {
+			return err
+		}
+		_, err := m.moveWithLocked(build)
+		return err
 	})
-	return err
 }
 
 // InvalidateSlot removes boot entry points before the caller overwrites the
@@ -2279,4 +2300,64 @@ func publishInitialSelection(root string, spec GenerationSpec) error {
 		PendingHealthValidation: true, PersistentDefaultPromotion: DefaultPromotionPending,
 		UpdatedAt: spec.CreatedAt,
 	})
+}
+
+// rebuildSelectionLocked replaces an unreadable selection record with one that
+// names the running generation as the default, for the following selection to
+// move from. The record was the only evidence of the previous default, so only
+// an explicit selection of the running generation rebuilds it. A pending trial
+// loses its authority with the record. The caller holds the boot-state lock.
+func (m *BootMover) rebuildSelectionLocked(ctx context.Context, id string) error {
+	_, cause := ReadBootSelection(m.root)
+	if cause == nil {
+		return nil
+	}
+	running, err := m.runningGenerationID()
+	if err != nil {
+		return err
+	}
+	if id != running {
+		return &SelectionUnreadableError{Running: running, Cause: cause}
+	}
+	boot, recorded, err := readCurrentBoot(m.root)
+	if err != nil {
+		return err
+	}
+	recorded = recorded && boot.BootID == m.bootID && boot.GenerationID == running
+	if recorded && boot.LivePromotion {
+		return fmt.Errorf("a live change promoted another generation in this boot, so running generation %s is not the boot default; restart the node from its console or out-of-band management, which boots the promoted generation, then retry", running)
+	}
+	spec, status, err := ReadGeneration(m.root, running)
+	if err != nil {
+		return err
+	}
+	if !IsKnownGood(status) {
+		return fmt.Errorf("generation %s has not passed boot health, so it cannot become the boot default; boot a known-good generation from the boot menu and retry, or reinstall the node", running)
+	}
+	check := bootabilityCheck{root: m.root}
+	if err := manualBootEligibility(check.check(spec, status, bootFull), status); err != nil {
+		return fmt.Errorf("generation %s %w", running, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	record := BootSelectionRecord{
+		APIVersion: APIVersion, Kind: BootSelectionKind,
+		DefaultGenerationID: running, DefaultBootEntry: spec.Boot.LoaderEntryPath,
+		PersistentDefaultPromotion: DefaultPromotionDone,
+		UpdatedAt:                  m.timestamp(),
+	}
+	if recorded {
+		record.BootedGenerationID, record.BootedBootEntry = running, spec.Boot.LoaderEntryPath
+		record.ActiveGenerationID = running
+	}
+	if err := m.committing("rebuild-selection"); err != nil {
+		return err
+	}
+	// The intent describes a move from the lost record, and would block every
+	// later move. It goes first so that an interrupted rebuild can be repeated.
+	if err := removeBootMoveIntent(m.root); err != nil {
+		return err
+	}
+	return publishSelection(m.root, running, record)
 }
