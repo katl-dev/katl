@@ -517,6 +517,37 @@ func TestApplyTrustedBundleRendersAndExecutesLiveSysctl(t *testing.T) {
 	}
 }
 
+// An apply that fails after it started staging leaves nothing of its candidate.
+func TestApplyDiscardsACandidateItCouldNotPublish(t *testing.T) {
+	root := t.TempDir()
+	current := baseManifest()
+	current.Node.HostConfiguration = hostSysctlConfiguration("0")
+	request := trustedBundleRequest(root, TrustedBundleRequest{
+		ApplyMode:       generation.ApplyModeNextBoot,
+		GenerationID:    "2026.06.05-002",
+		CurrentManifest: current,
+		ClusterDefaults: NodeOverlay{
+			HostConfiguration: hostConfigurationPointer(hostSysctlConfiguration("1")),
+		},
+	})
+	candidate, err := generation.GenerationDir(root, request.GenerationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory where the spec belongs fails publication.
+	if err := os.MkdirAll(filepath.Join(candidate, "spec.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ApplyTrustedBundle(t.Context(), request); err == nil || !strings.Contains(err.Error(), "spec.json") {
+		t.Fatalf("ApplyTrustedBundle() error = %v, want publication to fail", err)
+	}
+
+	if _, err := os.Stat(candidate); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("candidate exists after failed staging: %v", err)
+	}
+}
+
 func TestApplyTrustedBundleDefaultsAutoToLiveForSysctl(t *testing.T) {
 	root := t.TempDir()
 	writeKernelParameter(t, root, "net.ipv4.ip_forward", "0")

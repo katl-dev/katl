@@ -135,13 +135,19 @@ func TestExecutorUpgradesEncryptedNodeByDeclaredCapability(t *testing.T) {
 	}
 }
 
-// Points at which a test cuts the power under an upgrade.
+// Points at which a test disturbs an upgrade: a power cut, or a candidate
+// whose records cannot be written.
 const (
-	cutWhileStaging = "while staging the inactive slot"
-	cutAfterArming  = "after arming the trial"
+	cutWhileStaging  = "while staging the inactive slot"
+	cutAfterArming   = "after arming the trial"
+	publicationFails = "while publishing the candidate"
 )
 
 type powerCut struct{}
+
+func TestFailedHostUpgradeStagingLeavesNoCandidate(t *testing.T) {
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, publicationFails)
+}
 
 func TestInterruptedHostUpgradeStagingReleasesTheNode(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
@@ -397,6 +403,13 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			if argv[len(argv)-1] == "vacuum" {
 				return ToolResult{}
 			}
+			if interrupt == publicationFails {
+				// A directory where the spec belongs fails publication, after
+				// the candidate's images are staged.
+				if err := os.MkdirAll(filepath.Join(root, "var/lib/katl/generations/gen1/spec.json"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if interrupt == cutWhileStaging {
 				writeTestFile(t, inactiveDevice, "partly written root")
 				panic(powerCut{})
@@ -461,7 +474,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 				return prepared, nil
 			})
 	}
-	if interrupt != "" {
+	if interrupt == cutWhileStaging || interrupt == cutAfterArming {
 		if interrupt == cutAfterArming {
 			executor.updateRecord = func(id, eventID, eventType string, mutate func(operation.OperationRecord) (operation.OperationRecord, error)) (operation.OperationRecord, error) {
 				if strings.HasSuffix(eventID, "-staged") {
@@ -536,6 +549,15 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}
 		if got, err := os.ReadFile(inactiveUKI); err != nil || string(got) != "stale inactive kernel" {
 			t.Fatalf("inactive UKI changed before mutation: %q, %v", got, err)
+		}
+		return
+	}
+	if interrupt == publicationFails {
+		if err == nil || !strings.Contains(err.Error(), "spec.json") {
+			t.Fatalf("Execute() error = %v, want publication to fail", err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "var/lib/katl/generations/gen1")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("candidate exists after failed staging: %v", err)
 		}
 		return
 	}
