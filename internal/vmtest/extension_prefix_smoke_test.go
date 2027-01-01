@@ -4,6 +4,9 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"maps"
@@ -21,6 +24,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
 	"github.com/pelletier/go-toml/v2"
@@ -28,18 +32,31 @@ import (
 
 const (
 	prefixExtension = "vmtest-prefix"
+	secondExtension = "vmtest-second"
+	kernelExtension = "vmtest-kernel"
 	prefixHandler   = "vmtest"
 	prefixShim      = "containerd-shim-vmtest-v1"
+	// The kernel extension replaces this module of the base with a copy.
+	replacedModule = "dummy"
 )
 
-// runExtensionPrefixSmoke activates an extension built to the private prefix
-// layout as a mounted extension and requires that the node finds its command by
-// name, starts its unit and runs a pod under its runtime handler, whose
-// containers outlive a restart of containerd.
+// runExtensionPrefixSmoke activates two extensions built to the private prefix
+// layout and one kernel extension. The first two are mounted: the node finds
+// their commands by name, starts their units and runs a pod under the first
+// one's runtime handler, whose containers outlive a restart of containerd. Only
+// the kernel extension is merged.
 func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningInstalledRuntimeNode, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint string) (*GuestControl, *AgentClient) {
 	t.Helper()
 	fallback := currentGenerationFromGuest(t, ctx, guest)
-	ref := serveGuestPrefixExtension(t, ctx, guest)
+	facts := guestTargetFacts(t, ctx, guest)
+	level := guestOSReleaseValue(t, ctx, guest, "SYSEXT_LEVEL")
+	kernel, module := kernelExtensionRequest(t, ctx, guest, fallback)
+	// A node does not admit a bundle that declares its requirements until a
+	// release advertises the ABI, so the images of the prefix extensions reach
+	// it in bundles that declare none. Such a bundle does not hold v3 images,
+	// so the node gets the inspected entries packed as squashfs.
+	refs := serveGuestExtensionRegistry(t, ctx, guest,
+		prefixExtensionRequest(t, ctx, facts, level), secondExtensionRequest(t, ctx, facts, level), kernel).refs
 	// The restarted agent is active before it accepts management connections.
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {
 		if _, err := runKatlctlOutcome(t, ctx, result, katlctl, prefixExtension+"-agent-ready", "node", "status", "cp-1"); err == nil {
@@ -57,11 +74,17 @@ apply:
   mode: next-boot
 spec:
   systemExtensionSelections:
-    - bundle: ` + ref + `
+    - bundle: ` + refs[0] + `
       units:
         - name: ` + prefixExtension + `.service
           enable: true
           requiredForBootHealth: true
+    - bundle: ` + refs[1] + `
+      units:
+        - name: ` + secondExtension + `.service
+          enable: true
+          requiredForBootHealth: true
+    - bundle: ` + refs[2] + `
 `
 	file := filepath.Join(t.TempDir(), prefixExtension+".yaml")
 	if err := os.WriteFile(file, []byte(change), 0o600); err != nil {
@@ -78,17 +101,19 @@ spec:
 	_ = client.Close()
 	guest, client = reconnectGuestAfterGeneration(t, ctx, node, previousBootID, candidate)
 
-	guestCommand(t, ctx, guest, "prefix-unit", "systemctl", "is-active", prefixExtension+".service")
-	for name, argv := range map[string][]string{
-		"prefix-command-login":   {"/usr/bin/bash", "--login", "-c", prefixExtension},
-		"prefix-command-service": {prefixExtension},
-	} {
-		if got := strings.TrimSpace(guestRun(t, ctx, guest, name, argv...)); got != "ran from /opt/katl/"+prefixExtension+"/bin" {
-			t.Errorf("%s = %q, want the program under the prefix", name, got)
+	for _, extension := range []string{prefixExtension, secondExtension} {
+		guestCommand(t, ctx, guest, extension+"-unit", "systemctl", "is-active", extension+".service")
+		for name, argv := range map[string][]string{
+			extension + "-command-login":   {"/usr/bin/bash", "--login", "-c", extension},
+			extension + "-command-service": {extension},
+		} {
+			if got := strings.TrimSpace(guestRun(t, ctx, guest, name, argv...)); got != "ran from /opt/katl/"+extension+"/bin" {
+				t.Errorf("%s = %q, want the program under the prefix", name, got)
+			}
 		}
+		assertExtensionMounted(t, ctx, guest, extension)
 	}
-
-	assertExtensionMounted(t, ctx, guest)
+	assertKernelExtensionMerged(t, ctx, guest, module)
 	assertStatusActive(t, ctx, result, katlctl, endpoint)
 
 	assertPodOutlivesContainerdRestart(t, ctx, guest)
@@ -96,7 +121,7 @@ spec:
 }
 
 // assertStatusActive requires status, which names an extension by its
-// repository, to report the prefix extension active.
+// repository, to report each selected extension active.
 func assertStatusActive(t *testing.T, ctx context.Context, result Result, katlctl katlctlRunner, endpoint string) {
 	t.Helper()
 	var report struct {
@@ -109,20 +134,20 @@ func assertStatusActive(t *testing.T, ctx context.Context, result Result, katlct
 	if err := json.Unmarshal(output, &report); err != nil {
 		t.Fatalf("decode extension status: %v: %s", err, output)
 	}
+	active := map[string]string{}
 	for _, extension := range report.Extensions {
-		if strings.HasSuffix(extension.Name, "/"+prefixExtension) {
-			if extension.ActivationState != "active" {
-				t.Errorf("extension status = %s, want it active", output)
-			}
-			return
+		active[path.Base(extension.Name)] = extension.ActivationState
+	}
+	for _, name := range []string{prefixExtension, secondExtension, kernelExtension} {
+		if active[name] != "active" {
+			t.Errorf("extension status does not report %s active: %s", name, output)
 		}
 	}
-	t.Errorf("extension status does not name %s: %s", prefixExtension, output)
 }
 
-// recordAsMounted records the generation's selection of the extension as a v3
-// bundle. A node does not admit one yet, and the artifact kind is all that
-// decides whether a sysext is mounted or merged.
+// recordAsMounted records the generation's legacy bundles, the two prefix
+// extensions, as v3 bundles. A node does not admit one yet, and the artifact
+// kind is all that decides whether a sysext is mounted or merged.
 func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, generationID string) {
 	t.Helper()
 	file := "/var/lib/katl/generations/" + generationID + "/extensions.json"
@@ -136,22 +161,59 @@ func recordAsMounted(t *testing.T, ctx context.Context, guest *GuestControl, gen
 	if err := json.Compact(&compact, []byte(data)); err != nil {
 		t.Fatal(err)
 	}
-	if count := strings.Count(compact.String(), legacy); count != 1 {
-		t.Fatalf("extension records name %d legacy bundles, want the one selected: %s", count, data)
+	if count := strings.Count(compact.String(), legacy); count != 2 {
+		t.Fatalf("extension records name %d legacy bundles, want the two prefix extensions: %s", count, data)
 	}
-	mounted := strings.Replace(compact.String(), legacy, `"artifactKind":"`+systemextensionbundle.ABIArtifactKind+`"`, 1)
+	mounted := strings.ReplaceAll(compact.String(), legacy, `"artifactKind":"`+systemextensionbundle.ABIArtifactKind+`"`)
 	writeGuestFile(t, ctx, guest, file, []byte(mounted), 0o644)
+}
+
+// kernelExtensionRequest builds a kernel extension that replaces a module of
+// the base with a copy of itself, and returns the image path of the copy.
+func kernelExtensionRequest(t *testing.T, ctx context.Context, guest *GuestControl, generationID string) (systemextensionbundle.BuildRequest, string) {
+	t.Helper()
+	spec, _ := generationRecordsFromGuest(t, ctx, guest, generationID)
+	if spec.ExtensionRelease == nil {
+		t.Fatalf("generation %s records no kernel identity for a kernel extension", generationID)
+	}
+	target := spec.ExtensionRelease.Target.Kernel
+	source := strings.TrimSpace(guestCommandOutput(t, ctx, guest, "base-module-path", "modinfo", "-n", replacedModule))
+	data, err := base64.StdEncoding.DecodeString(strings.Join(strings.Fields(guestRun(t, ctx, guest, "base-module", "/usr/bin/base64", source)), ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	module := "usr/lib/modules/" + target.Release + "/extra/" + path.Base(source)
+	request := guestSysextRequest(t, ctx, guest, kernelExtension, "v1", map[string]string{module: string(data)})
+	sum := sha256.Sum256(data)
+	request.Kernel = &kernelmodule.Contract{Target: target, Modules: []kernelmodule.Module{{
+		Name: replacedModule, Path: module, SHA256: hex.EncodeToString(sum[:]), Replaces: replacedModule,
+	}}}
+	return request, "/" + module
+}
+
+// assertKernelExtensionMerged requires the kernel extension to be merged, so
+// that the kernel loads its module from it, and not mounted.
+func assertKernelExtensionMerged(t *testing.T, ctx context.Context, guest *GuestControl, module string) {
+	t.Helper()
+	guestCommand(t, ctx, guest, "kernel-extension-merged", "test", "-e", "/run/extensions/"+kernelExtension+".raw")
+	if got := strings.TrimSpace(guestCommandOutput(t, ctx, guest, "kernel-extension-module", "modinfo", "-n", replacedModule)); !strings.HasSuffix(got, strings.TrimPrefix(module, "/usr")) {
+		t.Errorf("module %s resolves to %q, want %q of the merged extension", replacedModule, got, module)
+	}
+	guestCommand(t, ctx, guest, "kernel-extension-modprobe", "modprobe", replacedModule)
+	if mounts := guestRun(t, ctx, guest, "kernel-extension-mounts", "/usr/bin/cat", "/proc/self/mountinfo"); strings.Contains(mounts, "/run/katl/extensions/"+kernelExtension+"/") {
+		t.Errorf("the kernel extension is mounted:\n%s", mounts)
+	}
 }
 
 // assertExtensionMounted requires the extension's sysext to be mounted at its
 // prefix with the mount flags of mounted activation, and nothing of it merged.
-func assertExtensionMounted(t *testing.T, ctx context.Context, guest *GuestControl) {
+func assertExtensionMounted(t *testing.T, ctx context.Context, guest *GuestControl, extension string) {
 	t.Helper()
-	mounts := guestRun(t, ctx, guest, "prefix-mounts", "/usr/bin/cat", "/proc/self/mountinfo")
+	mounts := guestRun(t, ctx, guest, extension+"-mounts", "/usr/bin/cat", "/proc/self/mountinfo")
 	var target string
 	for _, line := range strings.Split(mounts, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) > 5 && strings.HasPrefix(fields[4], "/run/katl/extensions/"+prefixExtension+"/") {
+		if len(fields) > 5 && strings.HasPrefix(fields[4], "/run/katl/extensions/"+extension+"/") {
 			target = fields[4]
 			for _, flag := range []string{"ro", "nodev", "nosuid"} {
 				if !slices.Contains(strings.Split(fields[5], ","), flag) {
@@ -163,15 +225,15 @@ func assertExtensionMounted(t *testing.T, ctx context.Context, guest *GuestContr
 	if target == "" {
 		t.Fatalf("the extension is not mounted:\n%s", mounts)
 	}
-	link := strings.TrimSpace(guestRun(t, ctx, guest, "prefix-link", "/usr/bin/readlink", "/opt/katl/"+prefixExtension))
-	if want := target + "/opt/katl/" + prefixExtension; link != want {
+	link := strings.TrimSpace(guestRun(t, ctx, guest, extension+"-link", "/usr/bin/readlink", "/opt/katl/"+extension))
+	if want := target + "/opt/katl/" + extension; link != want {
 		t.Errorf("prefix link = %q, want %q", link, want)
 	}
-	command := strings.TrimSpace(guestRun(t, ctx, guest, "prefix-command-path", "/usr/bin/bash", "--login", "-c", "command -v "+prefixExtension))
-	if want := "/usr/local/bin/" + prefixExtension; command != want {
+	command := strings.TrimSpace(guestRun(t, ctx, guest, extension+"-command-path", "/usr/bin/bash", "--login", "-c", "command -v "+extension))
+	if want := "/usr/local/bin/" + extension; command != want {
 		t.Errorf("command path = %q, want %q", command, want)
 	}
-	for _, merged := range []string{"/run/extensions/" + prefixExtension + ".raw", "/usr/bin/" + prefixExtension} {
+	for _, merged := range []string{"/run/extensions/" + extension + ".raw", "/usr/bin/" + extension} {
 		assertGuestMissing(t, ctx, guest, merged)
 	}
 }
@@ -289,9 +351,7 @@ func guestRun(t *testing.T, ctx context.Context, guest *GuestControl, name strin
 	return guestCommandOutput(t, ctx, guest, name, append([]string{"/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect"}, argv...)...)
 }
 
-// serveGuestPrefixExtension publishes the prefix extension for the node to
-// select.
-func serveGuestPrefixExtension(t *testing.T, ctx context.Context, guest *GuestControl) string {
+func guestTargetFacts(t *testing.T, ctx context.Context, guest *GuestControl) targetfacts.Facts {
 	t.Helper()
 	// The base path inventory makes the record larger than a default read.
 	record, err := guest.ReadFile(ctx, GuestFileRequest{Path: "/" + targetfacts.RecordPath, MaxBytes: 6 << 20, StoreContent: true})
@@ -302,13 +362,7 @@ func serveGuestPrefixExtension(t *testing.T, ctx context.Context, guest *GuestCo
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := prefixExtensionRequest(t, ctx, facts, guestOSReleaseValue(t, ctx, guest, "SYSEXT_LEVEL"))
-
-	// A node does not admit a bundle that declares its requirements until a
-	// release advertises the ABI, so the images reach it in a bundle that
-	// declares none. Such a bundle does not hold v3 images, so the node gets
-	// the inspected entries packed as squashfs.
-	return serveGuestExtensionBundle(t, ctx, guest, request)
+	return facts
 }
 
 // prefixExtensionRequest builds an extension that keeps everything under its
@@ -353,23 +407,53 @@ func prefixExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
 		Payloads: payloads,
 	}
-	inspectPrefixExtension(t, request, version, facts)
+	inspectV3Extension(t, request, facts, []extensionfacts.Requirement{
+		{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["` + version + `"]`)},
+		provided("containerd.runtime"), provided("core"), provided("systemd.units"),
+	}, extensionfacts.Claim{Kind: "containerd.runtime", Name: prefixHandler})
 	request.Payloads = slices.Clone(payloads)
 	request.Payloads[0].Path, request.Payloads[1].Path = deliveredSysext, deliveredConfext
 	return request
 }
 
-func inspectPrefixExtension(t *testing.T, request systemextensionbundle.BuildRequest, containerdConfig string, facts targetfacts.Facts) {
+// secondExtensionRequest builds an extension holding a command and a unit
+// under its own private prefix, as prefixExtensionRequest does.
+func secondExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts.Facts, level string) systemextensionbundle.BuildRequest {
 	t.Helper()
-	provided := func(class string) extensionfacts.Requirement {
-		return extensionfacts.Requirement{Kind: "path-class", Comparison: "provided", Operand: json.RawMessage(`"` + class + `"`)}
+	release, err := extensionrecord.V3Sysext(level, "x86-64", systemextensionbundle.ABI).Render()
+	if err != nil {
+		t.Fatal(err)
 	}
-	request.Requires = []extensionfacts.Requirement{
+	prefix := "/" + extensionrecord.Prefix(secondExtension)
+	sysext, delivered := prefixImages(t, ctx, map[string]prefixEntry{
+		"usr/lib/extension-release.d/extension-release." + secondExtension: {content: string(release)},
+		prefix[1:] + "/bin/" + secondExtension:                             {mode: 0o755, content: "#!/bin/sh\necho ran from " + prefix + "/bin\n"},
+		"usr/bin/" + secondExtension:                                       {link: "../.." + prefix + "/bin/" + secondExtension},
+		"usr/lib/systemd/system/" + secondExtension + ".service": {content: "[Unit]\nDescription=Run a second program from a private prefix\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" +
+			prefix + "/bin/" + secondExtension + "\n[Install]\nWantedBy=multi-user.target\n"},
+	})
+	request := systemextensionbundle.BuildRequest{
+		Name: secondExtension, ArtifactVersion: "v1", PayloadVersion: "v1", Architecture: "x86_64",
+		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
+		Payloads: []systemextensionbundle.Input{{Path: sysext, Role: systemextensionbundle.SysextRole, FileName: secondExtension + ".raw"}},
+	}
+	inspectV3Extension(t, request, facts, []extensionfacts.Requirement{provided("core"), provided("systemd.units")})
+	request.Payloads[0].Path = delivered
+	return request
+}
+
+func provided(class string) extensionfacts.Requirement {
+	return extensionfacts.Requirement{Kind: "path-class", Comparison: "provided", Operand: json.RawMessage(`"` + class + `"`)}
+}
+
+// inspectV3Extension requires that inspection accepts the images of request for
+// the target as a v3 bundle with these requirements.
+func inspectV3Extension(t *testing.T, request systemextensionbundle.BuildRequest, facts targetfacts.Facts, requires []extensionfacts.Requirement, claims ...extensionfacts.Claim) {
+	t.Helper()
+	request.Requires = append([]extensionfacts.Requirement{
 		{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + systemextensionbundle.ABI + `"`)},
-		{Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["` + containerdConfig + `"]`)},
-		provided("containerd.runtime"), provided("core"), provided("systemd.units"),
-	}
-	request.Claims = []extensionfacts.Claim{{Kind: "containerd.runtime", Name: prefixHandler}}
+	}, requires...)
+	request.Claims = claims
 	built, err := systemextensionbundle.Build(request)
 	if err != nil {
 		t.Fatal(err)
