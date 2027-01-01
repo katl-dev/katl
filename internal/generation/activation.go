@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -303,6 +304,44 @@ func linkedGenerations(root string) (map[string]bool, error) {
 		}
 	}
 	return linked, nil
+}
+
+// UnfinishedLinkedApply returns the generation of a configuration apply that
+// the activation links lead into and that was never committed, which an
+// interrupted live apply leaves in use. It returns an empty ID when there is
+// none, including when a bootstrap or join left the linked generation.
+func UnfinishedLinkedApply(root string) (string, error) {
+	linked, err := linkedGenerations(root)
+	if err != nil {
+		return "", err
+	}
+	for _, id := range slices.Sorted(maps.Keys(linked)) {
+		_, status, err := ReadGeneration(root, id)
+		// A dangling link has no configuration left to compare with.
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("read linked generation %s: %w", id, err)
+		}
+		if status.CommitState != CommitStateCandidate && status.CommitState != CommitStateAbandoned {
+			continue
+		}
+		path, err := ConfigApplyStatusPath(root, id)
+		if err != nil {
+			return "", err
+		}
+		// Only a configuration apply records its status with the generation.
+		_, err = ReadConfigApplyStatus(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("read linked generation %s: %w", id, err)
+		}
+		return id, nil
+	}
+	return "", nil
 }
 
 func verifyConfextDigest(path string, ref GeneratedConfext) error {

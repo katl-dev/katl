@@ -2226,7 +2226,7 @@ func TestValidateConfigPlansAndDigestStagesGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if persisted != strings.TrimSpace(configApplyYAML(generation.ApplyModeNextBoot)) {
+	if persisted != configApplyYAML(generation.ApplyModeNextBoot) {
 		t.Fatalf("persisted config apply input did not round trip")
 	}
 }
