@@ -1,5 +1,10 @@
 # Recover a node whose agent cannot start
 
+If the agent of a node on KatlOS 2027.1.1 or earlier reports that it cannot
+read an operation's journal, see
+[an operation directory without a journal](#operation-directory-without-a-journal).
+That repair needs no installer media.
+
 Use this procedure when a node upgraded from KatlOS 2026.11.8 to 2026.11.9
 fails its trial boot, rolls back, and the Katl agent still does not start on
 2026.11.8. The console reports that `katl-boot-health.service` did not run
@@ -226,3 +231,65 @@ on this release.
 
 Upgrade the node to this release; see
 [Upgrade a KatlOS host](upgrade-host.md).
+
+## Operation directory without a journal
+
+A node that loses power while it records a request can be left with a directory
+under `/var/lib/katl/operations` that has no journal and no record. Nothing ran
+for that request. The agent of KatlOS 2027.1.1 or earlier does not start while
+the directory exists, so `katlctl` cannot manage the node, and
+`repair-journal` refuses the directory as not the known fork. Move the directory
+aside over SSH; the node keeps its state.
+
+Connect as root with an SSH key from `cluster.yaml` and read why the agent
+stopped:
+
+```sh
+ssh root@192.0.2.11
+journalctl -b -u katlc-agent.service
+```
+
+This procedure applies when the log reports `read operation` followed by either
+`read operation journal: ... no such file or directory` or
+`has no valid journal events`. On the node, list every directory that holds
+neither a record nor a journal entry:
+
+```sh
+cd /var/lib/katl/operations
+for dir in */; do
+  dir=${dir%/}
+  [ -d "$dir" ] || continue
+  [ -e "$dir/record.json" ] && continue
+  ls "$dir"/journal/*.json >/dev/null 2>&1 && continue
+  echo "$dir"
+done
+```
+
+Move only directories that the loop prints. A directory with a `record.json` or
+a journal entry records work that may have changed the node: leave it. If the
+loop prints nothing, stop and keep the log. For each printed name, set `id` to
+it and move the directory:
+
+```sh
+id=OPERATION_ID
+mkdir -p /var/lib/katl/recovery-backups
+mv "/var/lib/katl/operations/$id" "/var/lib/katl/recovery-backups/unaccepted-$id"
+```
+
+After you have moved all of them, restart the agent, which fails while any
+remains:
+
+```sh
+systemctl restart katlc-agent.service
+```
+
+`katlctl node status` now answers, but still reports the health check that this
+boot missed. From your workstation, reboot the node and check that it reports
+`OK`:
+
+```sh
+katlctl node reboot cp-1 --config ./cluster.yaml
+katlctl node status cp-1 --config ./cluster.yaml
+```
+
+Run the interrupted command again.
