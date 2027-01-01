@@ -119,6 +119,25 @@ func TestSwitchExtensionsEnablesTemplateInstances(t *testing.T) {
 	node.assertOrder("reenable "+instance, "restart "+instance)
 }
 
+func TestSwitchExtensionsLeavesTheKubernetesPayload(t *testing.T) {
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.kubernetes = "v1.36.1"
+	node.writeGeneration("v1", "v1", "chronyd.service")
+	node.kubernetes = "v1.36.2"
+	node.writeGeneration("v2", "v2", "chronyd.service")
+	executor := Executor{Root: node.root, Runner: node}
+
+	if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v2"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if slices.ContainsFunc(node.log, func(line string) bool { return strings.Contains(line, "kubernetes") }) {
+		t.Errorf("the switch touched the Kubernetes payload: %v", node.log)
+	}
+}
+
 // A configuration image can change while the sysext stays the same.
 func TestSwitchExtensionsRestartsOnAConfextChange(t *testing.T) {
 	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
@@ -305,6 +324,8 @@ type switchNode struct {
 	attached       int
 	// writable leaves an image writable after its remount.
 	writable bool
+	// kubernetes is the payload version that the next generation mounts.
+	kubernetes string
 }
 
 func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, error) {
@@ -481,6 +502,16 @@ func (n *switchNode) writeGeneration(id, version string, units ...string) {
 				}},
 			},
 		}}
+	}
+	if n.kubernetes != "" {
+		content := n.kubernetes + " payload\n"
+		sum := sha256.Sum256([]byte(content))
+		ref := generation.ExtensionRef{
+			Name: generation.KubernetesExtensionName, Path: "/var/lib/katl/generations/" + id + "/sysext/kubernetes.raw", ActivationPath: "/run/extensions/katl-kubernetes.raw",
+			SHA256: hex.EncodeToString(sum[:]), Architecture: "x86_64", Compatibility: generation.ExtensionCompatibility{RuntimeInterfaces: []string{"katl-runtime-1"}},
+		}
+		writeConfigurationFile(n.t, filepath.Join(n.root, ref.Path), content)
+		sysexts = append(sysexts, ref)
 	}
 	created := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 	spec := generation.SpecFromRecord(generation.Record{

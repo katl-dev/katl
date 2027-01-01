@@ -2023,18 +2023,6 @@ func configApplyFailureDiagnostics() GuestDiagnostics {
 	}
 }
 
-func currentGenerationFromGuest(t *testing.T, ctx context.Context, guest *GuestControl) string {
-	t.Helper()
-	cmdline := readGuestFile(t, ctx, guest, "/proc/cmdline")
-	for _, field := range strings.Fields(cmdline) {
-		if value, ok := strings.CutPrefix(field, "katl.generation="); ok && value != "" {
-			return value
-		}
-	}
-	t.Fatalf("guest /proc/cmdline has no katl.generation: %s", cmdline)
-	return ""
-}
-
 func readlink(t *testing.T, ctx context.Context, guest *GuestControl, path string) string {
 	t.Helper()
 	record, err := guest.RunCommand(ctx, GuestCommandRequest{
@@ -2074,19 +2062,6 @@ func assertReadlink(t *testing.T, ctx context.Context, guest *GuestControl, path
 	if got := readlink(t, ctx, guest, path); got != want {
 		t.Fatalf("readlink %s = %q, want %q", path, got, want)
 	}
-}
-
-func readGuestFile(t *testing.T, ctx context.Context, guest *GuestControl, path string) string {
-	t.Helper()
-	record, err := guest.ReadFile(ctx, GuestFileRequest{
-		Name:         filepath.Base(path),
-		Path:         path,
-		StoreContent: true,
-	})
-	if err != nil {
-		t.Fatalf("read guest file %s: %v", path, err)
-	}
-	return readFile(t, record.Artifact)
 }
 
 func assertGuestNonLoopbackLink(t *testing.T, ctx context.Context, guest *GuestControl) {

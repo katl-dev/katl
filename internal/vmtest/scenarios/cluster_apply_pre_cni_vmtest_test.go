@@ -20,7 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-func runPreCNIClusterApply(t *testing.T, ctx context.Context, smoke operationBackedSmokeRun, contextPath string, addresses map[string]string, kubeconfig string, bundle threeControlPlaneKubernetesPayloadBundle, powerCutNode *vmtest.RunningInstalledRuntimeNode) error {
+func runPreCNIClusterApply(t *testing.T, ctx context.Context, smoke operationBackedSmokeRun, contextPath string, addresses map[string]string, kubeconfig string, bundle threeControlPlaneKubernetesPayloadBundle, powerCutNode, extensionNode *vmtest.RunningInstalledRuntimeNode) error {
 	t.Helper()
 	dir := filepath.Join(smoke.Result.RunDir, "pre-cni-apply")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -245,6 +245,13 @@ func runPreCNIClusterApply(t *testing.T, ctx context.Context, smoke operationBac
 		return fmt.Errorf("shared kubelet configuration contains a local patch or overlay: %s", shared)
 	}
 
+	planning := configbundle.PlanningInputs{KubernetesBundle: bundle.Ref, ManagementIdentities: management}
+	if extensionNode != nil {
+		if err := runLiveExtensionKeepsKubelet(t, ctx, katlctl, dir, source, planning, *extensionNode, addresses[extensionNode.Name]); err != nil {
+			return fmt.Errorf("live extension change on %s: %w", extensionNode.Name, err)
+		}
+	}
+
 	for _, failure := range []struct{ name, input, diagnostic string }{
 		{"invalid-policy", "cpuManagerPolicy: katl-invalid\n", "unknown policy"},
 		{"checkpoint-policy", "cpuManagerPolicy: static\nreservedSystemCPUs: \"0\"\n", "differs from state checkpoint policy"},
@@ -285,7 +292,6 @@ func runPreCNIClusterApply(t *testing.T, ctx context.Context, smoke operationBac
 	if !disabled || apiserver != appliedAPIServer {
 		return fmt.Errorf("kubelet failure/repair changed the desired API server pod")
 	}
-	planning := configbundle.PlanningInputs{KubernetesBundle: bundle.Ref, ManagementIdentities: management}
 	if err := runPreCNIApplyAfterReboot(ctx, katlctl, dir, source, planning, configPath, smoke.Inputs.SSHPrivateKey, addresses["cp-1"], kubeconfig); err != nil {
 		return err
 	}

@@ -146,6 +146,7 @@ var bootTargetAllowlist = []bootTargetAllowance{
 	{"internal/katlc/agent/kubeadm_upgrade_executor.go", "Executor.stageKubernetesCandidate: literal names loader/entries", "derives the Kubernetes candidate's entry path; writes nothing"},
 	{"internal/katlc/agent/kubeadm_upgrade_executor.go", "Executor.stageKubernetesCandidate: calls WriteGeneration", "creates the Kubernetes candidate before the owner promotes it"},
 	{"internal/katlc/agent/server.go", "Server.checkRebootTarget: literal names loader.conf", "reads loader.conf to refuse a preferred key; writes nothing"},
+	{"internal/vmtest/extension_fixture.go", "recordAsDevelopment: calls WriteGeneration", "rewrites a test guest's record in a temporary root before copying it to the guest"},
 	{"internal/vmtest/first_install.go", "checkExtractedESPArtifacts: literal names loader/entries", "VM test reader of the installed ESP"},
 	{"internal/vmtest/first_install_health.go", "checkFirstInstallHealth: literal names selection.json", "VM test reader of the published selection"},
 	{"internal/vmtest/installed.go", "CheckESP: literal names loader/entries", "VM test reader of the installed ESP"},

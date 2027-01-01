@@ -32,6 +32,7 @@ var bootTreeMarkers = []string{
 // directBootTreeWriters write into a boot tree without the owner and are
 // safe for the stated reason.
 var directBootTreeWriters = map[string]string{
+	"internal/vmtest/extension_fixture.go:recordAsDevelopment":              "copies a test guest's records into a temporary root",
 	"internal/generation/lock.go:withStateLock":                             "creates an empty lock file; no reader depends on its content",
 	"internal/installer/systemextensionbundle/bundletest/carried.go:Select": "places a payload image in a test fixture; only tests import the package",
 	"internal/generation/state.go:writeFile":                                "writes systemd units into a runtime or install root, not a boot tree",

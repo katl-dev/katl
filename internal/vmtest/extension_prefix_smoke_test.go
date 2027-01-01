@@ -1,17 +1,13 @@
 package vmtest
 
 import (
-	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"io"
-	"maps"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -21,14 +17,12 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
-	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/targetfacts"
-	"github.com/katl-dev/katl/internal/workstationtest"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -485,38 +479,11 @@ func importSandboxImage(t *testing.T, ctx context.Context, guest *GuestControl, 
 	return image
 }
 
-// buildGuestProgram returns the testdata program name, built to run on a node.
-func buildGuestProgram(t *testing.T, ctx context.Context, name string) []byte {
-	t.Helper()
-	binary := filepath.Join(t.TempDir(), name)
-	build := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-trimpath", "-ldflags", "-s -w", "-o", binary, "./internal/vmtest/testdata/"+name)
-	build.Dir = repoRoot(t)
-	build.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build %s program: %v: %s", name, err, output)
-	}
-	return []byte(readFile(t, binary))
-}
-
 // guestRun returns the output of argv run as a transient service, which
 // reaches programs and files that the test agent does not serve itself.
 func guestRun(t *testing.T, ctx context.Context, guest *GuestControl, name string, argv ...string) string {
 	t.Helper()
 	return guestCommandOutput(t, ctx, guest, name, append([]string{"/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect"}, argv...)...)
-}
-
-func guestTargetFacts(t *testing.T, ctx context.Context, guest *GuestControl) targetfacts.Facts {
-	t.Helper()
-	// The base path inventory makes the record larger than a default read.
-	record, err := guest.ReadFile(ctx, GuestFileRequest{Path: "/" + targetfacts.RecordPath, MaxBytes: 6 << 20, StoreContent: true})
-	if err != nil || record.Truncated {
-		t.Fatalf("read target facts: truncated %t: %v", record.Truncated, err)
-	}
-	facts, err := targetfacts.Decode([]byte(readFile(t, record.Artifact)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return facts
 }
 
 // prefixExtensionRequest builds an extension that keeps everything under its
@@ -595,85 +562,4 @@ func secondExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 	inspectV3Extension(t, request, facts, []extensionfacts.Requirement{provided("core"), provided("systemd.units")})
 	request.Payloads[0].Path = delivered
 	return request
-}
-
-func provided(class string) extensionfacts.Requirement {
-	return extensionfacts.Requirement{Kind: "path-class", Comparison: "provided", Operand: json.RawMessage(`"` + class + `"`)}
-}
-
-// inspectV3Extension requires that inspection accepts the images of request for
-// the target as a v3 bundle with these requirements.
-func inspectV3Extension(t *testing.T, request systemextensionbundle.BuildRequest, facts targetfacts.Facts, requires []extensionfacts.Requirement, claims ...extensionfacts.Claim) {
-	t.Helper()
-	request.Requires = append([]extensionfacts.Requirement{
-		{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + systemextensionbundle.ABI + `"`)},
-	}, requires...)
-	request.Claims = claims
-	built, err := systemextensionbundle.Build(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	images := map[string]io.ReaderAt{}
-	for _, payload := range request.Payloads {
-		image, err := os.Open(payload.Path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer image.Close()
-		images[payload.FileName] = image
-	}
-	if _, err := systemextensionbundle.Inspect(built.Bundle, images, facts); err != nil {
-		t.Fatalf("inspection refuses the extension for this node: %v", err)
-	}
-}
-
-type prefixEntry struct {
-	mode          int64
-	content, link string
-}
-
-// prefixImages writes entries and their parent directories twice, as a v3
-// extension image and as a squashfs image.
-func prefixImages(t *testing.T, ctx context.Context, entries map[string]prefixEntry) (string, string) {
-	t.Helper()
-	all := maps.Clone(entries)
-	for name := range entries {
-		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-			all[parent+"/"] = prefixEntry{mode: 0o755}
-		}
-	}
-	var stream bytes.Buffer
-	writer := tar.NewWriter(&stream)
-	for _, name := range slices.Sorted(maps.Keys(all)) {
-		entry := all[name]
-		header := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: entry.mode, Size: int64(len(entry.content))}
-		switch {
-		case strings.HasSuffix(name, "/"):
-			header.Typeflag = tar.TypeDir
-		case entry.link != "":
-			header.Typeflag, header.Linkname, header.Mode = tar.TypeSymlink, entry.link, 0o777
-		case entry.mode == 0:
-			header.Mode = 0o644
-		}
-		if err := writer.WriteHeader(header); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := io.WriteString(writer, entry.content); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
-	}
-	directory := t.TempDir()
-	image, squashfs := filepath.Join(directory, "extension.raw"), filepath.Join(directory, "extension.squashfs")
-	if err := extensionimage.MakeImage(ctx, workstationtest.Tool(t, "mkfs.erofs"), image, bytes.NewReader(stream.Bytes())); err != nil {
-		t.Fatal(err)
-	}
-	pack := exec.CommandContext(ctx, workstationtest.Tool(t, "sqfstar"), "-all-root", "-root-mode", "0755", "-no-xattrs", "-quiet", "-no-progress", squashfs)
-	pack.Stdin = &stream
-	if output, err := pack.CombinedOutput(); err != nil {
-		t.Fatalf("sqfstar: %v: %s", err, output)
-	}
-	return image, squashfs
 }

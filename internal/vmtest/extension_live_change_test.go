@@ -5,70 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/katl-dev/katl/internal/extensionfacts"
-	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
-	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
-	"github.com/katl-dev/katl/internal/targetfacts"
 )
-
-const (
-	daemonExtension    = "vmtest-daemon"
-	bystanderExtension = "vmtest-bystander"
-	// A development KatlOS version, whose runtime admits v3 bundles.
-	developmentVersion = "2027.1.0-dev.0"
-)
-
-// daemonExtensionRequest builds a v3 extension whose unit runs a program from
-// the extension's own prefix. A broken version's unit fails when it starts.
-func daemonExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts.Facts, level, name, version string, broken bool, claims ...extensionfacts.Claim) systemextensionbundle.BuildRequest {
-	t.Helper()
-	release, err := extensionrecord.V3Sysext(level, "x86-64", systemextensionbundle.ABI).Render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	prefix := "/" + extensionrecord.Prefix(name)
-	program := prefix + "/bin/" + name
-	if broken {
-		program = "/usr/bin/false"
-	}
-	unit := "[Unit]\nDescription=Run a daemon from a private prefix\n"
-	for _, claim := range claims {
-		if claim.Kind == extensionfacts.ReplacesUnitClaim {
-			unit += "Conflicts=" + claim.Name + "\n"
-		}
-	}
-	entries := map[string]prefixEntry{
-		"usr/lib/extension-release.d/extension-release." + name: {content: string(release)},
-		prefix[1:] + "/bin/" + name:                             {mode: 0o755, content: string(buildGuestProgram(t, ctx, "pause"))},
-		prefix[1:] + "/share/version":                           {content: version},
-		"usr/lib/systemd/system/" + name + ".service":           {content: unit + "[Service]\nExecStart=" + program + "\n[Install]\nWantedBy=multi-user.target\n"},
-	}
-	// The daemon extension carries a oneshot that never finishes, as a wait for
-	// an unreachable time server does.
-	if name == daemonExtension {
-		entries["usr/lib/systemd/system/"+name+"-wait.service"] = prefixEntry{content: "[Unit]\nRequires=" + name + ".service\nAfter=" + name + ".service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n"}
-	}
-	sysext, _ := prefixImages(t, ctx, entries)
-	request := systemextensionbundle.BuildRequest{
-		Name: name, ArtifactVersion: version, PayloadVersion: version, Architecture: "x86_64",
-		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
-		Payloads: []systemextensionbundle.Input{{Path: sysext, Role: systemextensionbundle.SysextRole, FileName: name + ".raw"}},
-	}
-	inspectV3Extension(t, request, facts, []extensionfacts.Requirement{provided("core"), provided("systemd.units")}, claims...)
-	request.Requires = []extensionfacts.Requirement{
-		{Kind: "abi", Comparison: "equals", Operand: []byte(`"` + systemextensionbundle.ABI + `"`)},
-		provided("core"), provided("systemd.units"),
-	}
-	request.Claims = claims
-	return request
-}
 
 // runExtensionLiveChange installs, updates, fails to update and removes a
 // daemon extension on a running node, which must not reboot or touch any
@@ -264,65 +207,6 @@ func mainPID(t *testing.T, ctx context.Context, guest *GuestControl, unit string
 		t.Fatalf("%s has no running process", unit)
 	}
 	return pid
-}
-
-// recordAsDevelopment records generation id as running a development release,
-// so that the node admits v3 bundles, which no released version does yet.
-func recordAsDevelopment(t *testing.T, ctx context.Context, guest *GuestControl, id string) {
-	t.Helper()
-	directory := "/var/lib/katl/generations/" + id
-	local, rewritten := t.TempDir(), t.TempDir()
-	localDir, err := generation.GenerationDir(local, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(localDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	names := strings.Fields(guestCommandOutput(t, ctx, guest, "generation-records", "find", directory, "-maxdepth", "1", "-type", "f", "-name", "*.json"))
-	for _, name := range names {
-		record, err := guest.ReadFile(ctx, GuestFileRequest{Path: name, MaxBytes: 6 << 20, StoreContent: true})
-		if err != nil || record.Truncated {
-			t.Fatalf("read %s: truncated %t: %v", name, record.Truncated, err)
-		}
-		if err := os.WriteFile(filepath.Join(localDir, path.Base(name)), []byte(readFile(t, record.Artifact)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	spec, status, err := generation.ReadGeneration(local, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var records generation.ExtensionRecords
-	if read, err := generation.ReadExtensionRecords(local, id); err == nil {
-		records = *read
-	} else if !os.IsNotExist(err) {
-		t.Fatal(err)
-	}
-	spec.RuntimeVersion, spec.Root.RuntimeVersion = developmentVersion, developmentVersion
-	if spec.ExtensionRelease != nil {
-		spec.ExtensionRelease.Target.Version = developmentVersion
-	}
-	fresh, err := generation.NewGenerationStatus(spec, status.CommitState, status.BootState, status.HealthState, status.UpdatedAt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	status.SpecDigest = fresh.SpecDigest
-	generation.SetWriterVersion(developmentVersion)
-	if err := generation.WriteGeneration(rewritten, spec, status, records); err != nil {
-		t.Fatal(err)
-	}
-	rewrittenDir, err := generation.GenerationDir(rewritten, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(rewrittenDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		writeGuestFile(t, ctx, guest, directory+"/"+entry.Name(), []byte(readFile(t, filepath.Join(rewrittenDir, entry.Name()))), 0o644)
-	}
 }
 
 func statusGeneration(t *testing.T, ctx context.Context, result Result, katlctl katlctlRunner, name string) string {

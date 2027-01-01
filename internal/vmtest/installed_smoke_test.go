@@ -3,7 +3,6 @@ package vmtest
 import (
 	"context"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -368,15 +367,6 @@ func targetDiskPath(t *testing.T, result Result) string {
 	}
 	t.Fatalf("first install result has no target disk: %#v", result.Disks)
 	return ""
-}
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatalf("resolve repository root: %v", err)
-	}
-	return root
 }
 
 // TestFirstInstallOfflinePreseedWithoutLink installs from all-local preseed
