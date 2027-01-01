@@ -143,6 +143,49 @@ func TestCheckPaths(t *testing.T) {
 			rejected: []error{below("a", "usr/lib/x/deep/y", "b", "usr/lib/x")},
 		},
 		{
+			name: "v3 bundle provides an instance of a base template",
+			base: measured("usr/lib/systemd/system/getty@.service"),
+			owners: []PathOwner{
+				sysext(BundleOwner, "a", measured("usr/lib/systemd/system/getty@tty1.service")),
+			},
+			rejected: []error{PathConflict{Relation: PathTemplate, Owner: "a", Path: "usr/lib/systemd/system/getty@tty1.service",
+				Other: baseLabel, OtherPath: "usr/lib/systemd/system/getty@.service"}},
+		},
+		{
+			name: "instance of a Katl layer's template and of a base template under etc",
+			base: measured("etc/systemd/system/local@.timer"),
+			owners: []PathOwner{
+				sysext(BundleOwner, "a", measured("usr/lib/systemd/system/katl@x.y.service", "usr/lib/systemd/system/local@x.timer")),
+				sysext(KatlLayerOwner, "layer", measured("usr/lib/systemd/system/katl@.service")),
+			},
+			rejected: []error{
+				PathConflict{Relation: PathTemplate, Owner: "a", Path: "usr/lib/systemd/system/katl@x.y.service",
+					Other: "layer", OtherPath: "usr/lib/systemd/system/katl@.service"},
+				PathConflict{Relation: PathTemplate, Owner: "a", Path: "usr/lib/systemd/system/local@x.timer",
+					Other: baseLabel, OtherPath: "etc/systemd/system/local@.timer"},
+			},
+		},
+		{
+			name: "a claim admits only the instance it names",
+			base: measured("usr/lib/systemd/system/getty@.service"),
+			owners: []PathOwner{{Label: "a", Kind: BundleOwner, Class: extensionrecord.Sysext, Image: "a.raw",
+				Paths:    measured("usr/lib/systemd/system/getty@tty1.service", "usr/lib/systemd/system/getty@tty2.service"),
+				Replaces: []string{"getty@tty1.service"}}},
+			rejected: []error{PathConflict{Relation: PathTemplate, Owner: "a", Path: "usr/lib/systemd/system/getty@tty2.service",
+				Other: baseLabel, OtherPath: "usr/lib/systemd/system/getty@.service"}},
+		},
+		{
+			name: "instances that override no base or Katl template",
+			base: measured("usr/lib/systemd/system/getty@.service"),
+			owners: []PathOwner{
+				sysext(BundleOwner, "a", measured(
+					"usr/lib/systemd/system/own@.service", "usr/lib/systemd/system/own@x.service",
+					"usr/lib/systemd/system/getty@tty1.socket")),
+				sysext(LegacyBundleOwner, "old", measured("usr/lib/systemd/system/getty@tty1.service")),
+			},
+			legacyRefuses: true,
+		},
+		{
 			name: "directories are shared",
 			base: base,
 			owners: []PathOwner{

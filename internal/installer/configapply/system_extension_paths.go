@@ -56,6 +56,7 @@ func CheckSystemExtensionPaths(candidate SystemExtensionPaths) ([]string, error)
 				Label: fmt.Sprintf("system extension %q", selection.Repository()),
 				Kind:  kind, Class: image.Class, Image: image.FileName,
 				Paths: image.Paths, Uninventoried: image.Uninventoried,
+				Replaces: entry.Record.ReplacedUnits(),
 			})
 			if image.Class == extensionrecord.Sysext {
 				contracts[image.FileName] = selection.Kernel

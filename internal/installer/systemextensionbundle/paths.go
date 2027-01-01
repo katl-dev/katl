@@ -48,6 +48,9 @@ type PathOwner struct {
 	// Uninventoried says why the image has no inventory. It is empty when Paths
 	// is the image's inventory, which may itself be empty.
 	Uninventoried string
+	// Replaces names the base units that the owner's extension claims to
+	// replace. Decide refuses a claim that the target does not permit.
+	Replaces []string
 }
 
 // PathRelation is how the two sides of a PathConflict collide.
@@ -61,6 +64,9 @@ const (
 	// PathDirectory: Other provides a directory where Owner provides a
 	// non-directory.
 	PathDirectory PathRelation = "directory"
+	// PathTemplate: Owner provides an instance of the template unit that Other
+	// provides, which systemd loads instead of the template.
+	PathTemplate PathRelation = "template"
 )
 
 // PathConflict is a collision between two owners. Path and OtherPath are
@@ -85,6 +91,8 @@ func (c PathConflict) Error() string {
 		reason = fmt.Sprintf("%s provides %q as a file, above this path", c.Other, "/"+c.OtherPath)
 	case c.Relation == PathDirectory:
 		reason = fmt.Sprintf("%s provides %q as a directory where %s provides a file", c.Other, "/"+c.OtherPath, c.Owner)
+	case c.Relation == PathTemplate:
+		reason = fmt.Sprintf("%s provides the template %q, which this instance overrides", c.Other, "/"+c.OtherPath)
 	case c.OtherPath != c.Path:
 		reason = fmt.Sprintf("%s provides the same file as %q", c.Other, "/"+c.OtherPath)
 	}
@@ -133,7 +141,9 @@ type PathResult struct {
 
 // CheckPaths evaluates ADR-020, Path conflicts, between the target's base and
 // the owners of a candidate selection. Paths are compared after their ancestors
-// are resolved through the base's symbolic links.
+// are resolved through the base's symbolic links. A v3 image's instance of a
+// template unit of the base or a Katl layer collides with that template unless
+// the image's extension claims to replace the instance.
 //
 // Only collisions with a bundle on at least one side are judged. authorized maps
 // a path to the one image that may provide it over the base, as
@@ -327,6 +337,8 @@ type pathSide struct {
 // at reports the collisions of every owner's entry at one merged path, with the
 // entries at the same path and with the non-directories above it.
 func (c *pathCheck) at(merged string) {
+	c.instance(merged)
+
 	for i, first := range c.layers {
 		_, firstEntry, ok := first.provides(merged)
 		if !ok {
@@ -367,6 +379,42 @@ func (c *pathCheck) at(merged string) {
 				_, entry, ok := other.provides(above)
 				if ok && other != below && entry.Type != pathinventory.Directory && compared(below.Kind, other.Kind) {
 					c.report(PathAncestor, pathSide{below, merged}, pathSide{other, above})
+				}
+			}
+		}
+	}
+}
+
+// instance refuses a v3 image's instance of a template unit that the base or a
+// Katl layer provides. No path is shared, but systemd loads the instance's file
+// instead of the template.
+func (c *pathCheck) instance(merged string) {
+	directory, unit := path.Split(merged)
+	units := strings.TrimPrefix(unitDirectory, "/")
+	prefix, instance, found := strings.Cut(unit, "@")
+	suffix := path.Ext(instance)
+	if path.Clean(directory) != units || !found || instance == suffix {
+		return
+	}
+	template := prefix + "@" + suffix
+
+	for _, image := range c.layers[1:] {
+		name, _, ok := image.provides(merged)
+		if !ok || image.Kind != BundleOwner || slices.Contains(image.Replaces, unit) {
+			continue
+		}
+		for _, lower := range c.layers {
+			// A unit of this name there is compared as the shared path.
+			if _, _, ok := lower.provides(merged); ok || lower.rank() >= image.rank() {
+				continue
+			}
+			for _, dir := range []string{units, "etc/systemd/system"} {
+				if other, _, ok := lower.provides(dir + "/" + template); ok {
+					c.refused = append(c.refused, PathConflict{
+						Relation: PathTemplate,
+						Path:     name, Owner: image.Label,
+						OtherPath: other, Other: lower.Label,
+					})
 				}
 			}
 		}
