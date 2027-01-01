@@ -1561,10 +1561,10 @@ func overlayWipeContext(ctx context.Context, inv inventory.Inventory, configPath
 		}
 		data, err := os.ReadFile(sourcePath)
 		if err == nil {
+			if _, err := managementClientForConfig(sourcePath); err != nil {
+				return inventory.Inventory{}, err
+			}
 			if source, decodeErr := configbundle.DecodeSource(bytes.NewReader(data)); decodeErr == nil {
-				if _, err := managementClientForConfig(sourcePath, source.Metadata.Name); err != nil {
-					return inventory.Inventory{}, err
-				}
 				authentication, err := source.ManagementAuthentication()
 				if err != nil {
 					return inventory.Inventory{}, err
@@ -3452,7 +3452,7 @@ func bootstrapInventory(ctx context.Context, opts clusterBootstrapOptions, stder
 	for index := range inv.Nodes {
 		enrolled, ok := enrolledTarget(ctx, "", "", clusterName, inv.Nodes[index].Name)
 		if !ok {
-			return inventory.Inventory{}, "", fmt.Errorf("node %q is not enrolled on this workstation; run 'katlctl context save --config %s' before bootstrap planning", inv.Nodes[index].Name, configPath)
+			return inventory.Inventory{}, "", fmt.Errorf("node %q is not enrolled on this workstation; run %s before bootstrap planning", inv.Nodes[index].Name, contextSaveInvocation(configPath))
 		}
 		inv.Nodes[index].Address = enrolled.endpoint.ManagementAddress()
 		inv.Nodes[index].EnrollmentID = enrolled.enrollmentID

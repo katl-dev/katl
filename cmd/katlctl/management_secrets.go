@@ -40,7 +40,31 @@ func trustedNetworkNodes(configPath string) error {
 	return fmt.Errorf("%s says managementAuthentication: trusted-network, so its installed nodes serve plaintext management and would refuse a new mTLS authority; run `katlctl management enable-mtls --config %s` to move them to mTLS. For a cluster whose nodes were never installed, set `managementAuthentication: mtls` first", configPath, configPath)
 }
 
+// A config bundle carries no workstation credentials, so only the ClusterConfig
+// it was compiled from can supply an identity that is not on this workstation.
+const contextSaveFromSource = "katlctl context save --config CLUSTER.yaml"
+
+type bundleIdentityError struct{ path string }
+
+func (e bundleIdentityError) Error() string {
+	return fmt.Sprintf("config bundle %s carries no workstation credentials; run `%s` with the ClusterConfig it was compiled from", e.path, contextSaveFromSource)
+}
+
+func (e bundleIdentityError) Is(target error) bool { return target == os.ErrNotExist }
+
+// contextSaveInvocation is the command that saves the context of the cluster
+// that the configuration at path describes.
 func contextSaveInvocation(path string) string {
+	// A ClusterConfig is not resolved here: reading its secrets file may need
+	// decryption.
+	if data, err := os.ReadFile(path); err == nil {
+		if _, err := configbundle.DecodeSource(bytes.NewReader(data)); err != nil {
+			var missing bundleIdentityError
+			if _, err := managementClientForConfig(path); errors.As(err, &missing) {
+				return contextSaveFromSource
+			}
+		}
+	}
 	return "katlctl context save --config " + shellQuote(path)
 }
 
@@ -183,7 +207,7 @@ func readManagementIdentityForCluster(path, clusterName string) (managementident
 	return bundle, nil
 }
 
-func managementClientForConfig(path, clusterName string) (managementidentity.ClientCredentials, error) {
+func managementClientForConfig(path string) (managementidentity.ClientCredentials, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return managementidentity.ClientCredentials{}, err
@@ -197,7 +221,11 @@ func managementClientForConfig(path, clusterName string) (managementidentity.Cli
 		if bundle.Authentication == managementidentity.TrustedNetwork {
 			return managementidentity.ClientCredentials{Authentication: managementidentity.TrustedNetwork}, nil
 		}
-		return managementClientForCluster(clusterName)
+		credentials, err := managementClientForCluster(bundle.Manifest.ClusterName)
+		if errors.Is(err, os.ErrNotExist) {
+			return managementidentity.ClientCredentials{}, bundleIdentityError{path}
+		}
+		return credentials, err
 	}
 	authentication, err := source.ManagementAuthentication()
 	if err != nil {

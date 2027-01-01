@@ -248,7 +248,7 @@ func prepareContext(ctx context.Context, opts contextSaveOptions, rerun string) 
 	if err != nil {
 		return workstation.Config{}, contextSaveReport{}, err
 	}
-	management, err := managementClientForConfig(opts.configInput, topology.ClusterName)
+	management, err := managementClientForConfig(opts.configInput)
 	if err != nil {
 		return workstation.Config{}, contextSaveReport{}, err
 	}
