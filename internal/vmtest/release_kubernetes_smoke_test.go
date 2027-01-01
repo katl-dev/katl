@@ -65,6 +65,13 @@ func TestReleaseKubernetesUpgradeRollback(t *testing.T) {
 			}
 			return nil
 		}
+		enrollment := filepath.Join(j.result.RunDir, "katlctl", "enrollment", "cluster.yaml")
+		// Bootstrap promotes its generation without booting it, so boot it
+		// once to make it the one to return to.
+		j.cli("bootstrap-reboot", "node", "reboot", "cp-1", "--config", enrollment, "--timeout", "5m")
+		if err := j.healthy(metadata); err != nil {
+			return err
+		}
 		if err := kubernetesRuns("bootstrapped", false); err != nil {
 			return err
 		}
@@ -73,7 +80,6 @@ func TestReleaseKubernetesUpgradeRollback(t *testing.T) {
 			return err
 		}
 
-		enrollment := filepath.Join(j.result.RunDir, "katlctl", "enrollment", "cluster.yaml")
 		j.cli("upgrade", "node", "upgrade", "cp-1", "--config", enrollment, "--artifact", target,
 			"--flavour", first(targetMetadata.Flavour, "standard"), "--timeout", "10m")
 		if err := j.healthy(targetMetadata); err != nil {
