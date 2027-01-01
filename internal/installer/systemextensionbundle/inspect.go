@@ -39,16 +39,15 @@ func (e *TargetFactsError) Error() string { return e.err.Error() }
 func (e *TargetFactsError) Unwrap() error { return e.err }
 
 // Inspect checks the exact, already verified payload readers of a decoded v3
-// bundle. Readers are keyed by descriptor filename. Plugins are absolute image
-// paths from the author recipe. All ELF files are inspected even without a recipe.
+// bundle. Readers are keyed by descriptor filename.
 // The record depends only on the bundle. The target decides whether inspection
 // fails, never what it records.
-func Inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts, plugins []string) (extensionfacts.Record, error) {
-	result, _, err := inspect(bundle, payloads, target, plugins)
+func Inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts) (extensionfacts.Record, error) {
+	result, _, err := inspect(bundle, payloads, target)
 	return result, err
 }
 
-func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts, plugins []string) (extensionfacts.Record, *inspector, error) {
+func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.Facts) (extensionfacts.Record, *inspector, error) {
 	if bundle.ArtifactKind != ABIArtifactKind {
 		return extensionfacts.Record{}, nil, fmt.Errorf("image inspection requires a %s bundle", ABIArtifactKind)
 	}
@@ -107,7 +106,7 @@ func inspect(bundle Bundle, payloads map[string]io.ReaderAt, target targetfacts.
 		check.image(reader, descriptor.SizeBytes, class, descriptor.FileName, name, expected)
 	}
 	check.unvalidatedClasses()
-	check.closure(plugins)
+	check.closure()
 	check.accounts()
 	check.runtimeHandlers()
 	check.replacements(bundle.Claims)

@@ -618,7 +618,7 @@ func TestBuildDeclaresWhatInspectionDerives(t *testing.T) {
 	for _, payload := range resolved.Payloads {
 		payloads[payload.Descriptor.FileName] = bytes.NewReader(payload.Data)
 	}
-	if _, err := systemextensionbundle.Inspect(resolved.Bundle, payloads, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}, nil); err != nil {
+	if _, err := systemextensionbundle.Inspect(resolved.Bundle, payloads, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}); err != nil {
 		t.Errorf("inspection refuses the built layout: %v", err)
 	}
 	wantRequires := []string{

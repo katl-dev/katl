@@ -56,7 +56,7 @@ func inspectedRecord(selection manifest.SystemExtension, bundle Bundle, payloads
 	if err != nil {
 		return refuse(fmt.Errorf("read the runtime's target facts: %w", err))
 	}
-	record, err := Inspect(bundle, images, measured, nil)
+	record, err := Inspect(bundle, images, measured)
 	if err != nil {
 		return refuse(err)
 	}

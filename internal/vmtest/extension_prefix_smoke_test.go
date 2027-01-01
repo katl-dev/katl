@@ -590,7 +590,7 @@ func inspectV3Extension(t *testing.T, request systemextensionbundle.BuildRequest
 		defer image.Close()
 		images[payload.FileName] = image
 	}
-	if _, err := systemextensionbundle.Inspect(built.Bundle, images, facts, nil); err != nil {
+	if _, err := systemextensionbundle.Inspect(built.Bundle, images, facts); err != nil {
 		t.Fatalf("inspection refuses the extension for this node: %v", err)
 	}
 }

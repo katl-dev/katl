@@ -39,14 +39,14 @@ func TestInspectELFClosure(t *testing.T) {
 		{name: lib + "grand.so", content: link("grand.so", "")},
 	}
 	bundle, readers := inspectionBundle(inspectionImage(t, sy), nil, "core")
-	if _, err := Inspect(bundle, readers, targetfacts.Facts{}, []string{lib + "plugin.so"}); err != nil {
+	if _, err := Inspect(bundle, readers, targetfacts.Facts{}); err != nil {
 		t.Fatal(err)
 	}
 
 	// A one-level dependency check would never see child.so -> grand.so.
 	bundle, readers = inspectionBundle(inspectionImage(t, sy[:len(sy)-1]), nil, "core")
-	_, err := Inspect(bundle, readers, targetfacts.Facts{}, []string{lib + "plugin.so", lib + "missing.so"})
-	expectInspection(t, err, `ELF library closure at "/opt/katl/demo/lib/child.so": "grand.so" is unavailable`, `ELF plugin at "/opt/katl/demo/lib/missing.so"`)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{})
+	expectInspection(t, err, `ELF library closure at "/opt/katl/demo/lib/child.so": "grand.so" is unavailable`)
 }
 
 func TestInspectELFBaseline(t *testing.T) {
@@ -61,7 +61,7 @@ func TestInspectELFBaseline(t *testing.T) {
 		{name: "/opt/katl/demo/bin/good", content: link("good", "")},
 	}
 	bundle, readers := inspectionBundle(inspectionImage(t, sy), nil, "core")
-	if _, err := Inspect(bundle, readers, targetfacts.Facts{}, nil); err != nil {
+	if _, err := Inspect(bundle, readers, targetfacts.Facts{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -76,7 +76,7 @@ func TestInspectELFBaseline(t *testing.T) {
 		tarEntry{name: "/opt/katl/demo/bin/hidden-symbol", content: hideDynamicSymbols(t, link("good", ""))},
 	)
 	bundle, readers = inspectionBundle(inspectionImage(t, sy), nil, "core")
-	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{})
 	expectInspection(t, err,
 		`ELF interpreter at "/opt/katl/demo/bin/bad"`, `ELF RPATH at "/opt/katl/demo/bin/bad"`, `ELF RUNPATH at "/opt/katl/demo/bin/bad"`,
 		"private_api@GLIBC_PRIVATE", "future_api@GLIBC_99.0", `ELF ISA note at "/opt/katl/demo/bin/isa"`,
@@ -109,7 +109,6 @@ func TestInspectELFExecutableSymbols(t *testing.T) {
 	for _, test := range []struct {
 		name                string
 		libraries, programs []string
-		plugins             []string
 		want                []string
 		reject              string
 	}{
@@ -130,11 +129,6 @@ func TestInspectELFExecutableSymbols(t *testing.T) {
 			want: []string{defined + bin + "host,"},
 		},
 		{
-			name:      "declared plugin",
-			libraries: []string{"p.so"}, programs: []string{"host"}, plugins: []string{"p.so"},
-			want: []string{defined + bin + "host,"},
-		},
-		{
 			name:     "program using another program's symbol",
 			programs: []string{"borrows", "host"},
 			want:     []string{bin + "borrows", "helper is undefined and no bundled or baseline library defines it"},
@@ -152,13 +146,9 @@ func TestInspectELFExecutableSymbols(t *testing.T) {
 			for _, name := range test.programs {
 				entries = append(entries, tarEntry{name: bin + name, content: link(name, "")})
 			}
-			var plugins []string
-			for _, name := range test.plugins {
-				plugins = append(plugins, lib+name)
-			}
 			bundle, readers := inspectionBundle(inspectionImage(t, entries), nil, "core")
 
-			_, err := Inspect(bundle, readers, targetfacts.Facts{}, plugins)
+			_, err := Inspect(bundle, readers, targetfacts.Facts{})
 
 			if len(test.want) == 0 {
 				if err != nil {
@@ -266,7 +256,7 @@ func TestInspectRecordELFSummary(t *testing.T) {
 		{name: lib + "grand.so", content: link("grand.so", "")},
 	}), nil, "core")
 
-	record, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	record, err := Inspect(bundle, readers, targetfacts.Facts{})
 	if err != nil {
 		t.Fatal(err)
 	}

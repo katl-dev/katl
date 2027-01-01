@@ -342,7 +342,7 @@ func plainSONAME(dependency string) bool {
 	return dependency != "" && dependency != "." && dependency != ".." && !strings.ContainsAny(dependency, "/$")
 }
 
-func (i *inspector) closure(plugins []string) {
+func (i *inspector) closure() {
 	// Every object is a root, including libraries loaded through dlopen.
 	// Checking each outgoing edge once covers grandchildren and cycles.
 	binder := i.newSymbolBinder()
@@ -359,11 +359,6 @@ func (i *inspector) closure(plugins []string) {
 			i.reject("ELF library closure", name, "%q is unavailable. Bundle it at %q and relink", abbreviate(dependency), abbreviate(i.libraryDir+"/"+dependency))
 		}
 		binder.bindSymbols(name, i.objects[name])
-	}
-	for _, plugin := range plugins {
-		if path.Dir(plugin) != i.libraryDir || path.Clean(plugin) != plugin || i.bundledLibrary(plugin) == nil {
-			i.reject("ELF plugin", plugin, "declared plugin does not resolve to a bundled shared object. Install it flat under %s", i.libraryDir)
-		}
 	}
 }
 

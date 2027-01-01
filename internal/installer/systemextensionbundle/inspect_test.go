@@ -122,7 +122,7 @@ func declaredBundle(t *testing.T) (Bundle, map[string]io.ReaderAt, targetfacts.F
 
 func TestInspectClassesAndClaims(t *testing.T) {
 	bundle, readers, facts := declaredBundle(t)
-	result, err := Inspect(bundle, readers, facts, nil)
+	result, err := Inspect(bundle, readers, facts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestInspectClassesAndClaims(t *testing.T) {
 
 	bundle.Requires = []extensionfacts.Requirement{bundle.Requires[0], {Kind: "interface", Name: "containerd.config", Comparison: "exact", Operand: json.RawMessage(`["3","4"]`)}}
 	bundle.Claims = nil
-	_, err = Inspect(bundle, readers, facts, nil)
+	_, err = Inspect(bundle, readers, facts)
 	expectInspection(t, err, "manifest understates requirements", "manifest understates claims", "provided \"core\"", "provided \"systemd.units\"", "provided \"cni.plugin\"", "provided \"containerd.runtime\"", "containerd.config exact 3", "state-directory/demo")
 }
 
@@ -154,7 +154,7 @@ func TestInspectReportsMissingTargetFacts(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), BaseGroups: test.groups}
 
-			_, err := Inspect(bundle, readers, facts, nil)
+			_, err := Inspect(bundle, readers, facts)
 
 			expectInspection(t, err, "Group=unknown is not provided by the target")
 			var missing *TargetFactsError
@@ -211,7 +211,7 @@ func TestInspectHostileLayout(t *testing.T) {
 		"etc/demo": {Type: "directory"}, "opt/katl/demo": {Type: "symlink"},
 		"usr/lib/demo": {Type: "directory"}, "opt/demo": {Type: "directory"},
 	}}
-	_, err := Inspect(bundle, readers, facts, nil)
+	_, err := Inspect(bundle, readers, facts)
 	expectInspection(t, err,
 		`extension id at "/etc/demo"`, `extension id at "/opt/katl/demo"`,
 		`closed layout at "/usr/lib/demo/private"`, `closed layout at "/usr/share/licenses/demo/COPYING"`,
@@ -253,7 +253,7 @@ func TestInspectNamedEntries(t *testing.T) {
 		{name: "/usr/libexec/cni/short", link: "../../opt/katl/demo/bin/demo"},
 	}), nil, "cni.plugin", "core")
 
-	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{})
 
 	for _, name := range []string{
 		"/usr/bin/regular", "/usr/libexec/cni/regular", "/usr/bin/absolute", "/usr/bin/missing",
@@ -290,7 +290,7 @@ func TestInspectUnitNamesProgramsByPrefix(t *testing.T) {
 	}
 	bundle, readers := inspectionBundle(inspectionImage(t, entries), nil, "core", "systemd.units")
 
-	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{})
 
 	for _, unit := range refused {
 		expectInspection(t, err, `systemd unit at "`+units+unit.unit+`"`)
@@ -362,7 +362,7 @@ func TestInspectUnitRelations(t *testing.T) {
 	}
 	bundle, readers := inspectionBundle(inspectionImage(t, entries), nil, "core", "systemd.units")
 
-	_, err := Inspect(bundle, readers, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}, nil)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()})
 
 	for _, test := range refused {
 		expectInspection(t, err, `systemd unit at "`+units+test.name+`": `+test.want)
@@ -398,7 +398,7 @@ func TestInspectUnitNames(t *testing.T) {
 	})
 	bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
 
-	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{})
 
 	for _, name := range refused {
 		expectInspection(t, err, `systemd.units layout at "`+units+name+`"`)
@@ -446,7 +446,7 @@ func TestInspectRuntimeHandlerPrograms(t *testing.T) {
 			bundle.Claims = []extensionfacts.Claim{{Kind: "containerd.runtime", Name: "demo"}}
 			facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: criRuntimePlugin}, BasePaths: test.base}
 
-			_, err := Inspect(bundle, readers, facts, nil)
+			_, err := Inspect(bundle, readers, facts)
 
 			var missing *TargetFactsError
 			var got []string
@@ -482,12 +482,12 @@ func TestInspectReservedIntegrationNames(t *testing.T) {
 	bundle.Name = "containerd"
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 4, ContainerdRuntimePlugin: criRuntimePlugin}}
 	facts.Policy.ReservedHandlerNames = baseHandlers
-	_, err := Inspect(bundle, readers, facts, nil)
+	_, err := Inspect(bundle, readers, facts)
 	expectInspection(t, err, "reserved integration name", "containerd.runtime", "reserved claim", "configuration version", "hidden.conf")
 
 	bundle, readers = inspectionBundle(inspectionImage(t, []tarEntry{{name: inspectSysextPath, content: inspectSysextRelease}}), nil, "core")
 	bundle.Name = "firmware"
-	_, err = Inspect(bundle, readers, facts, nil)
+	_, err = Inspect(bundle, readers, facts)
 	expectInspection(t, err, `"firmware" is a reserved integration name`)
 }
 
@@ -514,7 +514,7 @@ func TestInspectRefusesBaseHandler(t *testing.T) {
 		bundle.Claims = []extensionfacts.Claim{{Kind: "containerd.runtime", Name: handler}}
 		facts.BasePaths = pathinventory.Inventory{"usr/bin/containerd-shim-runc-v2": {Type: pathinventory.File}}
 
-		_, err := Inspect(bundle, readers, facts, nil)
+		_, err := Inspect(bundle, readers, facts)
 		return err
 	}
 
@@ -556,7 +556,7 @@ func TestInspectDeferredPathClass(t *testing.T) {
 			}
 			bundle, readers := inspectionBundle(inspectionImage(t, sysext), confext, "core", test.class)
 
-			result, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+			result, err := Inspect(bundle, readers, targetfacts.Facts{})
 
 			refused := cmp.Or(test.refused, test.path)
 			expectInspection(t, err, fmt.Sprintf("path class at %q: %s content is not supported", refused, test.class))
@@ -576,7 +576,7 @@ func TestInspectReportsADeferredClassOnce(t *testing.T) {
 	})
 	bundle, readers := inspectionBundle(sysext, nil, "core", "udev.rules")
 
-	_, err := Inspect(bundle, readers, targetfacts.Facts{}, nil)
+	_, err := Inspect(bundle, readers, targetfacts.Facts{})
 
 	expectInspection(t, err, "udev.rules content is not supported")
 	if got := strings.Count(err.Error(), "content is not supported"); got != 1 {
@@ -697,7 +697,7 @@ func TestInspectLoneCarriageReturn(t *testing.T) {
 	bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
 	facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}
 
-	_, err := Inspect(bundle, readers, facts, nil)
+	_, err := Inspect(bundle, readers, facts)
 
 	expectInspection(t, err, "state-directory/kubelet is reserved", "User=demo", "immutable /etc", `release record at "`+inspectSysextPath+`"`)
 }
@@ -724,7 +724,7 @@ func TestInspectContainerdHandlerShape(t *testing.T) {
 			facts := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy(), Interfaces: targetfacts.Interfaces{ContainerdConfig: 3, ContainerdRuntimePlugin: test.plugin}}
 			facts.Policy.ReservedHandlerNames = append(facts.Policy.ReservedHandlerNames, baseHandlers...)
 
-			_, err := Inspect(bundle, readers, facts, nil)
+			_, err := Inspect(bundle, readers, facts)
 
 			expectInspection(t, err, test.want...)
 		})
@@ -734,7 +734,7 @@ func TestInspectContainerdHandlerShape(t *testing.T) {
 func TestInspectRecord(t *testing.T) {
 	bundle, readers, facts := declaredBundle(t)
 
-	record, err := Inspect(bundle, readers, facts, nil)
+	record, err := Inspect(bundle, readers, facts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -797,7 +797,7 @@ func TestInspectRecordDeclaredRequirements(t *testing.T) {
 	slices.Reverse(bundle.Requires)
 	declared := slices.Clone(bundle.Requires)
 
-	record, err := Inspect(bundle, readers, facts, nil)
+	record, err := Inspect(bundle, readers, facts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -819,11 +819,11 @@ func TestInspectRecordIgnoresTarget(t *testing.T) {
 	other.Policy.ReservedHandlerNames = append(slices.Clone(facts.Policy.ReservedHandlerNames), "unrelated")
 	other.Policy.ReservedStateDirectoryNames = append(slices.Clone(other.Policy.ReservedStateDirectoryNames), "unrelated")
 
-	first, err := Inspect(bundle, readers, facts, nil)
+	first, err := Inspect(bundle, readers, facts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := Inspect(bundle, readers, other, nil)
+	second, err := Inspect(bundle, readers, other)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -884,7 +884,7 @@ func TestInspectReplacesUnitClaim(t *testing.T) {
 			bundle, readers := inspectionBundle(sysext, nil, "core", "systemd.units")
 			bundle.Claims = test.claims
 
-			result, err := Inspect(bundle, readers, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}, nil)
+			result, err := Inspect(bundle, readers, targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()})
 
 			if test.want != "" {
 				expectInspection(t, err, test.want)

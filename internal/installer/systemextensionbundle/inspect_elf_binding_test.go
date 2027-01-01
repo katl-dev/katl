@@ -76,7 +76,7 @@ func TestBindSymbolsMatchesClosureSearch(t *testing.T) {
 		}
 		check := bindingInspector(t, objects...)
 
-		check.closure(nil)
+		check.closure()
 
 		refusals := errors.Join(check.failures...)
 		got := make(map[string]string)
@@ -157,7 +157,7 @@ func TestBindSymbolsWorkIsBounded(t *testing.T) {
 		}
 		check := bindingInspector(t, objects...)
 
-		check.closure(nil)
+		check.closure()
 
 		if err := errors.Join(check.failures...); err != nil {
 			t.Fatal(err)
@@ -186,7 +186,7 @@ func TestBindSymbolsWorkIsBounded(t *testing.T) {
 		}
 		check := bindingInspector(t, objects...)
 
-		allocated := totalAlloc(func() { check.closure(nil) })
+		allocated := totalAlloc(func() { check.closure() })
 
 		if err := errors.Join(check.failures...); err != nil {
 			t.Fatal(err)
@@ -218,7 +218,7 @@ func TestBindSymbolsWorkIsBounded(t *testing.T) {
 		}
 		check := bindingInspector(t, objects...)
 
-		check.closure(nil)
+		check.closure()
 
 		expectInspection(t, errors.Join(check.failures...), "one of "+bindingLibraryDir+"/l0001.so, "+bindingLibraryDir+"/l0002.so, "+bindingLibraryDir+"/l0003.so and 496 more")
 		if bound := 20 * count * symbols; check.bindingSteps > bound {
@@ -237,7 +237,7 @@ func TestBindSymbolsWorkIsBounded(t *testing.T) {
 		}
 		check := bindingInspector(t, objects...)
 
-		allocated := totalAlloc(func() { check.closure(nil) })
+		allocated := totalAlloc(func() { check.closure() })
 
 		expectInspection(t, errors.Join(check.failures...), "the executables /opt/katl/demo/bin/p0000, /opt/katl/demo/bin/p0001, /opt/katl/demo/bin/p0002 and 1997 more")
 		t.Logf("%d steps, %d bytes allocated", check.bindingSteps, allocated)

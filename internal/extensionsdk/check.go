@@ -105,7 +105,7 @@ func inspectBundle(resolved systemextensionbundle.Resolved, target targetfacts.F
 	for _, payload := range resolved.Payloads {
 		payloads[payload.Descriptor.FileName] = bytes.NewReader(payload.Data)
 	}
-	record, err := systemextensionbundle.Inspect(resolved.Bundle, payloads, target, nil)
+	record, err := systemextensionbundle.Inspect(resolved.Bundle, payloads, target)
 	return errors.Join(err, systemextensionbundle.Evaluate(record.Requires, systemextensionbundle.RequirementFacts(target)))
 }
 
