@@ -104,7 +104,7 @@ func TestMountedKubernetesIsNotSwitchedTo(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, mount)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the released payload is still mounted: %v", err)
 	}
-	if _, mounted, err := mountOptions(root, mount); err != nil || mounted {
+	if _, mounted, err := readMount(root, mount); err != nil || mounted {
 		t.Errorf("mount table holds the released payload: %t, %v", mounted, err)
 	}
 }

@@ -13,10 +13,11 @@ import (
 	"github.com/katl-dev/katl/internal/kubernetesrelease"
 )
 
-// ActivateKubernetes mounts the Kubernetes payload ref and points the base
-// image's payload link at it. Any other payload is detached lazily, so that
-// programs still running from it keep it until they exit. It does not reload
-// the service manager or restart the kubelet. Repeating it changes nothing.
+// ActivateKubernetes mounts the Kubernetes payload ref, at its own directory and
+// at the stable path that the base image links into. Any other payload is
+// detached lazily, so that programs still running from it keep it until they
+// exit. It does not reload the service manager or restart the kubelet.
+// Repeating it changes nothing.
 func ActivateKubernetes(ctx context.Context, root string, ref generation.ExtensionRef, commands imagemount.CommandRunner) error {
 	extension := generation.MountedExtension{ID: generation.KubernetesExtensionName, Ref: ref}
 	mount := MountPoint(extension)
@@ -39,7 +40,7 @@ func ActivateKubernetes(ctx context.Context, root string, ref generation.Extensi
 	if err := copyUnits(root, filepath.Join(root, mount), units); err != nil {
 		return err
 	}
-	if err := replaceLink(filepath.Join(root, kubernetesrelease.MountedPayload), mount); err != nil {
+	if err := mountPayload(ctx, root, mount, commands); err != nil {
 		return err
 	}
 	return detachSuperseded(root, extension, commands)
@@ -58,12 +59,8 @@ func MountKubernetes(ctx context.Context, root string, ref generation.ExtensionR
 // from it. It is safe after a MountKubernetes that failed.
 func ReleaseKubernetes(root string, ref generation.ExtensionRef, commands imagemount.CommandRunner) error {
 	mount := kubernetesMountPoint(ref)
-	linked, err := os.Readlink(filepath.Join(root, kubernetesrelease.MountedPayload))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if holds, err := holdsPayload(root, mount); err != nil || holds {
 		return err
-	}
-	if linked == mount {
-		return nil
 	}
 	target := filepath.Join(root, mount)
 	if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
@@ -81,17 +78,49 @@ func kubernetesMountPoint(ref generation.ExtensionRef) string {
 	return MountPoint(generation.MountedExtension{ID: generation.KubernetesExtensionName, Ref: ref})
 }
 
+// mountPayload binds the payload at mount onto the stable path. The stable path
+// is a mount and not a link, and its directory is never removed: a process with a
+// private copy of the host's mounts, such as a pod holding the host root, cannot
+// see a mount made after its copy, so a link would lead it to an empty
+// directory. It keeps the payload it copied instead.
+func mountPayload(ctx context.Context, root, mount string, commands imagemount.CommandRunner) error {
+	holds, err := holdsPayload(root, mount)
+	if err != nil || holds {
+		return err
+	}
+	stable := filepath.Join(root, kubernetesrelease.MountedPayload)
+	if err := os.MkdirAll(stable, 0o755); err != nil {
+		return err
+	}
+	// Detach first: a mount stacked on the shared payload would also appear on
+	// the mount it was bound from.
+	if err := imagemount.DissectDetach(commands, stable); err != nil {
+		return err
+	}
+	// A bind keeps the read-only, nodev and nosuid options of its source.
+	return commands.Run(ctx, "mount", "--bind", filepath.Join(root, mount), stable)
+}
+
+// holdsPayload reports whether the stable path holds the payload mounted at
+// mount.
+func holdsPayload(root, mount string) (bool, error) {
+	stable, mounted, err := readMount(root, kubernetesrelease.MountedPayload)
+	if err != nil || !mounted {
+		return false, err
+	}
+	payload, mounted, err := readMount(root, mount)
+	return mounted && payload.source == stable.source, err
+}
+
 // keepsOtherPayload reports whether the node already runs from another payload
 // than ref. Only a live operation puts one there after boot.
 func keepsOtherPayload(root string, ref generation.ExtensionRef) (bool, error) {
-	target, err := os.Readlink(filepath.Join(root, kubernetesrelease.MountedPayload))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
+	_, mounted, err := readMount(root, kubernetesrelease.MountedPayload)
+	if err != nil || !mounted {
 		return false, err
 	}
-	return target != kubernetesMountPoint(ref), nil
+	holds, err := holdsPayload(root, kubernetesMountPoint(ref))
+	return !holds, err
 }
 
 func detachSuperseded(root string, current generation.MountedExtension, commands imagemount.CommandRunner) error {

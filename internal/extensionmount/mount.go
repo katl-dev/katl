@@ -21,7 +21,6 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/imagemount"
-	"github.com/katl-dev/katl/internal/kubernetesrelease"
 	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
@@ -102,10 +101,11 @@ func activateGeneration(ctx context.Context, root, id string, include func(gener
 
 // Active reports whether extension is mounted at its recorded digest, the base
 // units it replaces are masked and the link to its
-// prefix or payload leads into that mount.
+// prefix leads into that mount, or for Kubernetes that the stable payload path
+// holds it.
 func Active(root string, extension generation.MountedExtension) (bool, error) {
 	mount := MountPoint(extension)
-	if _, mounted, err := mountOptions(root, mount); err != nil || !mounted {
+	if _, mounted, err := readMount(root, mount); err != nil || !mounted {
 		return false, err
 	}
 	for _, unit := range extension.ReplacedUnits {
@@ -119,11 +119,7 @@ func Active(root string, extension generation.MountedExtension) (bool, error) {
 		}
 	}
 	if extension.ID == generation.KubernetesExtensionName {
-		target, err := os.Readlink(filepath.Join(root, kubernetesrelease.MountedPayload))
-		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
-		}
-		return target == mount, err
+		return holdsPayload(root, mount)
 	}
 	private := path.Join(mount, extensionrecord.Prefix(extension.ID))
 	if _, err := os.Stat(filepath.Join(root, private)); errors.Is(err, os.ErrNotExist) {
@@ -346,7 +342,7 @@ func activate(ctx context.Context, root string, extension generation.MountedExte
 }
 
 func mountImage(ctx context.Context, root string, ref generation.ExtensionRef, mount string, commands imagemount.CommandRunner) error {
-	_, mounted, err := mountOptions(root, mount)
+	_, mounted, err := readMount(root, mount)
 	if err != nil {
 		return err
 	}
@@ -369,33 +365,40 @@ func mountImage(ctx context.Context, root string, ref generation.ExtensionRef, m
 	if err := commands.Run(ctx, "mount", "-o", "remount,bind,ro,nodev,nosuid", target); err != nil {
 		return err
 	}
-	options, mounted, err := mountOptions(root, mount)
+	info, mounted, err := readMount(root, mount)
 	if err != nil {
 		return err
 	}
 	for _, option := range []string{"ro", "nodev", "nosuid"} {
-		if !mounted || !slices.Contains(options, option) {
+		if !mounted || !slices.Contains(info.options, option) {
 			return fmt.Errorf("mount %s is not %s", mount, option)
 		}
 	}
 	return nil
 }
 
-// mountOptions returns the per-mount options of the topmost mount at mount,
-// which contains no characters that mountinfo escapes.
-func mountOptions(root, mount string) ([]string, bool, error) {
+type mountInfo struct {
+	options []string
+	// source is the device and the path within it that are mounted.
+	source string
+}
+
+// readMount returns the topmost mount at mount, which contains no characters
+// that mountinfo escapes.
+func readMount(root, mount string) (mountInfo, bool, error) {
 	data, err := os.ReadFile(filepath.Join(root, "proc/self/mountinfo"))
 	if err != nil {
-		return nil, false, err
+		return mountInfo{}, false, err
 	}
-	var options []string
+	var info mountInfo
 	var mounted bool
 	for line := range strings.Lines(string(data)) {
 		if fields := strings.Fields(line); len(fields) > 5 && fields[4] == mount {
-			options, mounted = strings.Split(fields[5], ","), true
+			info = mountInfo{options: strings.Split(fields[5], ","), source: fields[2] + " " + fields[3]}
+			mounted = true
 		}
 	}
-	return options, mounted, nil
+	return info, mounted, nil
 }
 
 func checkProvided(content, id string) error {

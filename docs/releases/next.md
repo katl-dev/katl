@@ -51,7 +51,7 @@ A node now mounts the Kubernetes image read-only instead of merging it into `/us
 
 What changes on a node:
 
-- `kubeadm`, `kubelet`, `kubectl`, `crictl`, `ethtool` and `socat` in `/usr/bin` are links into `/run/katl/kubernetes`. A pod that mounts the host's `/usr/bin` cannot follow them; one that mounts a single program, such as `/usr/bin/kubectl`, or enters the host root gets the program.
+- `kubeadm`, `kubelet`, `kubectl`, `crictl`, `ethtool` and `socat` in `/usr/bin` are links into `/run/katl/kubernetes`. A pod that mounts the host's `/usr/bin` cannot follow them; one that mounts a single program, such as `/usr/bin/kubectl`, or enters the host root gets the program. A running pod keeps the program it started with across a Kubernetes upgrade, unless it mounts the host root with `mountPropagation: HostToContainer`, which sees the new version.
 - The other files of the socat package (`filan`, `procan`, `socat1` and the `socat-*.sh` scripts) and the `ethtool` shell completion are no longer on the host.
 - `kubelet.service` and its kubeadm drop-in are in `/run/systemd/system`.
 - `systemd-sysext status` no longer lists `katl-kubernetes`.
