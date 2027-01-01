@@ -83,9 +83,16 @@ func (e Executor) switchExtensions(ctx context.Context, change ExtensionSwitch) 
 	newlyReplaced := unitDifference(to.replaced, from.replaced)
 	released := unitDifference(from.replaced, to.replaced)
 
-	stop, active, failed, err := e.runningUnits(ctx, slices.Concat(old, newlyReplaced))
+	stop, active, starting, failed, err := e.runningUnits(ctx, slices.Concat(old, newlyReplaced))
 	if err != nil {
 		return false, err
+	}
+	// The transaction below refuses to cancel a queued start, such as that of a
+	// oneshot that is still waiting.
+	if len(starting) > 0 {
+		if err := e.runCommands(ctx, []Command{{Name: "systemd-units-cancel-start", Argv: append([]string{"systemctl", "stop"}, starting...)}}); err != nil {
+			return true, err
+		}
 	}
 	// One transaction, so that no socket, timer or path restarts its service.
 	if err := e.runCommands(ctx, unitCommands("stop", stop)); err != nil {
@@ -173,9 +180,10 @@ func (e Executor) verifyUnits(ctx context.Context, services, oneshots []string) 
 }
 
 // runningUnits returns the units to stop: those of units that are not inactive,
-// with the instances of each template. active are those that were running, and
-// failed those whose failure must be cleared.
-func (e Executor) runningUnits(ctx context.Context, units []string) (stop, active, failed []string, err error) {
+// with the instances of each template. active are those that were running,
+// starting those whose start has not finished, and failed those whose failure
+// must be cleared.
+func (e Executor) runningUnits(ctx context.Context, units []string) (stop, active, starting, failed []string, err error) {
 	var names []string
 	for _, unit := range units {
 		if !isTemplate(unit) {
@@ -193,7 +201,7 @@ func (e Executor) runningUnits(ctx context.Context, units []string) (stop, activ
 			err = commandFailure(command, result)
 		}
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		for line := range strings.Lines(result.Stdout) {
 			if fields := strings.Fields(line); len(fields) > 0 {
@@ -205,19 +213,22 @@ func (e Executor) runningUnits(ctx context.Context, units []string) (stop, activ
 	for _, unit := range slices.Compact(names) {
 		state, err := e.systemdProperty(ctx, unit, "ActiveState")
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		switch state {
 		case "inactive":
 			continue
 		case "failed":
 			failed = append(failed, unit)
+		case "activating":
+			starting = append(starting, unit)
+			active = append(active, unit)
 		default:
 			active = append(active, unit)
 		}
 		stop = append(stop, unit)
 	}
-	return stop, active, failed, nil
+	return stop, active, starting, failed, nil
 }
 
 func (e Executor) runCommands(ctx context.Context, commands []Command) error {

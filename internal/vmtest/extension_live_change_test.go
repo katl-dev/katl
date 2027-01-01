@@ -2,8 +2,8 @@ package vmtest
 
 import (
 	"context"
-	"fmt"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"

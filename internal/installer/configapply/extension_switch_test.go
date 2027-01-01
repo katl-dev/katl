@@ -151,6 +151,11 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 	case argv[0] == "systemd-run":
 		for _, argument := range argv {
 			if units, ok := strings.CutPrefix(argument, "--property=Conflicts="); ok {
+				for _, unit := range strings.Fields(units) {
+					if n.active[unit] == "activating" {
+						return CommandResult{ExitStatus: 1, Stderr: "Transaction is destructive"}, nil
+					}
+				}
 				n.log = append(n.log, "stop "+units)
 			}
 			if units, ok := strings.CutPrefix(argument, "--property=Requires="); ok {
@@ -164,6 +169,11 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 	case argv[0] == "systemctl":
 		words := slices.DeleteFunc(slices.Clone(argv[1:]), func(word string) bool { return strings.HasPrefix(word, "--") })
 		n.log = append(n.log, strings.Join(words, " "))
+		if words[0] == "stop" {
+			for _, unit := range words[1:] {
+				delete(n.active, unit)
+			}
+		}
 		if words[0] == "restart" && n.oneshot != "" && slices.Contains(words, n.oneshot) {
 			if !slices.Contains(argv, "--no-block") {
 				return CommandResult{ExitStatus: 1, Stderr: "timed out"}, nil
