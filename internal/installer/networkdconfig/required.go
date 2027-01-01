@@ -22,19 +22,9 @@ type NamedUnit struct {
 func RequiredNamedUnits(files map[string]string) []NamedUnit {
 	var out []NamedUnit
 	for _, unit := range mergedUnits(files, ".network") {
-		var names []string
-		literal, required := true, true
+		names, literal := matchNames(unit.settings)
+		required := true
 		for _, setting := range unit.settings {
-			if value, ok := strings.CutPrefix(setting, "[Match]Name="); ok {
-				if value == "" {
-					names = nil
-				}
-				names = append(names, strings.Fields(value)...)
-				continue
-			}
-			if strings.HasPrefix(setting, "[Match]") {
-				literal = false
-			}
 			if value, ok := strings.CutPrefix(setting, "[Link]RequiredForOnline="); ok {
 				required = !slices.Contains([]string{"no", "n", "false", "f", "off", "0"}, strings.ToLower(value))
 			}

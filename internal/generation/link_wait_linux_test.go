@@ -361,6 +361,22 @@ func TestUpdateLinkWaitKeepsToken(t *testing.T) {
 		}
 	}
 
+	// An interface appearing or going away changes only the absent text.
+	const reason = "no systemd-networkd link is required for online"
+	for _, absent := range []string{"10-lan.network names interface enp9s0, which this node does not have", ""} {
+		wait, err := w.mover(nil).UpdateLinkWait(reason, nil, absent)
+		if stored, _ := linkWaitRecord(t, w.root); err != nil || wait.Absent != absent || stored.Absent != absent {
+			t.Fatalf("UpdateLinkWait(absent %q) = %+v, stored %q, %v", absent, wait, stored.Absent, err)
+		}
+		_, before := linkWaitRecord(t, w.root)
+		if _, err := w.mover(nil).UpdateLinkWait(reason, nil, absent); err != nil {
+			t.Fatal(err)
+		}
+		if _, after := linkWaitRecord(t, w.root); string(after) != string(before) {
+			t.Fatalf("an unchanged observation changed the record:\n%s\nwant:\n%s", after, before)
+		}
+	}
+
 	_, before := linkWaitRecord(t, w.root)
 	if _, err := w.mover(nil).UpdateLinkWait("", nil, ""); err != nil {
 		t.Fatal(err)

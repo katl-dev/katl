@@ -28,15 +28,7 @@ func References(files map[string]string) map[string][]Reference {
 	references := map[string][]Reference{}
 	for _, unit := range mergedUnits(files, ".network") {
 		settings := unit.settings
-		var names []string
-		nameOnly := true
-		for _, setting := range settings {
-			if value, ok := strings.CutPrefix(setting, "[Match]Name="); ok {
-				names = append(names, strings.Fields(value)...)
-			} else if strings.HasPrefix(setting, "[Match]") {
-				nameOnly = false
-			}
-		}
+		names, nameOnly := matchNames(settings)
 		for _, name := range names {
 			nameOnly = nameOnly && !strings.HasPrefix(name, "!")
 		}
@@ -58,6 +50,24 @@ func References(files map[string]string) map[string][]Reference {
 		}
 	}
 	return references
+}
+
+// matchNames returns the [Match] Name= patterns of a merged unit's settings,
+// and whether [Match] sets nothing besides Name=. An empty assignment resets
+// the list.
+func matchNames(settings []string) (names []string, byNameOnly bool) {
+	byNameOnly = true
+	for _, setting := range settings {
+		if value, ok := strings.CutPrefix(setting, "[Match]Name="); ok {
+			if value == "" {
+				names = nil
+			}
+			names = append(names, strings.Fields(value)...)
+		} else if strings.HasPrefix(setting, "[Match]") {
+			byNameOnly = false
+		}
+	}
+	return names, byNameOnly
 }
 
 // MatchesName reports whether a link name matches one of the patterns.

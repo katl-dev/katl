@@ -1918,7 +1918,7 @@ func (m *BootMover) UpdateLinkWait(reason string, links []string, absent string)
 		if reason == "" || reason == wait.Reason && slices.Equal(links, wait.Links) && absent == wait.Absent {
 			return nil
 		}
-		wait.Reason, wait.Links = reason, slices.Clone(links)
+		wait.Reason, wait.Links, wait.Absent = reason, slices.Clone(links), absent
 		return writeLinkWait(m.root, wait)
 	})
 	return wait, err
