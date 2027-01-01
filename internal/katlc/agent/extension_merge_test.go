@@ -57,6 +57,10 @@ func mergeReports(root string, next ToolRunner) ToolRunner {
 // mergeReleaseRecord makes the release record of a merged image visible, as a
 // merge does, from the inventory that a generation holds of that image.
 func mergeReleaseRecord(root, name, target string) error {
+	if info, err := os.Stat(filepath.Join(root, target)); err == nil && info.IsDir() {
+		// A directory image carries its own release record.
+		return mergeDirectoryRecord(root, name, target)
+	}
 	data, err := os.ReadFile(filepath.Join(root, target))
 	if err != nil {
 		// A link without an image is listed but carries no record.
@@ -92,6 +96,22 @@ func mergeReleaseRecord(root, name, target string) error {
 		}
 	}
 	return nil
+}
+
+func mergeDirectoryRecord(root, name, target string) error {
+	relative, err := extensionrecord.Path(extensionrecord.Confext, name)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(filepath.Join(root, target, relative))
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(root, relative)
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(file, data, 0o644)
 }
 
 // An apply must not stage a candidate that keeps an extension systemd skips in
