@@ -17,6 +17,9 @@ systemd-gpt-auto type var only when the target disk is unambiguous
 
 Persistent identity must not be stored in `/run`. `/run` is only for boot-local
 activation links and service handoff state that can be regenerated from `/var`.
+Among that state, `/run/katl/activated-generation` names the generation whose
+links this boot last activated, so that a rerun of activation or of the
+extension mounts keeps a live-applied generation.
 
 `docs/internal/adrs/adr-023-state-and-data-volume-encryption.md` decides optional LUKS2 encryption of the state partition and data volumes, with `/var` mounted from the unlocked mapping. Data volumes do not support it yet.
 

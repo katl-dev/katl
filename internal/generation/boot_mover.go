@@ -1433,11 +1433,9 @@ func (m *BootMover) Activate(id string) (ActivationPlan, ActivationOutcome, erro
 			return err
 		}
 		if linked != running {
-			spec, status, err := ReadGeneration(m.root, linked)
-			if err != nil {
+			if record, err = plainActivationRecord(m.root, linked); err != nil {
 				return fmt.Errorf("read activated generation %s: %w", linked, err)
 			}
-			record = RecordFromSplit(spec, status)
 		}
 
 		if plan, err = ApplyActivation(m.root, record); err != nil {

@@ -55,10 +55,10 @@ func ActivateExtensions(ctx context.Context, root, id string, ids []string, comm
 	}, commands)
 }
 
-// ActivateBooted is Activate for the generation the kernel booted. It can run
-// again after a live operation, so it leaves a Kubernetes payload that
-// replaced the booted one in place.
-func ActivateBooted(ctx context.Context, root, id string, commands imagemount.CommandRunner) error {
+// Reactivate is Activate for the generation this boot has activated, which the
+// extension mount unit runs at boot and again when it restarts. A live operation
+// can have replaced the Kubernetes payload since, so it leaves that one in place.
+func Reactivate(ctx context.Context, root, id string, commands imagemount.CommandRunner) error {
 	return activateGeneration(ctx, root, id, func(extension generation.MountedExtension) (bool, error) {
 		if extension.ID != generation.KubernetesExtensionName {
 			return true, nil

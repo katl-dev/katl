@@ -169,8 +169,10 @@ func runExtensions(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return extensionmount.ActivateBooted(ctx, *root, activated, systemCommands{})
+	return reactivateExtensions(ctx, *root, activated, systemCommands{})
 }
+
+var reactivateExtensions = extensionmount.Reactivate
 
 type systemCommands struct{}
 

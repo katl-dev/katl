@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -584,5 +585,19 @@ func TestSuccessfulActivationClearsRecoveryNetwork(t *testing.T) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("successful activation left %s: %v", path, err)
 		}
+	}
+}
+
+func TestMergeCheckFollowsActivatedGeneration(t *testing.T) {
+	root := t.TempDir()
+	cmdline := filepath.Join(root, "proc-cmdline")
+	writeCommandFile(t, cmdline, "katl.generation=booted\n")
+	writeCommandFile(t, filepath.Join(root, "run/katl/activated-generation"), "applied\n")
+
+	// Neither generation exists, so the error names the one that was read.
+	err := checkMerge(t.Context(), root, cmdline, nil, io.Discard)
+
+	if err == nil || !strings.Contains(err.Error(), "extensions of generation applied:") {
+		t.Fatalf("checkMerge() error = %v, want the activated generation checked", err)
 	}
 }
