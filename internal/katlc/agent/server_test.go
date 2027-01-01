@@ -4458,6 +4458,10 @@ func (a *fakeConfigApplyActivator) Activate(ctx context.Context, record generati
 	return nil
 }
 
+func (a *fakeConfigApplyActivator) CheckConfextMerge(context.Context, string) error {
+	return nil
+}
+
 func (a *fakeConfigApplyActivator) Rollback(ctx context.Context, targetGenerationID string) error {
 	a.rollbackTarget = targetGenerationID
 	a.rollbackTargets = append(a.rollbackTargets, targetGenerationID)

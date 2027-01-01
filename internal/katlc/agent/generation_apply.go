@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/flavour"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
@@ -219,6 +220,9 @@ func (s *Server) ValidateConfig(ctx context.Context, req *agentapi.ValidateConfi
 		return rejected(err, configApplyDiagnostics(plan.Plan.Decision)), nil
 	}
 	if err := volumePlan.validateApplyMode(plan.Plan.Decision.AcceptedMode); err != nil {
+		return rejected(err, []string{err.Error()}), nil
+	}
+	if err := refuseSkippedExtensions(ctx, s.Root, base.CurrentRecord, plan.Plan.GenerationRecord, s.RunSystemExtensionStatus); err != nil {
 		return rejected(err, []string{err.Error()}), nil
 	}
 	if plan.Plan.Decision.AcceptedMode == generation.ApplyModeLive && filepath.Clean(s.Root) == "/" {
@@ -525,6 +529,9 @@ func (s *Server) acceptConfigApplyOperation(ctx context.Context, req *agentapi.S
 		return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
 	if err == nil {
+		if skippedErr := refuseSkippedExtensions(ctx, s.Root, base.CurrentRecord, plan.Plan.GenerationRecord, s.RunSystemExtensionStatus); skippedErr != nil {
+			return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, skippedErr.Error())
+		}
 		if modeErr := volumePlan.validateApplyMode(plan.Plan.Decision.AcceptedMode); modeErr != nil {
 			return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, modeErr.Error())
 		}
@@ -1325,6 +1332,7 @@ func runConfigApplyCommand(ctx context.Context, command configapply.Command) (co
 
 type generationActivator struct {
 	root string
+	run  ToolRunner
 }
 
 func (a generationActivator) Activate(ctx context.Context, record generation.Record) error {
@@ -1349,6 +1357,54 @@ func (a generationActivator) Rollback(ctx context.Context, targetGenerationID st
 	}
 	_, err = generation.ApplyActivation(a.root, record)
 	return err
+}
+
+func (a generationActivator) CheckConfextMerge(ctx context.Context, generationID string) error {
+	observation, err := generation.ObserveRunningMerge(ctx, a.root, generationID, mergeRunner(a.run))
+	if err != nil {
+		return fmt.Errorf("check the merged extensions of generation %s: %w", generationID, err)
+	}
+	return observation.Check(extensionrecord.Confext)
+}
+
+// mergeRunner runs the commands of a merge observation through run.
+func mergeRunner(run ToolRunner) generation.MergeRunner {
+	return func(ctx context.Context, argv []string) ([]byte, error) {
+		result := run(ctx, argv, nil)
+		if result.Err != nil || result.ExitStatus != 0 {
+			return nil, errors.New(toolFailure(result))
+		}
+		return result.Stdout, nil
+	}
+}
+
+// refuseSkippedExtensions refuses, before anything is staged, a candidate that
+// keeps an image the running generation selects and systemd does not merge: the
+// candidate's boot would fail the merge check.
+func refuseSkippedExtensions(ctx context.Context, root string, current, candidate generation.Record, run ToolRunner) error {
+	if !slices.ContainsFunc(candidate.Sysexts, func(ref generation.ExtensionRef) bool {
+		_, layer := generation.KatlLayer(ref)
+		return !layer
+	}) && len(candidate.BundledConfexts) == 0 {
+		return nil
+	}
+	if run == nil {
+		run = runChildProcess
+	}
+	observation, err := generation.ObserveRunningMerge(ctx, root, current.GenerationID, mergeRunner(run))
+	if err != nil {
+		return fmt.Errorf("check the merged extensions of generation %s: %w", current.GenerationID, err)
+	}
+	var skipped []string
+	for _, image := range observation.Images {
+		if image.Unmerged && observation.SelectsBundleImage(candidate, image) {
+			skipped = append(skipped, fmt.Sprintf("%s image %s", image.Class, image.Name))
+		}
+	}
+	if len(skipped) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s: selected by running generation %s but not merged by systemd, so a generation that keeps it would fail boot health; remove its extension from systemExtensions, or select a release of it built for this KatlOS version, then apply again", strings.Join(skipped, ", "), current.GenerationID)
 }
 
 func validateApplyMode(mode string) error {

@@ -137,6 +137,8 @@ func newExecutorFor(mover *generation.BootMover, root string, store operation.St
 	executor := NewExecutor(root, store, agentStartID)
 	executor.BootMover = mover
 	executor.RunEndpointLifecycle = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
+	// A test must not ask the host what systemd merged under root.
+	executor.RunTool = mergeReports(root, runChildProcess)
 	return executor
 }
 

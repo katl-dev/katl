@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -283,14 +284,17 @@ spec:
 
 	previousBootID := guestBootID(t, ctx, client)
 	_, rebootErr := runKatlctlOutcome(t, ctx, result, katlctl, "host-reboot-"+scenario, "node", "reboot", "cp-1", "--timeout", "10m")
-	report := []string{"rejected generation " + candidate + " during boot health and returned on generation " + fallbackGeneration}
+	reports := [][]string{{"rejected generation " + candidate + " during boot health and returned on generation " + fallbackGeneration}}
 	if fallbackFails {
-		report = []string{"booted generation " + fallbackGeneration + " instead of " + candidate + ", and it failed boot health", "Generation " + candidate + " was rejected"}
+		// Either report can come first: whether boot health has already failed
+		// on the fallback when katlctl first observes it is a race.
+		reports = append(reports, []string{"booted generation " + fallbackGeneration + " instead of " + candidate + ", and it failed boot health", "Generation " + candidate + " was rejected"})
 	}
-	for _, want := range append(report, "--boot=-1") {
-		if rebootErr == nil || !strings.Contains(rebootErr.Error(), want) {
-			t.Fatalf("%s reboot error = %v, want a fallback report with %q", scenario, rebootErr, want)
-		}
+	reported := func(report []string) bool {
+		return !slices.ContainsFunc(report, func(want string) bool { return !strings.Contains(rebootErr.Error(), want) })
+	}
+	if rebootErr == nil || !strings.Contains(rebootErr.Error(), "--boot=-1") || !slices.ContainsFunc(reports, reported) {
+		t.Fatalf("%s reboot error = %v, want one of the fallback reports %q with --boot=-1", scenario, rebootErr, reports)
 	}
 	_ = client.Close()
 	guest, client = reconnectGuestAfterGeneration(t, ctx, node, previousBootID, fallbackGeneration)
@@ -352,6 +356,13 @@ echo '== restored'; check
 	} {
 		if !strings.Contains(check.output, check.want) {
 			t.Fatalf("merge check output lacks %q:\n%s", check.want, live)
+		}
+	}
+
+	// The decoder's fixtures in internal/generation/testdata are this output.
+	for _, class := range []string{"sysext", "confext"} {
+		for _, verb := range []string{"status", "list"} {
+			t.Logf("captured systemd-%s %s:\n%s", class, verb, shell("capture-"+class+"-"+verb, "systemd-"+class+" "+verb+" --json=short"))
 		}
 	}
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/manifest"
@@ -108,6 +109,16 @@ type activationRunner struct {
 func (r activationRunner) Activate(_ context.Context, record generation.Record) error {
 	_, err := generation.ApplyActivation(r.Root, record)
 	return err
+}
+
+func (r activationRunner) CheckConfextMerge(ctx context.Context, generationID string) error {
+	observation, err := generation.ObserveRunningMerge(ctx, r.Root, generationID, func(ctx context.Context, argv []string) ([]byte, error) {
+		return exec.CommandContext(ctx, argv[0], argv[1:]...).Output()
+	})
+	if err != nil {
+		return err
+	}
+	return observation.Check(extensionrecord.Confext)
 }
 
 func (r activationRunner) Rollback(_ context.Context, targetGenerationID string) error {

@@ -129,6 +129,10 @@ the trial boot's journal once the fallback is running, with
 The check also runs on every boot of an accepted generation, so an image placed
 in a system extension directory on a node stops containerd at the next boot
 until it is removed.
+The same observation decides whether status reports an extension active, and
+runs again after every live re-merge. A configuration apply also refuses,
+before anything is staged, to keep an image that the running generation selects
+and systemd does not merge.
 Extensions that a generation mounts instead of merging
 ([ADR-022](adrs/adr-022-mounted-extension-activation.md)) are not expected in
 the merge, and the check does not observe their mounts.

@@ -1086,6 +1086,12 @@ generation. On a host upgrade the release being upgraded from renders the
 candidate's generated confext and the target release checks it, so the field set
 of that release record cannot change without accepting the previous one.
 
+A live Kubernetes upgrade writes a generation with its own copy of each
+unchanged image and leaves the merged link in the previous generation. On the
+running system, Katl's copy of the selected payload in another generation, with
+the selected digest, therefore counts as that payload's source. The boot check
+accepts only the file that activation verified.
+
 A failure names the image, its class and the reason. The step is required by
 containerd and by the units a generation enables, so a failure stops
 consumers from starting as well as failing boot health. Status reports an

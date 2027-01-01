@@ -619,3 +619,5 @@ func TestUpgradeUnitActions(t *testing.T) {
 		})
 	}
 }
+
+func (*systemdModel) CheckConfextMerge(context.Context, string) error { return nil }

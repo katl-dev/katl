@@ -85,7 +85,7 @@ func (e *Executor) configApplyExecutor() configapply.Executor {
 	}
 	activator := e.ConfigApplyActivator
 	if activator == nil {
-		activator = generationActivator{root: e.Root}
+		activator = generationActivator{root: e.Root, run: e.toolRunner()}
 	}
 	return configapply.Executor{Root: e.Root, Runner: runner, Activator: activator, Now: e.clock}
 }

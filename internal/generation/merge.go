@@ -31,6 +31,11 @@ type MergeRunner func(ctx context.Context, argv []string) ([]byte, error)
 type MergeImage struct {
 	Class extensionrecord.Class
 	Name  string
+	// SHA256 is the digest of the selected payload. It is empty for a merged
+	// image that is not selected and for the generated confext.
+	SHA256 string
+	// Unmerged reports a selected image that systemd has not merged.
+	Unmerged bool
 	// Failures is empty when the image passed.
 	Failures []string
 }
@@ -65,6 +70,40 @@ func (o MergeObservation) Failures() []string {
 	return lines
 }
 
+// Passed reports whether the generation selects the image and every check of it
+// passed.
+func (o MergeObservation) Passed(class extensionrecord.Class, name string) bool {
+	return slices.ContainsFunc(o.Images, func(image MergeImage) bool {
+		return image.Class == class && image.Name == name && len(image.Failures) == 0
+	})
+}
+
+// Check fails when an image of one of the classes did not pass, naming each. A
+// caller passes the classes it has just merged again.
+func (o MergeObservation) Check(classes ...extensionrecord.Class) error {
+	o.Images = slices.DeleteFunc(slices.Clone(o.Images), func(image MergeImage) bool {
+		return !slices.Contains(classes, image.Class)
+	})
+	if lines := o.Failures(); len(lines) > 0 {
+		return fmt.Errorf("the merged extensions differ from the selection of generation %s: %s", o.GenerationID, strings.Join(lines, "; "))
+	}
+	return nil
+}
+
+// SelectsBundleImage reports whether record selects a bundle image that the
+// observed generation selects too.
+func (o MergeObservation) SelectsBundleImage(record Record, image MergeImage) bool {
+	refs := record.BundledConfexts
+	if image.Class == extensionrecord.Sysext {
+		refs = record.Sysexts
+	}
+	return slices.ContainsFunc(refs, func(ref ExtensionRef) bool {
+		_, layer := KatlLayer(ref)
+		return !(layer && image.Class == extensionrecord.Sysext) && ref.SHA256 == image.SHA256 &&
+			path.Base(ref.ActivationPath) == image.Name+".raw"
+	})
+}
+
 // Summary describes what a passing observation established.
 func (o MergeObservation) Summary() string {
 	counts := map[extensionrecord.Class]int{}
@@ -92,6 +131,8 @@ type imageKey struct {
 
 type selectedImage struct {
 	link ActivationLink
+	// digest is the payload file's SHA-256, empty for the generated confext.
+	digest string
 	// record is nil when the generation holds no record to compare.
 	record extensionrecord.Record
 	// unrecorded says that the generation must hold a record and does not.
@@ -103,11 +144,23 @@ type listedImage struct {
 	Path string `json:"path"`
 }
 
+// ObserveRunningMerge is ObserveMerge for a system that has run on since boot.
+// A live Kubernetes upgrade records its own copy of each unchanged image and
+// leaves the link that systemd merged in the previous generation, so such a copy
+// with the selected digest counts as the selected source.
+func ObserveRunningMerge(ctx context.Context, root, id string, run MergeRunner) (MergeObservation, error) {
+	return observeMerge(ctx, root, id, run, true)
+}
+
 // ObserveMerge compares what systemd has merged under root with what
 // generation id selects. Membership and the source of each image come from
 // systemd's own reports, never from Katl's activation links. It fails when the
 // comparison cannot be made.
 func ObserveMerge(ctx context.Context, root, id string, run MergeRunner) (MergeObservation, error) {
+	return observeMerge(ctx, root, id, run, false)
+}
+
+func observeMerge(ctx context.Context, root, id string, run MergeRunner, copies bool) (MergeObservation, error) {
 	spec, status, err := ReadGeneration(root, id)
 	if err != nil {
 		return MergeObservation{}, err
@@ -165,8 +218,9 @@ func ObserveMerge(ctx context.Context, root, id string, run MergeRunner) (MergeO
 		}
 		for key := range selected {
 			if key.class == class {
-				image(key)
+				image(key).SHA256 = selected[key].digest
 				if !merged[key.name] {
+					image(key).Unmerged = true
 					fail(key, "selected but not merged")
 				}
 			}
@@ -188,7 +242,7 @@ func ObserveMerge(ctx context.Context, root, id string, run MergeRunner) (MergeO
 			}
 			// systemd reports the file or directory an entry resolves to, so
 			// the merged content is what activation verified only at this path.
-			if found := sources[name]; !slices.Equal(found, []string{want.link.SourcePath}) {
+			if found := sources[name]; !slices.Equal(found, []string{want.link.SourcePath}) && !(copies && isSelectedCopy(root, found, want.digest)) {
 				fail(key, "activation source is %s, want %s", cmp.Or(strings.Join(found, ", "), "unknown"), want.link.SourcePath)
 			}
 			switch {
@@ -234,7 +288,7 @@ func selectedImages(record Record, plan ActivationPlan, records *ExtensionRecord
 		if err != nil {
 			return fmt.Errorf("%s %q: %w", class, ref.Name, err)
 		}
-		want := selectedImage{link: link}
+		want := selectedImage{link: link, digest: ref.SHA256}
 		if _, ok := KatlLayer(ref); ok && class == extensionrecord.Sysext {
 			facts := records.layerFacts(ref.SHA256, fileName)
 			want.record = facts.ReleaseRecord
@@ -262,6 +316,16 @@ func selectedImages(record Record, plan ActivationPlan, records *ExtensionRecord
 		selected[imageKey{class: extensionrecord.Confext, name: path.Base(link.ActivationPath)}] = selectedImage{link: link, record: want}
 	}
 	return selected, nil
+}
+
+// isSelectedCopy reports whether found is one file that Katl keeps for a
+// generation and that holds the payload with this digest.
+func isSelectedCopy(root string, found []string, digest string) bool {
+	if digest == "" || len(found) != 1 || !strings.HasPrefix(path.Clean(found[0]), GenerationRecordsDir+"/") {
+		return false
+	}
+	file, err := rootedPath(root, path.Clean(found[0]))
+	return err == nil && VerifyFileSHA256(file, digest) == nil
 }
 
 // payloadRecord returns the release record of the bundle image with this file

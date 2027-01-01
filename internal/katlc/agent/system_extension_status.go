@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionmount"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
@@ -52,6 +54,7 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 		}
 	}
 	warn := legacyExtensionWarner(root, desiredGeneration, currentGeneration, policy)
+	var running runningExtensions
 	current := extensionsByRepository(currentManifest.Node.SystemExtensions)
 	desired := extensionsByRepository(desiredManifest.Node.SystemExtensions)
 	names := make([]string, 0, len(current)+len(desired))
@@ -66,6 +69,9 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 		}
 	}
 	sort.Strings(names)
+	if len(current)+len(desired) > 0 {
+		running = observeRunningExtensions(ctx, root, currentGeneration, mounted, runner)
+	}
 	out := make([]*agentapi.SystemExtensionStatus, 0, len(names))
 	for _, name := range names {
 		want, wanted := desired[name]
@@ -95,11 +101,11 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 			status.Compatibility = extensionCompatibility(want, desiredSpec.Root)
 			status.StagingState = extensionStagingState(root, desiredSpec, want)
 			status.Files = extensionFileStatus(want)
-			status.Payloads = extensionPayloadStatus(root, currentSpec, desiredSpec, mounted, want)
+			status.Payloads = extensionPayloadStatus(currentSpec, desiredSpec, running, want)
 			status.LegacyRefusalWarning = warn(want)
 		}
 		if observedNow {
-			status.ActivationState = extensionActivationState(root, currentSpec, mounted, observed)
+			status.ActivationState = running.state(currentSpec, observed)
 		}
 		unitSource := want
 		if !wanted {
@@ -187,38 +193,80 @@ func extensionStagingState(root string, spec generation.GenerationSpec, extensio
 	return "staged"
 }
 
-// payloadActive reports whether ref of the running generation is in effect: a
-// mounted sysext is mounted at its prefix, and for every other image the link
-// that systemd merges from leads to the content of ref. That link need not name
-// ref's own file: a live Kubernetes upgrade leaves an unchanged extension linked
-// into the previous generation.
-func payloadActive(root string, mounted []generation.MountedExtension, ref generation.ExtensionRef) bool {
-	for _, extension := range mounted {
-		if extension.Ref.ActivationPath == ref.ActivationPath {
-			active, err := extensionmount.Active(root, extension)
-			return err == nil && active
-		}
-	}
-	link := filepath.Join(filepath.Clean(root), strings.TrimPrefix(ref.ActivationPath, "/"))
-	target, err := os.Readlink(link)
-	if err != nil {
-		return false
-	}
-	data, err := os.ReadFile(filepath.Join(filepath.Clean(root), target))
-	return err == nil && digestStatusBytes(data) == "sha256:"+ref.SHA256
+// runningExtensions is what is observed of the running generation's extensions:
+// systemd's report of the merged ones and the mounts of the mounted ones.
+type runningExtensions struct {
+	root    string
+	mounted []generation.MountedExtension
+	merge   generation.MergeObservation
+	// mergeUnknown reports that the merge could not be observed.
+	mergeUnknown bool
 }
 
-func extensionActivationState(root string, spec generation.GenerationSpec, mounted []generation.MountedExtension, extension manifest.SystemExtension) string {
+func observeRunningExtensions(ctx context.Context, root, id string, mounted []generation.MountedExtension, runner ToolRunner) runningExtensions {
+	running := runningExtensions{root: root, mounted: mounted, mergeUnknown: true}
+	if id == "" || runner == nil {
+		return running
+	}
+	observation, err := generation.ObserveRunningMerge(ctx, root, id, mergeRunner(runner))
+	if err != nil {
+		log.Printf("observe the merged extensions of generation %s: %v", id, err)
+		return running
+	}
+	running.merge, running.mergeUnknown = observation, false
+	return running
+}
+
+func (r runningExtensions) mount(ref generation.ExtensionRef) (generation.MountedExtension, bool) {
+	i := slices.IndexFunc(r.mounted, func(extension generation.MountedExtension) bool {
+		return extension.Ref.ActivationPath == ref.ActivationPath
+	})
+	if i < 0 {
+		return generation.MountedExtension{}, false
+	}
+	return r.mounted[i], true
+}
+
+// payload reports whether a payload of the running generation is in effect, and
+// whether that could be observed.
+func (r runningExtensions) payload(spec generation.GenerationSpec, payload manifest.SystemExtensionPayloadRef) (active, known bool) {
+	ref, ok := extensionPayloadRef(spec, payload)
+	if !ok {
+		return false, true
+	}
+	if extension, ok := r.mount(ref); ok {
+		active, err := extensionmount.Active(r.root, extension)
+		return err == nil && active, true
+	}
+	if r.mergeUnknown {
+		return false, false
+	}
+	name, err := extensionrecord.ImageName(payload.Name)
+	if err != nil {
+		return false, true
+	}
+	class := extensionrecord.Sysext
+	if payload.Role == extensionrecord.ConfextRole {
+		class = extensionrecord.Confext
+	}
+	return r.merge.Passed(class, name), true
+}
+
+// state is "active" only when every image of the extension is in effect.
+func (r runningExtensions) state(spec generation.GenerationSpec, extension manifest.SystemExtension) string {
 	if len(extension.Payloads) == 0 {
 		return "inactive"
 	}
+	state := "active"
 	for _, payload := range extension.Payloads {
-		ref, ok := extensionPayloadRef(spec, payload)
-		if !ok || !payloadActive(root, mounted, ref) {
+		switch active, known := r.payload(spec, payload); {
+		case !known:
+			state = "unknown"
+		case !active:
 			return "inactive"
 		}
 	}
-	return "active"
+	return state
 }
 
 func extensionPayloadRef(spec generation.GenerationSpec, payload manifest.SystemExtensionPayloadRef) (generation.ExtensionRef, bool) {
@@ -238,21 +286,18 @@ func extensionPayloadRef(spec generation.GenerationSpec, payload manifest.System
 	return generation.ExtensionRef{}, false
 }
 
-func extensionPayloadStatus(root string, current, desired generation.GenerationSpec, mounted []generation.MountedExtension, extension manifest.SystemExtension) []*agentapi.SystemExtensionPayloadStatus {
+func extensionPayloadStatus(current, desired generation.GenerationSpec, running runningExtensions, extension manifest.SystemExtension) []*agentapi.SystemExtensionPayloadStatus {
 	out := make([]*agentapi.SystemExtensionPayloadStatus, 0, len(extension.Payloads))
 	for _, payload := range extension.Payloads {
 		_, selected := extensionPayloadRef(desired, payload)
-		currentRef, activeSelected := extensionPayloadRef(current, payload)
-		active := activeSelected && payloadActive(root, mounted, currentRef)
+		currentRef, _ := extensionPayloadRef(current, payload)
+		active, _ := running.payload(current, payload)
 		// Only paths that exist on the node are reported: those of the running
 		// generation's payload, once it is in effect.
 		var activationPath, mountPath string
 		if active {
-			i := slices.IndexFunc(mounted, func(extension generation.MountedExtension) bool {
-				return extension.Ref.ActivationPath == currentRef.ActivationPath
-			})
-			if i >= 0 {
-				mountPath = extensionmount.MountPoint(mounted[i])
+			if extension, ok := running.mount(currentRef); ok {
+				mountPath = extensionmount.MountPoint(extension)
 			} else {
 				activationPath = currentRef.ActivationPath
 			}

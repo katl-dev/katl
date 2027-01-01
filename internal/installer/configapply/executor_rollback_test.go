@@ -91,3 +91,5 @@ func TestExecutorRollsBackAddedUdevRules(t *testing.T) {
 		t.Fatalf("error = %v, rollback = %#v; want a passed rollback", err, status.Rollback)
 	}
 }
+
+func (h *confextHost) CheckConfextMerge(context.Context, string) error { return nil }

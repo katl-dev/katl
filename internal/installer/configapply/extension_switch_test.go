@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -185,6 +186,87 @@ func TestSwitchExtensionsDoesNotWaitForAOneshot(t *testing.T) {
 	}
 }
 
+func TestDifferingMergeWhileReversingASwitch(t *testing.T) {
+	differs := errors.New("confext image stray: merged but not selected")
+	setup := func(t *testing.T) (*switchNode, Executor) {
+		node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
+		generation.SetWriterVersion("test")
+		node.writeMountinfo("")
+		node.writeGeneration("v1", "v1", "chronyd.service")
+		node.writeGeneration("v2", "v2", "chronyd.service")
+		executor := Executor{Root: node.root, Runner: node, Now: fixedNow}
+		if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v1"}); err != nil {
+			t.Fatal(err)
+		}
+		return node, executor
+	}
+
+	// The agent reversing an interrupted apply starts no unit on the difference.
+	t.Run("recovery", func(t *testing.T) {
+		node, executor := setup(t)
+		if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v2"}); err != nil {
+			t.Fatal(err)
+		}
+		activator := &fakeActivator{mergeErrs: map[string]error{"v1": differs}}
+		executor.Activator = activator
+		node.log = nil
+
+		err := executor.RevertExtensions(t.Context(), ExtensionSwitch{From: "v2", To: "v1"}, []string{DomainSystemExtensions})
+
+		if !errors.Is(err, differs) {
+			t.Fatalf("RevertExtensions() error = %v, want the differing merge", err)
+		}
+		if len(node.log) != 0 {
+			t.Fatalf("unit commands = %q, want none", node.log)
+		}
+		// The candidate is linked again, as after a failed reverse switch.
+		if activator.rollbackTarget != "v2" {
+			t.Fatalf("linked %q, want the candidate v2", activator.rollbackTarget)
+		}
+		node.assertPayload("v2")
+	})
+
+	// A running rollback restores everything and then reports the difference.
+	rollback := func(t *testing.T, failOnce bool) (*switchNode, error) {
+		node, executor := setup(t)
+		plan := liveExecutorPlan(t, []Change{{Domain: DomainSystemExtensions, LivePreflightOK: true}})
+		executor.Activator = &fakeActivator{mergeErrs: map[string]error{plan.GenerationRecord.ConfigApply.PreviousGeneration: differs}}
+		executor.Extensions = &ExtensionSwitch{From: "v1", To: "v2"}
+		node.failAfterStart, node.failOnce = "chronyd.service", failOnce
+		node.log = nil
+
+		status, outcome, err := executor.ExecuteLive(t.Context(), plan)
+
+		if !errors.Is(err, differs) || outcome != OutcomeRollbackFailed {
+			t.Fatalf("ExecuteLive() = %v, %v, want a failed rollback for the differing merge", outcome, err)
+		}
+		if status.Rollback == nil || status.Rollback.Result != generation.ConfigApplyActionFailed || !strings.Contains(status.Rollback.Reason, differs.Error()) {
+			t.Fatalf("rollback = %#v, want it recorded as failed for the differing merge", status.Rollback)
+		}
+		return node, err
+	}
+
+	t.Run("rollback", func(t *testing.T) {
+		node, _ := rollback(t, true)
+
+		node.assertPayload("v1")
+		// The forward switch, then the reverse one.
+		node.assertOrder("restart chronyd.service", "stop chronyd.service", "restart chronyd.service")
+		if state := node.active["chronyd.service"]; state == "failed" {
+			t.Fatalf("chronyd.service is %s, want the previous unit started again", state)
+		}
+	})
+
+	t.Run("rollback with a failing unit", func(t *testing.T) {
+		_, err := rollback(t, false)
+
+		_, after, _ := strings.Cut(err.Error(), "rollback failed:")
+		if !strings.Contains(after, "chronyd.service is failed") {
+			t.Fatalf("error = %v, want the reverse switch failure joined to the difference", err)
+		}
+	})
+}
+
 // switchNode stands in for the host: it unpacks images that are mounted and
 // records the unit commands.
 type switchNode struct {
@@ -193,6 +275,7 @@ type switchNode struct {
 	images         map[string]map[string]string
 	active         map[string]string
 	failAfterStart string
+	failOnce       bool
 	oneshot        string
 	detached       bool
 	log            []string
@@ -255,6 +338,9 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 		}
 		if words[0] == "restart" && slices.Contains(words, n.failAfterStart) {
 			n.active[n.failAfterStart] = "failed"
+			if n.failOnce {
+				n.failAfterStart = ""
+			}
 		}
 	}
 	return CommandResult{}, nil

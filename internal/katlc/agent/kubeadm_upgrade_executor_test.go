@@ -68,17 +68,20 @@ func TestUpgradeLeavesUnchangedExtensionActive(t *testing.T) {
 	extension := manifest.SystemExtension{Payloads: []manifest.SystemExtensionPayloadRef{{
 		Name: filepath.Base(ref.ActivationPath), Role: "systemd-sysext", Digest: "sha256:" + ref.SHA256,
 	}}}
-	if got := extensionActivationState(root, upgraded, nil, extension); got != "active" {
+	observe := func() runningExtensions {
+		return observeRunningExtensions(context.Background(), root, "gen1", nil, mergeReports(root, executor.RunTool))
+	}
+	if got := observe().state(upgraded, extension); got != "active" {
 		t.Fatalf("activation state = %q, want active", got)
 	}
-	payloads := extensionPayloadStatus(root, upgraded, upgraded, nil, extension)
+	payloads := extensionPayloadStatus(upgraded, upgraded, observe(), extension)
 	if !payloads[0].GetSelected() || !payloads[0].GetActive() {
 		t.Fatalf("payload status = %v, want selected and active", payloads[0])
 	}
 
 	// The image still merged is not the one this generation selects.
 	writeTestFile(t, filepath.Join(root, ref.Path), "another build")
-	if got := extensionActivationState(root, upgraded, nil, extension); got != "inactive" {
+	if got := observe().state(upgraded, extension); got != "inactive" {
 		t.Fatalf("activation state with other content merged = %q, want inactive", got)
 	}
 }
