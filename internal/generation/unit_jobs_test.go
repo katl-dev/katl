@@ -141,16 +141,13 @@ func (u runtimeUnits) restartedBy(unit string) map[string]bool {
 // redundant, together with the jobs only it pulled in, so the walk continues
 // only through units that are actually started: the restarted units and
 // oneshots that exited inactive, which run again. A crash under Restart= and
-// reload-or-restart of a stopped unit queue the same start jobs.
-func (u runtimeUnits) rerunByRestart(unit string) []string {
+// reload-or-restart of a stopped unit queue the same start jobs. Units named in
+// inactive are not running, so a start job for one starts it too.
+func (u runtimeUnits) rerunByRestart(unit string, inactive ...string) []string {
 	restarted := u.restartedBy(unit)
 	started := closure(sortedKeys(restarted), func(name string) []string {
-		// This assumes every pulled unit other than an inactive oneshot is
-		// already active. A unit left inactive by a failed boot, such as
-		// systemd-sysext.service, would be started too; the walk holds only
-		// while every restart path to such a unit passes through a unit that
-		// is inactive as well and that try-restart therefore leaves alone.
-		if !restarted[name] && !u.exitsInactive(name) {
+		// Every other pulled unit is assumed to be active already.
+		if !restarted[name] && !u.exitsInactive(name) && !slices.Contains(inactive, name) {
 			return nil
 		}
 		var pulled []string
@@ -186,8 +183,22 @@ func sortedKeys(set map[string]bool) []string {
 	return keys
 }
 
-// Generation activation runs when systemd-sysext.service or
-// systemd-confext.service starts, and at no other time. Restarting
+// systemd skips systemd-sysext.service on a node with nothing to merge, which
+// leaves it inactive for any later start job. Restarting kubelet restarts
+// katl-kubeadm-ready.target, which requires it. Activation rerun from there
+// would replace a configuration applied live with the boot selection's.
+func TestKubeletRestartKeepsLiveConfiguration(t *testing.T) {
+	const sysext, activation = "systemd-sysext.service", "katl-generation-activate.service"
+	units := loadRuntimeUnits(t)
+
+	rerun := units.rerunByRestart("kubelet.service", sysext)
+	if slices.Contains(rerun, activation) {
+		t.Errorf("restarting kubelet.service reruns %q", rerun)
+	}
+}
+
+// Generation activation runs when systemd-confext.service starts, and at no
+// other time. Restarting
 // katlc-agent, which systemd also does when the agent crashes and on
 // reload-or-restart of a stopped agent, must not rerun it: a failed rerun
 // would keep the agent down and leave the node unreachable.
@@ -197,10 +208,10 @@ func TestAgentRerunsNoUnit(t *testing.T) {
 
 	// The walk must see the rerun it guards against, or its clean result for
 	// the agent would prove nothing.
+	if rerun := units.rerunByRestart("systemd-confext.service"); !slices.Contains(rerun, activation) {
+		t.Errorf("restarting systemd-confext.service reruns %q, not %s", rerun, activation)
+	}
 	for _, extensions := range []string{"systemd-sysext.service", "systemd-confext.service"} {
-		if rerun := units.rerunByRestart(extensions); !slices.Contains(rerun, activation) {
-			t.Errorf("restarting %s reruns %q, not %s", extensions, rerun, activation)
-		}
 		if units.restartedBy(extensions)[agent] {
 			t.Errorf("restarting %s restarts %s; the agent restarts the extensions during bootstrap", extensions, agent)
 		}

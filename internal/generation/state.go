@@ -243,6 +243,9 @@ func renderGenerationActivateService() string {
 		"# Activation reads boot state on the EFI partition.",
 		"RequiresMountsFor=/efi",
 		"Before=systemd-sysext.service systemd-confext.service",
+		"# Only systemd-confext.service pulls activation in. systemd-sysext.service stays",
+		"# inactive when it has nothing to merge, so every later start job for it would",
+		"# rerun activation over a configuration applied live.",
 		"",
 		"[Service]",
 		"Type=oneshot",
@@ -251,7 +254,6 @@ func renderGenerationActivateService() string {
 		"ExecStart=/usr/lib/katl/runtime/katl-generation-activate --root=/",
 		"",
 		"[Install]",
-		"RequiredBy=systemd-sysext.service",
 		"RequiredBy=systemd-confext.service",
 		"",
 	}, "\n")
@@ -728,9 +730,6 @@ func WriteState(root string, request StateRequest) (StateAssets, error) {
 	}
 	// Kubelet owns the derived logind budget; only that file is writable.
 	if err := writeSymlink(root, "etc/systemd/logind.conf.d/99-kubelet.conf", "/run/systemd/logind.conf.d/99-kubelet.conf"); err != nil {
-		return StateAssets{}, err
-	}
-	if err := writeSymlink(root, "etc/systemd/system/systemd-sysext.service.requires/katl-generation-activate.service", "../katl-generation-activate.service"); err != nil {
 		return StateAssets{}, err
 	}
 	if err := writeSymlink(root, "etc/systemd/system/systemd-confext.service.requires/katl-generation-activate.service", "../katl-generation-activate.service"); err != nil {
