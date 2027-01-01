@@ -347,6 +347,12 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	}
 	targets, targetErr := readNodeBootTargets(s.Root, efiboot.Reader{Statfs: s.efiStatfs})
 	currentGenerationID, bootTargetGenerationID := targets.Current, targets.Next
+	// An unreadable boot selection reports no current generation, so that
+	// multi-node commands refuse the node before their first side effect. Only
+	// generation commands bind to the selected generation instead.
+	if unreadable := (*generation.SelectionUnreadableError)(nil); errors.As(targetErr, &unreadable) {
+		currentGenerationID = ""
+	}
 	bootHealth := s.nodeBootHealth(ctx)
 	if errors.Is(targetErr, generation.ErrBootMoveBlocked) {
 		// The blocked move leads because it refuses changes. The boot health

@@ -53,6 +53,12 @@ func newGenerationsCommand(ctx context.Context, stdout io.Writer) *cobra.Command
 			if err != nil {
 				return err
 			}
+			// With an unreadable boot selection the node reports no current
+			// generation. It still lists generations and accepts the selection
+			// of the one it booted.
+			if state.CurrentGenerationId == "" {
+				state.CurrentGenerationId = state.SelectedGenerationId
+			}
 			if err := bindManagementStatus(&session.target, state); err != nil {
 				return err
 			}

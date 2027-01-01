@@ -419,6 +419,7 @@ been verified.
    mount /dev/disk/by-partlabel/KATL_STATE /mnt/katl-var
    cd /mnt/katl-var/lib/katl
    test -f generations/$G/spec.json
+   test -f generations/0/spec.json
    E=$(sed -n 's/.*"loaderEntryPath": *"\([^"]*\)".*/\1/p' generations/$G/spec.json)
    test -n "$E"
    cp -a boot/selection.json boot/selection.json.damaged

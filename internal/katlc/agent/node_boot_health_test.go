@@ -755,8 +755,10 @@ func TestNodeStatusAnswersAfterFailedActivation(t *testing.T) {
 			t.Fatalf("boot health diagnostic = %q, want it to contain %q", diagnostic, want)
 		}
 	}
-	if current := report.GetCurrentGenerationId(); current != "generation-0" {
-		t.Fatalf("current generation = %q, want the running generation-0", current)
+	// Commands with effects elsewhere in the cluster refuse a node with no
+	// current generation before they start.
+	if current := report.GetCurrentGenerationId(); current != "" {
+		t.Fatalf("current generation = %q, want none while the selection is unreadable", current)
 	}
 	listed, err := server.ListGenerations(t.Context(), &agentapi.ListGenerationsRequest{})
 	if err != nil || len(listed.GetGenerations()) != 1 || listed.GetDefaultGenerationId() != "" {
