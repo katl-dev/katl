@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/confext"
 )
@@ -45,7 +46,7 @@ func TestRuntimeUserspaceSmoke(t *testing.T) {
 	if len(plan.Sysexts) != 1 || len(plan.Confexts) != 1 {
 		t.Fatalf("activation plan = %#v", plan)
 	}
-	assertSymlinkTarget(t, filepath.Join(work, "run/extensions/kubernetes"), "/var/lib/katl/generations/"+fixture.GenerationID+"/sysext/kubernetes.raw")
+	assertSymlinkTarget(t, filepath.Join(work, "run/extensions/kubernetes.raw"), "/var/lib/katl/generations/"+fixture.GenerationID+"/sysext/kubernetes.raw")
 	assertSymlinkTarget(t, filepath.Join(work, "run/confexts/katl-node"), "/var/lib/katl/generations/"+fixture.GenerationID+"/confext")
 
 	networkPath := filepath.Join(work, "var/lib/katl/generations", fixture.GenerationID, "confext/etc/systemd/network/10-smoke.network")
@@ -99,7 +100,7 @@ func runtimeUserspaceFixture(t *testing.T) runtimeFixture {
 		t.Fatalf("DigestDirectory() error = %v", err)
 	}
 	sysextPath := filepath.Join(generationsRoot, generationID, "sysext", "kubernetes.raw")
-	sysextContent := []byte("katl test Kubernetes sysext placeholder\n")
+	sysextContent := extensionimagetest.KatlSysext(t, "kubernetes")
 	if err := os.MkdirAll(filepath.Dir(sysextPath), 0o755); err != nil {
 		t.Fatalf("create sysext dir: %v", err)
 	}
@@ -121,7 +122,7 @@ func runtimeUserspaceFixture(t *testing.T) runtimeFixture {
 		Sysexts: []generation.ExtensionRef{{
 			Name:            "kubernetes",
 			Path:            "/var/lib/katl/generations/" + generationID + "/sysext/kubernetes.raw",
-			ActivationPath:  "/run/extensions/kubernetes",
+			ActivationPath:  "/run/extensions/kubernetes.raw",
 			SHA256:          hex.EncodeToString(sysextSHA[:]),
 			ArtifactVersion: "0.1.0",
 			PayloadVersion:  "v1.36.0",

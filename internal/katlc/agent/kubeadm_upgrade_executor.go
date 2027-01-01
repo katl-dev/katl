@@ -87,7 +87,7 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 		return e.failKubeadmUpgrade(record, "staged", fmt.Errorf("verify target Kubernetes sysext: %w", err), false)
 	}
 
-	candidateRef, err := e.stageKubernetesCandidate(currentSpec, currentRef, *request, record.OperationID)
+	candidateRef, err := e.stageKubernetesCandidate(ctx, currentSpec, currentRef, *request, record.OperationID)
 	if err != nil {
 		return e.failKubeadmUpgrade(record, "staged", err, false)
 	}
@@ -943,7 +943,7 @@ func (e *Executor) failKubeadmCommand(record operation.OperationRecord, phase st
 	return e.failKubeadmUpgrade(record, phase, cause, postMutation)
 }
 
-func (e *Executor) stageKubernetesCandidate(previous generation.GenerationSpec, current generation.ExtensionRef, request operation.KubernetesSysextUpdate, operationID string) (generation.ExtensionRef, error) {
+func (e *Executor) stageKubernetesCandidate(ctx context.Context, previous generation.GenerationSpec, current generation.ExtensionRef, request operation.KubernetesSysextUpdate, operationID string) (generation.ExtensionRef, error) {
 	dir, err := generation.GenerationDir(e.Root, request.CandidateGenerationID)
 	if err != nil {
 		return generation.ExtensionRef{}, err
@@ -999,7 +999,11 @@ func (e *Executor) stageKubernetesCandidate(previous generation.GenerationSpec, 
 	if err != nil {
 		return generation.ExtensionRef{}, err
 	}
-	if err := generation.WriteGeneration(e.Root, spec, status, nil); err != nil {
+	records, err := generation.AttachLayers(ctx, e.Root, spec, nil, nil)
+	if err != nil {
+		return generation.ExtensionRef{}, err
+	}
+	if err := generation.WriteGeneration(e.Root, spec, status, records); err != nil {
 		return generation.ExtensionRef{}, fmt.Errorf("write candidate generation %s (%s): %w", request.CandidateGenerationID, dir, err)
 	}
 	if err := configapply.WriteGenerationConfiguration(e.Root, request.CandidateGenerationID, configuration); err != nil {

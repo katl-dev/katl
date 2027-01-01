@@ -17,6 +17,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/extensionrelease"
@@ -42,6 +43,7 @@ func TestInstallRecordsSelectedExtensions(t *testing.T) {
 	install, selection := demoExtensionInstall(t, image)
 	admission := demoAdmission(t, selection)
 	install.SystemExtensionAdmissions = []extensionprovenance.Record{admission}
+	advertiser := selectManagedEndpoint(t, install)
 
 	if err := NewRunner(PreseededManifestPlan(), install).Run(context.Background()); err != nil {
 		t.Fatalf("Run() error = %v", err)
@@ -76,6 +78,29 @@ func TestInstallRecordsSelectedExtensions(t *testing.T) {
 	if len(records.Admissions) != 1 || records.Admissions[0].OCIManifestDigest != admission.OCIManifestDigest {
 		t.Fatalf("admissions = %+v, want %+v", records.Admissions, admission)
 	}
+	assertLayer(t, install.TargetRoot, "0", advertiser)
+}
+
+// selectManagedEndpoint makes install select the endpoint advertiser and
+// returns the digest of the image its payload carries.
+func selectManagedEndpoint(t *testing.T, install *Context) string {
+	t.Helper()
+	data, err := os.ReadFile(install.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const role = `"systemRole": "control-plane"`
+	managed := strings.Replace(string(data), role, role+`, "controlPlaneEndpoint": {"host": "192.0.2.10", "advertisement": {"vip": "192.0.2.10"}}`, 1)
+	if err := os.WriteFile(install.ManifestPath, []byte(managed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	image := extensionimagetest.KatlSysext(t, "katl-endpoint-advertiser")
+	payload := &install.KatlosResolver.(*recordingKatlosResolver).payload
+	component := payload.EndpointAdvertiser
+	writePayloadComponent(t, payload.Root, component.Path, image)
+	payload.EndpointAdvertiser = payloadComponent(component.Name, component.Role, component.Path, image)
+	return payload.EndpointAdvertiser.SHA256
 }
 
 // The attachment a generation gets depends on whether the runtime that boots it
@@ -161,6 +186,28 @@ func TestInstallRefusesPayloadNameWithoutRawBeforeDiskChange(t *testing.T) {
 	if statuses[len(statuses)-1].DestructiveMutation {
 		t.Fatalf("status = %#v, want no destructive mutation", statuses[len(statuses)-1])
 	}
+}
+
+// assertLayer checks that generation id records the path inventory of the Katl
+// image with digest.
+func assertLayer(t *testing.T, root, id, digest string) {
+	t.Helper()
+	records, err := generation.ReadExtensionRecords(root, id)
+	if err != nil {
+		t.Fatalf("ReadExtensionRecords(%s) error = %v", id, err)
+	}
+	if records != nil {
+		for _, layer := range records.Layers {
+			if layer.SHA256 != digest {
+				continue
+			}
+			if _, ok := layer.Image.Paths["usr/bin/kubelet"]; !ok {
+				t.Fatalf("generation %s layer %s paths = %v, want usr/bin/kubelet", id, digest, layer.Image.Paths)
+			}
+			return
+		}
+	}
+	t.Fatalf("generation %s records = %+v, want a layer for %s", id, records, digest)
 }
 
 // demoExtensionInstall is an install of an explicitly selected runtime image

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/apivip"
 	"github.com/katl-dev/katl/internal/installer/configapply"
@@ -147,6 +149,7 @@ func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 	if status.CommitState != generation.CommitStateCommitted || status.BootState != generation.BootStateGood || status.HealthState != generation.HealthStateHealthy || spec.Sysexts[0].PayloadVersion != "v1.36.2" {
 		t.Fatalf("candidate = spec %+v status %+v", spec, status)
 	}
+	assertLayer(t, root, "gen1", record.KubernetesSysextUpdate.TargetSysextSHA256)
 	if _, err := generation.PlanActivation(generation.RecordFromSplit(spec, status)); err != nil {
 		t.Fatalf("candidate activation plan: %v", err)
 	}
@@ -190,7 +193,11 @@ func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 	if len(spec.Sysexts) != 2 || spec.Sysexts[1].Name != "endpoint-advertiser" || spec.Sysexts[1].Path != "/var/lib/katl/generations/gen1/sysext/endpoint-advertiser.raw" {
 		t.Fatalf("candidate inherited sysext refs = %+v", spec.Sysexts)
 	}
-	if data, err := os.ReadFile(filepath.Join(root, "var/lib/katl/generations/gen1/sysext/endpoint-advertiser.raw")); err != nil || string(data) != "endpoint advertiser sysext" {
+	inherited, err := os.ReadFile(filepath.Join(root, "var/lib/katl/generations/gen0/sysext/endpoint-advertiser.raw"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "var/lib/katl/generations/gen1/sysext/endpoint-advertiser.raw")); err != nil || !bytes.Equal(data, inherited) {
 		t.Fatalf("candidate inherited sysext = %q, %v", data, err)
 	}
 	if len(spec.BundledConfexts) != 1 || spec.BundledConfexts[0].Path != "/var/lib/katl/generations/gen1/bundled-confext/runtime.raw" {
@@ -1038,6 +1045,28 @@ func TestExecutorRefusesUpgradeBeforeMutationWhenSafetyGateFails(t *testing.T) {
 	}
 }
 
+// assertLayer checks that generation id records the path inventory of the Katl
+// image with digest.
+func assertLayer(t *testing.T, root, id, digest string) {
+	t.Helper()
+	records, err := generation.ReadExtensionRecords(root, id)
+	if err != nil {
+		t.Fatalf("ReadExtensionRecords(%s) error = %v", id, err)
+	}
+	if records != nil {
+		for _, layer := range records.Layers {
+			if layer.SHA256 != digest {
+				continue
+			}
+			if _, ok := layer.Image.Paths["usr/bin/kubelet"]; !ok {
+				t.Fatalf("generation %s layer %s paths = %v, want usr/bin/kubelet", id, digest, layer.Image.Paths)
+			}
+			return
+		}
+	}
+	t.Fatalf("generation %s records = %+v, want a layer for %s", id, records, digest)
+}
+
 func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, operation.OperationRecord, time.Time) {
 	t.Helper()
 	external := role == "external-worker"
@@ -1057,7 +1086,7 @@ func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, 
 	writeTestFile(t, filepath.Join(root, "etc/kubernetes/kubelet.conf"), "apiVersion: v1\nkind: Config\nclusters:\n  - name: kubernetes\n    cluster:\n      certificate-authority-data: Y2E=\n      server: https://10.0.0.1:6443\ncontexts:\n  - name: system:node:cp-1@kubernetes\n    context:\n      cluster: kubernetes\n      user: system:node:cp-1\ncurrent-context: system:node:cp-1@kubernetes\nusers:\n  - name: system:node:cp-1\n    user:\n      client-certificate-data: Y2VydA==\n      client-key-data: a2V5\n")
 	writeTestFile(t, filepath.Join(root, "etc/kubernetes/manifests/kube-apiserver.yaml"), "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: kube-apiserver\n      command:\n        - kube-apiserver\n        - --advertise-address=10.0.0.1\n")
 	writeTestFile(t, filepath.Join(root, "etc/kubernetes/manifests/etcd.yaml"), "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: etcd\n      image: registry.k8s.io/etcd:3.6.5-0\n")
-	target := []byte("target Kubernetes sysext")
+	target := extensionimagetest.KatlSysext(t, "katl-kubernetes", "target")
 	targetDigest := sha256.Sum256(target)
 	targetSHA := hex.EncodeToString(targetDigest[:])
 	snapshot := testEtcdSnapshot()
@@ -1094,13 +1123,18 @@ func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	endpointAdvertiser := []byte("endpoint advertiser sysext")
+	endpointAdvertiser := extensionimagetest.KatlSysext(t, "katl-endpoint-advertiser")
 	endpointAdvertiserDigest := sha256.Sum256(endpointAdvertiser)
 	endpointAdvertiserPath := filepath.Join(root, "var/lib/katl/generations/gen0/sysext/endpoint-advertiser.raw")
 	if err := os.MkdirAll(filepath.Dir(endpointAdvertiserPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(endpointAdvertiserPath, endpointAdvertiser, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source := extensionimagetest.KatlSysext(t, "katl-kubernetes")
+	sourceDigest := sha256.Sum256(source)
+	if err := os.WriteFile(filepath.Join(root, "var/lib/katl/generations/gen0/sysext/kubernetes.raw"), source, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bundledConfext := []byte("runtime bundled confext")
@@ -1131,7 +1165,7 @@ func kubeadmUpgradeFixture(t *testing.T, role string) (string, operation.Store, 
 		Root: generation.RootSelection{Slot: "root-a", PartitionUUID: "aaaaaaaa-1111-2222-3333-444444444444", RuntimeVersion: "2026.11.6", RuntimeInterface: "katl-runtime-1", Architecture: "x86_64", RuntimeArtifactSHA256: testSHA(testBootRootImage())},
 		Boot: generation.BootSelection{UKIPath: "/efi/EFI/Linux/katl.efi", LoaderEntryPath: "loader/entries/katl-gen0.conf"},
 		Sysexts: []generation.ExtensionRef{
-			{Name: "kubernetes", Path: "/var/lib/katl/generations/gen0/sysext/kubernetes.raw", ActivationPath: "/run/extensions/katl-kubernetes.raw", SHA256: strings.Repeat("e", 64), ArtifactVersion: "v1.36.1", PayloadVersion: "v1.36.1", Architecture: "x86_64", Compatibility: generation.ExtensionCompatibility{RuntimeInterfaces: []string{"katl-runtime-1"}}},
+			{Name: "kubernetes", Path: "/var/lib/katl/generations/gen0/sysext/kubernetes.raw", ActivationPath: "/run/extensions/katl-kubernetes.raw", SHA256: hex.EncodeToString(sourceDigest[:]), ArtifactVersion: "v1.36.1", PayloadVersion: "v1.36.1", Architecture: "x86_64", Compatibility: generation.ExtensionCompatibility{RuntimeInterfaces: []string{"katl-runtime-1"}}},
 			{Name: "endpoint-advertiser", Path: "/var/lib/katl/generations/gen0/sysext/endpoint-advertiser.raw", ActivationPath: "/run/extensions/katl-endpoint-advertiser.raw", SHA256: hex.EncodeToString(endpointAdvertiserDigest[:]), ArtifactVersion: "2026.7.0-dev.0", PayloadVersion: "2026.7.0-dev.0", Architecture: "x86_64", Compatibility: generation.ExtensionCompatibility{RuntimeInterfaces: []string{"katl-runtime-1"}}},
 		},
 		BundledConfexts: []generation.ExtensionRef{{Name: "runtime", Path: "/var/lib/katl/generations/gen0/bundled-confext/runtime.raw", ActivationPath: "/run/confexts/katl-runtime.raw", SHA256: hex.EncodeToString(bundledConfextDigest[:]), ArtifactVersion: "2026.7.0-dev.0", PayloadVersion: "2026.7.0-dev.0", Architecture: "x86_64", Compatibility: generation.ExtensionCompatibility{RuntimeInterfaces: []string{"katl-runtime-1"}}}},

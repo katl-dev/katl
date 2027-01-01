@@ -290,7 +290,7 @@ spec:
 
 func retainedExtensionBase(t *testing.T, role string) (TrustedBundleRequest, string) {
 	t.Helper()
-	base := trustedBundleRequest(t.TempDir(), TrustedBundleRequest{})
+	base := trustedBundleRequest(t, t.TempDir(), TrustedBundleRequest{})
 	target := extensionrelease.Target{
 		Version:          base.CurrentRecord.Root.RuntimeVersion,
 		Architecture:     base.CurrentRecord.Root.Architecture,

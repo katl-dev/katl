@@ -610,7 +610,7 @@ func (e *Executor) prepareBootstrapRuntime(ctx context.Context, record operation
 	}); err != nil {
 		return operation.OperationRecord{}, err
 	}
-	result, err := bootstrapruntime.Prepare(e.Root, plan, startedAt)
+	result, err := bootstrapruntime.Prepare(ctx, e.Root, plan, startedAt)
 	if err != nil {
 		failedAt := e.clock()
 		_, artifactErr := e.Store.AddDiagnosticArtifact(record.OperationID, "prepare-bootstrap-runtime-error", []byte(inventory.Redact(err.Error())), failedAt)

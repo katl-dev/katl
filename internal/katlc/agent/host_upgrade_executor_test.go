@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/efiboot"
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
@@ -209,7 +210,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC)
-	endpointAdvertiserBytes := []byte("endpoint advertiser sysext")
+	endpointAdvertiserBytes := extensionimagetest.KatlSysext(t, "katl-endpoint-advertiser")
 	previous := generation.GenerationSpec{
 		APIVersion:     generation.APIVersion,
 		Kind:           generation.SpecKind,
@@ -300,7 +301,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		runtimeBytes = testRuntimeDeclaring(t, declares)
 	}
 	ukiBytes := []byte("next runtime uki")
-	nextEndpointAdvertiserBytes := []byte("next endpoint advertiser sysext")
+	nextEndpointAdvertiserBytes := extensionimagetest.KatlSysext(t, "katl-endpoint-advertiser", "next")
 	payloadRoot := filepath.Join(root, "payload")
 	if err := os.MkdirAll(filepath.Join(payloadRoot, "components/runtime"), 0o755); err != nil {
 		t.Fatal(err)
@@ -680,6 +681,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	if digest, err := generation.DigestDirectory(previousConfext); err != nil || digest != previousConfextSHA {
 		t.Fatalf("rollback host configuration changed: %s, %v", digest, err)
 	}
+	assertLayer(t, root, "gen1", testSHA(nextEndpointAdvertiserBytes))
 	candidateManifest, err := configapply.ReadGenerationManifest(root, "gen1")
 	if err != nil {
 		t.Fatal(err)

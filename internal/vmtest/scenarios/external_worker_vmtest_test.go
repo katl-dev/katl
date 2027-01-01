@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/devstorage"
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/vmtest"
@@ -258,6 +259,7 @@ func runExternalWorkerJoin(t *testing.T, smoke operationBackedSmokeRun) {
 	}
 	command("configure-control-plane", "cluster", "apply", "--config", configPaths["cp-1"])
 	command("bootstrap-control-plane", "cluster", "bootstrap", "--config", configPaths["cp-1"], "--init-node", "cp-1", "--kubeconfig-out", kubeconfig)
+	assertKatlLayer(t, ctx, cp, addresses["cp-1"], generation.KubernetesExtensionName, "usr/bin/kubelet")
 	command("configure-external-worker", "cluster", "apply", "--config", configPaths["worker-1"])
 	if err := portableExternalWorkerProxy(ctx, kubeconfig, result.RunDir, addresses["cp-1"]); err != nil {
 		t.Fatal(err)
@@ -292,6 +294,7 @@ func runExternalWorkerJoin(t *testing.T, smoke operationBackedSmokeRun) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertKatlLayer(t, ctx, worker, addresses["worker-1"], generation.KubernetesExtensionName, "usr/bin/kubelet")
 	if _, err := waitForKubectlNodes(ctx, kubeconfig, filepath.Join(result.RunDir, "nodes.txt"), 3*time.Minute, "node/cp-1", "node/worker-1"); err != nil {
 		t.Fatal(err)
 	}
@@ -370,4 +373,26 @@ func portableExternalWorkerProxy(ctx context.Context, kubeconfig, dir, address s
 	}
 	_, err = kubectlOutput(ctx, kubeconfig, "-n", "kube-system", "rollout", "restart", "daemonset/kube-proxy")
 	return err
+}
+
+// assertKatlLayer checks the layer that node's current generation records for
+// the Katl sysext named name.
+func assertKatlLayer(t *testing.T, ctx context.Context, node vmtest.RunningInstalledRuntimeNode, address, name, path string) {
+	t.Helper()
+	status, err := readAgentNodeStatus(ctx, node.Name, address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := "/var/lib/katl/generations/" + status.GetCurrentGenerationId() + "/"
+	spec, err := readNodeFile(ctx, node, dir+"spec.json", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := readNodeFile(ctx, node, dir+"extensions.json", 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vmtest.CheckKatlLayer(spec, records, name, path); err != nil {
+		t.Fatalf("%s: %v", node.Name, err)
+	}
 }

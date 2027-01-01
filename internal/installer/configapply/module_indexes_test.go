@@ -28,7 +28,7 @@ func TestApplyRemovesModuleIndexes(t *testing.T) {
 func testRemoveModuleIndexes(t *testing.T, keepKubernetes bool) {
 	t.Helper()
 	root := t.TempDir()
-	request := trustedBundleRequest(root, TrustedBundleRequest{})
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{})
 	if !keepKubernetes {
 		request.CurrentRecord.Sysexts = nil
 	}

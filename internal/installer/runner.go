@@ -1149,7 +1149,12 @@ func (writeInstallRecordStep) Run(ctx context.Context, install *Context) error {
 	}); err != nil {
 		return err
 	}
-	if err := generation.Initialize(install.TargetRoot, generation.SpecFromRecord(result.Record), generation.RuntimeExtensionRecords(generation.ExtensionRecords{Extensions: install.extensionEntries, Admissions: install.SystemExtensionAdmissions}, install.runtimeReadsUninventoried)); err != nil {
+	spec := generation.SpecFromRecord(result.Record)
+	records, err := generation.AttachLayers(ctx, install.TargetRoot, spec, generation.RuntimeExtensionRecords(generation.ExtensionRecords{Extensions: install.extensionEntries, Admissions: install.SystemExtensionAdmissions}, install.runtimeReadsUninventoried), install.moduleIndexes.Generated())
+	if err != nil {
+		return err
+	}
+	if err := generation.Initialize(install.TargetRoot, spec, records); err != nil {
 		return err
 	}
 	return recordStep(ctx, install, WriteInstallRecord)

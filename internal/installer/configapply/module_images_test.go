@@ -20,7 +20,7 @@ func TestApplyKernelImageLifecycle(t *testing.T) {
 		t.Skip("set KATL_TEST_IMAGE_MOUNTS=1 with image-mount privileges")
 	}
 	root := t.TempDir()
-	request := trustedBundleRequest(root, TrustedBundleRequest{})
+	request := trustedBundleRequest(t, root, TrustedBundleRequest{})
 	base := t.TempDir()
 	for _, name := range []string{"modules.order", "modules.builtin", "modules.builtin.modinfo"} {
 		writeModuleFixture(t, filepath.Join(base, "usr/lib/modules/6.12.1", name), "")

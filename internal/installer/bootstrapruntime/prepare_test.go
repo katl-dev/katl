@@ -2,6 +2,7 @@ package bootstrapruntime
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer"
 	"github.com/katl-dev/katl/internal/installer/bootstrapplan"
@@ -77,7 +79,7 @@ func TestPrepareMaterializesCandidateRuntimeWithoutBootDefault(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sysextPayload := []byte("kubernetes-sysext-payload")
+	sysextPayload := extensionimagetest.KatlSysext(t, "katl-kubernetes")
 	writeFile(t, filepath.Join(root, "var/lib/katl/artifacts/katlos-image/katl-kubernetes.raw"), string(sysextPayload))
 	writeFile(t, filepath.Join(root, "proc/cmdline"), "root=PARTUUID=old rootfstype=squashfs ro systemd.machine_id=old katl.generation=0 katl.root-slot=root-a console=ttyS0,115200n8 katl.vmtest_agent=1\n")
 	inputDir, err := installer.StoredKubeadmInputDir(root, "control-plane")
@@ -153,6 +155,7 @@ func TestPrepareMaterializesCandidateRuntimeWithoutBootDefault(t *testing.T) {
 	if result.Spec.Boot.LoaderEntryPath != "loader/entries/katl-1.conf" {
 		t.Fatalf("candidate loader entry path = %q", result.Spec.Boot.LoaderEntryPath)
 	}
+	assertLayer(t, root, "1", digest(sysextPayload))
 	commandLine := strings.Join(result.Spec.KernelCommandLine, " ")
 	if !strings.Contains(commandLine, "console=ttyS0,115200n8") || !strings.Contains(commandLine, "katl.vmtest_agent=1") || strings.Contains(commandLine, "root=PARTUUID=old") || strings.Contains(commandLine, "katl.generation=0") {
 		t.Fatalf("candidate kernel command line = %q", commandLine)
@@ -590,6 +593,28 @@ func TestPrepareRejectsStaleStoredKubeadmInputFile(t *testing.T) {
 	}
 }
 
+// assertLayer checks that generation id records the path inventory of the Katl
+// image with digest.
+func assertLayer(t *testing.T, root, id, digest string) {
+	t.Helper()
+	records, err := generation.ReadExtensionRecords(root, id)
+	if err != nil {
+		t.Fatalf("ReadExtensionRecords(%s) error = %v", id, err)
+	}
+	if records != nil {
+		for _, layer := range records.Layers {
+			if layer.SHA256 != digest {
+				continue
+			}
+			if _, ok := layer.Image.Paths["usr/bin/kubelet"]; !ok {
+				t.Fatalf("generation %s layer %s paths = %v, want usr/bin/kubelet", id, digest, layer.Image.Paths)
+			}
+			return
+		}
+	}
+	t.Fatalf("generation %s records = %+v, want a layer for %s", id, records, digest)
+}
+
 func preparePlan(t *testing.T, root string) bootstrapplan.Plan {
 	t.Helper()
 	previous, previousStatus := writeGenerationZero(t, root)
@@ -603,7 +628,7 @@ func preparePlan(t *testing.T, root string) bootstrapplan.Plan {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	sysextPayload := []byte("kubernetes-sysext-payload")
+	sysextPayload := extensionimagetest.KatlSysext(t, "katl-kubernetes")
 	writeFile(t, filepath.Join(root, "var/lib/katl/artifacts/katlos-image/katl-kubernetes.raw"), string(sysextPayload))
 	return bootstrapplan.Plan{
 		Operation: operation.OperationRecord{
@@ -690,7 +715,7 @@ func prepareSnapshot(t *testing.T, root string, plan bootstrapplan.Plan, now tim
 		return Result{}, err
 	}
 	plan.SelectedInput = bootstrapplan.InputSelection{Configuration: configuration, Input: plan.RuntimeInputs.KubeadmInput}
-	return Prepare(root, plan, now)
+	return Prepare(context.Background(), root, plan, now)
 }
 
 func fixtureKubeadmInput(root, ref string) (kubeadmconfig.Plan, error) {
