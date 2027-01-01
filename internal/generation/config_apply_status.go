@@ -358,16 +358,15 @@ func ValidateConfigApplyStatus(status ConfigApplyStatus) error {
 }
 
 var (
-	configApplyURLPattern                = regexp.MustCompile(`https?://[^\s]+`)
-	configApplyBootstrapTokenPattern     = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
-	configApplyDiscoveryTokenHashPattern = regexp.MustCompile(`(?i)\b(discovery-token-ca-cert-hash\s+)?sha256:[a-f0-9]{64}\b`)
-	configApplyBearerTokenPattern        = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	configApplyURLPattern            = regexp.MustCompile(`https?://[^\s]+`)
+	configApplyBootstrapTokenPattern = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
+	configApplyBearerTokenPattern    = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
 )
 
 func RedactConfigApplyMessage(value string) string {
 	value = redact.PrivateKeys(value)
 	value = configApplyBootstrapTokenPattern.ReplaceAllString(value, "[REDACTED BOOTSTRAP TOKEN]")
-	value = configApplyDiscoveryTokenHashPattern.ReplaceAllString(value, "${1}[REDACTED DISCOVERY TOKEN HASH]")
+	value = redact.DiscoveryHashes(value)
 	value = configApplyBearerTokenPattern.ReplaceAllString(value, "${1}[REDACTED]")
 	return configApplyURLPattern.ReplaceAllStringFunc(value, redactConfigApplyURL)
 }

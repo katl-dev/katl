@@ -203,6 +203,17 @@ func TestConfigApplyStatusRedactsFailureReason(t *testing.T) {
 	}
 }
 
+func TestRedactConfigApplyMessageKeepsContentDigests(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("0123456789abcdef", 4)
+	artifact := "fetch https://registry.example/v2/chrony/manifests/" + digest + " for chrony@" + digest
+	message := artifact + "; --discovery-token-ca-cert-hash " + digest
+
+	want := artifact + "; --discovery-token-ca-cert-hash [REDACTED DISCOVERY TOKEN HASH]"
+	if got := RedactConfigApplyMessage(message); got != want {
+		t.Fatalf("RedactConfigApplyMessage() = %q, want %q", got, want)
+	}
+}
+
 func TestConfigApplyRollbackFields(t *testing.T) {
 	status := validConfigApplyStatus(t)
 	status.Phase = ConfigApplyPhaseRollingBack

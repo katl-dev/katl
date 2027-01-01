@@ -562,19 +562,18 @@ func readinessDiagnostics(node PlannedNode, snapshot ReadinessSnapshot) []Diagno
 }
 
 var (
-	urlPattern                = regexp.MustCompile(`https?://[^\s]+`)
-	sha256DigestPattern       = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-	dnsLabelPattern           = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
-	bootstrapTokenPattern     = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
-	discoveryTokenHashPattern = regexp.MustCompile(`(?i)\b(discovery-token-ca-cert-hash\s+)?sha256:[a-f0-9]{64}\b`)
-	certificateKeyPattern     = regexp.MustCompile(`(?i)\b(certificate[-_ ]?key=?|certificateKey=?)\s*[a-f0-9]{64}\b`)
-	bearerTokenPattern        = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
+	urlPattern            = regexp.MustCompile(`https?://[^\s]+`)
+	sha256DigestPattern   = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	dnsLabelPattern       = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	bootstrapTokenPattern = regexp.MustCompile(`\b[a-z0-9]{6}\.[a-z0-9]{16}\b`)
+	certificateKeyPattern = regexp.MustCompile(`(?i)\b(certificate[-_ ]?key=?|certificateKey=?)\s*[a-f0-9]{64}\b`)
+	bearerTokenPattern    = regexp.MustCompile(`(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]+`)
 )
 
 func Redact(value string) string {
 	value = redact.PrivateKeys(value)
 	value = bootstrapTokenPattern.ReplaceAllString(value, "[REDACTED BOOTSTRAP TOKEN]")
-	value = discoveryTokenHashPattern.ReplaceAllString(value, "${1}[REDACTED DISCOVERY TOKEN HASH]")
+	value = redact.DiscoveryHashes(value)
 	value = certificateKeyPattern.ReplaceAllString(value, "${1}[REDACTED]")
 	value = redact.KubeconfigData(value)
 	value = bearerTokenPattern.ReplaceAllString(value, "${1}[REDACTED]")
