@@ -87,81 +87,101 @@ func MountPoint(extension generation.MountedExtension) string {
 	return path.Join(mountRoot, extension.ID, extension.Ref.SHA256)
 }
 
-// Withdraw stops the units of previous that next does not provide, then removes
-// the entries of previous that next does not keep, so that activating next
-// afterwards leaves only its own. A nil next removes the extension. Files that
-// the extension did not provide, such as an operator's drop-ins, stay.
+// Withdrawal is what replacing one image of an extension with another, or
+// removing the extension, takes away. It stops nothing: the caller stops Units
+// and then calls Remove, while the service manager can still load them.
+type Withdrawal struct {
+	// Units are the provided units that will be removed. A template is listed
+	// by its own name, and any instances of it are the units to stop.
+	Units []string
+
+	root           string
+	commands       map[string]string
+	files, dirs    []string
+	prefix, target string
+}
+
+// PlanWithdrawal returns what previous provides and next does not keep, so that
+// activating next after Remove leaves only its own entries. A nil next removes
+// the extension. Files that the extension did not provide, such as an
+// operator's drop-ins, are not part of it.
 //
-// It mounts both images, and changes nothing if next cannot be provided. It
-// does not reload the service manager, restart units that next keeps or undo
-// their enablement. It can be repeated after an interruption.
-func Withdraw(ctx context.Context, root string, previous generation.MountedExtension, next *generation.MountedExtension, commands imagemount.CommandRunner) error {
+// It mounts both images and fails if next cannot be provided, changing no entry.
+func PlanWithdrawal(ctx context.Context, root string, previous generation.MountedExtension, next *generation.MountedExtension, commands imagemount.CommandRunner) (Withdrawal, error) {
 	old, err := mountEntries(ctx, root, previous, commands)
 	if err != nil {
-		return err
+		return Withdrawal{}, err
 	}
 	var kept entries
+	var keepsPrefix bool
 	if next != nil {
 		if kept, err = mountEntries(ctx, root, *next, commands); err != nil {
-			return err
+			return Withdrawal{}, err
 		}
+		_, err = os.Stat(filepath.Join(root, MountPoint(*next), extensionrecord.Prefix(next.ID)))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Withdrawal{}, err
+		}
+		keepsPrefix = err == nil
 	}
 
-	var units, files []string
+	withdrawal := Withdrawal{root: root, commands: map[string]string{}}
 	for _, name := range old.unitFiles {
 		if slices.Contains(kept.unitFiles, name) {
 			continue
 		}
-		file := filepath.Join(root, unitDir, name)
-		if _, err := os.Lstat(file); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Lstat(filepath.Join(root, unitDir, name)); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return err
+			return Withdrawal{}, err
 		}
-		files = append(files, file)
-		// A file in a subdirectory is a drop-in, not a unit. A template is
-		// stopped through its instances.
+		withdrawal.files = append(withdrawal.files, name)
+		// A file in a subdirectory is a drop-in, not a unit.
 		if !strings.Contains(name, "/") {
-			units = append(units, strings.Replace(name, "@.", "@*.", 1))
+			withdrawal.Units = append(withdrawal.Units, name)
 		}
 	}
-	// A unit is stopped while its file is still there, so a repeat of an
-	// interrupted call does not ask the service manager for a unit it may have
-	// forgotten.
-	if len(units) > 0 {
-		if err := commands.Run(ctx, "systemctl", append([]string{"stop"}, units...)...); err != nil {
-			return fmt.Errorf("stop units of extension %s: %w", previous.ID, err)
-		}
-	}
-
 	for name, target := range old.commands {
-		if kept.commands[name] == target {
-			continue
+		if kept.commands[name] != target {
+			withdrawal.commands[name] = target
 		}
-		if err := removeLink(filepath.Join(root, commandDir, name), target); err != nil {
+	}
+	for _, name := range old.unitDirs {
+		if !slices.Contains(kept.unitDirs, name) {
+			withdrawal.dirs = append(withdrawal.dirs, name)
+		}
+	}
+	if !keepsPrefix {
+		withdrawal.prefix = filepath.Join(root, prefixDir, previous.ID)
+		withdrawal.target = path.Join(MountPoint(previous), extensionrecord.Prefix(previous.ID))
+	}
+	return withdrawal, nil
+}
+
+// Remove removes the withdrawn entries. It does not reload the service manager,
+// and can be repeated after an interruption.
+func (w Withdrawal) Remove() error {
+	for name, target := range w.commands {
+		if err := removeLink(filepath.Join(w.root, commandDir, name), target); err != nil {
 			return err
 		}
 	}
-	for _, file := range files {
-		if err := os.Remove(file); err != nil {
+	for _, name := range w.files {
+		if err := os.Remove(filepath.Join(w.root, unitDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
 	// Deepest first. A directory that holds anything else stays.
-	for _, name := range slices.Backward(old.unitDirs) {
-		if slices.Contains(kept.unitDirs, name) {
-			continue
-		}
-		err := os.Remove(filepath.Join(root, unitDir, name))
+	for _, name := range slices.Backward(w.dirs) {
+		err := os.Remove(filepath.Join(w.root, unitDir, name))
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTEMPTY) {
 			return err
 		}
 	}
-	if next != nil {
+	if w.prefix == "" {
 		return nil
 	}
-	private := path.Join(MountPoint(previous), extensionrecord.Prefix(previous.ID))
-	return removeLink(filepath.Join(root, prefixDir, previous.ID), private)
+	return removeLink(w.prefix, w.target)
 }
 
 // removeLink removes link if it still leads to target.
