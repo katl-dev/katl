@@ -169,6 +169,11 @@ The command stops immediately on the first failed or recovery-required node and
 does not send mutating upgrade requests to the remaining nodes. Their
 pre-upgrade snapshot preparation has already completed.
 
+A node whose upgrade fails or is stopped restarts kubelet and advertises the
+managed API endpoint again once its local API server is ready, without a reboot.
+If it cannot, the operation's next action asks you to run
+`katlctl node reboot` on that node first.
+
 To resume an interrupted rollout, restore the same configuration revision
 and rerun the command. Interrupting `katlctl` does not stop an operation a node
 has already accepted; the interrupted command names that operation and how to
