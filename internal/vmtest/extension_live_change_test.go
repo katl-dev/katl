@@ -72,13 +72,16 @@ func daemonExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 
 // runExtensionLiveChange installs, updates, fails to update and removes a
 // daemon extension on a running node, which must not reboot or touch any
-// process the change does not own. refs name the daemon's versions 1, 2 and the
-// broken 3, then the bystander. configuration selects no extension.
-func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, configuration string, refs []string) {
+// process the change does not own. registry ends with the daemon's versions 1, 2
+// and the broken 3, then the bystander. configuration selects no extension.
+func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, configuration string, registry *guestExtensionRegistry) {
 	t.Helper()
 	recordAsDevelopment(t, ctx, guest, currentGenerationFromGuest(t, ctx, guest))
 	bootID := guestBootID(t, ctx, client)
-	// The node has rebooted since the registry was served to it.
+	// The node has rebooted since the registry was served to it, and a later
+	// registry has replaced its CA.
+	refs := registry.refs[len(registry.refs)-4:]
+	writeGuestFile(t, ctx, guest, extensionRegistryCAPath, []byte(readFile(t, filepath.Join(registry.caDir, "extension-registry-ca.pem"))), 0o644)
 	trustGuestExtensionRegistry(t, ctx, guest)
 	// The restarted agent is active before it accepts management connections.
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {

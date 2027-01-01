@@ -62,12 +62,13 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	// requirements until a release advertises the ABI, so the images of the prefix extensions reach
 	// it in bundles that declare none. Such a bundle does not hold v3 images,
 	// so the node gets the inspected entries packed as squashfs.
-	refs := serveGuestExtensionRegistry(t, ctx, guest,
+	registry := serveGuestExtensionRegistry(t, ctx, guest,
 		prefixExtensionRequest(t, ctx, facts, level), secondExtensionRequest(t, ctx, facts, level), kernel,
 		daemonExtensionRequest(t, ctx, facts, level, daemonExtension, "v1", false, replacement),
 		daemonExtensionRequest(t, ctx, facts, level, daemonExtension, "v2", false, replacement),
 		daemonExtensionRequest(t, ctx, facts, level, daemonExtension, "v3", true, replacement),
-		daemonExtensionRequest(t, ctx, facts, level, bystanderExtension, "v1", false)).refs
+		daemonExtensionRequest(t, ctx, facts, level, bystanderExtension, "v1", false))
+	refs := registry.refs
 	// The restarted agent is active before it accepts management connections.
 	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {
 		if _, err := runKatlctlOutcome(t, ctx, result, katlctl, prefixExtension+"-agent-ready", "node", "status", "cp-1"); err == nil {
@@ -159,7 +160,7 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 
 	runKatlctl(t, ctx, result, katlctl, prefixExtension+"-live-select", "node", "generations", "select", without, "cp-1")
 	reboot("host-reboot-"+prefixExtension+"-live", without)
-	runExtensionLiveChange(t, ctx, guest, client, result, katlctl, endpoint, strings.Replace(configuration, `desiredVersion: "100"`, `desiredVersion: "101"`, 1), refs[3:])
+	runExtensionLiveChange(t, ctx, guest, client, result, katlctl, endpoint, strings.Replace(configuration, `desiredVersion: "100"`, `desiredVersion: "101"`, 1), registry)
 	return guest, client
 }
 
