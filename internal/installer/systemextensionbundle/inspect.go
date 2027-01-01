@@ -149,6 +149,8 @@ type inspector struct {
 	hooked         []extensionfacts.HookedFile
 	// exportLookups counts the baseline export lookups that symbol binding makes.
 	exportLookups int
+	// bindingSteps counts the words and definers that symbol binding reads.
+	bindingSteps int
 }
 
 // maxObjectFailures bounds the errors reported for one object, whatever rules
