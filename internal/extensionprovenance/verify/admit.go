@@ -12,12 +12,13 @@ import (
 
 // Admit classifies the supplied attestations and binds the verdict to a selection.
 func Admit(trust TrustRoot, request Request, attestations []Attestation, listed bool, writer extensionprovenance.Writer) (extensionprovenance.Record, []extensionprovenance.Source, error) {
-	return admit(trust, request, slices.Clone(attestations), listed, writer)
+	return admit(trust, request, slices.Clone(attestations), listed, "", writer)
 }
 
 // admit takes ownership of attestations and clears the bytes of those that
-// classify as out of scope, which the record does not retain.
-func admit(trust TrustRoot, request Request, attestations []Attestation, listed bool, writer extensionprovenance.Writer) (extensionprovenance.Record, []extensionprovenance.Source, error) {
+// classify as out of scope, which the record does not retain. A non-empty
+// incomplete says why the listing stopped short and ends the reason.
+func admit(trust TrustRoot, request Request, attestations []Attestation, listed bool, incomplete string, writer extensionprovenance.Writer) (extensionprovenance.Record, []extensionprovenance.Source, error) {
 	policyDigest, err := request.Policy.Digest(extensionrelease.ValidateRepository)
 	if err != nil {
 		return extensionprovenance.Record{}, nil, err
@@ -66,9 +67,37 @@ func admit(trust TrustRoot, request Request, attestations []Attestation, listed 
 	if trust.cacheErr != nil && !trust.Current && record.Verdict == extensionprovenance.Unavailable {
 		reasons = append(reasons, trust.cacheErr.Error())
 	}
+	if incomplete != "" {
+		reasons = append(reasons, incomplete)
+	}
+	for i := range reasons {
+		reasons[i] = reasonLine(reasons[i])
+	}
 	record.Reason = strings.Join(reasons, "\n")
 	if err := record.Validate(extensionrelease.ValidateRepository); err != nil {
 		return extensionprovenance.Record{}, nil, fmt.Errorf("invalid extension admission record: %w", err)
 	}
 	return record, hints, nil
+}
+
+// A record's reason holds one line per attestation and per cause. The lines can
+// carry text chosen by a registry or by whoever pushed a referrer, so each is
+// bounded here and kept from adding lines or control characters. An overlong
+// line loses its middle: it starts with what it is about and ends with what a
+// retry can do.
+const (
+	maxReasonLine = 768
+	reasonTail    = 256
+	reasonElision = " ... "
+)
+
+func reasonLine(text string) string {
+	line := extensionprovenance.Printable(text)
+	if len(line) <= maxReasonLine {
+		return line
+	}
+	head := line[:maxReasonLine-len(reasonElision)-reasonTail]
+	tail := line[len(line)-reasonTail:]
+	// The cuts can split a rune.
+	return strings.ToValidUTF8(head, "") + reasonElision + strings.ToValidUTF8(tail, "")
 }
