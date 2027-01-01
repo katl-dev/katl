@@ -417,9 +417,14 @@ model. Rollback selection is defined in
 `docs/internal/rollback-selection-rules.md`; transaction details are defined in
 `docs/internal/boot-selection-transaction.md`.
 
+The same record notes a live promotion made in this boot. Until the reboot, a
+boot health success for the booted generation then changes nothing: the
+promoted generation stays the default and active one. Without that note the
+selection would read as a boot-menu pick of the previous known-good.
+
 ## Boot-menu picks
 
-With no trial pending, activation accepts any generation that the kernel booted, because the boot menu offers every retained generation that may boot. A healthy boot of a committed or superseded one makes it the default. A healthy pick of the previous known-good records the replaced default, if that is known-good, as the previous known-good, so that alternating between the two from the menu stays supported. A pick that leaves recovery or a failed generation records no previous known-good instead. A pending trial admits only its own targets.
+With no trial pending, activation accepts any generation that the kernel booted, because the boot menu offers every retained generation that may boot. A healthy boot of a committed or superseded one makes it the default. A healthy pick of the previous known-good records the replaced default, if that is known-good, as the previous known-good, so that alternating between the two from the menu stays supported. A one-shot boot keeps both the default and the previous known-good. A pick that leaves recovery or a failed generation records no previous known-good instead. A pending trial admits only its own targets.
 
 The booted release applies its own rules. Releases up to 2026.12.2 activate a boot-menu pick only when it is the default, the previous known-good, a selected target, or a known-good generation while recovery is required, and they record no previous known-good after a pick of the previous known-good.
 
