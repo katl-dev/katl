@@ -251,3 +251,35 @@ func TestPathsAllowOnlyKubernetesToProvideItsPrograms(t *testing.T) {
 		t.Fatalf("Kubernetes layer providing kubelet: %v", err)
 	}
 }
+
+// Published Kubernetes payloads and the endpoint advertiser both hold mkosi's
+// SSH units. Neither is the operator's, so a selection is not judged by them.
+func TestPathsIgnoreCollisionsBetweenKatlImages(t *testing.T) {
+	request := keptExtensionPaths(t, legacyArtifactKind, driverImage(extensionrecord.Sysext, "usr/bin/tool"), "accept-and-warn")
+	records, err := generation.ReadExtensionRecords(request.Root, request.CurrentRecord.GenerationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	units := fileInventory(
+		"usr/lib/systemd/system-preset/80-mkosi-ssh.preset",
+		"usr/lib/systemd/system/ssh.socket",
+		"usr/lib/systemd/system/ssh@.service",
+	)
+	var layers []generation.LayerEntry
+	for _, name := range []string{"katl-kubernetes.raw", "katl-endpoint-advertiser.raw"} {
+		layers = append(layers, generation.LayerEntry{Image: extensionfacts.Image{FileName: name, Class: extensionrecord.Sysext, Paths: units}})
+	}
+
+	warnings, err := CheckSystemExtensionPaths(SystemExtensionPaths{
+		TargetFacts: func() (targetfacts.Facts, error) {
+			return targetfacts.Facts{Policy: targetfacts.Policy{LegacyAcceptanceRule: "accept-and-warn"}}, nil
+		},
+		Node:    request.CurrentManifest.Node,
+		Records: records.Extensions,
+		Layers:  layers,
+	})
+
+	if err != nil || len(warnings) != 0 {
+		t.Fatalf("CheckSystemExtensionPaths() = %q, %v, want the selection admitted without warnings", warnings, err)
+	}
+}

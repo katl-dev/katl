@@ -283,7 +283,8 @@ Three exceptions are deliberate.
 - An operator file that replaces a path from a bundled confext is allowed
   and shown in the plan, as ADR-012 defines.
 - Katl's own images are checked as owners, so an extension cannot shadow
-  them, but their content is not subject to the layout rules.
+  them, but their content is not subject to the layout rules. A conflict
+  between two of them is not a conflict of the selection.
 - The kernel module owner authorizes replacements. For a candidate that
   includes a release-owned kernel extension, that owner already composes the
   module dependency indexes that overlay the base's and validates each

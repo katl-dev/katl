@@ -363,6 +363,8 @@ no path that the base ships as a link into `/run/katl`, which covers
 `/opt/katl`, `/usr/local/bin` and the Kubernetes links. The one exception is
 the Kubernetes payload, which may provide exactly its six linked names, merged
 or mounted. ADR-020's path conflict check owns the refusal and the exception.
+For a legacy bundle the severity follows ADR-020's legacy rule, so the conflict
+is shown until the first `accept-and-warn` target and refused from it.
 
 A root that merges v3 extensions keeps doing so from its own code, and a root
 that mounts them never merges them. The change that starts mounting v3

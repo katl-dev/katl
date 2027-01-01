@@ -135,11 +135,10 @@ type PathResult struct {
 // the owners of a candidate selection. Paths are compared after their ancestors
 // are resolved through the base's symbolic links.
 //
-// The base and the operator's files are each compared with bundles only, and all
-// other owners with one another. authorized maps a path to the one image that
-// may provide it over the base, as kernelmodule.AuthorizedPaths returns it.
-// legacyRefuses is the target's legacy rule: without it a conflict with a legacy
-// bundle on either side is a warning.
+// Only collisions with a bundle on at least one side are judged. authorized maps
+// a path to the one image that may provide it over the base, as
+// kernelmodule.AuthorizedPaths returns it. legacyRefuses is the target's legacy
+// rule: without it a conflict with a legacy bundle on either side is a warning.
 //
 // A nil base skips the base rules and the link resolution, so two owners that
 // reach one file through different base links are not compared.
@@ -241,16 +240,13 @@ func (l *pathLayer) rank() int {
 	}
 }
 
+// compared reports whether either side is a bundle. The base, Katl's images and
+// the operator's files are not a selection's, so a collision among them says
+// nothing about it. A published Kubernetes payload and the endpoint advertiser
+// hold the same units.
 func compared(a, b PathOwnerKind) bool {
 	bundle := func(kind PathOwnerKind) bool { return kind == BundleOwner || kind == LegacyBundleOwner }
-	switch {
-	case a == baseOwner || a == NodeConfigurationOwner:
-		return bundle(b)
-	case b == baseOwner || b == NodeConfigurationOwner:
-		return bundle(a)
-	default:
-		return true
-	}
+	return bundle(a) || bundle(b)
 }
 
 // mergedNames selects the entries of an image that reach the merged tree and
