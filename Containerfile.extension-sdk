@@ -1,4 +1,4 @@
-# The extension SDK image: the builder that every `katlctl system-extension`
+# The extension SDK image: the builder that every `katl-extension`
 # author command and the reusable build workflow run. scripts/extension-sdk
 # builds it from a context that holds the statically linked builder and a copy
 # of the glibc ABI baseline.

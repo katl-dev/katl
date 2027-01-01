@@ -86,7 +86,7 @@ var releaseExceptions = withKernelPublication([]releaseException{
 	// The production release call still selects release versions.
 	{workflowSite{productionWorkflowPath, "(workflow)", "(workflow)"}, "gap", 992, "TestKatlReleaseArtifactVersion", []string{"env.KATL_VERSION ${{ inputs.version }}"}},
 	{workflowSite{productionWorkflowPath, "assemble", "Assemble and verify installer ISO"}, "gap", 935, "", []string{"shell"}},
-	{workflowSite{productionWorkflowPath, "assemble", "Build katlctl"}, "gap", 935, "", []string{"shell"}},
+	{workflowSite{productionWorkflowPath, "assemble", "Build katlctl and katl-extension"}, "gap", 935, "", []string{"shell"}},
 	{workflowSite{productionWorkflowPath, "assemble", "Download release extension closures"}, "gap", 935, "", []string{"shell"}},
 	{workflowSite{productionWorkflowPath, "assemble", "Package install and upgrade images concurrently"}, "gap", 935, "", []string{"shell"}},
 	{workflowSite{productionWorkflowPath, "assemble", "Record disk margin"}, "gap", 935, "", []string{"shell"}},

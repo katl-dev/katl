@@ -85,7 +85,7 @@ func TestAuthorJourney(t *testing.T) {
 		t.Fatalf("build with a path = %v, want a refusal", err)
 	}
 	// Building before pinning says which step is missing.
-	if _, err := runCommand(t, "build", "demo"); err == nil || !strings.Contains(err.Error(), "katlctl system-extension pin demo 1.0.0") {
+	if _, err := runCommand(t, "build", "demo"); err == nil || !strings.Contains(err.Error(), "katl-extension pin demo 1.0.0") {
 		t.Fatalf("build before pin = %v, want the pin command to run", err)
 	}
 
@@ -115,7 +115,7 @@ func TestAuthorJourney(t *testing.T) {
 		"version       1.0.0 (revision 1)",
 		"architecture  x86_64",
 		"layout        _build/extensions/demo/1.0.0-katl.1 (OCI layout)",
-		"not run; run `katlctl system-extension test demo --target IMAGE`",
+		"not run; run `katl-extension test demo --target IMAGE`",
 	} {
 		if !strings.Contains(output, want) {
 			t.Errorf("build output lacks %q:\n%s", want, output)

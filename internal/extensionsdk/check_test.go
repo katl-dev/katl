@@ -296,7 +296,7 @@ func TestCheckRefusesLayoutWithoutItsSBOM(t *testing.T) {
 
 			output, err := testExtension(t, "no-image")
 			if err == nil || errors.Is(err, errStaticTier) || output != "" ||
-				!strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run katlctl system-extension build demo again") {
+				!strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "run katl-extension build demo again") {
 				t.Errorf("test = %q, %v; want no report, %q and the command to rebuild", output, err, want)
 			}
 		})
@@ -416,14 +416,14 @@ func TestCheckCannotRun(t *testing.T) {
 		}
 	}
 
-	refused(t, image, "no built layout for demo 1.0.0-katl.1; run katlctl system-extension build demo first")
-	refused(t, image, "no built layout for demo 1.0.0-katl.1; run katlctl system-extension build demo 1.0.0 first", "1.0.0")
+	refused(t, image, "no built layout for demo 1.0.0-katl.1; run katl-extension build demo first")
+	refused(t, image, "no built layout for demo 1.0.0-katl.1; run katl-extension build demo 1.0.0 first", "1.0.0")
 	refused(t, image, `has no version "2.0.0"`, "2.0.0")
 
 	exportLayout(t, nil, sysextInput(t, bytes.Repeat([]byte("sysext"), 4096)))
 	refused(t, targetImage(t, func(f *target) { f.facts = nil }),
 		"the KatlOS image at --target carries no target facts. Use a KatlOS image from a newer release")
-	const useTargetRelease = "Use the katlctl and extension SDK of that image's KatlOS release"
+	const useTargetRelease = "Use the katl-extension and extension SDK of that image's KatlOS release"
 	newer := targetImage(t, func(f *target) { f.facts.SchemaVersion = 3 })
 	refused(t, newer, "schema version 3 is newer than this program")
 	refused(t, newer, useTargetRelease)

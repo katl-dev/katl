@@ -27,11 +27,12 @@
         env.CGO_ENABLED = "0";
       };
       buildKatlGo = pkgs: args: pkgs.buildGoModule (goPackage // args);
-      katlctlPackageFor =
-        pkgs:
+      # The programs that are also released as workstation binaries.
+      katlCliPackageFor =
+        pname: pkgs:
         buildKatlGo pkgs {
-          pname = "katlctl";
-          subPackages = [ "cmd/katlctl" ];
+          inherit pname;
+          subPackages = [ "cmd/${pname}" ];
           nativeBuildInputs = [ pkgs.installShellFiles ];
           ldflags = [
             "-s"
@@ -41,16 +42,17 @@
             "-X main.date=${self.lastModifiedDate or "unknown"}"
           ];
           postInstall = ''
-            "$out/bin/katlctl" completion bash > katlctl.bash
-            "$out/bin/katlctl" completion fish > katlctl.fish
-            "$out/bin/katlctl" completion zsh > katlctl.zsh
-            installShellCompletion --cmd katlctl \
-              --bash katlctl.bash \
-              --fish katlctl.fish \
-              --zsh katlctl.zsh
+            "$out/bin/${pname}" completion bash > ${pname}.bash
+            "$out/bin/${pname}" completion fish > ${pname}.fish
+            "$out/bin/${pname}" completion zsh > ${pname}.zsh
+            installShellCompletion --cmd ${pname} \
+              --bash ${pname}.bash \
+              --fish ${pname}.fish \
+              --zsh ${pname}.zsh
           '';
-          meta.mainProgram = "katlctl";
+          meta.mainProgram = pname;
         };
+      katlctlPackageFor = katlCliPackageFor "katlctl";
       katlQueuePackageFor =
         pkgs:
         let
@@ -240,6 +242,7 @@
           in
           {
             inherit katlctl;
+            katl-extension = katlCliPackageFor "katl-extension" pkgs;
             katl-queue = katlQueuePackageFor pkgs;
             katl-dev-evidence = katlDevEvidencePackageFor pkgs;
             default = katlctl;

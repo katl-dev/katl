@@ -47,6 +47,8 @@ maps the concepts you know to their KatlOS equivalents.
   in `cluster.yaml`.
 - [`katlctl` command map](reference/katlctl.md) helps you find a command or use
   it in automation.
+- [`katl-extension` command map](reference/katl-extension.md) covers building,
+  checking and publishing your own system extensions.
 - [Release artifacts](reference/release-artifacts.md) explains which files you
   need for each install or upgrade method.
 

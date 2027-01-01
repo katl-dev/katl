@@ -7,6 +7,7 @@ The files you need depend on where you run `katlctl` and how the node boots.
 | --- | --- |
 | Run `katlctl` on Linux x86-64 | `katlctl-<version>-linux-amd64` |
 | Run `katlctl` on an Apple Silicon Mac | `katlctl-<version>-darwin-arm64` |
+| Author system extensions | `katl-extension-<version>-linux-amd64` or `katl-extension-<version>-darwin-arm64` |
 | Install from USB or virtual media | `katl-installer.iso` |
 | Boot the installer with a UEFI executable | `katl-installer.efi` |
 | Boot the installer with a separate kernel and initial RAM disk | `katl-installer.vmlinuz` and `katl-installer.initrd` |
@@ -19,6 +20,7 @@ installer, which writes the OS image to the selected disk. Use the same
 release files for every node and supply the node's configuration when it boots.
 
 - [Install katlctl](../install-katlctl.md#install-the-release-binary)
+- [Install katl-extension](katl-extension.md#install)
 - [Install from the ISO](../installing.md)
 - [Install with PXE and Matchbox](../install-pxe-matchbox.md)
 - [Upgrade a KatlOS host](../operations/upgrade-host.md)

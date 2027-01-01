@@ -128,7 +128,7 @@ func TestExtensionSDKRefusesAnUnknownContract(t *testing.T) {
 	for _, label := range []string{"2", "", "3.1"} {
 		engine := &sdkEngine{label: label, present: true}
 		err := engine.sdk("2026.11.9").Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "install the katlctl release that matches the SDK") {
+		if err == nil || !strings.Contains(err.Error(), "install the katl-extension release that matches the SDK") {
 			t.Errorf("label %q: error = %v, want a contract refusal", label, err)
 		}
 		for _, call := range engine.calls {

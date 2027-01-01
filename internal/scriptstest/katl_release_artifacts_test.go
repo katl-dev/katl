@@ -476,16 +476,16 @@ func TestKatlReleaseArtifactNotesGuidanceSelection(t *testing.T) {
 	}
 }
 
-func TestKatlReleaseArtifactBuildKatlctl(t *testing.T) {
+func TestKatlReleaseArtifactBuildCLIs(t *testing.T) {
 	t.Parallel()
 	repo := repoRoot(t)
 	buildDir := t.TempDir()
 	version := "2026.7.0-rc.1"
 	commit := strings.Repeat("a", 40)
-	cmd := exec.Command(filepath.Join(repo, "scripts", "katl-release-artifacts"), "build-katlctl", version)
+	cmd := exec.Command(filepath.Join(repo, "scripts", "katl-release-artifacts"), "build-clis", version)
 	cmd.Dir = repo
 	// Release builds are stamped from a clone, which
-	// TestKatlReleaseArtifactVerifyKatlctl covers with a fixture repository.
+	// TestKatlReleaseArtifactVerifyCLIs covers with a fixture repository.
 	// This build is from the developer's checkout, where a linked worktree
 	// would be stamped from whatever .git directory lies above it.
 	cmd.Env = append(
@@ -497,7 +497,7 @@ func TestKatlReleaseArtifactBuildKatlctl(t *testing.T) {
 		"KATL_BUILD_DATE=2026-07-11T00:00:00Z",
 	)
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build katlctl failed: %v\n%s", err, output)
+		t.Fatalf("build workstation binaries failed: %v\n%s", err, output)
 	}
 
 	linuxPath := filepath.Join(buildDir, "katlctl-"+version+"-linux-amd64")
@@ -510,6 +510,11 @@ func TestKatlReleaseArtifactBuildKatlctl(t *testing.T) {
 			t.Fatalf("katlctl version output missing %q: %q", value, output)
 		}
 	}
+	// The released tool's version names the extension SDK it runs.
+	output, err = exec.Command(filepath.Join(buildDir, "katl-extension-"+version+"-linux-amd64"), "version").CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(output), "katl-extension version="+version+" commit="+commit) {
+		t.Fatalf("released katl-extension version = %q, %v", output, err)
+	}
 	macPath := filepath.Join(buildDir, "katlctl-"+version+"-darwin-arm64")
 	macBinary, err := macho.Open(macPath)
 	if err != nil {
@@ -520,34 +525,37 @@ func TestKatlReleaseArtifactBuildKatlctl(t *testing.T) {
 		t.Fatalf("macOS katlctl CPU = %v, want arm64", macBinary.Cpu)
 	}
 
-	for _, target := range []struct{ os, arch string }{{"linux", "amd64"}, {"darwin", "arm64"}} {
-		name := fmt.Sprintf("katlctl-%s-%s-%s", version, target.os, target.arch)
-		path := filepath.Join(buildDir, name)
-		var metadata struct {
-			ArtifactKind string `json:"artifactKind"`
-			Version      string `json:"version"`
-			OS           string `json:"os"`
-			Architecture string `json:"architecture"`
-			SHA256       string `json:"sha256"`
-			SizeBytes    int64  `json:"sizeBytes"`
-		}
-		if err := json.Unmarshal(mustReadFile(t, path+".json"), &metadata); err != nil {
-			t.Fatal(err)
-		}
-		digest := sha256.Sum256(mustReadFile(t, path))
-		if metadata.ArtifactKind != "katl.operator-cli.v1" || metadata.Version != version || metadata.OS != target.os || metadata.Architecture != target.arch || metadata.SHA256 != hex.EncodeToString(digest[:]) {
-			t.Fatalf("%s metadata = %#v", name, metadata)
-		}
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if metadata.SizeBytes != info.Size() {
-			t.Fatalf("%s size = %d, metadata = %d", name, info.Size(), metadata.SizeBytes)
-		}
-		checksum := string(mustReadFile(t, path+".sha256"))
-		if !strings.Contains(checksum, metadata.SHA256+"  "+name) {
-			t.Fatalf("%s checksum = %q", name, checksum)
+	for _, cli := range []string{"katlctl", "katl-extension"} {
+		for _, target := range []struct{ os, arch string }{{"linux", "amd64"}, {"darwin", "arm64"}} {
+			name := fmt.Sprintf("%s-%s-%s-%s", cli, version, target.os, target.arch)
+			path := filepath.Join(buildDir, name)
+			var metadata struct {
+				ArtifactKind string `json:"artifactKind"`
+				Name         string `json:"name"`
+				Version      string `json:"version"`
+				OS           string `json:"os"`
+				Architecture string `json:"architecture"`
+				SHA256       string `json:"sha256"`
+				SizeBytes    int64  `json:"sizeBytes"`
+			}
+			if err := json.Unmarshal(mustReadFile(t, path+".json"), &metadata); err != nil {
+				t.Fatal(err)
+			}
+			digest := sha256.Sum256(mustReadFile(t, path))
+			if metadata.ArtifactKind != "katl.operator-cli.v1" || metadata.Name != cli || metadata.Version != version || metadata.OS != target.os || metadata.Architecture != target.arch || metadata.SHA256 != hex.EncodeToString(digest[:]) {
+				t.Fatalf("%s metadata = %#v", name, metadata)
+			}
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if metadata.SizeBytes != info.Size() {
+				t.Fatalf("%s size = %d, metadata = %d", name, info.Size(), metadata.SizeBytes)
+			}
+			checksum := string(mustReadFile(t, path+".sha256"))
+			if !strings.Contains(checksum, metadata.SHA256+"  "+name) {
+				t.Fatalf("%s checksum = %q", name, checksum)
+			}
 		}
 	}
 }
@@ -788,12 +796,16 @@ func writeRequiredReleaseArtifacts(t *testing.T, dir string) []string {
 		"katlos-upgrade-2026.7.0-rc.0-x86_64.squashfs",
 		"katlctl-2026.7.0-rc.0-linux-amd64",
 		"katlctl-2026.7.0-rc.0-darwin-arm64",
+		"katl-extension-2026.7.0-rc.0-linux-amd64",
+		"katl-extension-2026.7.0-rc.0-darwin-arm64",
 	}
 	for _, name := range names {
 		writeReleaseArtifact(t, dir, name)
 	}
-	setReleaseArtifactTarget(t, dir, "katlctl-2026.7.0-rc.0-linux-amd64", "linux", "amd64")
-	setReleaseArtifactTarget(t, dir, "katlctl-2026.7.0-rc.0-darwin-arm64", "darwin", "arm64")
+	for _, cli := range []string{"katlctl", "katl-extension"} {
+		setReleaseArtifactTarget(t, dir, cli+"-2026.7.0-rc.0-linux-amd64", "linux", "amd64")
+		setReleaseArtifactTarget(t, dir, cli+"-2026.7.0-rc.0-darwin-arm64", "darwin", "arm64")
+	}
 	return names
 }
 
@@ -832,7 +844,7 @@ func TestKatlReleaseLTSStage(t *testing.T) {
 	repo, buildDir := repoRoot(t), t.TempDir()
 	names := writeRequiredReleaseArtifacts(t, buildDir)
 	for _, name := range names {
-		if strings.HasPrefix(name, "katlctl-") {
+		if strings.HasPrefix(name, "katlctl-") || strings.HasPrefix(name, "katl-extension-") {
 			continue
 		}
 		path := filepath.Join(buildDir, name+".json")
@@ -866,7 +878,7 @@ func TestKatlReleaseLTSStage(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("stage: %v\n%s", err, out)
 	}
-	for _, name := range []string{"katl-installer-lts.iso", "katl-installer-lts.vmlinuz", "katl-runtime-lts.extensions.json", "katlos-lts-install-2026.7.0-rc.0-x86_64.squashfs", "katlos-lts-upgrade-2026.7.0-rc.0-x86_64.squashfs", "katlctl-2026.7.0-rc.0-linux-amd64", "katlctl-2026.7.0-rc.0-darwin-arm64"} {
+	for _, name := range []string{"katl-installer-lts.iso", "katl-installer-lts.vmlinuz", "katl-runtime-lts.extensions.json", "katlos-lts-install-2026.7.0-rc.0-x86_64.squashfs", "katlos-lts-upgrade-2026.7.0-rc.0-x86_64.squashfs", "katlctl-2026.7.0-rc.0-linux-amd64", "katlctl-2026.7.0-rc.0-darwin-arm64", "katl-extension-2026.7.0-rc.0-linux-amd64", "katl-extension-2026.7.0-rc.0-darwin-arm64"} {
 		if _, err := os.Stat(filepath.Join(output, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -1095,7 +1107,34 @@ func releaseNoteSubjects(notes string) []string {
 	return subjects
 }
 
-func TestKatlReleaseArtifactVerifyKatlctl(t *testing.T) {
+func TestKatlReleaseArtifactStageRejectsMissingBinary(t *testing.T) {
+	t.Parallel()
+	repo := repoRoot(t)
+	for _, missing := range []string{
+		"katlctl-2026.7.0-rc.0-linux-amd64",
+		"katl-extension-2026.7.0-rc.0-linux-amd64",
+		"katl-extension-2026.7.0-rc.0-darwin-arm64",
+	} {
+		t.Run(missing, func(t *testing.T) {
+			buildDir := t.TempDir()
+			writeRequiredReleaseArtifacts(t, buildDir)
+			if err := os.Remove(filepath.Join(buildDir, missing)); err != nil {
+				t.Fatal(err)
+			}
+
+			cmd := exec.Command(filepath.Join(repo, "scripts", "katl-release-artifacts"), "stage", "2026.7.0-rc.0", filepath.Join(t.TempDir(), "dist"))
+			cmd.Dir = repo
+			cmd.Env = append(os.Environ(), "KATL_MKOSI_BUILD_DIR="+buildDir, "KATL_ARCHITECTURE=x86_64")
+			output, err := cmd.CombinedOutput()
+			if err == nil || !strings.Contains(string(output), "release artifact is missing: "+filepath.Join(buildDir, missing)) {
+				t.Fatalf("error = %v, output = %q, want %s reported missing", err, output, missing)
+			}
+		})
+	}
+}
+
+func TestKatlReleaseArtifactVerifyCLIs(t *testing.T) {
+	t.Parallel()
 	repo := repoRoot(t)
 	source := t.TempDir()
 	buildDir := t.TempDir()
@@ -1120,6 +1159,7 @@ func TestKatlReleaseArtifactVerifyKatlctl(t *testing.T) {
 	}
 	write("go.mod", "module example.invalid/katl\n\ngo 1.21\n")
 	write("cmd/katlctl/main.go", "package main\n\nfunc main() {}\n")
+	write("cmd/katl-extension/main.go", "package main\n\nfunc main() {}\n")
 	git("init", "-q")
 	git("add", ".")
 	git("commit", "-q", "-m", "fixture")
@@ -1147,14 +1187,35 @@ func TestKatlReleaseArtifactVerifyKatlctl(t *testing.T) {
 			if tc.dirty {
 				write("mkosi.conf.d/ci-downloads.conf", "[Build]\n")
 			}
-			if output, err := run("build-katlctl"); err != nil {
-				t.Fatalf("build katlctl: %v\n%s", err, output)
+			if output, err := run("build-clis"); err != nil {
+				t.Fatalf("build: %v\n%s", err, output)
 			}
-			output, err := run("verify-katlctl")
+			output, err := run("verify-clis")
 			if (err == nil) != tc.pass {
-				t.Fatalf("verify katlctl = %v, want pass=%v\n%s", err, tc.pass, output)
+				t.Fatalf("verify = %v, want pass=%v\n%s", err, tc.pass, output)
 			}
 		})
+	}
+
+	// A binary left over from another commit is refused, whichever program it is.
+	stale := filepath.Join(buildDir, "katl-extension-"+version+"-darwin-arm64")
+	if err := os.Remove(filepath.Join(source, "mkosi.conf.d", "ci-downloads.conf")); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := run("build-clis"); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	old := mustReadFile(t, stale)
+	git("commit", "-q", "--allow-empty", "-m", "next")
+	if output, err := run("build-clis"); err != nil {
+		t.Fatalf("build: %v\n%s", err, output)
+	}
+	if err := os.WriteFile(stale, old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	output, err := run("verify-clis")
+	if want := "katl-extension-" + version + "-darwin-arm64 was not built from revision"; err == nil || !strings.Contains(string(output), want) {
+		t.Fatalf("verify = %v, want %q\n%s", err, want, output)
 	}
 }
 
