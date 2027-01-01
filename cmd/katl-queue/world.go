@@ -95,7 +95,12 @@ type world struct {
 func (w world) eligible(pr openPR) bool {
 	targets := pr.BaseRef == w.Branch || w.Stacks[pr.Number].admits(pr.BaseRef)
 	return !pr.Draft && !pr.Fork && targets &&
-		!strings.HasPrefix(pr.BaseRef, "release/") && !strings.HasPrefix(pr.HeadRef, "release/")
+		!releaseBranch(pr.BaseRef) && !releaseBranch(pr.HeadRef)
+}
+
+// releaseBranch reports whether the branch is a release/<version> branch.
+func releaseBranch(name string) bool {
+	return strings.HasPrefix(name, "release/")
 }
 
 // removalKind classifies the latest removal by how katl-queue treats it.

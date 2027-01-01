@@ -478,16 +478,21 @@ func TestPublishExactBase(t *testing.T) {
 
 // Auto-merge is pinned to the head the caller decided on.
 func TestEnableAutoMergePinsHead(t *testing.T) {
-	var got []string
-	run := func(_ context.Context, input []byte, args ...string) ([]byte, error) {
-		got = args
-		return nil, nil
-	}
-	if err := EnableAutoMerge(context.Background(), run, "example/katl", 7, "abc"); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"pr", "merge", "7", "--auto", "--squash", "--match-head-commit", "abc", "--repo", "example/katl"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("args = %q, want %q", got, want)
+	for method, enable := range map[string]func(context.Context, Runner, string, int, string) error{
+		"--squash": EnableAutoMerge,
+		"--rebase": EnableRebaseAutoMerge,
+	} {
+		var got []string
+		run := func(_ context.Context, input []byte, args ...string) ([]byte, error) {
+			got = args
+			return nil, nil
+		}
+		if err := enable(context.Background(), run, "example/katl", 7, "abc"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"pr", "merge", "7", "--auto", method, "--match-head-commit", "abc", "--repo", "example/katl"}
+		if !slices.Equal(got, want) {
+			t.Errorf("args = %q, want %q", got, want)
+		}
 	}
 }

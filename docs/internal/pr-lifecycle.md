@@ -88,6 +88,8 @@ post it.
 Approval is checked when `katl-queue` enqueues. It is not checked again in the
 queue, and GitHub does not check it when auto-merge is enabled without
 `katl-queue`. A head pushed while auto-merge is on stays `landing`.
+A pull request into a release branch has no merge queue: `enqueue` gives it
+[rebase auto-merge](../../cmd/katl-queue/README.md#enqueue) without this check.
 
 ## Stacks
 

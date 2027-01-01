@@ -605,9 +605,16 @@ func (r removalEvent) failedChecks() []failedCheck {
 }
 
 func (g *gh) enableAutoMerge(ctx context.Context, number int, head string) error {
-	return automationpr.EnableAutoMerge(ctx, func(ctx context.Context, input []byte, args ...string) ([]byte, error) {
-		return runGHWithInput(ctx, string(input), args...)
-	}, g.repo(), number, head)
+	return automationpr.EnableAutoMerge(ctx, runAutomation, g.repo(), number, head)
+}
+
+func (g *gh) enableRebaseAutoMerge(ctx context.Context, number int, head string) error {
+	return automationpr.EnableRebaseAutoMerge(ctx, runAutomation, g.repo(), number, head)
+}
+
+// runAutomation is the automationpr.Runner that reports failures as ghError.
+func runAutomation(ctx context.Context, input []byte, args ...string) ([]byte, error) {
+	return runGHWithInput(ctx, string(input), args...)
 }
 
 func (g *gh) failedRunLog(ctx context.Context, runID int64) ([]byte, error) {

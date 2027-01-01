@@ -127,6 +127,15 @@ it reports its position. Otherwise it enables auto-merge. GitHub admits the
 PR once its required checks pass. Use `status` or a watch to see whether
 admission has happened.
 
+A PR into a `release/<version>` branch, such as a batch with one commit per
+backport, never joins the merge queue. `enqueue` enables rebase auto-merge
+bound to the head it read, so each commit lands with its message. It refuses a
+PR that is closed, a draft, held, gated, has changes requested or a failed
+required check, contains a merge commit or a commit without a `Release-Note:`
+trailer, is behind its base branch, or already has auto-merge with another
+method (run `katl-queue dequeue 123` first). It does not check review approval,
+because each backport is reviewed on its own PR.
+
 A PR whose paths require review needs a [recorded approval](#review),
 whether or not it is stacked. The automation PRs that update the kernel pins
 or the mkosi builder lock need none. `autopilot` and a `watch` that queues a

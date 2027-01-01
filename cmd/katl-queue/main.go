@@ -43,7 +43,10 @@ Commands:
                     in one request, after their required checks pass;
                     --allow-pending-conflict enqueues it despite a conflict with
                     a PR waiting to join, accepting that the queue removes
-                    whichever of the two joins second
+                    whichever of the two joins second. A PR into a
+                    release/<version> branch gets rebase auto-merge instead, so
+                    its commits land as they are; each needs a Release-Note
+                    trailer, and review approval is not checked
   dequeue PR        remove PR from the merge queue and turn off its auto-merge,
                     or say why GitHub refuses
   stack submit PR|BRANCH PR|BRANCH [PR|BRANCH...]
@@ -627,9 +630,10 @@ func enqueue(ctx context.Context, g *gh, number int, allowPending bool, out io.W
 }
 
 // enqueueAtHead queues the pull request, and for a stacked one every unmerged
-// pull request below it. A non-empty head is the one the pull request must
-// still have, and marks a caller that has already decided to enqueue it and
-// does not wait for checks.
+// pull request below it. A pull request into a release branch gets rebase
+// auto-merge instead, and only when asked for by hand. A non-empty head is the
+// one the pull request must still have, and marks a caller that has already
+// decided to enqueue it and does not wait for checks.
 func enqueueAtHead(ctx context.Context, g *gh, number int, head string, allowPending bool, out io.Writer) error {
 	// GitHub refuses auto-merge for a stacked pull request.
 	_, stacked, err := g.stackOf(ctx, number)
@@ -638,6 +642,18 @@ func enqueueAtHead(ctx context.Context, g *gh, number int, head string, allowPen
 	}
 	if stacked {
 		return enqueueStack(ctx, g, number, head, allowPending, g.recordAdmissions, out)
+	}
+
+	target, err := g.pullRequest(ctx, number)
+	if err != nil {
+		return err
+	}
+	if releaseBranch(target.BaseRefName) {
+		// Only autopilot passes a head, and it leaves release branches alone.
+		if head != "" {
+			return fmt.Errorf("#%d targets %s, which only an enqueue by hand manages", number, target.BaseRefName)
+		}
+		return enqueueRelease(ctx, g, target, out)
 	}
 
 	pr, pending, err := checkFor(ctx, g, number, head == "", true, out)
