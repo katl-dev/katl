@@ -631,6 +631,10 @@ func TestKubernetesUpgradeWithWorkerAlreadyAtTarget(t *testing.T) {
 					generation: &agentapi.Generation{GenerationId: "gen-1", CommitState: "committed", HealthState: "healthy", Sysexts: []*agentapi.ExtensionRef{{Name: "kubernetes", PayloadVersion: version}}},
 					etcdStatus: healthyRolloutEtcd(),
 				}
+				// An installed node gets its Kubernetes sysext with the join.
+				if state == "not-configured" {
+					clients[node.ManagementEndpoint].generation.Sysexts = nil
+				}
 			}
 			previous, previousEndpoint := dialKatlcAgent, dialKubernetesEndpoint
 			t.Cleanup(func() { dialKatlcAgent, dialKubernetesEndpoint = previous, previousEndpoint })
@@ -652,5 +656,23 @@ func TestKubernetesUpgradeWithWorkerAlreadyAtTarget(t *testing.T) {
 				t.Fatalf("error = %v, control plane planned = %t, worker requests = %v", err, planned, clients["192.0.2.3:9443"].submitRequests)
 			}
 		})
+	}
+}
+
+func TestKubernetesUpgradeRefusesClusterWithNoJoinedControlPlane(t *testing.T) {
+	clusterConfig, contextPath := writeKubernetesUpgradeConfig(t, "v1.36.2", workstation.Node{Name: "cp-1", ManagementEndpoint: "192.0.2.1:9443", SystemRole: inventory.RoleControlPlane, EnrollmentID: "enrollment-cp-1", MachineID: "machine"})
+	client := healthyKubernetesUpgradeClient()
+	client.nodeStatus.Kubernetes = &agentapi.KubernetesStatus{State: "not-configured"}
+	client.generation.Sysexts = nil
+	previous := dialKatlcAgent
+	t.Cleanup(func() { dialKatlcAgent = previous })
+	dialKatlcAgent = func(context.Context, string) (katlcAgentConnection, error) {
+		return katlcAgentConnection{Client: client, Close: func() error { return nil }}, nil
+	}
+
+	err := run(context.Background(), []string{"kubernetes", "upgrade", "--config", clusterConfig, "--context-file", contextPath, "--plan", "--timeout", "1m"}, io.Discard, io.Discard)
+
+	if err == nil || !strings.Contains(err.Error(), "katlctl cluster bootstrap") || len(client.submitRequests) != 0 {
+		t.Fatalf("error = %v, requests = %v", err, client.submitRequests)
 	}
 }
