@@ -309,6 +309,14 @@ with `release:` is shown as `release-owned`. An `unsigned` attestation whose
 signer no policy source allows prints the `systemExtensionPolicy.sources` entry
 that would accept it.
 
+`config bundle` and `install apply` with `ClusterConfig` YAML check each
+selection before they download the extension and list the same table. The config
+bundle keeps the reference as you wrote it, with the content and the verdict of
+the digest that was checked. `install apply` checks every node it may install
+before it contacts an installer. An `invalid` verdict writes no bundle and
+installs no node. `install apply --plan` stops after the table and contacts no
+installer.
+
 An `invalid` verdict stops the command before any node is changed. So does a
 `--timeout` that expires during admission, which is not a verdict; rerun with a
 longer one. A verdict that a node already holds is checked again from its

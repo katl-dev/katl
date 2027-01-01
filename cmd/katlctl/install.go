@@ -36,6 +36,7 @@ type installApplyOptions struct {
 	nodeName                           string
 	destructiveStorageAcknowledgements []string
 	noWait                             bool
+	plan                               bool
 	timeout                            time.Duration
 	output                             string
 	verbose                            bool
@@ -131,6 +132,11 @@ multiple nodes, JSON output is an array of reports, including skipped nodes and
 their reasons.
 Use --node to select one node before overriding its address with --endpoint.
 
+Before it contacts any installer, the command checks the provenance of every
+bundle: selection in ClusterConfig YAML and lists the verdicts. An invalid
+attestation stops it before any node is installed. --plan stops after the
+verdicts.
+
 An installer that carries no KatlOS image, such as katl-installer.efi started
 from the system disk, needs one named: pass --katlos-image-url and
 --katlos-image-metadata with the ClusterConfig. The installer downloads that
@@ -153,6 +159,7 @@ after the installer accepts the configuration.`,
 	cmd.Flags().StringVar(&opts.katlosImageMetadata, "katlos-image-metadata", "", "install image metadata JSON published with --katlos-image-url")
 	cmd.Flags().StringArrayVar(&opts.destructiveStorageAcknowledgements, "acknowledge-storage-wipe", nil, "deprecated: wipe intent is configured by wipe: true")
 	_ = cmd.Flags().MarkHidden("acknowledge-storage-wipe")
+	cmd.Flags().BoolVar(&opts.plan, "plan", false, "report the provenance of the selected system extensions without contacting an installer; needs a ClusterConfig")
 	cmd.Flags().BoolVar(&opts.noWait, "no-wait", false, "return after the installer accepts the bundle")
 	cmd.Flags().DurationVar(&opts.timeout, "timeout", opts.timeout, "per-node wait timeout for the install and, separately, for its first boot")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "log skipped nodes and the reason each was skipped")
@@ -204,6 +211,9 @@ func runInstallApply(ctx context.Context, opts installApplyOptions, stdout, stde
 	if err != nil {
 		return err
 	}
+	if opts.plan && managementIdentities == nil {
+		return fmt.Errorf("--plan needs ClusterConfig YAML; the extensions in a config bundle were checked by config bundle")
+	}
 	inventory := configbundle.BundleManifest{
 		Cluster: configbundle.ClusterRecord{BootstrapInventory: inv},
 	}
@@ -214,8 +224,18 @@ func runInstallApply(ctx context.Context, opts installApplyOptions, stdout, stde
 
 	nodes := inventory.Nodes
 	allNodes := strings.TrimSpace(opts.nodeName) == "" && strings.TrimSpace(opts.endpoint) == ""
+	admitter, admissions, err := admitInstallExtensions(ctx, opts, inventory, planning, allNodes, stderr)
+	if err != nil {
+		return err
+	}
+	if opts.plan {
+		return writeInstallPlan(stdout, opts.output, admissions)
+	}
+	if err := writeExtensionPlan(stderr, admissions); err != nil {
+		return err
+	}
 	if !allNodes || len(nodes) == 1 {
-		skippedAt, rebooting, err := applyInstallNode(ctx, opts, inventory, planning, acknowledgements, allNodes, stdout, stderr)
+		skippedAt, rebooting, err := applyInstallNode(ctx, opts, inventory, planning, admitter, acknowledgements, allNodes, stdout, stderr)
 		if err != nil {
 			return err
 		}
@@ -239,7 +259,7 @@ func runInstallApply(ctx context.Context, opts installApplyOptions, stdout, stde
 		if opts.output == "json" {
 			writer = &output
 		}
-		skippedAt, installedNode, err := applyInstallNode(ctx, nodeOpts, inventory, planning, acknowledgements, true, writer, stderr)
+		skippedAt, installedNode, err := applyInstallNode(ctx, nodeOpts, inventory, planning, admitter, acknowledgements, true, writer, stderr)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("node %s: %w", node.Name, err))
 		} else if skippedAt == "" {
@@ -270,6 +290,53 @@ func runInstallApply(ctx context.Context, opts installApplyOptions, stdout, stde
 	return errors.Join(failures...)
 }
 
+// admitInstallExtensions admits the bundle selections of every node this command
+// may install, before it contacts any installer, so that a refused selection
+// installs no node. The returned admitter makes each node's compilation fetch
+// what was judged here. It is nil when there is nothing to admit: a config
+// bundle was admitted when it was compiled.
+func admitInstallExtensions(ctx context.Context, opts installApplyOptions, cluster configbundle.BundleManifest, planning configbundle.PlanningInputs, allNodes bool, stderr io.Writer) (configbundle.ExtensionAdmitter, []extensionPlanEntry, error) {
+	selects, err := sourceHasSystemExtensions(opts.configPath)
+	if err != nil || !selects {
+		return nil, nil, err
+	}
+	if !allNodes || len(cluster.Nodes) == 1 {
+		name, err := selectInstallNode(cluster, opts.nodeName)
+		if err != nil {
+			return nil, nil, err
+		}
+		planning.Nodes = []string{name}
+	}
+	planning.KatlosImage = opts.katlosImage
+
+	admitter := newExtensionAdmitter(ctx, stderr, nil)
+	admissionCtx, cancel := context.WithTimeout(ctx, opts.timeout)
+	defer cancel()
+	planned, err := configbundle.PlanConfiguration(configbundle.BuildRequest{
+		Context:           admissionCtx,
+		SourcePath:        opts.configPath,
+		Planning:          planning,
+		ExtensionAdmitter: admitter,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("compile --config %s: %w", opts.configPath, explainAdmissionError(err))
+	}
+	return admitter, compiledExtensionEntries(planned.SystemExtensionReport), nil
+}
+
+func writeInstallPlan(out io.Writer, output string, admissions []extensionPlanEntry) error {
+	if output == "json" {
+		return json.NewEncoder(out).Encode(struct {
+			Extensions []extensionPlanEntry `json:"extensions"`
+		}{append([]extensionPlanEntry{}, admissions...)})
+	}
+	if len(admissions) == 0 {
+		_, err := fmt.Fprintln(out, "no system extensions are selected; there is no provenance to check")
+		return err
+	}
+	return writeExtensionPlan(out, admissions)
+}
+
 // reportSkippedInstall keeps skipped nodes in JSON reports but logs them in text
 // mode only with --verbose, so routine bulk runs show just the nodes installed.
 func reportSkippedInstall(opts installApplyOptions, report installHandoffReport, stdout, stderr io.Writer) error {
@@ -293,7 +360,7 @@ func skipDetailHint(opts installApplyOptions) string {
 // applyInstallNode installs the selected node. When no installer at the node's
 // endpoint is waiting for configuration, it reports the node as skipped and
 // returns that endpoint.
-func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster configbundle.BundleManifest, planning configbundle.PlanningInputs, acknowledgements []string, skipUnavailable bool, stdout, stderr io.Writer) (string, *installedNode, error) {
+func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster configbundle.BundleManifest, planning configbundle.PlanningInputs, admitter configbundle.ExtensionAdmitter, acknowledgements []string, skipUnavailable bool, stdout, stderr io.Writer) (string, *installedNode, error) {
 	nodeName, err := selectInstallNode(cluster, opts.nodeName)
 	if err != nil {
 		return "", nil, err
@@ -334,7 +401,7 @@ func applyInstallNode(ctx context.Context, opts installApplyOptions, cluster con
 		}
 	}
 	extensions.ManagementIdentities = planning.ManagementIdentities
-	config, err := loadKatlConfig(opts.configPath, installApplyCreator, extensions, stderr)
+	config, err := loadKatlConfig(waitCtx, opts.configPath, installApplyCreator, extensions, admitter, stderr)
 	if err != nil {
 		return "", nil, err
 	}

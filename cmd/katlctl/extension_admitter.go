@@ -14,11 +14,19 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 )
 
 // extensionRegistryClient is replaced by tests that serve their own registry.
 var extensionRegistryClient *http.Client
+
+// fetchExtension acquires a bundle for a compilation through the client that
+// its admission used.
+func fetchExtension(ctx context.Context, request systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
+	request.Client = extensionRegistryClient
+	return systemextensionbundle.Resolve(ctx, request)
+}
 
 // nodeAdmissions is what a node already holds about its extensions.
 type nodeAdmissions struct {
@@ -38,6 +46,21 @@ type extensionAdmitter struct {
 	read    nodeAdmissionReader
 	lookups verify.Lookups
 	held    map[string]nodeAdmissions
+	// tags and admitted keep one command's resolutions and verdicts, so that a
+	// command that compiles once per node fetches what it judged first.
+	tags     map[string]string
+	admitted map[admittedBundle]admittedVerdict
+}
+
+type admittedBundle struct {
+	repository     string
+	manifestDigest string
+	policyDigest   string
+}
+
+type admittedVerdict struct {
+	record extensionprovenance.Record
+	hints  []extensionprovenance.Source
 }
 
 var _ configbundle.ExtensionAdmitter = (*extensionAdmitter)(nil)
@@ -51,6 +74,8 @@ func newExtensionAdmitter(ctx context.Context, progress io.Writer, read nodeAdmi
 		read:     read,
 		lookups:  invocationLookups(ctx, progress),
 		held:     make(map[string]nodeAdmissions),
+		tags:     make(map[string]string),
+		admitted: make(map[admittedBundle]admittedVerdict),
 	}
 }
 
@@ -72,7 +97,14 @@ func invocationLookups(ctx context.Context, warnings io.Writer) verify.Lookups {
 }
 
 func (a *extensionAdmitter) ResolveTag(ctx context.Context, ref string) (string, error) {
-	return payloadbundle.ResolveTag(ctx, ref, extensionRegistryClient)
+	if manifestDigest := a.tags[ref]; manifestDigest != "" {
+		return manifestDigest, nil
+	}
+	manifestDigest, err := payloadbundle.ResolveTag(ctx, ref, extensionRegistryClient)
+	if err == nil {
+		a.tags[ref] = manifestDigest
+	}
+	return manifestDigest, err
 }
 
 // node reads each node once. A node that cannot be read is treated as holding
@@ -115,12 +147,21 @@ func (a *extensionAdmitter) Recorded(ctx context.Context, node string, repositor
 }
 
 func (a *extensionAdmitter) Admit(ctx context.Context, repository reference.Named, manifestDigest string, policy extensionprovenance.Policy) (extensionprovenance.Record, []extensionprovenance.Source, error) {
+	policyDigest, err := policy.Digest(extensionrelease.ValidateRepository)
+	if err != nil {
+		return extensionprovenance.Record{}, nil, err
+	}
+	key := admittedBundle{repository: repository.Name(), manifestDigest: manifestDigest, policyDigest: policyDigest}
+	if verdict, ok := a.admitted[key]; ok {
+		return verdict.record, verdict.hints, nil
+	}
 	subject := fmt.Sprintf("phase=extension-admission repository=%s digest=%s", repository.Name(), manifestDigest)
 	fmt.Fprintf(a.progress, "%s status=started\n", subject)
 	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: version}
 	record, hints, err := verify.CollectAndAdmit(ctx, repository, manifestDigest, policy, writer, a.lookups, extensionRegistryClient, true)
 	if err == nil && ctx.Err() == nil {
 		fmt.Fprintf(a.progress, "%s verdict=%s\n", subject, record.Verdict)
+		a.admitted[key] = admittedVerdict{record: record, hints: hints}
 	}
 	return record, hints, err
 }

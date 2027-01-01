@@ -59,6 +59,48 @@ func resolveSystemExtensionBundles(ctx context.Context, source SourceConfig, pla
 	return source, bundles, nil
 }
 
+// admitAcquisition judges the bundle selections of the nodes being compiled
+// before any of their content is fetched. The returned fetch acquires each
+// admitted tag at the digest that was judged, while the compiled selection keeps
+// the reference as written: its content travels with the bundle, and a node that
+// runs that reference sees no change to it.
+func admitAcquisition(ctx context.Context, admitter ExtensionAdmitter, source SourceConfig, selected []string, fetch func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error)) (admissions, func(context.Context, systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error), error) {
+	if fetch == nil {
+		fetch = systemextensionbundle.Resolve
+	}
+	acquired := source
+	acquired.Spec.Nodes = slices.DeleteFunc(slices.Clone(source.Spec.Nodes), func(node SourceNode) bool {
+		return len(selected) > 0 && !slices.Contains(selected, node.Name)
+	})
+	_, selections, err := configurationSelections(acquired)
+	if err != nil {
+		return admissions{}, nil, err
+	}
+	nodes := make([]admissionNode, 0, len(acquired.Spec.Nodes))
+	for _, node := range acquired.Spec.Nodes {
+		nodes = append(nodes, admissionNode{name: node.Name, policy: source.Spec.SystemExtensionPolicy, selections: selections[node.Name]})
+	}
+	admitted, err := admitExtensions(ctx, admitter, nodes)
+	if err != nil {
+		return admissions{}, nil, err
+	}
+
+	pins := make(map[string]string)
+	for _, node := range nodes {
+		for i, selection := range node.selections {
+			if selection.Bundle != "" {
+				pins[selection.Bundle] = admitted.selections[node.name][i].Bundle
+			}
+		}
+	}
+	return admitted, func(ctx context.Context, request systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
+		if pinned := pins[request.Reference]; pinned != "" {
+			request.Reference = pinned
+		}
+		return fetch(ctx, request)
+	}, nil
+}
+
 func verifyEmbeddedExtensionSelections(archive ociArchive, records []SystemExtensionBundleRecord, install manifest.Manifest) error {
 	target := extensionTarget(install.KatlosImage, install.KatlosImage.ExtensionRelease)
 	for _, extension := range install.Node.SystemExtensions {

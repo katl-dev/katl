@@ -252,7 +252,7 @@ func TestRunClusterApplyManagementAddressMovesOnlyProxyListener(t *testing.T) {
 	}
 	render := func(path string) []byte {
 		t.Helper()
-		loaded, err := loadKatlConfig(path, configBundleCreator, configbundle.PlanningInputs{}, nil)
+		loaded, err := loadKatlConfig(context.Background(), path, configBundleCreator, configbundle.PlanningInputs{}, nil, nil)
 		if err != nil {
 			t.Fatalf("load %s: %v", path, err)
 		}
