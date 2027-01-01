@@ -1313,6 +1313,9 @@ func (s *Server) conflictingOperation(locks []string) (string, error) {
 	}
 	for _, id := range ids {
 		record, err := s.Store.Read(id)
+		if operation.Unaccepted(err) {
+			continue
+		}
 		if err != nil {
 			return "", err
 		}

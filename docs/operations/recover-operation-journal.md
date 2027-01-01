@@ -24,6 +24,10 @@ other journal damage stops with the files and cause, and changes nothing.
 > in a VM with the original TPM, a replaced TPM and no TPM, on a volume that
 > needed no repair.
 
+An operation listed as `journal-obstructed` whose next step says that nothing
+ran needs no repair: power was lost while the node was recording the request,
+before anything was done. It blocks nothing, so run the command again.
+
 ## Before you start
 
 - Keep console or out-of-band access to the node and this release's installer

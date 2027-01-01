@@ -379,6 +379,9 @@ func validateNoDirtyPreBootstrapOperations(root string, generationLabel string, 
 	}
 	for _, id := range ids {
 		record, err := store.Read(id)
+		if operation.Unaccepted(err) {
+			continue
+		}
 		if err != nil {
 			return fmt.Errorf("read operation %s: %w", id, err)
 		}
