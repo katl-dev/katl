@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,24 +28,19 @@ func TestExtensionPayloadStatusPaths(t *testing.T) {
 
 	for _, test := range []struct {
 		name      string
-		mountinfo string
-		running   generation.GenerationSpec
+		running   runningExtensions
+		spec      generation.GenerationSpec
 		active    bool
 		mountPath string
 	}{
-		{name: "mounted", mountinfo: "90 1 7:0 / " + mountPath + " ro - erofs /dev/loop0 ro\n", running: spec, active: true, mountPath: mountPath},
-		{name: "not mounted", running: spec},
+		{name: "mounted", running: observedImage(), spec: spec, active: true, mountPath: mountPath},
+		{name: "not as selected", running: observedImage("selected but not mounted"), spec: spec},
 		{name: "selected for the next boot"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			root := t.TempDir()
-			info := filepath.Join(root, "proc/self/mountinfo")
-			if err := os.MkdirAll(filepath.Dir(info), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			writeTestFile(t, info, test.mountinfo)
+			test.running.mounted = mounted
 
-			got := extensionPayloadStatus(test.running, spec, runningExtensions{root: root, mounted: mounted}, extension)[0]
+			got := extensionPayloadStatus(test.spec, spec, test.running, extension)[0]
 			if !got.GetSelected() || got.GetActive() != test.active || got.GetMountPath() != test.mountPath || got.GetActivationPath() != "" {
 				t.Fatalf("payload status = %v, want selected, active %t, mount %q and no activation path", got, test.active, test.mountPath)
 			}

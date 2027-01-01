@@ -193,24 +193,23 @@ func extensionStagingState(root string, spec generation.GenerationSpec, extensio
 	return "staged"
 }
 
-// runningExtensions is what is observed of the running generation's extensions:
-// systemd's report of the merged ones and the mounts of the mounted ones.
+// runningExtensions is what is observed of the running generation's extensions,
+// merged and mounted.
 type runningExtensions struct {
-	root    string
 	mounted []generation.MountedExtension
 	merge   generation.MergeObservation
-	// mergeUnknown reports that the merge could not be observed.
+	// mergeUnknown reports that the node could not be observed.
 	mergeUnknown bool
 }
 
 func observeRunningExtensions(ctx context.Context, root, id string, mounted []generation.MountedExtension, runner ToolRunner) runningExtensions {
-	running := runningExtensions{root: root, mounted: mounted, mergeUnknown: true}
+	running := runningExtensions{mounted: mounted, mergeUnknown: true}
 	if id == "" || runner == nil {
 		return running
 	}
-	observation, err := generation.ObserveRunningMerge(ctx, root, id, mergeRunner(runner))
+	observation, err := extensionmount.ObserveRunning(ctx, root, id, mergeRunner(runner))
 	if err != nil {
-		log.Printf("observe the merged extensions of generation %s: %v", id, err)
+		log.Printf("observe the extensions of generation %s: %v", id, err)
 		return running
 	}
 	running.merge, running.mergeUnknown = observation, false
@@ -234,12 +233,11 @@ func (r runningExtensions) payload(spec generation.GenerationSpec, payload manif
 	if !ok {
 		return false, true
 	}
-	if extension, ok := r.mount(ref); ok {
-		active, err := extensionmount.Active(r.root, extension)
-		return err == nil && active, true
-	}
 	if r.mergeUnknown {
 		return false, false
+	}
+	if extension, ok := r.mount(ref); ok {
+		return r.merge.Passed(extensionrecord.Sysext, extension.ID), true
 	}
 	name, err := extensionrecord.ImageName(payload.Name)
 	if err != nil {

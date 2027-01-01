@@ -27,22 +27,25 @@ const MergeCheckUnit = "katl-extension-merge-check.service"
 type MergeRunner func(ctx context.Context, argv []string) ([]byte, error)
 
 // MergeImage is the verdict on one extension image that a generation selects or
-// the system has merged.
+// the system has merged or mounted.
 type MergeImage struct {
 	Class extensionrecord.Class
 	Name  string
 	// SHA256 is the digest of the selected payload. It is empty for a merged
 	// image that is not selected and for the generated confext.
 	SHA256 string
+	// Mounted marks the verdict of the mount owner: the image is mounted at a
+	// private prefix, or something is mounted or linked under its name.
+	Mounted bool
 	// Unmerged reports a selected image that systemd has not merged.
 	Unmerged bool
 	// Failures is empty when the image passed.
 	Failures []string
 }
 
-// MergeObservation compares the merged extensions with the images that a
-// generation selects for the merge. Extensions that the generation mounts are
-// outside it.
+// MergeObservation compares the merged and mounted extensions with the images
+// that a generation selects. ObserveMerge fills in the merged ones, and the
+// mount owner, whose Observe is the whole comparison, adds the mounted ones.
 type MergeObservation struct {
 	GenerationID string
 	// Images holds every selected and every merged image, sysexts first and by
@@ -63,11 +66,36 @@ type MergeObservation struct {
 func (o MergeObservation) Failures() []string {
 	var lines []string
 	for _, image := range o.Images {
+		kind := string(image.Class) + " image"
+		if image.Mounted {
+			kind = "extension"
+		}
 		for _, reason := range image.Failures {
-			lines = append(lines, fmt.Sprintf("%s image %s: %s", image.Class, image.Name, reason))
+			lines = append(lines, fmt.Sprintf("%s %s: %s", kind, image.Name, reason))
 		}
 	}
 	return lines
+}
+
+// AddMounted adds failures to the verdict on the mounted sysext name, creating
+// the verdict if the observation holds none.
+func (o *MergeObservation) AddMounted(name, digest string, failures ...string) {
+	i := slices.IndexFunc(o.Images, func(image MergeImage) bool {
+		return image.Class == extensionrecord.Sysext && image.Name == name
+	})
+	if i < 0 {
+		i = slices.IndexFunc(o.Images, func(image MergeImage) bool {
+			return image.Class != extensionrecord.Sysext || image.Name > name
+		})
+		if i < 0 {
+			i = len(o.Images)
+		}
+		o.Images = slices.Insert(o.Images, i, MergeImage{Class: extensionrecord.Sysext, Name: name})
+	}
+	image := &o.Images[i]
+	image.Mounted = true
+	image.SHA256 = cmp.Or(digest, image.SHA256)
+	image.Failures = append(image.Failures, failures...)
 }
 
 // Passed reports whether the generation selects the image and every check of it
@@ -107,7 +135,12 @@ func (o MergeObservation) SelectsBundleImage(record Record, image MergeImage) bo
 // Summary describes what a passing observation established.
 func (o MergeObservation) Summary() string {
 	counts := map[extensionrecord.Class]int{}
+	mounted := 0
 	for _, image := range o.Images {
+		if image.Mounted {
+			mounted++
+			continue
+		}
 		counts[image.Class]++
 	}
 	records := "none"
@@ -118,6 +151,9 @@ func (o MergeObservation) Summary() string {
 		records = "unreadable"
 	}
 	summary := fmt.Sprintf("generation=%s sysexts=%d confexts=%d records=%s", o.GenerationID, counts[extensionrecord.Sysext], counts[extensionrecord.Confext], records)
+	if mounted > 0 {
+		summary += fmt.Sprintf(" mounted=%d", mounted)
+	}
 	if len(o.Uncompared) > 0 {
 		summary += " uncompared=" + strings.Join(o.Uncompared, ",")
 	}

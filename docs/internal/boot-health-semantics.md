@@ -135,7 +135,9 @@ before anything is staged, to keep an image that the running generation selects
 and systemd does not merge.
 Extensions that a generation mounts instead of merging
 ([ADR-022](adrs/adr-022-mounted-extension-activation.md)) are not expected in
-the merge, and the check does not observe their mounts.
+the merge. The same check compares their mounts, prefix links, entries and
+masked units with the selection, after `katl-extension-mount.service`, so a
+failed or different mount rejects a trial in the same way.
 
 Volume activation is the exception. `katl-volumes-activate.service` refuses to
 mount a volume whose recorded binding no longer matches the attached disks, as

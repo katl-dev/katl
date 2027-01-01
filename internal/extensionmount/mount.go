@@ -99,41 +99,6 @@ func activateGeneration(ctx context.Context, root, id string, include func(gener
 	return nil
 }
 
-// Active reports whether extension is mounted at its recorded digest, the base
-// units it replaces are masked and the link to its
-// prefix leads into that mount, or for Kubernetes that the stable payload path
-// holds it.
-func Active(root string, extension generation.MountedExtension) (bool, error) {
-	mount := MountPoint(extension)
-	if _, mounted, err := readMount(root, mount); err != nil || !mounted {
-		return false, err
-	}
-	for _, unit := range extension.ReplacedUnits {
-		// Anything but the mask, a unit file included, leaves the unit loadable.
-		target, err := os.Readlink(filepath.Join(root, unitDir, unit))
-		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
-			return false, nil
-		}
-		if err != nil || target != maskTarget {
-			return false, err
-		}
-	}
-	if extension.ID == generation.KubernetesExtensionName {
-		return holdsPayload(root, mount)
-	}
-	private := path.Join(mount, extensionrecord.Prefix(extension.ID))
-	if _, err := os.Stat(filepath.Join(root, private)); errors.Is(err, os.ErrNotExist) {
-		return true, nil
-	} else if err != nil {
-		return false, err
-	}
-	target, err := os.Readlink(filepath.Join(root, prefixDir, extension.ID))
-	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
-	}
-	return target == private, err
-}
-
 // MountPoint returns the root-relative directory that extension is mounted at.
 func MountPoint(extension generation.MountedExtension) string {
 	return path.Join(mountRoot, extension.ID, extension.Ref.SHA256)
@@ -312,11 +277,16 @@ func mountEntries(ctx context.Context, root string, extension generation.Mounted
 	if err := checkProvided(content, extension.ID); err != nil {
 		return entries{}, err
 	}
+	return imageEntries(content, extension.ID)
+}
+
+// imageEntries lists the entries that the image mounted at content provides.
+func imageEntries(content, id string) (entries, error) {
 	provided, err := unitEntries(content)
 	if err != nil {
 		return entries{}, err
 	}
-	provided.commands, err = commandEntries(content, extension.ID)
+	provided.commands, err = commandEntries(content, id)
 	return provided, err
 }
 
@@ -386,19 +356,34 @@ type mountInfo struct {
 // readMount returns the topmost mount at mount, which contains no characters
 // that mountinfo escapes.
 func readMount(root, mount string) (mountInfo, bool, error) {
-	data, err := os.ReadFile(filepath.Join(root, "proc/self/mountinfo"))
-	if err != nil {
-		return mountInfo{}, false, err
-	}
 	var info mountInfo
 	var mounted bool
-	for line := range strings.Lines(string(data)) {
-		if fields := strings.Fields(line); len(fields) > 5 && fields[4] == mount {
+	err := scanMounts(root, func(fields []string) {
+		if fields[4] == mount {
 			info = mountInfo{options: strings.Split(fields[5], ","), source: fields[2] + " " + fields[3]}
 			mounted = true
 		}
+	})
+	return info, mounted, err
+}
+
+func mountPoints(root string) ([]string, error) {
+	var mounts []string
+	err := scanMounts(root, func(fields []string) { mounts = append(mounts, fields[4]) })
+	return mounts, err
+}
+
+func scanMounts(root string, visit func(fields []string)) error {
+	data, err := os.ReadFile(filepath.Join(root, "proc/self/mountinfo"))
+	if err != nil {
+		return err
 	}
-	return info, mounted, nil
+	for line := range strings.Lines(string(data)) {
+		if fields := strings.Fields(line); len(fields) > 5 {
+			visit(fields)
+		}
+	}
+	return nil
 }
 
 func checkProvided(content, id string) error {

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/deadline"
+	"github.com/katl-dev/katl/internal/extensionmount"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/katlc/agent"
 	"github.com/katl-dev/katl/internal/recoverynetwork"
@@ -38,7 +39,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	preflightSource := flags.String("prepare-upgrade-source", "", "source generation for isolated generation preparation")
 	preflightOperation := flags.String("prepare-upgrade-operation", "", "operation ID for isolated generation preparation")
 	preflightConfig := flags.String("prepare-upgrade-config", "", "configuration document for generation preparation")
-	observeMerge := flags.Bool("observe-merge", false, "check that the merged extensions are the ones the generation given by -generation, or else the activated one, selects, without activating anything")
+	observeMerge := flags.Bool("observe-merge", false, "check that the merged and mounted extensions are the ones the generation given by -generation, or else the activated one, selects, without activating anything")
 	recovery := flags.Bool("recovery-network", false, "write the recovery network configuration instead of activating a generation")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -139,12 +140,12 @@ var (
 	armBootTrial = deadline.ArmBootTrial
 )
 
-// checkMerge fails when the merged extensions differ from what a generation
-// selects, naming each image. remerged is the generation that has just been
-// activated and merged on the running system; without one the activated
-// generation is checked.
+// checkMerge fails when the merged or mounted extensions differ from what a
+// generation selects, naming each image. remerged is the generation that has
+// just been activated and merged on the running system; without one the
+// activated generation is checked.
 func checkMerge(ctx context.Context, root, cmdline, remerged string, run generation.MergeRunner, stdout io.Writer) error {
-	selected, observe := remerged, generation.ObserveRunningMerge
+	selected, observe := remerged, extensionmount.ObserveRunning
 	if selected == "" {
 		data, err := os.ReadFile(cmdline)
 		if err != nil {
@@ -160,12 +161,12 @@ func checkMerge(ctx context.Context, root, cmdline, remerged string, run generat
 		// Only the booted generation is held to the files that activation
 		// verified: a live change may have left an image merged from a copy.
 		if selected == booted {
-			observe = generation.ObserveMerge
+			observe = extensionmount.Observe
 		}
 	}
 	observation, err := observe(ctx, root, selected, run)
 	if err != nil {
-		return fmt.Errorf("check the merged extensions of generation %s: %w", selected, err)
+		return fmt.Errorf("check the extensions of generation %s: %w", selected, err)
 	}
 	if observation.RecordsUnreadable != "" {
 		fmt.Fprintf(stdout, "release records not compared: %s\n", observation.RecordsUnreadable)
@@ -175,7 +176,7 @@ func checkMerge(ctx context.Context, root, cmdline, remerged string, run generat
 		fmt.Fprintln(stdout, failure)
 	}
 	if len(failures) > 0 {
-		return fmt.Errorf("the merged extensions differ from the selection of generation %s", selected)
+		return fmt.Errorf("the extensions differ from the selection of generation %s", selected)
 	}
 	fmt.Fprintf(stdout, "katl-extension-merge-check %s\n", observation.Summary())
 	return nil

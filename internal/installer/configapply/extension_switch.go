@@ -121,6 +121,10 @@ func (e Executor) switchExtensions(ctx context.Context, change ExtensionSwitch) 
 	if err := extensionmount.ActivateExtensions(ctx, e.Root, change.To, changed, commands); err != nil {
 		return true, err
 	}
+	// Nothing starts from an extension that is not provided as selected.
+	if err := extensionmount.CheckRunning(e.Root, change.To, changed); err != nil {
+		return true, err
+	}
 	var activation HostConfigurationActivationPlan
 	activation.addCommand("systemd-daemon-reload", "reload", "systemd manager", "systemctl", "daemon-reload")
 	enable := providedBy(to.enabled, slices.Concat(provided, released))
