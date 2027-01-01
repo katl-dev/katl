@@ -8,14 +8,21 @@
 # scripts/extension-sdk checks a compiled program against the baseline.
 FROM registry.fedoraproject.org/fedora:45
 
+# Recipes build with this toolchain. The readline and ncurses static archives
+# let a recipe link an interactive client without bundling host libraries.
 RUN dnf5 -y install \
         binutils \
+        bison \
         ca-certificates \
         diffutils \
         erofs-utils \
+        flex \
         gcc \
+        m4 \
         make \
+        ncurses-static \
         pkgconf-pkg-config \
+        readline-static \
         squashfs-tools \
     && dnf5 clean all
 

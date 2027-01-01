@@ -16,8 +16,17 @@ for outside in /workspace/canary /workspace/extensions/other/canary; do
         exit 1
     fi
 done
+# Recipes generate parsers with these.
+for tool in bison flex m4; do
+    command -v "$tool" >/dev/null
+done
 prefix="$DESTDIR/opt/katl/probe"
 mkdir -p "$prefix/bin" "$DESTDIR/usr/bin"
 gcc -O2 -fPIE -pie -pthread -o "$prefix/bin/probe" probe.c -lm \
     -Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib'
+# A line-editing client links readline statically, and inspection holds what the
+# archives reference to the same baseline.
+gcc -O2 -fPIE -pie -o "$prefix/bin/probe-line" line.c \
+    -Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib' \
+    -l:libreadline.a -l:libtinfo.a
 ln -s ../../opt/katl/probe/bin/probe "$DESTDIR/usr/bin/probe"
