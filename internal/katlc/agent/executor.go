@@ -158,9 +158,12 @@ func AuditStartup(store operation.Store, now time.Time, deferred ...string) (ope
 		if !record.Terminal && bootstrapInvocationComplete(record) {
 			// Startup has proved the executor is gone, and bootstrap already
 			// recorded its native invocation. Finish the attempt so retry can
-			// validate its receipt and continue health checks without reenrollment.
+			// validate its receipt and finish the attempt without reenrollment.
+			// Unlike other interrupted operations, which
+			// recoverInterruptedOperations ends, the candidate generation must
+			// survive for that retry.
 			_, err := store.Update(record.OperationID, "bootstrap-wait-interrupted", "bootstrap-wait-interrupted", func(next operation.OperationRecord) (operation.OperationRecord, error) {
-				next.Fail(now, "bootstrap health wait interrupted", "retry the unchanged bootstrap or node join command to validate its recorded startup and continue")
+				next.Fail(now, "the agent stopped after kubeadm finished and before the bootstrap completed", "rerun the unchanged cluster bootstrap or node join command to finish without rerunning kubeadm; if the node has rebooted and the command refuses it, reset it with 'katlctl cluster wipe'")
 				return next, nil
 			})
 			if err != nil {

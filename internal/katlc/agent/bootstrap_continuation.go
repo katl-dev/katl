@@ -29,11 +29,8 @@ func bootstrapInvocationComplete(record operation.OperationRecord) bool {
 	if record.BootstrapRequest == nil || record.ExecutorPlan == nil {
 		return false
 	}
-	switch record.Phase {
-	case "configure-local-api-access", "post-kubeadm-health":
-	default:
-		return false
-	}
+	// The kubeadm phase is completed only with a successful invocation, so
+	// every later ending, whatever phase it names, resumes rather than reruns.
 	return slices.Contains(record.CompletedPhases, record.ExecutorPlan.Phase) &&
 		bootstrapOperation(record.OperationKind)
 }
