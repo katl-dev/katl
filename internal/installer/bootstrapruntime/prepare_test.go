@@ -332,7 +332,11 @@ func TestPrepareJoinPreservesHealthOwnership(t *testing.T) {
 	for _, kind := range []string{bootstrapplan.OperationKindJoinWorker, bootstrapplan.OperationKindJoinControlPlane} {
 		t.Run(kind, func(t *testing.T) {
 			root := t.TempDir()
-			plan := preparePlan(t, root)
+			var selected generation.ExtensionRecords
+			plan := preparePlan(t, root, func(spec *generation.GenerationSpec, node *manifest.NodeConfig) generation.ExtensionRecords {
+				selected = bundletest.Select(t, root, spec, node)
+				return selected
+			})
 			plan.Operation.OperationKind = kind
 			writeFile(t, filepath.Join(root, "var/lib/katl/generations/0/confext/etc/katl/bootstrap/kubeadm-init.yaml"), "inherited from an earlier bootstrap\n")
 			source := "apiVersion: kubeadm.k8s.io/v1beta4\nkind: JoinConfiguration\nskipPhases: [preflight]\n"
@@ -342,6 +346,14 @@ func TestPrepareJoinPreservesHealthOwnership(t *testing.T) {
 			_, err := prepareSnapshot(t, root, plan, time.Date(2026, 6, 16, 12, 5, 0, 0, time.UTC))
 			if err != nil {
 				t.Fatal(err)
+			}
+			records, err := generation.ReadExtensionRecords(root, "1")
+			if records != nil {
+				// Layers describe the images the writer selected, not what it carried.
+				records.Layers = nil
+			}
+			if err != nil || !reflect.DeepEqual(records, &selected) {
+				t.Fatalf("join extension records = %+v, %v; want %+v", records, err, selected)
 			}
 			got, err := os.ReadFile(filepath.Join(root, "var/lib/katl/generations/1/confext/etc/katl/kubeadm/control-plane/config.yaml"))
 			if err != nil || string(got) != source {
@@ -629,9 +641,9 @@ func assertLayer(t *testing.T, root, id, digest string) {
 	t.Fatalf("generation %s records = %+v, want a layer for %s", id, records, digest)
 }
 
-func preparePlan(t *testing.T, root string) bootstrapplan.Plan {
+func preparePlan(t *testing.T, root string, selecting ...func(*generation.GenerationSpec, *manifest.NodeConfig) generation.ExtensionRecords) bootstrapplan.Plan {
 	t.Helper()
-	previous, previousStatus := writeGenerationZero(t, root)
+	previous, previousStatus := writeGenerationZero(t, root, selecting...)
 	if err := generation.WriteBootSelection(root, generation.BootSelectionRecord{
 		APIVersion:          generation.APIVersion,
 		Kind:                generation.BootSelectionKind,
