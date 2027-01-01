@@ -259,12 +259,12 @@ func (i *inspector) image(reader io.ReaderAt, size int64, class extensionrecord.
 		case pathClass == "systemd.units":
 			if data, ok := i.metadata(image, entry); ok {
 				i.unit(p, data)
-				i.hook(p, data)
+				i.hook(p, data, false)
 			}
 		case pathClass == "containerd.runtime":
 			if data, ok := i.metadata(image, entry); ok {
 				i.containerd(p, data)
-				i.hook(p, data)
+				i.hook(p, data, true)
 			}
 		}
 		if object := i.readELF(image, entry); object != nil {
@@ -352,10 +352,16 @@ func (i *inspector) requirements(bundle Bundle, result *extensionfacts.Record) {
 	}
 }
 
-// hook records a file that an integration reads on the target.
-func (i *inspector) hook(p string, data []byte) {
+// hook records a file that an integration reads on the target. Keeping the
+// content does not depend on whether the target admits the file: a record is
+// used only when its whole inspection succeeds.
+func (i *inspector) hook(p string, data []byte, keepContent bool) {
 	sum := sha256.Sum256(data)
-	i.hooked = append(i.hooked, extensionfacts.HookedFile{Path: strings.TrimPrefix(p, "/"), SHA256: hex.EncodeToString(sum[:])})
+	file := extensionfacts.HookedFile{Path: strings.TrimPrefix(p, "/"), SHA256: hex.EncodeToString(sum[:])}
+	if keepContent {
+		file.Content = data
+	}
+	i.hooked = append(i.hooked, file)
 }
 
 // elfSummary records what the closure checks read of each ELF object. Needed

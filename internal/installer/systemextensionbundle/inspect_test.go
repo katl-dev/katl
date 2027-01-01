@@ -612,12 +612,13 @@ func TestInspectRecord(t *testing.T) {
 	// Digests are of the exact bytes the images carry, computed here from the
 	// literals the fixtures were built from.
 	hashOf := func(content string) string { sum := sha256.Sum256([]byte(content)); return hex.EncodeToString(sum[:]) }
+	dropIn := runtimeDropIn("runsc", "runtime_type='io.containerd.runsc.v1'") + "\n[plugins.'" + criRuntimePlugin + "'.containerd.runtimes.runsc.options]\nTypeUrl='x'\n"
 	wantHooked := []extensionfacts.HookedFile{
-		{Path: "etc/containerd/conf.d/50-demo.toml", SHA256: hashOf(runtimeDropIn("runsc", "runtime_type='io.containerd.runsc.v1'") + "\n[plugins.'" + criRuntimePlugin + "'.containerd.runtimes.runsc.options]\nTypeUrl='x'\n")},
+		{Path: "etc/containerd/conf.d/50-demo.toml", SHA256: hashOf(dropIn), Content: []byte(dropIn)},
 		{Path: "usr/lib/systemd/system/demo.service", SHA256: hashOf("[Service]\nExecStart=/opt/katl/demo/bin/demo demo\nUser=demo\nStateDirectory=demo\n")},
 		{Path: "usr/lib/systemd/system/demo.service.d/10-cache.conf", SHA256: hashOf("[Service]\nDynamicUser=yes\nCacheDirectory=demo-cache\nSupplementaryGroups=netdev\n")},
 	}
-	if !slices.Equal(record.HookedFiles, wantHooked) {
+	if !reflect.DeepEqual(record.HookedFiles, wantHooked) {
 		t.Errorf("hooked files = %+v, want %+v", record.HookedFiles, wantHooked)
 	}
 }

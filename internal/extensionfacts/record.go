@@ -61,4 +61,7 @@ type ELFObject struct {
 type HookedFile struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
+	// Content is the file itself, kept only for a containerd runtime drop-in so
+	// that the effective handlers can be reported without fetching the bundle.
+	Content []byte `json:"content,omitempty"`
 }
