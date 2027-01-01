@@ -107,6 +107,11 @@ func run(args []string, stdout, stderr io.Writer, environ []string) error {
 			return fmt.Errorf("verify-installer-pair requires INSTALLER_METADATA IMAGE_METADATA")
 		}
 		return verifyInstallerPair(args[0], args[1])
+	case "release-target-facts":
+		if len(args) != 4 {
+			return fmt.Errorf("release-target-facts requires RUNTIME_METADATA OUTPUT_DIR VERSION ARCHITECTURE")
+		}
+		return writeFlavourTargetFacts(args[0], args[1], args[2], args[3], cfg.Flavour)
 	case "publish-flavour":
 		if len(args) != 1 {
 			return fmt.Errorf("publish-flavour requires OUTPUT_DIR")
@@ -222,6 +227,7 @@ const usage = `Usage: katl-mkosi-artifacts [write [INDEX]]
        katl-mkosi-artifacts combine-metadata WORKING_DIR OUTPUT_DIR FLAVOUR=DIR...
        katl-mkosi-artifacts release-components OUTPUT_DIR FLAVOUR...
        katl-mkosi-artifacts publish-flavour OUTPUT_DIR
+       katl-mkosi-artifacts release-target-facts RUNTIME_METADATA OUTPUT_DIR VERSION ARCHITECTURE
        katl-mkosi-artifacts verify-installer-pair INSTALLER_METADATA IMAGE_METADATA
 	   katl-mkosi-artifacts write-installer-artifacts
 	   katl-mkosi-artifacts write-runtime-index [INDEX]

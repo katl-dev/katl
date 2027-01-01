@@ -442,6 +442,7 @@ jobs:
           path: |
             dist/SHA256SUMS
             dist/RELEASE_NOTES.md
+            dist/katlos-target-facts-*.json
             dist/katl-runtime*.extensions.json
             dist/katl-installer*.packages.tsv
             dist/katl-runtime*.packages.tsv

@@ -3,10 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +19,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/checkoutcheck"
 	"github.com/katl-dev/katl/internal/flavour"
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/releasebundle"
 	"github.com/katl-dev/katl/internal/releasestate"
@@ -420,6 +424,34 @@ func (p *provenance) close() {
 // requireQualified checks that the bundle in dir consists of the bytes that
 // production VM qualification verified. Each flavour is a NAME=SHA256SUMS
 // argument naming the checksums the qualification run verified.
+// requireQualifiedTargetFacts compares one flavour's part of the bundle's
+// joined target facts asset with the asset that was qualified for that flavour.
+func requireQualifiedTargetFacts(path, version, name, qualified string) error {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return errors.New("was qualified but is missing from the bundle")
+	}
+	if err != nil {
+		return err
+	}
+	document, err := katlosimage.DecodeReleaseTargetFacts(data, version)
+	if err != nil {
+		return err
+	}
+	own, ok := document.Only(name)
+	if !ok {
+		return errors.New("was qualified but is missing from the bundle")
+	}
+	part, err := own.Encode()
+	if err != nil {
+		return err
+	}
+	if digest := sha256.Sum256(part); hex.EncodeToString(digest[:]) != qualified {
+		return errors.New("differs from qualified bytes")
+	}
+	return nil
+}
+
 func requireQualified(dir string, flavours []string) error {
 	if _, err := releasebundle.VerifyChecksums(dir); err != nil {
 		return err
@@ -430,6 +462,7 @@ func requireQualified(dir string, flavours []string) error {
 	}
 	qualified := make(map[string]bool)
 	seen := make(map[string]bool)
+	factsQualified := make(map[string][]string)
 	for _, argument := range flavours {
 		name, path, ok := strings.Cut(argument, "=")
 		if !ok || name == "" || path == "" {
@@ -450,6 +483,17 @@ func requireQualified(dir string, flavours []string) error {
 			if file == releasebundle.NotesName {
 				continue
 			}
+			if version, ok := katlosimage.ReleaseTargetFactsVersion(file); ok {
+				canonical, err := flavour.Normalize(name)
+				if err != nil {
+					return err
+				}
+				if err := requireQualifiedTargetFacts(filepath.Join(dir, file), version, canonical, digest); err != nil {
+					return fmt.Errorf("%s (%s) %w", file, name, err)
+				}
+				factsQualified[file] = append(factsQualified[file], canonical)
+				continue
+			}
 			published, ok := bundle[file]
 			if !ok {
 				return fmt.Errorf("%s (%s) was qualified but is missing from the bundle", file, name)
@@ -464,6 +508,9 @@ func requireQualified(dir string, flavours []string) error {
 		if !seen[name] {
 			return fmt.Errorf("no qualified checksums for %s", name)
 		}
+	}
+	for file, flavours := range factsQualified {
+		qualified[file] = len(flavours) == len(flavour.Supported())
 	}
 	for file := range bundle {
 		if file != releasebundle.NotesName && !qualified[file] {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
@@ -71,6 +72,7 @@ func TestReleaseCombine(t *testing.T) {
 	t.Parallel()
 	const shared = "katlctl-2026.7.0-rc.0-linux-amd64"
 	const ltsInventory = "katl-runtime-lts.extensions.json"
+	const facts = "katlos-target-facts-2026.7.0-rc.0.json"
 	for _, tc := range []struct {
 		name      string
 		modes     []string
@@ -81,6 +83,7 @@ func TestReleaseCombine(t *testing.T) {
 		{name: "different shared file", modes: []string{"combine", "combine-metadata"}, wantError: shared, change: "shared"},
 		{name: "different bytes with matching manifests", modes: []string{"combine"}, wantError: shared, change: "bytes"},
 		{name: "different release versions", modes: []string{"combine-metadata"}, wantError: "release version", change: "version"},
+		{name: "missing target facts", modes: []string{"combine", "combine-metadata"}, wantError: "is missing from flavour lts", change: "facts"},
 		{name: "missing inventory", modes: []string{"combine-metadata"}, wantError: ltsInventory, change: "inventory"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -156,12 +159,30 @@ func TestReleaseCombine(t *testing.T) {
 				"RELEASE_NOTES.md", "katl-installer-lts.efi", "katl-installer-lts.packages.tsv",
 				"katl-installer.efi", "katl-installer.packages.tsv", ltsInventory,
 				"katl-runtime-lts.packages.tsv", "katl-runtime.extensions.json",
-				"katl-runtime.packages.tsv", shared,
+				"katl-runtime.packages.tsv", facts, shared,
 			}
 			slices.Sort(names)
 			slices.Sort(wantNames)
 			if !slices.Equal(names, wantNames) {
 				t.Errorf("published checksums cover %v, want %v", names, wantNames)
+			}
+			for _, dir := range []string{full, metadata} {
+				document, err := katlosimage.DecodeReleaseTargetFacts(mustReadFile(t, filepath.Join(dir, facts)), "2026.7.0-rc.0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range []string{"standard", "lts"} {
+					if got, want := document.Flavours[name].Facts.Kernel, releaseTargetFacts(name).Facts.Kernel; got.Release != want.Release || got.Flavour != want.Flavour {
+						t.Errorf("%s target facts kernel = %+v, want %+v", name, got, want)
+					}
+				}
+			}
+			// The joined bundle must pass the release's comparison with the
+			// bytes each flavour qualified.
+			equivalent := exec.Command(filepath.Join(repoRoot(t), "scripts", "katl-release"), "equivalent", full,
+				"standard="+filepath.Join(standard, "SHA256SUMS"), "lts="+filepath.Join(lts, "SHA256SUMS"))
+			if out, err := equivalent.CombinedOutput(); err != nil {
+				t.Errorf("equivalent: %v\n%s", err, out)
 			}
 			if got := string(mustReadFile(t, filepath.Join(metadata, "SHA256SUMS"))); got != checksums {
 				t.Errorf("metadata checksums differ from full publication checksums:\n%s", got)
@@ -193,6 +214,17 @@ func releaseCombineFixture(t *testing.T, flavour, shared, change string) (full, 
 		"katl-installer" + suffix + ".packages.tsv": packages,
 		"katl-runtime" + suffix + ".packages.tsv":   packages + runtimePackages,
 		"RELEASE_NOTES.md":                          "## Changes\n" + flavour + " changes\n\n## Packages\n\nsingle-flavour packages\n\n## Verify\n",
+	}
+	if change != "facts" {
+		facts, err := katlosimage.NewReleaseTargetFacts("2026.7.0-rc.0", map[string]katlosimage.RuntimeTargetFacts{flavour: releaseTargetFacts(flavour)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		document, err := facts.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		smallFiles["katlos-target-facts-2026.7.0-rc.0.json"] = string(document)
 	}
 	write := func(dir, name, data string) {
 		t.Helper()

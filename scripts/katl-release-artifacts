@@ -477,6 +477,8 @@ stage_artifacts() {
     done
     [[ -f "$build_dir/$extension_inventory" ]] || fail "release extension inventory is missing: $build_dir/$extension_inventory"
     [[ -f "$build_dir/$build_inputs" ]] || fail "release build-input record is missing: $build_dir/$build_inputs"
+    [[ -f "$build_dir/katl-runtime-root.squashfs.json" ]] ||
+        fail "runtime metadata with target facts is missing: $build_dir/katl-runtime-root.squashfs.json"
 
     mkdir -p "$output"
     for name in "${names[@]}"; do
@@ -511,6 +513,8 @@ Secure Boot signature, or replace Katl's future node-side trust policy.
 EOF
     generate_release_notes "$version" >"$output/RELEASE_NOTES.md"
     (cd "$repo_root" && "$go_command" run ./cmd/katl-mkosi-artifacts publish-flavour "$(realpath "$output")")
+    (cd "$repo_root" && "$go_command" run ./cmd/katl-mkosi-artifacts release-target-facts \
+        "$(realpath "$build_dir/katl-runtime-root.squashfs.json")" "$(realpath "$output")" "$version" "$architecture")
     (cd "$repo_root" && "$go_command" run ./cmd/katl-mkosi-artifacts release-components "$(realpath "$output")" "${KATL_FLAVOUR:-standard}")
     write_checksums "$output"
 }
