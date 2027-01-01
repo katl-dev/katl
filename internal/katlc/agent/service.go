@@ -78,6 +78,11 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 		executor.nodeBootHealth = agentServer.nodeBootHealth
 		executor.BootMover = agentServer.BootMover
 		executor.recoveryKeys = agentServer.recoveryKeys
+		// Recovery ends the interrupted operation, so a failed release has to be
+		// recorded first for its next action to ask for a reboot. Retry passes
+		// leave the release to the next start: repeating it restarts kubelet while
+		// admission is held off.
+		executor.releaseStoppedUpgrade(ctx)
 		dispatcher = executor
 	}
 	// Only operations an earlier agent accepted are ever recovered: this one
