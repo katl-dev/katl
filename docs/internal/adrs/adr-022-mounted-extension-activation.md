@@ -73,8 +73,10 @@ the payload is [mounted](#the-kubernetes-payload) now
 ([#1948](https://github.com/katl-dev/katl/issues/1948)).
 
 The spike covers boot activation of commands and units, and the active state
-in status, and replacement of a base service at boot. It does not cover a
-change on a running node, which takes effect at the next boot, the boot-health observation
+in status, and replacement of a base service at boot. A [change on a running
+node](#changes-on-a-running-node) covers daemon and command extensions; a change
+to an extension with a handler or a shim takes effect at the next boot. The
+spike does not cover the boot-health observation
 described under [Observation](#observation), or the CNI plugin entry. Boot
 activation refuses an image that holds an entry it does not provide.
 

@@ -43,11 +43,15 @@ type ConfextActivator interface {
 }
 
 type Executor struct {
-	Root              string
-	Runner            CommandRunner
-	Activator         ConfextActivator
-	StatusPath        string
-	ActionCommands    map[string][]Command
+	Root           string
+	Runner         CommandRunner
+	Activator      ConfextActivator
+	StatusPath     string
+	ActionCommands map[string][]Command
+	// Extensions is the change of mounted extensions that a live apply makes.
+	Extensions *ExtensionSwitch
+	// switched is set once the change of extensions has reached the node.
+	switched          bool
 	HostConfiguration *HostConfigurationChangePlan
 	// ManagementAddress is the local address of the management session that
 	// requested the apply; netdev changes must not remove it.
@@ -148,6 +152,12 @@ func (e Executor) ExecuteLive(ctx context.Context, plan Result) (generation.Conf
 	}
 	if err := e.refreshConfext(ctx); err != nil {
 		return e.failAndRollback(ctx, status, plan, err, beforeActions, sysctlSnapshot)
+	}
+	if e.Extensions != nil {
+		var err error
+		if e.switched, err = e.switchExtensions(ctx, *e.Extensions); err != nil {
+			return e.failAndRollback(ctx, status, plan, err, true, sysctlSnapshot)
+		}
 	}
 
 	if err := e.runActions(ctx, &status); err != nil {
@@ -357,7 +367,7 @@ func (e Executor) commandsForDomain(domain string) ([]Command, error) {
 		Argv: []string{"systemctl", "daemon-reload"},
 	}}
 	switch domain {
-	case DomainGenerationRetention, DomainBootstrapNodeMetadata, DomainKubernetesNodeMetadata, DomainSystemExtensionAdmission:
+	case DomainGenerationRetention, DomainBootstrapNodeMetadata, DomainKubernetesNodeMetadata, DomainSystemExtensionAdmission, DomainSystemExtensions:
 		// Consumers read these files directly after confext activation.
 		return nil, nil
 	case DomainKubeadmConfig, DomainSelectedKubeadmConfig:
@@ -576,6 +586,12 @@ func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigA
 	}
 	if refreshErr := e.refreshConfext(ctx); refreshErr != nil {
 		return e.markRollbackFailed(status, target, cause, refreshErr, statusErr)
+	}
+	if e.switched {
+		reverse := ExtensionSwitch{From: e.Extensions.To, To: e.Extensions.From}
+		if _, err := e.switchExtensions(ctx, reverse); err != nil {
+			return e.markRollbackFailed(status, target, cause, err, statusErr)
+		}
 	}
 	if replayActions {
 		if replayErr := e.replayRollbackActions(ctx, status.DomainActions, sysctlSnapshot); replayErr != nil {

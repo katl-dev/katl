@@ -1,0 +1,114 @@
+package configapply
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/pathinventory"
+)
+
+func TestPlanExtensionChange(t *testing.T) {
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.writeGeneration("v1", "v1", "chronyd.service", "helper.service", "old.service")
+	node.writeGeneration("v2", "v2", "chronyd.service", "helper.service")
+
+	for name, test := range map[string]struct {
+		candidate func(*extensionfacts.Record)
+		install   bool
+		remove    bool
+		live      bool
+		reason    string
+		effects   []string
+	}{
+		"daemon update": {
+			live: true,
+			effects: []string{
+				"update system extension registry.example/chrony",
+				"restart systemd unit chronyd.service", "restart systemd unit helper.service", "stop systemd unit old.service",
+			},
+		},
+		"install": {
+			install: true, live: true,
+			effects: []string{
+				"install system extension registry.example/chrony",
+				"start systemd unit chronyd.service", "start systemd unit helper.service", "stop systemd unit " + timesync,
+			},
+		},
+		"removal": {
+			remove: true, live: true,
+			effects: []string{
+				"remove system extension registry.example/chrony",
+				"stop systemd unit chronyd.service", "stop systemd unit helper.service", "stop systemd unit old.service",
+				"start systemd unit " + timesync,
+			},
+		},
+		"containerd configuration": {
+			candidate: func(r *extensionfacts.Record) {
+				r.Claims = append(r.Claims, extensionfacts.Claim{Kind: "containerd.runtime", Name: "kata"})
+			},
+			reason: "it configures containerd",
+		},
+		"containerd shim": {
+			candidate: func(r *extensionfacts.Record) {
+				r.Images[0].Paths["usr/bin/containerd-shim-kata-v2"] = pathinventory.Entry{Type: pathinventory.Symlink}
+			},
+			reason: "it provides a containerd shim",
+		},
+		"merged bundle": {
+			candidate: func(r *extensionfacts.Record) { r.ArtifactKind = "katl.system-extension.v1" },
+			reason:    "merged into the OS",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			current, err := ReadGenerationManifest(node.root, "v1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			desired, err := ReadGenerationManifest(node.root, "v2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			records, err := generation.ReadExtensionRecords(node.root, "v2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := "v1"
+			if test.candidate != nil {
+				test.candidate(&records.Extensions[0].Record)
+			}
+			if test.install {
+				node.writeGeneration("none", "")
+				source, current = "none", manifest.Manifest{}
+			}
+			if test.remove {
+				desired.Node.SystemExtensions, records.Extensions = nil, nil
+			}
+			request := TrustedBundleRequest{Root: node.root, CurrentRecord: generation.Record{GenerationID: source}, CurrentManifest: current}
+
+			change, err := request.planExtensionChange(desired.Node, *records)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if change.live != test.live {
+				t.Errorf("live = %t, want %t (reasons %v)", change.live, test.live, change.reasons)
+			}
+			if test.reason != "" && !strings.Contains(strings.Join(change.reasons, "\n"), test.reason) {
+				t.Errorf("reasons = %q, want %q", change.reasons, test.reason)
+			}
+			var effects []string
+			for _, effect := range change.effects {
+				effects = append(effects, effect.Action+" "+effect.Target)
+			}
+			if !slices.Equal(effects, test.effects) {
+				t.Errorf("effects = %q, want %q", effects, test.effects)
+			}
+		})
+	}
+}

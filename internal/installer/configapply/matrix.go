@@ -330,7 +330,8 @@ var domainPolicies = map[string]domainPolicy{
 		NextBootAllowed: true,
 	},
 	DomainSystemExtensions: {
-		Classification:  ClassificationStagedOnly,
+		Classification:  ClassificationOnlineApplicable,
+		LivePreflight:   true,
 		NextBootAllowed: true,
 	},
 	DomainSystemExtensionAdmission: {Classification: ClassificationOnlineApplicable, NextBootAllowed: true},

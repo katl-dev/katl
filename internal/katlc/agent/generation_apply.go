@@ -698,21 +698,9 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 			_, markErr := e.failRecordPhase(record.OperationID, "render-generation-refused", "render-generation", "render-generation", volumes.nextAction("config apply request failed exact volume rendering"), err)
 			return errorsJoin(err, markErr)
 		}
-		runner := e.ConfigApplyRunner
-		if runner == nil {
-			runner = commandRunnerFunc(runConfigApplyCommand)
-		}
-		activator := e.ConfigApplyActivator
-		if activator == nil {
-			activator = generationActivator{root: e.Root}
-		}
-		decoded.Executor = &configapply.Executor{
-			Root:              e.Root,
-			Runner:            runner,
-			Activator:         activator,
-			Now:               e.clock,
-			ManagementAddress: parseManagementAddress(record.ConfigApplyRequest.ManagementAddress),
-		}
+		executor := e.configApplyExecutor()
+		executor.ManagementAddress = parseManagementAddress(record.ConfigApplyRequest.ManagementAddress)
+		decoded.Executor = &executor
 	}
 	result, err := configapply.ApplyTrustedBundle(ctx, decoded)
 	completedAt := e.clock()
@@ -726,6 +714,7 @@ func (e *Executor) executeConfigApply(ctx context.Context, record operation.Oper
 				result.Status.HealthState = generation.HealthStateHealthy
 				result.Status.UpdatedAt = completedAt
 				err = generation.WriteConfigApplyStatus(result.StatusPath, result.Status)
+				e.detachReplacedExtensions(context.WithoutCancel(ctx), result)
 			}
 		case generation.ApplyModeNextBoot:
 			if commitErr := e.commitTrialGeneration(ctx, record, completedAt, "next-boot runtime configuration apply staged by katlc agent executor"); commitErr != nil {

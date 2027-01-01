@@ -1,0 +1,254 @@
+package configapply
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/katl-dev/katl/internal/extensionfacts"
+	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/pathinventory"
+)
+
+const (
+	unitDirectory = "run/systemd/system/"
+	timesync      = "systemd-timesyncd.service"
+)
+
+func TestSwitchExtensions(t *testing.T) {
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{timesync: "active"}}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.writeGeneration("none", "")
+	node.writeGeneration("v1", "v1", "chronyd.service", "chrony.socket", "old.service")
+	node.writeGeneration("v2", "v2", "chronyd.service", "chrony.socket")
+	executor := Executor{Root: node.root, Runner: node}
+	change := func(from, to string) {
+		t.Helper()
+		node.log = nil
+		if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: from, To: to}); err != nil {
+			t.Fatalf("switch %s to %s: %v", from, to, err)
+		}
+	}
+
+	change("none", "v1")
+	// The base unit stops and loses its enablement before the replacement runs.
+	node.assertOrder("stop "+timesync, "disable "+timesync, "reenable chronyd.service", "restart chronyd.service")
+	node.assertMasked(true)
+	node.assertPayload("v1")
+
+	node.active = map[string]string{"chronyd.service": "active", "chrony.socket": "active", "old.service": "active"}
+	change("v1", "v2")
+	// The trigger stops in the same transaction as its service.
+	node.assertOrder("stop chrony.socket chronyd.service old.service", "disable chrony.socket chronyd.service old.service", "restart chronyd.service")
+	node.assertPayload("v2")
+	node.assertMasked(true)
+	if _, err := os.Lstat(filepath.Join(node.root, unitDirectory+"old.service")); !os.IsNotExist(err) {
+		t.Errorf("a unit the next version drops remains: %v", err)
+	}
+	if node.ran(timesync) {
+		t.Errorf("an update touched the replaced base unit: %v", node.log)
+	}
+
+	node.active = map[string]string{"chronyd.service": "active"}
+	change("v2", "none")
+	node.assertOrder("stop chronyd.service", "reenable "+timesync, "restart "+timesync)
+	node.assertMasked(false)
+	if _, err := os.Lstat(filepath.Join(node.root, unitDirectory+"chronyd.service")); !os.IsNotExist(err) {
+		t.Errorf("a removed extension's unit remains: %v", err)
+	}
+	// A repeat after a completed change changes no entry.
+	change("v2", "none")
+	node.assertMasked(false)
+}
+
+func TestSwitchExtensionsReportsAFailedUnit(t *testing.T) {
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.writeGeneration("v1", "v1", "chronyd.service")
+	node.writeGeneration("v2", "v2", "chronyd.service")
+	executor := Executor{Root: node.root, Runner: node}
+	if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	node.failAfterStart = "chronyd.service"
+
+	_, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v2"})
+
+	if err == nil || !strings.Contains(err.Error(), "chronyd.service is failed") {
+		t.Fatalf("switchExtensions() error = %v, want the failed unit", err)
+	}
+}
+
+// switchNode stands in for the host: it unpacks images that are mounted and
+// records the unit commands.
+type switchNode struct {
+	t              *testing.T
+	root           string
+	images         map[string]map[string]string
+	active         map[string]string
+	failAfterStart string
+	log            []string
+}
+
+func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, error) {
+	argv := command.Argv
+	last := argv[len(argv)-1]
+	switch {
+	case argv[0] == "systemd-dissect":
+		for name, content := range n.images[filepath.Base(last)] {
+			writeConfigurationFile(n.t, filepath.Join(last, name), content)
+		}
+	case argv[0] == "mount":
+		n.writeMountinfo("90 1 7:0 / " + strings.TrimPrefix(last, n.root) + " ro,nosuid,nodev - erofs /dev/loop0 ro\n")
+	case argv[0] == "systemctl" && argv[1] == "show":
+		state := n.active[last]
+		if state == "" {
+			state = "inactive"
+		}
+		return CommandResult{Stdout: state + "\n"}, nil
+	case argv[0] == "systemd-run":
+		for _, argument := range argv {
+			if units, ok := strings.CutPrefix(argument, "--property=Conflicts="); ok {
+				n.log = append(n.log, "stop "+units)
+			}
+			if units, ok := strings.CutPrefix(argument, "--property=Requires="); ok {
+				n.log = append(n.log, "restart "+units)
+			}
+		}
+		return CommandResult{Stdout: command.ExpectedStdout}, nil
+	case argv[0] == "systemctl":
+		words := slices.DeleteFunc(slices.Clone(argv[1:]), func(word string) bool { return strings.HasPrefix(word, "--") })
+		n.log = append(n.log, strings.Join(words, " "))
+		if words[0] == "restart" && slices.Contains(words, n.failAfterStart) {
+			n.active[n.failAfterStart] = "failed"
+		}
+	}
+	return CommandResult{}, nil
+}
+
+func (n *switchNode) writeMountinfo(line string) {
+	path := filepath.Join(n.root, "proc/self/mountinfo")
+	existing, _ := os.ReadFile(path)
+	writeConfigurationFile(n.t, path, string(existing)+line)
+}
+
+// writeGeneration writes a generation that selects the given version of
+// extension chrony, which provides units and enables the services among them,
+// or no extension when version is empty.
+func (n *switchNode) writeGeneration(id, version string, units ...string) {
+	n.t.Helper()
+	var sysexts []generation.ExtensionRef
+	records := generation.ExtensionRecords{}
+	node := baseManifest()
+	if version != "" {
+		content := version + " image\n"
+		sum := sha256.Sum256([]byte(content))
+		digest := hex.EncodeToString(sum[:])
+		ref := generation.ExtensionRef{
+			Name: "chrony", Path: "/var/lib/katl/generations/" + id + "/sysext/chrony.raw", ActivationPath: "/run/extensions/chrony.raw",
+			SHA256: digest, Architecture: "x86_64", Compatibility: generation.ExtensionCompatibility{RuntimeInterfaces: []string{"katl-runtime-1"}},
+		}
+		writeConfigurationFile(n.t, filepath.Join(n.root, ref.Path), content)
+		sysexts = append(sysexts, ref)
+
+		image := map[string]string{"opt/katl/chrony/version": version}
+		paths := pathinventory.Inventory{}
+		extension := manifest.SystemExtension{
+			Bundle:            "registry.example/chrony:" + version,
+			OCIManifestDigest: "sha256:" + digest, BundleManifestDigest: "sha256:" + digest,
+			ArtifactVersion: version, PayloadVersion: version, Architecture: "x86_64", SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+			Payloads: []manifest.SystemExtensionPayloadRef{{Name: "chrony.raw", Role: "systemd-sysext", MediaType: "application/vnd.katl.sysext", Digest: "sha256:" + digest, SizeBytes: 1}},
+		}
+		for _, unit := range units {
+			image["usr/lib/systemd/system/"+unit] = "[Unit]\n"
+			paths["usr/lib/systemd/system/"+unit] = pathinventory.Entry{Type: pathinventory.File}
+			extension.Units = append(extension.Units, manifest.SystemExtensionUnit{Name: unit, Enable: true})
+		}
+		n.images[digest] = image
+		node.Node.SystemExtensions = []manifest.SystemExtension{extension}
+		records.Extensions = []generation.ExtensionEntry{{
+			Repository: "registry.example/chrony", OCIManifestDigest: "sha256:" + digest, BundleManifestDigest: "sha256:" + digest,
+			Payloads: []generation.ExtensionPayload{{FileName: "chrony.raw", Role: "systemd-sysext", SHA256: digest}},
+			Record: extensionfacts.Record{
+				ArtifactKind: extensionfacts.ABIArtifactKind,
+				Claims:       []extensionfacts.Claim{{Kind: extensionfacts.ReplacesUnitClaim, Name: timesync}},
+				Images: []extensionfacts.Image{{
+					FileName: "chrony.raw", Class: extensionrecord.Sysext,
+					ReleaseRecord: extensionrecord.Record{extensionrecord.ID: "katlos"}, Paths: paths,
+				}},
+			},
+		}}
+	}
+	created := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	spec := generation.SpecFromRecord(generation.Record{
+		APIVersion: generation.APIVersion, Kind: generation.Kind, GenerationID: id, RuntimeVersion: "2026.12.31",
+		Root:    generation.RootSelection{Slot: "A", PartitionUUID: "11111111-1111-1111-1111-111111111111", RuntimeVersion: "2026.12.31", RuntimeInterface: "katl-runtime-1", Architecture: "x86_64", RuntimeArtifactSHA256: strings.Repeat("a", 64)},
+		Boot:    generation.BootSelection{UKIPath: "EFI/Linux/katl.efi", LoaderEntryPath: "loader/entries/katl-" + id + ".conf"},
+		Sysexts: sysexts, CreatedAt: created,
+	})
+	status, err := generation.NewGenerationStatus(spec, generation.CommitStateCandidate, generation.BootStatePending, generation.HealthStateUnknown, created)
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	if err := generation.WriteGeneration(n.root, spec, status, records); err != nil {
+		n.t.Fatal(err)
+	}
+	if err := WriteGenerationManifest(n.root, id, node); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+// ran reports whether any recorded unit command names unit.
+func (n *switchNode) ran(unit string) bool {
+	return slices.ContainsFunc(n.log, func(line string) bool { return slices.Contains(strings.Fields(line), unit) })
+}
+
+// assertOrder checks that the commands ran in this order, each matched by its
+// verb and every unit it names.
+func (n *switchNode) assertOrder(commands ...string) {
+	n.t.Helper()
+	next := 0
+	for _, line := range n.log {
+		if next == len(commands) {
+			break
+		}
+		fields, want := strings.Fields(line), strings.Fields(commands[next])
+		if fields[0] == want[0] && !slices.ContainsFunc(want[1:], func(unit string) bool { return !slices.Contains(fields, unit) }) {
+			next++
+		}
+	}
+	if next != len(commands) {
+		n.t.Fatalf("missing %q in order, ran %q", commands[next], n.log)
+	}
+}
+
+func (n *switchNode) assertMasked(masked bool) {
+	n.t.Helper()
+	target, _ := os.Readlink(filepath.Join(n.root, unitDirectory+timesync))
+	if (target == "/dev/null") != masked {
+		n.t.Fatalf("%s masked = %t, want %t", timesync, target == "/dev/null", masked)
+	}
+}
+
+func (n *switchNode) assertPayload(version string) {
+	n.t.Helper()
+	// The prefix link is absolute within the node's root.
+	target, err := os.Readlink(filepath.Join(n.root, "run/katl/prefixes/chrony"))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(n.root, target, "version"))
+	if err != nil || string(data) != version {
+		n.t.Fatalf("prefix holds %q, %v, want %q", data, err, version)
+	}
+}
