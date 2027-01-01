@@ -159,7 +159,8 @@ boot before it stages a host upgrade or automatically prunes generations.
 `katlc` also removes old generation records automatically according to
 `generationRetention`. For each installed KatlOS release it keeps the newest
 `keepLast` generations and every generation younger than `maxAge` (defaults:
-`5` and `30d`). Running, selected, rollback, and referenced generations are
+`5` and `30d`). Running, selected, rollback, and referenced generations, and the
+generation whose configuration or extensions the node is using, are
 protected regardless of age or count, and the newest available healthy
 generation in each slot is retained as a rollback option. The
 [`generationRetention` reference](../reference/cluster-config.md#generation-retention)

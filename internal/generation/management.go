@@ -102,6 +102,10 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 			acceptedArtifacts[slotArtifact{strings.ToLower(item.Spec.Root.PartitionUUID), strings.ToLower(item.Spec.Root.RuntimeArtifactSHA256)}] = true
 		}
 	}
+	linked, err := linkedGenerations(root)
+	if err != nil {
+		return nil, err
+	}
 	check := bootabilityCheck{root: root}
 	level := bootArtifacts
 	if verifyRoot {
@@ -135,6 +139,9 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 			if id == p.id {
 				item.ProtectedBy = append(item.ProtectedBy, p.reason)
 			}
+		}
+		if linked[id] {
+			item.ProtectedBy = append(item.ProtectedBy, "in use")
 		}
 		if item.UnavailableReason == "" && !rollbackSlots[uuid] {
 			item.ProtectedBy = append(item.ProtectedBy, "slot rollback")
