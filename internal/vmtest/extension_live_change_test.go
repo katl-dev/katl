@@ -251,7 +251,7 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	apply("live-second-removal", false, "", "")
 	guestCommand(t, ctx, guest, "live-restart-extension-mount", "systemctl", "restart", "katl-extension-mount.service")
 	assertGuestMissing(t, ctx, guest, "/run/katl/prefixes/"+bystanderExtension)
-	if got := readlinkOptional(t, ctx, guest, "/run/confexts/"+generation.GeneratedConfextName); !strings.Contains(got, "/generations/2026.11.22-live-second-removal/") {
+	if got := readlink(t, ctx, guest, "/run/confexts/"+generation.GeneratedConfextName); !strings.Contains(got, "/generations/2026.11.22-live-second-removal/") {
 		t.Errorf("configuration link after the restart = %q, want the applied generation", got)
 	}
 	guestCommand(t, ctx, guest, "live-observe-merge", "systemctl", "restart", generation.MergeCheckUnit)

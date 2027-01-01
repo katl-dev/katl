@@ -595,9 +595,70 @@ func TestMergeCheckFollowsActivatedGeneration(t *testing.T) {
 	writeCommandFile(t, filepath.Join(root, "run/katl/activated-generation"), "applied\n")
 
 	// Neither generation exists, so the error names the one that was read.
-	err := checkMerge(t.Context(), root, cmdline, nil, io.Discard)
+	err := checkMerge(t.Context(), root, cmdline, "", nil, io.Discard)
 
 	if err == nil || !strings.Contains(err.Error(), "extensions of generation applied:") {
 		t.Fatalf("checkMerge() error = %v, want the activated generation checked", err)
+	}
+}
+
+// A live Kubernetes upgrade activates a generation that holds copies of the
+// images still merged from the previous one, so a rerun of the check must accept
+// them. The booted generation is held to the files that activation verified.
+func TestMergeCheckAcceptsCopiesOnlyAfterLiveChange(t *testing.T) {
+	for _, tc := range []struct {
+		name, booted string
+		passes       bool
+	}{
+		{name: "applied since boot", booted: "previous", passes: true},
+		{name: "booted generation", booted: "applied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			record := commandActivationRecord(t, root, "applied")
+			record.RuntimeVersion, record.Root.Slot, record.Root.RuntimeVersion = "0.1.0", "root-a", "0.1.0"
+			record.Root.PartitionUUID, record.Root.RuntimeArtifactSHA256 = "11111111-2222-3333-4444-555555555555", strings.Repeat("a", 64)
+			record.Boot.UKIPath = "/efi/EFI/Linux/katl-applied.efi"
+			record.CreatedAt = time.Date(2026, 6, 5, 10, 0, 0, 0, time.UTC)
+			// An extension that activation merges, unlike the mounted Kubernetes one.
+			record.Sysexts[0].Name, record.Sysexts[0].ActivationPath = "alpha", "/run/extensions/alpha.raw"
+			writeCommandFile(t, filepath.Join(root, "etc/extension-release.d/extension-release.katl-node"), "ID=katl\nVERSION_ID=0.1.0\nCONFEXT_LEVEL=1\n")
+			spec := generation.SpecFromRecord(record)
+			status, err := generation.NewGenerationStatus(spec, generation.CommitStateCandidate, generation.BootStatePending, generation.HealthStateUnknown, record.CreatedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := generation.WriteGeneration(root, spec, status, generation.ExtensionRecords{}); err != nil {
+				t.Fatal(err)
+			}
+			copied := generation.GenerationRecordsDir + "/previous/sysext/kubernetes.raw"
+			writeCommandFile(t, filepath.Join(root, copied), "selected sysext\n")
+			cmdline := filepath.Join(root, "proc-cmdline")
+			writeCommandFile(t, cmdline, "katl.generation="+tc.booted+"\n")
+			writeCommandFile(t, filepath.Join(root, "run/katl/activated-generation"), "applied\n")
+			run := func(_ context.Context, argv []string) ([]byte, error) {
+				sysext := argv[0] == "systemd-sysext"
+				switch {
+				case argv[1] == "status" && sysext:
+					return []byte(`[{"hierarchy":"/usr","extensions":["alpha"]}]`), nil
+				case argv[1] == "status":
+					return []byte(`[{"hierarchy":"/etc","extensions":["katl-node"]}]`), nil
+				case sysext:
+					return fmt.Appendf(nil, `[{"name":"alpha","path":%q}]`, copied), nil
+				default:
+					return fmt.Appendf(nil, `[{"name":"katl-node","path":%q}]`, record.Confexts[0].Path), nil
+				}
+			}
+
+			var report strings.Builder
+			err = checkMerge(t.Context(), root, cmdline, "", run, &report)
+
+			if tc.passes && err != nil {
+				t.Fatalf("checkMerge() error = %v\n%s", err, &report)
+			}
+			if !tc.passes && (err == nil || !strings.Contains(report.String(), "activation source is "+copied)) {
+				t.Fatalf("checkMerge() error = %v, want the copy refused\n%s", err, &report)
+			}
+		})
 	}
 }

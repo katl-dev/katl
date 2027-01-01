@@ -652,7 +652,7 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		"systemd-run", "--quiet", "--wait", "--collect", "--pipe",
 		"/usr/bin/test", "-r", "/etc/udev/rules.d/80-katl-vmtest.rules",
 	)
-	if got := readlinkOptional(t, ctx, guest, "/run/confexts/"+generation.GeneratedConfextName); !strings.Contains(got, "/generations/"+liveGeneration+"/") {
+	if got := readlink(t, ctx, guest, "/run/confexts/"+generation.GeneratedConfextName); !strings.Contains(got, "/generations/"+liveGeneration+"/") {
 		t.Fatalf("configuration link after confext restart = %q, want generation %s", got, liveGeneration)
 	}
 	networkAccepted := submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, "config-apply-network-live", "live", "2026.06.06-vmtest-network-live", configApplyFixture(t, "live-network.yaml"), false)
