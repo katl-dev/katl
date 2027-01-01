@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionfacts"
@@ -146,14 +148,49 @@ func AttachLayers(ctx context.Context, root string, spec GenerationSpec, records
 			previous = read
 		}
 	}
-	layers, err := RecordLayers(root, spec.Sysexts, previous, generated, func(path, sha256, fileName string) (extensionfacts.Image, error) {
-		return kernelmodule.ReadIndexFacts(ctx, path, sha256, fileName)
-	})
+	layers, err := RecordLayers(root, spec.Sysexts, previous, generated, measureIndexLayer(ctx))
 	if err != nil {
 		return ExtensionRecords{}, err
 	}
 	records.Layers = layers
 	return records, nil
+}
+
+// RecordStagedLayers returns the facts of the Katl layers of a generation whose
+// images are not yet at their generation paths. sources maps the path of a ref
+// to the image that will be staged there. generated holds the facts of layers
+// that the module-index generator produced, by digest, which need no image. A
+// ref with neither is left out.
+func RecordStagedLayers(ctx context.Context, refs []ExtensionRef, sources map[string]string, previous *ExtensionRecords, generated map[string]extensionfacts.Image) ([]LayerEntry, error) {
+	var layers []LayerEntry
+	recorded := map[string]bool{}
+	for _, ref := range refs {
+		source, ok := sources[ref.Path]
+		if !ok {
+			continue
+		}
+		ref.Path = "/" + filepath.Base(source)
+		entries, err := RecordLayers(filepath.Dir(source), []ExtensionRef{ref}, previous, generated, measureIndexLayer(ctx))
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range entries {
+			recorded[entry.SHA256] = true
+		}
+		layers = append(layers, entries...)
+	}
+	for _, digest := range slices.Sorted(maps.Keys(generated)) {
+		if !recorded[digest] {
+			layers = append(layers, LayerEntry{SHA256: digest, Image: generated[digest]})
+		}
+	}
+	return layers, nil
+}
+
+func measureIndexLayer(ctx context.Context) func(path, sha256, fileName string) (extensionfacts.Image, error) {
+	return func(path, sha256, fileName string) (extensionfacts.Image, error) {
+		return kernelmodule.ReadIndexFacts(ctx, path, sha256, fileName)
+	}
 }
 
 // RecordLayers returns the facts of every selected Katl layer. The release

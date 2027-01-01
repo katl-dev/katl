@@ -138,3 +138,12 @@ digests passed, and Katl claims continued operation for no others:
 The `v3.3.1-katl.*` tags do not start on this release, because they need the
 OpenSSL 3 library and the runtime does not ship it. If you select one,
 move to a passing tag before you upgrade.
+
+## Host upgrades check the node's extensions first
+
+`katlctl node upgrade` now checks every selected system extension against the
+image you are upgrading to, including the ones you pinned yourself, and stops
+before it changes the inactive slot when one does not fit: its requirements, a
+file it shares with Katl or another extension, or a confext that would override
+Katl's configuration. Change or remove the extension, run
+`katlctl cluster apply`, then upgrade again.

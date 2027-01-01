@@ -84,6 +84,12 @@ func (p Policy) RefusesLegacyConflicts() bool {
 	return p.LegacyAcceptanceRule != "" && p.LegacyAcceptanceRule != legacyRuleNone
 }
 
+// InheritsLegacySelections reports whether the target's legacy rule lets a node
+// keep a selection that was never admitted.
+func (p Policy) InheritsLegacySelections() bool {
+	return p.LegacyAcceptanceRule == legacyRuleAcceptAndWarn
+}
+
 // ExtensionPolicy returns the ABI reserved names and the current release policy.
 func ExtensionPolicy() Policy {
 	return Policy{

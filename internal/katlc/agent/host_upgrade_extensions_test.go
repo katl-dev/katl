@@ -4,11 +4,13 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
@@ -17,6 +19,7 @@ import (
 
 func TestHostExtensionSelection(t *testing.T) {
 	data := []byte("target driver image")
+	bird := []byte("retained bird image")
 	pin := "sha256:" + strings.Repeat("a", 64)
 	target := extensionrelease.Target{
 		Version:          "2026.9.2",
@@ -52,11 +55,20 @@ func TestHostExtensionSelection(t *testing.T) {
 			}},
 		},
 		{
-
-			Bundle:            "registry.example/bird:v1",
-			OCIManifestDigest: "sha256:" + strings.Repeat("c", 64),
+			Bundle:                     "registry.example/bird:v1",
+			OCIManifestDigest:          "sha256:" + strings.Repeat("c", 64),
+			BundleManifestDigest:       "sha256:" + strings.Repeat("c", 64),
+			ArtifactVersion:            "1",
+			PayloadVersion:             "1",
+			Architecture:               "x86_64",
+			SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+			Payloads: []manifest.SystemExtensionPayloadRef{{
+				Name: "bird.raw", Role: systemextensionbundle.SysextRole, MediaType: systemextensionbundle.SysextMediaType,
+				Digest: "sha256:" + testSHA(bird), SizeBytes: int64(len(bird)),
+			}},
 		},
 	}
+	root, source := retainSelection(t, current.Node.SystemExtensions[1], bird)
 	fetch := func(_ context.Context, request systemextensionbundle.ResolveRequest) (systemextensionbundle.Resolved, error) {
 		if request.Reference != "registry.example/drbd9@"+pin {
 			t.Fatalf("unexpected acquisition %s", request.Reference)
@@ -90,14 +102,14 @@ func TestHostExtensionSelection(t *testing.T) {
 			}},
 		}, nil
 	}
-	plan, err := planHostExtensions(context.Background(), current, payload, "next", fetch)
+	plan, err := planHostExtensions(context.Background(), root, source, current, payload, "next", fetch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.sysexts) != 1 || plan.sysexts[0].SHA256 != testSHA(data) || plan.sysexts[0].Compatibility.Kernel.Target != target.Kernel {
+	if len(plan.sysexts) != 2 || plan.sysexts[1].SHA256 != testSHA(data) || plan.sysexts[1].Compatibility.Kernel.Target != target.Kernel {
 		t.Fatalf("candidate driver = %#v", plan.sysexts)
 	}
-	if len(plan.replace) != 1 || plan.replace[0] != "registry.example/drbd9#old-drbd.raw" {
+	if !slices.Equal(plan.replace, []string{"registry.example/drbd9#old-drbd.raw", "registry.example/bird#bird.raw"}) {
 		t.Fatalf("replaced = %v", plan.replace)
 	}
 	if plan.manifest.Node.SystemExtensions[0].Release != "registry.example/drbd9" || *plan.manifest.Node.SystemExtensions[0].ReleaseTarget != target {
@@ -138,16 +150,93 @@ func TestHostExtensionSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload.Index.ExtensionRelease.Extensions["registry.example/drbd9"] = "registry.example/drbd9@" + packed.ManifestDigest
-	offline, err := planHostExtensions(context.Background(), current, payload, "offline", nil)
+	offline, err := planHostExtensions(context.Background(), root, source, current, payload, "offline", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(offline.materials) != 1 || string(offline.materials[0].Data) != "target driver image" || offline.desired[0].OCIManifestDigest != packed.ManifestDigest {
+	if len(offline.materials) != 2 || string(offline.materials[0].Data) != "target driver image" || offline.desired[0].OCIManifestDigest != packed.ManifestDigest {
 		t.Fatalf("offline upgrade selection = %+v", offline.desired)
 	}
 
 	payload.Index.ExtensionRelease.Extensions = nil
-	if _, err := planHostExtensions(context.Background(), current, payload, "next", fetch); err == nil {
+	if _, err := planHostExtensions(context.Background(), root, source, current, payload, "next", fetch); err == nil {
 		t.Fatal("accepted a target without the selected extension")
+	}
+}
+
+// retainSelection writes the payloads that a source generation holds for
+// selection.
+func retainSelection(t *testing.T, selection manifest.SystemExtension, data ...[]byte) (string, generation.GenerationSpec) {
+	t.Helper()
+	root := t.TempDir()
+	source := generation.GenerationSpec{GenerationID: "gen0"}
+	for i, payload := range selection.Payloads {
+		path := "/var/lib/katl/generations/gen0/" + payload.Name
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), data[i], 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ref := generation.ExtensionRef{Name: selection.PayloadID(payload.Name), Path: path, SHA256: strings.TrimPrefix(payload.Digest, "sha256:")}
+		if payload.Role == systemextensionbundle.ConfextRole {
+			source.BundledConfexts = append(source.BundledConfexts, ref)
+		} else {
+			source.Sysexts = append(source.Sysexts, ref)
+		}
+	}
+	return root, source
+}
+
+// A plain upgrade plans the selections that it keeps together with those that
+// follow the target, from the bytes that the source retains.
+func TestHostExtensionPlanChecksRetainedSelections(t *testing.T) {
+	data := []byte("retained confext image")
+	driver := []byte("retained sysext image")
+	selection := func(name string) manifest.SystemExtension {
+		return manifest.SystemExtension{
+			Bundle:                     "registry.example/tools:v1",
+			OCIManifestDigest:          "sha256:" + strings.Repeat("c", 64),
+			BundleManifestDigest:       "sha256:" + strings.Repeat("c", 64),
+			ArtifactVersion:            "1",
+			PayloadVersion:             "1",
+			Architecture:               "x86_64",
+			SupportedRuntimeInterfaces: []string{"katl-runtime-1"},
+			Payloads: []manifest.SystemExtensionPayloadRef{{
+				Name: name, Role: systemextensionbundle.ConfextRole, MediaType: systemextensionbundle.ConfextMediaType,
+				Digest: "sha256:" + testSHA(data), SizeBytes: int64(len(data)),
+			}, {
+				Name: "tools.raw", Role: systemextensionbundle.SysextRole, MediaType: systemextensionbundle.SysextMediaType,
+				Digest: "sha256:" + testSHA(driver), SizeBytes: int64(len(driver)),
+			}},
+		}
+	}
+	payload := katlosimage.Payload{Index: katlosimage.Index{
+		Version: "2026.9.2", Architecture: "x86_64", Flavour: "standard", RuntimeInterface: "katl-runtime-1",
+		ExtensionRelease: &extensionrelease.Manifest{Target: extensionrelease.Target{Version: "2026.9.2"}},
+	}}
+	for name, test := range map[string]struct {
+		image   string
+		corrupt bool
+		want    string
+	}{
+		"confext above Katl's configuration": {image: "9tools.raw", want: "above Katl's generated configuration layer"},
+		"retained bytes changed":             {image: "10-tools.raw", corrupt: true, want: "cannot be inspected"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			current := manifest.Manifest{}
+			current.Node.SystemExtensions = []manifest.SystemExtension{selection(test.image)}
+			retained := data
+			if test.corrupt {
+				retained = []byte("changed")
+			}
+			root, source := retainSelection(t, current.Node.SystemExtensions[0], retained, driver)
+
+			_, err := planHostExtensions(context.Background(), root, source, current, payload, "next", nil)
+
+			if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(err.Error(), "stopped before staging") {
+				t.Fatalf("planHostExtensions() error = %v, want %q", err, test.want)
+			}
+		})
 	}
 }

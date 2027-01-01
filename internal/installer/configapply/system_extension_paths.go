@@ -125,9 +125,14 @@ func (request TrustedBundleRequest) checkExtensionPaths(desired manifest.Manifes
 	if len(records) == 0 {
 		return nil, nil
 	}
-	refs, err := endpointAdvertiserSysexts(request, desired)
-	if err != nil {
-		return nil, err
+	// An upgrade, which names the target's facts, replaces Katl's layers. Its
+	// preparation checks the selection against the target's.
+	var refs []generation.ExtensionRef
+	if request.TargetFacts == nil {
+		var err error
+		if refs, err = endpointAdvertiserSysexts(request, desired); err != nil {
+			return nil, err
+		}
 	}
 	// Reuse only saves a measurement, so records that cannot be read leave the
 	// layers to be measured again.

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
@@ -93,8 +94,11 @@ func TestInstalledRuntimeCombinedUpgradeExtension(t *testing.T) {
 			"usr/lib/systemd/system/" + combinedUpgradeUnit: "[Unit]\nDescription=" + description + "\n[Service]\nType=oneshot\nExecStart=/usr/bin/true\n",
 		})
 	}
+	// No released runtime admits a v3 bundle, so the upgrade image refuses it.
+	refused := revision("v4", "refused revision")
+	refused.Requires = []extensionfacts.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}}
 	registry := serveGuestExtensionRegistry(t, ctx, guest,
-		revision("v1", "first revision"), revision("v2", "second revision"), revision("v3", "third revision"))
+		revision("v1", "first revision"), revision("v2", "second revision"), revision("v3", "third revision"), refused)
 	// katlctl resolves bundle selections on the workstation.
 	t.Setenv("SSL_CERT_DIR", registry.caDir)
 	directory := filepath.Dir(katlctl.config)
@@ -173,6 +177,23 @@ spec:
 			t.Fatalf("%s left the node on generation %s", phase, before)
 		}
 		waitGenerationPromotion(t, ctx, guest, after)
+	}
+
+	source, sourceBoot := currentGenerationFromGuest(t, ctx, guest), guestBootID(t, ctx, client)
+	generations := guestRun(t, ctx, guest, "generations-before-refusal", "/usr/bin/ls", "/var/lib/katl/generations")
+	output, err := runKatlctlOutcome(t, ctx, result, katlctl, "upgrade-refused", "node", "upgrade", "cp-1",
+		"--config", writeCluster("cluster-refused.yaml", registry.refs[3]), "--artifact", upgradeImage, "--apply-config")
+	if err == nil || !strings.Contains(fmt.Sprint(err, string(output)), `abi equals "katl-extension-1"`) {
+		t.Fatalf("combined upgrade to a refused bundle = %v, %s; want the unmet requirement", err, output)
+	}
+	if got := guestRun(t, ctx, guest, "generations-after-refusal", "/usr/bin/ls", "/var/lib/katl/generations"); got != generations {
+		t.Fatalf("refused upgrade changed the generations from %q to %q", generations, got)
+	}
+	if selection := bootSelectionFromGuest(t, ctx, guest); selection.DefaultGenerationID != source || selection.TrialGenerationID != "" || selection.TargetBootGenerationID != "" {
+		t.Fatalf("refused upgrade changed the boot selection: %+v", selection)
+	}
+	if got := guestBootID(t, ctx, client); got != sourceBoot {
+		t.Fatalf("refused upgrade rebooted the node")
 	}
 
 	tagged, _, _ := strings.Cut(registry.refs[1], "@")

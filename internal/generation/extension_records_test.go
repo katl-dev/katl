@@ -31,7 +31,7 @@ const (
 
 func useWriterVersion(t *testing.T, version string) {
 	t.Helper()
-	previous := currentWriterVersion()
+	previous := WriterVersion()
 	SetWriterVersion(version)
 	t.Cleanup(func() { SetWriterVersion(previous) })
 }

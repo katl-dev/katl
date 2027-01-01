@@ -187,6 +187,17 @@ func suppliedBundles(selections []manifest.SystemExtension, bundles []suppliedEx
 	return supplied, nil
 }
 
+// RetainedExtensionMaterials returns supplied and, for every other payload of
+// desired, the bytes that source retains for sourceManifest's selection,
+// verified against their digests and sizes.
+func RetainedExtensionMaterials(root string, source generation.GenerationSpec, sourceManifest manifest.Manifest, desired []manifest.SystemExtension, supplied []SystemExtensionPayload) ([]SystemExtensionPayload, error) {
+	return completeExtensionMaterials(TrustedBundleRequest{
+		Root:            root,
+		CurrentRecord:   generation.RecordFromSplit(source, generation.GenerationStatus{}),
+		CurrentManifest: sourceManifest,
+	}, desired, supplied)
+}
+
 func completeExtensionMaterials(base TrustedBundleRequest, desired []manifest.SystemExtension, supplied []SystemExtensionPayload) ([]SystemExtensionPayload, error) {
 	materials := slices.Clone(supplied)
 	for _, extension := range desired {

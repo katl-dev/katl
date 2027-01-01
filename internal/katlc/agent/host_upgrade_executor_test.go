@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/efiboot"
 	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
@@ -27,6 +28,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/kernelcmdline"
+	"github.com/katl-dev/katl/internal/pathinventory"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
@@ -154,6 +156,8 @@ const (
 	targetRefusesThem        = "target that does not admit the extension"
 	publicationFails         = "candidate that cannot be published"
 	targetWarnsAboutThem     = "target that will stop accepting the extension"
+	targetLayersCollide      = "target whose layers collide with the extension"
+	targetLayersOverlap      = "target with no legacy rule whose layers collide with the extension"
 )
 
 func TestHostUpgradeCarriesExtensionRecords(t *testing.T) {
@@ -226,6 +230,18 @@ func TestHostUpgradeRefusesAnExtensionTheTargetDoesNotAdmit(t *testing.T) {
 
 func TestHostUpgradePlanWarnsAboutLegacyBundles(t *testing.T) {
 	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", targetWarnsAboutThem)
+}
+
+// The stored record of the node's extension provides a file that the target's
+// own layer provides, which only the path check of the resulting generation
+// sees.
+func TestHostUpgradeRefusesAnExtensionThatCollidesWithTheTarget(t *testing.T) {
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", targetLayersCollide)
+}
+
+// A target that states no legacy rule admits the collision, so the plan says so.
+func TestHostUpgradePlanWarnsAboutAnExtensionThatCollidesWithTheTarget(t *testing.T) {
+	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", targetLayersOverlap)
 }
 
 func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted string, declares bool, interrupt, extensions string) {
@@ -301,6 +317,15 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	}
 	if extensions == targetRefusesThem {
 		selected.Extensions[0].Record.ArtifactKind = systemextensionbundle.ABIArtifactKind
+	}
+	if extensions == targetLayersCollide || extensions == targetLayersOverlap {
+		image := &selected.Extensions[0].Record.Images[0]
+		image.Uninventoried = ""
+		image.ReleaseRecord = extensionrecord.Record{extensionrecord.ID: "katlos"}
+		image.Paths = pathinventory.Inventory{
+			"usr": {Type: pathinventory.Directory}, "usr/bin": {Type: pathinventory.Directory},
+			"usr/bin/kubelet": {Type: pathinventory.File},
+		}
 	}
 	previousStatus, err := generation.NewGenerationStatus(previous, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, previous.CreatedAt)
 	if err != nil {
@@ -396,6 +421,12 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			t.Fatal(err)
 		}
 		writeTestFile(t, filepath.Join(payloadRoot, katlosimage.RuntimeMetadataPath), string(metadata))
+	}
+	if extensions == targetLayersCollide {
+		writeUpgradeTargetFacts(t, payload, "accept-and-warn")
+	}
+	if extensions == targetLayersOverlap {
+		writeUpgradeTargetFacts(t, payload, "none")
 	}
 	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
 	if err != nil {
@@ -526,7 +557,11 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			return ToolResult{Err: os.ErrNotExist, ExitStatus: -1}
 		}
 	}
-	if extensions == targetWarnsAboutThem {
+	if extensions == targetWarnsAboutThem || extensions == targetLayersOverlap {
+		want := "2030.2"
+		if extensions == targetLayersOverlap {
+			want = `Katl layer "katl-endpoint-advertiser"`
+		}
 		server.Dispatcher = executor
 		preview, err := server.previewHostUpgrade(t.Context(), &agentapi.SubmitOperationRequest{
 			OperationKind: kind, ExpectedCurrentGenerationId: previous.GenerationID, DryRun: true,
@@ -535,8 +570,15 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		if err != nil {
 			t.Fatal(err)
 		}
-		if warnings := preview.GetWarnings(); len(warnings) != 1 || !strings.Contains(warnings[0], "2030.2") {
-			t.Fatalf("upgrade plan warnings = %q, want the legacy bundle warning", warnings)
+		// The path check may add its own warnings.
+		matches := 0
+		for _, warning := range preview.GetWarnings() {
+			if strings.Contains(warning, want) {
+				matches++
+			}
+		}
+		if matches != 1 {
+			t.Fatalf("upgrade plan warnings = %q, want one containing %q", preview.GetWarnings(), want)
 		}
 		return
 	}
@@ -701,7 +743,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			t.Fatal(err)
 		}
 	}
-	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem {
+	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem && extensions != targetLayersCollide {
 		// The previous release did not enable a time service, so the plan says
 		// that this one will.
 		planned, err := executor.planHostUpgrade(t.Context(), record, payload)
@@ -749,8 +791,11 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}
 		return
 	}
-	if extensions == targetRefusesThem {
+	if extensions == targetRefusesThem || extensions == targetLayersCollide {
 		want := "runtime " + nextVersion + " advertises no extension facts"
+		if extensions == targetLayersCollide {
+			want = `Katl layer "katl-endpoint-advertiser"`
+		}
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("Execute() error = %v, want %q", err, want)
 		}
@@ -914,5 +959,29 @@ func assertTrialArmed(t *testing.T, root string, efi *fakeEFI, store operation.S
 	}
 	if !completed.Terminal || completed.Result != operation.ResultSucceeded || !completed.BootHealthPending {
 		t.Fatalf("completed operation = %+v", completed)
+	}
+}
+
+// writeUpgradeTargetFacts makes payload carry facts of its runtime under the
+// given legacy rule.
+func writeUpgradeTargetFacts(t *testing.T, payload katlosimage.Payload, legacyRule string) {
+	t.Helper()
+	policy := targetfacts.ExtensionPolicy()
+	policy.LegacyAcceptanceRule = legacyRule
+	data, err := json.Marshal(map[string]any{"sha256": payload.Runtime.SHA256, "targetFacts": targetfacts.Facts{
+		SchemaVersion: 3, Architecture: payload.Index.Architecture,
+		Interfaces: targetfacts.Interfaces{Systemd: 262, ContainerdConfig: 3, ContainerdShim: []int{2}},
+		Kernel:     targetfacts.Kernel{Flavour: "standard", Release: "6.12.0"},
+		Policy:     policy,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(payload.Root, katlosimage.RuntimeMetadataPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
 	}
 }

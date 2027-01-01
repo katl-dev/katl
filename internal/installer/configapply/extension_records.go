@@ -23,7 +23,8 @@ func (request TrustedBundleRequest) candidateExtensionRecords(node manifest.Node
 	if err != nil {
 		return generation.ExtensionRecords{}, err
 	}
-	entries, err := systemextensionbundle.CandidateRecords(node.SystemExtensions, source, RecordContent(materials), request.candidateRuntime())
+	runtime := request.candidateRuntime()
+	entries, err := systemextensionbundle.CandidateRecords(node.SystemExtensions, source, RecordContent(materials), runtime)
 	if err != nil {
 		return generation.ExtensionRecords{}, err
 	}
@@ -31,7 +32,13 @@ func (request TrustedBundleRequest) candidateExtensionRecords(node manifest.Node
 	if err != nil {
 		return generation.ExtensionRecords{}, err
 	}
-	return generation.ExtensionRecords{Extensions: entries, Admissions: admissions}, nil
+	// Inherited records are added after the request's admissions are validated
+	// and never come from a request.
+	inherited, err := systemextensionbundle.InheritedAdmissions(node, source, entries, admissions, runtime)
+	if err != nil {
+		return generation.ExtensionRecords{}, err
+	}
+	return generation.ExtensionRecords{Extensions: entries, Admissions: append(admissions, inherited...)}, nil
 }
 
 // CarriedExtensions describes a generation that a writer other than
