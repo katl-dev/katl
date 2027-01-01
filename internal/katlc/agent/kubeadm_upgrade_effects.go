@@ -32,12 +32,16 @@ const (
 // an upgrade that will not finish. It leaves the Kubernetes payload as it is, and
 // the endpoint advertiser takes the address only once the local API server is
 // ready. Repeating it is safe, and a failed release keeps the gate drop-in so
-// that the next agent start repeats it.
+// that the next agent start repeats it. A drop-in that cannot be read for its
+// token is removed first instead.
 func (e *Executor) releaseUpgradeRuntime(ctx context.Context) error {
 	gate := rootedRuntimePath(e.Root, "/run/systemd/system/"+upgradeGateUnit)
-	token, held, err := readUpgradeGate(gate)
-	if err != nil || !held {
-		return err
+	token, held, readErr := readUpgradeGate(gate)
+	if !held {
+		return readErr
+	}
+	if readErr != nil {
+		log.Printf("remove unreadable kubelet upgrade gate: %v", readErr)
 	}
 	ctx, cancel := context.WithTimeout(ctx, upgradeReleaseTimeout)
 	defer cancel()
@@ -46,11 +50,16 @@ func (e *Executor) releaseUpgradeRuntime(ctx context.Context) error {
 	// The token satisfies the gate, so kubelet can start while the drop-in
 	// still marks the release as unfinished.
 	tokenPath := rootedRuntimePath(e.Root, token)
-	if err := os.MkdirAll(filepath.Dir(tokenPath), 0o700); err != nil {
-		return err
-	}
-	if err := os.WriteFile(tokenPath, nil, 0o600); err != nil {
-		return err
+	var gateErr error
+	if token == "" {
+		gateErr = os.Remove(gate)
+	} else {
+		if err := os.MkdirAll(filepath.Dir(tokenPath), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(tokenPath, nil, 0o600); err != nil {
+			return err
+		}
 	}
 	if err := os.Remove(rootedRuntimePath(e.Root, upgradeHandoffDropIn)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -61,7 +70,7 @@ func (e *Executor) releaseUpgradeRuntime(ctx context.Context) error {
 	// Restart rather than start: a running kubelet may still hold the handoff.
 	kubeletErr := commands.Run(ctx, "systemctl", "restart", "kubelet.service")
 	endpointErr := resumeManagedEndpoint(ctx, e.Root, e.toolRunner())
-	if err := errors.Join(kubeletErr, endpointErr); err != nil {
+	if err := errors.Join(gateErr, kubeletErr, endpointErr); err != nil || token == "" {
 		return err
 	}
 
@@ -72,21 +81,22 @@ func (e *Executor) releaseUpgradeRuntime(ctx context.Context) error {
 }
 
 // readUpgradeGate returns the release token that an installed gate drop-in
-// waits for.
+// waits for. A drop-in that exists is held even when no token can be read from
+// it.
 func readUpgradeGate(dropIn string) (token string, held bool, err error) {
 	data, err := os.ReadFile(dropIn)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", true, err
 	}
 	for line := range strings.Lines(string(data)) {
 		if token, ok := strings.CutPrefix(strings.TrimSpace(line), "ConditionPathExists="); ok && path.IsAbs(token) {
 			return token, true, nil
 		}
 	}
-	return "", false, fmt.Errorf("kubelet upgrade gate %s names no release token", dropIn)
+	return "", true, fmt.Errorf("kubelet upgrade gate %s names no release token", dropIn)
 }
 
 // rebootToRelease starts the next action of an upgrade whose release failed. A
@@ -110,7 +120,7 @@ func (e *Executor) releaseStoppedUpgrade(ctx context.Context) {
 		return
 	}
 	log.Printf("release interrupted Kubernetes upgrade: %v", releaseErr)
-	if !held {
+	if !held || token == "" {
 		return
 	}
 	id := path.Base(path.Dir(token))
