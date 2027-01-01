@@ -411,11 +411,14 @@ const (
 	// CandidateKept: its published record may hold state that cannot be
 	// safely discarded.
 	CandidateKept
+	// CandidateLinked: no boot pointer names it, but an activation link leads
+	// into it, so its files back what the running node has mounted.
+	CandidateLinked
 )
 
 // DiscardCandidate removes what an interrupted operation left of its candidate
-// generation, unless the boot selection names it. The candidate may be
-// complete, partial or only a loader entry: a host-upgrade handoff writes the
+// generation, unless the boot selection names it or an activation link leads
+// into it. The candidate may be complete, partial or only a loader entry: a host-upgrade handoff writes the
 // entry before it publishes the records.
 func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
 	if _, err := cleanSegment("generation id", id); err != nil {
@@ -456,6 +459,14 @@ func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
 				return nil
 			}
 			record = &spec
+		}
+		linked, err := linkedGenerations(m.root)
+		if err != nil {
+			return err
+		}
+		if linked[id] {
+			disposition = CandidateLinked
+			return nil
 		}
 		if err := m.committing("discard-" + id); err != nil {
 			return err
