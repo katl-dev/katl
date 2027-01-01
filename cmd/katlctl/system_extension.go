@@ -345,6 +345,9 @@ func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusRe
 			w.row("", "digests", fmt.Sprintf("oci=%s bundle=%s", extension.GetOciManifestDigest(), extension.GetBundleManifestDigest()))
 		}
 		for _, payload := range extension.GetPayloads() {
+			if payload.GetMountPath() != "" {
+				w.row("", "mount", payload.GetMountPath())
+			}
 			if verbose {
 				w.row("", "payload", fmt.Sprintf("%s %s selected=%s active=%s digest=%s", payload.GetRole(), payload.GetName(), yesNo(payload.GetSelected()), yesNo(payload.GetActive()), payload.GetDigest()))
 			}
