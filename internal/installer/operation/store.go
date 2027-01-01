@@ -399,7 +399,15 @@ type ReconcileReport struct {
 	// Obstructed are the operations skipped because their journal cannot be
 	// read. Reconciliation never appends to them.
 	Obstructed []*JournalError `json:"-"`
-	UpdatedAt  time.Time       `json:"updatedAt"`
+	// Failed are the operations that could not be reconciled. They are left as
+	// they were, so they keep their resource locks.
+	Failed    []ReconcileFailure `json:"-"`
+	UpdatedAt time.Time          `json:"updatedAt"`
+}
+
+type ReconcileFailure struct {
+	OperationID string
+	Err         error
 }
 
 type ReconciledOperation struct {
@@ -510,7 +518,8 @@ func (s Store) ReconcileBoot(now time.Time, bootID string, live LiveInvocationFu
 			continue
 		}
 		if err != nil {
-			return ReconcileReport{}, fmt.Errorf("reconcile operation %s: %w", id, err)
+			report.Failed = append(report.Failed, ReconcileFailure{OperationID: id, Err: fmt.Errorf("reconcile operation: %w", err)})
+			continue
 		}
 		report.Operations = append(report.Operations, reconciled)
 	}

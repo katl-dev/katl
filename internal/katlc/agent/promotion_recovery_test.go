@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -204,8 +205,11 @@ func TestRecoverLivePromotion(t *testing.T) {
 		restarted := newExecutorFor(server.restartAgent(t), server.Root, server.Store, "restarted-agent")
 		server.efi.defaultErr = errors.New("boot default unavailable")
 
-		if _, err := restarted.recoverLivePromotions(context.Background(), currentBootID()); err == nil || !strings.Contains(err.Error(), "boot default unavailable") {
-			t.Fatalf("recovery = %v, want the boot default failure", err)
+		var reason error
+		restarted.unrecovered = func(_ string, err error) { reason = err }
+		deferred, err := restarted.recoverLivePromotions(context.Background(), currentBootID())
+		if err != nil || !slices.Equal(deferred, []string{operationID}) || reason == nil || !strings.Contains(reason.Error(), "boot default unavailable") {
+			t.Fatalf("recovery deferred %v (%v, %v), want the boot default failure", deferred, reason, err)
 		}
 		if after, err := server.Store.Read(operationID); err != nil || after.Terminal {
 			t.Fatalf("a failed boot default write resolved the operation: %+v, %v", after, err)
