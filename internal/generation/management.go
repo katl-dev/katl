@@ -42,7 +42,7 @@ func readManagedGenerations(root string) ([]ManagedGeneration, error) {
 	}
 	var items []ManagedGeneration
 	for _, entry := range entries {
-		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") || !published(filepath.Join(rootedPathUnchecked(root, GenerationRecordsDir), entry.Name())) {
 			continue
 		}
 		spec, status, err := ReadGeneration(root, entry.Name())
@@ -52,6 +52,36 @@ func readManagedGenerations(root string) ([]ManagedGeneration, error) {
 		items = append(items, ManagedGeneration{Spec: spec, Status: status})
 	}
 	return items, nil
+}
+
+// published reports whether dir holds a generation. WriteSplitRecords writes
+// status.json last, and a legacy generation is its metadata.json alone. A
+// directory with neither is still being staged, or was left by a writer that
+// failed or was interrupted.
+func published(dir string) bool {
+	for _, name := range []string{"status.json", "metadata.json"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+	}
+	return false
+}
+
+// DiscardUnpublished removes what a failed writer left of generation id. A
+// published generation stays. The caller holds the node's mutation lock, which
+// keeps another writer from staging the same directory.
+func DiscardUnpublished(root, id string) error {
+	dir, err := GenerationDir(root, id)
+	if err != nil {
+		return err
+	}
+	if published(dir) {
+		return nil
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("discard unpublished generation %s: %w", id, err)
+	}
+	return nil
 }
 
 func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]ManagedGeneration, error) {
@@ -411,22 +441,20 @@ func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
 		if err != nil {
 			return err
 		}
-		var published *GenerationSpec
-		if _, err := os.Lstat(filepath.Join(dir, "status.json")); err == nil {
+		var record *GenerationSpec
+		if published(dir) {
 			spec, status, err := ReadGeneration(m.root, id)
 			if err != nil || status.CommitState != CommitStateCandidate {
 				disposition = CandidateKept
 				return nil
 			}
-			published = &spec
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
+			record = &spec
 		}
 		if err := m.committing("discard-" + id); err != nil {
 			return err
 		}
-		if published != nil {
-			if err := remove(m.root, *published); err != nil {
+		if record != nil {
+			if err := remove(m.root, *record); err != nil {
 				return err
 			}
 		} else {

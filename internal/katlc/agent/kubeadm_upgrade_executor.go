@@ -923,11 +923,16 @@ func (e *Executor) failKubeadmCommand(record operation.OperationRecord, phase st
 	return e.failKubeadmUpgrade(record, phase, cause, postMutation)
 }
 
-func (e *Executor) stageKubernetesCandidate(previous generation.GenerationSpec, current generation.ExtensionRef, request operation.KubernetesSysextUpdate, operationID string) (generation.ExtensionRef, error) {
+func (e *Executor) stageKubernetesCandidate(previous generation.GenerationSpec, current generation.ExtensionRef, request operation.KubernetesSysextUpdate, operationID string) (_ generation.ExtensionRef, retErr error) {
 	dir, err := generation.GenerationDir(e.Root, request.CandidateGenerationID)
 	if err != nil {
 		return generation.ExtensionRef{}, err
 	}
+	defer func() {
+		if retErr != nil {
+			retErr = errors.Join(retErr, generation.DiscardUnpublished(e.Root, request.CandidateGenerationID))
+		}
+	}()
 	targetLogical := filepath.ToSlash(filepath.Join(generation.GenerationRecordsDir, request.CandidateGenerationID, "sysext", "kubernetes.raw"))
 	targetHost := rootedRuntimePath(e.Root, targetLogical)
 	if err := os.MkdirAll(filepath.Dir(targetHost), 0o700); err != nil {

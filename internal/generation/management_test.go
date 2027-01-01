@@ -230,6 +230,57 @@ func TestPruneReplacedOS(t *testing.T) {
 	}
 }
 
+// A node can hold a directory that a writer never published: releases before
+// this one left them behind, and power loss still can.
+func TestUnpublishedGenerationDoesNotBlockManagement(t *testing.T) {
+	root, now := managementFixture(t)
+	managedFixture(t, root, "older", "root-a", "1", now.Add(-time.Hour))
+	managedFixture(t, root, "interrupted", "root-a", "1", now)
+	if err := os.Remove(filepath.Join(root, "var/lib/katl/generations/interrupted/status.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "var/lib/katl/generations/partial/sysext"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := moverOn(t, root, "current")
+
+	items, _, err := m.Inspect()
+	var ids []string
+	for _, item := range items {
+		ids = append(ids, item.Spec.GenerationID)
+	}
+	slices.Sort(ids)
+	if err != nil || !slices.Equal(ids, []string{"current", "older"}) {
+		t.Fatalf("Inspect() = %v, %v", ids, err)
+	}
+	if _, err := m.Prune(Retention{}, now); err != nil {
+		t.Fatalf("Prune() error = %v", err)
+	}
+	if err := m.Select(t.Context(), SelectRequest{GenerationID: "older", OneShot: true}); err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+}
+
+// A published generation that lost its spec is damaged, not unpublished.
+func TestGenerationWithoutItsSpecIsReported(t *testing.T) {
+	root, now := managementFixture(t)
+	managedFixture(t, root, "damaged", "root-a", "1", now)
+	if err := os.Remove(filepath.Join(root, "var/lib/katl/generations/damaged/spec.json")); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := moverOn(t, root, "current")
+
+	if _, _, err := m.Inspect(); err == nil {
+		t.Fatal("Inspect() hid a damaged generation")
+	}
+	if err := DiscardUnpublished(root, "damaged"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "var/lib/katl/generations/damaged/status.json")); err != nil {
+		t.Fatalf("discarded a published generation: %v", err)
+	}
+}
+
 func TestProtectedRemoval(t *testing.T) {
 	for _, role := range []string{"active", "booted", "default", "target", "trial", "rollback"} {
 		t.Run(role, func(t *testing.T) {

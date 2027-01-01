@@ -31,7 +31,7 @@ type Result struct {
 	KubeadmPath    string
 }
 
-func Prepare(root string, plan bootstrapplan.Plan, now time.Time) (Result, error) {
+func Prepare(root string, plan bootstrapplan.Plan, now time.Time) (_ Result, retErr error) {
 	root = strings.TrimSpace(root)
 	if root == "" {
 		return Result{}, fmt.Errorf("runtime root is required")
@@ -47,6 +47,11 @@ func Prepare(root string, plan bootstrapplan.Plan, now time.Time) (Result, error
 	if candidate == "" || candidate == "0" {
 		return Result{}, fmt.Errorf("candidate generation id must name a non-zero generation")
 	}
+	defer func() {
+		if retErr != nil {
+			retErr = errors.Join(retErr, generation.DiscardUnpublished(root, candidate))
+		}
+	}()
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
