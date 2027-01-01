@@ -909,6 +909,11 @@ func TestExecutorCapturesUpgradeSnapshotInsideNode(t *testing.T) {
 			}
 			return ToolResult{}
 		case strings.Contains(joined, "snapshot status"):
+			// The etcd container sees only the data directory.
+			location := argv[len(argv)-2]
+			if _, err := os.Stat(rootedRuntimePath(root, location)); err != nil || !strings.HasPrefix(location, "/var/lib/etcd/") {
+				return ToolResult{Err: errors.New("cannot open " + location), ExitStatus: 1}
+			}
 			return ToolResult{Stdout: []byte(`{"hash":123,"revision":42,"totalKey":7}`)}
 		default:
 			return ToolResult{Err: errors.New("unexpected command: " + joined), ExitStatus: 1}
@@ -931,6 +936,13 @@ func TestExecutorCapturesUpgradeSnapshotInsideNode(t *testing.T) {
 	}
 	if err := verifyFileDigest(rootedRuntimePath(root, request.SnapshotStorageLocation), request.SnapshotDigest, 0); err != nil {
 		t.Fatalf("snapshot evidence: %v", err)
+	}
+	if want := "/var/lib/katl/etcd-snapshots/snapshot-upgrade.db"; request.SnapshotStorageLocation != want {
+		t.Fatalf("snapshot location = %q, want %q", request.SnapshotStorageLocation, want)
+	}
+	// kubeadm copies the data directory into its backup.
+	if left, err := os.ReadDir(filepath.Join(root, "var/lib/etcd/katl-snapshots")); err != nil || len(left) != 0 {
+		t.Fatalf("snapshots left in the etcd data directory = %v, %v", left, err)
 	}
 }
 
