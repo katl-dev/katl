@@ -50,19 +50,7 @@ func Reverify(stored extensionprovenance.Record, policy extensionprovenance.Poli
 		return Reverification{Reason: fmt.Sprintf("the record was admitted under policy %s, not the policy used here, %s", stored.PolicyDigest, policyDigest), PolicyMismatch: true}
 	}
 
-	attestations := make([]Attestation, 0, len(stored.Evidence))
-	for _, evidence := range stored.Evidence {
-		attestations = append(attestations, Attestation{Digest: evidence.Digest, MediaType: evidence.MediaType, Data: evidence.Data})
-	}
-	var trust TrustRoot
-	if len(attestations) > 0 {
-		trust = lookups.TrustRoot()
-	}
-	request := Request{
-		Repository: stored.Repository, ManifestDigest: stored.OCIManifestDigest,
-		Policy: policy, ReleasedTags: lookups.ReleasedTags,
-	}
-	fresh, _, err := Admit(trust, request, attestations, stored.AttestationsListed, stored.Writer)
+	fresh, err := admitRetained(stored, policy, lookups, stored.Writer)
 	if err != nil {
 		return Reverification{Reason: fmt.Sprintf("the retained evidence cannot be classified: %v", err)}
 	}
@@ -76,4 +64,38 @@ func Reverify(stored extensionprovenance.Record, policy extensionprovenance.Poli
 		return Reverification{Reason: "the retained evidence gives different identities or evidence classes than the record states"}
 	}
 	return Reverification{Verified: true}
+}
+
+// Readmit admits the evidence retained in a record under another policy, with no
+// registry access. It reports false unless that evidence is verified under the
+// policy: a record does not retain the attestations that were out of scope
+// under the policy it was admitted under, so any other verdict needs them to be
+// collected again. The caller has established with Reverify that stored is a
+// valid workstation record.
+func Readmit(stored extensionprovenance.Record, policy extensionprovenance.Policy, lookups Lookups, writer extensionprovenance.Writer) (extensionprovenance.Record, bool) {
+	if len(stored.Evidence) == 0 {
+		return extensionprovenance.Record{}, false
+	}
+	fresh, err := admitRetained(stored, policy, lookups, writer)
+	if err != nil || fresh.Verdict != extensionprovenance.Verified {
+		return extensionprovenance.Record{}, false
+	}
+	return fresh, true
+}
+
+func admitRetained(stored extensionprovenance.Record, policy extensionprovenance.Policy, lookups Lookups, writer extensionprovenance.Writer) (extensionprovenance.Record, error) {
+	attestations := make([]Attestation, 0, len(stored.Evidence))
+	for _, evidence := range stored.Evidence {
+		attestations = append(attestations, Attestation{Digest: evidence.Digest, MediaType: evidence.MediaType, Data: evidence.Data})
+	}
+	var trust TrustRoot
+	if len(attestations) > 0 {
+		trust = lookups.TrustRoot()
+	}
+	request := Request{
+		Repository: stored.Repository, ManifestDigest: stored.OCIManifestDigest,
+		Policy: policy, ReleasedTags: lookups.ReleasedTags,
+	}
+	fresh, _, err := Admit(trust, request, attestations, stored.AttestationsListed, writer)
+	return fresh, err
 }

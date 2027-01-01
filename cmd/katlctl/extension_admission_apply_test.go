@@ -131,10 +131,16 @@ func TestClusterApplyAdmitsExtensions(t *testing.T) {
 		output    []string
 		sent      string
 		lists     int32
+		required  bool
+		holds     []extensionprovenance.Record
 	}{
 		{name: "invalid changes nothing", bundle: "bad-signature", kinds: admitting, wantError: "no node was changed", lists: 1},
 		{name: "first apply pins", kinds: admitting, output: []string{"EXTENSIONS", "unsigned", fixture.ManifestDigest}, sent: tagged + "@" + fixture.ManifestDigest, lists: 1},
 		{name: "repeat keeps what the node holds", kinds: admitting, held: true, running: tagged, output: []string{"unsigned (re-verified)"}, sent: tagged},
+		// Tightening the policy judges the evidence the node retained again
+		// and downloads no attestations.
+		{name: "required admits retained verified evidence", kinds: admitting, required: true, holds: []extensionprovenance.Record{admitted(t, extensionprovenance.Policy{}, "valid")}, running: tagged, output: []string{"verified"}, sent: tagged},
+		{name: "required refuses a retained unsigned verdict", kinds: admitting, required: true, holds: []extensionprovenance.Record{unsigned(t)}, running: tagged, wantError: "requires verified provenance", lists: 1},
 		{name: "released agent is sent no records", kinds: released, output: []string{"not recorded: cp-1 runs a release without extension admission"}, sent: tagged + "@" + fixture.ManifestDigest, lists: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -153,13 +159,20 @@ func TestClusterApplyAdmitsExtensions(t *testing.T) {
 			if test.held {
 				fake.admissions.Records = admissionRecords(t, unsigned(t))
 			}
+			if test.holds != nil {
+				fake.admissions.Records = admissionRecords(t, test.holds...)
+			}
 			if test.running != "" {
 				fake.nodeStatus.SystemExtensions = []*agentapi.SystemExtensionStatus{{SubmittedReference: test.running, OciManifestDigest: fixture.ManifestDigest}}
 			}
 			installKatlcDial(t, nil, fake)
 
 			var stdout bytes.Buffer
-			err := run(context.Background(), []string{"cluster", "apply", "--config", writeExtensionClusterConfig(t), "--plan"}, &stdout, io.Discard)
+			config := writeExtensionClusterConfig(t)
+			if test.required {
+				requireProvenance(t, config)
+			}
+			err := run(context.Background(), []string{"cluster", "apply", "--config", config, "--plan"}, &stdout, io.Discard)
 			if got := registry.referrers.Load(); got != test.lists {
 				t.Errorf("referrers were listed %d times, want %d", got, test.lists)
 			}
@@ -184,10 +197,26 @@ func TestClusterApplyAdmitsExtensions(t *testing.T) {
 			if !strings.Contains(document, "bundle: "+test.sent+"\n") {
 				t.Fatalf("node is not sent %s:\n%s", test.sent, document)
 			}
+			if test.required && !strings.Contains(document, `"verdict": "verified"`) {
+				t.Fatalf("node is not sent a verified record:\n%s", document)
+			}
 			if got := strings.Contains(document, "systemExtensionAdmissions"); got != (test.sent != "" && len(test.kinds) != 0) {
 				t.Fatalf("records sent = %v:\n%s", got, document)
 			}
 		})
+	}
+}
+
+func requireProvenance(t *testing.T, path string) {
+	t.Helper()
+	source, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const defaults = "  defaults:\n"
+	required := strings.Replace(string(source), defaults, "  systemExtensionPolicy:\n    provenance: required\n"+defaults, 1)
+	if err := os.WriteFile(path, []byte(required), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

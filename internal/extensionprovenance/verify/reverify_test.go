@@ -6,6 +6,7 @@ import (
 
 	provenance "github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionprovenance/verify"
+	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/opencontainers/go-digest"
 )
 
@@ -117,6 +118,38 @@ func TestReverify(t *testing.T) {
 			got := verify.Reverify(test.record, test.policy, lookupsFixture(t, test.current))
 			if got.Verified != (test.want == "") || !strings.Contains(got.Reason, test.want) {
 				t.Fatalf("Reverify = %+v, want verified=%t with reason containing %q", got, test.want == "", test.want)
+			}
+		})
+	}
+}
+
+// A changed policy is judged on retained evidence, and only a verdict that the
+// evidence still proves becomes a record of the new policy.
+func TestReadmit(t *testing.T) {
+	verified := admitFixtures(t, "valid")
+	required := provenance.Policy{Provenance: provenance.Required}
+	policyDigest, err := required.Digest(extensionrelease.ValidateRepository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name    string
+		stored  provenance.Record
+		current bool
+		want    bool
+	}{
+		{name: "verified evidence", stored: verified, current: true, want: true},
+		{name: "no evidence", stored: admitFixtures(t), current: true},
+		{name: "failed evidence", stored: admitFixtures(t, "bad-signature"), current: true},
+		{name: "stale trust root", stored: verified},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			record, ok := verify.Readmit(test.stored, required, lookupsFixture(t, test.current), writer)
+			if ok != test.want {
+				t.Fatalf("Readmit = %+v, %t; want %t", record, ok, test.want)
+			}
+			if ok && (record.Verdict != provenance.Verified || record.PolicyDigest != policyDigest || record.Validate(extensionrelease.ValidateRepository) != nil) {
+				t.Fatalf("readmitted record = %+v", record)
 			}
 		})
 	}

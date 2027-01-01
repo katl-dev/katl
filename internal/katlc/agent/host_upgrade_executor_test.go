@@ -18,6 +18,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/efiboot"
 	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
@@ -158,7 +159,38 @@ const (
 	targetWarnsAboutThem     = "target that will stop accepting the extension"
 	targetLayersCollide      = "target whose layers collide with the extension"
 	targetLayersOverlap      = "target with no legacy rule whose layers collide with the extension"
+	requiredAdmitted         = "required policy with a verified admission"
+	requiredUnadmitted       = "required policy without a verified admission"
 )
+
+// A required policy upgrades a node from the records it already holds, and
+// contacts no registry: the executor is given none.
+func TestHostUpgradeUnderRequiredProvenance(t *testing.T) {
+	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
+		t.Run(kind, func(t *testing.T) {
+			exerciseHostUpgrade(t, kind, true, "", false, "", requiredAdmitted)
+		})
+	}
+	t.Run("refused before staging", func(t *testing.T) {
+		exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", requiredUnadmitted)
+	})
+}
+
+// verifiedAdmission is record as a workstation writes it for an attested bundle.
+func verifiedAdmission(record extensionprovenance.Record) extensionprovenance.Record {
+	data := []byte(`{"bundle":"example"}`)
+	digest := fmt.Sprintf("sha256:%x", sha256.Sum256(data))
+	revision := strings.Repeat("8", 40)
+	signer := "https://github.com/katl-dev/katl/.github/workflows/extension-build.yml@" + revision
+	record.Verdict = extensionprovenance.Verified
+	record.Evidence = []extensionprovenance.Evidence{{Digest: digest, MediaType: "application/vnd.dev.sigstore.bundle.v0.3+json", Class: extensionprovenance.Valid, Data: data}}
+	record.Identities = []extensionprovenance.Identity{{
+		EvidenceDigest: digest, CertificateIdentity: signer, Issuer: "https://token.actions.githubusercontent.com",
+		SourceRepository: "https://github.com/example/extensions", SourceCommit: strings.Repeat("9", 40), SourceRef: "refs/tags/driver-1",
+		WorkflowRef: signer, WorkflowRevision: revision, WorkflowTag: "extension-workflow/v2026.11.9",
+	}}
+	return record
+}
 
 func TestHostUpgradeCarriesExtensionRecords(t *testing.T) {
 	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
@@ -312,8 +344,14 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	}}
 	previousManifest := bootstrapRuntimeManifest("control-plane")
 	var selected generation.ExtensionRecords
+	if extensions == requiredAdmitted || extensions == requiredUnadmitted {
+		previousManifest.Node.SystemExtensionPolicy.Provenance = extensionprovenance.Required
+	}
 	if extensions != "" {
 		selected = bundletest.Select(t, root, &previous, &previousManifest.Node)
+	}
+	if extensions == requiredAdmitted {
+		selected.Admissions[0] = verifiedAdmission(selected.Admissions[0])
 	}
 	if extensions == targetRefusesThem {
 		selected.Extensions[0].Record.ArtifactKind = systemextensionbundle.ABIArtifactKind
@@ -371,7 +409,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	if encrypted != "" {
 		runtimeBytes = testRuntimeDeclaring(t, declares)
 	}
-	if extensions == targetReadsUninventoried {
+	if extensions == targetReadsUninventoried || extensions == requiredAdmitted {
 		runtimeBytes = []byte(runtimeHolding(t, map[string]string{"usr/lib/katl/target-facts.json": `{"schemaVersion":2,"capabilities":{"node":["extension-records-v2"]}}`}))
 	}
 	ukiBytes := []byte("next runtime uki")
@@ -743,7 +781,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			t.Fatal(err)
 		}
 	}
-	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem && extensions != targetLayersCollide {
+	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem && extensions != targetLayersCollide && extensions != requiredUnadmitted {
 		// The previous release did not enable a time service, so the plan says
 		// that this one will.
 		planned, err := executor.planHostUpgrade(t.Context(), record, payload)
@@ -791,10 +829,13 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}
 		return
 	}
-	if extensions == targetRefusesThem || extensions == targetLayersCollide {
+	if extensions == targetRefusesThem || extensions == targetLayersCollide || extensions == requiredUnadmitted {
 		want := "runtime " + nextVersion + " advertises no extension facts"
 		if extensions == targetLayersCollide {
 			want = `Katl layer "katl-endpoint-advertiser"`
+		}
+		if extensions == requiredUnadmitted {
+			want = "has no provenance record for the current policy, and systemExtensionPolicy requires verified provenance; the upgrade stopped before staging"
 		}
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("Execute() error = %v, want %q", err, want)

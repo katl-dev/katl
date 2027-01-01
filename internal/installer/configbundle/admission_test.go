@@ -76,7 +76,7 @@ func bundleSelections(references ...string) []systemextensionbundle.Selection {
 func TestAdmissionPinsAndJudgesOnce(t *testing.T) {
 	const tagged = "registry.invalid/driver:stable"
 	pinned := tagged + "@" + admissionTestDigest
-	required := extensionprovenance.Policy{Provenance: extensionprovenance.Required}
+	other := extensionprovenance.Policy{Sources: []extensionprovenance.Source{{Repository: "registry.invalid/team/*", GitHub: "owner/repo"}}}
 	for _, test := range []struct {
 		name     string
 		nodes    []admissionNode
@@ -106,7 +106,7 @@ func TestAdmissionPinsAndJudgesOnce(t *testing.T) {
 			name: "another policy",
 			nodes: []admissionNode{
 				{name: "a", selections: bundleSelections(tagged)},
-				{name: "b", policy: required, selections: bundleSelections(tagged)},
+				{name: "b", policy: other, selections: bundleSelections(tagged)},
 			},
 			resolved: []string{tagged},
 			admitted: []string{"registry.invalid/driver", "registry.invalid/driver"},

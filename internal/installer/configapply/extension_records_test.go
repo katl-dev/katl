@@ -446,3 +446,26 @@ func TestApplyRecordsInheritedSelections(t *testing.T) {
 		})
 	}
 }
+
+// An apply that tightens the policy is judged on what the candidate holds, so a
+// selection the node admitted as unsigned does not survive it.
+func TestApplyRequiresProvenance(t *testing.T) {
+	for name, source := range map[string]func(extensionprovenance.Record) *generation.ExtensionRecords{
+		"no record": func(extensionprovenance.Record) *generation.ExtensionRecords { return nil },
+		"unsigned record of the looser policy": func(admission extensionprovenance.Record) *generation.ExtensionRecords {
+			return &generation.ExtensionRecords{Admissions: []extensionprovenance.Record{admission}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, _ := explicitExtensionBase(t)
+			writeSourceGeneration(t, base, source(extensionAdmission(t, base.CurrentManifest.Node.SystemExtensions[0])))
+			request := changedSysctl(base)
+			request.SystemExtensionPolicy = &extensionprovenance.Policy{Provenance: extensionprovenance.Required}
+
+			_, err := ApplyTrustedBundle(context.Background(), request)
+			if err == nil || !strings.Contains(err.Error(), "systemExtensionPolicy requires verified provenance; no node was changed") {
+				t.Fatalf("ApplyTrustedBundle() error = %v, want a refusal", err)
+			}
+		})
+	}
+}

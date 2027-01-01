@@ -381,7 +381,7 @@ func TestDecodeSourceRejectsKatlOwnedKernelArgument(t *testing.T) {
 
 func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 	source := strings.Replace(validSourceConfig(), "  defaults:\n", `  systemExtensionPolicy:
-    provenance: required
+    provenance: report
     sources:
       - repository: registry.example/katl-dev/*
         github: katl-dev/extensions
@@ -434,7 +434,7 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 		}, nil
 	}
 	policy := extensionprovenance.Policy{
-		Provenance: extensionprovenance.Required,
+		Provenance: extensionprovenance.Report,
 		Sources:    []extensionprovenance.Source{{Repository: "registry.example/katl-dev/*", GitHub: "katl-dev/extensions"}},
 	}
 	policyDigest, err := policy.Digest(extensionrelease.ValidateRepository)
@@ -514,6 +514,55 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 		})
 		if _, err := ReadSelectedNode(bytes.NewReader(inherited), ReadOptions{NodeName: "cp-1"}); err == nil || !strings.Contains(err.Error(), "workstation-written") {
 			t.Fatalf("install material error = %v", err)
+		}
+	})
+	// A required policy compiles only verified selections, and install material
+	// is judged again whoever compiled it.
+	t.Run("required policy", func(t *testing.T) {
+		requiredPolicy := policy
+		requiredPolicy.Provenance = extensionprovenance.Required
+		requiredDigest, err := requiredPolicy.Digest(extensionrelease.ValidateRepository)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile("../../extensionprovenance/testdata/record.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var verified extensionprovenance.Record
+		if err := json.Unmarshal(data, &verified); err != nil {
+			t.Fatal(err)
+		}
+		verified.Repository, verified.OCIManifestDigest, verified.PolicyDigest = record.Repository, record.OCIManifestDigest, requiredDigest
+		unsigned := record
+		unsigned.PolicyDigest = requiredDigest
+		build := func(record extensionprovenance.Record) ([]byte, error) {
+			records := []extensionprovenance.Record{record}
+			archive, _, err := BuildArchive(BuildRequest{
+				SourcePath:                writeSource(t, strings.Replace(source, "provenance: report", "provenance: required", 1)),
+				Planning:                  PlanningInputs{KatlosImage: testKatlosImage()},
+				ResolveSystemExtension:    resolver,
+				SystemExtensionAdmissions: map[string][]extensionprovenance.Record{"cp-1": records, "worker-1": records},
+			})
+			return archive, err
+		}
+
+		if _, err := build(unsigned); err == nil || !strings.Contains(err.Error(), "requires verified provenance") {
+			t.Fatalf("BuildArchive(unsigned) error = %v, want a refusal", err)
+		}
+		archive, err := build(verified)
+		if err != nil {
+			t.Fatalf("BuildArchive(verified) error = %v", err)
+		}
+		unverified := mutateBundleManifest(t, archive, func(bundle *BundleManifest) {
+			for i := range bundle.Nodes {
+				if bundle.Nodes[i].Name == "cp-1" {
+					bundle.Nodes[i].SystemExtensionAdmissions = []extensionprovenance.Record{unsigned}
+				}
+			}
+		})
+		if _, err := ReadSelectedNode(bytes.NewReader(unverified), ReadOptions{NodeName: "cp-1"}); err == nil || !strings.Contains(err.Error(), "requires verified provenance") {
+			t.Fatalf("install material error = %v, want a refusal", err)
 		}
 	})
 	inspection, err := InspectSelectedNode(selected)

@@ -193,3 +193,17 @@ func TestMatchSigner(t *testing.T) {
 		})
 	}
 }
+
+func TestRequiredRefusal(t *testing.T) {
+	record := Record{Repository: "ghcr.io/example/extensions/tailscale", OCIManifestDigest: "sha256:" + strings.Repeat("a", 64)}
+	required := Policy{Provenance: Required}
+	for verdict, refused := range map[Verdict]bool{Verified: false, Unsigned: true, Unavailable: true, Inherited: true, Invalid: true} {
+		record.Verdict = verdict
+		if err := required.Refusal(record); (err != nil) != refused {
+			t.Errorf("required Refusal(%s) = %v, want refused %t", verdict, err, refused)
+		}
+		if err := (Policy{}).Refusal(record); (err != nil) != (verdict == Invalid) {
+			t.Errorf("report Refusal(%s) = %v", verdict, err)
+		}
+	}
+}

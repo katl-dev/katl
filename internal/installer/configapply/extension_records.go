@@ -1,6 +1,7 @@
 package configapply
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -155,7 +156,17 @@ func (request TrustedBundleRequest) admitExtensions(node manifest.NodeConfig, ma
 	if err := ValidateSystemExtensionMaterials(request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, node.SystemExtensions, materials); err != nil {
 		return generation.ExtensionRecords{}, err
 	}
-	return request.decidedExtensionRecords(node, materials)
+	records, err := request.decidedExtensionRecords(node, materials)
+	if err != nil {
+		return generation.ExtensionRecords{}, err
+	}
+	// Enforced on the records the candidate holds, so that a selection the node
+	// already admitted needs no record in the request.
+	if err := systemextensionbundle.RequireAdmissions(node, records.Admissions, request.CurrentRecord.ExtensionRelease); err != nil {
+		name := node.Identity.Hostname
+		return generation.ExtensionRecords{}, fmt.Errorf("node %s: %w; no node was changed. Apply it with katlctl cluster apply --config CLUSTER.yaml --node %s, or remove it from spec.nodes[].systemExtensions", name, err, name)
+	}
+	return records, nil
 }
 
 func (request TrustedBundleRequest) decidedExtensionRecords(node manifest.NodeConfig, materials []SystemExtensionPayload) (generation.ExtensionRecords, error) {

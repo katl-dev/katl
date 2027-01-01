@@ -203,6 +203,9 @@ func ReadSelectedNodeData(data []byte, options ReadOptions) (SelectedNodeMateria
 	if err := systemextensionbundle.ValidateAdmissions(installManifest.Node, node.SystemExtensionAdmissions); err != nil {
 		return SelectedNodeMaterial{}, fmt.Errorf("node %q: %w", node.Name, err)
 	}
+	if err := systemextensionbundle.RequireAdmissions(installManifest.Node, node.SystemExtensionAdmissions, installManifest.KatlosImage.ExtensionRelease); err != nil {
+		return SelectedNodeMaterial{}, fmt.Errorf("node %q: %w; recompile the original ClusterConfig with the current katlctl, then retry the command", node.Name, err)
+	}
 
 	return SelectedNodeMaterial{
 		BundleManifest:          bundle,

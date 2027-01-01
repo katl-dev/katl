@@ -186,7 +186,11 @@ An `invalid` verdict stops the command before any node is changed. So does a
 `--timeout` that expires during admission, which is not a verdict; rerun with a
 longer one. A verdict that a node already holds is checked again from its
 evidence and kept, so repeating an apply downloads no attestations. Only an
-`unavailable` verdict is collected again.
+`unavailable` verdict is collected again. When `systemExtensionPolicy` changes, a
+held record whose evidence still verifies is admitted under the new policy
+without downloading attestations. `provenance: required` refuses every verdict
+other than `verified`; see the
+[provenance policy](cluster-config.md#provenance-policy).
 
 A node whose release has no extension admission stores no verdict. The default
 policy still applies to it and the output says `not recorded`; upgrade the node

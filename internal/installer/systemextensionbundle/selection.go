@@ -35,8 +35,8 @@ func VerifyEmbeddedSelection(data []byte, desired manifest.SystemExtension, targ
 }
 
 // ValidateAdmissions binds each supplied record to one resolved selection and
-// its effective policy, and refuses a record that policy refuses. A missing
-// record is permitted at this boundary.
+// its effective policy, and refuses a record that policy refuses. It does not
+// require a record, which a caller may hold elsewhere; RequireAdmissions does.
 func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.Record) error {
 	if len(records) == 0 {
 		return nil
@@ -67,6 +67,62 @@ func ValidateAdmissions(node manifest.NodeConfig, records []extensionprovenance.
 		if err := node.SystemExtensionPolicy.Refusal(record); err != nil {
 			return fmt.Errorf("systemExtensionAdmissions: %w", err)
 		}
+	}
+	return nil
+}
+
+// RequireAdmissions refuses, under a required provenance policy, a present
+// selection of node that records, the admissions it will run with, do not hold
+// an accepted record for. A release-owned selection takes no record and is
+// exempt only when it is the artifact that release, the manifest of the runtime
+// that boots it, binds.
+func RequireAdmissions(node manifest.NodeConfig, records []extensionprovenance.Record, release *extensionrelease.Manifest) error {
+	if node.SystemExtensionPolicy.Provenance != extensionprovenance.Required {
+		return nil
+	}
+	policyDigest, err := node.SystemExtensionPolicy.Digest(extensionrelease.ValidateRepository)
+	if err != nil {
+		return fmt.Errorf("systemExtensionPolicy: %w", err)
+	}
+	for _, selection := range node.SystemExtensions {
+		if selection.State == manifest.SystemExtensionAbsent {
+			continue
+		}
+		if selection.Release != "" {
+			if err := MatchReleaseSelection(release, selection); err != nil {
+				return err
+			}
+			continue
+		}
+		index := slices.IndexFunc(records, func(record extensionprovenance.Record) bool {
+			return record.Repository == selection.Repository() && record.OCIManifestDigest == selection.OCIManifestDigest && record.PolicyDigest == policyDigest
+		})
+		if index < 0 {
+			return fmt.Errorf("system extension %s@%s has no provenance record for the current policy, and systemExtensionPolicy requires verified provenance", selection.Repository(), selection.OCIManifestDigest)
+		}
+		if err := node.SystemExtensionPolicy.Refusal(records[index]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// MatchReleaseSelection refuses a release-owned selection that is not the
+// artifact release binds for the selection's target.
+func MatchReleaseSelection(release *extensionrelease.Manifest, selection manifest.SystemExtension) error {
+	if release == nil || selection.ReleaseTarget == nil {
+		return fmt.Errorf("system extension %q requires the target runtime's release manifest", selection.Repository())
+	}
+	ref, err := release.Resolve(*selection.ReleaseTarget, selection.Release)
+	if err != nil {
+		return err
+	}
+	parsed, err := payloadbundle.ParseReference(ref)
+	if err != nil {
+		return err
+	}
+	if selection.ResolvedBundle != parsed.Name()+"@"+payloadbundle.ManifestDigest(parsed) {
+		return fmt.Errorf("system extension %q resolved artifact is not the target release's selection", selection.Repository())
 	}
 	return nil
 }

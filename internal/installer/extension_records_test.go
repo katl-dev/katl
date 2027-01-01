@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -327,6 +328,26 @@ func extensionFileSystem(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return root
+}
+
+func TestInstallRefusesUnverifiedExtensionBeforeWritingDisks(t *testing.T) {
+	install, _ := demoExtensionInstall(t, legacyExtensionImage(t))
+	data, err := os.ReadFile(install.ManifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	required := strings.Replace(string(data), `"systemExtensions":`, `"systemExtensionPolicy": {"provenance": "required"}, "systemExtensions":`, 1)
+	if err := os.WriteFile(install.ManifestPath, []byte(required), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err = NewRunner(PreseededManifestPlan(), install).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "requires verified provenance") {
+		t.Fatalf("Run() error = %v, want a refusal", err)
+	}
+	if slices.Contains(install.Completed, PrepareDisk) {
+		t.Fatalf("refused after preparing the disk: %v", install.Completed)
+	}
 }
 
 func TestInstallWarnsAboutLegacyBundle(t *testing.T) {

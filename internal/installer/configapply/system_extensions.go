@@ -13,7 +13,6 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
-	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/systemdunit"
 )
@@ -39,19 +38,8 @@ func ValidateSystemExtensionMaterials(root generation.RootSelection, release *ex
 	activationNames := make(map[string]string)
 	for _, extension := range desired {
 		if extension.Release != "" {
-			if release == nil || extension.ReleaseTarget == nil {
-				return fmt.Errorf("system extension %q requires the target runtime's release manifest", extension.Repository())
-			}
-			ref, err := release.Resolve(*extension.ReleaseTarget, extension.Release)
-			if err != nil {
+			if err := systemextensionbundle.MatchReleaseSelection(release, extension); err != nil {
 				return err
-			}
-			parsed, err := payloadbundle.ParseReference(ref)
-			if err != nil {
-				return err
-			}
-			if extension.ResolvedBundle != parsed.Name()+"@"+payloadbundle.ManifestDigest(parsed) {
-				return fmt.Errorf("system extension %q resolved artifact is not the target release's selection", extension.Repository())
 			}
 		}
 		if extension.ReleaseTarget != nil {
