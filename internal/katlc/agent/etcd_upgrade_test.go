@@ -224,6 +224,47 @@ func TestUpgradePreparationUsesKubeadmPolicy(t *testing.T) {
 	}
 }
 
+func TestUpgradePreparationReleasesTargetPayload(t *testing.T) {
+	root, store, original, _ := kubeadmUpgradeFixture(t, "apply")
+	request := *original.KubernetesSysextUpdate
+	request.PreparedOperationID = ""
+	request.PreviewOnly = true
+	record := createUnresolvedUpgradeRecord(t, store, "preparation", &request)
+	record.OperationKind = OperationKindKubeadmUpgradePrepare
+	executor := newUpgradeExecutor(root, store)
+	executor.inspectUpgradeEtcd = func(context.Context, operation.OperationRecord, string) (*operation.EtcdUpgradeEvidence, error) {
+		return testUpgradeEtcdEvidence(), nil
+	}
+	target := filepath.Join(root, "run/katl/extensions/kubernetes", request.TargetSysextSHA256)
+	planned := false
+	executor.RunTool = mountingTool(func(_ context.Context, argv []string, _ func(int)) ToolResult {
+		joined := strings.Join(argv, " ")
+		switch {
+		case strings.HasPrefix(joined, target+"/usr/bin/kubeadm version"):
+			return ToolResult{Stdout: []byte(request.TargetPayloadVersion + "\n")}
+		case strings.HasPrefix(joined, target+"/usr/bin/kubeadm upgrade plan"):
+			planned = true
+		case strings.Contains(joined, "get configmap kubeadm-config"):
+			return ToolResult{Stdout: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\n")}
+		}
+		return ToolResult{}
+	})
+
+	if err := executor.executeKubeadmUpgradePrepare(context.Background(), record); err != nil {
+		t.Fatal(err)
+	}
+
+	if !planned {
+		t.Fatal("the target kubeadm did not plan the upgrade")
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("target payload is still mounted after preparation: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "run/katl/kubernetes")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("preparation switched the node's payload: %v", err)
+	}
+}
+
 func TestSnapshotChecksum(t *testing.T) {
 	valid := testEtcdSnapshot()
 	corrupt := bytes.Clone(valid)
@@ -358,6 +399,7 @@ func TestEtcdFailureStopsUpgrade(t *testing.T) {
 					}
 					return ToolResult{}
 				}
+				executor.RunTool = mountingTool(executor.RunTool)
 				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 				defer cancel()
 				if err := executor.Execute(ctx, record); err == nil {
@@ -377,6 +419,10 @@ func TestEtcdFailureStopsUpgrade(t *testing.T) {
 				}
 				if target, err := os.Readlink(filepath.Join(root, "run/extensions/katl-kubernetes.raw")); err == nil && failure == "old process still running" && !strings.Contains(target, "/gen1/") {
 					t.Fatalf("restored source Kubernetes sysext after mutation: %s", target)
+				}
+				// The target programs stay mounted for repair.
+				if _, err := os.Stat(filepath.Join(root, "run/katl/extensions/kubernetes", record.KubernetesSysextUpdate.TargetSysextSHA256)); err != nil {
+					t.Fatalf("target payload was released after mutation: %v", err)
 				}
 				data, err := os.ReadFile(manifest)
 				if err != nil || !bytes.Contains(data, []byte(evidence.TargetImage)) {

@@ -45,6 +45,42 @@ func ActivateKubernetes(ctx context.Context, root string, ref generation.Extensi
 	return detachSuperseded(root, extension, commands)
 }
 
+// MountKubernetes mounts the Kubernetes payload ref without switching the node
+// to it, so that its programs can run first, and returns the root-relative
+// mount point. A later ActivateKubernetes of ref uses the same mount, and
+// ReleaseKubernetes removes it if the node does not switch.
+func MountKubernetes(ctx context.Context, root string, ref generation.ExtensionRef, commands imagemount.CommandRunner) (string, error) {
+	mount := kubernetesMountPoint(ref)
+	return mount, mountImage(ctx, root, ref, mount, commands)
+}
+
+// ReleaseKubernetes unmounts the Kubernetes payload ref unless the node runs
+// from it. It is safe after a MountKubernetes that failed.
+func ReleaseKubernetes(root string, ref generation.ExtensionRef, commands imagemount.CommandRunner) error {
+	mount := kubernetesMountPoint(ref)
+	linked, err := os.Readlink(filepath.Join(root, kubernetesrelease.MountedPayload))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if linked == mount {
+		return nil
+	}
+	target := filepath.Join(root, mount)
+	if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := imagemount.DissectUnmount(commands, target); err != nil {
+		return err
+	}
+	return os.Remove(target)
+}
+
+func kubernetesMountPoint(ref generation.ExtensionRef) string {
+	return MountPoint(generation.MountedExtension{ID: generation.KubernetesExtensionName, Ref: ref})
+}
+
 // keepsOtherPayload reports whether the node already runs from another payload
 // than ref. Only a live operation puts one there after boot.
 func keepsOtherPayload(root string, ref generation.ExtensionRef) (bool, error) {
@@ -55,7 +91,7 @@ func keepsOtherPayload(root string, ref generation.ExtensionRef) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return target != MountPoint(generation.MountedExtension{ID: generation.KubernetesExtensionName, Ref: ref}), nil
+	return target != kubernetesMountPoint(ref), nil
 }
 
 func detachSuperseded(root string, current generation.MountedExtension, commands imagemount.CommandRunner) error {

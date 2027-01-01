@@ -44,7 +44,7 @@ func mountingTool(run ToolRunner) ToolRunner {
 			}
 		case argv[0] == "mountpoint" && !strings.Contains(string(data), line):
 			return ToolResult{ExitStatus: 32}
-		case argv[0] == "umount":
+		case argv[0] == "umount", argv[0] == "systemd-dissect" && argv[1] == "--umount":
 			err = os.RemoveAll(target)
 			if err == nil {
 				err = os.Mkdir(target, 0o755)

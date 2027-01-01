@@ -127,13 +127,18 @@ kubelet only at the point accepted by the kubeadm flow for that node role.
 The first supported `targetKubeadmAccess.mode` is
 `operation-private-sysext`.
 
-The upgrade executor mounts or otherwise exposes the verified target Kubernetes
-sysext only inside the node-local operation tool view, for example under
-`/var/lib/katl/operations/<operation-id>/tools/kubernetes/`. The executor runs
-target-version `kubeadm` from that private path and records the observed version,
-artifact digest, mount path, and argv in the operation record. The global
-systemd-sysext view remains on the source generation until the operation reaches
-the recorded target kubelet restart phase.
+The upgrade executor has the mount owner mount the verified target Kubernetes
+payload at `/run/katl/extensions/kubernetes/<sha256>` without switching the node
+to it. It runs target-version `kubeadm` from that path and records the observed
+version, artifact digest, mount path, and argv in the operation record. The node
+runs from the source payload until the operation reaches the recorded target
+kubelet restart phase, which switches to the same mount.
+
+An operation that fails before kubeadm changes the node, and an etcd
+preparation, unmount the target payload again. A control-plane upgrade that
+fails after that keeps it mounted for repair until the node reboots or another
+payload is activated. A failed worker upgrade returns the node to the source
+payload, which detaches the target.
 
 The first supported `kubeletActivationGate` is
 `operation-released-target-kubelet`.

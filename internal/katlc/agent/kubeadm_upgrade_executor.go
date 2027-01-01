@@ -92,19 +92,19 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 	if err != nil {
 		return e.failKubeadmUpgrade(record, "staged", err, false)
 	}
-	toolRoot := rootedRuntimePath(e.Root, filepath.ToSlash(filepath.Join("/var/lib/katl/operations", record.OperationID, "tools/kubernetes")))
-	if err := os.MkdirAll(toolRoot, 0o700); err != nil {
-		return e.failKubeadmUpgrade(record, "staged", err, false)
-	}
-	if result := e.toolRunner()(ctx, []string{"systemd-dissect", "--mount", "--read-only", rootedRuntimePath(e.Root, candidateRef.Path), toolRoot}, nil); result.Err != nil || result.ExitStatus != 0 {
-		return e.failKubeadmUpgrade(record, "staged", fmt.Errorf("mount operation-private target sysext: %s", toolFailure(result)), false)
-	}
+	toolMount, releaseTool, err := e.mountTargetKubernetes(ctx, candidateRef)
+	// After kubeadm has changed the node, a failed upgrade keeps the target
+	// programs mounted for repair.
 	retainToolView := false
 	defer func() {
 		if !retainToolView {
-			_ = e.toolRunner()(context.Background(), []string{"systemd-dissect", "--umount", toolRoot}, nil)
+			releaseTool()
 		}
 	}()
+	if err != nil {
+		return e.failKubeadmUpgrade(record, "staged", fmt.Errorf("mount target Kubernetes payload: %w", err), false)
+	}
+	toolRoot := rootedRuntimePath(e.Root, toolMount)
 	targetKubeadm := filepath.Join(toolRoot, "usr/bin/kubeadm")
 	versionArgs := []string{targetKubeadm, "version", "-o", "short"}
 	if request.ExternalWorker {
@@ -159,7 +159,7 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 		current.PreviousGenerationID = currentID
 		current.CandidateGenerationID = request.CandidateGenerationID
 		if !request.ExternalWorker {
-			current.KubeadmUpgradeEvidence.TargetKubeadmArtifactPath = filepath.ToSlash(filepath.Join("/var/lib/katl/operations", record.OperationID, "tools/kubernetes"))
+			current.KubeadmUpgradeEvidence.TargetKubeadmArtifactPath = toolMount
 			current.KubeadmUpgradeEvidence.TargetKubeadmArtifactDigest = request.TargetSysextSHA256
 			current.KubeadmUpgradeEvidence.TargetKubeadmObservedVersion = observedVersion
 		}
@@ -1137,6 +1137,19 @@ func (e *Executor) activateKubernetesCandidate(ctx context.Context, candidate ge
 // from with ref.
 func (e *Executor) mountKubernetes(ctx context.Context, ref generation.ExtensionRef) error {
 	return extensionmount.ActivateKubernetes(ctx, runtimeRoot(e.Root), ref, toolCommands{run: e.toolRunner()})
+}
+
+// mountTargetKubernetes has the mount owner mount ref so that its programs can
+// run before the node switches to it. release, which is never nil, unmounts it
+// unless the node runs from it by then.
+func (e *Executor) mountTargetKubernetes(ctx context.Context, ref generation.ExtensionRef) (mount string, release func(), err error) {
+	release = func() {
+		if err := extensionmount.ReleaseKubernetes(runtimeRoot(e.Root), ref, toolCommands{run: e.toolRunner()}); err != nil {
+			log.Printf("release target Kubernetes payload: %v", err)
+		}
+	}
+	mount, err = extensionmount.MountKubernetes(ctx, runtimeRoot(e.Root), ref, toolCommands{run: e.toolRunner()})
+	return mount, release, err
 }
 
 // toolCommands runs another owner's commands with the executor's tool runner.
