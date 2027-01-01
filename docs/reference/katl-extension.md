@@ -168,8 +168,12 @@ top-level directory, the script starts inside it. It installs under `$DESTDIR`,
 and only the paths that an extension may hold are accepted. `$SOURCE_DIR` is the
 unpacked source and
 `SOURCE_DATE_EPOCH` is set to 0, so that a build that honours it is
-reproducible. The SDK has `gcc`, `make`, binutils and `pkg-config`, and builds
-against glibc only: a library that the SDK lacks is not available to the script.
+reproducible. The SDK has `gcc`, `make`, binutils, `pkg-config`, `flex`,
+`bison` and `m4`. Besides glibc, it has the GNU Readline and ncurses headers and
+static libraries, for a program that needs line editing. Link them with
+`-l:libreadline.a -l:libtinfo.a`, because their shared libraries are not part of
+the ABI. Readline is GPL-3.0-or-later, so a program that links it is distributed
+under those terms. No other library is available to the script.
 The script has no network. Of the workspace it sees only `extensions/NAME`, read-only, the
 version's fetched sources and `$DESTDIR`, so keep patches and helper files in
 the extension's directory. Configure it for the
