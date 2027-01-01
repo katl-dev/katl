@@ -6,7 +6,8 @@ import (
 )
 
 // Every state, the facts that lead to it and whether each enqueuer may take a
-// pull request there into the queue.
+// pull request there into the queue. Only a person can clear a gate, so no
+// state's label may replace it.
 func TestPRLifecycle(t *testing.T) {
 	removed := func(reason string) func(*openPR) {
 		return func(p *openPR) {
@@ -52,6 +53,15 @@ func TestPRLifecycle(t *testing.T) {
 				if got := !tt.state.refuses(by); got != want {
 					t.Errorf("enqueue by %d allowed = %v, want %v", by, got, want)
 				}
+			}
+
+			// A draft is not managed, so its labels are never edited.
+			if tt.state == stateDraft {
+				return
+			}
+			pr.Labels = append(pr.Labels, blockedGate)
+			if e := stateEdit(pr, tt.conflict); e.Add != "" || slices.Contains(e.Remove, blockedGate) {
+				t.Errorf("label edit of a gated pull request = %v, want only %s to stay", e, blockedGate)
 			}
 		})
 	}
