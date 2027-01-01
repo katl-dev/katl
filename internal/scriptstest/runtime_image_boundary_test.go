@@ -86,7 +86,6 @@ func TestNodeProgramsExcludeSigstore(t *testing.T) {
 // development tooling out of the released workstation binary.
 func TestKatlctlExcludesTestAndDevelopmentPackages(t *testing.T) {
 	t.Parallel()
-	root := repoRoot(t)
 	forbidden := []string{
 		"internal/automationpr",
 		"internal/checkoutcheck",
@@ -103,8 +102,33 @@ func TestKatlctlExcludesTestAndDevelopmentPackages(t *testing.T) {
 		"internal/workstationtest",
 	}
 
+	for _, rel := range katlctlDependencies(t) {
+		for _, prefix := range forbidden {
+			if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
+				t.Errorf("katlctl depends on %s; release binaries must not link test or development packages", rel)
+			}
+		}
+	}
+}
+
+// TestKatlctlExcludesExtensionAuthoring keeps the author commands and the SDK
+// launcher in katl-extension, whose release a recipe repository chooses
+// independently of the cluster's katlctl.
+func TestKatlctlExcludesExtensionAuthoring(t *testing.T) {
+	t.Parallel()
+	for _, rel := range katlctlDependencies(t) {
+		if rel == "internal/extensionbuild" || rel == "internal/extensionsdk" || strings.HasPrefix(rel, "internal/extensionsdk/") {
+			t.Errorf("katlctl depends on %s; authoring belongs to katl-extension", rel)
+		}
+	}
+}
+
+// katlctlDependencies lists the packages of this module that katlctl links, by
+// their paths in the repository.
+func katlctlDependencies(t *testing.T) []string {
+	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-buildvcs=false", "./cmd/katlctl")
-	cmd.Dir = root
+	cmd.Dir = repoRoot(t)
 	output, err := cmd.Output()
 	if err != nil {
 		if failure, ok := err.(*exec.ExitError); ok {
@@ -112,18 +136,13 @@ func TestKatlctlExcludesTestAndDevelopmentPackages(t *testing.T) {
 		}
 		t.Fatal(err)
 	}
-	const module = "github.com/katl-dev/katl/"
+	var packages []string
 	for _, pkg := range strings.Fields(string(output)) {
-		rel, ok := strings.CutPrefix(pkg, module)
-		if !ok {
-			continue
-		}
-		for _, prefix := range forbidden {
-			if rel == prefix || strings.HasPrefix(rel, prefix+"/") {
-				t.Errorf("katlctl depends on %s; release binaries must not link test or development packages", pkg)
-			}
+		if rel, ok := strings.CutPrefix(pkg, "github.com/katl-dev/katl/"); ok {
+			packages = append(packages, rel)
 		}
 	}
+	return packages
 }
 
 func TestRuntimeSysctlOwnership(t *testing.T) {

@@ -32,8 +32,11 @@ const (
 	ConfigMediaType    = "application/vnd.katl.system-extension.bundle.v1+json"
 	SysextMediaType    = "application/vnd.katl.sysext.raw.v1"
 	ConfextMediaType   = "application/vnd.katl.confext.raw.v1"
-	SysextRole         = extensionrecord.SysextRole
-	ConfextRole        = extensionrecord.ConfextRole
+	// SBOMMediaType is the artifact type of the SBOM referrer of a v3 bundle
+	// and the media type of its SPDX 2.3 JSON document.
+	SBOMMediaType = "application/spdx+json"
+	SysextRole    = extensionrecord.SysextRole
+	ConfextRole   = extensionrecord.ConfextRole
 )
 
 var ErrInvalidBundle = errors.New("invalid system extension bundle")

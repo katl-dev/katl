@@ -15,7 +15,7 @@ installed release.
 | `katlctl operations` | Inspect current and recent durable node operations. |
 | `katlctl context` | Save, select, inspect, and delete workstation records of installed nodes. |
 | `katlctl management` | Create, export, inspect, and recover durable cluster management secrets. |
-| `katlctl system-extension` | Build, inspect, validate, publish, and query system extensions. |
+| `katlctl system-extension` | Inspect, validate, and query system extensions. |
 
 ## Input conventions
 
@@ -152,154 +152,15 @@ Ctrl+C stops the workstation wait. Accepted node operations remain durable:
 inspect `operations status --watch` and resume the original command where
 supported instead of assuming nothing happened or immediately wiping the node.
 
-## Build a system extension
+## System extensions
 
-An extension author builds a bundle from a recipe and checks it against a KatlOS
-image, without root. The commands start the extension SDK image of this
-katlctl's release, by its digest, with rootless podman or docker. The only code
-of the extension that any of them runs is the build script of a recipe that has
-one, in a container without network. The container sees only the workspace and,
-for `test`, the target image, read-only. A katlctl and an SDK that declare different
-contracts refuse to run together; install the katlctl release that matches. A
-development build of katlctl has no published SDK: pass
-`--sdk ghcr.io/katl-dev/katl/extension-sdk@sha256:DIGEST` on `new`, `pin`,
-`build` and `test`.
+`katlctl` keeps what an operator needs: selection in `ClusterConfig`, planning
+and admission on `cluster apply`, and `system-extension status`, `inspect` and
+`validate`. `inspect` and `validate` read a published bundle from its registry,
+and `inspect` also prints the digest of each SBOM attached to it.
 
-```sh
-katlctl system-extension new node-exporter
-$EDITOR extensions/node-exporter/recipe.yaml
-katlctl system-extension pin node-exporter 1.0.0
-katlctl system-extension build node-exporter
-katlctl system-extension test node-exporter --target katlos-install-2026.11.9-x86_64.squashfs
-```
-
-`new` writes `extensions/NAME/recipe.yaml`, and under `rootfs/` a unit skeleton
-and the command entry of the program that the recipe installs. The recipe's `versions:` list has one entry for each supported
-version, each with a `revision` and its `sources`, a `url`, a `sha256` and an
-optional `license`. `license` is an SPDX license expression of identifiers from
-the [SPDX License List](https://spdx.org/licenses/) and its exceptions, such as
-`Apache-2.0 OR MIT`. `LicenseRef-` and `DocumentRef-` references are refused.
-`${version}` and `${arch}` are the only substitutions in a URL. Put a
-`# renovate:` annotation on the line above an entry to let Renovate update it.
-`install` entries copy a source file, or a member of a tar or gzip-compressed
-tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
-join the sysext. The files under `rootfs/etc` become a confext.
-
-An extension's files live under one private prefix, `/opt/katl/NAME`, and they
-name each other by paths under it. Its configuration goes under `/etc/NAME`.
-It offers everything else to the host through a named entry:
-
-- A command is a relative symbolic link `/usr/bin/<command>` to an executable
-  file under the prefix, which puts `<command>` on the search path.
-- A CNI plugin is the same kind of link at `/usr/libexec/cni/<plugin>`.
-- A unit file goes in `/usr/lib/systemd/system`. Its `Exec*=` settings name the
-  extension's programs by their paths under the prefix, not by their command
-  entries.
-- A containerd runtime handler goes in the confext. The shim that containerd
-  derives from its `runtime_type`, such as `containerd-shim-runsc-v1` for
-  `io.containerd.runsc.v1`, is a command entry of the extension or a program
-  that KatlOS provides. A `runtime_path`, if set, names an executable under the
-  prefix.
-
-Inspection refuses a regular file at a command or plugin path, and any other
-content outside the prefix. Bundled libraries go directly in
-`/opt/katl/NAME/lib`. Software that expects to be installed in `/usr` is built
-for the prefix instead, for example with `--prefix=/opt/katl/NAME`. A source
-that is not an archive is made executable when it is installed under the
-prefix's `bin`, `sbin` or `libexec`; an archive member keeps its mode.
-
-To compile from source, add `build` to the recipe and write the script it names:
-
-```yaml
-build:
-  script: build.sh
-  sources: [source]
-```
-
-`sh` runs the script in the unpacked tar or gzip-compressed tar source that
-`sources` names, which every version must have. When the archive holds one
-top-level directory, the script starts inside it. It installs under `$DESTDIR`,
-and only the paths that an extension may hold are accepted. `$SOURCE_DIR` is the
-unpacked source and
-`SOURCE_DATE_EPOCH` is set to 0, so that a build that honours it is
-reproducible. The SDK has `gcc`, `make`, binutils and `pkg-config`, and builds
-against glibc only: a library that the SDK lacks is not available to the script.
-The script has no network and cannot change the workspace. Configure it for the
-prefix, such as with `make DESTDIR="$DESTDIR" prefix=/opt/katl/NAME install`,
-and link each command into `$DESTDIR/usr/bin` or `rootfs/usr/bin`. A program or
-library that links dynamically needs one `$ORIGIN`-relative `RUNPATH` to
-`/opt/katl/NAME/lib`, also when it needs only glibc; for a program in the
-prefix's `bin`, link with `-Wl,--enable-new-dtags,-rpath,'$ORIGIN/../lib'`.
-
-`pin NAME VERSION` and `build NAME` read `extensions/NAME` under the current
-directory, the workspace root, where `build` also keeps `_build`.
-
-`pin` downloads the sources of that entry and writes their digests into the recipe in place, leaving every other byte, and
-every other entry, as written. `--reset-revision` also sets the entry's
-revision to 1, for a new upstream version. It never prompts, so a workflow can
-run it.
-
-`build NAME [VERSION]` fetches the pinned sources, runs the build script when
-the recipe has one, builds the
-images with the SDK's `mkfs.erofs`, and writes an OCI layout to
-`_build/extensions/NAME/VERSION-katl.REVISION`. The bundle declares the
-requirements and claims that bundle inspection derives from those images, so
-the recipe lists neither. The command states the version entry, the
-architecture, the layout's path, the bundle's manifest digest and the SBOM's
-digest and path, and names the `test` command that checks the extension against a
-target, which `build` does not do.
-
-The SBOM is an SPDX 2.3 JSON document that the layout holds as an OCI referrer of
-the bundle. It lists each source of the entry with its URL, SHA-256 and
-`license`, or `NOASSERTION` for a source without one, and each file of the images
-with its digests and the source it came from. It is written from the recipe and
-the files that went into the images, and building unchanged inputs again writes
-the same document.
-
-Content that inspection refuses fails the build with inspection's message, which
-names the offending path, and leaves any layout from an earlier build unchanged.
-`build` inspects against the base extension policy and cannot yet take a target,
-so it also refuses content that only a target's facts can judge: a containerd
-drop-in, which needs the target's CRI runtime plugin, and a unit that sets
-`SupplementaryGroups=`, or `Group=` without `DynamicUser=yes`, which needs the
-target's base groups.
-
-`test NAME [VERSION] --target IMAGE` checks the layout that `build` wrote against
-a KatlOS install or upgrade image file. Its static tier inspects the extension's
-content against the facts the image carries and evaluates the extension's
-requirements against them. The report names the extension, the target's release,
-flavour and architecture, and the result of each tier. A failed static tier lists
-its reasons, and a failed requirement names itself and what to change.
-`--output json` writes the same report as JSON. The guest tier is reported as
-`not run`, because there is no guest runner.
-
-`test` exits non-zero when the static tier fails. It also exits non-zero, without
-a report, when it cannot check the extension, for example before `build`, with
-an image that carries no target facts, or with an image whose target facts are
-newer than the SDK reads. For newer facts, use the `katlctl` and extension SDK of
-the image's KatlOS release. A release refuses the bundles that `build` writes
-until one advertises the extension ABI `katl-extension-1`, so until then their
-static tier fails.
-
-## Publish a system extension
-
-`publish` pushes the layout that `build` wrote to a registry:
-
-```sh
-katlctl system-extension publish node-exporter 1.0.0 --ref registry.example/extensions/node-exporter
-```
-
-It builds nothing and starts no container. The tag is `VERSION-katl.REVISION`,
-and the command prints `REPOSITORY:TAG@sha256:DIGEST`, which is a
-`systemExtensions[].bundle` value. Repeating it succeeds and changes nothing.
-A tag that already names another digest is refused: raise the entry's
-`revision` in the recipe and build again. `VERSION` may be omitted when the
-recipe lists one version.
-
-Registry credentials come from the Docker configuration, as `docker login` or
-`podman login --compat-auth-file` writes it. The registry must serve HTTPS. For
-a private certificate authority, set `SSL_CERT_FILE` to its certificate. The
-SBOM stays in the layout; `publish` uploads the bundle alone.
+Creating, building, testing and publishing an extension belong to
+[`katl-extension`](katl-extension.md), which is released beside `katlctl`.
 
 ## System extension admissions
 

@@ -1075,8 +1075,7 @@ The author commands are those of `katl-extension`, a program released with
 contain no build logic. `katlctl` keeps what an operator needs: selection,
 planning, admission, and `system-extension status`, `inspect` and `validate`.
 The `katlctl system-extension` author commands `new`, `pin`, `build`, `test`
-and `publish` are removed outright, without stubs or delegating paths, in the
-first release that advertises `katl-extension-1`.
+and `publish` were removed outright, without stubs or delegating paths.
 
 Every release that advertises `katl-extension-1` can publish from a
 workstation with `katl-extension publish`, and a bundle published that way is
@@ -1098,11 +1097,15 @@ with the workspace mounted at `/workspace` and, for `test` only, a KatlOS
 install or upgrade image mounted read-only at `/target`. The label
 `dev.katl.extension-sdk.contract=4` names that contract; a committed argv
 fixture tests it, and the launcher refuses an image whose label differs.
-`katl-extension` runs the SDK rootless with
-podman or docker by a digest resolved from the version until the workspace
-lock records it, so a `katl-extension` older than the SDK still runs the SDK's
-builder. It passes the builder the reference of the image that runs it, as
-`build`'s `--sdk`, and the bundle records it.
+`katl-extension` runs the SDK rootless with podman or docker. In a workspace it
+runs the SDK version that `katl-extensions.yaml` names, by the digest in the
+workspace lock, or by a digest resolved from that version's tag until a lock
+records it. Its own version never replaces the workspace's. Outside a workspace
+that names one, it runs the SDK of its own version. It refuses an SDK whose
+contract label differs from the one it speaks before any container starts, and
+names the `katl-extension` version to install. It passes the builder the
+reference of the image that runs it, as `build`'s `--sdk`, and the bundle
+records it.
 The release inventory owner names the SDK's artifact beside the extension
 bundles.
 
@@ -1152,6 +1155,18 @@ replacement, so that the toolchain can move to newer releases.
 
 - A workspace has one lock that records every external input by digest: the
   SDK image, the facts and inventories of each test target, and each source.
+- `katl-extensions.yaml` at the workspace root states intent: `sdk`, one KatlOS
+  release or candidate version, which names the SDK image, the `katl-extension`
+  release and the reusable workflow tag; and `targets`, the KatlOS releases that
+  the workspace's extensions are tested against. People and Renovate edit it.
+  The lock holds what these resolve to and only `katl-extension` writes it. A
+  lock that does not match the file is refused, and the refusal names
+  `katl-extension fetch`.
+- `targets` names releases that advertise the ABI: the oldest that the workspace
+  supports and the newest. A bundle is built once and tested against each; it is
+  not rebuilt for a release. A release that does not advertise the ABI is
+  refused as a target. A published build is guaranteed only on the targets its
+  attestation names.
 - One invocation builds and checks a recipe from the lock, locally and in the
   workflow.
 - With the inputs present, that invocation succeeds with external networking
@@ -1193,6 +1208,21 @@ with modes and link targets. Comments in the recipe, other entries and the SDK
 are not inputs. The bundle manifest records the fingerprint as
 `dev.katl.extension.fingerprint`, `v1:sha256:HEX`, and the SDK image as
 `dev.katl.extension.sdk`, so the manifest digest covers both.
+
+`version` is upstream's. `revision` is the build number of that version: 1 for a
+new version, and raised by one for any other change to what the entry publishes,
+including a rebuild with a newer SDK. The tag is written once and names one
+digest for ever. No tag without a build number and no moving tag such as
+`latest` is published, and a selection pins the tag and its digest. Kubernetes
+bundles follow the same rules
+([Kubernetes sysext delivery](../kubernetes-sysext-delivery.md)) with the build
+tag `vX.Y.Z-N`, and add one pointer tag for each release interface because the
+operator selects a Kubernetes version and Katl selects its build.
+
+A published tag with an unchanged fingerprint is left as it is when the
+workspace moves to another SDK. A toolchain or SDK package fix reaches a
+published version only when its revision is raised, and `publish` says which SDK
+the published tag was built with when it differs from that of the new build.
 
 Several entries are several supported lines, for example two major versions,
 and each line is updated separately. The `# renovate:` annotation on the line

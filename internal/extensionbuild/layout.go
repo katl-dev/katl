@@ -73,7 +73,7 @@ func ReadLayout(ctx context.Context, directory string) (Contents, error) {
 		case manifest.ArtifactType == systemextensionbundle.ArtifactType && descriptor.Annotations[ocispec.AnnotationRefName] == payloadbundle.LayoutTag:
 			bundles = append(bundles, descriptor)
 			record = manifest.Annotations
-		case manifest.ArtifactType == SBOMMediaType:
+		case manifest.ArtifactType == systemextensionbundle.SBOMMediaType:
 			sboms = append(sboms, manifest)
 			sbomManifest = descriptor.Digest.String()
 		default:
@@ -88,8 +88,8 @@ func ReadLayout(ctx context.Context, directory string) (Contents, error) {
 	if sbom.Subject == nil || sbom.Subject.Digest != bundle {
 		return Contents{}, fmt.Errorf("the SBOM in the layout does not name the bundle %s as its subject", bundle)
 	}
-	if len(sbom.Layers) != 1 || sbom.Layers[0].MediaType != SBOMMediaType || sbom.Layers[0].Digest.Validate() != nil {
-		return Contents{}, fmt.Errorf("the SBOM manifest in the layout must hold one %s document", SBOMMediaType)
+	if len(sbom.Layers) != 1 || sbom.Layers[0].MediaType != systemextensionbundle.SBOMMediaType || sbom.Layers[0].Digest.Validate() != nil {
+		return Contents{}, fmt.Errorf("the SBOM manifest in the layout must hold one %s document", systemextensionbundle.SBOMMediaType)
 	}
 	document := sbom.Layers[0].Digest
 	return Contents{

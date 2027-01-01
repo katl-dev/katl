@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/katl/internal/extensionbuild"
 	"github.com/opencontainers/image-spec/specs-go"
 
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
@@ -65,7 +64,7 @@ func TestSystemExtensionInspectAndValidate(t *testing.T) {
 				Versioned: specs.Versioned{SchemaVersion: 2},
 				MediaType: ocispec.MediaTypeImageIndex,
 				Manifests: []ocispec.Descriptor{
-					{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: extensionbuild.SBOMMediaType, Digest: sbom, Size: 1},
+					{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: systemextensionbundle.SBOMMediaType, Digest: sbom, Size: 1},
 					{MediaType: ocispec.MediaTypeImageManifest, ArtifactType: "application/vnd.example.signature", Digest: digest.FromString("other"), Size: 1},
 				},
 			})
