@@ -184,7 +184,7 @@ func resolveClusterConfig(ctx context.Context, path string) (clusterConfigTopolo
 			return clusterConfigTopology{}, err
 		}
 		if source.Spec.ManagementIdentity != "" || authentication == managementidentity.TrustedNetwork {
-			credentials, err := managementClientForConfig(path, source.Metadata.Name)
+			credentials, err := managementClientForConfig(path)
 			if err != nil {
 				return clusterConfigTopology{}, err
 			}
@@ -229,7 +229,7 @@ func (c *clusterConfigTopology) supplyManagement(path string) error {
 	if c.Management != nil {
 		return nil
 	}
-	credentials, err := managementClientForConfig(path, c.ClusterName)
+	credentials, err := managementClientForConfig(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
 		c.identityMissing = err

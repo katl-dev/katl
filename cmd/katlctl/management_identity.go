@@ -223,7 +223,7 @@ func managementDialForEndpoint(endpoint string) (managementDialIdentity, error) 
 	config, err := workstation.Load(configPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return managementDialIdentity{}, fmt.Errorf("no saved management access for endpoint %s; restore the cluster identity with 'katlctl management identity import IDENTITY', then run 'katlctl context save --config CLUSTER.yaml'", endpoint)
+			return managementDialIdentity{}, fmt.Errorf("no saved management access for endpoint %s; run 'katlctl context save --config CLUSTER.yaml' with the cluster's ClusterConfig; if its identity is not in a secrets file, restore it first with 'katlctl management identity import IDENTITY'", endpoint)
 		}
 		return managementDialIdentity{}, fmt.Errorf("load saved Katl context: %w", err)
 	}
