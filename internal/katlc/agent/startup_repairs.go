@@ -14,6 +14,7 @@ type startupRepair struct {
 var startupRepairs = []startupRepair{
 	{"restrict stored kubeadm input", tightenKubeadmInputModes},
 	{"remove management credentials from persisted manifests", repairPersistedManifests},
+	{"remove peer kubeconfigs of stopped upgrades", removePeerKubeconfigs},
 }
 
 // runStartupRepairs is the one place that decides when repairs run and how a

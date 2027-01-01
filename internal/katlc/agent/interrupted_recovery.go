@@ -112,6 +112,8 @@ func interruptedNextAction(record operation.OperationRecord) string {
 		return "run the same 'katlctl cluster apply' again"
 	case record.BootstrapRequest != nil:
 		return "run the same command again; if it refuses the partly initialized node, reset it with 'katlctl cluster wipe'"
+	case record.KubeadmUpgradeEvidence != nil && record.KubeadmUpgradeEvidence.KubeletGateState == upgradeGateReleaseFailed:
+		return rebootToRelease("") + "check Kubernetes and etcd health before running the same command again; host rollback repairs neither"
 	case record.KubernetesSysextUpdate != nil || record.KubeadmControlPlaneConfig != nil:
 		return "check Kubernetes and etcd health before running the same command again; host rollback repairs neither"
 	default:

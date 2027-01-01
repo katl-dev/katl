@@ -143,7 +143,16 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 		}
 	}
 	gatePath := filepath.ToSlash(filepath.Join("/run/katl/operation-gates", record.OperationID, "target-kubelet-released"))
-	gateUnit := "kubelet.service.d/20-katl-upgrade-gate.conf"
+	gateUnit := upgradeGateUnit
+	// Failures release in failKubeadmUpgrade, before they are recorded. This
+	// covers an exit that could not record one.
+	defer func() {
+		if latest, err := e.Store.Read(record.OperationID); err != nil || !latest.Terminal {
+			if err := e.releaseUpgradeRuntime(context.Background()); err != nil {
+				log.Printf("release unfinished Kubernetes upgrade: %v", err)
+			}
+		}
+	}()
 	if err := e.installKubeletGate(gatePath, gateUnit); err != nil {
 		return e.failKubeadmUpgrade(record, "staged", err, false)
 	}
@@ -205,34 +214,12 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 		if err != nil {
 			return e.failKubeadmUpgrade(record, "endpoint-withdraw-running", err, false)
 		}
-		if endpointPaused {
-			defer func() {
-				if endpointPaused {
-					latest, err := e.Store.Read(record.OperationID)
-					if err == nil && !latest.ExternalMutationStarted {
-						_ = resumeManagedEndpoint(context.Background(), e.Root, e.toolRunner())
-					}
-				}
-			}()
-		}
 		apiDrain, err = e.drainKubeAPIServerConnections(ctx, record)
 		if err != nil {
 			return err
 		}
 		defer cleanupKubeAPIServerDrain(e.Root, apiDrain)
-		if apiDrain.KubeletDropIn != "" {
-			kubeletAPIHandoffActive = true
-			defer func() {
-				if kubeletAPIHandoffActive {
-					latest, err := e.Store.Read(record.OperationID)
-					if err == nil && latest.ExternalMutationStarted {
-						_ = e.deactivateKubeletAPIHandoff(context.Background(), apiDrain)
-					} else {
-						_ = e.restoreKubeletAPIHandoff(context.Background(), apiDrain)
-					}
-				}
-			}()
-		}
+		kubeletAPIHandoffActive = apiDrain.KubeletDropIn != ""
 	}
 
 	retainToolView = true
@@ -289,7 +276,6 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 	if result := e.toolRunner()(ctx, []string{"systemctl", "stop", "kubelet.service"}, nil); result.Err != nil || result.ExitStatus != 0 {
 		return e.failKubeadmUpgrade(record, "kubelet-stop-running", fmt.Errorf("stop source kubelet: %s", toolFailure(result)), true)
 	}
-	kubeletAPIHandoffActive = false
 	if _, err := e.update(record.OperationID, "refresh-kubernetes-sysext", "sysext-refresh-running", func(current operation.OperationRecord) (operation.OperationRecord, error) {
 		current.Phase = "sysext-refresh-running"
 		current.CompletePhase("kubelet-stop-running")
@@ -326,7 +312,6 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 		if err := resumeManagedEndpoint(ctx, e.Root, e.toolRunner()); err != nil {
 			return e.failKubeadmUpgrade(record, "endpoint-resume-running", err, true)
 		}
-		endpointPaused = false
 	}
 	if err := e.completeKubeadmUpgrade(ctx, record); err != nil {
 		return err
@@ -445,12 +430,6 @@ func (e *Executor) drainKubeAPIServerConnections(ctx context.Context, record ope
 			_ = cleanupKubeAPIServerDrain(e.Root, drain)
 		}
 	}()
-	kubeletHandoffActive := false
-	defer func() {
-		if kubeletHandoffActive {
-			_ = e.restoreKubeletAPIHandoff(context.Background(), drain)
-		}
-	}()
 	probe := e.toolRunner()(ctx, []string{"/usr/bin/kubectl", "--kubeconfig", kubeconfigPath, "--request-timeout=10s", "get", "--raw=/readyz"}, nil)
 	if probe.Err != nil || probe.ExitStatus != 0 {
 		return kubeAPIServerDrain{}, e.failKubeadmUpgrade(record, "apiserver-drain-running", fmt.Errorf("verify alternate Kubernetes API access: %s", toolFailure(probe)), false)
@@ -459,8 +438,7 @@ func (e *Executor) drainKubeAPIServerConnections(ctx context.Context, record ope
 	if err != nil {
 		return kubeAPIServerDrain{}, e.failKubeadmUpgrade(record, "apiserver-drain-running", fmt.Errorf("prepare alternate kubelet API access: %w", err), false)
 	}
-	drain.KubeletDropIn = "/run/systemd/system/kubelet.service.d/25-katl-upgrade-api-handoff.conf"
-	kubeletHandoffActive = true
+	drain.KubeletDropIn = upgradeHandoffDropIn
 	if err := e.activateKubeletAPIHandoff(ctx, drain); err != nil {
 		return kubeAPIServerDrain{}, e.failKubeadmUpgrade(record, "apiserver-drain-running", err, false)
 	}
@@ -478,7 +456,6 @@ func (e *Executor) drainKubeAPIServerConnections(ctx context.Context, record ope
 	if err := e.completeKubeAPIServerDrain(record, "run kubeadm through alternate API endpoint "+peer.String()+" after local connections have closed", peer.String()); err != nil {
 		return kubeAPIServerDrain{}, err
 	}
-	kubeletHandoffActive = false
 	keepConfigs = true
 	return drain, nil
 }
@@ -573,11 +550,11 @@ func localKubeAPIServerEndpoint(root string) (kubeAPIServerEndpoint, error) {
 }
 
 func writeKubeadmPeerConfig(root, operationID, server string) (string, error) {
-	return writePeerKubeconfig(root, "/etc/kubernetes/admin.conf", operationID, "kubeadm-peer.conf", server)
+	return writePeerKubeconfig(root, "/etc/kubernetes/admin.conf", operationID, kubeadmPeerConfigName, server)
 }
 
 func writeKubeletPeerConfig(root, operationID, server string) (string, error) {
-	return writePeerKubeconfig(root, "/etc/kubernetes/kubelet.conf", operationID, "kubelet-peer.conf", server)
+	return writePeerKubeconfig(root, "/etc/kubernetes/kubelet.conf", operationID, kubeletPeerConfigName, server)
 }
 
 func writePeerKubeconfig(root, sourcePath, operationID, name, server string) (string, error) {
@@ -666,18 +643,6 @@ func (e *Executor) deactivateKubeletAPIHandoff(ctx context.Context, drain kubeAP
 		return fmt.Errorf("remove alternate kubelet API handoff: %s", toolFailure(result))
 	}
 	return nil
-}
-
-func (e *Executor) restoreKubeletAPIHandoff(ctx context.Context, drain kubeAPIServerDrain) error {
-	var restoreErr error
-	if err := e.deactivateKubeletAPIHandoff(ctx, drain); err != nil {
-		restoreErr = errors.Join(restoreErr, err)
-	}
-	result := e.toolRunner()(ctx, []string{"systemctl", "restart", "kubelet.service"}, nil)
-	if result.Err != nil || result.ExitStatus != 0 {
-		restoreErr = errors.Join(restoreErr, fmt.Errorf("restore kubelet API access: %s", toolFailure(result)))
-	}
-	return restoreErr
 }
 
 func cleanupKubeAPIServerDrain(root string, drain kubeAPIServerDrain) error {
@@ -1240,11 +1205,14 @@ func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase st
 		_ = e.checkUpgradeEtcd(inspectCtx, latest, true)
 		cancel()
 	}
-	var cleanupErr error
-	if record.OperationKind != OperationKindKubeadmUpgradePrepare && (!mutated || latest.KubernetesSysextUpdate != nil && latest.KubernetesSysextUpdate.UpgradeRole == "worker") {
-		cleanupErr = e.restoreSourceKubernetesAfterFailure(latest)
+	var cleanupErr, releaseErr error
+	if record.OperationKind != OperationKindKubeadmUpgradePrepare {
+		if !mutated || latest.KubernetesSysextUpdate != nil && latest.KubernetesSysextUpdate.UpgradeRole == "worker" {
+			cleanupErr = e.restoreSourceKubernetesAfterFailure(latest)
+		}
+		releaseErr = e.releaseUpgradeRuntime(context.Background())
 	}
-	cause = errors.Join(cause, cleanupErr)
+	cause = errors.Join(cause, cleanupErr, releaseErr)
 	var abandonErr error
 	if !mutated {
 		abandonErr = abandonCandidateGeneration(e.Root, record.CandidateGenerationID, record.OperationID, "Kubernetes upgrade failed before kubeadm mutation", now)
@@ -1285,62 +1253,41 @@ func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase st
 				}
 			}
 		}
+		if releaseErr != nil {
+			if current.KubeadmUpgradeEvidence != nil {
+				current.KubeadmUpgradeEvidence.KubeletGateState = upgradeGateReleaseFailed
+			}
+			current.NextAction = rebootToRelease("") + current.NextAction
+		}
 		return current, nil
 	})
 	return errors.Join(cause, readErr, err)
 }
 
+// restoreSourceKubernetesAfterFailure puts the source payload back where the
+// upgrade may be undone. releaseUpgradeRuntime then restarts kubelet on it.
 func (e *Executor) restoreSourceKubernetesAfterFailure(record operation.OperationRecord) error {
-	var restoreErr error
-	restartKubelet := record.ActivationState == operation.ActivationStateActivating || record.ActivationState == operation.ActivationStateFailed
 	previous := strings.TrimSpace(record.PreviousGenerationID)
-	if previous != "" {
-		spec, _, err := generation.ReadGeneration(e.Root, previous)
-		if err == nil {
-			if ref, ok := kubernetesRef(spec.Sysexts); ok {
-				activation := rootedRuntimePath(e.Root, ref.ActivationPath)
-				_ = os.Remove(activation)
-				if err := os.MkdirAll(filepath.Dir(activation), 0o755); err != nil {
-					restoreErr = errors.Join(restoreErr, err)
-				} else if err := os.Symlink(ref.Path, activation); err != nil {
-					restoreErr = errors.Join(restoreErr, err)
-				}
-				result := e.toolRunner()(context.Background(), []string{"systemd-sysext", "refresh"}, nil)
-				if result.Err != nil || result.ExitStatus != 0 {
-					restoreErr = errors.Join(restoreErr, fmt.Errorf("restore source Kubernetes sysext: %s", toolFailure(result)))
-				}
-			}
-		} else if !errors.Is(err, os.ErrNotExist) {
-			restoreErr = errors.Join(restoreErr, err)
-		}
+	if previous == "" {
+		return nil
 	}
-	unit := "kubelet.service.d/20-katl-upgrade-gate.conf"
-	if record.KubeadmUpgradeEvidence != nil && strings.TrimSpace(record.KubeadmUpgradeEvidence.KubeletGateEnforcementUnit) != "" {
-		unit = record.KubeadmUpgradeEvidence.KubeletGateEnforcementUnit
+	spec, _, err := generation.ReadGeneration(e.Root, previous)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
 	}
-	gatePath := rootedRuntimePath(e.Root, "/run/systemd/system/"+unit)
-	removed := false
-	if err := os.Remove(gatePath); err == nil {
-		removed = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		restoreErr = errors.Join(restoreErr, err)
+	if err != nil {
+		return err
 	}
-	if removed {
-		result := e.toolRunner()(context.Background(), []string{"systemctl", "daemon-reload"}, nil)
-		if result.Err != nil || result.ExitStatus != 0 {
-			restoreErr = errors.Join(restoreErr, fmt.Errorf("remove failed kubelet activation gate: %s", toolFailure(result)))
-		}
+	ref, ok := kubernetesRef(spec.Sysexts)
+	if !ok {
+		return nil
 	}
-	if record.KubeadmUpgradeEvidence != nil && strings.TrimSpace(record.KubeadmUpgradeEvidence.KubeletGateTokenPath) != "" {
-		_ = os.Remove(rootedRuntimePath(e.Root, record.KubeadmUpgradeEvidence.KubeletGateTokenPath))
+	ctx, cancel := context.WithTimeout(context.Background(), upgradeReleaseTimeout)
+	defer cancel()
+	if err := e.activateKubernetesCandidate(ctx, ref); err != nil {
+		return fmt.Errorf("restore source Kubernetes sysext: %w", err)
 	}
-	if restartKubelet {
-		result := e.toolRunner()(context.Background(), []string{"systemctl", "restart", "kubelet.service"}, nil)
-		if result.Err != nil || result.ExitStatus != 0 {
-			restoreErr = errors.Join(restoreErr, fmt.Errorf("restart source kubelet after failed live activation: %s", toolFailure(result)))
-		}
-	}
-	return restoreErr
+	return nil
 }
 
 func kubernetesRef(refs []generation.ExtensionRef) (generation.ExtensionRef, bool) {
