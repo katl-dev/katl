@@ -6,6 +6,7 @@
 package extensionmount
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/imagemount"
 	"github.com/katl-dev/katl/internal/kubernetesrelease"
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 const (
@@ -149,17 +151,20 @@ type Withdrawal struct {
 	// by its own name, and any instances of it are the units to stop.
 	Units []string
 
-	root           string
-	commands       map[string]string
-	files, dirs    []string
+	root     string
+	commands map[string]string
+	// files holds what the withdrawn image provides at each unit file.
+	files          map[string][]byte
+	dirs           []string
 	masks          []string
 	prefix, target string
 }
 
 // PlanWithdrawal returns what previous provides and next does not keep, so that
 // activating next after Remove leaves only its own entries. A nil next removes
-// the extension. Files that the extension did not provide, such as an
-// operator's drop-ins, are not part of it.
+// the extension. Anything that the withdrawn image did not provide, such as an
+// operator's drop-in, or a mask or other content at one of its unit paths, is
+// not part of it.
 //
 // It mounts both images and fails if next cannot be provided, changing no entry.
 func PlanWithdrawal(ctx context.Context, root string, previous generation.MountedExtension, next *generation.MountedExtension, commands imagemount.CommandRunner) (Withdrawal, error) {
@@ -180,17 +185,21 @@ func PlanWithdrawal(ctx context.Context, root string, previous generation.Mounte
 		keepsPrefix = err == nil
 	}
 
-	withdrawal := Withdrawal{root: root, commands: map[string]string{}}
+	withdrawal := Withdrawal{root: root, commands: map[string]string{}, files: map[string][]byte{}}
 	for _, name := range old.unitFiles {
 		if slices.Contains(kept.unitFiles, name) {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(root, unitDir, name)); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
+		content, err := os.ReadFile(filepath.Join(root, MountPoint(previous), imageUnitDir, name))
+		if err != nil {
 			return Withdrawal{}, err
 		}
-		withdrawal.files = append(withdrawal.files, name)
+		if provided, err := holdsFile(filepath.Join(root, unitDir, name), content); err != nil {
+			return Withdrawal{}, err
+		} else if !provided {
+			continue
+		}
+		withdrawal.files[name] = content
 		// A file in a subdirectory is a drop-in, not a unit.
 		if !strings.Contains(name, "/") {
 			withdrawal.Units = append(withdrawal.Units, name)
@@ -227,8 +236,16 @@ func (w Withdrawal) Remove() error {
 			return err
 		}
 	}
-	for _, name := range w.files {
-		if err := os.Remove(filepath.Join(w.root, unitDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	for name, content := range w.files {
+		unit := filepath.Join(w.root, unitDir, name)
+		provided, err := holdsFile(unit, content)
+		if err != nil {
+			return err
+		}
+		if !provided {
+			continue
+		}
+		if err := os.Remove(unit); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -248,6 +265,20 @@ func (w Withdrawal) Remove() error {
 		return nil
 	}
 	return removeLink(w.prefix, w.target)
+}
+
+// holdsFile reports whether path is a regular file, not a link to one, with
+// content.
+func holdsFile(path string, content []byte) (bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false, err
+	}
+	existing, err := os.ReadFile(path)
+	return bytes.Equal(existing, content), err
 }
 
 // removeLink removes link if it still leads to target.
@@ -308,7 +339,7 @@ func activate(ctx context.Context, root string, extension generation.MountedExte
 	if err := maskUnits(root, extension.ReplacedUnits); err != nil {
 		return err
 	}
-	if err := linkCommands(root, provided.commands); err != nil {
+	if err := linkCommands(root, extension.ID, provided.commands); err != nil {
 		return err
 	}
 	return copyUnits(root, filepath.Join(root, mount), provided)
@@ -398,7 +429,8 @@ func linkPrefix(root, id, mount string) error {
 // replaceLink points link at target. Renaming over the link leaves no moment at
 // which it is absent.
 func replaceLink(link, target string) error {
-	next := link + ".next"
+	// Hidden, so that it is not the name of an entry.
+	next := filepath.Join(filepath.Dir(link), "."+filepath.Base(link)+".next")
 	if err := os.Remove(next); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -434,13 +466,23 @@ func commandEntries(content, id string) (map[string]string, error) {
 	return commands, nil
 }
 
-func linkCommands(root string, commands map[string]string) error {
+// linkCommands links each command. A link into the extension's own prefix is
+// one that an interrupted switch left from another of its images, and is
+// replaced.
+func linkCommands(root, id string, commands map[string]string) error {
+	own := "/" + extensionrecord.Prefix(id) + "/"
 	for name, target := range commands {
 		command := filepath.Join(root, commandDir, name)
-		if existing, err := os.Readlink(command); err == nil && existing == target {
-			continue
+		existing, err := os.Readlink(command)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			err = os.Symlink(target, command)
+		case errors.Is(err, syscall.EINVAL) || err == nil && !strings.HasPrefix(existing, own):
+			err = fmt.Errorf("%s exists and is not a link of this extension. Remove it and apply again", path.Join(commandDir, name))
+		case err == nil && existing != target:
+			err = replaceLink(command, target)
 		}
-		if err := os.Symlink(target, command); err != nil {
+		if err != nil {
 			return fmt.Errorf("command %s: %w", name, err)
 		}
 	}
@@ -449,13 +491,18 @@ func linkCommands(root string, commands map[string]string) error {
 
 // maskUnits masks the replaced base units. /etc/systemd/system takes precedence,
 // so operator drop-ins keep applying and admission refuses a unit file there.
+// A mask is the same whoever made it, and anything else at its path is refused.
 func maskUnits(root string, units []string) error {
 	for _, unit := range units {
 		mask := filepath.Join(root, unitDir, unit)
-		if existing, err := os.Readlink(mask); err == nil && existing == maskTarget {
-			continue
+		existing, err := os.Readlink(mask)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			err = os.Symlink(maskTarget, mask)
+		case errors.Is(err, syscall.EINVAL) || err == nil && existing != maskTarget:
+			err = fmt.Errorf("%s exists and is not a mask. Remove it and apply again", path.Join(unitDir, unit))
 		}
-		if err := os.Symlink(maskTarget, mask); err != nil {
+		if err != nil {
 			return fmt.Errorf("mask replaced unit %s: %w", unit, err)
 		}
 	}
@@ -488,10 +535,19 @@ func unitEntries(content string) (entries, error) {
 	return units, err
 }
 
+// copyUnits provides the unit files. Each replaces whatever entry is at its
+// path, a mask included, in one step: nothing is written through a link, and the
+// service manager never reads a partly written unit.
 func copyUnits(root, content string, provided entries) error {
 	for _, name := range provided.unitDirs {
-		if err := os.MkdirAll(filepath.Join(root, unitDir, name), 0o755); err != nil {
+		dir := filepath.Join(root, unitDir, name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
+		}
+		if info, err := os.Lstat(dir); err != nil {
+			return err
+		} else if !info.IsDir() {
+			return fmt.Errorf("unit directory %s is a link. Remove it and apply again", path.Join(unitDir, name))
 		}
 	}
 	for _, name := range provided.unitFiles {
@@ -499,7 +555,7 @@ func copyUnits(root, content string, provided entries) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(root, unitDir, name), data, 0o644); err != nil {
+		if err := persistedrecord.WriteFileAtomic(filepath.Join(root, unitDir, name), data, 0o644); err != nil {
 			return err
 		}
 	}
