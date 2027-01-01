@@ -37,6 +37,20 @@ import (
 
 const tempInfix = ".tmp-"
 
+// TempFileTarget reports the file that a temporary file left by an interrupted
+// atomic write was going to replace.
+func TempFileTarget(name string) (string, bool) {
+	hidden, found := strings.CutPrefix(name, ".")
+	if !found {
+		return "", false
+	}
+	end := strings.LastIndex(hidden, tempInfix)
+	if end < 0 {
+		return "", false
+	}
+	return hidden[:end], true
+}
+
 // WriteFileAtomic durably replaces path with data.
 func WriteFileAtomic(path string, data []byte, mode os.FileMode) error {
 	return WriteReaderAtomic(path, bytes.NewReader(data), mode)

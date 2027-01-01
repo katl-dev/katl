@@ -497,7 +497,11 @@ control-plane nodes and workers use `kubeadm-node-running`.
 Diagnostics should preserve enough information for rerun and repair while
 redacting tokens, private keys, bearer credentials, kubeconfigs, and discovery
 material. Kubeadm backup directories under `/etc/kubernetes/tmp` are diagnostic
-artifacts. Katl must not treat them as its own rollback database.
+artifacts. Katl must not treat them as its own rollback database. It does bound
+them: each holds a copy of the etcd data directory and kubeadm never removes
+one. The same retention rule prunes them and Katl's snapshots after a healthy
+control-plane upgrade; see
+[what an upgrade keeps](../operations/back-up-etcd.md#what-an-upgrade-keeps).
 Redaction applies to argv, environment, stdout/stderr, temporary configs,
 kubeconfigs, and diagnostic artifacts before they enter normal operation
 records.
