@@ -271,6 +271,11 @@ at such a path is compared with its own type.
 - Two owners that both provide the same directory do not conflict.
 - A path the target's base provides conflicts with any extension that
   provides it, by the same rules.
+- A v3 image's instance of a template unit that the base or a Katl image
+  provides, such as `serial-getty@ttyS0.service`, conflicts with that template,
+  because systemd loads the instance's file instead of it. A
+  [`replaces-unit` claim](#replacing-a-base-service) on the instance that the
+  target permits removes the conflict.
 
 On a target that states no legacy rule, a conflict in which a legacy bundle is
 an owner is shown in the plan, naming both owners and the path, and does not

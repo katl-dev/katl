@@ -283,3 +283,34 @@ func TestPathsIgnoreCollisionsBetweenKatlImages(t *testing.T) {
 		t.Fatalf("CheckSystemExtensionPaths() = %q, %v, want the selection admitted without warnings", warnings, err)
 	}
 }
+
+func TestPathCheckPassesTheReplacementClaim(t *testing.T) {
+	const template, unit = "usr/lib/systemd/system/getty@.service", "getty@tty1.service"
+	claim := extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: unit}
+	for name, claims := range map[string][]extensionfacts.Claim{"unclaimed": nil, "claimed": {claim}} {
+		t.Run(name, func(t *testing.T) {
+			selection := manifest.SystemExtension{Bundle: "registry.example/driver:1"}
+			binding := systemextensionbundle.SelectionBinding(selection)
+			_, err := CheckSystemExtensionPaths(SystemExtensionPaths{
+				TargetFacts: func() (targetfacts.Facts, error) {
+					return targetfacts.Facts{BasePaths: fileInventory(template)}, nil
+				},
+				Node: manifest.NodeConfig{SystemExtensions: []manifest.SystemExtension{selection}},
+				Records: []generation.ExtensionEntry{{
+					Repository:        selection.Repository(),
+					OCIManifestDigest: binding.OCIManifestDigest, BundleManifestDigest: binding.BundleManifestDigest,
+					Payloads: binding.Payloads,
+					Record: extensionfacts.Record{
+						ArtifactKind: systemextensionbundle.ABIArtifactKind, Claims: claims,
+						Images: []extensionfacts.Image{driverImage(extensionrecord.Sysext, "usr/lib/systemd/system/"+unit)},
+					},
+				}},
+			})
+
+			var conflict systemextensionbundle.PathConflict
+			if refused := errors.As(err, &conflict); refused != (claims == nil) || !refused && err != nil {
+				t.Errorf("CheckSystemExtensionPaths() error = %v with claims %v", err, claims)
+			}
+		})
+	}
+}
