@@ -41,6 +41,8 @@ from the final result so scripts should consume the structured output rather
 than parse human progress lines.
 
 `system-extension status` shows extension summaries and unit failures by default.
+A mounted extension also has a `mount` line naming the directory it is mounted at,
+whose last element is the image digest.
 Use `--verbose` to include artifact digests, payloads, files, and healthy units.
 JSON output includes the full report regardless of `--verbose`. See
 [System extension admissions](#system-extension-admissions) for what it reports

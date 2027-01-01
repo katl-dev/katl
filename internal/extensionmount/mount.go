@@ -64,7 +64,7 @@ func Activate(ctx context.Context, root, id string, commands imagemount.CommandR
 // Active reports whether extension is mounted at its recorded digest and its
 // prefix leads into that mount.
 func Active(root string, extension generation.MountedExtension) (bool, error) {
-	mount := mountPoint(extension)
+	mount := MountPoint(extension)
 	if _, mounted, err := mountOptions(root, mount); err != nil || !mounted {
 		return false, err
 	}
@@ -81,12 +81,13 @@ func Active(root string, extension generation.MountedExtension) (bool, error) {
 	return target == private, err
 }
 
-func mountPoint(extension generation.MountedExtension) string {
+// MountPoint returns the root-relative directory that extension is mounted at.
+func MountPoint(extension generation.MountedExtension) string {
 	return path.Join(mountRoot, extension.ID, extension.Ref.SHA256)
 }
 
 func activate(ctx context.Context, root string, extension generation.MountedExtension, commands imagemount.CommandRunner) error {
-	mount := mountPoint(extension)
+	mount := MountPoint(extension)
 	if err := mountImage(ctx, root, extension.Ref, mount, commands); err != nil {
 		return err
 	}

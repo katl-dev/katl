@@ -201,9 +201,14 @@ message SystemExtensionPayloadStatus {
   string role = 2;
   string digest = 3;
   int64 size_bytes = 4;
+  // The link the running generation merges an active payload from. Empty for
+  // an inactive or a mounted payload.
   string activation_path = 5;
   bool selected = 6;
   bool active = 7;
+  // The directory an active mounted payload is mounted at. Its last element is
+  // the image digest.
+  string mount_path = 8;
 }
 
 message SystemExtensionFileStatus {

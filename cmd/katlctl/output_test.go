@@ -60,7 +60,8 @@ func TestExtensionStatusDetail(t *testing.T) {
 	client := &fakeKatlcAgentClient{nodeStatus: &agentapi.NodeStatus{LegacyExtensionAcceptanceRule: "none", SystemExtensions: []*agentapi.SystemExtensionStatus{{
 		Name: "storage", ActivationState: "active", Compatibility: "compatible",
 		SubmittedReference: "registry.example/storage", OciManifestDigest: "artifact-digest",
-		Files: []*agentapi.SystemExtensionFileStatus{{Path: "/etc/storage.conf", Sha256: "file-digest"}},
+		Payloads: []*agentapi.SystemExtensionPayloadStatus{{Name: "storage.raw", Active: true, MountPath: "/run/katl/extensions/storage/image-digest"}},
+		Files:    []*agentapi.SystemExtensionFileStatus{{Path: "/etc/storage.conf", Sha256: "file-digest"}},
 		Units: []*agentapi.SystemExtensionUnitStatus{
 			{Name: "healthy.service", ActiveState: "active"},
 			{Name: "failed.service", ActiveState: "failed", FailureDiagnostic: "disk is unavailable"},
@@ -82,7 +83,7 @@ func TestExtensionStatusDetail(t *testing.T) {
 			if err := run(context.Background(), args, &out, io.Discard); err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"storage", "compatible", "failed.service", "disk is unavailable"} {
+			for _, want := range []string{"storage", "compatible", "/run/katl/extensions/storage/image-digest", "failed.service", "disk is unavailable"} {
 				if !strings.Contains(out.String(), want) {
 					t.Fatalf("missing state or failure %q: %s", want, &out)
 				}

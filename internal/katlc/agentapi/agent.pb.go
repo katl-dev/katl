@@ -1218,16 +1218,21 @@ func (x *SystemExtensionStatus) GetUnits() []*SystemExtensionUnitStatus {
 }
 
 type SystemExtensionPayloadStatus struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	Name           string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Role           string                 `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
-	Digest         string                 `protobuf:"bytes,3,opt,name=digest,proto3" json:"digest,omitempty"`
-	SizeBytes      int64                  `protobuf:"varint,4,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
-	ActivationPath string                 `protobuf:"bytes,5,opt,name=activation_path,json=activationPath,proto3" json:"activation_path,omitempty"`
-	Selected       bool                   `protobuf:"varint,6,opt,name=selected,proto3" json:"selected,omitempty"`
-	Active         bool                   `protobuf:"varint,7,opt,name=active,proto3" json:"active,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	Name      string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Role      string                 `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
+	Digest    string                 `protobuf:"bytes,3,opt,name=digest,proto3" json:"digest,omitempty"`
+	SizeBytes int64                  `protobuf:"varint,4,opt,name=size_bytes,json=sizeBytes,proto3" json:"size_bytes,omitempty"`
+	// The link the running generation merges an active payload from. Empty for
+	// an inactive or a mounted payload.
+	ActivationPath string `protobuf:"bytes,5,opt,name=activation_path,json=activationPath,proto3" json:"activation_path,omitempty"`
+	Selected       bool   `protobuf:"varint,6,opt,name=selected,proto3" json:"selected,omitempty"`
+	Active         bool   `protobuf:"varint,7,opt,name=active,proto3" json:"active,omitempty"`
+	// The directory an active mounted payload is mounted at. Its last element is
+	// the image digest.
+	MountPath     string `protobuf:"bytes,8,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SystemExtensionPayloadStatus) Reset() {
@@ -1307,6 +1312,13 @@ func (x *SystemExtensionPayloadStatus) GetActive() bool {
 		return x.Active
 	}
 	return false
+}
+
+func (x *SystemExtensionPayloadStatus) GetMountPath() string {
+	if x != nil {
+		return x.MountPath
+	}
+	return ""
 }
 
 type SystemExtensionFileStatus struct {
@@ -8740,7 +8752,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x0freboot_required\x18\x0f \x01(\bR\x0erebootRequired\x12G\n" +
 	"\bpayloads\x18\x10 \x03(\v2+.katl.agent.v1.SystemExtensionPayloadStatusR\bpayloads\x12>\n" +
 	"\x05files\x18\x11 \x03(\v2(.katl.agent.v1.SystemExtensionFileStatusR\x05files\x12>\n" +
-	"\x05units\x18\x12 \x03(\v2(.katl.agent.v1.SystemExtensionUnitStatusR\x05units\"\xda\x01\n" +
+	"\x05units\x18\x12 \x03(\v2(.katl.agent.v1.SystemExtensionUnitStatusR\x05units\"\xf9\x01\n" +
 	"\x1cSystemExtensionPayloadStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x16\n" +
@@ -8749,7 +8761,9 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"size_bytes\x18\x04 \x01(\x03R\tsizeBytes\x12'\n" +
 	"\x0factivation_path\x18\x05 \x01(\tR\x0eactivationPath\x12\x1a\n" +
 	"\bselected\x18\x06 \x01(\bR\bselected\x12\x16\n" +
-	"\x06active\x18\a \x01(\bR\x06active\"[\n" +
+	"\x06active\x18\a \x01(\bR\x06active\x12\x1d\n" +
+	"\n" +
+	"mount_path\x18\b \x01(\tR\tmountPath\"[\n" +
 	"\x19SystemExtensionFileStatus\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x16\n" +
 	"\x06sha256\x18\x02 \x01(\tR\x06sha256\x12\x12\n" +

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -213,16 +214,25 @@ func extensionPayloadRef(spec generation.GenerationSpec, payload manifest.System
 func extensionPayloadStatus(root string, current, desired generation.GenerationSpec, mounted []generation.MountedExtension, extension manifest.SystemExtension) []*agentapi.SystemExtensionPayloadStatus {
 	out := make([]*agentapi.SystemExtensionPayloadStatus, 0, len(extension.Payloads))
 	for _, payload := range extension.Payloads {
-		desiredRef, selected := extensionPayloadRef(desired, payload)
+		_, selected := extensionPayloadRef(desired, payload)
 		currentRef, activeSelected := extensionPayloadRef(current, payload)
 		active := activeSelected && payloadActive(root, mounted, currentRef)
-		activationPath := ""
-		if selected {
-			activationPath = desiredRef.ActivationPath
+		// Only paths that exist on the node are reported: those of the running
+		// generation's payload, once it is in effect.
+		var activationPath, mountPath string
+		if active {
+			i := slices.IndexFunc(mounted, func(extension generation.MountedExtension) bool {
+				return extension.Ref.ActivationPath == currentRef.ActivationPath
+			})
+			if i >= 0 {
+				mountPath = extensionmount.MountPoint(mounted[i])
+			} else {
+				activationPath = currentRef.ActivationPath
+			}
 		}
 		out = append(out, &agentapi.SystemExtensionPayloadStatus{
 			Name: payload.Name, Role: payload.Role, Digest: payload.Digest, SizeBytes: payload.SizeBytes,
-			ActivationPath: activationPath, Selected: selected, Active: active,
+			ActivationPath: activationPath, MountPath: mountPath, Selected: selected, Active: active,
 		})
 	}
 	return out
