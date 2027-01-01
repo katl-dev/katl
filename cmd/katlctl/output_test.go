@@ -106,6 +106,56 @@ func TestExtensionStatusDetail(t *testing.T) {
 	}
 }
 
+func TestExtensionStatusName(t *testing.T) {
+	client := &fakeKatlcAgentClient{}
+	installKatlcDial(t, nil, client)
+	const chrony, mirror, bird = "registry.example/extensions/chrony", "mirror.example/chrony", "registry.example/extensions/bird"
+	for _, tc := range []struct {
+		name     string
+		present  []string
+		selected string
+		want     string
+		failure  []string
+	}{
+		{name: "full", present: []string{chrony, mirror, bird}, selected: mirror, want: mirror},
+		{name: "short", present: []string{chrony, bird}, selected: "chrony", want: chrony},
+		{name: "full name that is also a last segment", present: []string{chrony, "chrony"}, selected: "chrony", want: "chrony"},
+		{name: "ambiguous", present: []string{chrony, mirror, bird}, selected: "chrony", failure: []string{chrony + ", " + mirror}},
+		{name: "partial segment", present: []string{chrony, bird}, selected: "chr", failure: []string{`"chr"`, chrony + ", " + bird}},
+		{name: "none present", selected: "chrony", failure: []string{"no desired or observed system extensions"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client.nodeStatus = &agentapi.NodeStatus{}
+			for _, name := range tc.present {
+				client.nodeStatus.SystemExtensions = append(client.nodeStatus.SystemExtensions, &agentapi.SystemExtensionStatus{Name: name})
+			}
+			var out bytes.Buffer
+			err := run(t.Context(), []string{"system-extension", "status", tc.selected, "--endpoint", "192.0.2.1", "--output", "json"}, &out, io.Discard)
+			if tc.failure != nil {
+				if err == nil {
+					t.Fatalf("status %s succeeded: %s", tc.selected, &out)
+				}
+				for _, want := range tc.failure {
+					if !strings.Contains(err.Error(), want) {
+						t.Fatalf("status %s error = %v, want %q", tc.selected, err, want)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("status %s: %v", tc.selected, err)
+			}
+			var report struct{ Extensions []struct{ Name string } }
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			if len(report.Extensions) != 1 || report.Extensions[0].Name != tc.want {
+				t.Fatalf("status %s reported %+v, want only %s", tc.selected, report.Extensions, tc.want)
+			}
+		})
+	}
+}
+
 func TestNodeStatusShowsLegacyExtensionRule(t *testing.T) {
 	client := &fakeKatlcAgentClient{nodeStatus: &agentapi.NodeStatus{
 		LegacyExtensionAcceptanceRule: "none",
