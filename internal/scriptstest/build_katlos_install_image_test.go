@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 func TestBuildKatlOSInstallImageBuildsWithStaleInstallerArtifacts(t *testing.T) {
@@ -81,9 +83,7 @@ func TestBuildKatlOSInstallImageBuildsWithStaleInstallerArtifacts(t *testing.T) 
 		t.Fatalf("MkdirAll(%s) error = %v", fakeBin, err)
 	}
 	fakeMksquashfs := filepath.Join(fakeBin, "mksquashfs")
-	if err := os.WriteFile(fakeMksquashfs, []byte("#!/usr/bin/env bash\nset -euo pipefail\nprintf 'fake katlos image from %s\\n' \"$1\" >\"$2\"\n"), 0o755); err != nil {
-		t.Fatalf("WriteFile(%s) error = %v", fakeMksquashfs, err)
-	}
+	workstationtest.WriteExecutable(t, fakeMksquashfs, "#!/usr/bin/env bash\nset -euo pipefail\nprintf 'fake katlos image from %s\\n' \"$1\" >\"$2\"\n")
 
 	output := filepath.Join(workDir, "katlos-install.squashfs")
 	root := filepath.Join(workDir, "root")

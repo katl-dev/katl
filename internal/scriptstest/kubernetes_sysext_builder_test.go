@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 func TestKubernetesSysextBuilderOwnsProfileAndOutputSelection(t *testing.T) {
@@ -27,9 +29,7 @@ func TestKubernetesSysextBuilderOwnsProfileAndOutputSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "scripts", "build-kubernetes-sysext"), builder, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	workstationtest.WriteExecutable(t, filepath.Join(repo, "scripts", "build-kubernetes-sysext"), string(builder))
 	originalProfile := `[Output]
 Output=katl-kubernetes
 

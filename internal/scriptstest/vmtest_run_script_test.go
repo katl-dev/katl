@@ -40,8 +40,8 @@ func TestVMTestArtifactOwnership(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			writeExecutable(t, filepath.Join(root, "scripts/katl-devstorage"), "#!/usr/bin/env bash\n")
-			writeExecutable(t, filepath.Join(root, "scripts/mkosi"), `#!/usr/bin/env bash
+			workstationtest.WriteExecutable(t, filepath.Join(root, "scripts/katl-devstorage"), "#!/usr/bin/env bash\n")
+			workstationtest.WriteExecutable(t, filepath.Join(root, "scripts/mkosi"), `#!/usr/bin/env bash
 if [[ "$1" == builder-version ]]; then echo 26; exit 0; fi
 if [[ "$1" == with-lock ]]; then shift; exec "$@"; fi
 printf 'build\n' >> "$KATL_SCRIPTTEST_LOG"
@@ -52,7 +52,7 @@ printf current > "$output/katl-runtime-root.squashfs"
 			if err := os.Symlink("mkosi", filepath.Join(root, "scripts/build-kubernetes-sysext")); err != nil {
 				t.Fatal(err)
 			}
-			writeExecutable(t, filepath.Join(root, "resource-lock"), `#!/usr/bin/env bash
+			workstationtest.WriteExecutable(t, filepath.Join(root, "resource-lock"), `#!/usr/bin/env bash
 set -euo pipefail
 while [[ "$1" != -mkosi-dir ]]; do shift; done
 printf 'record ' >> "$KATL_SCRIPTTEST_LOG"
@@ -118,18 +118,18 @@ func TestVMTestRunLeavesDomainsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writeExecutable(t, filepath.Join(binDir, "fake-go"), `#!/usr/bin/env bash
+	workstationtest.WriteExecutable(t, filepath.Join(binDir, "fake-go"), `#!/usr/bin/env bash
 printf 'go %s\n' "$*" >>"$KATL_SCRIPTTEST_LOG"
 printf -- '--- PASS: TestDoesNotMatter (0.00s)\n'
 exit 0
 `)
-	writeExecutable(t, filepath.Join(binDir, "fake-qemu-img"), `#!/usr/bin/env bash
+	workstationtest.WriteExecutable(t, filepath.Join(binDir, "fake-qemu-img"), `#!/usr/bin/env bash
 exit 0
 `)
-	writeExecutable(t, filepath.Join(binDir, "fake-kubectl"), `#!/usr/bin/env bash
+	workstationtest.WriteExecutable(t, filepath.Join(binDir, "fake-kubectl"), `#!/usr/bin/env bash
 exit 0
 `)
-	writeExecutable(t, filepath.Join(binDir, "fake-virsh"), `#!/usr/bin/env bash
+	workstationtest.WriteExecutable(t, filepath.Join(binDir, "fake-virsh"), `#!/usr/bin/env bash
 printf 'virsh %s\n' "$*" >>"$KATL_SCRIPTTEST_LOG"
 if [[ "$1" != "-c" ]]; then
   exit 2
@@ -222,13 +222,6 @@ esac
 	}
 }
 
-func writeExecutable(t *testing.T, path string, content string) {
-	t.Helper()
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestVMTestRunKubernetesUpgradeSource(t *testing.T) {
 	t.Parallel()
 	const buildOutput = "_build/gate/lts/mkosi"
@@ -259,8 +252,8 @@ func TestVMTestRunKubernetesUpgradeSource(t *testing.T) {
 			if err := os.MkdirAll(scripts, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			writeExecutable(t, filepath.Join(scripts, "katl-devstorage"), "#!/usr/bin/env bash\n")
-			writeExecutable(t, filepath.Join(scripts, "mkosi"), `#!/usr/bin/env bash
+			workstationtest.WriteExecutable(t, filepath.Join(scripts, "katl-devstorage"), "#!/usr/bin/env bash\n")
+			workstationtest.WriteExecutable(t, filepath.Join(scripts, "mkosi"), `#!/usr/bin/env bash
 if [[ "$1" == builder-version ]]; then echo 26; exit 0; fi
 if [[ "$1" == with-lock ]]; then shift; exec "$@"; fi
 mkdir -p "$KATL_MKOSI_BUILD_DIR"
@@ -268,14 +261,14 @@ printf current > "$KATL_MKOSI_BUILD_DIR/katl-runtime-root.squashfs"
 `)
 			// The fake records the payload version it was asked to build into the
 			// artifact metadata, as the real builder does.
-			writeExecutable(t, filepath.Join(scripts, "build-kubernetes-sysext"), `#!/usr/bin/env bash
+			workstationtest.WriteExecutable(t, filepath.Join(scripts, "build-kubernetes-sysext"), `#!/usr/bin/env bash
 name=katl-kubernetes
 [[ "$1" == --output ]] && name="$2"
 mkdir -p "$KATL_MKOSI_BUILD_DIR"
 printf sysext > "$KATL_MKOSI_BUILD_DIR/$name.raw"
 printf '{"payloadVersion":"%s"}\n' "${KATL_KUBERNETES_PAYLOAD_VERSION:-default}" > "$KATL_MKOSI_BUILD_DIR/$name.raw.json"
 `)
-			writeExecutable(t, filepath.Join(scripts, "check-kubernetes-sysext"), `#!/usr/bin/env bash
+			workstationtest.WriteExecutable(t, filepath.Join(scripts, "check-kubernetes-sysext"), `#!/usr/bin/env bash
 [[ "$KATL_RUNTIME_ROOT" == "$KATL_MKOSI_BUILD_DIR/katl-runtime-root" ]] || exit 1
 printf '%s\n' "${1#"$KATL_REPO_ROOT/"}" >> "$KATL_SCRIPTTEST_CHECKED"
 exit 1
@@ -283,7 +276,7 @@ exit 1
 			// The fake pins the built sysexts as the real command does. The run
 			// verifies the pinned copies, so the fake check below fails the run once
 			// it has recorded what it was asked to check.
-			writeExecutable(t, filepath.Join(root, "resource-lock"), `#!/usr/bin/env bash
+			workstationtest.WriteExecutable(t, filepath.Join(root, "resource-lock"), `#!/usr/bin/env bash
 set -euo pipefail
 while (($# > 0)); do
     case "$1" in
@@ -373,7 +366,7 @@ func TestVMTestRunRefusesPackageParallelism(t *testing.T) {
 				t.Fatal(err)
 			}
 			fakeGo := filepath.Join(tmp, "fake-go")
-			writeExecutable(t, fakeGo, "#!/usr/bin/env bash\nprintf 'go %s\\n' \"$*\" >>\"$KATL_SCRIPTTEST_LOG\"\nexit 0\n")
+			workstationtest.WriteExecutable(t, fakeGo, "#!/usr/bin/env bash\nprintf 'go %s\\n' \"$*\" >>\"$KATL_SCRIPTTEST_LOG\"\nexit 0\n")
 			args := append([]string{"--artifact-set=none", "./internal/vmtest", "-run", "^TestDoesNotMatter$", "-count=1"}, tc.args...)
 			cmd := exec.Command(filepath.Join(repo, "scripts", "vmtest-run"), args...)
 			cmd.Dir = repo

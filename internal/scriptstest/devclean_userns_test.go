@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/gittest"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 // In the build namespace the caller's own files belong to the overflow ID, so
@@ -77,9 +78,7 @@ func TestWorktreeCleanDecidesAsTheCallerAndDeletesSubordinateOwnedFiles(t *testi
 	// it. Git runs it for the fetch that confirms the branch is pushed.
 	log := filepath.Join(base, "ssh.log")
 	stub := filepath.Join(base, "ssh")
-	if err := os.WriteFile(stub, []byte("#!/bin/sh\nid -u >> \"$KATL_TEST_SSH_LOG\"\nfor last; do :; done\nexec sh -c \"$last\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	workstationtest.WriteExecutable(t, stub, "#!/bin/sh\nid -u >> \"$KATL_TEST_SSH_LOG\"\nfor last; do :; done\nexec sh -c \"$last\"\n")
 
 	// The wrapper finds katl-devclean on PATH, as it does where one is installed.
 	bin := t.TempDir()

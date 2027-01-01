@@ -253,9 +253,7 @@ func TestMkosiImageCacheWithExternalExtensions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(scripts, "fedora-release"), baseRelease, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	workstationtest.WriteExecutable(t, filepath.Join(scripts, "fedora-release"), string(baseRelease))
 	writeReleaseArtifact(t, buildDir, "katlos-install-0.0.0-dev-x86_64.squashfs")
 	writeReleaseArtifact(t, buildDir, "katl-endpoint-advertiser.raw")
 	writeFakeExecutable(t, scripts, "mkosi", "exit 0\n")
@@ -362,9 +360,7 @@ func writeFakeExecutable(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	path := filepath.Join(dir, name)
 	content := "#!/usr/bin/env bash\nset -euo pipefail\n" + body
-	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
-		t.Fatalf("WriteFile(%s) error = %v", path, err)
-	}
+	workstationtest.WriteExecutable(t, path, content)
 	return path
 }
 

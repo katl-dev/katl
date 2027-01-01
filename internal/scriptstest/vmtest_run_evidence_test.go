@@ -70,9 +70,9 @@ func runEvidenceVMTestPattern(t *testing.T, tmpDir, runID, pattern string, fail 
 	t.Helper()
 	repo := repoRoot(t)
 	work := workstationtest.WorktreeTempDir(t, repo)
-	writeExecutable(t, filepath.Join(work, "fake-go"), evidenceFakeGo)
-	writeExecutable(t, filepath.Join(work, "fake-tool"), "#!/usr/bin/env bash\nexit 0\n")
-	writeExecutable(t, filepath.Join(work, "fake-virsh"), `#!/usr/bin/env bash
+	workstationtest.WriteExecutable(t, filepath.Join(work, "fake-go"), evidenceFakeGo)
+	workstationtest.WriteExecutable(t, filepath.Join(work, "fake-tool"), "#!/usr/bin/env bash\nexit 0\n")
+	workstationtest.WriteExecutable(t, filepath.Join(work, "fake-virsh"), `#!/usr/bin/env bash
 shift 2
 case "$1" in
   uri) printf 'qemu:///system\n' ;;
@@ -195,7 +195,7 @@ func TestVMTestRunKeepsRunDirectoryWhenAskedAndStillStoresEvidence(t *testing.T)
 // Dropping the run directory is safe only once the record is stored elsewhere.
 func TestVMTestRunKeepsRunDirectoryWhenEvidenceCannotBeStored(t *testing.T) {
 	failing := filepath.Join(workstationtest.WorktreeTempDir(t, repoRoot(t)), "evidence-fails")
-	writeExecutable(t, failing, "#!/usr/bin/env bash\necho 'evidence store is over budget' >&2\nexit 1\n")
+	workstationtest.WriteExecutable(t, failing, "#!/usr/bin/env bash\necho 'evidence store is over budget' >&2\nexit 1\n")
 	t.Setenv("KATL_DEV_EVIDENCE", failing)
 
 	runDir, output, ok := runEvidenceVMTest(t, t.TempDir(), "unstored-run", false)
@@ -462,7 +462,7 @@ func TestVMTestRunChecksTestsRanInHermeticJob(t *testing.T) {
 	work := workstationtest.WorktreeTempDir(t, repoRoot(t))
 	record := filepath.Join(work, "checker-env.txt")
 	resourceGo := filepath.Join(work, "resource-go")
-	writeExecutable(t, resourceGo, fmt.Sprintf(`#!/usr/bin/env bash
+	workstationtest.WriteExecutable(t, resourceGo, fmt.Sprintf(`#!/usr/bin/env bash
 if [[ "$2" == ./cmd/katl-vmtest-ran ]]; then
   { env; [[ ! -e "$HOME/operator-context" ]] || echo CALLER_HOME_VISIBLE; } >'%s'
 fi

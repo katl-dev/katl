@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/gittest"
+	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
 func TestKatlReleaseArtifactVersion(t *testing.T) {
@@ -1211,9 +1212,7 @@ func TestKatlReleaseArtifactVerifyCLIs(t *testing.T) {
 	if output, err := run("build-clis"); err != nil {
 		t.Fatalf("build: %v\n%s", err, output)
 	}
-	if err := os.WriteFile(stale, old, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	workstationtest.WriteExecutable(t, stale, string(old))
 	output, err := run("verify-clis")
 	if want := "katl-extension-" + version + "-darwin-arm64 was not built from revision"; err == nil || !strings.Contains(string(output), want) {
 		t.Fatalf("verify = %v, want %q\n%s", err, want, output)

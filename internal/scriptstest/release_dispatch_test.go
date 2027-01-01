@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/katl-dev/katl/internal/releasestate"
+	"github.com/katl-dev/katl/internal/workstationtest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -442,9 +443,7 @@ case "$*" in
   *) exit 2;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(gh), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			workstationtest.WriteExecutable(t, filepath.Join(dir, "gh"), gh)
 			out, err := runReleaseStep(dir, verify, "PATH="+dir+":"+os.Getenv("PATH"), "GITHUB_REPOSITORY="+repo,
 				"ENVIRONMENT=release-cut", "INSTALLATION_REPOSITORIES="+tc.repos, "REPOSITORY_READ_STATUS="+tc.readStatus)
 			if tc.wantError == "" {
@@ -633,9 +632,7 @@ case "$*" in
   *) exit 5 ;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(scripts, "katl-release"), []byte(stub), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			workstationtest.WriteExecutable(t, filepath.Join(scripts, "katl-release"), stub)
 			outputs := filepath.Join(dir, "output")
 			summary := filepath.Join(dir, "summary")
 			out, err := runReleaseStep(dir, decision.Run, "DECIDED_COMMIT="+tc.commit, "GITHUB_SHA="+tc.runSHA,
@@ -686,9 +683,7 @@ func TestReleaseQualification(t *testing.T) {
 	}
 	artifact := "katl-2026.12.0-x86_64-0123456789ab"
 	stub := "#!/bin/sh\n[ \"$*\" = 'bundle-name 2026.12.0 " + calledCommit + "' ] || exit 5\necho '" + artifact + "'\n"
-	if err := os.WriteFile(filepath.Join(dir, "scripts", "katl-release"), []byte(stub), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	workstationtest.WriteExecutable(t, filepath.Join(dir, "scripts", "katl-release"), stub)
 	validation, qualified, failed := workflowStep{}, -1, -1
 	for i, step := range qualify.Steps {
 		switch {

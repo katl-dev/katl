@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/workstationtest"
 	"gopkg.in/yaml.v3"
 )
 
@@ -76,9 +77,7 @@ func TestKernelCaptureRelease(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "mkosi.conf"), []byte("[Distribution]\nRelease=44\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(scripts, "fedora-release"), mustReadFile(t, filepath.Join(repoRoot(t), "scripts/fedora-release")), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			workstationtest.WriteExecutable(t, filepath.Join(scripts, "fedora-release"), string(mustReadFile(t, filepath.Join(repoRoot(t), "scripts/fedora-release"))))
 			writeFakeExecutable(t, scripts, "mkosi", `printf '%s\n' "$@" > "$CAPTURE_ARGS"
 exit "$CAPTURE_EXIT"
 `)
