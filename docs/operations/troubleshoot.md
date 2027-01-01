@@ -472,7 +472,7 @@ katlctl node join cp-1 --config ./cluster.yaml
 ```
 
 For the only control plane, or when Katl refuses the etcd removal because quorum
-would be lost, KatlOS cannot keep the cluster (#1388).
+would be lost, KatlOS cannot keep the cluster.
 [Rebuild the cluster](#rebuild-the-cluster), but skip both `cluster wipe`
 commands: the wipe is refused while any node cannot report its current
 generation, and booting the installer and running `install apply` replaces each
