@@ -1383,7 +1383,9 @@ func (outcome ActivationOutcome) Deferred() bool {
 
 // Activate applies the kernel-selected generation. It reconciles within the
 // activation sandbox, accepts the running generation against any outstanding
-// move, and records the booted generation when no move is outstanding.
+// move, and records the booted generation when no move is outstanding. A repeat
+// in the same boot keeps the generation activated since, which a live change can
+// have made another than the booted one.
 func (m *BootMover) Activate(id string) (ActivationPlan, ActivationOutcome, error) {
 	var plan ActivationPlan
 	var outcome ActivationOutcome
@@ -1423,6 +1425,20 @@ func (m *BootMover) Activate(id string) (ActivationPlan, ActivationOutcome, erro
 			return err
 		}
 		outcome.TrialBound = m.boundTrial(authority, running)
+
+		// Boot state above follows the booted generation; what is linked does
+		// not move unless an apply moves it.
+		linked, err := ActivatedGeneration(m.root, running)
+		if err != nil {
+			return err
+		}
+		if linked != running {
+			spec, status, err := ReadGeneration(m.root, linked)
+			if err != nil {
+				return fmt.Errorf("read activated generation %s: %w", linked, err)
+			}
+			record = RecordFromSplit(spec, status)
+		}
 
 		if plan, err = ApplyActivation(m.root, record); err != nil {
 			return err

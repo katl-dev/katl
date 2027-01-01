@@ -153,9 +153,6 @@ func Prepare(ctx context.Context, root string, plan bootstrapplan.Plan, now time
 	if err := configapply.WriteGenerationConfiguration(root, candidate, plan.SelectedInput.Configuration); err != nil {
 		return Result{}, fmt.Errorf("preserve bootstrap configuration: %w", err)
 	}
-	if err := writeLiveActivationOverride(root, candidate); err != nil {
-		return Result{}, err
-	}
 	activation, err := generation.ApplyActivation(root, next)
 	if err != nil {
 		return Result{}, fmt.Errorf("activate bootstrap runtime generation: %w", err)
@@ -240,26 +237,6 @@ func rehomePreservedSysexts(root string, candidate string, previous generation.G
 		preserved = append(preserved, ref)
 	}
 	return preserved, nil
-}
-
-func writeLiveActivationOverride(root string, candidate string) error {
-	if _, err := generation.MetadataPath(root, candidate); err != nil {
-		return err
-	}
-	path := filepath.Join(filepath.Clean(root), "run/systemd/system/katl-generation-activate.service.d/10-katl-live-generation.conf")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("create live generation activation override: %w", err)
-	}
-	content := strings.Join([]string{
-		"[Service]",
-		"ExecStart=",
-		"ExecStart=/usr/lib/katl/runtime/katl-generation-activate --root=/ --generation " + candidate,
-		"",
-	}, "\n")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		return fmt.Errorf("write live generation activation override: %w", err)
-	}
-	return nil
 }
 
 func confextRelease(previous generation.GenerationSpec) (confext.ExtensionRelease, error) {

@@ -644,6 +644,17 @@ func runConfigApplyModeSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		`"bootedGenerationID": "`+currentGeneration+`"`,
 		`"pendingHealthValidation": false`,
 	)
+	// Restarting the confext merge reruns activation, which has to keep the
+	// applied generation linked rather than return to the booted one.
+	guestCommand(t, ctx, guest, "restart-confext-after-live", "systemctl", "restart", "systemd-confext.service")
+	guestCommand(
+		t, ctx, guest, "udev-rule-after-confext-restart",
+		"systemd-run", "--quiet", "--wait", "--collect", "--pipe",
+		"/usr/bin/test", "-r", "/etc/udev/rules.d/80-katl-vmtest.rules",
+	)
+	if got := readlinkOptional(t, ctx, guest, "/run/confexts/"+generation.GeneratedConfextName); !strings.Contains(got, "/generations/"+liveGeneration+"/") {
+		t.Fatalf("configuration link after confext restart = %q, want generation %s", got, liveGeneration)
+	}
 	networkAccepted := submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, "config-apply-network-live", "live", "2026.06.06-vmtest-network-live", configApplyFixture(t, "live-network.yaml"), false)
 	networkStatus := waitKatlcOperationTerminal(t, ctx, endpoint, networkAccepted.OperationId)
 	if networkStatus.Result != operation.ResultSucceeded || networkStatus.ConfigApplyPhase != "active" || networkStatus.BootHealthPending {
