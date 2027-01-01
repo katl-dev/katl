@@ -18,13 +18,8 @@ import (
 // RevertExtensions can reverse the apply. It runs
 // before the candidate is discarded, because that reads the candidate's images.
 // After a reboot there is nothing to restore: the boot activated the selected
-// generation.
+// generation. The caller holds the node mutation lock.
 func (e *Executor) restoreInterruptedExtensions(ctx context.Context, bootID string, deferred []string) error {
-	lock, err := e.Store.AcquireMutationLock()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
 	records, err := readableOperations(e.Store)
 	if err != nil {
 		return err
