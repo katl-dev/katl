@@ -43,12 +43,18 @@ func daemonExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 			unit += "Conflicts=" + claim.Name + "\n"
 		}
 	}
-	sysext, _ := prefixImages(t, ctx, map[string]prefixEntry{
+	entries := map[string]prefixEntry{
 		"usr/lib/extension-release.d/extension-release." + name: {content: string(release)},
 		prefix[1:] + "/bin/" + name:                             {mode: 0o755, content: string(buildGuestProgram(t, ctx, "pause"))},
 		prefix[1:] + "/share/version":                           {content: version},
 		"usr/lib/systemd/system/" + name + ".service":           {content: unit + "[Service]\nExecStart=" + program + "\n[Install]\nWantedBy=multi-user.target\n"},
-	})
+	}
+	// The daemon extension carries a oneshot that never finishes, as a wait for
+	// an unreachable time server does.
+	if name == daemonExtension {
+		entries["usr/lib/systemd/system/"+name+"-wait.service"] = prefixEntry{content: "[Unit]\nRequires=" + name + ".service\nAfter=" + name + ".service\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n"}
+	}
+	sysext, _ := prefixImages(t, ctx, entries)
 	request := systemextensionbundle.BuildRequest{
 		Name: name, ArtifactVersion: version, PayloadVersion: version, Architecture: "x86_64",
 		SupportedRuntimeInterfaces: []string{level}, CreatedAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC),
@@ -71,6 +77,18 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	t.Helper()
 	recordAsDevelopment(t, ctx, guest, currentGenerationFromGuest(t, ctx, guest))
 	bootID := guestBootID(t, ctx, client)
+	// The node has rebooted since the registry was served to it.
+	trustGuestExtensionRegistry(t, ctx, guest)
+	// The restarted agent is active before it accepts management connections.
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(2 * time.Second) {
+		if _, err := runKatlctlOutcome(t, ctx, result, katlctl, "live-agent-ready", "node", "status", "cp-1"); err == nil {
+			break
+		} else if time.Now().After(deadline) {
+			t.Fatalf("management agent did not return after trusting the registry: %v", err)
+		}
+	}
+	// A node without Kubernetes does not start the container runtime.
+	guestCommand(t, ctx, guest, "live-start-containerd", "systemctl", "start", "containerd.service")
 	containerd := mainPID(t, ctx, guest, "containerd.service")
 
 	apply := func(name string, wantFailure bool, daemon, bystander string) {
@@ -80,6 +98,9 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 			selections = "  systemExtensionSelections:\n"
 			for _, selection := range [][2]string{{daemon, daemonExtension}, {bystander, bystanderExtension}} {
 				selections += "    - bundle: " + selection[0] + "\n      units:\n        - name: " + selection[1] + ".service\n          enable: true\n"
+				if selection[1] == daemonExtension {
+					selections += "        - name: " + selection[1] + "-wait.service\n          enable: true\n"
+				}
 			}
 		}
 		file := filepath.Join(t.TempDir(), name+".yaml")
@@ -131,6 +152,9 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 		t.Errorf("the replaced image is still mounted at %s", firstMount)
 	}
 	untouched("live-update")
+	if state := strings.TrimSpace(guestRun(t, ctx, guest, "live-update-waiter", "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", daemonExtension+"-wait.service")); state != "activating" {
+		t.Errorf("the waiting oneshot is %q after the update, want activating", state)
+	}
 
 	current := statusGeneration(t, ctx, result, katlctl, "live-update-current")
 	apply("live-broken", true, refs[2], refs[3])
@@ -146,6 +170,7 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	assertReplaced(t, ctx, guest, false)
 	for _, name := range []string{daemonExtension, bystanderExtension} {
 		assertGuestMissing(t, ctx, guest, "/run/systemd/system/"+name+".service")
+		assertGuestMissing(t, ctx, guest, "/run/systemd/system/"+name+"-wait.service")
 		assertGuestMissing(t, ctx, guest, "/run/katl/prefixes/"+name)
 	}
 	if pid := mainPID(t, ctx, guest, "containerd.service"); pid != containerd {

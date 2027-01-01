@@ -89,6 +89,32 @@ func TestSwitchExtensionsReportsAFailedUnit(t *testing.T) {
 	}
 }
 
+// A oneshot that waits for the network, like chrony-wait, never finishes
+// starting while its servers are unreachable.
+func TestSwitchExtensionsDoesNotWaitForAOneshot(t *testing.T) {
+	const waiter = "chrony-wait.service"
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}, oneshot: waiter}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.writeGeneration("v1", "v1", "chronyd.service", waiter)
+	node.writeGeneration("v2", "v2", "chronyd.service", waiter)
+	executor := Executor{Root: node.root, Runner: node}
+	if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v1"}); err != nil {
+		t.Fatal(err)
+	}
+	node.active = map[string]string{"chronyd.service": "active", waiter: "activating"}
+
+	if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v2"}); err != nil {
+		t.Fatalf("switch with a waiting oneshot: %v", err)
+	}
+	node.assertOrder("stop "+waiter, "restart chronyd.service", "restart "+waiter)
+
+	node.failAfterStart = waiter
+	if _, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v2", To: "v1"}); err == nil || !strings.Contains(err.Error(), waiter+" is failed") {
+		t.Fatalf("switchExtensions() error = %v, want the failed oneshot", err)
+	}
+}
+
 // switchNode stands in for the host: it unpacks images that are mounted and
 // records the unit commands.
 type switchNode struct {
@@ -97,6 +123,7 @@ type switchNode struct {
 	images         map[string]map[string]string
 	active         map[string]string
 	failAfterStart string
+	oneshot        string
 	log            []string
 }
 
@@ -110,6 +137,11 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 		}
 	case argv[0] == "mount":
 		n.writeMountinfo("90 1 7:0 / " + strings.TrimPrefix(last, n.root) + " ro,nosuid,nodev - erofs /dev/loop0 ro\n")
+	case argv[0] == "systemctl" && argv[1] == "show" && argv[2] == "--property=Type":
+		if last == n.oneshot {
+			return CommandResult{Stdout: "oneshot\n"}, nil
+		}
+		return CommandResult{Stdout: "simple\n"}, nil
 	case argv[0] == "systemctl" && argv[1] == "show":
 		state := n.active[last]
 		if state == "" {
@@ -122,6 +154,9 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 				n.log = append(n.log, "stop "+units)
 			}
 			if units, ok := strings.CutPrefix(argument, "--property=Requires="); ok {
+				if n.oneshot != "" && slices.Contains(strings.Fields(units), n.oneshot) {
+					return CommandResult{ExitStatus: 1, Stderr: "timed out"}, nil
+				}
 				n.log = append(n.log, "restart "+units)
 			}
 		}
@@ -129,6 +164,12 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 	case argv[0] == "systemctl":
 		words := slices.DeleteFunc(slices.Clone(argv[1:]), func(word string) bool { return strings.HasPrefix(word, "--") })
 		n.log = append(n.log, strings.Join(words, " "))
+		if words[0] == "restart" && n.oneshot != "" && slices.Contains(words, n.oneshot) {
+			if !slices.Contains(argv, "--no-block") {
+				return CommandResult{ExitStatus: 1, Stderr: "timed out"}, nil
+			}
+			n.active[n.oneshot] = "activating"
+		}
 		if words[0] == "restart" && slices.Contains(words, n.failAfterStart) {
 			n.active[n.failAfterStart] = "failed"
 		}

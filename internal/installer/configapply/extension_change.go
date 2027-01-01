@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
@@ -45,8 +46,8 @@ func (request TrustedBundleRequest) planExtensionChange(node manifest.NodeConfig
 		running = source.Records.Extensions
 	}
 	var change extensionChange
-	for _, entry := range records.Extensions {
-		change.replaced = append(change.replaced, entry.Record.ReplacedUnits()...)
+	for _, replacement := range systemextensionbundle.Replacements(node, records.Extensions) {
+		change.replaced = append(change.replaced, replacement.Unit)
 	}
 
 	before := selectionsByRepository(request.CurrentManifest.Node.SystemExtensions)

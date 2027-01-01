@@ -131,22 +131,41 @@ func (e Executor) switchExtensions(ctx context.Context, change ExtensionSwitch) 
 	if len(restart) == 0 {
 		return true, nil
 	}
-	if err := e.runCommands(ctx, unitCommands("restart", restart)); err != nil {
+	// A oneshot such as chrony-wait can wait on the network without limit, so it
+	// is started without being waited for and only its failure reverses the
+	// change. One that a service requires still starts with that service.
+	var services, oneshots []string
+	for _, unit := range restart {
+		kind, err := e.systemdProperty(ctx, unit, "Type")
+		if err != nil {
+			return true, err
+		}
+		if kind == "oneshot" {
+			oneshots = append(oneshots, unit)
+		} else {
+			services = append(services, unit)
+		}
+	}
+	commandsToStart := unitCommands("restart", services)
+	if len(oneshots) > 0 {
+		commandsToStart = append(commandsToStart, Command{Name: "systemd-oneshots-restart", Argv: append([]string{"systemctl", "restart", "--no-block"}, oneshots...)})
+	}
+	if err := e.runCommands(ctx, commandsToStart); err != nil {
 		return true, err
 	}
-	return true, e.verifyUnits(ctx, restart)
+	return true, e.verifyUnits(ctx, services, oneshots)
 }
 
-func (e Executor) verifyUnits(ctx context.Context, units []string) error {
+func (e Executor) verifyUnits(ctx context.Context, services, oneshots []string) error {
 	if err := e.runCommands(ctx, []Command{{Name: "systemd-units-settle", Argv: []string{"/usr/bin/sleep", extensionSettle}}}); err != nil {
 		return err
 	}
-	for _, unit := range units {
+	for _, unit := range slices.Concat(services, oneshots) {
 		state, err := e.systemdProperty(ctx, unit, "ActiveState")
 		if err != nil {
 			return err
 		}
-		if state == "failed" || state == "activating" {
+		if state == "failed" || state == "activating" && slices.Contains(services, unit) {
 			return fmt.Errorf("systemd unit %s is %s after the change; inspect 'journalctl -u %s'", unit, state, unit)
 		}
 	}
