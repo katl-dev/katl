@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -175,7 +176,7 @@ func runKubernetesUpgrade(ctx context.Context, opts kubernetesUpgradeOptions, st
 			return fmt.Errorf("--bundle: %w", err)
 		}
 	}
-	targets, err := connectKubernetesUpgradeTargets(ctx, topology, desiredVersion)
+	targets, err := connectKubernetesUpgradeTargets(ctx, topology, desiredVersion, opts.clusterConfig, stderr)
 	if err != nil {
 		return err
 	}
@@ -558,7 +559,7 @@ func kubernetesUpgradeConfigVersion(path string) (string, error) {
 	return version, nil
 }
 
-func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.ResolvedTopology, targetVersion string) ([]kubernetesUpgradeTarget, error) {
+func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.ResolvedTopology, targetVersion, config string, stderr io.Writer) ([]kubernetesUpgradeTarget, error) {
 	nodes := append([]workstation.TopologyNode(nil), topology.Nodes...)
 	sort.Slice(nodes, func(i, j int) bool {
 		if nodes[i].SystemRole != nodes[j].SystemRole {
@@ -577,6 +578,7 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 	}
 	runID := fmt.Sprintf("%d", kubernetesUpgradeNow().Unix())
 	inspected := make([]kubernetesUpgradeTarget, 0, len(nodes))
+	var unjoined []workstation.TopologyNode
 	closeTargets := func() {
 		for _, target := range inspected {
 			_ = target.conn.Close()
@@ -634,6 +636,14 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 				break
 			}
 		}
+		// A node that has not joined runs no kubelet, so it is neither upgraded
+		// nor evidence of the rollout. Its generation gains the Kubernetes
+		// sysext only with the join.
+		if status.GetKubernetes().GetState() == "not-configured" && (sourceVersion == "" || sourceVersion == targetVersion) {
+			_ = conn.Close()
+			unjoined = append(unjoined, node)
+			continue
+		}
 		if sourceVersion == "" {
 			_ = conn.Close()
 			closeTargets()
@@ -642,6 +652,16 @@ func connectKubernetesUpgradeTargets(ctx context.Context, topology workstation.R
 		architecture, _ := nodeArtifactArchitecture(gen)
 		candidate := kubernetesUpgradeCandidate(targetVersion, node.Name, runID)
 		inspected = append(inspected, kubernetesUpgradeTarget{node: node, conn: conn, machineID: status.MachineId, generation: generationID, source: sourceVersion, candidate: candidate, architecture: architecture})
+	}
+	if !topology.ExternalControlPlane && !slices.ContainsFunc(inspected, func(target kubernetesUpgradeTarget) bool { return target.node.SystemRole == inventory.RoleControlPlane }) {
+		closeTargets()
+		return nil, fmt.Errorf("no control plane in this cluster has joined, so there is nothing to upgrade; run 'katlctl cluster bootstrap --config %s' first", config)
+	}
+	for _, node := range unjoined {
+		if _, err := fmt.Fprintf(stderr, "kubernetes upgrade node=%s is not joined; join it with 'katlctl node join %s --config %s' after the upgrade\n", node.Name, node.Name, config); err != nil {
+			closeTargets()
+			return nil, err
+		}
 	}
 	baseVersion := ""
 	controlPlaneAtTarget := false
