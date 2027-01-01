@@ -177,6 +177,11 @@ func TestSubmitOperationExecutesThroughAgentExecutor(t *testing.T) {
 	executor.BootMover = server.BootMover
 	efi := server.efi
 	ready := false
+	var direct []string
+	executor.RunEndpointLifecycle = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+		direct = append(direct, argv[0])
+		return ToolResult{}
+	}
 	executor.RunReadiness = func(ctx context.Context, argv []string, started func(int)) ToolResult {
 		assertBootstrapRuntimePrepared(t, server.Root, "bootstrap-init-01-candidate")
 		if strings.Join(argv, " ") != "bootstrap-init-01-candidate /etc/katl/bootstrap/kubeadm-init.yaml" {
@@ -191,6 +196,10 @@ func TestSubmitOperationExecutesThroughAgentExecutor(t *testing.T) {
 		}
 		if strings.Join(argv, " ") != "/usr/bin/kubeadm init --config /etc/katl/bootstrap/kubeadm-init.yaml" {
 			t.Fatalf("argv = %v, want operation-scoped kubeadm config", argv)
+		}
+		hosts, err := os.ReadFile(filepath.Join(server.Root, "run/katl/bootstrap-init/bootstrap-init-01/hosts"))
+		if err != nil || !strings.Contains(string(hosts), " node-a.example.test "+directAPIHostsMarker) {
+			t.Fatalf("hosts during kubeadm init = %q, %v, want the canonical name mapped to this node", hosts, err)
 		}
 		started(123)
 		return ToolResult{
@@ -211,9 +220,13 @@ func TestSubmitOperationExecutesThroughAgentExecutor(t *testing.T) {
 	req := submitRequest("req-execute")
 	setSubmitRequestBundle(req, source, ref)
 	req.OperationTimeout = "7s"
+	req.Bootstrap.ControlPlaneEndpoint = "node-a.example.test:6443"
 	accepted, err := server.SubmitOperation(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(direct, []string{directAPIMount, directAPIUnmount}) {
+		t.Fatalf("direct control-plane path commands = %v, want the override removed after kubeadm", direct)
 	}
 	record, err := server.Store.Read(accepted.OperationId)
 	if err != nil {
@@ -992,9 +1005,9 @@ func TestControlPlaneJoinUsesDirectDiscovery(t *testing.T) {
 			}
 			executor.RunEndpointLifecycle = func(_ context.Context, argv []string, _ func(int)) ToolResult {
 				switch argv[0] {
-				case directJoinMount:
+				case directAPIMount:
 					sequence = append(sequence, "direct-path-mount")
-				case directJoinUnmount:
+				case directAPIUnmount:
 					sequence = append(sequence, "direct-path-unmount")
 				default:
 					t.Fatalf("managed endpoint lifecycle ran for direct discovery: %v", argv)
@@ -1010,7 +1023,7 @@ func TestControlPlaneJoinUsesDirectDiscovery(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.Contains(string(hosts), "10.0.0.11 node-a.example.test "+directJoinHostsMarker) {
+				if !strings.Contains(string(hosts), "10.0.0.11 node-a.example.test "+directAPIHostsMarker) {
 					t.Fatalf("direct join hosts = %s", hosts)
 				}
 				sequence = append(sequence, "kubeadm")

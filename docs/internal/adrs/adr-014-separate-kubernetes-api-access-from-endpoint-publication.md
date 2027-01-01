@@ -87,6 +87,10 @@ destination to the selected coordinator's direct API address. The TLS name and
 cluster-wide endpoint configuration remain canonical, and the temporary host or
 packet-routing state is removed when the join command exits.
 
+`kubeadm init` gets the same temporary redirect, to the initialising node's own
+API server, because kubeadm v1.36.0 completes init through the canonical
+endpoint.
+
 The successful handoff is a functioning control plane, completed supported node
 joins, and an authenticated kubeconfig that works from the workstation. Node
 `Ready` and workload networking are subsequent outcomes of installing CNI, not

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -135,6 +136,7 @@ func (f *fakeEFI) written() bool {
 func newExecutorFor(mover *generation.BootMover, root string, store operation.Store, agentStartID string) *Executor {
 	executor := NewExecutor(root, store, agentStartID)
 	executor.BootMover = mover
+	executor.RunEndpointLifecycle = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
 	return executor
 }
 
@@ -158,6 +160,9 @@ func (s *testServer) bootAs(t *testing.T, bootID, rootPartUUID, running string) 
 // seedBootstrapRuntime seeds a node running its first generation.
 func (s *testServer) seedBootstrapRuntime(t *testing.T, role string) {
 	t.Helper()
+	writeTestFile(t, filepath.Join(s.Root, "etc/hosts"), "127.0.0.1 localhost\n")
+	// Activating the candidate generation is what renders this on a node.
+	writeTestFile(t, filepath.Join(s.Root, "etc/katl/bootstrap/kubeadm-init.yaml"), "kind: InitConfiguration\n")
 	seedBootstrapRuntimeRootForRole(t, s.Root, role)
 	s.bootAs(t, "boot-1", "11111111-2222-3333-4444-555555555555", "0")
 }
