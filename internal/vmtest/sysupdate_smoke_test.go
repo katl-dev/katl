@@ -271,6 +271,23 @@ func TestInstalledRuntimeSysupdateRootUKITransfer(t *testing.T) {
 		t.Fatalf("promoted host upgrade selection = %#v", promoted)
 	}
 
+	// Repeating the combined upgrade changes nothing, while the same image with
+	// another configuration still upgrades.
+	localRef = stageHostUpgradeArtifactForVMTest(t, ctx, endpoint, spec.Name, nodeStatus.GetMachineId(), upgrade)
+	repeat := hostUpgradePlanPreview(t, ctx, endpoint, spec.Name, nodeStatus.GetMachineId(), candidateGeneration, candidateGeneration+"-unchanged", localRef, upgrade, combinedConfig)
+	if !repeat.GetNoChanges() {
+		t.Fatalf("repeated combined upgrade preview = %v, want no changes", repeat)
+	}
+	changedConfig := hostUpgradeConfiguration("4", "    identity:\n      authorizedKeys:\n        - "+combinedAuthorizedKey+"-changed\n")
+	changed := hostUpgradePlanPreview(t, ctx, endpoint, spec.Name, nodeStatus.GetMachineId(), candidateGeneration, candidateGeneration+"-reconfigured", localRef, upgrade, changedConfig)
+	if changed.GetNoChanges() || len(changed.GetChangedDomains()) == 0 {
+		t.Fatalf("combined upgrade preview with another configuration = %v, want changes", changed)
+	}
+	assertGuestMissing(t, ctx, guest, "/var/lib/katl/generations/"+candidateGeneration+"-unchanged")
+	if got := bootSelectionFromGuest(t, ctx, guest); got.DefaultGenerationID != candidateGeneration || got.PreviousKnownGoodGenerationID != previousGeneration || got.PendingHealthValidation {
+		t.Fatalf("repeated host upgrade changed boot selection = %#v", got)
+	}
+
 	selectBootGeneration(t, ctx, endpoint, spec.Name, previousGeneration, true)
 	guest, client = restartGuestAndReconnect(t, ctx, &node, guest, client)
 	waitActiveGeneration(t, ctx, guest, previousGeneration)
@@ -704,13 +721,18 @@ func assertHostUpgradePlanRejected(t *testing.T, ctx context.Context, endpoint, 
 // slots from the booted disk without changing it.
 func assertHostUpgradePlanAccepted(t *testing.T, ctx context.Context, endpoint, nodeName, machineID, currentGeneration, candidateGeneration, localRef string, upgrade builtUpgradeImage) {
 	t.Helper()
+	hostUpgradePlanPreview(t, ctx, endpoint, nodeName, machineID, currentGeneration, candidateGeneration, localRef, upgrade, "")
+}
+
+func hostUpgradePlanPreview(t *testing.T, ctx context.Context, endpoint, nodeName, machineID, currentGeneration, candidateGeneration, localRef string, upgrade builtUpgradeImage, configYAML string) *agentapi.HostUpgradePreview {
+	t.Helper()
 	conn, katlc := dialKatlcAgentForVMTest(t, ctx, endpoint, nodeName)
 	defer conn.Close()
 	nodeStatus, err := katlc.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
 	if err != nil {
 		t.Fatalf("read enrolled node identity before host upgrade plan: %v", err)
 	}
-	_, err = katlc.SubmitOperation(ctx, &agentapi.SubmitOperationRequest{
+	accepted, err := katlc.SubmitOperation(ctx, &agentapi.SubmitOperationRequest{
 		ApiVersion: operation.APIVersion, Kind: agent.RequestKind,
 		ClientRequestId: "vmtest-host-upgrade-plan-" + candidateGeneration,
 		OperationKind:   "host-upgrade-handoff", Actor: "installed runtime host upgrade vmtest",
@@ -718,12 +740,13 @@ func assertHostUpgradePlanAccepted(t *testing.T, ctx context.Context, endpoint, 
 		ExpectedMachineId: machineID, ExpectedCurrentGenerationId: currentGeneration, DryRun: true,
 		HostUpgrade: &agentapi.HostUpgradeOperationRequest{
 			ImageLocalRef: localRef, ImageSha256: upgrade.SHA256, ImageSizeBytes: upgrade.SizeBytes,
-			CandidateGenerationId: candidateGeneration,
+			CandidateGenerationId: candidateGeneration, ConfigYaml: configYAML,
 		},
 	})
 	if err != nil {
-		t.Fatalf("host upgrade plan after failed staging: %v", err)
+		t.Fatalf("host upgrade plan %s: %v", candidateGeneration, err)
 	}
+	return accepted.GetHostUpgradePreview()
 }
 
 func hostUpgradeConfiguration(version, overlay string) string {

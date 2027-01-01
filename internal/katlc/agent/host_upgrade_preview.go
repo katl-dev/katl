@@ -65,12 +65,14 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		if err := kernelcmdline.ValidateRequiredCompatibility(previous.ConfiguredKernelCommandLine, payload.Boot.Compatibility.KernelCommandLine); err != nil {
 			return nil, err
 		}
-		if executor.activeHostUpgradeImage(payload, request.ConfigYAML) {
-			return &agentapi.HostUpgradePreview{
-				ImageSha256: payload.ImageSHA256, ImageSizeBytes: payload.ImageSizeBytes,
-				PreviousVersion: previous.RuntimeVersion, Version: payload.Index.Version,
-				NoChanges: true,
-			}, nil
+		active := executor.activeHostUpgradeImage(payload)
+		unchanged := &agentapi.HostUpgradePreview{
+			ImageSha256: payload.ImageSHA256, ImageSizeBytes: payload.ImageSizeBytes,
+			PreviousVersion: previous.RuntimeVersion, Version: payload.Index.Version,
+			NoChanges: true,
+		}
+		if active && request.ConfigYAML == "" {
+			return unchanged, nil
 		}
 		slot, err := inactiveRoot(previous.Root.Slot)
 		if err != nil {
@@ -114,6 +116,11 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		if err != nil {
 			return nil, err
 		}
+		// Only the target planner can tell whether a configuration changes
+		// the effective one, so an installed image is reported after it.
+		if active && len(prepared.result.ChangedDomains) == 0 {
+			return unchanged, nil
+		}
 		return &agentapi.HostUpgradePreview{
 			ImageSha256: payload.ImageSHA256, ImageSizeBytes: payload.ImageSizeBytes,
 			PreviousVersion: previous.RuntimeVersion, Version: payload.Index.Version,
@@ -156,13 +163,15 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 			ExtensionRelease: agentapi.ExtensionReleaseFromManifest(payload.Index.ExtensionRelease),
 		}, nil
 	}
-	if executor.activeHostUpgradeImage(payload, req.HostUpgrade.GetConfigYaml()) {
-		return &agentapi.HostUpgradePreview{
-			ImageSha256:    payload.ImageSHA256,
-			ImageSizeBytes: payload.ImageSizeBytes,
-			Version:        payload.Index.Version,
-			NoChanges:      true,
-		}, nil
+	active := executor.activeHostUpgradeImage(payload)
+	unchanged := &agentapi.HostUpgradePreview{
+		ImageSha256:    payload.ImageSHA256,
+		ImageSizeBytes: payload.ImageSizeBytes,
+		Version:        payload.Index.Version,
+		NoChanges:      true,
+	}
+	if active && req.HostUpgrade.GetConfigYaml() == "" {
+		return unchanged, nil
 	}
 	prepared, err = executor.planHostUpgrade(ctx, operation.OperationRecord{
 		OperationID:                 "host-upgrade-preflight",
@@ -171,6 +180,9 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 	}, payload)
 	if err != nil {
 		return nil, err
+	}
+	if active && len(prepared.domains) == 0 {
+		return unchanged, nil
 	}
 	if !req.DryRun && len(prepared.extensions.document) != 0 {
 		// Preserve the acquired configuration in the accepted operation. The
@@ -211,10 +223,9 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 	return preview, nil
 }
 
-func (e *Executor) activeHostUpgradeImage(payload katlosimage.Payload, configYAML string) bool {
-	if configYAML != "" {
-		return false
-	}
+// activeHostUpgradeImage reports whether the running known-good generation was
+// committed by an upgrade to this exact image.
+func (e *Executor) activeHostUpgradeImage(payload katlosimage.Payload) bool {
 	currentID, err := currentGenerationID(e.Root)
 	if err != nil {
 		return false
