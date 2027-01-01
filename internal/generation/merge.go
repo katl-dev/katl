@@ -54,13 +54,6 @@ type MergeObservation struct {
 	RecordsUnreadable string
 }
 
-// Passed reports whether the image is selected, merged and as selected.
-func (o MergeObservation) Passed(class extensionrecord.Class, name string) bool {
-	return slices.ContainsFunc(o.Images, func(image MergeImage) bool {
-		return image.Class == class && image.Name == name && len(image.Failures) == 0
-	})
-}
-
 // Failures returns one line per failed check, naming the class, image and
 // reason.
 func (o MergeObservation) Failures() []string {
