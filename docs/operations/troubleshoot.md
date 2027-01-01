@@ -165,6 +165,37 @@ A successful host rollback does not prove that kubeadm, etcd, Kubernetes API,
 CNI, or workload mutations were reverted; see
 [rollback is not a backup](../concepts/generations.md#rollback-is-not-a-backup).
 
+## Merged extensions differ from the generation
+
+Every boot checks that the extensions systemd merged are exactly the ones the
+generation selects. When they differ, `containerd` does not start and
+`katlctl node status` reports health `failed` with a diagnostic that names
+`katl-extension-merge-check.service`. This also happens to a generation that
+booted healthy before, for example after an image was placed in
+`/var/lib/extensions` or `/etc/extensions` on the node.
+
+Read which image differs and why. Each failed image has one line:
+
+```sh
+katlctl node logs cp-1 --config ./cluster.yaml --unit katl-extension-merge-check.service
+```
+
+A trial generation that fails the check is rejected and the node falls back. Add
+`--boot=-1` to read the rejected boot.
+
+For `merged but not selected`, remove the named file from the node over SSH or
+the console, then reboot with `katlctl node reboot cp-1 --config ./cluster.yaml`.
+To retry a rejected generation, select it first with
+`katlctl node generations select GENERATION cp-1 --config ./cluster.yaml`.
+
+For `selected but not merged`, systemd skipped the image, usually because it was
+not built for this KatlOS release. A configuration apply that keeps it is refused.
+Remove its extension from `systemExtensions`, or select a release of it built
+for this KatlOS version, then apply again.
+
+A live configuration apply and a Kubernetes upgrade run the same check after
+they merge again, and fail with the same lines.
+
 ## Agent access failures
 
 Confirm the service and listener on the isolated management network:

@@ -416,3 +416,42 @@ func TestObserveMergeFailsWithoutAReport(t *testing.T) {
 		t.Fatalf("ObserveMerge() error = %v, want %v", err, failed)
 	}
 }
+
+// After a live Kubernetes upgrade an unchanged image stays merged from the
+// previous generation's copy. Only an identical copy that Katl keeps counts, and
+// only on the running system.
+func TestObserveRunningMergeAcceptsKatlCopies(t *testing.T) {
+	for _, test := range []struct {
+		name, path, content string
+		passes              bool
+	}{
+		{name: "copy of another generation", path: GenerationRecordsDir + "/0/sysext/alpha.raw", content: "alpha", passes: true},
+		{name: "other build of another generation", path: GenerationRecordsDir + "/0/sysext/alpha.raw", content: "other"},
+		{name: "identical file elsewhere", path: "/etc/extensions/alpha.raw", content: "alpha"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newMergeFixture(t, nil)
+			file := filepath.Join(f.root, test.path)
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, file, test.content, 0o644)
+			f.system.sources["systemd-sysext"]["alpha"] = test.path
+
+			running, err := ObserveRunningMerge(context.Background(), f.root, mergeTestID, f.system.run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := running.Passed(extensionrecord.Sysext, "alpha"); got != test.passes {
+				t.Fatalf("running passed = %t, want %t: %v", got, test.passes, running.Failures())
+			}
+			boot, err := ObserveMerge(context.Background(), f.root, mergeTestID, f.system.run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if boot.Passed(extensionrecord.Sysext, "alpha") {
+				t.Fatal("the boot check accepted a file that activation did not verify")
+			}
+		})
+	}
+}

@@ -147,3 +147,13 @@ before it changes the inactive slot when one does not fit: its requirements, a
 file it shares with Katl or another extension, or a confext that would override
 Katl's configuration. Change or remove the extension, run
 `katlctl cluster apply`, then upgrade again.
+
+## An image added by hand stops containerd
+
+Each boot now requires the merged system extensions and configuration extensions
+to be exactly the ones the node's generation selects. An image you placed in
+`/var/lib/extensions`, `/etc/extensions` or another systemd extension directory
+on a node stops `containerd` at the first boot of the new release. The upgrade
+then fails boot health and the node returns to the previous release. Remove such
+images before you upgrade, or select the extension in `cluster.yaml`. See
+[merged extensions differ from the generation](https://github.com/katl-dev/katl/blob/main/docs/operations/troubleshoot.md#merged-extensions-differ-from-the-generation).

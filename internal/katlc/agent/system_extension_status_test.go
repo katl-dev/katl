@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
@@ -46,37 +47,42 @@ func TestExtensionPayloadStatusPaths(t *testing.T) {
 			}
 			writeTestFile(t, info, test.mountinfo)
 
-			got := extensionPayloadStatus(root, test.running, spec, mounted, extension)[0]
+			got := extensionPayloadStatus(test.running, spec, runningExtensions{root: root, mounted: mounted}, extension)[0]
 			if !got.GetSelected() || got.GetActive() != test.active || got.GetMountPath() != test.mountPath || got.GetActivationPath() != "" {
 				t.Fatalf("payload status = %v, want selected, active %t, mount %q and no activation path", got, test.active, test.mountPath)
 			}
 		})
 	}
 
-	t.Run("merged", func(t *testing.T) {
-		root := t.TempDir()
-		for _, name := range []string{ref.Path, ref.ActivationPath} {
-			if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o755); err != nil {
-				t.Fatal(err)
+	// A payload is active only when systemd's report says it passed, whatever
+	// is linked.
+	for _, test := range []struct {
+		name    string
+		running runningExtensions
+		state   string
+	}{
+		{name: "merged", running: observedImage(), state: "active"},
+		{name: "not as selected", running: observedImage("selected but not merged"), state: "inactive"},
+		{name: "not observed", running: runningExtensions{mergeUnknown: true}, state: "unknown"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := extensionPayloadStatus(spec, spec, test.running, extension)[0]
+			activationPath := ""
+			if test.state == "active" {
+				activationPath = ref.ActivationPath
 			}
-		}
-		writeTestFile(t, filepath.Join(root, ref.Path), "image")
-		merged := ref
-		merged.SHA256 = strings.TrimPrefix(digestStatusBytes([]byte("image")), "sha256:")
-		running := generation.GenerationSpec{Sysexts: []generation.ExtensionRef{merged}}
-		payload := manifest.SystemExtension{Payloads: []manifest.SystemExtensionPayloadRef{{
-			Name: "chrony.raw", Role: "systemd-sysext", Digest: "sha256:" + merged.SHA256,
-		}}}
+			if got.GetActive() != (test.state == "active") || got.GetActivationPath() != activationPath || got.GetMountPath() != "" {
+				t.Fatalf("payload status = %v, want active %t at %q", got, test.state == "active", activationPath)
+			}
+			if state := test.running.state(spec, extension); state != test.state {
+				t.Fatalf("activation state = %q, want %q", state, test.state)
+			}
+		})
+	}
+}
 
-		if got := extensionPayloadStatus(root, running, running, nil, payload)[0]; got.GetActivationPath() != "" {
-			t.Fatalf("activation path before the link exists = %q, want none", got.GetActivationPath())
-		}
-		if err := os.Symlink(ref.Path, filepath.Join(root, ref.ActivationPath)); err != nil {
-			t.Fatal(err)
-		}
-		got := extensionPayloadStatus(root, running, running, nil, payload)[0]
-		if !got.GetActive() || got.GetActivationPath() != ref.ActivationPath || got.GetMountPath() != "" {
-			t.Fatalf("payload status = %v, want active at %s", got, ref.ActivationPath)
-		}
-	})
+func observedImage(failures ...string) runningExtensions {
+	return runningExtensions{merge: generation.MergeObservation{Images: []generation.MergeImage{{
+		Class: extensionrecord.Sysext, Name: "chrony", Failures: failures,
+	}}}}
 }

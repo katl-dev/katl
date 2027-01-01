@@ -385,6 +385,12 @@ type fakeActivator struct {
 	rollbackTarget string
 	activateErr    error
 	rollbackErr    error
+	// mergeErrs holds the result of the merge check of each generation.
+	mergeErrs map[string]error
+}
+
+func (a *fakeActivator) CheckConfextMerge(_ context.Context, generationID string) error {
+	return a.mergeErrs[generationID]
 }
 
 func (a *fakeActivator) Activate(_ context.Context, record generation.Record) error {
@@ -497,5 +503,32 @@ func TestMasksRequireInactiveState(t *testing.T) {
 				t.Fatalf("observed %s: %v", observed, err)
 			}
 		})
+	}
+}
+
+// Nothing consumes a confext merge that differs from the candidate's selection:
+// the apply rolls back before running an action for the candidate.
+func TestExecutorRollsBackWhenRemergeDiffers(t *testing.T) {
+	plan := liveExecutorPlan(t, []Change{{Domain: DomainBootstrapNodeMetadata}})
+	activator := &fakeActivator{mergeErrs: map[string]error{
+		plan.GenerationRecord.GenerationID: errors.New("confext image stray: merged but not selected"),
+	}}
+	runner := &fakeCommandRunner{}
+
+	status, outcome, err := Executor{
+		Runner:    runner,
+		Activator: activator,
+		Now:       fixedNow,
+	}.ExecuteLive(context.Background(), plan)
+	if err == nil || !strings.Contains(err.Error(), "confext image stray") {
+		t.Fatalf("ExecuteLive() error = %v, want the image named", err)
+	}
+	if outcome == OutcomeApplied || activator.rollbackTarget == "" || status.Phase == generation.ConfigApplyPhaseActive {
+		t.Fatalf("outcome = %v, phase = %q, rollback to %q", outcome, status.Phase, activator.rollbackTarget)
+	}
+	// Only the two refreshes ran before the rollback's own replay.
+	names := runner.commandNames()
+	if len(names) < 2 || names[0] != "systemd-confext-refresh" || names[1] != "systemd-confext-refresh" {
+		t.Fatalf("commands = %v, want no action between the merge and the rollback", names)
 	}
 }

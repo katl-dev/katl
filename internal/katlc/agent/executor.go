@@ -1144,6 +1144,7 @@ func bootstrapReadinessCommands(candidate, configPath string) [][]string {
 			[]string{"/usr/lib/katl/runtime/katl-generation-activate", "--root=/", "--generation", candidate},
 			[]string{"/usr/bin/katlc", "extensions", "mount", "--root=/", "--generation", candidate},
 			[]string{"/usr/bin/systemd-confext", "refresh"},
+			[]string{"/usr/lib/katl/runtime/katl-generation-activate", "--root=/", "--generation", candidate, "--observe-merge"},
 		)
 	} else {
 		commands = append(

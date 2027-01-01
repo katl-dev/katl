@@ -748,6 +748,7 @@ func TestBootstrapReadinessReloadsSystemdAfterExtensionActivation(t *testing.T) 
 		"katl-generation-activate --root=/ --generation candidate-1",
 		"katlc extensions mount --root=/ --generation candidate-1",
 		"systemd-confext refresh",
+		"katl-generation-activate --root=/ --generation candidate-1 --observe-merge",
 		"systemctl daemon-reload",
 		"test -x /usr/bin/kubelet",
 		"systemctl start katl-kubeadm-ready.target",

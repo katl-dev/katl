@@ -682,3 +682,5 @@ func TestChangedNetdevRefusesLiveMode(t *testing.T) {
 		t.Fatalf("diagnostics = %#v, want next-boot guidance for bond0.20", decision.Diagnostics)
 	}
 }
+
+func (switchingActivator) CheckConfextMerge(context.Context, string) error { return nil }

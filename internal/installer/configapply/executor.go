@@ -40,6 +40,10 @@ type CommandRunner interface {
 type ConfextActivator interface {
 	Activate(ctx context.Context, record generation.Record) error
 	Rollback(ctx context.Context, targetGenerationID string) error
+	// CheckConfextMerge fails when the merged confexts differ from what the
+	// generation selects, naming each image. It runs after every live re-merge
+	// and before anything consumes it.
+	CheckConfextMerge(ctx context.Context, generationID string) error
 }
 
 type Executor struct {
@@ -151,6 +155,9 @@ func (e Executor) ExecuteLive(ctx context.Context, plan Result) (generation.Conf
 		return e.failAndRollback(ctx, status, plan, fmt.Errorf("activate selected confext: %w", err), beforeActions, sysctlSnapshot)
 	}
 	if err := e.refreshConfext(ctx); err != nil {
+		return e.failAndRollback(ctx, status, plan, err, beforeActions, sysctlSnapshot)
+	}
+	if err := e.Activator.CheckConfextMerge(ctx, plan.GenerationRecord.GenerationID); err != nil {
 		return e.failAndRollback(ctx, status, plan, err, beforeActions, sysctlSnapshot)
 	}
 	if e.Extensions != nil {
@@ -600,6 +607,9 @@ func (e Executor) failAndRollback(ctx context.Context, status generation.ConfigA
 		if restoreErr := e.restoreNetdevs(ctx); restoreErr != nil {
 			return e.markRollbackFailed(status, target, cause, restoreErr, statusErr)
 		}
+	}
+	if mergeErr := e.Activator.CheckConfextMerge(ctx, target); mergeErr != nil {
+		return e.markRollbackFailed(status, target, cause, mergeErr, statusErr)
 	}
 	status, markErr = generation.MarkConfigApplyRollback(status, target, generation.ConfigApplyActionPassed, cause.Error(), e.now())
 	record(markErr)
