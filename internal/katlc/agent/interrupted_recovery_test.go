@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	"github.com/katl-dev/katl/internal/katlc/agentapi"
@@ -249,6 +250,90 @@ func TestInterruptedLiveApplyAcceptsTheSameApplyAgain(t *testing.T) {
 	}
 }
 
+// A live apply is interrupted after systemd may have mounted its candidate.
+func TestInterruptedLiveApplyKeepsTheLinkedCandidate(t *testing.T) {
+	t.Run("candidate", func(t *testing.T) { interruptedLinkedApply(t, false) })
+	// A first recovery pass stopped before it released the operation.
+	t.Run("already abandoned", func(t *testing.T) { interruptedLinkedApply(t, true) })
+}
+
+func interruptedLinkedApply(t *testing.T, abandoned bool) {
+	t.Helper()
+	server := newTestServer(t)
+	writeConfigApplyBaseState(t, server.Root)
+	link := filepath.Join(server.Root, "run/confexts/katl-node")
+	executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+	executor.Async = false
+	executor.ConfigApplyRunner = cutRunner{link: link, candidate: "generation-live"}
+	server.Dispatcher = executor
+	apply := &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "interrupted", Actor: "test",
+		CandidateGenerationId: "generation-live", ConfigYaml: configApplyLiveYAML(),
+	}
+	runUntilPowerCut(t, func() error {
+		_, err := server.ApplyGeneration(context.Background(), apply)
+		return err
+	})
+	// The cut may also fall after promotion wrote the loader entry.
+	_, _, entry, err := executor.writeCandidateLoaderEntry(context.Background(), "generation-live")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if abandoned {
+		if err := abandonCandidateGeneration(server.Root, "generation-live", "generation-apply-01", "interrupted", server.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	target, err := os.Readlink(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(server.Root, target)); err != nil {
+		t.Fatalf("mounted confext lost its directory: %v", err)
+	}
+	ids, err := server.Store.OperationIDs()
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("operations = %v, %v", ids, err)
+	}
+	record, err := server.Store.Read(ids[0])
+	if err != nil || !record.Terminal || record.GenerationCommitState != operation.GenerationCommitAbandoned || !strings.Contains(record.NextAction, "katlctl node reboot") {
+		t.Fatalf("recovered apply = %+v, %v", record, err)
+	}
+	if _, err := os.Stat(filepath.Join(server.Root, "efi", entry)); !os.IsNotExist(err) {
+		t.Fatalf("the interrupted generation is still bootable: %v", err)
+	}
+	executor.ConfigApplyRunner = &fakeConfigApplyRunner{}
+	apply.ClientRequestId, apply.CandidateGenerationId = "retry", "generation-retry"
+	// katlctl gives every apply its own desired version.
+	apply.ConfigYaml = strings.Replace(apply.ConfigYaml, `desiredVersion: "3"`, `desiredVersion: "5"`, 1)
+	accepted, err := server.ApplyGeneration(context.Background(), apply)
+	if err != nil {
+		t.Fatalf("retry refused: %v", err)
+	}
+	retried, err := server.Store.Read(accepted.OperationId)
+	if err != nil || retried.Result != operation.ResultSucceeded {
+		t.Fatalf("retry = %+v, %v", retried, err)
+	}
+}
+
+// cutRunner cuts the power at the first command that runs with the candidate
+// linked for activation.
+type cutRunner struct{ link, candidate string }
+
+func (r cutRunner) Run(ctx context.Context, command configapply.Command) (configapply.CommandResult, error) {
+	if target, err := os.Readlink(r.link); err == nil && strings.Contains(target, "/"+r.candidate+"/") {
+		panic(powerCut{})
+	}
+	return (&fakeConfigApplyRunner{}).Run(ctx, command)
+}
+
 func TestInterruptedConfigRenderKeepsSelectedOrUnreadableCandidate(t *testing.T) {
 	for _, scenario := range []string{"selected", "unreadable published record"} {
 		t.Run(scenario, func(t *testing.T) {
@@ -341,5 +426,46 @@ func TestKubeadmUpgradeInterruptedWhileStagingRequiresRepair(t *testing.T) {
 	}
 	if recovered.Result != operation.ResultFailedNeedsRepair || !recovered.RecoveryRequired {
 		t.Fatalf("recovered upgrade = %+v, want it to require repair", recovered)
+	}
+}
+
+// A bootstrap activates its candidate live before it runs kubeadm.
+func TestInterruptedBootstrapKeepsTheLiveCandidate(t *testing.T) {
+	server := newTestServer(t)
+	server.seedBootstrapRuntime(t, "control-plane")
+	executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+	executor.Async = false
+	executor.Now = server.Now
+	source, ref := configureExecutorBundle(t, executor, "v1.35.0", "interrupted runtime")
+	server.Dispatcher = executor
+	executor.RunReadiness = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
+	executor.RunTool = func(context.Context, []string, func(int)) ToolResult { panic(powerCut{}) }
+	req := submitRequest("interrupted-bootstrap")
+	setSubmitRequestBundle(req, source, ref)
+	runUntilPowerCut(t, func() error {
+		_, err := server.SubmitOperation(context.Background(), req)
+		return err
+	})
+	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	ids, err := server.Store.OperationIDs()
+	if err != nil || len(ids) != 1 {
+		t.Fatalf("operations = %v, %v", ids, err)
+	}
+	record, err := server.Store.Read(ids[0])
+	if err != nil || !record.Terminal {
+		t.Fatalf("recovered bootstrap = %+v, %v", record, err)
+	}
+	_, candidate, err := generation.ReadGeneration(server.Root, record.CandidateGenerationID)
+	if err != nil || candidate.CommitState != generation.CommitStateAbandoned {
+		t.Fatalf("live candidate = %+v, %v; want its records kept as abandoned", candidate, err)
+	}
+	if err := server.BootMover.ValidateMutationBase(""); err != nil {
+		t.Fatalf("the next change is refused: %v", err)
 	}
 }

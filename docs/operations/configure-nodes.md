@@ -148,6 +148,11 @@ reuses its generation. Kubernetes reconciliation still runs to finish an
 interrupted or failed apply; matching, healthy components do not need a
 restart.
 
+If the node's agent restarts while a live apply is changing the node, the
+operation fails and Katl keeps its generation, marked abandoned, because the
+node may still be using its files. Run the apply again, or run
+`katlctl node reboot` to return to the previous configuration.
+
 If the configuration has already been compiled, pass the configuration bundle
 through the same flag:
 

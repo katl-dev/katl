@@ -65,6 +65,15 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 		// pending unless the selection records its failure.
 		trial, _ = mover.TrialOutcome(candidate, record.OperationID)
 	}
+	// A live activation can be interrupted with the node still using the
+	// candidate. Only resuming a bootstrap still needs it as a candidate;
+	// otherwise abandon it, so it does not refuse the next change.
+	abandoned := disposition == generation.CandidateLinked && !bootstrapInvocationComplete(record)
+	if abandoned {
+		if err := abandonCandidateGeneration(mover.Root(), candidate, record.OperationID, "interrupted while the node was using it", now); err != nil {
+			return err
+		}
+	}
 	cleanupErr := removeOperationKubernetesIdentity(store, record.OperationID)
 	progress, progressErr := store.VolumeProgress(record.OperationID)
 	_, err := store.Update(record.OperationID, "interrupted-operation-recovered", "interrupted-operation-recovery", func(current operation.OperationRecord) (operation.OperationRecord, error) {
@@ -81,10 +90,14 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 			current.NextAction = "the configuration was staged before the agent stopped; check 'katlctl node status', and run 'katlctl node reboot' if it is not running"
 			current.CompleteBootTrial(now)
 		default:
-			if candidate != "" && disposition == generation.CandidateDiscarded {
+			if candidate != "" && (disposition == generation.CandidateDiscarded || abandoned) {
 				current.GenerationCommitState = operation.GenerationCommitAbandoned
 			}
-			reason, next := describeInterruptedVolumes(progress, progressErr, "the agent stopped before this operation finished", interruptedNextAction(current))
+			next := interruptedNextAction(current)
+			if disposition == generation.CandidateLinked && current.ConfigApplyRequest != nil {
+				next = "the node may still run part of the interrupted configuration; run the same 'katlctl cluster apply' again, or 'katlctl node reboot' to return to the previous configuration"
+			}
+			reason, next := describeInterruptedVolumes(progress, progressErr, "the agent stopped before this operation finished", next)
 			if current.HostUpgradeRequest != nil && disposition == generation.CandidateDiscarded {
 				// The partly written slot has no boot entry and the next
 				// attempt overwrites it, so nothing needs repair.
