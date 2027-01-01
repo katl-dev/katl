@@ -19,13 +19,8 @@ import (
 // complete what the boot selection shows was staged, discard a candidate
 // generation that nothing selects, and fail the rest so that the request can be
 // run again. A deferred promotion is finished by a
-// later start.
+// later pass. The caller holds the node mutation lock.
 func recoverInterruptedOperations(mover *generation.BootMover, store operation.Store, now time.Time, deferred ...string) error {
-	lock, err := store.AcquireMutationLock()
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
 	records, err := readableOperations(store)
 	if err != nil {
 		return err
@@ -37,11 +32,22 @@ func recoverInterruptedOperations(mover *generation.BootMover, store operation.S
 			continue
 		}
 		if err := recoverInterruptedOperation(mover, store, record, now); err != nil {
-			failures = append(failures, fmt.Errorf("recover operation %s: %w", record.OperationID, err))
+			failures = append(failures, &operationRecoveryError{operationID: record.OperationID, err: err})
 		}
 	}
 	return errors.Join(failures...)
 }
+
+type operationRecoveryError struct {
+	operationID string
+	err         error
+}
+
+func (e *operationRecoveryError) Error() string {
+	return fmt.Sprintf("recover operation %s: %v", e.operationID, e.err)
+}
+
+func (e *operationRecoveryError) Unwrap() error { return e.err }
 
 func recoverInterruptedOperation(mover *generation.BootMover, store operation.Store, record operation.OperationRecord, now time.Time) error {
 	candidate := record.CandidateGenerationID
