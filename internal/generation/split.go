@@ -203,6 +203,12 @@ func ReadGeneration(root string, generationID string) (GenerationSpec, Generatio
 	return ReadSplitRecords(dir)
 }
 
+// recordLost reports that a ReadGeneration error means the record is gone or
+// damaged, so the generation cannot boot again without a repair.
+func recordLost(err error) bool {
+	return errors.Is(err, os.ErrNotExist) || recordDamaged(err)
+}
+
 // recordDamaged reports that a ReadGeneration error lies in what the record
 // holds, which no retry repairs. A missing file or one that cannot be accessed
 // is not damage.

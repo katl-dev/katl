@@ -4792,15 +4792,64 @@ func TestValidateConfigWarnsOfReplacedRegistrationWithoutChange(t *testing.T) {
 	}
 }
 
-func TestRebootIntoTrialWithDamagedFallback(t *testing.T) {
-	server := newTestServer(t)
-	writeCleanGenerationZeroState(t, server.Root)
-	writeRebootEFIDefault(t, server.Server)
+// A record damaged or lost after a trial is armed does not get a reboot refused.
+func TestRebootWithDamagedTrialRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name, damaged, target string
+		removed               bool
+	}{
+		{name: "damaged fallback", damaged: "generation-0", target: "candidate"},
+		{name: "missing fallback", damaged: "generation-0", target: "candidate", removed: true},
+		{name: "damaged candidate", damaged: "candidate", target: "generation-0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newTestServer(t)
+			writeCleanGenerationZeroState(t, server.Root)
+			armTestTrial(t, server)
+			dir := filepath.Join(server.Root, generation.GenerationRecordsDir, tc.damaged)
+			if !tc.removed {
+				writeTestFile(t, filepath.Join(dir, "status.json"), "{")
+			} else if err := os.RemoveAll(dir); err != nil {
+				t.Fatal(err)
+			}
+			entries := server.efi.observed()
+			efiDir := rootedPath(server.Root, efiVarsPath)
+			server.efiStatfs = testEFIVarFS
+			writeTestEFIVariable(t, efiDir, "LoaderEntryDefault", entries.Default)
+			if tc.target == "candidate" {
+				writeTestEFIVariable(t, efiDir, "LoaderEntryOneShot", entries.OneShot)
+			}
+			server.runBootctl = func(context.Context, []string, func(int)) ToolResult {
+				return ToolResult{Stdout: []byte(`[{"id":"katl-` + tc.target + `.conf","isDefault":true}]`)}
+			}
+			var scheduled bool
+			server.RunReboot = func(context.Context, []string, func(int)) ToolResult {
+				scheduled = true
+				return ToolResult{}
+			}
+
+			_, err := server.Reboot(t.Context(), &agentapi.RebootRequest{
+				ApiVersion: APIVersion, Kind: RebootRequestKind, Actor: "test",
+				ExpectedMachineId: testMachineID, TargetGenerationId: tc.target,
+			})
+
+			if err != nil || !scheduled {
+				t.Fatalf("reboot = %v, scheduled = %t, want %s booted", err, scheduled, tc.target)
+			}
+			if tc.target != "candidate" && server.efi.observed().OneShot != "" {
+				t.Fatalf("one-shot = %q, want cleared", server.efi.observed().OneShot)
+			}
+		})
+	}
+}
+
+// armTestTrial arms generation "candidate" over a known-good generation-0.
+func armTestTrial(t *testing.T, server *testServer) {
+	t.Helper()
 	spec, status, err := generation.ReadGeneration(server.Root, "generation-0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A trial is armed only against a known-good fallback.
 	status.CommitState, status.BootState, status.HealthState = generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy
 	if err := generation.WriteGenerationStatus(server.Root, spec, status); err != nil {
 		t.Fatal(err)
@@ -4819,30 +4868,7 @@ func TestRebootIntoTrialWithDamagedFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeTestBootArtifacts(t, server.Root, spec)
-	mover, efi := newBootMover(t, server.Root, "boot-1", "generation-0")
-	if _, err := mover.ArmTrial(generation.TrialRequest{OperationID: "apply-1", GenerationID: "candidate", Reason: "trial armed"}); err != nil {
+	if _, err := server.BootMover.ArmTrial(generation.TrialRequest{OperationID: "apply-1", GenerationID: "candidate", Reason: "trial armed"}); err != nil {
 		t.Fatal(err)
-	}
-	entries := efi.observed()
-	efiDir := rootedPath(server.Root, efiVarsPath)
-	writeTestEFIVariable(t, efiDir, "LoaderEntryDefault", entries.Default)
-	writeTestEFIVariable(t, efiDir, "LoaderEntryOneShot", entries.OneShot)
-	writeTestFile(t, filepath.Join(server.Root, generation.GenerationRecordsDir, "generation-0/status.json"), "{")
-	server.runBootctl = func(context.Context, []string, func(int)) ToolResult {
-		return ToolResult{Stdout: []byte(`[{"id":"katl-candidate.conf","isDefault":true}]`)}
-	}
-	var scheduled bool
-	server.RunReboot = func(context.Context, []string, func(int)) ToolResult {
-		scheduled = true
-		return ToolResult{}
-	}
-
-	_, err = server.Reboot(t.Context(), &agentapi.RebootRequest{
-		ApiVersion: APIVersion, Kind: RebootRequestKind, Actor: "test",
-		ExpectedMachineId: testMachineID, TargetGenerationId: "candidate",
-	})
-
-	if err != nil || !scheduled {
-		t.Fatalf("reboot = %v, scheduled = %t, want the trial booted", err, scheduled)
 	}
 }

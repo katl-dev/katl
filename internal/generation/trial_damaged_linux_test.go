@@ -17,9 +17,17 @@ func armCandidateTrial(w *moveWorld, running string) {
 	}
 }
 
+// damage truncates a record file, or with no file name removes the record.
 func damage(w *moveWorld, generationID, record string) {
 	w.t.Helper()
-	writeBootFixture(w.t, filepath.Join(w.root, "var/lib/katl/generations", generationID, record), []byte("{"))
+	dir := filepath.Join(w.root, "var/lib/katl/generations", generationID)
+	if record != "" {
+		writeBootFixture(w.t, filepath.Join(dir, record), []byte("{"))
+		return
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		w.t.Fatal(err)
+	}
 }
 
 func activateAndConfirm(w *moveWorld) {
@@ -35,6 +43,9 @@ func activateAndConfirm(w *moveWorld) {
 
 func removeDamaged(w *moveWorld, id string) {
 	w.t.Helper()
+	if _, err := os.Stat(filepath.Join(w.root, "var/lib/katl/generations", id)); os.IsNotExist(err) {
+		return
+	}
 	if err := w.mover(nil).Remove(id); err != nil {
 		w.t.Fatalf("Remove(%s) error = %v", id, err)
 	}
@@ -43,10 +54,10 @@ func removeDamaged(w *moveWorld, id string) {
 	}
 }
 
-// A record damaged after a trial is armed does not stop the trial from
+// A record damaged or lost after a trial is armed does not stop the trial from
 // resolving, and can then be removed.
 func TestTrialResolvesWithDamagedRecord(t *testing.T) {
-	for _, record := range []string{"spec.json", "status.json"} {
+	for _, record := range []string{"spec.json", "status.json", ""} {
 		t.Run("promote over damaged fallback "+record, func(t *testing.T) {
 			w := newMoveWorld(t)
 			armCandidateTrial(w, "gen1")
@@ -94,6 +105,24 @@ func TestTrialResolvesWithDamagedRecord(t *testing.T) {
 			removeDamaged(w, "gen1")
 		})
 
+		t.Run("abandon before reboot into damaged candidate "+record, func(t *testing.T) {
+			w := newMoveWorld(t)
+			armCandidateTrial(w, "gen1")
+			damage(w, "gen2", record)
+
+			if err := w.mover(nil).Select(t.Context(), SelectRequest{GenerationID: "gen3"}); err != nil {
+				t.Fatalf("Select(gen3) error = %v", err)
+			}
+
+			if got := w.selection(); got.DefaultGenerationID != "gen3" || got.PendingHealthValidation {
+				t.Fatalf("selection = %+v, want gen3 selected", got)
+			}
+			if got := w.efi.entries.OneShot; got == "katl-gen2.conf" {
+				t.Fatalf("one-shot = %q, want the damaged candidate disarmed", got)
+			}
+			removeDamaged(w, "gen2")
+		})
+
 		t.Run("unconfirmed damaged candidate "+record, func(t *testing.T) {
 			w := newMoveWorld(t)
 			armCandidateTrial(w, "gen1")
@@ -110,7 +139,7 @@ func TestTrialResolvesWithDamagedRecord(t *testing.T) {
 	}
 }
 
-// A damaged predecessor cannot be compared, which must not stop the boot of the
+// A damaged or lost predecessor cannot be compared, which must not stop the boot of the
 // generation the node is set to boot.
 func TestActivationWithDamagedPredecessor(t *testing.T) {
 	w := newMoveWorld(t)
@@ -121,10 +150,11 @@ func TestActivationWithDamagedPredecessor(t *testing.T) {
 	}
 	record.Sysexts = append(record.Sysexts, ExtensionRef{Name: KubernetesExtensionName, PayloadVersion: "v1.36.0", SHA256: strings.Repeat("a", 64)})
 	record.PreviousGenerationID = "gen1"
-	damage(w, "gen1", "spec.json")
-
-	if err := rejectKubernetesSysextChange(w.root, record); err != nil {
-		t.Fatalf("trial target: %v", err)
+	for _, lost := range []string{"spec.json", ""} {
+		damage(w, "gen1", lost)
+		if err := rejectKubernetesSysextChange(w.root, record); err != nil {
+			t.Fatalf("trial target with %q lost: %v", lost, err)
+		}
 	}
 	record.GenerationID = "gen3"
 	if err := rejectKubernetesSysextChange(w.root, record); err == nil {

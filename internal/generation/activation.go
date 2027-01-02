@@ -473,10 +473,10 @@ func rejectKubernetesSysextChange(root string, record Record) error {
 	}
 	// The predecessor supplies a sysext reference even after its slot becomes unavailable.
 	previous, _, _, err := readGenerationMetadata(dir)
-	// A damaged predecessor cannot be compared. It must not stop a trial, or
+	// A lost predecessor cannot be compared. It must not stop a trial, or
 	// the recovery from a failed one, from booting the generation that the
 	// selection names. A Kubernetes upgrade never boots as a trial.
-	if recordDamaged(err) && record.KubernetesUpgrade == nil && bootSelectionNames(root, record.GenerationID) {
+	if recordLost(err) && record.KubernetesUpgrade == nil && bootSelectionNames(root, record.GenerationID) {
 		return nil
 	}
 	if err != nil {
