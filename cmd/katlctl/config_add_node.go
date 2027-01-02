@@ -15,6 +15,9 @@ import (
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
+	"github.com/katl-dev/katl/internal/installer/discovery"
+	"github.com/katl-dev/katl/internal/installer/handoff"
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -135,9 +138,17 @@ func runConfigAddNode(ctx context.Context, opts configAddNodeOptions, stdout, st
 		fmt.Fprintln(stderr, warning)
 	}
 
-	updated, err := appendNodeEntry(original, node)
+	missing, err := source.VolumesWithoutDisk(node)
+	if err != nil {
+		return fmt.Errorf("read ClusterConfig %s: %w", opts.configPath, err)
+	}
+	node.Storage.Volumes = volumeEntries(missing)
+	updated, entry, err := appendNodeEntry(original, node)
 	if err != nil {
 		return fmt.Errorf("add %s to %s: %w; add the node entry by hand", name, opts.configPath, err)
+	}
+	if len(missing) > 0 {
+		return volumeDiskRefusal(opts.configPath, explicitInstaller, endpoint, node.Name, entry, missing, disks, disk)
 	}
 	// Text insertion must change nothing but the appended node.
 	want := source
@@ -152,6 +163,57 @@ func runConfigAddNode(ctx context.Context, opts configAddNodeOptions, stdout, st
 	fmt.Fprintf(stdout, "added %s (%s) at %s to %s\n", name, role, address, opts.configPath)
 	fmt.Fprintf(stdout, "Install it and join it to the running cluster:\n%s", addNodeNextSteps(opts.configPath, explicitInstaller, name))
 	return nil
+}
+
+// volumeEntries leaves each volume's disk for the operator to name. The empty
+// byID keeps an entry pasted unedited from validating.
+func volumeEntries(missing []configbundle.SourceStorageVolume) configbundle.Optional[[]configbundle.SourceStorageVolume] {
+	if len(missing) == 0 {
+		return configbundle.Optional[[]configbundle.SourceStorageVolume]{}
+	}
+	entries := make([]configbundle.SourceStorageVolume, 0, len(missing))
+	for _, volume := range missing {
+		entry := configbundle.SourceStorageVolume{
+			Name:     volume.Name,
+			Selector: &configbundle.SourceVolumeSelector{Disk: &configbundle.SourceDiskSelector{ByID: configbundle.Some("")}},
+		}
+		if volume.Filesystem.Value() == "" {
+			entry.Filesystem = configbundle.Some("ext4")
+		}
+		entries = append(entries, entry)
+	}
+	return configbundle.Some(entries)
+}
+
+// volumeDiskRefusal gives the entry the operator has to write. A data volume's
+// disk is never chosen for them, because installing can erase it.
+func volumeDiskRefusal(configPath, installer, endpoint, name, entry string, missing []configbundle.SourceStorageVolume, disks []handoff.HandoffDisk, system manifest.DiskSelector) error {
+	names := make([]string, 0, len(missing))
+	for _, volume := range missing {
+		names = append(names, fmt.Sprintf("%q", volume.Name))
+	}
+	var candidates strings.Builder
+	for _, disk := range disks {
+		selector := installerSystemDisk(disk)
+		if !disk.Selectable || selector == system || handoffDiskNames(disk, systemDiskArgumentString(system)) {
+			continue
+		}
+		for _, identity := range []struct{ field, value string }{{"byID", selector.ByID}, {"wwn", selector.WWN}, {"serial", selector.Serial}} {
+			if identity.value != "" {
+				fmt.Fprintf(&candidates, "  %s, %s: %s: %q\n", disk.Path, discovery.FormatSize(disk.SizeBytes), identity.field, identity.value)
+			}
+		}
+	}
+	reported := "The installer at " + endpoint + " reports no other disk with a byID, wwn, or serial.\n"
+	if candidates.Len() > 0 {
+		reported = "Other disks the installer at " + endpoint + " reports:\n" + candidates.String()
+	}
+	return fmt.Errorf("%s declares data volume %s without a disk, so each node's entry must name its own; %s is unchanged.\n"+
+		"Add this entry at the end of spec.nodes, filling in each empty byID (or use wwn or serial):\n\n%s\n%s"+
+		"A disk that does not already hold the volume also needs \"wipe: true\" on that volume, which erases the disk.\n"+
+		"If this node has no disk for a volume, replace that volume's selector with \"state: absent\".\n"+
+		"Then run:\n  katlctl config validate %s\n%s",
+		configPath, strings.Join(names, ", "), configPath, entry, reported, configPath, addNodeNextSteps(configPath, installer, name))
 }
 
 func addNodeNextSteps(configPath, installer, name string) string {
@@ -180,19 +242,19 @@ func nextNodeName(source configbundle.SourceConfig, role inventory.SystemRole) s
 }
 
 // appendNodeEntry inserts node after the last spec.nodes entry, leaving every
-// other line of data as written.
-func appendNodeEntry(data []byte, node configbundle.SourceNode) ([]byte, error) {
+// other line of data as written. It also returns the inserted entry.
+func appendNodeEntry(data []byte, node configbundle.SourceNode) ([]byte, string, error) {
 	var document yaml.Node
 	if err := yaml.Unmarshal(data, &document); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if len(document.Content) == 0 {
-		return nil, fmt.Errorf("the file is empty")
+		return nil, "", fmt.Errorf("the file is empty")
 	}
 	_, spec := yamlMappingEntry(document.Content[0], "spec")
 	key, nodes := yamlMappingEntry(spec, "nodes")
 	if nodes == nil || nodes.Kind != yaml.SequenceNode || nodes.Style&yaml.FlowStyle != 0 || len(nodes.Content) == 0 {
-		return nil, fmt.Errorf("spec.nodes is not a non-empty block list")
+		return nil, "", fmt.Errorf("spec.nodes is not a non-empty block list")
 	}
 
 	// yaml.v3 reports 1-based columns; the sequence column is its dash.
@@ -205,10 +267,10 @@ func appendNodeEntry(data []byte, node configbundle.SourceNode) ([]byte, error) 
 	encoder := yaml.NewEncoder(&rendered)
 	encoder.SetIndent(indent)
 	if err := encoder.Encode(map[string][]configbundle.SourceNode{"nodes": {node}}); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if err := encoder.Close(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	entry := strings.SplitAfter(strings.TrimSuffix(rendered.String(), "\n"), "\n")[1:]
 	shift := dash - strings.Index(entry[0], "-")
@@ -253,7 +315,7 @@ func appendNodeEntry(data []byte, node configbundle.SourceNode) ([]byte, error) 
 	for _, line := range lines[end+1:] {
 		out.WriteString(line)
 	}
-	return []byte(out.String()), nil
+	return []byte(out.String()), strings.Join(entry, "") + "\n", nil
 }
 
 func yamlMappingEntry(mapping *yaml.Node, key string) (*yaml.Node, *yaml.Node) {

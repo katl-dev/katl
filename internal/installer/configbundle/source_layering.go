@@ -186,6 +186,31 @@ func mergeSourceSystemExtensions(base, next Optional[[]SourceSystemExtension]) (
 	return supplied(values), nil
 }
 
+// VolumesWithoutDisk returns the data volumes the cluster defaults give node for
+// which neither they nor its entry identify a disk or partition. Defaults cannot
+// identify one, so the node's entry has to.
+func (source SourceConfig) VolumesWithoutDisk(node SourceNode) ([]SourceStorageVolume, error) {
+	resolved, err := mergeSourceNodeLayer(source.Spec.Defaults, sourceNodeLayer(node))
+	if err != nil {
+		return nil, err
+	}
+	volumes, _ := resolved.Storage.Volumes.Get()
+	var missing []SourceStorageVolume
+	for _, volume := range volumes {
+		if strings.TrimSpace(volume.State) == manifest.SystemExtensionAbsent {
+			continue
+		}
+		selector := lowerVolumeSelector(volume.Selector)
+		if selector.Partition != nil {
+			continue
+		}
+		if disk := selector.Disk; disk == nil || disk.ByID == "" && disk.WWN == "" && disk.Serial == "" {
+			missing = append(missing, volume)
+		}
+	}
+	return missing, nil
+}
+
 func mergeSourceStorageVolumes(base, next Optional[[]SourceStorageVolume]) (Optional[[]SourceStorageVolume], error) {
 	nextDisks, ok := next.Get()
 	if !ok {
