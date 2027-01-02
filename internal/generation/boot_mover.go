@@ -2066,6 +2066,31 @@ func (m *BootMover) PromoteLive(request LivePromotionRequest) error {
 	return err
 }
 
+// PromotionDecided reports whether the live promotion of generationID under
+// operationID has written its boot move intent, after which every later move
+// completes it.
+func (m *BootMover) PromotionDecided(generationID, operationID string) (bool, error) {
+	var decided bool
+	err := withBootStateLock(m.root, func() error {
+		intent, err := readBootMoveIntent(m.root)
+		if err != nil {
+			return err
+		}
+		if intent != nil && intent.OperationID == operationID {
+			decided = true
+			return nil
+		}
+		_, status, err := ReadGeneration(m.root, generationID)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		// Only a move that had written its intent commits a generation.
+		decided = status.CommittedByOperation == operationID
+		return err
+	})
+	return decided, err
+}
+
 // SelectRequest selects a known-good generation for the next boot, or as the
 // default unless OneShot is set.
 type SelectRequest struct {

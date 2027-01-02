@@ -95,6 +95,14 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 			current.Phase = operation.HostBookkeepingCompletionPhase
 			current.NextAction = "the configuration was staged before the agent stopped; check 'katlctl node status', and run 'katlctl node reboot' if it is not running"
 			current.CompleteBootTrial(now)
+		case disposition == generation.CandidateSelected && current.KubernetesSysextUpdate != nil:
+			// Promotion follows the upgrade's health checks. This boot does not
+			// run the candidate, or promotion recovery would have ended it.
+			current.PostKubeadmHealthState = operation.PostKubeadmHealthPassed
+			current.ActivationState = operation.ActivationStatePending
+			current.GenerationCommitState = operation.GenerationCommitCommitted
+			current.NextAction = "the upgrade was promoted before the agent stopped; check 'katlctl node status', and run 'katlctl node reboot' if the node does not run the upgraded generation"
+			current.Succeed(now)
 		default:
 			if candidate != "" && (disposition == generation.CandidateDiscarded || abandoned) {
 				current.GenerationCommitState = operation.GenerationCommitAbandoned

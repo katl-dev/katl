@@ -37,6 +37,9 @@ const (
 	// restarts. Draining for the upstream-recommended interval closes existing
 	// client connections before they can stall against the unavailable member.
 	kubeAPIServerDrainDelay = 20 * time.Second
+	// externalWorkerActivation identifies the invocation of an upgrade that
+	// runs no kubeadm.
+	externalWorkerActivation = "external-worker-activation"
 )
 
 func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.OperationRecord) error {
@@ -259,6 +262,11 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 			current.MutationScopes = appendMissing(current.MutationScopes, "kubelet-state", "kubernetes-sysext")
 		}
 		current.UpdatedAt = e.clock()
+		if request.ExternalWorker {
+			// Promotion recovery reads the boot that activated the payload
+			// from the last invocation, and no kubeadm command records one here.
+			current.Invocations = append(current.Invocations, operation.InvocationRecord{InvocationID: externalWorkerActivation, AgentStartID: e.AgentStartID, ExecutorAttemptID: e.AgentStartID, BootID: currentBootID(), StartedAt: current.UpdatedAt, Result: "started"})
+		}
 		return current, nil
 	}); err != nil {
 		return err
@@ -1181,7 +1189,16 @@ func (e *Executor) completeKubeadmUpgrade(ctx context.Context, record operation.
 		return e.failKubeadmUpgrade(record, "health-check-running", err, true)
 	}
 	if err := e.promoteLiveGeneration(ctx, record, now, "Kubernetes sysext activated live and passed local health checks"); err != nil {
-		return e.failKubeadmUpgrade(record, "health-check-running", err, true)
+		if !e.mayHavePromoted(record) {
+			return e.failKubeadmUpgrade(record, "health-check-running", err, true)
+		}
+		// The boot move completes whatever the record says, so the operation
+		// stays active until it does.
+		log.Printf("finish promotion of operation %s: %v", record.OperationID, err)
+		if e.finishPromotionLater != nil {
+			e.finishPromotionLater(record, err)
+		}
+		return nil
 	}
 
 	return e.recordHealthyKubeadmUpgrade(record.OperationID, now)
@@ -1210,6 +1227,7 @@ func (e *Executor) recordHealthyKubeadmUpgrade(operationID string, now time.Time
 			current.KubeadmUpgradeEvidence.Etcd.RetainedSnapshots = retained
 		}
 		current.Phase = "healthy"
+		completeInvocation(current.Invocations, externalWorkerActivation, now, operation.ResultSucceeded, ToolResult{})
 		current.CompletePhase("kubelet-stop-running")
 		current.CompletePhase("sysext-refresh-running")
 		current.CompletePhase("kubelet-restart-running")
