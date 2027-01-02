@@ -101,7 +101,6 @@ func runManagementIdentityJourney(t *testing.T, scenarioName, command string) {
 	vm := runtime.VM
 	vm.KVM = runner.options().KVM
 	vm.RAMMiB, vm.CPUs = 2048, 2
-	vm.Timeout = 10 * time.Minute
 	vm.VSock.Enabled = true
 	vm.Agent.RequireHealth = true
 	vm.PreserveNVRAM = true

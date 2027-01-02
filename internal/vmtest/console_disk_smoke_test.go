@@ -22,7 +22,6 @@ func TestConsoleInputAndDiskSearch(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
-	run.Config.VM.Timeout = 10 * time.Minute
 	result, err := run.Runner.Plan(Scenario{Name: scenario, Disks: []DiskFixture{ExtraDisk("canary", string(DiskQCOW2), "64M")}})
 	if err != nil {
 		t.Fatal(err)

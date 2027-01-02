@@ -62,7 +62,6 @@ func TestDirectRuntimeVMTestAgentSmoke(t *testing.T) {
 			config.VM = VMConfig{
 				Network: config.VM.Network,
 				KVM:     worldRun.Runner.options().KVM,
-				Timeout: 3 * time.Minute,
 				VSock:   VSockConfig{Enabled: true},
 				Agent:   AgentControlConfig{RequireHealth: true},
 			}

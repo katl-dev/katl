@@ -34,7 +34,6 @@ func TestInstalledRuntimeLinkRecovery(t *testing.T) {
 	defer cancel()
 	katlctl := configApplyKatlctl(BuildKatlctl(t, ctx, repoRoot(t)), result)
 
-	run.Config.VM.Timeout = 10 * time.Minute
 	run.Config.VM.PreserveNVRAM = true
 	node, err := StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{
 		Name: run.Node.Name, Runtime: run.Config,

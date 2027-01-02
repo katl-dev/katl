@@ -49,7 +49,6 @@ func TestInstalledRuntimePersistedManifestsOmitManagementKey(t *testing.T) {
 	vm := runtime.VM
 	vm.KVM = runner.options().KVM
 	vm.RAMMiB, vm.CPUs = 2048, 2
-	vm.Timeout = 15 * time.Minute
 	vm.VSock.Enabled = true
 	vm.Agent.RequireHealth = true
 	vm.PreserveNVRAM = true

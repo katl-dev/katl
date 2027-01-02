@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestDirectRuntimeBootsRuntimeRootSquashFS(t *testing.T) {
@@ -47,7 +46,6 @@ func TestDirectRuntimeBootsRuntimeRootSquashFS(t *testing.T) {
 		RuntimeRoot:        runtimeRoot,
 		RequireVMTestAgent: true,
 		VM: VMConfig{
-			Timeout:   time.Second,
 			VSock:     VSockConfig{GuestCID: 4096},
 			Expect:    runtimeBootSignal,
 			Phase:     "caller-phase-is-overridden",

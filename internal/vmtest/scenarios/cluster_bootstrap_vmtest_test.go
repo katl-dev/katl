@@ -352,12 +352,6 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	// A node runs for the whole scenario, so the scenario's deadline bounds it.
-	nodeVM := func(network vmtest.VMNetworkConfig) vmtest.VMConfig {
-		config := operationBackedVMConfigForRun(smoke, network, 0)
-		config.Timeout = timeout
-		return config
-	}
 	cpNode, err := vmtest.StartInstalledRuntimeNode(ctx, result, vmtest.InstalledRuntimeNodeConfig{
 		Name: "cp-1",
 		Runtime: vmtest.InstalledRuntimeConfig{
@@ -366,7 +360,7 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 			ESPArtifacts:    inputs.ControlPlaneESP,
 			FixtureManifest: inputs.ControlPlaneFixture,
 			NodeMetadata:    inputs.ControlPlaneMetadata,
-			VM:              nodeVM(inputs.ControlPlaneNetwork),
+			VM:              operationBackedVMConfigForRun(smoke, inputs.ControlPlaneNetwork, 0),
 		},
 	}, vmtest.VMRunner{})
 	if err != nil {
@@ -383,7 +377,7 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 			ESPArtifacts:    inputs.WorkerESP,
 			FixtureManifest: inputs.WorkerFixture,
 			NodeMetadata:    inputs.WorkerMetadata,
-			VM:              nodeVM(inputs.WorkerNetwork),
+			VM:              operationBackedVMConfigForRun(smoke, inputs.WorkerNetwork, 0),
 		},
 	}, vmtest.VMRunner{})
 	if err != nil {
@@ -1823,10 +1817,9 @@ func failTwoNodeWorldSetup(t *testing.T, scenario *vmtest.WorldScenario, err err
 
 func twoNodeVMConfig(kvm vmtest.KVMPolicy, cid uint32) vmtest.VMConfig {
 	return vmtest.VMConfig{
-		KVM:     kvm,
-		RAMMiB:  2048,
-		CPUs:    2,
-		Timeout: 25 * time.Minute,
+		KVM:    kvm,
+		RAMMiB: 2048,
+		CPUs:   2,
 		VSock: vmtest.VSockConfig{
 			Enabled:  true,
 			GuestCID: cid,

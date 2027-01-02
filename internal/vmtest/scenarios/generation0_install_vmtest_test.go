@@ -247,7 +247,6 @@ func runThreeNodeGeneration0Install(t *testing.T, run threeNodeGeneration0Instal
 					RAMMiB:  2048,
 					CPUs:    2,
 					Network: input.VMNetwork,
-					Timeout: 8 * time.Minute,
 					VSock: vmtest.VSockConfig{
 						Enabled: true,
 					},
@@ -356,20 +355,18 @@ func runThreeNodeGeneration0RerunProof(ctx context.Context, runner vmtest.Runner
 			CommandLine:     append([]string(nil), input.InstallerCommandLine...),
 			RuntimeArtifact: input.RuntimeArtifact,
 			VM: vmtest.VMConfig{
-				KVM:     runner.Options.KVM,
-				RAMMiB:  2048,
-				CPUs:    2,
-				Timeout: 8 * time.Minute,
+				KVM:    runner.Options.KVM,
+				RAMMiB: 2048,
+				CPUs:   2,
 			},
 		},
 		Runtime: vmtest.InstalledRuntimeConfig{
 			ESPArtifacts:       input.ESPArtifacts,
 			RequireVMTestAgent: true,
 			VM: vmtest.VMConfig{
-				KVM:     runner.Options.KVM,
-				RAMMiB:  2048,
-				CPUs:    2,
-				Timeout: 8 * time.Minute,
+				KVM:    runner.Options.KVM,
+				RAMMiB: 2048,
+				CPUs:   2,
 				Agent: vmtest.AgentControlConfig{
 					RequireHealth: true,
 				},

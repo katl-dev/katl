@@ -75,7 +75,6 @@ func TestVolumeBindingGate(t *testing.T) {
 		KVM:           options.KVM,
 		RAMMiB:        2048,
 		CPUs:          2,
-		Timeout:       30 * time.Minute,
 	}
 	j := &volumeJourney{installerESPJourney: installerESPJourney{
 		katlctl:    katlctl,
@@ -108,7 +107,6 @@ func TestVolumeBindingGate(t *testing.T) {
 			fail(fmt.Errorf("%s: %s (%s)", label, result.FailureSummary, result.RunDir))
 		}
 		vm.OVMFVars = filepath.Join(result.VMDir, "OVMF_VARS.fd")
-		vm.Timeout = 15 * time.Minute
 		return result
 	}
 

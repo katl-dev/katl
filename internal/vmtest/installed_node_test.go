@@ -38,10 +38,14 @@ func TestStartInstalledRuntimeNodeKeepsVMRunningWithNodeArtifacts(t *testing.T) 
 	}
 	_, vmConfig := vmFixture(t)
 	vmConfig.Expect = runtimeBootSignal
-	vmConfig.Timeout = time.Minute
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62000}
+	// The node outlives the call that starts it, so only the scenario's
+	// context may end it.
+	scenario, cancel := context.WithTimeout(t.Context(), time.Hour)
+	defer cancel()
+	var nodeDeadline time.Time
 	runner := VMRunner{
-		Executor:     longRunningVMExec{ready: runtimeBootSignal},
+		Executor:     longRunningVMExec{ready: runtimeBootSignal, deadline: &nodeDeadline},
 		notifyListen: agentReadyNotify(t),
 		AgentConnector: func(context.Context, VSockPlan, string) (AgentHealthClient, error) {
 			return fakeHealthClient{}, nil
@@ -57,7 +61,7 @@ func TestStartInstalledRuntimeNodeKeepsVMRunningWithNodeArtifacts(t *testing.T) 
 		},
 	}
 
-	node, err := StartInstalledRuntimeNode(context.Background(), parent, InstalledRuntimeNodeConfig{
+	node, err := StartInstalledRuntimeNode(scenario, parent, InstalledRuntimeNodeConfig{
 		Name: "cp-1",
 		Runtime: InstalledRuntimeConfig{
 			Disk:            disk,
@@ -113,6 +117,9 @@ func TestStartInstalledRuntimeNodeKeepsVMRunningWithNodeArtifacts(t *testing.T) 
 	if err := node.Stop(); err != context.Canceled {
 		t.Fatalf("Stop() error = %v, want context.Canceled", err)
 	}
+	if want, _ := scenario.Deadline(); !nodeDeadline.Equal(want) {
+		t.Fatalf("node VM deadline = %v, want the scenario's %v", nodeDeadline, want)
+	}
 }
 
 // A reserved address is leased as the guest's network comes up, which can be
@@ -147,7 +154,6 @@ printf ' 2099-01-01 00:00:00   `+mac+`   ipv4   `+address+`/24   cp-1   -\n'
 `)
 	_, vmConfig := vmFixture(t)
 	vmConfig.Expect = runtimeBootSignal
-	vmConfig.Timeout = time.Minute
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62002}
 	vmConfig.Network.MAC = mac
 	dialAttempts := 0
@@ -239,7 +245,6 @@ func TestInstalledRuntimeNodeStopFailureRewritesDebugResult(t *testing.T) {
 	}
 	_, vmConfig := vmFixture(t)
 	vmConfig.Expect = runtimeBootSignal
-	vmConfig.Timeout = time.Minute
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62002}
 	runner := VMRunner{
 		Executor:     longRunningVMExec{ready: runtimeBootSignal},
@@ -335,7 +340,6 @@ func TestStartInstalledRuntimeNodeWritesFailureResult(t *testing.T) {
 	}
 	_, vmConfig := vmFixture(t)
 	vmConfig.Expect = "never-ready"
-	vmConfig.Timeout = time.Minute
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62001}
 	runner := VMRunner{
 		Executor:     failingVMExec{},
@@ -415,10 +419,15 @@ func TestPlannedInstalledRuntimeNodeResult(t *testing.T) {
 }
 
 type longRunningVMExec struct {
-	ready string
+	ready    string
+	deadline *time.Time
 }
 
 func (e longRunningVMExec) Run(ctx context.Context, _ string, _ []string, serial io.Writer) error {
+	if e.deadline != nil {
+		// Read by the test after Wait, which follows this return.
+		*e.deadline, _ = ctx.Deadline()
+	}
 	if e.ready != "" {
 		_, _ = io.WriteString(serial, e.ready)
 	}
@@ -473,7 +482,6 @@ func TestStartInstalledRuntimeNodeWaitsForBootComplete(t *testing.T) {
 	}
 	_, vmConfig := vmFixture(t)
 	vmConfig.Expect = runtimeBootSignal
-	vmConfig.Timeout = time.Minute
 	vmConfig.VSock = VSockConfig{Enabled: true, GuestCID: 62003}
 	var settled atomic.Bool
 	runner := VMRunner{

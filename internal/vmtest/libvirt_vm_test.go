@@ -1464,7 +1464,6 @@ func TestVMSerialIdleBlockIO(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		result, config := vmFixture(t)
 		config.Expect = "runtime ready"
-		config.Timeout = time.Hour
 		config.PollInterval = 100 * time.Millisecond
 		config.SerialIdleTimeout = 10 * time.Second
 		started := time.Now()

@@ -24,7 +24,6 @@ func TestVTPMSurvivesPowerCycle(t *testing.T) {
 	defer cancel()
 	tpm := NewTPM(t, run.Config.VM.LibvirtURI)
 	run.Config.VM.TPM = tpm
-	run.Config.VM.Timeout = 10 * time.Minute
 
 	const (
 		secret  = "sealed-to-this-tpm"

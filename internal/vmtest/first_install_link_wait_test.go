@@ -35,7 +35,6 @@ func TestFirstInstallLinkWait(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
 	defer cancel()
 
-	run.Config.VM.Timeout = 15 * time.Minute
 	run.Config.VM.PreserveNVRAM = true
 	run.Config.VM.Network.LinkDown = true
 	node, err := StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{

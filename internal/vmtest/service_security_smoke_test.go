@@ -41,7 +41,6 @@ func TestInstalledRuntimeServiceSecuritySmoke(t *testing.T) {
 	runtime := world.Config
 	runtime.VM.KVM = options.KVM
 	runtime.VM.RAMMiB, runtime.VM.CPUs = 2048, 2
-	runtime.VM.Timeout = 10 * time.Minute
 	runtime.VM.VSock.Enabled = true
 	runtime.VM.Agent.RequireHealth = true
 	node, err := StartInstalledRuntimeNode(ctx, result, InstalledRuntimeNodeConfig{Name: "cp-1", Runtime: runtime}, VMRunner{})

@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/katl-dev/katl/internal/devstorage"
 )
@@ -390,10 +389,9 @@ func ProduceFirstInstallRuntimeFixture(ctx context.Context, contract FirstInstal
 	}
 
 	vm := VMConfig{
-		KVM:     runner.options().KVM,
-		RAMMiB:  2048,
-		CPUs:    2,
-		Timeout: 12 * time.Minute,
+		KVM:    runner.options().KVM,
+		RAMMiB: 2048,
+		CPUs:   2,
 		VSock: VSockConfig{
 			Enabled: true,
 		},

@@ -110,7 +110,6 @@ func runInstallerESPJourney(t *testing.T, name string, encrypted bool) {
 		KVM:           options.KVM,
 		RAMMiB:        2048,
 		CPUs:          2,
-		Timeout:       30 * time.Minute,
 	}
 	if encrypted {
 		vm.TPM = vmtest.NewTPM(t, "")
@@ -136,7 +135,6 @@ func runInstallerESPJourney(t *testing.T, name string, encrypted bool) {
 	}
 
 	vm.OVMFVars = filepath.Join(result.VMDir, "OVMF_VARS.fd")
-	vm.Timeout = 10 * time.Minute
 	result = vmtest.VMRunner{}.RunWithVM(ctx, result, vm, func(handle *vmtest.VMHandle) error {
 		return journey.verifyColdBoot(ctx, handle)
 	})

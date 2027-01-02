@@ -58,13 +58,12 @@ func TestEncryptedStateInstall(t *testing.T) {
 
 	tpm := NewTPM(t, "")
 	vm := VMConfig{
-		KVM:     run.Runner.options().KVM,
-		RAMMiB:  2048,
-		CPUs:    2,
-		Timeout: 12 * time.Minute,
-		VSock:   VSockConfig{Enabled: true},
-		Agent:   AgentControlConfig{RequireHealth: true},
-		TPM:     tpm,
+		KVM:    run.Runner.options().KVM,
+		RAMMiB: 2048,
+		CPUs:   2,
+		VSock:  VSockConfig{Enabled: true},
+		Agent:  AgentControlConfig{RequireHealth: true},
+		TPM:    tpm,
 	}
 	installerVM, runtimeVM := firstInstallFixtureVMConfigs(vm)
 	// A handed-over manifest makes the installer copy the KatlOS image into
@@ -162,7 +161,6 @@ func TestEncryptedStateInstall(t *testing.T) {
 	replacementTPM := NewTPM(t, "")
 	runtime.VM.TPM = replacementTPM
 	runtime.VM.SerialIdleTimeout = -1
-	runtime.VM.Timeout = 20 * time.Minute
 	// The drop-in sorts before the one the boot generates, which must win.
 	runtime.VM.Boot.CommandLine = []string{"systemd.set_credential_binary=systemd.unit-dropin.katl-boot-health-settled.target~10-vmtest:" + dropIn}
 
