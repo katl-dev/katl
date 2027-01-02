@@ -83,7 +83,8 @@ jobs:
     if: needs.plan.outputs.build == 'true'
     needs: plan
     runs-on: ubuntu-26.04
-    timeout-minutes: 85
+    # A bundle to promote also boots VMs, after the build.
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
@@ -100,6 +101,14 @@ jobs:
       PAYLOAD_VERSION: ${{ matrix.release.payloadVersion }}
       KUBERNETES_RELEASE_URL: https://github.com/kubernetes/kubernetes/releases/tag/${{ matrix.release.payloadVersion }}
       PUBLISH: ${{ needs.plan.outputs.publish }}
+      KATL_VMTEST_KVM: 'on'
+      KATL_VMTEST_KEEP: failed
+      KATL_VMTEST_DEBUG_ON_FAILURE: '0'
+      KATL_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      KATL_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+      KATL_VMTEST_GO: ${{ github.workspace }}/.github/scripts/hosted-vmtest-go
+      KATL_VMTEST_BUNDLE_RELEASE_DIR: ${{ github.workspace }}/current-release
+      KATL_VMTEST_RUN_DIR: ${{ github.workspace }}/_build/kubernetes-vmtest
     defaults:
       run:
         shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
@@ -286,6 +295,51 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/kubernetes-bundles.yml" \
             --source-ref refs/heads/main
+      # The static checks cannot see how a release's own katlctl and node
+      # treat a bundle, so a candidate is promoted only after it has booted. A
+      # failure leaves it unpromoted, and the next run resumes it.
+      - uses: ./.github/actions/hosted-vmtest
+        if: env.PUBLISH == 'true' && steps.candidate.outputs.promoted != 'true'
+        timeout-minutes: 10
+      - name: Download the current release
+        if: env.PUBLISH == 'true' && steps.candidate.outputs.promoted != 'true'
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(scripts/katl-release baseline-tag < scripts/production-upgrade-baseline.txt)"
+          .github/scripts/hosted-download release "$tag" "$KATL_VMTEST_BUNDLE_RELEASE_DIR"
+          scripts/katl-release checksums "$KATL_VMTEST_BUNDLE_RELEASE_DIR"
+          printf 'Booting %s on %s\n' "$PAYLOAD_VERSION" "$tag" >> "$GITHUB_STEP_SUMMARY"
+      - name: Bootstrap and upgrade to the candidate on the current release
+        if: env.PUBLISH == 'true' && steps.candidate.outputs.promoted != 'true'
+        id: boot
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_DIGEST: ${{ steps.published.outputs.digest }}
+        run: |
+          source="$(go run ./cmd/katl-kubernetes-release upgrade-source --payload-version "$PAYLOAD_VERSION")"
+          printf 'Upgrading from %s\n' "$source" >> "$GITHUB_STEP_SUMMARY"
+          KATL_VMTEST_BUNDLE_VERSION="$PAYLOAD_VERSION" \
+          KATL_VMTEST_BUNDLE_SOURCE_VERSION="$source" \
+          KATL_VMTEST_BUNDLE_REF="${OCI_REPOSITORY}@${MANIFEST_DIGEST}" \
+            .github/scripts/hosted-vmtest-run \
+            --artifact-set=none --no-rebuild ./internal/vmtest \
+            -run '^TestReleaseKubernetesBundle$' -count=1 -json -timeout 27m
+      - name: Collect VM diagnostics
+        id: diagnostics
+        if: always() && steps.boot.outcome == 'failure' && (steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')
+        shell: bash
+        timeout-minutes: 2
+        run: .github/scripts/hosted-vmtest-diagnostics
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && steps.diagnostics.outcome == 'success' && steps.diagnostics.outputs.upload-dir != ''
+        timeout-minutes: 2
+        with:
+          name: kubernetes-vmtest-${{ matrix.release.payloadVersion }}
+          path: ${{ steps.diagnostics.outputs.upload-dir }}
+          retention-days: 3
       - name: Promote compatible bundle
         timeout-minutes: 2
         if: env.PUBLISH == 'true'

@@ -35,6 +35,10 @@ on:
       previous-tag:
         type: string
         required: true
+      kubernetes:
+        description: Also qualify the published Kubernetes bundles on this bundle
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -233,5 +237,79 @@ jobs:
         timeout-minutes: 2
         with:
           name: production-vmtest-nonreader-${{ inputs.flavour }}-${{ github.run_id }}
+          path: ${{ steps.diagnostics.outputs.upload-dir }}
+          retention-days: 3
+
+  # Nodes of this release select the bundles already promoted, so it ships only
+  # if they run on it.
+  kubernetes:
+    name: Published Kubernetes (${{ inputs.flavour }})
+    if: inputs.kubernetes
+    runs-on: ubuntu-26.04
+    # As in qualification, go test's -timeout 22m fires inside its 25-minute
+    # step and before this timeout whenever setup stays within budget.
+    timeout-minutes: 95
+    env:
+      KATL_FLAVOUR: ${{ inputs.flavour }}
+      KATL_VMTEST_KVM: 'on'
+      KATL_VMTEST_KEEP: failed
+      KATL_VMTEST_DEBUG_ON_FAILURE: '0'
+      KATL_OVMF_CODE: /usr/share/OVMF/OVMF_CODE_4M.fd
+      KATL_OVMF_VARS: /usr/share/OVMF/OVMF_VARS_4M.fd
+      KATL_VMTEST_GO: ${{ github.workspace }}/.github/scripts/hosted-vmtest-go
+      KATL_VMTEST_BUNDLE_RELEASE_DIR: ${{ github.workspace }}/dist
+      KATL_VMTEST_RUN_DIR: ${{ github.workspace }}/_build/production-vmtest
+    defaults:
+      run:
+        shell: bash .github/scripts/ci-shell bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout
+        continue-on-error: true
+        timeout-minutes: 2
+        with: &kubernetes-checkout-with
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        id: checkout-retry
+        if: steps.checkout.outcome == 'failure'
+        timeout-minutes: 2
+        with: *kubernetes-checkout-with
+      - *checkout-trace
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+        timeout-minutes: 11
+      - uses: ./.github/actions/hosted-vmtest
+        timeout-minutes: 10
+      - name: Download the candidate bundle
+        timeout-minutes: 20
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ inputs.artifact-name }}
+          BUNDLE_RUN: ${{ inputs.run-id > 0 && inputs.run-id || github.run_id }}
+        run: .github/scripts/hosted-download artifact "$BUNDLE" dist "$BUNDLE_RUN"
+      - name: Verify candidate checksums
+        timeout-minutes: 2
+        run: scripts/katl-release checksums dist
+      - name: Check the published Kubernetes bundles against the candidate
+        timeout-minutes: 10
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/check-promoted-bundles dist
+      - name: Bootstrap and upgrade published Kubernetes
+        timeout-minutes: 25
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/hosted-qualify-kubernetes
+      - name: Collect diagnostics
+        id: diagnostics
+        if: always() && (steps.checkout.outcome == 'success' || steps.checkout-retry.outcome == 'success')
+        shell: bash
+        timeout-minutes: 2
+        run: .github/scripts/hosted-vmtest-diagnostics
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always() && steps.diagnostics.outcome == 'success' && steps.diagnostics.outputs.upload-dir != ''
+        timeout-minutes: 2
+        with:
+          name: production-vmtest-kubernetes-${{ inputs.flavour }}-${{ github.run_id }}
           path: ${{ steps.diagnostics.outputs.upload-dir }}
           retention-days: 3
