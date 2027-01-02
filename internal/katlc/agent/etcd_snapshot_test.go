@@ -33,16 +33,22 @@ func (s *snapshotStream) Send(chunk *agentapi.EtcdSnapshotChunk) error {
 
 // snapshotEtcdRunner extends the healthy three-member fake with a local
 // database size, a snapshot save that writes contents beneath root, and
-// etcdutl status. It records whether a snapshot was saved.
-func snapshotEtcdRunner(root string, contents []byte, databaseSize uint64, localHealthy bool, saved *bool) ToolRunner {
+// etcdutl status. A member address in healthErrors fails its health check with
+// that etcdctl error. It records whether a snapshot was saved.
+func snapshotEtcdRunner(root string, contents []byte, databaseSize uint64, healthErrors map[string]string, saved *bool) ToolRunner {
 	members := fakeEtcdRunner(false)
 	return func(ctx context.Context, argv []string, progress func(int)) ToolResult {
 		joined := strings.Join(argv, " ")
 		switch {
 		case strings.Contains(joined, "127.0.0.1:2379") && strings.HasSuffix(joined, "endpoint status --write-out=json"):
 			return ToolResult{Stdout: []byte(fmt.Sprintf(`[{"Endpoint":"https://127.0.0.1:2379","Status":{"header":{"cluster_id":100,"member_id":1},"leader":1,"dbSize":%d}}]`, databaseSize))}
-		case strings.Contains(joined, "10.0.0.1:2379") && strings.Contains(joined, "endpoint health") && !localHealthy:
-			return ToolResult{Stdout: []byte(`[{"health":false,"error":"stopped"}]`)}
+		case strings.Contains(joined, "endpoint health"):
+			for address, healthError := range healthErrors {
+				if strings.Contains(joined, address+":2379") {
+					return ToolResult{ExitStatus: 1, Stdout: []byte(fmt.Sprintf(`[{"health":false,"error":%q}]`, healthError)), Stderr: []byte("Error: unhealthy cluster")}
+				}
+			}
+			return members(ctx, argv, progress)
 		case strings.Contains(joined, "snapshot save "):
 			*saved = true
 			path := argv[len(argv)-1]
@@ -90,7 +96,7 @@ func TestSaveEtcdSnapshot(t *testing.T) {
 	sum := sha256.Sum256(contents)
 	contents = append(contents, sum[:]...)
 	var saved bool
-	server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, contents, 4096, true, &saved), AvailableStorage: func(string) (uint64, error) { return 1 << 40, nil }}
+	server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, contents, 4096, nil, &saved), AvailableStorage: func(string) (uint64, error) { return 1 << 40, nil }}
 
 	stream := &snapshotStream{}
 	if err := server.SaveEtcdSnapshot(&agentapi.SaveEtcdSnapshotRequest{}, stream); err != nil {
@@ -120,6 +126,34 @@ func TestSaveEtcdSnapshot(t *testing.T) {
 	}
 }
 
+// etcd reports an alarm on every member, in the words etcdctl prints.
+func everyMember(healthError string) map[string]string {
+	return map[string]string{"10.0.0.1": healthError, "10.0.0.2": healthError, "10.0.0.3": healthError}
+}
+
+func TestSaveEtcdSnapshotUnderNoSpaceAlarm(t *testing.T) {
+	root := t.TempDir()
+	contents := testEtcdSnapshot()
+	var saved bool
+	server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, contents, 4096, everyMember("Active Alarm(s): NOSPACE NOSPACE "), &saved), AvailableStorage: func(string) (uint64, error) { return 1 << 40, nil }}
+	if err := os.MkdirAll(filepath.Join(root, "var/lib/etcd"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	stream := &snapshotStream{}
+	if err := server.SaveEtcdSnapshot(&agentapi.SaveEtcdSnapshotRequest{}, stream); err != nil {
+		t.Fatal(err)
+	}
+
+	var received []byte
+	for _, chunk := range stream.chunks {
+		received = append(received, chunk.GetData()...)
+	}
+	if !bytes.Equal(received, contents) {
+		t.Fatalf("received %d bytes, want the %d saved bytes", len(received), len(contents))
+	}
+}
+
 func TestSaveEtcdSnapshotRefuses(t *testing.T) {
 	valid := testEtcdSnapshot()
 	corrupt := bytes.Clone(valid)
@@ -128,16 +162,19 @@ func TestSaveEtcdSnapshotRefuses(t *testing.T) {
 		name         string
 		contents     []byte
 		databaseSize uint64
-		localHealthy bool
+		healthErrors map[string]string
 		available    uint64
 		code         codes.Code
 		message      string
 		wantSaved    bool
 	}{
-		{name: "unhealthy local member", contents: valid, databaseSize: 4096, available: 1 << 40, code: codes.FailedPrecondition},
-		{name: "insufficient storage", contents: valid, databaseSize: 4096, localHealthy: true, available: 4096, code: codes.ResourceExhausted},
-		{name: "database above 8 GiB", contents: valid, databaseSize: 8589934593, localHealthy: true, available: 1 << 40, code: codes.ResourceExhausted, message: "above the 8589934592 byte snapshot limit; run 'katlctl cluster etcd defrag'"},
-		{name: "corrupt snapshot", contents: corrupt, databaseSize: 4096, localHealthy: true, available: 1 << 40, code: codes.DataLoss, wantSaved: true},
+		{name: "unhealthy local member", contents: valid, databaseSize: 4096, healthErrors: map[string]string{"10.0.0.1": "context deadline exceeded"}, available: 1 << 40, code: codes.FailedPrecondition},
+		{name: "CORRUPT alarm", contents: valid, databaseSize: 4096, healthErrors: everyMember("Active Alarm(s): CORRUPT "), available: 1 << 40, code: codes.FailedPrecondition, message: "Active Alarm(s): CORRUPT"},
+		{name: "CORRUPT beside NOSPACE", contents: valid, databaseSize: 4096, healthErrors: everyMember("Active Alarm(s): NOSPACE CORRUPT "), available: 1 << 40, code: codes.FailedPrecondition},
+		{name: "NOSPACE without quorum", contents: valid, databaseSize: 4096, healthErrors: map[string]string{"10.0.0.1": "Active Alarm(s): NOSPACE ", "10.0.0.2": "context deadline exceeded", "10.0.0.3": "context deadline exceeded"}, available: 1 << 40, code: codes.FailedPrecondition, message: "below quorum 2"},
+		{name: "insufficient storage", contents: valid, databaseSize: 4096, available: 4096, code: codes.ResourceExhausted},
+		{name: "database above 8 GiB", contents: valid, databaseSize: 8589934593, available: 1 << 40, code: codes.ResourceExhausted, message: "above the 8589934592 byte snapshot limit; run 'katlctl cluster etcd defrag'"},
+		{name: "corrupt snapshot", contents: corrupt, databaseSize: 4096, available: 1 << 40, code: codes.DataLoss, wantSaved: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -145,7 +182,7 @@ func TestSaveEtcdSnapshotRefuses(t *testing.T) {
 				t.Fatal(err)
 			}
 			var saved bool
-			server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, tc.contents, tc.databaseSize, tc.localHealthy, &saved), AvailableStorage: func(string) (uint64, error) { return tc.available, nil }}
+			server := &Server{Root: root, RunEtcd: snapshotEtcdRunner(root, tc.contents, tc.databaseSize, tc.healthErrors, &saved), AvailableStorage: func(string) (uint64, error) { return tc.available, nil }}
 
 			stream := &snapshotStream{}
 			err := server.SaveEtcdSnapshot(&agentapi.SaveEtcdSnapshotRequest{}, stream)

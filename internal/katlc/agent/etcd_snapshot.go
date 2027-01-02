@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path"
+	"slices"
+	"strings"
 	"time"
 
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
@@ -37,11 +39,21 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "inspect local stacked etcd: %v", err)
 	}
-	if local := findEtcdMember(report, report.GetLocalMemberId()); local == nil || !local.GetHealthy() {
-		return status.Error(codes.FailedPrecondition, "local etcd member is not healthy; take the snapshot on another control plane")
+	local := findEtcdMember(report, report.GetLocalMemberId())
+	if local == nil {
+		return status.Error(codes.FailedPrecondition, "local etcd member is not in the member list; take the snapshot on another control plane")
 	}
-	if report.GetHealthyMembers() < report.GetQuorum() {
-		return status.Errorf(codes.FailedPrecondition, "etcd has %d healthy members, below quorum %d; restore quorum before taking a snapshot", report.GetHealthyMembers(), report.GetQuorum())
+	if !etcdMemberCanSnapshot(local) {
+		return status.Errorf(codes.FailedPrecondition, "local etcd member is not healthy: %s; take the snapshot on another control plane", strings.TrimSpace(local.GetHealthError()))
+	}
+	var serving uint32
+	for _, member := range report.GetMembers() {
+		if etcdMemberCanSnapshot(member) {
+			serving++
+		}
+	}
+	if serving < report.GetQuorum() {
+		return status.Errorf(codes.FailedPrecondition, "etcd has %d healthy members, below quorum %d; restore quorum before taking a snapshot", serving, report.GetQuorum())
 	}
 	containerID, err := runningEtcdContainer(ctx, run)
 	if err != nil {
@@ -133,4 +145,17 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 			return status.Errorf(codes.Internal, "read etcd snapshot: %v", err)
 		}
 	}
+}
+
+// etcdctl reports a member unhealthy while any alarm is active, and names the
+// alarms only after a linearizable read through that member succeeded. NOSPACE
+// rejects writes and leaves the data readable, so such a member can still be
+// backed up before recovery. Any other alarm refuses.
+func etcdMemberCanSnapshot(member *agentapi.EtcdMember) bool {
+	if member.GetHealthy() {
+		return true
+	}
+	report, ok := strings.CutPrefix(member.GetHealthError(), "Active Alarm(s): ")
+	alarms := strings.Fields(report)
+	return ok && len(alarms) > 0 && !slices.ContainsFunc(alarms, func(alarm string) bool { return alarm != "NOSPACE" })
 }
