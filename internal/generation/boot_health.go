@@ -317,8 +317,10 @@ func livePromotion(root string, selection BootSelectionRecord, running string, r
 				knownGood, knownGoodEntry = running, runningEntry
 			}
 		}
-		selection.PreviousKnownGoodGenerationID = knownGood
-		selection.PreviousKnownGoodBootEntry = knownGoodEntry
+		if recordReadable(root, knownGood) {
+			selection.PreviousKnownGoodGenerationID = knownGood
+			selection.PreviousKnownGoodBootEntry = knownGoodEntry
+		}
 	}
 	selection.OneShot = false
 	selection.DefaultGenerationID, selection.DefaultBootEntry = id, entry
@@ -420,13 +422,10 @@ func confirmedBoot(root string, selection BootSelectionRecord, boot runningBoot,
 			return nil, err
 		}
 		changes = append(changes, superseded...)
-		recordReplaced = !fallbackRecovery
+		_, previousStatus, err := ReadGeneration(root, previousID)
+		recordReplaced = err == nil && !fallbackRecovery
 		if kind == bootMenuRollback {
-			_, previousStatus, err := ReadGeneration(root, previousID)
-			if err != nil {
-				return nil, err
-			}
-			recordReplaced = IsKnownGood(previousStatus)
+			recordReplaced = err == nil && IsKnownGood(previousStatus)
 		}
 	}
 	switch {
@@ -544,10 +543,8 @@ func SelectedRootPartUUIDFromCommandLine(commandLine string) (string, error) {
 // default once another generation is known-good. Other states stay as they are.
 func supersededStatus(root, previousID, replacementID string, now time.Time) ([]bootStatusChange, error) {
 	_, status, err := ReadGeneration(root, previousID)
-	if err != nil {
-		return nil, err
-	}
-	if status.CommitState != CommitStateCommitted {
+	// An unreadable status cannot record the replacement.
+	if err != nil || status.CommitState != CommitStateCommitted {
 		return nil, nil
 	}
 	return []bootStatusChange{{

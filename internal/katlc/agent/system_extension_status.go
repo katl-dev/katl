@@ -119,6 +119,21 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 	return out, nil
 }
 
+// generationRecordError reports a generation whose record is there and cannot be
+// read, and how to leave it.
+func generationRecordError(root, id string) error {
+	if id == "" {
+		return nil
+	}
+	_, _, err := generation.ReadGeneration(root, id)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	node := generation.NodeName(root)
+	// The cause can span several lines, so the advice goes ahead of it.
+	return fmt.Errorf("the record of generation %s cannot be read; select another with 'katlctl node generations select OTHER %s' and reboot with 'katlctl node reboot %s': %w", id, node, node, err)
+}
+
 // legacyExtensionWarner warns about the selections of the desired generation,
 // which is the current one unless another is committed to boot. Records that
 // cannot be read leave a bundle's kind unknown, so nothing is said about it.

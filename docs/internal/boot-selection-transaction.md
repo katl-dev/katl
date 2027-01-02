@@ -75,7 +75,10 @@ the following fields.
 | `reboot` | An object with `trialID`, `eligible`, and `spent`. An ineligible operation has an empty trial ID and `spent: false`. An eligible operation refers to the ID of the originating trial and can request a reboot once. Once spent, its exact trial ID is stored in `desiredSelection.spentRecoveryTrialID` and published to `selection.json` so retries can recognise it after intent retirement. |
 
 All payload fields are required. The reader rejects a malformed or unreadable
-file and unsupported versions, with recovery guidance. Every nonempty EFI
+file and unsupported versions, with recovery guidance. The desired targets need
+a readable generation record. A prior target does not, so a move can leave a
+generation whose record is damaged. A release that requires both refuses such an
+intent if it boots before the intent is retired. Every nonempty EFI
 entry must match the named generation's loader entry. The desired default and
 any desired target or trial must also agree with the published selection. A
 desired one-shot can repeat the default when the selection has no target or

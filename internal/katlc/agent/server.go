@@ -391,8 +391,16 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, status.Errorf(codes.Internal, "read running target facts: %v", err)
 	}
-	systemExtensions, err := nodeSystemExtensionStatus(ctx, s.Root, currentGenerationID, desiredGenerationID, facts.Policy, s.RunSystemExtensionStatus)
-	if err != nil {
+	// The extensions of a generation whose record cannot be read are unknown.
+	// Status still answers, so that another generation can be selected.
+	var systemExtensions []*agentapi.SystemExtensionStatus
+	recordErr := generationRecordError(s.Root, currentGenerationID)
+	if recordErr == nil && desiredGenerationID != currentGenerationID {
+		recordErr = generationRecordError(s.Root, desiredGenerationID)
+	}
+	if recordErr != nil {
+		bootHealth.Diagnostic = boothealth.AppendSentence(bootHealth.Diagnostic, recordErr.Error())
+	} else if systemExtensions, err = nodeSystemExtensionStatus(ctx, s.Root, currentGenerationID, desiredGenerationID, facts.Policy, s.RunSystemExtensionStatus); err != nil {
 		return nil, status.Errorf(codes.Internal, "read system extension status: %v", err)
 	}
 	volumeRun := s.RunVolumeDiscovery

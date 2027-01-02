@@ -218,13 +218,25 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 		if items[i].removable() {
 			items[i].UnavailableReason += "; remove it with 'katlctl node generations remove " + items[i].Spec.GenerationID + "'"
 		} else if items[i].Unreadable {
-			// No boot move leaves a target whose record cannot be read.
 			items[i].UnavailableReason += "; it is protected as " + strings.Join(items[i].ProtectedBy, ", ") + ", so it is kept"
+			if bootRole(selection, items[i].Spec.GenerationID) {
+				node := NodeName(root)
+				items[i].UnavailableReason += fmt.Sprintf("; to remove it, run 'katlctl node generations select OTHER %s' and 'katlctl node reboot %s' first", node, node)
+			}
 		} else {
 			items[i].UnavailableReason += "; it is protected as " + strings.Join(items[i].ProtectedBy, ", ") + ", so it cannot be removed until a later staged change moves that protection"
 		}
 	}
 	return items, nil
+}
+
+// bootRole reports whether selecting another generation and rebooting releases
+// the selection's hold on generation id.
+func bootRole(selection BootSelectionRecord, id string) bool {
+	return slices.Contains([]string{
+		selection.ActiveGenerationID, selection.BootedGenerationID, selection.DefaultGenerationID,
+		selection.TargetBootGenerationID,
+	}, id)
 }
 
 // removable reports whether Remove and Prune may delete the generation.
@@ -258,11 +270,15 @@ func selectedBoot(root string, selection BootSelectionRecord, request SelectRequ
 		return nil, fmt.Errorf("generation %s %w", request.GenerationID, err)
 	}
 	previous := selection
+	if request.OneShot && selection.DefaultGenerationID != request.GenerationID && !recordReadable(root, selection.DefaultGenerationID) {
+		return nil, fmt.Errorf("the record of the boot default, generation %s, cannot be read, so the node cannot return to it after one boot; select %s without --one-shot", selection.DefaultGenerationID, request.GenerationID)
+	}
 	selection.TargetBootGenerationID = request.GenerationID
 	selection.TargetBootEntry = spec.Boot.LoaderEntryPath
 	selection.OneShot = request.OneShot
 	if !request.OneShot {
-		if selection.DefaultGenerationID != request.GenerationID {
+		// A default that cannot be read is no rollback, so the recorded one stays.
+		if selection.DefaultGenerationID != request.GenerationID && recordReadable(root, selection.DefaultGenerationID) {
 			selection.PreviousKnownGoodGenerationID = previous.DefaultGenerationID
 			selection.PreviousKnownGoodBootEntry = previous.DefaultBootEntry
 		}
@@ -407,7 +423,7 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 			{selection.TrialGenerationID, "on trial"},
 		} {
 			if id == p.id {
-				return nil, nil, fmt.Errorf("cannot overwrite a root slot: generation %s is %s and its record cannot be read, so the slot it boots from is unknown. Replace the node, as described under \"A generation record cannot be read\" in troubleshooting", id, p.role)
+				return nil, nil, fmt.Errorf("cannot overwrite a root slot: generation %s is %s and its record cannot be read, so the slot it boots from is unknown. Select another generation with 'katlctl node generations select', reboot the node, then retry", id, p.role)
 			}
 		}
 	}
@@ -432,7 +448,7 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 	}
 	// Clear obsolete recovery pointers before invalidating their records.
 	if invalid[next.PreviousKnownGoodGenerationID] {
-		next.PreviousKnownGoodGenerationID, next.PreviousKnownGoodBootEntry = "", ""
+		next = withoutRollback(next)
 	}
 	if invalid[next.Generation0FallbackID] {
 		next.Generation0FallbackID = ""
@@ -571,19 +587,29 @@ func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
 	return disposition, nil
 }
 
+// withoutRollback drops the previous known-good generation. A recorded failed
+// boot needs one, so the default, which is known-good, then serves.
+func withoutRollback(selection BootSelectionRecord) BootSelectionRecord {
+	selection.PreviousKnownGoodGenerationID, selection.PreviousKnownGoodBootEntry = "", ""
+	if selection.FailedBootGenerationID != "" && !selection.RecoveryRequired {
+		selection.PreviousKnownGoodGenerationID, selection.PreviousKnownGoodBootEntry = selection.DefaultGenerationID, selection.DefaultBootEntry
+	}
+	return selection
+}
+
 // removedPointers builds the status-less move that drops the selection's
 // pointers to a generation about to be removed.
 func removedPointers(selection BootSelectionRecord, id string) *bootMoveRequest {
 	next := selection
-	// Only an unreadable generation can be removed while it is the fallback.
-	if next.PreviousKnownGoodGenerationID == id {
-		next.PreviousKnownGoodGenerationID, next.PreviousKnownGoodBootEntry = "", ""
-	}
 	if next.Generation0FallbackID == id {
 		next.Generation0FallbackID = ""
 	}
 	if next.FailedBootGenerationID == id {
 		next.FailedBootGenerationID = ""
+	}
+	// Only an unreadable generation can be removed while it is the fallback.
+	if next.PreviousKnownGoodGenerationID == id {
+		next = withoutRollback(next)
 	}
 	return &bootMoveRequest{
 		OperationID: "remove-" + id, ExpectedRevision: selection.Revision,

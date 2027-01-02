@@ -457,7 +457,11 @@ func (m *BootMover) reconcileLocked(mode reconcileMode) (bootMoveResult, *bootMo
 			return bootMoveResult{}, nil, cannotReconcileBoot(running, err)
 		}
 	} else {
-		if activated, err = intent.activationRecord(m.root, running, m.commandLine); err != nil {
+		activated, err = intent.activationRecord(m.root, running, m.commandLine)
+		// The boot that issued a move has already activated its running
+		// generation, whose record may be damaged and what the move leaves.
+		leaving := m.bootID == intent.BootID && !recordReadable(m.root, running) && intent.validateBootedGeneration(running) == nil
+		if err != nil && !leaving {
 			return bootMoveResult{}, nil, cannotReconcileBoot(running, err)
 		}
 		// A resolution checks its inputs before any EFI writes. If the arm
@@ -1548,7 +1552,9 @@ func (m *BootMover) recordDefaultOwner(id string) error {
 		}
 		runningSpec, _, err := ReadGeneration(m.root, running)
 		if err != nil {
-			return err
+			// A move that leaves a damaged running generation cannot compare
+			// runtimes, and a missing marker only claims less.
+			return nil
 		}
 		artifact := spec.Root.RuntimeArtifactSHA256
 		if artifact == "" || artifact != runningSpec.Root.RuntimeArtifactSHA256 {
