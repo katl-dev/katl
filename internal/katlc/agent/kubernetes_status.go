@@ -6,13 +6,15 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
-	"github.com/katl-dev/katl/internal/installer"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/installer"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 )
 
@@ -26,6 +28,11 @@ const kubernetesStatusProbeTimeout = 5 * time.Second
 func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, activationFailure string) (report *agentapi.KubernetesStatus, err error) {
 	defer func() {
 		if report != nil {
+			// Reported however unhealthy the node is: membership repair needs it
+			// exactly then.
+			if address, ok := localEtcdPeerAddress(root); ok {
+				report.EtcdPeerAddress = address.String()
+			}
 			if intent, _, readErr := installer.ReadClusterIntent(root); readErr == nil && intent.Kubernetes.External {
 				report.ExternalEndpoint = intent.Inventory.ControlPlaneEndpoint
 			}
@@ -119,6 +126,29 @@ func nodeKubernetesStatus(ctx context.Context, root string, run ToolRunner, acti
 	report.NodeReady = true
 	report.State = "ready"
 	return report, nil
+}
+
+// localEtcdPeerAddress returns the address kubeadm gave this node's stacked
+// etcd member for its peer URL. The static pod manifest on the state volume is
+// kubeadm's record of it, including an address kubeadm chose itself.
+func localEtcdPeerAddress(root string) (netip.Addr, bool) {
+	command, err := staticPodCommand(root, "etcd")
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	for _, arg := range command {
+		value, found := strings.CutPrefix(arg, "--initial-advertise-peer-urls=")
+		if !found {
+			continue
+		}
+		peer, err := url.Parse(strings.TrimSpace(value))
+		if err != nil {
+			return netip.Addr{}, false
+		}
+		address, err := netip.ParseAddr(peer.Hostname())
+		return address.Unmap(), err == nil
+	}
+	return netip.Addr{}, false
 }
 
 // kubeletClientIdentity returns the Node the kubelet authenticates as and the

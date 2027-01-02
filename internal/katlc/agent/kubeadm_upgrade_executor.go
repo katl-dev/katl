@@ -505,9 +505,40 @@ func parseKubeAPIServerEndpoints(data []byte) ([]kubeAPIServerEndpoint, error) {
 }
 
 func localKubeAPIServerEndpoint(root string) (kubeAPIServerEndpoint, error) {
-	data, err := os.ReadFile(rootedRuntimePath(root, "/etc/kubernetes/manifests/kube-apiserver.yaml"))
+	command, err := staticPodCommand(root, "kube-apiserver")
 	if err != nil {
 		return kubeAPIServerEndpoint{}, err
+	}
+	var address netip.Addr
+	port := uint16(inventory.KubernetesPort)
+	for _, arg := range command {
+		if value, found := strings.CutPrefix(arg, "--advertise-address="); found {
+			parsed, err := netip.ParseAddr(strings.TrimSpace(value))
+			if err != nil {
+				return kubeAPIServerEndpoint{}, fmt.Errorf("invalid --advertise-address %q", value)
+			}
+			address = parsed.Unmap()
+		}
+		if value, found := strings.CutPrefix(arg, "--secure-port="); found {
+			parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
+			if err != nil || parsed == 0 {
+				return kubeAPIServerEndpoint{}, fmt.Errorf("invalid --secure-port %q", value)
+			}
+			port = uint16(parsed)
+		}
+	}
+	if !address.IsValid() {
+		return kubeAPIServerEndpoint{}, fmt.Errorf("kube-apiserver static pod has no --advertise-address")
+	}
+	return kubeAPIServerEndpoint{Address: address, Port: port}, nil
+}
+
+// staticPodCommand returns the command of the container named name in the
+// static pod manifest of the same name.
+func staticPodCommand(root, name string) ([]string, error) {
+	data, err := os.ReadFile(rootedRuntimePath(root, "/etc/kubernetes/manifests/"+name+".yaml"))
+	if err != nil {
+		return nil, err
 	}
 	var pod struct {
 		Spec struct {
@@ -518,36 +549,14 @@ func localKubeAPIServerEndpoint(root string) (kubeAPIServerEndpoint, error) {
 		} `yaml:"spec"`
 	}
 	if err := yaml.Unmarshal(data, &pod); err != nil {
-		return kubeAPIServerEndpoint{}, fmt.Errorf("decode static pod manifest: %w", err)
+		return nil, fmt.Errorf("decode static pod manifest: %w", err)
 	}
 	for _, container := range pod.Spec.Containers {
-		if container.Name != "kube-apiserver" {
-			continue
+		if container.Name == name {
+			return container.Command, nil
 		}
-		var address netip.Addr
-		port := uint16(inventory.KubernetesPort)
-		for _, arg := range container.Command {
-			if value, found := strings.CutPrefix(arg, "--advertise-address="); found {
-				parsed, err := netip.ParseAddr(strings.TrimSpace(value))
-				if err != nil {
-					return kubeAPIServerEndpoint{}, fmt.Errorf("invalid --advertise-address %q", value)
-				}
-				address = parsed.Unmap()
-			}
-			if value, found := strings.CutPrefix(arg, "--secure-port="); found {
-				parsed, err := strconv.ParseUint(strings.TrimSpace(value), 10, 16)
-				if err != nil || parsed == 0 {
-					return kubeAPIServerEndpoint{}, fmt.Errorf("invalid --secure-port %q", value)
-				}
-				port = uint16(parsed)
-			}
-		}
-		if !address.IsValid() {
-			return kubeAPIServerEndpoint{}, fmt.Errorf("kube-apiserver static pod has no --advertise-address")
-		}
-		return kubeAPIServerEndpoint{Address: address, Port: port}, nil
 	}
-	return kubeAPIServerEndpoint{}, fmt.Errorf("static pod manifest has no kube-apiserver container")
+	return nil, fmt.Errorf("static pod manifest has no %s container", name)
 }
 
 func writeKubeadmPeerConfig(root, operationID, server string) (string, error) {

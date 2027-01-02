@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/bootstrap/cluster"
@@ -208,4 +210,79 @@ nodes:
 		t.Fatal(err)
 	}
 	return path
+}
+
+// Without kubernetes.address, kubeadm registers the node's etcd member at an
+// address only the node knows, here 198.51.100.13.
+func TestEtcdMemberMatchesRecordedPeerAddress(t *testing.T) {
+	const recorded = "198.51.100.13"
+	for _, tc := range []struct {
+		name, memberPeer, reported string
+		unreachable                bool
+		wantPeer                   string
+	}{
+		{name: "recorded address", memberPeer: recorded, reported: recorded, wantPeer: "https://198.51.100.13:2380"},
+		{name: "recorded address matches no member", memberPeer: "10.0.0.13", reported: recorded},
+		{name: "agent reports no address", memberPeer: recorded},
+		{name: "unreachable node keeps the management host", memberPeer: "10.0.0.13", unreachable: true, wantPeer: "https://10.0.0.13:2380"},
+		{name: "unreachable node at another address", memberPeer: recorded, unreachable: true},
+	} {
+		for _, command := range []string{"remove", "wipe"} {
+			if command == "wipe" && tc.unreachable {
+				continue
+			}
+			t.Run(command+" "+tc.name, func(t *testing.T) {
+				cp1 := readyWipeClusterClient("machine-cp-1")
+				cp1.etcdStatus = healthyThreeMemberEtcdStatus()
+				cp1.etcdStatus.Members[2].PeerUrls = []string{"https://" + tc.memberPeer + ":2380"}
+				clients := map[string]*fakeKatlcAgentClient{"cp-1": cp1}
+				if !tc.unreachable {
+					cp3 := readyWipeClusterClient("machine-cp-3")
+					cp3.nodeStatus.Kubernetes = &agentapi.KubernetesStatus{State: "ready", Role: "control-plane", EtcdPeerAddress: tc.reported}
+					// The proxy backend is rendered from configuration, not observed.
+					cp3.nodeStatus.ApiProxy = &agentapi.APIProxyStatus{Backends: []*agentapi.APIProxyBackendStatus{{Local: true, Address: "10.0.0.13:6443"}}}
+					clients["cp-3"] = cp3
+				}
+				connector := newFakeWipeClusterConnector(clients)
+				oldConnector := newWipeClusterConnector
+				newWipeClusterConnector = func() cluster.AgentConnector { return connector }
+				t.Cleanup(func() { newWipeClusterConnector = oldConnector })
+				path := writeThreeControlPlaneInventory(t)
+
+				var memberID, peer string
+				var err error
+				if command == "wipe" {
+					var stdout, stderr bytes.Buffer
+					err = run(context.Background(), []string{"node", "wipe", "cp-3", "--inventory", path, "--plan", "--output", "json"}, &stdout, &stderr)
+					if err == nil {
+						var report wipeNodeReport
+						if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+							t.Fatal(err)
+						}
+						memberID = report.EtcdMemberID
+					}
+				} else {
+					inv, loadErr := loadWipeInventory(context.Background(), "", path, io.Discard)
+					if loadErr != nil {
+						t.Fatal(loadErr)
+					}
+					var plan etcdRemovalPlan
+					plan, err = planEtcdRemoval(context.Background(), inv, "cp-3", "cp-1", "3")
+					if err == nil {
+						memberID, peer = plan.Member.GetId(), plan.Target.EtcdPeerURL()
+					}
+				}
+
+				if tc.wantPeer == "" {
+					if err == nil || !strings.Contains(err.Error(), "nodes[].kubernetes.address") {
+						t.Fatalf("error = %v, want a refusal naming nodes[].kubernetes.address", err)
+					}
+					return
+				}
+				if err != nil || memberID != "3" || (command == "remove" && peer != tc.wantPeer) {
+					t.Fatalf("member = %q, peer = %q, error = %v", memberID, peer, err)
+				}
+			})
+		}
+	}
 }

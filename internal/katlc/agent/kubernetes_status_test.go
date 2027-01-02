@@ -110,3 +110,29 @@ func writeKubernetesStatusFile(t *testing.T, root, relative, contents string) {
 		t.Fatal(err)
 	}
 }
+
+func TestNodeKubernetesStatusReportsEtcdPeerAddress(t *testing.T) {
+	root := t.TempDir()
+	writeKubernetesStatusFile(t, root, "etc/hostname", "cp-1\n")
+	writeKubernetesStatusFile(t, root, "etc/kubernetes/kubelet.conf", "kubelet\n")
+	writeKubernetesStatusFile(t, root, "etc/kubernetes/admin.conf", "admin\n")
+	writeKubernetesStatusFile(t, root, "etc/kubernetes/manifests/etcd.yaml", `spec:
+  containers:
+    - name: etcd
+      command:
+        - etcd
+        - --advertise-client-urls=https://[2001:db8::10]:2379
+        - --initial-advertise-peer-urls=https://[2001:db8::10]:2380
+`)
+	// An unhealthy node is the one whose membership needs repair.
+	stopped := func(context.Context, []string, func(int)) ToolResult { return ToolResult{ExitStatus: 1} }
+
+	status, err := nodeKubernetesStatus(context.Background(), root, stopped, "")
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := status.GetEtcdPeerAddress(); got != "2001:db8::10" {
+		t.Fatalf("etcd peer address = %q", got)
+	}
+}

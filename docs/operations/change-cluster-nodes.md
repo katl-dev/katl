@@ -190,6 +190,8 @@ katlctl cluster etcd remove cp-3 --member-id MEMBER_ID \
   --config ./cluster.yaml
 ```
 
+The command matches the member by node name and peer address. Without `nodes[].kubernetes.address`, kubeadm chose that address and `katlctl` asks `cp-3` for it. A failed machine may not answer, and `katlctl` then expects the `management.address` host. If the command refuses because the member is registered elsewhere, and the `PEER` address that `etcd members` shows for `cp-3` is the failed machine's, set `nodes[].kubernetes.address` to that address and run it again.
+
 This command removes only stacked-etcd membership. Delete any remaining
 Kubernetes Node through the Kubernetes API, reinstall the machine, record the new
 installation with `katlctl context save --config ./cluster.yaml`, and join it

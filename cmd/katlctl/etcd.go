@@ -187,6 +187,7 @@ func planEtcdRemovalState(ctx context.Context, inv inventory.Inventory, targetNa
 	if err != nil {
 		return etcdRemovalPlan{}, err
 	}
+	target = withReportedKubernetesAddress(ctx, target)
 	expectedPeer := target.EtcdPeerURL()
 	member, err := findNodeEtcdMember(status, target.Name, expectedPeer)
 	if err != nil {
@@ -219,6 +220,26 @@ func planEtcdRemovalState(ctx context.Context, inv inventory.Inventory, targetNa
 		return etcdRemovalPlan{}, fmt.Errorf("removal would leave %d healthy members, below resulting quorum %d", healthySurvivors, postQuorum)
 	}
 	return etcdRemovalPlan{Plan: plan, Coordinator: coordinator, Target: target, Status: status, Member: member}, nil
+}
+
+// withReportedKubernetesAddress asks a node whose configuration declares no
+// Kubernetes address for the one it registered. A node that cannot answer, as a
+// stale member's often cannot, keeps the configured derivation.
+func withReportedKubernetesAddress(ctx context.Context, node inventory.PlannedNode) inventory.PlannedNode {
+	if node.KubernetesAddress.IsValid() {
+		return node
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultManagementTimeout)
+	defer cancel()
+	conn, status, err := connectEtcdNode(ctx, node)
+	if err != nil {
+		return node
+	}
+	defer closeAgentConnection(conn)
+	if addr, ok := reportedKubernetesAddress(status); ok {
+		node.KubernetesAddress = addr
+	}
+	return node
 }
 
 func findNodeEtcdMember(status *agentapi.EtcdStatus, nodeName, peerURL string) (*agentapi.EtcdMember, error) {
@@ -271,16 +292,26 @@ func getEtcdStatus(ctx context.Context, coordinator inventory.PlannedNode) (*age
 }
 
 func connectEtcdCoordinator(ctx context.Context, coordinator inventory.PlannedNode) (cluster.AgentConnection, *agentapi.NodeStatus, error) {
-	conn, err := newWipeClusterConnector().Connect(ctx, coordinator)
+	conn, status, err := connectEtcdNode(ctx, coordinator)
 	if err != nil {
-		return cluster.AgentConnection{}, nil, fmt.Errorf("connect etcd coordinator %s: %w", coordinator.Name, err)
+		return cluster.AgentConnection{}, nil, fmt.Errorf("etcd coordinator %s: %w", coordinator.Name, err)
+	}
+	return conn, status, nil
+}
+
+// connectEtcdNode connects to node and verifies that it is the enrolled
+// installation the inventory names.
+func connectEtcdNode(ctx context.Context, node inventory.PlannedNode) (cluster.AgentConnection, *agentapi.NodeStatus, error) {
+	conn, err := newWipeClusterConnector().Connect(ctx, node)
+	if err != nil {
+		return cluster.AgentConnection{}, nil, fmt.Errorf("connect: %w", err)
 	}
 	nodeStatus, err := conn.Client.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
 	if err != nil {
 		closeAgentConnection(conn)
-		return cluster.AgentConnection{}, nil, fmt.Errorf("inspect node identity through %s: %w", coordinator.Name, err)
+		return cluster.AgentConnection{}, nil, fmt.Errorf("inspect node identity: %w", err)
 	}
-	if err := verifyPlannedStatus(managementTarget{nodeName: coordinator.Name, enrollmentID: coordinator.EnrollmentID, machineID: coordinator.MachineID}, nodeStatus); err != nil {
+	if err := verifyPlannedStatus(managementTarget{nodeName: node.Name, enrollmentID: node.EnrollmentID, machineID: node.MachineID}, nodeStatus); err != nil {
 		closeAgentConnection(conn)
 		return cluster.AgentConnection{}, nil, err
 	}

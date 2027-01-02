@@ -102,6 +102,7 @@ func runEtcdDefrag(ctx context.Context, opts etcdOptions, targetName string, std
 	}
 	req := &agentapi.DefragmentEtcdRequest{ExpectedClusterId: report.GetClusterId()}
 	if target.Name != "" {
+		target = withReportedKubernetesAddress(ctx, target)
 		peerURL := target.EtcdPeerURL()
 		member, err := findNodeEtcdMember(report, target.Name, peerURL)
 		if err != nil {
