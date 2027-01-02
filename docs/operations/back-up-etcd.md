@@ -34,6 +34,11 @@ file then streams to your workstation, where `katlctl` writes it with mode
 success, the command prints the file path, the node, the etcd cluster and
 member IDs, and the snapshot revision, key count, size, and SHA-256 digest.
 
+An etcd `NOSPACE` alarm, raised when the database exceeds its quota, does not
+stop the snapshot, so take one before you start to recover. A member counts as
+healthy when `NOSPACE` is the only reason it does not. Any other alarm, such as
+`CORRUPT`, refuses the snapshot.
+
 A control plane that is unreachable, unhealthy, out of space for the
 snapshot, or running a KatlOS release without this command is reported on
 stderr and skipped. With `--node`, the command stops at that node instead.
