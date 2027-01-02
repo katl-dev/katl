@@ -1406,10 +1406,13 @@ func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase st
 			current.GenerationCommitState = operation.GenerationCommitCandidate
 			nextAction = keptUpgradeNextAction(e.Root, &current)
 		} else {
-			if current.GenerationCommitState == operation.GenerationCommitCandidate && record.CandidateGenerationID != "" {
+			removable := current.GenerationCommitState == operation.GenerationCommitCandidate && record.CandidateGenerationID != ""
+			switch {
+			case removable && releaseErr != nil:
+				nextAction = releaseFailed + "before retrying, " + generation.CandidateRemovalSteps(e.Root, record.CandidateGenerationID, true) + "; " + nextAction
+			case removable:
 				nextAction = removeCandidateFirst(e.Root, record.CandidateGenerationID, nextAction)
-			}
-			if releaseErr != nil {
+			case releaseErr != nil:
 				nextAction = rebootToRelease(generation.NodeName(e.Root)) + nextAction
 			}
 		}
@@ -1438,13 +1441,17 @@ func keptUpgradeNextAction(root string, current *operation.OperationRecord) stri
 			next = "inspect source runtime health and the worker's kubelet diagnostics; correct the failure and retry katlctl kubernetes upgrade"
 		}
 	}
-	if current.CandidateGenerationID != "" {
-		next = removeCandidateFirst(root, current.CandidateGenerationID, next)
+	releaseStuck := current.KubeadmUpgradeEvidence != nil && current.KubeadmUpgradeEvidence.KubeletGateState == upgradeGateReleaseFailed
+	switch {
+	case current.CandidateGenerationID == "" && releaseStuck:
+		return rebootToRelease(generation.NodeName(root)) + next
+	case current.CandidateGenerationID == "":
+		return next
+	case releaseStuck:
+		// One reboot releases both kubelet and the candidate.
+		return releaseFailed + "before retrying, " + generation.CandidateRemovalSteps(root, current.CandidateGenerationID, true) + "; " + next
 	}
-	if current.KubeadmUpgradeEvidence != nil && current.KubeadmUpgradeEvidence.KubeletGateState == upgradeGateReleaseFailed {
-		next = rebootToRelease(generation.NodeName(root)) + next
-	}
-	return next
+	return removeCandidateFirst(root, current.CandidateGenerationID, next)
 }
 
 // restoreSourceKubernetesAfterFailure puts the source payload back where the

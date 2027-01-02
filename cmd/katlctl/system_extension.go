@@ -260,11 +260,12 @@ func replacementDown(unit *agentapi.SystemExtensionUnitStatus) bool {
 	return unit.GetReplacesUnit() != "" && unit.GetActiveState() != "active" && unit.GetActiveState() != "reloading"
 }
 
-// replacementWarning says that a replacing unit is not running.
-func replacementWarning(extension string, unit *agentapi.SystemExtensionUnitStatus) string {
+// replacementWarning says that a replacing unit is not running. flags address
+// the node in the command it suggests.
+func replacementWarning(extension, flags string, unit *agentapi.SystemExtensionUnitStatus) string {
 	setting, _ := manifest.ReplacerSetting(unit.GetReplacesUnit(), unit.GetName())
-	return fmt.Sprintf("%s %s, which replaces %s, is %s/%s; see 'katlctl system-extension status %s'",
-		firstNonEmpty(setting, "replacement"), unit.GetName(), unit.GetReplacesUnit(), unit.GetActiveState(), unit.GetSubState(), extension)
+	return fmt.Sprintf("%s %s, which replaces %s, is %s/%s; see 'katlctl system-extension status %s%s'",
+		firstNonEmpty(setting, "replacement"), unit.GetName(), unit.GetReplacesUnit(), unit.GetActiveState(), unit.GetSubState(), extension, flags)
 }
 
 func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusReport, verbose bool) error {

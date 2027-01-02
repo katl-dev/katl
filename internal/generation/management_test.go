@@ -288,7 +288,7 @@ func TestUnreadableGenerationDoesNotBlockManagement(t *testing.T) {
 			for _, item := range items {
 				listed[item.Spec.GenerationID] = item
 			}
-			if len(listed) != 3 || !strings.Contains(listed["damaged"].UnavailableReason, "katlctl node generations remove damaged") {
+			if len(listed) != 3 || !strings.Contains(listed["damaged"].UnavailableReason, "'katlctl node generations remove damaged <node> --config cluster.yaml'") {
 				t.Fatalf("Inspect() = %+v", items)
 			}
 
@@ -338,7 +338,7 @@ func TestUnreadableGenerationProtection(t *testing.T) {
 		t.Fatalf("Inspect() error = %v", err)
 	}
 	for _, item := range items {
-		if item.Spec.GenerationID == "current" && !strings.Contains(item.UnavailableReason, "protected as active, booted, default, so it is kept; to remove it, run 'katlctl node generations select") {
+		if item.Spec.GenerationID == "current" && !strings.Contains(item.UnavailableReason, "protected as active, booted, default, so it is kept; to remove it, run 'katlctl node generations select OTHER <node> --config cluster.yaml") {
 			t.Fatalf("running generation reason = %q", item.UnavailableReason)
 		}
 	}
@@ -582,9 +582,14 @@ func TestUnreadableBootDefaultRefusesSlotReplacement(t *testing.T) {
 	writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/default/spec.json"), []byte("{"))
 	m, _ := moverOn(t, root, "current")
 
-	err := m.InvalidateSlot("upgrade-1", "22222222-2222-3333-4444-555555555555")
-	if err == nil || !strings.Contains(err.Error(), "generation default is the boot default") {
-		t.Fatalf("InvalidateSlot() error = %v", err)
+	// Admission refuses what staging would, before anything changes.
+	for name, err := range map[string]error{
+		"CheckSlotReplacement": m.CheckSlotReplacement(),
+		"InvalidateSlot":       m.InvalidateSlot("upgrade-1", "22222222-2222-3333-4444-555555555555"),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "generation default is the boot default and its record cannot be read") {
+			t.Fatalf("%s() error = %v", name, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "efi/loader/entries/katl-default.conf")); err != nil {
 		t.Fatalf("default loader entry: %v", err)

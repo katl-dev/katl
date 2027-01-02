@@ -2153,6 +2153,18 @@ func (m *BootMover) Select(ctx context.Context, request SelectRequest) error {
 	})
 }
 
+// CheckSlotReplacement refuses what InvalidateSlot would refuse for an
+// unreadable record, so that admission can refuse before anything changes.
+func (m *BootMover) CheckSlotReplacement() error {
+	return m.readWithAuthority(func(selection BootSelectionRecord, _ string, _ *bootMoveIntent) error {
+		items, err := readManagedGenerations(m.root)
+		if err != nil {
+			return err
+		}
+		return unknownRootSlot(m.root, selection, items)
+	})
+}
+
 // InvalidateSlot removes boot entry points before the caller overwrites the
 // root slot. Generation records stay for diagnostics and shared artifact
 // ownership until garbage collection. Loader entries go only after the move

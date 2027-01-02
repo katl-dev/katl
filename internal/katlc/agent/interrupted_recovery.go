@@ -83,6 +83,10 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 			return err
 		}
 	}
+	node := "<node>"
+	if mover != nil {
+		node = generation.NodeName(mover.Root())
+	}
 	cleanupErr := removeOperationKubernetesIdentity(store, record.OperationID)
 	progress, progressErr := store.VolumeProgress(record.OperationID)
 	_, err := store.Update(record.OperationID, "interrupted-operation-recovered", "interrupted-operation-recovery", func(current operation.OperationRecord) (operation.OperationRecord, error) {
@@ -114,7 +118,7 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 			if candidate != "" && (disposition == generation.CandidateDiscarded || abandoned) {
 				current.GenerationCommitState = operation.GenerationCommitAbandoned
 			}
-			next := interruptedNextAction(current)
+			next := interruptedNextAction(current, node)
 			if disposition == generation.CandidateLinked && current.ConfigApplyRequest != nil {
 				next = "the node may still run part of the interrupted configuration; run the same 'katlctl cluster apply' again, or 'katlctl node reboot' to return to the previous configuration"
 			}
@@ -173,7 +177,7 @@ func failedTrialNextAction(record operation.OperationRecord, trial generation.Tr
 	}
 }
 
-func interruptedNextAction(record operation.OperationRecord) string {
+func interruptedNextAction(record operation.OperationRecord, node string) string {
 	switch {
 	case record.HostUpgradeRequest != nil:
 		return "the KatlOS release in use is unchanged; run the same upgrade again"
@@ -182,7 +186,7 @@ func interruptedNextAction(record operation.OperationRecord) string {
 	case record.BootstrapRequest != nil:
 		return "run the same command again; if it refuses the partly initialized node, reset it with 'katlctl cluster wipe'"
 	case record.KubeadmUpgradeEvidence != nil && record.KubeadmUpgradeEvidence.KubeletGateState == upgradeGateReleaseFailed:
-		return rebootToRelease("") + "check Kubernetes and etcd health before running the same command again; host rollback repairs neither"
+		return rebootToRelease(node) + "check Kubernetes and etcd health before running the same command again; host rollback repairs neither"
 	case record.KubernetesSysextUpdate != nil || record.KubeadmControlPlaneConfig != nil:
 		return "check Kubernetes and etcd health before running the same command again; host rollback repairs neither"
 	default:

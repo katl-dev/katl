@@ -907,6 +907,18 @@ func TestUpgradeStoppedAfterActivationKeepsItsCandidate(t *testing.T) {
 		}
 	}
 
+	t.Run("release failed", func(t *testing.T) {
+		executor, record := upgrade(t, func() ToolResult { return ToolResult{ExitStatus: 1} })
+		current := read(t, executor, record.OperationID)
+		current.KubeadmUpgradeEvidence.KubeletGateState = upgradeGateReleaseFailed
+
+		next := keptUpgradeNextAction(executor.Root, &current)
+
+		if strings.Count(next, "katlctl node reboot") != 1 || !strings.Contains(next, "--config cluster.yaml', then run 'katlctl node generations remove gen1") {
+			t.Fatalf("next action = %q, want one reboot ahead of the removal", next)
+		}
+	})
+
 	failed, record := upgrade(t, func() ToolResult { return ToolResult{ExitStatus: 1} })
 	inProcess := read(t, failed, record.OperationID)
 	if !strings.Contains(inProcess.NextAction, "katlctl node reboot") || !strings.Contains(inProcess.NextAction, "generations remove gen1") {

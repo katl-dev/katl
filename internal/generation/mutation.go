@@ -15,21 +15,23 @@ const RecoveryGuidance = "Repair the cause, then run 'katlctl node reboot <node>
 	"its healthy boot makes it the default and clears the recovery state. " +
 	"If none boots, reinstall the node"
 
-// removeCandidateCommand is the command that removes a pending candidate
-// generation from the node named node.
-func removeCandidateCommand(generationID, node string) string {
-	return fmt.Sprintf("katlctl node generations remove %s %s --config cluster.yaml", generationID, node)
+// NodeCommand is the katlctl command that operator messages from a node name
+// to act on it. words are the command and the arguments ahead of the node name.
+func NodeCommand(node string, words ...string) string {
+	return fmt.Sprintf("katlctl %s %s --config cluster.yaml", strings.Join(words, " "), node)
 }
 
 // CandidateRemovalSteps tells the operator how to remove pending candidate
 // generation id. Removal is refused while the node runs from the candidate, as a
 // failed live change or upgrade leaves it, until a reboot releases it.
-func CandidateRemovalSteps(root, id string) string {
+// rebootFirst asks for that reboot whether or not the candidate needs it, so a
+// caller with its own reason to reboot does not name a second one.
+func CandidateRemovalSteps(root, id string, rebootFirst bool) string {
 	node := NodeName(root)
-	steps := fmt.Sprintf("run '%s'", removeCandidateCommand(id, node))
+	steps := fmt.Sprintf("run '%s'", NodeCommand(node, "node generations remove", id))
 	// Rebooting is safe when the links cannot be read; a refused removal is not.
-	if inUse, err := generationsInUse(root); err != nil || inUse[id] {
-		steps = fmt.Sprintf("run 'katlctl node reboot %s --config cluster.yaml', then %s", node, steps)
+	if inUse, err := generationsInUse(root); rebootFirst || err != nil || inUse[id] {
+		steps = fmt.Sprintf("run '%s', then %s", NodeCommand(node, "node reboot"), steps)
 	}
 	return steps
 }
@@ -73,7 +75,7 @@ func (m *BootMover) ValidateMutationBase(expected string) error {
 		}
 		for _, item := range items {
 			if item.Status.CommitState == CommitStateCandidate {
-				return fmt.Errorf("candidate generation %q is pending, which refuses configuration apply and upgrades. A failed bootstrap or join can be run again. To remove the candidate, %s", item.Spec.GenerationID, CandidateRemovalSteps(m.root, item.Spec.GenerationID))
+				return fmt.Errorf("candidate generation %q is pending, which refuses configuration apply and upgrades. A failed bootstrap or join can be run again. To remove the candidate, %s", item.Spec.GenerationID, CandidateRemovalSteps(m.root, item.Spec.GenerationID, false))
 			}
 		}
 		return nil

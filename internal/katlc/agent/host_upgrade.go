@@ -53,6 +53,13 @@ func (s *Server) validateHostUpgradePlan(ctx context.Context, req *agentapi.Host
 	if err := s.validateCandidateGenerationAvailable(request.CandidateGenerationID); err != nil {
 		return err
 	}
+	mover, err := configuredBootMover(s.BootMover)
+	if err != nil {
+		return err
+	}
+	if err := mover.CheckSlotReplacement(); err != nil {
+		return err
+	}
 	currentID, err := currentGenerationID(s.Root)
 	if err != nil {
 		return fmt.Errorf("read current generation: %w", err)
