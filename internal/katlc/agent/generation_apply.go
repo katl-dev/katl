@@ -1246,7 +1246,43 @@ func (s *Server) validateCandidateGenerationAvailable(generationID string) error
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("read candidate generation directory: %w", err)
 	}
-	return s.validateMutationBase("")
+	baseErr := s.validateMutationBase("")
+	if err := s.refuseOverUnfinishedOperation(baseErr != nil); err != nil {
+		return err
+	}
+	return baseErr
+}
+
+// refuseOverUnfinishedOperation refuses configuration over an operation that
+// startup recovery could not end. When the base is refused, any unfinished
+// operation answers for it: that operation owns the state it left, so advice to
+// remove its candidate would not apply.
+func (s *Server) refuseOverUnfinishedOperation(baseRefused bool) error {
+	inventory, err := s.Store.Inventory()
+	if err != nil {
+		return fmt.Errorf("read node operation history: %w", err)
+	}
+	node := generation.NodeName(s.Root)
+	for _, id := range activeOperationIDs(inventory.Records) {
+		_, unrecovered := s.unrecoveredReason(id)
+		if !unrecovered && !baseRefused {
+			continue
+		}
+		record, err := s.Store.Read(id)
+		if err != nil {
+			return fmt.Errorf("read operation %s: %w", id, err)
+		}
+		status := s.operationStatus(record, false)
+		if !unrecovered {
+			return fmt.Errorf("operation %s is unfinished and blocks changes; follow it with '%s'", id, operationStatusCommand(id, node))
+		}
+		return fmt.Errorf("operation %s is unfinished and blocks changes: %s. Next: %s. Check it with '%s'", id, status.FailureReason, status.NextAction, operationStatusCommand(id, node))
+	}
+	return nil
+}
+
+func operationStatusCommand(operationID, node string) string {
+	return fmt.Sprintf("katlctl operations status %s --config cluster.yaml --node %s --watch", operationID, node)
 }
 
 func currentGenerationID(root string) (string, error) {
