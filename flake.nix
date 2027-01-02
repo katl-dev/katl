@@ -23,7 +23,7 @@
       goPackage = {
         version = "git-${builtins.substring 0 8 revision}";
         src = self;
-        vendorHash = "sha256-RtH1vniJP/JUs/ks+lvo8NI9PtBWbbj92tNtAB0SAWw=";
+        vendorHash = "sha256-9gW9NYOgfnavHtCEnk4GE+tzRQMwxSpR6HdWGc1gcYY=";
         env.CGO_ENABLED = "0";
       };
       buildKatlGo = pkgs: args: pkgs.buildGoModule (goPackage // args);

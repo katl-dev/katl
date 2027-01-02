@@ -26,6 +26,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
+	"github.com/klauspost/compress/zstd"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
@@ -388,6 +389,53 @@ func attachedSBOM(t *testing.T, layout string) (bundle, referrer string, sbom oc
 }
 
 // A download carries no mode, so where it is installed decides it.
+// recompressZstd returns the tar stream of a gzip-compressed archive,
+// compressed with zstd.
+func recompressZstd(t *testing.T, gzipped []byte) []byte {
+	t.Helper()
+	zr, err := gzip.NewReader(bytes.NewReader(gzipped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	zw, err := zstd.NewWriter(&out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(zw, zr); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestBuildReadsZstdSourcesLikeGzipOnes(t *testing.T) {
+	gzipped := archive(t, member{"demo-1.0.0/demo", 0o755, strings.Repeat("program", 4096)})
+	images := func(source []byte, suffix string) map[string][]byte {
+		w := newWorkspace(t, map[string][]byte{"/demo-1.0.0" + suffix: source})
+		w.recipe(t, demoInstall, strings.ReplaceAll(demoVersions(source), ".tar.gz", suffix))
+		built, err := w.buildVersion(t, "1.0.0")
+		if err != nil {
+			t.Fatalf("%s: %v", suffix, err)
+		}
+		resolved, _ := readImages(t, built)
+		files := map[string][]byte{}
+		for _, payload := range resolved.Payloads {
+			files[payload.Descriptor.FileName] = payload.Data
+		}
+		return files
+	}
+	want := images(gzipped, ".tar.gz")
+
+	for _, suffix := range []string{".tar.zst", ".tar.zstd"} {
+		if got := images(recompressZstd(t, gzipped), suffix); !maps.EqualFunc(got, want, bytes.Equal) {
+			t.Errorf("images built from %s differ from those built from .tar.gz", suffix)
+		}
+	}
+}
+
 func TestBuildMakesRawSourcesExecutableInProgramDirectories(t *testing.T) {
 	tool := []byte("tool\n")
 	w := newWorkspace(t, map[string][]byte{"/tool": tool})
@@ -506,7 +554,8 @@ func TestBuildNeedsPinnedVerifiedSources(t *testing.T) {
 
 func TestBuildRejectsContentThatCannotBeAnExtension(t *testing.T) {
 	main := archive(t, member{"demo-1.0.0/demo", 0o755, "one"}, member{"demo-1.0.0/suid", 0o4755, "x"})
-	zstd := append([]byte{0x28, 0xb5, 0x2f, 0xfd}, "compressed"...)
+	xz := append([]byte{0xfd, '7', 'z', 'X', 'Z', 0}, "compressed"...)
+	bzip2 := []byte("BZh91AY&SY compressed")
 	for _, test := range []struct {
 		name    string
 		source  []byte
@@ -540,7 +589,8 @@ func TestBuildRejectsContentThatCannotBeAnExtension(t *testing.T) {
 		},
 		{name: "install outside the images", source: main, want: "install to \"/var/demo\"", install: strings.Replace(demoInstall, "/opt/katl/demo/bin/demo", "/var/demo", 1)},
 		{name: "missing archive member", source: main, want: `no member "demo-1.0.0/absent"`, install: strings.Replace(demoInstall, "demo-${version}/demo", "demo-${version}/absent", 1)},
-		{name: "compression it cannot read", source: zstd, install: demoInstall, want: "zstd-compressed"},
+		{name: "xz source", source: xz, install: demoInstall, want: "xz-compressed"},
+		{name: "bzip2 source", source: bzip2, install: demoInstall, want: "bzip2-compressed"},
 		{name: "nothing to install", source: main, want: "installs nothing"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
