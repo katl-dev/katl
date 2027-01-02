@@ -37,8 +37,10 @@ before anything was done. It blocks nothing, so run the command again.
 
 - Keep console or out-of-band access to the node and this release's installer
   media, which carries `katlc operations repair-journal`.
-- Do not boot the node into a 2026.11.9 root after the repair: it cannot read
-  the repaired journal and forks it again (see Apply step 5).
+- Do not boot the node into a 2026.11.9 root while a repaired operation is in
+  place: it cannot read the repaired journal and forks it again. If 2026.11.9 is
+  the node's only root, set the operation aside first (see
+  [A node whose only root is 2026.11.9](#a-node-whose-only-root-is-2026119)).
 - Do not retry the upgrade to 2026.11.9, which repeats the failure. Repair the
   node first, then upgrade to this release, which reads such journals and
   refuses to write past a damaged one.
@@ -167,9 +169,11 @@ it is, keep the plan output, and report it.
    again later, for example because a 2026.11.9 root booted (see below), run
    the plan and apply again: the new entry is preserved in its own directory
    and the earlier copy stays.
-4. Repeat for every operation the plan listed. Then leave the volume and unmount
-   it. Unmounting fails with "target is busy"
-   while your shell is inside the mount:
+4. Repeat for every operation the plan listed. If 2026.11.9 is the node's only
+   root, now follow
+   [A node whose only root is 2026.11.9](#a-node-whose-only-root-is-2026119)
+   while the volume is still mounted. Then leave the volume and unmount it.
+   Unmounting fails with "target is busy" while your shell is inside the mount:
 
    ```sh
    cd /
@@ -181,9 +185,10 @@ it is, keep the plan output, and report it.
 
    To compare the volume before and after, use `sha256sum` on the files under
    `lib/katl/operations` and `lib/katl/recovery-backups`.
-5. Boot the node into a root that can read the repaired journal, and not into a
-   KatlOS 2026.11.9 root. The shipped 2026.11.9 agent cannot read this journal
-   at all: it stops at the transition from sequence 6 to 7, sees an operation
+5. Boot the node into a root that can read the repaired journal. A node whose
+   only root is 2026.11.9 boots it after setting the operations aside. Otherwise
+   do not boot a KatlOS 2026.11.9 root. The shipped 2026.11.9 agent cannot read
+   this journal at all: it stops at the transition from sequence 6 to 7, sees an operation
    that looks stale and appends a second sequence 7, which forks the journal
    again. Repair cannot prevent that. Boot the 2026.11.8 root, which is the
    default generation after the rolled-back upgrade, or upgrade to this release. At the console, open the boot menu and pick the 2026.11.8 entry if
@@ -198,18 +203,42 @@ it is, keep the plan output, and report it.
    If a 2026.11.9 root already booted and forked the journal again, boot the
    installer media and repeat this procedure from the plan.
 
-   **Limitation: a node whose only root is 2026.11.9.** Such a node has no
-   supported route after the repair. Booting that root re-forks the journal and
-   the agent crash-loops, and upgrading to this release needs a running agent.
-   This is unresolved ([#1541](https://github.com/katl-dev/katl/issues/1541)).
-   Stop before booting that root and keep the repaired state volume as it is.
-   If there is no other root, ask for help before reinstalling; a reinstall
-   discards the node's state.
+## A node whose only root is 2026.11.9
+
+The 2026.11.9 agent cannot read the repaired journal, and upgrading to a release
+that can needs a running agent. Set the repaired operation aside so that
+2026.11.9 starts without it, upgrade, and leave it aside. The operation had
+already finished successfully. Its journal is kept on the volume, but
+`katlctl operations list` and `katlctl operations status` no longer show it.
+
+Do this only for operations that apply reported as `repaired` or
+`already-repaired`, with the volume still mounted read-write on the installer
+media. Set `id` to the operation and move its directory:
+
+```sh
+id=OPERATION_ID
+mv "/mnt/katl-var/lib/katl/operations/$id" \
+  "/mnt/katl-var/lib/katl/recovery-backups/set-aside-$id"
+```
+
+Unmount the volume as in step 4 above and boot the 2026.11.9 root. If the agent
+again reports `duplicate valid journal sequence`, another old operation has the
+same history: boot the installer media again, then plan, apply and set aside
+that operation too. Once the agent is up, upgrade the node to this release or
+later; see [Upgrade a KatlOS host](upgrade-host.md):
+
+```sh
+katlctl node upgrade cp-1 --config ./cluster.yaml --version VERSION
+```
+
+Do not move the directory back. The 2026.11.9 root remains the rollback target
+of that upgrade, and it would fork the journal again.
 
 ## Check the node
 
-The node boots 2026.11.8 or this release, and the agent starts. Check the node and the original
-operation from your workstation:
+The node boots 2026.11.8 or this release, and the agent starts. Check the node
+and the original operation from your workstation. An operation you set aside is
+not listed; check only the node:
 
 ```sh
 katlctl node status cp-1 --config ./cluster.yaml
@@ -226,8 +255,9 @@ conditions the failed upgrade can leave behind, separately:
   workloads that were pending have started. A node that reports `Ready` can
   still be cordoned.
 
-Keep `recovery-backups/journal-fork-ID-HASH` until the node has upgraded successfully
-on this release.
+Keep `recovery-backups/journal-fork-ID-HASH`, and any
+`recovery-backups/set-aside-ID`, until the node has upgraded successfully on
+this release.
 
 Upgrade the node to this release; see
 [Upgrade a KatlOS host](upgrade-host.md).
