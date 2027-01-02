@@ -162,6 +162,31 @@ An extension cannot yet ship udev rules, D-Bus policy or service files,
 firmware, `sysctl.d` or `modules-load.d` fragments, or CDI specifications.
 Inspection refuses them, so the build fails. Remove these files.
 
+### Requirements
+
+Some of what an extension needs of a node cannot be read from its images, such as
+the shim API that a containerd runtime speaks. List it in the recipe:
+
+```yaml
+requires:
+  - kind: interface
+    name: containerd.shim
+    comparison: any-of
+    operand: ["3"]
+```
+
+Each entry is written as the bundle's manifest holds it:
+
+| `kind` | `name` | `comparison` | `operand` |
+| --- | --- | --- | --- |
+| `interface` | `containerd.shim` | `any-of` | The shim API versions the extension's shim serves, such as `["3"]` |
+| `interface` | `containerd.config` | `exact` | The containerd configuration versions it accepts, such as `["3"]` |
+| `interface` | `systemd` | `floor` | The oldest systemd version it runs on, such as `"258"` |
+
+Quote every version. `build` adds the `abi` and `path-class` requirements itself
+and refuses a recipe that lists one. A node admits the selection only when it
+meets every requirement.
+
 To compile from source, add `build` to the recipe and write the script it names:
 
 ```yaml
@@ -218,8 +243,10 @@ included, and needs a new `revision` before it can be published.
 
 The bundle declares the
 requirements and claims that bundle inspection derives from those images, so
-the recipe lists neither. The one claim a recipe states is `replacesUnits`,
-which inspection checks against the images and never derives. The command states the version entry, the
+the recipe repeats none of them. The one claim a recipe states is
+`replacesUnits`, which inspection checks against the images and never derives,
+and it states the [requirements that no image shows](#requirements) under
+`requires`. The command states the version entry, the
 architecture, the layout's path, the bundle's manifest digest and the SBOM's
 digest and path, and names the `test` command that checks the extension against a
 target, which `build` does not do.

@@ -90,6 +90,12 @@ func TestParseRecipeRejects(t *testing.T) {
 		{"unknown substitution", strings.Replace(valid, "v${version}", "v${tag}", 1), "${tag} is not a substitution"},
 		{"install from a missing source", strings.Replace(valid, "from: main", "from: other", 1), `no such source`},
 		{"source over ftp", strings.Replace(valid, "https://github.com", "ftp://github.com", 1), "http or https"},
+		{"declared abi", valid + "requires: [{kind: abi, comparison: equals, operand: katl-extension-1}]\n", "derives every abi requirement"},
+		{"declared path class", valid + "requires: [{kind: path-class, comparison: provided, operand: core}]\n", "derives every path-class requirement"},
+		{"unknown interface", valid + "requires: [{kind: interface, name: containerd.cri, comparison: any-of, operand: [\"1\"]}]\n", `unknown interface "containerd.cri"`},
+		{"unquoted versions", valid + "requires: [{kind: interface, name: containerd.shim, comparison: any-of, operand: [3]}]\n", "array of 1 to 16 version strings"},
+		{"requirement without an evaluator", valid + "requires: [{kind: kernel-module, comparison: present, operand: kvm}]\n", `no evaluator for "kernel-module"`},
+		{"unknown requirement field", valid + "requires: [{kind: interface, value: 1}]\n", "field value not found"},
 		{"two documents", valid + "---\n" + valid, "exactly one YAML document"},
 		{"reserved name", strings.ReplaceAll(valid, "name: demo", "name: katl-demo"), "invalid extension id"},
 	} {

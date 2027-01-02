@@ -1279,6 +1279,11 @@ versions:
         sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
+An optional `requires:` list beside `versions:` holds the [requirements](#bundle-contract)
+that inspection cannot derive from the images, such as `containerd.shim`, as the
+manifest writes them. The build derives the `abi` and `path-class` entries, and a
+recipe that lists one is refused.
+
 An entry holds a `version`, a `revision` and its `sources`. A source is a
 `url`, a `sha256` and an optional [`license`](#sbom), and `${version}` and
 `${arch}` are the only substitutions in a URL. The recipe entry is

@@ -37,7 +37,8 @@ var (
 	directoryName    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
-func validateRequirements(requirements []extensionfacts.Requirement) error {
+// ValidateRequirements checks the requires list of a v3 manifest.
+func ValidateRequirements(requirements []extensionfacts.Requirement) error {
 	if len(requirements) < 1 || len(requirements) > 64 {
 		return fmt.Errorf("requires must contain 1 to 64 entries")
 	}
