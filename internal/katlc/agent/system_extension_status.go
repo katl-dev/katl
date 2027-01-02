@@ -132,14 +132,21 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 	return out, nil
 }
 
-// generationRecordError reports a generation whose record is there and cannot be
-// read, and how to leave it.
+// generationRecordError reports a generation whose record, including the
+// configuration recorded with it, is there and cannot be read, and how to leave
+// it. Node status derives nothing from such a record, because every node command
+// reads status first, including the ones that lead off it.
 func generationRecordError(root, id string) error {
 	if id == "" {
 		return nil
 	}
 	_, _, err := generation.ReadGeneration(root, id)
 	if err == nil || errors.Is(err, os.ErrNotExist) {
+		// Selection is refused while the node cannot tell what its running
+		// configuration holds, so no way out is offered for it here.
+		if _, err := generationManifest(root, id); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return unreadableCommittedGeneration(root, id, id, err)
+		}
 		return nil
 	}
 	node := generation.NodeName(root)

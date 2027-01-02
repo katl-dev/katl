@@ -636,6 +636,10 @@ katlctl node reboot cp-1 --config ./cluster.yaml
 katlctl node generations remove GENERATION cp-1 --config ./cluster.yaml
 ```
 
+While the damaged generation is running or next to boot, `katlctl node status`
+names it and leaves out extension status. While it is running, status also
+leaves out volume status.
+
 Select without `--one-shot`: a node cannot return to a damaged boot default, so
 that is refused. Until the node has moved, a host upgrade is refused while the
 boot default or next boot has a damaged `spec.json`, because the root slot it
