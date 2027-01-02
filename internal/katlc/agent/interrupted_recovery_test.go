@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -444,6 +445,66 @@ func TestInterruptedLiveApplyAcceptsTheSameKubeadmChangeAgain(t *testing.T) {
 	}
 	if target, err := os.Readlink(link); err != nil || !strings.Contains(target, "/generation-retry/") {
 		t.Fatalf("link after retry = %q, %v", target, err)
+	}
+}
+
+// An unfinished operation owns its candidate, so a plan answers for the
+// operation instead of advising removal of the candidate.
+func TestPlanOverUnfinishedOperationNamesIt(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		recovery  error
+		wantParts []string
+	}{
+		{
+			name:      "startup recovery failed",
+			recovery:  errors.New("candidate directory is immutable"),
+			wantParts: []string{"startup recovery failed: candidate directory is immutable", "Next: " + unrecoveredNextAction},
+		},
+		{name: "not yet recovered"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := newTestServer(t)
+			writeConfigApplyBaseState(t, server.Root)
+			executor := newExecutorFor(server.BootMover, server.Root, server.Store, server.AgentStartID)
+			executor.Async = false
+			executor.ConfigApplyRunner = cutRunner{link: filepath.Join(server.Root, "run/confexts/katl-node"), candidate: "generation-live"}
+			server.Dispatcher = executor
+			runUntilPowerCut(t, func() error {
+				_, err := server.ApplyGeneration(context.Background(), &agentapi.GenerationApplyRequest{
+					ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "interrupted", Actor: "test",
+					CandidateGenerationId: "generation-live", ConfigYaml: configApplyLiveYAML(),
+				})
+				return err
+			})
+			inventory, err := server.Store.Inventory()
+			if err != nil || len(inventory.Records) != 1 {
+				t.Fatalf("operations = %+v, %v", inventory.Records, err)
+			}
+			id := inventory.Records[0].OperationID
+			if test.recovery != nil {
+				server.noteUnrecovered(id, test.recovery)
+			}
+
+			planned, err := server.ValidateConfig(context.Background(), &agentapi.ValidateConfigRequest{
+				ApiVersion: APIVersion, Kind: "ValidateConfigRequest", ClientRequestId: "again", Actor: "test",
+				ExpectedMachineId: testMachineID, ApplyMode: generation.ApplyModeLive,
+				CandidateGenerationId: "generation-again", NodeName: "node-a", ExpectedInventoryNodeName: "node-a",
+				ConfigYaml: configApplyLiveYAML(),
+			})
+
+			if err != nil || planned.Accepted {
+				t.Fatalf("plan = %+v, %v", planned, err)
+			}
+			for _, want := range append(test.wantParts, "katlctl operations status "+id+" --config cluster.yaml --node ") {
+				if !strings.Contains(planned.FailureReason, want) {
+					t.Errorf("failure = %q, want %q", planned.FailureReason, want)
+				}
+			}
+			if strings.Contains(planned.FailureReason, "generations remove") {
+				t.Errorf("failure = %q, must not advise removing the candidate", planned.FailureReason)
+			}
+		})
 	}
 }
 
