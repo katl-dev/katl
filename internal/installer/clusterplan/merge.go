@@ -29,6 +29,10 @@ func mergeLayer(base, next NodeLayer) (NodeLayer, error) {
 		policy := *next.GenerationRetention
 		out.GenerationRetention = &policy
 	}
+	if next.TimeSync != nil {
+		timeSync := *next.TimeSync
+		out.TimeSync = &timeSync
+	}
 	if strings.TrimSpace(next.Hostname) != "" {
 		out.Hostname = strings.TrimSpace(next.Hostname)
 	}

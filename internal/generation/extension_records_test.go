@@ -616,3 +616,24 @@ func TestExtensionRecordsKeepHookedFileContent(t *testing.T) {
 		t.Fatalf("ReadExtensionRecords() of altered content = %v, want damage", err)
 	}
 }
+
+// A release that reads only recordVersion 1 must not be handed the replacing
+// unit, which it cannot decode.
+func TestExtensionRecordsKeepReplacers(t *testing.T) {
+	useWriterVersion(t, "2026.11.9")
+	root := t.TempDir()
+	entry := testExtensionEntry("registry.example/ext/chrony", testOCIDigestA, testBundleDigestA, "systemd.units")
+	entry.Record.Claims = []extensionfacts.Claim{{Kind: extensionfacts.ReplacesUnitClaim, Name: "systemd-timesyncd.service"}}
+	entry.Record.Replacers = map[string]string{"systemd-timesyncd.service": "chronyd.service"}
+
+	_, dir := writeTestGeneration(t, root, "gen", &ExtensionRecords{Extensions: []ExtensionEntry{entry}})
+
+	data, err := os.ReadFile(filepath.Join(dir, "extensions.json"))
+	if err != nil || !bytes.Contains(data, []byte(`"recordVersion": 2`)) {
+		t.Fatalf("attachment = %s, %v; want recordVersion 2", data, err)
+	}
+	records, err := ReadExtensionRecords(root, "gen")
+	if err != nil || records == nil || !reflect.DeepEqual(records.Extensions, []ExtensionEntry{entry}) {
+		t.Fatalf("ReadExtensionRecords() = %+v, %v; want the replacer back", records, err)
+	}
+}

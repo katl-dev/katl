@@ -1,6 +1,7 @@
 package configapply
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -31,13 +32,14 @@ func TestReplacedUnitsAreNotEnabled(t *testing.T) {
 	// Unmasking in the configuration adds the default to the enabled units,
 	// which a live change must not start over the replacement.
 	masked := manifest.NodeConfig{HostConfiguration: manifest.HostConfiguration{MaskedUnits: replaced}}
-	change := planHostConfigurationChange(runningHostConfiguration(masked, replaced), runningHostConfiguration(manifest.NodeConfig{}, replaced), t.TempDir())
+	running := []systemextensionbundle.Replacement{{Unit: "systemd-timesyncd.service", Repository: "registry.example/chrony"}}
+	change := planHostConfigurationChange(runningHostConfiguration(masked, running), runningHostConfiguration(manifest.NodeConfig{}, running), t.TempDir())
 	for _, command := range change.Commands {
 		if slices.Contains(command.Argv, "systemd-timesyncd.service") && slices.Contains(command.Argv, "enable") {
 			t.Errorf("live change enables the replaced unit: %q", command.Argv)
 		}
 	}
-	if slices.Contains(runningHostConfiguration(manifest.NodeConfig{}, replaced).EnabledUnits, "systemd-timesyncd.service") {
+	if slices.Contains(runningHostConfiguration(manifest.NodeConfig{}, running).EnabledUnits, "systemd-timesyncd.service") {
 		t.Error("running configuration enables the replaced unit")
 	}
 }
@@ -86,5 +88,97 @@ func TestReplacementWarnings(t *testing.T) {
 	node.SystemExtensions = nil
 	if got := replacementWarnings(node, records); len(got) != 0 {
 		t.Errorf("warnings without the selection = %q", got)
+	}
+}
+
+// The provider's unit file comes with its extension, so enabling it while that
+// is not mounted would fail the activation, and timesyncd has to keep time.
+func TestTimeProviderActivation(t *testing.T) {
+	const timeSync, provider = "systemd-timesyncd.service", "chronyd.service"
+	node := manifest.NodeConfig{TimeSync: manifest.TimeSync{Provider: provider}}
+	for _, test := range []struct {
+		name            string
+		replaced        []string
+		enabled, absent string
+	}{
+		{name: "mounted", replaced: []string{timeSync}, enabled: provider, absent: timeSync},
+		{name: "not mounted", enabled: timeSync, absent: provider},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plan, err := PrepareSystemdActivation(t.Context(), mergedGenerationRoot(t), node, test.replaced, &fakeCommandRunner{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			var enabled []string
+			for _, command := range plan.Commands {
+				if command.Name == "systemd-units-enable" {
+					enabled = command.Argv
+				}
+			}
+			if !slices.Contains(enabled, test.enabled) || slices.Contains(enabled, test.absent) {
+				t.Errorf("enable command = %q, want %s without %s", enabled, test.enabled, test.absent)
+			}
+		})
+	}
+}
+
+// A provider reads its extension's configuration, so a change to it reaches the
+// provider although the selection lists no unit.
+func TestTimeProviderReloadsWithItsConfiguration(t *testing.T) {
+	const provider = "chronyd.service"
+	node := func(content string) manifest.NodeConfig {
+		return manifest.NodeConfig{
+			TimeSync: manifest.TimeSync{Provider: provider},
+			SystemExtensions: []manifest.SystemExtension{{
+				Bundle: "registry.example/chrony:4",
+				Configuration: manifest.SystemExtensionConfiguration{Files: []manifest.HostConfigurationFile{{
+					Path: "/etc/chrony/chrony.conf", Content: new(content),
+				}}},
+			}},
+		}
+	}
+	replaced := []systemextensionbundle.Replacement{{Unit: "systemd-timesyncd.service", Repository: "registry.example/chrony"}}
+
+	change := planHostConfigurationChange(runningHostConfiguration(node("pool a\n"), replaced), runningHostConfiguration(node("pool b\n"), replaced), t.TempDir())
+
+	if got := change.unitNotifications[provider]; got != "try-reload-or-restart" {
+		t.Errorf("notification of %s = %q, want try-reload-or-restart", provider, got)
+	}
+}
+
+func TestTimeProviderChange(t *testing.T) {
+	const provider = "chronyd.service"
+	installed := manifest.Manifest{Node: manifest.NodeConfig{TimeSync: manifest.TimeSync{Provider: provider}}}
+	unchanged := []manifest.SystemExtension{}
+	for _, test := range []struct {
+		name    string
+		overlay NodeOverlay
+		want    string
+		changed bool
+	}{
+		{name: "request without extensions keeps it", want: provider},
+		{name: "request with extensions and no setting drops it", overlay: NodeOverlay{SystemExtensions: &unchanged}, changed: true},
+		{name: "same provider", overlay: NodeOverlay{TimeSync: &manifest.TimeSync{Provider: provider}}, want: provider},
+		{name: "dropped", overlay: NodeOverlay{TimeSync: &manifest.TimeSync{}}, changed: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			merged, changes, _, _, err := mergeRuntimeConfig(TrustedBundleRequest{
+				Root:            t.TempDir(),
+				CurrentManifest: installed,
+				ClusterDefaults: test.overlay,
+			})
+
+			if test.changed {
+				if err != nil || !containsChangeDomain(changes, DomainSystemExtensions) {
+					t.Fatalf("mergeRuntimeConfig() = %+v, %v; want a system extension change", changes, err)
+				}
+			} else if !errors.Is(err, ErrNoChanges) {
+				t.Fatalf("mergeRuntimeConfig() error = %v, want no change", err)
+			}
+			if merged.Node.TimeSync.Provider != test.want {
+				t.Fatalf("provider = %q, want %q", merged.Node.TimeSync.Provider, test.want)
+			}
+		})
 	}
 }

@@ -198,7 +198,10 @@ func (i *inspector) unit(name string, data []byte) {
 		i.unitReference(name, key, value)
 		if section == "Unit" && key == "Conflicts" {
 			for _, word := range strings.Fields(value) {
-				i.conflicts[word] = name
+				if i.conflicts[word] == nil {
+					i.conflicts[word] = map[string]string{}
+				}
+				i.conflicts[word][path.Base(unit)] = name
 			}
 		}
 		if section != "Service" && section != "Socket" && section != "Mount" && section != "Swap" {
@@ -266,10 +269,17 @@ func (i *inspector) replacements(declared []extensionfacts.Claim) {
 		if claim.Kind != extensionfacts.ReplacesUnitClaim {
 			continue
 		}
-		if unit, found := i.conflicts[claim.Name]; found {
-			i.claim(unit, claim)
-		} else {
+		units := slices.Sorted(maps.Keys(i.conflicts[claim.Name]))
+		switch {
+		case len(units) == 0:
 			i.reject("claim", "manifest.claims", "claim %s/%s needs a unit of the image with Conflicts=%s in [Unit]. Add it, or remove the claim", claim.Kind, claim.Name, claim.Name)
+		case len(units) > 1:
+			i.reject("claim", "manifest.claims", "claim %s/%s has units %s with Conflicts=%s. Exactly one unit replaces it; remove Conflicts= from the others", claim.Kind, claim.Name, strings.Join(units, ", "), claim.Name)
+		case !strings.HasSuffix(units[0], ".service") || strings.Contains(units[0], "@"):
+			i.reject("claim", "manifest.claims", "claim %s/%s is replaced by %s, which is not a service with a concrete name. Put Conflicts= in a .service unit", claim.Kind, claim.Name, units[0])
+		default:
+			i.replacers[claim.Name] = units[0]
+			i.claim(i.conflicts[claim.Name][units[0]], claim)
 		}
 	}
 }

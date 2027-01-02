@@ -147,21 +147,26 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	apply := func(name string, wantFailure bool, daemon, bystander string) {
 		t.Helper()
 		selections := "  systemExtensionSelections: []\n"
+		desired := configuration
 		if daemon != "" || bystander != "" {
 			selections = "  systemExtensionSelections:\n"
-			for _, selection := range [][2]string{{daemon, daemonExtension}, {bystander, bystanderExtension}} {
-				if selection[0] == "" {
-					continue
-				}
-				selections += "    - bundle: " + selection[0] + "\n      units:\n        - name: " + selection[1] + ".service\n          enable: true\n"
-				if selection[1] == daemonExtension {
-					selections += "        - name: " + selection[1] + "-wait.service\n          enable: true\n"
-				}
+		}
+		if daemon != "" {
+			// The daemon replaces timesyncd, so the time setting is what
+			// enables it.
+			const defaults = "  clusterDefaults:\n"
+			if !strings.Contains(desired, defaults) {
+				t.Fatalf("the node configuration has no cluster defaults:\n%s", desired)
 			}
+			desired = strings.Replace(desired, defaults, defaults+"    timeSync:\n      provider: "+daemonExtension+".service\n", 1)
+			selections += "    - bundle: " + daemon + "\n      units:\n        - name: " + daemonExtension + "-wait.service\n          enable: true\n"
+		}
+		if bystander != "" {
+			selections += "    - bundle: " + bystander + "\n      units:\n        - name: " + bystanderExtension + ".service\n          enable: true\n"
 		}
 		version++
 		file := filepath.Join(t.TempDir(), name+".yaml")
-		if err := os.WriteFile(file, []byte(strings.Replace(configuration, `desiredVersion: "101"`, fmt.Sprintf(`desiredVersion: "%d"`, version), 1)+selections), 0o600); err != nil {
+		if err := os.WriteFile(file, []byte(strings.Replace(desired, `desiredVersion: "101"`, fmt.Sprintf(`desiredVersion: "%d"`, version), 1)+selections), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		submitKatlctlConfigApply(t, ctx, result, katlctl, endpoint, name, "", "2026.11.22-"+name, file, wantFailure)

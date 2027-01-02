@@ -37,9 +37,12 @@ type Record struct {
 	ArtifactKind string        `json:"artifactKind"`
 	Requires     []Requirement `json:"requires,omitempty"`
 	Claims       []Claim       `json:"claims,omitempty"`
-	Images       []Image       `json:"images,omitempty"`
-	ELFObjects   []ELFObject   `json:"elfObjects,omitempty"`
-	HookedFiles  []HookedFile  `json:"hookedFiles,omitempty"`
+	// Replacers maps each unit of a replaces-unit claim to the unit of the
+	// bundle that replaces it.
+	Replacers   map[string]string `json:"replacers,omitempty"`
+	Images      []Image           `json:"images,omitempty"`
+	ELFObjects  []ELFObject       `json:"elfObjects,omitempty"`
+	HookedFiles []HookedFile      `json:"hookedFiles,omitempty"`
 }
 
 // ReplacedUnits returns the base units that the extension replaces.

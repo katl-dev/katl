@@ -454,3 +454,50 @@ func extensionPolicyRender(policy extensionprovenance.Policy, admissions []exten
 		ExtensionAdmission:        extensionAdmission,
 	}
 }
+
+// An agent that reads the setting always receives it, so that dropping a
+// provider reverts it there. An older agent refuses the field.
+func TestRenderTimeProvider(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		provider  string
+		supported bool
+		want      any
+		refused   bool
+	}{
+		{name: "provider", provider: "chronyd.service", supported: true, want: map[string]any{"provider": "chronyd.service"}},
+		{name: "unset", supported: true, want: map[string]any{}},
+		{name: "unset for an older agent"},
+		{name: "timesyncd for an older agent", provider: "systemd-timesyncd.service"},
+		{name: "provider for an older agent", provider: "chronyd.service", refused: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := extensionPolicyRender(extensionprovenance.Policy{}, nil, false)
+			request.Manifest.Node.TimeSync.Provider = test.provider
+			request.TimeSyncProvider = test.supported
+
+			data, err := RenderNodeConfigurationChange(request)
+
+			if test.refused {
+				if err == nil || !strings.Contains(err.Error(), "upgrade cp-1 to a release that supports it first") {
+					t.Fatalf("render error = %v, want upgrade guidance naming cp-1", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var document struct {
+				Spec struct {
+					NodeOverrides map[string]map[string]any `yaml:"nodeOverrides"`
+				} `yaml:"spec"`
+			}
+			if err := yaml.Unmarshal(data, &document); err != nil {
+				t.Fatal(err)
+			}
+			if got := document.Spec.NodeOverrides["cp-1"]["timeSync"]; !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("timeSync = %#v, want %#v\n%s", got, test.want, data)
+			}
+		})
+	}
+}

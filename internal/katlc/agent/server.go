@@ -83,6 +83,7 @@ var bootstrapOperationKinds = []string{
 	OperationKindEtcdMemberRemove,
 	configapply.OperationKindExtensionAdmission,
 	configapply.OperationKindEncryptedVolumes,
+	configapply.OperationKindTimeSyncProvider,
 }
 
 type Dispatcher interface {

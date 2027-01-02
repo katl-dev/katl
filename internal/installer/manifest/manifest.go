@@ -64,6 +64,7 @@ type NodeConfig struct {
 	SystemRole            string                       `json:"systemRole" yaml:"systemRole"`
 	Kernel                KernelConfig                 `json:"kernel,omitempty,omitzero" yaml:"kernel,omitempty"`
 	HostConfiguration     HostConfiguration            `json:"hostConfiguration,omitempty,omitzero" yaml:"hostConfiguration,omitempty"`
+	TimeSync              TimeSync                     `json:"timeSync,omitzero" yaml:"timeSync,omitempty"`
 	SystemExtensions      []SystemExtension            `json:"systemExtensions,omitempty" yaml:"systemExtensions,omitempty"`
 	SystemExtensionPolicy extensionprovenance.Policy   `json:"systemExtensionPolicy,omitzero" yaml:"systemExtensionPolicy,omitempty"`
 	Kubernetes            KubernetesConfig             `json:"kubernetes,omitempty" yaml:"kubernetes,omitempty"`
@@ -629,6 +630,9 @@ func ValidateWithOptions(manifest Manifest, options ValidateOptions) error {
 	}
 	if err := ValidateHostConfiguration(manifest.Node.HostConfiguration, false); err != nil {
 		return fmt.Errorf("node.hostConfiguration: %w", err)
+	}
+	if err := manifest.Node.TimeSync.Validate(manifest.Node.HostConfiguration.MaskedUnits); err != nil {
+		return fmt.Errorf("node.%w", err)
 	}
 	if err := manifest.Node.SystemExtensionPolicy.Validate(extensionrelease.ValidateRepository); err != nil {
 		return fmt.Errorf("node.systemExtensionPolicy: %w", err)

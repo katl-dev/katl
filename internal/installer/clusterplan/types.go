@@ -54,6 +54,7 @@ type Node struct {
 
 type NodeLayer struct {
 	GenerationRetention *generation.Retention      `json:"generationRetention,omitempty" yaml:"generationRetention,omitempty"`
+	TimeSync            *manifest.TimeSync         `json:"timeSync,omitempty" yaml:"timeSync,omitempty"`
 	Hostname            string                     `yaml:"hostname,omitempty" json:"hostname,omitempty"`
 	SSH                 manifest.SSHIdentity       `yaml:"ssh,omitempty" json:"ssh,omitempty"`
 	Kernel              *manifest.KernelConfig     `yaml:"kernel,omitempty" json:"kernel,omitempty"`

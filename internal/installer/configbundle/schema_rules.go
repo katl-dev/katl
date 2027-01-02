@@ -97,6 +97,10 @@ func sourceSchemaFieldRule(t reflect.Type, field string) schemaFieldRule {
 		return schemaFieldRule{Description: "Minimum number of newest generations to retain per OS version.", Default: 5, Minimum: &minimum}
 	case "generation.Retention.maxAge":
 		return schemaFieldRule{Description: "Also retain generations younger than this age; accepts whole days such as 30d or Go durations such as 720h. 0d disables the age floor.", Default: "30d"}
+	case "configbundle.SourceNode.timeSync", "configbundle.SourceNodeLayer.timeSync":
+		return description("What keeps the node clock synchronised. Node settings replace the defaults setting.")
+	case "manifest.TimeSync.provider":
+		return description("Service of a selected extension that replaces systemd-timesyncd.service, such as chronyd.service.")
 	case "configbundle.SourceNode.kernel", "configbundle.SourceNodeLayer.kernel":
 		return description("Kernel command-line options owned by the operator.")
 	case "configbundle.SourceNode.hostConfiguration", "configbundle.SourceNodeLayer.hostConfiguration":

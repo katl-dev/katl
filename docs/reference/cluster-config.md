@@ -553,9 +553,8 @@ built-in fallback servers; set your own with a
 `/etc/systemd/timesyncd.conf.d` drop-in in a [file set](#file-sets). Listing
 the unit is allowed and changes nothing, and removing it from the list does not
 stop it. A node that keeps time another way turns it off with
-[`maskedUnits`](#masked-units). An extension that
-[replaces the service](katl-extension.md#build-a-system-extension) turns it off
-by itself; remove the unit from `enabledUnits` before you select one.
+[`maskedUnits`](#masked-units). To keep time with a daemon from a system
+extension, set [`timeSync.provider`](#time-sync-provider).
 
 A node's list replaces the defaults; `enabledUnits: []` clears inherited
 enablement. Removing a unit stops it and removes Katl's runtime enablement,
@@ -582,6 +581,40 @@ dependency transactions. On failure it restores the previous configuration,
 runtime enablement, and observed service state. Unit removal stops the service
 before its old files disappear. Native unit dependencies can affect additional
 units; use them with the same care as with ordinary systemd administration.
+
+### Time sync provider
+
+`timeSync.provider` names the service of a selected system extension that keeps
+time in place of `systemd-timesyncd.service`:
+
+```yaml
+spec:
+  defaults:
+    systemExtensions:
+      - bundle: ghcr.io/example/extensions/chrony:v4.8-katl.1
+    timeSync:
+      provider: chronyd.service
+```
+
+The selected extension must declare that it
+[replaces](katl-extension.md#build-a-system-extension)
+`systemd-timesyncd.service`, and the provider must be the unit that does. Katl
+enables the provider and masks `systemd-timesyncd.service`, so neither needs to
+be listed in `enabledUnits` or `maskedUnits`. A node's `timeSync` replaces the
+default. Removing the setting together with the extension brings
+`systemd-timesyncd.service` back.
+
+`config bundle` does not open extensions, so it accepts a selection that a
+node later refuses. `cluster apply` refuses it while it validates, before it
+changes any node:
+
+- the extension replaces `systemd-timesyncd.service` and `timeSync.provider` is
+  not set;
+- no selected extension provides the named provider as a replacement;
+- `systemd-timesyncd.service` is in the node's `maskedUnits` together with a
+  provider;
+- `systemd-timesyncd.service` is in `enabledUnits` while the extension is
+  selected.
 
 ### Masked units
 

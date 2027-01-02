@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/systemdunit"
 )
 
@@ -27,7 +28,7 @@ import (
 // so they are not enabled; the target's Wants= on one has no effect.
 func PrepareSystemdActivation(ctx context.Context, root string, node manifest.NodeConfig, replaced []string, runner CommandRunner) (HostConfigurationActivationPlan, error) {
 	activation := node.UnitActivation()
-	activation.Enabled = enablable(activation.Enabled, replaced)
+	activation.Enabled = enablable(activation.Enabled, slices.Concat(replaced, node.UnmountedReplacers(replaced)))
 	var plan HostConfigurationActivationPlan
 	// Early services may have started before confext merging. Reapply their
 	// configuration only after all extensions are visible. Units not yet active
@@ -380,9 +381,25 @@ func enablable(units, replaced []string) []string {
 
 // runningHostConfiguration is the effective configuration of node on a running
 // system on which the replaced units are masked.
-func runningHostConfiguration(node manifest.NodeConfig, replaced []string) manifest.HostConfiguration {
+func runningHostConfiguration(node manifest.NodeConfig, replaced []systemextensionbundle.Replacement) manifest.HostConfiguration {
 	config := effectiveHostConfiguration(node)
-	config.EnabledUnits = enablable(config.EnabledUnits, replaced)
+	replacers := node.Replacers()
+	var units []string
+	for _, replacement := range replaced {
+		units = append(units, replacement.Unit)
+
+		// The replacing unit reads the extension's configuration whether or not
+		// the selection lists it under units.
+		name := "systemExtensions[" + replacement.Repository + "]"
+		set, found := config.Sets[name]
+		unit := replacers[replacement.Unit]
+		if !found || unit == "" || slices.Contains(config.MaskedUnits, unit) {
+			continue
+		}
+		set.Notify.Systemd = append(set.Notify.Systemd, manifest.HostConfigurationSystemdNotification{Unit: unit, Action: "try-reload-or-restart"})
+		config.Sets[name] = set
+	}
+	config.EnabledUnits = enablable(config.EnabledUnits, slices.Concat(units, node.UnmountedReplacers(units)))
 	return config
 }
 

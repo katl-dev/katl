@@ -181,6 +181,7 @@ type NodeOverlay struct {
 	SystemRole              string
 	Kernel                  *manifest.KernelConfig
 	HostConfiguration       *manifest.HostConfiguration
+	TimeSync                *manifest.TimeSync
 	SystemExtensions        *[]manifest.SystemExtension
 	Volumes                 *[]manifest.Volume
 	Kubernetes              *manifest.KubernetesConfig
@@ -506,7 +507,7 @@ func ApplyTrustedBundle(ctx context.Context, request TrustedBundleRequest) (_ Tr
 		}
 		executor.StatusPath = statusPath
 		if containsChangeDomain(changes, DomainHostConfiguration) {
-			replaced, err := request.replacedUnits()
+			replaced, err := request.replacements()
 			if err != nil {
 				return TrustedBundleResult{}, err
 			}
@@ -772,7 +773,7 @@ func declaresSystemExtensions(overlays ...NodeOverlay) bool {
 // arbitrary-etc files and the API proxy files that Katl renders.
 func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Change, []confext.NativeEtcFile, []confext.NativeEtcFile, error) {
 	merged := request.CurrentManifest
-	replaced, err := request.replacedUnits()
+	replaced, err := request.replacements()
 	if err != nil {
 		return manifest.Manifest{}, nil, nil, nil, err
 	}
@@ -809,6 +810,25 @@ func mergeRuntimeConfig(request TrustedBundleRequest) (manifest.Manifest, []Chan
 		}
 		applyOverlay(&merged, nodeOverlay, request.KubernetesInitialized, &domains, &unsafeFiles)
 		applyKubernetesMetadata(&merged, nodeOverlay, request.KubeletRegistered, &domains)
+	}
+	timeSync := merged.Node.TimeSync
+	declaredTimeSync := false
+	for _, overlay := range []NodeOverlay{request.ClusterDefaults, roleOverlay, nodeOverlay} {
+		if overlay.TimeSync != nil {
+			timeSync, declaredTimeSync = *overlay.TimeSync, true
+		}
+	}
+	// A request that declares the extension set but no time setting means
+	// systemd-timesyncd, as for the policy below.
+	if !declaredTimeSync && declaresSystemExtensions(request.ClusterDefaults, roleOverlay, nodeOverlay) {
+		timeSync = manifest.TimeSync{}
+	}
+	installedReplacers := merged.Node.Replacers()
+	merged.Node.TimeSync = timeSync
+	// A provider comes from an extension, so a change of provider takes effect
+	// as that extension does.
+	if !maps.Equal(installedReplacers, merged.Node.Replacers()) {
+		domains.add(DomainSystemExtensions)
 	}
 	policy := request.SystemExtensionPolicy
 	if policy == nil && declaresSystemExtensions(request.ClusterDefaults, roleOverlay, nodeOverlay) {
@@ -1035,6 +1055,11 @@ func validateOverlay(path string, overlay NodeOverlay) error {
 	if overlay.HostConfiguration != nil {
 		if err := manifest.ValidateHostConfiguration(*overlay.HostConfiguration, false); err != nil {
 			return fmt.Errorf("%s.hostConfiguration: %w", path, err)
+		}
+	}
+	if overlay.TimeSync != nil {
+		if err := overlay.TimeSync.Validate(nil); err != nil {
+			return fmt.Errorf("%s.%w", path, err)
 		}
 	}
 	if overlay.SystemExtensions != nil {

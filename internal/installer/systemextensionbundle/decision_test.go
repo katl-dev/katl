@@ -190,10 +190,14 @@ func TestDecideReplacements(t *testing.T) {
 	timesync := extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: "systemd-timesyncd.service"}
 	resolved := extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: "systemd-resolved.service"}
 	chrony := keptExtension("chrony", ABIArtifactKind, timesync)
+	chrony.record.Replacers = map[string]string{"systemd-timesyncd.service": "chronyd.service"}
 
+	provider := manifest.TimeSync{Provider: "chronyd.service"}
 	host := func(config manifest.HostConfiguration) manifest.NodeConfig {
-		return manifest.NodeConfig{HostConfiguration: config}
+		return manifest.NodeConfig{HostConfiguration: config, TimeSync: provider}
 	}
+	unnamed := `system extension "registry.example/chrony": can replace systemd-timesyncd.service, but timeSync.provider does not name its unit. Add "timeSync: {provider: chronyd.service}" to the node or to spec.defaults, or deselect the extension`
+	unprovided := `timeSync.provider "chronyd.service": no selected extension provides it as a replacement for systemd-timesyncd.service. Select the extension that does, or remove timeSync`
 	unitFile := manifest.HostConfiguration{Sets: map[string]manifest.HostConfigurationSet{
 		"clock": {Files: []manifest.HostConfigurationFile{{Path: "/etc/systemd/system/systemd-timesyncd.service", Content: new("[Service]\n")}}},
 	}}
@@ -211,12 +215,34 @@ func TestDecideReplacements(t *testing.T) {
 		want  string
 	}{
 		// timesyncd is enabled by default, which is not a contradiction.
-		{name: "listed unit", extensions: []kept{chrony}},
+		{name: "provider named", node: host(manifest.HostConfiguration{}), extensions: []kept{chrony}},
 		{name: "drop-in and configuration of the replaced service", node: host(dropIn), extensions: []kept{chrony}},
+		{name: "claim without a provider", extensions: []kept{chrony}, want: unnamed},
 		{
-			name:       "masked by the configuration too",
-			node:       host(manifest.HostConfiguration{MaskedUnits: []string{"systemd-timesyncd.service"}}),
+			// Masking the base unit does not select its replacement.
+			name:       "claim with the base unit masked instead",
+			node:       manifest.NodeConfig{HostConfiguration: manifest.HostConfiguration{MaskedUnits: []string{"systemd-timesyncd.service"}}},
 			extensions: []kept{chrony},
+			want:       unnamed,
+		},
+		{
+			name:       "claim with timesyncd named as the provider",
+			node:       manifest.NodeConfig{TimeSync: manifest.TimeSync{Provider: "systemd-timesyncd.service"}},
+			extensions: []kept{chrony},
+			want:       unnamed,
+		},
+		{
+			name:       "provider names another unit of the extension",
+			node:       manifest.NodeConfig{TimeSync: manifest.TimeSync{Provider: "chrony-wait.service"}},
+			extensions: []kept{chrony},
+			want:       unnamed,
+		},
+		{name: "provider with no extension", node: host(manifest.HostConfiguration{}), want: unprovided},
+		{
+			name:       "provider that no extension claims for",
+			node:       host(manifest.HostConfiguration{}),
+			extensions: []kept{keptExtension("demo", ABIArtifactKind)},
+			want:       unprovided,
 		},
 		{
 			name:       "unit the target does not list",
@@ -236,6 +262,7 @@ func TestDecideReplacements(t *testing.T) {
 		},
 		{
 			name:       "enabled by a selection",
+			node:       host(manifest.HostConfiguration{}),
 			extensions: []kept{chrony},
 			selected:   []manifest.SystemExtensionUnit{{Name: "systemd-timesyncd.service", Enable: true}},
 			want:       `remove "systemd-timesyncd.service" from the units of system extension "registry.example/chrony"`,
@@ -248,11 +275,12 @@ func TestDecideReplacements(t *testing.T) {
 		},
 		{
 			name:       "unit file from a selection's configuration",
+			node:       host(manifest.HostConfiguration{}),
 			extensions: []kept{chrony, keptExtension("demo", ABIArtifactKind)},
 			files:      []manifest.HostConfigurationFile{{Path: "/etc/systemd/system/systemd-timesyncd.service", Content: new("[Service]\n")}},
 			want:       `remove the file /etc/systemd/system/systemd-timesyncd.service from system extension "registry.example/demo"`,
 		},
-		{name: "unit file without the replacement", node: host(unitFile), extensions: []kept{keptExtension("demo", ABIArtifactKind)}},
+		{name: "unit file without the replacement", node: manifest.NodeConfig{HostConfiguration: unitFile}, extensions: []kept{keptExtension("demo", ABIArtifactKind)}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			runtime := runtimeOf("2026.12.0-dev.3")

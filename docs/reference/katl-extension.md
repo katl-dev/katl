@@ -135,13 +135,21 @@ over from `systemd-timesyncd.service`, lists that service in the recipe:
 replacesUnits: [systemd-timesyncd.service]
 ```
 
-A unit of the extension must also set `Conflicts=` on it in `[Unit]`, or
-`build` fails. While the extension is selected, Katl masks the base service, so
-operator drop-ins still apply to it but do not configure the extension. A node
-admits the selection only when its release lets an extension replace that
-service, which today is `systemd-timesyncd.service` alone, when no other
-selected extension replaces it, and when the node configuration neither enables
-the service nor provides its unit file.
+Exactly one service of the extension must also set `Conflicts=` on it in
+`[Unit]`, or `build` fails. While the extension is selected, Katl masks the base
+service, so operator drop-ins still apply to it but do not configure the
+extension. A node admits the selection only when its release lets an extension
+replace that service, which today is `systemd-timesyncd.service` alone, when no
+other selected extension replaces it, when the node configuration names that
+service in
+[`timeSync.provider`](cluster-config.md#time-sync-provider), and when it neither
+enables the base service nor provides its unit file.
+
+A time daemon takes over what `systemd-timesyncd` does before the clock is
+synchronised. Keep the clock from starting far in the past after a reboot, for
+example with a drift file and `chronyd -s`. A service that waits for
+synchronisation should order itself `Before=time-sync.target`; nothing else
+holds that target back once `systemd-timesyncd` is masked.
 
 Inspection refuses a regular file at a command or plugin path, and any other
 content outside the prefix. Bundled libraries go directly in

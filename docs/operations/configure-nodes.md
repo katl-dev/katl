@@ -327,8 +327,32 @@ spec:
 ```
 
 `katlctl cluster apply --config ./cluster.yaml` applies the change and restarts
-the service without a reboot. On a node that keeps time another way, such as
-with its own time daemon, add `systemd-timesyncd.service` to
+the service without a reboot.
+
+To use a time daemon from a system extension, such as chrony, select the
+extension and name its service as the
+[time sync provider](../reference/cluster-config.md#time-sync-provider):
+
+```yaml
+spec:
+  defaults:
+    systemExtensions:
+      - bundle: ghcr.io/example/extensions/chrony:v4.8-katl.1
+    timeSync:
+      provider: chronyd.service
+```
+
+Katl starts the provider and masks `systemd-timesyncd.service`. `config bundle`
+accepts the selection without opening the extension; `cluster apply` checks it
+and says which line to add or remove before it changes any node.
+
+If your nodes already run chrony from an extension with
+`systemd-timesyncd.service` in `maskedUnits`, change all three in one apply:
+remove that line from `maskedUnits`, select a bundle of the extension that
+declares it replaces the service, and set `timeSync.provider`.
+
+On a node that keeps time some other way, such as with a time daemon that runs
+in Kubernetes, add `systemd-timesyncd.service` to
 [`maskedUnits`](../reference/cluster-config.md#masked-units).
 
 ## Forward node journals
