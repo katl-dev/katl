@@ -31,8 +31,8 @@ probe() {
     cp "$from/build.sh" "$workspace/extensions/probe/"
     sed "s/SHA256\$/$sha/" "$from/recipe.yaml" >"$workspace/extensions/probe/recipe.yaml"
 
-    # The source is already there, so fetch needs no network.
-    "${run[@]}" --volume "$workspace:/workspace" "$image" fetch probe >&2
+    # The source is already cached, where stage takes it from.
+    "${run[@]}" --volume "$workspace:/workspace" "$image" stage probe >&2
     "${run[@]}" --volume "$workspace/extensions/probe:/workspace/extensions/probe:ro" \
         --volume "$workspace/_build/inputs/probe:/workspace/_build/sources:ro" \
         --volume "$workspace/_build/compiled/probe:/workspace/_build/compiled/probe" \

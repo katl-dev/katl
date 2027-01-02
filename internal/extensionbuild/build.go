@@ -138,12 +138,13 @@ func readPinned(request BuildRequest) (Recipe, Entry, error) {
 	return recipe, entry, nil
 }
 
-// SourcesDirectory is where Fetch keeps every source, by its digest.
+// SourcesDirectory is where Fetch and PinFile keep every source, by its
+// digest.
 func SourcesDirectory(buildDirectory string) string {
 	return filepath.Join(buildDirectory, "sources")
 }
 
-// InputsDirectory is where Fetch leaves the sources of one entry and no other,
+// InputsDirectory is where Stage leaves the sources of one entry and no other,
 // for a sandbox to show Compile as its SourcesDirectory.
 func InputsDirectory(buildDirectory, name string) string {
 	return filepath.Join(buildDirectory, "inputs", name)
@@ -153,25 +154,52 @@ func sourceFile(buildDirectory string, source Source) string {
 	return filepath.Join(SourcesDirectory(buildDirectory), source.SHA256)
 }
 
-// Fetch makes every source of the entry available by digest under the build
-// directory, through the one owner of pinned downloads, and puts those of this
-// entry alone into InputsDirectory. It runs no recipe code.
-func Fetch(ctx context.Context, client *http.Client, request BuildRequest) error {
-	_, entry, err := readPinned(request)
+// Fetch makes every source of every entry of the recipe in request.Directory
+// available by digest under the build directory, through the one owner of
+// pinned downloads, and reports each. It refuses a recipe with an unpinned
+// source before downloading any, and runs no recipe code.
+func Fetch(ctx context.Context, client *http.Client, request BuildRequest, progress io.Writer) error {
+	data, err := os.ReadFile(filepath.Join(request.Directory, RecipeFile))
 	if err != nil {
 		return err
 	}
+	recipe, err := ParseRecipe(data)
+	if err != nil {
+		return err
+	}
+	var entries []Entry
+	for _, version := range recipe.versionNames() {
+		request.Version = version
+		_, entry, err := readPinned(request)
+		if err != nil {
+			return err
+		}
+		entries = append(entries, entry)
+	}
+
 	if err := os.MkdirAll(SourcesDirectory(request.BuildDirectory), 0o755); err != nil {
 		return err
 	}
-	for _, name := range entry.SourceNames() {
-		source := entry.Sources[name]
-		destination := sourceFile(request.BuildDirectory, source)
-		if err := sourcefetch.Fetch(ctx, client, entry.Expand(source.URL, Architecture), destination, source.SHA256, maxSourceBytes); err != nil {
-			return fmt.Errorf("source %s: %w", name, err)
+	for _, entry := range entries {
+		for _, name := range entry.SourceNames() {
+			source := entry.Sources[name]
+			fmt.Fprintf(progress, "fetching %s %s source %s sha256:%s\n", recipe.Name, entry.Version, name, source.SHA256)
+			destination := sourceFile(request.BuildDirectory, source)
+			if err := sourcefetch.Fetch(ctx, client, entry.Expand(source.URL, Architecture), destination, source.SHA256, maxSourceBytes); err != nil {
+				return fmt.Errorf("%s %s source %s: %w", recipe.Name, entry.Version, name, err)
+			}
 		}
 	}
+	return nil
+}
 
+// Stage puts the sources of one entry, which Fetch or PinFile left in the
+// cache, into InputsDirectory. It makes no request.
+func Stage(request BuildRequest) error {
+	_, entry, files, err := fetched(request)
+	if err != nil {
+		return err
+	}
 	inputs := InputsDirectory(request.BuildDirectory, filepath.Base(request.Directory))
 	if err := os.RemoveAll(inputs); err != nil {
 		return err
@@ -180,17 +208,15 @@ func Fetch(ctx context.Context, client *http.Client, request BuildRequest) error
 		return err
 	}
 	for _, name := range entry.SourceNames() {
-		source := entry.Sources[name]
 		// Two names can pin the same content.
-		if err := os.Link(sourceFile(request.BuildDirectory, source), filepath.Join(inputs, source.SHA256)); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err := os.Link(files[name], filepath.Join(inputs, entry.Sources[name].SHA256)); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("source %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-// fetched reads the entry and returns the file of each of its sources, which
-// Fetch must have left there.
+// fetched reads the entry and returns the cached file of each of its sources.
 func fetched(request BuildRequest) (Recipe, Entry, map[string]string, error) {
 	recipe, entry, err := readPinned(request)
 	if err != nil {
@@ -198,9 +224,11 @@ func fetched(request BuildRequest) (Recipe, Entry, map[string]string, error) {
 	}
 	files := make(map[string]string, len(entry.Sources))
 	for _, name := range entry.SourceNames() {
+		digest := entry.Sources[name].SHA256
 		file := sourceFile(request.BuildDirectory, entry.Sources[name])
-		if !sourcefetch.Verified(file, entry.Sources[name].SHA256, maxSourceBytes) {
-			return Recipe{}, Entry{}, nil, fmt.Errorf("source %s has not been fetched: %s is missing or does not match its digest", name, file)
+		if !sourcefetch.Verified(file, digest, maxSourceBytes) {
+			return Recipe{}, Entry{}, nil, fmt.Errorf("source %s of %s %s (sha256:%s) is not fetched; run `katl-extension fetch %s`",
+				name, recipe.Name, entry.Version, digest, filepath.Base(request.Directory))
 		}
 		files[name] = file
 	}

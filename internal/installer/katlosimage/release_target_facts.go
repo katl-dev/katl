@@ -29,19 +29,10 @@ type ReleaseTargetFacts struct {
 // FlavourTargetFacts is one flavour's entry in ReleaseTargetFacts.
 type FlavourTargetFacts struct {
 	RuntimeTargetFacts
-	// FactsDigest is RuntimeTargetFacts.FactsDigest, recorded by the release.
+	// FactsDigest identifies the facts of a target, wherever they were read
+	// from. It is the SHA-256 of their compact JSON, prefixed with "sha256:",
+	// and does not cover the runtime digest.
 	FactsDigest string `json:"factsDigest"`
-}
-
-// FactsDigest identifies the facts of a target, wherever they were read from.
-// It is the SHA-256 of their compact JSON, prefixed with "sha256:", and does not
-// cover the runtime digest.
-func (f RuntimeTargetFacts) FactsDigest() (string, error) {
-	data, err := json.Marshal(f.Facts)
-	if err != nil {
-		return "", fmt.Errorf("encode target facts: %w", err)
-	}
-	return factsDigest(data)
 }
 
 // factsDigest takes the facts as written, so that a program that knows more
@@ -72,7 +63,11 @@ func ReleaseTargetFactsVersion(name string) (string, bool) {
 func NewReleaseTargetFacts(version string, flavours map[string]RuntimeTargetFacts) (ReleaseTargetFacts, error) {
 	entries := make(map[string]FlavourTargetFacts, len(flavours))
 	for name, facts := range flavours {
-		digest, err := facts.FactsDigest()
+		data, err := json.Marshal(facts.Facts)
+		if err != nil {
+			return ReleaseTargetFacts{}, fmt.Errorf("encode target facts: %w", err)
+		}
+		digest, err := factsDigest(data)
 		if err != nil {
 			return ReleaseTargetFacts{}, err
 		}

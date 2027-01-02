@@ -45,6 +45,11 @@ commands. A `katlctl` up to v2027.1.1 that you already have keeps its commands.
 delete that line, or set it to a KatlOS release.
 [Read how a workspace names its SDK](https://github.com/katl-dev/katl/blob/main/docs/reference/katl-extension.md#the-workspaces-sdk).
 
+`katl-extension build` and `test` make no request. Run `katl-extension fetch`
+first, which downloads the SDK, the target facts and the sources, and writes the
+missing digests into `katl-extensions.yaml`.
+[Read about fetching the inputs](https://github.com/katl-dev/katl/blob/main/docs/reference/katl-extension.md#fetch-the-inputs).
+
 ## Kubernetes is mounted, not merged
 
 A node now mounts the Kubernetes image read-only instead of merging it into `/usr` with `systemd-sysext`. Published Kubernetes bundles and `cluster.yaml` do not change, and a node that returns to the previous release merges the same image again. A Kubernetes upgrade no longer refreshes the sysext merge, so it leaves other extensions in place.

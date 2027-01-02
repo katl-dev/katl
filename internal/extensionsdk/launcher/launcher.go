@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,8 @@ type SDK struct {
 	// a command that reads one.
 	target   string
 	uid, gid int
+	// client downloads target facts, and is nil outside tests.
+	client *http.Client
 
 	lookPath func(name string) (string, error)
 	resolve  func(ctx context.Context, tagReference string) (digest string, err error)
@@ -98,9 +101,19 @@ func (s *SDK) MountTarget(path string) error {
 
 // Start runs one author command in the SDK and relays its output.
 func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, stderr io.Writer) error {
+	// build and test make no request: what they need is what the workspace
+	// records and fetch left.
+	offline := command.Verb == "build" || command.Verb == "test"
+
 	// The image is selected and validated first: a bad --sdk or a tool with
 	// no SDK is refused the same way on a host with or without an engine.
-	selected, err := s.image(ctx)
+	var selected selection
+	var err error
+	if offline {
+		selected, err = s.recorded()
+	} else {
+		selected, err = s.image(ctx)
+	}
 	if err != nil {
 		return err
 	}
@@ -109,7 +122,7 @@ func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, st
 	if err != nil {
 		return err
 	}
-	if err := s.require(ctx, engine, selected, stderr); err != nil {
+	if err := s.require(ctx, engine, selected, !offline, stderr); err != nil {
 		return err
 	}
 	user, err := s.user(ctx, engine)
@@ -126,13 +139,7 @@ func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, st
 		if err := s.prepare(verb, command.Name); err != nil {
 			return err
 		}
-		err = s.run(ctx, engine, s.runArgs(user, image, phase), stdout, stderr)
-		// The SDK has already reported why it failed; name what exited.
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && exit.Exited() {
-			return fmt.Errorf("extension SDK %s exited with status %d", command.Verb, exit.ExitCode())
-		}
-		if err != nil {
+		if err := s.phase(ctx, engine, user, image, command.Verb, phase, stdout, stderr); err != nil {
 			return err
 		}
 	}
@@ -142,6 +149,18 @@ func (s SDK) Start(ctx context.Context, command extensionsdk.Command, stdout, st
 		return s.record(selected.pin, stdout, stderr)
 	}
 	return nil
+}
+
+// phase runs one SDK command in its own container, as part of the author
+// command verb.
+func (s SDK) phase(ctx context.Context, engine string, user []string, image, verb string, command extensionsdk.Command, stdout, stderr io.Writer) error {
+	err := s.run(ctx, engine, s.runArgs(user, image, command), stdout, stderr)
+	// The SDK has already reported why it failed; name what exited.
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.Exited() {
+		return fmt.Errorf("extension SDK %s exited with status %d", verb, exit.ExitCode())
+	}
+	return err
 }
 
 // record writes the workspace file when the workspace has none.
@@ -161,12 +180,12 @@ func (s SDK) record(pin extensionsdk.SDKPin, stdout, stderr io.Writer) error {
 }
 
 // phases are the SDK commands that one author command runs, each in its own
-// container. A build downloads with network and then, without it, runs the
-// recipe's build script and packs what it installed. The script's container is
-// gone before anything is packed.
+// container and, for a build, without network: the cached sources are staged,
+// the recipe's build script runs, and what it installed is packed. The script's
+// container is gone before anything is packed.
 func phases(verb string) []string {
 	if verb == "build" {
-		return []string{"fetch", "compile", "build"}
+		return []string{"stage", "compile", "build"}
 	}
 	return []string{verb}
 }
@@ -176,7 +195,7 @@ func phases(verb string) []string {
 // target instead, so a workspace must not choose, through one, what a build
 // script can read or write.
 func (s SDK) prepare(verb, name string) error {
-	if verb != "fetch" && verb != "compile" {
+	if verb != "stage" && verb != "compile" {
 		return nil
 	}
 	if err := systemextensionbundle.ValidateID(name); err != nil {
@@ -191,7 +210,7 @@ func (s SDK) prepare(verb, name string) error {
 	if err := s.directory(root, extensionsdk.InputsDirectory(name), true); err != nil {
 		return err
 	}
-	if verb == "fetch" {
+	if verb == "stage" {
 		return nil
 	}
 	if err := s.directory(root, extensionsdk.ExtensionDirectory(name), false); err != nil {
@@ -216,7 +235,7 @@ func (s SDK) directory(root *os.Root, relative string, create bool) error {
 			return err
 		}
 		if !info.IsDir() {
-			return fmt.Errorf("%s must be a directory, not a link or a file; remove it and build again", filepath.Join(s.workspace, path))
+			return fmt.Errorf("%s must be a directory, not a link or a file; remove it and run the command again", filepath.Join(s.workspace, path))
 		}
 	}
 	return nil
@@ -245,16 +264,19 @@ type selection struct {
 // digest is what runs, so the image cannot change under a command.
 func (s SDK) image(ctx context.Context) (selection, error) {
 	if s.override != "" {
-		if !extensionsdk.IsImage(s.override) {
-			return selection{}, fmt.Errorf("--sdk must name %s@sha256:DIGEST; a tag can move", extensionsdk.Repository)
-		}
-		return selection{image: s.override}, nil
+		return s.overridden()
 	}
 	config, err := extensionsdk.ReadWorkspaceConfig(s.workspace)
 	if err != nil {
 		return selection{}, err
 	}
-	pin := config.SDK
+	return s.tagged(ctx, config.SDK.Version, config.SDK.Digest)
+}
+
+// tagged selects the SDK of version, or of the tool's own release when version
+// is empty, by digest, or by the digest of the version's tag when it is empty.
+func (s SDK) tagged(ctx context.Context, version, digest string) (selection, error) {
+	pin := extensionsdk.SDKPin{Version: version, Digest: digest}
 	if pin.Version == "" {
 		parsed, err := releaseversion.Parse(s.version)
 		if err != nil || !parsed.IsPublished() {
@@ -273,13 +295,53 @@ func (s SDK) image(ctx context.Context) (selection, error) {
 	return selection{image: extensionsdk.Repository + "@" + pin.Digest, pin: pin}, nil
 }
 
-// require pulls the image when the engine lacks it and refuses one that
-// declares another contract than this launcher speaks. No container has started
-// when it does.
-func (s SDK) require(ctx context.Context, engine string, selected selection, stderr io.Writer) error {
+// recorded selects the SDK of a command that makes no request: the override,
+// else the digest that the workspace file records. It refuses a workspace that
+// still names a version without its digest.
+func (s SDK) recorded() (selection, error) {
+	config, err := extensionsdk.ReadWorkspaceConfig(s.workspace)
+	if err != nil {
+		return selection{}, err
+	}
+	for _, target := range config.Targets {
+		if target.Digest == "" {
+			return selection{}, fmt.Errorf("%s: targets.%s v%s has no digest; run `katl-extension fetch`", extensionsdk.WorkspaceFile, target.Name, target.Version)
+		}
+	}
+	if s.override != "" {
+		return s.overridden()
+	}
+	switch pin := config.SDK; {
+	case pin.Version == "":
+		return selection{}, fmt.Errorf("%s names no sdk; run `katl-extension fetch`", extensionsdk.WorkspaceFile)
+	case pin.Digest == "":
+		return selection{}, fmt.Errorf("%s: sdk %s has no digest; run `katl-extension fetch`", extensionsdk.WorkspaceFile, pin.Version)
+	default:
+		return selection{image: extensionsdk.Repository + "@" + pin.Digest, pin: pin}, nil
+	}
+}
+
+func (s SDK) overridden() (selection, error) {
+	if !extensionsdk.IsImage(s.override) {
+		return selection{}, fmt.Errorf("--sdk must name %s@sha256:DIGEST; a tag can move", extensionsdk.Repository)
+	}
+	return selection{image: s.override}, nil
+}
+
+// require pulls the image when the engine lacks it, unless pull is unset, and
+// refuses one that declares another contract than this launcher speaks. No
+// container has started when it does.
+func (s SDK) require(ctx context.Context, engine string, selected selection, pull bool, stderr io.Writer) error {
 	image := selected.image
 	inspect := []string{"image", "inspect", "--format", `{{ index .Config.Labels "` + extensionsdk.ContractLabel + `" }}`, image}
 	label, err := s.output(ctx, engine, inspect...)
+	if err != nil && !pull {
+		fetch := "katl-extension fetch"
+		if s.override != "" {
+			fetch += " --sdk " + image
+		}
+		return fmt.Errorf("the extension SDK %s is not present; run `%s`: %w", image, fetch, err)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "pulling %s\n", image)
 		if err := s.run(ctx, engine, []string{"pull", image}, stderr, stderr); err != nil {
@@ -321,15 +383,15 @@ func (s SDK) user(ctx context.Context, engine string) ([]string, error) {
 
 // runArgs is the engine's argv for one SDK command. The container sees only the
 // workspace and the read-only target when one is set, has no capabilities, and
-// is removed when it exits. A build's later phases have no network. The build
-// script's sees of the workspace only its extension's directory and the entry's
+// is removed when it exits. Only new, pin and fetch have network. The build
+// script sees of the workspace only its extension's directory and the entry's
 // sources, both read-only, and the directory it installs into, so that what it
 // can read is what the bundle's fingerprint covers.
 // SELinux labels are disabled for the run instead of relabeling the author's
 // files.
 func (s SDK) runArgs(user []string, image string, command extensionsdk.Command) []string {
 	args := []string{"run", "--rm", "--cap-drop=all", "--security-opt=no-new-privileges", "--security-opt=label=disable"}
-	if command.Verb == "compile" || command.Verb == "build" {
+	if !slices.Contains([]string{"new", "pin", "fetch"}, command.Verb) {
 		args = append(args, "--network=none")
 	}
 	args = append(args, user...)

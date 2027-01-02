@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/katl-dev/katl/internal/workstationtest"
@@ -37,7 +38,7 @@ func runCommand(t *testing.T, args ...string) (string, error) {
 
 // scaffold creates the demo extension in a fresh workspace and points its recipe
 // at a source served locally. It returns the recipe and the source's digest.
-func scaffold(t *testing.T) (recipe, sourceSHA256 string) {
+func scaffold(t *testing.T) (recipe, sourceSHA256 string, requests func() int) {
 	t.Helper()
 	t.Chdir(t.TempDir())
 
@@ -57,7 +58,9 @@ func scaffold(t *testing.T) (recipe, sourceSHA256 string) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	var served atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		served.Add(1)
 		if r.URL.Path != "/demo-1.0.0-linux-x86_64.tar.gz" {
 			http.NotFound(w, r)
 			return
@@ -80,13 +83,13 @@ func scaffold(t *testing.T) (recipe, sourceSHA256 string) {
 	if err := os.WriteFile(recipePath, []byte(edited), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return edited, hex.EncodeToString(digest[:])
+	return edited, hex.EncodeToString(digest[:]), func() int { return int(served.Load()) }
 }
 
 // The author journey through the SDK's argv: scaffold, edit, pin, build.
 func TestAuthorJourney(t *testing.T) {
 	workstationtest.Tool(t, "mkfs.erofs")
-	edited, digest := scaffold(t)
+	edited, digest, requests := scaffold(t)
 
 	if _, err := runCommand(t, "build", "../demo"); err == nil || !strings.Contains(err.Error(), "must be a name, not a path") {
 		t.Fatalf("build with a path = %v, want a refusal", err)
@@ -106,8 +109,9 @@ func TestAuthorJourney(t *testing.T) {
 		t.Fatalf("recipe after pin = %q, %v", pinned, err)
 	}
 
-	if output, err := runCommand(t, "fetch", "demo"); err != nil {
-		t.Fatalf("fetch = %q, %v", output, err)
+	// pin kept what it downloaded, so the build needs no fetch.
+	if output, err := runCommand(t, "stage", "demo"); err != nil {
+		t.Fatalf("stage after pin = %q, %v", output, err)
 	}
 	// A recipe without a build script runs nothing, wherever it is compiled.
 	if output, err := runCommand(t, "compile", "demo"); err != nil || output != "" {
@@ -117,6 +121,29 @@ func TestAuthorJourney(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build = %q, %v", output, err)
 	}
+	if got := requests(); got != 1 {
+		t.Errorf("pin and build made %d requests, want one download", got)
+	}
+
+	// With the cache gone, build and stage name fetch and download nothing.
+	if err := os.RemoveAll(filepath.Join("_build", "sources")); err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"stage", "build"} {
+		if _, err := runCommand(t, verb, "demo"); err == nil || !strings.Contains(err.Error(), "katl-extension fetch demo") {
+			t.Errorf("cold %s = %v, want the fetch command", verb, err)
+		}
+	}
+	if got := requests(); got != 1 {
+		t.Errorf("a cold cache made %d requests, want none beyond pin's", got-1)
+	}
+	if output, err := runCommand(t, "fetch", "demo"); err != nil {
+		t.Fatalf("fetch = %q, %v", output, err)
+	}
+	if output, err = runCommand(t, "build", "demo"); err != nil {
+		t.Fatalf("build after fetch = %q, %v", output, err)
+	}
+
 	for _, want := range []string{
 		"built demo 1.0.0-katl.1",
 		"version       1.0.0 (revision 1)",
