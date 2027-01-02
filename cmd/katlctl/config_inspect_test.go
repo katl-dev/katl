@@ -283,6 +283,41 @@ func TestConfigInspectionReportsPerNodeKubeletConfiguration(t *testing.T) {
 	}
 }
 
+// A v3 extension is admitted only against a known target KatlOS version, which
+// diff does not have. It compares selections, so the registry is never read.
+func TestConfigDiffComparesExtensionSelectionsWithoutFetchingThem(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, tag string) string {
+		source := strings.Replace(configBundleSource(), "  defaults:\n", "  defaults:\n    systemExtensions:\n      - bundle: registry.invalid/chrony:"+tag+"\n", 1)
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	before := write("before.yaml", "4.6")
+	after := write("after.yaml", "4.7")
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"config", "diff", before, after, "--output", "json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("diff error = %v\nstderr=%s", err, stderr.String())
+	}
+	var diff struct {
+		Changes []struct {
+			Path   string                             `json:"path"`
+			Before configbundle.SourceSystemExtension `json:"before"`
+			After  configbundle.SourceSystemExtension `json:"after"`
+		} `json:"changes"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &diff); err != nil {
+		t.Fatalf("decode output: %v\n%s", err, stdout.String())
+	}
+	if len(diff.Changes) != 1 || diff.Changes[0].Path != `spec.nodes["cp-1"].systemExtensions["registry.invalid/chrony"]` ||
+		diff.Changes[0].Before.Bundle != "registry.invalid/chrony:4.6" || diff.Changes[0].After.Bundle != "registry.invalid/chrony:4.7" {
+		t.Fatalf("changes = %+v, want the extension reference change", diff.Changes)
+	}
+}
+
 func configInspectionSource() string {
 	source := strings.Replace(configBundleSource(), "  nodes:\n", `    storage:
       volumes:

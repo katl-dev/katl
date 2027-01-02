@@ -56,11 +56,11 @@ func newConfigDiffCommand(stdout, stderr io.Writer) *cobra.Command {
 			if opts.output != "text" && opts.output != "yaml" && opts.output != "json" {
 				return fmt.Errorf("--output = %q, want text, yaml, or json", opts.output)
 			}
-			before, err := resolveNodeConfig(args[0], opts.node, stderr)
+			before, err := compareNodeConfig(args[0], opts.node, stderr)
 			if err != nil {
 				return fmt.Errorf("resolve before config: %w", err)
 			}
-			after, err := resolveNodeConfig(args[1], opts.node, stderr)
+			after, err := compareNodeConfig(args[1], opts.node, stderr)
 			if err != nil {
 				return fmt.Errorf("resolve after config: %w", err)
 			}
@@ -106,6 +106,24 @@ func resolveNodeConfig(sourcePath, nodeName string, stderr io.Writer) (configbun
 		return configbundle.NodeResolution{}, err
 	}
 	return configbundle.InspectSelectedNode(selected)
+}
+
+// compareNodeConfig loads one side of a diff. It compares what the two sources
+// select, so it acquires no extension and needs no target KatlOS image.
+func compareNodeConfig(sourcePath, nodeName string, stderr io.Writer) (configbundle.NodeResolution, error) {
+	report, warnings, err := configbundle.InspectSourceNode(configbundle.BuildRequest{
+		SourcePath:     sourcePath,
+		KatlctlVersion: version,
+		KatlctlCommit:  commit,
+		CreatedBy:      "katlctl config diff",
+	}, nodeName)
+	if err != nil {
+		return configbundle.NodeResolution{}, err
+	}
+	if err := writeCompilationWarnings(stderr, warnings); err != nil {
+		return configbundle.NodeResolution{}, err
+	}
+	return report, nil
 }
 
 func writeConfigInspection(stdout io.Writer, output string, report any) error {
