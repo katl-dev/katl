@@ -307,12 +307,15 @@ published release's assets; a draft release has no tag to find it by.
 
 Each file, an artifact archive or a release asset, has its own retry sequence
 and is selected once, so every attempt asks for the same ID, size and `sha256`
-digest. A transfer aborts when it makes no useful progress for
-`KATL_DOWNLOAD_STALL_SECONDS` seconds (default 60): when it receives less than a
-quarter of the bytes that window needs for the file to fit the budget, about
-0.5 MB/s for the VM inputs. The next attempt requests only the bytes still
-missing on a new connection, so a slow or broken link does not start the file
-over and a trickling connection does not use up the budget. If a resume is
+digest. A transfer aborts when, over the last
+`KATL_DOWNLOAD_STALL_SECONDS` seconds (default 60), it received nothing, or
+received so little that even a quarter more would not bring the rest of the file
+within what is left of the budget. A transfer only just too slow is therefore
+abandoned late in the budget, and one only just fast enough is left alone. The
+next attempt requests only the bytes still missing on a new
+connection, so a slow or broken link does not start the file over and one slow
+connection does not use up the budget. The last attempt is aborted only when it
+receives nothing. If a resume is
 ended without receiving a byte, the next attempt asks for the whole file
 instead. A complete file
 is used only when it matches the digest GitHub reports for it. A mismatch

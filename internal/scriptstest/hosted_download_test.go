@@ -872,8 +872,9 @@ func TestHostedDownloadProgress(t *testing.T) {
 
 	t.Run("keeps a progressing transfer beyond the old attempt limit", func(t *testing.T) {
 		w := newDownloadWorld(t, 42, inputs)
-		// The transfer lasts twice the stall window.
-		log, err := w.run(t, []string{"slow 4", "slow 4"}, "artifact", "inputs-abc", "out")
+		// The transfer lasts twice the stall window, with a budget it fits in
+		// even on a loaded host.
+		log, err := w.runWith(t, []string{"KATL_DOWNLOAD_BUDGET_SECONDS=60"}, []string{"slow 4", "slow 4"}, "artifact", "inputs-abc", "out")
 		if err != nil {
 			t.Fatalf("download failed: %v\n%s", err, log)
 		}
@@ -890,7 +891,7 @@ func TestHostedDownloadProgress(t *testing.T) {
 			t.Fatalf("download failed: %v\n%s", err, log)
 		}
 		w.delivered(t, "out", completeFiles)
-		if !strings.Contains(log, "stalled for 2s") || !strings.Contains(log, "20 bytes transferred") {
+		if !strings.Contains(log, "received 20 bytes in 2s, too slow") || !strings.Contains(log, "20 bytes transferred") {
 			t.Errorf("missing stalled-transfer diagnostics:\n%s", log)
 		}
 		if got := w.transfers(t, 99); !slices.Equal(got, []int{0, 20}) {
@@ -909,6 +910,26 @@ func TestHostedDownloadProgress(t *testing.T) {
 		w.delivered(t, "out", completeFiles)
 		if got := w.transfers(t, 99); len(got) != 2 || got[0] != 0 || got[1] == 0 {
 			t.Errorf("transfers started at %v; want a second that keeps the first one's bytes", got)
+		}
+	})
+
+	// A steady rate well above idle that still cannot deliver the file in the
+	// budget: waiting for it spends the whole budget on one connection.
+	t.Run("resumes a steady slow transfer on a new connection", func(t *testing.T) {
+		content := strings.Repeat("0123456789", 600)
+		w := newDownloadWorld(t, 42)
+		w.publish(t, "v1.0.0", fakeAsset{ID: 70, Name: "image.raw", Content: content})
+		// Half the file takes 15 seconds, against a budget of 12 for all of it.
+		log, err := w.run(t, []string{"slow 15", "ok"}, "release", "v1.0.0", "out")
+		if err != nil {
+			t.Fatalf("download failed: %v\n%s", err, log)
+		}
+		w.delivered(t, "out", map[string]string{"image.raw": content})
+		if got := w.transfers(t, 70); len(got) != 2 || got[0] != 0 || got[1] == 0 {
+			t.Errorf("transfers started at %v; want a second that keeps the first one's bytes", got)
+		}
+		if !strings.Contains(log, "too slow for the ") {
+			t.Errorf("the abandoned attempt is not reported as too slow:\n%s", log)
 		}
 	})
 
@@ -1145,7 +1166,9 @@ func TestHostedDownloadRelease(t *testing.T) {
 		for id := 71; id < 77; id++ {
 			writeArtifact(t, w.dir, fmt.Sprintf("plan-%d", id), "slow 4\n")
 		}
-		stderr, err := w.run(t, nil, args...)
+		// A stall window the plans cannot reach, so a loaded host does not
+		// abandon one of them as too slow.
+		stderr, err := w.runWith(t, []string{"KATL_DOWNLOAD_STALL_SECONDS=20"}, nil, args...)
 		if err == nil || !strings.Contains(stderr, "asset 70 is missing or has expired") {
 			t.Fatalf("want the missing asset to fail the download: %v\n%s", err, stderr)
 		}

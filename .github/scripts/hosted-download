@@ -24,8 +24,9 @@
 # KATL_DOWNLOAD_BUDGET_SECONDS (default 1170) bounds selection and every
 # transfer and retry of one call. KATL_DOWNLOAD_STALL_SECONDS (default 60)
 # bounds a metadata attempt, and is the window in which a transfer must make
-# useful progress: one so slow that four budgets would not finish it is resumed
-# on a new connection.
+# progress: one that receives nothing, or is clearly too slow to deliver the rest
+# of the file within the budget, is resumed on a new connection. The last
+# attempt keeps a slow transfer.
 # An artifact ID that does not exist, has expired or names another artifact,
 # and a file for which GitHub reports no sha256 digest, fail once, without
 # retrying.
@@ -337,17 +338,10 @@ done < "$scratch/selection"
 # fetch downloads the selected file at index $1 and stages it for delivery.
 fetch() {
     local name=${names[$1]} id=${ids[$1]} size=${sizes[$1]}
-    local item=$scratch/$1 floor=1
-    # A quarter of the average rate that fits the file in the budget: far
-    # enough below it that a transfer able to finish is left alone. The retry
-    # owner rejects a malformed stall window.
-    if [[ "$stall_seconds" =~ ^[0-9]+$ ]]; then
-        floor=$((size * 10#$stall_seconds / (4 * 10#$budget_seconds)))
-        ((floor > 0)) || floor=1
-    fi
+    local item=$scratch/$1
     mkdir -- "$item"
     "$retry" "${retry_options[@]}" --timeout "$budget_seconds" \
-        --stall-timeout "$stall_seconds" --stall-file "$item/transfer" --stall-bytes "$floor" \
+        --stall-timeout "$stall_seconds" --stall-file "$item/transfer" --stall-size "$size" \
         --what "hosted-download: $noun $name (ID $id, size $size bytes) from $source" \
         --hint 'rerun the job, and check https://www.githubstatus.com if downloads keep failing' -- \
         "${BASH_SOURCE[0]}" --fetch "$item" "$repo" "$noun" "$id" "$size" "${digests[$1]}"
