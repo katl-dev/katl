@@ -39,6 +39,16 @@ func (opts managementTargetOptions) guidanceFlags() string {
 	return ""
 }
 
+// nodeFlags are guidanceFlags for one named node, for commands that take the
+// node as --node.
+func (opts managementTargetOptions) nodeFlags(node string) string {
+	flags := opts.guidanceFlags()
+	if node != "" {
+		flags += " --node " + node
+	}
+	return flags
+}
+
 type managementTarget struct {
 	nodeName     string
 	endpoint     inventory.HostPort

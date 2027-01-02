@@ -216,12 +216,12 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 			continue
 		}
 		if items[i].removable() {
-			items[i].UnavailableReason += "; remove it with 'katlctl node generations remove " + items[i].Spec.GenerationID + "'"
+			items[i].UnavailableReason += fmt.Sprintf("; remove it with '%s'", NodeCommand(NodeName(root), "node generations remove", items[i].Spec.GenerationID))
 		} else if items[i].Unreadable {
 			items[i].UnavailableReason += "; it is protected as " + strings.Join(items[i].ProtectedBy, ", ") + ", so it is kept"
 			if bootRole(selection, items[i].Spec.GenerationID) {
 				node := NodeName(root)
-				items[i].UnavailableReason += fmt.Sprintf("; to remove it, run 'katlctl node generations select OTHER %s' and 'katlctl node reboot %s' first", node, node)
+				items[i].UnavailableReason += fmt.Sprintf("; to remove it, run '%s' with another listed generation as OTHER and '%s' first", NodeCommand(node, "node generations select", "OTHER"), NodeCommand(node, "node reboot"))
 			}
 		} else {
 			items[i].UnavailableReason += "; it is protected as " + strings.Join(items[i].ProtectedBy, ", ") + ", so it cannot be removed until a later staged change moves that protection"
@@ -422,6 +422,30 @@ func retargetToRunning(root string, selection BootSelectionRecord, running strin
 	return next, nil
 }
 
+// unknownRootSlot refuses to overwrite a root slot while a generation that the
+// node boots next, by default or on trial has an unreadable spec, since that
+// spec alone says which slot it boots from.
+func unknownRootSlot(root string, selection BootSelectionRecord, items []ManagedGeneration) error {
+	for _, item := range items {
+		if !item.specUnread {
+			continue
+		}
+		for _, p := range []struct{ id, role string }{
+			{selection.DefaultGenerationID, "the boot default"},
+			{selection.TargetBootGenerationID, "the next boot"},
+			{selection.TrialGenerationID, "on trial"},
+		} {
+			if item.Spec.GenerationID != p.id {
+				continue
+			}
+			node := NodeName(root)
+			return fmt.Errorf("cannot overwrite a root slot: generation %s is %s and its record cannot be read, so the slot it boots from is unknown. Choose a readable generation from '%s', run '%s' with it as OTHER and then '%s', and retry",
+				p.id, p.role, NodeCommand(node, "node generations list"), NodeCommand(node, "node generations select", "OTHER"), NodeCommand(node, "node reboot"))
+		}
+	}
+	return nil
+}
+
 // invalidatedSlot builds the move that retires every generation in a root
 // slot. When the slot holds a boot target, the running generation becomes the
 // default, so a failed transfer still boots it; an armed trial whose
@@ -431,20 +455,8 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, item := range items {
-		id := item.Spec.GenerationID
-		if !item.specUnread {
-			continue
-		}
-		for _, p := range []struct{ id, role string }{
-			{selection.DefaultGenerationID, "the boot default"},
-			{selection.TargetBootGenerationID, "the next boot"},
-			{selection.TrialGenerationID, "on trial"},
-		} {
-			if id == p.id {
-				return nil, nil, fmt.Errorf("cannot overwrite a root slot: generation %s is %s and its record cannot be read, so the slot it boots from is unknown. Select another generation with 'katlctl node generations select', reboot the node, then retry", id, p.role)
-			}
-		}
+	if err := unknownRootSlot(root, selection, items); err != nil {
+		return nil, nil, err
 	}
 	invalid := map[string]bool{}
 	for _, item := range items {

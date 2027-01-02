@@ -129,7 +129,8 @@ func runClusterStatus(ctx context.Context, opts clusterStatusOptions, stdout io.
 				return
 			}
 			defer conn.Close()
-			host, status, err := readStatusReport(requestCtx, conn.Client, node.Name, node.ManagementEndpoint, opts.clusterConfig, topology.Management, observation)
+			source := managementTargetOptions{clusterConfigPath: opts.clusterConfig, contextName: opts.contextName}
+			host, status, err := readStatusReport(requestCtx, conn.Client, node.Name, node.ManagementEndpoint, opts.clusterConfig, source.nodeFlags(node.Name), topology.Management, observation)
 			if err != nil {
 				result.Error = err.Error()
 				report.Nodes[i] = result

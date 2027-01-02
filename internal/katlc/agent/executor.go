@@ -805,7 +805,7 @@ func (e *Executor) pendingBootstrapCandidate(record operation.OperationRecord) s
 	if _, status, err := generation.ReadGeneration(e.Root, id); err != nil || status.CommitState != generation.CommitStateCandidate {
 		return ""
 	}
-	return fmt.Sprintf(". Candidate generation %q is left pending, which refuses configuration apply and upgrades until it is removed; running the same command again is still possible. To remove it, %s", id, generation.CandidateRemovalSteps(e.Root, id))
+	return fmt.Sprintf(". Candidate generation %q is left pending, which refuses configuration apply and upgrades until it is removed; running the same command again is still possible. To remove it, %s", id, generation.CandidateRemovalSteps(e.Root, id, false))
 }
 
 func (e *Executor) gateBootstrapReadiness(ctx context.Context, record operation.OperationRecord, plan toolPlan) (operation.OperationRecord, error) {

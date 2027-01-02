@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/operation"
 )
 
@@ -99,14 +100,13 @@ func readUpgradeGate(dropIn string) (token string, held bool, err error) {
 	return "", true, fmt.Errorf("kubelet upgrade gate %s names no release token", dropIn)
 }
 
-// rebootToRelease starts the next action of an upgrade whose release failed. A
+// releaseFailed starts the next action of an upgrade whose release failed. A
 // reboot clears the gate, the handoff and the pause.
+const releaseFailed = "kubelet or the managed API endpoint could not be restored: "
+
+// rebootToRelease asks for that reboot ahead of the rest of a next action.
 func rebootToRelease(node string) string {
-	command := "katlctl node reboot"
-	if node != "" {
-		command += " " + node
-	}
-	return "kubelet or the managed API endpoint could not be restored: run '" + command + "', then "
+	return releaseFailed + "run '" + generation.NodeCommand(node, "node reboot") + "', then "
 }
 
 // releaseStoppedUpgrade releases what an upgrade held when the agent stopped.

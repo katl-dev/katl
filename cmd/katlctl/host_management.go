@@ -273,7 +273,7 @@ func runHostStatus(ctx context.Context, opts hostStatusOptions, stdout, stderr i
 	target := session.target
 	node := hostTargetName(target)
 
-	report, _, err := readStatusReport(session.ctx, session.client, node, target.endpoint, opts.target.clusterConfigPath, target.credentials, observation)
+	report, _, err := readStatusReport(session.ctx, session.client, node, target.endpoint, opts.target.clusterConfigPath, opts.target.nodeFlags(target.nodeName), target.credentials, observation)
 	if err != nil {
 		return err
 	}
@@ -476,10 +476,10 @@ func (shutdown *acknowledgedShutdown) waitUnreachable(ctx context.Context) error
 	}
 }
 
-func readStatusReport(ctx context.Context, client agentapi.KatlcAgentClient, node string, endpoint inventory.HostPort, configPath string, credentials *managementidentity.ClientCredentials, observation *transport.ManagementObservation) (hostStatusReport, *agentapi.NodeStatus, error) {
+func readStatusReport(ctx context.Context, client agentapi.KatlcAgentClient, node string, endpoint inventory.HostPort, configPath, flags string, credentials *managementidentity.ClientCredentials, observation *transport.ManagementObservation) (hostStatusReport, *agentapi.NodeStatus, error) {
 	status, current, observedAt, err := readHostState(ctx, client, node)
 	if status != nil {
-		return newHostStatusReport(node, endpoint.String(), status, current, observedAt, err), status, nil
+		return newHostStatusReport(node, endpoint.String(), flags, status, current, observedAt, err), status, nil
 	}
 
 	// The fallback belongs to status. A successful plaintext status read or a
@@ -528,7 +528,7 @@ func readStatusReport(ctx context.Context, client agentapi.KatlcAgentClient, nod
 	if status == nil {
 		return hostStatusReport{}, nil, fmt.Errorf("%w; using enable-mtls secrets: %v", err, retryErr)
 	}
-	report := newHostStatusReport(node, endpoint.String(), status, current, observedAt, retryErr)
+	report := newHostStatusReport(node, endpoint.String(), flags, status, current, observedAt, retryErr)
 	report.Management.addEnableMTLSGuidance(node, invocation)
 	return report, status, nil
 }
@@ -559,7 +559,7 @@ func statusGenerationID(status *agentapi.NodeStatus) string {
 	}
 }
 
-func newHostStatusReport(node, endpoint string, status *agentapi.NodeStatus, current *agentapi.Generation, observedAt time.Time, generationErr error) hostStatusReport {
+func newHostStatusReport(node, endpoint, flags string, status *agentapi.NodeStatus, current *agentapi.Generation, observedAt time.Time, generationErr error) hostStatusReport {
 	activity := "idle"
 	if status.GetOperationLockHeld() {
 		activity = "busy"
@@ -589,7 +589,7 @@ func newHostStatusReport(node, endpoint string, status *agentapi.NodeStatus, cur
 		}
 		for _, unit := range extension.GetUnits() {
 			if replacementDown(unit) {
-				report.Warnings = append(report.Warnings, replacementWarning(extension.GetName(), unit))
+				report.Warnings = append(report.Warnings, replacementWarning(extension.GetName(), flags, unit))
 			}
 		}
 	}

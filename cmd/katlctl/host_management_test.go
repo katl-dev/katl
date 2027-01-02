@@ -694,7 +694,7 @@ func TestHostStatusLatePlaintextRefusal(t *testing.T) {
 			return katlcAgentConnection{}, nil
 		}
 
-		_, _, err = readStatusReport(ctx, conn.Client, node.name, mustHostPort(t, endpoint), world.configPath, &trustedNetworkClient, observation)
+		_, _, err = readStatusReport(ctx, conn.Client, node.name, mustHostPort(t, endpoint), world.configPath, "", &trustedNetworkClient, observation)
 		if !errors.Is(err, context.DeadlineExceeded) || !observation.PlaintextClosed() {
 			t.Fatalf("node status = %v, want a deadline error after observing plaintext close", err)
 		}

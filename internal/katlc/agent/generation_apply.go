@@ -997,7 +997,7 @@ func (e *Executor) failConfigApplyRecord(operationID string, result configapply.
 // removeCandidateFirst leads a next action with the removal of the candidate
 // generation that refuses every later change until it is gone.
 func removeCandidateFirst(root, candidate, next string) string {
-	return fmt.Sprintf("before retrying, %s; %s", generation.CandidateRemovalSteps(root, candidate), next)
+	return fmt.Sprintf("before retrying, %s; %s", generation.CandidateRemovalSteps(root, candidate, false), next)
 }
 
 func configApplyRequestFromProto(req *agentapi.ConfigApplyOperationRequest) operation.ConfigApplyRequest {

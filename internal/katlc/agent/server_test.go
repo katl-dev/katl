@@ -1424,6 +1424,32 @@ func TestSubmitOperationRejectsUnsafeHostUpgradeReference(t *testing.T) {
 	}
 }
 
+// A boot default whose record cannot be read is why the upgrade is refused, so
+// admission says that before it looks at the image.
+func TestSubmitOperationRefusesHostUpgradeOverUnreadableBootDefault(t *testing.T) {
+	server := newTestServer(t)
+	writeKnownGoodHostUpgradeSource(t, server)
+	for _, record := range []string{"spec.json", "status.json"} {
+		writeTestFile(t, filepath.Join(server.Root, "var/lib/katl/generations/damaged", record), "{")
+	}
+	selection, err := generation.ReadBootSelection(server.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection.DefaultGenerationID = "damaged"
+	selection.DefaultBootEntry = "loader/entries/katl-damaged.conf"
+	if err := generation.WriteBootSelection(server.Root, selection); err != nil {
+		t.Fatal(err)
+	}
+
+	request := hostUpgradeSubmitRequest("req-unreadable-default")
+	request.DryRun = true
+	_, err = server.SubmitOperation(context.Background(), request)
+	if err == nil || !strings.Contains(err.Error(), "generation damaged is the boot default and its record cannot be read") {
+		t.Fatalf("SubmitOperation() error = %v", err)
+	}
+}
+
 func hostUpgradeSubmitRequest(clientRequestID string) *agentapi.SubmitOperationRequest {
 	return &agentapi.SubmitOperationRequest{
 		ApiVersion:                APIVersion,
