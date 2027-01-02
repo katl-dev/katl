@@ -249,7 +249,7 @@ func (manifest v3Manifest) validate() error {
 	if _, err := (extensionrecord.Record{extensionrecord.SysextLevel: manifest.SupportedRuntimeInterfaces[0]}).Render(); err != nil {
 		return fmt.Errorf("supportedRuntimeInterfaces[0] must be a valid SYSEXT_LEVEL: %w", err)
 	}
-	if err := validateRequirements(manifest.Requires); err != nil {
+	if err := ValidateRequirements(manifest.Requires); err != nil {
 		return err
 	}
 	if err := validateClaims(manifest.Claims); err != nil {

@@ -3,7 +3,6 @@ package extensionbuild
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -295,6 +294,10 @@ func writeLayout(ctx context.Context, mkfs string, recipe Recipe, entry Entry, t
 	}
 	defer os.RemoveAll(work)
 
+	requires, err := recipe.requirements()
+	if err != nil {
+		return err
+	}
 	request := systemextensionbundle.BuildRequest{
 		Name:                       name,
 		ArtifactVersion:            entry.Tag(),
@@ -302,9 +305,7 @@ func writeLayout(ctx context.Context, mkfs string, recipe Recipe, entry Entry, t
 		Architecture:               Architecture,
 		SupportedRuntimeInterfaces: []string{RuntimeInterface},
 		CreatedAt:                  buildTime,
-		Requires: []extensionfacts.Requirement{
-			{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"` + systemextensionbundle.ABI + `"`)},
-		},
+		Requires:                   requires,
 	}
 	for _, unit := range recipe.ReplacesUnits {
 		request.Claims = append(request.Claims, extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: unit})
@@ -365,9 +366,10 @@ func writeLayout(ctx context.Context, mkfs string, recipe Recipe, entry Entry, t
 
 // declare replaces the requirements and claims of request with those that
 // inspection derives from its images, and returns inspection's error for the
-// result. Claims that the request already holds are the author's own, which
-// inspection verifies and never derives, and they stay. The request must already require the ABI: inspection derives nothing
-// from a bundle without requirements.
+// result. Requirements and claims that the request already holds are the
+// author's own and stay: inspection accepts a requirement it cannot derive and
+// verifies a claim. The request must already require the ABI: inspection
+// derives nothing from a bundle without requirements.
 func declare(request *systemextensionbundle.BuildRequest) error {
 	images := make(map[string]io.ReaderAt, len(request.Payloads))
 	for _, payload := range request.Payloads {
@@ -388,7 +390,7 @@ func declare(request *systemextensionbundle.BuildRequest) error {
 		return systemextensionbundle.Inspect(built.Bundle, images, target)
 	}
 
-	declared := request.Claims
+	declaredRequires, declaredClaims := request.Requires, request.Claims
 	// The first pass refuses the request as understated. Only its record
 	// matters, unless inspection stopped before deriving one.
 	record, err := inspect()
@@ -396,8 +398,17 @@ func declare(request *systemextensionbundle.BuildRequest) error {
 		return err
 	}
 	request.Requires, request.Claims = record.Requires, record.Claims
+	for _, requirement := range declaredRequires {
+		derived := slices.ContainsFunc(request.Requires, func(other extensionfacts.Requirement) bool {
+			return other.Kind == requirement.Kind && other.Name == requirement.Name &&
+				other.Comparison == requirement.Comparison && bytes.Equal(other.Operand, requirement.Operand)
+		})
+		if !derived {
+			request.Requires = append(request.Requires, requirement)
+		}
+	}
 	// A claim that inspection refused stays, so that the second pass refuses it.
-	for _, claim := range declared {
+	for _, claim := range declaredClaims {
 		if !slices.Contains(request.Claims, claim) {
 			request.Claims = append(request.Claims, claim)
 		}

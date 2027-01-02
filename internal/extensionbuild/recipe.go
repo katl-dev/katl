@@ -8,15 +8,18 @@ package extensionbuild
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/github/go-spdx/v2/spdxexp"
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"gopkg.in/yaml.v3"
 )
@@ -52,7 +55,19 @@ type Recipe struct {
 	// ReplacesUnits names the base units the extension replaces. Each needs a
 	// unit of the extension with Conflicts= on it.
 	ReplacesUnits []string `yaml:"replacesUnits,omitempty" json:"replacesUnits,omitempty"`
-	Versions      []Entry  `yaml:"versions" json:"versions,omitempty"`
+	// Requires lists what the extension needs of a target that inspection
+	// cannot derive from its images.
+	Requires []Requirement `yaml:"requires,omitempty" json:"requires,omitempty"`
+	Versions []Entry       `yaml:"versions" json:"versions,omitempty"`
+}
+
+// Requirement is one entry of a recipe's requires list, written as the bundle
+// manifest writes it.
+type Requirement struct {
+	Kind       string `yaml:"kind" json:"kind"`
+	Name       string `yaml:"name,omitempty" json:"name,omitempty"`
+	Comparison string `yaml:"comparison" json:"comparison"`
+	Operand    any    `yaml:"operand" json:"operand"`
 }
 
 // Script compiles content from source. Script is a shell script in the
@@ -126,6 +141,9 @@ func (r Recipe) validate() error {
 	if r.ABI != systemextensionbundle.ABI {
 		return fmt.Errorf("abi must be %s, got %q", systemextensionbundle.ABI, r.ABI)
 	}
+	if err := r.validateRequires(); err != nil {
+		return fmt.Errorf("requires: %w", err)
+	}
 	if len(r.Versions) == 0 {
 		return errors.New("versions must list at least one entry")
 	}
@@ -166,6 +184,37 @@ func (r Recipe) validate() error {
 		}
 	}
 	return nil
+}
+
+func (r Recipe) validateRequires() error {
+	for _, requirement := range r.Requires {
+		if requirement.Kind == "abi" || requirement.Kind == "path-class" {
+			return fmt.Errorf("the build derives every %s requirement; remove the entry", requirement.Kind)
+		}
+	}
+	requirements, err := r.requirements()
+	if err != nil {
+		return err
+	}
+	return systemextensionbundle.ValidateRequirements(requirements)
+}
+
+// requirements is what the recipe's bundle requires before inspection: its ABI
+// and the entries of requires.
+func (r Recipe) requirements() ([]extensionfacts.Requirement, error) {
+	requirements := []extensionfacts.Requirement{
+		{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(strconv.Quote(systemextensionbundle.ABI))},
+	}
+	for _, declared := range r.Requires {
+		operand, err := json.Marshal(declared.Operand)
+		if err != nil {
+			return nil, fmt.Errorf("%s operand: %w", declared.Kind, err)
+		}
+		requirements = append(requirements, extensionfacts.Requirement{
+			Kind: declared.Kind, Name: declared.Name, Comparison: declared.Comparison, Operand: operand,
+		})
+	}
+	return requirements, nil
 }
 
 func (r Recipe) validateBuild() error {

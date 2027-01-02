@@ -635,6 +635,34 @@ func TestBuildDeclaresWhatInspectionDerives(t *testing.T) {
 	}
 }
 
+func TestBuildCarriesTheDeclaredRequirements(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	const requires = `requires:
+  - {kind: interface, name: containerd.shim, comparison: any-of, operand: ["3"]}
+  - {kind: interface, name: systemd, comparison: floor, operand: "258"}
+`
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, demoInstall+requires, demoVersions(main))
+	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nExecStart=/opt/katl/demo/bin/demo\n", 0o644)
+
+	built, err := w.buildVersion(t, "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, _ := readImages(t, built)
+	want := []string{
+		`abi  equals "katl-extension-1"`,
+		`interface containerd.shim any-of ["3"]`,
+		`interface systemd floor "258"`,
+		`path-class  provided "core"`,
+		`path-class  provided "systemd.units"`,
+	}
+	if got := requirementLines(resolved.Bundle.Requires); !slices.Equal(got, want) {
+		t.Errorf("requires = %q, want %q", got, want)
+	}
+}
+
 func TestBuildRefusesWhatInspectionRefuses(t *testing.T) {
 	const unit = "rootfs/usr/lib/systemd/system/demo.service"
 	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
