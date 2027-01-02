@@ -31,6 +31,9 @@ func ActivateKubernetes(ctx context.Context, root string, ref generation.Extensi
 	if err := copyUnits(root, filepath.Join(root, mount), units); err != nil {
 		return err
 	}
+	if err := recordImage(root, mount, ref.Path); err != nil {
+		return err
+	}
 	if err := mountPayload(ctx, root, mount, commands); err != nil {
 		return err
 	}
@@ -75,6 +78,9 @@ func ReleaseKubernetes(root string, ref generation.ExtensionRef, commands imagem
 		return err
 	}
 	if err := imagemount.DissectUnmount(commands, target); err != nil {
+		return err
+	}
+	if err := forgetImage(root, mount); err != nil {
 		return err
 	}
 	return os.Remove(target)
@@ -139,11 +145,12 @@ func detachSuperseded(root string, current generation.MountedExtension, commands
 		if mount.Name() == current.Ref.SHA256 {
 			continue
 		}
-		target := filepath.Join(dir, mount.Name())
-		if err := imagemount.DissectDetach(commands, target); err != nil {
+		superseded := current
+		superseded.Ref.SHA256 = mount.Name()
+		if err := Detach(root, superseded, commands); err != nil {
 			return err
 		}
-		if err := os.Remove(target); err != nil {
+		if err := os.Remove(filepath.Join(dir, mount.Name())); err != nil {
 			return err
 		}
 	}

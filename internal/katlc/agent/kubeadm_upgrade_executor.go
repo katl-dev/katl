@@ -1398,29 +1398,19 @@ func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase st
 			current.GenerationCommitState = operation.GenerationCommitCandidate
 			nextAction = "inspect the candidate generation and repair its status before retrying"
 		}
+		if releaseErr != nil && current.KubeadmUpgradeEvidence != nil {
+			current.KubeadmUpgradeEvidence.KubeletGateState = upgradeGateReleaseFailed
+		}
 		if mutated {
 			current.GenerationCommitState = operation.GenerationCommitCandidate
-			current.ActivationState = operation.ActivationStateFailed
-			nextAction = "stop the rollout; preserve serving peers and the snapshot; inspect recorded etcd identities, versions, indexes and kubeadm diagnostics to repair or replace this member; host rollback does not repair Kubernetes or etcd state and must not launch an older etcd against this data"
-			current.PostMutationRollbackAllowed = false
-			current.HostRollback = ""
-			if current.KubernetesSysextUpdate != nil && current.KubernetesSysextUpdate.UpgradeRole == "worker" {
-				current.PostMutationRollbackAllowed = true
-				current.HostRollback = current.PreviousGenerationID
-				nextAction = "inspect kubeadm diagnostics and repair the worker before retrying; host rollback does not repair Kubernetes state"
-				if current.KubernetesSysextUpdate.ExternalWorker {
-					nextAction = "inspect source runtime health and the worker's kubelet diagnostics; correct the failure and retry katlctl kubernetes upgrade"
-				}
+			nextAction = keptUpgradeNextAction(e.Root, &current)
+		} else {
+			if current.GenerationCommitState == operation.GenerationCommitCandidate && record.CandidateGenerationID != "" {
+				nextAction = removeCandidateFirst(e.Root, record.CandidateGenerationID, nextAction)
 			}
-		}
-		if current.GenerationCommitState == operation.GenerationCommitCandidate && record.CandidateGenerationID != "" {
-			nextAction = removeCandidateFirst(e.Root, record.CandidateGenerationID, nextAction)
-		}
-		if releaseErr != nil {
-			if current.KubeadmUpgradeEvidence != nil {
-				current.KubeadmUpgradeEvidence.KubeletGateState = upgradeGateReleaseFailed
+			if releaseErr != nil {
+				nextAction = rebootToRelease(generation.NodeName(e.Root)) + nextAction
 			}
-			nextAction = rebootToRelease(generation.NodeName(e.Root)) + nextAction
 		}
 		if mutated || abandonErr != nil {
 			current.FailNeedsRepair(now, reason, nextAction)
@@ -1430,6 +1420,30 @@ func (e *Executor) failKubeadmUpgrade(record operation.OperationRecord, phase st
 		return current, nil
 	})
 	return errors.Join(cause, readErr, err)
+}
+
+// keptUpgradeNextAction records on current that an upgrade which changed the
+// node ended with its candidate kept, and returns what the operator does next.
+func keptUpgradeNextAction(root string, current *operation.OperationRecord) string {
+	current.ActivationState = operation.ActivationStateFailed
+	next := "stop the rollout; preserve serving peers and the snapshot; inspect recorded etcd identities, versions, indexes and kubeadm diagnostics to repair or replace this member; host rollback does not repair Kubernetes or etcd state and must not launch an older etcd against this data"
+	current.PostMutationRollbackAllowed = false
+	current.HostRollback = ""
+	if request := current.KubernetesSysextUpdate; request != nil && request.UpgradeRole == "worker" {
+		current.PostMutationRollbackAllowed = true
+		current.HostRollback = current.PreviousGenerationID
+		next = "inspect kubeadm diagnostics and repair the worker before retrying; host rollback does not repair Kubernetes state"
+		if request.ExternalWorker {
+			next = "inspect source runtime health and the worker's kubelet diagnostics; correct the failure and retry katlctl kubernetes upgrade"
+		}
+	}
+	if current.CandidateGenerationID != "" {
+		next = removeCandidateFirst(root, current.CandidateGenerationID, next)
+	}
+	if current.KubeadmUpgradeEvidence != nil && current.KubeadmUpgradeEvidence.KubeletGateState == upgradeGateReleaseFailed {
+		next = rebootToRelease(generation.NodeName(root)) + next
+	}
+	return next
 }
 
 // restoreSourceKubernetesAfterFailure puts the source payload back where the

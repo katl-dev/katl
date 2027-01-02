@@ -334,12 +334,27 @@ func switchActivationLinks(root string, sysexts, confexts []ActivationLink) erro
 	return nil
 }
 
+// MountedImagesDir holds a link for each extension image that the node runs from
+// a mount, from its ID and digest to the image file that was mounted. The mount
+// owner keeps it.
+const MountedImagesDir = "/run/katl/mounted-images"
+
+// generationsInUse returns the generations whose files back something the node
+// runs: a merged extension or configuration, or an active mounted extension.
+// Neither need change when the boot selection moves on.
+func generationsInUse(root string) (map[string]bool, error) {
+	return linkedInto(root, DefaultExtensionsActivationDir, DefaultConfextsActivationDir, MountedImagesDir)
+}
+
 // linkedGenerations returns the generations that the activation links lead
-// into. Their files back what systemd has merged and mounted until the links
-// are replaced, which need not happen when the boot selection moves on.
+// into, which are those whose configuration the node has merged.
 func linkedGenerations(root string) (map[string]bool, error) {
+	return linkedInto(root, DefaultExtensionsActivationDir, DefaultConfextsActivationDir)
+}
+
+func linkedInto(root string, dirs ...string) (map[string]bool, error) {
 	linked := map[string]bool{}
-	for _, dir := range []string{DefaultExtensionsActivationDir, DefaultConfextsActivationDir} {
+	for _, dir := range dirs {
 		path, err := rootedPath(root, dir)
 		if err != nil {
 			return nil, err
@@ -362,7 +377,7 @@ func linkedGenerations(root string) (map[string]bool, error) {
 			return nil
 		})
 		if err != nil {
-			return nil, fmt.Errorf("read activation links in %s: %w", dir, err)
+			return nil, fmt.Errorf("read generation links in %s: %w", dir, err)
 		}
 	}
 	return linked, nil

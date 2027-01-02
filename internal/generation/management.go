@@ -134,7 +134,7 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 			acceptedArtifacts[slotArtifact{strings.ToLower(item.Spec.Root.PartitionUUID), strings.ToLower(item.Spec.Root.RuntimeArtifactSHA256)}] = true
 		}
 	}
-	linked, err := linkedGenerations(root)
+	inUse, err := generationsInUse(root)
 	if err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 				item.ProtectedBy = append(item.ProtectedBy, p.reason)
 			}
 		}
-		if linked[id] {
+		if inUse[id] {
 			item.ProtectedBy = append(item.ProtectedBy, "in use")
 		}
 		if item.UnavailableReason == "" && !rollbackSlots[uuid] {
@@ -494,20 +494,21 @@ const (
 	CandidateDiscarded CandidateDisposition = iota
 	// CandidateSelected: the boot selection names it, so it stays.
 	CandidateSelected
-	// CandidateKept: its published record may hold state that cannot be
-	// safely discarded.
+	// CandidateKept: the caller asked to keep it, or its published record may
+	// hold state that cannot be safely discarded.
 	CandidateKept
-	// CandidateLinked: no boot pointer names it, but an activation link leads
-	// into it, so its files back what the running node has mounted.
+	// CandidateLinked: no boot pointer names it, but the node runs from its
+	// files.
 	CandidateLinked
 )
 
 // DiscardCandidate removes what an interrupted operation left of its candidate
-// generation, unless the boot selection names it or an activation link leads
-// into it. A linked candidate keeps its records and files but loses its loader
-// entry. The candidate may be complete, partial or only a loader entry: a host-upgrade handoff writes the
-// entry before it publishes the records.
-func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
+// generation, unless the boot selection names it or the node runs from it. A
+// candidate in use, or one that keep says is still needed, keeps its records and
+// files but loses its loader entry. The candidate may be complete, partial or
+// only a loader entry: a host-upgrade handoff writes the entry before it
+// publishes the records.
+func (m *BootMover) DiscardCandidate(id string, keep bool) (CandidateDisposition, error) {
 	if _, err := cleanSegment("generation id", id); err != nil {
 		return CandidateKept, err
 	}
@@ -538,7 +539,7 @@ func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
 		if err != nil {
 			return err
 		}
-		linked, err := linkedGenerations(m.root)
+		inUse, err := generationsInUse(m.root)
 		if err != nil {
 			return err
 		}
@@ -546,7 +547,7 @@ func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
 		if published(dir) {
 			spec, status, err := ReadGeneration(m.root, id)
 			// An interrupted recovery may already have abandoned a linked one.
-			if err != nil || status.CommitState != CommitStateCandidate && !(linked[id] && status.CommitState == CommitStateAbandoned) {
+			if err != nil || status.CommitState != CommitStateCandidate && !(inUse[id] && status.CommitState == CommitStateAbandoned) {
 				disposition = CandidateKept
 				return nil
 			}
@@ -555,8 +556,11 @@ func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
 		if err := m.committing("discard-" + id); err != nil {
 			return err
 		}
-		if linked[id] {
-			disposition = CandidateLinked
+		if inUse[id] || keep {
+			disposition = CandidateKept
+			if inUse[id] {
+				disposition = CandidateLinked
+			}
 			if record == nil {
 				return nil
 			}

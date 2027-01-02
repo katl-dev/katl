@@ -71,6 +71,8 @@ func TestActivateKubernetesReplacesThePayload(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(root, mountRoot, "kubernetes", booted.SHA256)); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the superseded payload is still mounted: %v", err)
 	}
+	assertImageRecord(t, root, upgrade, true)
+	assertImageRecord(t, root, booted, false)
 
 	// Naming a generation puts its payload back.
 	if err := Activate(t.Context(), root, generationID, commands); err != nil {
@@ -94,6 +96,8 @@ func TestMountedKubernetesIsNotSwitchedTo(t *testing.T) {
 		t.Fatalf("MountKubernetes() error = %v", err)
 	}
 	assertPayload(t, root, booted)
+	// A payload mounted only to run its programs keeps no generation.
+	assertImageRecord(t, root, target, false)
 	// Releasing the payload the node runs from leaves it in place.
 	for _, ref := range []generation.ExtensionRef{booted, target} {
 		if err := ReleaseKubernetes(root, ref, commands); err != nil {
@@ -106,6 +110,21 @@ func TestMountedKubernetesIsNotSwitchedTo(t *testing.T) {
 	}
 	if _, mounted, err := readMount(root, mount); err != nil || mounted {
 		t.Errorf("mount table holds the released payload: %t, %v", mounted, err)
+	}
+	assertImageRecord(t, root, booted, true)
+	assertImageRecord(t, root, target, false)
+}
+
+// assertImageRecord checks whether the image of ref is recorded as run from,
+// which keeps the generation that holds its file.
+func assertImageRecord(t *testing.T, root string, ref generation.ExtensionRef, recorded bool) {
+	t.Helper()
+	target, err := os.Readlink(filepath.Join(root, generation.MountedImagesDir, "kubernetes", ref.SHA256))
+	switch {
+	case recorded && (err != nil || target != ref.Path):
+		t.Errorf("record of %s = %q, %v", ref.Path, target, err)
+	case !recorded && !errors.Is(err, os.ErrNotExist):
+		t.Errorf("released image %s is still recorded: %q, %v", ref.Path, target, err)
 	}
 }
 

@@ -55,6 +55,9 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 		candidate = ""
 	}
 	disposition := generation.CandidateDiscarded
+	// A Kubernetes upgrade that changed the node keeps its candidate, as one
+	// that fails while the agent runs does.
+	upgraded := candidate != "" && record.KubernetesSysextUpdate != nil && record.NodeChange() == operation.NodeMutated
 	var trial generation.Trial
 	if candidate != "" {
 		if mover == nil {
@@ -63,7 +66,7 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 		var err error
 		// The candidate must be gone before the operation is released: a
 		// partly staged one must never be bootable.
-		if disposition, err = mover.DiscardCandidate(candidate); err != nil {
+		if disposition, err = mover.DiscardCandidate(candidate, upgraded); err != nil {
 			return err
 		}
 		// The selection names a failed candidate too, so the disposition alone
@@ -74,7 +77,7 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 	// A live activation can be interrupted with the node still using the
 	// candidate. Only resuming a bootstrap still needs it as a candidate;
 	// otherwise abandon it, so it does not refuse the next change.
-	abandoned := disposition == generation.CandidateLinked && !bootstrapInvocationComplete(record)
+	abandoned := disposition == generation.CandidateLinked && !upgraded && !bootstrapInvocationComplete(record)
 	if abandoned {
 		if err := abandonCandidateGeneration(mover.Root(), candidate, record.OperationID, "interrupted while the node was using it", now); err != nil {
 			return err
@@ -103,6 +106,10 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 			current.GenerationCommitState = operation.GenerationCommitCommitted
 			current.NextAction = "the upgrade was promoted before the agent stopped; check 'katlctl node status', and run 'katlctl node reboot' if the node does not run the upgraded generation"
 			current.Succeed(now)
+		case upgraded && disposition != generation.CandidateSelected:
+			current.GenerationCommitState = operation.GenerationCommitCandidate
+			next := keptUpgradeNextAction(mover.Root(), &current)
+			current.Interrupt(now, false, "the agent stopped before this operation finished", next)
 		default:
 			if candidate != "" && (disposition == generation.CandidateDiscarded || abandoned) {
 				current.GenerationCommitState = operation.GenerationCommitAbandoned

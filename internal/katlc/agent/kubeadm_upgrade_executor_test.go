@@ -854,6 +854,97 @@ func TestExecutorPreservesKubeletAfterKubeadmFailure(t *testing.T) {
 	}
 }
 
+// An upgrade stopped after its payload is active ends with the candidate
+// disposition and advice of one that fails at that step, and neither recovery
+// nor removal deletes the candidate. A stop that took the node down with it
+// leaves no mount, and the candidate stays all the same.
+func TestUpgradeStoppedAfterActivationKeepsItsCandidate(t *testing.T) {
+	// upgrade runs a control-plane upgrade that reaches health checking on the
+	// target payload, where check ends it.
+	upgrade := func(t *testing.T, check func() ToolResult) (*Executor, operation.OperationRecord) {
+		root, store, record, now := kubeadmUpgradeFixture(t, "apply")
+		executor := newUpgradeExecutor(root, store)
+		executor.Async = false
+		executor.Now = func() time.Time { return now.Add(time.Minute) }
+		executor.WaitBeforeKubeadm = func(context.Context, time.Duration) error { return nil }
+		var commands [][]string
+		healthy := successfulUpgradeTool(&commands)
+		executor.RunTool = mountingTool(func(ctx context.Context, argv []string, started func(int)) ToolResult {
+			if strings.Join(argv, " ") == "systemctl is-active --quiet containerd.service" {
+				return check()
+			}
+			return healthy(ctx, argv, started)
+		})
+		executor.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
+		func() {
+			defer func() { _ = recover() }()
+			_ = executor.Execute(context.Background(), record)
+		}()
+		return executor, record
+	}
+	read := func(t *testing.T, executor *Executor, id string) operation.OperationRecord {
+		t.Helper()
+		record, err := executor.Store.Read(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return record
+	}
+	assertKept := func(t *testing.T, executor *Executor, got operation.OperationRecord, advice string) {
+		t.Helper()
+		if !got.Terminal || !got.RecoveryRequired || got.GenerationCommitState != operation.GenerationCommitCandidate || got.NextAction != advice {
+			t.Fatalf("operation = %+v, want the candidate kept with advice %q", got, advice)
+		}
+		_, status, err := generation.ReadGeneration(executor.Root, "gen1")
+		if err != nil || status.CommitState != generation.CommitStateCandidate {
+			t.Fatalf("candidate = %+v, %v", status, err)
+		}
+	}
+	assertInUse := func(t *testing.T, executor *Executor) {
+		t.Helper()
+		if err := executor.BootMover.Remove("gen1"); err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("Remove(candidate) error = %v, want a refusal of a generation in use", err)
+		}
+	}
+
+	failed, record := upgrade(t, func() ToolResult { return ToolResult{ExitStatus: 1} })
+	inProcess := read(t, failed, record.OperationID)
+	if !strings.Contains(inProcess.NextAction, "katlctl node reboot") || !strings.Contains(inProcess.NextAction, "generations remove gen1") {
+		t.Fatalf("next action = %q, want a reboot before removing the candidate", inProcess.NextAction)
+	}
+	assertKept(t, failed, inProcess, inProcess.NextAction)
+	assertInUse(t, failed)
+
+	for _, rebooted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped, rebooted=%t", rebooted), func(t *testing.T) {
+			executor, record := upgrade(t, func() ToolResult { panic("agent stopped") })
+			want := inProcess.NextAction
+			if rebooted {
+				if err := os.RemoveAll(filepath.Join(executor.Root, "run/katl")); err != nil {
+					t.Fatal(err)
+				}
+				want = strings.Replace(want, "run 'katlctl node reboot <node> --config cluster.yaml', then ", "", 1)
+				want = strings.Replace(want, "run 'katlctl node reboot cp-1 --config cluster.yaml', then ", "", 1)
+			}
+			if _, err := executor.Store.Update(record.OperationID, "interrupted", "interrupted", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+				current.Interruption = "agent stopped"
+				return current, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := recoverInterruptedOperations(executor.BootMover, executor.Store, executor.Now()); err != nil {
+				t.Fatalf("recoverInterruptedOperations() error = %v", err)
+			}
+
+			assertKept(t, executor, read(t, executor, record.OperationID), want)
+			if !rebooted {
+				assertInUse(t, executor)
+			}
+		})
+	}
+}
+
 func TestWriteKubeadmPeerConfigPreservesCredentials(t *testing.T) {
 	root := t.TempDir()
 	source := "apiVersion: v1\nkind: Config\nclusters:\n  - name: kubernetes\n    cluster:\n      certificate-authority-data: Y2E=\n      server: https://172.31.250.1:6443\ncontexts:\n  - name: admin\n    context:\n      cluster: kubernetes\n      user: admin\ncurrent-context: admin\nusers:\n  - name: admin\n    user:\n      client-certificate-data: Y2VydA==\n      client-key-data: a2V5\n"

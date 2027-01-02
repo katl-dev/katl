@@ -740,6 +740,48 @@ func TestInvalidateSlotRemovesEntriesAnInterruptedAttemptLeft(t *testing.T) {
 	}
 }
 
+// An upgrade stopped after it mounted its candidate's payload leaves the node
+// running from a candidate that no activation link leads into.
+func TestDiscardCandidateKeepsAMountedImage(t *testing.T) {
+	root, now := managementFixture(t)
+	managedFixture(t, root, "candidate", "root-a", "1", now)
+	_, status, err := ReadGeneration(root, "candidate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	status.CommitState, status.BootState, status.HealthState = CommitStateCandidate, BootStatePending, HealthStateUnknown
+	dir, err := GenerationDir(root, "candidate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeBootFixture(t, filepath.Join(dir, "status.json"), data)
+	path := rootedPathUnchecked(root, MountedImagesDir+"/kubernetes/digest")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(GenerationRecordsDir+"/candidate/sysext/kubernetes.raw", path); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := moverOn(t, root, "current")
+
+	disposition, err := m.DiscardCandidate("candidate", false)
+
+	if err != nil || disposition != CandidateLinked {
+		t.Fatalf("DiscardCandidate() = %v, %v", disposition, err)
+	}
+	if _, _, err := ReadGeneration(root, "candidate"); err != nil {
+		t.Fatalf("candidate was removed: %v", err)
+	}
+	// A mounted image is not merged configuration, so it leaves no apply to finish.
+	if unfinished, err := UnfinishedLinkedApply(root); err != nil || unfinished != "" {
+		t.Fatalf("UnfinishedLinkedApply() = %q, %v", unfinished, err)
+	}
+}
+
 // A host-upgrade handoff writes the candidate's loader entry before it
 // publishes the candidate's records.
 func TestDiscardCandidateRemovesAnEntryWithoutRecords(t *testing.T) {
@@ -750,14 +792,14 @@ func TestDiscardCandidateRemovesAnEntryWithoutRecords(t *testing.T) {
 	}
 	m, _ := moverOn(t, root, "current")
 
-	disposition, err := m.DiscardCandidate("unpublished")
+	disposition, err := m.DiscardCandidate("unpublished", false)
 	if err != nil || disposition != CandidateDiscarded {
 		t.Fatalf("DiscardCandidate() = %v, %v", disposition, err)
 	}
 	if _, err := os.Stat(entry); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unpublished candidate keeps a boot entry: %v", err)
 	}
-	if disposition, err := m.DiscardCandidate("current"); err != nil || disposition != CandidateSelected {
+	if disposition, err := m.DiscardCandidate("current", false); err != nil || disposition != CandidateSelected {
 		t.Fatalf("DiscardCandidate(selected) = %v, %v", disposition, err)
 	}
 	if _, _, err := ReadGeneration(root, "current"); err != nil {
@@ -1066,6 +1108,7 @@ func TestLinkedGenerationIsKept(t *testing.T) {
 	for link, source := range map[string]string{
 		DefaultConfextsActivationDir + "/katl-node":  "confext",
 		DefaultExtensionsActivationDir + "/tool.raw": "sysext/tool.raw",
+		MountedImagesDir + "/kubernetes/digest":      "sysext/kubernetes.raw",
 	} {
 		t.Run(link, func(t *testing.T) {
 			root, now := managementFixture(t)
