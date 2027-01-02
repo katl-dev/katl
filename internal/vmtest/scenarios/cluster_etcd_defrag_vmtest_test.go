@@ -263,11 +263,23 @@ func runEtcdNoSpaceProof(
 		return fmt.Errorf("etcd raised no NOSPACE alarm past its lowered quota, last error: %v", lastErr)
 	}
 
-	_, progress, err := runProofKatlctl(ctx, katlctl, dir, "nospace-single", "cluster", "etcd", "defrag", "cp-2", "--config", configPath)
+	// A loaded host can make an etcd call outlast its deadline, which katlctl
+	// answers with a rerun.
+	rerun := func(label string, args ...string) (stdout []byte, progress string, err error) {
+		settle, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		backoff := retry.NewBackoff(5*time.Second, 30*time.Second)
+		_, waitErr := retry.Await(settle, &backoff, func(context.Context) (struct{}, bool, error) {
+			stdout, progress, err = runProofKatlctl(ctx, katlctl, dir, label, args...)
+			return struct{}{}, err == nil || !strings.Contains(progress, "timed out"), nil
+		}, nil)
+		return stdout, progress, errors.Join(err, waitErr)
+	}
+	_, progress, err := rerun("nospace-single", "cluster", "etcd", "defrag", "cp-2", "--config", configPath)
 	if err == nil || !strings.Contains(progress, "cannot be limited to one member") {
 		return fmt.Errorf("single-member defrag under NOSPACE: %v\n%s", err, progress)
 	}
-	stdout, progress, err := runProofKatlctl(ctx, katlctl, dir, "nospace", "cluster", "etcd", "defrag", "--config", configPath)
+	stdout, progress, err := rerun("nospace", "cluster", "etcd", "defrag", "--config", configPath)
 	if err != nil || !strings.Contains(string(stdout), "cleared-alarm=NOSPACE") || !strings.Contains(progress, "compacted revision=") {
 		return fmt.Errorf("NOSPACE recovery: %v\n%s\n%s", err, stdout, progress)
 	}

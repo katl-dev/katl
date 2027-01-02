@@ -241,8 +241,12 @@ func disarmEtcdAlarms(ctx context.Context, run ToolRunner, containerID string) (
 	if !onlyNoSpaceAlarms(alarms) {
 		return false, status.Errorf(codes.FailedPrecondition, "etcd reports active alarms: %s", strings.Join(alarms, ", "))
 	}
-	if _, err := RunEtcdctl(ctx, run, containerID, LocalEtcdEndpoint, "alarm", "disarm"); err != nil {
-		return true, status.Errorf(codes.Unavailable, "disarm etcd NOSPACE alarm: %s", etcdctlFailureSummary(err))
+	// A member that has just been defragmented under load can outlast etcdctl's
+	// default deadline.
+	commandCtx, cancel := context.WithTimeout(ctx, EtcdDefragCommandTimeout+15*time.Second)
+	defer cancel()
+	if _, err := RunEtcdctl(commandCtx, run, containerID, LocalEtcdEndpoint, "alarm", "disarm", "--command-timeout="+EtcdDefragCommandTimeout.String()); err != nil {
+		return true, status.Errorf(codes.Unavailable, "disarm etcd NOSPACE alarm: %s; the alarm may be cleared", etcdctlFailureSummary(err))
 	}
 	alarms, err = readEtcdAlarms(ctx, run, containerID)
 	if err != nil {

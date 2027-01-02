@@ -60,7 +60,7 @@ func (f *noSpaceEtcd) run(ctx context.Context, argv []string, started func(int))
 			alarms = append(alarms, `{"memberID":3,"alarm":2}`)
 		}
 		return ToolResult{Stdout: []byte(`{"alarms":[` + strings.Join(alarms, ",") + `]}`)}
-	case strings.HasSuffix(joined, "alarm disarm"):
+	case strings.Contains(joined, " alarm disarm"):
 		f.events = append(f.events, "disarm")
 		f.alarm, f.corrupt, f.disarmed = false, false, true
 		return ToolResult{}
