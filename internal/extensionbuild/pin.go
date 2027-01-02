@@ -6,10 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"path/filepath"
-	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/katl-dev/katl/internal/sourcefetch"
 	"gopkg.in/yaml.v3"
@@ -30,22 +27,23 @@ type PinnedSource struct {
 	Changed bool
 }
 
-// PinFile fetches each source of the recipe entry for version and writes its
-// SHA-256 into the recipe at path. It changes the digest values, and the
+// PinFile fetches each source of the recipe entry for version, keeps it in the
+// cache under buildDirectory for Build, and writes its SHA-256 into the recipe
+// at path. It changes the digest values, and the
 // entry's revision when resetRevision is set, and no other byte of the file,
 // so annotations, comments, layout and the other entries stay as written.
-func PinFile(ctx context.Context, client *http.Client, path, version string, resetRevision bool) ([]PinnedSource, error) {
+func PinFile(ctx context.Context, client *http.Client, path, version string, resetRevision bool, buildDirectory string) ([]PinnedSource, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	info, err := os.Stat(path)
-	if err != nil {
+	sources := SourcesDirectory(buildDirectory)
+	if err := os.MkdirAll(sources, 0o755); err != nil {
 		return nil, err
 	}
 
 	digest := func(url string) (string, error) {
-		return sourcefetch.Digest(ctx, client, url, maxSourceBytes)
+		return sourcefetch.Store(ctx, client, url, sources, maxSourceBytes)
 	}
 	pinned, rewritten, err := pin(data, version, resetRevision, digest)
 	if err != nil {
@@ -55,25 +53,7 @@ func PinFile(ctx context.Context, client *http.Client, path, version string, res
 		return pinned, nil
 	}
 
-	// Rename a complete file over the recipe so an interrupted pin leaves the
-	// author's recipe, not half of one.
-	temporary, err := os.CreateTemp(filepath.Dir(path), ".recipe-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(temporary.Name())
-	if _, err := temporary.Write(rewritten); err != nil {
-		temporary.Close()
-		return nil, err
-	}
-	if err := temporary.Chmod(info.Mode().Perm()); err != nil {
-		temporary.Close()
-		return nil, err
-	}
-	if err := temporary.Close(); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(temporary.Name(), path); err != nil {
+	if err := ReplaceFile(path, rewritten); err != nil {
 		return nil, err
 	}
 	return pinned, nil
@@ -96,7 +76,7 @@ func pin(data []byte, version string, resetRevision bool, digest func(url string
 		return nil, nil, err
 	}
 
-	var edits []edit
+	var edits []ScalarEdit
 	var pinned []PinnedSource
 	for _, name := range entry.SourceNames() {
 		node, ok := nodes.sha256[name]
@@ -110,21 +90,17 @@ func pin(data []byte, version string, resetRevision bool, digest func(url string
 		}
 		pinned = append(pinned, PinnedSource{Name: name, URL: url, SHA256: sum, Changed: node.Value != sum})
 		if node.Value != sum {
-			span, err := scalarSpan(data, node)
-			if err != nil {
-				return nil, nil, fmt.Errorf("version %s: source %s sha256: %w", version, name, err)
-			}
-			edits = append(edits, edit{span: span, text: sum})
+			edits = append(edits, ScalarEdit{Node: node, Value: sum, Field: fmt.Sprintf("version %s: source %s sha256", version, name)})
 		}
 	}
 	if resetRevision && entry.Revision != 1 {
-		span, err := scalarSpan(data, nodes.revision)
-		if err != nil {
-			return nil, nil, fmt.Errorf("version %s: revision: %w", version, err)
-		}
-		edits = append(edits, edit{span: span, text: "1"})
+		edits = append(edits, ScalarEdit{Node: nodes.revision, Value: "1", Field: fmt.Sprintf("version %s: revision", version)})
 	}
-	return pinned, applyEdits(data, edits), nil
+	rewritten, err := EditScalars(data, edits)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pinned, rewritten, nil
 }
 
 type entryNodes struct {
@@ -173,69 +149,4 @@ func field(mapping *yaml.Node, key string) *yaml.Node {
 		}
 	}
 	return nil
-}
-
-type edit struct {
-	span [2]int
-	text string
-}
-
-// scalarSpan returns the bytes of a plain or quoted single-line scalar's
-// value, inside its quotes. A scalar whose source text is not exactly its
-// decoded value, such as one with escapes, is refused rather than guessed at.
-func scalarSpan(data []byte, node *yaml.Node) ([2]int, error) {
-	if node.Kind != yaml.ScalarNode || node.Value == "" && node.Style == 0 {
-		return [2]int{}, fmt.Errorf("line %d: expected a value; write one, such as \"\"", node.Line)
-	}
-	start, err := offset(data, node.Line, node.Column)
-	if err != nil {
-		return [2]int{}, err
-	}
-	value := []byte(node.Value)
-	switch {
-	case node.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) != 0:
-		quote := byte('"')
-		if node.Style&yaml.SingleQuotedStyle != 0 {
-			quote = '\''
-		}
-		end := start + 1 + len(value)
-		if end >= len(data) || data[start] != quote || !bytes.Equal(data[start+1:end], value) || data[end] != quote {
-			return [2]int{}, fmt.Errorf("line %d: cannot edit this quoted value in place", node.Line)
-		}
-		return [2]int{start + 1, end}, nil
-	case node.Style == 0:
-		end := start + len(value)
-		if end > len(data) || !bytes.Equal(data[start:end], value) {
-			return [2]int{}, fmt.Errorf("line %d: cannot edit this value in place", node.Line)
-		}
-		return [2]int{start, end}, nil
-	default:
-		return [2]int{}, fmt.Errorf("line %d: cannot edit a block or flow scalar in place", node.Line)
-	}
-}
-
-// offset converts a 1-based line and character column to a byte offset.
-func offset(data []byte, line, column int) (int, error) {
-	position := 0
-	for range line - 1 {
-		next := bytes.IndexByte(data[position:], '\n')
-		if next < 0 {
-			return 0, fmt.Errorf("line %d is past the end of the recipe", line)
-		}
-		position += next + 1
-	}
-	for range column - 1 {
-		_, width := utf8.DecodeRune(data[position:])
-		position += width
-	}
-	return position, nil
-}
-
-func applyEdits(data []byte, edits []edit) []byte {
-	slices.SortFunc(edits, func(a, b edit) int { return b.span[0] - a.span[0] })
-	out := slices.Clone(data)
-	for _, e := range edits {
-		out = slices.Concat(out[:e.span[0]], []byte(e.text), out[e.span[1]:])
-	}
-	return out
 }

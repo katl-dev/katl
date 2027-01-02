@@ -11,6 +11,7 @@ flags and examples in your installed release.
 | --- | --- |
 | `katl-extension new` | Create a recipe and unit skeleton. |
 | `katl-extension pin` | Write the SHA-256 of each source into the recipe. |
+| `katl-extension fetch` | Download everything that `build` and `test` need. |
 | `katl-extension build` | Build a recipe version into a local OCI layout. |
 | `katl-extension test` | Check a built extension against a KatlOS image. |
 | `katl-extension publish` | Publish a built extension, or prebuilt sysext and confext images, as a bundle. |
@@ -57,16 +58,24 @@ candidate that published it, and its digest:
 apiVersion: extensions.katl.dev/v1alpha1
 kind: Workspace
 sdk: 2027.2.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+targets:
+  oldest: v2027.2.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  newest: v2027.4.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
+
+`targets` names the KatlOS releases that the workspace's extensions are tested
+against, the `oldest` that it supports and the `newest`. Each is a release or
+candidate version with a leading `v`, and the digest is that of the release's
+target facts asset, `katlos-target-facts-VERSION.json`.
 
 `new` writes this file when the workspace has none, with the version and digest
 of the SDK it ran, and never changes a file that exists. Commit it, so that two
 authors and a workflow build the same bytes from one commit.
 
 A `katl-extension` of any version runs the SDK that the file names. The digest
-selects the image. A version without a digest is looked up by its tag on each
-command. Without the file, or without `sdk` in it, the commands run the SDK of
-`katl-extension`'s own release.
+selects the image. `build` and `test` need the digest. `new` and `pin` look up a
+version without one by its tag, and without the file, or without `sdk` in it,
+run the SDK of `katl-extension`'s own release.
 
 When the named SDK and `katl-extension` declare different contracts, the command
 stops before any container starts and names the `katl-extension` version to
@@ -76,12 +85,40 @@ install.
 one command, such as a development build of the SDK. It is never written to the
 file, so `new --sdk` does not create one.
 
+## Fetch the inputs
+
+`fetch` downloads everything that `build` and `test` need, so that they make no
+request:
+
+```sh
+katl-extension fetch
+```
+
+It pulls the workspace's SDK, downloads the facts of each target and downloads
+the sources of every version of every recipe. `fetch NAME` limits the sources to
+one extension. No KatlOS image is downloaded. Facts are kept only after they
+match the runtime that the metadata of the same release's image names, for each
+published flavour.
+
+Where `katl-extensions.yaml` names a version without a digest, `fetch` writes the
+digest beside it and changes nothing else. It creates the file when the
+workspace has none. Commit the result. A later `fetch` refuses a target whose
+facts no longer match the recorded digest, and an `sdk` digest that is not the
+one its version's tag names. A release that publishes no target facts cannot be
+named as a target.
+
+`fetch --sdk REFERENCE` fetches with another SDK image and writes nothing into
+the file.
+
+`build` and `test` refuse a workspace whose `sdk` or target has no digest, or
+that lacks the SDK image or a source, and name `katl-extension fetch`.
+
 ## Build a system extension
 
 An extension author builds a bundle from a recipe and checks it against a KatlOS
 image, without root. The commands start the [workspace's extension SDK](#the-workspaces-sdk), by its digest, with rootless podman or docker. The only code
 of the extension that any of them runs is the build script of a recipe that has
-one, in a container without network. The container sees only the workspace and,
+one. `build` and `test` run every container without network. The container sees only the workspace and,
 for `test`, the target image, read-only.
 
 ```sh
@@ -201,12 +238,13 @@ them.
 directory, the workspace root, where `build` also keeps `_build`.
 
 `pin` downloads the sources of that entry and writes their digests into the recipe in place, leaving every other byte, and
-every other entry, as written. `--reset-revision` also sets the entry's
+every other entry, as written. It keeps what it downloaded, so `build` needs no
+`fetch` for that version. `--reset-revision` also sets the entry's
 revision to 1, for a new upstream version. It never prompts, so a workflow can
 run it.
 
-`build NAME [VERSION]` fetches the pinned sources, runs the build script when
-the recipe has one, builds the
+`build NAME [VERSION]` takes the pinned sources that `pin` or `fetch` kept under
+`_build`, runs the build script when the recipe has one, builds the
 images with the SDK's `mkfs.erofs`, and writes an OCI layout to
 `_build/extensions/NAME/VERSION-katl.REVISION`.
 

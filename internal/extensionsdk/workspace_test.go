@@ -18,7 +18,7 @@ func TestReadWorkspaceConfig(t *testing.T) {
 		{"version and digest", "sdk: 2027.2.0@" + pinDigest + "\n", SDKPin{Version: "2027.2.0", Digest: pinDigest}},
 		{"quoted candidate alone", "sdk: \"2027.2.0-rc.1\"\n", SDKPin{Version: "2027.2.0-rc.1"}},
 		// A newer SDK may read keys that this launcher does not.
-		{"other keys", "kind: Workspace\ntargets:\n  newest: v2027.2.0\nsdk: 2027.2.0\n", SDKPin{Version: "2027.2.0"}},
+		{"other keys", "kind: Workspace\nregistry: ghcr.io/katl-dev/extensions\nsdk: 2027.2.0\n", SDKPin{Version: "2027.2.0"}},
 		{"no sdk", "registry: ghcr.io/katl-dev/extensions\n", SDKPin{}},
 		{"empty file", "", SDKPin{}},
 	} {
@@ -43,6 +43,10 @@ func TestReadWorkspaceConfigRefuses(t *testing.T) {
 		"sdk: 2027.2.0@sha256:abc\n",
 		"sdk: 2027.2.0\nsdk: 2027.3.0\n",
 		"sdk: [2027.2.0]\n",
+		"targets:\n  newest: 2027.2.0\n",
+		"targets:\n  newest: v2027.2.0-dev.1\n",
+		"targets:\n  newest: v2027.2.0@sha256:abc\n",
+		"targets:\n  latest: v2027.2.0\n",
 	} {
 		if got, err := ReadWorkspaceConfig(workspaceWith(t, content)); err == nil || !strings.HasPrefix(err.Error(), WorkspaceFile+": ") {
 			t.Errorf("%q = %+v, %v; want a refusal naming the file", content, got.SDK, err)

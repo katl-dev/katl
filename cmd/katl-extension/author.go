@@ -72,7 +72,35 @@ func newAuthorCommands(ctx context.Context, stdout, stderr io.Writer) []*cobra.C
 	_ = test.RegisterFlagCompletionFunc("output", cobra.FixedCompletions([]string{"text", "json"}, cobra.ShellCompDirectiveNoFileComp))
 	test.Example = "katl-extension test NAME [VERSION] --target katlos-install-2026.11.9-x86_64.squashfs"
 
+	fetch := &cobra.Command{
+		Use:   "fetch [NAME]",
+		Short: "Download everything that build and test need",
+		Long: "Fill the cache for the extension SDK, the targets that " + extensionsdk.WorkspaceFile + " names and the sources of every\n" +
+			"version of extensions/NAME, or of every extension without NAME. A digest is written into\n" +
+			extensionsdk.WorkspaceFile + " only where one is missing. Each target's facts are checked against the release's image\n" +
+			"metadata; no image is downloaded. Afterwards build and test run with networking denied.",
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name := ""
+			if len(args) == 1 {
+				name = args[0]
+				if _, err := extensionsdk.Parse([]string{"fetch", name}); err != nil {
+					return err
+				}
+			}
+			workspace, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			image, _ := cmd.Flags().GetString("sdk")
+			return launcher.New(version, workspace, image).Fetch(ctx, name, stdout, stderr)
+		},
+	}
+	fetch.Flags().String("sdk", "", "fetch with this extension SDK image, "+extensionsdk.Repository+"@sha256:DIGEST, and write nothing into "+extensionsdk.WorkspaceFile)
+	fetch.Example = "katl-extension fetch [NAME]"
+
 	return []*cobra.Command{
+		fetch,
 		author("new", &cobra.Command{
 			Use:   "new NAME",
 			Short: "Create a recipe and unit skeleton for a new system extension in extensions/NAME",
@@ -84,17 +112,19 @@ func newAuthorCommands(ctx context.Context, stdout, stderr io.Writer) []*cobra.C
 		author("build", &cobra.Command{
 			Use:   "build NAME [VERSION]",
 			Short: "Build a recipe version into a local OCI layout without running any of its content",
-			Long: "Fetch the pinned sources of one recipe version of extensions/NAME, assemble the sysext from the recipe's install\n" +
-				"entries and rootfs usr and opt, assemble a confext from rootfs/etc when it has files, and write the bundle as\n" +
-				"an OCI layout under _build. The build is unprivileged and runs no extension code. VERSION may be omitted when\n" +
-				"the recipe lists one version. The build does not check the extension against a target.\n\n" + sdkNote,
+			Long: "Assemble the sysext of one recipe version of extensions/NAME from the sources that pin or fetch cached, the\n" +
+				"recipe's install entries and rootfs usr and opt, assemble a confext from rootfs/etc when it has files, and write\n" +
+				"the bundle as an OCI layout under _build. The build is unprivileged, has no network and runs no extension code\n" +
+				"unless the recipe has a build script. VERSION may be omitted when the recipe lists one version. The build does\n" +
+				"not check the extension against a target.\n\n" + sdkNote,
 			Args: cobra.RangeArgs(1, 2),
 		}),
 		test,
 	}
 }
 
-var sdkNote = "The command runs in the extension SDK image of the release that " + extensionsdk.WorkspaceFile + " names, or without one\n" +
-	"of this katl-extension's release, with podman or docker. The container sees the current directory, which is the\n" +
+var sdkNote = "The command runs in the extension SDK image of the release that " + extensionsdk.WorkspaceFile + " names, or for new\n" +
+	"and pin without one of this katl-extension's release, with podman or docker. build and test use only the recorded\n" +
+	"digest and what is already present. The container sees the current directory, which is the\n" +
 	"workspace, and for test the --target image, read-only. A katl-extension that is not a release, such as a development\n" +
 	"build, needs " + extensionsdk.WorkspaceFile + " or --sdk to name the SDK."

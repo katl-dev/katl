@@ -21,7 +21,7 @@ func TestCommandsAreTheAuthorCommands(t *testing.T) {
 		got = append(got, command.Name())
 	}
 	slices.Sort(got)
-	want := []string{"build", "new", "pin", "publish", "test", "version"}
+	want := []string{"build", "fetch", "new", "pin", "publish", "test", "version"}
 	if !slices.Equal(got, want) {
 		t.Errorf("commands = %v, want %v", got, want)
 	}

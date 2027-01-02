@@ -421,9 +421,6 @@ func (p *provenance) close() {
 	p.scratch, p.root = "", ""
 }
 
-// requireQualified checks that the bundle in dir consists of the bytes that
-// production VM qualification verified. Each flavour is a NAME=SHA256SUMS
-// argument naming the checksums the qualification run verified.
 // requireQualifiedTargetFacts compares one flavour's part of the bundle's
 // joined target facts asset with the asset that was qualified for that flavour.
 func requireQualifiedTargetFacts(path, version, name, qualified string) error {
@@ -452,6 +449,9 @@ func requireQualifiedTargetFacts(path, version, name, qualified string) error {
 	return nil
 }
 
+// requireQualified checks that the bundle in dir consists of the bytes that
+// production VM qualification verified. Each flavour is a NAME=SHA256SUMS
+// argument naming the checksums the qualification run verified.
 func requireQualified(dir string, flavours []string) error {
 	if _, err := releasebundle.VerifyChecksums(dir); err != nil {
 		return err

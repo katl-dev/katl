@@ -505,7 +505,7 @@ func runHostUpgrade(ctx context.Context, opts hostUpgradeOptions, stdout, stderr
 		request.ImageSizeBytes = localArtifact.SizeBytes
 		image = localArtifact.Path
 	} else {
-		request.ImageURL = katlOSReleaseURL(opts.version, architecture, opts.flavour)
+		request.ImageURL = katlosimage.ReleaseURL(opts.version, architecture, opts.flavour)
 		image = request.ImageURL
 	}
 	if err := operation.ValidateHostUpgrade(request); err != nil {
@@ -868,12 +868,6 @@ func supportedArtifactArchitecture(value string) (string, bool) {
 	default:
 		return "", false
 	}
-}
-
-func katlOSReleaseURL(version, architecture, kernelFlavour string) string {
-	tag := "v" + version
-	name := "katlos" + flavour.Suffix(kernelFlavour) + "-upgrade-" + version + "-" + architecture + ".squashfs"
-	return "https://github.com/katl-dev/katl/releases/download/" + tag + "/" + name
 }
 
 func readHostUpgradeArtifact(path string) (hostUpgradeArtifact, error) {

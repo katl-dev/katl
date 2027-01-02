@@ -111,10 +111,10 @@ func TestDigestReportsPersistentStall(t *testing.T) {
 			<-r.Context().Done()
 		})
 
-		digest, err := sourcefetch.Digest(t.Context(), client, "http://source.invalid/", 3)
+		digest, err := sourcefetch.Store(t.Context(), client, "http://source.invalid/", t.TempDir(), 3)
 
 		if !errors.Is(err, retry.ErrIdle) || digest != "" {
-			t.Fatalf("Digest = %q, %v; want the stall", digest, err)
+			t.Fatalf("Store = %q, %v; want the stall", digest, err)
 		}
 		if got := requests.Load(); got != 3 {
 			t.Fatalf("made %d requests, want 3", got)
@@ -134,10 +134,10 @@ func TestFetchRetriesIdleError(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("abc"))}, nil
 	})}
 
-	digest, err := sourcefetch.Digest(t.Context(), client, "http://source.invalid/", 3)
+	digest, err := sourcefetch.Store(t.Context(), client, "http://source.invalid/", t.TempDir(), 3)
 
 	if err != nil || digest != abcSHA256 || requests != 2 {
-		t.Fatalf("Digest = %q, %v after %d requests; want a retry", digest, err, requests)
+		t.Fatalf("Store = %q, %v after %d requests; want a retry", digest, err, requests)
 	}
 }
 
