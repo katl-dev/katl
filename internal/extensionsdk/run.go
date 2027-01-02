@@ -48,7 +48,7 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		recipe := filepath.Join(directory, extensionbuild.RecipeFile)
 		ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
 		defer cancel()
-		pinned, err := extensionbuild.PinFile(ctx, client, recipe, c.Version, c.ResetRevision)
+		pinned, err := extensionbuild.PinFile(ctx, client, recipe, c.Version, c.ResetRevision, buildDirectory)
 		if err != nil {
 			return err
 		}
@@ -68,7 +68,10 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 	case "fetch":
 		ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
 		defer cancel()
-		return extensionbuild.Fetch(ctx, client, request)
+		return extensionbuild.Fetch(ctx, client, request, stdout)
+
+	case "stage":
+		return extensionbuild.Stage(request)
 
 	case "compile":
 		recipe, _, err := extensionbuild.ReadEntry(directory, c.Version)
@@ -119,7 +122,7 @@ func requireNoNetwork(interfaces func() ([]net.Interface, error)) error {
 
 // The workspace paths that compile sees, and no other: the extension's own
 // directory, the sources of the entry being built at SourcesDirectory, and
-// CompiledDirectory, the only one a build script can write. fetch leaves those
+// CompiledDirectory, the only one a build script can write. stage leaves those
 // sources in InputsDirectory.
 func ExtensionDirectory(name string) string { return filepath.Join("extensions", name) }
 

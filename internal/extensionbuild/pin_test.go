@@ -105,7 +105,7 @@ func TestPinChangesOnlyTheNamedEntrysDigests(t *testing.T) {
 	server, path, digests := pinFixture(t)
 	before := string(mustRead(t, path))
 
-	pinned, err := PinFile(t.Context(), server.Client(), path, "1.0.0", false)
+	pinned, err := PinFile(t.Context(), server.Client(), path, "1.0.0", false, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestPinKeepsQuoteStylesAndResetsRevision(t *testing.T) {
 	server, path, digests := pinFixture(t)
 	before := string(mustRead(t, path))
 
-	if _, err := PinFile(t.Context(), server.Client(), path, "2.0.0", true); err != nil {
+	if _, err := PinFile(t.Context(), server.Client(), path, "2.0.0", true, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -150,7 +150,7 @@ func TestPinKeepsQuoteStylesAndResetsRevision(t *testing.T) {
 func TestPinWithoutResetKeepsRevision(t *testing.T) {
 	server, path, _ := pinFixture(t)
 
-	if _, err := PinFile(t.Context(), server.Client(), path, "2.0.0", false); err != nil {
+	if _, err := PinFile(t.Context(), server.Client(), path, "2.0.0", false, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(mustRead(t, path)), "    revision: 7\n") {
@@ -160,12 +160,12 @@ func TestPinWithoutResetKeepsRevision(t *testing.T) {
 
 func TestPinIsIdempotent(t *testing.T) {
 	server, path, _ := pinFixture(t)
-	if _, err := PinFile(t.Context(), server.Client(), path, "1.0.0", false); err != nil {
+	if _, err := PinFile(t.Context(), server.Client(), path, "1.0.0", false, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	once := mustRead(t, path)
 
-	pinned, err := PinFile(t.Context(), server.Client(), path, "1.0.0", true)
+	pinned, err := PinFile(t.Context(), server.Client(), path, "1.0.0", true, t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestPinIsIdempotent(t *testing.T) {
 
 func TestPinLeavesRecipeAloneWhenNothingChanges(t *testing.T) {
 	server, path, _ := pinFixture(t)
-	if _, err := PinFile(t.Context(), server.Client(), path, "1.0.0", false); err != nil {
+	if _, err := PinFile(t.Context(), server.Client(), path, "1.0.0", false, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.Stat(path)
@@ -190,7 +190,7 @@ func TestPinLeavesRecipeAloneWhenNothingChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := PinFile(t.Context(), server.Client(), path, "1.0.0", false); err != nil {
+	if _, err := PinFile(t.Context(), server.Client(), path, "1.0.0", false, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -220,7 +220,7 @@ func TestPinFailuresLeaveTheRecipe(t *testing.T) {
 			}
 			before := mustRead(t, path)
 
-			_, err := PinFile(t.Context(), server.Client(), path, test.version, true)
+			_, err := PinFile(t.Context(), server.Client(), path, test.version, true, t.TempDir())
 
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("PinFile = %v, want %q", err, test.want)
@@ -258,7 +258,7 @@ versions:
 				t.Fatal(err)
 			}
 
-			_, err := PinFile(context.Background(), server.Client(), path, "1.0.0", false)
+			_, err := PinFile(context.Background(), server.Client(), path, "1.0.0", false, t.TempDir())
 
 			if err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("PinFile = %v, want %q", err, test.want)

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -148,7 +149,7 @@ func TestOnlyFetchDownloads(t *testing.T) {
 	_, buildErr := extensionbuild.Build(t.Context(), w.request("1.0.0"))
 
 	for name, err := range map[string]error{"Compile": compileErr, "Build": buildErr} {
-		if err == nil || !strings.Contains(err.Error(), "has not been fetched") {
+		if err == nil || !strings.Contains(err.Error(), "is not fetched") {
 			t.Errorf("%s = %v, want it to name the missing source", name, err)
 		}
 	}
@@ -263,7 +264,7 @@ func TestBuildRefusesWhatChangedAfterTheScriptRan(t *testing.T) {
 
 // The sandbox shows a build script the inputs directory in place of every
 // fetched source, so it must hold those of the entry and no other.
-func TestFetchKeepsOnlyTheEntrysSourcesAsInputs(t *testing.T) {
+func TestStageKeepsOnlyTheEntrysSourcesAsInputs(t *testing.T) {
 	first := archive(t, member{"demo-1.0.0/demo", 0o755, "one"})
 	second := archive(t, member{"demo-2.0.0/demo", 0o755, "two"})
 	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": first, "/demo-2.0.0.tar.gz": second})
@@ -272,7 +273,10 @@ func TestFetchKeepsOnlyTheEntrysSourcesAsInputs(t *testing.T) {
 	w.recipe(t, demoInstall, line1+`version: "2.0.0"`+strings.Replace(line2, hex.EncodeToString(sum1[:]), hex.EncodeToString(sum2[:]), 1))
 
 	for version, source := range map[string][]byte{"1.0.0": first, "2.0.0": second} {
-		if err := extensionbuild.Fetch(t.Context(), w.server.Client(), w.request(version)); err != nil {
+		if err := extensionbuild.Fetch(t.Context(), w.server.Client(), w.request(version), io.Discard); err != nil {
+			t.Fatal(err)
+		}
+		if err := extensionbuild.Stage(w.request(version)); err != nil {
 			t.Fatal(err)
 		}
 		inputs, err := os.ReadDir(extensionbuild.InputsDirectory(w.build, "demo"))

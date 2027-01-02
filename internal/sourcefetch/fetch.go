@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net"
 	"net/http"
@@ -34,8 +35,8 @@ func Fetch(ctx context.Context, client *http.Client, url, destination, digest st
 		return nil
 	}
 	return read(ctx, client, url, func(body io.Reader) error {
-		return publish(destination, func(file io.Writer) error {
-			return copyVerified(file, body, digest, limit)
+		return publish(filepath.Dir(destination), func(file io.Writer) (string, error) {
+			return destination, copyVerified(file, body, digest, limit)
 		})
 	})
 }
@@ -49,26 +50,29 @@ func FetchUnpinned(ctx context.Context, client *http.Client, url, destination st
 		return err
 	}
 	return read(ctx, client, url, func(body io.Reader) error {
-		return publish(destination, func(file io.Writer) error {
+		return publish(filepath.Dir(destination), func(file io.Writer) (string, error) {
 			_, err := copyHashed(file, body, limit)
-			return err
+			return destination, err
 		})
 	})
 }
 
-// Digest returns the lowercase hex SHA-256 of the body at url, which must stay
-// within the caller's byte limit. It is how a source is first pinned, and
-// Fetch then verifies later downloads against the digest it returned. Retries
-// and time bounds behave as in Fetch.
-func Digest(ctx context.Context, client *http.Client, url string, limit int64) (string, error) {
+// Store keeps the body at url, which must stay within the caller's byte limit,
+// as a file in directory named by its lowercase hex SHA-256, and returns that
+// digest. It is how a source is first pinned, and Fetch then verifies that file
+// and later downloads against the digest. Retries and time bounds behave as in
+// Fetch.
+func Store(ctx context.Context, client *http.Client, url, directory string, limit int64) (string, error) {
 	if err := checkLimit(limit); err != nil {
 		return "", err
 	}
 	var digest string
 	err := read(ctx, client, url, func(body io.Reader) error {
-		var err error
-		digest, err = copyHashed(io.Discard, body, limit)
-		return err
+		return publish(directory, func(file io.Writer) (string, error) {
+			var err error
+			digest, err = copyHashed(file, body, limit)
+			return filepath.Join(directory, digest), err
+		})
 	})
 	if err != nil {
 		return "", err
@@ -115,15 +119,16 @@ func (r progressReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// publish replaces destination with what write produces, only once write has
-// succeeded, so concurrent builds never see a partial or rejected source.
-func publish(destination string, write func(io.Writer) error) error {
-	file, err := os.CreateTemp(filepath.Dir(destination), ".source-*")
+// publish writes a file in directory and renames it to the destination that
+// write returns, only once write has succeeded, so concurrent builds never see
+// a partial or rejected source.
+func publish(directory string, write func(io.Writer) (string, error)) error {
+	file, err := os.CreateTemp(directory, ".source-*")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(file.Name())
-	writeErr := write(file)
+	destination, writeErr := write(file)
 	closeErr := file.Close()
 	if writeErr != nil {
 		return writeErr
@@ -155,6 +160,11 @@ type httpError struct {
 }
 
 func (e httpError) Error() string { return e.status }
+
+// Is lets a caller tell that nothing is published at the URL, as fs.ErrNotExist.
+func (e httpError) Is(target error) bool {
+	return target == fs.ErrNotExist && e.code == http.StatusNotFound
+}
 
 // interrupted reports whether a failed attempt may have failed because its
 // context was canceled, rather than on the response or the local file.

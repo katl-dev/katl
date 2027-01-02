@@ -35,7 +35,7 @@ RUN echo "${BASELINE_SHA256}  /usr/share/katl/extension-sdk/baseline/x86-64.tsv"
 COPY katl-extension-builder /usr/bin/katl-extension-builder
 
 # The label names the argv and mount contract of internal/extensionsdk.
-LABEL dev.katl.extension-sdk.contract="4" \
+LABEL dev.katl.extension-sdk.contract="5" \
       org.opencontainers.image.source="https://github.com/katl-dev/katl"
 
 WORKDIR /workspace

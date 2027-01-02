@@ -77,7 +77,7 @@ func TestExtensionSDKEngineArgv(t *testing.T) {
 	}{
 		{
 			name:     "podman pin",
-			engine:   &sdkEngine{label: "4", present: true},
+			engine:   &sdkEngine{label: extensionsdk.ContractVersion, present: true},
 			command:  extensionsdk.Command{Verb: "pin", Name: "gvisor", Version: "20261102.0", ResetRevision: true},
 			wantLast: "podman run --rm --cap-drop=all --security-opt=no-new-privileges --security-opt=label=disable --userns=keep-id --volume /home/author/ws:/workspace --workdir /workspace " + image + " pin gvisor 20261102.0 --reset-revision",
 		},
@@ -108,7 +108,7 @@ func TestExtensionSDKDockerUsers(t *testing.T) {
 		{"rootless docker needs no user", true, "--security-opt=label=disable --network=none --volume"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := &sdkEngine{label: "4", present: true, rootless: tc.rootless, noPodman: true}
+			engine := &sdkEngine{label: extensionsdk.ContractVersion, present: true, rootless: tc.rootless, noPodman: true}
 			sdk := engine.sdk("2026.11.9")
 			sdk.workspace = workspace(t, "gvisor")
 			if err := sdk.Start(t.Context(), extensionsdk.Command{Verb: "build", Name: "gvisor"}, io.Discard, io.Discard); err != nil {
@@ -125,7 +125,7 @@ func TestExtensionSDKDockerUsers(t *testing.T) {
 // An SDK that declares another contract may take other argv or mounts, so the
 // launcher never runs it, whichever side is newer.
 func TestExtensionSDKRefusesAnUnknownContract(t *testing.T) {
-	for _, label := range []string{"3", "", "4.1"} {
+	for _, label := range []string{"4", "", "5.1"} {
 		engine := &sdkEngine{label: label, present: true}
 		err := engine.sdk("2026.11.9").Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), "install the katl-extension release that matches the SDK") {
@@ -140,7 +140,7 @@ func TestExtensionSDKRefusesAnUnknownContract(t *testing.T) {
 }
 
 func TestExtensionSDKPullsAnImageTheEngineLacks(t *testing.T) {
-	engine := &sdkEngine{label: "4"}
+	engine := &sdkEngine{label: extensionsdk.ContractVersion}
 	sdk := engine.sdk("2026.11.9-rc.1")
 	sdk.workspace = t.TempDir()
 	if err := sdk.Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard); err != nil {
@@ -157,7 +157,7 @@ func TestExtensionSDKPullsAnImageTheEngineLacks(t *testing.T) {
 
 func TestExtensionSDKSelection(t *testing.T) {
 	const pinned = extensionsdk.Repository + "@" + sdkDigest
-	engine := &sdkEngine{label: "4", present: true}
+	engine := &sdkEngine{label: extensionsdk.ContractVersion, present: true}
 
 	// A development build has no tag to resolve.
 	if err := engine.sdk("git-1a2b3c4d").Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard); err == nil ||
@@ -177,7 +177,7 @@ func TestExtensionSDKSelection(t *testing.T) {
 		t.Error("an override by tag was accepted; a tag can move")
 	}
 
-	engine = &sdkEngine{label: "4", present: true, noPodman: true}
+	engine = &sdkEngine{label: extensionsdk.ContractVersion, present: true, noPodman: true}
 	missing := engine.sdk("2026.11.9")
 	missing.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
 	if err := missing.Start(t.Context(), extensionsdk.Command{Verb: "new", Name: "a"}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "install podman or docker") {
@@ -188,7 +188,7 @@ func TestExtensionSDKSelection(t *testing.T) {
 // A bad image reference is the author's mistake whether or not the host has a
 // container engine, so it is reported before the engine is looked up.
 func TestExtensionSDKValidatesTheImageBeforeTheEngine(t *testing.T) {
-	engine := &sdkEngine{label: "4", present: true}
+	engine := &sdkEngine{label: extensionsdk.ContractVersion, present: true}
 	sdk := engine.sdk("2026.11.9")
 	sdk.lookPath = func(string) (string, error) { return "", os.ErrNotExist }
 	sdk.override = extensionsdk.Repository + ":2026.11.9"
@@ -211,7 +211,7 @@ func TestExtensionSDKRunsTheWorkspacePin(t *testing.T) {
 		{"no sdk key", "2027.3.0", "targets: {}", sdkDigest, extensionsdk.Repository + ":2027.3.0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := &sdkEngine{label: "4", present: true}
+			engine := &sdkEngine{label: extensionsdk.ContractVersion, present: true}
 			sdk := engine.sdk(tc.tool)
 			sdk.workspace = pinnedWorkspace(t, tc.content)
 			if err := sdk.Start(t.Context(), extensionsdk.Command{Verb: "pin", Name: "a", Version: "1.0.0"}, io.Discard, io.Discard); err != nil {
@@ -229,7 +229,7 @@ func TestExtensionSDKRunsTheWorkspacePin(t *testing.T) {
 }
 
 func TestExtensionSDKNamesTheVersionToInstall(t *testing.T) {
-	engine := &sdkEngine{label: "5"}
+	engine := &sdkEngine{label: "6"}
 	sdk := engine.sdk("2027.2.0")
 	sdk.workspace = pinnedWorkspace(t, "sdk: 2027.4.0@"+sdkDigest)
 
@@ -256,7 +256,7 @@ func TestExtensionSDKNewWritesTheWorkspaceFile(t *testing.T) {
 		{name: "another command", verb: "pin"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			engine := &sdkEngine{label: "4", present: true}
+			engine := &sdkEngine{label: extensionsdk.ContractVersion, present: true}
 			sdk := engine.sdk("2027.2.0")
 			sdk.workspace, sdk.override = t.TempDir(), tc.override
 			file := filepath.Join(sdk.workspace, extensionsdk.WorkspaceFile)
@@ -298,23 +298,23 @@ func pinnedWorkspace(t *testing.T, content string) string {
 	return dir
 }
 
-// workspace is a workspace that holds the extension name.
+// workspace is a workspace that records its SDK and holds the extension name.
 func workspace(t *testing.T, name string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := pinnedWorkspace(t, "sdk: 2026.11.9@"+sdkDigest+"\n")
 	if err := os.MkdirAll(filepath.Join(dir, extensionsdk.ExtensionDirectory(name)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dir
 }
 
-// A build downloads with network and then, without it, runs the recipe's script
-// where it sees its extension's directory and the entry's sources, and can
-// write only its own output, and packs in a container where no recipe
-// code has run.
+// A build has no network in any phase: it stages the cached sources, runs the
+// recipe's script where it sees its extension's directory and the entry's
+// sources, and can write only its own output, and packs in a container where no
+// recipe code has run.
 func TestExtensionSDKBuildIsolatesTheScript(t *testing.T) {
 	const image = extensionsdk.Repository + "@" + sdkDigest
-	engine := &sdkEngine{label: "4", present: true}
+	engine := &sdkEngine{label: extensionsdk.ContractVersion, present: true}
 	sdk := engine.sdk("2026.11.9")
 	sdk.workspace = workspace(t, "bird")
 
@@ -326,7 +326,7 @@ func TestExtensionSDKBuildIsolatesTheScript(t *testing.T) {
 	ws := sdk.workspace + ":/workspace"
 	tail := " --workdir /workspace " + image + " "
 	want := []string{
-		run + "--userns=keep-id --volume " + ws + tail + "fetch bird 3.4.0",
+		run + "--network=none --userns=keep-id --volume " + ws + tail + "stage bird 3.4.0",
 		run + "--network=none --userns=keep-id" +
 			" --volume " + sdk.workspace + "/extensions/bird:/workspace/extensions/bird:ro" +
 			" --volume " + sdk.workspace + "/_build/inputs/bird:/workspace/_build/sources:ro" +
@@ -349,9 +349,9 @@ func TestExtensionSDKBuildRefusesALinkedMount(t *testing.T) {
 		"extensions", "extensions/bird",
 	} {
 		t.Run(link, func(t *testing.T) {
-			engine := &sdkEngine{label: "4", present: true}
+			engine := &sdkEngine{label: extensionsdk.ContractVersion, present: true}
 			sdk := engine.sdk("2026.11.9")
-			sdk.workspace = t.TempDir()
+			sdk.workspace = pinnedWorkspace(t, "sdk: 2026.11.9@"+sdkDigest+"\n")
 			location := filepath.Join(sdk.workspace, link)
 			if err := os.MkdirAll(filepath.Dir(location), 0o755); err != nil {
 				t.Fatal(err)

@@ -139,7 +139,7 @@ func (w *workspace) link(t *testing.T, name, target string) {
 func (w *workspace) buildVersion(t *testing.T, version string) (extensionbuild.Built, error) {
 	t.Helper()
 	request := w.request(version)
-	if err := extensionbuild.Fetch(t.Context(), w.server.Client(), request); err != nil {
+	if err := extensionbuild.Fetch(t.Context(), w.server.Client(), request, io.Discard); err != nil {
 		return extensionbuild.Built{}, err
 	}
 	if err := extensionbuild.Compile(t.Context(), request, w.scratch, &w.output); err != nil {
@@ -567,7 +567,8 @@ func TestBuildNamesTheVersionToChoose(t *testing.T) {
 	w := newWorkspace(t, map[string][]byte{})
 	w.recipe(t, demoInstall, demoVersions(main))
 
-	_, err := w.buildVersion(t, "")
+	// Stage is the first phase of a build.
+	err := extensionbuild.Stage(w.request(""))
 
 	if err == nil || !strings.Contains(err.Error(), "1.0.0, 2.0.0") {
 		t.Fatalf("Build = %v, want the listed versions", err)

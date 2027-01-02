@@ -146,16 +146,16 @@ func TestDigestHashesWithinLimitAndRetries(t *testing.T) {
 	}))
 	defer server.Close()
 
-	got, err := sourcefetch.Digest(t.Context(), server.Client(), server.URL, 3)
+	got, err := sourcefetch.Store(t.Context(), server.Client(), server.URL, t.TempDir(), 3)
 	if err != nil || got != abcSHA256 {
-		t.Fatalf("Digest = %q, %v; want %s", got, err, abcSHA256)
+		t.Fatalf("Store = %q, %v; want %s", got, err, abcSHA256)
 	}
 	if got := requests.Load(); got != 2 {
 		t.Fatalf("made %d requests, want a retry after the transient failure", got)
 	}
 
-	if _, err := sourcefetch.Digest(t.Context(), server.Client(), server.URL, 2); err == nil || !strings.Contains(err.Error(), "exceeds 2 bytes") {
-		t.Fatalf("oversized Digest error = %v, want the size limit", err)
+	if _, err := sourcefetch.Store(t.Context(), server.Client(), server.URL, t.TempDir(), 2); err == nil || !strings.Contains(err.Error(), "exceeds 2 bytes") {
+		t.Fatalf("oversized Store error = %v, want the size limit", err)
 	}
 }
 

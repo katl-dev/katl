@@ -1178,10 +1178,10 @@ holds a pinned Fedora base with the compile toolchain and `erofs-utils`, the
 statically linked builder `cmd/katl-extension-builder` as its entrypoint, and a byte copy of
 `internal/glibcabi/x86-64.tsv` at
 `/usr/share/katl/extension-sdk/baseline/x86-64.tsv`. The entrypoint takes
-`new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]`
+`new|pin|fetch|stage|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]`
 with the workspace mounted at `/workspace` and, for `test` only, a KatlOS
 install or upgrade image mounted read-only at `/target`. The label
-`dev.katl.extension-sdk.contract=4` names that contract; a committed argv
+`dev.katl.extension-sdk.contract=5` names that contract; a committed argv
 fixture tests it, and the launcher refuses an image whose label differs.
 `katl-extension` runs the SDK rootless with podman or docker. In a workspace it
 runs the SDK that `katl-extensions.yaml` names as `sdk: VERSION[@sha256:DIGEST]`,
@@ -1217,11 +1217,13 @@ with `SOURCE_DATE_EPOCH` set. What it installs passes through the same assembly
 and inspection as `rootfs/` and `install` entries. A recipe without `build` has
 none of its code executed.
 
-One `build` is three runs of the SDK, each in its own container:
+One `build` is three runs of the SDK, each in its own container and none with
+network:
 
-1. `fetch` downloads the sources with network and runs no recipe code.
-2. `compile` runs the script without network. Of the workspace it mounts only
-   the extension's directory and the entry's fetched sources, both read-only,
+1. `stage` checks that `pin` or `fetch` has cached the entry's sources and runs
+   no recipe code.
+2. `compile` runs the script. Of the workspace it mounts only
+   the extension's directory and the entry's staged sources, both read-only,
    and the directory that receives `DESTDIR`, so that what the script can read
    is what the fingerprint covers. It refuses to run the script while a network
    interface other than loopback is up.
@@ -1241,24 +1243,25 @@ replacement, so that the toolchain can move to newer releases.
 
 ### Author contract
 
-- A workspace has one lock that records every external input by digest: the
-  SDK image, the facts and inventories of each test target, and each source.
-- `katl-extensions.yaml` at the workspace root states intent: `sdk`, one KatlOS
-  release or candidate version, which names the SDK image, the `katl-extension`
-  release and the reusable workflow tag; and `targets`, the KatlOS releases that
-  the workspace's extensions are tested against. People and Renovate edit it.
-  The lock holds what these resolve to and only `katl-extension` writes it. A
-  lock that does not match the file is refused, and the refusal names
-  `katl-extension fetch`.
+- `katl-extensions.yaml` at the workspace root states intent and holds each
+  version with its digest; there is no lock. `sdk` is one KatlOS release or
+  candidate version, which names the SDK image, the `katl-extension` release and
+  the reusable workflow tag, with the digest of the SDK image. `targets` maps
+  `oldest` and `newest` to `v`-prefixed KatlOS versions, each with the digest of
+  that release's target facts asset. People and Renovate edit the file.
+  `katl-extension fetch` writes a digest only where one is missing and changes
+  no other byte, and refuses one that does not match what the version names.
+- `fetch` fills the cache with the SDK, the facts of each target and the sources
+  of every recipe version. `pin` caches what it downloads.
 - `targets` names releases that advertise the ABI: the oldest that the workspace
   supports and the newest. A bundle is built once and tested against each; it is
   not rebuilt for a release. A release that does not advertise the ABI is
   refused as a target. A published build is guaranteed only on the targets its
   attestation names.
-- One invocation builds and checks a recipe from the lock, locally and in the
-  workflow.
-- With the inputs present, that invocation succeeds with external networking
-  denied. With an input missing, it fails and names what to fetch.
+- `build` and `test` are the same locally and in the workflow, and make no
+  request.
+- With the inputs present, they succeed with external networking denied. With a
+  digest or an input missing, they fail and name `katl-extension fetch`.
 - The result states the target, the architecture and the tiers that ran. A
   tier that could not run is reported as not run, never as passed.
 
@@ -1282,8 +1285,7 @@ versions:
 An entry holds a `version`, a `revision` and its `sources`. A source is a
 `url`, a `sha256` and an optional [`license`](#sbom), and `${version}` and
 `${arch}` are the only substitutions in a URL. The recipe entry is
-authoritative for a source digest, and the workspace lock derives its digests
-from the recipe. Each entry publishes under its own
+authoritative for a source digest. Each entry publishes under its own
 tag, `<version>-katl.<revision>`. A `version` is up to three numeric parts and
 an optional prerelease, without a leading `v`, so that the extension versioning
 of the Renovate preset orders the tags.

@@ -17,7 +17,7 @@ const (
 	// ContractLabel and ContractVersion identify the argv and mount contract
 	// below. A launcher refuses an image that carries any other value.
 	ContractLabel   = "dev.katl.extension-sdk.contract"
-	ContractVersion = "4"
+	ContractVersion = "5"
 
 	// Workspace is where the launcher mounts the author's workspace.
 	Workspace = "/workspace"
@@ -32,7 +32,7 @@ const (
 	// is fixed so that a compiler that records it builds the same bytes again.
 	Scratch = "/tmp/katl-build"
 
-	usage = "new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]"
+	usage = "new|pin|fetch|stage|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]"
 )
 
 var imageReference = regexp.MustCompile("^" + regexp.QuoteMeta(Repository) + "@sha256:[0-9a-f]{64}$")
@@ -44,10 +44,10 @@ func IsImage(reference string) bool {
 }
 
 // Command is one author command in the SDK's argv, which is
-// `new|pin|fetch|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]`.
-// A build is fetch, then compile and build without network, and its last phase
-// names the SDK image it runs in. It names no host path: test reads its image
-// at Target.
+// `new|pin|fetch|stage|compile|build|test NAME [VERSION] [--reset-revision] [--output text|json] [--sdk IMAGE]`.
+// fetch and pin use the network and fill the cache. A build is stage, compile
+// and build, none with network, and its last phase names the SDK image it runs
+// in. It names no host path: test reads its image at Target.
 type Command struct {
 	Verb          string
 	Name          string
@@ -57,8 +57,8 @@ type Command struct {
 	SDK           string
 }
 
-// Parse reads the argv after the entrypoint. new takes only NAME, pin
-// requires VERSION and accepts --reset-revision, fetch, compile and build take
+// Parse reads the argv after the entrypoint. new and fetch take only NAME, pin
+// requires VERSION and accepts --reset-revision, stage, compile and build take
 // an optional VERSION, build also accepts --sdk, and test takes an optional
 // VERSION and accepts --output.
 func Parse(args []string) (Command, error) {
@@ -103,15 +103,15 @@ func Parse(args []string) (Command, error) {
 	}
 
 	switch command.Verb {
-	case "new":
+	case "new", "fetch":
 		if len(positional) != 0 || command.ResetRevision || command.Output != "" {
-			return Command{}, errors.New("new takes only NAME")
+			return Command{}, fmt.Errorf("%s takes only NAME", command.Verb)
 		}
 	case "pin":
 		if len(positional) != 1 || command.Output != "" {
 			return Command{}, errors.New("pin takes NAME VERSION")
 		}
-	case "fetch", "compile", "build":
+	case "stage", "compile", "build":
 		if len(positional) > 1 || command.ResetRevision || command.Output != "" {
 			return Command{}, fmt.Errorf("%s takes NAME [VERSION]", command.Verb)
 		}
@@ -120,7 +120,7 @@ func Parse(args []string) (Command, error) {
 			return Command{}, errors.New("test takes NAME [VERSION] [--output text|json]")
 		}
 	default:
-		return Command{}, fmt.Errorf("unknown command %s; expected new, pin, fetch, compile, build or test", command.Verb)
+		return Command{}, fmt.Errorf("unknown command %s; expected new, pin, fetch, stage, compile, build or test", command.Verb)
 	}
 	if len(positional) == 1 {
 		command.Version = positional[0]
