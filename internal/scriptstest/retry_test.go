@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -158,18 +159,18 @@ exec sleep 60
 		}
 	})
 
-	t.Run("aborts an attempt that grows the file too slowly", func(t *testing.T) {
-		output, err := watched(t, `if ((call == 1)); then
-    printf '%0100d' 0 > "$file"
-    exit 1
-fi
-while :; do
+	// The deadline leaves too little time for the missing bytes at this rate.
+	// The last attempt has nowhere to go, so the same rate does not end it.
+	t.Run("ends a too slow attempt while another remains", func(t *testing.T) {
+		deadline := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
+		output, err := watched(t, `for ((i = 0; i < 10; i++)); do
     printf x >> "$file"
     sleep 0.4
 done
-`, "--attempts", "2", "--timeout", "30", "--stall-timeout", "2", "--stall-bytes", "50")
-		if err == nil || !strings.Contains(output, "bytes in 2s, under the minimum of 50; giving up") {
-			t.Fatalf("expected the trickling attempt to stall: %v\n%s", err, output)
+mv "$file" "$file.complete"
+`, "--attempts", "2", "--timeout", "30", "--deadline", deadline, "--stall-timeout", "2", "--stall-size", "100000")
+		if err != nil || !strings.Contains(output, "attempt 1/2 received ") || !strings.Contains(output, "bytes in 2s, too slow for the ") {
+			t.Fatalf("expected the first attempt alone to be ended as too slow: %v\n%s", err, output)
 		}
 	})
 
@@ -181,7 +182,7 @@ done
 			{"--attempts", "2", "--backoff", "0", "--timeout", "0"},
 			{"--attempts", "2", "--backoff", "0", "--timeout", ""},
 			{"--attempts", "2", "--backoff", "0", "--timeout", "1", "--kill-after", "0"},
-			{"--attempts", "2", "--backoff", "0", "--timeout", "1", "--stall-timeout", "1", "--stall-file", "unused", "--stall-bytes", "0"},
+			{"--attempts", "2", "--backoff", "0", "--timeout", "1", "--stall-timeout", "1", "--stall-file", "unused", "--deadline", "1", "--stall-size", "-1"},
 		} {
 			exit, stderr, calls := run(t, []string{"ok"}, bad...)
 			if exit != 2 || calls != 0 {
