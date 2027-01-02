@@ -150,7 +150,10 @@ Description=Katl kubeadm-ready handoff point
 Documentation=man:systemd.target(5)
 ConditionFileIsExecutable=/usr/bin/kubeadm
 ConditionFileIsExecutable=/usr/bin/crictl
-Requires=systemd-sysext.service systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service
+# systemd-sysext.service is only ordered: a kubelet restart queues start jobs
+# for what this target requires, and on a node that merged nothing at boot
+# that job would merge images placed since.
+Requires=systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service
 After=systemd-sysext.service systemd-confext.service containerd.service kubelet.service etc-kubernetes.mount katl-state-projection-check.service katlc-agent.service
 # kubeadm and the kubelet come from the mounted Kubernetes payload.
 After=katl-extension-mount.service
