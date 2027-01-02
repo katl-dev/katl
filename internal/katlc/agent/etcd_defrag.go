@@ -96,6 +96,7 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 	}
 
 	initial := report
+	var disarmSent bool
 	if recovering {
 		// kube-apiserver cannot compact while etcd rejects writes, so
 		// defragmentation alone would not free enough space.
@@ -115,7 +116,7 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 			return err
 		}
 		defer func() {
-			if err != nil {
+			if err != nil && !disarmSent {
 				err = status.Errorf(status.Code(err), "%s; the NOSPACE alarm was not cleared", status.Convert(err).Message())
 			}
 		}()
@@ -183,7 +184,7 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 	if len(overQuota) != 0 {
 		return status.Errorf(codes.FailedPrecondition, "etcd is still at its space quota after compaction and defragmentation: %s; the data it holds does not fit the quota", strings.Join(overQuota, ", "))
 	}
-	if err := disarmEtcdAlarms(ctx, run, containerID); err != nil {
+	if disarmSent, err = disarmEtcdAlarms(ctx, run, containerID); err != nil {
 		return err
 	}
 	return stream.Send(&agentapi.EtcdDefragEvent{Event: &agentapi.EtcdDefragEvent_Alarm{Alarm: &agentapi.EtcdDefragAlarm{Disarmed: true}}})
@@ -228,26 +229,29 @@ func awaitEtcdCompaction(ctx context.Context, run ToolRunner, containerID, clust
 }
 
 // disarmEtcdAlarms clears every active alarm, so it refuses when one other than
-// NOSPACE was raised since the run started.
-func disarmEtcdAlarms(ctx context.Context, run ToolRunner, containerID string) error {
+// NOSPACE was raised since the run started. etcdctl cannot disarm one type, so an
+// alarm raised between the check and the command is cleared too. sent reports
+// whether the command was issued, after which the alarm may be cleared even if
+// this fails.
+func disarmEtcdAlarms(ctx context.Context, run ToolRunner, containerID string) (sent bool, err error) {
 	alarms, err := readEtcdAlarms(ctx, run, containerID)
 	if err != nil {
-		return status.Errorf(codes.Unavailable, "inspect etcd alarms: %s", inventory.Redact(err.Error()))
+		return false, status.Errorf(codes.Unavailable, "inspect etcd alarms: %s", inventory.Redact(err.Error()))
 	}
 	if !onlyNoSpaceAlarms(alarms) {
-		return status.Errorf(codes.FailedPrecondition, "etcd reports active alarms: %s", strings.Join(alarms, ", "))
+		return false, status.Errorf(codes.FailedPrecondition, "etcd reports active alarms: %s", strings.Join(alarms, ", "))
 	}
 	if _, err := RunEtcdctl(ctx, run, containerID, LocalEtcdEndpoint, "alarm", "disarm"); err != nil {
-		return status.Errorf(codes.Unavailable, "disarm etcd NOSPACE alarm: %s", etcdctlFailureSummary(err))
+		return true, status.Errorf(codes.Unavailable, "disarm etcd NOSPACE alarm: %s", etcdctlFailureSummary(err))
 	}
 	alarms, err = readEtcdAlarms(ctx, run, containerID)
 	if err != nil {
-		return status.Errorf(codes.Unavailable, "inspect etcd alarms: %s", inventory.Redact(err.Error()))
+		return true, status.Errorf(codes.Unavailable, "inspect etcd alarms after disarming, so the NOSPACE alarm may be cleared: %s", inventory.Redact(err.Error()))
 	}
 	if len(alarms) != 0 {
-		return status.Errorf(codes.FailedPrecondition, "etcd raised its alarms again: %s", strings.Join(alarms, ", "))
+		return true, status.Errorf(codes.FailedPrecondition, "etcd raised its alarms again: %s", strings.Join(alarms, ", "))
 	}
-	return nil
+	return true, nil
 }
 
 func onlyNoSpaceAlarms(alarms []string) bool {

@@ -29,7 +29,12 @@ type noSpaceEtcd struct {
 	removing   map[string]int
 	sizeAfter  map[string]int
 	compactErr string
-	events     []string
+	// defaultQuota models a member started without a quota, which etcd before
+	// 3.6.6 reports by omitting it.
+	defaultQuota    bool
+	listAfterDisarm string
+	disarmed        bool
+	events          []string
 }
 
 func newNoSpaceServer(t *testing.T) (*Server, *noSpaceEtcd) {
@@ -44,6 +49,9 @@ func (f *noSpaceEtcd) run(ctx context.Context, argv []string, started func(int))
 	joined := strings.Join(argv, " ")
 	switch {
 	case strings.HasSuffix(joined, "alarm list --write-out=json"):
+		if f.disarmed && f.listAfterDisarm != "" {
+			return ToolResult{ExitStatus: 1, Stderr: []byte(f.listAfterDisarm)}
+		}
 		var alarms []string
 		if f.alarm {
 			alarms = append(alarms, `{"memberID":2,"alarm":1}`)
@@ -54,7 +62,7 @@ func (f *noSpaceEtcd) run(ctx context.Context, argv []string, started func(int))
 		return ToolResult{Stdout: []byte(`{"alarms":[` + strings.Join(alarms, ",") + `]}`)}
 	case strings.HasSuffix(joined, "alarm disarm"):
 		f.events = append(f.events, "disarm")
-		f.alarm, f.corrupt = false, false
+		f.alarm, f.corrupt, f.disarmed = false, false, true
 		return ToolResult{}
 	case strings.Contains(joined, "endpoint health") && f.alarm && (f.unhealthy == nil || !f.unhealthy() || defragTestMemberID(argv[4]) != "2"):
 		return ToolResult{ExitStatus: 1, Stdout: []byte(`[{"health":false,"error":"Active Alarm(s): NOSPACE "}]`), Stderr: []byte("Error: unhealthy cluster")}
@@ -83,7 +91,11 @@ func (f *noSpaceEtcd) run(ctx context.Context, argv []string, started func(int))
 				size = 4096
 			}
 		}
-		return ToolResult{Stdout: []byte(fmt.Sprintf(`[{"Status":{"header":{"cluster_id":100,"member_id":%s},"leader":1,"dbSize":%d,"dbSizeInUse":%d,"dbSizeQuota":8192}}]`, id, size, inUse))}
+		quota := `,"dbSizeQuota":8192`
+		if f.defaultQuota {
+			quota = ""
+		}
+		return ToolResult{Stdout: []byte(fmt.Sprintf(`[{"Status":{"header":{"cluster_id":100,"member_id":%s},"leader":1,"dbSize":%d,"dbSizeInUse":%d%s}}]`, id, size, inUse, quota))}
 	case strings.Contains(joined, " defrag "):
 		id := defragTestMemberID(argv[4])
 		event := "defrag " + id
@@ -198,6 +210,7 @@ func TestDefragmentEtcdKeepsNoSpaceAlarm(t *testing.T) {
 			}
 		}, want: "cp-3"},
 		{name: "a member stays at quota", setup: func(f *noSpaceEtcd) { f.sizeAfter["3"] = 8192 }, want: "cp-3 (8192 of 8192 bytes)"},
+		{name: "a member stays at the unreported default quota", setup: func(f *noSpaceEtcd) { f.defaultQuota, f.sizeAfter["3"] = true, 3<<30 }, want: "cp-3 (3221225472 of 2147483648 bytes)"},
 		{name: "corruption found during the run", setup: func(f *noSpaceEtcd) {
 			f.onDefrag = func(id string) error {
 				f.corrupt = id == "1"
@@ -237,6 +250,17 @@ func TestDefragmentEtcdStopsWhenNoSpaceIsRaisedMidRun(t *testing.T) {
 		}
 		if want := []string{"defrag 2 before compaction finished"}; !slices.Equal(etcd.events, want) {
 			t.Fatalf("etcd changes = %v, want %v", etcd.events, want)
+		}
+	})
+}
+
+func TestDefragmentEtcdDoesNotClaimTheAlarmAfterDisarm(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server, etcd := newNoSpaceServer(t)
+		etcd.listAfterDisarm = "Error: context deadline exceeded"
+		err := server.DefragmentEtcd(recoverRequest(), &defragStream{})
+		if err == nil || !strings.Contains(err.Error(), "may be cleared") || strings.Contains(err.Error(), "was not cleared") {
+			t.Fatalf("defrag = %v", err)
 		}
 	})
 }

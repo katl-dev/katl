@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -164,6 +165,9 @@ func etcdMemberHealthyExceptNoSpace(member *agentapi.EtcdMember) bool {
 	return ok && len(alarms) > 0 && !slices.ContainsFunc(alarms, func(alarm string) bool { return alarm != "NOSPACE" })
 }
 
+// etcd's quota when --quota-backend-bytes is unset.
+const etcdDefaultQuotaBytes = 2 << 30
+
 type etcdEndpointStatus struct {
 	ClusterID   string
 	MemberID    string
@@ -226,7 +230,8 @@ func readEtcdEndpointStatus(ctx context.Context, run ToolRunner, containerID, en
 	}
 	return etcdEndpointStatus{
 		ClusterID: clusterID, MemberID: memberID, Revision: raw.Header.Revision, Leader: leader,
-		DBSize: raw.DBSize, DBSizeInUse: raw.DBSizeInUse, DBSizeQuota: raw.DBSizeQuota, Errors: raw.Errors,
+		DBSize: raw.DBSize, DBSizeInUse: raw.DBSizeInUse, // etcd before 3.6.6 reports no quota while it enforces its default.
+		DBSizeQuota: cmp.Or(raw.DBSizeQuota, etcdDefaultQuotaBytes), Errors: raw.Errors,
 	}, nil
 }
 
