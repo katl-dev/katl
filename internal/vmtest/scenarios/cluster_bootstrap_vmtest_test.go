@@ -55,6 +55,18 @@ func TestInstalledRuntimeTwoNodeOperationBackedBootstrapSmoke(t *testing.T) {
 	_ = vmtest.RequireWorld(t)
 }
 
+func TestKubeadmUpgradeWithoutCNI(t *testing.T) {
+	if run, ok := operationBackedWorldSmokeRun(t, "kubeadm-upgrade-without-cni", true); ok {
+		runOperationBackedBootstrapSmoke(t, run, preCNIUpgradeProof)
+		return
+	}
+	options := vmtest.DefaultOptions()
+	if !options.Enabled {
+		t.Skip("run through scripts/vmtest-run to prove a Kubernetes upgrade before CNI installation")
+	}
+	_ = vmtest.RequireWorld(t)
+}
+
 func TestKubeadmUpgradeOperationSmoke(t *testing.T) {
 	if run, ok := operationBackedWorldSmokeRun(t, "kubeadm-upgrade-operation", true); ok {
 		runOperationBackedBootstrapSmoke(t, run, upgradeProof)
@@ -271,11 +283,12 @@ const (
 	bootstrapProof operationBackedProof = iota
 	upgradeProof
 	readdressProof
+	preCNIUpgradeProof
 )
 
 func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRun, proof operationBackedProof) {
 	t.Helper()
-	proveUpgrade := proof == upgradeProof
+	proveUpgrade := proof == upgradeProof || proof == preCNIUpgradeProof
 	canonicalEndpoint := "api.unpublished.katl.test:6443"
 	options := smoke.Options
 	runner := smoke.Runner
@@ -715,6 +728,17 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 	if bootIDs, err = captureNodeBootIDs(ctx, nodes...); err != nil {
 		t.Fatalf("capture boot IDs after pre-CNI configuration: %v", err)
 	}
+	if proof == preCNIUpgradeProof {
+		if err := runPreCNIKubernetesUpgradeProof(t, ctx, smoke, cpNode, workerNode, cpAddress, workerAddress, kubeconfigPath, evidenceDir, bootIDs); err != nil {
+			collectKubectlDiagnostics(kubeconfigPath, result.RunDir)
+			collectTwoNodeDiagnostics("", nodes...)
+			finishTwoNodeResult(t, runner, scenario, result, vmtest.StatusFailed, err.Error())
+			t.Fatalf("Kubernetes upgrade before CNI: %v", err)
+		}
+		collectKubectlDiagnostics(kubeconfigPath, result.RunDir)
+		finishTwoNodeResult(t, runner, scenario, result, vmtest.StatusPassed, "")
+		return
+	}
 	cniFixtures, err = stageTwoNodeCNIFixtures(ctx, katlRepoRoot(t), cpNode, workerNode, cpAddress, workerAddress)
 	if err != nil {
 		collectTwoNodeDiagnostics("", nodes...)
@@ -905,28 +929,36 @@ func upgradeFixtureVersion(repo string) (string, error) {
 	return metadata.PayloadVersion, nil
 }
 
-func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, bundle, sourceVersion string, cpNode, workerNode vmtest.RunningInstalledRuntimeNode, cpAddress, workerAddress, kubeconfigPath, evidenceDir string, bootIDs map[string]string) error {
+type twoNodeUpgradeInput struct {
+	configPath, contextPath, targetVersion string
+	artifactArgs                           []string
+	localMetadata                          artifact.LocalMeta
+}
+
+// writeTwoNodeUpgradeInput writes the ClusterConfig and katlctl context that
+// select the upgrade fixture for the two-node cluster.
+func writeTwoNodeUpgradeInput(ctx context.Context, repoRoot, bundle, evidenceDir, cpAddress, workerAddress string) (twoNodeUpgradeInput, error) {
 	configPath := filepath.Join(evidenceDir, "cluster-upgrade.yaml")
 	contextPath := filepath.Join(evidenceDir, "katlctl-upgrade-context.yaml")
 	enrollments, err := readTwoNodeEnrollments(ctx, cpAddress, workerAddress)
 	if err != nil {
-		return err
+		return twoNodeUpgradeInput{}, err
 	}
 	targetVersion, err := upgradeFixtureVersion(repoRoot)
 	if err != nil {
-		return err
+		return twoNodeUpgradeInput{}, err
 	}
 	artifactArgs := []string{"--bundle", bundle}
 	var localMetadata artifact.LocalMeta
 	if bundle == "" {
 		buildDir, err := vmtest.MkosiDir(repoRoot)
 		if err != nil {
-			return err
+			return twoNodeUpgradeInput{}, err
 		}
 		localArtifact := filepath.Join(buildDir, "katl-kubernetes-upgrade.raw")
 		localMetadata, err = artifact.ReadLocal(localArtifact + ".json")
 		if err != nil {
-			return err
+			return twoNodeUpgradeInput{}, err
 		}
 		artifactArgs = []string{"--artifact", localArtifact}
 	}
@@ -935,16 +967,25 @@ func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, b
 	contextConfig := fmt.Sprintf("currentContext: vmtest\ncontexts:\n  - name: vmtest\n    cluster: upgrade\nclusters:\n  - name: upgrade\n    controlPlaneEndpoint: %s:6443\n    nodes:\n      - name: cp-1\n        managementEndpoint: %s:9443\n        systemRole: control-plane\n        enrollmentID: %s\n        machineID: %s\n      - name: worker-1\n        managementEndpoint: %s:9443\n        systemRole: worker\n        enrollmentID: %s\n        machineID: %s\n", cpAddress, cpAddress, cpStatus.GetEnrollmentId(), cpStatus.GetMachineId(), workerAddress, workerStatus.GetEnrollmentId(), workerStatus.GetMachineId())
 	management, err := vmtestManagementContextYAML()
 	if err != nil {
-		return err
+		return twoNodeUpgradeInput{}, err
 	}
 	contextConfig = strings.Replace(contextConfig, "    nodes:\n", management+"    nodes:\n", 1)
 	if err := os.WriteFile(contextPath, []byte(contextConfig), 0o600); err != nil {
-		return fmt.Errorf("write katlctl upgrade context: %w", err)
+		return twoNodeUpgradeInput{}, fmt.Errorf("write katlctl upgrade context: %w", err)
 	}
 	clusterConfig := fmt.Sprintf("apiVersion: config.katl.dev/v1alpha1\nkind: ClusterConfig\nmetadata:\n  name: upgrade\nspec:\n  managementAuthentication: mtls\n  controlPlaneEndpoint:\n    host: %s\n    port: 6443\n  kubernetes:\n    version: %s\n  defaults:\n    install:\n      systemDisk:\n        minSizeMiB: 32768\n    access:\n      ssh:\n        authorizedKeys:\n          - ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm vmtest@katl\n  nodes:\n    - name: cp-1\n      controlPlane: true\n      management:\n        address: %s\n      install:\n        systemDisk:\n          byID: /dev/disk/by-id/virtio-katl-cp-root\n    - name: worker-1\n      management:\n        address: %s\n      install:\n        systemDisk:\n          byID: /dev/disk/by-id/virtio-katl-worker-root\n", cpAddress, targetVersion, cpAddress, workerAddress)
 	if err := os.WriteFile(configPath, []byte(clusterConfig), 0o600); err != nil {
-		return fmt.Errorf("write Kubernetes upgrade ClusterConfig: %w", err)
+		return twoNodeUpgradeInput{}, fmt.Errorf("write Kubernetes upgrade ClusterConfig: %w", err)
 	}
+	return twoNodeUpgradeInput{configPath, contextPath, targetVersion, artifactArgs, localMetadata}, nil
+}
+
+func runKubernetesUpgradeCLIProof(t *testing.T, ctx context.Context, repoRoot, bundle, sourceVersion string, cpNode, workerNode vmtest.RunningInstalledRuntimeNode, cpAddress, workerAddress, kubeconfigPath, evidenceDir string, bootIDs map[string]string) error {
+	input, err := writeTwoNodeUpgradeInput(ctx, repoRoot, bundle, evidenceDir, cpAddress, workerAddress)
+	if err != nil {
+		return err
+	}
+	configPath, contextPath, targetVersion, artifactArgs, localMetadata := input.configPath, input.contextPath, input.targetVersion, input.artifactArgs, input.localMetadata
 	for _, name := range []string{"cp-1", "worker-1"} {
 		state, err := kubectlOutput(ctx, kubeconfigPath, "get", "node", name, "-o", "jsonpath={.spec.unschedulable}")
 		if err != nil {

@@ -392,7 +392,7 @@ func TestExternalWorkerUpgrade(t *testing.T) {
 		}
 		return ToolResult{}
 	}
-	executor.RunTool = mountingTool(executor.RunTool)
+	executor.RunTool = mountingTool(observingTool(executor.RunTool))
 	if err := executor.Execute(context.Background(), record); err != nil {
 		t.Fatal(err)
 	}

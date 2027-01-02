@@ -119,7 +119,7 @@ vmtest_requests_kubernetes_upgrade() {
 		if [[ "$next_is_run" == 1 ]]; then
 			has_run=1
 			next_is_run=0
-			if [[ "TestKubeadmUpgradeOperationSmoke" =~ $arg || "TestKubeadmUpgradeEtcdFailure" =~ $arg || "TestKubeadmUpgradeThreeControlPlanes" =~ $arg ]]; then
+			if [[ "TestKubeadmUpgradeOperationSmoke" =~ $arg || "TestKubeadmUpgradeEtcdFailure" =~ $arg || "TestKubeadmUpgradeThreeControlPlanes" =~ $arg || "TestKubeadmUpgradeWithoutCNI" =~ $arg ]]; then
 				return 0
 			fi
 			continue
@@ -131,7 +131,7 @@ vmtest_requests_kubernetes_upgrade() {
 			-run=* | --run=* | -test.run=* | --test.run=*)
 				has_run=1
 				local pattern="${arg#*=}"
-				if [[ "TestKubeadmUpgradeOperationSmoke" =~ $pattern || "TestKubeadmUpgradeEtcdFailure" =~ $pattern || "TestKubeadmUpgradeThreeControlPlanes" =~ $pattern ]]; then
+				if [[ "TestKubeadmUpgradeOperationSmoke" =~ $pattern || "TestKubeadmUpgradeEtcdFailure" =~ $pattern || "TestKubeadmUpgradeThreeControlPlanes" =~ $pattern || "TestKubeadmUpgradeWithoutCNI" =~ $pattern ]]; then
 					return 0
 				fi
 				;;
