@@ -23,8 +23,13 @@ other journal damage stops with the files and cause, and changes nothing.
 > and the rollback path were exercised in VMs on a build that contains the
 > fix. The rollback path ran on real releases: the 2026.11.8 to 2026.11.9
 > upgrade, repair from the media, booting the 2026.11.8 root and upgrading the
-> repaired node to this release. Those nodes had no Kubernetes, so the Ready and
-> cordon checks at the end have not been run; treat them as unvalidated.
+> repaired node to this release. Those nodes had no Kubernetes.
+> [Setting the operation aside](#a-node-whose-only-root-is-2026119) was run from
+> the 2027.1.2 installer media on a single control-plane node installed from
+> 2026.11.9, with the forked journal placed on it by hand rather than by a failed
+> upgrade. The node upgraded to 2027.1.2 and was `Ready` after a reboot. The
+> `Ready` check on a node that boots 2026.11.8, and the cordon check, have not
+> been run; treat them as unvalidated.
 > Unlocking and mounting encrypted state from the installer media was exercised
 > in a VM with the original TPM, a replaced TPM and no TPM, on a volume that
 > needed no repair.
@@ -236,17 +241,24 @@ of that upgrade, and it would fork the journal again.
 
 ## Check the node
 
-The node boots 2026.11.8 or this release, and the agent starts. Check the node
-and the original operation from your workstation. An operation you set aside is
-not listed; check only the node:
+The node boots 2026.11.8, this release, or 2026.11.9 if you set the operation
+aside, and the agent starts. Check the node from your workstation:
 
 ```sh
 katlctl node status cp-1 --config ./cluster.yaml
+```
+
+For a repaired operation that you did not set aside, also check the operation,
+which reports its original terminal success:
+
+```sh
 katlctl operations status ID --config ./cluster.yaml --node cp-1
 ```
 
-The operation reports its original terminal success. Then check the two
-conditions the failed upgrade can leave behind, separately:
+Skip this for an operation that you set aside: the command fails with
+`NotFound`.
+
+Then check the two conditions the failed upgrade can leave behind, separately:
 
 - Readiness: `kubectl get node cp-1` reports `Ready`, and `katlctl node status`
   reports a healthy generation.
@@ -259,7 +271,7 @@ Keep `recovery-backups/journal-fork-ID-HASH`, and any
 `recovery-backups/set-aside-ID`, until the node has upgraded successfully on
 this release.
 
-Upgrade the node to this release; see
+If the node does not run this release or a later one yet, upgrade it; see
 [Upgrade a KatlOS host](upgrade-host.md).
 
 ## Operation directory without a journal
