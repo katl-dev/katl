@@ -825,6 +825,9 @@ func waitOperationTerminal(ctx context.Context, node string, client AgentClient,
 		if status.GetTerminal() {
 			return status, nil
 		}
+		if err := agentapi.Unrecovered(status); err != nil {
+			return status, err
+		}
 	}
 	for {
 		stream, err := client.WatchOperation(waitCtx, &agentapi.WatchOperationRequest{
@@ -868,6 +871,9 @@ func waitOperationTerminal(ctx context.Context, node string, client AgentClient,
 		}
 		status = polled
 		emitStatus(status)
+		if err := agentapi.Unrecovered(status); err != nil {
+			return status, err
+		}
 		seq = polled.GetLatestJournalSeq()
 		select {
 		case <-waitCtx.Done():

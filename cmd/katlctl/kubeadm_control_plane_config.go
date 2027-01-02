@@ -1105,6 +1105,9 @@ func waitClusterApplyNodeConfig(ctx context.Context, client agentapi.KatlcAgentC
 		if status.Terminal {
 			return status, nil
 		}
+		if err := agentapi.Unrecovered(status); err != nil {
+			return nil, err
+		}
 		status = nil
 		select {
 		case <-waitCtx.Done():
@@ -1166,6 +1169,9 @@ func waitKubeadmControlPlaneConfig(ctx context.Context, client agentapi.KatlcAge
 		}
 		if status.Terminal {
 			return status, nil
+		}
+		if err := agentapi.Unrecovered(status); err != nil {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():
