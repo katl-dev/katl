@@ -144,8 +144,20 @@ func (u runtimeUnits) restartedBy(unit string) map[string]bool {
 // reload-or-restart of a stopped unit queue the same start jobs. Units named in
 // inactive are not running, so a start job for one starts it too.
 func (u runtimeUnits) rerunByRestart(unit string, inactive ...string) []string {
+	var rerun []string
+	for _, name := range sortedKeys(u.queuedByRestart(unit, inactive...)) {
+		if u.exitsInactive(name) {
+			rerun = append(rerun, name)
+		}
+	}
+	return rerun
+}
+
+// queuedByRestart returns the units `systemctl restart unit` queues a job for.
+// A job for an inactive unit starts it.
+func (u runtimeUnits) queuedByRestart(unit string, inactive ...string) map[string]bool {
 	restarted := u.restartedBy(unit)
-	started := closure(sortedKeys(restarted), func(name string) []string {
+	return closure(sortedKeys(restarted), func(name string) []string {
 		// Every other pulled unit is assumed to be active already.
 		if !restarted[name] && !u.exitsInactive(name) && !slices.Contains(inactive, name) {
 			return nil
@@ -156,13 +168,6 @@ func (u runtimeUnits) rerunByRestart(unit string, inactive ...string) []string {
 		}
 		return pulled
 	})
-	var rerun []string
-	for _, name := range sortedKeys(started) {
-		if u.exitsInactive(name) {
-			rerun = append(rerun, name)
-		}
-	}
-	return rerun
 }
 
 // reloaded returns the units `systemctl reload unit` reloads. A reload
@@ -185,8 +190,7 @@ func sortedKeys(set map[string]bool) []string {
 
 // systemd skips systemd-sysext.service on a node with nothing to merge, which
 // leaves it inactive for any later start job. Restarting kubelet restarts
-// katl-kubeadm-ready.target, which requires it. Activation rerun from there
-// would replace a configuration applied live with the boot selection's.
+// katl-kubeadm-ready.target. Activation rerun from there would replace a configuration applied live with the boot selection's.
 func TestKubeletRestartKeepsLiveConfiguration(t *testing.T) {
 	const sysext, activation = "systemd-sysext.service", "katl-generation-activate.service"
 	units := loadRuntimeUnits(t)
@@ -194,6 +198,28 @@ func TestKubeletRestartKeepsLiveConfiguration(t *testing.T) {
 	rerun := units.rerunByRestart("kubelet.service", sysext)
 	if slices.Contains(rerun, activation) {
 		t.Errorf("restarting kubelet.service reruns %q", rerun)
+	}
+}
+
+// A Kubernetes upgrade restarts kubelet under a running containerd. A start job
+// for systemd-sysext.service there would merge whatever was placed in the
+// extension directories since boot over /usr.
+func TestKubeletRestartStartsNoExtensionMerge(t *testing.T) {
+	const sysext = "systemd-sysext.service"
+	units := loadRuntimeUnits(t)
+
+	if units.queuedByRestart("kubelet.service", sysext)[sysext] {
+		t.Errorf("restarting kubelet.service starts %s", sysext)
+	}
+	booted := closure([]string{"multi-user.target"}, func(name string) []string {
+		var next []string
+		for _, key := range []string{"Requires", "Wants", "BindsTo"} {
+			next = append(next, units.values(name, key)...)
+		}
+		return next
+	})
+	if !booted[sysext] {
+		t.Errorf("multi-user.target does not pull in %s, so boot would not merge", sysext)
 	}
 }
 
