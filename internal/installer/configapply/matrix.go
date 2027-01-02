@@ -79,6 +79,9 @@ type Decision struct {
 	ChangedDomains []string
 	Diagnostics    []Diagnostic
 	Warnings       []string
+	// ContainerdRuntimes holds the effective configuration of the runtime
+	// handlers that the selected extensions define.
+	ContainerdRuntimes []RuntimeField
 }
 
 type Diagnostic struct {

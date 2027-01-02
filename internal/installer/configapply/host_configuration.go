@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/networkdconfig"
 	"github.com/katl-dev/katl/internal/systemdunit"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 type HostConfigurationChangePlan struct {
@@ -236,7 +237,7 @@ func planHostConfigurationChange(current, desired manifest.HostConfiguration, ro
 					changedSysctls[key] = struct{}{}
 				}
 			}
-		case strings.HasPrefix(filePath, "/etc/containerd/conf.d/") && strings.HasSuffix(filePath, ".toml"):
+		case targetfacts.ContainerdImports(filePath):
 			if stagedReason == "" {
 				stagedReason = "containerd configuration overlays load on next boot"
 			}

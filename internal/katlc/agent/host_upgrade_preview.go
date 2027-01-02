@@ -120,6 +120,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		// the effective one, so an installed image is reported after it.
 		if active && len(prepared.result.ChangedDomains) == 0 {
 			unchanged.Warnings = prepared.result.Warnings
+			unchanged.ContainerdRuntimes = containerdRuntimesToProto(prepared.result.ContainerdRuntimes)
 			return unchanged, nil
 		}
 		return &agentapi.HostUpgradePreview{
@@ -128,6 +129,8 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 			ChangedDomains: prepared.result.ChangedDomains,
 			DomainActions:  configApplyDomainActionsToProto(prepared.result.DomainActions),
 			Warnings:       prepared.result.Warnings,
+
+			ContainerdRuntimes: containerdRuntimesToProto(prepared.result.ContainerdRuntimes),
 		}, nil
 	}
 	resolve := executor.ResolveHostUpgrade
@@ -185,6 +188,7 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 	}
 	if active && len(prepared.domains) == 0 {
 		unchanged.Warnings = prepared.warnings
+		unchanged.ContainerdRuntimes = containerdRuntimesToProto(prepared.containerdRuntimes)
 		return unchanged, nil
 	}
 	if !req.DryRun && len(prepared.extensions.document) != 0 {
@@ -201,6 +205,8 @@ func (s *Server) previewHostUpgrade(ctx context.Context, req *agentapi.SubmitOpe
 		Version:          payload.Index.Version,
 		ExtensionRelease: agentapi.ExtensionReleaseFromManifest(payload.Index.ExtensionRelease),
 		Warnings:         prepared.warnings,
+
+		ContainerdRuntimes: containerdRuntimesToProto(prepared.containerdRuntimes),
 	}
 	if prepared.previous.ExtensionRelease != nil {
 		preview.PreviousKernel = prepared.previous.ExtensionRelease.Target.Kernel.Release

@@ -276,6 +276,9 @@ type clusterConfigNodePlan struct {
 	Diagnostics    []string `json:"diagnostics,omitempty"`
 	// Changes lists every planned change by domain group.
 	Changes []configPlanChange `json:"changes,omitempty"`
+	// ContainerdRuntimes is the effective configuration of the handlers that
+	// the node's extensions define.
+	ContainerdRuntimes []configapply.RuntimeField `json:"containerdRuntimes,omitempty"`
 }
 
 type clusterApplyReport struct {
@@ -324,6 +327,11 @@ func writeClusterApplyReport(stdout io.Writer, format string, report clusterAppl
 				return err
 			}
 			continue
+		}
+		for _, line := range containerdRuntimeLines(node.ContainerdRuntimes) {
+			if _, err := fmt.Fprintf(stdout, "%s: %s\n", node.Node, line); err != nil {
+				return err
+			}
 		}
 		if len(node.Changes) == 0 {
 			continue
@@ -694,19 +702,20 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	}
 	desiredVersion := strconv.FormatInt(now.UnixNano(), 10)
 	type preparedInput struct {
-		node              inventory.Node
-		render            configapply.RenderNodeRequest
-		configYAML        []byte
-		machineID         string
-		currentGeneration string
-		kubernetesState   string
-		noChanges         bool
-		acceptedApplyMode string
-		changedDomains    []string
-		diagnostics       []string
-		components        []string
-		changes           []configPlanChange
-		volumeKeys        []newVolumeKey
+		node               inventory.Node
+		render             configapply.RenderNodeRequest
+		configYAML         []byte
+		machineID          string
+		currentGeneration  string
+		kubernetesState    string
+		noChanges          bool
+		acceptedApplyMode  string
+		changedDomains     []string
+		diagnostics        []string
+		components         []string
+		changes            []configPlanChange
+		containerdRuntimes []configapply.RuntimeField
+		volumeKeys         []newVolumeKey
 	}
 	progress := opts.progress
 	if progress == nil {
@@ -848,6 +857,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 			input.diagnostics = append(input.diagnostics, warning)
 		}
 		input.changes = configPlanChanges(validation)
+		input.containerdRuntimes = containerdRuntimeReport(validation.GetContainerdRuntimes())
 		for _, diagnostic := range input.diagnostics {
 			if err := clusterApplyProgress(opts.progress, "node=%s warning=%s", node.Name, diagnostic); err != nil {
 				_ = conn.Close()
@@ -957,7 +967,7 @@ func activateClusterConfig(ctx context.Context, opts kubeadmControlPlaneConfigOp
 	var stagedNodes []string
 	var nodePlans []clusterConfigNodePlan
 	for _, input := range prepared {
-		nodePlans = append(nodePlans, clusterConfigNodePlan{Node: input.node.Name, ApplyMode: input.acceptedApplyMode, NoChanges: input.noChanges, ChangedDomains: input.changedDomains, Diagnostics: input.diagnostics, Changes: input.changes})
+		nodePlans = append(nodePlans, clusterConfigNodePlan{Node: input.node.Name, ApplyMode: input.acceptedApplyMode, NoChanges: input.noChanges, ChangedDomains: input.changedDomains, Diagnostics: input.diagnostics, Changes: input.changes, ContainerdRuntimes: input.containerdRuntimes})
 		if input.acceptedApplyMode == generation.ApplyModeNextBoot {
 			stagedNodes = append(stagedNodes, input.node.Name)
 		}

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/katlosimage"
 )
 
@@ -37,6 +38,9 @@ type preparedUpgradeResult struct {
 	// Warnings are target-owned, informational plan output. A source release
 	// that predates them ignores the field.
 	Warnings []string `json:"warnings,omitempty"`
+	// ContainerdRuntimes is target-owned, informational plan output like
+	// Warnings.
+	ContainerdRuntimes []configapply.RuntimeField `json:"containerdRuntimes,omitempty"`
 }
 
 const preparedUpgradeResultVersion = 1
@@ -45,7 +49,7 @@ func preparedUpgradeResultPath(root, candidate string) string {
 	return filepath.Join(runtimeRoot(root), "var/lib/katl/upgrade-handoffs", candidate, "prepare-result.json")
 }
 
-func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, spec generation.GenerationSpec, changedDomains []string, actions []generation.ConfigApplyDomainAction, warnings []string) error {
+func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, spec generation.GenerationSpec, changedDomains []string, actions []generation.ConfigApplyDomainAction, warnings []string, runtimes []configapply.RuntimeField) error {
 	dir, err := generation.GenerationDir(root, handoff.CandidateGenerationID)
 	if err != nil {
 		return err
@@ -62,7 +66,8 @@ func writePreparedUpgradeResult(root string, handoff generation.UpgradeHandoff, 
 		RootSlot:              handoff.RootSlot, RootPartitionUUID: handoff.RootPartitionUUID,
 		UKIPath: handoff.UKIPath, LoaderEntryPath: handoff.LoaderEntryPath,
 		CandidateSHA256: digest, ChangedDomains: changedDomains, DomainActions: actions,
-		Warnings: warnings,
+		Warnings:           warnings,
+		ContainerdRuntimes: runtimes,
 	}
 	data, err := json.MarshalIndent(result, "", "  ")
 	if err != nil {

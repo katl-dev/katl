@@ -267,3 +267,34 @@ func TestMaskCannotOverrideBootHealth(t *testing.T) {
 		t.Fatalf("masked configuration: %v", err)
 	}
 }
+
+// containerd does not start with a drop-in that it cannot parse, whatever
+// extensions the node selects.
+func TestValidateHostConfigurationParsesContainerdDropIns(t *testing.T) {
+	for name, tc := range map[string]struct {
+		path, content string
+		want          []string
+	}{
+		"unparseable": {
+			path: "/etc/containerd/conf.d/90-x.toml", content: "version = 3\n[plugins\n",
+			want: []string{`set "example"`, "/etc/containerd/conf.d/90-x.toml", "toml", "Fix the file or remove it"},
+		},
+		"no version, which containerd migrates":    {path: "/etc/containerd/conf.d/90-x.toml", content: "[plugins]\n"},
+		"older version, which containerd migrates": {path: "/etc/containerd/conf.d/90-x.toml", content: "version = 2\n"},
+		"a file containerd does not import":        {path: "/etc/containerd/conf.d/90-x.conf", content: "[plugins\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := ValidateHostConfiguration(HostConfiguration{Sets: map[string]HostConfigurationSet{
+				"example": {Files: []HostConfigurationFile{{Path: tc.path, Content: &tc.content}}},
+			}}, false)
+			if len(tc.want) == 0 && err != nil {
+				t.Fatalf("ValidateHostConfiguration() error = %v", err)
+			}
+			for _, want := range tc.want {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("ValidateHostConfiguration() error = %v, want %q", err, want)
+				}
+			}
+		})
+	}
+}

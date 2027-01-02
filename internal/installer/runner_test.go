@@ -19,6 +19,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionrelease"
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/installer/disk"
@@ -2239,6 +2240,10 @@ func (failingStatusStore) SaveEncryptedVolumes(context.Context, []installstatus.
 }
 
 func (failingStatusStore) SaveWarnings(context.Context, []string) error {
+	return nil
+}
+
+func (failingStatusStore) SaveContainerdRuntimes(context.Context, []configapply.RuntimeField) error {
 	return nil
 }
 

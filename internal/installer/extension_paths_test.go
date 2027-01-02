@@ -67,8 +67,8 @@ func TestInstallRefusesExtensionOverKatlImage(t *testing.T) {
 
 	// A target without a legacy rule admits the selection and says what conflicts.
 	policy.LegacyAcceptanceRule = "none"
-	warnings, err := checkInstallExtensionPaths(context.Background(), install, runtime, []generation.ExtensionRef{ref}, map[string]string{ref.Path: source})
-	if err != nil || !strings.Contains(strings.Join(warnings, "\n"), provided) {
-		t.Fatalf("checkInstallExtensionPaths() = %q, %v, want a warning over %s", warnings, err, provided)
+	report, err := checkInstallExtensionPaths(context.Background(), install, runtime, []generation.ExtensionRef{ref}, map[string]string{ref.Path: source})
+	if err != nil || !strings.Contains(strings.Join(report.Warnings, "\n"), provided) {
+		t.Fatalf("checkInstallExtensionPaths() = %q, %v, want a warning over %s", report.Warnings, err, provided)
 	}
 }

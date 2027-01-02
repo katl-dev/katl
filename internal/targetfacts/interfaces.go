@@ -2,6 +2,7 @@ package targetfacts
 
 import (
 	"debug/elf"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -102,17 +103,38 @@ func readContainerdConfig(root fs.FS) (map[string]any, int, error) {
 	return config, version, nil
 }
 
-// DecodeContainerdConfig reads a TOML document with an explicit configuration version.
+// containerdImportDirectory is the directory whose *.toml files the base
+// configuration imports, in file-name order.
+const containerdImportDirectory = "/etc/containerd/conf.d"
+
+// ContainerdImports reports whether containerd reads the file at name, an
+// absolute path on the node, as a drop-in.
+func ContainerdImports(name string) bool {
+	return path.Dir(name) == containerdImportDirectory && path.Ext(name) == ".toml"
+}
+
+// ErrNoContainerdVersion means that a document parses and states no
+// configuration version, which containerd reads as an old version that it
+// migrates.
+var ErrNoContainerdVersion = errors.New("requires a top-level integer version")
+
+// DecodeContainerdConfig reads a TOML document with an explicit configuration
+// version. It returns the document with ErrNoContainerdVersion, and no document
+// with any other error.
 func DecodeContainerdConfig(data []byte) (map[string]any, int, error) {
 	var config map[string]any
 	if err := toml.Unmarshal(data, &config); err != nil {
 		return nil, 0, err
 	}
-	version, ok := config["version"].(int64)
+	value, set := config["version"]
+	version, ok := value.(int64)
+	if !set || ok && version == 0 {
+		return config, 0, ErrNoContainerdVersion
+	}
 	if !ok || int64(int(version)) != version {
 		return nil, 0, fmt.Errorf("requires a top-level integer version")
 	}
-	if version <= 0 {
+	if version < 0 {
 		return nil, 0, fmt.Errorf("top-level integer version must be positive")
 	}
 	return config, int(version), nil

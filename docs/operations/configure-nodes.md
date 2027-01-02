@@ -574,6 +574,23 @@ stays reachable on a recovery network; see
 [`onChange` notifications](../reference/cluster-config.md#apply-behavior-by-file-type),
 and [sysfs settings](../reference/cluster-config.md#sysfs-settings).
 
+### containerd drop-ins
+
+containerd reads `/etc/containerd/conf.d/*.toml` in file-name order. A later
+file overrides single settings: a value replaces the earlier one, an array is
+replaced whole, and tables merge. A file of yours at the same path as an
+extension's drop-in replaces that drop-in. A file that is not valid TOML is
+refused.
+
+When a selected extension adds a containerd runtime handler, `cluster apply`,
+`node apply`, the installer and `node upgrade` print the handler field by field,
+with the source of each setting:
+
+```
+containerd handler runsc: options.BinaryName = "/usr/bin/runsc" from extension "ghcr.io/example/extensions/gvisor" (overridden by host configuration 90-runsc.toml)
+containerd handler runsc: options.BinaryName = "/opt/runsc" from host configuration
+```
+
 ## Boot generations and retention
 
 Host configuration changes activate through a node generation; see

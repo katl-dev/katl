@@ -256,6 +256,7 @@ func (s *Server) ValidateConfig(ctx context.Context, req *agentapi.ValidateConfi
 		CandidateGenerationId: candidateID,
 		ChangedDomains:        append([]string(nil), plan.Plan.Decision.ChangedDomains...),
 		Diagnostics:           slices.Clone(plan.Plan.Decision.Warnings),
+		ContainerdRuntimes:    containerdRuntimesToProto(plan.Plan.Decision.ContainerdRuntimes),
 		Warnings:              unbootable,
 		RequiredVolumeRebinds: volumePlan.requiredRebinds,
 		DomainActions:         configApplyDomainActionsToProto(plan.Plan.Status.DomainActions),
@@ -1545,4 +1546,15 @@ func parseManagementAddress(value string) netip.Addr {
 		return netip.Addr{}
 	}
 	return address
+}
+
+func containerdRuntimesToProto(fields []configapply.RuntimeField) []*agentapi.ContainerdRuntimeField {
+	var out []*agentapi.ContainerdRuntimeField
+	for _, field := range fields {
+		out = append(out, &agentapi.ContainerdRuntimeField{
+			Handler: field.Handler, Field: field.Field, Value: field.Value,
+			Source: field.Source, OverriddenBy: field.OverriddenBy,
+		})
+	}
+	return out
 }

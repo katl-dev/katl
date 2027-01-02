@@ -34,6 +34,7 @@ import (
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/managementidentity"
 	"github.com/katl-dev/katl/internal/recoverykey"
+	"github.com/katl-dev/katl/internal/targetfacts"
 	"gopkg.in/yaml.v3"
 )
 
@@ -331,24 +332,28 @@ type OperatorFile struct {
 	// Origin names the part of the configuration that states the file.
 	Origin string
 	Path   string
+	// HostConfiguration is set for a file of a host configuration set.
+	HostConfiguration bool
+	// Content is nil until the file's source is resolved.
+	Content *string
 }
 
 // OperatorFiles returns the files that the host configuration and the selected
 // extensions of node place under /etc.
 func (node NodeConfig) OperatorFiles() []OperatorFile {
 	var files []OperatorFile
-	add := func(origin string, declared []HostConfigurationFile) {
+	add := func(origin string, hostConfiguration bool, declared []HostConfigurationFile) {
 		for _, file := range declared {
-			files = append(files, OperatorFile{Origin: origin, Path: file.Path})
+			files = append(files, OperatorFile{Origin: origin, Path: file.Path, HostConfiguration: hostConfiguration, Content: file.Content})
 		}
 	}
 	sets := NormalizeHostConfiguration(node.HostConfiguration).Sets
 	for _, name := range slices.Sorted(maps.Keys(sets)) {
-		add(fmt.Sprintf("hostConfiguration set %q", name), sets[name].Files)
+		add(fmt.Sprintf("hostConfiguration set %q", name), true, sets[name].Files)
 	}
 	for _, extension := range node.SystemExtensions {
 		if extension.State != SystemExtensionAbsent {
-			add(fmt.Sprintf("system extension %q", extension.Repository()), extension.EtcFiles())
+			add(fmt.Sprintf("system extension %q", extension.Repository()), false, extension.EtcFiles())
 		}
 	}
 	return files
@@ -1136,6 +1141,13 @@ func ValidateHostConfiguration(config HostConfiguration, allowSource bool) error
 				return fmt.Errorf("%s.source must be resolved before installation", field)
 			}
 			if hasContent {
+				// containerd does not start with a drop-in that it cannot
+				// parse, whatever else is configured.
+				if targetfacts.ContainerdImports(cleaned) {
+					if _, _, err := targetfacts.DecodeContainerdConfig([]byte(*file.Content)); err != nil && !errors.Is(err, targetfacts.ErrNoContainerdVersion) {
+						return fmt.Errorf("%s: set %q file %s is not a containerd configuration that containerd can read: %w. Fix the file or remove it", field, name, cleaned, err)
+					}
+				}
 				if !utf8.ValidString(*file.Content) {
 					return fmt.Errorf("%s.content must be valid UTF-8", field)
 				}

@@ -58,9 +58,9 @@ func (e *Executor) upgradeSources(plan katlosimage.HostUpgradePlan) map[string]s
 // checkHostExtensionPaths evaluates the path conflicts of the candidate against
 // the target's facts and the Katl images that it selects, and returns what the
 // operator is told about a selection that it admits.
-func (e *Executor) checkHostExtensionPaths(ctx context.Context, payload katlosimage.Payload, plan katlosimage.HostUpgradePlan, extensions hostExtensionPlan, records []generation.ExtensionEntry, indexes configapply.PreparedModuleIndexes) ([]string, error) {
+func (e *Executor) checkHostExtensionPaths(ctx context.Context, payload katlosimage.Payload, plan katlosimage.HostUpgradePlan, extensions hostExtensionPlan, records []generation.ExtensionEntry, indexes configapply.PreparedModuleIndexes) (configapply.SystemExtensionReport, error) {
 	if len(records) == 0 {
-		return nil, nil
+		return configapply.SystemExtensionReport{}, nil
 	}
 	// Reuse only saves a measurement, so records that cannot be read leave the
 	// layers to be measured again.
@@ -70,7 +70,7 @@ func (e *Executor) checkHostExtensionPaths(ctx context.Context, payload katlosim
 	}
 	layers, err := generation.RecordStagedLayers(ctx, plan.Spec.Sysexts, e.upgradeSources(plan), previous, indexes.Generated())
 	if err != nil {
-		return nil, err
+		return configapply.SystemExtensionReport{}, err
 	}
 	return configapply.CheckSystemExtensionPaths(configapply.SystemExtensionPaths{
 		TargetFacts: payload.MeasuredFacts,

@@ -25,6 +25,13 @@ const legacyArtifactKind = "katl.system-extension.v1"
 // rule.
 func keptExtensionPaths(t *testing.T, artifactKind string, image extensionfacts.Image, legacyRule string, base ...string) TrustedBundleRequest {
 	t.Helper()
+	return keptRecordPaths(t, extensionfacts.Record{ArtifactKind: artifactKind, Images: []extensionfacts.Image{image}}, legacyRule, base...)
+}
+
+// keptRecordPaths is keptExtensionPaths for a record with more than an image.
+func keptRecordPaths(t *testing.T, record extensionfacts.Record, legacyRule string, base ...string) TrustedBundleRequest {
+	t.Helper()
+	image := record.Images[0]
 	request, _ := retainedExtensionBase(t, payloadRole(image.Class))
 	retained := &request.CurrentManifest.Node.SystemExtensions[0]
 	retained.Bundle, retained.Release, retained.ReleaseTarget = retained.ResolvedBundle, "", nil
@@ -33,12 +40,11 @@ func keptExtensionPaths(t *testing.T, artifactKind string, image extensionfacts.
 	request.CurrentRecord.ExtensionRelease.Target.Version = request.CurrentRecord.Root.RuntimeVersion
 	selection := request.CurrentManifest.Node.SystemExtensions[0]
 	binding := systemextensionbundle.SelectionBinding(selection)
-	record := extensionfacts.Record{ArtifactKind: artifactKind, Images: []extensionfacts.Image{image}}
 	// The confext fixture selects a sysext beside its confext.
 	if image.Class == extensionrecord.Confext {
 		record.Images = append(record.Images, driverImage(extensionrecord.Sysext))
 	}
-	if artifactKind == systemextensionbundle.ABIArtifactKind {
+	if record.ArtifactKind == systemextensionbundle.ABIArtifactKind {
 		record.Requires = []extensionfacts.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-1"`)}}
 	}
 	writeSourceGeneration(t, request, &generation.ExtensionRecords{Extensions: []generation.ExtensionEntry{{
@@ -270,7 +276,7 @@ func TestPathsIgnoreCollisionsBetweenKatlImages(t *testing.T) {
 		layers = append(layers, generation.LayerEntry{Image: extensionfacts.Image{FileName: name, Class: extensionrecord.Sysext, Paths: units}})
 	}
 
-	warnings, err := CheckSystemExtensionPaths(SystemExtensionPaths{
+	report, err := CheckSystemExtensionPaths(SystemExtensionPaths{
 		TargetFacts: func() (targetfacts.Facts, error) {
 			return targetfacts.Facts{Policy: targetfacts.Policy{LegacyAcceptanceRule: "accept-and-warn"}}, nil
 		},
@@ -279,8 +285,8 @@ func TestPathsIgnoreCollisionsBetweenKatlImages(t *testing.T) {
 		Layers:  layers,
 	})
 
-	if err != nil || len(warnings) != 0 {
-		t.Fatalf("CheckSystemExtensionPaths() = %q, %v, want the selection admitted without warnings", warnings, err)
+	if err != nil || len(report.Warnings) != 0 {
+		t.Fatalf("CheckSystemExtensionPaths() = %q, %v, want the selection admitted without warnings", report.Warnings, err)
 	}
 }
 

@@ -53,6 +53,10 @@ func Decide(runtime Runtime, node manifest.NodeConfig, records []generation.Exte
 		// Claims are compared across the whole selection, whatever its kinds.
 		for _, claim := range record.Claims {
 			if owner, claimed := owners[claim]; claimed {
+				if claim.Kind == "containerd.runtime" {
+					failures = append(failures, fmt.Errorf("containerd.runtime/%s is defined by extensions %q and %q. Select only one of them", claim.Name, owner, repository))
+					continue
+				}
 				if claim.Kind == extensionfacts.ReplacesUnitClaim {
 					failures = append(failures, fmt.Errorf("system extensions %q and %q both replace %s. Deselect one", owner, repository, claim.Name))
 					continue

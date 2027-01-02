@@ -668,7 +668,7 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	}
 	// The module indexes do not exist yet. A bundle cannot carry index files,
 	// so they can only collide where apply authorizes them.
-	pathWarnings, err := request.checkExtensionPaths(merged, records.Extensions, unsafeFiles, PreparedModuleIndexes{})
+	extensionReport, err := request.checkExtensionPaths(merged, records.Extensions, unsafeFiles, PreparedModuleIndexes{})
 	if err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
@@ -684,7 +684,8 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 			Plan:     Result{Decision: matrixDecision},
 		}, err
 	}
-	matrixDecision.Warnings = append(matrixDecision.Warnings, pathWarnings...)
+	matrixDecision.Warnings = append(matrixDecision.Warnings, extensionReport.Warnings...)
+	matrixDecision.ContainerdRuntimes = extensionReport.ContainerdRuntimes
 	kubeadm, err := request.nodeKubeadmInput(merged)
 	if err != nil {
 		return TrustedBundleResult{Manifest: merged}, err

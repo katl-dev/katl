@@ -469,6 +469,23 @@ message ConfigValidationResult {
   // The volumes the change creates and encrypts. A client stages a recovery
   // key for each with StageRecoveryKeys before it applies.
   repeated string encrypted_volume_creations = 16;
+  // The effective configuration of the containerd runtime handlers that the
+  // selected extensions define.
+  repeated ContainerdRuntimeField containerd_runtimes = 17;
+}
+
+// One file's setting of one field of a containerd runtime handler.
+message ContainerdRuntimeField {
+  string handler = 1;
+  // The dotted path of the field within the handler table.
+  string field = 2;
+  // The value as JSON.
+  string value = 3;
+  // "extension \"<repository>\"", "host configuration" or "node configuration".
+  string source = 4;
+  // The source and file name that set the field later. Empty for the
+  // effective setting.
+  string overridden_by = 5;
 }
 
 message GenerationApplyRequest {
@@ -590,6 +607,7 @@ message HostUpgradePreview {
   repeated string refused_domains = 12;
   // warnings are conditions of the resulting node that do not stop the upgrade.
   repeated string warnings = 13;
+  repeated ContainerdRuntimeField containerd_runtimes = 14;
 }
 
 message HostUpgradeExtensionChange {

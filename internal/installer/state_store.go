@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/installer/disk"
 	installstatus "github.com/katl-dev/katl/internal/installer/status"
@@ -24,6 +25,9 @@ type StateStore interface {
 	// SaveWarnings replaces the conditions the operator should act on that do
 	// not stop the install. None removes them.
 	SaveWarnings(context.Context, []string) error
+	// SaveContainerdRuntimes replaces the effective configuration of the
+	// handlers that the selected extensions define. None removes it.
+	SaveContainerdRuntimes(context.Context, []configapply.RuntimeField) error
 	SaveDiskBinding(context.Context, DiskBinding) error
 	// LoadDiskBinding returns an error wrapping os.ErrNotExist while no
 	// attempt has changed a disk.
@@ -182,6 +186,52 @@ func (s *FileStateStore) LoadWarnings(ctx context.Context) ([]string, error) {
 	return warnings, nil
 }
 
+// SaveContainerdRuntimes keeps the list apart from the status record, as
+// SaveWarnings does.
+func (s *FileStateStore) SaveContainerdRuntimes(ctx context.Context, fields []configapply.RuntimeField) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(fields) == 0 {
+		if err := os.Remove(s.containerdRuntimesPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove install containerd handlers: %w", err)
+		}
+		return nil
+	}
+	data, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal install containerd handlers: %w", err)
+	}
+	if err := os.MkdirAll(s.dir, 0o755); err != nil {
+		return fmt.Errorf("create state directory: %w", err)
+	}
+	if err := persistedrecord.WriteFileAtomic(s.containerdRuntimesPath(), append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("write install containerd handlers: %w", err)
+	}
+	return nil
+}
+
+// LoadContainerdRuntimes returns an error wrapping os.ErrNotExist while the
+// attempt reports no handler.
+func (s *FileStateStore) LoadContainerdRuntimes(ctx context.Context) ([]configapply.RuntimeField, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(s.containerdRuntimesPath())
+	if err != nil {
+		return nil, fmt.Errorf("read install containerd handlers: %w", err)
+	}
+	var fields []configapply.RuntimeField
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return nil, fmt.Errorf("decode install containerd handlers: %w", err)
+	}
+	return fields, nil
+}
+
+func (s *FileStateStore) containerdRuntimesPath() string {
+	return filepath.Join(s.dir, "containerd-runtimes.json")
+}
+
 func (s *FileStateStore) SaveDiskBinding(ctx context.Context, binding DiskBinding) error {
 	select {
 	case <-ctx.Done():
@@ -243,6 +293,8 @@ type MemoryStateStore struct {
 	EncryptedVolumes []installstatus.EncryptedVolume
 	// Warnings is what the last save replaced them with.
 	Warnings []string
+	// ContainerdRuntimes is what the last save replaced them with.
+	ContainerdRuntimes []configapply.RuntimeField
 }
 
 func (s *MemoryStateStore) SaveStatus(ctx context.Context, record installstatus.Record) error {
@@ -266,6 +318,11 @@ func (s *MemoryStateStore) LoadStatus(context.Context) (installstatus.Record, er
 
 func (s *MemoryStateStore) SaveEncryptedVolumes(_ context.Context, volumes []installstatus.EncryptedVolume) error {
 	s.EncryptedVolumes = slices.Clone(volumes)
+	return nil
+}
+
+func (s *MemoryStateStore) SaveContainerdRuntimes(_ context.Context, fields []configapply.RuntimeField) error {
+	s.ContainerdRuntimes = slices.Clone(fields)
 	return nil
 }
 
