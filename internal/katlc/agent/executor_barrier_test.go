@@ -41,7 +41,10 @@ func TestBootstrapStateNotDurable(t *testing.T) {
 			server.Dispatcher = executor
 			kubeadmRuns := 0
 			executor.RunReadiness = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
-			executor.RunTool = func(_ context.Context, _ []string, started func(int)) ToolResult {
+			executor.RunTool = func(_ context.Context, argv []string, started func(int)) ToolResult {
+				if argv[0] == "/usr/bin/kubectl" || argv[1] == "is-active" {
+					return ToolResult{}
+				}
 				kubeadmRuns++
 				started(123)
 				writeTestFile(t, filepath.Join(server.Root, "etc/kubernetes/kubelet.conf"), "kubelet identity")

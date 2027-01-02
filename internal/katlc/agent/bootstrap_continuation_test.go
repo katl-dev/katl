@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -44,7 +45,10 @@ func TestBootstrapContinuation(t *testing.T) {
 			server.Dispatcher = executor
 			kubeadmRuns := 0
 			executor.RunReadiness = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
-			executor.RunTool = func(_ context.Context, _ []string, started func(int)) ToolResult {
+			executor.RunTool = func(_ context.Context, argv []string, started func(int)) ToolResult {
+				if argv[0] == "/usr/bin/kubectl" || argv[1] == "is-active" {
+					return ToolResult{}
+				}
 				kubeadmRuns++
 				started(123)
 				writeTestFile(t, filepath.Join(server.Root, "etc/kubernetes/kubelet.conf"), "original kubelet identity")
@@ -145,7 +149,6 @@ func TestBootstrapContinuation(t *testing.T) {
 			}{
 				{"no invocation", func(record *operation.OperationRecord) { record.Invocations = nil }},
 				{"failed kubeadm", func(record *operation.OperationRecord) { record.Invocations[0].Result = "exit-1" }},
-				{"previous boot", func(record *operation.OperationRecord) { record.Invocations[0].BootID = "previous-boot" }},
 				{"missing candidate", func(record *operation.OperationRecord) { record.CandidateGenerationID = "missing-candidate" }},
 			} {
 				t.Run(scenario.name, func(t *testing.T) {
@@ -236,7 +239,12 @@ func TestBootstrapPromotionRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			executor.RunReadiness = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
+			executor.RunReadiness = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if argv[0] != "" {
+					writeTestFile(t, filepath.Join(server.Root, "run/katl/activated-generation"), argv[0]+"\n")
+				}
+				return ToolResult{}
+			}
 			starts := 0
 			executor.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
 				if kind == "external-worker" && argv[0] == "/usr/bin/kubectl" {
@@ -284,12 +292,15 @@ func TestBootstrapPromotionRecovery(t *testing.T) {
 			}
 			restarted := newExecutorFor(server.BootMover, server.Root, server.Store, "after-interruption")
 			restarted.Async, restarted.Now = false, server.Now
-			restarted.RunReadiness = executor.RunReadiness
+			// Activation is refused while the promotion is pending.
+			restarted.RunReadiness = func(context.Context, []string, func(int)) ToolResult {
+				return ToolResult{ExitStatus: 1, Stderr: []byte("boot move in progress")}
+			}
 			restarted.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
-				if kind == "external-worker" && argv[0] == "/usr/bin/kubectl" {
+				if argv[0] == "/usr/bin/kubectl" {
 					return ToolResult{Stdout: []byte("True")}
 				}
-				if kind == "external-worker" && len(argv) > 1 && argv[1] == "is-active" {
+				if len(argv) > 1 && argv[1] == "is-active" {
 					return ToolResult{}
 				}
 				t.Fatal("repeated native bootstrap")
@@ -323,8 +334,17 @@ func TestBootstrapPromotionRecovery(t *testing.T) {
 }
 
 func TestBootstrapStoppedBeforeLocalAPIAccess(t *testing.T) {
-	for _, kind := range []string{"bootstrap-init", "bootstrap-join-worker"} {
-		t.Run(kind, func(t *testing.T) {
+	for _, scenario := range []struct {
+		kind     string
+		rebooted bool
+	}{
+		{"bootstrap-init", false},
+		{"bootstrap-init", true},
+		{"bootstrap-join-worker", false},
+		{"bootstrap-join-worker", true},
+	} {
+		t.Run(fmt.Sprintf("%s/rebooted=%t", scenario.kind, scenario.rebooted), func(t *testing.T) {
+			kind := scenario.kind
 			server := newTestServer(t)
 			role := "control-plane"
 			if kind == "bootstrap-join-worker" {
@@ -367,11 +387,66 @@ func TestBootstrapStoppedBeforeLocalAPIAccess(t *testing.T) {
 			if err != nil || len(ids) != 1 {
 				t.Fatalf("operations = %v, %v", ids, err)
 			}
+			// A reboot before the commit boots the previous generation, so
+			// nothing of the prepared runtime runs until it is restored.
+			running, apiServing := !scenario.rebooted, !scenario.rebooted
+			if scenario.rebooted {
+				record, err := server.Store.Read(ids[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Terminal records are immutable through the product API.
+				if err := os.RemoveAll(filepath.Join(server.Store.Root, record.OperationID)); err != nil {
+					t.Fatal(err)
+				}
+				record.Invocations[0].BootID = "previous-boot"
+				if _, err := server.Store.Create(record, "previous-boot-fixture", record.CreatedAt); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// After the reboot the first restore stops between activating the
+			// candidate and starting its units.
+			stopRestore := scenario.rebooted
+			executor.RunReadiness = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if argv[0] != "" {
+					writeTestFile(t, filepath.Join(server.Root, "run/katl/activated-generation"), argv[0]+"\n")
+				}
+				if stopRestore {
+					stopRestore = false
+					return ToolResult{ExitStatus: 1}
+				}
+				running = running || argv[0] != ""
+				return ToolResult{}
+			}
+			starting := true
+			executor.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if len(argv) > 1 && argv[1] == "is-active" {
+					if !running {
+						return ToolResult{ExitStatus: 3}
+					}
+					return ToolResult{}
+				}
+				if argv[0] != "/usr/bin/kubectl" {
+					kubeadmRuns++
+					return ToolResult{}
+				}
+				if !running || starting {
+					starting = false
+					return ToolResult{ExitStatus: 1}
+				}
+				apiServing = true
+				return ToolResult{}
+			}
 			stopped, err := server.GetOperation(context.Background(), &agentapi.GetOperationRequest{OperationId: ids[0]})
 			if err != nil || !stopped.Terminal || !stopped.ResumeSupported {
 				t.Fatalf("stopped bootstrap = %+v, %v; want it resumable", stopped, err)
 			}
-			executor.ConfigureLocalAPI = func(context.Context, string, operation.BootstrapRequest, ToolRunner) error { return nil }
+			executor.ConfigureLocalAPI = func(context.Context, string, operation.BootstrapRequest, ToolRunner) error {
+				if !running || (role == "control-plane" && !apiServing) {
+					return errors.New("the local Kubernetes API is not serving")
+				}
+				return nil
+			}
 			rerun := proto.Clone(req).(*agentapi.SubmitOperationRequest)
 			rerun.RequestDigest, rerun.ClientRequestId = "", "bootstrap-stopped-retry"
 			rerun.Bootstrap.ResumeOperationId = ids[0]
@@ -379,6 +454,14 @@ func TestBootstrapStoppedBeforeLocalAPIAccess(t *testing.T) {
 			accepted, err := server.SubmitOperation(context.Background(), rerun)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if scenario.rebooted {
+				rerun = proto.Clone(rerun).(*agentapi.SubmitOperationRequest)
+				rerun.RequestDigest, rerun.ClientRequestId = "", "bootstrap-stopped-retry-2"
+				rerun.Bootstrap.ResumeOperationId = accepted.OperationId
+				if accepted, err = server.SubmitOperation(context.Background(), rerun); err != nil {
+					t.Fatal(err)
+				}
 			}
 			finished, err := server.Store.Read(accepted.OperationId)
 			if err != nil || finished.Result != operation.ResultSucceeded {

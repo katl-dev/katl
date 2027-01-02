@@ -224,6 +224,10 @@ func TestExternalWorkerContinuation(t *testing.T) {
 		if argv[0] == "/usr/bin/kubectl" {
 			return ToolResult{Stdout: []byte("True")}
 		}
+		// The runtime to refresh is not running, so resuming restores it.
+		if argv[len(argv)-1] == "katl-kubeadm-ready.target" {
+			return ToolResult{ExitStatus: 3}
+		}
 		if strings.Join(argv, " ") == "/usr/bin/systemctl restart --no-block kubelet.service" {
 			assertFileContains(t, filepath.Join(server.Root, "etc/kubernetes/bootstrap-kubelet.conf"), "replacement-bootstrap-token")
 			assertFileContains(t, filepath.Join(server.Root, "var/lib/kubelet/config.yaml"), "external.internal")

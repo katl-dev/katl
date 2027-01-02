@@ -27,6 +27,10 @@ import (
 // The worker join is the discriminating case: nothing runs on the node after
 // kubeadm join except Katl's own bookkeeping. The control-plane bootstrap is
 // coverage only, because bootstrap does further work after kubeadm init.
+//
+// The control-plane bootstrap also fails once between kubeadm init and local
+// API configuration, and is rebooted before the same command is run again. The
+// rerun must finish the bootstrap that kubeadm already ran.
 func TestInstalledRuntimeNodeJoinPowerCut(t *testing.T) {
 	if run, ok := operationBackedWorldSmokeRun(t, "installed-runtime-node-join-power-cut", false); ok {
 		runNodeJoinPowerCut(t, run)
@@ -165,12 +169,45 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 		fatalf("write two-node config: %v", err)
 	}
 
+	bootstrapArgs := []string{"cluster", "bootstrap", "--config", cpConfig, "--init-node", "cp-1", "--kubeconfig-out", kubeconfigPath, "--overwrite-kubeconfig"}
+	if err := failAgentKubeletRestart(ctx, cpNode); err != nil {
+		fatalf("inject cp-1 kubelet restart failure: %v", err)
+	}
+	stdout, stderr, err := runProofKatlctl(ctx, katlctl, dir, "bootstrap-interrupted", bootstrapArgs...)
+	if bootstrapCommandError(err, string(stdout)) == nil {
+		fatalf("cluster bootstrap succeeded although local API access could not restart kubelet:\n%s", stdout)
+	}
+	_, interrupted, err := collectOperationEvidence(ctx, cpNode, filepath.Join(dir, "cp-1-interrupted-operation"), "bootstrap-init")
+	if err != nil {
+		fatalf("cp-1 interrupted bootstrap-init operation record: %v", err)
+	}
+	interruptedBoot, err := nodeBootID(ctx, cpNode)
+	if err != nil {
+		fatalf("read cp-1 boot ID after the interrupted bootstrap: %v", err)
+	}
+	// The sync leaves what an orderly reboot would; the reboot also removes
+	// the injected failure.
+	if _, err := guestOutput(ctx, cpNode, "sync"); err != nil {
+		fatalf("sync cp-1: %v", err)
+	}
+	rebooted, err := cpNode.PowerCycle(ctx)
+	if err != nil {
+		fatalf("reboot cp-1 after the interrupted bootstrap: %v", err)
+	}
+	cpNode = rebooted
+	if _, err := waitPowerCutBoot(ctx, cpNode, interruptedBoot); err != nil {
+		fatalf("cp-1 after the interrupted bootstrap: %v", err)
+	}
+	if err := waitForKatlcAgentTCP(ctx, "cp-1", cpAddress, 2*time.Minute); err != nil {
+		fatalf("wait for cp-1 management endpoint: %v", err)
+	}
+
 	// Bootstrap: power is cut as soon as katlctl returns, with no guest access in between.
 	cpBootBefore, err := nodeBootID(ctx, cpNode)
 	if err != nil {
 		fatalf("read cp-1 boot ID before bootstrap: %v", err)
 	}
-	stdout, stderr, err := runProofKatlctl(ctx, katlctl, dir, "bootstrap", "cluster", "bootstrap", "--config", cpConfig, "--init-node", "cp-1", "--kubeconfig-out", kubeconfigPath, "--overwrite-kubeconfig")
+	stdout, stderr, err = runProofKatlctl(ctx, katlctl, dir, "bootstrap", bootstrapArgs...)
 	err = bootstrapCommandError(err, string(stdout))
 	cycled, cycleErr := cpNode.PowerCycle(ctx)
 	if err != nil {
@@ -187,7 +224,7 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 	if err != nil {
 		fatalf("cp-1 after bootstrap power cut: %v", err)
 	}
-	_, initRecord, err := collectOperationEvidence(ctx, cpNode, filepath.Join(dir, "cp-1-operation"), "bootstrap-init")
+	_, initRecord, err := collectOperationEvidence(ctx, cpNode, filepath.Join(dir, "cp-1-operation"), "bootstrap-init", interrupted.OperationID)
 	if err != nil {
 		fatalf("cp-1 bootstrap-init operation record after power cut: %v", err)
 	}
@@ -283,6 +320,27 @@ func runNodeJoinPowerCut(t *testing.T, smoke operationBackedSmokeRun) {
 	}
 
 	finishTwoNodeResult(t, runner, scenario, result, vmtest.StatusPassed, "")
+}
+
+// failAgentKubeletRestart makes the kubelet restart that ends local API
+// configuration fail until the node reboots. kubeadm names the unit without
+// its suffix, so it is not affected.
+func failAgentKubeletRestart(ctx context.Context, node vmtest.RunningInstalledRuntimeNode) error {
+	const script = `set -eu
+mkdir -p /run/katl-test-fault
+cp /usr/bin/systemctl /run/katl-test-fault/systemctl
+cat >/run/katl-test-fault/wrapper <<'WRAPPER'
+#!/bin/sh
+if [ "$*" = "restart kubelet.service" ]; then
+	echo "injected kubelet restart failure" >&2
+	exit 1
+fi
+exec /run/katl-test-fault/systemctl "$@"
+WRAPPER
+chmod 0755 /run/katl-test-fault/wrapper
+mount --bind /run/katl-test-fault/wrapper /usr/bin/systemctl`
+	_, err := guestOutput(ctx, node, "systemd-run", "--quiet", "--collect", "--wait", "--pipe", "/bin/sh", "-c", script)
+	return err
 }
 
 // writeNodeJoinPowerCutConfig writes a config bundle that lists only the named
