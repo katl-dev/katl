@@ -596,6 +596,33 @@ A reinstall is not needed. The node keeps requiring the flag for later applies
 that erase storage. A damaged binding record does not stop generations being
 removed or pruned.
 
+## A generation record cannot be read
+
+`katlctl node generations list` shows `record cannot be read`, and the cause,
+for a generation whose record is damaged. Katl does not boot it, and cleanup
+keeps it. The other generations can still be listed, selected and removed, and
+the node still accepts changes and upgrades.
+
+Remove it once you no longer need to inspect it:
+
+```sh
+katlctl node generations list cp-1 --config ./cluster.yaml
+katlctl node generations remove GENERATION cp-1 --config ./cluster.yaml
+```
+
+The list says why a generation is protected when it cannot be removed. A
+generation that is running, the boot default or the next boot is kept: Katl
+cannot move the boot selection away from a record it cannot read. A host upgrade
+is refused while the boot default or next boot has a damaged `spec.json`,
+because the root slot it boots from is unknown. If the node can no longer be
+changed or upgraded, [replace the node](#replace-the-node).
+
+If the damaged file is the generation's `spec.json`, Katl cannot tell which
+volumes it had bound. Removing it does not lose that caution: later applies that
+erase storage require `--rebind-volume`, as described under
+[volume binding history](#volume-binding-history-cannot-be-read), until the
+node is reinstalled.
+
 ## Required link reconfigured
 
 If systemd-networkd reports no carrier on a required link for 20 seconds while

@@ -62,7 +62,8 @@ type OfferPreview struct {
 //
 // A caller that is about to make a condition true calls this before its first
 // such write, so that a power loss leaves no boot entry that cannot honour the
-// node's state.
+// node's state. The exception is a running or selected generation whose spec
+// cannot be read: which image it boots is unknown, so no image is withheld.
 func (m *BootMover) OfferBootable(source BootConditionsSource) error {
 	var offer bootOffer
 	_, err := m.moveThen(func(selection BootSelectionRecord, authority *bootMoveIntent) (*bootMoveRequest, error) {
@@ -130,6 +131,9 @@ type bootOffer struct {
 	conditions BootConditions
 	items      []ManagedGeneration
 	refused    map[string]string
+	// keepImages is set while the spec of a generation the node runs or has
+	// selected cannot be read: which image it boots is unknown.
+	keepImages bool
 }
 
 func judgeBootOffer(root string, selection BootSelectionRecord, running string, source BootConditionsSource) (bootOffer, error) {
@@ -150,6 +154,10 @@ func judgeBootOffer(root string, selection BootSelectionRecord, running string, 
 	offer := bootOffer{conditions: conditions, items: items, refused: map[string]string{}}
 	for _, item := range items {
 		id := item.Spec.GenerationID
+		if item.specUnread {
+			offer.keepImages = offer.keepImages || id == running || slices.Contains(committed, id)
+			continue
+		}
 		// The running generation has booted already, and a generation recorded
 		// as unavailable has no entry left to withhold.
 		if id == running || item.Status.UnavailableReason != "" {
@@ -197,7 +205,7 @@ func (offer bootOffer) apply(root string) error {
 			}
 		}
 		switch {
-		case restricted && !withheld:
+		case restricted && !withheld && !offer.keepImages:
 			hide = append(hide, filepath.Join(dir, image))
 		case !restricted && withheld:
 			if err := restoreImage(filepath.Join(dir, image)); err != nil {

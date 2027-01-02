@@ -16,9 +16,15 @@ type ManagedGeneration struct {
 	Status            GenerationStatus
 	UnavailableReason string
 	ProtectedBy       []string
-	replaced          bool
-	damagedEntry      bool
-	withheld          bool
+	// Unreadable marks a published generation whose record cannot be read.
+	// Only its ID is certain: Spec is whole when the spec alone was readable,
+	// and otherwise names just the generation. Status is empty, which does not
+	// mean that the generation was retired: its boot files are still there.
+	Unreadable   bool
+	specUnread   bool
+	replaced     bool
+	damagedEntry bool
+	withheld     bool
 }
 
 // Inspect lists the effective boot selection and checks artifact presence
@@ -43,6 +49,9 @@ func (m *BootMover) Inspect() ([]ManagedGeneration, BootSelectionRecord, error) 
 	return items, selection, err
 }
 
+// readManagedGenerations returns every published generation. One whose record
+// cannot be read is returned as Unreadable, so that it does not stop the others
+// from being managed.
 func readManagedGenerations(root string) ([]ManagedGeneration, error) {
 	entries, err := os.ReadDir(rootedPathUnchecked(root, GenerationRecordsDir))
 	if err != nil {
@@ -55,11 +64,26 @@ func readManagedGenerations(root string) ([]ManagedGeneration, error) {
 		}
 		spec, status, err := ReadGeneration(root, entry.Name())
 		if err != nil {
-			return nil, err
+			items = append(items, unreadableGeneration(root, entry.Name(), err))
+			continue
 		}
 		items = append(items, ManagedGeneration{Spec: spec, Status: status})
 	}
 	return items, nil
+}
+
+func unreadableGeneration(root, id string, cause error) ManagedGeneration {
+	item := ManagedGeneration{Unreadable: true}
+	spec, _, _, err := readGenerationMetadata(filepath.Join(rootedPathUnchecked(root, GenerationRecordsDir), id))
+	if err != nil {
+		item.specUnread = true
+		spec = GenerationSpec{}
+	}
+	// A generation is its directory, so removal never follows the spec's ID.
+	spec.GenerationID = id
+	item.Spec = spec
+	item.UnavailableReason = "record cannot be read: " + cause.Error()
+	return item
 }
 
 // published reports whether dir holds a generation. WriteSplitRecords writes
@@ -124,17 +148,21 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 		item := &items[i]
 		id := item.Spec.GenerationID
 		uuid := strings.ToLower(item.Spec.Root.PartitionUUID)
-		result := check.check(item.Spec, item.Status, level)
-		if err := manualBootEligibility(result, item.Status); err != nil {
-			item.UnavailableReason = err.Error()
-		}
-		// A digest that matches another accepted generation shows this slot
-		// was replaced. An unknown digest could indicate damage instead.
-		item.damagedEntry = result.damagedEntry
-		item.withheld = result.withheld
-		item.replaced = result.state == bootUnavailable && acceptedArtifacts[slotArtifact{uuid, result.digest}]
-		if result.state == bootIndeterminate {
-			item.ProtectedBy = append(item.ProtectedBy, "bootability indeterminate")
+		if item.Unreadable {
+			item.damagedEntry = true
+		} else {
+			result := check.check(item.Spec, item.Status, level)
+			if err := manualBootEligibility(result, item.Status); err != nil {
+				item.UnavailableReason = err.Error()
+			}
+			// A digest that matches another accepted generation shows this slot
+			// was replaced. An unknown digest could indicate damage instead.
+			item.damagedEntry = result.damagedEntry
+			item.withheld = result.withheld
+			item.replaced = result.state == bootUnavailable && acceptedArtifacts[slotArtifact{uuid, result.digest}]
+			if result.state == bootIndeterminate {
+				item.ProtectedBy = append(item.ProtectedBy, "bootability indeterminate")
+			}
 		}
 		for _, p := range []struct{ id, reason string }{
 			{selection.ActiveGenerationID, "active"},
@@ -144,7 +172,8 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 			{selection.TrialGenerationID, "trial"},
 			{selection.PreviousKnownGoodGenerationID, "rollback"},
 		} {
-			if id == p.id {
+			// An unreadable generation cannot be the fallback it is named as.
+			if id == p.id && !(item.Unreadable && p.reason == "rollback") {
 				item.ProtectedBy = append(item.ProtectedBy, p.reason)
 			}
 		}
@@ -188,6 +217,9 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 		}
 		if items[i].removable() {
 			items[i].UnavailableReason += "; remove it with 'katlctl node generations remove " + items[i].Spec.GenerationID + "'"
+		} else if items[i].Unreadable {
+			// No boot move leaves a target whose record cannot be read.
+			items[i].UnavailableReason += "; it is protected as " + strings.Join(items[i].ProtectedBy, ", ") + ", so it is kept"
 		} else {
 			items[i].UnavailableReason += "; it is protected as " + strings.Join(items[i].ProtectedBy, ", ") + ", so it cannot be removed until a later staged change moves that protection"
 		}
@@ -241,6 +273,20 @@ func selectedBoot(root string, selection BootSelectionRecord, request SelectRequ
 		ExpectedRevision: previous.Revision, Source: previous.DefaultGenerationID, Destination: request.GenerationID,
 		Selection: selection, OneShot: request.GenerationID,
 	}, nil
+}
+
+// removalSpec returns what remove needs of item. Without its spec, a generation's
+// entry is found by name, and its volume bindings are recorded as unknown before
+// anything of it goes.
+func removalSpec(root string, item ManagedGeneration) (GenerationSpec, error) {
+	spec := item.Spec
+	if item.specUnread {
+		spec.Boot.LoaderEntryPath = HostUpgradeEntryPath(spec.GenerationID)
+		if err := keepUnknownVolumeBindings(root, spec.GenerationID); err != nil {
+			return GenerationSpec{}, fmt.Errorf("record that the volume bindings of generation %s are unknown: %w", spec.GenerationID, err)
+		}
+	}
+	return spec, nil
 }
 
 func remove(root string, spec GenerationSpec) error {
@@ -350,6 +396,21 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, item := range items {
+		id := item.Spec.GenerationID
+		if !item.specUnread {
+			continue
+		}
+		for _, p := range []struct{ id, role string }{
+			{selection.DefaultGenerationID, "the boot default"},
+			{selection.TargetBootGenerationID, "the next boot"},
+			{selection.TrialGenerationID, "on trial"},
+		} {
+			if id == p.id {
+				return nil, nil, fmt.Errorf("cannot overwrite a root slot: generation %s is %s and its record cannot be read, so the slot it boots from is unknown. Replace the node, as described under \"A generation record cannot be read\" in troubleshooting", id, p.role)
+			}
+		}
+	}
 	invalid := map[string]bool{}
 	for _, item := range items {
 		if !strings.EqualFold(item.Spec.Root.PartitionUUID, partitionUUID) {
@@ -388,7 +449,8 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 		// An interrupted invalidation can leave the entries of a generation
 		// already marked replaced, so every attempt removes them again.
 		replaced = append(replaced, item.Spec)
-		if item.Status.UnavailableReason == slotReplaced {
+		// An unreadable status cannot record the replacement.
+		if item.Unreadable || item.Status.UnavailableReason == slotReplaced {
 			continue
 		}
 		status := item.Status
@@ -513,6 +575,10 @@ func (m *BootMover) DiscardCandidate(id string) (CandidateDisposition, error) {
 // pointers to a generation about to be removed.
 func removedPointers(selection BootSelectionRecord, id string) *bootMoveRequest {
 	next := selection
+	// Only an unreadable generation can be removed while it is the fallback.
+	if next.PreviousKnownGoodGenerationID == id {
+		next.PreviousKnownGoodGenerationID, next.PreviousKnownGoodBootEntry = "", ""
+	}
 	if next.Generation0FallbackID == id {
 		next.Generation0FallbackID = ""
 	}

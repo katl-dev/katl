@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -345,5 +346,24 @@ func TestGenerationCleanupFollowsBootHealth(t *testing.T) {
 	}
 	if _, _, err := generation.ReadGeneration(root, "generation-0"); err != nil {
 		t.Fatalf("active generation was removed: %v", err)
+	}
+}
+
+func TestAnUnreadableGenerationIsListedAndRemoved(t *testing.T) {
+	server := retainingServer(t, nil)
+	server.MountBootRoot = func(context.Context, string) error { return nil }
+	writeTestFile(t, filepath.Join(server.Root, "var/lib/katl/generations/earlier/spec.json"), "{")
+
+	list, err := server.ListGenerations(t.Context(), &agentapi.ListGenerationsRequest{IncludeConfigApply: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(list.Generations, func(item *agentapi.Generation) bool { return item.GenerationId == "earlier" })
+	if len(list.Generations) != 2 || at < 0 || !strings.Contains(list.Generations[at].UnavailableReason, "katlctl node generations remove earlier") {
+		t.Fatalf("listed generations = %v", list.Generations)
+	}
+	req := &agentapi.GenerationMutationRequest{GenerationId: "earlier", ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName, ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0"}
+	if _, err := server.RemoveGeneration(t.Context(), req); err != nil {
+		t.Fatal(err)
 	}
 }

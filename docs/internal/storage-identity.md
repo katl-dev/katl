@@ -71,11 +71,12 @@ are those of every generation it holds, plus those kept from removed
 generations in `/var/lib/katl/volume-bindings.json`, which removal writes
 before it deletes a generation. While that file cannot be read, removal leaves
 it untouched and writes the bindings to `/var/lib/katl/volume-bindings.d/`
-instead. `generation.RecordedVolumeBindings` owns the union. Only the erase authority above reads it: it never changes which volumes
+instead. Removing a generation whose spec cannot be read records there that its
+bindings are unknown. `generation.RecordedVolumeBindings` owns the union. Only the erase authority above reads it: it never changes which volumes
 a generation mounts or how a binding resolves. A plan erases a recorded binding
 when a partition it repartitions or formats carries the binding's PARTUUID or
-filesystem UUID. When part of the history cannot be read, that file or a
-generation's spec, every volume a plan erases also needs rebind authority, and
+filesystem UUID. When part of the history cannot be read, that file, a
+generation's spec or a removed generation's unknown bindings, every volume a plan erases also needs rebind authority, and
 the bindings that can still be read keep applying. Nothing repairs or resets the
 damaged record, so the node keeps requiring authority until it is reinstalled.
 

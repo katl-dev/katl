@@ -22,6 +22,8 @@ const retiredVolumeBindingsDir = "/var/lib/katl/volume-bindings.d"
 
 type retiredVolumeBindings struct {
 	Bindings []VolumeBinding `json:"bindings"`
+	// UnreadGeneration names a removed generation whose bindings are unknown.
+	UnreadGeneration string `json:"unreadGeneration,omitempty"`
 }
 
 // RecordedVolumeBindings returns every volume binding this node has recorded,
@@ -92,11 +94,28 @@ func keepVolumeBindings(root string, bindings []VolumeBinding) error {
 	if readErr == nil && slices.Equal(merged, kept) {
 		return nil
 	}
-	data, err := marshalRecordEnvelope(VolumeBindingsRecordType, retiredVolumeBindings{Bindings: merged})
+	record := retiredVolumeBindings{Bindings: merged}
+	if readErr != nil {
+		path = ""
+	}
+	return writeRetiredVolumeBindings(root, path, record)
+}
+
+// keepUnknownVolumeBindings records that a generation is being removed without
+// its bindings having been read, so that erasing storage keeps requiring
+// authority. Callers hold the boot state lock.
+func keepUnknownVolumeBindings(root, generationID string) error {
+	return writeRetiredVolumeBindings(root, "", retiredVolumeBindings{UnreadGeneration: generationID})
+}
+
+// writeRetiredVolumeBindings writes record at path, or as its own record under
+// retiredVolumeBindingsDir when path is empty.
+func writeRetiredVolumeBindings(root, path string, record retiredVolumeBindings) error {
+	data, err := marshalRecordEnvelope(VolumeBindingsRecordType, record)
 	if err != nil {
 		return err
 	}
-	if readErr != nil {
+	if path == "" {
 		path = filepath.Join(retiredVolumeBindingsDir, fmt.Sprintf("%x.json", sha256.Sum256(data)))
 	}
 	return persistedrecord.WriteFileAtomic(rootedPathUnchecked(root, path), data, 0o644)
@@ -116,6 +135,9 @@ func readRetiredVolumeBindings(root, path string) ([]VolumeBinding, error) {
 	}
 	if err != nil {
 		return nil, fmt.Errorf("read retired volume bindings %s: %w", path, err)
+	}
+	if record.UnreadGeneration != "" {
+		return record.Bindings, fmt.Errorf("generation %s was removed while its record could not be read", record.UnreadGeneration)
 	}
 	return record.Bindings, nil
 }
