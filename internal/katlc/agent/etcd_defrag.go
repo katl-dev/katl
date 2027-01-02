@@ -23,7 +23,7 @@ import (
 
 const (
 	etcdMaintenanceBusy      = "another etcd snapshot or defragment is in progress on this node; retry after it finishes"
-	etcdDefragCommandTimeout = 10 * time.Minute
+	EtcdDefragCommandTimeout = 10 * time.Minute
 	etcdDefragSettleTimeout  = 2 * time.Minute
 	etcdMemberProbeTimeout   = 15 * time.Second
 )
@@ -144,8 +144,8 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 			return err
 		}
 
-		commandCtx, cancel := context.WithTimeout(ctx, etcdDefragCommandTimeout+15*time.Second)
-		_, err = RunEtcdctl(commandCtx, run, containerID, member.GetClientUrls()[0], "defrag", "--command-timeout="+etcdDefragCommandTimeout.String())
+		commandCtx, cancel := context.WithTimeout(ctx, EtcdDefragCommandTimeout+15*time.Second)
+		_, err = RunEtcdctl(commandCtx, run, containerID, member.GetClientUrls()[0], "defrag", "--command-timeout="+EtcdDefragCommandTimeout.String())
 		cancel()
 		if err != nil {
 			return etcdMemberFailure(ctx, run, containerID, member, "defragmenting", err.Error())
@@ -198,9 +198,9 @@ func compactEtcdHistory(ctx context.Context, run ToolRunner, containerID string)
 	if err != nil || local.Revision <= 0 {
 		return 0, status.Errorf(codes.Unavailable, "read the current etcd revision: %s", etcdctlFailureSummary(cmp.Or(err, errors.New("no revision reported"))))
 	}
-	commandCtx, cancel := context.WithTimeout(ctx, etcdDefragCommandTimeout+15*time.Second)
+	commandCtx, cancel := context.WithTimeout(ctx, EtcdDefragCommandTimeout+15*time.Second)
 	defer cancel()
-	_, err = RunEtcdctl(commandCtx, run, containerID, LocalEtcdEndpoint, "compact", strconv.FormatInt(local.Revision, 10), "--physical", "--command-timeout="+etcdDefragCommandTimeout.String())
+	_, err = RunEtcdctl(commandCtx, run, containerID, LocalEtcdEndpoint, "compact", strconv.FormatInt(local.Revision, 10), "--physical", "--command-timeout="+EtcdDefragCommandTimeout.String())
 	if err != nil && !strings.Contains(err.Error(), "required revision has been compacted") {
 		return 0, status.Errorf(codes.Unavailable, "compact etcd history at revision %d: %s", local.Revision, etcdctlFailureSummary(err))
 	}

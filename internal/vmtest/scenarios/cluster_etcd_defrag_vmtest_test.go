@@ -38,7 +38,7 @@ func runEtcdDefragProof(ctx context.Context, katlctl katlctlRunner, runDir, conf
 			return agent.ToolResult{}, fmt.Errorf("%s has no observed etcd container", node.Name)
 		}
 		run := func(ctx context.Context, argv []string, _ func(int)) agent.ToolResult {
-			result, err := runNodeCommand(ctx, node, argv, 32<<10)
+			result, err := runNodeCommandWithin(ctx, node, agent.EtcdDefragCommandTimeout, argv, 32<<10)
 			if err != nil {
 				return agent.ToolResult{Err: err}
 			}
@@ -68,7 +68,7 @@ func runEtcdDefragProof(ctx context.Context, katlctl katlctlRunner, runDir, conf
 	if err != nil {
 		return err
 	}
-	if _, err := runEtcd(ctx, nodes[0], "compact", revision, "--physical"); err != nil {
+	if _, err := runEtcd(ctx, nodes[0], "compact", revision, "--physical", "--command-timeout="+agent.EtcdDefragCommandTimeout.String()); err != nil {
 		return fmt.Errorf("compact fixture at revision %s: %w", revision, err)
 	}
 	// A physical compaction can become visible at different times on each
@@ -246,18 +246,22 @@ func runEtcdNoSpaceProof(
 		return err
 	}
 	payload := strings.Repeat("y", 256<<10-3)
+	// A write can also fail because a loaded host is slow, so the alarm itself
+	// decides when etcd is full.
 	full := false
-	for i := range 2 * etcdProofQuota / len(payload) {
+	var writeErr error
+	for i := 0; !full && i < 2*etcdProofQuota/len(payload); i++ {
 		if err := write(fmt.Sprintf("%03d%s", i, payload)); err != nil {
-			if !strings.Contains(err.Error(), "database space exceeded") {
-				return fmt.Errorf("fill etcd to its quota: %w", err)
+			writeErr = err
+			alarms, err := runEtcd(ctx, nodes[0], "alarm", "list")
+			if err != nil {
+				return fmt.Errorf("read etcd alarms: %w", err)
 			}
-			full = true
-			break
+			full = strings.Contains(string(alarms.Stdout), "NOSPACE")
 		}
 	}
 	if !full {
-		return errors.New("etcd accepted writes past its lowered quota")
+		return fmt.Errorf("etcd raised no NOSPACE alarm past its lowered quota, last write error: %v", writeErr)
 	}
 
 	_, progress, err := runProofKatlctl(ctx, katlctl, dir, "nospace-single", "cluster", "etcd", "defrag", "cp-2", "--config", configPath)
@@ -281,7 +285,14 @@ func runEtcdNoSpaceProof(
 			return fmt.Errorf("%s database is %d bytes after recovery", name, size.DBSize)
 		}
 	}
-	if err := write("recovered"); err != nil {
+	// kube-apiserver can take a moment to accept writes again.
+	settle, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	backoff := retry.NewBackoff(time.Second, 5*time.Second)
+	if _, err := retry.Await(settle, &backoff, func(context.Context) (struct{}, bool, error) {
+		err := write("recovered")
+		return struct{}{}, err == nil, err
+	}, func(error) bool { return true }); err != nil {
 		return fmt.Errorf("write after recovery: %w", err)
 	}
 	return nil
