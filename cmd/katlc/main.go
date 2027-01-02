@@ -139,7 +139,7 @@ func runVolumes(ctx context.Context, args []string, stderr io.Writer) error {
 }
 
 // runExtensions mounts the mounted extensions of a generation: at boot, of the
-// one the kernel selected.
+// one the kernel selected, and afterwards of the one activated since.
 func runExtensions(ctx context.Context, args []string, stderr io.Writer) error {
 	if len(args) == 0 || args[0] != "mount" {
 		return fmt.Errorf("extensions command must be mount")
@@ -147,7 +147,7 @@ func runExtensions(ctx context.Context, args []string, stderr io.Writer) error {
 	flags := flag.NewFlagSet("katlc extensions mount", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	root := flags.String("root", "/", "runtime root containing /var/lib/katl")
-	id := flags.String("generation", "", "generation to mount instead of the booted one")
+	id := flags.String("generation", "", "generation to mount instead of the activated one")
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -165,8 +165,14 @@ func runExtensions(ctx context.Context, args []string, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return extensionmount.ActivateBooted(ctx, *root, selected, systemCommands{})
+	activated, err := generation.ActivatedGeneration(*root, selected)
+	if err != nil {
+		return err
+	}
+	return reactivateExtensions(ctx, *root, activated, systemCommands{})
 }
+
+var reactivateExtensions = extensionmount.Reactivate
 
 type systemCommands struct{}
 

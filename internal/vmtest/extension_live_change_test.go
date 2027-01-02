@@ -74,7 +74,8 @@ func daemonExtensionRequest(t *testing.T, ctx context.Context, facts targetfacts
 // daemon extension on a running node, which must not reboot or touch any
 // process the change does not own. registry ends with the daemon's versions 1, 2
 // and the broken 3, then the bystander. configuration selects no extension.
-func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, configuration string, registry *guestExtensionRegistry) {
+// reboot boots the named generation.
+func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestControl, client *AgentClient, result Result, katlctl katlctlRunner, endpoint, configuration string, registry *guestExtensionRegistry, reboot func(generationID string) (*GuestControl, *AgentClient)) {
 	t.Helper()
 	recordAsDevelopment(t, ctx, guest, currentGenerationFromGuest(t, ctx, guest))
 	bootID := guestBootID(t, ctx, client)
@@ -146,9 +147,12 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	apply := func(name string, wantFailure bool, daemon, bystander string) {
 		t.Helper()
 		selections := "  systemExtensionSelections: []\n"
-		if daemon != "" {
+		if daemon != "" || bystander != "" {
 			selections = "  systemExtensionSelections:\n"
 			for _, selection := range [][2]string{{daemon, daemonExtension}, {bystander, bystanderExtension}} {
+				if selection[0] == "" {
+					continue
+				}
 				selections += "    - bundle: " + selection[0] + "\n      units:\n        - name: " + selection[1] + ".service\n          enable: true\n"
 				if selection[1] == daemonExtension {
 					selections += "        - name: " + selection[1] + "-wait.service\n          enable: true\n"
@@ -236,6 +240,21 @@ func runExtensionLiveChange(t *testing.T, ctx context.Context, guest *GuestContr
 	if pid := mainPID(t, ctx, guest, "containerd.service"); pid != containerd {
 		t.Errorf("the removal restarted containerd: process %s, want %s", pid, containerd)
 	}
+
+	// A restart of the extension mount unit reruns activation and the mounts.
+	// Both have to follow what was applied since boot, so boot with an extension
+	// and remove it live.
+	apply("live-reinstall", false, "", refs[3])
+	guest, client = reboot("2026.11.22-live-reinstall")
+	bootID = guestBootID(t, ctx, client)
+	guestCommand(t, ctx, guest, "live-rebooted-bystander", "systemctl", "is-active", bystanderExtension+".service")
+	apply("live-second-removal", false, "", "")
+	guestCommand(t, ctx, guest, "live-restart-extension-mount", "systemctl", "restart", "katl-extension-mount.service")
+	assertGuestMissing(t, ctx, guest, "/run/katl/prefixes/"+bystanderExtension)
+	if got := readlink(t, ctx, guest, "/run/confexts/"+generation.GeneratedConfextName); !strings.Contains(got, "/generations/2026.11.22-live-second-removal/") {
+		t.Errorf("configuration link after the restart = %q, want the applied generation", got)
+	}
+	guestCommand(t, ctx, guest, "live-observe-merge", "systemctl", "restart", generation.MergeCheckUnit)
 }
 
 func mainPID(t *testing.T, ctx context.Context, guest *GuestControl, unit string) string {

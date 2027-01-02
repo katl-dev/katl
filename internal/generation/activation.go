@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/katl-dev/katl/internal/persistedrecord"
 )
 
 const (
@@ -255,7 +257,28 @@ func ApplyActivation(root string, record Record) (ActivationPlan, error) {
 	if err := switchActivationLinks(root, plan.Sysexts, confexts); err != nil {
 		return ActivationPlan{}, err
 	}
+	if err := persistedrecord.WriteFileAtomic(rootedPathUnchecked(root, activatedGenerationPath), []byte(plan.GenerationID+"\n"), 0o644); err != nil {
+		return ActivationPlan{}, fmt.Errorf("record activated generation %s: %w", plan.GenerationID, err)
+	}
 	return plan, nil
+}
+
+// activatedGenerationPath names the generation whose links ApplyActivation last
+// wrote. It lives on /run beside the links, so a boot starts without it.
+const activatedGenerationPath = "/run/katl/activated-generation"
+
+// ActivatedGeneration returns the generation to activate when activation or an
+// extension mount runs again: the one already activated in this boot, which a
+// live change can have made another than the booted one, or else booted.
+func ActivatedGeneration(root, booted string) (string, error) {
+	data, err := os.ReadFile(rootedPathUnchecked(cleanRoot(root), activatedGenerationPath))
+	if errors.Is(err, os.ErrNotExist) {
+		return booted, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read activated generation: %w", err)
+	}
+	return cleanSegment("activated generation id", strings.TrimSpace(string(data)))
 }
 
 // switchActivationLinks replaces each activation directory with a complete new

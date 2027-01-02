@@ -160,7 +160,10 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 
 	runKatlctl(t, ctx, result, katlctl, prefixExtension+"-live-select", "node", "generations", "select", without, "cp-1")
 	reboot("host-reboot-"+prefixExtension+"-live", without)
-	runExtensionLiveChange(t, ctx, guest, client, result, katlctl, endpoint, strings.Replace(configuration, `desiredVersion: "100"`, `desiredVersion: "101"`, 1), registry)
+	runExtensionLiveChange(t, ctx, guest, client, result, katlctl, endpoint, strings.Replace(configuration, `desiredVersion: "100"`, `desiredVersion: "101"`, 1), registry, func(generationID string) (*GuestControl, *AgentClient) {
+		reboot("host-reboot-"+generationID, generationID)
+		return guest, client
+	})
 	return guest, client
 }
 

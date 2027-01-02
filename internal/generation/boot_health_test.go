@@ -612,6 +612,75 @@ func TestActivateKeepsLivePromotionWithinBoot(t *testing.T) {
 	}
 }
 
+// A restart of systemd-confext.service reruns activation for the booted
+// generation, which must not undo what a live apply linked since.
+func TestRepeatActivationKeepsAppliedGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		applied []string // generations linked live, in order
+		promote string
+		reboot  bool
+		want    string
+	}{
+		{name: "nothing applied", want: "gen0"},
+		{name: "apply not yet promoted", applied: []string{"gen1"}, want: "gen1"},
+		{name: "promoted apply", applied: []string{"gen1"}, promote: "gen1", want: "gen1"},
+		{name: "rolled back apply", applied: []string{"gen1", "gen0"}, want: "gen0"},
+		{name: "reboot after an unpromoted apply", applied: []string{"gen1"}, reboot: true, want: "gen0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			now := time.Date(2026, 10, 4, 15, 0, 0, 0, time.UTC)
+			writeBootHealthGeneration(t, root, "gen0", "", CommitStateCommitted, BootStateGood, HealthStateHealthy, now.Add(-2*time.Hour))
+			writeBootHealthGeneration(t, root, "gen1", "gen0", CommitStateCandidate, BootStatePending, HealthStateUnknown, now.Add(-time.Hour))
+			writeBootHealthFallback(t, root, "gen0")
+			writeBootHealthFallback(t, root, "gen1")
+			writeBootHealthSelection(t, root, BootSelectionRecord{
+				APIVersion: APIVersion, Kind: BootSelectionKind,
+				DefaultGenerationID: "gen0", ActiveGenerationID: "gen0", BootedGenerationID: "gen0",
+				DefaultBootEntry: "loader/entries/katl-gen0.conf", BootedBootEntry: "loader/entries/katl-gen0.conf",
+				UpdatedAt: now.Add(-time.Minute),
+			})
+			m, efi := moverOn(t, root, "gen0")
+			if _, _, err := m.Activate("gen0"); err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range tc.applied {
+				record, err := plainActivationRecord(root, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := ApplyActivation(root, record); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.promote != "" {
+				if err := m.PromoteLive(LivePromotionRequest{GenerationID: tc.promote, OperationID: "live", Now: now}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.reboot {
+				if err := os.RemoveAll(filepath.Join(root, "run")); err != nil {
+					t.Fatal(err)
+				}
+				m = newMover(root, efi, "boot-2", "gen0")
+			}
+
+			plan, _, err := m.Activate("gen0")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if plan.GenerationID != tc.want {
+				t.Fatalf("repeated activation linked %s, want %s", plan.GenerationID, tc.want)
+			}
+			if got := selectionOf(t, root).BootedGenerationID; got != "gen0" {
+				t.Fatalf("booted generation = %q, want gen0", got)
+			}
+		})
+	}
+}
+
 func TestFailTrialReportsHealth(t *testing.T) {
 	for _, tc := range []struct {
 		name, running, bootDefault, target, next string

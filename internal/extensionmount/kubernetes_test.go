@@ -32,8 +32,8 @@ func TestActivateMountsTheKubernetesPayload(t *testing.T) {
 	if _, err := generation.ApplyActivation(root, generation.RecordFromSplit(spec, status)); err != nil {
 		t.Fatalf("ApplyActivation() error = %v", err)
 	}
-	if err := ActivateBooted(t.Context(), root, generationID, commands); err != nil {
-		t.Fatalf("ActivateBooted() error = %v", err)
+	if err := Reactivate(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("Reactivate() error = %v", err)
 	}
 
 	if _, err := os.Lstat(filepath.Join(root, ref.ActivationPath)); !errors.Is(err, os.ErrNotExist) {
@@ -55,16 +55,16 @@ func TestActivateKubernetesReplacesThePayload(t *testing.T) {
 	booted := writeGeneration(t, root, map[string]string{"kubernetes": "katl.system-extension.v1"})["kubernetes"]
 	upgrade := writeImage(t, root, "upgrade").Ref
 	commands := &fakeMounts{t: t, root: root, image: payload}
-	if err := ActivateBooted(t.Context(), root, generationID, commands); err != nil {
-		t.Fatalf("ActivateBooted() error = %v", err)
+	if err := Reactivate(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("Reactivate() error = %v", err)
 	}
 
 	if err := ActivateKubernetes(t.Context(), root, upgrade, commands); err != nil {
 		t.Fatalf("ActivateKubernetes() error = %v", err)
 	}
 	// The boot unit can run again; it must not undo the replacement.
-	if err := ActivateBooted(t.Context(), root, generationID, commands); err != nil {
-		t.Fatalf("ActivateBooted() after the replacement error = %v", err)
+	if err := Reactivate(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("Reactivate() after the replacement error = %v", err)
 	}
 
 	assertPayload(t, root, upgrade)
@@ -84,8 +84,8 @@ func TestMountedKubernetesIsNotSwitchedTo(t *testing.T) {
 	booted := writeGeneration(t, root, map[string]string{"kubernetes": "katl.system-extension.v1"})["kubernetes"]
 	target := writeImage(t, root, "upgrade").Ref
 	commands := &fakeMounts{t: t, root: root, image: payload}
-	if err := ActivateBooted(t.Context(), root, generationID, commands); err != nil {
-		t.Fatalf("ActivateBooted() error = %v", err)
+	if err := Reactivate(t.Context(), root, generationID, commands); err != nil {
+		t.Fatalf("Reactivate() error = %v", err)
 	}
 
 	mount, err := MountKubernetes(t.Context(), root, target, commands)

@@ -1793,7 +1793,7 @@ func assertBootstrapRuntimePreparedForRole(t *testing.T, root string, candidate 
 	}
 	assertFileContains(t, filepath.Join(root, "var/lib/katl/generations", candidate, "confext/etc/katl/kubeadm/default/config.yaml"), kind)
 	assertFileContains(t, filepath.Join(root, "var/lib/katl/generations", candidate, "confext/etc/katl/bootstrap-runtime.json"), `"systemRole": "`+role+`"`)
-	assertFileContains(t, filepath.Join(root, "run/systemd/system/katl-generation-activate.service.d/10-katl-live-generation.conf"), "--generation "+candidate)
+	assertFileContains(t, filepath.Join(root, "run/katl/activated-generation"), candidate)
 	// Readiness mounts the payload, so preparing leaves it out of the merge.
 	if _, err := os.Lstat(filepath.Join(root, "run/extensions/katl-kubernetes.raw")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("Kubernetes payload is set to merge: %v", err)

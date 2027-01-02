@@ -205,7 +205,8 @@ func TestPrepareMaterializesCandidateRuntimeWithoutBootDefault(t *testing.T) {
 	assertContains(t, filepath.Join(root, "etc/systemd/system/containerd.service.d/10-katl-runtime.conf"), "RequiresMountsFor=/var/lib/containerd")
 	assertContains(t, filepath.Join(root, "etc/systemd/system/kubelet.service.d/10-katl-runtime.conf"), "Requires=containerd.service etc-kubernetes.mount")
 	assertContains(t, filepath.Join(root, "etc/systemd/system/kubelet.service.d/10-katl-runtime.conf"), "ConditionPathExists=/var/lib/kubelet/config.yaml")
-	assertContains(t, filepath.Join(root, "run/systemd/system/katl-generation-activate.service.d/10-katl-live-generation.conf"), "--generation 1")
+	// A rerun of activation during bootstrap has to keep the candidate.
+	assertContains(t, filepath.Join(root, "run/katl/activated-generation"), "1")
 	// Readiness mounts the payload, so preparing leaves it out of the merge.
 	if _, err := os.Lstat(filepath.Join(root, "run/extensions/katl-kubernetes.raw")); !os.IsNotExist(err) {
 		t.Fatalf("Kubernetes payload is set to merge: %v", err)

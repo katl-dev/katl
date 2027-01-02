@@ -38,7 +38,7 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 	preflightSource := flags.String("prepare-upgrade-source", "", "source generation for isolated generation preparation")
 	preflightOperation := flags.String("prepare-upgrade-operation", "", "operation ID for isolated generation preparation")
 	preflightConfig := flags.String("prepare-upgrade-config", "", "configuration document for generation preparation")
-	observeMerge := flags.Bool("observe-merge", false, "check that the merged extensions are the ones the generation given by -generation, or else the booted one, selects, without activating anything")
+	observeMerge := flags.Bool("observe-merge", false, "check that the merged extensions are the ones the generation given by -generation, or else the activated one, selects, without activating anything")
 	recovery := flags.Bool("recovery-network", false, "write the recovery network configuration instead of activating a generation")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -141,8 +141,8 @@ var (
 
 // checkMerge fails when the merged extensions differ from what a generation
 // selects, naming each image. remerged is the generation that has just been
-// activated and merged on the running system; without one the booted generation
-// is checked.
+// activated and merged on the running system; without one the activated
+// generation is checked.
 func checkMerge(ctx context.Context, root, cmdline, remerged string, run generation.MergeRunner, stdout io.Writer) error {
 	selected, observe := remerged, generation.ObserveRunningMerge
 	if selected == "" {
@@ -150,10 +150,18 @@ func checkMerge(ctx context.Context, root, cmdline, remerged string, run generat
 		if err != nil {
 			return fmt.Errorf("read kernel command line: %w", err)
 		}
-		if selected, err = generation.SelectedGenerationFromCommandLine(string(data)); err != nil {
+		booted, err := generation.SelectedGenerationFromCommandLine(string(data))
+		if err != nil {
 			return err
 		}
-		observe = generation.ObserveMerge
+		if selected, err = generation.ActivatedGeneration(root, booted); err != nil {
+			return err
+		}
+		// Only the booted generation is held to the files that activation
+		// verified: a live change may have left an image merged from a copy.
+		if selected == booted {
+			observe = generation.ObserveMerge
+		}
 	}
 	observation, err := observe(ctx, root, selected, run)
 	if err != nil {
