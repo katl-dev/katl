@@ -49,6 +49,12 @@ the entry unchanged. Add per-node settings, such as
 [networkd files](../reference/cluster-config.md#networkd-files), by editing
 the entry, then run `katlctl config validate ./cluster.yaml`.
 
+A data volume declared under `spec.defaults.storage.volumes` still needs each
+node to name its disk, which the command never chooses. It leaves
+`cluster.yaml` unchanged and prints the entry to add at the end of
+`spec.nodes`, with an empty `byID` for each such volume, and the other disks the
+installer reports. Fill in the disks, then run the commands it prints.
+
 A cluster with more than one control plane needs `spec.controlPlaneEndpoint`.
 If the cluster was bootstrapped with one control plane and without that field,
 its API endpoint uses port 6443 and that node's `kubernetes.address`, falling
