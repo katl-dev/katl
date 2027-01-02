@@ -428,6 +428,7 @@ jobs:
       flavour: ${{ matrix.flavour }}
       artifact-name: katl-assembled-${{ matrix.flavour }}-${{ github.sha }}
       previous-tag: ${{ needs.plan.outputs.production-previous-tag }}
+      kubernetes: ${{ matrix.flavour == 'standard' }}
 
   bundle:
     name: Production bundle

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/kubernetesbundle"
 	"github.com/katl-dev/katl/internal/installer/kubernetescompat"
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
@@ -120,23 +121,138 @@ func newestPromoted(versions []string, resolve func(string) error) (releaseMatri
 		if cut < 0 || err != nil {
 			return releaseMatrix{}, fmt.Errorf("invalid Kubernetes version %q", version)
 		}
-		for ; patch >= 0; patch-- {
-			candidate := version[:cut+1] + strconv.Itoa(patch)
-			err := resolve(candidate)
-			if errors.Is(err, errdef.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return releaseMatrix{}, err
-			}
-			matrix.Include = append(matrix.Include, releaseMatrixEntry{PayloadVersion: candidate})
-			break
+		promoted, err := newestPatch(version[:cut+1], patch, resolve)
+		if err != nil {
+			return releaseMatrix{}, err
+		}
+		if promoted != "" {
+			matrix.Include = append(matrix.Include, releaseMatrixEntry{PayloadVersion: promoted})
 		}
 	}
 	if len(matrix.Include) == 0 {
 		return releaseMatrix{}, errors.New("no maintained Kubernetes minor has a promoted bundle")
 	}
 	return matrix, nil
+}
+
+// newestPatch returns the newest promoted patch of a minor at or below patch,
+// or "" when there is none.
+func newestPatch(minor string, patch int, resolve func(string) error) (string, error) {
+	for ; patch >= 0; patch-- {
+		candidate := minor + strconv.Itoa(patch)
+		err := resolve(candidate)
+		if errors.Is(err, errdef.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return candidate, nil
+	}
+	return "", nil
+}
+
+// runUpgradePair prints the other end of the upgrade that qualifies a version:
+// where to upgrade to it from, or what to upgrade the default version to.
+func runUpgradePair(args []string, stdout, stderr io.Writer) error {
+	command := args[0]
+	flags := flag.NewFlagSet("katl-kubernetes-release "+command, flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	payload := flags.String("payload-version", "", "version being qualified")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || (command == "upgrade-source") != (*payload != "") {
+		return errors.New("usage: katl-kubernetes-release upgrade-source --payload-version VERSION | upgrade-target")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	maintained, err := kubernetesrelease.Discover(ctx, &http.Client{Timeout: 30 * time.Second}, upstreamReleases, os.Getenv("GH_TOKEN"))
+	if err != nil {
+		return err
+	}
+	resolve := func(version string) error {
+		_, err := kubernetescompat.ResolveAvailable(ctx, kubernetescompat.Request{KubernetesVersion: version})
+		return err
+	}
+	var version string
+	if command == "upgrade-source" {
+		version, err = upgradeSource(*payload, maintained, resolve)
+	} else {
+		version, err = upgradeTarget(configbundle.DefaultKubernetesVersion, maintained, resolve)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, version)
+	return err
+}
+
+// upgradeSource is the newest promoted patch below target in its minor, or in
+// the previous minor when target's minor has none.
+func upgradeSource(target string, maintained []string, resolve func(string) error) (string, error) {
+	minor, patch, err := splitPayload(target)
+	if err != nil {
+		return "", err
+	}
+	source, err := newestPatch(fmt.Sprintf("v1.%d.", minor), patch-1, resolve)
+	if err != nil || source != "" {
+		return source, err
+	}
+	source, err = newestMaintained(minor-1, maintained, resolve)
+	if err == nil && source == "" {
+		err = fmt.Errorf("no promoted bundle can be upgraded to Kubernetes %s", target)
+	}
+	return source, err
+}
+
+// upgradeTarget is the newest promoted patch of the minor after from, else of
+// from's own minor. It returns from when neither is newer.
+func upgradeTarget(from string, maintained []string, resolve func(string) error) (string, error) {
+	minor, patch, err := splitPayload(from)
+	if err != nil {
+		return "", err
+	}
+	next, err := newestMaintained(minor+1, maintained, resolve)
+	if err != nil || next != "" {
+		return next, err
+	}
+	same, err := newestMaintained(minor, maintained, resolve)
+	if err != nil {
+		return "", err
+	}
+	if same != "" {
+		if _, newest, err := splitPayload(same); err != nil || newest > patch {
+			return same, err
+		}
+	}
+	return from, nil
+}
+
+func newestMaintained(minor int, maintained []string, resolve func(string) error) (string, error) {
+	for _, version := range maintained {
+		found, patch, err := splitPayload(version)
+		if err != nil {
+			return "", err
+		}
+		if found == minor {
+			return newestPatch(fmt.Sprintf("v1.%d.", minor), patch, resolve)
+		}
+	}
+	return "", nil
+}
+
+func splitPayload(version string) (minor, patch int, err error) {
+	match := payloadPattern.FindStringSubmatch(version)
+	if match == nil || match[1] != "1" {
+		return 0, 0, fmt.Errorf("invalid Kubernetes version %q", version)
+	}
+	minor, err = strconv.Atoi(match[2])
+	if err != nil {
+		return 0, 0, err
+	}
+	patch, err = strconv.Atoi(match[3])
+	return minor, patch, err
 }
 
 // runFetchPayload extracts the files of a promoted bundle, fetched as a node

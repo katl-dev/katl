@@ -317,6 +317,7 @@ jobs:
       flavour: standard
       artifact-name: ${{ needs.build-standard.outputs.artifact }}
       previous-tag: ${{ needs.identity.outputs.previous-tag }}
+      kubernetes: true
 
   qualification-lts:
     name: Production VM (lts)

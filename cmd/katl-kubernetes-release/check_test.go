@@ -39,3 +39,32 @@ func TestNewestPromotedFails(t *testing.T) {
 		})
 	}
 }
+
+func TestUpgradePairUsesPromotedBundles(t *testing.T) {
+	published := map[string]bool{"v1.36.1": true, "v1.36.4": true, "v1.37.3": true, "v1.37.4": true, "v1.38.0": true}
+	resolve := func(version string) error {
+		if !published[version] {
+			return errdef.ErrNotFound
+		}
+		return nil
+	}
+	maintained := []string{"v1.38.0", "v1.37.5", "v1.36.4"}
+
+	for _, test := range []struct{ name, target, want string }{
+		{"previous patch", "v1.37.4", "v1.37.3"},
+		{"skips an unpromoted patch", "v1.37.5", "v1.37.4"},
+		{"new minor", "v1.38.0", "v1.37.4"},
+	} {
+		if got, err := upgradeSource(test.target, maintained, resolve); err != nil || got != test.want {
+			t.Errorf("%s: upgradeSource(%s) = %q, %v, want %q", test.name, test.target, got, err, test.want)
+		}
+	}
+	for _, test := range []struct{ name, from, want string }{
+		{"next minor", "v1.36.1", "v1.37.4"},
+		{"newest minor", "v1.38.0", "v1.38.0"},
+	} {
+		if got, err := upgradeTarget(test.from, maintained, resolve); err != nil || got != test.want {
+			t.Errorf("%s: upgradeTarget(%s) = %q, %v, want %q", test.name, test.from, got, err, test.want)
+		}
+	}
+}

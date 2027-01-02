@@ -44,7 +44,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer, query packageQuery) error {
 	if len(args) == 0 {
-		return errors.New("command is required: discover, candidate, inspect, promote, resolve, presubmit, check-runtime, check-program-links, check-bundle, promoted, fetch-payload, identity, matrix, prepare, prepare-supported, recipe-digest, record-compatibility, refresh-rebuilds, or verify-recipe")
+		return errors.New("command is required: discover, candidate, inspect, promote, resolve, presubmit, check-runtime, check-program-links, check-bundle, promoted, upgrade-source, upgrade-target, fetch-payload, identity, matrix, prepare, prepare-supported, recipe-digest, record-compatibility, refresh-rebuilds, or verify-recipe")
 	}
 	switch args[0] {
 	case "discover", "candidate", "inspect", "promote", "resolve", "presubmit":
@@ -57,6 +57,8 @@ func run(args []string, stdout, stderr io.Writer, query packageQuery) error {
 		return runCheckBundle(args[1:], stdout, stderr)
 	case "promoted":
 		return runPromoted(args[1:], stdout)
+	case "upgrade-source", "upgrade-target":
+		return runUpgradePair(args, stdout, stderr)
 	case "fetch-payload":
 		return runFetchPayload(args[1:], stderr)
 	case "identity":

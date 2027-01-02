@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Upgrades a control plane of the release in KATL_VMTEST_BUNDLE_RELEASE_DIR
+# from the default Kubernetes version to the next minor nodes can select.
+set -euo pipefail
+
+target="$(go run ./cmd/katl-kubernetes-release upgrade-target)"
+KATL_VMTEST_BUNDLE_VERSION="$target" exec .github/scripts/hosted-vmtest-run \
+    --artifact-set=none --no-rebuild ./internal/vmtest \
+    -run '^TestReleaseKubernetesBundle$' -count=1 -json -timeout 22m

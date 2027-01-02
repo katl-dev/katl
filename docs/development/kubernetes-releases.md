@@ -54,10 +54,18 @@ policy decision; ordinary recipe changes do not make that decision.
 
 Publication checks the runtime and sysext, verifies the anonymous registry
 contents, and verifies GitHub provenance before moving the compatibility tag.
-VM bootstrap and upgrade validation in GitHub Actions is deferred until a
-capable runner exists. Automated publication therefore establishes artifact
-integrity and declared runtime compatibility, not an integrated Kubernetes
-lifecycle guarantee for a newly released minor.
+Released nodes select a bundle as soon as it is promoted, so promotion also
+requires the current release to boot it. The bundle workflow installs that
+release from its published assets and, with its own `katlctl`, bootstraps a
+control plane at the candidate and upgrades another to it from the newest
+promoted patch below it. A candidate that fails stays unpromoted, and the next
+run resumes it.
+
+Release qualification covers the other direction. It requires the newest
+promoted patch of each maintained minor to pass the runtime checks on the new
+release, and upgrades a control plane from the default Kubernetes version to the
+next minor on it. Candidate and final builds both run it, as does CI when it
+builds production images.
 
 ## Compatibility selection
 

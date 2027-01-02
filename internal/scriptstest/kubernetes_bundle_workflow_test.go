@@ -80,6 +80,7 @@ func TestKubernetesReleaseAutomation(t *testing.T) {
 		{"Check the bundle against the current release", "Publish immutable OCI bundle"},
 		{"Attest published OCI manifest", "Promote compatible bundle"},
 		{"Verify public bundle and provenance", "Promote compatible bundle"},
+		{"Bootstrap and upgrade to the candidate on the current release", "Promote compatible bundle"},
 	} {
 		before, haveBefore := stages[pair[0]]
 		after, haveAfter := stages[pair[1]]
@@ -87,7 +88,21 @@ func TestKubernetesReleaseAutomation(t *testing.T) {
 			t.Fatalf("%s must precede %s", pair[0], pair[1])
 		}
 	}
-
+	// A candidate that did not boot must not be promoted, and a published
+	// bundle may predate the checks that only a new build has to pass.
+	published := stages["Publish immutable OCI bundle"]
+	for i, step := range build.Steps {
+		if strings.Contains(step.Run, "hosted-vmtest-run") &&
+			(step.ContinueOnError || step.If != "env.PUBLISH == 'true' && steps.candidate.outputs.promoted != 'true'") {
+			t.Fatalf("%s does not gate every promotion", step.Name)
+		}
+		if i < published && strings.Contains(step.Run, "--published") {
+			t.Fatalf("%s checks a candidate as a published bundle", step.Name)
+		}
+		if step.Name == "Promote compatible bundle" && step.If != "env.PUBLISH == 'true'" {
+			t.Fatal("promotion must not run after a failed step")
+		}
+	}
 }
 
 func TestKubernetesReleasePlan(t *testing.T) {
