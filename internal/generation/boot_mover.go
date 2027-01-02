@@ -448,6 +448,7 @@ func (m *BootMover) reconcileLocked(mode reconcileMode) (bootMoveResult, *bootMo
 	var authority *bootMoveIntent
 	var activated Record
 	var result bootMoveResult
+	var abandoned bool
 	if intent == nil {
 		// An imported legacy trial stays in memory until a move resolves it.
 		if authority, err = m.importLegacyTrial(running); err != nil || authority == nil {
@@ -464,14 +465,24 @@ func (m *BootMover) reconcileLocked(mode reconcileMode) (bootMoveResult, *bootMo
 		if err != nil && !leaving {
 			return bootMoveResult{}, nil, cannotReconcileBoot(running, err)
 		}
-		// A resolution checks its inputs before any EFI writes. If the arm
-		// already published, its old EFI projection need not be replayed first.
-		resolving := mode == reconcileFailing || (m.bootID != intent.BootID && running != *intent.DestinationGenerationID)
-		if result, authority, err = m.complete(intent, resolving, mode); err != nil || authority == nil {
-			return result, authority, err
+		// A trial whose candidate record is lost cannot boot. The arming boot
+		// resolves it without projecting the arm, which clears the one-shot.
+		if m.bootID == intent.BootID && intent.isTrialAuthority() && running != *intent.DestinationGenerationID {
+			_, _, err := ReadGeneration(m.root, *intent.DestinationGenerationID)
+			abandoned = recordLost(err)
+		}
+		if abandoned {
+			authority = intent
+		} else {
+			// A resolution checks its inputs before any EFI writes. If the arm
+			// already published, its old EFI projection need not be replayed first.
+			resolving := mode == reconcileFailing || (m.bootID != intent.BootID && running != *intent.DestinationGenerationID)
+			if result, authority, err = m.complete(intent, resolving, mode); err != nil || authority == nil {
+				return result, authority, err
+			}
 		}
 	}
-	if m.bootID == authority.BootID || running == *authority.DestinationGenerationID {
+	if !abandoned && (m.bootID == authority.BootID || running == *authority.DestinationGenerationID) {
 		return result, authority, nil
 	}
 	if mode == reconcileRestricted {
@@ -758,9 +769,10 @@ func (m *BootMover) unconfirmedTrial(authority *bootMoveIntent, running, running
 	if err != nil {
 		return bootMoveIntent{}, fmt.Errorf("resolve trial %s: %w", trialID, moveSelectionReadError(running, err))
 	}
-	_, status, err := m.readMoveGeneration(candidate)
-	if err != nil {
-		return bootMoveIntent{}, err
+	// A candidate whose record is lost has no status to record the failure in.
+	_, status, readErr := m.readMoveGeneration(candidate)
+	if readErr != nil && !recordLost(readErr) {
+		return bootMoveIntent{}, readErr
 	}
 	observed, err := m.observeEFI("resolving trial "+trialID, candidate)
 	if err != nil {
@@ -775,12 +787,16 @@ func (m *BootMover) unconfirmedTrial(authority *bootMoveIntent, running, running
 	desired.Revision = selection.Revision + 1
 	desired.SpentRecoveryTrialID = trialID
 	desired.UpdatedAt = m.timestamp()
-	change := failedTrialStatus(status, unconfirmedTrialReason)
-	change.At = desired.UpdatedAt
+	changes := []bootStatusChange{}
+	if readErr == nil {
+		change := failedTrialStatus(status, unconfirmedTrialReason)
+		change.At = desired.UpdatedAt
+		changes = append(changes, change)
+	}
 	// Spent from the start: the attempt already happened, so nothing reboots.
 	reboot := bootMoveReboot{TrialID: new(trialID), Eligible: new(true), Spent: new(true)}
 	intent, err := m.newIntent("unconfirmed-"+trialID, selection, desired, observed, running,
-		candidate, failure.destination, "", []bootStatusChange{change}, reboot)
+		candidate, failure.destination, "", changes, reboot)
 	if err != nil {
 		return bootMoveIntent{}, err
 	}

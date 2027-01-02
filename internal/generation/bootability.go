@@ -40,6 +40,8 @@ type bootability struct {
 	damagedEntry bool
 	// withheld marks a loader entry that OfferBootable took away.
 	withheld bool
+	// recordLost marks a generation whose record is missing or damaged.
+	recordLost bool
 }
 
 func (result bootability) problem() error {

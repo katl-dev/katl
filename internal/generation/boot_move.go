@@ -244,7 +244,9 @@ func recordReadable(root, id string) bool {
 
 // validateBindings checks the recorded targets against their generations. The
 // desired targets need a readable record. The prior ones do not, so that a move
-// can leave a generation whose record is damaged.
+// can leave a generation whose record is damaged. Nor do those of a trial
+// authority: arming verified them, and refusing to read it would leave the
+// trial no move that resolves it.
 func (intent bootMoveIntent) validateBindings(root string) error {
 	for _, target := range []*bootMoveTarget{intent.PriorDefault, intent.PriorOneShot, intent.DesiredDefault, intent.DesiredOneShot} {
 		id, entry := *target.GenerationID, *target.Entry
@@ -253,7 +255,7 @@ func (intent bootMoveIntent) validateBindings(root string) error {
 		}
 		spec, _, err := ReadGeneration(root, id)
 		if err != nil {
-			if target == intent.PriorDefault || target == intent.PriorOneShot {
+			if target == intent.PriorDefault || target == intent.PriorOneShot || intent.isTrialAuthority() {
 				continue
 			}
 			return fmt.Errorf("read recorded boot target %s: %w", id, err)

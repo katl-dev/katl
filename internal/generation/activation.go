@@ -488,6 +488,12 @@ func rejectKubernetesSysextChange(root string, record Record) error {
 	}
 	// The predecessor supplies a sysext reference even after its slot becomes unavailable.
 	previous, _, _, err := readGenerationMetadata(dir)
+	// A lost predecessor cannot be compared. It must not stop a trial, or
+	// the recovery from a failed one, from booting the generation that the
+	// selection names. A Kubernetes upgrade never boots as a trial.
+	if recordLost(err) && record.KubernetesUpgrade == nil && bootSelectionNames(root, record.GenerationID) {
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("read previous generation for Kubernetes sysext policy: %w", err)
 	}
@@ -504,6 +510,14 @@ func rejectKubernetesSysextChange(root string, record Record) error {
 		return err
 	}
 	return fmt.Errorf("normal runtime configuration cannot activate Kubernetes sysext change from %s/%s to %s/%s before target kubeadm access mode and kubelet activation gate are implemented", previousRef.PayloadVersion, previousRef.SHA256, nextRef.PayloadVersion, nextRef.SHA256)
+}
+
+// bootSelectionNames reports whether the node is set to boot generation id, as
+// its default or as a target awaiting health.
+func bootSelectionNames(root, id string) bool {
+	selection, err := ReadBootSelection(root)
+	return err == nil && (selection.DefaultGenerationID == id ||
+		selection.PendingHealthValidation && selection.IsPendingBootTarget(id))
 }
 
 func authorizeKubernetesUpgradeActivation(root string, record Record, nextRef ExtensionRef) error {

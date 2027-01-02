@@ -625,6 +625,19 @@ that is refused. Until the node has moved, a host upgrade is refused while the
 boot default or next boot has a damaged `spec.json`, because the root slot it
 boots from is unknown.
 
+A record can also be damaged or lost while a configuration apply or host upgrade
+waits for its trial boot.
+
+- If it is the fallback's, run `katlctl node reboot`. A healthy candidate is
+  promoted. A failed candidate leaves recovery required unless the boot default
+  or the running generation can still take over; Katl does not search the other
+  generations, so choose a healthy one from the boot menu. Then remove the
+  damaged generation. If the node comes back on the damaged generation, choose
+  the trial's generation from the boot menu.
+- If it is the candidate's and the node has not rebooted yet, the trial is
+  abandoned and the node stays on its boot default. Remove the damaged
+  generation and apply again.
+
 If the damaged file is the generation's `spec.json`, Katl cannot tell which
 volumes it had bound. Removing it does not lose that caution: later applies that
 erase storage require `--rebind-volume`, as described under

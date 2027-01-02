@@ -248,7 +248,7 @@ func (s *Server) checkRebootTarget(ctx context.Context, selection generation.Boo
 		return fmt.Errorf("target generation %s %w", target, err)
 	}
 	if selection.IsPendingBootTarget(target) && (spec.PreviousGenerationID != "" || selection.PreviousKnownGoodGenerationID != "") {
-		if err := generation.CheckTrialFallback(s.Root, selection); err != nil {
+		if err := generation.CheckTrialReboot(s.Root, selection); err != nil {
 			return err
 		}
 	}
