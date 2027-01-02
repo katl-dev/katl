@@ -83,11 +83,31 @@ func TestSwitchExtensionsReportsAFailedUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	node.failAfterStart = "chronyd.service"
+	node.journal = "chrony has no time source: add a server line"
 
 	_, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "v1", To: "v2"})
 
-	if err == nil || !strings.Contains(err.Error(), "chronyd.service is failed") {
-		t.Fatalf("switchExtensions() error = %v, want the failed unit", err)
+	if err == nil || !strings.Contains(err.Error(), "chronyd.service is failed") || !strings.Contains(err.Error(), node.journal) {
+		t.Fatalf("switchExtensions() error = %v, want the failed unit and its journal", err)
+	}
+}
+
+// systemctl reports only that a start job failed, so the reason the program
+// logged has to come with it.
+func TestSwitchExtensionsReportsWhyAUnitDidNotStart(t *testing.T) {
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.writeGeneration("none", "")
+	node.writeGeneration("v1", "v1", "chronyd.service")
+	node.failStart = "chronyd.service"
+	node.journal = "chrony has no time source: add a server line"
+	executor := Executor{Root: node.root, Runner: node}
+
+	_, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "none", To: "v1"})
+
+	if err == nil || !strings.Contains(err.Error(), node.journal) {
+		t.Fatalf("switchExtensions() error = %v, want the journal of the unit", err)
 	}
 }
 
@@ -317,11 +337,15 @@ type switchNode struct {
 	active         map[string]string
 	failAfterStart string
 	failOnce       bool
-	oneshot        string
-	detached       bool
-	log            []string
-	devices        map[string]string
-	attached       int
+	// failStart makes the start job of that unit fail, and journal is what it
+	// logged.
+	failStart string
+	journal   string
+	oneshot   string
+	detached  bool
+	log       []string
+	devices   map[string]string
+	attached  int
 	// writable leaves an image writable after its remount.
 	writable bool
 	// kubernetes is the payload version that the next generation mounts.
@@ -332,6 +356,8 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 	argv := command.Argv
 	last := argv[len(argv)-1]
 	switch {
+	case argv[0] == "journalctl":
+		return CommandResult{Stdout: n.journal + "\n"}, nil
 	case argv[0] == "systemd-dissect":
 		for name, content := range n.images[filepath.Base(last)] {
 			writeConfigurationFile(n.t, filepath.Join(last, name), content)
@@ -392,6 +418,10 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 				return CommandResult{ExitStatus: 1, Stderr: "timed out"}, nil
 			}
 			n.active[n.oneshot] = "activating"
+		}
+		if words[0] == "restart" && n.failStart != "" && slices.Contains(words, n.failStart) {
+			n.active[n.failStart] = "failed"
+			return CommandResult{ExitStatus: 1, Stderr: "Job for " + n.failStart + " failed"}, nil
 		}
 		if words[0] == "restart" && slices.Contains(words, n.failAfterStart) {
 			n.active[n.failAfterStart] = "failed"

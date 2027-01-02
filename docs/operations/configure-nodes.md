@@ -338,9 +338,31 @@ spec:
   defaults:
     systemExtensions:
       - bundle: ghcr.io/example/extensions/chrony:v4.8-katl.1
+        configuration:
+          files:
+            - path: /etc/chrony/chrony.conf
+              content: |
+                server ntp1.example.net iburst
+                server ntp2.example.net iburst
+                driftfile /var/lib/chrony/drift
+                makestep 1.0 3
+                rtcsync
+                cmdport 0
     timeSync:
       provider: chronyd.service
 ```
+
+The chrony extension names no time servers, so give it yours: replace the
+`server` lines. The file replaces the extension's `chrony.conf` as a whole;
+keep the other lines, and the `driftfile` line in particular, which keeps the
+measured clock frequency across reboots. A `server` line in a
+`timesyncd.conf.d` drop-in does not reach chrony.
+
+Without a time source, `chronyd.service` does not start and logs what to add.
+`cluster apply` then fails, shows that log line and keeps the node's previous
+time daemon. A node installed or upgraded with such a selection still boots,
+without time synchronisation: `katlctl node status` warns that `chronyd.service`
+failed, and `katlctl system-extension status` shows its log.
 
 Katl starts the provider and masks `systemd-timesyncd.service`. `config bundle`
 accepts the selection without opening the extension; `cluster apply` checks it
