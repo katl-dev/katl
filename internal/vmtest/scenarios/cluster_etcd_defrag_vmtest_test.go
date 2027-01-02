@@ -180,6 +180,13 @@ func runEtcdDefragProof(ctx context.Context, katlctl katlctlRunner, runDir, conf
 // etcdProofQuota is small enough to fill with a few hundred configmap updates.
 const etcdProofQuota = 32 << 20
 
+// etcdProofBulkObjects ConfigMaps of 900 KiB exceed etcdProofOverfullQuota on
+// their own, and the cluster's own objects fit it once they are deleted.
+const (
+	etcdProofBulkObjects   = 20
+	etcdProofOverfullQuota = 16 << 20
+)
+
 // runEtcdNoSpaceProof fills etcd past a lowered space quota and recovers it
 // through katlctl. It restores the static pods for the proofs that follow.
 func runEtcdNoSpaceProof(
@@ -220,7 +227,9 @@ func runEtcdNoSpaceProof(
 					return struct{}{}, false, nil
 				}
 				containers[node.Name] = fields[0]
-				_, err = runEtcd(ctx, node, "endpoint", "health")
+				// A linearizable read proves quorum and, unlike the health
+				// check, succeeds under NOSPACE.
+				_, err = runEtcd(ctx, node, "get", "health")
 				return struct{}{}, err == nil, nil
 			}, nil)
 			cancel()
@@ -235,6 +244,7 @@ func runEtcdNoSpaceProof(
 	if err := editQuota(command, lowered); err != nil {
 		return err
 	}
+	// The proof lowers the quota again later, so restore whichever is current.
 	defer func() {
 		err = errors.Join(err, editQuota(lowered, command))
 	}()
@@ -298,14 +308,54 @@ func runEtcdNoSpaceProof(
 		}
 	}
 	// kube-apiserver can take a moment to accept writes again.
-	settle, cancel := context.WithTimeout(ctx, time.Minute)
-	defer cancel()
-	backoff := retry.NewBackoff(time.Second, 5*time.Second)
-	if _, err := retry.Await(settle, &backoff, func(context.Context) (struct{}, bool, error) {
-		err := write("recovered")
-		return struct{}{}, err == nil, err
-	}, func(error) bool { return true }); err != nil {
+	awaitWrite := func(value string) error {
+		settle, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		backoff := retry.NewBackoff(time.Second, 5*time.Second)
+		_, err := retry.Await(settle, &backoff, func(context.Context) (struct{}, bool, error) {
+			err := write(value)
+			return struct{}{}, err == nil, err
+		}, func(error) bool { return true })
+		return err
+	}
+	if err := awaitWrite("recovered"); err != nil {
 		return fmt.Errorf("write after recovery: %w", err)
+	}
+
+	// Hold more live data than a lower quota, which compaction cannot discard.
+	bulkPath := filepath.Join(dir, "nospace-bulk")
+	if err := os.WriteFile(bulkPath, []byte(strings.Repeat("z", 900<<10)), 0o600); err != nil {
+		return err
+	}
+	var bulk []string
+	for i := range etcdProofBulkObjects {
+		name := fmt.Sprintf("etcd-quota-bulk-%02d", i)
+		if _, err := kubectlOutput(ctx, kubeconfig, "-n", "default", "create", "configmap", name, "--from-file=payload="+bulkPath); err != nil {
+			return err
+		}
+		bulk = append(bulk, name)
+	}
+	previous := lowered
+	lowered = command + "    - --quota-backend-bytes=" + strconv.Itoa(etcdProofOverfullQuota) + "\n"
+	if err := editQuota(previous, lowered); err != nil {
+		return err
+	}
+	if err := write("over quota"); err == nil {
+		return errors.New("etcd accepted a write past its lowered quota")
+	}
+	_, progress, err = rerun("nospace-overfull", "cluster", "etcd", "defrag", "--config", configPath)
+	if err == nil || !strings.Contains(progress, "does not fit the quota") || !strings.Contains(progress, "with kubectl") {
+		return fmt.Errorf("NOSPACE recovery of data past quota: %v\n%s", err, progress)
+	}
+	if _, err := kubectlOutput(ctx, kubeconfig, append([]string{"-n", "default", "delete", "configmap"}, bulk...)...); err != nil {
+		return fmt.Errorf("delete objects under NOSPACE: %w", err)
+	}
+	stdout, progress, err = rerun("nospace-freed", "cluster", "etcd", "defrag", "--config", configPath)
+	if err != nil || !strings.Contains(string(stdout), "cleared-alarm=NOSPACE") {
+		return fmt.Errorf("NOSPACE recovery after deleting objects: %v\n%s\n%s", err, stdout, progress)
+	}
+	if err := awaitWrite("freed"); err != nil {
+		return fmt.Errorf("write after deleting objects: %w", err)
 	}
 	return nil
 }

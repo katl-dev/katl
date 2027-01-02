@@ -75,9 +75,36 @@ revisions in that state, so defragmentation alone does not free enough space.
 
 The coordinator must run a KatlOS release with this recovery; an earlier one
 refuses and reports the alarm. The alarm stays set if a step fails, and the
-same command can be rerun. It also stays set if a member is still at its quota
-after defragmentation, which means that the data etcd holds does not fit the
-quota. Katl does not yet have a command for that case.
+same command can be rerun.
+
+### When the data does not fit the quota
+
+The command also leaves the alarm set, and says that the data does not fit the
+quota, if a member is still at its quota after defragmentation. etcd rejects
+new and changed objects in this state but still accepts deletions, so free
+space by deleting Kubernetes objects you no longer need. The same applies when
+the alarm returns soon after a recovery.
+
+1. Find the resource types with the most objects.
+
+   ```sh
+   kubectl get --raw /metrics | grep '^apiserver_storage_objects' | sort -k2 -g -r | head
+   ```
+
+2. Delete objects you no longer need, such as large or accumulated ConfigMaps,
+   Secrets or custom resources. Delete whatever creates them too, or it
+   creates them again once the alarm clears. An object with finalizers stays
+   until its finalizers are removed, and removing them is a change that etcd
+   rejects, so choose objects without them.
+
+3. Run the recovery again. It compacts the deleted objects out of history,
+   defragments, and clears the alarm once every member is under quota.
+
+   ```sh
+   katlctl cluster etcd defrag --config ./cluster.yaml
+   ```
+
+Katl cannot raise the etcd space quota of a running cluster.
 
 ## Recover from a refusal or interruption
 

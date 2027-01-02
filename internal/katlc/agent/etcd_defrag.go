@@ -182,7 +182,7 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 		return nil
 	}
 	if len(overQuota) != 0 {
-		return status.Errorf(codes.FailedPrecondition, "etcd is still at its space quota after compaction and defragmentation: %s; the data it holds does not fit the quota", strings.Join(overQuota, ", "))
+		return status.Errorf(codes.FailedPrecondition, "etcd is still at its space quota after compaction and defragmentation: %s; the data it holds does not fit the quota; delete Kubernetes objects you no longer need with kubectl, which is still accepted, then rerun katlctl cluster etcd defrag", strings.Join(overQuota, ", "))
 	}
 	if disarmSent, err = disarmEtcdAlarms(ctx, run, containerID); err != nil {
 		return err
