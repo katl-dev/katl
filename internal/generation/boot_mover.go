@@ -758,9 +758,10 @@ func (m *BootMover) unconfirmedTrial(authority *bootMoveIntent, running, running
 	if err != nil {
 		return bootMoveIntent{}, fmt.Errorf("resolve trial %s: %w", trialID, moveSelectionReadError(running, err))
 	}
-	_, status, err := m.readMoveGeneration(candidate)
-	if err != nil {
-		return bootMoveIntent{}, err
+	// A candidate whose record is damaged has no status to record the failure in.
+	_, status, readErr := m.readMoveGeneration(candidate)
+	if readErr != nil && !recordDamaged(readErr) {
+		return bootMoveIntent{}, readErr
 	}
 	observed, err := m.observeEFI("resolving trial "+trialID, candidate)
 	if err != nil {
@@ -775,12 +776,16 @@ func (m *BootMover) unconfirmedTrial(authority *bootMoveIntent, running, running
 	desired.Revision = selection.Revision + 1
 	desired.SpentRecoveryTrialID = trialID
 	desired.UpdatedAt = m.timestamp()
-	change := failedTrialStatus(status, unconfirmedTrialReason)
-	change.At = desired.UpdatedAt
+	changes := []bootStatusChange{}
+	if readErr == nil {
+		change := failedTrialStatus(status, unconfirmedTrialReason)
+		change.At = desired.UpdatedAt
+		changes = append(changes, change)
+	}
 	// Spent from the start: the attempt already happened, so nothing reboots.
 	reboot := bootMoveReboot{TrialID: new(trialID), Eligible: new(true), Spent: new(true)}
 	intent, err := m.newIntent("unconfirmed-"+trialID, selection, desired, observed, running,
-		candidate, failure.destination, "", []bootStatusChange{change}, reboot)
+		candidate, failure.destination, "", changes, reboot)
 	if err != nil {
 		return bootMoveIntent{}, err
 	}

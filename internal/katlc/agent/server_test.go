@@ -4791,3 +4791,58 @@ func TestValidateConfigWarnsOfReplacedRegistrationWithoutChange(t *testing.T) {
 		t.Fatalf("warnings = %q, want one naming node-ip", result.GetWarnings())
 	}
 }
+
+func TestRebootIntoTrialWithDamagedFallback(t *testing.T) {
+	server := newTestServer(t)
+	writeCleanGenerationZeroState(t, server.Root)
+	writeRebootEFIDefault(t, server.Server)
+	spec, status, err := generation.ReadGeneration(server.Root, "generation-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A trial is armed only against a known-good fallback.
+	status.CommitState, status.BootState, status.HealthState = generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy
+	if err := generation.WriteGenerationStatus(server.Root, spec, status); err != nil {
+		t.Fatal(err)
+	}
+	spec.GenerationID, spec.PreviousGenerationID = "candidate", "generation-0"
+	spec.Boot.LoaderEntryPath = "loader/entries/katl-candidate.conf"
+	spec.Confexts = nil
+	digest, err := generation.CanonicalSpecDigest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status.GenerationID, status.SpecDigest = "candidate", digest
+	status.CommitState, status.BootState, status.HealthState = generation.CommitStateCandidate, generation.BootStatePending, generation.HealthStateUnknown
+	status.CommittedAt, status.CommittedByOperation, status.StatusTransitions = nil, "", nil
+	if err := generation.WriteGeneration(server.Root, spec, status, generation.ExtensionRecords{}); err != nil {
+		t.Fatal(err)
+	}
+	writeTestBootArtifacts(t, server.Root, spec)
+	mover, efi := newBootMover(t, server.Root, "boot-1", "generation-0")
+	if _, err := mover.ArmTrial(generation.TrialRequest{OperationID: "apply-1", GenerationID: "candidate", Reason: "trial armed"}); err != nil {
+		t.Fatal(err)
+	}
+	entries := efi.observed()
+	efiDir := rootedPath(server.Root, efiVarsPath)
+	writeTestEFIVariable(t, efiDir, "LoaderEntryDefault", entries.Default)
+	writeTestEFIVariable(t, efiDir, "LoaderEntryOneShot", entries.OneShot)
+	writeTestFile(t, filepath.Join(server.Root, generation.GenerationRecordsDir, "generation-0/status.json"), "{")
+	server.runBootctl = func(context.Context, []string, func(int)) ToolResult {
+		return ToolResult{Stdout: []byte(`[{"id":"katl-candidate.conf","isDefault":true}]`)}
+	}
+	var scheduled bool
+	server.RunReboot = func(context.Context, []string, func(int)) ToolResult {
+		scheduled = true
+		return ToolResult{}
+	}
+
+	_, err = server.Reboot(t.Context(), &agentapi.RebootRequest{
+		ApiVersion: APIVersion, Kind: RebootRequestKind, Actor: "test",
+		ExpectedMachineId: testMachineID, TargetGenerationId: "candidate",
+	})
+
+	if err != nil || !scheduled {
+		t.Fatalf("reboot = %v, scheduled = %t, want the trial booted", err, scheduled)
+	}
+}

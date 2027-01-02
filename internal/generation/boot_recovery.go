@@ -22,6 +22,18 @@ func CheckTrialFallback(root string, selection BootSelectionRecord) error {
 	return nil
 }
 
+// CheckTrialReboot verifies the fallback before a reboot into a staged trial. A
+// fallback whose record is damaged does not hold the reboot: the node cannot
+// boot it again, so the trial is the way off it.
+func CheckTrialReboot(root string, selection BootSelectionRecord) error {
+	if id := selection.PreviousKnownGoodGenerationID; id != "" {
+		if _, _, err := ReadGeneration(root, id); recordDamaged(err) {
+			return nil
+		}
+	}
+	return CheckTrialFallback(root, selection)
+}
+
 func recoveryFallbackEntry(selection BootSelectionRecord, generationID string) string {
 	entry := strings.TrimSpace(selection.PreviousKnownGoodBootEntry)
 	if entry == "" && strings.TrimSpace(selection.DefaultGenerationID) == generationID {
@@ -36,6 +48,9 @@ func (check *bootabilityCheck) knownGoodFallback(generationID string, recordedEn
 	spec, status, err := ReadGeneration(check.root, generationID)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", bootability{state: bootUnavailable, evidence: "fallback generation record is missing"}
+	}
+	if recordDamaged(err) {
+		return "", bootability{state: bootUnavailable, evidence: fmt.Sprintf("fallback generation record cannot be read: %v", err)}
 	}
 	if err != nil {
 		return "", bootability{state: bootIndeterminate, err: fmt.Errorf("read fallback generation %s health: %w", generationID, err)}

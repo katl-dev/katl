@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -199,6 +201,14 @@ func ReadGeneration(root string, generationID string) (GenerationSpec, Generatio
 		return GenerationSpec{}, GenerationStatus{}, err
 	}
 	return ReadSplitRecords(dir)
+}
+
+// recordDamaged reports that a ReadGeneration error lies in what the record
+// holds, which no retry repairs. A missing file or one that cannot be accessed
+// is not damage.
+func recordDamaged(err error) bool {
+	var access *fs.PathError
+	return err != nil && !errors.As(err, &access)
 }
 
 func WriteGeneration(root string, spec GenerationSpec, status GenerationStatus, extensions ExtensionRecords) error {
