@@ -483,6 +483,12 @@ live apply; `reload` requires a running unit that supports reload. At boot,
 notifications refresh already running consumers; other units read the new
 configuration when they start. Use `enabledUnits` for persistent activation.
 
+A failed unit that the configuration enables is the exception to the `try-`
+actions: a live apply that notifies it restarts it. An apply waits a few seconds
+after it restarts or reloads units. When one of them is failed or still
+restarting, the apply fails and rolls back, and the units run the previous
+configuration again.
+
 ### Sysfs settings
 
 `hostConfiguration.sysfs` sets typed sysfs values at boot:

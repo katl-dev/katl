@@ -25,7 +25,10 @@ type Command struct {
 	ExpectedStdout      string
 	Timeout             time.Duration
 	SuccessExitStatuses []int
-	sysfsGlob           string
+	// Units are the units the command starts, restarts or reloads. The apply
+	// is not complete while one of them is failed.
+	Units     []string
+	sysfsGlob string
 }
 
 type CommandResult struct {
@@ -277,7 +280,7 @@ func (e Executor) runActions(ctx context.Context, status *generation.ConfigApply
 			if e.HostConfiguration != nil && command.Name == "systemd-units-enable" {
 				e.HostConfiguration.enablementStarted = true
 			}
-			result, err := e.Runner.Run(ctx, command)
+			result, err := e.runUnitCommand(ctx, command)
 			if err != nil {
 				markHostEffect(action, command, generation.ConfigApplyActionFailed, err)
 				action.Status = generation.ConfigApplyActionFailed
@@ -310,6 +313,12 @@ func (e Executor) runActions(ctx context.Context, status *generation.ConfigApply
 				return err
 			}
 		}
+		if err := e.verifyUnits(ctx, commandUnits(commands)); err != nil {
+			action.Status = generation.ConfigApplyActionFailed
+			action.Diagnostic = generation.RedactConfigApplyMessage(err.Error())
+			_ = e.writeStatus(*status)
+			return err
+		}
 		action.Status = generation.ConfigApplyActionPassed
 		if action.Domain == DomainHostConfiguration && e.HostConfiguration != nil {
 			for i := range action.Effects {
@@ -335,6 +344,38 @@ func (e Executor) runActions(ctx context.Context, status *generation.ConfigApply
 		}
 	}
 	return nil
+}
+
+// runUnitCommand runs command, first clearing the failure and start limit of
+// the units it starts. Earlier failed starts, such as those of the
+// configuration being rolled back, must not refuse this one.
+func (e Executor) runUnitCommand(ctx context.Context, command Command) (CommandResult, error) {
+	if len(command.Units) > 0 {
+		// Exit status 1 means a unit is not loaded, so has nothing to clear.
+		reset := Command{
+			Name:                "systemd-reset-failed-before-start",
+			Argv:                append([]string{"systemctl", "reset-failed"}, command.Units...),
+			Timeout:             e.timeout(),
+			SuccessExitStatuses: []int{1},
+		}
+		result, err := e.Runner.Run(ctx, reset)
+		if err == nil && !commandSucceeded(reset, result) {
+			err = commandFailure(reset, result)
+		}
+		if err != nil {
+			return CommandResult{}, err
+		}
+	}
+	return e.Runner.Run(ctx, command)
+}
+
+func commandUnits(commands []Command) []string {
+	var units []string
+	for _, command := range commands {
+		units = append(units, command.Units...)
+	}
+	slices.Sort(units)
+	return slices.Compact(units)
 }
 
 func (e Executor) preflight(actions []generation.ConfigApplyDomainAction) error {
@@ -398,21 +439,21 @@ func (e Executor) commandsForDomain(domain string) ([]Command, error) {
 		// its consumer. The component operation owns that transition.
 		return nil, nil
 	case DomainResolved:
-		commands = append(commands, Command{Name: "systemd-resolved-reload", Argv: []string{"systemctl", "reload-or-restart", "systemd-resolved.service"}})
+		commands = append(commands, Command{Name: "systemd-resolved-reload", Argv: []string{"systemctl", "reload-or-restart", "systemd-resolved.service"}, Units: []string{"systemd-resolved.service"}})
 	case DomainTmpfiles:
 		commands = append(commands, Command{Name: "systemd-tmpfiles", Argv: []string{"systemd-tmpfiles", "--create", "--remove"}})
 	case DomainVolumes:
 		// The activation unit checks every binding by the binding rule before it
 		// starts the mounts, as it does at boot.
-		commands = append(commands, Command{Name: "volume-mount-activate", Argv: []string{"systemctl", "restart", "katl-volumes-activate.service"}})
+		commands = append(commands, Command{Name: "volume-mount-activate", Argv: []string{"systemctl", "restart", "katl-volumes-activate.service"}, Units: []string{"katl-volumes-activate.service"}})
 	case DomainAPIProxy:
-		commands = append(commands, Command{Name: "api-proxy-restart", Argv: []string{"systemctl", "restart", "katl-api-proxy.service"}})
+		commands = append(commands, Command{Name: "api-proxy-restart", Argv: []string{"systemctl", "restart", "katl-api-proxy.service"}, Units: []string{"katl-api-proxy.service"}})
 	case DomainControlPlaneEndpointVIP:
 		commands = append(
 			commands,
 			Command{Name: "endpoint-release", Argv: []string{"systemctl", "stop", "katl-app-api-vip.service"}},
 			Command{Name: "endpoint-link-reload", Argv: []string{"networkctl", "reload"}},
-			Command{Name: "endpoint-resume", Argv: []string{"systemctl", "start", "katl-app-api-vip.service"}},
+			Command{Name: "endpoint-resume", Argv: []string{"systemctl", "start", "katl-app-api-vip.service"}, Units: []string{"katl-app-api-vip.service"}},
 		)
 	default:
 		return nil, fmt.Errorf("domain %q has no bounded live executor action", domain)
@@ -672,13 +713,16 @@ func (e Executor) replayRollbackActions(ctx context.Context, actions []generatio
 			commands = withDefaults(e.HostConfiguration.rollbackCommands, e.timeout())
 		}
 		for _, command := range commands {
-			result, err := e.Runner.Run(ctx, command)
+			result, err := e.runUnitCommand(ctx, command)
 			if err != nil {
 				return fmt.Errorf("rollback %s: %w", command.Name, err)
 			}
 			if !commandSucceeded(command, result) {
 				return fmt.Errorf("rollback %w", commandFailure(command, result))
 			}
+		}
+		if err := e.verifyUnits(ctx, commandUnits(commands)); err != nil {
+			return fmt.Errorf("rollback %w", err)
 		}
 	}
 	return nil

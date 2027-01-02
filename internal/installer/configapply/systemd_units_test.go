@@ -359,7 +359,11 @@ type systemdModel struct {
 	loaded      map[string]bool
 	// broken fails to start while brokenIn is active.
 	broken, brokenIn string
-	commands         []string
+	// exits starts and then fails, as a simple service does.
+	exits bool
+	// failed units have also used up their start limit.
+	failed   map[string]bool
+	commands []string
 }
 
 func (m *systemdModel) Activate(_ context.Context, record generation.Record) error {
@@ -400,6 +404,9 @@ func (m *systemdModel) Run(_ context.Context, command Command) (CommandResult, e
 		unit := argv[len(argv)-1]
 		switch argv[2] {
 		case "--property=ActiveState":
+			if m.failed[unit] {
+				return CommandResult{Stdout: "failed\n"}, nil
+			}
 			if m.active[unit] {
 				return CommandResult{Stdout: "active\n"}, nil
 			}
@@ -416,6 +423,10 @@ func (m *systemdModel) Run(_ context.Context, command Command) (CommandResult, e
 		for _, unit := range m.definitions[m.current] {
 			m.loaded[unit] = true
 		}
+	case "reset-failed":
+		for _, unit := range argv[2:] {
+			delete(m.failed, unit)
+		}
 	case "stop":
 		for _, unit := range argv[2:] {
 			// Stopping a running unit after its definition left the active
@@ -425,7 +436,7 @@ func (m *systemdModel) Run(_ context.Context, command Command) (CommandResult, e
 			}
 			m.active[unit] = false
 		}
-	case "restart", "try-restart", "start":
+	case "restart", "try-restart", "start", "reload", "reload-or-restart":
 		for _, unit := range argv[2:] {
 			if argv[1] == "try-restart" && !m.active[unit] {
 				continue
@@ -442,7 +453,15 @@ func (m *systemdModel) start(unit string) (CommandResult, bool) {
 	if !m.loaded[unit] {
 		return CommandResult{ExitStatus: 5, Stderr: "Unit " + unit + " not found."}, false
 	}
+	if m.failed[unit] {
+		return CommandResult{ExitStatus: 1, Stderr: "Job for " + unit + " failed because start of the service was attempted too often."}, false
+	}
 	if unit == m.broken && m.current == m.brokenIn {
+		m.active[unit] = false
+		m.failed = map[string]bool{unit: true}
+		if m.exits {
+			return CommandResult{}, true
+		}
 		return CommandResult{ExitStatus: 1, Stderr: "Job for " + unit + " failed."}, false
 	}
 	m.active[unit] = true
@@ -621,3 +640,59 @@ func TestUpgradeUnitActions(t *testing.T) {
 }
 
 func (*systemdModel) CheckConfextMerge(context.Context, string) error { return nil }
+
+func TestFailedServiceStartIsNotKept(t *testing.T) {
+	const unit = "example.service"
+	config := func(value string) manifest.HostConfiguration {
+		return manifest.HostConfiguration{
+			EnabledUnits: []string{unit},
+			Sets: map[string]manifest.HostConfigurationSet{"example": {
+				Files:  []manifest.HostConfigurationFile{testUnitFile("/etc/example.conf", value)},
+				Notify: manifest.HostConfigurationNotifications{Systemd: []manifest.HostConfigurationSystemdNotification{{Unit: unit, Action: "try-reload-or-restart"}}},
+			}},
+		}
+	}
+	for _, tc := range []struct {
+		name          string
+		exits         bool
+		alreadyFailed bool
+		broken        bool
+	}{
+		{name: "restart fails", broken: true},
+		{name: "service exits after it starts", broken: true, exits: true},
+		{name: "corrected configuration starts a failed service", alreadyFailed: true},
+		{name: "failed service is not reported as applied", alreadyFailed: true, broken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := planHostConfigurationChange(config("old"), config("new"), t.TempDir())
+			plan := liveExecutorPlan(t, []Change{{Domain: DomainHostConfiguration, LivePreflightOK: true}})
+			model := &systemdModel{
+				definitions: map[string][]string{plan.GenerationRecord.GenerationID: {unit}},
+				active:      map[string]bool{unit: !tc.alreadyFailed},
+				loaded:      map[string]bool{unit: true},
+				failed:      map[string]bool{unit: tc.alreadyFailed},
+				exits:       tc.exits,
+			}
+			model.definitions[plan.GenerationRecord.ConfigApply.PreviousGeneration] = []string{unit}
+			if tc.broken {
+				model.broken, model.brokenIn = unit, plan.GenerationRecord.GenerationID
+			}
+
+			status, outcome, err := (Executor{Runner: model, Activator: model, HostConfiguration: &host, Now: fixedNow}).ExecuteLive(t.Context(), plan)
+
+			if !tc.broken {
+				if err != nil || !model.active[unit] {
+					t.Fatalf("error = %v, active = %t, commands = %q", err, model.active[unit], model.commands)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("apply succeeded with a failed unit; commands = %q", model.commands)
+			}
+			// A unit that was running before runs the previous configuration again.
+			if !tc.alreadyFailed && (outcome != OutcomeRolledBack || !model.active[unit] || model.failed[unit]) {
+				t.Fatalf("outcome = %v, active = %t, rollback = %#v, commands = %q", outcome, model.active[unit], status.Rollback, model.commands)
+			}
+		})
+	}
+}
