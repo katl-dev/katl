@@ -48,13 +48,20 @@ publication under the
    scripts/katl-release cut 2026.12.1 main
    ```
 
-   If `docs/releases/next.md` holds guidance at that commit, the branch gets
-   one more commit on top of it that renames `next.md` to
-   `docs/releases/2026.12.1.md` and leaves an empty `next.md`. The candidate
-   and the final both build that commit, so the final reuses the candidate's
-   workflow runs. Because it is not a merge-queue commit, no earlier VM regression
-   evidence covers it, so the first candidate runs the VM regression itself. A release without guidance branches
-   at the selected commit.
+   The cut adds its own commits on top of the selected commit. If
+   `docs/releases/next.md` holds guidance there, the first renames `next.md` to
+   `docs/releases/2026.12.1.md` and leaves an empty `next.md`. The last writes
+   `2026.12.1` to `scripts/release-version.txt`, which every cut adds, including
+   a patch cut from the stable tag. The candidate and the final both build the
+   branch head, so the final reuses the candidate's workflow runs. Because the
+   head is not a merge-queue commit, no earlier VM regression evidence covers
+   it, so the first candidate runs the VM regression itself.
+
+   A flake cannot see tags, so its builds of the branch report the version in
+   that file, as do candidate builds because they share the final's commit.
+   `main` does not have the file, so its flake builds report `git-<commit>`.
+   After the final is tagged, CI refuses a change to the branch that keeps the
+   file, so delete it in the same change.
 
    The **Cut release** workflow creates the branch in the `release-cut`
    environment. The command follows the run and verifies the resulting branch
@@ -179,7 +186,8 @@ shows all of the following, and reads them with `main`'s code:
 - Kernel Release cut the branch and started the run that qualified the final,
   at the branch head.
 - The branch differs from the stable release only in kernel locks, each byte
-  for byte `main`'s, and in the upgrade baseline pin of that release.
+  for byte `main`'s, in the upgrade baseline pin of that release, and in the
+  version that the cut records.
 - That run passed the unit tests and both VM regressions, or the candidate
   did, and its final is recorded as qualified.
 

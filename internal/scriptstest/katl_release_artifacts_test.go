@@ -1219,6 +1219,70 @@ func TestKatlReleaseArtifactVerifyCLIs(t *testing.T) {
 	}
 }
 
+// A flake build reports whatever the tree records, so a wrong record, or one
+// left on a released branch, would pass a build off as a release.
+func TestKatlReleaseArtifactVersionRecord(t *testing.T) {
+	t.Parallel()
+	repo := repoRoot(t)
+	source := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.invalid"}, args...)...)
+		cmd.Dir = source
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	run := func(args ...string) (string, error) {
+		cmd := exec.Command(filepath.Join(repo, "scripts", "katl-release-artifacts"), args...)
+		cmd.Env = append(os.Environ(), "KATL_REPO_ROOT="+source, "KATL_MKOSI_BUILD_DIR="+t.TempDir(), "KATL_ARCHITECTURE=x86_64")
+		output, err := cmd.CombinedOutput()
+		return string(output), err
+	}
+	expect := func(wantErr string, args ...string) {
+		t.Helper()
+		output, err := run(args...)
+		if (err == nil) != (wantErr == "") || !strings.Contains(output, wantErr) {
+			t.Fatalf("%v = %v, output %q, want error %q", args, err, output, wantErr)
+		}
+	}
+
+	git("init", "-q")
+	git("commit", "-q", "--allow-empty", "-m", "main")
+	expect("", "check-release-file")
+
+	if err := os.Mkdir(filepath.Join(source, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	record := filepath.Join(source, "scripts", "release-version.txt")
+	if err := os.WriteFile(record, []byte("2026.7.1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	git("commit", "-q", "-m", "cut")
+	expect("", "check-release-file")
+	for _, other := range []string{"2026.7.2", "2026.7.2-rc.1"} {
+		expect("records 2026.7.1", "build-clis", other)
+	}
+
+	// The tagged commit is the release; a later one must drop the record.
+	git("tag", "-a", "-m", "release", "v2026.7.1")
+	expect("", "check-release-file")
+	git("commit", "-q", "--allow-empty", "-m", "backport")
+	expect("already released", "check-release-file")
+	git("rm", "-q", "scripts/release-version.txt")
+	git("commit", "-q", "-m", "drop the record")
+	expect("", "check-release-file")
+
+	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(record, []byte("v2026.7.2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	expect("must contain one line", "check-release-file")
+}
+
 func TestMkosiBuilderActionOutputIsIgnored(t *testing.T) {
 	t.Parallel()
 	repo := repoRoot(t)

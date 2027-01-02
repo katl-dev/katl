@@ -632,8 +632,10 @@ func (w *kernelWorld) finishCut(conclusion string) {
 	run := w.running("cut-release.yml", "main")
 	run.status, run.concluded = "completed", conclusion
 	if conclusion == "success" {
-		// next.md is empty at a final tag, so the branch starts at the revision.
-		w.refs["heads/release/"+run.inputs["version"]] = run.inputs["revision"]
+		// next.md is empty at a final tag, so the cut adds only the record of
+		// the version.
+		version := run.inputs["version"]
+		w.refs["heads/release/"+version] = w.commit(run.inputs["revision"], map[string]string{releaseVersionFile: version + "\n"})
 	}
 }
 

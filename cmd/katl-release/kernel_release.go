@@ -590,7 +590,7 @@ func (p *kernelPass) kernelChanges(ctx context.Context, base, head string) ([]st
 		return nil, false, nil
 	}
 	written := func(name string) bool {
-		return name == "" || name == upgradeBaselineFile || kernelrelease.IsLockPath(name)
+		return name == "" || name == upgradeBaselineFile || name == releaseVersionFile || kernelrelease.IsLockPath(name)
 	}
 	var paths []string
 	for _, file := range comparison.Files {

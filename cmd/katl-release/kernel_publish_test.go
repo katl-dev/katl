@@ -229,7 +229,8 @@ func TestConfirmKernelRelease(t *testing.T) {
 			} {
 				f.raw[repoPrefix+"contents/"+path+"?ref="+readerHead] = []byte(content)
 			}
-			f.responses[files] = map[string]any{"status": "ahead", "files": []any{map[string]any{"filename": upgradeBaselineFile}}}
+			f.responses[files] = map[string]any{"status": "ahead", "files": []any{
+				map[string]any{"filename": upgradeBaselineFile}, map[string]any{"filename": releaseVersionFile}}}
 
 			bot := map[string]any{"login": "github-actions[bot]", "type": "Bot", "id": 41898282}
 			cut := runAttempt(4, 1, main, "2026-12-01T00:00:00Z")

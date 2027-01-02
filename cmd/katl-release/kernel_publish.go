@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/katl-dev/katl/internal/kernelrelease"
 	"github.com/katl-dev/katl/internal/releasestate"
 	"github.com/katl-dev/katl/internal/releaseversion"
 	"github.com/katl-dev/katl/internal/runstatus"
@@ -70,7 +71,7 @@ func (p *kernelPass) locksCopied(ctx context.Context, stable, head string) (bool
 		return false, err
 	}
 	for _, path := range paths {
-		if path == upgradeBaselineFile {
+		if !kernelrelease.IsLockPath(path) {
 			continue
 		}
 		have, _, err := p.r.fileAt(ctx, path, head)
