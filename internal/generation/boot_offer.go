@@ -62,7 +62,8 @@ type OfferPreview struct {
 //
 // A caller that is about to make a condition true calls this before its first
 // such write, so that a power loss leaves no boot entry that cannot honour the
-// node's state.
+// node's state. The exception is a running or selected generation whose spec
+// cannot be read: which image it boots is unknown, so no image is withheld.
 func (m *BootMover) OfferBootable(source BootConditionsSource) error {
 	var offer bootOffer
 	_, err := m.moveThen(func(selection BootSelectionRecord, authority *bootMoveIntent) (*bootMoveRequest, error) {
