@@ -137,7 +137,8 @@ func TestInspectClassesAndClaims(t *testing.T) {
 }
 
 // Only facts that the target does not carry are reported as missing. A target
-// that lists base groups judges a group, and refuses an unknown one outright.
+// that lists base groups, even none, judges a group and refuses an unknown one
+// outright.
 func TestInspectReportsMissingTargetFacts(t *testing.T) {
 	sysext := inspectionImage(t, []tarEntry{
 		{name: inspectSysextPath, content: inspectSysextRelease},
@@ -149,6 +150,7 @@ func TestInspectReportsMissingTargetFacts(t *testing.T) {
 		groups, wanted []string
 	}{
 		{name: "no base groups", wanted: []string{"base groups"}},
+		{name: "empty base group list", groups: []string{}},
 		{name: "group outside the listed ones", groups: []string{"netdev"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

@@ -2,6 +2,7 @@ package extensionsdk
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/extensionbuild"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 )
 
 const (
@@ -84,7 +86,16 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		return extensionbuild.Compile(ctx, request, Scratch, stdout)
 
 	case "build":
+		targets, err := buildTargets(".")
+		if err != nil {
+			return err
+		}
+		request.Targets = targets
 		built, err := extensionbuild.Build(ctx, request)
+		var missing *systemextensionbundle.TargetFactsError
+		if len(targets) == 0 && errors.As(err, &missing) {
+			return fmt.Errorf("%w\nname a KatlOS release in targets.newest of %s and run `katl-extension fetch`, so that build has its facts", err, WorkspaceFile)
+		}
 		if err != nil {
 			return err
 		}
@@ -96,6 +107,9 @@ func Run(ctx context.Context, c Command, stdout io.Writer) error {
 		fmt.Fprintf(stdout, "  fingerprint   %s\n", built.Fingerprint)
 		fmt.Fprintf(stdout, "  sdk           %s\n", built.SDK)
 		fmt.Fprintf(stdout, "  sbom          %s %s\n", built.SBOMDigest, built.SBOM)
+		for _, target := range targets {
+			fmt.Fprintf(stdout, "  inspected     against %s\n", target.Name)
+		}
 		fmt.Fprintf(stdout, "  check         not run; run `%s --target IMAGE`\n", authorCommand("test", c))
 		return nil
 

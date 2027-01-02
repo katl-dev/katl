@@ -1260,6 +1260,10 @@ replacement, so that the toolchain can move to newer releases.
   attestation names.
 - `build` and `test` are the same locally and in the workflow, and make no
   request.
+- `build` inspects content against the facts of every flavour of the newest
+  target, so that content which needs a target's facts, such as a containerd
+  drop-in, can be built. The facts never change the bundle's bytes. Without
+  `targets`, `build` refuses such content and names the missing facts.
 - With the inputs present, they succeed with external networking denied. With a
   digest or an input missing, they fail and name `katl-extension fetch`.
 - The result states the target, the architecture and the tiers that ran. A

@@ -115,8 +115,9 @@ func newAuthorCommands(ctx context.Context, stdout, stderr io.Writer) []*cobra.C
 			Long: "Assemble the sysext of one recipe version of extensions/NAME from the sources that pin or fetch cached, the\n" +
 				"recipe's install entries and rootfs usr and opt, assemble a confext from rootfs/etc when it has files, and write\n" +
 				"the bundle as an OCI layout under _build. The build is unprivileged, has no network and runs no extension code\n" +
-				"unless the recipe has a build script. VERSION may be omitted when the recipe lists one version. The build does\n" +
-				"not check the extension against a target.\n\n" + sdkNote,
+				"unless the recipe has a build script. VERSION may be omitted when the recipe lists one version. The build inspects\n" +
+				"the content against the facts of the newest target in " + extensionsdk.WorkspaceFile + ", which fetch downloads. Without a\n" +
+				"target it refuses content that only a target's facts can judge.\n\n" + sdkNote,
 			Args: cobra.RangeArgs(1, 2),
 		}),
 		test,

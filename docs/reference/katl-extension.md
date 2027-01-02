@@ -260,7 +260,7 @@ the recipe lists neither. The one claim a recipe states is `replacesUnits`,
 which inspection checks against the images and never derives. The command states the version entry, the
 architecture, the layout's path, the bundle's manifest digest and the SBOM's
 digest and path, and names the `test` command that checks the extension against a
-target, which `build` does not do.
+target, including its requirements, which `build` does not evaluate.
 
 The SBOM is an SPDX 2.3 JSON document that the layout holds as an OCI referrer of
 the bundle. It lists each source of the entry with its URL, SHA-256 and
@@ -271,11 +271,15 @@ the same document.
 
 Content that inspection refuses fails the build with inspection's message, which
 names the offending path, and leaves any layout from an earlier build unchanged.
-`build` inspects against the base extension policy and cannot yet take a target,
-so it also refuses content that only a target's facts can judge: a containerd
-drop-in, which needs the target's CRI runtime plugin, and a unit that sets
+Some content can only be judged with a target's facts: a containerd drop-in,
+which needs the target's CRI runtime plugin, and a unit that sets
 `SupplementaryGroups=`, or `Group=` without `DynamicUser=yes`, which needs the
-target's base groups.
+target's base groups. `build` takes these facts from the newest release in the
+workspace's `targets:`, which [`fetch`](#fetch-the-inputs) downloads, inspects
+the content against every flavour of that release and names each in its output.
+Content that any of them refuses fails the build. The target does not change the
+bundle's bytes. In a workspace without `targets:`, `build` inspects against the
+base extension policy and refuses such content, naming the facts it needs.
 
 `test NAME [VERSION] --target IMAGE` checks the layout that `build` wrote against
 a KatlOS install or upgrade image file. Its static tier inspects the extension's

@@ -357,13 +357,13 @@ func (i *inspector) accounts() {
 	}
 }
 
-// baseGroup reports whether the target base provides group. Target facts that
-// list no groups cannot answer.
+// baseGroup reports whether the target base provides group.
 func (i *inspector) baseGroup(group string) bool {
-	if len(i.target.BaseGroups) == 0 {
+	provided, known := i.target.HasBaseGroup(group)
+	if !known {
 		i.lacks("base groups")
 	}
-	return slices.Contains(i.target.BaseGroups, group)
+	return provided
 }
 
 func (i *inspector) claim(path string, claim extensionfacts.Claim) {
