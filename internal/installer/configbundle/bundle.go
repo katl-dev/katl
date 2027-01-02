@@ -586,26 +586,32 @@ func BuildArchive(request BuildRequest) ([]byte, Result, error) {
 func systemExtensionReferenceWarnings(config clusterplan.Config) []CompilationWarning {
 	var warnings []CompilationWarning
 	for _, node := range config.Spec.Nodes {
-		for _, extension := range node.Overrides.SystemExtensions {
-			if extension.State == manifest.SystemExtensionAbsent || strings.TrimSpace(extension.Bundle) == "" {
-				continue
-			}
-			parsed, err := payloadbundle.ParseReference(extension.Bundle)
-			_, pinnedReference := parsed.(reference.Digested)
-			if err != nil || pinnedReference || strings.TrimSpace(extension.OCIManifestDigest) == "" {
-				continue
-			}
-			pinned := parsed.String() + "@" + extension.OCIManifestDigest
-			warnings = append(warnings, CompilationWarning{
-				Code:           "mutable-system-extension-reference",
-				Path:           fmt.Sprintf("spec.nodes[%q].systemExtensions[repository=%q].bundle", node.Name, extension.Repository()),
-				Node:           node.Name,
-				Message:        fmt.Sprintf("mutable system-extension reference %q resolved to %s; use the suggested digest-pinned value to make later compilations select the same payload", extension.Bundle, extension.OCIManifestDigest),
-				SuggestedValue: pinned,
-			})
-		}
+		warnings = append(warnings, mutableReferenceWarnings(node.Name, node.Overrides.SystemExtensions)...)
 	}
 	sort.Slice(warnings, func(i, j int) bool { return warnings[i].Path < warnings[j].Path })
+	return warnings
+}
+
+func mutableReferenceWarnings(node string, extensions []manifest.SystemExtension) []CompilationWarning {
+	var warnings []CompilationWarning
+	for _, extension := range extensions {
+		if extension.State == manifest.SystemExtensionAbsent || strings.TrimSpace(extension.Bundle) == "" {
+			continue
+		}
+		parsed, err := payloadbundle.ParseReference(extension.Bundle)
+		_, pinnedReference := parsed.(reference.Digested)
+		if err != nil || pinnedReference || strings.TrimSpace(extension.OCIManifestDigest) == "" {
+			continue
+		}
+		pinned := parsed.String() + "@" + extension.OCIManifestDigest
+		warnings = append(warnings, CompilationWarning{
+			Code:           "mutable-system-extension-reference",
+			Path:           fmt.Sprintf("spec.nodes[%q].systemExtensions[repository=%q].bundle", node, extension.Repository()),
+			Node:           node,
+			Message:        fmt.Sprintf("mutable system-extension reference %q resolved to %s; use the suggested digest-pinned value to make later compilations select the same payload", extension.Bundle, extension.OCIManifestDigest),
+			SuggestedValue: pinned,
+		})
+	}
 	return warnings
 }
 

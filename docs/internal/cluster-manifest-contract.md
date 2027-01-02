@@ -38,9 +38,10 @@ implementation names are never part of the operator-facing error contract.
 `config resolve` is the supported effective-value view. It preserves public
 ClusterConfig names while showing field provenance, derived storage paths and
 labels, owned files, warnings, and apply/lifecycle boundaries. `config diff`
-compares that model rather than compiled install-manifest internals. It compares
-extension selections as written, without fetching or admitting them, so it needs
-no target KatlOS image.
+compares that model rather than compiled install-manifest internals. Both show
+extension selections as written, without fetching or admitting them, so neither
+needs a target KatlOS image. `config resolve` also reads the registry for the
+digest each mutable bundle reference currently names, and warns about it.
 
 ## Authoring Model
 

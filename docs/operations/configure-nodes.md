@@ -88,6 +88,10 @@ also reports where each effective value came from, derived hostnames, storage
 mount paths and GPT labels, Katl-owned `/etc` paths, warnings, and the boundary
 between normal apply and lifecycle operations. Use `--output json` for tooling.
 
+A system extension selected by tag is reported with the digest the tag names now,
+so you can pin it. Resolving does not download or check the bundle;
+`katlctl cluster apply --plan` does.
+
 Compare two revisions through the same effective per-node model:
 
 ```console

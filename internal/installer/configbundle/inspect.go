@@ -2,6 +2,7 @@ package configbundle
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,9 @@ import (
 	"github.com/katl-dev/katl/internal/installer/clusterplan"
 	"github.com/katl-dev/katl/internal/installer/confext"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
+	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/payloadbundle"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 )
 
 const (
@@ -89,9 +93,11 @@ type ResolutionClassification struct {
 
 // InspectSourceNode reports a node's effective configuration as the source
 // states it. Extension selections are not acquired or admitted, so it needs no
-// target KatlOS image and cannot say which artifact a reference resolves to.
-// An empty nodeName selects the only node.
-func InspectSourceNode(request BuildRequest, nodeName string) (NodeResolution, []CompilationWarning, error) {
+// target KatlOS image. With a resolveTag, it reads the registry for the digest
+// each of the node's mutable bundle references currently names and warns about
+// it; with none it reads no extension registry. An empty nodeName selects the
+// only node.
+func InspectSourceNode(request BuildRequest, nodeName string, resolveTag func(context.Context, string) (string, error)) (NodeResolution, []CompilationWarning, error) {
 	compiled, err := compileSource(request, true)
 	if err != nil {
 		return NodeResolution{}, nil, err
@@ -112,6 +118,19 @@ func InspectSourceNode(request BuildRequest, nodeName string) (NodeResolution, [
 		return NodeResolution{}, nil, err
 	}
 	material := compiled.plan.Nodes[slices.IndexFunc(compiled.plan.Nodes, func(node clusterplan.NodeMaterial) bool { return node.Name == record.Name })]
+	warnings := compiled.warnings
+	if resolveTag != nil {
+		ctx := request.Context
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		extensions, err := resolveMutableReferences(ctx, compiled.selections[record.Name], resolveTag)
+		if err != nil {
+			return NodeResolution{}, nil, fmt.Errorf("node %q: %w", record.Name, err)
+		}
+		material.InstallManifest.Node.SystemExtensions = extensions
+		warnings = append(warnings, mutableReferenceWarnings(record.Name, extensions)...)
+	}
 	report, err := InspectSelectedNode(SelectedNodeMaterial{
 		Source:          source,
 		Node:            record,
@@ -119,7 +138,31 @@ func InspectSourceNode(request BuildRequest, nodeName string) (NodeResolution, [
 		InstallManifest: material.InstallManifest,
 		KubeadmConfigs:  compiled.kubeadmConfigs,
 	})
-	return report, compiled.warnings, err
+	return report, warnings, err
+}
+
+// resolveMutableReferences records the digest that each tag-only selection names
+// now. Nothing else about the artifact is known.
+func resolveMutableReferences(ctx context.Context, selections []systemextensionbundle.Selection, resolveTag func(context.Context, string) (string, error)) ([]manifest.SystemExtension, error) {
+	var extensions []manifest.SystemExtension
+	for _, selection := range selections {
+		if selection.State == manifest.SystemExtensionAbsent || selection.Bundle == "" {
+			continue
+		}
+		named, err := payloadbundle.ParseReference(selection.Bundle)
+		if err != nil {
+			return nil, fmt.Errorf("system extension %q: %w", selection.Bundle, err)
+		}
+		if payloadbundle.ManifestDigest(named) != "" {
+			continue
+		}
+		manifestDigest, err := resolveTag(ctx, named.String())
+		if err != nil {
+			return nil, fmt.Errorf("system extension %q: %w", named.Name(), err)
+		}
+		extensions = append(extensions, manifest.SystemExtension{Bundle: selection.Bundle, OCIManifestDigest: manifestDigest})
+	}
+	return extensions, nil
 }
 
 func InspectSelectedNode(selected SelectedNodeMaterial) (NodeResolution, error) {
