@@ -136,10 +136,11 @@ katlctl node reboot cp-1 --config ./cluster.yaml
 Select without `--one-shot`. A generation that has not passed boot health, has a
 damaged or missing record, or cannot boot is refused; choose another from the
 list. The node reports recovery required until the selected generation passes
-boot health. If it fails, select another. If the node cannot be reached, boot a
-known-good generation from the boot menu at the console. Its healthy boot makes
-it the default and clears recovery, unless another generation is selected; then
-select the one you booted and reboot. If the fallback also failed,
+boot health. If it fails, select another; this works only when the selected
+generation runs this release or later, because earlier releases refuse selection
+while recovery is required. Then, or if the node cannot be reached, boot a
+known-good generation from the boot menu at the console; its healthy boot makes
+it the default and clears recovery. If the fallback also failed,
 Katl does not reboot again. If no healthy generation remains, reinstall
 the node without treating host rollback as a Kubernetes or data backup.
 

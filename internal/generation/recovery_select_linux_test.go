@@ -39,6 +39,9 @@ func TestRecoverySelect(t *testing.T) {
 		t.Fatalf("ValidateMutationBase() error = %v, want the reboot as the next step", err)
 	}
 
+	if err := os.RemoveAll(rootedPathUnchecked(w.root, "/run")); err != nil {
+		t.Fatal(err)
+	}
 	activate(t, w, "b-3", "gen3")
 	if _, err := w.mover(nil).ConfirmBoot("boot health passed"); err != nil {
 		t.Fatalf("ConfirmBoot() error = %v", err)
@@ -51,28 +54,24 @@ func TestRecoverySelect(t *testing.T) {
 	}
 }
 
-// When the selected generation fails, another can be booted from the menu. The
-// queued selection stands, so the operator selects again to leave recovery.
-func TestRecoveryReselectAfterMenuBoot(t *testing.T) {
+// A console menu pick recovers even with a selection queued: /run is empty on a
+// real boot, so the first activation retires the manual target.
+func TestRecoveryMenuBootOverridesSelection(t *testing.T) {
 	w := requireRecovery(t)
 	if err := w.mover(nil).Select(context.Background(), SelectRequest{GenerationID: "gen3"}); err != nil {
 		t.Fatalf("Select() error = %v", err)
 	}
 	writeBootFixture(t, rootedPathUnchecked(w.root, "/efi/EFI/Linux/katl-gen1.efi"), []byte("uki"))
+
+	if err := os.RemoveAll(rootedPathUnchecked(w.root, "/run")); err != nil {
+		t.Fatal(err)
+	}
 	activate(t, w, "b-3", "gen1")
 	if _, err := w.mover(nil).ConfirmBoot("boot health passed"); err != nil {
 		t.Fatalf("ConfirmBoot() error = %v", err)
 	}
-
-	if err := w.mover(nil).Select(context.Background(), SelectRequest{GenerationID: "gen1"}); err != nil {
-		t.Fatalf("Select() of the running generation error = %v", err)
-	}
-	activate(t, w, "b-4", "gen1")
-	if _, err := w.mover(nil).ConfirmBoot("boot health passed"); err != nil {
-		t.Fatalf("ConfirmBoot() error = %v", err)
-	}
-	if got := w.selection(); got.RecoveryRequired || got.DefaultGenerationID != "gen1" {
-		t.Fatalf("selection = %#v, want gen1 default without recovery", got)
+	if got := w.selection(); got.RecoveryRequired || got.DefaultGenerationID != "gen1" || got.TargetBootGenerationID != "" {
+		t.Fatalf("selection = %#v, want gen1 default without recovery or a queued target", got)
 	}
 }
 
