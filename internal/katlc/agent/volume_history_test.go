@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -123,20 +124,59 @@ func TestErasingBoundStorageRequiresRebind(t *testing.T) {
 	}
 }
 
-// Without the node's binding history nothing shows that a disk is unused.
-func TestUnreadableBindingHistoryRefusesWipe(t *testing.T) {
+// Without the node's binding history nothing shows that a disk is unused, so
+// erasing it needs the operator's authority.
+func TestUnreadableBindingHistoryRequiresRebindToWipe(t *testing.T) {
+	desired := manifest.Volume{Name: "scratch", Selector: manifest.VolumeSelector{Disk: &manifest.DiskSelector{Serial: "data-b"}}, Filesystem: "xfs", Wipe: true}
+	damage := map[string]string{
+		"retired record":  generation.RetiredVolumeBindingsPath,
+		"generation spec": generation.GenerationRecordsDir + "/generation-damaged/spec.json",
+	}
+	for name, path := range damage {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeConfigApplyBaseState(t, root)
+			if err := os.MkdirAll(filepath.Dir(rootedRuntimePath(root, path)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(rootedRuntimePath(root, path), []byte("{"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			plan := func(rebinds ...string) error {
+				_, err := planVolumeTransition(context.Background(), root, hermeticVolumeDevices(t), volumeDisksRunner("data-fs"),
+					volumesManifest(), volumesManifest(desired), nil, "cp-1", nil, rebinds)
+				return err
+			}
+
+			err := plan()
+
+			var authority *VolumeRebindAuthorityError
+			if !errors.As(err, &authority) || !slices.Equal(authority.Required, []string{"cp-1/scratch"}) || !strings.Contains(err.Error(), "--rebind-volume cp-1/scratch") {
+				t.Fatalf("planVolumeTransition() error = %v, want it to name --rebind-volume cp-1/scratch", err)
+			}
+			if err := plan("cp-1/scratch"); err != nil {
+				t.Fatalf("planVolumeTransition() with authority error = %v", err)
+			}
+		})
+	}
+}
+
+// What can still be read of a damaged history keeps protecting its volumes.
+func TestDamagedBindingHistoryStillNamesReadableVolumes(t *testing.T) {
 	root := t.TempDir()
 	writeConfigApplyBaseState(t, root)
+	recordVolumeGeneration(t, root, "generation-volume", dataBinding)
 	if err := os.WriteFile(rootedRuntimePath(root, generation.RetiredVolumeBindingsPath), []byte("{"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	desired := manifest.Volume{Name: "data", Selector: manifest.VolumeSelector{Disk: &manifest.DiskSelector{Serial: "data-b"}}, Filesystem: "xfs", Wipe: true}
+	desired := manifest.Volume{Name: "scratch", Selector: manifest.VolumeSelector{Disk: &manifest.DiskSelector{Serial: "data-b"}}, Filesystem: "xfs", Wipe: true}
 
 	_, err := planVolumeTransition(context.Background(), root, hermeticVolumeDevices(t), volumeDisksRunner("data-fs"),
-		volumesManifest(), volumesManifest(desired), nil, "cp-1", nil, nil)
+		volumesManifest(), volumesManifest(desired), nil, "cp-1", nil, []string{"cp-1/scratch"})
 
-	if err == nil || !strings.Contains(err.Error(), generation.RetiredVolumeBindingsPath) {
-		t.Fatalf("planVolumeTransition() error = %v, want a refusal naming the unreadable record", err)
+	var authority *VolumeRebindAuthorityError
+	if !errors.As(err, &authority) || !slices.Equal(authority.Required, []string{"cp-1/data"}) {
+		t.Fatalf("planVolumeTransition() error = %v, want it to require cp-1/data", err)
 	}
 }
 

@@ -570,6 +570,26 @@ reloading networkd. Reboot to return to the generation's own configuration.
 A `.link` file applies only to interfaces that appear after the recovery files
 are written.
 
+## Volume binding history cannot be read
+
+An apply that erases a disk or partition is refused, even for an unused one, and
+the error says that the node's record of bound volumes cannot be read. The
+record shows which storage holds the data of a volume that the running
+generation may not know about, so Katl cannot tell whether the storage is free.
+
+The error names `--rebind-volume NODE/VOLUME` for each volume the apply erases.
+Check what is on the selected storage, then repeat the apply with those flags
+only if none of it must be kept:
+
+```sh
+katlctl cluster apply --config ./cluster.yaml --node cp-1 \
+  --rebind-volume cp-1/VOLUME
+```
+
+A reinstall is not needed. The node keeps requiring the flag for later applies
+that erase storage. A damaged binding record does not stop generations being
+removed or pruned.
+
 ## Required link reconfigured
 
 If systemd-networkd reports no carrier on a required link for 20 seconds while

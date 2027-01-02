@@ -69,12 +69,15 @@ A rollback runs a generation that may predate a volume, so the running
 generation cannot show which storage holds data. The node's recorded bindings
 are those of every generation it holds, plus those kept from removed
 generations in `/var/lib/katl/volume-bindings.json`, which removal writes
-before it deletes a generation. `generation.RecordedVolumeBindings` owns the
-union. Only the erase authority above reads it: it never changes which volumes
+before it deletes a generation. While that file cannot be read, removal leaves
+it untouched and writes the bindings to `/var/lib/katl/volume-bindings.d/`
+instead. `generation.RecordedVolumeBindings` owns the union. Only the erase authority above reads it: it never changes which volumes
 a generation mounts or how a binding resolves. A plan erases a recorded binding
 when a partition it repartitions or formats carries the binding's PARTUUID or
-filesystem UUID. When the history cannot be read, a plan that erases anything
-is refused.
+filesystem UUID. When part of the history cannot be read, that file or a
+generation's spec, every volume a plan erases also needs rebind authority, and
+the bindings that can still be read keep applying. Nothing repairs or resets the
+damaged record, so the node keeps requiring authority until it is reinstalled.
 
 The history lives in `/var`, so a reinstall starts without it. A release that
 predates it reads only the running generation, and can erase a volume that
