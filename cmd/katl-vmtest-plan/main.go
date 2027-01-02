@@ -45,6 +45,7 @@ var groups = []group{
 	{"boot", "./internal/vmtest/scenarios", "TestInstallerISOBootSmoke|TestInstallerPXEBootSmoke", "cluster", 45},
 	{"reinstall", "./internal/vmtest/scenarios", "TestInstallerESPSameDiskInstall|TestInstallerReinstallBesideOldKatlDisk", "cluster", 155},
 	{"encrypted-install", "./internal/vmtest/scenarios", "TestInstallerESPSameDiskEncryptedInstall", "two-node", 120},
+	{"bird-api-vip", "./internal/vmtest/scenarios", "TestBIRDAPIVIPRouting", "routing", 400},
 }
 
 func main() {

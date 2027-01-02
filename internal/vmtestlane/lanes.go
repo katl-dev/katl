@@ -21,5 +21,6 @@ func All() []Lane {
 		{"config", "./internal/vmtest", laneBudget},
 		{"lifecycle", "./internal/vmtest", laneBudget},
 		{"encryption", "./internal/vmtest", laneBudget},
+		{"routing", "./internal/vmtest/scenarios", laneBudget},
 	}
 }
