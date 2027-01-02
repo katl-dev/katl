@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -267,6 +268,27 @@ func TestDifferingMergeWhileReversingASwitch(t *testing.T) {
 	})
 }
 
+func TestSwitchExtensionsStartsNothingFromAWrongMount(t *testing.T) {
+	node := &switchNode{t: t, root: t.TempDir(), images: map[string]map[string]string{}, active: map[string]string{}}
+	generation.SetWriterVersion("test")
+	node.writeMountinfo("")
+	node.writeGeneration("none", "")
+	node.writeGeneration("v1", "v1", "chronyd.service")
+	executor := Executor{Root: node.root, Runner: node, Now: fixedNow}
+	node.writable = true
+
+	_, err := executor.switchExtensions(t.Context(), ExtensionSwitch{From: "none", To: "v1"})
+
+	if err == nil || !strings.Contains(err.Error(), "is not ro") {
+		t.Fatalf("switchExtensions() error = %v, want the writable mount", err)
+	}
+	for _, command := range node.log {
+		if strings.HasPrefix(command, "restart ") {
+			t.Fatalf("unit commands = %q, want no unit started", node.log)
+		}
+	}
+}
+
 // switchNode stands in for the host: it unpacks images that are mounted and
 // records the unit commands.
 type switchNode struct {
@@ -279,6 +301,10 @@ type switchNode struct {
 	oneshot        string
 	detached       bool
 	log            []string
+	devices        map[string]string
+	attached       int
+	// writable leaves an image writable after its remount.
+	writable bool
 }
 
 func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, error) {
@@ -289,10 +315,20 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 		for name, content := range n.images[filepath.Base(last)] {
 			writeConfigurationFile(n.t, filepath.Join(last, name), content)
 		}
+		n.attach(argv[len(argv)-2], strings.TrimPrefix(last, n.root))
 	case argv[0] == "mountpoint" || argv[0] == "umount" || argv[0] == "systemd-dissect" && argv[1] == "--umount":
 		n.detached = true
+		if argv[0] != "mountpoint" {
+			n.removeMount(strings.TrimPrefix(last, n.root))
+		}
 	case argv[0] == "mount":
-		n.writeMountinfo("90 1 7:0 / " + strings.TrimPrefix(last, n.root) + " ro,nosuid,nodev - erofs /dev/loop0 ro\n")
+		mount := strings.TrimPrefix(last, n.root)
+		n.removeMount(mount)
+		access := "ro"
+		if n.writable {
+			access = "rw"
+		}
+		n.writeMountinfo("90 1 " + n.devices[mount] + " / " + mount + " " + access + ",nosuid,nodev - erofs /dev/loop0 ro\n")
 	case argv[0] == "systemctl" && argv[1] == "show" && argv[2] == "--property=Type":
 		if last == n.oneshot {
 			return CommandResult{Stdout: "oneshot\n"}, nil
@@ -344,6 +380,44 @@ func (n *switchNode) Run(_ context.Context, command Command) (CommandResult, err
 		}
 	}
 	return CommandResult{}, nil
+}
+
+// attach makes a new loop device over image for the mount at mount.
+func (n *switchNode) attach(image, mount string) {
+	n.t.Helper()
+	if n.devices == nil {
+		n.devices = map[string]string{}
+	}
+	n.attached++
+	number := fmt.Sprintf("7:%d", n.attached)
+	n.devices[mount] = number
+	device := filepath.Join(n.root, "sys/devices/virtual/block", fmt.Sprintf("loop%d", n.attached))
+	writeConfigurationFile(n.t, filepath.Join(device, "loop/backing_file"), strings.TrimPrefix(image, n.root)+"\n")
+	// A live observation reads the image through the device.
+	content, err := os.ReadFile(filepath.Join(n.root, strings.TrimPrefix(image, n.root)))
+	if err != nil {
+		n.t.Fatal(err)
+	}
+	writeConfigurationFile(n.t, filepath.Join(n.root, "dev", filepath.Base(device)), string(content))
+	link := filepath.Join(n.root, "sys/dev/block", number)
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		n.t.Fatal(err)
+	}
+	if err := os.Symlink(device, link); err != nil {
+		n.t.Fatal(err)
+	}
+}
+
+func (n *switchNode) removeMount(mount string) {
+	path := filepath.Join(n.root, "proc/self/mountinfo")
+	existing, _ := os.ReadFile(path)
+	var kept strings.Builder
+	for line := range strings.Lines(string(existing)) {
+		if strings.Fields(line)[4] != mount {
+			kept.WriteString(line)
+		}
+	}
+	writeConfigurationFile(n.t, path, kept.String())
 }
 
 func (n *switchNode) writeMountinfo(line string) {

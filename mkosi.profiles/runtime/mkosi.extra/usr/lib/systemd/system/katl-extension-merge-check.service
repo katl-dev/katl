@@ -1,12 +1,12 @@
 [Unit]
-Description=Check that the merged extensions are the selected ones
+Description=Check that the merged and mounted extensions are the selected ones
 Documentation=man:systemd-sysext(8) man:systemd-confext(8)
 DefaultDependencies=no
 Requires=var.mount
 # Wants= rather than Requires=: a failed merge is still reported by image,
 # and restarting a merge does not restart containerd through this unit.
-Wants=systemd-sysext.service systemd-confext.service
-After=var.mount systemd-sysext.service systemd-confext.service
+Wants=systemd-sysext.service systemd-confext.service katl-extension-mount.service
+After=var.mount systemd-sysext.service systemd-confext.service katl-extension-mount.service
 Before=katl-host-config-prepare.service katl-system-extensions-reload.service katl-system-extensions-activate.service containerd.service katl-boot-health.service
 Conflicts=shutdown.target
 Before=shutdown.target

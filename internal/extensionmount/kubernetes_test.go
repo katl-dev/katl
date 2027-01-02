@@ -27,7 +27,7 @@ func TestActivateMountsTheKubernetesPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	commands := &fakeMounts{t: t, root: root, image: payload}
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: payload}
 
 	if _, err := generation.ApplyActivation(root, generation.RecordFromSplit(spec, status)); err != nil {
 		t.Fatalf("ApplyActivation() error = %v", err)
@@ -54,7 +54,7 @@ func TestActivateKubernetesReplacesThePayload(t *testing.T) {
 	root := t.TempDir()
 	booted := writeGeneration(t, root, map[string]string{"kubernetes": "katl.system-extension.v1"})["kubernetes"]
 	upgrade := writeImage(t, root, "upgrade").Ref
-	commands := &fakeMounts{t: t, root: root, image: payload}
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: payload}
 	if err := Reactivate(t.Context(), root, generationID, commands); err != nil {
 		t.Fatalf("Reactivate() error = %v", err)
 	}
@@ -83,7 +83,7 @@ func TestMountedKubernetesIsNotSwitchedTo(t *testing.T) {
 	root := t.TempDir()
 	booted := writeGeneration(t, root, map[string]string{"kubernetes": "katl.system-extension.v1"})["kubernetes"]
 	target := writeImage(t, root, "upgrade").Ref
-	commands := &fakeMounts{t: t, root: root, image: payload}
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: payload}
 	if err := Reactivate(t.Context(), root, generationID, commands); err != nil {
 		t.Fatalf("Reactivate() error = %v", err)
 	}
@@ -114,7 +114,7 @@ func TestActivateKubernetesRefusesAnotherImage(t *testing.T) {
 	write(t, filepath.Join(root, "proc/self/mountinfo"), "")
 	ref := writeImage(t, root, "payload").Ref
 	write(t, filepath.Join(root, ref.Path), "other\n")
-	commands := &fakeMounts{t: t, root: root, image: payload}
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: payload}
 
 	err := ActivateKubernetes(t.Context(), root, ref, commands)
 
@@ -158,7 +158,7 @@ func TestReplaceLinkNeverRemovesTheLink(t *testing.T) {
 func assertPayload(t *testing.T, root string, ref generation.ExtensionRef) {
 	t.Helper()
 	extension := generation.MountedExtension{ID: "kubernetes", Ref: ref}
-	if active, err := Active(root, extension); err != nil || !active {
-		t.Fatalf("Active(%s) = %t, %v, want true", ref.Path, active, err)
+	if failures := observed(t, root, extension); len(failures) != 0 {
+		t.Fatalf("payload %s: %v", ref.Path, failures)
 	}
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
 	"github.com/katl-dev/katl/internal/targetfacts"
@@ -128,6 +129,7 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 	}
 	assertKernelExtensionMerged(t, ctx, guest, module)
 	assertStatusActive(t, ctx, result, katlctl, endpoint)
+	assertBootCheck(t, ctx, guest, prefixExtension)
 	assertReplaced(t, ctx, guest, true)
 
 	assertPodOutlivesContainerdRestart(t, ctx, guest)
@@ -165,6 +167,23 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 		return guest, client
 	})
 	return guest, client
+}
+
+// assertBootCheck requires the boot check to have passed over the mounted
+// extensions, and to name extension while one of its commands is not linked.
+func assertBootCheck(t *testing.T, ctx context.Context, guest *GuestControl, extension string) {
+	t.Helper()
+	guestCommand(t, ctx, guest, "boot-check-unit", "systemctl", "is-active", "--quiet", generation.MergeCheckUnit)
+	script := `link=/run/katl/bin/` + extension + `
+target=$(readlink "$link")
+rm "$link"
+/usr/lib/katl/runtime/katl-generation-activate --root=/ --observe-merge 2>&1 || true
+ln -s "$target" "$link"
+/usr/lib/katl/runtime/katl-generation-activate --root=/ --observe-merge 2>&1`
+	output := guestCommandOutput(t, ctx, guest, "boot-check-negative", "systemd-run", "--quiet", "--wait", "--collect", "--pipe", "/usr/bin/sh", "-ec", script)
+	if want := "extension " + extension + ": /run/katl/bin/" + extension + " does not link to"; !strings.Contains(output, want) {
+		t.Errorf("boot check without the command link = %q, want %q", output, want)
+	}
 }
 
 // assertReplaced requires the replaced base service to be masked and stopped,

@@ -593,6 +593,7 @@ func TestMergeCheckFollowsActivatedGeneration(t *testing.T) {
 	cmdline := filepath.Join(root, "proc-cmdline")
 	writeCommandFile(t, cmdline, "katl.generation=booted\n")
 	writeCommandFile(t, filepath.Join(root, "run/katl/activated-generation"), "applied\n")
+	writeCommandFile(t, filepath.Join(root, "proc/self/mountinfo"), "")
 
 	// Neither generation exists, so the error names the one that was read.
 	err := checkMerge(t.Context(), root, cmdline, "", nil, io.Discard)
@@ -636,6 +637,7 @@ func TestMergeCheckAcceptsCopiesOnlyAfterLiveChange(t *testing.T) {
 			cmdline := filepath.Join(root, "proc-cmdline")
 			writeCommandFile(t, cmdline, "katl.generation="+tc.booted+"\n")
 			writeCommandFile(t, filepath.Join(root, "run/katl/activated-generation"), "applied\n")
+			writeCommandFile(t, filepath.Join(root, "proc/self/mountinfo"), "")
 			run := func(_ context.Context, argv []string) ([]byte, error) {
 				sysext := argv[0] == "systemd-sysext"
 				switch {

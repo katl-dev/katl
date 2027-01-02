@@ -218,6 +218,14 @@ extensions, which runs before any consumer starts and gates boot health:
 - no extension is mounted or linked that the generation did not select;
 - a replaced base unit is masked exactly when a selected extension claims it.
 
+The boot check requires the backing file to be the file that the generation
+records. A live change leaves an unchanged extension mounted from an earlier
+generation's copy, which retention can remove, so on a running system an image
+with the recorded digest counts, read through the block device. A live change
+that could not release a mount leaves it until the next boot, so on a running
+system a mount that nothing links to does not count against the selection.
+Another payload of a selected extension never does, since its links select one.
+
 Status reports an extension active only when all of these hold. Mounted
 activation extends the observation that ADR-020 defines, so status, boot
 health and the live operation ask one function.

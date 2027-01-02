@@ -32,7 +32,7 @@ func TestActivateMountsOnlyABIExtensions(t *testing.T) {
 		t.Fatal(err)
 	}
 	record = generation.RecordFromSplit(spec, status)
-	commands := &fakeMounts{t: t, root: root, image: map[string]string{
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: map[string]string{
 		"usr/bin/chronyc":                                      "-> ../../opt/katl/chrony/bin/chronyc",
 		"usr/lib/systemd/system/chronyd.service":               "[Service]\n",
 		"usr/lib/systemd/system/chronyd.service.d/a.conf":      "[Unit]\n",
@@ -71,14 +71,8 @@ func TestActivateMountsOnlyABIExtensions(t *testing.T) {
 		}
 	}
 	extension := generation.MountedExtension{ID: "chrony", Ref: refs["chrony"]}
-	if active, err := Active(root, extension); err != nil || !active {
-		t.Fatalf("Active() = %t, %v, want true", active, err)
-	}
-	if err := os.Remove(filepath.Join(root, "run/katl/prefixes/chrony")); err != nil {
-		t.Fatal(err)
-	}
-	if active, err := Active(root, extension); err != nil || active {
-		t.Fatalf("Active() without the prefix link = %t, %v, want false", active, err)
+	if failures := observed(t, root, extension); len(failures) != 0 {
+		t.Fatalf("failures = %v, want none", failures)
 	}
 }
 
@@ -103,7 +97,7 @@ func TestActivateRefusesBeforeProviding(t *testing.T) {
 			if test.tamper {
 				write(t, filepath.Join(root, refs["chrony"].Path), "other\n")
 			}
-			commands := &fakeMounts{t: t, root: root, image: test.image, flags: test.flags}
+			commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: test.image, flags: test.flags}
 
 			err := Activate(t.Context(), root, generationID, commands)
 			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
@@ -216,7 +210,7 @@ func TestWithdrawal(t *testing.T) {
 			if test.noPrefix {
 				nextImage = map[string]string{"usr/lib/extension-release.d/extension-release.chrony": "ID=katlos\n"}
 			}
-			commands := &fakeMounts{t: t, root: root, images: map[string]map[string]string{
+			commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, images: map[string]map[string]string{
 				previous.Ref.SHA256: first,
 				next.Ref.SHA256:     nextImage,
 			}}
@@ -288,7 +282,7 @@ func TestPlanWithdrawalRefusesNext(t *testing.T) {
 	write(t, filepath.Join(root, "proc/self/mountinfo"), "")
 	previous := writeImage(t, root, "first")
 	next := writeImage(t, root, "second")
-	commands := &fakeMounts{t: t, root: root, images: map[string]map[string]string{
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, images: map[string]map[string]string{
 		previous.Ref.SHA256: {"usr/lib/systemd/system/chronyd.service": "[Service]\n"},
 		next.Ref.SHA256:     {"usr/lib/udev/rules.d/a.rules": ""},
 	}}
@@ -386,6 +380,7 @@ type fakeMounts struct {
 	flags   string
 	mounted []string
 	devices int
+	pending map[string]string
 }
 
 func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
@@ -396,6 +391,12 @@ func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
 	}
 	if name == "systemd-dissect" {
 		f.mounted = append(f.mounted, mount)
+		// The image is attached when it is dissected, and the remount that
+		// follows reports the mount of its device.
+		f.devices++
+		number := fmt.Sprintf("7:%d", f.devices)
+		attach(f.t, f.root, number, strings.TrimPrefix(args[len(args)-2], f.root))
+		f.pending[mount] = number
 		image := f.image
 		if content, ok := f.images[filepath.Base(mount)]; ok {
 			image = content
@@ -439,12 +440,33 @@ func (f *fakeMounts) Run(_ context.Context, name string, args ...string) error {
 			}
 		}
 		if device == "" {
-			f.devices++
-			device = fmt.Sprintf("7:%d", f.devices)
+			device = f.pending[mount]
 		}
 	}
 	write(f.t, info, string(mounts)+"90 1 "+device+" / "+mount+" "+flags+" shared:1 - erofs /dev/loop0 ro\n")
 	return nil
+}
+
+// attach makes the block device with this number a loop device over image.
+func attach(t *testing.T, root, number, image string) {
+	t.Helper()
+	name := "loop" + strings.TrimPrefix(number, "7:")
+	device := filepath.Join(root, "sys/devices/virtual/block", name)
+	write(t, filepath.Join(device, "loop/backing_file"), image+"\n")
+	content, err := os.ReadFile(filepath.Join(root, image))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, "dev", name), string(content))
+	link := filepath.Join(root, "sys/dev/block", number)
+	if _, err := os.Lstat(link); err != nil {
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(device, link); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // release answers whether mount is in the mount table, and takes it out.
@@ -482,6 +504,15 @@ func (e exitStatus) Error() string { return fmt.Sprintf("exit status %d", int(e)
 
 func (e exitStatus) ExitCode() int { return int(e) }
 
+func observed(t *testing.T, root string, extension generation.MountedExtension) []string {
+	t.Helper()
+	failures, _, err := observeExtension(root, extension, false)
+	if err != nil {
+		t.Fatalf("observeExtension() error = %v", err)
+	}
+	return failures
+}
+
 func write(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -505,7 +536,7 @@ func TestReplacedUnitMask(t *testing.T) {
 		"usr/lib/systemd/system/chronyd.service":               "[Service]\n",
 		"usr/lib/extension-release.d/extension-release.chrony": "ID=katlos\n",
 	}
-	commands := &fakeMounts{t: t, root: root, images: map[string]map[string]string{previous.Ref.SHA256: image, kept.Ref.SHA256: image}}
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, images: map[string]map[string]string{previous.Ref.SHA256: image, kept.Ref.SHA256: image}}
 	if err := os.MkdirAll(filepath.Join(root, unitDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -519,26 +550,22 @@ func TestReplacedUnitMask(t *testing.T) {
 	if target, err := os.Readlink(mask); err != nil || target != "/dev/null" {
 		t.Fatalf("mask = %q, %v, want /dev/null", target, err)
 	}
-	active := func() bool {
+	masked := func() bool {
 		t.Helper()
-		got, err := Active(root, previous)
-		if err != nil {
-			t.Fatalf("Active() error = %v", err)
-		}
-		return got
+		return !slices.Contains(observed(t, root, previous), "replaced unit "+unit+" is not masked")
 	}
-	if !active() {
-		t.Error("Active() = false with the unit masked")
+	if !masked() {
+		t.Error("the masked unit is reported as not masked")
 	}
 	if err := os.Remove(mask); err != nil {
 		t.Fatal(err)
 	}
-	if active() {
-		t.Error("Active() = true without the mask")
+	if masked() {
+		t.Error("the missing mask is not reported")
 	}
 	write(t, mask, "[Service]\n")
-	if active() {
-		t.Error("Active() = true with a unit file in place of the mask")
+	if masked() {
+		t.Error("a unit file in place of the mask is not reported")
 	}
 	if err := activate(t.Context(), root, previous, commands); err == nil {
 		t.Error("activate() accepted a unit file in place of the mask")
@@ -594,7 +621,7 @@ func TestMountedExtensionsCarryTheirReplacedUnits(t *testing.T) {
 func TestActivateExtensionsLeavesTheOthers(t *testing.T) {
 	root := t.TempDir()
 	refs := writeGeneration(t, root, map[string]string{"chrony": extensionfacts.ABIArtifactKind, "bird": extensionfacts.ABIArtifactKind})
-	commands := &fakeMounts{t: t, root: root, image: map[string]string{"usr/lib/extension-release.d/extension-release.chrony": "ID=katlos\n"}}
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: map[string]string{"usr/lib/extension-release.d/extension-release.chrony": "ID=katlos\n"}}
 
 	if err := ActivateExtensions(t.Context(), root, generationID, []string{"chrony"}, commands); err != nil {
 		t.Fatalf("ActivateExtensions() error = %v", err)
@@ -676,7 +703,7 @@ func TestActivateOverEntriesAtItsPaths(t *testing.T) {
 			}
 			test.leave(t, root)
 
-			err := activate(t.Context(), root, extension, &fakeMounts{t: t, root: root, image: image})
+			err := activate(t.Context(), root, extension, &fakeMounts{t: t, root: root, pending: map[string]string{}, image: image})
 
 			if data, err := os.ReadFile(filepath.Join(root, "other")); err != nil || string(data) != "other\n" {
 				t.Errorf("link target = %q, %v, want it untouched", data, err)
@@ -714,7 +741,7 @@ func TestActivateReplacesUnitFiles(t *testing.T) {
 	if err := os.Link(unit, held); err != nil {
 		t.Fatal(err)
 	}
-	commands := &fakeMounts{t: t, root: root, image: map[string]string{"usr/lib/systemd/system/chronyd.service": "new\n"}}
+	commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: map[string]string{"usr/lib/systemd/system/chronyd.service": "new\n"}}
 
 	if err := activate(t.Context(), root, writeImage(t, root, "first"), commands); err != nil {
 		t.Fatalf("activate() error = %v", err)
@@ -742,7 +769,7 @@ func TestWithdrawalLeavesWhatTheImageDidNotProvide(t *testing.T) {
 				root := t.TempDir()
 				write(t, filepath.Join(root, "proc/self/mountinfo"), "")
 				previous := writeImage(t, root, "first")
-				commands := &fakeMounts{t: t, root: root, image: map[string]string{"usr/lib/systemd/system/chronyd.service": "[Service]\n"}}
+				commands := &fakeMounts{t: t, root: root, pending: map[string]string{}, image: map[string]string{"usr/lib/systemd/system/chronyd.service": "[Service]\n"}}
 				if err := activate(t.Context(), root, previous, commands); err != nil {
 					t.Fatalf("activate() error = %v", err)
 				}

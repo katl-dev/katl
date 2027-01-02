@@ -179,14 +179,14 @@ CNI, or workload mutations were reverted; see
 
 ## Merged extensions differ from the generation
 
-Every boot checks that the extensions systemd merged are exactly the ones the
-generation selects. When they differ, `containerd` does not start and
+Every boot checks that the extensions systemd merged and KatlOS mounted are
+exactly the ones the generation selects. When they differ, `containerd` does not start and
 `katlctl node status` reports health `failed` with a diagnostic that names
 `katl-extension-merge-check.service`. This also happens to a generation that
 booted healthy before, for example after an image was placed in
 `/var/lib/extensions` or `/etc/extensions` on the node.
 
-Read which image differs and why. Each failed image has one line:
+Read which extension or image differs and why. Each failure has one line:
 
 ```sh
 katlctl node logs cp-1 --config ./cluster.yaml --unit katl-extension-merge-check.service
@@ -204,6 +204,12 @@ For `selected but not merged`, systemd skipped the image, usually because it was
 not built for this KatlOS release. A configuration apply that keeps it is refused.
 Remove its extension from `systemExtensions`, or select a release of it built
 for this KatlOS version, then apply again.
+
+A line that starts with `extension NAME:` is about an extension that KatlOS
+mounts, such as `selected but not mounted`. Read why the mount failed with
+`katlctl node logs cp-1 --config ./cluster.yaml --unit katl-extension-mount.service`.
+If a reboot does not mount it, select another release of the extension or remove
+it from `systemExtensions`, then apply again.
 
 A live configuration apply runs the same check after it merges configuration
 extensions again, and fails with the same lines. Rolling an apply back runs the

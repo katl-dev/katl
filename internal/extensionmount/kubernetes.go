@@ -24,16 +24,7 @@ func ActivateKubernetes(ctx context.Context, root string, ref generation.Extensi
 	if err := mountImage(ctx, root, ref, mount, commands); err != nil {
 		return err
 	}
-	// The payload also holds packaging files and units that the node must not
-	// run, so only the named units are provided.
-	var units entries
-	for _, unit := range kubernetesrelease.Units {
-		name := strings.TrimPrefix(unit, imageUnitDir+"/")
-		if dir := path.Dir(name); dir != "." {
-			units.unitDirs = append(units.unitDirs, dir)
-		}
-		units.unitFiles = append(units.unitFiles, name)
-	}
+	units := kubernetesEntries()
 	if err := os.MkdirAll(filepath.Join(root, unitDir), 0o755); err != nil {
 		return err
 	}
@@ -44,6 +35,21 @@ func ActivateKubernetes(ctx context.Context, root string, ref generation.Extensi
 		return err
 	}
 	return detachSuperseded(root, extension, commands)
+}
+
+// kubernetesEntries returns the units the payload provides. It also holds
+// packaging files and units that the node must not run, so only the named units
+// are provided.
+func kubernetesEntries() entries {
+	var units entries
+	for _, unit := range kubernetesrelease.Units {
+		name := strings.TrimPrefix(unit, imageUnitDir+"/")
+		if dir := path.Dir(name); dir != "." {
+			units.unitDirs = append(units.unitDirs, dir)
+		}
+		units.unitFiles = append(units.unitFiles, name)
+	}
+	return units
 }
 
 // MountKubernetes mounts the Kubernetes payload ref without switching the node

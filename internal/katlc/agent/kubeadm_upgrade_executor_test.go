@@ -337,7 +337,15 @@ func TestKubeadmUpgradeLeavesAMountedExtensionActive(t *testing.T) {
 		t.Fatalf("Execute() error = %v", err)
 	}
 
-	statuses, err := nodeSystemExtensionStatus(t.Context(), root, "gen1", "gen1", targetfacts.Policy{}, nil)
+	// The extension stays mounted from the copy that gen0 holds.
+	driver := spec.Sysexts[len(spec.Sysexts)-1]
+	image, err := os.ReadFile(filepath.Join(root, driver.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(root, "sys/dev/block/7:0/loop/backing_file"), driver.Path+"\n")
+	writeTestFile(t, filepath.Join(root, "dev/7:0"), string(image))
+	statuses, err := nodeSystemExtensionStatus(t.Context(), root, "gen1", "gen1", targetfacts.Policy{}, mergeReports(root, executor.RunTool))
 	if err != nil || len(statuses) != 1 || statuses[0].ActivationState != "active" {
 		t.Fatalf("extension status = %+v, %v; want one active extension", statuses, err)
 	}
