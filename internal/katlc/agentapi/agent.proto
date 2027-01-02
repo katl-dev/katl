@@ -233,6 +233,9 @@ message SystemExtensionUnitStatus {
   string result = 7;
   string state_change_timestamp = 8;
   string failure_diagnostic = 9;
+  // The base unit that the configuration names this unit in place of, such as
+  // systemd-timesyncd.service for timeSync.provider. Empty for other units.
+  string replaces_unit = 10;
 }
 
 message KubernetesStatus {

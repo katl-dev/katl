@@ -1,12 +1,20 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
+	"github.com/katl-dev/katl/internal/targetfacts"
 )
 
 // Status names only paths that exist on the node. A mounted payload has no link
@@ -78,4 +86,62 @@ func observedImage(failures ...string) runningExtensions {
 	return runningExtensions{merge: generation.MergeObservation{Images: []generation.MergeImage{{
 		Class: extensionrecord.Sysext, Name: "chrony", Failures: failures,
 	}}}}
+}
+
+// A selection need not list the unit that timeSync.provider names, so its state
+// is reported with the extension that replaces systemd-timesyncd.service.
+func TestSystemExtensionStatusReportsTheTimeProvider(t *testing.T) {
+	const provider, base = "chronyd.service", "systemd-timesyncd.service"
+
+	for _, test := range []struct {
+		name   string
+		listed []manifest.SystemExtensionUnit
+	}{
+		{name: "named only by timeSync.provider"},
+		{name: "also listed by the selection", listed: []manifest.SystemExtensionUnit{{Name: provider, Enable: true}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			spec := generation.GenerationSpec{
+				APIVersion: generation.APIVersion, Kind: generation.SpecKind, GenerationID: "gen1", RuntimeVersion: "2026.11.6", CreatedAt: time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC),
+				Root: generation.RootSelection{Slot: "root-a", PartitionUUID: "aaaaaaaa-1111-2222-3333-444444444444", RuntimeVersion: "2026.11.6", RuntimeInterface: "katl-runtime-1", Architecture: "x86_64", RuntimeArtifactSHA256: strings.Repeat("b", 64)},
+				Boot: generation.BootSelection{UKIPath: "/efi/EFI/Linux/katl.efi", LoaderEntryPath: "loader/entries/katl-gen1.conf"},
+			}
+			configuration := validVolumeStatusManifest()
+			records := bundletest.Select(t, root, &spec, &configuration.Node)
+			records.Extensions[0].Record.Claims = []extensionfacts.Claim{{Kind: extensionfacts.ReplacesUnitClaim, Name: base}}
+			records.Extensions[0].Record.Replacers = map[string]string{base: provider}
+			configuration.Node.TimeSync.Provider = provider
+			configuration.Node.SystemExtensions[0].Units = test.listed
+			status, err := generation.NewGenerationStatus(spec, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, spec.CreatedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := generation.WriteGeneration(root, spec, status, records); err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(configuration)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTestFile(t, filepath.Join(root, generation.GenerationRecordsDir, "gen1/manifest.json"), string(data))
+			systemctl := func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if slices.Contains(argv, "show") && slices.Contains(argv, provider) {
+					return ToolResult{Stdout: []byte("LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\n")}
+				}
+				return ToolResult{}
+			}
+
+			got, err := nodeSystemExtensionStatus(t.Context(), root, "gen1", "gen1", targetfacts.Policy{}, systemctl)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || len(got[0].Units) != 1 {
+				t.Fatalf("extension status = %v, want one unit", got)
+			}
+			if unit := got[0].Units[0]; unit.Name != provider || unit.ReplacesUnit != base || unit.ActiveState != "failed" {
+				t.Fatalf("unit = %v, want failed %s replacing %s", unit, provider, base)
+			}
+		})
+	}
 }

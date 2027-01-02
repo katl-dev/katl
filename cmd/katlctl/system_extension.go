@@ -13,6 +13,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	digest "github.com/opencontainers/go-digest"
 
+	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/spf13/cobra"
@@ -253,6 +254,19 @@ func selectSystemExtension(extensions []*agentapi.SystemExtensionStatus, node, s
 	return nil, fmt.Errorf("node %s has no desired or observed system extension named %q; it has: %s", node, selected, strings.Join(names, ", "))
 }
 
+// replacementDown reports a unit that stands in for a base unit and is not
+// running, which leaves the node without that unit's function.
+func replacementDown(unit *agentapi.SystemExtensionUnitStatus) bool {
+	return unit.GetReplacesUnit() != "" && unit.GetActiveState() != "active" && unit.GetActiveState() != "reloading"
+}
+
+// replacementWarning says that a replacing unit is not running.
+func replacementWarning(extension string, unit *agentapi.SystemExtensionUnitStatus) string {
+	setting, _ := manifest.ReplacerSetting(unit.GetReplacesUnit(), unit.GetName())
+	return fmt.Sprintf("%s %s, which replaces %s, is %s/%s; see 'katlctl system-extension status %s'",
+		firstNonEmpty(setting, "replacement"), unit.GetName(), unit.GetReplacesUnit(), unit.GetActiveState(), unit.GetSubState(), extension)
+}
+
 func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusReport, verbose bool) error {
 	w := newTable(stdout)
 	if report.LegacyAcceptanceRule != "" {
@@ -304,7 +318,7 @@ func writeSystemExtensionStatus(stdout io.Writer, report systemExtensionStatusRe
 		for _, unit := range extension.GetUnits() {
 			failed := unit.GetFailureDiagnostic() != "" || unit.GetActiveState() == "failed" ||
 				unit.GetLoadState() == "error" || unit.GetLoadState() == "not-found" ||
-				(unit.GetResult() != "" && unit.GetResult() != "success")
+				(unit.GetResult() != "" && unit.GetResult() != "success") || replacementDown(unit)
 			if !verbose && !failed {
 				continue
 			}
