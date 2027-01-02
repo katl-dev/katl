@@ -222,7 +222,7 @@ func (s *Server) ValidateConfig(ctx context.Context, req *agentapi.ValidateConfi
 	if err := volumePlan.validateApplyMode(plan.Plan.Decision.AcceptedMode); err != nil {
 		return rejected(err, []string{err.Error()}), nil
 	}
-	if err := refuseSkippedExtensions(ctx, s.Root, base.CurrentRecord, plan.Plan.GenerationRecord, s.RunSystemExtensionStatus); err != nil {
+	if err := refuseSkippedExtensions(ctx, s.Root, base.CurrentRecord, plan, s.RunSystemExtensionStatus); err != nil {
 		return rejected(err, []string{err.Error()}), nil
 	}
 	if plan.Plan.Decision.AcceptedMode == generation.ApplyModeLive && filepath.Clean(s.Root) == "/" {
@@ -532,7 +532,7 @@ func (s *Server) acceptConfigApplyOperation(ctx context.Context, req *agentapi.S
 		return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, err.Error())
 	}
 	if err == nil {
-		if skippedErr := refuseSkippedExtensions(ctx, s.Root, base.CurrentRecord, plan.Plan.GenerationRecord, s.RunSystemExtensionStatus); skippedErr != nil {
+		if skippedErr := refuseSkippedExtensions(ctx, s.Root, base.CurrentRecord, plan, s.RunSystemExtensionStatus); skippedErr != nil {
 			return operation.OperationRecord{}, nil, status.Error(codes.FailedPrecondition, skippedErr.Error())
 		}
 		if modeErr := volumePlan.validateApplyMode(plan.Plan.Decision.AcceptedMode); modeErr != nil {
@@ -1417,14 +1417,12 @@ func mergeRunner(run ToolRunner) generation.MergeRunner {
 	}
 }
 
-// refuseSkippedExtensions refuses, before anything is staged, a candidate that
-// keeps an image the running generation selects and systemd does not merge: the
-// candidate's boot would fail the merge check.
-func refuseSkippedExtensions(ctx context.Context, root string, current, candidate generation.Record, run ToolRunner) error {
-	if !slices.ContainsFunc(candidate.Sysexts, func(ref generation.ExtensionRef) bool {
-		_, layer := generation.KatlLayer(ref)
-		return !layer
-	}) && len(candidate.BundledConfexts) == 0 {
+// refuseSkippedExtensions refuses, before anything is staged, a planned change
+// that keeps an image the running generation selects and systemd does not merge:
+// the candidate's boot would fail the merge check.
+func refuseSkippedExtensions(ctx context.Context, root string, current generation.Record, planned configapply.TrustedBundleResult, run ToolRunner) error {
+	candidate := generation.Record{Sysexts: planned.Sysexts, BundledConfexts: planned.BundledConfexts}
+	if len(candidate.Sysexts) == 0 && len(candidate.BundledConfexts) == 0 {
 		return nil
 	}
 	if run == nil {

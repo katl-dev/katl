@@ -214,6 +214,10 @@ type TrustedBundleResult struct {
 	MetadataPath string
 	StatusPath   string
 	AuditPath    string
+	// Sysexts and BundledConfexts are the system extension images that the
+	// change selects, as PlanTrustedBundle plans them.
+	Sysexts         []generation.ExtensionRef
+	BundledConfexts []generation.ExtensionRef
 }
 
 type ConfigRequestAudit struct {
@@ -666,6 +670,10 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 	if err != nil {
 		return TrustedBundleResult{Manifest: merged}, err
 	}
+	sysexts, bundledConfexts, err := PlanSystemExtensions(request.GenerationID, request.CurrentRecord.Root, request.CurrentRecord.ExtensionRelease, merged.Node.SystemExtensions, request.SystemExtensionPayloads)
+	if err != nil {
+		return TrustedBundleResult{Manifest: merged}, err
+	}
 	// The module indexes do not exist yet. A bundle cannot carry index files,
 	// so they can only collide where apply authorizes them.
 	pathWarnings, err := request.checkExtensionPaths(merged, records.Extensions, unsafeFiles, PreparedModuleIndexes{})
@@ -742,7 +750,9 @@ func PlanTrustedBundle(request TrustedBundleRequest) (TrustedBundleResult, error
 			Decision: matrixDecision,
 			Status:   status,
 		},
-		Status: status,
+		Status:          status,
+		Sysexts:         sysexts,
+		BundledConfexts: bundledConfexts,
 	}, nil
 }
 

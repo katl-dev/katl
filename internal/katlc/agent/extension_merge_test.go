@@ -14,6 +14,10 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/generation"
+	"github.com/katl-dev/katl/internal/installer/manifest"
+	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
+	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 )
 
 // mergeReports answers systemd's merge reports from what is linked under root,
@@ -115,25 +119,75 @@ func mergeDirectoryRecord(root, name, target string) error {
 }
 
 // An apply must not stage a candidate that keeps an extension systemd skips in
-// the running generation, since the candidate's boot would fail on it.
-func TestRefuseSkippedExtensions(t *testing.T) {
-	root, _, _, _ := kubeadmUpgradeFixture(t, "apply")
-	spec, status, err := generation.ReadGeneration(root, "gen0")
+// the running generation, since the candidate's boot would fail on it. Removing
+// the extension is the way out.
+func TestApplyRefusesToKeepASkippedExtension(t *testing.T) {
+	var image generation.ExtensionRef
+	root, _, _, _ := kubeadmUpgradeFixture(t, "apply", func(root string, spec *generation.GenerationSpec, node *manifest.NodeConfig) generation.ExtensionRecords {
+		records := bundletest.Select(t, root, spec, node)
+		image = spec.Sysexts[len(spec.Sysexts)-1]
+		return records
+	})
+	writeTestFile(t, filepath.Join(root, "var/lib/katl/identity/machine-id"), testMachineID+"\n")
+	writeKernelParameter(t, root, "net.ipv4.ip_forward", "0")
+	spec, state, err := generation.ReadGeneration(root, "gen0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	current := generation.RecordFromSplit(spec, status)
-	// The selected sysexts are merged and the selected confext is not.
-	run := mergeReports(root, func(context.Context, []string, func(int)) ToolResult { return ToolResult{} })
-
-	err = refuseSkippedExtensions(context.Background(), root, current, current, run)
-	if err == nil || !strings.Contains(err.Error(), "confext image katl-runtime") {
-		t.Fatalf("keeping the skipped image = %v, want a refusal naming katl-runtime", err)
+	if _, err := generation.ApplyActivation(root, generation.RecordFromSplit(spec, state)); err != nil {
+		t.Fatal(err)
 	}
-	// Removing the extension is the way out.
-	removed := current
-	removed.BundledConfexts = nil
-	if err := refuseSkippedExtensions(context.Background(), root, current, removed, run); err != nil {
-		t.Fatalf("removing the skipped image = %v, want no refusal", err)
+	// systemd skips the selected image. The fixture's confexts carry no release
+	// record to merge, and the change under test selects none of them.
+	if err := os.Remove(filepath.Join(root, image.ActivationPath)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, generation.DefaultConfextsActivationDir)); err != nil {
+		t.Fatal(err)
+	}
+	// The fixture's own operations are unfinished upgrades.
+	store, err := operation.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &testServer{Server: NewServer(root, store)}
+	server.EnrollmentID = testEnrollmentID
+	server.InventoryNodeName = testInventoryNodeName
+	server.RunBootHealthStatus = nil
+	server.BootMover, _ = newBootMover(t, root, "boot-1", "gen0")
+	server.RunSystemExtensionStatus = mergeReports(root, func(context.Context, []string, func(int)) ToolResult { return ToolResult{} })
+	executor := newExecutorFor(server.BootMover, root, store, server.AgentStartID)
+	executor.Async = false
+	server.Dispatcher = executor
+
+	document := func(spec string) string {
+		return "apiVersion: katl.dev/v1alpha1\nkind: NodeConfigurationChange\nmetadata:\n  sourceID: operator\n  desiredVersion: \"2\"\napply:\n  mode: auto\nspec:\n" + spec
+	}
+	plan := func(id, document string) *agentapi.ConfigValidationResult {
+		t.Helper()
+		result, err := server.ValidateConfig(context.Background(), &agentapi.ValidateConfigRequest{
+			ApiVersion: APIVersion, Kind: "ValidateConfigRequest", ClientRequestId: id, Actor: "test",
+			ApplyMode: generation.ApplyModeAuto, CandidateGenerationId: id, ConfigYaml: document,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	keep := document("  clusterDefaults:\n    hostConfiguration:\n      sets:\n        forwarding:\n          files:\n            - path: /etc/sysctl.d/80-forwarding.conf\n              content: \"net.ipv4.ip_forward = 1\"\n")
+	if got := plan("keep", keep); got.Accepted || !strings.Contains(got.FailureReason, "sysext image driver") {
+		t.Fatalf("plan keeping the skipped image = %+v, want a refusal naming driver", got)
+	}
+	_, err = server.ApplyGeneration(context.Background(), &agentapi.GenerationApplyRequest{
+		ApiVersion: APIVersion, Kind: "GenerationApplyRequest", ClientRequestId: "apply", Actor: "test",
+		CandidateGenerationId: "apply", ConfigYaml: keep,
+	})
+	if err == nil || !strings.Contains(err.Error(), "sysext image driver") {
+		t.Fatalf("apply keeping the skipped image = %v, want a refusal naming driver", err)
+	}
+	remove := document("  systemExtensionSelections:\n    - bundle: registry.example/driver@sha256:" + strings.Repeat("a", 64) + "\n      state: absent\n")
+	if got := plan("remove", remove); !got.Accepted {
+		t.Fatalf("plan removing the skipped image = %+v, want accepted", got)
 	}
 }
