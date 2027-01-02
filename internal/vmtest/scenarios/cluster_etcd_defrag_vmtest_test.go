@@ -271,7 +271,8 @@ func runEtcdNoSpaceProof(
 		backoff := retry.NewBackoff(5*time.Second, 30*time.Second)
 		_, waitErr := retry.Await(settle, &backoff, func(context.Context) (struct{}, bool, error) {
 			stdout, progress, err = runProofKatlctl(ctx, katlctl, dir, label, args...)
-			return struct{}{}, err == nil || !strings.Contains(progress, "timed out"), nil
+			slow := strings.Contains(progress, "timed out") || strings.Contains(progress, "context deadline exceeded")
+			return struct{}{}, err == nil || !slow, nil
 		}, nil)
 		return stdout, progress, errors.Join(err, waitErr)
 	}
