@@ -13,10 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/katl-dev/katl/internal/devstorage"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
-	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/vmtest"
 	"gopkg.in/yaml.v3"
 )
@@ -51,77 +49,19 @@ func TestExternalWorkerJoin(t *testing.T) {
 }
 
 func installExternalWorkerFixture(world vmtest.World, repo, cpAddress, version string, kvm vmtest.KVMPolicy) error {
-	input := vmtest.DefaultFirstInstallWorldInputFromEnv(vmtest.FirstInstallWorldPreseed, katlctlEnvBool("KATL_FIRST_INSTALL_USE_INSTALLED_ESP"))
-	_, key, err := vmtest.EnsureWorldSSHKey(world)
-	if err != nil {
-		return err
-	}
-	input.SSHAuthorizedKey, input.KubernetesVersion = key, version
 	spec := vmtest.NodeSpec{Name: "worker-1", Role: vmtest.Worker}
-	contract, err := vmtest.FirstInstallRuntimeFixtureContractForWorld(world, repo, spec, input, kvm)
-	if err != nil {
-		return err
-	}
-	sourcePath := filepath.Join(contract.WorldScenario.Dir, "inputs/config-bundle-source/worker-1/cluster.yaml")
-	data, err := os.ReadFile(sourcePath)
-	if err != nil {
-		return err
-	}
-	source, err := configbundle.DecodeSource(bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	// Fixture planning recreates producer inputs. Keep the desired external
-	// source outside that directory for installation and the later public join.
-	sourcePath = filepath.Join(world.RunDir, "external-worker-inputs", "cluster.yaml")
-	if err := os.MkdirAll(filepath.Dir(sourcePath), 0o700); err != nil {
-		return err
-	}
-	source.Spec.ControlPlaneEndpoint = nil
-	source.Spec.Kubernetes.External = &configbundle.SourceExternalKubernetes{Endpoint: "https://" + net.JoinHostPort(cpAddress, "6443")}
-	source.Spec.Kubernetes.Kubeadm = nil
-	source.Spec.Defaults.Kubernetes.Kubelet = &configbundle.SourceKubeletConfig{ConfigFile: "kubelet.yaml"}
-	source.Spec.Nodes = slices.DeleteFunc(source.Spec.Nodes, func(node configbundle.SourceNode) bool { return node.Name != spec.Name })
-	if len(source.Spec.Nodes) != 1 {
-		return fmt.Errorf("external fixture must contain only worker-1")
-	}
-	data, err = yaml.Marshal(source)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(sourcePath, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.WriteFile(filepath.Join(filepath.Dir(sourcePath), "kubelet.yaml"), []byte("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nclusterDNS: [10.96.0.10]\nclusterDomain: cluster.local\nmaxPods: 87\n"), 0o600); err != nil {
-		return err
-	}
-	data, err = os.ReadFile(contract.ManifestPath)
-	if err != nil {
-		return err
-	}
-	installed, err := manifest.Decode(bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	imagePath, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(contract.ManifestPath), installed.KatlosImage.LocalRef))
-	if err != nil {
-		return err
-	}
-	// The staged image is removed with its producer; retain the file itself.
-	if err := devstorage.Pin(imagePath, filepath.Join(filepath.Dir(sourcePath), installed.KatlosImage.LocalRef)); err != nil {
-		return err
-	}
-	management, err := vmtest.VMTestManagementPlanning(vmtest.VMTestManagementClusterName, []string{spec.Name})
-	if err != nil {
-		return err
-	}
-	input.ConfigBundle = filepath.Join(filepath.Dir(sourcePath), "external-worker.katlcfg")
-	if _, err := configbundle.WriteArchive(input.ConfigBundle, configbundle.BuildRequest{SourcePath: sourcePath, Planning: configbundle.PlanningInputs{KatlosImage: installed.KatlosImage, ManagementIdentities: management}}); err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	return vmtest.EnsurePublishedFirstInstallRuntimeFixtures(ctx, world, repo, []vmtest.NodeSpec{spec}, vmtest.FirstInstallRuntimeFixtureOptions{Input: input, KVM: kvm, RequireInstallerProvenance: true})
+	_, err := installConfiguredFixture(world, repo, spec, version, kvm, "external-worker-inputs", func(source *configbundle.SourceConfig, dir string) error {
+		source.Spec.ControlPlaneEndpoint = nil
+		source.Spec.Kubernetes.External = &configbundle.SourceExternalKubernetes{Endpoint: "https://" + net.JoinHostPort(cpAddress, "6443")}
+		source.Spec.Kubernetes.Kubeadm = nil
+		source.Spec.Defaults.Kubernetes.Kubelet = &configbundle.SourceKubeletConfig{ConfigFile: "kubelet.yaml"}
+		source.Spec.Nodes = slices.DeleteFunc(source.Spec.Nodes, func(node configbundle.SourceNode) bool { return node.Name != spec.Name })
+		if len(source.Spec.Nodes) != 1 {
+			return fmt.Errorf("external fixture must contain only worker-1")
+		}
+		return os.WriteFile(filepath.Join(dir, "kubelet.yaml"), []byte("apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nclusterDNS: [10.96.0.10]\nclusterDomain: cluster.local\nmaxPods: 87\n"), 0o600)
+	})
+	return err
 }
 
 func runExternalWorkerJoin(t *testing.T, smoke operationBackedSmokeRun) {

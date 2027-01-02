@@ -3,6 +3,7 @@ package vmtest
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"time"
@@ -150,6 +151,35 @@ func (scenario *WorldScenario) Release() {
 	if err := releaseNetwork(ctx, runVirsh(scenario.World.Libvirt.URI), scenario.World.Network.Name, scenario.World.Lease, os.Stderr); err != nil {
 		fmt.Fprintf(os.Stderr, "vmtest cleanup: remove libvirt network %s failed; the next run removes it: %v\n", scenario.World.Network.Name, err)
 	}
+}
+
+// RouteVia gives the host a static route to destination through node. libvirt
+// takes a route only when it defines a network, so the scenario's network is
+// defined again: call this after the last node is added and before any VM
+// starts.
+func (scenario *WorldScenario) RouteVia(ctx context.Context, destination netip.Prefix, node Node) error {
+	if !scenario.owned {
+		return fmt.Errorf("route %s: the scenario does not own its network", destination)
+	}
+	gateway, err := netip.ParseAddr(node.Address)
+	if err != nil {
+		return fmt.Errorf("route %s via node %s: %w", destination, node.Name, err)
+	}
+	network := scenario.ownedNetwork()
+	network.Routes = []NetworkRoute{{Destination: destination, Gateway: gateway}}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	// The subnet is free between the two definitions.
+	unlock, err := flockFile(ctx, networkCreationLock())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	virsh := runVirsh(scenario.World.Libvirt.URI)
+	if err := removeNetwork(ctx, virsh, network.Name); err != nil {
+		return err
+	}
+	return network.Ensure(ctx, virsh, filepath.Join(scenario.Dir, "network.xml"))
 }
 
 // ownedNetwork returns the scenario's network with a reservation for every

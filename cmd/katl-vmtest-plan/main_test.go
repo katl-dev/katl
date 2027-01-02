@@ -23,7 +23,7 @@ func testBase(t *testing.T) string {
 }
 
 func allNames() []string {
-	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "vtpm", "console", "encrypted-state", "combined-upgrade", "two-node", "worker-join", "readdress", "three-node-install", "reinstall", "encrypted-install"}
+	return []string{"boot", "install", "storage", "volume-binding", "config", "management", "enable-mtls", "update", "vtpm", "console", "encrypted-state", "combined-upgrade", "two-node", "worker-join", "readdress", "three-node-install", "reinstall", "encrypted-install", "bird-api-vip"}
 }
 
 func TestPlan(t *testing.T) {
@@ -137,6 +137,7 @@ func fullMatrixTests() map[string][]string {
 			"TestInstallerReinstallBesideOldKatlDisk",
 			"TestVolumeBindingGate",
 			"TestManagementEnableMTLS",
+			"TestBIRDAPIVIPRouting",
 		},
 		"./internal/vmtest": {
 			"TestFirstInstallTargetDiskBootSmoke",
@@ -180,7 +181,7 @@ func assertMatrixTests(t *testing.T, matrix []group, want map[string][]string) {
 	}
 }
 
-var allLanes = []string{"readdress", "two-node", "cluster", "config", "lifecycle", "encryption"}
+var allLanes = []string{"readdress", "two-node", "cluster", "config", "lifecycle", "encryption", "routing"}
 
 // TestLaneBalance keeps every lane within the measured time budget, so a
 // test added to the wrong lane, or a lane that grows, cannot lengthen the

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
@@ -30,6 +31,14 @@ type OwnedNetwork struct {
 	Gateway  string
 	Isolated bool
 	Hosts    []DHCPHost
+	Routes   []NetworkRoute
+}
+
+// NetworkRoute is a static route the host holds through a guest of the
+// network, as a router of that segment would.
+type NetworkRoute struct {
+	Destination netip.Prefix
+	Gateway     netip.Addr
 }
 
 // DHCPHost reserves Address for MACAddress. Reservations use infinite leases,
@@ -47,9 +56,17 @@ type networkXML struct {
 	Metadata domainMetadata   `xml:"metadata"`
 	Forward  *networkForward  `xml:"forward"`
 	IP       networkIPElement `xml:"ip"`
+	Routes   []networkRoute   `xml:"route"`
 	// Dnsmasq logs DHCP exchanges, so a guest that holds an unplanned address
 	// can be traced to the server that gave it.
 	Dnsmasq networkDnsmasq `xml:"http://libvirt.org/schemas/network/dnsmasq/1.0 options"`
+}
+
+type networkRoute struct {
+	Family  string `xml:"family,attr"`
+	Address string `xml:"address,attr"`
+	Prefix  int    `xml:"prefix,attr"`
+	Gateway string `xml:"gateway,attr"`
 }
 
 type networkDnsmasq struct {
@@ -135,6 +152,13 @@ func (network OwnedNetwork) XML() (string, error) {
 			return "", err
 		}
 		doc.IP.DHCP.Hosts = append(doc.IP.DHCP.Hosts, element)
+	}
+	for _, route := range network.Routes {
+		gateway := net.IP(route.Gateway.AsSlice())
+		if !route.Destination.IsValid() || !route.Destination.Addr().Is4() || !cidr.Contains(gateway) {
+			return "", fmt.Errorf("network route %s via %s needs an IPv4 destination and a gateway inside %s", route.Destination, route.Gateway, network.CIDR)
+		}
+		doc.Routes = append(doc.Routes, networkRoute{Family: "ipv4", Address: route.Destination.Addr().String(), Prefix: route.Destination.Bits(), Gateway: route.Gateway.String()})
 	}
 	data, err := xml.MarshalIndent(doc, "", "  ")
 	if err != nil {

@@ -1,7 +1,9 @@
 package vmtest
 
 import (
+	"net/netip"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -54,5 +56,22 @@ func TestParseLibvirtMetadata(t *testing.T) {
 				t.Fatalf("metadata = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestNetworkRoutes(t *testing.T) {
+	network := OwnedNetwork{Name: "katl-test", Owner: vmtestMetadata, CIDR: "10.200.3.0/24", Gateway: "10.200.3.1"}
+	network.Routes = []NetworkRoute{{Destination: netip.MustParsePrefix("10.64.3.10/32"), Gateway: netip.MustParseAddr("10.200.3.2")}}
+	definition, err := network.XML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `<route family="ipv4" address="10.64.3.10" prefix="32" gateway="10.200.3.2"></route>`; !strings.Contains(definition, want) {
+		t.Fatalf("definition lacks %s:\n%s", want, definition)
+	}
+
+	network.Routes[0].Gateway = netip.MustParseAddr("10.200.4.2")
+	if _, err := network.XML(); err == nil {
+		t.Fatal("a gateway outside the network was accepted")
 	}
 }

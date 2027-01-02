@@ -151,9 +151,9 @@ func TestMergeGroupShadow(t *testing.T) {
 	if plan.VMShadow == nil || !slices.Equal(plan.VMShadow.Suites, want) || len(plan.VMSelection.Suites) != len(allNames()) {
 		t.Fatalf("plan = %+v, shadow = %+v, want all suites with shadow %v", plan.VMSelection, plan.VMShadow, want)
 	}
-	// Two flavours omit 2,575 seconds each across the remaining suites,
-	// including rotation, recovery and mTLS enablement.
-	if want := float64(5150) / 60; plan.VMShadow.RunnerMinutesSaved != want {
+	// Two flavours omit 2,975 seconds each across the remaining suites,
+	// including rotation, recovery, mTLS enablement and VIP routing.
+	if want := float64(5950) / 60; plan.VMShadow.RunnerMinutesSaved != want {
 		t.Fatalf("savings = %g runner-minutes, want %g", plan.VMShadow.RunnerMinutesSaved, want)
 	}
 }

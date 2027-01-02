@@ -2098,6 +2098,9 @@ func writeTwoNodeWorkstationContext(path string, addresses map[string]string, en
 		name string
 		role string
 	}{{name: "cp-1", role: "control-plane"}, {name: "worker-1", role: "worker"}} {
+		if _, ok := addresses[node.name]; !ok {
+			continue
+		}
 		status := enrollments[node.name]
 		if status == nil {
 			return fmt.Errorf("node %s enrollment status is required", node.name)
