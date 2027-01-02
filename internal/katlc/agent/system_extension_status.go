@@ -132,37 +132,6 @@ func nodeSystemExtensionStatus(ctx context.Context, root, currentGeneration, des
 	return out, nil
 }
 
-// replacer is a unit that the configuration names in place of a base unit.
-type replacer struct{ unit, base string }
-
-// runningReplacers returns, by repository, the units of the running generation
-// that stand in for a base unit, such as the time provider. A selection need not
-// list such a unit, so nothing else reports it. Records that cannot be read
-// leave the supplying extension unknown.
-func runningReplacers(root, id string, node manifest.NodeConfig) (map[string][]replacer, error) {
-	units := node.Replacers()
-	if id == "" || len(units) == 0 {
-		return nil, nil
-	}
-	records, err := generation.ReadExtensionRecords(root, id)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, generation.ErrExtensionRecordsDamaged) || errors.Is(err, persistedrecord.ErrUnsupportedRecord) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read extension records of generation %s: %w", id, err)
-	}
-	if records == nil {
-		return nil, nil
-	}
-	out := make(map[string][]replacer)
-	for _, replaced := range systemextensionbundle.Replacements(node, records.Extensions) {
-		if unit, ok := units[replaced.Unit]; ok {
-			out[replaced.Repository] = append(out[replaced.Repository], replacer{unit: unit, base: replaced.Unit})
-		}
-	}
-	return out, nil
-}
-
 // legacyExtensionWarner warns about the selections of the desired generation,
 // which is the current one unless another is committed to boot. Records that
 // cannot be read leave a bundle's kind unknown, so nothing is said about it.
@@ -200,6 +169,37 @@ func generationManifest(root, generationID string) (manifest.Manifest, error) {
 		return manifest.Manifest{}, fmt.Errorf("decode generation %s manifest: %w", generationID, err)
 	}
 	return value, nil
+}
+
+// replacer is a unit that the configuration names in place of a base unit.
+type replacer struct{ unit, base string }
+
+// runningReplacers returns, by repository, the units of the running generation
+// that stand in for a base unit, such as the time provider. A selection need not
+// list such a unit, so nothing else reports it. Records that cannot be read
+// leave the supplying extension unknown.
+func runningReplacers(root, id string, node manifest.NodeConfig) (map[string][]replacer, error) {
+	units := node.Replacers()
+	if id == "" || len(units) == 0 {
+		return nil, nil
+	}
+	records, err := generation.ReadExtensionRecords(root, id)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, generation.ErrExtensionRecordsDamaged) || errors.Is(err, persistedrecord.ErrUnsupportedRecord) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read extension records of generation %s: %w", id, err)
+	}
+	if records == nil {
+		return nil, nil
+	}
+	out := make(map[string][]replacer)
+	for _, replaced := range systemextensionbundle.Replacements(node, records.Extensions) {
+		if unit, ok := units[replaced.Unit]; ok {
+			out[replaced.Repository] = append(out[replaced.Repository], replacer{unit: unit, base: replaced.Unit})
+		}
+	}
+	return out, nil
 }
 
 func extensionsByRepository(extensions []manifest.SystemExtension) map[string]manifest.SystemExtension {
