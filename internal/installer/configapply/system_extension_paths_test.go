@@ -284,6 +284,51 @@ func TestPathsIgnoreCollisionsBetweenKatlImages(t *testing.T) {
 	}
 }
 
+// A published Kubernetes payload holds mkosi's SSH units, which a node that
+// mounts the payload never takes from it, so a bundle with the same files is not
+// in conflict. What the node does take still is.
+func TestPathsJudgeKubernetesByWhatTheNodeTakes(t *testing.T) {
+	const units = "usr/lib/systemd/system/"
+	kubernetes := generation.LayerEntry{Image: extensionfacts.Image{
+		FileName: "katl-kubernetes.raw", Class: extensionrecord.Sysext,
+		Paths: fileInventory(units+"ssh.socket", units+"ssh@.service", units+"kubelet.service", "usr/lib/systemd/system-preset/80-mkosi-ssh.preset"),
+	}}
+	for name, tc := range map[string]struct {
+		paths    []string
+		conflict string
+	}{
+		"unused units": {paths: []string{units + "ssh.socket", units + "ssh@.service", "usr/lib/systemd/system-preset/80-mkosi-ssh.preset"}},
+		"unit":         {paths: []string{units + "kubelet.service"}, conflict: "/" + units + "kubelet.service"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			selection := manifest.SystemExtension{Bundle: "registry.example/driver:1"}
+			binding := systemextensionbundle.SelectionBinding(selection)
+
+			_, err := CheckSystemExtensionPaths(SystemExtensionPaths{
+				TargetFacts: func() (targetfacts.Facts, error) {
+					return targetfacts.Facts{Policy: targetfacts.Policy{LegacyAcceptanceRule: "accept-and-warn"}}, nil
+				},
+				Node: manifest.NodeConfig{SystemExtensions: []manifest.SystemExtension{selection}},
+				Records: []generation.ExtensionEntry{{
+					Repository:        selection.Repository(),
+					OCIManifestDigest: binding.OCIManifestDigest, BundleManifestDigest: binding.BundleManifestDigest,
+					Payloads: binding.Payloads,
+					Record:   extensionfacts.Record{Images: []extensionfacts.Image{driverImage(extensionrecord.Sysext, tc.paths...)}},
+				}},
+				Layers: []generation.LayerEntry{kubernetes},
+			})
+
+			if tc.conflict == "" {
+				if err != nil {
+					t.Fatalf("CheckSystemExtensionPaths() error = %v", err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.conflict) {
+				t.Fatalf("CheckSystemExtensionPaths() error = %v, want a conflict at %s", err, tc.conflict)
+			}
+		})
+	}
+}
+
 func TestPathCheckPassesTheReplacementClaim(t *testing.T) {
 	const template, unit = "usr/lib/systemd/system/getty@.service", "getty@tty1.service"
 	claim := extensionfacts.Claim{Kind: extensionfacts.ReplacesUnitClaim, Name: unit}

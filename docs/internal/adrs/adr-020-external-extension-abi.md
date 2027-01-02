@@ -269,6 +269,9 @@ at such a path is compared with its own type.
 - A non-directory at a path that is an ancestor of another owner's path
   conflicts. So does a directory where another owner provides a file.
 - Two owners that both provide the same directory do not conflict.
+- A Kubernetes payload is [mounted](adr-022-mounted-extension-activation.md),
+  so it provides only the programs and units that the node takes from it.
+  Anything else in the image conflicts with nothing.
 - A path the target's base provides conflicts with any extension that
   provides it, by the same rules.
 - A v3 image's instance of a template unit that the base or a Katl image
