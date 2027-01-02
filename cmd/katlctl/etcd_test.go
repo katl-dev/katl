@@ -250,6 +250,7 @@ func TestEtcdMemberMatchesRecordedPeerAddress(t *testing.T) {
 				path := writeThreeControlPlaneInventory(t)
 
 				var memberID, peer string
+				var progress bytes.Buffer
 				var err error
 				if command == "wipe" {
 					var stdout, stderr bytes.Buffer
@@ -267,12 +268,15 @@ func TestEtcdMemberMatchesRecordedPeerAddress(t *testing.T) {
 						t.Fatal(loadErr)
 					}
 					var plan etcdRemovalPlan
-					plan, err = planEtcdRemoval(context.Background(), inv, "cp-3", "cp-1", "3")
+					plan, err = planEtcdRemoval(context.Background(), inv, "cp-3", "cp-1", "3", &progress)
 					if err == nil {
 						memberID, peer = plan.Member.GetId(), plan.Target.EtcdPeerURL()
 					}
 				}
 
+				if assumed := strings.Contains(progress.String(), "assuming it is the management address 10.0.0.13"); assumed != tc.unreachable {
+					t.Fatalf("progress = %q, unreachable = %t", progress.String(), tc.unreachable)
+				}
 				if tc.wantPeer == "" {
 					if err == nil || !strings.Contains(err.Error(), "nodes[].kubernetes.address") {
 						t.Fatalf("error = %v, want a refusal naming nodes[].kubernetes.address", err)

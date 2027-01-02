@@ -131,6 +131,7 @@ type volumeStatusReport struct {
 
 type kubernetesStatusReport struct {
 	ExternalEndpoint            string                      `json:"externalEndpoint,omitempty"`
+	EtcdPeerAddress             string                      `json:"etcdPeerAddress,omitempty"`
 	State                       string                      `json:"state"`
 	Role                        string                      `json:"role"`
 	NodeName                    string                      `json:"nodeName"`
@@ -638,6 +639,7 @@ func newKubernetesStatusReport(status *agentapi.KubernetesStatus) *kubernetesSta
 	}
 	report := &kubernetesStatusReport{
 		ExternalEndpoint:            status.GetExternalEndpoint(),
+		EtcdPeerAddress:             status.GetEtcdPeerAddress(),
 		State:                       status.GetState(),
 		Role:                        status.GetRole(),
 		NodeName:                    status.GetNodeName(),

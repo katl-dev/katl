@@ -1337,7 +1337,7 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 			return err
 		}
 		observeKubernetesAddress(fullInventory, target.Name, statuses[target.Name])
-		etcdPlan, err = planWipeEtcdRemoval(ctx, fullInventory, target.Name, "")
+		etcdPlan, err = planWipeEtcdRemoval(ctx, fullInventory, target.Name, "", stderr)
 		if err != nil {
 			if statuses[target.Name].GetGenerationActivationFailed() {
 				err = fmt.Errorf("%w; %s", err, recoverInPlace(target.Name, opts.configPath, opts.endpoint))

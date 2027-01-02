@@ -312,3 +312,18 @@ func TestProtoJSONErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestNodeStatusShowsEtcdPeerAddress(t *testing.T) {
+	fake := healthyHostClient("machine-a", "agent-a", "generation-0")
+	fake.nodeStatus.Kubernetes = &agentapi.KubernetesStatus{State: "ready", Role: "control-plane", EtcdPeerAddress: "198.51.100.13"}
+	installKatlcDial(t, nil, fake)
+
+	var stdout, stderr bytes.Buffer
+	if err := run(context.Background(), []string{"node", "status", "node-a", "--endpoint", "node-a.test:9443", "--output", "json"}, &stdout, &stderr); err != nil {
+		t.Fatalf("run() error = %v, stderr = %s", err, stderr.String())
+	}
+
+	if want := `"etcdPeerAddress": "198.51.100.13"`; !strings.Contains(stdout.String(), want) {
+		t.Fatalf("output missing %s:\n%s", want, stdout.String())
+	}
+}
