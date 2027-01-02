@@ -289,7 +289,7 @@ func (e Executor) runActions(ctx context.Context, status *generation.ConfigApply
 				return fmt.Errorf("%s: %w", command.Name, err)
 			}
 			if !commandSucceeded(command, result) {
-				err := commandFailure(command, result)
+				err := e.withUnitJournals(ctx, commandFailure(command, result), command.Units)
 				markHostEffect(action, command, generation.ConfigApplyActionFailed, err)
 				action.Status = generation.ConfigApplyActionFailed
 				action.Diagnostic = generation.RedactConfigApplyMessage(err.Error())

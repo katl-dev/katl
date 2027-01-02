@@ -222,7 +222,7 @@ func (e Executor) runCommands(ctx context.Context, commands []Command) error {
 	for _, command := range withDefaults(commands, e.timeout()) {
 		result, err := e.runUnitCommand(ctx, command)
 		if err == nil && !commandSucceeded(command, result) {
-			err = commandFailure(command, result)
+			err = e.withUnitJournals(ctx, commandFailure(command, result), command.Units)
 		}
 		if err != nil {
 			return fmt.Errorf("%s: %w", command.Name, err)

@@ -214,7 +214,7 @@ func TestExecutorFailureRecordsRollbackAndRedactsStatus(t *testing.T) {
 	if !strings.Contains(status.FailureReason, "[REDACTED BOOTSTRAP TOKEN]") {
 		t.Fatalf("failure reason = %q, want redacted token marker", status.FailureReason)
 	}
-	if got, want := strings.Join(runner.commandNames(), ","), "systemd-confext-refresh,systemd-daemon-reload,systemd-reset-failed-before-start,api-proxy-restart,systemd-confext-refresh,systemd-daemon-reload,systemd-reset-failed-before-start,api-proxy-restart,systemd-units-settle,systemd-state-katl-api-proxy.service"; got != want {
+	if got, want := strings.Join(runner.commandNames(), ","), "systemd-confext-refresh,systemd-daemon-reload,systemd-reset-failed-before-start,api-proxy-restart,systemd-state-katl-api-proxy.service,systemd-confext-refresh,systemd-daemon-reload,systemd-reset-failed-before-start,api-proxy-restart,systemd-units-settle,systemd-state-katl-api-proxy.service"; got != want {
 		t.Fatalf("commands = %q, want failed apply followed by rollback replay %q", got, want)
 	}
 	data, err := os.ReadFile(statusPath)

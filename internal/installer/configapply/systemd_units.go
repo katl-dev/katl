@@ -301,9 +301,37 @@ func (e Executor) verifyUnits(ctx context.Context, units []string) error {
 		} else if state != "failed" {
 			continue
 		}
-		return fmt.Errorf("systemd unit %s is %s after the change; inspect 'journalctl -u %s'", unit, state, unit)
+		failure := fmt.Errorf("systemd unit %s is %s after the change; inspect 'journalctl -u %s'", unit, state, unit)
+		return e.withUnitJournals(ctx, failure, []string{unit})
 	}
 	return nil
+}
+
+// withUnitJournals adds the last journal lines of each of units that did not
+// start, which is where a program says why: systemctl only says that it failed,
+// and the rollback that follows can remove the unit. A unit or journal that
+// cannot be read leaves cause as it is.
+func (e Executor) withUnitJournals(ctx context.Context, cause error, units []string) error {
+	for _, unit := range units {
+		state, err := e.systemdProperty(ctx, unit, "ActiveState")
+		// A unit that systemd is about to restart is activating.
+		if err != nil || state != "failed" && state != "activating" {
+			continue
+		}
+		command := Command{
+			Name:    "systemd-journal-" + unit,
+			Argv:    []string{"journalctl", "--boot", "--unit", unit, "--lines=10", "--no-pager", "--output=cat"},
+			Timeout: e.timeout(),
+		}
+		result, err := e.Runner.Run(ctx, command)
+		if err != nil || !commandSucceeded(command, result) {
+			continue
+		}
+		if lines := strings.TrimSpace(result.Stdout); lines != "" {
+			cause = fmt.Errorf("%w\n%s journal:\n%s", cause, unit, generation.RedactConfigApplyMessage(lines))
+		}
+	}
+	return cause
 }
 
 func runtimeDisableCommands(units []string) []Command {
