@@ -98,7 +98,10 @@ version, each with a `revision` and its `sources`, a `url`, a `sha256` and an
 optional `license`. `license` is an SPDX license expression of identifiers from
 the [SPDX License List](https://spdx.org/licenses/) and its exceptions, such as
 `Apache-2.0 OR MIT`. `LicenseRef-` and `DocumentRef-` references are refused.
-`${version}` and `${arch}` are the only substitutions in a URL. Put a
+`${version}` and `${arch}` are the only substitutions in a URL. The published
+SBOM records each URL, so a URL with a user name, password, query string or
+fragment is refused. If a server names a file only by a query string, or needs
+credentials, host a copy at a URL that names the file in its path. Put a
 `# renovate:` annotation on the line above an entry to let Renovate update it.
 `install` entries copy a source file, or a member of a tar or gzip-compressed
 tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`

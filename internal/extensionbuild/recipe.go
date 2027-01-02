@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -197,11 +198,36 @@ func (e Entry) validateSources() error {
 		if err := checkSubstitutions(source.URL); err != nil {
 			return fmt.Errorf("source %s: url: %w", name, err)
 		}
+		if err := checkPublishableURL(e.Expand(source.URL, Architecture)); err != nil {
+			return fmt.Errorf("source %s: %w", name, err)
+		}
 		if source.License != "" && !listedLicenses(source.License) {
 			return fmt.Errorf("source %q: license %q is not an SPDX expression of listed identifiers; use an identifier from https://spdx.org/licenses/ or omit license", name, source.License)
 		}
 	}
 	return nil
+}
+
+// checkPublishableURL refuses the parts of a source URL that can hold a
+// secret, because the published SBOM records the URL as written. Its errors
+// never quote the URL, so that they cannot repeat the secret into a log.
+func checkPublishableURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" {
+		return errors.New("url is not a valid URL with a host")
+	}
+	var part string
+	switch {
+	case parsed.User != nil:
+		part = "a user name or password"
+	case parsed.RawQuery != "":
+		part = "a query string"
+	case parsed.Fragment != "":
+		part = "a fragment"
+	default:
+		return nil
+	}
+	return fmt.Errorf("url must not hold %s, which the published SBOM would record; use a URL that names the file in its path and needs no credentials", part)
 }
 
 // listedLicenses reports whether expression is an SPDX license expression that
