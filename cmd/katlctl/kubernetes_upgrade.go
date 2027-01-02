@@ -415,6 +415,10 @@ func runKubernetesUpgradeTarget(ctx context.Context, topology workstation.Resolv
 		nodeReport.RecoveryOperation = accepted.OperationId
 		nodeReport.RecoveryRequired = true
 		nodeReport.NextAction = "stop the rollout and inspect the node operation and direct etcd state; completion is uncertain"
+		var unrecovered *agentapi.UnrecoveredError
+		if errors.As(err, &unrecovered) {
+			nodeReport.NextAction = unrecovered.NextAction
+		}
 		return nodeReport, fmt.Errorf("wait for node %s: %w", target.node.Name, err)
 	}
 	nodeReport.Result = terminal.Result
@@ -568,6 +572,9 @@ func waitKubernetesUpgrade(ctx context.Context, client agentapi.KatlcAgentClient
 		}
 		if status.Terminal {
 			return status, nil
+		}
+		if err := agentapi.Unrecovered(status); err != nil {
+			return nil, err
 		}
 		select {
 		case <-ctx.Done():

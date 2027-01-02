@@ -42,6 +42,9 @@ func TestServeAnswersWhenPromotionRecoveryFails(t *testing.T) {
 	if !strings.Contains(got.FailureReason, "boot default unavailable") || !strings.Contains(got.NextAction, "retries startup recovery") {
 		t.Fatalf("reason = %q, next action = %q", got.FailureReason, got.NextAction)
 	}
+	if agentapi.Unrecovered(got) == nil {
+		t.Fatalf("katlctl would keep waiting for %+v", got)
+	}
 	node, err := client.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +76,9 @@ func TestServeAnswersWhenStartupAuditFails(t *testing.T) {
 	}
 	if failed.Terminal || !strings.Contains(failed.FailureReason, "is a directory") || failed.NextAction == "" {
 		t.Fatalf("unreconciled operation: %+v", failed)
+	}
+	if agentapi.Unrecovered(failed) == nil {
+		t.Fatalf("katlctl would keep waiting for %+v", failed)
 	}
 	healthy, err := server.Store.Read("b-healthy")
 	if err != nil {

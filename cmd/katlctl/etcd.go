@@ -355,6 +355,9 @@ func submitEtcdRemoval(ctx context.Context, plan etcdRemovalPlan, timeout time.D
 			}
 			return nil
 		}
+		if err := agentapi.Unrecovered(current); err != nil {
+			return fmt.Errorf("wait for etcd member removal: %w", err)
+		}
 		select {
 		case <-waitCtx.Done():
 			return fmt.Errorf("wait for etcd member removal: %w", waitCtx.Err())

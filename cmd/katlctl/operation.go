@@ -258,6 +258,9 @@ func followOperation(ctx context.Context, client operationClient, request *agent
 		if status.GetTerminal() {
 			return status, nil
 		}
+		if err := agentapi.Unrecovered(status); err != nil {
+			return status, err
+		}
 		var watchErr error
 		if watchAvailable {
 			stream, err := client.WatchOperation(ctx, &agentapi.WatchOperationRequest{
