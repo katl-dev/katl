@@ -58,7 +58,7 @@ revisions in that state, so defragmentation alone does not free enough space.
    [Back up etcd](back-up-etcd.md).
 
    ```sh
-   katlctl cluster etcd snapshot --config ./cluster.yaml
+   katlctl cluster etcd snapshot --config ./cluster.yaml --output etcd-before-recovery.db
    ```
 
 2. Defragment all members. A node name cannot be given.
