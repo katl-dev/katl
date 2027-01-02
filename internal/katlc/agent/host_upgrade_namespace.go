@@ -106,7 +106,7 @@ func (e *Executor) prepareUpgradeInNamespace(ctx context.Context, payload katlos
 	}
 	unit := upgradePreparationUnit(work)
 	args := []string{
-		"--wait", "--pipe", "--collect", "--service-type=exec",
+		"--wait", "--pipe", "--quiet", "--collect", "--service-type=exec",
 		"--unit=" + unit,
 		"--property=RuntimeMaxSec=" + hostUpgradePreparationTimeout.String(),
 		"--property=TimeoutStopSec=30s",
@@ -129,7 +129,12 @@ func (e *Executor) prepareUpgradeInNamespace(ctx context.Context, payload katlos
 	command := exec.CommandContext(ctx, "systemd-run", args...)
 	output, err := command.CombinedOutput()
 	if err != nil {
-		cause := fmt.Errorf("target generation preparation failed: %w: %s", err, strings.TrimSpace(string(output)))
+		detail := strings.TrimSpace(string(output))
+		if detail == "" {
+			// --quiet also hides why systemd ended a planner that said nothing.
+			detail = "the target planner printed nothing; it may have run longer than " + hostUpgradePreparationTimeout.String()
+		}
+		cause := fmt.Errorf("target generation preparation failed: %w: %s", err, detail)
 		if stopErr := stopUpgradePreparation(unit, e.toolRunner()); stopErr != nil {
 			p.closeErr = stopErr
 			ok = true

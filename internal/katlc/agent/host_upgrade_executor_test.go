@@ -161,6 +161,7 @@ const (
 	targetLayersOverlap      = "target with no legacy rule whose layers collide with the extension"
 	requiredAdmitted         = "required policy with a verified admission"
 	requiredUnadmitted       = "required policy without a verified admission"
+	sourceRecordsLost        = "source generation that lost its extension records"
 )
 
 // A required policy upgrades a node from the records it already holds, and
@@ -258,6 +259,14 @@ func runUntilPowerCut(t *testing.T, run func() error) {
 // the node's extension needs.
 func TestHostUpgradeRefusesAnExtensionTheTargetDoesNotAdmit(t *testing.T) {
 	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", targetRefusesThem)
+}
+
+func TestHostUpgradeRefusesDamagedExtensionRecords(t *testing.T) {
+	for _, kind := range []string{OperationKindHostUpgrade, operationKindHostUpgradeHandoff} {
+		t.Run(kind, func(t *testing.T) {
+			exerciseHostUpgrade(t, kind, true, "", false, "", sourceRecordsLost)
+		})
+	}
 }
 
 func TestHostUpgradePlanWarnsAboutLegacyBundles(t *testing.T) {
@@ -371,6 +380,15 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	}
 	if err := generation.WriteGeneration(root, previous, previousStatus, selected); err != nil {
 		t.Fatal(err)
+	}
+	if extensions == sourceRecordsLost {
+		dir, err := generation.GenerationDir(root, previous.GenerationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(dir, "extensions.json")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	previousManifest.Node.Identity.SSH.AuthorizedKeys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm katl@example"}
 	previousManifest.Install.TargetDisk.ByID = "/dev/disk/by-id/test-root"
@@ -781,7 +799,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			t.Fatal(err)
 		}
 	}
-	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem && extensions != targetLayersCollide && extensions != requiredUnadmitted {
+	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem && extensions != targetLayersCollide && extensions != requiredUnadmitted && extensions != sourceRecordsLost {
 		// The previous release did not enable a time service, so the plan says
 		// that this one will.
 		planned, err := executor.planHostUpgrade(t.Context(), record, payload)
@@ -829,13 +847,19 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}
 		return
 	}
-	if extensions == targetRefusesThem || extensions == targetLayersCollide || extensions == requiredUnadmitted {
+	if extensions == targetRefusesThem || extensions == targetLayersCollide || extensions == requiredUnadmitted || extensions == sourceRecordsLost {
 		want := "runtime " + nextVersion + " advertises no extension facts"
 		if extensions == targetLayersCollide {
 			want = `Katl layer "katl-endpoint-advertiser"`
 		}
 		if extensions == requiredUnadmitted {
 			want = "has no provenance record for the current policy, and systemExtensionPolicy requires verified provenance; the upgrade stopped before staging"
+		}
+		if extensions == sourceRecordsLost {
+			want = "then run katlctl node upgrade " + previousManifest.Node.Identity.Hostname + " --config cluster.yaml --version " + nextVersion + " again"
+			if !errors.Is(err, generation.ErrExtensionRecordsDamaged) {
+				t.Fatalf("Execute() error = %v, want damaged records", err)
+			}
 		}
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("Execute() error = %v, want %q", err, want)

@@ -152,6 +152,7 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		Root: e.Root, Source: previous, SourceManifest: current, Node: extensions.manifest.Node,
 		Target: plan.Spec, TargetFacts: payload.MeasuredFacts,
 		Materials: extensions.materials, Admissions: extensions.admissions,
+		Rerun: upgradeCommand(extensions.manifest.Node.Identity.Hostname, payload, record.HostUpgradeRequest.ConfigYAML != ""),
 	})
 	if err != nil {
 		return preparedHostUpgrade{}, refuseUpgradeExtensions(payload, err)

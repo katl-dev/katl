@@ -138,6 +138,7 @@ func Prepare(ctx context.Context, root string, plan bootstrapplan.Plan, now time
 	source := plan.SelectedInput.Configuration.Manifest
 	records, err := configapply.CarriedExtensionRecords(configapply.CarriedExtensions{
 		Root: root, Source: plan.Previous, SourceManifest: source, Node: source.Node, Target: spec,
+		Rerun: "the bootstrap or join command",
 	})
 	if err != nil {
 		return Result{}, err

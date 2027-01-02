@@ -13,7 +13,7 @@ import (
 )
 
 func (request TrustedBundleRequest) sourceGeneration() (systemextensionbundle.SourceGeneration, error) {
-	return systemextensionbundle.ReadSourceGeneration(request.Root, request.NodeName, request.CurrentRecord.GenerationID, request.CurrentManifest.Node.SystemExtensions)
+	return systemextensionbundle.ReadSourceGeneration(request.Root, request.NodeName, request.Rerun, request.CurrentRecord.GenerationID, request.CurrentManifest.Node.SystemExtensions)
 }
 
 // candidateExtensionRecords returns the records of the generation that applying
@@ -61,6 +61,8 @@ type CarriedExtensions struct {
 	Materials []SystemExtensionPayload
 	// Admissions are the ones the operation was asked to record.
 	Admissions []extensionprovenance.Record
+	// Rerun is the command that a refusal tells the operator to run again.
+	Rerun string
 }
 
 // CarriedExtensionRecords returns the records of a derived generation by the
@@ -74,6 +76,7 @@ func CarriedExtensionRecords(carried CarriedExtensions) (generation.ExtensionRec
 		CurrentRecord:             generation.RecordFromSplit(carried.Source, generation.GenerationStatus{}),
 		CurrentManifest:           carried.SourceManifest,
 		SystemExtensionAdmissions: carried.Admissions,
+		Rerun:                     carried.Rerun,
 	}
 	materials, err := completeExtensionMaterials(request, carried.Node.SystemExtensions, carried.Materials)
 	if err != nil {

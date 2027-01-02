@@ -1008,6 +1008,7 @@ func (e *Executor) stageKubernetesCandidate(ctx context.Context, previous genera
 	}
 	records, err := configapply.CarriedExtensionRecords(configapply.CarriedExtensions{
 		Root: e.Root, Source: previous, SourceManifest: configuration.Manifest, Node: configuration.Manifest.Node, Target: spec,
+		Rerun: "katlctl kubernetes upgrade --config cluster.yaml",
 	})
 	if err != nil {
 		return generation.ExtensionRef{}, err
