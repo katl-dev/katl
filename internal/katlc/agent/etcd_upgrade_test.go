@@ -210,6 +210,9 @@ func TestUpgradePreparationUsesKubeadmPolicy(t *testing.T) {
 					}
 					return ToolResult{Stdout: []byte("upgrade permitted by target kubeadm")}
 				}
+				if slices.Contains(argv, "nodes") {
+					return ToolResult{Stdout: []byte(`{"items":[]}`)}
+				}
 				t.Fatalf("preparation reached an unexpected command: %v", argv)
 				return ToolResult{}
 			}
@@ -237,7 +240,7 @@ func TestUpgradePreparationReleasesTargetPayload(t *testing.T) {
 	}
 	target := filepath.Join(root, "run/katl/extensions/kubernetes", request.TargetSysextSHA256)
 	planned := false
-	executor.RunTool = mountingTool(func(_ context.Context, argv []string, _ func(int)) ToolResult {
+	executor.RunTool = mountingTool(observingTool(func(_ context.Context, argv []string, _ func(int)) ToolResult {
 		joined := strings.Join(argv, " ")
 		switch {
 		case strings.HasPrefix(joined, target+"/usr/bin/kubeadm version"):
@@ -248,7 +251,7 @@ func TestUpgradePreparationReleasesTargetPayload(t *testing.T) {
 			return ToolResult{Stdout: []byte("apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\n")}
 		}
 		return ToolResult{}
-	})
+	}))
 
 	if err := executor.executeKubeadmUpgradePrepare(context.Background(), record); err != nil {
 		t.Fatal(err)
@@ -399,7 +402,7 @@ func TestEtcdFailureStopsUpgrade(t *testing.T) {
 					}
 					return ToolResult{}
 				}
-				executor.RunTool = mountingTool(executor.RunTool)
+				executor.RunTool = mountingTool(observingTool(executor.RunTool))
 				ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 				defer cancel()
 				if err := executor.Execute(ctx, record); err == nil {

@@ -620,6 +620,14 @@ remain outside the node-local host health contract unless an explicit higher
 level control-client workflow requests and records those checks through
 node-local operations.
 
+The upgraded node's kubelet health has one definition, shared with the kubelet
+configuration apply. Upgrading a cluster without a CNI is supported: a node
+whose only fault before the upgrade is the missing CNI may keep that fault, and
+any other node must be `Ready` afterwards, including one whose health could not
+be observed beforehand. While control planes wait only for a CNI, Katl tells
+kubeadm to ignore its `CreateJob` and `ControlPlaneNodesReady` preflights, which
+cannot pass on `NotReady` nodes.
+
 ## Testing Contract
 
 Unit and golden tests should cover:

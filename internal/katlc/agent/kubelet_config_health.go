@@ -56,6 +56,12 @@ type pendingObservation struct{ error }
 
 func (p pendingObservation) Unwrap() error { return p.error }
 
+// soleMissingCNI reports whether a Node Ready condition is NotReady only
+// because no CNI is installed yet.
+func soleMissingCNI(status, reason, message string) bool {
+	return status == "False" && reason == "KubeletNotReady" && message == missingCNINodeMessage
+}
+
 // readyCondition is the content of a Node Ready condition, without its heartbeat.
 type readyCondition struct{ status, reason, message string }
 
@@ -90,6 +96,13 @@ type kubeletHealthObservation struct {
 	controlPlane  bool
 }
 
+// meets reports whether the observation satisfies the readiness requirement of
+// an operation. A Ready node always does; a node without a CNI does only when
+// the requirement allows it.
+func (o kubeletHealthObservation) meets(required string) bool {
+	return o.state == kubeletHealthReady || o.state == kubeletHealthCNIUninitialized && required == string(kubeletHealthCNIUninitialized)
+}
+
 func (e *Executor) captureKubeletHealth(ctx context.Context, record operation.OperationRecord) error {
 	stored, err := e.Store.Read(record.OperationID)
 	if err != nil {
@@ -112,9 +125,9 @@ func (e *Executor) captureKubeletHealth(ctx context.Context, record operation.Op
 	var observed kubeletHealthObservation
 	if repair {
 		// Repair tolerates an unobservable baseline and restarts kubelet anyway.
-		observed, err = e.observeKubeletHealth(ctx, stored.KubeadmControlPlaneConfig, nil)
+		observed, err = e.observeKubeletHealth(ctx, stored.KubeadmControlPlaneConfig.NodeName, nil)
 	} else {
-		observed, err = e.awaitKubeletObservation(ctx, stored.KubeadmControlPlaneConfig)
+		observed, err = e.awaitKubeletObservation(ctx, stored.KubeadmControlPlaneConfig.NodeName)
 	}
 	if err != nil && !repair && !observed.nodeReady {
 		return fmt.Errorf("observe configuration health before mutation: %w", err)
@@ -148,7 +161,7 @@ func (e *Executor) captureKubeletHealth(ctx context.Context, record operation.Op
 // restart would otherwise observe the previous invocation's Node report, or a
 // report the starting kubelet has not finished, and record a requirement that
 // the settled node cannot meet.
-func (e *Executor) awaitKubeletObservation(ctx context.Context, request *operation.KubeadmControlPlaneConfig) (kubeletHealthObservation, error) {
+func (e *Executor) awaitKubeletObservation(ctx context.Context, nodeName string) (kubeletHealthObservation, error) {
 	waitCtx, cancel := context.WithTimeout(ctx, postKubeadmHealthTimeout)
 	defer cancel()
 	// The caller also reads an observation that ended in error: a valid Ready
@@ -158,7 +171,7 @@ func (e *Executor) awaitKubeletObservation(ctx context.Context, request *operati
 	var settling reportSettling
 	backoff := retry.NewBackoff(time.Second, time.Second)
 	_, err := retry.Await(waitCtx, &backoff, func(ctx context.Context) (struct{}, bool, error) {
-		current, err := e.observeKubeletHealth(ctx, request, &settling)
+		current, err := e.observeKubeletHealth(ctx, nodeName, &settling)
 		if retry.ContextError(ctx) != nil {
 			// An observation cut short by the deadline carries no new evidence; keep the last complete one.
 			return struct{}{}, false, err
@@ -175,7 +188,7 @@ func (e *Executor) awaitKubeletObservation(ctx context.Context, request *operati
 	case errors.Is(err, context.Canceled):
 		return observed, errors.Join(pending, err)
 	case errors.Is(err, context.DeadlineExceeded) && pending != nil:
-		return observed, fmt.Errorf("kubelet did not report current health for node %s in time: %w; inspect kubelet with katlctl node logs %s --unit kubelet", request.NodeName, pending, request.NodeName)
+		return observed, fmt.Errorf("kubelet did not report current health for node %s in time: %w; inspect kubelet with katlctl node logs %s --unit kubelet", nodeName, pending, nodeName)
 	}
 	return observed, err
 }
@@ -204,41 +217,56 @@ func (e *Executor) runKubeletConfigHealth(ctx context.Context, record operation.
 		return ToolResult{Err: err, ExitStatus: 1}
 	}
 	defer cancel()
+	request := record.KubeadmControlPlaneConfig
+	err = e.awaitKubeletHealth(healthCtx, request.NodeName, func(observed kubeletHealthObservation, err error) (bool, error) {
+		if observed.nodeReady && request.ReadinessRequirement != string(kubeletHealthReady) {
+			// A later health check or interrupted retry must not reopen the CNI
+			// exception after this operation has observed a Ready node.
+			_, updateErr := e.update(record.OperationID, "configuration-health-ready", "configuration-health-ready", func(current operation.OperationRecord) (operation.OperationRecord, error) {
+				current.KubeadmControlPlaneConfig.ReadinessRequirement = string(kubeletHealthReady)
+				current.UpdatedAt = e.clock()
+				return current, nil
+			})
+			if updateErr != nil {
+				return true, fmt.Errorf("record Ready configuration health: %w", updateErr)
+			}
+			request.ReadinessRequirement = string(kubeletHealthReady)
+		}
+		if err == nil && observed.meets(request.ReadinessRequirement) {
+			err = e.verifyKubeletCompletion(healthCtx, request, observed)
+			return err == nil, err
+		}
+		return false, err
+	})
+	if err != nil {
+		return ToolResult{Err: err, ExitStatus: 1}
+	}
+	return ToolResult{}
+}
+
+// awaitKubeletHealth observes the node until accept reports that it is done.
+// accept sees every observation; an observation without an error that it does
+// not accept fails for the observation's own reason. When ctx ends, the last
+// complete failure is returned with the cause.
+func (e *Executor) awaitKubeletHealth(ctx context.Context, nodeName string, accept func(kubeletHealthObservation, error) (bool, error)) error {
 	var lastErr error
 	for {
-		observed, err := e.observeKubeletHealth(healthCtx, record.KubeadmControlPlaneConfig, nil)
-		if observed.nodeReady {
-			if record.KubeadmControlPlaneConfig.ReadinessRequirement != string(kubeletHealthReady) {
-				// A later health check or interrupted retry must not reopen the CNI
-				// exception after this operation has observed a Ready node.
-				_, err := e.update(record.OperationID, "configuration-health-ready", "configuration-health-ready", func(current operation.OperationRecord) (operation.OperationRecord, error) {
-					current.KubeadmControlPlaneConfig.ReadinessRequirement = string(kubeletHealthReady)
-					current.UpdatedAt = e.clock()
-					return current, nil
-				})
-				if err != nil {
-					return ToolResult{Err: fmt.Errorf("record Ready configuration health: %w", err), ExitStatus: 1}
-				}
-				record.KubeadmControlPlaneConfig.ReadinessRequirement = string(kubeletHealthReady)
-			}
-		}
-		if err == nil && (observed.state == kubeletHealthReady || observed.state == kubeletHealthCNIUninitialized && record.KubeadmControlPlaneConfig.ReadinessRequirement == string(kubeletHealthCNIUninitialized)) {
-			err = e.verifyKubeletCompletion(healthCtx, record.KubeadmControlPlaneConfig, observed)
-			if err == nil {
-				return ToolResult{}
-			}
+		observed, err := e.observeKubeletHealth(ctx, nodeName, nil)
+		done, err := accept(observed, err)
+		if done {
+			return err
 		}
 		if err == nil {
 			err = errors.New(observed.failureReason)
 		}
-		if healthCtx.Err() != nil && lastErr != nil {
+		if ctx.Err() != nil && lastErr != nil {
 			// An attempt cut short by the deadline carries no new evidence; report the last complete one.
 			err = lastErr
 		}
 		lastErr = err
 		select {
-		case <-healthCtx.Done():
-			return ToolResult{Err: errors.Join(err, context.Cause(healthCtx)), ExitStatus: 1}
+		case <-ctx.Done():
+			return errors.Join(err, context.Cause(ctx))
 		case <-time.After(time.Second):
 		}
 	}
@@ -246,7 +274,7 @@ func (e *Executor) runKubeletConfigHealth(ctx context.Context, record operation.
 
 // observeKubeletHealth classifies the current kubelet invocation's Node
 // report. The baseline wait passes its settling record; other callers pass nil.
-func (e *Executor) observeKubeletHealth(ctx context.Context, request *operation.KubeadmControlPlaneConfig, settling *reportSettling) (kubeletHealthObservation, error) {
+func (e *Executor) observeKubeletHealth(ctx context.Context, nodeName string, settling *reportSettling) (kubeletHealthObservation, error) {
 	observed := kubeletHealthObservation{state: kubeletHealthUnhealthy}
 	invocation, starting, err := e.kubeletService(ctx)
 	if err != nil {
@@ -275,14 +303,20 @@ func (e *Executor) observeKubeletHealth(ctx context.Context, request *operation.
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return observed, fmt.Errorf("inspect control-plane configuration: %w", err)
 	}
-	kubeconfig := rootedRuntimePath(e.Root, "/etc/kubernetes/kubelet.conf")
+	client := []string{"/usr/bin/kubectl", "--kubeconfig", rootedRuntimePath(e.Root, "/etc/kubernetes/kubelet.conf")}
 	if controlPlane {
-		kubeconfig = adminConfig
+		// A control-plane node reads its own API server, so the report stays
+		// observable while an upgrade withholds the control-plane endpoint.
+		endpoint, err := localKubeAPIServerEndpoint(e.Root)
+		if err != nil {
+			return observed, err
+		}
+		client = []string{"/usr/bin/kubectl", "--kubeconfig", adminConfig, "--server", endpoint.URL()}
 	}
 	run := boundedHealthRunner(e.toolRunner())
-	result := run(ctx, []string{"/usr/bin/kubectl", "--kubeconfig", kubeconfig, "get", "node", request.NodeName, "-o", "json"}, nil)
+	result := run(ctx, append(client, "get", "node", nodeName, "-o", "json"), nil)
 	if result.Err != nil || result.ExitStatus != 0 {
-		return observed, pendingObservation{fmt.Errorf("read Kubernetes node %s: %s", request.NodeName, toolFailure(result))}
+		return observed, pendingObservation{fmt.Errorf("read Kubernetes node %s: %s", nodeName, toolFailure(result))}
 	}
 	var node struct {
 		Metadata struct {
@@ -301,8 +335,8 @@ func (e *Executor) observeKubeletHealth(ctx context.Context, request *operation.
 	if err := json.Unmarshal(result.Stdout, &node); err != nil {
 		return observed, fmt.Errorf("decode Kubernetes node health: %w", err)
 	}
-	if node.Metadata.Name != request.NodeName {
-		return observed, fmt.Errorf("expected Kubernetes node %q, observed %q", request.NodeName, node.Metadata.Name)
+	if node.Metadata.Name != nodeName {
+		return observed, fmt.Errorf("expected Kubernetes node %q, observed %q", nodeName, node.Metadata.Name)
 	}
 	readyConditions := 0
 	cniUninitialized, notReady := false, false
@@ -321,8 +355,8 @@ func (e *Executor) observeKubeletHealth(ctx context.Context, request *operation.
 		heartbeat = condition.LastHeartbeatTime
 		ready = readyCondition{condition.Status, condition.Reason, condition.Message}
 		notReady = condition.Status == "False" && condition.Reason == "KubeletNotReady"
-		cniUninitialized = notReady && condition.Message == missingCNINodeMessage
-		observed.failureReason = fmt.Sprintf("Kubernetes node %s Ready=%s: %s: %s", request.NodeName, condition.Status, condition.Reason, condition.Message)
+		cniUninitialized = soleMissingCNI(condition.Status, condition.Reason, condition.Message)
+		observed.failureReason = fmt.Sprintf("Kubernetes node %s Ready=%s: %s: %s", nodeName, condition.Status, condition.Reason, condition.Message)
 	}
 	if readyConditions != 1 {
 		observed.nodeReady = false

@@ -75,6 +75,12 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 	if currentRef.PayloadVersion != request.SourcePayloadVersion {
 		return e.failKubeadmUpgrade(record, "staged", fmt.Errorf("current Kubernetes payload %q does not match requested source %q", currentRef.PayloadVersion, request.SourcePayloadVersion), false)
 	}
+	// Health after the upgrade may leave the node without a CNI only if it had
+	// none before.
+	required, err := e.upgradeHealthRequirement(ctx)
+	if err != nil {
+		return e.failKubeadmUpgrade(record, "staged", err, false)
+	}
 	if request.ExternalWorker {
 		if _, err := externalAPIServerVersion(ctx, e.Root, e.toolRunner(), request.TargetPayloadVersion); err != nil {
 			return e.failKubeadmUpgrade(record, "staged", err, false)
@@ -301,7 +307,7 @@ func (e *Executor) executeKubeadmUpgrade(ctx context.Context, record operation.O
 	if result := e.toolRunner()(ctx, []string{"systemctl", "restart", "kubelet.service"}, nil); result.Err != nil || result.ExitStatus != 0 {
 		return e.failKubeadmUpgrade(record, "kubelet-restart-running", fmt.Errorf("restart target kubelet: %s", toolFailure(result)), true)
 	}
-	if err := e.checkKubeadmUpgradeHealth(ctx, *request); err != nil {
+	if err := e.checkKubeadmUpgradeHealth(ctx, *request, required); err != nil {
 		return e.failKubeadmUpgrade(record, "health-check-running", err, true)
 	}
 	if request.UpgradeRole != "worker" {
@@ -341,10 +347,23 @@ func (e *Executor) kubeadmUpgradePreflightArgs(ctx context.Context) ([]string, e
 	}
 	// kubeadm runs DNS migration preflights even when its addon phase honors
 	// dns.disabled. Only the live cluster setting establishes addon ownership.
+	var ignored []string
 	if config.DNS.Disabled {
-		return []string{"--ignore-preflight-errors=CoreDNSUnsupportedPlugins,CoreDNSMigration"}, nil
+		ignored = append(ignored, "CoreDNSUnsupportedPlugins", "CoreDNSMigration")
 	}
-	return nil, nil
+	pending, err := e.controlPlanesOnlyLackCNI(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Without a CNI, kubeadm's Ready check fails, and its test Job cannot
+	// schedule on a NotReady node.
+	if pending {
+		ignored = append(ignored, "CreateJob", "ControlPlaneNodesReady")
+	}
+	if len(ignored) == 0 {
+		return nil, nil
+	}
+	return []string{"--ignore-preflight-errors=" + strings.Join(ignored, ",")}, nil
 }
 
 func cleanupManagedKubernetesUpgradeArtifact(root string, request operation.KubernetesSysextUpdate) error {
@@ -1137,31 +1156,26 @@ func (e toolError) Error() string { return e.command + ": " + toolFailure(e.resu
 
 func (e toolError) ExitCode() int { return e.result.ExitStatus }
 
-func (e *Executor) checkKubeadmUpgradeHealth(ctx context.Context, request operation.KubernetesSysextUpdate) error {
+func (e *Executor) checkKubeadmUpgradeHealth(ctx context.Context, request operation.KubernetesSysextUpdate, required string) error {
 	commands := [][]string{{"systemctl", "is-active", "--quiet", "containerd.service"}, {"systemctl", "is-active", "--quiet", "kubelet.service"}, {"kubelet", "--version"}}
 	if request.ExternalWorker {
 		node, err := kubernetesNodeName(e.Root)
 		if err != nil {
 			return err
 		}
-		base := []string{"/usr/bin/kubectl", "--kubeconfig", rootedRuntimePath(e.Root, "/etc/kubernetes/kubelet.conf"), "wait", "--timeout=5m", "node/" + node}
-		commands = append(commands, append(slices.Clone(base), "--for=jsonpath={.status.nodeInfo.kubeletVersion}="+request.TargetPayloadVersion), append(slices.Clone(base), "--for=condition=Ready"))
+		base := []string{"/usr/bin/kubectl", "--kubeconfig", rootedRuntimePath(e.Root, "/etc/kubernetes/kubelet.conf"), "wait", "--timeout=" + kubeadmUpgradeHealthTimeout.String(), "node/" + node}
+		commands = append(commands, append(base, "--for=jsonpath={.status.nodeInfo.kubeletVersion}="+request.TargetPayloadVersion))
 	}
 	if request.UpgradeRole != "worker" {
 		nodeName, err := kubernetesNodeName(e.Root)
 		if err != nil {
 			return fmt.Errorf("identify local Kubernetes node: %w", err)
 		}
-		health, err := localControlPlaneHealthCommands(e.Root, nodeName, 5*time.Minute)
+		health, err := localControlPlaneHealthCommands(e.Root, nodeName, kubeadmUpgradeHealthTimeout)
 		if err != nil {
 			return err
 		}
 		commands = append(commands, health...)
-		endpoint, err := localKubeAPIServerEndpoint(e.Root)
-		if err != nil {
-			return err
-		}
-		commands = append(commands, []string{"/usr/bin/kubectl", "--kubeconfig", rootedRuntimePath(e.Root, "/etc/kubernetes/admin.conf"), "--server", endpoint.URL(), "wait", "--for=condition=Ready", "--timeout=5m", "node/" + nodeName})
 	}
 	for _, argv := range commands {
 		result := e.toolRunner()(ctx, argv, nil)
@@ -1171,6 +1185,86 @@ func (e *Executor) checkKubeadmUpgradeHealth(ctx context.Context, request operat
 		if argv[0] == "kubelet" && !strings.Contains(string(result.Stdout), strings.TrimPrefix(request.TargetPayloadVersion, "v")) {
 			return fmt.Errorf("target kubelet version not observed: %q", strings.TrimSpace(string(result.Stdout)))
 		}
+	}
+	return e.awaitUpgradeNodeHealth(ctx, required)
+}
+
+// upgradeHealthRequirement observes the node before the upgrade changes it and
+// returns the readiness the upgraded node must reach.
+func (e *Executor) upgradeHealthRequirement(ctx context.Context) (string, error) {
+	node, err := kubernetesNodeName(e.Root)
+	if err != nil {
+		return "", fmt.Errorf("identify local Kubernetes node: %w", err)
+	}
+	// A node that cannot be observed, as after a failed upgrade, may still be
+	// upgraded: it only loses the allowance for a missing CNI.
+	observed, err := e.awaitKubeletObservation(ctx, node)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", err
+		}
+		log.Printf("observe node health before upgrade, requiring Ready afterwards: %v", err)
+		return string(kubeletHealthReady), nil
+	}
+	if observed.state == kubeletHealthCNIUninitialized {
+		return string(kubeletHealthCNIUninitialized), nil
+	}
+	return string(kubeletHealthReady), nil
+}
+
+// controlPlanesOnlyLackCNI reports whether some control-plane Nodes are not
+// Ready and each of them is waiting only for a CNI.
+func (e *Executor) controlPlanesOnlyLackCNI(ctx context.Context) (bool, error) {
+	endpoint, err := localKubeAPIServerEndpoint(e.Root)
+	if err != nil {
+		return false, err
+	}
+	result := boundedHealthRunner(e.toolRunner())(ctx, []string{"/usr/bin/kubectl", "--kubeconfig", rootedRuntimePath(e.Root, "/etc/kubernetes/admin.conf"), "--server", endpoint.URL(), "get", "nodes", "--selector=node-role.kubernetes.io/control-plane", "-o", "json"}, nil)
+	if result.Err != nil || result.ExitStatus != 0 {
+		return false, fmt.Errorf("read control-plane nodes: %s", toolFailure(result))
+	}
+	var nodes struct {
+		Items []struct {
+			Status struct {
+				Conditions []struct{ Type, Status, Reason, Message string } `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(result.Stdout, &nodes); err != nil {
+		return false, fmt.Errorf("decode control-plane nodes: %w", err)
+	}
+	pending := false
+	for _, node := range nodes.Items {
+		for _, condition := range node.Status.Conditions {
+			if condition.Type != "Ready" || condition.Status == "True" {
+				continue
+			}
+			if !soleMissingCNI(condition.Status, condition.Reason, condition.Message) {
+				return false, nil
+			}
+			pending = true
+		}
+	}
+	return pending, nil
+}
+
+// awaitUpgradeNodeHealth waits for the upgraded kubelet's Node report to meet
+// the requirement, as a kubelet configuration change does.
+func (e *Executor) awaitUpgradeNodeHealth(ctx context.Context, required string) error {
+	node, err := kubernetesNodeName(e.Root)
+	if err != nil {
+		return fmt.Errorf("identify local Kubernetes node: %w", err)
+	}
+	healthCtx, cancel := context.WithTimeout(ctx, kubeadmUpgradeHealthTimeout)
+	defer cancel()
+	err = e.awaitKubeletHealth(healthCtx, node, func(observed kubeletHealthObservation, err error) (bool, error) {
+		if observed.nodeReady {
+			required = string(kubeletHealthReady)
+		}
+		return err == nil && observed.meets(required), err
+	})
+	if err != nil {
+		return fmt.Errorf("node %s health: %w", node, err)
 	}
 	return nil
 }

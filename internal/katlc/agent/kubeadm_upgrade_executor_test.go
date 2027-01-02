@@ -157,7 +157,7 @@ func TestExecutorRunsApplyUpgradeWithPrivateKubeadmAndGate(t *testing.T) {
 		"umount --lazy --recursive",
 		"systemctl restart kubelet.service",
 		"pod/etcd-cp-1 pod/kube-apiserver-cp-1 pod/kube-controller-manager-cp-1 pod/kube-scheduler-cp-1",
-		"--server https://10.0.0.1:6443 wait --for=condition=Ready --timeout=5m node/cp-1",
+		"--server https://10.0.0.1:6443 get node cp-1 -o json",
 		"systemctl start "+endpointAdvertiserUnit,
 	)
 	if _, err := os.Stat(filepath.Join(root, "var/lib/katl/operations/kubeadm-upgrade-1/kubeadm-peer.conf")); !errors.Is(err, os.ErrNotExist) {
@@ -409,7 +409,7 @@ func TestKubeadmUpgradeDNSOwnership(t *testing.T) {
 				return ToolResult{}
 			}
 
-			executor.RunTool = mountingTool(executor.RunTool)
+			executor.RunTool = mountingTool(observingTool(executor.RunTool))
 			err := executor.Execute(context.Background(), record)
 			if tc.wantError {
 				if err == nil || !strings.Contains(err.Error(), tc.check) {
@@ -457,7 +457,7 @@ func TestKubeadmUpgradeRejectsUnknownDNSOwnership(t *testing.T) {
 				return ToolResult{}
 			}
 
-			executor.RunTool = mountingTool(executor.RunTool)
+			executor.RunTool = mountingTool(observingTool(executor.RunTool))
 			if err := executor.Execute(context.Background(), record); err == nil || !strings.Contains(err.Error(), "live kubeadm") {
 				t.Fatalf("Execute() = %v, want live config failure", err)
 			}
@@ -557,7 +557,7 @@ func TestExecutorKeepsRecoveryRequiredAfterKubeadmMutationFailure(t *testing.T) 
 		}
 		return ToolResult{}
 	}
-	executor.RunTool = mountingTool(executor.RunTool)
+	executor.RunTool = mountingTool(observingTool(executor.RunTool))
 	if err := executor.Execute(context.Background(), record); err == nil {
 		t.Fatal("Execute() error = nil")
 	}
@@ -655,7 +655,7 @@ func TestExecutorStopsBeforeKubeadmWhenAPIServerDrainFails(t *testing.T) {
 			if tc.wait != nil {
 				executor.WaitBeforeKubeadm = tc.wait
 			}
-			executor.RunTool = mountingTool(executor.RunTool)
+			executor.RunTool = mountingTool(observingTool(executor.RunTool))
 			if err := executor.Execute(context.Background(), record); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Execute() error = %v, want %q", err, tc.want)
 			}
@@ -700,7 +700,7 @@ func TestExecutorKeepsSingleControlPlaneAvailableForKubeadm(t *testing.T) {
 			return ToolResult{}
 		}
 	}
-	executor.RunTool = mountingTool(executor.RunTool)
+	executor.RunTool = mountingTool(observingTool(executor.RunTool))
 	if err := executor.Execute(context.Background(), record); err != nil {
 		t.Fatalf("Execute() error = %v", err)
 	}
@@ -731,7 +731,7 @@ func TestExecutorKeepsLocalAPIServerWhenNoPeerIsReady(t *testing.T) {
 		}
 		return ToolResult{}
 	}
-	executor.RunTool = mountingTool(executor.RunTool)
+	executor.RunTool = mountingTool(observingTool(executor.RunTool))
 	err := executor.Execute(context.Background(), record)
 	if err == nil || !strings.Contains(err.Error(), "no alternate Kubernetes API endpoint passed authenticated readiness") {
 		t.Fatalf("Execute() error = %v", err)
@@ -768,7 +768,7 @@ func TestExecutorRestoresKubeletAfterHandoffActivationFailure(t *testing.T) {
 			return ToolResult{}
 		}
 	}
-	executor.RunTool = mountingTool(executor.RunTool)
+	executor.RunTool = mountingTool(observingTool(executor.RunTool))
 	err := executor.Execute(context.Background(), record)
 	if err == nil || !strings.Contains(err.Error(), "activate alternate kubelet API access") {
 		t.Fatalf("Execute() error = %v", err)
@@ -825,7 +825,7 @@ func TestExecutorPreservesKubeletAfterKubeadmFailure(t *testing.T) {
 			return ToolResult{}
 		}
 	}
-	executor.RunTool = mountingTool(executor.RunTool)
+	executor.RunTool = mountingTool(observingTool(executor.RunTool))
 	if err := executor.Execute(context.Background(), record); err == nil || !strings.Contains(err.Error(), "health check failed") {
 		t.Fatalf("Execute() error = %v", err)
 	}
@@ -966,7 +966,7 @@ func TestExecutorRestoresSourcePayloadAndKubeletWhenLiveActivationFails(t *testi
 		}
 		return ToolResult{}
 	}
-	executor.RunTool = mountingTool(executor.RunTool)
+	executor.RunTool = mountingTool(observingTool(executor.RunTool))
 	if err := executor.Execute(context.Background(), record); err == nil {
 		t.Fatal("Execute() error = nil")
 	}
@@ -1169,7 +1169,7 @@ func TestExecutorRefusesUpgradeBeforeMutationWhenSafetyGateFails(t *testing.T) {
 				}
 				return ToolResult{}
 			}
-			executor.RunTool = mountingTool(executor.RunTool)
+			executor.RunTool = mountingTool(observingTool(executor.RunTool))
 			if err := executor.Execute(context.Background(), record); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Execute() error = %v, want %q", err, tc.want)
 			}
@@ -1227,6 +1227,7 @@ func kubeadmUpgradeFixture(t *testing.T, role string, selecting ...func(string, 
 	}
 	writeTestFile(t, filepath.Join(root, "etc/hostname"), "cp-1\n")
 	writeTestFile(t, filepath.Join(root, "proc/self/mountinfo"), "")
+	writeKubeletStartup(t, root)
 	writeTestFile(t, filepath.Join(root, "etc/kubernetes/admin.conf"), "apiVersion: v1\nkind: Config\nclusters:\n  - name: kubernetes\n    cluster:\n      certificate-authority-data: Y2E=\n      server: https://10.0.0.100:6443\ncontexts:\n  - name: kubernetes-admin@kubernetes\n    context:\n      cluster: kubernetes\n      user: kubernetes-admin\ncurrent-context: kubernetes-admin@kubernetes\nusers:\n  - name: kubernetes-admin\n    user:\n      client-certificate-data: Y2VydA==\n      client-key-data: a2V5\n")
 	writeTestFile(t, filepath.Join(root, "etc/kubernetes/kubelet.conf"), "apiVersion: v1\nkind: Config\nclusters:\n  - name: kubernetes\n    cluster:\n      certificate-authority-data: Y2E=\n      server: https://10.0.0.1:6443\ncontexts:\n  - name: system:node:cp-1@kubernetes\n    context:\n      cluster: kubernetes\n      user: system:node:cp-1\ncurrent-context: system:node:cp-1@kubernetes\nusers:\n  - name: system:node:cp-1\n    user:\n      client-certificate-data: Y2VydA==\n      client-key-data: a2V5\n")
 	writeTestFile(t, filepath.Join(root, "etc/kubernetes/manifests/kube-apiserver.yaml"), "apiVersion: v1\nkind: Pod\nspec:\n  containers:\n    - name: kube-apiserver\n      command:\n        - kube-apiserver\n        - --advertise-address=10.0.0.1\n")
@@ -1432,8 +1433,32 @@ func successfulUpgradeTool(commands *[][]string) ToolRunner {
 		case strings.Contains(joined, "kubelet --version"):
 			return ToolResult{Stdout: []byte("Kubernetes v1.36.2\n")}
 		default:
+			if result, ok := readyUpgradeNodeProbe(argv); ok {
+				return result
+			}
 			return ToolResult{}
 		}
+	}
+}
+
+// readyUpgradeNodeProbe answers the health observations of a Ready node.
+func readyUpgradeNodeProbe(argv []string) (ToolResult, bool) {
+	if slices.Contains(argv, "nodes") {
+		return ToolResult{Stdout: []byte(`{"items":[]}`)}, true
+	}
+	return readyKubeletHealthProbe(argv)
+}
+
+// observingTool answers the Node observations of a Ready node and passes every
+// other command, including service state changes, to next.
+func observingTool(next ToolRunner) ToolRunner {
+	return func(ctx context.Context, argv []string, started func(int)) ToolResult {
+		if !slices.Contains(argv, "is-active") {
+			if result, ok := readyUpgradeNodeProbe(argv); ok {
+				return result
+			}
+		}
+		return next(ctx, argv, started)
 	}
 }
 

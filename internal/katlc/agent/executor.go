@@ -41,7 +41,9 @@ const (
 	maxToolTimeout           = 25 * time.Minute
 	readinessTimeout         = 2 * time.Minute
 	postKubeadmHealthTimeout = 2 * time.Minute
-	bootRootMountTimeout     = 10 * time.Second
+	// kubeadmUpgradeHealthTimeout bounds each convergence wait after an upgrade.
+	kubeadmUpgradeHealthTimeout = 5 * time.Minute
+	bootRootMountTimeout        = 10 * time.Second
 )
 
 type ToolResult struct {

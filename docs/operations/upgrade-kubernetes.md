@@ -24,6 +24,10 @@ the rollout, records its result and the observed etcd versions, and stops if
 the plan fails. A successful plan is kubeadm's approval; Katl does not
 separately certify etcd migration prerequisites.
 
+You can upgrade a cluster that has no CNI yet. Such a node stays `NotReady`
+before and after the upgrade, and Katl accepts that only when the missing CNI
+is its sole fault. A node that was `Ready` must be `Ready` again.
+
 ## Choose a target version
 
 Nodes fetch the Kubernetes bundle directly, so they need registry and CA access
