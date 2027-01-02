@@ -421,6 +421,10 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	}
 	management.NodeTime = formatTime(s.trialClock().Now())
 
+	// Read on both sides of the operation records, so that an apply which
+	// finishes meanwhile is not taken for an unfinished one.
+	linkedBefore, linkErr := generation.UnfinishedLinkedApply(s.Root)
+
 	// A join can start during the health probes. Read receipts after those
 	// probes so reported Kubernetes health cannot outrun its enrollment evidence.
 	inventory, err := s.Store.Inventory()
@@ -436,6 +440,10 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 		}
 	}
 	kubernetesStatus.Enrollment = kubernetesEnrollment(records)
+	// A damaged generation is already reported.
+	if recordErr == nil {
+		bootHealth = s.reportUnfinishedApply(bootHealth, currentGenerationID, linkedBefore, linkErr, records)
+	}
 	return &agentapi.NodeStatus{
 		ApiVersion:                    APIVersion,
 		MachineId:                     machineID,
@@ -1366,6 +1374,42 @@ func (s *Server) activeOperationIDs() ([]string, error) {
 		return nil, err
 	}
 	return activeOperationIDs(inventory.Records), nil
+}
+
+// reportUnfinishedApply keeps a node from reading as healthy while it uses the
+// generation of a live apply that did not finish. A running apply uses its
+// candidate by design. linked and linkErr are what UnfinishedLinkedApply
+// returned before records were read.
+func (s *Server) reportUnfinishedApply(health boothealth.Status, current, linked string, linkErr error, records []operation.OperationRecord) boothealth.Status {
+	if current == "" || linkErr == nil && (linked == "" || linked == current) {
+		return health
+	}
+	for _, record := range records {
+		_, unrecovered := s.unrecoveredReason(record.OperationID)
+		if !record.Terminal && len(record.ResourceLocks) > 0 && record.Interruption == "" && !unrecovered {
+			return health
+		}
+	}
+	var sentence string
+	if linkErr != nil {
+		sentence = fmt.Sprintf("cannot tell whether an unfinished live apply is in use: %v", linkErr)
+	} else {
+		if now, err := generation.UnfinishedLinkedApply(s.Root); err != nil || now != linked {
+			return health
+		}
+		unfinished := configapply.UnfinishedApplyError{NodeName: generation.NodeName(s.Root), Generation: linked, Previous: current}
+		sentence = unfinished.State()
+		for _, record := range records {
+			if record.Terminal && record.CandidateGenerationID == linked {
+				sentence += fmt.Sprintf(". See 'katlctl operations status %s %s' for what stopped it", record.OperationID, unfinished.NodeName)
+			}
+		}
+	}
+	health.Diagnostic = boothealth.AppendSentence(health.Diagnostic, sentence)
+	if health.State == boothealth.Healthy {
+		health.State = boothealth.Unhealthy
+	}
+	return health
 }
 
 func activeOperationIDs(records []operation.OperationRecord) []string {

@@ -19,8 +19,9 @@ import (
 // complete what the boot selection shows was staged, discard a candidate
 // generation that nothing selects, and fail the rest so that the request can be
 // run again. A deferred promotion is finished by a
-// later pass. The caller holds the node mutation lock.
-func recoverInterruptedOperations(mover *generation.BootMover, store operation.Store, now time.Time, deferred ...string) error {
+// later pass. unrestored holds why extensions of an operation could not be
+// restored. The caller holds the node mutation lock.
+func recoverInterruptedOperations(mover *generation.BootMover, store operation.Store, now time.Time, unrestored map[string]error, deferred ...string) error {
 	records, err := readableOperations(store)
 	if err != nil {
 		return err
@@ -31,7 +32,7 @@ func recoverInterruptedOperations(mover *generation.BootMover, store operation.S
 		if record.Terminal || record.Interruption == "" || slices.Contains(deferred, record.OperationID) {
 			continue
 		}
-		if err := recoverInterruptedOperation(mover, store, record, now); err != nil {
+		if err := recoverInterruptedOperation(mover, store, record, now, unrestored[record.OperationID]); err != nil {
 			failures = append(failures, &operationRecoveryError{operationID: record.OperationID, err: err})
 		}
 	}
@@ -49,7 +50,7 @@ func (e *operationRecoveryError) Error() string {
 
 func (e *operationRecoveryError) Unwrap() error { return e.err }
 
-func recoverInterruptedOperation(mover *generation.BootMover, store operation.Store, record operation.OperationRecord, now time.Time) error {
+func recoverInterruptedOperation(mover *generation.BootMover, store operation.Store, record operation.OperationRecord, now time.Time, unrestored error) error {
 	candidate := record.CandidateGenerationID
 	if candidate == record.ExpectedCurrentGenerationID {
 		candidate = ""
@@ -118,7 +119,11 @@ func recoverInterruptedOperation(mover *generation.BootMover, store operation.St
 			if disposition == generation.CandidateLinked && current.ConfigApplyRequest != nil {
 				next = "the node may still run part of the interrupted configuration; run the same 'katlctl cluster apply' again, or 'katlctl node reboot' to return to the previous configuration"
 			}
-			reason, next := describeInterruptedVolumes(progress, progressErr, "the agent stopped before this operation finished", next)
+			cause := "the agent stopped before this operation finished"
+			if unrestored != nil {
+				cause = inventory.Redact(fmt.Sprintf("%s, and the extensions it changed could not be restored: %v", cause, unrestored))
+			}
+			reason, next := describeInterruptedVolumes(progress, progressErr, cause, next)
 			if current.HostUpgradeRequest != nil && disposition == generation.CandidateDiscarded {
 				// The partly written slot has no boot entry and the next
 				// attempt overwrites it, so nothing needs repair.
