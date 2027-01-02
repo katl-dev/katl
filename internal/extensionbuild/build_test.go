@@ -24,6 +24,7 @@ import (
 	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/pathinventory"
 	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
@@ -652,7 +653,7 @@ func TestBuildRefusesWhatInspectionRefuses(t *testing.T) {
 				t.Errorf("Build = %v, want %q", err, want)
 			}
 		}
-		for _, unwanted := range []string{"understates", "not yet supported"} {
+		for _, unwanted := range []string{"understates", "needs the target's"} {
 			if strings.Contains(err.Error(), unwanted) {
 				t.Errorf("Build = %v, want no %q", err, unwanted)
 			}
@@ -743,7 +744,6 @@ func TestBuildRefusesWhatNeedsTargetFacts(t *testing.T) {
 			}
 			want := []string{
 				"needs the target's " + test.missing,
-				"building against a target is not yet supported",
 				strings.TrimPrefix(test.file, "rootfs"),
 			}
 			for _, want := range want {
@@ -759,6 +759,66 @@ func TestBuildRefusesWhatNeedsTargetFacts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// dropIn adds a containerd runtime handler that the base's runc shim runs.
+func (w *workspace) dropIn(t *testing.T) {
+	t.Helper()
+	w.write(t, "rootfs/etc/containerd/conf.d/50-demo.toml",
+		"version = 3\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.demo]\nruntime_type = \"io.containerd.runc.v2\"\n", 0o644)
+}
+
+// containerdTarget is a target that can judge a drop-in and Group=netdev.
+func containerdTarget(name string, configVersion int) extensionbuild.Target {
+	return extensionbuild.Target{Name: name, Facts: targetfacts.Facts{
+		Policy: targetfacts.ExtensionPolicy(),
+		Interfaces: targetfacts.Interfaces{
+			ContainerdConfig: configVersion, ContainerdRuntimePlugin: "io.containerd.cri.v1.runtime",
+		},
+		BasePaths:  pathinventory.Inventory{"usr/bin/containerd-shim-runc-v2": {Type: pathinventory.File}},
+		BaseGroups: []string{"netdev"},
+	}}
+}
+
+func TestBuildInspectsAgainstItsTargets(t *testing.T) {
+	main := archive(t, member{"demo-1.0.0/demo", 0o755, "#!/bin/sh\n"})
+	w := newWorkspace(t, map[string][]byte{"/demo-1.0.0.tar.gz": main})
+	w.recipe(t, demoInstall, demoVersions(main))
+	w.dropIn(t)
+	w.write(t, "rootfs/usr/lib/systemd/system/demo.service", "[Service]\nDynamicUser=yes\nSupplementaryGroups=netdev\n", 0o644)
+	if _, err := w.buildVersion(t, "1.0.0"); err == nil {
+		t.Fatal("Build accepted the content without a target")
+	}
+	request := w.request("1.0.0")
+
+	request.Targets = []extensionbuild.Target{containerdTarget("KatlOS A", 3)}
+	built, err := extensionbuild.Build(t.Context(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	resolved, _ := readImages(t, built)
+	payloads := map[string]io.ReaderAt{}
+	for _, payload := range resolved.Payloads {
+		payloads[payload.Descriptor.FileName] = bytes.NewReader(payload.Data)
+	}
+	if _, err := systemextensionbundle.Inspect(resolved.Bundle, payloads, request.Targets[0].Facts); err != nil {
+		t.Errorf("inspection against the target refuses the built layout: %v", err)
+	}
+	if got, want := requirementLines(resolved.Bundle.Requires), `interface containerd.config exact ["3"]`; !slices.Contains(got, want) {
+		t.Errorf("requires = %q, want %q among them", got, want)
+	}
+	if want := (extensionfacts.Claim{Kind: "containerd.runtime", Name: "demo"}); !slices.Contains(resolved.Bundle.Claims, want) {
+		t.Errorf("claims = %v, want %v among them", resolved.Bundle.Claims, want)
+	}
+
+	// Every target judges the content, and a refusal leaves the layout.
+	request.Targets = append(request.Targets, containerdTarget("KatlOS B", 4))
+	_, err = extensionbuild.Build(t.Context(), request)
+	if err == nil || !strings.Contains(err.Error(), "on KatlOS B: containerd.config") {
+		t.Errorf("Build = %v, want the refusal of the second target", err)
+	}
+	readImages(t, built)
 }
 
 // The manifest digest covers the record, so a registry's copy of the bundle

@@ -41,6 +41,14 @@ type TargetPin struct {
 	Digest string
 }
 
+// Recorded refuses a target whose facts are not yet named by digest.
+func (t TargetPin) Recorded() error {
+	if t.Digest == "" {
+		return fmt.Errorf("%s: targets.%s v%s has no digest; run `katl-extension fetch`", WorkspaceFile, t.Name, t.Version)
+	}
+	return nil
+}
+
 var targetNames = []string{"oldest", "newest"}
 
 var factsDigestPattern = regexp.MustCompile("^sha256:[0-9a-f]{64}$")

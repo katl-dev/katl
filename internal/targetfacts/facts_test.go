@@ -54,3 +54,29 @@ func TestDecodeSchemaVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestHasBaseGroupTellsAbsentFromEmpty(t *testing.T) {
+	const fields = `"schemaVersion":3,"architecture":"x86_64","kernel":{"flavour":"standard","release":"6.12.0"}`
+	for _, test := range []struct {
+		name, groups    string
+		provided, known bool
+	}{
+		{name: "no list"},
+		{name: "null list", groups: `,"baseGroups":null`},
+		{name: "empty list", groups: `,"baseGroups":[]`, known: true},
+		{name: "listed group", groups: `,"baseGroups":["netdev"]`, provided: true, known: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			facts, err := Decode([]byte("{" + fields + test.groups + "}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			provided, known := facts.HasBaseGroup("netdev")
+
+			if provided != test.provided || known != test.known {
+				t.Errorf("HasBaseGroup() = %t, %t; want %t, %t", provided, known, test.provided, test.known)
+			}
+		})
+	}
+}

@@ -117,6 +117,12 @@ func (f Facts) ExtensionIDConflicts(id string) []string {
 	return conflicts
 }
 
+// HasBaseGroup reports whether the base provides group. known is false when the
+// facts carry no group list, which is nil and not empty, and so cannot answer.
+func (f Facts) HasBaseGroup(group string) (provided, known bool) {
+	return slices.Contains(f.BaseGroups, group), f.BaseGroups != nil
+}
+
 // HasProgram reports whether the base provides name on the service manager's
 // executable search path, where a service such as containerd finds it.
 func (f Facts) HasProgram(name string) bool {
@@ -323,7 +329,10 @@ func measureGroups(tree *os.Root) ([]string, error) {
 			groups[name] = struct{}{}
 		}
 	}
-	return slices.Sorted(maps.Keys(groups)), nil
+	// Not slices.Sorted, which returns nil for no group: nil means unmeasured.
+	names := slices.AppendSeq(make([]string, 0, len(groups)), maps.Keys(groups))
+	slices.Sort(names)
+	return names, nil
 }
 
 func measureKernel(root string, tree *os.Root) (Kernel, error) {

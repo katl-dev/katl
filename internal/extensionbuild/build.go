@@ -36,10 +36,21 @@ type BuildRequest struct {
 	// SDK is the reference by digest of the SDK image that runs the build.
 	// Build records it with the bundle.
 	SDK string
+	// Targets holds the targets that Build inspects the bundle against. Without
+	// one it has only the base extension policy and refuses content that a
+	// target's facts have to judge. The bundle's bytes do not depend on them.
+	Targets []Target
+}
+
+// Target is the facts of one target, under the name that a refusal gives it.
+type Target struct {
+	Name  string
+	Facts targetfacts.Facts
 }
 
 // Built describes a layout the builder wrote. Inspection accepted its bundle
-// against the base extension policy; no check has run against a target.
+// against BuildRequest.Targets, or without one against the base extension
+// policy.
 type Built struct {
 	Name         string
 	Version      string
@@ -81,7 +92,7 @@ func ReadEntry(directory, version string) (Recipe, Entry, error) {
 // under /etc, from the fetched sources, the recipe's directory and what Compile
 // installed, and writes the bundle as an OCI layout. The bundle declares the
 // requirements and claims that inspection derives from the images, and content
-// that inspection refuses writes no layout. The bundle also records the
+// that inspection refuses on any of request.Targets writes no layout. The bundle also records the
 // fingerprint of the extension's directory and request.SDK. Build needs
 // mkfs.erofs, no privilege and no network, and it runs no recipe code.
 func Build(ctx context.Context, request BuildRequest) (Built, error) {
@@ -117,7 +128,7 @@ func Build(ctx context.Context, request BuildRequest) (Built, error) {
 		Architecture: Architecture, Layout: layout,
 	}
 	record := map[string]string{FingerprintAnnotation: fingerprint, SDKAnnotation: request.SDK}
-	if err := writeLayout(ctx, mkfs, recipe, entry, trees, record, layout); err != nil {
+	if err := writeLayout(ctx, mkfs, recipe, entry, trees, request.Targets, record, layout); err != nil {
 		return Built{}, err
 	}
 	if built.Contents, err = ReadLayout(ctx, layout); err != nil {
@@ -311,7 +322,7 @@ func memoryFile(content []byte, origin string) item {
 // writeLayout builds the images, packs the bundle and replaces layout with
 // the result. record is the annotations of the bundle manifest, which the
 // manifest digest covers.
-func writeLayout(ctx context.Context, mkfs string, recipe Recipe, entry Entry, trees map[string]tree, record map[string]string, layout string) error {
+func writeLayout(ctx context.Context, mkfs string, recipe Recipe, entry Entry, trees map[string]tree, targets []Target, record map[string]string, layout string) error {
 	name := recipe.Name
 	parent := filepath.Dir(layout)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
@@ -360,10 +371,10 @@ func writeLayout(ctx context.Context, mkfs string, recipe Recipe, entry Entry, t
 		})
 	}
 
-	if err := declare(&request); err != nil {
+	if err := declare(&request, targets); err != nil {
 		var missing *systemextensionbundle.TargetFactsError
 		if errors.As(err, &missing) {
-			return fmt.Errorf("%s %s cannot be built yet: it needs the target's %s, and building against a target is not yet supported: %w",
+			return fmt.Errorf("%s %s cannot be built: it needs the target's %s: %w",
 				name, entry.Tag(), strings.Join(missing.Missing, " and "), err)
 		}
 		return fmt.Errorf("%s %s cannot be an extension: %w", name, entry.Tag(), err)
@@ -393,10 +404,11 @@ func writeLayout(ctx context.Context, mkfs string, recipe Recipe, entry Entry, t
 
 // declare replaces the requirements and claims of request with those that
 // inspection derives from its images, and returns inspection's error for the
-// result. Claims that the request already holds are the author's own, which
+// result on the first of targets that refuses it. What inspection derives does
+// not depend on the target. Claims that the request already holds are the author's own, which
 // inspection verifies and never derives, and they stay. The request must already require the ABI: inspection derives nothing
 // from a bundle without requirements.
-func declare(request *systemextensionbundle.BuildRequest) error {
+func declare(request *systemextensionbundle.BuildRequest, targets []Target) error {
 	images := make(map[string]io.ReaderAt, len(request.Payloads))
 	for _, payload := range request.Payloads {
 		image, err := os.Open(payload.Path)
@@ -406,20 +418,25 @@ func declare(request *systemextensionbundle.BuildRequest) error {
 		defer image.Close()
 		images[payload.FileName] = image
 	}
-	// The base policy is all that build knows about a target.
-	target := targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}
-	inspect := func() (extensionfacts.Record, error) {
+	if len(targets) == 0 {
+		targets = []Target{{Facts: targetfacts.Facts{Policy: targetfacts.ExtensionPolicy()}}}
+	}
+	inspect := func(target Target) (extensionfacts.Record, error) {
 		built, err := systemextensionbundle.Build(*request)
 		if err != nil {
 			return extensionfacts.Record{}, err
 		}
-		return systemextensionbundle.Inspect(built.Bundle, images, target)
+		record, err := systemextensionbundle.Inspect(built.Bundle, images, target.Facts)
+		if err != nil && target.Name != "" {
+			err = fmt.Errorf("on %s: %w", target.Name, err)
+		}
+		return record, err
 	}
 
 	declared := request.Claims
 	// The first pass refuses the request as understated. Only its record
 	// matters, unless inspection stopped before deriving one.
-	record, err := inspect()
+	record, err := inspect(targets[0])
 	if len(record.Requires) == 0 {
 		return err
 	}
@@ -431,6 +448,10 @@ func declare(request *systemextensionbundle.BuildRequest) error {
 		}
 	}
 
-	_, err = inspect()
-	return err
+	for _, target := range targets {
+		if _, err := inspect(target); err != nil {
+			return err
+		}
+	}
+	return nil
 }

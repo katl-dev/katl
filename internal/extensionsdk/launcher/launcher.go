@@ -304,8 +304,8 @@ func (s SDK) recorded() (selection, error) {
 		return selection{}, err
 	}
 	for _, target := range config.Targets {
-		if target.Digest == "" {
-			return selection{}, fmt.Errorf("%s: targets.%s v%s has no digest; run `katl-extension fetch`", extensionsdk.WorkspaceFile, target.Name, target.Version)
+		if err := target.Recorded(); err != nil {
+			return selection{}, err
 		}
 	}
 	if s.override != "" {

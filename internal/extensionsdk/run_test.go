@@ -14,6 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/katl-dev/katl/internal/installer/katlosimage"
+	"github.com/katl-dev/katl/internal/pathinventory"
+	"github.com/katl-dev/katl/internal/targetfacts"
 	"github.com/katl-dev/katl/internal/workstationtest"
 )
 
@@ -171,5 +174,100 @@ func TestAuthorJourney(t *testing.T) {
 	}
 	if sum := sha256.Sum256(document); fields[0] != "sha256:"+hex.EncodeToString(sum[:]) {
 		t.Errorf("SBOM at %s does not have the reported digest %s", fields[1], fields[0])
+	}
+}
+
+// recordTarget writes the facts asset of version where fetch keeps it, and
+// returns the digest that the workspace file records for it. A non-zero
+// containerdConfig is the only difference between two releases' facts.
+func recordTarget(t *testing.T, version string, containerdConfig int) (digest, file string) {
+	t.Helper()
+	flavours := map[string]katlosimage.RuntimeTargetFacts{}
+	for _, name := range []string{"standard", "lts"} {
+		flavours[name] = katlosimage.RuntimeTargetFacts{
+			RuntimeSHA256: strings.Repeat("b", 64),
+			Facts: targetfacts.Facts{
+				SchemaVersion: 3, Architecture: "x86_64", Policy: targetfacts.ExtensionPolicy(),
+				Kernel: targetfacts.Kernel{Release: "6.12.0", Flavour: name},
+				Interfaces: targetfacts.Interfaces{
+					ContainerdConfig: containerdConfig, ContainerdRuntimePlugin: "io.containerd.cri.v1.runtime",
+				},
+				BasePaths: pathinventory.Inventory{"usr/bin/containerd-shim-runc-v2": {Type: pathinventory.File}},
+			},
+		}
+	}
+	document, err := katlosimage.NewReleaseTargetFacts(version, flavours)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := document.Encode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	file = filepath.Join("_build", "targets", hex.EncodeToString(sum[:])+".json")
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return "sha256:" + hex.EncodeToString(sum[:]), file
+}
+
+func TestBuildTakesTheFactsOfTheNewestTarget(t *testing.T) {
+	workstationtest.Tool(t, "mkfs.erofs")
+	scaffold(t)
+	if output, err := runCommand(t, "pin", "demo", "1.0.0"); err != nil {
+		t.Fatalf("pin = %q, %v", output, err)
+	}
+	dropIn := filepath.Join("extensions", "demo", "rootfs", "etc", "containerd", "conf.d", "50-demo.toml")
+	if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const handler = "version = 3\n[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.demo]\nruntime_type = \"io.containerd.runc.v2\"\n"
+	if err := os.WriteFile(dropIn, []byte(handler), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := runCommand(t, "build", "demo")
+	for _, want := range []string{"needs the target's CRI runtime plugin", "targets.newest of katl-extensions.yaml", "katl-extension fetch"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("build without a target = %v, want %q", err, want)
+		}
+	}
+
+	// The older release reads another containerd configuration version.
+	oldest, _ := recordTarget(t, "2027.1.0", 2)
+	newest, cached := recordTarget(t, "2027.2.0", 3)
+	workspace := "targets:\n  oldest: v2027.1.0@" + oldest + "\n  newest: v2027.2.0@" + newest + "\n"
+	if err := os.WriteFile(WorkspaceFile, []byte(workspace), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	output, err := runCommand(t, "build", "demo")
+	if err != nil {
+		t.Fatalf("build = %q, %v", output, err)
+	}
+	for _, want := range []string{"against KatlOS 2027.2.0 lts\n", "against KatlOS 2027.2.0 standard\n"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("build output lacks %q:\n%s", want, output)
+		}
+	}
+
+	// Facts that are not those the workspace records judge nothing.
+	data, err := os.ReadFile(cached)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, damage := range map[string]func() error{
+		"changed": func() error { return os.WriteFile(cached, append(data, '\n'), 0o644) },
+		"absent":  func() error { return os.Remove(cached) },
+	} {
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runCommand(t, "build", "demo"); err == nil || !strings.Contains(err.Error(), "KatlOS 2027.2.0") || !strings.Contains(err.Error(), "katl-extension fetch") {
+			t.Errorf("build with %s facts = %v, want the fetch command", name, err)
+		}
 	}
 }
