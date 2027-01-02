@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
 	"github.com/katl-dev/katl/internal/nodeidentity"
@@ -98,6 +99,10 @@ func serve(ctx context.Context, config ServeConfig, ready func(net.Addr) error) 
 	var maintenance sync.WaitGroup
 	defer func() { stopMaintenance(); maintenance.Wait() }()
 	maintenance.Go(func() { agentServer.maintainGenerations(maintenanceCtx, 5*time.Second) })
+	if executor != nil {
+		// Before the startup retry below advances the recovery backoff.
+		agentServer.finishPromotionsLater(maintenanceCtx, executor, &maintenance)
+	}
 	if !settled && len(earlier) > 0 {
 		maintenance.Go(func() { agentServer.retryStartupRecovery(maintenanceCtx, executor, earlier) })
 	}
@@ -197,6 +202,29 @@ func (s *Server) retryStartupRecovery(ctx context.Context, executor *Executor, e
 		}
 		return struct{}{}, s.recoverStartup(ctx, executor, earlier), nil
 	}, nil)
+}
+
+// finishPromotionsLater has the agent finish the promotions that executor
+// could not, as startup recovery would after a restart.
+func (s *Server) finishPromotionsLater(ctx context.Context, executor *Executor, tasks *sync.WaitGroup) {
+	initial := s.recoveryBackoff
+	executor.finishPromotionLater = func(record operation.OperationRecord, cause error) {
+		s.noteUnrecovered(record.OperationID, cause)
+		tasks.Go(func() {
+			// It ends only when the promotion finishes or the agent stops.
+			backoff := initial
+			_, _ = retry.Await(ctx, &backoff, func(ctx context.Context) (struct{}, bool, error) {
+				spec, _, err := generation.ReadGeneration(s.Root, record.CandidateGenerationID)
+				if err == nil {
+					err = executor.recoverLivePromotion(ctx, record, spec)
+				}
+				if err != nil {
+					s.noteUnrecovered(record.OperationID, err)
+				}
+				return struct{}{}, err == nil, nil
+			}, nil)
+		})
+	}
 }
 
 // unrecoveredNextAction needs no operator command: 'katlctl node reboot' is

@@ -96,6 +96,12 @@ type Executor struct {
 	stopped                bool
 	// unrecovered is told why startup recovery deferred a live promotion.
 	unrecovered func(operationID string, err error)
+	// finishPromotionLater retries a decided promotion that failed while this
+	// agent executed it. Without it the next start finishes the promotion.
+	finishPromotionLater func(operation.OperationRecord, error)
+	// readDecision replaces BootMover.PromotionDecided in tests that make one
+	// read fail.
+	readDecision func(generationID, operationID string) (bool, error)
 	// updateRecord replaces Store.Update in tests that make one update fail.
 	updateRecord func(operationID, eventID, eventType string, mutate func(operation.OperationRecord) (operation.OperationRecord, error)) (operation.OperationRecord, error)
 }
