@@ -200,7 +200,7 @@ func volumeDiskRefusal(configPath, installer, endpoint, name, entry string, miss
 		}
 		for _, identity := range []struct{ field, value string }{{"byID", selector.ByID}, {"wwn", selector.WWN}, {"serial", selector.Serial}} {
 			if identity.value != "" {
-				fmt.Fprintf(&candidates, "  %s, %s: %s: %s\n", disk.Path, discovery.FormatSize(disk.SizeBytes), identity.field, identity.value)
+				fmt.Fprintf(&candidates, "  %s, %s: %s: %q\n", disk.Path, discovery.FormatSize(disk.SizeBytes), identity.field, identity.value)
 			}
 		}
 	}
@@ -210,6 +210,7 @@ func volumeDiskRefusal(configPath, installer, endpoint, name, entry string, miss
 	}
 	return fmt.Errorf("%s declares data volume %s without a disk, so each node's entry must name its own; %s is unchanged.\n"+
 		"Add this entry at the end of spec.nodes, filling in each empty byID (or use wwn or serial):\n\n%s\n%s"+
+		"A disk that does not already hold the volume also needs \"wipe: true\" on that volume, which erases the disk.\n"+
 		"If this node has no disk for a volume, replace that volume's selector with \"state: absent\".\n"+
 		"Then run:\n  katlctl config validate %s\n%s",
 		configPath, strings.Join(names, ", "), configPath, entry, reported, configPath, addNodeNextSteps(configPath, installer, name))

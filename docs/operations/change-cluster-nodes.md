@@ -53,7 +53,10 @@ A data volume declared under `spec.defaults.storage.volumes` still needs each
 node to name its disk, which the command never chooses. It leaves
 `cluster.yaml` unchanged and prints the entry to add at the end of
 `spec.nodes`, with an empty `byID` for each such volume, and the other disks the
-installer reports. Fill in the disks, then run the commands it prints.
+installer reports. Fill in the disks. A disk that does not already hold the
+volume also needs `wipe: true` on that volume, which erases the disk; see
+[Wipe authorization](../reference/cluster-config.md#wipe-authorization). Then
+run the commands it prints.
 
 A cluster with more than one control plane needs `spec.controlPlaneEndpoint`.
 If the cluster was bootstrapped with one control plane and without that field,

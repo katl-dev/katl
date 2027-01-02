@@ -512,6 +512,8 @@ spec:
 	installer := addNodeInstaller(t, handoff.HandoffWaiting,
 		handoff.HandoffDisk{Path: "/dev/vda", ByID: []string{"/dev/disk/by-id/virtio-new"}, Selectable: true},
 		handoff.HandoffDisk{Path: "/dev/vdb", ByID: []string{"/dev/disk/by-id/virtio-new-data"}, Selectable: true},
+		handoff.HandoffDisk{Path: "/dev/vdc", WWN: "0x5000c500a1b2c3d5", Selectable: true},
+		handoff.HandoffDisk{Path: "/dev/vdd", Serial: "0012345", Selectable: true},
 	)
 	path := writeAddNodeConfig(t, config)
 	args := []string{"config", "add-node", path, "--installer", installer, "--disk", "/dev/disk/by-id/virtio-new"}
@@ -524,8 +526,12 @@ spec:
 		t.Fatalf("refusal changed config:\n%s", got)
 	}
 	message := err.Error()
-	if !strings.Contains(message, "byID: /dev/disk/by-id/virtio-new-data") || strings.Contains(message, "/dev/vda, ") {
+	if !strings.Contains(message, `byID: "/dev/disk/by-id/virtio-new-data"`) || strings.Contains(message, "/dev/vda, ") {
 		t.Fatalf("error = %s\nwant the data disk and not the system disk offered", message)
+	}
+
+	if !strings.Contains(message, `"wipe: true"`) || !strings.Contains(message, "erases the disk") {
+		t.Fatalf("error = %s\nwant the wipe a new disk needs", message)
 	}
 
 	// The entry is what the refusal says to add: pasted unedited it does not
@@ -548,6 +554,24 @@ spec:
 	}
 	if _, err := planConfigFile(path); err != nil {
 		t.Fatalf("filled entry: %v\n%s", err, filled)
+	}
+	for _, device := range []string{"/dev/vdb", "/dev/vdc", "/dev/vdd"} {
+		_, line, found := strings.Cut(message, "  "+device+", ")
+		line, _, _ = strings.Cut(line, "\n")
+		_, candidate, ok := strings.Cut(line, ": ")
+		if !found || !ok {
+			t.Fatalf("error = %s\nwant a candidate for %s", message, device)
+		}
+		copied := strings.Replace(pasted, `byID: ""`, candidate, 1)
+		if err := os.WriteFile(path, []byte(copied), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := planConfigFile(path); err != nil {
+			t.Fatalf("candidate %s copied as printed: %v", candidate, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(filled), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	var stdout bytes.Buffer
 	if err := run(context.Background(), args[:5], &stdout, io.Discard); err != nil {
