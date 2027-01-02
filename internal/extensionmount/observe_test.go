@@ -111,8 +111,15 @@ func TestObserve(t *testing.T) {
 				node.addMount(t, extra)
 				node.addMount(t, extra+"/usr")
 			},
-			boot:    "extension other: " + mountRoot + "/other/" + strings.Repeat("b", 64) + " is mounted but not selected",
-			running: "is mounted but not selected",
+			boot: "extension other: " + mountRoot + "/other/" + strings.Repeat("b", 64) + " is mounted but not selected",
+		},
+		{
+			// A live change that was reversed leaves the candidate mounted.
+			name: "another payload of a selected extension",
+			change: func(t *testing.T, node observedNode) {
+				node.addMount(t, mountRoot+"/chrony/"+strings.Repeat("b", 64))
+				node.addMount(t, mountRoot+"/kubernetes/"+strings.Repeat("b", 64))
+			},
 		},
 		{
 			name: "prefix link elsewhere",

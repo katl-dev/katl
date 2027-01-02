@@ -89,10 +89,8 @@ func observeMounted(root string, observation generation.MergeObservation, runnin
 	// their command links are not also reported as unselected.
 	unread := map[string]bool{}
 	commands := map[string]bool{}
-	var mountPoints []string
 	for _, extension := range mounted {
 		selected[extension.ID] = true
-		mountPoints = append(mountPoints, MountPoint(extension))
 		failures, provided, err := observeExtension(root, extension, running)
 		if err != nil {
 			return generation.MergeObservation{}, fmt.Errorf("observe mounted extension %s: %w", extension.ID, err)
@@ -107,12 +105,17 @@ func observeMounted(root string, observation generation.MergeObservation, runnin
 		observation.AddMounted(extension.ID, extension.Ref.SHA256, failures...)
 	}
 
-	unselected, err := unselectedMounts(root, mountPoints, selected[generation.KubernetesExtensionName])
-	if err != nil {
-		return generation.MergeObservation{}, err
-	}
-	for _, mount := range unselected {
-		observation.AddMounted(mountName(mount), "", fmt.Sprintf("%s is mounted but not selected", mount))
+	// A live change that could not release a mount leaves it until the next
+	// boot. Nothing is provided from it unless it is linked, which is checked
+	// on a running system too.
+	if !running {
+		unselected, err := unselectedMounts(root, selected)
+		if err != nil {
+			return generation.MergeObservation{}, err
+		}
+		for _, mount := range unselected {
+			observation.AddMounted(mountName(mount), "", fmt.Sprintf("%s is mounted but not selected", mount))
+		}
 	}
 	prefixes, err := links(root, prefixDir)
 	if err != nil {
@@ -297,24 +300,22 @@ func loopDevice(root, number string) (name, file string, err error) {
 	return filepath.Base(dir), strings.TrimSuffix(string(data), "\n"), nil
 }
 
-// unselectedMounts returns the extension mounts that are not in selected,
-// without what is mounted inside them.
-func unselectedMounts(root string, selected []string, kubernetes bool) ([]string, error) {
+// unselectedMounts returns the mounts of extensions that are not in selected,
+// without what is mounted inside them. Several payloads of one extension can be
+// mounted at once, and its links select one.
+func unselectedMounts(root string, selected map[string]bool) ([]string, error) {
 	all, err := mountPoints(root)
 	if err != nil {
 		return nil, err
 	}
 	slices.Sort(all)
 	var unselected []string
-	within := func(mount string, parents []string) bool {
-		return slices.ContainsFunc(parents, func(parent string) bool {
-			return mount == parent || strings.HasPrefix(mount, parent+"/")
-		})
-	}
 	for _, mount := range slices.Compact(all) {
-		extension := strings.HasPrefix(mount, mountRoot+"/")
-		payload := mount == kubernetesrelease.MountedPayload && !kubernetes
-		if (extension || payload) && !within(mount, selected) && !within(mount, unselected) {
+		if !strings.HasPrefix(mount, mountRoot+"/") && mount != kubernetesrelease.MountedPayload {
+			continue
+		}
+		within := slices.ContainsFunc(unselected, func(parent string) bool { return strings.HasPrefix(mount, parent+"/") })
+		if !selected[mountName(mount)] && !within {
 			unselected = append(unselected, mount)
 		}
 	}
