@@ -180,11 +180,12 @@ func runEtcdDefragProof(ctx context.Context, katlctl katlctlRunner, runDir, conf
 // etcdProofQuota is small enough to fill with a few hundred configmap updates.
 const etcdProofQuota = 32 << 20
 
-// etcdProofBulkObjects ConfigMaps of 900 KiB exceed etcdProofOverfullQuota on
-// their own, and the cluster's own objects fit it once they are deleted.
+// etcdProofBulkObjects ConfigMaps of 900 KiB outgrow a quota set
+// etcdProofQuotaHeadroom above the cluster's own data. More would strain the
+// memory of the small control planes.
 const (
-	etcdProofBulkObjects   = 20
-	etcdProofOverfullQuota = 16 << 20
+	etcdProofBulkObjects   = 6
+	etcdProofQuotaHeadroom = 3 << 20
 )
 
 // runEtcdNoSpaceProof fills etcd past a lowered space quota and recovers it
@@ -323,6 +324,14 @@ func runEtcdNoSpaceProof(
 	}
 
 	// Hold more live data than a lower quota, which compaction cannot discard.
+	sizes, err = readSizes(ctx)
+	if err != nil {
+		return err
+	}
+	var overfullQuota uint64
+	for _, size := range sizes {
+		overfullQuota = max(overfullQuota, size.DBSize+etcdProofQuotaHeadroom)
+	}
 	bulkPath := filepath.Join(dir, "nospace-bulk")
 	if err := os.WriteFile(bulkPath, []byte(strings.Repeat("z", 900<<10)), 0o600); err != nil {
 		return err
@@ -336,7 +345,7 @@ func runEtcdNoSpaceProof(
 		bulk = append(bulk, name)
 	}
 	previous := lowered
-	lowered = command + "    - --quota-backend-bytes=" + strconv.Itoa(etcdProofOverfullQuota) + "\n"
+	lowered = command + "    - --quota-backend-bytes=" + strconv.FormatUint(overfullQuota, 10) + "\n"
 	if err := editQuota(previous, lowered); err != nil {
 		return err
 	}
