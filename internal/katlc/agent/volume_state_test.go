@@ -256,7 +256,7 @@ func TestInterruptedVolumeChangeNamesVolumes(t *testing.T) {
 	if _, err := AuditStartup(change.server.Store, change.server.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(change.server.BootMover, change.server.Store, change.server.Now()); err != nil {
+	if err := recoverInterruptedOperations(change.server.BootMover, change.server.Store, change.server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 

@@ -740,7 +740,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		if active, err := server.activeOperationIDs(); err != nil || len(active) != 1 {
 			t.Fatalf("active operations before recovery = %v, %v, want the interrupted upgrade", active, err)
 		}
-		if err := recoverInterruptedOperations(mover, store, now.Add(2*time.Minute)); err != nil {
+		if err := recoverInterruptedOperations(mover, store, now.Add(2*time.Minute), nil); err != nil {
 			t.Fatal(err)
 		}
 		if active, err := server.activeOperationIDs(); err != nil || len(active) != 0 {

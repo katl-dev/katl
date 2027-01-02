@@ -99,7 +99,12 @@ type UnfinishedApplyError struct {
 }
 
 func (e *UnfinishedApplyError) Error() string {
-	return fmt.Sprintf("the node still uses generation %s, which an unfinished live apply left in use. Run that 'katlctl cluster apply' again with the same configuration, or run 'katlctl node reboot %s' to return to generation %s; then apply this configuration", e.Generation, e.NodeName, e.Previous)
+	return e.State() + "; then apply this configuration"
+}
+
+// State describes what the interrupted apply left and the two ways out of it.
+func (e *UnfinishedApplyError) State() string {
+	return fmt.Sprintf("the node still uses generation %s, which an unfinished live apply left in use. Run that 'katlctl cluster apply' again with the same configuration, or run 'katlctl node reboot %s' to return to generation %s", e.Generation, e.NodeName, e.Previous)
 }
 
 // admitUnfinished refuses every configuration but the unfinished generation's

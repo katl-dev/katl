@@ -254,7 +254,7 @@ func TestRecoverPromotedUpgradeNotRunningAfterReboot(t *testing.T) {
 	if _, err := AuditStartup(u.store, now, deferred...); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(restarted.BootMover, u.store, now, deferred...); err != nil {
+	if err := recoverInterruptedOperations(restarted.BootMover, u.store, now, nil, deferred...); err != nil {
 		t.Fatal(err)
 	}
 

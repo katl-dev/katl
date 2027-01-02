@@ -155,7 +155,7 @@ func TestUnfinishedUpgradeReleasesRuntime(t *testing.T) {
 					t.Fatal(err)
 				}
 				mover, _ := newBootMover(t, root, "boot-1", "gen0")
-				if err := recoverInterruptedOperations(mover, store, executor.Now()); err != nil {
+				if err := recoverInterruptedOperations(mover, store, executor.Now(), nil); err != nil {
 					t.Fatal(err)
 				}
 			}

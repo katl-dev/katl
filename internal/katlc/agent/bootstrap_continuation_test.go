@@ -379,7 +379,7 @@ func TestBootstrapStoppedBeforeLocalAPIAccess(t *testing.T) {
 			if _, err := AuditStartup(server.Store, server.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 				t.Fatal(err)
 			}
 

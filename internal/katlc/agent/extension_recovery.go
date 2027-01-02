@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"slices"
@@ -18,13 +17,15 @@ import (
 // RevertExtensions can reverse the apply. It runs
 // before the candidate is discarded, because that reads the candidate's images.
 // After a reboot there is nothing to restore: the boot activated the selected
-// generation. The caller holds the node mutation lock.
-func (e *Executor) restoreInterruptedExtensions(ctx context.Context, bootID string, deferred []string) error {
+// generation. It returns why it could not, by operation, for the
+// outcome of that operation. The caller holds the node mutation lock.
+func (e *Executor) restoreInterruptedExtensions(ctx context.Context, bootID string, deferred []string) map[string]error {
 	records, err := readableOperations(e.Store)
 	if err != nil {
-		return err
+		// recoverInterruptedOperations reads the same records and reports it.
+		return nil
 	}
-	var failures []error
+	failures := map[string]error{}
 	for _, record := range records {
 		if record.Terminal || record.Interruption == "" || slices.Contains(deferred, record.OperationID) || !ranInBoot(record, bootID) {
 			continue
@@ -33,10 +34,11 @@ func (e *Executor) restoreInterruptedExtensions(ctx context.Context, bootID stri
 			continue
 		}
 		if err := e.restoreExtensions(ctx, record); err != nil {
-			failures = append(failures, fmt.Errorf("restore extensions of operation %s: %w", record.OperationID, err))
+			log.Printf("restore extensions of operation %s: %v", record.OperationID, err)
+			failures[record.OperationID] = err
 		}
 	}
-	return errors.Join(failures...)
+	return failures
 }
 
 func (e *Executor) restoreExtensions(ctx context.Context, record operation.OperationRecord) error {
