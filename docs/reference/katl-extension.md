@@ -100,8 +100,8 @@ the [SPDX License List](https://spdx.org/licenses/) and its exceptions, such as
 `Apache-2.0 OR MIT`. `LicenseRef-` and `DocumentRef-` references are refused.
 `${version}` and `${arch}` are the only substitutions in a URL. Put a
 `# renovate:` annotation on the line above an entry to let Renovate update it.
-`install` entries copy a source file, or a member of a tar or gzip-compressed
-tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
+`install` entries copy a source file, or a member of a plain, gzip-compressed or
+zstd-compressed tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
 join the sysext. The files under `rootfs/etc` become a confext.
 
 An extension's files live under one private prefix, `/opt/katl/NAME`, and they
@@ -170,7 +170,8 @@ build:
   sources: [source]
 ```
 
-`sh` runs the script in the unpacked tar or gzip-compressed tar source that
+`sh` runs the script in the unpacked tar source, plain or compressed with gzip
+or zstd, that
 `sources` names, which every version must have. When the archive holds one
 top-level directory, the script starts inside it. It installs under `$DESTDIR`,
 and only the paths that an extension may hold are accepted. `$SOURCE_DIR` is the
