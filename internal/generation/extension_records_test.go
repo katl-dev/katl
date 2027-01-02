@@ -503,6 +503,7 @@ func TestSetWriterVersionHasOneCallerPerBinary(t *testing.T) {
 		{"cmd/katlc/main.go", "main: uses SetWriterVersion", "the agent states its release"},
 		{"cmd/katlos-install/main.go", "main: uses SetWriterVersion", "the installer states its release"},
 		{"cmd/katl-generation-activate/main.go", "main: uses SetWriterVersion", "the activator writes generations through the agent package and states its release"},
+		{"internal/vmtest/extension_fixture.go", "recordAsDevelopment: uses SetWriterVersion", "the VM fixture writes a test guest's records as a development build"},
 		{"internal/vmtest/testcmd/configapply-smoke/main.go", "main: uses SetWriterVersion", "the test-only apply command writes generations"},
 	}
 	for _, problem := range ownershipProblems(t, nil, referenceViolations([]string{"SetWriterVersion"}, nil), allowlist) {

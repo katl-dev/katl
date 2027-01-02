@@ -699,11 +699,12 @@ func runOperationBackedBootstrapSmoke(t *testing.T, smoke operationBackedSmokeRu
 		}
 	}
 	// Power cuts run only in the bootstrap proof; the other proofs reuse this journey.
-	var powerCutNode *vmtest.RunningInstalledRuntimeNode
+	// So does the live extension change, on the node that no power cut restarts.
+	var powerCutNode, extensionNode *vmtest.RunningInstalledRuntimeNode
 	if proof == bootstrapProof {
-		powerCutNode = &cpNode
+		powerCutNode, extensionNode = &cpNode, &workerNode
 	}
-	if err := runPreCNIClusterApply(t, ctx, smoke, contextPath, addresses, kubeconfigPath, kubernetesBundle, powerCutNode); err != nil {
+	if err := runPreCNIClusterApply(t, ctx, smoke, contextPath, addresses, kubeconfigPath, kubernetesBundle, powerCutNode, extensionNode); err != nil {
 		collectKubectlDiagnostics(kubeconfigPath, result.RunDir)
 		collectTwoNodeDiagnostics("", nodes...)
 		finishTwoNodeResult(t, runner, scenario, result, vmtest.StatusFailed, err.Error())

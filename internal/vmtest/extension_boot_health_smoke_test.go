@@ -1,36 +1,18 @@
 package vmtest
 
 import (
-	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
-	"net"
-	"net/http"
-	"net/http/httptest"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/katl-dev/katl/internal/generation"
-	"github.com/katl-dev/katl/internal/installer/payloadbundle"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
-
-const extensionRegistryCAPath = "/var/lib/katl/test-artifacts/extension-registry-ca.pem"
 
 // serveGuestSystemExtension publishes a sysext containing files and returns a
 // pinned bundle reference, as serveGuestExtensionBundle does.
@@ -78,172 +60,6 @@ func buildGuestSysext(t *testing.T, ctx context.Context, level, name string, fil
 func serveGuestExtensionBundle(t *testing.T, ctx context.Context, guest *GuestControl, request systemextensionbundle.BuildRequest) string {
 	t.Helper()
 	return serveGuestExtensionRegistry(t, ctx, guest, request).refs[0]
-}
-
-// guestExtensionRegistry is a TLS bundle registry on the guest's default
-// gateway, so the guest and the workstation reach it by the same references.
-type guestExtensionRegistry struct {
-	// refs pins each published version in the order requested.
-	refs []string
-	// caDir holds the workstation's copy of the registry CA.
-	caDir string
-
-	mu          sync.Mutex
-	connections map[netip.Addr]int
-}
-
-// connectionsFrom counts accepted connections, including those of a client
-// that does not trust the registry CA and so never sends a request.
-func (r *guestExtensionRegistry) connectionsFrom(client netip.Addr) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.connections[client]
-}
-
-// serveGuestExtensionRegistry publishes each request, tagged by its artifact
-// version, into the repository named after it. The node resolves extension
-// selections itself, so its management agent is restarted to trust the
-// registry CA for the rest of this boot.
-func serveGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *GuestControl, requests ...systemextensionbundle.BuildRequest) *guestExtensionRegistry {
-	t.Helper()
-	repository := func(request systemextensionbundle.BuildRequest) string { return "katl-vmtest/" + request.Name }
-	// published is keyed by manifest path.
-	published := make(map[string]payloadbundle.Packed)
-	var layouts []string
-	for _, request := range requests {
-		layout := t.TempDir()
-		packed, _, err := systemextensionbundle.Export(ctx, layout, request, nil)
-		if err != nil {
-			t.Fatalf("export %s %s bundle: %v", request.Name, request.ArtifactVersion, err)
-		}
-		manifests := "/v2/" + repository(request) + "/manifests/"
-		published[manifests+request.ArtifactVersion], published[manifests+packed.ManifestDigest] = packed, packed
-		layouts = append(layouts, layout)
-	}
-
-	gateway := guestDefaultGateway(t, ctx, guest)
-	cert, caPEM := extensionRegistryCertificate(t, gateway)
-	registry := &guestExtensionRegistry{caDir: t.TempDir(), connections: make(map[netip.Addr]int)}
-	if err := os.WriteFile(filepath.Join(registry.caDir, "extension-registry-ca.pem"), caPEM, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	listener, err := net.Listen("tcp4", "0.0.0.0:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/v2/":
-			w.WriteHeader(http.StatusOK)
-		case strings.Contains(r.URL.Path, "/manifests/"):
-			packed, ok := published[r.URL.Path]
-			if !ok {
-				http.NotFound(w, r)
-				return
-			}
-			w.Header().Set("Content-Type", ocispec.MediaTypeImageManifest)
-			w.Header().Set("Docker-Content-Digest", packed.ManifestDigest)
-			http.ServeContent(w, r, "manifest.json", time.Time{}, bytes.NewReader(packed.Manifest))
-		case strings.Contains(r.URL.Path, "/blobs/"):
-			_, digest, _ := strings.Cut(r.URL.Path, "/blobs/")
-			if !strings.HasPrefix(digest, "sha256:") || strings.Contains(digest, "/") {
-				http.NotFound(w, r)
-				return
-			}
-			for _, layout := range layouts {
-				path := filepath.Join(layout, "blobs", "sha256", strings.TrimPrefix(digest, "sha256:"))
-				if _, err := os.Stat(path); err == nil {
-					w.Header().Set("Docker-Content-Digest", digest)
-					http.ServeFile(w, r, path)
-					return
-				}
-			}
-			http.NotFound(w, r)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	server.Listener = listener
-	server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
-		if client, err := netip.ParseAddrPort(conn.RemoteAddr().String()); err == nil && state == http.StateNew {
-			registry.mu.Lock()
-			defer registry.mu.Unlock()
-			registry.connections[client.Addr().Unmap()]++
-		}
-	}
-	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
-	server.StartTLS()
-	t.Cleanup(server.Close)
-
-	writeGuestFile(t, ctx, guest, extensionRegistryCAPath, caPEM, 0o644)
-	trustGuestExtensionRegistry(t, ctx, guest)
-	port := listener.Addr().(*net.TCPAddr).Port
-	host := net.JoinHostPort(gateway, strconv.Itoa(port))
-	for _, request := range requests {
-		version := request.ArtifactVersion
-		digest := published["/v2/"+repository(request)+"/manifests/"+version].ManifestDigest
-		registry.refs = append(registry.refs, host+"/"+repository(request)+":"+version+"@"+digest)
-	}
-	return registry
-}
-
-// trustGuestExtensionRegistry makes the agent trust the registry until the
-// node next boots.
-func trustGuestExtensionRegistry(t *testing.T, ctx context.Context, guest *GuestControl) {
-	t.Helper()
-	guestCommand(t, ctx, guest, "trust-extension-registry", "systemctl", "set-environment", "SSL_CERT_FILE="+extensionRegistryCAPath)
-	guestCommand(t, ctx, guest, "restart-agent-for-extension-registry", "systemctl", "restart", "katlc-agent.service")
-	guestCommand(t, ctx, guest, "agent-after-extension-registry", "systemctl", "is-active", "--quiet", "katlc-agent.service")
-}
-
-func guestOSReleaseValue(t *testing.T, ctx context.Context, guest *GuestControl, key string) string {
-	t.Helper()
-	for _, line := range strings.Split(readGuestFile(t, ctx, guest, "/usr/lib/os-release"), "\n") {
-		if value, ok := strings.CutPrefix(line, key+"="); ok {
-			return strings.Trim(value, `"`)
-		}
-	}
-	t.Fatalf("guest os-release has no %s", key)
-	return ""
-}
-
-func guestDefaultGateway(t *testing.T, ctx context.Context, guest *GuestControl) string {
-	t.Helper()
-	fields := strings.Fields(guestCommandOutput(t, ctx, guest, "default-route", "ip", "-4", "route", "show", "default"))
-	for i := range len(fields) - 1 {
-		if fields[i] == "via" && net.ParseIP(fields[i+1]) != nil {
-			return fields[i+1]
-		}
-	}
-	t.Fatalf("guest has no IPv4 default gateway: %q", fields)
-	return ""
-}
-
-func extensionRegistryCertificate(t *testing.T, gateway string) (tls.Certificate, []byte) {
-	t.Helper()
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	template := x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "katl vmtest extension registry"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
-		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true, IsCA: true,
-		IPAddresses: []net.IP{net.ParseIP(gateway)},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
-	cert, err := tls.X509KeyPair(certPEM, keyPEM)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cert, certPEM
 }
 
 // runExtensionBootHealthSmoke stages a trial generation whose extension
