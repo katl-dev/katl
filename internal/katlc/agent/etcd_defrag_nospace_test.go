@@ -209,7 +209,7 @@ func TestDefragmentEtcdKeepsNoSpaceAlarm(t *testing.T) {
 				return nil
 			}
 		}, want: "cp-3"},
-		{name: "a member stays at quota", setup: func(f *noSpaceEtcd) { f.sizeAfter["3"] = 8192 }, want: "cp-3 (8192 of 8192 bytes)"},
+		{name: "a member stays at quota", setup: func(f *noSpaceEtcd) { f.sizeAfter["3"] = 8192 }, want: "cp-3 (8192 of 8192 bytes); the data it holds does not fit the quota; delete Kubernetes objects you no longer need with kubectl"},
 		{name: "a member stays at the unreported default quota", setup: func(f *noSpaceEtcd) { f.defaultQuota, f.sizeAfter["3"] = true, 3<<30 }, want: "cp-3 (3221225472 of 2147483648 bytes)"},
 		{name: "corruption found during the run", setup: func(f *noSpaceEtcd) {
 			f.onDefrag = func(id string) error {
