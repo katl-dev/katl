@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/katl-dev/katl/internal/efiboot"
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/extensionimage/extensionimagetest"
 	"github.com/katl-dev/katl/internal/extensionprovenance"
 	"github.com/katl-dev/katl/internal/extensionrecord"
@@ -155,6 +156,8 @@ const (
 	targetReadsUninventoried = "target that reads uninventoried records"
 	targetPredatesThem       = "target that predates uninventoried records"
 	targetRefusesThem        = "target that does not admit the extension"
+	targetChangesShim        = "target without the shim the extension needs"
+	retainedDamaged          = "retained image that no longer matches its digest"
 	publicationFails         = "candidate that cannot be published"
 	targetWarnsAboutThem     = "target that will stop accepting the extension"
 	targetLayersCollide      = "target whose layers collide with the extension"
@@ -273,6 +276,16 @@ func TestHostUpgradePlanWarnsAboutLegacyBundles(t *testing.T) {
 	exerciseHostUpgrade(t, OperationKindHostUpgrade, true, "", false, "", targetWarnsAboutThem)
 }
 
+// The node's extension needs a containerd shim version that the running
+// release provides and the target does not.
+func TestHostUpgradeRefusesAKeptExtensionTheTargetShimDoesNotSatisfy(t *testing.T) {
+	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, "", false, "", targetChangesShim)
+}
+
+func TestHostUpgradeStopsBeforeStagingOnADamagedKeptImage(t *testing.T) {
+	exerciseHostUpgrade(t, operationKindHostUpgradeHandoff, true, "", false, "", retainedDamaged)
+}
+
 // The stored record of the node's extension provides a file that the target's
 // own layer provides, which only the path check of the resulting generation
 // sees.
@@ -365,6 +378,22 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	if extensions == targetRefusesThem {
 		selected.Extensions[0].Record.ArtifactKind = systemextensionbundle.ABIArtifactKind
 	}
+	if extensions == targetChangesShim {
+		record := &selected.Extensions[0].Record
+		record.ArtifactKind = systemextensionbundle.ABIArtifactKind
+		record.Requires = []extensionfacts.Requirement{{Kind: "interface", Name: "containerd.shim", Comparison: "any-of", Operand: json.RawMessage(`["3"]`)}}
+		running := targetfacts.Facts{
+			SchemaVersion: 3, Architecture: "x86_64",
+			Interfaces: targetfacts.Interfaces{Systemd: 262, ContainerdConfig: 3, ContainerdShim: []int{3}},
+			Kernel:     targetfacts.Kernel{Flavour: "standard", Release: "6.12.0"},
+			Policy:     targetfacts.ExtensionPolicy(),
+		}
+		data, err := json.Marshal(running)
+		if err != nil {
+			t.Fatal(err)
+		}
+		writeTestFile(t, filepath.Join(root, targetfacts.RecordPath), string(data))
+	}
 	if extensions == targetLayersCollide || extensions == targetLayersOverlap {
 		image := &selected.Extensions[0].Record.Images[0]
 		image.Uninventoried = ""
@@ -389,6 +418,9 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		if err := os.Remove(filepath.Join(dir, "extensions.json")); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if extensions == retainedDamaged {
+		writeTestFile(t, filepath.Join(root, previous.Sysexts[1].Path), "damaged image")
 	}
 	previousManifest.Node.Identity.SSH.AuthorizedKeys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm katl@example"}
 	previousManifest.Install.TargetDisk.ByID = "/dev/disk/by-id/test-root"
@@ -481,7 +513,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 	if extensions == targetLayersCollide {
 		writeUpgradeTargetFacts(t, payload, "accept-and-warn")
 	}
-	if extensions == targetLayersOverlap {
+	if extensions == targetLayersOverlap || extensions == targetChangesShim {
 		writeUpgradeTargetFacts(t, payload, "none")
 	}
 	store, err := operation.NewStore(filepath.Join(root, "var/lib/katl/operations"))
@@ -799,7 +831,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 			t.Fatal(err)
 		}
 	}
-	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem && extensions != targetLayersCollide && extensions != requiredUnadmitted && extensions != sourceRecordsLost {
+	if kind == OperationKindHostUpgrade && !refused && interrupt == "" && extensions != targetRefusesThem && extensions != targetLayersCollide && extensions != requiredUnadmitted && extensions != sourceRecordsLost && extensions != targetChangesShim && extensions != retainedDamaged {
 		// The previous release did not enable a time service, so the plan says
 		// that this one will.
 		planned, err := executor.planHostUpgrade(t.Context(), record, payload)
@@ -847,7 +879,7 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 		}
 		return
 	}
-	if extensions == targetRefusesThem || extensions == targetLayersCollide || extensions == requiredUnadmitted || extensions == sourceRecordsLost {
+	if slices.Contains([]string{targetRefusesThem, targetLayersCollide, requiredUnadmitted, sourceRecordsLost, targetChangesShim, retainedDamaged}, extensions) {
 		want := "runtime " + nextVersion + " advertises no extension facts"
 		if extensions == targetLayersCollide {
 			want = `Katl layer "katl-endpoint-advertiser"`
@@ -861,8 +893,18 @@ func exerciseHostUpgrade(t *testing.T, kind string, staysHealthy bool, encrypted
 				t.Fatalf("Execute() error = %v, want damaged records", err)
 			}
 		}
+		if extensions == targetChangesShim {
+			want = `system extension "registry.example/driver": requirement interface "containerd.shim" any-of ["3"] is unsatisfied (target advertises ["2"])`
+		}
+		if extensions == retainedDamaged {
+			want = "cannot be inspected for the upgrade"
+		}
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("Execute() error = %v, want %q", err, want)
+		}
+		failed, err := store.Read(record.OperationID)
+		if err != nil || failed.Phase != "verify-katlos-image" || failed.ExternalMutationStarted {
+			t.Fatalf("refused upgrade record = %+v, %v; want it failed in verify-katlos-image before mutation", failed, err)
 		}
 		dir, err := generation.GenerationDir(root, "gen1")
 		if err != nil {

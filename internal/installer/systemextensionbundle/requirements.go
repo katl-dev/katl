@@ -1,6 +1,7 @@
 package systemextensionbundle
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -221,7 +222,7 @@ func Evaluate(requires []extensionfacts.Requirement, facts Facts) error {
 		}
 		if !satisfiedBy(requirement, values) {
 			message := fmt.Sprintf("requirement %s %s %s is unsatisfied (target advertises %q)",
-				requirementLabel(requirement), requirement.Comparison, requirement.Operand, values)
+				requirementLabel(requirement), requirement.Comparison, operandLabel(requirement.Operand), values)
 			switch requirement.Kind {
 			case "abi":
 				message += ". Select a bundle supported by this release or use a target that advertises the required ABI"
@@ -243,6 +244,15 @@ func requirementLabel(r extensionfacts.Requirement) string {
 		return fmt.Sprintf("%s %q", r.Kind, r.Name)
 	}
 	return r.Kind
+}
+
+// operandLabel keeps an operand on one line: a stored record holds it indented.
+func operandLabel(operand json.RawMessage) string {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, operand); err != nil {
+		return string(operand)
+	}
+	return compact.String()
 }
 
 func satisfiedBy(r extensionfacts.Requirement, values []string) bool {

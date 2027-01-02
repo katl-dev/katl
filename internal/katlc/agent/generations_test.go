@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -10,10 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/katl-dev/katl/internal/extensionfacts"
 	"github.com/katl-dev/katl/internal/generation"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle/bundletest"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/targetfacts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -393,5 +398,59 @@ func TestSelectGenerationLeavesAnUnreadableOne(t *testing.T) {
 				t.Fatalf("list = %v", list)
 			}
 		})
+	}
+}
+
+// Returning to a generation restores what it recorded. Its extensions are not
+// judged again, even where the running release would no longer admit them.
+func TestSelectGenerationDoesNotEvaluateTheExtensionsItRestores(t *testing.T) {
+	server := retainingServer(t, nil)
+	server.MountBootRoot = func(context.Context, string) error { return nil }
+	root := server.Root
+	writeTestFile(t, filepath.Join(root, "dev/vda3"), string(testBootRootImage()))
+	spec, _, err := generation.ReadGeneration(root, "earlier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.GenerationID = "extended"
+	spec.Sysexts, spec.Confexts = nil, nil
+	spec.Boot.LoaderEntryPath = "loader/entries/katl-extended.conf"
+	node := bootstrapRuntimeManifest("control-plane")
+	node.Install.WipeTarget = true
+	node.KatlosImage.LocalRef = "katlos.squashfs"
+	node.KatlosImage.SizeBytes = 1
+	node.Node.Identity.SSH.AuthorizedKeys = []string{"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVm katl@example"}
+	node.Install.TargetDisk.ByID = "/dev/disk/by-id/test-root"
+	records := bundletest.Select(t, root, &spec, &node.Node)
+	records.Extensions[0].Record.ArtifactKind = systemextensionbundle.ABIArtifactKind
+	records.Extensions[0].Record.Requires = []extensionfacts.Requirement{{Kind: "abi", Comparison: "equals", Operand: json.RawMessage(`"katl-extension-999"`)}}
+	runtime := systemextensionbundle.Runtime{Root: spec.Root, TargetFacts: func() (targetfacts.Facts, error) { return targetfacts.Facts{}, nil }}
+	if err := systemextensionbundle.Decide(runtime, node.Node, records.Extensions); err == nil {
+		t.Fatal("the fixture's selection is admissible, so selecting it shows nothing")
+	}
+	state, err := generation.NewGenerationStatus(spec, generation.CommitStateCommitted, generation.BootStateGood, generation.HealthStateHealthy, spec.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := generation.WriteGeneration(root, spec, state, records); err != nil {
+		t.Fatal(err)
+	}
+	if err := configapply.WriteGenerationManifest(root, spec.GenerationID, node); err != nil {
+		t.Fatal(err)
+	}
+	writeTestBootArtifacts(t, root, spec)
+
+	if _, err := server.SelectGeneration(t.Context(), &agentapi.GenerationMutationRequest{
+		GenerationId: "extended", ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName,
+		ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
+	}); err != nil {
+		t.Fatalf("SelectGeneration() error = %v", err)
+	}
+	selection, err := generation.ReadBootSelection(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selection.DefaultGenerationID != "extended" {
+		t.Fatalf("default generation = %q, want extended", selection.DefaultGenerationID)
 	}
 }
