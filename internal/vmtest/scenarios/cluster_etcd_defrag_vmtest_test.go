@@ -2,6 +2,7 @@ package scenarios
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,13 +38,15 @@ func runEtcdDefragProof(ctx context.Context, katlctl katlctlRunner, runDir, conf
 			return agent.ToolResult{}, fmt.Errorf("%s has no observed etcd container", node.Name)
 		}
 		run := func(ctx context.Context, argv []string, _ func(int)) agent.ToolResult {
-			result, err := runNodeCommand(ctx, node, argv, 32<<10)
+			result, err := runNodeCommandWithin(ctx, node, agent.EtcdDefragCommandTimeout, argv, 32<<10)
 			if err != nil {
 				return agent.ToolResult{Err: err}
 			}
 			return agent.ToolResult{Stdout: result.Stdout, Stderr: result.Stderr, ExitStatus: int(result.ExitStatus)}
 		}
-		return agent.RunEtcdctl(ctx, run, container, agent.LocalEtcdEndpoint, args...)
+		// etcdctl's default deadline is too short for a loaded host. A later
+		// flag in args overrides this one.
+		return agent.RunEtcdctl(ctx, run, container, agent.LocalEtcdEndpoint, append([]string{"--command-timeout=1m"}, args...)...)
 	}
 	readSizes := func(ctx context.Context) (map[string]defragProofSize, error) {
 		sizes := make(map[string]defragProofSize, len(nodes))
@@ -67,7 +70,7 @@ func runEtcdDefragProof(ctx context.Context, katlctl katlctlRunner, runDir, conf
 	if err != nil {
 		return err
 	}
-	if _, err := runEtcd(ctx, nodes[0], "compact", revision, "--physical"); err != nil {
+	if _, err := runEtcd(ctx, nodes[0], "compact", revision, "--physical", "--command-timeout="+agent.EtcdDefragCommandTimeout.String()); err != nil {
 		return fmt.Errorf("compact fixture at revision %s: %w", revision, err)
 	}
 	// A physical compaction can become visible at different times on each
@@ -170,6 +173,139 @@ func runEtcdDefragProof(ctx context.Context, katlctl katlctlRunner, runDir, conf
 		!strings.Contains(progress, "etcd defrag node=cp-2 status=done ") ||
 		!strings.HasPrefix(string(stdout), "etcd defrag complete members=1 reclaimed=") {
 		return fmt.Errorf("single-member defrag: %v\n%s\n%s", err, stdout, progress)
+	}
+	return runEtcdNoSpaceProof(ctx, katlctl, dir, configPath, kubeconfig, nodes, containers, runEtcd, readSizes)
+}
+
+// etcdProofQuota is small enough to fill with a few hundred configmap updates.
+const etcdProofQuota = 32 << 20
+
+// runEtcdNoSpaceProof fills etcd past a lowered space quota and recovers it
+// through katlctl. It restores the static pods for the proofs that follow.
+func runEtcdNoSpaceProof(
+	ctx context.Context,
+	katlctl katlctlRunner,
+	dir, configPath, kubeconfig string,
+	nodes []vmtest.RunningInstalledRuntimeNode,
+	containers map[string]string,
+	runEtcd func(context.Context, vmtest.RunningInstalledRuntimeNode, ...string) (agent.ToolResult, error),
+	readSizes func(context.Context) (map[string]defragProofSize, error),
+) (err error) {
+	const manifest = "/etc/kubernetes/manifests/etcd.yaml"
+	flag := "--quota-backend-bytes=" + strconv.Itoa(etcdProofQuota)
+	// Restart one member at a time so the cluster keeps quorum.
+	editQuota := func(old, new string) error {
+		for _, node := range nodes {
+			previous := containers[node.Name]
+			result, err := runNodeCommand(ctx, node, []string{"systemd-run", "--quiet", "--collect", "--wait", "--pipe", "/bin/sh", "-c", "cat " + manifest}, 64<<10)
+			if err != nil || result.ExitStatus != 0 || !strings.Contains(string(result.Stdout), old) {
+				return fmt.Errorf("read %s etcd manifest: %v %s", node.Name, err, result.GetStderr())
+			}
+			contents := base64.StdEncoding.EncodeToString([]byte(strings.Replace(string(result.Stdout), old, new, 1)))
+			// Rename into place so kubelet never reads a partial manifest.
+			script := "echo " + contents + " | base64 -d > /etc/kubernetes/etcd-vmtest.yaml && mv /etc/kubernetes/etcd-vmtest.yaml " + manifest
+			result, err = runNodeCommand(ctx, node, []string{"systemd-run", "--quiet", "--collect", "--wait", "--pipe", "/bin/sh", "-c", script}, 4<<10)
+			if err != nil || result.ExitStatus != 0 {
+				return fmt.Errorf("write %s etcd manifest: %v %s", node.Name, err, result.GetStderr())
+			}
+			wait, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			backoff := retry.NewBackoff(time.Second, 5*time.Second)
+			_, err = retry.Await(wait, &backoff, func(ctx context.Context) (struct{}, bool, error) {
+				result, err := runNodeCommand(ctx, node, []string{"crictl", "ps", "--name", "etcd", "--state", "Running", "--quiet"}, 4<<10)
+				if err != nil {
+					return struct{}{}, false, nil
+				}
+				fields := strings.Fields(string(result.Stdout))
+				if len(fields) != 1 || fields[0] == previous {
+					return struct{}{}, false, nil
+				}
+				containers[node.Name] = fields[0]
+				_, err = runEtcd(ctx, node, "endpoint", "health")
+				return struct{}{}, err == nil, nil
+			}, nil)
+			cancel()
+			if err != nil {
+				return fmt.Errorf("wait for %s etcd to restart: %w", node.Name, err)
+			}
+		}
+		return nil
+	}
+	const command = "    - etcd\n"
+	lowered := command + "    - " + flag + "\n"
+	if err := editQuota(command, lowered); err != nil {
+		return err
+	}
+	defer func() {
+		err = errors.Join(err, editQuota(lowered, command))
+	}()
+
+	patchPath := filepath.Join(dir, "nospace-patch.json")
+	write := func(value string) error {
+		if err := os.WriteFile(patchPath, []byte(`{"data":{"payload":"`+value+`"}}`), 0o600); err != nil {
+			return err
+		}
+		_, err := kubectlOutput(ctx, kubeconfig, "--request-timeout=10s", "-n", "default", "patch", "configmap", "etcd-defrag-fixture", "--type=merge", "--patch-file", patchPath)
+		return err
+	}
+	payload := strings.Repeat("y", 256<<10-3)
+	// A write can also fail because a loaded host is slow, so the alarm itself
+	// decides when etcd is full.
+	full := false
+	var lastErr error
+	for i := 0; !full && i < 2*etcdProofQuota/len(payload); i++ {
+		if err := write(fmt.Sprintf("%03d%s", i, payload)); err != nil {
+			alarms, alarmErr := runEtcd(ctx, nodes[0], "alarm", "list")
+			lastErr = errors.Join(err, alarmErr)
+			full = strings.Contains(string(alarms.Stdout), "NOSPACE")
+		}
+	}
+	if !full {
+		return fmt.Errorf("etcd raised no NOSPACE alarm past its lowered quota, last error: %v", lastErr)
+	}
+
+	// A loaded host can make an etcd call outlast its deadline, which katlctl
+	// answers with a rerun.
+	rerun := func(label string, args ...string) (stdout []byte, progress string, err error) {
+		settle, cancel := context.WithTimeout(ctx, 5*time.Minute)
+		defer cancel()
+		backoff := retry.NewBackoff(5*time.Second, 30*time.Second)
+		_, waitErr := retry.Await(settle, &backoff, func(context.Context) (struct{}, bool, error) {
+			stdout, progress, err = runProofKatlctl(ctx, katlctl, dir, label, args...)
+			slow := strings.Contains(progress, "timed out") || strings.Contains(progress, "context deadline exceeded")
+			return struct{}{}, err == nil || !slow, nil
+		}, nil)
+		return stdout, progress, errors.Join(err, waitErr)
+	}
+	_, progress, err := rerun("nospace-single", "cluster", "etcd", "defrag", "cp-2", "--config", configPath)
+	if err == nil || !strings.Contains(progress, "cannot be limited to one member") {
+		return fmt.Errorf("single-member defrag under NOSPACE: %v\n%s", err, progress)
+	}
+	stdout, progress, err := rerun("nospace", "cluster", "etcd", "defrag", "--config", configPath)
+	if err != nil || !strings.Contains(string(stdout), "cleared-alarm=NOSPACE") || !strings.Contains(progress, "compacted revision=") {
+		return fmt.Errorf("NOSPACE recovery: %v\n%s\n%s", err, stdout, progress)
+	}
+	alarms, err := runEtcd(ctx, nodes[0], "alarm", "list")
+	if err != nil || strings.TrimSpace(string(alarms.Stdout)) != "" {
+		return fmt.Errorf("alarms after recovery: %v %s", err, alarms.Stdout)
+	}
+	sizes, err := readSizes(ctx)
+	if err != nil {
+		return err
+	}
+	for name, size := range sizes {
+		if size.DBSize >= etcdProofQuota/2 {
+			return fmt.Errorf("%s database is %d bytes after recovery", name, size.DBSize)
+		}
+	}
+	// kube-apiserver can take a moment to accept writes again.
+	settle, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	backoff := retry.NewBackoff(time.Second, 5*time.Second)
+	if _, err := retry.Await(settle, &backoff, func(context.Context) (struct{}, bool, error) {
+		err := write("recovered")
+		return struct{}{}, err == nil, err
+	}, func(error) bool { return true }); err != nil {
+		return fmt.Errorf("write after recovery: %w", err)
 	}
 	return nil
 }

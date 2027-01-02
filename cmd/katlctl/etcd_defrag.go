@@ -23,6 +23,7 @@ type etcdDefragClient interface {
 type etcdDefragCommands struct {
 	members string
 	retry   string
+	all     string
 }
 
 func newEtcdDefragCommand(ctx context.Context, stdout, stderr io.Writer) *cobra.Command {
@@ -100,7 +101,7 @@ func runEtcdDefrag(ctx context.Context, opts etcdOptions, targetName string, std
 	if err != nil {
 		return err
 	}
-	req := &agentapi.DefragmentEtcdRequest{ExpectedClusterId: report.GetClusterId()}
+	req := &agentapi.DefragmentEtcdRequest{ExpectedClusterId: report.GetClusterId(), RecoverNospace: true}
 	if target.Name != "" {
 		target = withReportedKubernetesAddress(ctx, target, stderr)
 		peerURL := target.EtcdPeerURL()
@@ -118,7 +119,7 @@ func runEtcdDefrag(ctx context.Context, opts etcdOptions, targetName string, std
 	if opts.coordinator != "" {
 		flags += " --coordinator " + shellQuote(opts.coordinator)
 	}
-	commands := etcdDefragCommands{members: "katlctl cluster etcd members" + flags, retry: "katlctl cluster etcd defrag" + flags}
+	commands := etcdDefragCommands{members: "katlctl cluster etcd members" + flags, retry: "katlctl cluster etcd defrag" + flags, all: "katlctl cluster etcd defrag" + flags}
 	if target.Name != "" {
 		commands.retry += " " + shellQuote(target.Name)
 	}
@@ -153,18 +154,41 @@ func receiveEtcdDefrag(stream grpc.ServerStreamingClient[agentapi.EtcdDefragEven
 		order = append(order, name)
 	}
 	fmt.Fprintf(stderr, "etcd defrag coordinator=%s order=%s leader=%s\n", coordinator, strings.Join(order, ","), leader)
+	recovering := len(plan.GetAlarms()) != 0
+	if recovering {
+		fmt.Fprintf(stderr, "etcd defrag alarm=NOSPACE compacting history, defragmenting every member, then clearing the alarm\n")
+	}
+	var compacted int64
+	var cleared bool
 
 	var completed []string
 	var reclaimed uint64
 	var currentID string
 	for {
 		event, err := stream.Recv()
-		if errors.Is(err, io.EOF) && len(completed) == len(plan.GetMembers()) {
-			_, err := fmt.Fprintf(stdout, "etcd defrag complete members=%d reclaimed=%d\n", len(completed), reclaimed)
+		if errors.Is(err, io.EOF) && len(completed) == len(plan.GetMembers()) && cleared == recovering {
+			recovery := ""
+			if recovering {
+				recovery = fmt.Sprintf(" compacted-revision=%d cleared-alarm=NOSPACE", compacted)
+			}
+			_, err := fmt.Fprintf(stdout, "etcd defrag complete members=%d reclaimed=%d%s\n", len(completed), reclaimed, recovery)
 			return err
+		}
+		if errors.Is(err, io.EOF) && len(completed) == len(plan.GetMembers()) {
+			err = errors.New("agent closed the stream before clearing the NOSPACE alarm")
 		}
 		if err != nil {
 			return etcdDefragStopped(plan, names, currentID, completed, commands, err)
+		}
+		if alarm := event.GetAlarm(); alarm != nil {
+			if alarm.GetDisarmed() {
+				cleared = true
+				fmt.Fprintln(stderr, "etcd defrag alarm=NOSPACE cleared")
+				continue
+			}
+			compacted = alarm.GetCompactedRevision()
+			fmt.Fprintf(stderr, "etcd defrag alarm=NOSPACE compacted revision=%d; older history is discarded\n", compacted)
+			continue
 		}
 		member := event.GetMember()
 		name, pending := names[member.GetId()]
@@ -199,6 +223,8 @@ func etcdDefragStartError(coordinator string, commands etcdDefragCommands, err e
 		return fmt.Errorf("node %s closed the defragmentation stream before sending a plan", coordinator)
 	case status.Code(err) == codes.Unimplemented:
 		return etcdDefragUnsupported(coordinator)
+	case status.Code(err) == codes.InvalidArgument:
+		return fmt.Errorf("%s. No member was defragmented. Run %s", status.Convert(err).Message(), commands.all)
 	case status.Code(err) == codes.FailedPrecondition:
 		return fmt.Errorf("%s. No member was defragmented. Check %s, then rerun %s", status.Convert(err).Message(), commands.members, commands.retry)
 	default:

@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -43,12 +42,12 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 	if local == nil {
 		return status.Error(codes.FailedPrecondition, "local etcd member is not in the member list; take the snapshot on another control plane")
 	}
-	if !etcdMemberCanSnapshot(local) {
+	if !etcdMemberHealthyExceptNoSpace(local) {
 		return status.Errorf(codes.FailedPrecondition, "local etcd member is not healthy: %s; take the snapshot on another control plane", strings.TrimSpace(local.GetHealthError()))
 	}
 	var serving uint32
 	for _, member := range report.GetMembers() {
-		if etcdMemberCanSnapshot(member) {
+		if etcdMemberHealthyExceptNoSpace(member) {
 			serving++
 		}
 	}
@@ -145,17 +144,4 @@ func (s *Server) SaveEtcdSnapshot(_ *agentapi.SaveEtcdSnapshotRequest, stream gr
 			return status.Errorf(codes.Internal, "read etcd snapshot: %v", err)
 		}
 	}
-}
-
-// etcdctl reports a member unhealthy while any alarm is active, and names the
-// alarms only after a linearizable read through that member succeeded. NOSPACE
-// rejects writes and leaves the data readable, so such a member can still be
-// backed up before recovery. Any other alarm refuses.
-func etcdMemberCanSnapshot(member *agentapi.EtcdMember) bool {
-	if member.GetHealthy() {
-		return true
-	}
-	report, ok := strings.CutPrefix(member.GetHealthError(), "Active Alarm(s): ")
-	alarms := strings.Fields(report)
-	return ok && len(alarms) > 0 && !slices.ContainsFunc(alarms, func(alarm string) bool { return alarm != "NOSPACE" })
 }

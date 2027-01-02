@@ -2394,8 +2394,11 @@ type DefragmentEtcdRequest struct {
 	ExpectedClusterId string                 `protobuf:"bytes,1,opt,name=expected_cluster_id,json=expectedClusterId,proto3" json:"expected_cluster_id,omitempty"`
 	MemberId          string                 `protobuf:"bytes,2,opt,name=member_id,json=memberId,proto3" json:"member_id,omitempty"`
 	MemberName        string                 `protobuf:"bytes,3,opt,name=member_name,json=memberName,proto3" json:"member_name,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// The client reports EtcdDefragAlarm events and accepts that recovering
+	// from a NOSPACE alarm discards etcd history.
+	RecoverNospace bool `protobuf:"varint,4,opt,name=recover_nospace,json=recoverNospace,proto3" json:"recover_nospace,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *DefragmentEtcdRequest) Reset() {
@@ -2447,6 +2450,13 @@ func (x *DefragmentEtcdRequest) GetMemberName() string {
 		return x.MemberName
 	}
 	return ""
+}
+
+func (x *DefragmentEtcdRequest) GetRecoverNospace() bool {
+	if x != nil {
+		return x.RecoverNospace
+	}
+	return false
 }
 
 type EtcdDefragEvent struct {
@@ -2708,11 +2718,13 @@ func (x *EtcdDefragMember) GetDbSizeInUseAfter() uint64 {
 }
 
 type EtcdDefragAlarm struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Disarmed      bool                   `protobuf:"varint,1,opt,name=disarmed,proto3" json:"disarmed,omitempty"`
-	Reason        string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state    protoimpl.MessageState `protogen:"open.v1"`
+	Disarmed bool                   `protobuf:"varint,1,opt,name=disarmed,proto3" json:"disarmed,omitempty"`
+	Reason   string                 `protobuf:"bytes,2,opt,name=reason,proto3" json:"reason,omitempty"`
+	// The revision whose older history was discarded.
+	CompactedRevision int64 `protobuf:"varint,3,opt,name=compacted_revision,json=compactedRevision,proto3" json:"compacted_revision,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *EtcdDefragAlarm) Reset() {
@@ -2757,6 +2769,13 @@ func (x *EtcdDefragAlarm) GetReason() string {
 		return x.Reason
 	}
 	return ""
+}
+
+func (x *EtcdDefragAlarm) GetCompactedRevision() int64 {
+	if x != nil {
+		return x.CompactedRevision
+	}
+	return 0
 }
 
 type EtcdSnapshotChunk struct {
@@ -8919,12 +8938,13 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"expires_at\x18\x02 \x01(\tR\texpiresAt\x121\n" +
 	"\x14discovery_kubeconfig\x18\x03 \x01(\fR\x13discoveryKubeconfig\"\x16\n" +
 	"\x14GetEtcdStatusRequest\"\x19\n" +
-	"\x17SaveEtcdSnapshotRequest\"\x85\x01\n" +
+	"\x17SaveEtcdSnapshotRequest\"\xae\x01\n" +
 	"\x15DefragmentEtcdRequest\x12.\n" +
 	"\x13expected_cluster_id\x18\x01 \x01(\tR\x11expectedClusterId\x12\x1b\n" +
 	"\tmember_id\x18\x02 \x01(\tR\bmemberId\x12\x1f\n" +
 	"\vmember_name\x18\x03 \x01(\tR\n" +
-	"memberName\"\xc2\x01\n" +
+	"memberName\x12'\n" +
+	"\x0frecover_nospace\x18\x04 \x01(\bR\x0erecoverNospace\"\xc2\x01\n" +
 	"\x0fEtcdDefragEvent\x123\n" +
 	"\x04plan\x18\x01 \x01(\v2\x1d.katl.agent.v1.EtcdDefragPlanH\x00R\x04plan\x129\n" +
 	"\x06member\x18\x02 \x01(\v2\x1f.katl.agent.v1.EtcdDefragMemberH\x00R\x06member\x126\n" +
@@ -8942,10 +8962,11 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x0edb_size_before\x18\x05 \x01(\x04R\fdbSizeBefore\x120\n" +
 	"\x15db_size_in_use_before\x18\x06 \x01(\x04R\x11dbSizeInUseBefore\x12\"\n" +
 	"\rdb_size_after\x18\a \x01(\x04R\vdbSizeAfter\x12.\n" +
-	"\x14db_size_in_use_after\x18\b \x01(\x04R\x10dbSizeInUseAfter\"E\n" +
+	"\x14db_size_in_use_after\x18\b \x01(\x04R\x10dbSizeInUseAfter\"t\n" +
 	"\x0fEtcdDefragAlarm\x12\x1a\n" +
 	"\bdisarmed\x18\x01 \x01(\bR\bdisarmed\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"\\\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\x12-\n" +
+	"\x12compacted_revision\x18\x03 \x01(\x03R\x11compactedRevision\"\\\n" +
 	"\x11EtcdSnapshotChunk\x123\n" +
 	"\x04info\x18\x01 \x01(\v2\x1f.katl.agent.v1.EtcdSnapshotInfoR\x04info\x12\x12\n" +
 	"\x04data\x18\x02 \x01(\fR\x04data\"\xd4\x01\n" +
