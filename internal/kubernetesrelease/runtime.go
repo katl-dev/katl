@@ -13,6 +13,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/extensionrecord"
 	"github.com/katl-dev/katl/internal/glibcabi"
+	"github.com/katl-dev/katl/internal/pathinventory"
 )
 
 // Programs are the programs a Kubernetes payload provides to a node.
@@ -48,7 +49,31 @@ func programTarget(program string) string {
 	return path.Join(MountedPayload, "usr/bin", program)
 }
 
-const releaseRecordPath = "usr/lib/extension-release.d/extension-release.katl-kubernetes"
+const releaseRecordPath = "usr/lib/extension-release.d/extension-release." + imageID
+
+const imageID = "katl-kubernetes"
+
+// ImageFile is the name under which a generation records a payload's image.
+const ImageFile = imageID + ".raw"
+
+// NodePaths selects from a payload's inventory what a node that mounts the
+// payload takes from it: Units, Programs and the directories above them. A
+// published payload holds more, and none of it reaches the node.
+func NodePaths(payload pathinventory.Inventory) pathinventory.Inventory {
+	taken := slices.Clone(Units)
+	for _, program := range Programs {
+		taken = append(taken, path.Join("usr/bin", program))
+	}
+	provided := make(pathinventory.Inventory)
+	for _, name := range taken {
+		for ; name != "."; name = path.Dir(name) {
+			if entry, ok := payload[name]; ok {
+				provided[name] = entry
+			}
+		}
+	}
+	return provided
+}
 
 // Units are the units a payload must hold besides Programs, and the only ones
 // KatlOS takes from it.

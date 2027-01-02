@@ -12,6 +12,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 	"github.com/katl-dev/katl/internal/kernelmodule"
+	"github.com/katl-dev/katl/internal/kubernetesrelease"
 	"github.com/katl-dev/katl/internal/pathinventory"
 	"github.com/katl-dev/katl/internal/targetfacts"
 )
@@ -72,10 +73,15 @@ func CheckSystemExtensionPaths(candidate SystemExtensionPaths) ([]string, error)
 		if layer.Image.FileName == kernelmodule.IndexExtensionName+".raw" {
 			indexes = layer.Image.Paths
 		}
+		paths := layer.Image.Paths
+		// The node mounts the Kubernetes payload instead of merging it (ADR-022).
+		if layer.Image.FileName == kubernetesrelease.ImageFile {
+			paths = kubernetesrelease.NodePaths(paths)
+		}
 		owners = append(owners, systemextensionbundle.PathOwner{
 			Label: fmt.Sprintf("Katl layer %q", strings.TrimSuffix(layer.Image.FileName, ".raw")),
 			Kind:  systemextensionbundle.KatlLayerOwner, Class: layer.Image.Class, Image: layer.Image.FileName,
-			Paths: layer.Image.Paths, Uninventoried: layer.Image.Uninventoried,
+			Paths: paths, Uninventoried: layer.Image.Uninventoried,
 		})
 	}
 
