@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/katl-dev/katl/internal/extensionprovenance"
 )
 
 const (
@@ -18,6 +20,9 @@ const (
 	branchCreationRuleset = "release-branch-creation.json"
 	releaseTagRuleset     = "release-tags.json"
 	releaseBranchRuleset  = "release-branches.json"
+
+	workflowTagCreationRuleset = "extension-workflow-tag-creation.json"
+	workflowTagRuleset         = "extension-workflow-tags.json"
 )
 
 type rulesetBypass struct {
@@ -72,13 +77,37 @@ func matchesRulesetRef(t *testing.T, patterns []string, ref string) bool {
 	t.Helper()
 	matched := false
 	for _, pattern := range patterns {
-		ok, err := path.Match(pattern, ref)
+		ok, err := matchRefSegments(strings.Split(pattern, "/"), strings.Split(ref, "/"))
 		if err != nil {
 			t.Fatalf("invalid ref pattern %q: %v", pattern, err)
 		}
 		matched = matched || ok
 	}
 	return matched
+}
+
+// matchRefSegments follows GitHub's ruleset matching, Ruby's File.fnmatch with
+// FNM_PATHNAME: "*" stays within one segment and a "**" segment before another
+// one spans any number of segments, including none.
+func matchRefSegments(pattern, ref []string) (bool, error) {
+	if len(pattern) == 0 {
+		return len(ref) == 0, nil
+	}
+	if pattern[0] == "**" && len(pattern) > 1 {
+		for skip := range len(ref) + 1 {
+			if ok, err := matchRefSegments(pattern[1:], ref[skip:]); ok || err != nil {
+				return ok, err
+			}
+		}
+		return false, nil
+	}
+	if len(ref) == 0 {
+		return false, nil
+	}
+	if ok, err := path.Match(pattern[0], ref[0]); !ok || err != nil {
+		return false, err
+	}
+	return matchRefSegments(pattern[1:], ref[1:])
 }
 
 func assertRulesetCoverage(t *testing.T, ruleset releaseRuleset, ref string, want bool) {
@@ -144,11 +173,56 @@ func TestReleaseRulesetBranchCreation(t *testing.T) {
 	}
 }
 
+func TestReleaseRulesetExtensionWorkflowTags(t *testing.T) {
+	t.Parallel()
+	creation := readReleaseRuleset(t, workflowTagCreationRuleset)
+	protection := readReleaseRuleset(t, workflowTagRuleset)
+
+	// Verifiers accept a candidate workflow tag, so candidates are covered
+	// too. The bare name and nested refs can break the tags under the prefix.
+	prefix := "refs/tags/" + extensionprovenance.WorkflowTagPrefix
+	for _, ruleset := range []releaseRuleset{creation, protection} {
+		for _, ref := range []string{
+			prefix + "v2027.2.0",
+			prefix + "v2027.2.0-rc.1",
+			strings.TrimSuffix(prefix, "/"),
+			prefix + "nested/v2027.2.0",
+			prefix + "deeply/nested/v2027.2.0",
+		} {
+			assertRulesetCoverage(t, ruleset, ref, true)
+		}
+		for _, ref := range []string{
+			"refs/tags/v2027.2.0",
+			"refs/tags/extension-workflow-notes",
+			"refs/heads/extension-workflow/v2027.2.0",
+		} {
+			assertRulesetCoverage(t, ruleset, ref, false)
+		}
+	}
+
+	if len(protection.BypassActors) != 0 {
+		t.Errorf("tag protection bypass actors = %+v, want none", protection.BypassActors)
+	}
+	var types []string
+	for _, rule := range protection.Rules {
+		types = append(types, rule.Type)
+	}
+	// A creation rule here, with no bypass, would stop the release from
+	// creating the tag.
+	if want := []string{"deletion", "non_fast_forward", "update"}; !slices.Equal(types, want) {
+		t.Errorf("tag protection rules = %q, want %q", types, want)
+	}
+}
+
 func TestReleaseRulesetCreationBypass(t *testing.T) {
 	t.Parallel()
-	// Final tags come from the katl-release App and release branches from
-	// the katl-release-cut App.
-	for file, app := range map[string]int{finalTagRuleset: 5958368, branchCreationRuleset: 5964009} {
+	// Final and extension workflow tags come from the katl-release App and
+	// release branches from the katl-release-cut App.
+	for file, app := range map[string]int{
+		finalTagRuleset:            5958368,
+		workflowTagCreationRuleset: 5958368,
+		branchCreationRuleset:      5964009,
+	} {
 		t.Run(file, func(t *testing.T) {
 			want := []rulesetBypass{{ID: app, Type: "Integration", Mode: "always"}}
 			ruleset := readReleaseRuleset(t, file)
@@ -204,6 +278,8 @@ func TestReleaseRulesetEnforcement(t *testing.T) {
 		{releaseTagRuleset, "release tags", "tag"},
 		{branchCreationRuleset, "release branch creation", "branch"},
 		{releaseBranchRuleset, "release branches", "branch"},
+		{workflowTagCreationRuleset, "extension workflow tag creation", "tag"},
+		{workflowTagRuleset, "extension workflow tags", "tag"},
 	} {
 		t.Run(tc.file, func(t *testing.T) {
 			ruleset := readReleaseRuleset(t, tc.file)
@@ -224,7 +300,7 @@ func TestReleaseRulesetProcedureInputs(t *testing.T) {
 	}
 
 	// TestDocumentationLocalLinks verifies the payload links resolve.
-	for _, file := range []string{finalTagRuleset, branchCreationRuleset} {
+	for _, file := range []string{finalTagRuleset, branchCreationRuleset, workflowTagCreationRuleset, workflowTagRuleset} {
 		input := "--input " + path.Join(rulesetDir, file)
 		if !strings.Contains(string(data), input+"\n") {
 			t.Errorf("%s does not use %q", doc, input)
