@@ -754,6 +754,11 @@ func writeHostUpgradeReport(stdout io.Writer, output string, report hostUpgradeR
 			return err
 		}
 	}
+	for _, line := range containerdRuntimeLines(containerdRuntimeReport(report.Plan.GetContainerdRuntimes())) {
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			return err
+		}
+	}
 	if report.Result == "planned" {
 		if report.Plan == nil {
 			_, err := fmt.Fprintf(stdout, "%s passed source upgrade prerequisites for %s %s; the target image will be checked during staging\n", report.Node, label, report.Version)
@@ -2798,6 +2803,9 @@ func runConfigApply(ctx context.Context, opts configApplyOptions, stdout, stderr
 			for _, diagnostic := range result.Diagnostics {
 				fmt.Fprintf(stdout, "- %s\n", diagnostic)
 			}
+			for _, line := range containerdRuntimeLines(containerdRuntimeReport(result.GetContainerdRuntimes())) {
+				fmt.Fprintf(stdout, "- %s\n", line)
+			}
 			changes := configPlanChanges(result)
 			if err := writeConfigPlanChanges(stdout, changes); err != nil {
 				return err
@@ -2824,6 +2832,9 @@ func runConfigApply(ctx context.Context, opts configApplyOptions, stdout, stderr
 	if result.Accepted {
 		for _, diagnostic := range result.Diagnostics {
 			fmt.Fprintf(stderr, "%s: %s\n", opts.nodeConfig.nodeName, diagnostic)
+		}
+		for _, line := range containerdRuntimeLines(containerdRuntimeReport(result.GetContainerdRuntimes())) {
+			fmt.Fprintf(stderr, "%s: %s\n", opts.nodeConfig.nodeName, line)
 		}
 	}
 	requestedMode := strings.TrimSpace(opts.mode)

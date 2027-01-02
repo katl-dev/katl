@@ -720,6 +720,9 @@ func runHandoff(ctx context.Context, runDir, addr string, stdout io.Writer, init
 	server.SetEncryptedVolumesReader(func() ([]installstatus.EncryptedVolume, error) {
 		return installer.NewFileStateStore(filepath.Join(runDir, "state")).LoadEncryptedVolumes(context.Background())
 	})
+	server.SetContainerdRuntimesReader(func() ([]configapply.RuntimeField, error) {
+		return installer.NewFileStateStore(filepath.Join(runDir, "state")).LoadContainerdRuntimes(context.Background())
+	})
 	server.SetWarningsReader(func() ([]string, error) {
 		return installer.NewFileStateStore(filepath.Join(runDir, "state")).LoadWarnings(context.Background())
 	})

@@ -25,11 +25,14 @@ type preparedHostUpgrade struct {
 	// warnings are what an operator should know about the candidate before
 	// upgrading to it.
 	warnings []string
-	slots    rootSlots
-	previous generation.GenerationSpec
-	workDir  string
-	domains  []string
-	indexes  configapply.PreparedModuleIndexes
+	// containerdRuntimes is the effective configuration of the handlers that
+	// the candidate's extensions define.
+	containerdRuntimes []configapply.RuntimeField
+	slots              rootSlots
+	previous           generation.GenerationSpec
+	workDir            string
+	domains            []string
+	indexes            configapply.PreparedModuleIndexes
 }
 
 func (p preparedHostUpgrade) close() error {
@@ -198,7 +201,7 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		}
 		return preparedHostUpgrade{}, err
 	}
-	pathWarnings, err := e.checkHostExtensionPaths(ctx, payload, plan, extensions, selectedRecords, indexes)
+	extensionReport, err := e.checkHostExtensionPaths(ctx, payload, plan, extensions, selectedRecords, indexes)
 	if err != nil {
 		closeErr := indexes.Close()
 		if work != "" && !imagemount.Retained(closeErr) {
@@ -213,8 +216,10 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 		plan:       plan,
 		extensions: extensions,
 		records:    records,
-		warnings:   append(warnings, pathWarnings...),
-		slots:      slots,
-		previous:   previous,
+		warnings:   append(warnings, extensionReport.Warnings...),
+
+		containerdRuntimes: extensionReport.ContainerdRuntimes,
+		slots:              slots,
+		previous:           previous,
 	}, nil
 }

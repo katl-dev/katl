@@ -104,9 +104,12 @@ type Context struct {
 	DestructiveStorageAcknowledgements []string
 	// RecoveryKeys holds the keys of the volumes this install encrypts. They
 	// are never written to the manifest, the records or a log.
-	RecoveryKeys     map[string]recoverykey.Key
-	warnings         []string
-	encryptedVolumes []installstatus.EncryptedVolume
+	RecoveryKeys map[string]recoverykey.Key
+	warnings     []string
+	// containerdRuntimes is the effective configuration of the handlers that
+	// the selected extensions define.
+	containerdRuntimes []configapply.RuntimeField
+	encryptedVolumes   []installstatus.EncryptedVolume
 	// encryptionDir overrides disk.DefaultKeyDir.
 	encryptionDir    string
 	HaltIfInstalled  bool
@@ -416,11 +419,12 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 		if err != nil {
 			return fmt.Errorf("prepare selected modules before disk preparation: %w", err)
 		}
-		pathWarnings, err := checkInstallExtensionPaths(ctx, install, runtime, sysexts, sources)
+		report, err := checkInstallExtensionPaths(ctx, install, runtime, sysexts, sources)
 		if err != nil {
 			return fmt.Errorf("check selected extensions before disk preparation: %w", err)
 		}
-		install.warnings = append(install.warnings, pathWarnings...)
+		install.warnings = append(install.warnings, report.Warnings...)
+		install.containerdRuntimes = report.ContainerdRuntimes
 	}
 	return recordStep(ctx, install, VerifyTrust)
 }
@@ -429,13 +433,13 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 // image being installed, and returns what the operator is told about one that it
 // admits. sources holds the Katl images that are not yet at their generation
 // paths.
-func checkInstallExtensionPaths(ctx context.Context, install *Context, runtime systemextensionbundle.Runtime, sysexts []generation.ExtensionRef, sources map[string]string) ([]string, error) {
+func checkInstallExtensionPaths(ctx context.Context, install *Context, runtime systemextensionbundle.Runtime, sysexts []generation.ExtensionRef, sources map[string]string) (configapply.SystemExtensionReport, error) {
 	if len(install.extensionEntries) == 0 {
-		return nil, nil
+		return configapply.SystemExtensionReport{}, nil
 	}
 	layers, err := generation.RecordStagedLayers(ctx, sysexts, sources, nil, install.moduleIndexes.Generated())
 	if err != nil {
-		return nil, err
+		return configapply.SystemExtensionReport{}, err
 	}
 	return configapply.CheckSystemExtensionPaths(configapply.SystemExtensionPaths{
 		TargetFacts: runtime.TargetFacts,
@@ -1356,13 +1360,16 @@ func recordFailure(ctx context.Context, install *Context, id StepID, err error) 
 	return record, writeTargetStatus(ctx, install, id, record)
 }
 
-// saveStatus publishes the attempt's encrypted volumes and warnings before its
-// record, so a reader that sees the record sees them too.
+// saveStatus publishes the attempt's encrypted volumes, warnings and containerd
+// handlers before its record, so a reader that sees the record sees them too.
 func saveStatus(ctx context.Context, install *Context, record installstatus.Record) error {
 	if err := install.Store.SaveEncryptedVolumes(ctx, install.encryptedVolumes); err != nil {
 		return err
 	}
 	if err := install.Store.SaveWarnings(ctx, install.warnings); err != nil {
+		return err
+	}
+	if err := install.Store.SaveContainerdRuntimes(ctx, install.containerdRuntimes); err != nil {
 		return err
 	}
 	return install.Store.SaveStatus(ctx, record)

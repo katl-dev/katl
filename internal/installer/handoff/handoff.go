@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/installer/disk"
@@ -46,6 +47,7 @@ type HandoffServer struct {
 	statusReader       func() (installstatus.Record, error)
 	encryptedReader    func() ([]installstatus.EncryptedVolume, error)
 	warningsReader     func() ([]string, error)
+	runtimesReader     func() ([]configapply.RuntimeField, error)
 	extensionLayout    fs.FS
 	bundleCapacity     func() (uint64, error)
 
@@ -81,8 +83,11 @@ type HandoffStatus struct {
 	EncryptedVolumes []installstatus.EncryptedVolume `json:"encryptedVolumes,omitempty"`
 	// Warnings are conditions the operator should act on that did not stop the
 	// install.
-	Warnings []string      `json:"warnings,omitempty"`
-	Disks    []HandoffDisk `json:"disks,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+	// ContainerdRuntimes is the effective configuration of the containerd
+	// runtime handlers that the installed extensions define.
+	ContainerdRuntimes []configapply.RuntimeField `json:"containerdRuntimes,omitempty"`
+	Disks              []HandoffDisk              `json:"disks,omitempty"`
 	// DiskInventoryError reports why the disks could not be discovered.
 	DiskInventoryError string          `json:"diskInventoryError,omitempty"`
 	SSHAccess          SSHAccessStatus `json:"sshAccess,omitzero"`
@@ -196,7 +201,7 @@ func (s *HandoffServer) statusAt(ctx context.Context) HandoffStatus {
 		InstallStatus:    s.status,
 		SSHAccess:        s.sshAccess,
 	}
-	reader, encryptedReader, warningsReader := s.statusReader, s.encryptedReader, s.warningsReader
+	reader, encryptedReader, warningsReader, runtimesReader := s.statusReader, s.encryptedReader, s.warningsReader, s.runtimesReader
 	s.mu.Unlock()
 
 	if status.State == HandoffWaiting {
@@ -213,6 +218,9 @@ func (s *HandoffServer) statusAt(ctx context.Context) HandoffStatus {
 				}
 				if warningsReader != nil {
 					status.Warnings, _ = warningsReader()
+				}
+				if runtimesReader != nil {
+					status.ContainerdRuntimes, _ = runtimesReader()
 				}
 			}
 		}
@@ -335,6 +343,14 @@ func (s *HandoffServer) SetEncryptedVolumesReader(reader func() ([]installstatus
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.encryptedReader = reader
+}
+
+// SetContainerdRuntimesReader sets the source of the containerd handlers
+// reported beside the status SetStatusReader supplies.
+func (s *HandoffServer) SetContainerdRuntimesReader(reader func() ([]configapply.RuntimeField, error)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.runtimesReader = reader
 }
 
 // SetWarningsReader sets the source of the warnings reported beside the status

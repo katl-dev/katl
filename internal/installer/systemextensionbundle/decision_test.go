@@ -107,7 +107,7 @@ func TestDecideJudgesKeptSelectionsAgainstTheRuntime(t *testing.T) {
 			name:       "two claimants",
 			facts:      facts(nil),
 			extensions: []kept{keptExtension("demo", ABIArtifactKind, handler), keptExtension("other", ABIArtifactKind, handler)},
-			want:       []string{`"registry.example/demo" and "registry.example/other" both claim containerd.runtime "kata"`},
+			want:       []string{`containerd.runtime/kata is defined by extensions "registry.example/demo" and "registry.example/other". Select only one of them`},
 		},
 		{
 			name:       "requirement without an evaluator",

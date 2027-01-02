@@ -32,10 +32,19 @@ type SystemExtensionPaths struct {
 	UnsafeEtc []confext.NativeEtcFile
 }
 
+// SystemExtensionReport is what an operator is told about a selection that the
+// path check admits.
+type SystemExtensionReport struct {
+	Warnings []string
+	// ContainerdRuntimes holds the effective configuration of the runtime
+	// handlers that the selected extensions define.
+	ContainerdRuntimes []RuntimeField
+}
+
 // CheckSystemExtensionPaths refuses a selection whose images collide with each
-// other, the base, a Katl layer or the operator's files, and returns what the
-// operator is told about a selection that it admits.
-func CheckSystemExtensionPaths(candidate SystemExtensionPaths) ([]string, error) {
+// other, the base, a Katl layer or the operator's files, and reports on a
+// selection that it admits.
+func CheckSystemExtensionPaths(candidate SystemExtensionPaths) (SystemExtensionReport, error) {
 	records := generation.ExtensionRecords{Extensions: candidate.Records}
 	var owners []systemextensionbundle.PathOwner
 	contracts := map[string]*kernelmodule.Contract{}
@@ -45,7 +54,7 @@ func CheckSystemExtensionPaths(candidate SystemExtensionPaths) ([]string, error)
 		}
 		entry, found := records.Lookup(systemextensionbundle.SelectionBinding(selection))
 		if !found {
-			return nil, fmt.Errorf("check extension paths: system extension %q has no record", selection.Repository())
+			return SystemExtensionReport{}, fmt.Errorf("check extension paths: system extension %q has no record", selection.Repository())
 		}
 		kind := systemextensionbundle.LegacyBundleOwner
 		if entry.Record.ArtifactKind == extensionfacts.ABIArtifactKind {
@@ -64,7 +73,7 @@ func CheckSystemExtensionPaths(candidate SystemExtensionPaths) ([]string, error)
 		}
 	}
 	if len(owners) == 0 {
-		return nil, nil
+		return SystemExtensionReport{}, nil
 	}
 
 	var indexes pathinventory.Inventory
@@ -103,7 +112,7 @@ func CheckSystemExtensionPaths(candidate SystemExtensionPaths) ([]string, error)
 	result, err := systemextensionbundle.CheckPaths(facts.BasePaths, owners,
 		kernelmodule.AuthorizedPaths(contracts, indexes, facts.BasePaths), facts.Policy.RefusesLegacyConflicts())
 	if err != nil {
-		return nil, err
+		return SystemExtensionReport{}, err
 	}
 	var warnings []string
 	for _, conflict := range result.Warnings {
@@ -115,15 +124,19 @@ func CheckSystemExtensionPaths(candidate SystemExtensionPaths) ([]string, error)
 	for _, replaced := range result.Replaced {
 		warnings = append(warnings, fmt.Sprintf("node configuration replaces %q of %s image %q", "/"+replaced.Path, replaced.Owner, replaced.Image))
 	}
-	return warnings, nil
+	runtimes, runtimeWarnings, err := containerdRuntimeReport(candidate, facts, result.Replaced)
+	if err != nil {
+		return SystemExtensionReport{}, err
+	}
+	return SystemExtensionReport{Warnings: append(warnings, runtimeWarnings...), ContainerdRuntimes: runtimes}, nil
 }
 
 // checkExtensionPaths evaluates the applied generation of desired: the Katl
 // sysexts that it keeps from the current one and the module indexes prepared for
 // it, if any.
-func (request TrustedBundleRequest) checkExtensionPaths(desired manifest.Manifest, records []generation.ExtensionEntry, unsafeEtc []confext.NativeEtcFile, indexes PreparedModuleIndexes) ([]string, error) {
+func (request TrustedBundleRequest) checkExtensionPaths(desired manifest.Manifest, records []generation.ExtensionEntry, unsafeEtc []confext.NativeEtcFile, indexes PreparedModuleIndexes) (SystemExtensionReport, error) {
 	if len(records) == 0 {
-		return nil, nil
+		return SystemExtensionReport{}, nil
 	}
 	// An upgrade, which names the target's facts, replaces Katl's layers. Its
 	// preparation checks the selection against the target's.
@@ -131,7 +144,7 @@ func (request TrustedBundleRequest) checkExtensionPaths(desired manifest.Manifes
 	if request.TargetFacts == nil {
 		var err error
 		if refs, err = endpointAdvertiserSysexts(request, desired); err != nil {
-			return nil, err
+			return SystemExtensionReport{}, err
 		}
 	}
 	// Reuse only saves a measurement, so records that cannot be read leave the
@@ -142,7 +155,7 @@ func (request TrustedBundleRequest) checkExtensionPaths(desired manifest.Manifes
 	}
 	layers, err := generation.RecordLayers(request.Root, refs, previous, nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("check extension paths: %w", err)
+		return SystemExtensionReport{}, fmt.Errorf("check extension paths: %w", err)
 	}
 	for digest, image := range indexes.Generated() {
 		layers = append(layers, generation.LayerEntry{SHA256: digest, Image: image})

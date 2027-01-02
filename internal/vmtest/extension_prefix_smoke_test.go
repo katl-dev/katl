@@ -156,9 +156,16 @@ func runExtensionPrefixSmoke(t *testing.T, ctx context.Context, node *RunningIns
 
 	runKatlctl(t, ctx, result, katlctl, prefixExtension+"-live-select", "node", "generations", "select", without, "cp-1")
 	reboot("host-reboot-"+prefixExtension+"-live", without)
-	runExtensionLiveChange(t, ctx, guest, client, result, katlctl, endpoint, strings.Replace(configuration, `desiredVersion: "100"`, `desiredVersion: "101"`, 1), registry, func(generationID string) (*GuestControl, *AgentClient) {
+	unselected := strings.Replace(configuration, `desiredVersion: "100"`, `desiredVersion: "101"`, 1)
+	rebootInto := func(generationID string) (*GuestControl, *AgentClient) {
 		reboot("host-reboot-"+generationID, generationID)
 		return guest, client
+	}
+	runExtensionLiveChange(t, ctx, guest, client, result, katlctl, endpoint, unselected, registry, rebootInto)
+	// The live stage's last reboot left guest and client behind.
+	runExtensionRuntimeReport(t, ctx, guest, result, katlctl, endpoint, unselected, func(generationID string) *GuestControl {
+		rebooted, _ := rebootInto(generationID)
+		return rebooted
 	})
 	return guest, client
 }
