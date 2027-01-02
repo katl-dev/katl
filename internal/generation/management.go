@@ -254,20 +254,38 @@ func manualBootEligibility(result bootability, status GenerationStatus) error {
 	return nil
 }
 
+// ReadSelectable reads the record of a generation that a manual selection
+// names. A refusal tells the operator how to choose another.
+func ReadSelectable(root, id string) (GenerationSpec, GenerationStatus, error) {
+	spec, status, err := ReadGeneration(root, id)
+	if errors.Is(err, os.ErrNotExist) {
+		return spec, status, fmt.Errorf("generation %q does not exist or is incomplete; %s", id, chooseAnother(root))
+	}
+	if err != nil {
+		return spec, status, fmt.Errorf("generation %s cannot be selected: %w; %s", id, err, chooseAnother(root))
+	}
+	return spec, status, nil
+}
+
+func chooseAnother(root string) string {
+	return fmt.Sprintf("choose another from 'katlctl node generations list %s'", NodeName(root))
+}
+
 // selectedBoot builds a manual selection. Both modes arm the one-shot; a
 // persistent selection also becomes the default. The caller refuses an
-// unsettled boot first.
+// unsettled boot first, other than required recovery.
 func selectedBoot(root string, selection BootSelectionRecord, request SelectRequest) (*bootMoveRequest, error) {
-	spec, status, err := ReadGeneration(root, request.GenerationID)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("generation %q does not exist or is incomplete; list generations first", request.GenerationID)
-	}
+	spec, status, err := ReadSelectable(root, request.GenerationID)
 	if err != nil {
 		return nil, err
 	}
 	check := bootabilityCheck{root: root}
 	if err := manualBootEligibility(check.check(spec, status, bootFull), status); err != nil {
-		return nil, fmt.Errorf("generation %s %w", request.GenerationID, err)
+		return nil, fmt.Errorf("generation %s %w; %s", request.GenerationID, err, chooseAnother(root))
+	}
+	// The default of a node that requires recovery is not one to return to.
+	if request.OneShot && selection.RecoveryRequired && selection.DefaultGenerationID != request.GenerationID {
+		return nil, fmt.Errorf("recovery is required, so the node cannot return to generation %s after one boot; select %s without --one-shot", selection.DefaultGenerationID, request.GenerationID)
 	}
 	previous := selection
 	if request.OneShot && selection.DefaultGenerationID != request.GenerationID && !recordReadable(root, selection.DefaultGenerationID) {
@@ -277,8 +295,9 @@ func selectedBoot(root string, selection BootSelectionRecord, request SelectRequ
 	selection.TargetBootEntry = spec.Boot.LoaderEntryPath
 	selection.OneShot = request.OneShot
 	if !request.OneShot {
-		// A default that cannot be read is no rollback, so the recorded one stays.
-		if selection.DefaultGenerationID != request.GenerationID && recordReadable(root, selection.DefaultGenerationID) {
+		// A default that cannot be read, or that recovery is leaving, is no
+		// rollback, so the recorded one stays.
+		if selection.DefaultGenerationID != request.GenerationID && !selection.RecoveryRequired && recordReadable(root, selection.DefaultGenerationID) {
 			selection.PreviousKnownGoodGenerationID = previous.DefaultGenerationID
 			selection.PreviousKnownGoodBootEntry = previous.DefaultBootEntry
 		}

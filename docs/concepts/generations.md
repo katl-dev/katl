@@ -140,7 +140,9 @@ fallback's state cannot be checked, or required state or EFI storage is
 unavailable. When a failed trial has no usable fallback, the failed generation
 stays the default and the node reports that recovery is required; node
 operations such as apply are refused until a healthy boot of that generation
-clears the state. The fallback is not a trial, so a failed fallback stops
+clears the state. You can instead
+[select another known-good generation](../operations/troubleshoot.md#no-usable-fallback)
+and reboot. The fallback is not a trial, so a failed fallback stops
 instead of boot-looping. In these cases, and when `/var` or `/efi` is
 unavailable, use the console or out-of-band
 management, preserve the failed boot's journal, and follow
