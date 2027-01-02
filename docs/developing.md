@@ -273,7 +273,17 @@ inputs.katl.url = "github:katl-dev/katl/vRELEASE_VERSION";
 packages = [ katl.packages.${system}.katlctl ];
 ```
 
-The source-built CLI reports the pinned Git commit in `katlctl version`. The
+`katlctl version` reports that release, and the pinned commit on the `commit=`
+line. A release candidate and its final share a commit, so a candidate tag
+reports the final version. A build of any other commit, or of a tree with
+uncommitted changes, reports `git-<commit>` or `git-<commit>-dirty`. Releases up
+to 2027.1.3 report `git-<commit>` from the flake.
+
+The release comes from `scripts/release-version.txt`, which the release cut
+writes on the release branch and `main` does not have. Every commit on an
+unreleased release branch therefore reports that release, including commits
+between candidates. A candidate's `katl-extension` needs `--sdk`, because the
+SDK image of the final version is published with the final release. The
 development-shell command above continues to run the checkout source directly.
 
 See [katldev](../cmd/katldev/README.md) for checkout artifact builds and

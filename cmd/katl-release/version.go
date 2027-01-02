@@ -67,6 +67,45 @@ func versionCommand(args []string, stdout io.Writer) error {
 // baseline-tag.
 const upgradeBaselineFile = "scripts/production-upgrade-baseline.txt"
 
+// releaseVersionFile names the final release that a release branch builds, as
+// one line without the v prefix. The cut writes it and main never has it.
+// flake.nix stamps it, and scripts/katl-release-artifacts checks it through
+// release-version.
+const releaseVersionFile = "scripts/release-version.txt"
+
+func releaseVersionContent(version releaseversion.Version) []byte {
+	return []byte(version.String() + "\n")
+}
+
+// releaseVersion prints the release that releaseVersionFile's content on stdin
+// names. Given the version of a build, it also refuses a final or candidate
+// version of any other release. Development builds name their own version.
+func releaseVersion(args []string, stdin io.Reader, stdout io.Writer) error {
+	if len(args) > 1 {
+		return errors.New("usage: scripts/katl-release release-version [VERSION] < " + releaseVersionFile)
+	}
+	content, err := io.ReadAll(stdin)
+	if err != nil {
+		return err
+	}
+	line := strings.TrimSuffix(string(content), "\n")
+	recorded, err := releaseversion.Parse(line)
+	if err != nil || !recorded.IsFinal() {
+		return fmt.Errorf("%s must contain one line with a final KatlOS version such as 2026.11.7, got %q", releaseVersionFile, line)
+	}
+	if len(args) == 1 {
+		built, err := releaseversion.Parse(args[0])
+		if err != nil {
+			return err
+		}
+		if built.IsPublished() && built.Base() != recorded {
+			return fmt.Errorf("cannot build %s: %s records %s", built, releaseVersionFile, recorded)
+		}
+	}
+	_, err = fmt.Fprintln(stdout, recorded)
+	return err
+}
+
 // parseReleasePin turns the content of a release pin file into the final
 // release it names. The content is exactly one line holding a final release
 // tag, with an optional trailing newline; surrounding whitespace, CRLF and

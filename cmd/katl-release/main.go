@@ -79,6 +79,9 @@ func run(args []string, stdout, stderr io.Writer, call command) error {
 	if args[0] == "baseline-tag" {
 		return baselineTag(args[1:], os.Stdin, stdout)
 	}
+	if args[0] == "release-version" {
+		return releaseVersion(args[1:], os.Stdin, stdout)
+	}
 	if args[0] == "next" {
 		return next(context.Background(), args[1:], stdout, newGitHubReader(call))
 	}

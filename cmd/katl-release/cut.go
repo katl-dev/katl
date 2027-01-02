@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -86,7 +87,7 @@ func cut(ctx context.Context, args []string, stdout, stderr io.Writer, r *reader
 }
 
 // cutHead is the release branch of a cut: its head, and the notes commit
-// that is the head or one of its ancestors, if the cut made one.
+// that is one of its ancestors, if the cut made one.
 type cutHead struct{ SHA, Notes string }
 
 // checkCut returns the release branch when it is already cut from the
@@ -135,11 +136,9 @@ func checkCut(ctx context.Context, r *reader, version releaseversion.Version, co
 }
 
 // cutBranchHead reads the release branch. The branch is a cut of commit when
-// it is commit itself, or a descendant of it: one whose first commit above
-// commit is the notes commit, or any descendant when commit had no guidance
-// and the cut made no notes commit. A cut at a commit with guidance must have
-// a notes commit, so a branch without one is refused. It returns an empty SHA
-// when the branch does not exist.
+// the commits directly above commit are the notes commit, if commit holds
+// guidance, and then the version commit. Later commits may follow. It returns
+// an empty SHA when the branch does not exist.
 func cutBranchHead(ctx context.Context, r *reader, version releaseversion.Version, commit string) (cutHead, error) {
 	head, err := r.refCommit(ctx, releasestate.Ref(version))
 	if err != nil || head == "" {
@@ -149,33 +148,36 @@ func cutBranchHead(ctx context.Context, r *reader, version releaseversion.Versio
 	if err != nil {
 		return cutHead{}, err
 	}
-	pending := strings.TrimSpace(string(guidance)) != ""
+
+	cut := cutHead{SHA: head}
+	parent := commit
+	refused := fmt.Errorf("%s exists at %s, but the requested commit is %s. Choose the next version",
+		releasestate.Branch(version), head, commit)
 	if head == commit {
-		if pending {
-			return cutHead{}, fmt.Errorf("%s exists at %s, but %s holds guidance there that a cut moves into a notes commit. Delete the branch and cut again",
-				releasestate.Branch(version), commit, nextNotesFile)
+		return cutHead{}, fmt.Errorf("%s exists at %s without the commits that a cut adds above it. Delete the branch and cut again",
+			releasestate.Branch(version), commit)
+	}
+	if strings.TrimSpace(string(guidance)) != "" {
+		first, err := r.firstCommitAfter(ctx, parent, head)
+		if err != nil || first == "" {
+			return cutHead{}, cmp.Or(err, refused)
 		}
-		return cutHead{SHA: head}, nil
+		notes, err := r.isNotesCommit(ctx, version, parent, first)
+		if err != nil || !notes {
+			return cutHead{}, cmp.Or(err, refused)
+		}
+		cut.Notes, parent = first, first
 	}
 
-	first, err := r.firstCommitAfter(ctx, commit, head)
-	if err != nil {
-		return cutHead{}, err
+	first, err := r.firstCommitAfter(ctx, parent, head)
+	if err != nil || first == "" {
+		return cutHead{}, cmp.Or(err, refused)
 	}
-	if first != "" {
-		notes, err := r.isNotesCommit(ctx, version, commit, first)
-		if err != nil {
-			return cutHead{}, err
-		}
-		if notes {
-			return cutHead{SHA: head, Notes: first}, nil
-		}
-		if !pending {
-			return cutHead{SHA: head}, nil
-		}
+	recorded, err := r.isVersionCommit(ctx, version, parent, first)
+	if err != nil || !recorded {
+		return cutHead{}, cmp.Or(err, refused)
 	}
-	return cutHead{}, fmt.Errorf("%s exists at %s, but the requested commit is %s. Choose the next version",
-		releasestate.Branch(version), head, commit)
+	return cut, nil
 }
 
 // awaitCutBranch reads the release branch after a write that creates it until
@@ -193,8 +195,8 @@ func awaitCutBranch(ctx context.Context, r *reader, version releaseversion.Versi
 }
 
 // createReleaseBranch creates the release branch for the workflow and returns
-// its head. The branch starts at commit, or at one notes commit on top of it
-// when next.md holds the guidance for this release.
+// its head. The branch starts at the version commit, which sits on commit, or
+// on a notes commit over it when next.md holds the guidance for this release.
 func createReleaseBranch(ctx context.Context, r *reader, version releaseversion.Version, commit string) (cutHead, error) {
 	target := commit
 	notes, err := r.pendingNotes(ctx, version, commit)
@@ -205,6 +207,9 @@ func createReleaseBranch(ctx context.Context, r *reader, version releaseversion.
 		if target, err = createNotesCommit(ctx, r, version, commit, notes); err != nil {
 			return cutHead{}, err
 		}
+	}
+	if target, err = createVersionCommit(ctx, r, version, target); err != nil {
+		return cutHead{}, err
 	}
 
 	writeErr := automationpr.CreateRef(ctx, r.runner(), r.repository, releasestate.Ref(version), target)

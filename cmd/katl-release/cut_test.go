@@ -21,20 +21,26 @@ import (
 )
 
 const (
-	cutVersion  = "2026.12.1"
-	cutCommit   = "1111111111111111111111111111111111111111"
-	movedMain   = "2222222222222222222222222222222222222222"
-	otherParent = "9999999999999999999999999999999999999999"
-	cutCompare  = repoPrefix + "compare/" + cutCommit + "...main?per_page=1"
-	cutRuns     = repoPrefix + "actions/workflows/cut-release.yml/runs?branch=main&event=workflow_dispatch&per_page=100"
-	cutRun      = repoPrefix + "actions/runs/9"
-	cutRunURL   = followURL + "9"
+	cutVersion = "2026.12.1"
+	cutCommit  = "1111111111111111111111111111111111111111"
+	movedMain  = "2222222222222222222222222222222222222222"
+	// versionCommit is the head that a cut gives a release branch.
+	versionCommit = "cccccccccccccccccccccccccccccccccccccccc"
+	otherParent   = "9999999999999999999999999999999999999999"
+	cutCompare    = repoPrefix + "compare/" + cutCommit + "...main?per_page=1"
+	cutRuns       = repoPrefix + "actions/workflows/cut-release.yml/runs?branch=main&event=workflow_dispatch&per_page=100"
+	cutRun        = repoPrefix + "actions/runs/9"
+	cutRunURL     = followURL + "9"
 )
 
 const (
 	cutNotes      = repoPrefix + "contents/docs/releases/next.md?ref=" + cutCommit
 	cutMilestones = repoPrefix + "milestones?state=all&per_page=100"
 )
+
+// versionRecord is where fakeGitHub serves the record of any commit, as it
+// serves every commit's files as those of readerHead.
+var versionRecord = repoPrefix + "contents/scripts/release-version.txt?ref=" + readerHead
 
 // cutWorld is a repository whose commit has no pending guidance and whose
 // milestone for the cut version is already closed, so a cut makes no
@@ -62,6 +68,37 @@ func (f *fakeGitHub) cutBranch(sha string) {
 	}}
 }
 
+// serveVersionCommit makes GitHub show the commit that records the version, on
+// top of parent, and reports it as the first commit of head above parent.
+func (f *fakeGitHub) serveVersionCommit(parent, head string) {
+	f.responses[repoPrefix+"compare/"+parent+"..."+head+"?per_page=1"] = map[string]any{
+		"status": "ahead", "commits": []any{map[string]string{"sha": versionCommit}}}
+	f.responses[repoPrefix+"git/commits/"+versionCommit] = map[string]any{"parents": []any{map[string]string{"sha": parent}}}
+	if f.raw == nil {
+		f.raw = map[string][]byte{}
+	}
+	f.raw[versionRecord] = []byte(cutVersion + "\n")
+}
+
+// cutDone makes GitHub show a finished cut of a commit without guidance.
+func (f *fakeGitHub) cutDone() {
+	f.cutBranch(versionCommit)
+	f.serveVersionCommit(cutCommit, versionCommit)
+}
+
+// servedVersionWrites answers the writes that create the version commit.
+func servedVersionWrites(method, endpoint string) ([]byte, bool) {
+	switch method + " " + endpoint {
+	case "GET git/commits/" + cutCommit:
+		return []byte(`{"tree":{"sha":"tree"}}`), true
+	case "POST git/trees":
+		return []byte(`{"sha":"tree"}`), true
+	case "POST git/commits":
+		return []byte(`{"sha":"` + versionCommit + `"}`), true
+	}
+	return nil, false
+}
+
 func noGitHubWrite(t *testing.T) command {
 	return func(name string, args ...string) ([]byte, error) {
 		t.Fatalf("unexpected write %s %q", name, args)
@@ -77,8 +114,8 @@ func TestCutCheck(t *testing.T) {
 		want                             []string
 	}{
 		{name: "unused final version", version: cutVersion},
-		{name: "already cut", version: cutVersion, head: cutCommit},
-		{name: "already cut and tagged", version: cutVersion, head: cutCommit, tag: "v2026.12.1-rc.1"},
+		{name: "already cut", version: cutVersion, head: versionCommit},
+		{name: "already cut and tagged", version: cutVersion, head: versionCommit, tag: "v2026.12.1-rc.1"},
 		{name: "another commit and tagged", version: cutVersion, head: movedMain, tag: "v2026.12.1-rc.1", want: []string{movedMain, "Choose the next version"}},
 		{name: "another commit", version: cutVersion, head: movedMain, want: []string{cutCommit, movedMain, "Choose the next version"}},
 		{name: "candidate tag", version: cutVersion, tag: "v2026.12.1-rc.1", want: []string{"v2026.12.1-rc.1", "Choose the next version"}},
@@ -101,7 +138,9 @@ func TestCutCheck(t *testing.T) {
 				// A matching tag may be buried beyond the first page.
 				f.pages[followTags] = append(f.pages[followTags], []any{map[string]string{"ref": "refs/tags/" + tc.tag}})
 			}
-			if tc.head != "" {
+			if tc.head == versionCommit {
+				f.cutDone()
+			} else if tc.head != "" {
 				f.cutBranch(tc.head)
 			}
 			for _, cmd := range []string{"cut", "cut-branch"} {
@@ -119,7 +158,7 @@ func TestCutCheck(t *testing.T) {
 					assertErrorContains(t, err, tc.want...)
 				case tc.head == "":
 					assertErrorContains(t, err, "fixture reached write")
-				case err != nil || !strings.Contains(out.String(), "release/2026.12.1 is already cut at "+cutCommit):
+				case err != nil || !strings.Contains(out.String(), "release/2026.12.1 is already cut at "+versionCommit):
 					t.Fatalf("%s = %q, %v", cmd, out.String(), err)
 				}
 			}
@@ -180,7 +219,7 @@ func TestCutPatchOfStableRelease(t *testing.T) {
 	f.pages[repoPrefix+"git/matching-refs/tags/v2026.12.0?per_page=100"] = []any{[]any{
 		map[string]any{"ref": "refs/tags/v2026.12.0", "object": map[string]string{"sha": cutCommit, "type": "commit"}},
 	}}
-	f.cutBranch(cutCommit)
+	f.cutDone()
 	delete(f.pages, cutMilestones)
 	delete(f.pages, notesPulls)
 	var out strings.Builder
@@ -202,19 +241,20 @@ func TestCutBranchWrite(t *testing.T) {
 		writeError error
 		want       []string
 	}{
-		{name: "create", after: cutCommit},
-		{name: "create shows late", after: cutCommit, pending: 2},
-		{name: "already cut", before: cutCommit},
+		{name: "create", after: versionCommit},
+		{name: "create shows late", after: versionCommit, pending: 2},
+		{name: "already cut", before: versionCommit},
 		{name: "wrong readback", after: movedMain, want: []string{cutCommit, movedMain}},
 		{name: "wrong readback shows late", after: movedMain, pending: 2, want: []string{cutCommit, movedMain}},
 		{name: "absent readback", pending: never, want: []string{"did not return refs/heads/release/2026.12.1"}},
-		{name: "raced to same commit", after: cutCommit, writeError: errors.New("already exists")},
+		{name: "raced to same commit", after: versionCommit, writeError: errors.New("already exists")},
 		{name: "raced to other commit", after: movedMain, writeError: errors.New("already exists"), want: []string{cutCommit, movedMain}},
 		{name: "creation rejected", writeError: errors.New("ref creation denied"), want: []string{"ref creation denied"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := cutWorld(t)
+				f.serveVersionCommit(cutCommit, versionCommit)
 				if tc.before != "" {
 					f.cutBranch(tc.before)
 				}
@@ -231,19 +271,22 @@ func TestCutBranchWrite(t *testing.T) {
 					return f.read(ctx, endpoint, page, accept)
 				}
 				r.gh = func(_ context.Context, input []byte, args ...string) ([]byte, error) {
+					if out, ok := servedVersionWrites(args[2], strings.TrimPrefix(args[3], repoPrefix)); ok {
+						return out, nil
+					}
 					want := []string{"api", "--method", "POST", "repos/katl-dev/katl/git/refs", "--input", "-"}
 					if !slices.Equal(args, want) {
 						t.Fatalf("create = %q, want %q", args, want)
 					}
 					var body struct{ Ref, SHA string }
-					if err := json.Unmarshal(input, &body); err != nil || body.Ref != "refs/heads/release/2026.12.1" || body.SHA != cutCommit {
+					if err := json.Unmarshal(input, &body); err != nil || body.Ref != "refs/heads/release/2026.12.1" || body.SHA != versionCommit {
 						t.Fatalf("create body = %s, %v", input, err)
 					}
 					if created {
 						t.Fatal("created the ref twice")
 					}
 					created = true
-					return []byte(`{"object":{"sha":"` + cutCommit + `"}}`), tc.writeError
+					return []byte(`{"object":{"sha":"` + versionCommit + `"}}`), tc.writeError
 				}
 
 				start := time.Now()
@@ -309,7 +352,7 @@ func TestCutBindsRevision(t *testing.T) {
 			other := cutRunAt(10, "failure")
 			other["display_title"] = "Cut release 2026.12.2 at " + cutCommit
 			f.pages[cutRuns] = []any{runList(other, cutRunAt(9, "success"))}
-			f.cutBranch(cutCommit)
+			f.cutDone()
 			return nil, nil
 		}
 		var out strings.Builder
@@ -317,7 +360,7 @@ func TestCutBindsRevision(t *testing.T) {
 		if err != nil || resolutions != 1 || dispatches != 1 {
 			t.Fatalf("cut = %v after %d resolutions and %d dispatches", err, resolutions, dispatches)
 		}
-		for _, line := range []string{"Source: " + cutCommit, cutRunURL, "release/2026.12.1 exists at " + cutCommit,
+		for _, line := range []string{"Source: " + cutCommit, cutRunURL, "release/2026.12.1 exists at " + versionCommit,
 			"Next: scripts/katl-release release 2026.12.1"} {
 			if !strings.Contains(out.String(), line) {
 				t.Errorf("output %q needs %q", out.String(), line)
@@ -338,13 +381,14 @@ func TestCutRunOutcome(t *testing.T) {
 		want    []string
 	}{
 		{name: "failed job", conclusion: "failure", want: []string{"failed: Create release branch", cutRunURL}},
-		{name: "branch shows late", conclusion: "success", head: cutCommit, pending: 2},
+		{name: "branch shows late", conclusion: "success", head: versionCommit, pending: 2},
 		{name: "absent branch", conclusion: "success", pending: never, want: []string{"release/2026.12.1 is missing", cutRunURL}},
 		{name: "wrong branch head", conclusion: "success", head: movedMain, want: []string{cutCommit, movedMain, cutRunURL}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				f := cutWorld(t)
+				f.serveVersionCommit(cutCommit, versionCommit)
 				f.responses[cutRun] = cutRunAt(9, tc.conclusion)
 				listJobs(f, 9, 1, listedJob(1, "Create release branch", "completed", tc.conclusion))
 				r := newTestReader(f)
@@ -367,7 +411,7 @@ func TestCutRunOutcome(t *testing.T) {
 				})
 
 				if tc.want == nil {
-					if err != nil || readbacks != tc.pending+1 || !strings.Contains(out.String(), "release/2026.12.1 exists at "+cutCommit) {
+					if err != nil || readbacks != tc.pending+1 || !strings.Contains(out.String(), "release/2026.12.1 exists at "+versionCommit) {
 						t.Fatalf("cut = %q, %v after %d reads of the branch", out.String(), err, readbacks)
 					}
 					return
@@ -411,7 +455,7 @@ func TestCutRunTitle(t *testing.T) {
 	f.responses[cutRun] = run
 	listJobs(f, 9, 1, listedJob(1, "Create release branch", "completed", "success"))
 	err = cut(t.Context(), []string{"cut", cutVersion, cutCommit}, io.Discard, io.Discard, newTestReader(f), func(string, ...string) ([]byte, error) {
-		f.cutBranch(cutCommit)
+		f.cutDone()
 		return []byte(cutRunURL), nil
 	})
 	if err != nil {
@@ -484,7 +528,7 @@ func TestCutDispatchedRun(t *testing.T) {
 				start := time.Now()
 				var out strings.Builder
 				err := cut(t.Context(), []string{"cut", cutVersion, cutCommit}, &out, io.Discard, r, func(string, ...string) ([]byte, error) {
-					f.cutBranch(cutCommit)
+					f.cutDone()
 					if tc.listed {
 						listed := cutRunAt(9, "success")
 						if tc.pending > 0 {
@@ -508,7 +552,7 @@ func TestCutDispatchedRun(t *testing.T) {
 					if elapsed < readbackWait || elapsed > readbackWait+time.Second {
 						t.Fatalf("refused after %s; want the %s deadline", elapsed, readbackWait)
 					}
-				case err != nil || !strings.Contains(out.String(), "release/2026.12.1 exists at "+cutCommit):
+				case err != nil || !strings.Contains(out.String(), "release/2026.12.1 exists at "+versionCommit):
 					t.Fatalf("cut = %q, %v after %d reads", out.String(), err, reads)
 				}
 			})

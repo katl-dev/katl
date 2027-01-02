@@ -7,6 +7,7 @@ build_dir="${KATL_MKOSI_BUILD_DIR:-$repo_root/_build/mkosi}"
 architecture="${KATL_ARCHITECTURE:-$(uname -m)}"
 go_command="${KATL_RELEASE_GO:-go}"
 production_baseline_file=scripts/production-upgrade-baseline.txt
+release_version_file=scripts/release-version.txt
 
 fail() {
     echo "error: $*" >&2
@@ -17,6 +18,7 @@ usage() {
     cat >&2 <<'EOF'
 usage: scripts/katl-release-artifacts version EVENT [MANUAL_VERSION]
        scripts/katl-release-artifacts upgrade-baseline
+       scripts/katl-release-artifacts check-release-file
        scripts/katl-release-artifacts dev-version STABLE_TAG
        scripts/katl-release-artifacts notes VERSION
        scripts/katl-release-artifacts count-release-notes < MESSAGE
@@ -271,6 +273,24 @@ validate_version() {
     release_tool version "$1" || exit 1
 }
 
+# Prints the release that the branch records, or nothing on a tree without the
+# record, such as main. Given a build's version, refuses another release's.
+recorded_release() {
+    [[ -e "$repo_root/$release_version_file" ]] || return 0
+    release_tool release-version "$@" <"$repo_root/$release_version_file" || exit 1
+}
+
+# A flake build of any commit with the record reports that release, so once the
+# release is tagged only its own commit may keep the record.
+check_release_file() {
+    local recorded tagged
+    recorded="$(recorded_release)" || exit 1
+    [[ -n "$recorded" ]] || return 0
+    tagged="$(git -C "$repo_root" rev-parse --verify --quiet "refs/tags/v$recorded^{commit}")" || return 0
+    [[ "$tagged" == "$(git -C "$repo_root" rev-parse HEAD)" ]] ||
+        fail "$release_version_file records $recorded, which is already released at $tagged. Delete the file in this change, so later builds do not report $recorded"
+}
+
 verify_artifact() {
     local name="$1"
     local version="$2"
@@ -302,6 +322,7 @@ build_clis() {
     local cli target goos goarch name path digest size build_commit build_date
 
     validate_version "$version"
+    recorded_release "$version" >/dev/null
     case "$architecture" in
         x86_64 | amd64) ;;
         *)
@@ -543,6 +564,10 @@ case "${1:-}" in
     version)
         [[ $# -ge 2 && $# -le 3 ]] || usage
         release_version "$2" "${3:-}"
+        ;;
+    check-release-file)
+        [[ $# -eq 1 ]] || usage
+        check_release_file
         ;;
     upgrade-baseline)
         [[ $# -eq 1 ]] || usage

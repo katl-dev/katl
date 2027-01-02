@@ -20,8 +20,16 @@
       forPackageSystems = nixpkgs.lib.genAttrs packageSystems;
       pkgsFor = system: import nixpkgs { inherit system; };
       revision = self.rev or self.dirtyRev or "unknown";
+      # A flake cannot see tags, so a release branch records the release it
+      # builds. Only a clean tree is that release.
+      releaseFile = ./scripts/release-version.txt;
+      version =
+        if self ? rev && builtins.pathExists releaseFile then
+          nixpkgs.lib.trim (builtins.readFile releaseFile)
+        else
+          "git-${builtins.substring 0 8 revision}${nixpkgs.lib.optionalString (self ? dirtyRev) "-dirty"}";
       goPackage = {
-        version = "git-${builtins.substring 0 8 revision}";
+        inherit version;
         src = self;
         vendorHash = "sha256-RtH1vniJP/JUs/ks+lvo8NI9PtBWbbj92tNtAB0SAWw=";
         env.CGO_ENABLED = "0";
@@ -37,7 +45,7 @@
           ldflags = [
             "-s"
             "-w"
-            "-X main.version=git-${builtins.substring 0 8 revision}"
+            "-X main.version=${version}"
             "-X main.commit=${revision}"
             "-X main.date=${self.lastModifiedDate or "unknown"}"
           ];

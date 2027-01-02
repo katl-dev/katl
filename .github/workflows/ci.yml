@@ -49,7 +49,7 @@ jobs:
       pull-requests: read
       statuses: read
       actions: read
-    timeout-minutes: 15
+    timeout-minutes: 18
     outputs:
       vm-flavours: ${{ steps.plan.outputs.vm-flavours }}
       driver-flavours: ${{ steps.plan.outputs.driver-flavours }}
@@ -88,6 +88,9 @@ jobs:
           retention-days: 3
       - uses: ./.github/actions/setup-go
         timeout-minutes: 2
+      - name: Require an unreleased version record
+        timeout-minutes: 2
+        run: scripts/katl-release-artifacts check-release-file
       # Read the labels and base now rather than from the event payload, which a
       # rerun repeats unchanged. The base is the branch the pull request will merge
       # into, as github.base_ref names it: for a member of a native stack that is

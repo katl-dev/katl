@@ -87,17 +87,34 @@ full commit SHA. It uses the same checks, creates the branch if needed, and
 reads it back. It does not rotate milestones or open pull requests, because the
 workflow token cannot. Use `cut` to start the workflow from a checkout.
 
-When `docs/releases/next.md` holds guidance at the revision, the branch starts
-one notes commit above it. That commit moves the guidance to
+When `docs/releases/next.md` holds guidance at the revision, the cut adds a
+notes commit above it. That commit moves the guidance to
 `docs/releases/<version>.md` and empties `next.md`, so the candidate and the
-final build the same commit. Without guidance, the branch starts at the
-revision. The command refuses guidance beside an existing
-`docs/releases/<version>.md` before any write. A branch at the revision, or at
-its notes commit, counts as cut, as does a later head whose first commit
-above the revision is that notes commit, or any later head when the revision
-had no guidance. The notes commit must hold the revision's guidance as
-`docs/releases/<version>.md`. A branch at the revision while `next.md` holds
-guidance there, and any other head, is refused.
+final build the same commit. The command refuses guidance beside an existing
+`docs/releases/<version>.md` before any write. An existing branch counts as cut
+only when the commits above the revision are the notes commit, if the revision
+holds guidance, and then the version commit described below. Later commits may
+follow them. The notes commit must hold the revision's guidance as
+`docs/releases/<version>.md`.
+
+After the notes commit, if any, the cut adds a commit that writes the version to
+`scripts/release-version.txt`. The branch head is that commit, including for a
+patch cut from the stable release's tag. `flake.nix` stamps the recorded version
+into its builds, and `scripts/katl-release-artifacts` refuses to build a final or
+candidate binary of any other version. `main` does not receive the file.
+
+Once the final is tagged, CI refuses a change to the release branch that keeps
+the file, because builds of that change would report the release. Delete the
+file in the same change.
+
+### `release-version`
+
+```sh
+scripts/katl-release release-version 2026.12.1-rc.1 < scripts/release-version.txt
+```
+
+Prints the release that the file records. Given a build's version, it refuses a
+final or candidate of another release. Development versions pass.
 
 ### `journeys`
 

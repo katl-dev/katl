@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -127,6 +128,31 @@ func createNotesCommit(ctx context.Context, r *reader, version releaseversion.Ve
 		Path:    versionNotesFile(version), Content: guidance,
 		Also: []automationpr.File{{Path: nextNotesFile}},
 	})
+}
+
+// createVersionCommit makes the commit on top of commit that records version in
+// releaseVersionFile. It is separate from the notes commit, which main
+// receives.
+func createVersionCommit(ctx context.Context, r *reader, version releaseversion.Version, commit string) (string, error) {
+	return automationpr.Commit(ctx, automationpr.Proposal{
+		Repository: r.repository, Run: r.runner(), Base: commit,
+		Message: "release: record " + version.String() + " as the release this branch builds\n\nRelease-Note: skip",
+		Path:    releaseVersionFile, Content: releaseVersionContent(version),
+	})
+}
+
+// isVersionCommit reports whether sha is one commit on top of commit that
+// records version in releaseVersionFile.
+func (r *reader) isVersionCommit(ctx context.Context, version releaseversion.Version, commit, sha string) (bool, error) {
+	var c gitCommit
+	if err := r.decode(ctx, r.repo("git/commits/"+sha), &c); err != nil {
+		return false, err
+	}
+	if len(c.Parents) != 1 || c.Parents[0].SHA != commit {
+		return false, nil
+	}
+	recorded, _, err := r.fileAt(ctx, releaseVersionFile, sha)
+	return bytes.Equal(recorded, releaseVersionContent(version)), err
 }
 
 // runner returns the gh runner the shared automation code uses. It classifies

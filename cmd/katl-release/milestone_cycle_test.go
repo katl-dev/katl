@@ -49,7 +49,7 @@ func newCycleWorld(t *testing.T) *cycleWorld {
 	w := &cycleWorld{t: t, f: cutWorld(t), milestones: map[int]map[string]string{
 		7: {"title": "next-release", "state": "open"},
 	}}
-	w.f.cutBranch(cutCommit)
+	w.f.cutDone()
 	w.items = []*cycleItem{
 		{number: 30, milestone: 7},
 		{number: 31, milestone: 7, pr: true},
@@ -166,7 +166,7 @@ func TestCutRotatesMilestone(t *testing.T) {
 	w := newCycleWorld(t)
 
 	out, err := w.cut("cut")
-	want := "Source: " + cutCommit + "\nrelease/2026.12.1 is already cut at " + cutCommit + ".\n" +
+	want := "Source: " + cutCommit + "\nrelease/2026.12.1 is already cut at " + versionCommit + ".\n" +
 		"Renamed next-release to v2026.12.1.\nCreated next-release.\n" +
 		"Moved issue #30 to next-release.\nMoved PR #31 to next-release.\n"
 	if err != nil || out != want {
@@ -289,7 +289,7 @@ func TestCutRotationResumesAfterPartialMoves(t *testing.T) {
 	assertErrorContains(t, err, "move PR #31", cutResume)
 
 	out, err := w.cut("cut")
-	if err != nil || out != "Source: "+cutCommit+"\nrelease/2026.12.1 is already cut at "+cutCommit+".\nMoved PR #31 to next-release.\n" {
+	if err != nil || out != "Source: "+cutCommit+"\nrelease/2026.12.1 is already cut at "+versionCommit+".\nMoved PR #31 to next-release.\n" {
 		t.Fatalf("resume = %q, %v", out, err)
 	}
 }
@@ -544,11 +544,11 @@ func TestCloseMilestoneNeedsNotesOnMain(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := &closeWorld{t: t, f: cutWorld(t), state: "open", published: true}
-			w.f.cutBranch(cutCommit)
+			w.f.cutDone()
 			w.f.pages[mainRefs] = []any{[]any{map[string]any{"ref": "refs/heads/main", "object": map[string]string{"sha": movedMain, "type": "commit"}}}}
 			w.files = map[string]string{}
 			if tc.branchNotes != "" {
-				w.files[cutCommit] = tc.branchNotes
+				w.files[versionCommit] = tc.branchNotes
 			}
 			if tc.mainNotes != "" {
 				w.files[movedMain] = tc.mainNotes

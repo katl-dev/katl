@@ -73,11 +73,13 @@ func newNotesWorld(t *testing.T) *notesWorld {
 	return w
 }
 
-// serveNotesBranch makes GitHub show the release branch at the notes commit.
+// serveNotesBranch makes GitHub show a finished cut with guidance: the notes
+// commit and the version commit above it.
 func (w *notesWorld) serveNotesBranch() {
-	w.f.cutBranch(notesCommit)
+	w.f.cutBranch(versionCommit)
+	w.f.serveVersionCommit(notesCommit, versionCommit)
 	w.f.responses[repoPrefix+"git/commits/"+notesCommit] = map[string]any{"parents": []any{map[string]string{"sha": cutCommit}}}
-	w.serveAhead(notesCommit, notesCommit)
+	w.serveAhead(versionCommit, notesCommit)
 	w.headFiles = map[string][]byte{"next.md": {}, "2026.12.1.md": []byte(guidance)}
 }
 
@@ -137,6 +139,8 @@ func (w *notesWorld) gh(_ context.Context, input []byte, args ...string) ([]byte
 	switch {
 	case method == "GET" && endpoint == "git/commits/"+cutCommit:
 		return json.Marshal(map[string]any{"tree": map[string]string{"sha": baseTree}})
+	case method == "GET" && endpoint == "git/commits/"+notesCommit:
+		return json.Marshal(map[string]any{"tree": map[string]string{"sha": notesTree}})
 	case method == "GET" && strings.HasPrefix(endpoint, "git/commits/"):
 		parents := []map[string]string{}
 		for _, p := range w.foldParents {
@@ -158,6 +162,9 @@ func (w *notesWorld) gh(_ context.Context, input []byte, args ...string) ([]byte
 		if strings.Contains(fmt.Sprint(body["message"]), "fold") {
 			return sha(foldCommit)
 		}
+		if strings.Contains(fmt.Sprint(body["message"]), "record") {
+			return sha(versionCommit)
+		}
 		return sha(notesCommit)
 	case method == "POST" && endpoint == "git/refs":
 		ref, target := body["ref"].(string), body["sha"].(string)
@@ -169,10 +176,13 @@ func (w *notesWorld) gh(_ context.Context, input []byte, args ...string) ([]byte
 			w.f.pages[foldBranchRefs] = ref1
 			w.foldHead = target
 		default:
-			if target == notesCommit {
-				w.serveNotesBranch()
-			} else {
+			switch {
+			case target != versionCommit:
 				w.f.cutBranch(target)
+			case len(w.runsTo("POST", "git/commits")) > 1:
+				w.serveNotesBranch()
+			default:
+				w.f.cutDone()
 			}
 		}
 		return nil, nil
@@ -250,37 +260,50 @@ func (w *notesWorld) writes() int {
 func TestCutBranchCreatesNotesCommit(t *testing.T) {
 	// The notes commit must sit on the requested commit and change exactly
 	// the two notes files, or the candidate and the final would build
-	// different trees. The ref must point at the notes commit.
+	// different trees. The version record goes in a commit of its own above
+	// it, because main receives the notes commit and must not claim a release.
+	// The ref must point at the version commit.
 	w := newNotesWorld(t)
 
 	out, err := w.cut("cut-branch")
-	if err != nil || !strings.Contains(out, "release/2026.12.1 exists at "+notesCommit) {
+	if err != nil || !strings.Contains(out, "release/2026.12.1 exists at "+versionCommit) {
 		t.Fatalf("cut-branch = %q, %v", out, err)
 	}
 	tree := w.runsTo("POST", "git/trees")
-	if len(tree) != 1 || tree[0].body["base_tree"] != baseTree {
+	if len(tree) != 2 || tree[0].body["base_tree"] != baseTree || tree[1].body["base_tree"] != notesTree {
 		t.Fatalf("tree writes = %+v", tree)
 	}
 	entries := tree[0].body["tree"].([]any)
 	first, second := entries[0].(map[string]any), entries[1].(map[string]any)
 	if len(entries) != 2 || first["path"] != notesVersion || first["content"] != guidance ||
 		second["path"] != "docs/releases/next.md" || second["sha"] != emptyBlob || second["content"] != nil {
-		t.Fatalf("tree entries = %+v", entries)
+		t.Fatalf("notes tree entries = %+v", entries)
 	}
+	assertVersionEntry(t, tree[1])
 	commit := w.runsTo("POST", "git/commits")
-	if len(commit) != 1 || commit[0].body["tree"] != notesTree || fmt.Sprint(commit[0].body["parents"]) != "["+cutCommit+"]" ||
-		commit[0].body["message"] != "release: move the 2026.12.1 notes out of next.md\n\nRelease-Note: skip" {
+	if len(commit) != 2 || commit[0].body["tree"] != notesTree || fmt.Sprint(commit[0].body["parents"]) != "["+cutCommit+"]" ||
+		commit[0].body["message"] != "release: move the 2026.12.1 notes out of next.md\n\nRelease-Note: skip" ||
+		fmt.Sprint(commit[1].body["parents"]) != "["+notesCommit+"]" {
 		t.Fatalf("commit writes = %+v", commit)
 	}
 	ref := w.runsTo("POST", "git/refs")
-	if len(ref) != 1 || ref[0].body["ref"] != "refs/heads/release/2026.12.1" || ref[0].body["sha"] != notesCommit || len(w.calls) != 0 {
+	if len(ref) != 1 || ref[0].body["ref"] != "refs/heads/release/2026.12.1" || ref[0].body["sha"] != versionCommit || len(w.calls) != 0 {
 		t.Fatalf("ref writes = %+v, other writes %q", ref, w.calls)
 	}
 }
 
+func assertVersionEntry(t *testing.T, tree ghRun) {
+	t.Helper()
+	entries := tree.body["tree"].([]any)
+	entry := entries[0].(map[string]any)
+	if len(entries) != 1 || entry["path"] != "scripts/release-version.txt" || entry["content"] != "2026.12.1\n" {
+		t.Fatalf("version tree entries = %+v", entries)
+	}
+}
+
 func TestCutBranchWithoutGuidance(t *testing.T) {
-	// Whitespace-only and absent guidance make the plain branch at the
-	// requested commit, with no objects written.
+	// Whitespace-only and absent guidance record the version directly on the
+	// requested commit.
 	for name, raw := range map[string][]byte{"absent": nil, "whitespace": []byte(" \n\n"), "empty": {}} {
 		t.Run(name, func(t *testing.T) {
 			w := newNotesWorld(t)
@@ -294,10 +317,12 @@ func TestCutBranchWithoutGuidance(t *testing.T) {
 			if _, err := w.cut("cut-branch"); err != nil {
 				t.Fatal(err)
 			}
-			ref := w.runsTo("POST", "git/refs")
-			if len(w.runs) != 1 || len(ref) != 1 || ref[0].body["sha"] != cutCommit || len(w.calls) != 0 {
+			tree, commit, ref := w.runsTo("POST", "git/trees"), w.runsTo("POST", "git/commits"), w.runsTo("POST", "git/refs")
+			if len(tree) != 1 || len(commit) != 1 || fmt.Sprint(commit[0].body["parents"]) != "["+cutCommit+"]" ||
+				len(ref) != 1 || ref[0].body["sha"] != versionCommit || len(w.calls) != 0 {
 				t.Fatalf("runs = %+v, calls %q", w.runs, w.calls)
 			}
+			assertVersionEntry(t, tree[0])
 		})
 	}
 }
@@ -315,14 +340,46 @@ func TestCutBranchRefusesAmbiguousNotes(t *testing.T) {
 	}
 }
 
+func TestCutBranchRequiresVersionCommit(t *testing.T) {
+	// A branch that lacks the record, or records another version, would not
+	// build as this release.
+	for name, broken := range map[string]func(*notesWorld){
+		"notes commit only": func(w *notesWorld) {
+			w.f.cutBranch(notesCommit)
+			w.serveAhead(notesCommit, notesCommit)
+			w.f.responses[repoPrefix+"compare/"+notesCommit+"..."+notesCommit+"?per_page=1"] = map[string]string{"status": "identical"}
+		},
+		"another version": func(w *notesWorld) { w.f.raw[versionRecord] = []byte("2026.12.0\n") },
+		"no record": func(w *notesWorld) {
+			delete(w.f.raw, versionRecord)
+			w.f.responses[versionRecord] = &apiError{status: 404, text: "not found"}
+		},
+		"not on the notes commit": func(w *notesWorld) {
+			w.f.responses[repoPrefix+"git/commits/"+versionCommit] = map[string]any{"parents": []any{map[string]string{"sha": otherParent}}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newNotesWorld(t)
+			w.serveNotesBranch()
+			broken(w)
+
+			_, err := w.cut("cut-branch")
+			assertErrorContains(t, err, "the requested commit is "+cutCommit)
+			if w.writes() != 0 {
+				t.Fatalf("runs = %+v", w.runs)
+			}
+		})
+	}
+}
+
 func TestCutBranchAtNotesCommitIsCut(t *testing.T) {
-	// A rerun must accept its own notes commit without writing, and
+	// A rerun must accept its own commits without writing, and
 	// neither the branch step nor the workflow may touch milestones or PRs.
 	w := newNotesWorld(t)
 	w.serveNotesBranch()
 
 	out, err := w.cut("cut-branch")
-	if err != nil || !strings.Contains(out, "release/2026.12.1 is already cut at "+notesCommit) || w.writes() != 0 {
+	if err != nil || !strings.Contains(out, "release/2026.12.1 is already cut at "+versionCommit) || w.writes() != 0 {
 		t.Fatalf("cut-branch = %q, %v, runs %+v, calls %q", out, err, w.runs, w.calls)
 	}
 }
@@ -334,7 +391,7 @@ func TestCutBranchAtRevisionWithGuidance(t *testing.T) {
 	w.f.cutBranch(cutCommit)
 
 	_, err := w.cut("cut-branch")
-	assertErrorContains(t, err, "exists at "+cutCommit, "next.md holds guidance", "Delete the branch and cut again")
+	assertErrorContains(t, err, "exists at "+cutCommit, "Delete the branch and cut again")
 	if w.writes() != 0 {
 		t.Fatalf("runs = %+v", w.runs)
 	}
@@ -371,7 +428,7 @@ func TestCutBranchRefusesOtherHeads(t *testing.T) {
 			}
 
 			_, err := w.cut("cut-branch")
-			assertErrorContains(t, err, notesCommit, "the requested commit is "+cutCommit)
+			assertErrorContains(t, err, versionCommit, "the requested commit is "+cutCommit)
 			if w.writes() != 0 {
 				t.Fatalf("runs = %+v", w.runs)
 			}
@@ -386,8 +443,7 @@ func TestCutBranchDescendantWithoutNotes(t *testing.T) {
 	delete(w.f.raw, cutNotes)
 	w.f.responses[cutNotes] = &apiError{status: 404, text: "gh: Not Found (HTTP 404)"}
 	w.f.cutBranch(movedHead)
-	w.serveAhead(movedHead, otherParent)
-	w.f.responses[repoPrefix+"git/commits/"+otherParent] = map[string]any{"parents": []any{map[string]string{"sha": cutCommit}}}
+	w.f.serveVersionCommit(cutCommit, movedHead)
 
 	out, err := w.cut("cut")
 	if err != nil || !strings.Contains(out, "is already cut at "+movedHead) || len(w.runs) != 0 {
@@ -448,7 +504,7 @@ func TestCutNotesPRWithoutBranchGuidanceNeeded(t *testing.T) {
 	w := newNotesWorld(t)
 	delete(w.f.raw, cutNotes)
 	w.f.responses[cutNotes] = &apiError{status: 404, text: "gh: Not Found (HTTP 404)"}
-	w.f.cutBranch(cutCommit)
+	w.f.cutDone()
 
 	out, err := w.cut("cut")
 	if err != nil || strings.Contains(out, "pull") || w.writes() != 0 {
@@ -520,6 +576,7 @@ func TestCutResumesAfterBranchMoved(t *testing.T) {
 	w.serveNotesBranch()
 	w.f.cutBranch(movedHead)
 	w.serveAhead(movedHead, notesCommit)
+	w.f.serveVersionCommit(notesCommit, movedHead)
 
 	out, err := w.cut("cut")
 	if err != nil || !strings.Contains(out, "is already cut at "+movedHead) {
@@ -557,7 +614,7 @@ func TestCutNotesWritesRetryOnlyWhenSafe(t *testing.T) {
 
 	w := newNotesWorld(t)
 	w.fail = map[string][]error{"POST git/trees": {transient}}
-	if _, err := w.cut("cut-branch"); err != nil || len(w.runsTo("POST", "git/trees")) != 2 {
+	if _, err := w.cut("cut-branch"); err != nil || len(w.runsTo("POST", "git/trees")) != 3 {
 		t.Fatalf("cut-branch = %v after %d tree writes, want a retry", err, len(w.runsTo("POST", "git/trees")))
 	}
 
