@@ -60,7 +60,14 @@ func registry(t *testing.T) *fakeRegistry {
 			w.Header().Set("Location", r.URL.Path+"u")
 			w.WriteHeader(http.StatusAccepted)
 		case r.Method == http.MethodPut && last == "blobs/uploads/u":
-			f.objects[r.URL.Query().Get("digest")] = storedObject{data: body}
+			// A publication that gives up cancels its other uploads, which can
+			// arrive cut short after the next one starts.
+			pin := r.URL.Query().Get("digest")
+			if digest.FromBytes(body).String() != pin {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			f.objects[pin] = storedObject{data: body}
 			w.WriteHeader(http.StatusCreated)
 		case r.Method == http.MethodPut && strings.HasPrefix(last, "manifests/"):
 			pin := digest.FromBytes(body).String()
