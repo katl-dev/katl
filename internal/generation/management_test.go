@@ -338,7 +338,7 @@ func TestUnreadableGenerationProtection(t *testing.T) {
 		t.Fatalf("Inspect() error = %v", err)
 	}
 	for _, item := range items {
-		if item.Spec.GenerationID == "current" && !strings.HasSuffix(item.UnavailableReason, "protected as active, booted, default, so it is kept") {
+		if item.Spec.GenerationID == "current" && !strings.Contains(item.UnavailableReason, "protected as active, booted, default, so it is kept; to remove it, run 'katlctl node generations select") {
 			t.Fatalf("running generation reason = %q", item.UnavailableReason)
 		}
 	}
@@ -354,6 +354,189 @@ func TestUnreadableGenerationProtection(t *testing.T) {
 	selection, err := ReadBootSelection(root)
 	if err != nil || selection.PreviousKnownGoodGenerationID != "" {
 		t.Fatalf("selection = %+v, %v", selection, err)
+	}
+}
+
+// A node whose running boot default has an unreadable record moves to another
+// generation, including the rollback, and can then remove the damaged one.
+func TestMoveOffUnreadableGeneration(t *testing.T) {
+	for _, test := range []struct{ record, target string }{
+		{record: "spec.json", target: "other"},
+		{record: "status.json", target: "other"},
+		{record: "spec.json", target: "previous"},
+	} {
+		record, target := test.record, test.target
+		t.Run(record+" to "+target, func(t *testing.T) {
+			root, now := managementFixture(t)
+			managedFixture(t, root, "previous", "root-a", "1", now.Add(-time.Hour))
+			managedFixture(t, root, "other", "root-b", "2", now.Add(time.Hour))
+			selection := selectionOf(t, root)
+			selection.PreviousKnownGoodGenerationID, selection.PreviousKnownGoodBootEntry = "previous", "loader/entries/katl-previous.conf"
+			writeBootHealthSelection(t, root, selection)
+			writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/current", record), []byte("{"))
+			m, efi := moverOn(t, root, "current")
+
+			// A move that keeps the damaged default still needs its record.
+			previousRecord := filepath.Join(root, "var/lib/katl/generations/previous", record)
+			intact, readErr := os.ReadFile(previousRecord)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			writeBootFixture(t, previousRecord, []byte("{"))
+			if err := m.Remove("previous"); err == nil || !strings.Contains(err.Error(), "read recorded boot target current") {
+				t.Fatalf("Remove(previous) error = %v", err)
+			}
+			writeBootFixture(t, previousRecord, intact)
+
+			err := m.Select(t.Context(), SelectRequest{GenerationID: target, OneShot: true})
+			if err == nil || !strings.Contains(err.Error(), "without --one-shot") {
+				t.Fatalf("one-shot Select() error = %v", err)
+			}
+			if err := m.Select(t.Context(), SelectRequest{GenerationID: target}); err != nil {
+				t.Fatalf("Select() error = %v", err)
+			}
+			if efi.entries.Default != "katl-"+target+".conf" || efi.entries.OneShot != "katl-"+target+".conf" {
+				t.Fatalf("firmware = %+v", efi.entries)
+			}
+			if got := selectionOf(t, root); got.DefaultGenerationID != target || got.PreviousKnownGoodGenerationID != "previous" {
+				t.Fatalf("selection = %+v, want the readable rollback kept", got)
+			}
+
+			efi.entries.OneShot = ""
+			next := newMover(root, efi, "boot-2", target)
+			if target == "other" {
+				next.commandLine = rootBCommandLine(target)
+			}
+			if _, _, err := next.Activate(target); err != nil {
+				t.Fatalf("Activate() error = %v", err)
+			}
+			if _, err := next.ConfirmBoot("test"); err != nil {
+				t.Fatalf("ConfirmBoot() error = %v", err)
+			}
+			if err := next.Remove("current"); err != nil {
+				t.Fatalf("Remove(current) error = %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "efi/loader/entries/katl-current.conf")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("damaged loader entry remains: %v", err)
+			}
+		})
+	}
+}
+
+// A one-shot boot away from a damaged running generation keeps a readable
+// default.
+func TestOneShotFromUnreadableRunningGeneration(t *testing.T) {
+	root, now := managementFixture(t)
+	managedFixture(t, root, "default", "root-a", "1", now.Add(-time.Hour))
+	managedFixture(t, root, "other", "root-b", "2", now.Add(time.Hour))
+	selection := selectionOf(t, root)
+	selection.DefaultGenerationID, selection.DefaultBootEntry = "default", "loader/entries/katl-default.conf"
+	writeBootHealthSelection(t, root, selection)
+	writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/current/spec.json"), []byte("{"))
+	m, efi := moverOn(t, root, "current")
+
+	if err := m.Select(t.Context(), SelectRequest{GenerationID: "other", OneShot: true}); err != nil {
+		t.Fatalf("Select() error = %v", err)
+	}
+	if efi.entries.Default != "katl-default.conf" || efi.entries.OneShot != "katl-other.conf" {
+		t.Fatalf("firmware = %+v", efi.entries)
+	}
+}
+
+func TestInterruptedMoveOffUnreadableGenerationCompletes(t *testing.T) {
+	root, now := managementFixture(t)
+	managedFixture(t, root, "other", "root-b", "2", now.Add(time.Hour))
+	writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/current/status.json"), []byte("{"))
+	m, efi := moverOn(t, root, "current")
+	interrupted := errors.New("interrupted")
+	m.checkpoint = func(step bootMoveStep) error {
+		if step == stepIntentWritten {
+			return interrupted
+		}
+		return nil
+	}
+	if err := m.Select(t.Context(), SelectRequest{GenerationID: "other"}); !errors.Is(err, interrupted) {
+		t.Fatalf("Select() error = %v", err)
+	}
+	m.checkpoint = nil
+
+	if err := m.Select(t.Context(), SelectRequest{GenerationID: "other"}); err != nil {
+		t.Fatalf("repeated Select() error = %v", err)
+	}
+	if got := selectionOf(t, root); got.DefaultGenerationID != "other" || efi.entries.Default != "katl-other.conf" {
+		t.Fatalf("selection = %+v, firmware = %+v", got, efi.entries)
+	}
+}
+
+// A boot-menu pick is confirmed although the default it replaces is damaged.
+func TestBootMenuPickReplacesUnreadableDefault(t *testing.T) {
+	for _, record := range []string{"spec.json", "status.json"} {
+		t.Run(record, func(t *testing.T) {
+			root, now := managementFixture(t)
+			managedFixture(t, root, "other", "root-b", "2", now.Add(time.Hour))
+			writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/current", record), []byte("{"))
+			m, _ := moverOn(t, root, "other")
+			m.commandLine = rootBCommandLine("other")
+
+			if _, _, err := m.Activate("other"); err != nil {
+				t.Fatalf("Activate() error = %v", err)
+			}
+			if _, err := m.ConfirmBoot("test"); err != nil {
+				t.Fatalf("ConfirmBoot() error = %v", err)
+			}
+			if got := selectionOf(t, root); got.DefaultGenerationID != "other" || got.PreviousKnownGoodGenerationID == "current" {
+				t.Fatalf("selection = %+v", got)
+			}
+		})
+	}
+}
+
+// A recorded failed boot does not stop the previous known-good generation from
+// being removed or its slot from being replaced.
+func TestDropRollbackBesideFailedBoot(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		drop func(*BootMover) error
+	}{
+		{name: "remove unreadable", drop: func(m *BootMover) error {
+			writeBootFixture(t, filepath.Join(m.root, "var/lib/katl/generations/previous/spec.json"), []byte("{"))
+			return m.Remove("previous")
+		}},
+		{name: "replace slot", drop: func(m *BootMover) error {
+			return m.InvalidateSlot("upgrade", "22222222-2222-3333-4444-555555555555")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, now := managementFixture(t)
+			managedFixture(t, root, "previous", "root-b", "1", now.Add(-time.Hour))
+			selection := selectionOf(t, root)
+			selection.PreviousKnownGoodGenerationID, selection.PreviousKnownGoodBootEntry = "previous", "loader/entries/katl-previous.conf"
+			selection.FailedBootGenerationID = "failed"
+			writeBootHealthSelection(t, root, selection)
+			m, _ := moverOn(t, root, "current")
+
+			if err := test.drop(m); err != nil {
+				t.Fatal(err)
+			}
+			got := selectionOf(t, root)
+			if got.FailedBootGenerationID != "failed" || got.PreviousKnownGoodGenerationID != "current" {
+				t.Fatalf("selection = %+v, want the default as the rollback", got)
+			}
+		})
+	}
+}
+
+func TestLivePromotionKeepsRollbackBesideUnreadableDefault(t *testing.T) {
+	root, now := managementFixture(t)
+	managedFixture(t, root, "next", "root-b", "2", now.Add(time.Hour))
+	writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/current/status.json"), []byte("{"))
+
+	request, err := livePromotion(root, selectionOf(t, root), "next", LivePromotionRequest{GenerationID: "next", OperationID: "promote", Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := request.Selection; got.DefaultGenerationID != "next" || got.PreviousKnownGoodGenerationID != "" {
+		t.Fatalf("selection = %+v", got)
 	}
 }
 
@@ -603,6 +786,10 @@ func managementFixture(t *testing.T) (string, time.Time) {
 	managedFixture(t, root, "current", "root-a", "1", now)
 	writeBootHealthSelection(t, root, BootSelectionRecord{APIVersion: APIVersion, Kind: BootSelectionKind, DefaultGenerationID: "current", ActiveGenerationID: "current", BootedGenerationID: "current", DefaultBootEntry: "loader/entries/katl-current.conf", BootedBootEntry: "loader/entries/katl-current.conf", UpdatedAt: now})
 	return root, now
+}
+
+func rootBCommandLine(id string) string {
+	return strings.Replace(bootHealthCommandLine(id), "11111111-2222-3333-4444-555555555555", "22222222-2222-3333-4444-555555555555", 1)
 }
 
 func managedFixture(t *testing.T, root, id, slot, version string, created time.Time, bindings ...VolumeBinding) {

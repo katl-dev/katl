@@ -610,12 +610,20 @@ katlctl node generations list cp-1 --config ./cluster.yaml
 katlctl node generations remove GENERATION cp-1 --config ./cluster.yaml
 ```
 
-The list says why a generation is protected when it cannot be removed. A
-generation that is running, the boot default or the next boot is kept: Katl
-cannot move the boot selection away from a record it cannot read. A host upgrade
-is refused while the boot default or next boot has a damaged `spec.json`,
-because the root slot it boots from is unknown. If the node can no longer be
-changed or upgraded, [replace the node](#replace-the-node).
+The list says why a generation is protected when it cannot be removed. If the
+damaged generation is running, the boot default or the next boot, move the node
+to a readable generation first:
+
+```sh
+katlctl node generations select OTHER cp-1 --config ./cluster.yaml
+katlctl node reboot cp-1 --config ./cluster.yaml
+katlctl node generations remove GENERATION cp-1 --config ./cluster.yaml
+```
+
+Select without `--one-shot`: a node cannot return to a damaged boot default, so
+that is refused. Until the node has moved, a host upgrade is refused while the
+boot default or next boot has a damaged `spec.json`, because the root slot it
+boots from is unknown.
 
 If the damaged file is the generation's `spec.json`, Katl cannot tell which
 volumes it had bound. Removing it does not lose that caution: later applies that

@@ -367,3 +367,31 @@ func TestAnUnreadableGenerationIsListedAndRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A node whose running generation has an unreadable record can select another.
+func TestSelectGenerationLeavesAnUnreadableOne(t *testing.T) {
+	for _, record := range []string{"spec.json", "status.json"} {
+		t.Run(record, func(t *testing.T) {
+			server := retainingServer(t, nil)
+			server.MountBootRoot = func(context.Context, string) error { return nil }
+			writeTestFile(t, filepath.Join(server.Root, "dev/vda3"), string(testBootRootImage()))
+			writeTestFile(t, filepath.Join(server.Root, "var/lib/katl/generations/generation-0", record), "{")
+
+			node, err := server.GetNodeStatus(t.Context(), &agentapi.GetNodeStatusRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := &agentapi.GenerationMutationRequest{GenerationId: "earlier", ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName, ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: node.CurrentGenerationId}
+			if _, err := server.SelectGeneration(t.Context(), req); err != nil {
+				t.Fatalf("SelectGeneration() error = %v", err)
+			}
+			list, err := server.ListGenerations(t.Context(), &agentapi.ListGenerationsRequest{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if list.NextBootGenerationId != "earlier" || list.DefaultGenerationId != "earlier" {
+				t.Fatalf("list = %v", list)
+			}
+		})
+	}
+}

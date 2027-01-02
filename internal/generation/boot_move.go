@@ -235,6 +235,16 @@ func (intent bootMoveIntent) validateDesiredTargets() error {
 	return nil
 }
 
+// recordReadable reports whether generation id can serve as a boot target or
+// a rollback: nothing can boot, or return to, one whose record cannot be read.
+func recordReadable(root, id string) bool {
+	_, _, err := ReadGeneration(root, id)
+	return err == nil
+}
+
+// validateBindings checks the recorded targets against their generations. The
+// desired targets need a readable record. The prior ones do not, so that a move
+// can leave a generation whose record is damaged.
 func (intent bootMoveIntent) validateBindings(root string) error {
 	for _, target := range []*bootMoveTarget{intent.PriorDefault, intent.PriorOneShot, intent.DesiredDefault, intent.DesiredOneShot} {
 		id, entry := *target.GenerationID, *target.Entry
@@ -243,6 +253,9 @@ func (intent bootMoveIntent) validateBindings(root string) error {
 		}
 		spec, _, err := ReadGeneration(root, id)
 		if err != nil {
+			if target == intent.PriorDefault || target == intent.PriorOneShot {
+				continue
+			}
 			return fmt.Errorf("read recorded boot target %s: %w", id, err)
 		}
 		if spec.GenerationID != id || spec.Boot.LoaderEntryPath == "" ||
