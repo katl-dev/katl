@@ -44,7 +44,9 @@ func runEtcdDefragProof(ctx context.Context, katlctl katlctlRunner, runDir, conf
 			}
 			return agent.ToolResult{Stdout: result.Stdout, Stderr: result.Stderr, ExitStatus: int(result.ExitStatus)}
 		}
-		return agent.RunEtcdctl(ctx, run, container, agent.LocalEtcdEndpoint, args...)
+		// etcdctl's default deadline is too short for a loaded host. A later
+		// flag in args overrides this one.
+		return agent.RunEtcdctl(ctx, run, container, agent.LocalEtcdEndpoint, append([]string{"--command-timeout=1m"}, args...)...)
 	}
 	readSizes := func(ctx context.Context) (map[string]defragProofSize, error) {
 		sizes := make(map[string]defragProofSize, len(nodes))
@@ -249,19 +251,16 @@ func runEtcdNoSpaceProof(
 	// A write can also fail because a loaded host is slow, so the alarm itself
 	// decides when etcd is full.
 	full := false
-	var writeErr error
+	var lastErr error
 	for i := 0; !full && i < 2*etcdProofQuota/len(payload); i++ {
 		if err := write(fmt.Sprintf("%03d%s", i, payload)); err != nil {
-			writeErr = err
-			alarms, err := runEtcd(ctx, nodes[0], "alarm", "list")
-			if err != nil {
-				return fmt.Errorf("read etcd alarms: %w", err)
-			}
+			alarms, alarmErr := runEtcd(ctx, nodes[0], "alarm", "list")
+			lastErr = errors.Join(err, alarmErr)
 			full = strings.Contains(string(alarms.Stdout), "NOSPACE")
 		}
 	}
 	if !full {
-		return fmt.Errorf("etcd raised no NOSPACE alarm past its lowered quota, last write error: %v", writeErr)
+		return fmt.Errorf("etcd raised no NOSPACE alarm past its lowered quota, last error: %v", lastErr)
 	}
 
 	_, progress, err := runProofKatlctl(ctx, katlctl, dir, "nospace-single", "cluster", "etcd", "defrag", "cp-2", "--config", configPath)
