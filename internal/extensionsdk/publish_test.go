@@ -49,7 +49,13 @@ func registry(t *testing.T) *fakeRegistry {
 		_, last, _ := strings.Cut(r.URL.Path, "/demo/")
 		var body []byte
 		if r.Method == http.MethodPut {
-			body, _ = io.ReadAll(r.Body)
+			var err error
+			// A cancelled publication cuts its uploads short. A registry stores
+			// none of one, so neither may this.
+			if body, err = io.ReadAll(r.Body); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 		}
 		if f.refuse != nil && f.refuse(r.Method, last, body) {
 			w.WriteHeader(http.StatusForbidden)
