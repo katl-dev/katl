@@ -2146,7 +2146,7 @@ func (m *BootMover) Remove(id string) error {
 	if _, err := cleanSegment("generation id", id); err != nil {
 		return err
 	}
-	var target *GenerationSpec
+	var target *ManagedGeneration
 	_, err := m.moveThen(func(selection BootSelectionRecord, authority *bootMoveIntent) (*bootMoveRequest, error) {
 		if authority != nil {
 			return nil, m.pendingTrialError(authority, "removing generations")
@@ -2165,7 +2165,7 @@ func (m *BootMover) Remove(id string) error {
 			if !item.removable() {
 				return nil, fmt.Errorf("generation %s is protected: %s", id, strings.Join(item.ProtectedBy, ", "))
 			}
-			target = &item.Spec
+			target = &item
 			return removedPointers(selection, id), nil
 		}
 		return nil, nil
@@ -2177,7 +2177,11 @@ func (m *BootMover) Remove(id string) error {
 		if err := m.committing("remove-" + id); err != nil {
 			return err
 		}
-		return remove(m.root, *target)
+		spec, err := removalSpec(m.root, *target)
+		if err != nil {
+			return err
+		}
+		return remove(m.root, spec)
 	})
 	return err
 }
@@ -2212,6 +2216,10 @@ func (m *BootMover) Prune(policy Retention, now time.Time) ([]string, error) {
 		}
 		counts := map[string]int{}
 		for _, item := range items {
+			// Removing a damaged record is the operator's decision.
+			if item.Unreadable {
+				continue
+			}
 			key := item.Spec.RuntimeVersion + "/" + item.Spec.Root.Flavour
 			counts[key]++
 			// A withheld generation is kept until it may boot again or its slot

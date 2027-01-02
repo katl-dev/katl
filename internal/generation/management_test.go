@@ -261,23 +261,121 @@ func TestUnpublishedGenerationDoesNotBlockManagement(t *testing.T) {
 	}
 }
 
-// A published generation that lost its spec is damaged, not unpublished.
-func TestGenerationWithoutItsSpecIsReported(t *testing.T) {
+// One published generation with an unreadable record is reported and removable,
+// and the others stay manageable.
+func TestUnreadableGenerationDoesNotBlockManagement(t *testing.T) {
+	bound := VolumeBinding{Name: "data", PartitionUUID: "data-partition"}
+	for _, test := range []struct {
+		name, record string
+		// A removed generation's unreadable spec leaves bindings unknown.
+		unknownBindings bool
+	}{
+		{name: "spec", record: "spec.json", unknownBindings: true},
+		{name: "status", record: "status.json"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, now := managementFixture(t)
+			managedFixture(t, root, "older", "root-a", "1", now.Add(-48*time.Hour))
+			managedFixture(t, root, "damaged", "root-a", "1", now.Add(-24*time.Hour), bound)
+			writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/damaged", test.record), []byte("{"))
+			m, _ := moverOn(t, root, "current")
+
+			items, _, err := m.Inspect()
+			if err != nil {
+				t.Fatalf("Inspect() error = %v", err)
+			}
+			listed := map[string]ManagedGeneration{}
+			for _, item := range items {
+				listed[item.Spec.GenerationID] = item
+			}
+			if len(listed) != 3 || !strings.Contains(listed["damaged"].UnavailableReason, "katlctl node generations remove damaged") {
+				t.Fatalf("Inspect() = %+v", items)
+			}
+
+			keep := 1
+			removed, err := m.Prune(Retention{KeepLast: &keep, MaxAge: "1h"}, now)
+			if err != nil || slices.Contains(removed, "damaged") {
+				t.Fatalf("Prune() = %v, %v", removed, err)
+			}
+			if err := m.Remove("damaged"); err != nil {
+				t.Fatalf("Remove() error = %v", err)
+			}
+			for _, path := range []string{"var/lib/katl/generations/damaged", "efi/loader/entries/katl-damaged.conf"} {
+				if _, err := os.Stat(filepath.Join(root, path)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("%s remains: %v", path, err)
+				}
+			}
+			bindings, err := RecordedVolumeBindings(root)
+			if test.unknownBindings {
+				if err == nil || !strings.Contains(err.Error(), "damaged") {
+					t.Fatalf("RecordedVolumeBindings() = %v, %v, want unread history", bindings, err)
+				}
+			} else if err != nil || !slices.Equal(bindings, []VolumeBinding{bound}) {
+				t.Fatalf("RecordedVolumeBindings() = %v, %v", bindings, err)
+			}
+		})
+	}
+}
+
+// An unreadable generation cannot boot, so a fallback pointer does not keep it,
+// while the boot default does.
+func TestUnreadableGenerationProtection(t *testing.T) {
 	root, now := managementFixture(t)
-	managedFixture(t, root, "damaged", "root-a", "1", now)
-	if err := os.Remove(filepath.Join(root, "var/lib/katl/generations/damaged/spec.json")); err != nil {
+	managedFixture(t, root, "previous", "root-a", "1", now.Add(-time.Hour))
+	writeBootHealthSelection(t, root, BootSelectionRecord{APIVersion: APIVersion, Kind: BootSelectionKind, DefaultGenerationID: "current", ActiveGenerationID: "current", BootedGenerationID: "current", DefaultBootEntry: "loader/entries/katl-current.conf", BootedBootEntry: "loader/entries/katl-current.conf", PreviousKnownGoodGenerationID: "previous", PreviousKnownGoodBootEntry: "loader/entries/katl-previous.conf", UpdatedAt: now})
+	currentSpec := filepath.Join(root, "var/lib/katl/generations/current/spec.json")
+	intact, err := os.ReadFile(currentSpec)
+	if err != nil {
 		t.Fatal(err)
+	}
+	for _, id := range []string{"previous", "current"} {
+		writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations", id, "spec.json"), []byte("{"))
 	}
 	m, _ := moverOn(t, root, "current")
 
-	if _, _, err := m.Inspect(); err == nil {
-		t.Fatal("Inspect() hid a damaged generation")
+	items, _, err := m.Inspect()
+	if err != nil {
+		t.Fatalf("Inspect() error = %v", err)
 	}
-	if err := DiscardUnpublished(root, "damaged"); err != nil {
-		t.Fatal(err)
+	for _, item := range items {
+		if item.Spec.GenerationID == "current" && !strings.HasSuffix(item.UnavailableReason, "protected as active, booted, default, so it is kept") {
+			t.Fatalf("running generation reason = %q", item.UnavailableReason)
+		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "var/lib/katl/generations/damaged/status.json")); err != nil {
-		t.Fatalf("discarded a published generation: %v", err)
+	if err := m.Remove("current"); err == nil || !strings.Contains(err.Error(), "booted") {
+		t.Fatalf("Remove(booted) error = %v", err)
+	}
+	// Removing the fallback is a boot move, which reads the default's record.
+	writeBootFixture(t, currentSpec, intact)
+
+	if err := m.Remove("previous"); err != nil {
+		t.Fatalf("Remove(previous) error = %v", err)
+	}
+	selection, err := ReadBootSelection(root)
+	if err != nil || selection.PreviousKnownGoodGenerationID != "" {
+		t.Fatalf("selection = %+v, %v", selection, err)
+	}
+}
+
+// A host upgrade and the boot offer keep working beside an unreadable record.
+func TestUnreadableGenerationAllowsSlotReplacement(t *testing.T) {
+	for _, record := range []string{"spec.json", "status.json"} {
+		t.Run(record, func(t *testing.T) {
+			root, now := managementFixture(t)
+			managedFixture(t, root, "damaged", "root-b", "2", now.Add(-time.Hour))
+			writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/damaged", record), []byte("{"))
+			m, _ := moverOn(t, root, "current")
+
+			if err := m.ValidateMutationBase("current"); err != nil {
+				t.Fatalf("ValidateMutationBase() error = %v", err)
+			}
+			if err := m.OfferBootable(refusesNone); err != nil {
+				t.Fatalf("OfferBootable() error = %v", err)
+			}
+			if err := m.InvalidateSlot("upgrade-1", "22222222-2222-3333-4444-555555555555"); err != nil {
+				t.Fatalf("InvalidateSlot() error = %v", err)
+			}
+		})
 	}
 }
 
@@ -726,4 +824,11 @@ func TestLinkedGenerationIsKept(t *testing.T) {
 			}
 		})
 	}
+}
+
+func refusesNone(string, []string) (BootConditions, error) {
+	return BootConditions{
+		Refusal:    func(GenerationSpec) (string, error) { return "", nil },
+		Restricted: func() (bool, error) { return false, nil },
+	}, nil
 }

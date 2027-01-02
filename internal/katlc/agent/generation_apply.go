@@ -353,9 +353,12 @@ func (s *Server) ListGenerations(ctx context.Context, req *agentapi.ListGenerati
 		out.MaxAge = age.String()
 	}
 	for _, item := range items {
-		gen, err := s.generationReadModel(item.Spec.GenerationID, req != nil && req.IncludeConfigApply)
-		if err != nil {
-			return nil, status.Errorf(codes.Internal, "read generation: %v", err)
+		gen := &agentapi.Generation{GenerationId: item.Spec.GenerationID}
+		if !item.Unreadable {
+			gen, err = s.generationReadModel(item.Spec.GenerationID, req != nil && req.IncludeConfigApply)
+			if err != nil {
+				return nil, status.Errorf(codes.Internal, "read generation: %v", err)
+			}
 		}
 		gen.RootSlot = item.Spec.Root.Slot
 		gen.UnavailableReason = item.UnavailableReason
