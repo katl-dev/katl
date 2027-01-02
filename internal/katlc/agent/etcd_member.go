@@ -1,8 +1,8 @@
 package agent
 
 import (
-	"cmp"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -229,9 +229,15 @@ func readEtcdEndpointStatus(ctx context.Context, run ToolRunner, containerID, en
 		return etcdEndpointStatus{}, errors.New("decode endpoint status: negative database size")
 	}
 	return etcdEndpointStatus{
-		ClusterID: clusterID, MemberID: memberID, Revision: raw.Header.Revision, Leader: leader,
-		DBSize: raw.DBSize, DBSizeInUse: raw.DBSizeInUse, // etcd before 3.6.6 reports no quota while it enforces its default.
-		DBSizeQuota: cmp.Or(raw.DBSizeQuota, etcdDefaultQuotaBytes), Errors: raw.Errors,
+		ClusterID:   clusterID,
+		MemberID:    memberID,
+		Revision:    raw.Header.Revision,
+		Leader:      leader,
+		DBSize:      raw.DBSize,
+		DBSizeInUse: raw.DBSizeInUse,
+		// etcd before 3.6.6 reports no quota while it enforces its default.
+		DBSizeQuota: cmp.Or(raw.DBSizeQuota, etcdDefaultQuotaBytes),
+		Errors:      raw.Errors,
 	}, nil
 }
 
