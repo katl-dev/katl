@@ -2120,16 +2120,19 @@ type SelectRequest struct {
 	OneShot      bool
 }
 
-// Select records a manual boot selection. Selecting the running generation
-// first rebuilds an unreadable selection record. A cancelled context leaves
+// Select records a manual boot selection. Required recovery admits it: a
+// healthy boot of the selected generation ends the recovery. Selecting the
+// running generation first rebuilds an unreadable selection record. A cancelled context leaves
 // either nothing or a complete move, possibly after the rebuild.
 func (m *BootMover) Select(ctx context.Context, request SelectRequest) error {
 	build := func(selection BootSelectionRecord, authority *bootMoveIntent) (*bootMoveRequest, error) {
 		if authority != nil {
 			return nil, m.pendingTrialError(authority, "the generation selection")
 		}
-		if err := m.unsettledBoot(selection, "selecting a generation"); err != nil {
-			return nil, err
+		if !selection.RecoveryRequired || selection.PendingHealthValidation {
+			if err := m.unsettledBoot(selection, "selecting a generation"); err != nil {
+				return nil, err
+			}
 		}
 		next, err := selectedBoot(m.root, selection, request)
 		if err != nil {

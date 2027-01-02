@@ -43,6 +43,9 @@ func (s *Server) SelectGeneration(ctx context.Context, req *agentapi.GenerationM
 	// changes neither its runtime nor its mounts, so only another generation
 	// is checked against the state volume and the attached disks.
 	if !selectsCurrent {
+		if _, _, err := generation.ReadSelectable(s.Root, req.GenerationId); err != nil {
+			return nil, status.Errorf(codes.FailedPrecondition, "select generation: %v", err)
+		}
 		run := s.RunVolumeDiscovery
 		if run == nil {
 			run = runChildProcess

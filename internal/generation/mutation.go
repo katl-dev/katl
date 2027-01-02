@@ -11,7 +11,8 @@ import (
 
 // RecoveryGuidance tells the operator how to leave required recovery.
 const RecoveryGuidance = "Repair the cause, then run 'katlctl node reboot <node>'; a healthy boot clears the recovery state. " +
-	"Otherwise boot a known-good generation from the boot menu; its healthy boot makes it the default and clears the recovery state. " +
+	"Otherwise select a known-good generation with 'katlctl node generations select <generation> <node>' and reboot, or boot one from the boot menu; " +
+	"its healthy boot makes it the default and clears the recovery state. " +
 	"If none boots, reinstall the node"
 
 // removeCandidateCommand is the command that removes a pending candidate
@@ -96,6 +97,8 @@ func (m *BootMover) RefuseDuringTrial(action string) error {
 // refusal names the command that settles it.
 func (m *BootMover) unsettledBoot(selection BootSelectionRecord, action string) error {
 	switch {
+	case selection.RecoveryRequired && selection.TargetBootGenerationID != "":
+		return fmt.Errorf(m.named("recovery is required until a boot passes health, and generation %s is selected: run 'katlctl node reboot <node>'. If it has already failed, select another generation"), selection.TargetBootGenerationID)
 	case selection.RecoveryRequired:
 		return fmt.Errorf("recovery is required: generation %s failed boot health and no fallback could be used. %s", selection.DefaultGenerationID, m.named(RecoveryGuidance))
 	case selection.PendingHealthValidation:

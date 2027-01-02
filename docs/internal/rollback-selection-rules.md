@@ -64,7 +64,10 @@ boot previous known-good generation
 
 If no previous known-good generation can be used, automatic rollback is not
 available. The running generation stays the default with `recoveryRequired`,
-and a healthy boot of it clears the state after the cause is repaired. The
+and a healthy boot of it clears the state after the cause is repaired. An
+operator can also select any bootable known-good generation persistently; the
+state stays until that generation passes boot health, and the failed default is
+not recorded as its rollback. A one-shot selection is refused. The
 first boot after install is not a failed trial: it has no fallback, stays
 pending, and requires repair or reinstall.
 

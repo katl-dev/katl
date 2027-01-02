@@ -283,3 +283,48 @@ func TestSelectingAGenerationBesideOneThatCannotBeRead(t *testing.T) {
 		t.Errorf("default generation = %q, want other", selection.DefaultGenerationID)
 	}
 }
+
+func TestSelectingAGenerationWhileRecoveryIsRequired(t *testing.T) {
+	server, _ := knownGoodNode(t, healthSucceeded)
+	server.readStateVolume = plaintextStateVolume
+	server.volumeDevices = hermeticVolumeDevices(t)
+	server.RunVolumeDiscovery = decoyDiskRunner("")
+	current, _, err := generation.ReadGeneration(server.Root, "generation-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRetainedGeneration(t, server.Root, "damaged", current.Root.PartitionUUID)
+	writeRetainedGeneration(t, server.Root, "other", current.Root.PartitionUUID)
+	damageManifest(t, server.Root, "damaged")
+	dir, err := generation.GenerationDir(server.Root, "damaged")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(dir, "spec.json"), "{")
+	selection, err := generation.ReadBootSelection(server.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selection.RecoveryRequired = true
+	if err := generation.WriteBootSelection(server.Root, selection); err != nil {
+		t.Fatal(err)
+	}
+	request := &agentapi.GenerationMutationRequest{
+		GenerationId: "damaged", ExpectedEnrollmentId: testEnrollmentID, ExpectedInventoryNodeName: testInventoryNodeName,
+		ExpectedMachineId: testMachineID, ExpectedCurrentGenerationId: "generation-0",
+	}
+
+	if _, err := server.SelectGeneration(t.Context(), request); err == nil || !strings.Contains(err.Error(), "katlctl node generations list") {
+		t.Fatalf("SelectGeneration(damaged) error = %v, want the next step", err)
+	}
+	request.GenerationId = "other"
+	if _, err := server.SelectGeneration(t.Context(), request); err != nil {
+		t.Fatalf("SelectGeneration(other) error = %v", err)
+	}
+	if selection, err = generation.ReadBootSelection(server.Root); err != nil {
+		t.Fatal(err)
+	}
+	if selection.DefaultGenerationID != "other" || selection.TargetBootGenerationID != "other" {
+		t.Errorf("selection = %#v, want other as default and next boot", selection)
+	}
+}

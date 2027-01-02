@@ -120,11 +120,26 @@ including data volumes with `wipe: true`. On a node that has
 booted healthy before, correct the name with `katlctl cluster apply` if the
 node is still reachable.
 
+### No usable fallback
+
 If a failed trial has no usable fallback, Katl does not reboot and reports that
 recovery is required. Repair the cause and run `katlctl node reboot`; a healthy
-boot of the generation clears the state. Otherwise preserve the journal and use
-the console to boot a known-good generation from the boot menu; its healthy
-boot makes it the default and clears recovery. If the fallback also failed,
+boot of the generation clears the state. Otherwise preserve the journal and
+move the node to a known-good generation:
+
+```sh
+katlctl node generations list cp-1 --config ./cluster.yaml
+katlctl node generations select GENERATION cp-1 --config ./cluster.yaml
+katlctl node reboot cp-1 --config ./cluster.yaml
+```
+
+Select without `--one-shot`. A generation that has not passed boot health, has a
+damaged or missing record, or cannot boot is refused; choose another from the
+list. The node reports recovery required until the selected generation passes
+boot health. If it fails, select another. If the node cannot be reached, boot a
+known-good generation from the boot menu at the console. Its healthy boot makes
+it the default and clears recovery, unless another generation is selected; then
+select the one you booted and reboot. If the fallback also failed,
 Katl does not reboot again. If no healthy generation remains, reinstall
 the node without treating host rollback as a Kubernetes or data backup.
 
@@ -631,7 +646,7 @@ waits for its trial boot.
 - If it is the fallback's, run `katlctl node reboot`. A healthy candidate is
   promoted. A failed candidate leaves recovery required unless the boot default
   or the running generation can still take over; Katl does not search the other
-  generations, so choose a healthy one from the boot menu. Then remove the
+  generations, so select a healthy one and reboot. Then remove the
   damaged generation. If the node comes back on the damaged generation, choose
   the trial's generation from the boot menu.
 - If it is the candidate's and the node has not rebooted yet, the trial is
