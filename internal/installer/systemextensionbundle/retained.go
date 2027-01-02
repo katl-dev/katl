@@ -39,7 +39,10 @@ func SelectionBinding(selection manifest.SystemExtension) generation.ExtensionBi
 // from. The zero value is the source of a first generation.
 type SourceGeneration struct {
 	// Node is the name an operator gives katlctl, used in refusals.
-	Node       string
+	Node string
+	// Rerun is the command that a refusal tells the operator to run again once
+	// the node has recovered. Empty means cluster apply.
+	Rerun      string
 	ID         string
 	Selections []manifest.SystemExtension
 	// Records is nil for a generation whose writer predates attachments.
@@ -49,8 +52,8 @@ type SourceGeneration struct {
 // ReadSourceGeneration reads the records of the generation that a candidate
 // derives from. Damaged records and records that this release cannot read are
 // refused with what to run next.
-func ReadSourceGeneration(root, node, generationID string, selections []manifest.SystemExtension) (SourceGeneration, error) {
-	source := SourceGeneration{Node: node, ID: generationID, Selections: selections}
+func ReadSourceGeneration(root, node, rerun, generationID string, selections []manifest.SystemExtension) (SourceGeneration, error) {
+	source := SourceGeneration{Node: node, Rerun: rerun, ID: generationID, Selections: selections}
 	records, err := generation.ReadExtensionRecords(root, generationID)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -75,7 +78,11 @@ func (s SourceGeneration) node() string {
 
 func (s SourceGeneration) refuseDamaged(err error) error {
 	node := s.node()
-	return fmt.Errorf("%w. Run katlctl node generations list %s --config cluster.yaml, then katlctl node generations select GENERATION %s --config cluster.yaml with an earlier generation, run katlctl node reboot %s --config cluster.yaml, and apply again", err, node, node, node)
+	rerun := s.Rerun
+	if rerun == "" {
+		rerun = "katlctl cluster apply --config cluster.yaml --node " + node
+	}
+	return fmt.Errorf("%w. Run katlctl node generations list %s --config cluster.yaml, then katlctl node generations select GENERATION %s --config cluster.yaml with an earlier generation, then katlctl node reboot %s --config cluster.yaml, then run %s again", err, node, node, node, rerun)
 }
 
 // keeps reports whether the candidate keeps selection from the source.

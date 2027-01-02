@@ -55,6 +55,7 @@ func (e *Executor) planUpgradeConfig(ctx context.Context, candidate, document st
 	base.CurrentRecord.RuntimeVersion = payload.Index.Version
 	base.CurrentRecord.ExtensionRelease = payload.Index.ExtensionRelease
 	base.TargetFacts = payload.MeasuredFacts
+	base.Rerun = upgradeCommand(base.NodeName, payload, true)
 	base.VolumeBindings = slices.Clone(base.CurrentRecord.VolumeBindings)
 	base.VolumeBindingsSet = true
 	fetch := e.ResolveSystemExtension
@@ -248,4 +249,18 @@ func upgradeConfextSource(plan *katlosimage.HostUpgradePlan, ref generation.Gene
 		}
 	}
 	return "", fmt.Errorf("upgrade plan does not preserve host configuration layer %s", ref.Name)
+}
+
+// upgradeCommand is the katlctl command that requested this upgrade, as far as
+// the node knows it.
+func upgradeCommand(node string, payload katlosimage.Payload, applyConfig bool) string {
+	command := "katlctl node upgrade " + node + " --config cluster.yaml --version " + payload.Index.Version
+	// katlctl defaults to the standard flavour, whatever the node runs.
+	if flavour := payload.Index.Flavour; flavour != "" && flavour != "standard" {
+		command += " --flavour " + flavour
+	}
+	if applyConfig {
+		command += " --apply-config"
+	}
+	return command
 }

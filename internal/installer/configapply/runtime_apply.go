@@ -43,10 +43,13 @@ const (
 var ErrNoChanges = errors.New("runtime configuration change has no supported changed domains; desired state already matches")
 
 type TrustedBundleRequest struct {
-	Root                            string
-	SourceID                        string
-	DesiredVersion                  string
-	NodeName                        string
+	Root           string
+	SourceID       string
+	DesiredVersion string
+	NodeName       string
+	// Rerun is the command that a refusal tells the operator to run again.
+	// Empty means cluster apply.
+	Rerun                           string
 	ApplyMode                       string
 	GenerationID                    string
 	CurrentManifest                 manifest.Manifest
