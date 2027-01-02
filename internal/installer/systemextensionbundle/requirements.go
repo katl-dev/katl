@@ -303,5 +303,5 @@ func abiFacts(version string) Facts {
 	if err != nil || parsed.Stage != releaseversion.Dev {
 		return Facts{}
 	}
-	return Facts{ABIVersions: []string{ABI}, PathClasses: []string{"core", "systemd.units"}}
+	return Facts{ABIVersions: []string{ABI}, PathClasses: []string{"core", "systemd.units", "containerd.runtime"}}
 }
