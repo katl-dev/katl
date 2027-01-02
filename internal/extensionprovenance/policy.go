@@ -3,6 +3,7 @@ package extensionprovenance
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -67,12 +68,19 @@ var githubRepository = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
 
 // Refusal reports why a selection admitted with record must not be used, or nil
 // if the policy accepts it. An invalid record is a proven failure, so every
-// policy refuses it.
-func (Policy) Refusal(record Record) error {
-	if record.Verdict != Invalid {
+// policy refuses it; a required policy accepts only a verified one.
+func (p Policy) Refusal(record Record) error {
+	if record.Verdict == Invalid {
+		return fmt.Errorf("system extension %s@%s failed provenance verification: %s", record.Repository, record.OCIManifestDigest, record.ReasonLine())
+	}
+	if p.Provenance != Required || record.Verdict == Verified {
 		return nil
 	}
-	return fmt.Errorf("system extension %s@%s failed provenance verification: %s", record.Repository, record.OCIManifestDigest, record.ReasonLine())
+	refusal := fmt.Sprintf("system extension %s@%s is %s, and systemExtensionPolicy requires verified provenance", record.Repository, record.OCIManifestDigest, record.Verdict)
+	if reason := record.ReasonLine(); reason != "" {
+		refusal += ": " + reason
+	}
+	return errors.New(refusal)
 }
 
 // IsZero reports whether p is the effective default policy, report with no

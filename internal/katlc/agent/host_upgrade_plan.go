@@ -156,6 +156,12 @@ func (e *Executor) planHostUpgradeWithHandoff(ctx context.Context, record operat
 	if err != nil {
 		return preparedHostUpgrade{}, refuseUpgradeExtensions(payload, err)
 	}
+	// An upgrade admits nothing, so a required policy needs the records that the
+	// candidate carries.
+	if err := systemextensionbundle.RequireAdmissions(extensions.manifest.Node, records.Admissions, payload.Index.ExtensionRelease); err != nil {
+		name := extensions.manifest.Node.Identity.Hostname
+		return preparedHostUpgrade{}, fmt.Errorf("node %s: %w; the upgrade stopped before staging. Run katlctl cluster apply --config CLUSTER.yaml --node %s, then retry katlctl node upgrade %s", name, err, name, name)
+	}
 	selectedRecords := records.Extensions
 	var warnings []string
 	// An image without measured facts states no rule.

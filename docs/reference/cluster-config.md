@@ -1199,9 +1199,24 @@ spec:
         github: example/extensions
 ```
 
-Run `katlctl config validate ./cluster.yaml` to check the policy. Katl accepts
-`report` and `required` and records the policy with the node configuration.
-Enforcement of `required` is tracked separately. [Required provenance](https://github.com/katl-dev/katl/issues/1164)
+Run `katlctl config validate ./cluster.yaml` to check the policy. Katl records
+the policy with the node configuration. Under both settings an `invalid` verdict
+is refused. Under `required`, every selected `bundle:` extension must also hold a
+`verified` verdict for that policy, so `unsigned`, `unavailable`, `inherited` and
+a missing record are refused. A `release:` selection that resolves to the
+artifact bound by the node's release is exempt.
+
+The requirement applies to `cluster apply`, `node join` and `node upgrade`, to
+`config bundle` and `install apply`, and to a node upgrade that stages a release
+with the extensions the node already runs. A refused command changes no node and
+names what to do next. Changing the policy admits each selection again:
+`katlctl` judges the attestations the node retained and asks the registry for
+attestations only where it retained none that verify. A tag that has moved since
+the node was configured selects the new digest, as on every apply; write
+`REPO:TAG@DIGEST` to keep the one the node runs. A node upgrade without
+`--config` admits nothing, so apply the configuration to the node first if it
+reports a missing record. Rollback returns to a generation the node already ran
+and does not check the policy again.
 
 ### Route the API VIP with BIRD
 

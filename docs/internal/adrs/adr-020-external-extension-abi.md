@@ -1543,7 +1543,9 @@ Under `provenance: required`, `inherited` is refused like every verdict
 other than `verified`. An operator who wants that policy admits the existing
 pin from the workstation: `katlctl` reads the pinned digest from the node,
 admits it, and sends the record with the apply or the combined upgrade that
-introduces the policy.
+introduces the policy. The tightening resolves a tag as every apply does, so
+an operator who wants to keep the bundle the node runs writes the pin into the
+reference.
 
 ### Policy
 

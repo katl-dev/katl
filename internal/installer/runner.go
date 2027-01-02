@@ -350,6 +350,13 @@ func (verifyKatlosImageStep) Run(ctx context.Context, install *Context) error {
 	if err := verifyRuntimeCapabilities(install); err != nil {
 		return err
 	}
+	release := install.Manifest.KatlosImage.ExtensionRelease
+	if install.KatlosImage != nil {
+		release = install.KatlosImage.Index.ExtensionRelease
+	}
+	if err := systemextensionbundle.RequireAdmissions(install.Manifest.Node, install.SystemExtensionAdmissions, release); err != nil {
+		return fmt.Errorf("verify extension admissions before disk preparation: %w; recompile the original ClusterConfig with the current katlctl, then run katlctl install apply again", err)
+	}
 	if install.KatlosImage != nil {
 		payload := install.KatlosImage
 		target := generation.RootSelection{

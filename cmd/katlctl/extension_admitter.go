@@ -133,17 +133,27 @@ func (a *extensionAdmitter) Runs(ctx context.Context, node, ref, manifestDigest 
 
 func (a *extensionAdmitter) Recorded(ctx context.Context, node string, repository reference.Named, manifestDigest string, policy extensionprovenance.Policy) (*extensionprovenance.Record, error) {
 	records := a.node(ctx, node).records
-	policyDigest, err := policy.Digest(extensionrelease.ValidateRepository)
-	if err != nil {
-		return nil, err
-	}
 	index := slices.IndexFunc(records, func(record extensionprovenance.Record) bool {
-		return record.Repository == repository.Name() && record.OCIManifestDigest == manifestDigest && record.PolicyDigest == policyDigest
+		return record.Repository == repository.Name() && record.OCIManifestDigest == manifestDigest
 	})
-	if index < 0 || !verify.Reverify(records[index], policy, a.lookups).Verified {
+	if index < 0 {
 		return nil, nil
 	}
-	return &records[index], nil
+	switch result := verify.Reverify(records[index], policy, a.lookups); {
+	case result.Verified:
+		return &records[index], nil
+	case result.PolicyMismatch:
+		// A changed policy is judged over the evidence the node retained, so
+		// that tightening it needs no registry.
+		if record, ok := verify.Readmit(records[index], policy, a.lookups, a.writer()); ok {
+			return &record, nil
+		}
+	}
+	return nil, nil
+}
+
+func (a *extensionAdmitter) writer() extensionprovenance.Writer {
+	return extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: version}
 }
 
 func (a *extensionAdmitter) Admit(ctx context.Context, repository reference.Named, manifestDigest string, policy extensionprovenance.Policy) (extensionprovenance.Record, []extensionprovenance.Source, error) {
@@ -157,8 +167,7 @@ func (a *extensionAdmitter) Admit(ctx context.Context, repository reference.Name
 	}
 	subject := fmt.Sprintf("phase=extension-admission repository=%s digest=%s", repository.Name(), manifestDigest)
 	fmt.Fprintf(a.progress, "%s status=started\n", subject)
-	writer := extensionprovenance.Writer{Role: extensionprovenance.Workstation, KatlVersion: version}
-	record, hints, err := verify.CollectAndAdmit(ctx, repository, manifestDigest, policy, writer, a.lookups, extensionRegistryClient, true)
+	record, hints, err := verify.CollectAndAdmit(ctx, repository, manifestDigest, policy, a.writer(), a.lookups, extensionRegistryClient, true)
 	if err == nil && ctx.Err() == nil {
 		fmt.Fprintf(a.progress, "%s verdict=%s\n", subject, record.Verdict)
 		a.admitted[key] = admittedVerdict{record: record, hints: hints}

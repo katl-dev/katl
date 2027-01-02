@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
 	"github.com/katl-dev/katl/internal/installer/configapply"
 	"github.com/katl-dev/katl/internal/installer/configbundle"
 	"github.com/katl-dev/katl/internal/installer/kubeadmconfig"
+	"github.com/katl-dev/katl/internal/installer/systemextensionbundle"
 )
 
 type katlConfigInput struct {
@@ -80,6 +82,13 @@ func loadNodeConfiguration(ctx context.Context, path string, planning configbund
 		})
 		if err != nil {
 			return nodeConfigurationInput{}, err
+		}
+		// An admitter marks a caller that sends node configuration. A bundle is
+		// not admitted again, so the nodes it sends to are checked here.
+		if admitter != nil && (len(planning.Nodes) == 0 || slices.Contains(planning.Nodes, node.Name)) {
+			if err := systemextensionbundle.RequireAdmissions(selected.InstallManifest.Node, selected.Node.SystemExtensionAdmissions, selected.InstallManifest.KatlosImage.ExtensionRelease); err != nil {
+				return nodeConfigurationInput{}, fmt.Errorf("node %s: %w; no node was changed. Apply the original ClusterConfig with the current katlctl", node.Name, err)
+			}
 		}
 		var kubeadm kubeadmconfig.NodeInput
 		if ref := selected.InstallManifest.Node.Kubernetes.Kubeadm.ConfigRef; ref != "" {

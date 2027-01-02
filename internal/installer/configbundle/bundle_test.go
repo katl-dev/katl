@@ -381,7 +381,7 @@ func TestDecodeSourceRejectsKatlOwnedKernelArgument(t *testing.T) {
 
 func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 	source := strings.Replace(validSourceConfig(), "  defaults:\n", `  systemExtensionPolicy:
-    provenance: required
+    provenance: report
     sources:
       - repository: registry.example/katl-dev/*
         github: katl-dev/extensions
@@ -434,7 +434,7 @@ func TestBuildArchiveResolvesAndVendorsSystemExtensionOnce(t *testing.T) {
 		}, nil
 	}
 	policy := extensionprovenance.Policy{
-		Provenance: extensionprovenance.Required,
+		Provenance: extensionprovenance.Report,
 		Sources:    []extensionprovenance.Source{{Repository: "registry.example/katl-dev/*", GitHub: "katl-dev/extensions"}},
 	}
 	policyDigest, err := policy.Digest(extensionrelease.ValidateRepository)
