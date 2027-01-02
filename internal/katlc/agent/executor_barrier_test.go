@@ -42,7 +42,7 @@ func TestBootstrapStateNotDurable(t *testing.T) {
 			kubeadmRuns := 0
 			executor.RunReadiness = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
 			executor.RunTool = func(_ context.Context, argv []string, started func(int)) ToolResult {
-				if argv[0] == "/usr/bin/kubectl" {
+				if argv[0] == "/usr/bin/kubectl" || argv[1] == "is-active" {
 					return ToolResult{}
 				}
 				kubeadmRuns++

@@ -46,7 +46,7 @@ func TestBootstrapContinuation(t *testing.T) {
 			kubeadmRuns := 0
 			executor.RunReadiness = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
 			executor.RunTool = func(_ context.Context, argv []string, started func(int)) ToolResult {
-				if argv[0] == "/usr/bin/kubectl" {
+				if argv[0] == "/usr/bin/kubectl" || argv[1] == "is-active" {
 					return ToolResult{}
 				}
 				kubeadmRuns++
@@ -239,7 +239,12 @@ func TestBootstrapPromotionRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			executor.RunReadiness = func(context.Context, []string, func(int)) ToolResult { return ToolResult{} }
+			executor.RunReadiness = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if argv[0] != "" {
+					writeTestFile(t, filepath.Join(server.Root, "run/katl/activated-generation"), argv[0]+"\n")
+				}
+				return ToolResult{}
+			}
 			starts := 0
 			executor.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
 				if kind == "external-worker" && argv[0] == "/usr/bin/kubectl" {
@@ -287,12 +292,15 @@ func TestBootstrapPromotionRecovery(t *testing.T) {
 			}
 			restarted := newExecutorFor(server.BootMover, server.Root, server.Store, "after-interruption")
 			restarted.Async, restarted.Now = false, server.Now
-			restarted.RunReadiness = executor.RunReadiness
+			// Activation is refused while the promotion is pending.
+			restarted.RunReadiness = func(context.Context, []string, func(int)) ToolResult {
+				return ToolResult{ExitStatus: 1, Stderr: []byte("boot move in progress")}
+			}
 			restarted.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
 				if argv[0] == "/usr/bin/kubectl" {
 					return ToolResult{Stdout: []byte("True")}
 				}
-				if kind == "external-worker" && len(argv) > 1 && argv[1] == "is-active" {
+				if len(argv) > 1 && argv[1] == "is-active" {
 					return ToolResult{}
 				}
 				t.Fatal("repeated native bootstrap")
@@ -396,12 +404,28 @@ func TestBootstrapStoppedBeforeLocalAPIAccess(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// After the reboot the first restore stops between activating the
+			// candidate and starting its units.
+			stopRestore := scenario.rebooted
 			executor.RunReadiness = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if argv[0] != "" {
+					writeTestFile(t, filepath.Join(server.Root, "run/katl/activated-generation"), argv[0]+"\n")
+				}
+				if stopRestore {
+					stopRestore = false
+					return ToolResult{ExitStatus: 1}
+				}
 				running = running || argv[0] != ""
 				return ToolResult{}
 			}
 			starting := true
 			executor.RunTool = func(_ context.Context, argv []string, _ func(int)) ToolResult {
+				if len(argv) > 1 && argv[1] == "is-active" {
+					if !running {
+						return ToolResult{ExitStatus: 3}
+					}
+					return ToolResult{}
+				}
 				if argv[0] != "/usr/bin/kubectl" {
 					kubeadmRuns++
 					return ToolResult{}
@@ -430,6 +454,14 @@ func TestBootstrapStoppedBeforeLocalAPIAccess(t *testing.T) {
 			accepted, err := server.SubmitOperation(context.Background(), rerun)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if scenario.rebooted {
+				rerun = proto.Clone(rerun).(*agentapi.SubmitOperationRequest)
+				rerun.RequestDigest, rerun.ClientRequestId = "", "bootstrap-stopped-retry-2"
+				rerun.Bootstrap.ResumeOperationId = accepted.OperationId
+				if accepted, err = server.SubmitOperation(context.Background(), rerun); err != nil {
+					t.Fatal(err)
+				}
 			}
 			finished, err := server.Store.Read(accepted.OperationId)
 			if err != nil || finished.Result != operation.ResultSucceeded {
