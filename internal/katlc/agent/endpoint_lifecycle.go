@@ -23,6 +23,9 @@ const (
 	endpointAdvertiserCommand  = "/usr/lib/katl/endpoint-advertiser/katl-endpoint-advertiser"
 	managedEndpointIP          = "/usr/bin/ip"
 	managedEndpointKubectl     = "/usr/bin/kubectl"
+	// managedJoinRouteProtocol tags the join route, so that one left behind can
+	// be removed without touching a route to the VIP that something else made.
+	managedJoinRouteProtocol = "197"
 )
 
 type managedJoinEndpoint struct {
@@ -128,6 +131,11 @@ func installManagedJoinRoute(ctx context.Context, root, discoveryPath string, en
 	if err != nil {
 		return nil, err
 	}
+	// An agent that stopped while kubeadm ran leaves its route, which would
+	// make adding this one fail.
+	if err := removeManagedJoinRoutes(ctx, run); err != nil {
+		return nil, err
+	}
 	result := run(ctx, []string{managedEndpointIP, "-json", "route", "get", discoveryHost}, nil)
 	if result.Err != nil || result.ExitStatus != 0 {
 		return nil, fmt.Errorf("inspect init-node route for managed control-plane join: %s", toolFailure(result))
@@ -162,11 +170,24 @@ func installManagedJoinRoute(ctx context.Context, root, discoveryPath string, en
 		return nil, fmt.Errorf("inspect init-node route for managed control-plane join: direct route has no device")
 	}
 	route := &managedJoinRoute{VIP: endpoint.VIP, NextHop: nextHop.String(), Device: device}
-	result = run(ctx, []string{managedEndpointIP, "route", "add", route.VIP, "via", route.NextHop, "dev", route.Device}, nil)
+	result = run(ctx, []string{managedEndpointIP, "route", "add", route.VIP, "via", route.NextHop, "dev", route.Device, "proto", managedJoinRouteProtocol}, nil)
 	if result.Err != nil || result.ExitStatus != 0 {
 		return nil, fmt.Errorf("install temporary managed control-plane join route: %s", toolFailure(result))
 	}
 	return route, nil
+}
+
+// removeManagedJoinRoutes removes every join route the host holds. Only the
+// holder of the node mutation lock may call it.
+func removeManagedJoinRoutes(ctx context.Context, run ToolRunner) error {
+	var failures []error
+	for _, family := range []string{"-4", "-6"} {
+		result := run(ctx, []string{managedEndpointIP, family, "route", "flush", "proto", managedJoinRouteProtocol}, nil)
+		if result.Err != nil || result.ExitStatus != 0 {
+			failures = append(failures, fmt.Errorf("remove stale managed control-plane join route: %s", toolFailure(result)))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 func removeManagedJoinRoute(ctx context.Context, route *managedJoinRoute, run ToolRunner) error {

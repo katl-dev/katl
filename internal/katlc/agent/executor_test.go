@@ -225,7 +225,7 @@ func TestSubmitOperationExecutesThroughAgentExecutor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(direct, []string{directAPIMount, directAPIUnmount}) {
+	if !slices.Equal(direct, []string{directAPINFT, directAPIMount, directAPIUnmount}) {
 		t.Fatalf("direct control-plane path commands = %v, want the override removed after kubeadm", direct)
 	}
 	record, err := server.Store.Read(accepted.OperationId)
@@ -1044,6 +1044,10 @@ func TestControlPlaneJoinUsesDirectDiscovery(t *testing.T) {
 					sequence = append(sequence, "direct-path-mount")
 				case directAPIUnmount:
 					sequence = append(sequence, "direct-path-unmount")
+				case directAPINFT:
+					if argv[1] != "destroy" {
+						t.Fatalf("redirect configured for a hosts-only path: %v", argv)
+					}
 				default:
 					t.Fatalf("managed endpoint lifecycle ran for direct discovery: %v", argv)
 				}
@@ -1167,8 +1171,10 @@ func TestExistingClusterControlPlaneJoinPinsStableEndpointToCoordinator(t *testi
 		t.Fatalf("record = %+v, want successful existing-cluster join", record)
 	}
 	want := []string{
+		managedEndpointIP + " -4 route flush proto 197",
+		managedEndpointIP + " -6 route flush proto 197",
 		managedEndpointIP + " -json route get 10.0.0.11",
-		managedEndpointIP + " route add 10.40.0.10/32 via 10.0.0.11 dev enp1s0",
+		managedEndpointIP + " route add 10.40.0.10/32 via 10.0.0.11 dev enp1s0 proto 197",
 		managedEndpointKubectl + " probe-stable-endpoint",
 		"kubeadm",
 		managedEndpointIP + " route del 10.40.0.10/32 via 10.0.0.11 dev enp1s0",

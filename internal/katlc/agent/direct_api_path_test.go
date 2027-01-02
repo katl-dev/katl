@@ -31,8 +31,8 @@ func TestDirectControlPlaneJoinPathMapsCanonicalNameToCoordinator(t *testing.T) 
 	if !strings.Contains(string(data), "192.0.2.11 api.unpublished.katl.test "+directAPIHostsMarker) {
 		t.Fatalf("hosts = %s", data)
 	}
-	if !slices.Equal(commands[0], []string{directAPIMount, "--bind", path.hostsPath, hostsPath}) {
-		t.Fatalf("mount command = %v", commands[0])
+	if !slices.Equal(commands[1], []string{directAPIMount, "--bind", path.hostsPath, hostsPath}) {
+		t.Fatalf("mount command = %v", commands[1])
 	}
 	if err := path.cleanup(context.Background(), root, run); err != nil {
 		t.Fatal(err)
@@ -44,7 +44,7 @@ func TestDirectControlPlaneJoinPathMapsCanonicalNameToCoordinator(t *testing.T) 
 	if string(data) != "127.0.0.1 localhost\n" {
 		t.Fatalf("hosts after cleanup = %q", data)
 	}
-	if len(commands) != 2 || !slices.Equal(commands[1], []string{directAPIUnmount, hostsPath}) {
+	if len(commands) != 3 || !slices.Equal(commands[2], []string{directAPIUnmount, hostsPath}) {
 		t.Fatalf("commands = %v", commands)
 	}
 	if _, err := os.Stat(filepath.Join(root, "run/katl/bootstrap-join/test/hosts")); !os.IsNotExist(err) {

@@ -126,14 +126,19 @@ func readInitAPIEndpoint(root string, ipv6 bool) (netip.AddrPort, error) {
 // installDirectAPIPath keeps its hosts file in stateDir, a directory under
 // /run that belongs to the operation.
 func installDirectAPIPath(ctx context.Context, root, canonicalHost string, canonicalPort int, target netip.AddrPort, stateDir string, run ToolRunner) (*directAPIPath, error) {
+	if run == nil {
+		return nil, fmt.Errorf("direct control-plane path runner is required")
+	}
+	// An agent that stopped while kubeadm ran leaves its path installed, and a
+	// hosts mount over it would survive this operation's cleanup.
+	if err := removeDirectAPIPath(ctx, root, run); err != nil {
+		return nil, fmt.Errorf("remove stale direct control-plane path: %w", err)
+	}
 	path := &directAPIPath{}
 	sourceAddress, err := netip.ParseAddr(canonicalHost)
 	if err != nil {
 		if strings.ContainsAny(canonicalHost, " \t\r\n#") {
 			return nil, fmt.Errorf("canonical control-plane endpoint host %q is invalid", canonicalHost)
-		}
-		if run == nil {
-			return nil, fmt.Errorf("direct control-plane path runner is required")
 		}
 		hostsPath, err := mountDirectAPIHosts(ctx, root, stateDir, target.Addr().String()+" "+canonicalHost+" "+directAPIHostsMarker, run)
 		if err != nil {
@@ -150,14 +155,6 @@ func installDirectAPIPath(ctx context.Context, root, canonicalHost string, canon
 	if sourceAddress.Is4() != target.Addr().Is4() {
 		cleanupErr := path.cleanup(ctx, root, run)
 		return nil, errors.Join(fmt.Errorf("canonical and direct control-plane endpoints use different address families"), cleanupErr)
-	}
-	if run == nil {
-		cleanupErr := path.cleanup(ctx, root, nil)
-		return nil, errors.Join(fmt.Errorf("direct control-plane path runner is required"), cleanupErr)
-	}
-	if err := runDirectAPINFT(ctx, run, "destroy", "table", "inet", directAPINFTTable); err != nil {
-		cleanupErr := path.cleanup(ctx, root, run)
-		return nil, errors.Join(fmt.Errorf("remove stale direct control-plane redirect: %w", err), cleanupErr)
 	}
 	if err := runDirectAPINFT(ctx, run, "add", "table", "inet", directAPINFTTable); err != nil {
 		cleanupErr := path.cleanup(ctx, root, run)
@@ -190,9 +187,8 @@ func (path *directAPIPath) cleanup(ctx context.Context, root string, run ToolRun
 		}
 	}
 	if path.hostsMounted {
-		result := run(ctx, []string{directAPIUnmount, rootedRuntimePath(root, "/etc/hosts")}, func(int) {})
-		if result.Err != nil || result.ExitStatus != 0 {
-			err = errors.Join(err, fmt.Errorf("unmount direct control-plane hosts file: %s", toolFailure(result)))
+		if unmountErr := unmountDirectAPIHosts(ctx, root, run); unmountErr != nil {
+			err = errors.Join(err, unmountErr)
 		} else {
 			path.hostsMounted = false
 		}
@@ -205,6 +201,40 @@ func (path *directAPIPath) cleanup(ctx context.Context, root string, run ToolRun
 		}
 	}
 	return err
+}
+
+// removeDirectAPIPath removes whatever direct path the host holds, whichever
+// operation installed it. Only the holder of the node mutation lock may call it.
+func removeDirectAPIPath(ctx context.Context, root string, run ToolRunner) error {
+	var err error
+	if destroyErr := runDirectAPINFT(ctx, run, "destroy", "table", "inet", directAPINFTTable); destroyErr != nil {
+		err = fmt.Errorf("remove direct control-plane redirect: %w", destroyErr)
+	}
+	// Each unmount removes the top mount only, and only Katl's hosts files
+	// carry the marker.
+	for {
+		data, readErr := os.ReadFile(rootedRuntimePath(root, "/etc/hosts"))
+		if errors.Is(readErr, os.ErrNotExist) {
+			return err
+		}
+		if readErr != nil {
+			return errors.Join(err, fmt.Errorf("read hosts file: %w", readErr))
+		}
+		if !bytes.Contains(data, []byte(directAPIHostsMarker)) {
+			return err
+		}
+		if unmountErr := unmountDirectAPIHosts(ctx, root, run); unmountErr != nil {
+			return errors.Join(err, unmountErr)
+		}
+	}
+}
+
+func unmountDirectAPIHosts(ctx context.Context, root string, run ToolRunner) error {
+	result := run(ctx, []string{directAPIUnmount, rootedRuntimePath(root, "/etc/hosts")}, func(int) {})
+	if result.Err != nil || result.ExitStatus != 0 {
+		return fmt.Errorf("unmount direct control-plane hosts file: %s", toolFailure(result))
+	}
+	return nil
 }
 
 func mountDirectAPIHosts(ctx context.Context, root, stateDir, entry string, run ToolRunner) (string, error) {
