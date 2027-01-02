@@ -1334,7 +1334,7 @@ func TestStartupEndsAcceptedButNotStartedOperation(t *testing.T) {
 	if len(report.Operations) != 1 || report.Operations[0].StaleClass != operation.StaleAmbiguous {
 		t.Fatalf("report = %+v, want stale-ambiguous before terminal not-started classification", report)
 	}
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	read, err := server.Store.Read(record.OperationID)

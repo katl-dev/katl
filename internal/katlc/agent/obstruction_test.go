@@ -127,7 +127,7 @@ func TestStartupRecoveryReadsPastObstructedOperation(t *testing.T) {
 	if _, err := executor.recoverLivePromotions(t.Context(), "boot-1"); err != nil {
 		t.Fatalf("recoverLivePromotions() = %v", err)
 	}
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatalf("recoverInterruptedOperations() = %v", err)
 	}
 }

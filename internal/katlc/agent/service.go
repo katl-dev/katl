@@ -162,16 +162,15 @@ func (s *Server) recoverStartup(ctx context.Context, executor *Executor, earlier
 		// An operation the audit could not settle is left to a later pass.
 		deferred = append(deferred, failure.OperationID)
 	}
+	var unrestored map[string]error
 	if executor != nil {
-		if err := executor.restoreInterruptedExtensions(ctx, currentBootID(), deferred); err != nil {
-			log.Printf("recover interrupted operations: %v", err)
-		}
+		unrestored = executor.restoreInterruptedExtensions(ctx, currentBootID(), deferred)
 		if err := executor.removeInterruptedJoinNetwork(ctx); err != nil {
 			log.Printf("remove interrupted join network changes: %v", err)
 			settled = false
 		}
 	}
-	err = recoverInterruptedOperations(s.BootMover, s.Store, timeNow(), deferred...)
+	err = recoverInterruptedOperations(s.BootMover, s.Store, timeNow(), unrestored, deferred...)
 	if err != nil {
 		var joined interface{ Unwrap() []error }
 		if !errors.As(err, &joined) {

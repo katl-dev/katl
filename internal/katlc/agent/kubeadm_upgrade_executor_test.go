@@ -933,7 +933,7 @@ func TestUpgradeStoppedAfterActivationKeepsItsCandidate(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := recoverInterruptedOperations(executor.BootMover, executor.Store, executor.Now()); err != nil {
+			if err := recoverInterruptedOperations(executor.BootMover, executor.Store, executor.Now(), nil); err != nil {
 				t.Fatalf("recoverInterruptedOperations() error = %v", err)
 			}
 

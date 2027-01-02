@@ -161,7 +161,10 @@ configuration, or run `katlctl node reboot` to return to the previous one.
 Until one of the two, `katlctl cluster apply` and its `--plan` refuse any other
 configuration for the node, including the previous one: a live apply compares
 with the selected generation, so it would leave in place what the interrupted
-apply changed.
+apply changed. `katlctl node status` reports such a node as `unhealthy` and
+names the generation it still uses. If the apply also changed extensions and the
+previous ones could not be restored, `katlctl operations status` on the failed
+operation says why.
 
 If the configuration has already been compiled, pass the configuration bundle
 through the same flag:

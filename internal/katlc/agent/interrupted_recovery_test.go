@@ -72,10 +72,10 @@ func TestInterruptedConfigRenderReleasesLockAndCandidate(t *testing.T) {
 		t.Fatalf("startup audit did not reproduce held lock: %+v", before)
 	}
 
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatalf("repeated recovery: %v", err)
 	}
 	if _, err := os.Stat(candidateDir); !os.IsNotExist(err) {
@@ -122,7 +122,7 @@ func TestPowerCutDuringBootstrapPreparationDiscardsCandidate(t *testing.T) {
 	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -201,7 +201,7 @@ func TestInterruptedOperationOfEveryKindReleasesTheNode(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 				t.Fatal(err)
 			}
 			if active, err := server.activeOperationIDs(); err != nil || len(active) != 0 {
@@ -233,7 +233,7 @@ func TestInterruptedLiveApplyAcceptsTheSameApplyAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(candidateDir); !os.IsNotExist(err) {
@@ -290,7 +290,7 @@ func interruptedLinkedApply(t *testing.T, abandoned bool) {
 	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -416,7 +416,7 @@ func TestInterruptedLiveApplyAcceptsTheSameKubeadmChangeAgain(t *testing.T) {
 	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -528,7 +528,7 @@ func TestInterruptedLiveApplyAcceptsAnotherConfigurationAfterReboot(t *testing.T
 	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(filepath.Join(server.Root, "run")); err != nil {
@@ -579,7 +579,7 @@ func TestInterruptedConfigRenderKeepsSelectedOrUnreadableCandidate(t *testing.T)
 			if _, err := AuditStartup(server.Store, server.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+			if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := os.Stat(candidateDir); err != nil {
@@ -641,7 +641,7 @@ func TestKubeadmUpgradeInterruptedWhileStagingRequiresRepair(t *testing.T) {
 	if _, err := AuditStartup(store, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(mover, store, now.Add(time.Minute)); err != nil {
+	if err := recoverInterruptedOperations(mover, store, now.Add(time.Minute), nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -674,7 +674,7 @@ func TestInterruptedBootstrapKeepsTheLiveCandidate(t *testing.T) {
 	if _, err := AuditStartup(server.Store, server.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now()); err != nil {
+	if err := recoverInterruptedOperations(server.BootMover, server.Store, server.Now(), nil); err != nil {
 		t.Fatal(err)
 	}
 
