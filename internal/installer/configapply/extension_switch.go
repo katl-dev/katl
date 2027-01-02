@@ -13,10 +13,6 @@ import (
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
 
-// A unit that is not running this long after it started fails the change. A
-// simple service reports its start before its program can fail.
-const extensionSettle = "5"
-
 // ExtensionSwitch changes the mounted extensions of a running node from those of
 // one generation to those of another. Rolling back and recovering from an
 // interruption are the same change in the other direction, and repeating it
@@ -162,28 +158,12 @@ func (e Executor) switchExtensions(ctx context.Context, change ExtensionSwitch) 
 	}
 	commandsToStart := unitCommands("restart", services)
 	if len(oneshots) > 0 {
-		commandsToStart = append(commandsToStart, Command{Name: "systemd-oneshots-restart", Argv: append([]string{"systemctl", "restart", "--no-block"}, oneshots...)})
+		commandsToStart = append(commandsToStart, Command{Name: "systemd-oneshots-restart", Argv: append([]string{"systemctl", "restart", "--no-block"}, oneshots...), Units: oneshots})
 	}
 	if err := e.runCommands(ctx, commandsToStart); err != nil {
 		return true, err
 	}
-	return true, e.verifyUnits(ctx, services, oneshots)
-}
-
-func (e Executor) verifyUnits(ctx context.Context, services, oneshots []string) error {
-	if err := e.runCommands(ctx, []Command{{Name: "systemd-units-settle", Argv: []string{"/usr/bin/sleep", extensionSettle}}}); err != nil {
-		return err
-	}
-	for _, unit := range slices.Concat(services, oneshots) {
-		state, err := e.systemdProperty(ctx, unit, "ActiveState")
-		if err != nil {
-			return err
-		}
-		if state == "failed" || state == "activating" && slices.Contains(services, unit) {
-			return fmt.Errorf("systemd unit %s is %s after the change; inspect 'journalctl -u %s'", unit, state, unit)
-		}
-	}
-	return nil
+	return true, e.verifyUnits(ctx, slices.Concat(services, oneshots))
 }
 
 // runningUnits returns the units to stop: those of units that are not inactive,
@@ -240,7 +220,7 @@ func (e Executor) runningUnits(ctx context.Context, units []string) (stop, activ
 
 func (e Executor) runCommands(ctx context.Context, commands []Command) error {
 	for _, command := range withDefaults(commands, e.timeout()) {
-		result, err := e.Runner.Run(ctx, command)
+		result, err := e.runUnitCommand(ctx, command)
 		if err == nil && !commandSucceeded(command, result) {
 			err = commandFailure(command, result)
 		}

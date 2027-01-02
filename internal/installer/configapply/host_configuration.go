@@ -28,12 +28,14 @@ type HostConfigurationChangePlan struct {
 	warnings  []string
 	// nextBootNotices explain staged changes that the next boot will not
 	// apply as written.
-	nextBootNotices        []string
-	Commands               []Command
-	rollbackCommands       []Command
-	unitsToStop            []string
-	unitsToRemove          []string
-	unitsToEnable          []string
+	nextBootNotices  []string
+	Commands         []Command
+	rollbackCommands []Command
+	unitsToStop      []string
+	unitsToRemove    []string
+	unitsToEnable    []string
+	// enabledUnits are the units that the candidate enables.
+	enabledUnits           []string
 	unitsToDisable         []string
 	unitNotifications      map[string]string
 	beforeCommands         []Command
@@ -87,6 +89,7 @@ func planHostConfigurationChange(current, desired manifest.HostConfiguration, ro
 	names := sortedStringUnion(hostSetNames(currentSets), hostSetNames(desiredSets))
 	plan := HostConfigurationChangePlan{Live: true}
 	notifications := make(map[string]string)
+	plan.enabledUnits = desired.EnabledUnits
 	plan.unitsToEnable = unitDifference(desired.EnabledUnits, current.EnabledUnits)
 	plan.unitsToDisable = unitDifference(current.EnabledUnits, desired.EnabledUnits)
 	for _, unit := range plan.unitsToEnable {

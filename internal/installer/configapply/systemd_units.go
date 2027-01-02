@@ -116,6 +116,11 @@ func (e Executor) prepareHostSystemd(ctx context.Context) error {
 			return fmt.Errorf("systemd unit %s is transitioning (%s); retry once it settles", unit, state)
 		}
 		action := host.unitNotifications[unit]
+		// A change that notifies a unit the configuration enables must not leave
+		// it failed, so the unit is started rather than only tried.
+		if state == "failed" && action != "" && slices.Contains(host.enabledUnits, unit) && !slices.Contains(host.unitsToStop, unit) {
+			action = "restart"
+		}
 		if action == "reload" && state != "active" && !slices.Contains(host.unitsToEnable, unit) {
 			return fmt.Errorf("systemd unit %s is inactive; enable it or use try-reload-or-restart for an optional notification", unit)
 		}
@@ -197,7 +202,7 @@ func (e Executor) prepareHostSystemd(ctx context.Context) error {
 	// would be. Exit status 5 means no definition remains.
 	for _, unit := range startRemoved {
 		host.Commands = append(host.Commands, Command{
-			Name: "systemd-removed-unit-start-" + unit, Argv: []string{"systemctl", "start", unit},
+			Name: "systemd-removed-unit-start-" + unit, Argv: []string{"systemctl", "start", unit}, Units: []string{unit},
 			SuccessExitStatuses: []int{0, 5},
 		})
 	}
@@ -214,7 +219,8 @@ func (e Executor) prepareHostSystemd(ctx context.Context) error {
 	}
 	host.beforeRollbackCommands = withDefaults(stops, e.timeout())
 	host.rollbackCommands = append(host.rollbackCommands, unitCommands("restart", restoreStart)...)
-	host.rollbackCommands = append(host.rollbackCommands, unitCommands("reload", restoreReload)...)
+	// A reload that stopped its unit cannot be undone by reloading it.
+	host.rollbackCommands = append(host.rollbackCommands, unitCommands("reload-or-restart", restoreReload)...)
 	return nil
 }
 
@@ -255,9 +261,49 @@ func unitCommands(action string, units []string) []Command {
 		if action == "stop" {
 			return []Command{barrier("systemd-units-stop", "Conflicts")}
 		}
-		return []Command{barrier("systemd-units-stop-for-restart", "Conflicts"), barrier("systemd-units-restart", "Requires")}
+		restart := barrier("systemd-units-restart", "Requires")
+		restart.Units = units
+		return []Command{barrier("systemd-units-stop-for-restart", "Conflicts"), restart}
 	}
-	return []Command{{Name: "systemd-units-" + action, Argv: append([]string{"systemctl", action}, units...)}}
+	command := Command{Name: "systemd-units-" + action, Argv: append([]string{"systemctl", action}, units...)}
+	if action != "stop" {
+		command.Units = units
+	}
+	return []Command{command}
+}
+
+// A unit that is not running this long after it started fails the change. A
+// simple service reports its start before its program can fail.
+const unitSettle = "5"
+
+// verifyUnits fails when one of the units that a change started or reloaded is
+// failed, or is a service that is still being restarted.
+func (e Executor) verifyUnits(ctx context.Context, units []string) error {
+	if len(units) == 0 {
+		return nil
+	}
+	if err := e.runCommands(ctx, []Command{{Name: "systemd-units-settle", Argv: []string{"/usr/bin/sleep", unitSettle}}}); err != nil {
+		return err
+	}
+	for _, unit := range units {
+		state, err := e.systemdProperty(ctx, unit, "ActiveState")
+		if err != nil {
+			return err
+		}
+		if state == "activating" {
+			kind, err := e.systemdProperty(ctx, unit, "Type")
+			if err != nil {
+				return err
+			}
+			if kind == "oneshot" {
+				continue
+			}
+		} else if state != "failed" {
+			continue
+		}
+		return fmt.Errorf("systemd unit %s is %s after the change; inspect 'journalctl -u %s'", unit, state, unit)
+	}
+	return nil
 }
 
 func runtimeDisableCommands(units []string) []Command {
