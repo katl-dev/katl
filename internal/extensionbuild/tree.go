@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionrecord"
+	"github.com/klauspost/compress/zstd"
 )
 
 // Image classes by the top-level directory their files live under. A sysext
@@ -251,7 +252,7 @@ func readItem(location string, d fs.DirEntry) (item, error) {
 
 // addInstall adds the file an install entry names, from a source already
 // fetched to file. With member set, the source is a tar archive, optionally
-// gzip-compressed, and the file is that member.
+// gzip- or zstd-compressed, and the file is that member.
 func (t tree) addInstall(source, member, to, file string) error {
 	name := strings.TrimPrefix(to, "/")
 	if !path.IsAbs(to) || path.Clean(to) != to {
@@ -299,15 +300,16 @@ func programDirectory(dir string) bool {
 
 var (
 	gzipMagic = []byte{0x1f, 0x8b}
+	zstdMagic = []byte{0x28, 0xb5, 0x2f, 0xfd}
 	// Compressions a tar source may use that this build does not read.
 	unsupportedMagic = map[string][]byte{
-		"zstd":  {0x28, 0xb5, 0x2f, 0xfd},
 		"xz":    {0xfd, '7', 'z', 'X', 'Z', 0},
 		"bzip2": []byte("BZh"),
 	}
 )
 
-// openArchive returns the tar stream of a plain or gzip-compressed archive.
+// openArchive returns the tar stream of a plain, gzip-compressed or
+// zstd-compressed archive.
 func openArchive(file string) (*tar.Reader, io.Closer, error) {
 	f, err := os.Open(file)
 	if err != nil {
@@ -323,7 +325,7 @@ func openArchive(file string) (*tar.Reader, io.Closer, error) {
 	for name, magic := range unsupportedMagic {
 		if bytes.HasPrefix(head, magic) {
 			f.Close()
-			return nil, nil, fmt.Errorf("the archive is %s-compressed; only plain and gzip-compressed tar archives are read", name)
+			return nil, nil, fmt.Errorf("the archive is %s-compressed; only plain, gzip-compressed and zstd-compressed tar archives are read", name)
 		}
 	}
 	if bytes.HasPrefix(head, gzipMagic) {
@@ -333,6 +335,16 @@ func openArchive(file string) (*tar.Reader, io.Closer, error) {
 			return nil, nil, err
 		}
 		return tar.NewReader(zr), multiCloser{zr, f}, nil
+	}
+	if bytes.HasPrefix(head, zstdMagic) {
+		// A single decoder goroutine is enough for a sequential tar read.
+		zr, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			f.Close()
+			return nil, nil, err
+		}
+		decoded := zr.IOReadCloser()
+		return tar.NewReader(decoded), multiCloser{decoded, f}, nil
 	}
 	return tar.NewReader(f), f, nil
 }

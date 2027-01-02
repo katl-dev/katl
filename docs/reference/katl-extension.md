@@ -140,8 +140,8 @@ SBOM records each URL, so a URL with a user name, password, query string or
 fragment is refused. If a server names a file only by a query string, or needs
 credentials, host a copy at a URL that names the file in its path. Put a
 `# renovate:` annotation on the line above an entry to let Renovate update it.
-`install` entries copy a source file, or a member of a tar or gzip-compressed
-tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
+`install` entries copy a source file, or a member of a plain, gzip-compressed or
+zstd-compressed tar source, into the image, and the files under `rootfs/usr` and `rootfs/opt`
 join the sysext. The files under `rootfs/etc` become a confext.
 
 An extension's files live under one private prefix, `/opt/katl/NAME`, and they
@@ -210,7 +210,8 @@ build:
   sources: [source]
 ```
 
-`sh` runs the script in the unpacked tar or gzip-compressed tar source that
+`sh` runs the script in the unpacked tar source, plain or compressed with gzip
+or zstd, that
 `sources` names, which every version must have. When the archive holds one
 top-level directory, the script starts inside it. It installs under `$DESTDIR`,
 and only the paths that an extension may hold are accepted. `$SOURCE_DIR` is the
