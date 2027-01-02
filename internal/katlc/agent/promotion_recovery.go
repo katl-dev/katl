@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/generation"
@@ -37,18 +36,28 @@ func (e *Executor) recoverLivePromotions(ctx context.Context, bootID string) ([]
 		if err != nil {
 			continue
 		}
-		// A Kubernetes upgrade is promoted from the boot move intent on, which
-		// can precede the committed status.
-		committed := status.CommitState == generation.CommitStateCommitted && generation.IsKnownGood(status) && status.CommittedByOperation == id
-		if !committed && (record.ConfigApplyRequest != nil || !e.mayHavePromoted(record)) {
-			continue
-		}
 		// Boot identity and apply evidence can reflect a partially projected
 		// promotion. Keep its receipt eligible for recovery on a later startup.
 		deferPromotion := func(err error) {
 			deferred = append(deferred, id)
 			if e.unrecovered != nil {
 				e.unrecovered(id, err)
+			}
+		}
+		// A Kubernetes upgrade is promoted from the boot move intent on, which
+		// can precede the committed status.
+		committed := status.CommitState == generation.CommitStateCommitted && generation.IsKnownGood(status) && status.CommittedByOperation == id
+		if !committed {
+			if record.ConfigApplyRequest != nil {
+				continue
+			}
+			decided, err := e.promotionDecided(record)
+			if err != nil {
+				deferPromotion(err)
+				continue
+			}
+			if !decided {
+				continue
 			}
 		}
 		mover, err := e.bootMover()
@@ -134,20 +143,22 @@ func (e *Executor) recoverLivePromotion(ctx context.Context, record operation.Op
 	return e.completeConfigApply(id, spec, apply, e.clock())
 }
 
-// mayHavePromoted reports whether the boot move of record's candidate is past
-// its intent, and also when that cannot be read: the caller must then neither
-// undo the activation nor record a failure.
-func (e *Executor) mayHavePromoted(record operation.OperationRecord) bool {
-	mover, err := e.bootMover()
-	if err != nil {
-		return false
+// promotionDecided reports whether the boot move of record's candidate is past
+// its intent.
+func (e *Executor) promotionDecided(record operation.OperationRecord) (bool, error) {
+	read := e.readDecision
+	if read == nil {
+		mover, err := e.bootMover()
+		if err != nil {
+			return false, err
+		}
+		read = mover.PromotionDecided
 	}
-	decided, err := mover.PromotionDecided(record.CandidateGenerationID, record.OperationID)
+	decided, err := read(record.CandidateGenerationID, record.OperationID)
 	if err != nil {
-		log.Printf("read promotion of operation %s: %v", record.OperationID, err)
-		return true
+		return false, fmt.Errorf("read promotion of operation %s: %w", record.OperationID, err)
 	}
-	return decided
+	return decided, nil
 }
 
 // ranInBoot reports whether the last executor of record ran in boot bootID.

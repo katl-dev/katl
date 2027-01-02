@@ -1188,20 +1188,24 @@ func (e *Executor) completeKubeadmUpgrade(ctx context.Context, record operation.
 	if err := e.removeKubeletGate(ctx, record); err != nil {
 		return e.failKubeadmUpgrade(record, "health-check-running", err, true)
 	}
-	if err := e.promoteLiveGeneration(ctx, record, now, "Kubernetes sysext activated live and passed local health checks"); err != nil {
-		if !e.mayHavePromoted(record) {
+	err := e.promoteLiveGeneration(ctx, record, now, "Kubernetes sysext activated live and passed local health checks")
+	if err != nil {
+		// An unreadable decision may be a promotion, which must not be undone.
+		if decided, readErr := e.promotionDecided(record); readErr == nil && !decided {
 			return e.failKubeadmUpgrade(record, "health-check-running", err, true)
 		}
+	} else {
+		err = e.recordHealthyKubeadmUpgrade(record.OperationID, now)
+	}
+	if err != nil {
 		// The boot move completes whatever the record says, so the operation
-		// stays active until it does.
+		// stays active until the record agrees.
 		log.Printf("finish promotion of operation %s: %v", record.OperationID, err)
 		if e.finishPromotionLater != nil {
 			e.finishPromotionLater(record, err)
 		}
-		return nil
 	}
-
-	return e.recordHealthyKubeadmUpgrade(record.OperationID, now)
+	return nil
 }
 
 func (e *Executor) recordHealthyKubeadmUpgrade(operationID string, now time.Time) error {

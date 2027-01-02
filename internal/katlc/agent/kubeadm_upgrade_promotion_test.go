@@ -140,6 +140,71 @@ func TestKubernetesUpgradeFinishesPromotionThatFailsAfterItsIntent(t *testing.T)
 	}
 }
 
+// Rejects recording a failure when the record write after a completed
+// promotion fails.
+func TestKubernetesUpgradeRetriesRecordOfCompletedPromotion(t *testing.T) {
+	u := newPromotingUpgrade(t, "worker")
+	refused := false
+	u.executor.updateRecord = func(id, eventID, eventType string, mutate func(operation.OperationRecord) (operation.OperationRecord, error)) (operation.OperationRecord, error) {
+		if eventType == "healthy" && !refused {
+			refused = true
+			return operation.OperationRecord{}, errors.New("state write failed")
+		}
+		return u.store.Update(id, eventID, eventType, mutate)
+	}
+	server := NewServer(u.root, u.store)
+	server.recoveryBackoff = retry.NewBackoff(time.Millisecond, time.Millisecond)
+	var retries sync.WaitGroup
+	server.finishPromotionsLater(t.Context(), u.executor, &retries)
+
+	if err := u.executor.Execute(t.Context(), u.record); err != nil {
+		t.Fatal(err)
+	}
+	retries.Wait()
+
+	if !refused {
+		t.Fatal("healthy record write was not reached")
+	}
+	u.assertPromoted(t)
+}
+
+// Rejects promoting an upgrade that wrote no intent because its promotion
+// decision could not be read once.
+func TestRecoverDefersUpgradeWhoseDecisionCannotBeRead(t *testing.T) {
+	u := newPromotingUpgrade(t, "apply")
+	u.beforePromotion = func() { panic("process lost") }
+	func() {
+		defer func() {
+			if recovered := recover(); recovered != "process lost" {
+				t.Fatalf("unexpected interruption: %v", recovered)
+			}
+		}()
+		_ = u.executor.Execute(t.Context(), u.record)
+		t.Fatal("interruption was not reached")
+	}()
+	restarted := u.restartedAgent(t, "")
+	restarted.readDecision = func(string, string) (bool, error) {
+		return false, errors.New("boot state lock unavailable")
+	}
+
+	deferred, err := restarted.recoverLivePromotions(t.Context(), currentBootID())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(deferred, []string{u.record.OperationID}) {
+		t.Fatalf("deferred = %v", deferred)
+	}
+	record, err := u.store.Read(u.record.OperationID)
+	if err != nil || record.Terminal {
+		t.Fatalf("operation = %q terminal %v, %v", record.Result, record.Terminal, err)
+	}
+	_, status, err := generation.ReadGeneration(u.root, "gen1")
+	if err != nil || status.CommitState != generation.CommitStateCandidate {
+		t.Fatalf("candidate = %+v, %v", status, err)
+	}
+}
+
 // stopAfterIntent leaves an upgrade whose agent stopped between the boot move
 // intent and the committed generation status.
 func stopAfterIntent(t *testing.T, role string) *promotingUpgrade {
