@@ -2,6 +2,7 @@ package generation
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,10 @@ import (
 // RetiredVolumeBindingsPath holds the volume bindings of removed generations.
 const RetiredVolumeBindingsPath = "/var/lib/katl/volume-bindings.json"
 
+// retiredVolumeBindingsDir holds the bindings of generations removed while
+// RetiredVolumeBindingsPath could not be read, one record per distinct set.
+const retiredVolumeBindingsDir = "/var/lib/katl/volume-bindings.d"
+
 type retiredVolumeBindings struct {
 	Bindings []VolumeBinding `json:"bindings"`
 }
@@ -23,14 +28,16 @@ type retiredVolumeBindings struct {
 // whichever generation is running: those of its generations and those kept
 // from removed ones. A rollback leaves the running generation without bindings
 // for storage that still holds data, so anything that erases storage checks
-// against these.
+// against these. An error means part of the history could not be read: the
+// bindings returned are the rest, and any storage may hold a recorded volume.
 func RecordedVolumeBindings(root string) ([]VolumeBinding, error) {
 	records := rootedPathUnchecked(root, GenerationRecordsDir)
+	var bindings []VolumeBinding
+	var unread []error
 	entries, err := os.ReadDir(records)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("list generations: %w", err)
+		unread = append(unread, fmt.Errorf("list generations: %w", err))
 	}
-	var bindings []VolumeBinding
 	for _, entry := range entries {
 		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
 			continue
@@ -41,42 +48,62 @@ func RecordedVolumeBindings(root string) ([]VolumeBinding, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("generation %s: %w", entry.Name(), err)
+			unread = append(unread, fmt.Errorf("generation %s: %w", entry.Name(), err))
+			continue
 		}
 		bindings = append(bindings, spec.VolumeBindings...)
 	}
 	// Read after the generations: removal keeps a generation's bindings before
 	// it hides the generation, so one removed meanwhile is still found here.
-	retired, err := readRetiredVolumeBindings(root)
+	retired, err := readRetiredVolumeBindings(root, RetiredVolumeBindingsPath)
 	if err != nil {
-		return nil, err
+		unread = append(unread, err)
 	}
-	return uniqueVolumeBindings(append(bindings, retired...)), nil
+	bindings = append(bindings, retired...)
+	kept, err := os.ReadDir(rootedPathUnchecked(root, retiredVolumeBindingsDir))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		unread = append(unread, fmt.Errorf("list retired volume bindings: %w", err))
+	}
+	for _, entry := range kept {
+		// An interrupted atomic write leaves a hidden temporary file.
+		if strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		record, err := readRetiredVolumeBindings(root, filepath.Join(retiredVolumeBindingsDir, entry.Name()))
+		if err != nil {
+			unread = append(unread, err)
+		}
+		bindings = append(bindings, record...)
+	}
+	return uniqueVolumeBindings(bindings), errors.Join(unread...)
 }
 
 // keepVolumeBindings records the bindings of a generation that is about to be
-// removed. Callers hold the boot state lock.
+// removed. An unreadable record is left as it is, so that erasing storage keeps
+// requiring authority, and does not block the removal. Callers hold the boot
+// state lock.
 func keepVolumeBindings(root string, bindings []VolumeBinding) error {
 	if len(bindings) == 0 {
 		return nil
 	}
-	kept, err := readRetiredVolumeBindings(root)
-	if err != nil {
-		return err
-	}
+	path := RetiredVolumeBindingsPath
+	kept, readErr := readRetiredVolumeBindings(root, path)
 	merged := uniqueVolumeBindings(append(slices.Clone(kept), bindings...))
-	if slices.Equal(merged, kept) {
+	if readErr == nil && slices.Equal(merged, kept) {
 		return nil
 	}
 	data, err := marshalRecordEnvelope(VolumeBindingsRecordType, retiredVolumeBindings{Bindings: merged})
 	if err != nil {
 		return err
 	}
-	return persistedrecord.WriteFileAtomic(rootedPathUnchecked(root, RetiredVolumeBindingsPath), data, 0o644)
+	if readErr != nil {
+		path = filepath.Join(retiredVolumeBindingsDir, fmt.Sprintf("%x.json", sha256.Sum256(data)))
+	}
+	return persistedrecord.WriteFileAtomic(rootedPathUnchecked(root, path), data, 0o644)
 }
 
-func readRetiredVolumeBindings(root string) ([]VolumeBinding, error) {
-	data, err := os.ReadFile(rootedPathUnchecked(root, RetiredVolumeBindingsPath))
+func readRetiredVolumeBindings(root, path string) ([]VolumeBinding, error) {
+	data, err := os.ReadFile(rootedPathUnchecked(root, path))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -88,7 +115,7 @@ func readRetiredVolumeBindings(root string) ([]VolumeBinding, error) {
 		err = errors.New("not a persisted record")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read retired volume bindings %s: %w", RetiredVolumeBindingsPath, err)
+		return nil, fmt.Errorf("read retired volume bindings %s: %w", path, err)
 	}
 	return record.Bindings, nil
 }

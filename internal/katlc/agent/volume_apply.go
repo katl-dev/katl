@@ -279,10 +279,7 @@ func planVolumeTransition(ctx context.Context, root string, devices volumeDevice
 		return volumeTransitionPlan{}, err
 	}
 
-	recorded, err := recordedBindingsAtRisk(root, plans)
-	if err != nil {
-		return volumeTransitionPlan{}, err
-	}
+	recorded, historyErr := recordedBindingsAtRisk(root, plans)
 	for i, candidate := range plans {
 		binding, wasBound := currentByName[candidate.Name]
 		var candidateBinding generation.VolumeBinding
@@ -297,6 +294,12 @@ func planVolumeTransition(ctx context.Context, root string, devices volumeDevice
 			key := nodeName + "/" + candidate.Name
 			requiredRebinds = append(requiredRebinds, key)
 			rebindTransitions = append(rebindTransitions, fmt.Sprintf("%s: %s -> %s", key, volumeBindingDescription(binding), candidateVolumeDescription(candidate, candidateBinding)))
+		}
+		if historyErr != nil && candidate.Destructive() {
+			// Nothing shows that the storage holds no recorded volume.
+			key := nodeName + "/" + candidate.Name
+			requiredRebinds = append(requiredRebinds, key)
+			rebindTransitions = append(rebindTransitions, fmt.Sprintf("%s: this node's record of bound volumes cannot be read, so volume %s may erase another volume's data; authorize it only if that storage holds nothing to keep: %v", key, candidate.Name, historyErr))
 		}
 		erased, err := disk.ErasedBindings(facts, candidate, recorded)
 		if err != nil {
@@ -344,20 +347,17 @@ func (s *Server) validateVolumeTransition(ctx context.Context, nodeName string, 
 }
 
 // recordedBindingsAtRisk reads the node's recorded bindings when a plan
-// erases anything.
+// erases anything. An error comes with the bindings that could be read.
 func recordedBindingsAtRisk(root string, plans []disk.VolumePlan) ([]disk.VolumeBinding, error) {
 	if !slices.ContainsFunc(plans, disk.VolumePlan.Destructive) {
 		return nil, nil
 	}
 	recorded, err := generation.RecordedVolumeBindings(root)
-	if err != nil {
-		return nil, fmt.Errorf("check which volumes this node has bound before erasing storage: %w", err)
-	}
 	out := make([]disk.VolumeBinding, 0, len(recorded))
 	for _, binding := range recorded {
 		out = append(out, diskVolumeBinding(binding))
 	}
-	return out, nil
+	return out, err
 }
 
 func diskVolumeBinding(binding generation.VolumeBinding) disk.VolumeBinding {

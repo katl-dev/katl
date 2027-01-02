@@ -1,6 +1,7 @@
 package generation
 
 import (
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -43,5 +44,31 @@ func TestRemovedGenerationsKeepVolumeBindings(t *testing.T) {
 	}
 	if want := []VolumeBinding{pruned, removed}; !slices.Equal(got, want) {
 		t.Fatalf("recorded bindings = %+v, want %+v", got, want)
+	}
+}
+
+// A damaged history must not block removal or forget the removed generation's
+// bindings, and stays damaged so that erasing keeps requiring authority.
+func TestRemovalWithUnreadableBindingHistory(t *testing.T) {
+	root, now := managementFixture(t)
+	binding := VolumeBinding{Name: "data", PartitionUUID: "data-part", FilesystemUUID: "data-fs"}
+	managedFixture(t, root, "by-remove", "root-a", "1", now.Add(-time.Hour), binding)
+	managedFixture(t, root, "newest", "root-a", "1", now.Add(-time.Minute))
+	path := rootedPathUnchecked(root, RetiredVolumeBindingsPath)
+	if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := moverOn(t, root, "current")
+
+	if err := m.Remove("by-remove"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := RecordedVolumeBindings(root)
+	if err == nil || !slices.Equal(got, []VolumeBinding{binding}) {
+		t.Fatalf("recorded bindings = %+v, %v; want %+v and an error for the damaged record", got, err, binding)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "{" {
+		t.Fatalf("damaged record = %q, %v; want it left as it was", data, err)
 	}
 }
