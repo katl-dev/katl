@@ -571,7 +571,9 @@ Selection does not reboot the node. By default it changes the persistent boot
 default. `--one-shot` preserves that default, including after boot health
 passes; the following reboot returns to it. Selection accepts available healthy
 generations. Listing shows each generation's OS version, slot, boot artifact
-checks, and protection reasons. Selection and reboot also verify the runtime
+checks, and protection reasons. A generation protected as `in use` holds files
+that the node still runs, such as the Kubernetes payload of an unfinished
+upgrade; reboot the node before removing it. Selection and reboot also verify the runtime
 image. All commands support `--output json`. Removing an already absent generation
 succeeds. Removal refuses running, selected, rollback, and referenced
 generations; select another default or finish the pending boot first where

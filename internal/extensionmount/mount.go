@@ -299,6 +299,9 @@ func activate(ctx context.Context, root string, extension generation.MountedExte
 		return err
 	}
 	mount := MountPoint(extension)
+	if err := recordImage(root, mount, extension.Ref.Path); err != nil {
+		return err
+	}
 	if err := linkPrefix(root, extension.ID, mount); err != nil {
 		return err
 	}
@@ -343,6 +346,52 @@ func mountImage(ctx context.Context, root string, ref generation.ExtensionRef, m
 		if !mounted || !slices.Contains(info.options, option) {
 			return fmt.Errorf("mount %s is not %s", mount, option)
 		}
+	}
+	return nil
+}
+
+// Detach drops the mount of extension, if it has one, leaving programs that
+// still run from it running.
+func Detach(root string, extension generation.MountedExtension, commands imagemount.CommandRunner) error {
+	mount := MountPoint(extension)
+	target := filepath.Join(root, mount)
+	if _, err := os.Lstat(target); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := imagemount.DissectDetach(commands, target); err != nil {
+		return err
+	}
+	return forgetImage(root, mount)
+}
+
+// imageRecord is the link in generation.MountedImagesDir for the image mounted
+// at mount.
+func imageRecord(root, mount string) string {
+	return filepath.Join(root, generation.MountedImagesDir, strings.TrimPrefix(mount, mountRoot))
+}
+
+// recordImage records the image file behind the mount that the node is about to
+// run from, which keeps the generation holding it. It precedes the switch, so
+// that no interruption leaves the node running from an unrecorded image. An
+// existing record stays: a mount keeps the file it was made from, although
+// another generation may name the same image.
+func recordImage(root, mount, image string) error {
+	record := imageRecord(root, mount)
+	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+		return err
+	}
+	if err := os.Symlink(image, record); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
+}
+
+// forgetImage removes the record of an image that is no longer mounted.
+func forgetImage(root, mount string) error {
+	if err := os.Remove(imageRecord(root, mount)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	return nil
 }

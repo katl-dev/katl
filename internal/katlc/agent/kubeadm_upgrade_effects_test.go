@@ -43,7 +43,8 @@ func (n *fakeUpgradeNode) apply(root, command string) {
 }
 
 // An upgrade that fails or is stopped leaves kubelet running, the endpoint
-// advertised and none of its temporary files, without a reboot.
+// advertised and none of its temporary files, without a reboot. Once the target
+// payload is active, a reboot releases its candidate for removal.
 func TestUnfinishedUpgradeReleasesRuntime(t *testing.T) {
 	healthy := fakeUpgradeNode{kubelet: true, endpoint: true, endpointWatcher: true}
 	points := map[string]func(command string, kubeletStopped bool) bool{
@@ -166,8 +167,9 @@ func TestUnfinishedUpgradeReleasesRuntime(t *testing.T) {
 			if !ended.Terminal {
 				t.Fatalf("operation is not ended: %+v", ended)
 			}
-			if reboot := strings.Contains(ended.NextAction, "katlctl node reboot"); reboot != restartFails {
-				t.Fatalf("next action = %q, want reboot guidance %v", ended.NextAction, restartFails)
+			wantReboot := restartFails || name == "activation"
+			if reboot := strings.Contains(ended.NextAction, "katlctl node reboot"); reboot != wantReboot {
+				t.Fatalf("next action = %q, want reboot guidance %v", ended.NextAction, wantReboot)
 			}
 			for _, name := range []string{kubeadmPeerConfigName, kubeletPeerConfigName} {
 				if _, err := os.Stat(rootedRuntimePath(root, filepath.Join("/var/lib/katl/operations", record.OperationID, name))); !errors.Is(err, os.ErrNotExist) {

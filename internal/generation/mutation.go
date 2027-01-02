@@ -21,13 +21,13 @@ func removeCandidateCommand(generationID, node string) string {
 }
 
 // CandidateRemovalSteps tells the operator how to remove pending candidate
-// generation id. Removal is refused while the activation links lead into the
-// candidate, as a failed live change leaves them, until a reboot releases it.
+// generation id. Removal is refused while the node runs from the candidate, as a
+// failed live change or upgrade leaves it, until a reboot releases it.
 func CandidateRemovalSteps(root, id string) string {
 	node := NodeName(root)
 	steps := fmt.Sprintf("run '%s'", removeCandidateCommand(id, node))
 	// Rebooting is safe when the links cannot be read; a refused removal is not.
-	if linked, err := linkedGenerations(root); err != nil || linked[id] {
+	if inUse, err := generationsInUse(root); err != nil || inUse[id] {
 		steps = fmt.Sprintf("run 'katlctl node reboot %s --config cluster.yaml', then %s", node, steps)
 	}
 	return steps

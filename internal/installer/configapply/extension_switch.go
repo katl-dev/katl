@@ -5,13 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/katl-dev/katl/internal/extensionmount"
 	"github.com/katl-dev/katl/internal/generation"
-	"github.com/katl-dev/katl/internal/imagemount"
 	"github.com/katl-dev/katl/internal/installer/manifest"
 )
 
@@ -298,11 +296,7 @@ func (e Executor) DetachReplaced(ctx context.Context, change ExtensionSwitch) er
 	for _, id := range changedExtensions(from, to) {
 		// A change of configuration alone leaves the running image mounted.
 		if previous, ok := from.mounted[id]; ok && to.mounted[id].Ref.SHA256 != previous.Ref.SHA256 {
-			mount := filepath.Join(e.Root, extensionmount.MountPoint(previous))
-			if _, err := os.Stat(mount); errors.Is(err, os.ErrNotExist) {
-				continue
-			}
-			failures = append(failures, imagemount.DissectDetach(mountCommands{e}, mount))
+			failures = append(failures, extensionmount.Detach(e.Root, previous, mountCommands{e}))
 		}
 	}
 	return errors.Join(failures...)

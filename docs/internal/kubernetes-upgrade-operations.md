@@ -140,6 +140,12 @@ fails after that keeps it mounted for repair until the node reboots or another
 payload is activated. A failed worker upgrade returns the node to the source
 payload, which detaches the target.
 
+Once the node has switched to the target payload, its candidate generation is in
+use: neither recovery of an interrupted operation nor generation removal deletes
+it until the payload is detached, which a reboot does. A payload mounted only to
+run `kubeadm` keeps no generation from removal. An upgrade that changed the node
+keeps its candidate whether it failed or was interrupted.
+
 The first supported `kubeletActivationGate` is
 `operation-released-target-kubelet`.
 

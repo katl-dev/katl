@@ -19,7 +19,9 @@ Persistent identity must not be stored in `/run`. `/run` is only for boot-local
 activation links and service handoff state that can be regenerated from `/var`.
 Among that state, `/run/katl/activated-generation` names the generation whose
 links this boot last activated, so that a rerun of activation or of the
-extension mounts keeps a live-applied generation.
+extension mounts keeps a live-applied generation. `/run/katl/mounted-images`
+links each extension image that the node runs from a mount to its file, which
+keeps the generation holding it from removal, as the activation links do.
 
 `docs/internal/adrs/adr-023-state-and-data-volume-encryption.md` decides optional LUKS2 encryption of the state partition and data volumes, with `/var` mounted from the unlocked mapping. Data volumes do not support it yet.
 
