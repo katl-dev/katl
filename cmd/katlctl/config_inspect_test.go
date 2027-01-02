@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -315,6 +317,83 @@ func TestConfigDiffComparesExtensionSelectionsWithoutFetchingThem(t *testing.T) 
 	if len(diff.Changes) != 1 || diff.Changes[0].Path != `spec.nodes["cp-1"].systemExtensions["registry.invalid/chrony"]` ||
 		diff.Changes[0].Before.Bundle != "registry.invalid/chrony:4.6" || diff.Changes[0].After.Bundle != "registry.invalid/chrony:4.7" {
 		t.Fatalf("changes = %+v, want the extension reference change", diff.Changes)
+	}
+}
+
+// A v3 extension is admitted only against a known target KatlOS version, which
+// resolve does not have. It shows the selection as written and reads the
+// registry only for what a mutable tag names now.
+func TestConfigResolveShowsExtensionSelectionsWithoutATarget(t *testing.T) {
+	manifestDigest, registry := abiExtensionRegistry(t)
+	var requests []string
+	serveRegistry(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests = append(requests, r.URL.Path)
+		registry.ServeHTTP(w, r)
+	}))
+
+	tests := []struct {
+		name         string
+		reference    string
+		wantPinned   string
+		wantRequests []string
+		wantError    string
+	}{
+		{
+			name:         "tag",
+			reference:    "registry.example/chrony:stable",
+			wantPinned:   "registry.example/chrony:stable@" + manifestDigest,
+			wantRequests: []string{"/v2/chrony/manifests/stable"},
+		},
+		{name: "digest", reference: "registry.example/chrony@" + manifestDigest},
+		{
+			name:         "missing tag",
+			reference:    "registry.example/chrony:gone",
+			wantRequests: []string{"/v2/chrony/manifests/gone"},
+			wantError:    "registry.example/chrony",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			requests = nil
+			source := strings.Replace(configBundleSource(), "  defaults:\n", "  defaults:\n    systemExtensions:\n      - bundle: "+test.reference+"\n", 1)
+			path := filepath.Join(t.TempDir(), "cluster.yaml")
+			if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), []string{"config", "resolve", path, "--output", "json"}, &stdout, &stderr)
+			if !slices.Equal(requests, test.wantRequests) {
+				t.Errorf("registry requests = %v, want %v", requests, test.wantRequests)
+			}
+			if test.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) {
+					t.Fatalf("resolve error = %v, want it to name %s", err, test.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve error = %v\nstderr=%s", err, stderr.String())
+			}
+			var report struct {
+				Effective struct {
+					SystemExtensions []configbundle.SourceSystemExtension `json:"systemExtensions"`
+				} `json:"effective"`
+				Warnings []configbundle.ResolutionWarning `json:"warnings"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+				t.Fatalf("decode output: %v\n%s", err, stdout.String())
+			}
+			if len(report.Effective.SystemExtensions) != 1 || report.Effective.SystemExtensions[0].Bundle != test.reference {
+				t.Fatalf("extensions = %+v, want %s as written", report.Effective.SystemExtensions, test.reference)
+			}
+			pinWarned := slices.ContainsFunc(report.Warnings, func(warning configbundle.ResolutionWarning) bool {
+				return test.wantPinned != "" && strings.Contains(warning.Message, test.wantPinned)
+			})
+			if pinWarned != (test.wantPinned != "") || strings.Contains(stderr.String(), "mutable system-extension reference") != (test.wantPinned != "") {
+				t.Fatalf("warnings = %+v\nstderr=%s, want pin %q", report.Warnings, stderr.String(), test.wantPinned)
+			}
+		})
 	}
 }
 
