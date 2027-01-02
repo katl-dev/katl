@@ -18,7 +18,8 @@ type ManagedGeneration struct {
 	ProtectedBy       []string
 	// Unreadable marks a published generation whose record cannot be read.
 	// Only its ID is certain: Spec is whole when the spec alone was readable,
-	// and otherwise names just the generation.
+	// and otherwise names just the generation. Status is empty, which does not
+	// mean that the generation was retired: its boot files are still there.
 	Unreadable   bool
 	specUnread   bool
 	replaced     bool
@@ -81,8 +82,7 @@ func unreadableGeneration(root, id string, cause error) ManagedGeneration {
 	// A generation is its directory, so removal never follows the spec's ID.
 	spec.GenerationID = id
 	item.Spec = spec
-	// It cannot be activated, so nothing offers it as a boot target.
-	item.Status.UnavailableReason = "record cannot be read: " + cause.Error()
+	item.UnavailableReason = "record cannot be read: " + cause.Error()
 	return item
 }
 
@@ -149,7 +149,6 @@ func inspect(root string, selection BootSelectionRecord, verifyRoot bool) ([]Man
 		id := item.Spec.GenerationID
 		uuid := strings.ToLower(item.Spec.Root.PartitionUUID)
 		if item.Unreadable {
-			item.UnavailableReason = item.Status.UnavailableReason
 			item.damagedEntry = true
 		} else {
 			result := check.check(item.Spec, item.Status, level)
@@ -396,6 +395,21 @@ func invalidatedSlot(root string, selection BootSelectionRecord, authority *boot
 	items, err := readManagedGenerations(root)
 	if err != nil {
 		return nil, nil, err
+	}
+	for _, item := range items {
+		id := item.Spec.GenerationID
+		if !item.specUnread {
+			continue
+		}
+		for _, p := range []struct{ id, role string }{
+			{selection.DefaultGenerationID, "the boot default"},
+			{selection.TargetBootGenerationID, "the next boot"},
+			{selection.TrialGenerationID, "on trial"},
+		} {
+			if id == p.id {
+				return nil, nil, fmt.Errorf("cannot overwrite a root slot: generation %s is %s and its record cannot be read, so the slot it boots from is unknown. Replace the node, as described under \"A generation record cannot be read\" in troubleshooting", id, p.role)
+			}
+		}
 	}
 	invalid := map[string]bool{}
 	for _, item := range items {

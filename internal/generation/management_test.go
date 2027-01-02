@@ -357,13 +357,21 @@ func TestUnreadableGenerationProtection(t *testing.T) {
 	}
 }
 
-// A host upgrade and the boot offer keep working beside an unreadable record.
+// A host upgrade and the boot offer keep working beside an unreadable record
+// that no boot pointer names. The replaced slot's entry goes only when the spec
+// says which slot the generation boots.
 func TestUnreadableGenerationAllowsSlotReplacement(t *testing.T) {
-	for _, record := range []string{"spec.json", "status.json"} {
-		t.Run(record, func(t *testing.T) {
+	for _, test := range []struct {
+		record string
+		kept   bool
+	}{
+		{record: "spec.json", kept: true},
+		{record: "status.json"},
+	} {
+		t.Run(test.record, func(t *testing.T) {
 			root, now := managementFixture(t)
 			managedFixture(t, root, "damaged", "root-b", "2", now.Add(-time.Hour))
-			writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/damaged", record), []byte("{"))
+			writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/damaged", test.record), []byte("{"))
 			m, _ := moverOn(t, root, "current")
 
 			if err := m.ValidateMutationBase("current"); err != nil {
@@ -374,6 +382,77 @@ func TestUnreadableGenerationAllowsSlotReplacement(t *testing.T) {
 			}
 			if err := m.InvalidateSlot("upgrade-1", "22222222-2222-3333-4444-555555555555"); err != nil {
 				t.Fatalf("InvalidateSlot() error = %v", err)
+			}
+			_, err := os.Stat(filepath.Join(root, "efi/loader/entries/katl-damaged.conf"))
+			if kept := err == nil; kept != test.kept {
+				t.Fatalf("loader entry kept = %t, %v, want %t", kept, err, test.kept)
+			}
+		})
+	}
+}
+
+// A boot default whose spec is unreadable may boot from any slot.
+func TestUnreadableBootDefaultRefusesSlotReplacement(t *testing.T) {
+	root, now := managementFixture(t)
+	managedFixture(t, root, "default", "root-b", "2", now.Add(-time.Hour))
+	writeBootHealthSelection(t, root, BootSelectionRecord{APIVersion: APIVersion, Kind: BootSelectionKind, DefaultGenerationID: "default", ActiveGenerationID: "current", BootedGenerationID: "current", DefaultBootEntry: "loader/entries/katl-default.conf", BootedBootEntry: "loader/entries/katl-current.conf", UpdatedAt: now})
+	writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/default/spec.json"), []byte("{"))
+	m, _ := moverOn(t, root, "current")
+
+	err := m.InvalidateSlot("upgrade-1", "22222222-2222-3333-4444-555555555555")
+	if err == nil || !strings.Contains(err.Error(), "generation default is the boot default") {
+		t.Fatalf("InvalidateSlot() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "efi/loader/entries/katl-default.conf")); err != nil {
+		t.Fatalf("default loader entry: %v", err)
+	}
+}
+
+// An unreadable record is not a retirement: the offer keeps the image the node
+// boots, and still judges a spec it can read.
+func TestBootOfferBesideUnreadableRecords(t *testing.T) {
+	refusesOther := func(string, []string) (BootConditions, error) {
+		return BootConditions{
+			Refusal: func(spec GenerationSpec) (string, error) {
+				if spec.GenerationID == "other" {
+					return "cannot unlock", nil
+				}
+				return "", nil
+			},
+			Restricted: func() (bool, error) { return true, nil },
+		}, nil
+	}
+	for _, record := range []string{"spec.json", "status.json"} {
+		t.Run(record, func(t *testing.T) {
+			root, now := managementFixture(t)
+			managedFixture(t, root, "other", "root-b", "2", now.Add(-time.Hour))
+			// current boots a standalone image, which is discoverable by name.
+			spec, status, err := ReadGeneration(root, "current")
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec.Boot.UKIPath = standaloneUKIDirectory + "/katl-current.efi"
+			dir := filepath.Join(root, "var/lib/katl/generations/current")
+			removeBootFixture(t, filepath.Join(dir, "spec.json"))
+			removeBootFixture(t, filepath.Join(dir, "status.json"))
+			status.SpecDigest = ""
+			if err := WriteGeneration(root, spec, status, ExtensionRecords{}); err != nil {
+				t.Fatal(err)
+			}
+			image := rootedPathUnchecked(root, spec.Boot.UKIPath)
+			writeBootFixture(t, image, []byte("uki"))
+			writeBootFixture(t, filepath.Join(dir, record), []byte("{"))
+			writeBootFixture(t, filepath.Join(root, "var/lib/katl/generations/other/status.json"), []byte("{"))
+			m, _ := moverOn(t, root, "current")
+
+			if err := m.OfferBootable(refusesOther); err != nil {
+				t.Fatalf("OfferBootable() error = %v", err)
+			}
+			if _, err := os.Stat(image); err != nil {
+				t.Fatalf("running image withheld: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "efi/loader/entries/katl-other.conf")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("refused generation stays offered: %v", err)
 			}
 		})
 	}
