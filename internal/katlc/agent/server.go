@@ -391,10 +391,12 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, status.Errorf(codes.Internal, "read running target facts: %v", err)
 	}
-	// The extensions of a generation whose record cannot be read are unknown.
-	// Status still answers, so that another generation can be selected.
+	// The extensions and volumes of a generation whose record cannot be read
+	// are unknown. Status still answers, so that another generation can be
+	// selected.
 	var systemExtensions []*agentapi.SystemExtensionStatus
-	recordErr := generationRecordError(s.Root, currentGenerationID)
+	currentRecordErr := generationRecordError(s.Root, currentGenerationID)
+	recordErr := currentRecordErr
 	if recordErr == nil && desiredGenerationID != currentGenerationID {
 		recordErr = generationRecordError(s.Root, desiredGenerationID)
 	}
@@ -407,9 +409,11 @@ func (s *Server) GetNodeStatus(ctx context.Context, _ *agentapi.GetNodeStatusReq
 	if volumeRun == nil {
 		volumeRun = runChildProcess
 	}
-	volumes, err := nodeVolumeStatus(ctx, s.Root, currentGenerationID, s.RunSystemExtensionStatus, s.volumeDevices, volumeRun)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "read volume status: %v", err)
+	var volumes []*agentapi.VolumeStatus
+	if currentRecordErr == nil {
+		if volumes, err = nodeVolumeStatus(ctx, s.Root, currentGenerationID, s.RunSystemExtensionStatus, s.volumeDevices, volumeRun); err != nil {
+			return nil, status.Errorf(codes.Internal, "read volume status: %v", err)
+		}
 	}
 	management, err := nodeManagementStatus(s.Root)
 	if err != nil {
