@@ -1524,9 +1524,12 @@ type KubernetesStatus struct {
 	CertificateExpiry *CertificateExpiry `protobuf:"bytes,9,opt,name=certificate_expiry,json=certificateExpiry,proto3" json:"certificate_expiry,omitempty"`
 	// Enrollment evidence from this installation's bootstrap operation history.
 	// Absent on agents that do not report enrollment.
-	Enrollment    *Enrollment `protobuf:"bytes,10,opt,name=enrollment,proto3" json:"enrollment,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Enrollment *Enrollment `protobuf:"bytes,10,opt,name=enrollment,proto3" json:"enrollment,omitempty"`
+	// The IP address this control plane's stacked etcd member advertises to its
+	// peers, as kubeadm recorded it at bootstrap or join. Empty on workers.
+	EtcdPeerAddress string `protobuf:"bytes,11,opt,name=etcd_peer_address,json=etcdPeerAddress,proto3" json:"etcd_peer_address,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *KubernetesStatus) Reset() {
@@ -1627,6 +1630,13 @@ func (x *KubernetesStatus) GetEnrollment() *Enrollment {
 		return x.Enrollment
 	}
 	return nil
+}
+
+func (x *KubernetesStatus) GetEtcdPeerAddress() string {
+	if x != nil {
+		return x.EtcdPeerAddress
+	}
+	return ""
 }
 
 type Enrollment struct {
@@ -8809,7 +8819,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\tsub_state\x18\x06 \x01(\tR\bsubState\x12\x16\n" +
 	"\x06result\x18\a \x01(\tR\x06result\x124\n" +
 	"\x16state_change_timestamp\x18\b \x01(\tR\x14stateChangeTimestamp\x12-\n" +
-	"\x12failure_diagnostic\x18\t \x01(\tR\x11failureDiagnostic\"\xc4\x03\n" +
+	"\x12failure_diagnostic\x18\t \x01(\tR\x11failureDiagnostic\"\xf0\x03\n" +
 	"\x10KubernetesStatus\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x1b\n" +
@@ -8824,7 +8834,8 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\n" +
 	"enrollment\x18\n" +
 	" \x01(\v2\x19.katl.agent.v1.EnrollmentR\n" +
-	"enrollment\"\xb8\x01\n" +
+	"enrollment\x12*\n" +
+	"\x11etcd_peer_address\x18\v \x01(\tR\x0fetcdPeerAddress\"\xb8\x01\n" +
 	"\n" +
 	"Enrollment\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12!\n" +

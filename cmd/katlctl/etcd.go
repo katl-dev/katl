@@ -14,6 +14,7 @@ import (
 	"github.com/katl-dev/katl/internal/installer/discovery"
 	"github.com/katl-dev/katl/internal/installer/operation"
 	agentapi "github.com/katl-dev/katl/internal/katlc/agentapi"
+	"github.com/katl-dev/katl/internal/katlc/transport"
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 )
@@ -122,7 +123,7 @@ func runEtcdRemove(ctx context.Context, opts etcdRemoveOptions, stdout, stderr i
 	if err != nil {
 		return err
 	}
-	plan, err := planEtcdRemoval(ctx, inv, opts.targetNode, coordinatorName, opts.memberID)
+	plan, err := planEtcdRemoval(ctx, inv, opts.targetNode, coordinatorName, opts.memberID, stderr)
 	if err != nil {
 		return err
 	}
@@ -153,15 +154,15 @@ func refreshEtcdCoordinator(ctx context.Context, opts etcdOptions, excluded stri
 	return ctx, inv, coordinator.Name, err
 }
 
-func planEtcdRemoval(ctx context.Context, inv inventory.Inventory, targetName, coordinatorName, confirmedMemberID string) (etcdRemovalPlan, error) {
-	return planEtcdRemovalState(ctx, inv, targetName, coordinatorName, confirmedMemberID, false)
+func planEtcdRemoval(ctx context.Context, inv inventory.Inventory, targetName, coordinatorName, confirmedMemberID string, stderr io.Writer) (etcdRemovalPlan, error) {
+	return planEtcdRemovalState(ctx, inv, targetName, coordinatorName, confirmedMemberID, false, stderr)
 }
 
-func planWipeEtcdRemoval(ctx context.Context, inv inventory.Inventory, targetName, coordinatorName string) (etcdRemovalPlan, error) {
-	return planEtcdRemovalState(ctx, inv, targetName, coordinatorName, "", true)
+func planWipeEtcdRemoval(ctx context.Context, inv inventory.Inventory, targetName, coordinatorName string, stderr io.Writer) (etcdRemovalPlan, error) {
+	return planEtcdRemovalState(ctx, inv, targetName, coordinatorName, "", true, stderr)
 }
 
-func planEtcdRemovalState(ctx context.Context, inv inventory.Inventory, targetName, coordinatorName, confirmedMemberID string, allowAbsent bool) (etcdRemovalPlan, error) {
+func planEtcdRemovalState(ctx context.Context, inv inventory.Inventory, targetName, coordinatorName, confirmedMemberID string, allowAbsent bool, stderr io.Writer) (etcdRemovalPlan, error) {
 	plan, err := planWipeInventory(inv)
 	if err != nil {
 		return etcdRemovalPlan{}, err
@@ -187,6 +188,7 @@ func planEtcdRemovalState(ctx context.Context, inv inventory.Inventory, targetNa
 	if err != nil {
 		return etcdRemovalPlan{}, err
 	}
+	target = withReportedKubernetesAddress(ctx, target, stderr)
 	expectedPeer := target.EtcdPeerURL()
 	member, err := findNodeEtcdMember(status, target.Name, expectedPeer)
 	if err != nil {
@@ -219,6 +221,31 @@ func planEtcdRemovalState(ctx context.Context, inv inventory.Inventory, targetNa
 		return etcdRemovalPlan{}, fmt.Errorf("removal would leave %d healthy members, below resulting quorum %d", healthySurvivors, postQuorum)
 	}
 	return etcdRemovalPlan{Plan: plan, Coordinator: coordinator, Target: target, Status: status, Member: member}, nil
+}
+
+// etcdTargetProbeTimeout bounds asking an etcd member's node for its address.
+// The node is often the failed one, so the command does not wait for it.
+const etcdTargetProbeTimeout = 5 * time.Second
+
+// withReportedKubernetesAddress asks a node whose configuration declares no
+// Kubernetes address for the one it registered. A node that cannot answer, as a
+// stale member's often cannot, keeps the configured derivation.
+func withReportedKubernetesAddress(ctx context.Context, node inventory.PlannedNode, stderr io.Writer) inventory.PlannedNode {
+	if node.KubernetesAddress.IsValid() {
+		return node
+	}
+	ctx, cancel := context.WithTimeout(transport.WithoutManagementWait(ctx), etcdTargetProbeTimeout)
+	defer cancel()
+	conn, status, err := connectEtcdNode(ctx, node)
+	if err != nil {
+		fmt.Fprintf(stderr, "node %s did not report its etcd peer address; assuming it is the management address %s: %s\n", node.Name, node.KubernetesHost(), inventory.Redact(err.Error()))
+		return node
+	}
+	defer closeAgentConnection(conn)
+	if addr, ok := reportedKubernetesAddress(status); ok {
+		node.KubernetesAddress = addr
+	}
+	return node
 }
 
 func findNodeEtcdMember(status *agentapi.EtcdStatus, nodeName, peerURL string) (*agentapi.EtcdMember, error) {
@@ -271,16 +298,26 @@ func getEtcdStatus(ctx context.Context, coordinator inventory.PlannedNode) (*age
 }
 
 func connectEtcdCoordinator(ctx context.Context, coordinator inventory.PlannedNode) (cluster.AgentConnection, *agentapi.NodeStatus, error) {
-	conn, err := newWipeClusterConnector().Connect(ctx, coordinator)
+	conn, status, err := connectEtcdNode(ctx, coordinator)
 	if err != nil {
-		return cluster.AgentConnection{}, nil, fmt.Errorf("connect etcd coordinator %s: %w", coordinator.Name, err)
+		return cluster.AgentConnection{}, nil, fmt.Errorf("etcd coordinator %s: %w", coordinator.Name, err)
+	}
+	return conn, status, nil
+}
+
+// connectEtcdNode connects to node and verifies that it is the enrolled
+// installation the inventory names.
+func connectEtcdNode(ctx context.Context, node inventory.PlannedNode) (cluster.AgentConnection, *agentapi.NodeStatus, error) {
+	conn, err := newWipeClusterConnector().Connect(ctx, node)
+	if err != nil {
+		return cluster.AgentConnection{}, nil, fmt.Errorf("connect: %w", err)
 	}
 	nodeStatus, err := conn.Client.GetNodeStatus(ctx, &agentapi.GetNodeStatusRequest{})
 	if err != nil {
 		closeAgentConnection(conn)
-		return cluster.AgentConnection{}, nil, fmt.Errorf("inspect node identity through %s: %w", coordinator.Name, err)
+		return cluster.AgentConnection{}, nil, fmt.Errorf("inspect node identity: %w", err)
 	}
-	if err := verifyPlannedStatus(managementTarget{nodeName: coordinator.Name, enrollmentID: coordinator.EnrollmentID, machineID: coordinator.MachineID}, nodeStatus); err != nil {
+	if err := verifyPlannedStatus(managementTarget{nodeName: node.Name, enrollmentID: node.EnrollmentID, machineID: node.MachineID}, nodeStatus); err != nil {
 		closeAgentConnection(conn)
 		return cluster.AgentConnection{}, nil, err
 	}

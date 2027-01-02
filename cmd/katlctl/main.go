@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -1336,7 +1337,7 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 			return err
 		}
 		observeKubernetesAddress(fullInventory, target.Name, statuses[target.Name])
-		etcdPlan, err = planWipeEtcdRemoval(ctx, fullInventory, target.Name, "")
+		etcdPlan, err = planWipeEtcdRemoval(ctx, fullInventory, target.Name, "", stderr)
 		if err != nil {
 			if statuses[target.Name].GetGenerationActivationFailed() {
 				err = fmt.Errorf("%w; %s", err, recoverInPlace(target.Name, opts.configPath, opts.endpoint))
@@ -1431,24 +1432,37 @@ func runWipeNodeOptions(ctx context.Context, opts wipeNodeOptions, stdout, stder
 }
 
 // observeKubernetesAddress fills in the node's Kubernetes address from its own
-// status when the wipe input does not declare one, as a saved context or a
-// bundle from before kubernetes.address was recorded does not. The API proxy
-// renderer gives a control plane's local backend that address, which is also
-// the host of its etcd peer URL, so a different member still fails to match.
+// status when the input does not declare one.
 func observeKubernetesAddress(inv inventory.Inventory, name string, status *agentapi.NodeStatus) {
 	for i := range inv.Nodes {
 		if inv.Nodes[i].Name != name || inv.Nodes[i].KubernetesAddress.IsValid() {
 			continue
 		}
-		for _, backend := range status.GetApiProxy().GetBackends() {
-			if !backend.GetLocal() {
-				continue
-			}
-			if addr, ok := inventory.BackendKubernetesAddress(backend.GetAddress()); ok {
-				inv.Nodes[i].KubernetesAddress = addr
-			}
+		if addr, ok := reportedKubernetesAddress(status); ok {
+			inv.Nodes[i].KubernetesAddress = addr
 		}
 	}
+}
+
+// reportedKubernetesAddress returns the address a node says other nodes reach
+// it at. The etcd peer address it registered comes first: without a declared
+// kubernetes.address kubeadm chooses it, and nothing in configuration names it.
+// Otherwise it is the local API proxy backend, which a saved context or a
+// bundle from before kubernetes.address was recorded leaves as the only copy.
+// Either is the node's own, so a different member still fails to match.
+func reportedKubernetesAddress(status *agentapi.NodeStatus) (netip.Addr, bool) {
+	if addr, err := netip.ParseAddr(status.GetKubernetes().GetEtcdPeerAddress()); err == nil {
+		return addr.Unmap(), true
+	}
+	for _, backend := range status.GetApiProxy().GetBackends() {
+		if !backend.GetLocal() {
+			continue
+		}
+		if addr, ok := inventory.BackendKubernetesAddress(backend.GetAddress()); ok {
+			return addr, true
+		}
+	}
+	return netip.Addr{}, false
 }
 
 func wipeNodeInventory(ctx context.Context, opts wipeNodeOptions, stderr io.Writer) (inventory.Inventory, error) {

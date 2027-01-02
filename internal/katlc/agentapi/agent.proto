@@ -250,6 +250,9 @@ message KubernetesStatus {
   // Enrollment evidence from this installation's bootstrap operation history.
   // Absent on agents that do not report enrollment.
   Enrollment enrollment = 10;
+  // The IP address this control plane's stacked etcd member advertises to its
+  // peers, as kubeadm recorded it at bootstrap or join. Empty on workers.
+  string etcd_peer_address = 11;
 }
 
 message Enrollment {
