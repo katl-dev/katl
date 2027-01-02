@@ -1412,8 +1412,11 @@ type SystemExtensionUnitStatus struct {
 	Result                string                 `protobuf:"bytes,7,opt,name=result,proto3" json:"result,omitempty"`
 	StateChangeTimestamp  string                 `protobuf:"bytes,8,opt,name=state_change_timestamp,json=stateChangeTimestamp,proto3" json:"state_change_timestamp,omitempty"`
 	FailureDiagnostic     string                 `protobuf:"bytes,9,opt,name=failure_diagnostic,json=failureDiagnostic,proto3" json:"failure_diagnostic,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	// The base unit that the configuration names this unit in place of, such as
+	// systemd-timesyncd.service for timeSync.provider. Empty for other units.
+	ReplacesUnit  string `protobuf:"bytes,10,opt,name=replaces_unit,json=replacesUnit,proto3" json:"replaces_unit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SystemExtensionUnitStatus) Reset() {
@@ -1505,6 +1508,13 @@ func (x *SystemExtensionUnitStatus) GetStateChangeTimestamp() string {
 func (x *SystemExtensionUnitStatus) GetFailureDiagnostic() string {
 	if x != nil {
 		return x.FailureDiagnostic
+	}
+	return ""
+}
+
+func (x *SystemExtensionUnitStatus) GetReplacesUnit() string {
+	if x != nil {
+		return x.ReplacesUnit
 	}
 	return ""
 }
@@ -8808,7 +8818,7 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\x19SystemExtensionFileStatus\x12\x12\n" +
 	"\x04path\x18\x01 \x01(\tR\x04path\x12\x16\n" +
 	"\x06sha256\x18\x02 \x01(\tR\x06sha256\x12\x12\n" +
-	"\x04mode\x18\x03 \x01(\rR\x04mode\"\xdc\x02\n" +
+	"\x04mode\x18\x03 \x01(\rR\x04mode\"\x81\x03\n" +
 	"\x19SystemExtensionUnitStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06enable\x18\x02 \x01(\bR\x06enable\x127\n" +
@@ -8819,7 +8829,9 @@ const file_internal_katlc_agentapi_agent_proto_rawDesc = "" +
 	"\tsub_state\x18\x06 \x01(\tR\bsubState\x12\x16\n" +
 	"\x06result\x18\a \x01(\tR\x06result\x124\n" +
 	"\x16state_change_timestamp\x18\b \x01(\tR\x14stateChangeTimestamp\x12-\n" +
-	"\x12failure_diagnostic\x18\t \x01(\tR\x11failureDiagnostic\"\xf0\x03\n" +
+	"\x12failure_diagnostic\x18\t \x01(\tR\x11failureDiagnostic\x12#\n" +
+	"\rreplaces_unit\x18\n" +
+	" \x01(\tR\freplacesUnit\"\xf0\x03\n" +
 	"\x10KubernetesStatus\x12\x14\n" +
 	"\x05state\x18\x01 \x01(\tR\x05state\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x1b\n" +

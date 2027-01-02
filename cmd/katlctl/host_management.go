@@ -587,6 +587,11 @@ func newHostStatusReport(node, endpoint string, status *agentapi.NodeStatus, cur
 		if warning := extension.GetLegacyRefusalWarning(); warning != "" {
 			report.Warnings = append(report.Warnings, warning)
 		}
+		for _, unit := range extension.GetUnits() {
+			if replacementDown(unit) {
+				report.Warnings = append(report.Warnings, replacementWarning(extension.GetName(), unit))
+			}
+		}
 	}
 	if generationErr != nil {
 		report.Generation = statusGenerationID(status)
