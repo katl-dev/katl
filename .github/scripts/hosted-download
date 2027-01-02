@@ -24,7 +24,7 @@
 # KATL_DOWNLOAD_BUDGET_SECONDS (default 1170) bounds selection and every
 # transfer and retry of one call. KATL_DOWNLOAD_STALL_SECONDS (default 60)
 # bounds a metadata attempt, and is the window in which a transfer must make
-# progress: one that receives nothing, or whose rate would not deliver the rest
+# progress: one that receives nothing, or is clearly too slow to deliver the rest
 # of the file within the budget, is resumed on a new connection. The last
 # attempt keeps a slow transfer.
 # An artifact ID that does not exist, has expired or names another artifact,

@@ -1166,7 +1166,9 @@ func TestHostedDownloadRelease(t *testing.T) {
 		for id := 71; id < 77; id++ {
 			writeArtifact(t, w.dir, fmt.Sprintf("plan-%d", id), "slow 4\n")
 		}
-		stderr, err := w.run(t, nil, args...)
+		// A stall window the plans cannot reach, so a loaded host does not
+		// abandon one of them as too slow.
+		stderr, err := w.runWith(t, []string{"KATL_DOWNLOAD_STALL_SECONDS=20"}, nil, args...)
 		if err == nil || !strings.Contains(stderr, "asset 70 is missing or has expired") {
 			t.Fatalf("want the missing asset to fail the download: %v\n%s", err, stderr)
 		}

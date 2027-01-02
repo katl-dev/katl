@@ -174,6 +174,31 @@ mv "$file" "$file.complete"
 		}
 	})
 
+	// Every other window is slower than the average the deadline needs, yet the
+	// whole transfer makes it, so no attempt may be ended. The clock sets what
+	// has arrived, so a loaded host does not slow the transfer down.
+	t.Run("leaves an uneven transfer that will make the deadline", func(t *testing.T) {
+		deadline := strconv.FormatInt(time.Now().Add(24*time.Second).Unix(), 10)
+		output, err := watched(t, `start=${EPOCHREALTIME//[!0-9]/} sent=0
+while ((sent < 1100)); do
+    elapsed=$(((${EPOCHREALTIME//[!0-9]/} - start) / 1000))
+    # 45 bytes a second for four seconds, then 75 for four.
+    part=$((elapsed % 8000))
+    due=$((elapsed / 8000 * 480 + (part < 4000 ? part * 45 / 1000 : 180 + (part - 4000) * 75 / 1000)))
+    ((due <= 1100)) || due=1100
+    if ((due > sent)); then
+        printf '%0*d' "$((due - sent))" 0 >> "$file"
+        sent=$due
+    fi
+    sleep 0.2
+done
+mv "$file" "$file.complete"
+`, "--attempts", "2", "--timeout", "30", "--deadline", deadline, "--stall-timeout", "4", "--stall-size", "1100")
+		if err != nil || strings.Contains(output, "attempt 2/2") {
+			t.Fatalf("a sufficient transfer was ended: %v\n%s", err, output)
+		}
+	})
+
 	t.Run("rejects malformed limits", func(t *testing.T) {
 		for _, bad := range [][]string{
 			{"--attempts", "0", "--backoff", "0", "--timeout", "1"},

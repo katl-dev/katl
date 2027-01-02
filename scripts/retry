@@ -21,17 +21,20 @@
 # monitoring. An attempt is ended as stalled once FILE has not grown within the
 # last --stall-timeout seconds. A caller that can resume gives the size FILE
 # will reach as --stall-size, which needs --deadline: an attempt is then also
-# ended when, at the rate of that window, the rest would not arrive by the
-# deadline. The last attempt has no connection to hand over to, so only a
-# stall ends it.
+# ended when even a quarter more than the rate of that window would not bring the
+# rest by the deadline. The margin leaves an uneven transfer that is about to
+# make it alone. Since that attempt was still receiving, the next one follows
+# after the first backoff, which does not double for it. The last attempt has
+# no connection to hand over to, and an attempt with no time left for a backoff
+# has none either, so only a stall ends them.
 # FILE and its companion paths belong to this retry sequence. An attempt finds
 # FILE as the one before it left it, so COMMAND can resume it; only the
 # companion paths are removed between attempts.
 set -euo pipefail
 
 if [[ "${1:-}" == --watch-file ]]; then
-    file=$2 stall_seconds=$3 stall_size=$4 deadline=$5 timeout_pid=$PPID
-    shift 5
+    file=$2 stall_seconds=$3 stall_size=$4 deadline=$5 reconnect=$6 timeout_pid=$PPID
+    shift 6
     (
         # What an earlier attempt left in the file is not this one's growth.
         previous=$(stat -c %s -- "$file" 2>/dev/null) || previous=0
@@ -54,8 +57,11 @@ if [[ "${1:-}" == --watch-file ]]; then
             ((tick >= stall_seconds)) || continue
             # The bytes still missing, or 0 where the rate does not matter.
             left=0
-            if [[ -n "$stall_size" ]] && ((grown * (deadline - EPOCHSECONDS) < (stall_size - bytes) * stall_seconds)); then
-                left=$((stall_size - bytes))
+            if [[ -n "$stall_size" ]]; then
+                time_left=$((deadline - EPOCHSECONDS))
+                if ((time_left > reconnect && 5 * grown * time_left < 4 * (stall_size - bytes) * stall_seconds)); then
+                    left=$((stall_size - bytes))
+                fi
             fi
             if ((grown == 0 || left > 0)) && [[ ! -e "$file.complete" ]]; then
                 printf '%s %s\n' "$grown" "$left" > "$file.stalled"
@@ -138,6 +144,7 @@ if [[ -n "$stall_file" || -n "$stall_seconds" || -n "$stall_size" ]]; then
     fi
 fi
 attempts=$((10#$attempts)) backoff=$((10#$backoff))
+first_backoff=$backoff
 attempt_seconds=$((10#$attempt_seconds)) kill_after=$((10#$kill_after))
 
 for ((attempt = 1; ; attempt++)); do
@@ -155,7 +162,7 @@ for ((attempt = 1; ; attempt++)); do
         rm -f -- "$stall_file.complete" "$stall_file.stalled"
         wanted=$stall_size
         ((attempt < attempts)) || wanted=
-        command=("${BASH_SOURCE[0]}" --watch-file "$stall_file" "$stall_seconds" "$wanted" "$deadline" "$@")
+        command=("${BASH_SOURCE[0]}" --watch-file "$stall_file" "$stall_seconds" "$wanted" "$deadline" "$((2 * first_backoff))" "$@")
     fi
     echo "$what, attempt $attempt/$attempts (limit ${limit}s${stall_seconds:+, stall window ${stall_seconds}s})" >&2
     started=$SECONDS
@@ -172,10 +179,14 @@ for ((attempt = 1; ; attempt++)); do
         exit 0
     fi
 
+    receiving=
     if [[ -n "$stall_file" && -e "$stall_file.stalled" ]]; then
         read -r received left < "$stall_file.stalled"
         reason="stalled for ${stall_seconds}s"
-        [[ "$received" == 0 ]] || reason="received $received bytes in ${stall_seconds}s, too slow for the $left bytes left"
+        if [[ "$received" != 0 ]]; then
+            receiving=1
+            reason="received $received bytes in ${stall_seconds}s, too slow for the $left bytes left"
+        fi
     elif [[ $status == 124 || $status == 137 ]]; then
         reason="timed out after ${limit}s"
     else
@@ -185,12 +196,14 @@ for ((attempt = 1; ; attempt++)); do
         annotate error "$what: attempt $attempt/$attempts $reason; giving up${hint:+; $hint}"
         exit 1
     fi
-    delay=$((backoff + RANDOM % (backoff > 0 ? backoff : 1)))
+    pause=$backoff
+    [[ -z "$receiving" ]] || pause=$first_backoff
+    delay=$((pause + RANDOM % (pause > 0 ? pause : 1)))
     if [[ -n "$deadline" ]] && ((EPOCHSECONDS + delay >= deadline)); then
         annotate error "$what: attempt $attempt/$attempts $reason; overall time budget exhausted; giving up${hint:+; $hint}"
         exit 1
     fi
     annotate warning "$what: attempt $attempt/$attempts $reason; retrying in ${delay}s"
     sleep "$delay"
-    backoff=$((backoff * 2))
+    [[ -n "$receiving" ]] || backoff=$((backoff * 2))
 done
