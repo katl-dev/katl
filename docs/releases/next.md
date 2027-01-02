@@ -39,6 +39,10 @@ cannot follow both.
 from a KatlOS release, and change any script or workflow that calls the removed
 commands. A `katlctl` up to v2027.1.1 that you already have keeps its commands.
 
+A recipe source `url` with a user name, password, query string or fragment is
+now refused, because the published SBOM records the URL. Use a URL that names
+the file in its path and needs no credentials.
+
 `katl-extension` runs the extension SDK that the workspace's
 `katl-extensions.yaml` names, whatever the tool's own version. A file with
 `sdk: "1"`, which the extension template carried, names no SDK and is refused:

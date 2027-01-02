@@ -3,6 +3,7 @@ package extensionbuild
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -99,6 +100,26 @@ func TestParseRecipeRejects(t *testing.T) {
 				t.Fatalf("ParseRecipe = %v, want %q", err, test.want)
 			}
 		})
+	}
+}
+
+// A source URL is published in the SBOM, so a part that can hold a secret is
+// refused without being repeated in the error.
+func TestParseRecipeRefusesSecretsInSourceURL(t *testing.T) {
+	valid := string(mustRead(t, filepath.Join("testdata", "new-recipe.golden")))
+	for _, test := range []struct{ url, want string }{
+		{"https://hunter2@example.com/demo", "user name or password"},
+		{"https://user:hunter2@example.com/demo", "user name or password"},
+		{"https://example.com/demo?token=hunter2", "query string"},
+		{"https://example.com/get?file=demo-${version}.tar.gz&sig=hunter2", "query string"},
+		{"https://example.com/demo#hunter2", "fragment"},
+		{"https://user:hunter2%zz@example.com/demo", "not a valid URL"},
+	} {
+		recipe := regexp.MustCompile(`url: .*`).ReplaceAllLiteralString(valid, `url: "`+test.url+`"`)
+		_, err := ParseRecipe([]byte(recipe))
+		if err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("ParseRecipe with url %s = %v, want %q and no secret", test.url, err, test.want)
+		}
 	}
 }
 
