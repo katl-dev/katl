@@ -161,6 +161,10 @@ func (s *Server) recoverStartup(ctx context.Context, executor *Executor, earlier
 		if err := executor.restoreInterruptedExtensions(ctx, currentBootID(), deferred); err != nil {
 			log.Printf("recover interrupted operations: %v", err)
 		}
+		if err := executor.removeInterruptedJoinNetwork(ctx); err != nil {
+			log.Printf("remove interrupted join network changes: %v", err)
+			settled = false
+		}
 	}
 	err = recoverInterruptedOperations(s.BootMover, s.Store, timeNow(), deferred...)
 	if err != nil {
