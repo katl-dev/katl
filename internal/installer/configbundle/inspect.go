@@ -11,6 +11,7 @@ import (
 
 	"github.com/katl-dev/katl/internal/apiproxy"
 	"github.com/katl-dev/katl/internal/bootstrap/inventory"
+	"github.com/katl-dev/katl/internal/installer/clusterplan"
 	"github.com/katl-dev/katl/internal/installer/confext"
 	"github.com/katl-dev/katl/internal/installer/controlplaneendpoint"
 )
@@ -84,6 +85,41 @@ type ResolutionClassification struct {
 	Install   string `json:"install" yaml:"install"`
 	Apply     string `json:"apply" yaml:"apply"`
 	Lifecycle string `json:"lifecycle" yaml:"lifecycle"`
+}
+
+// InspectSourceNode reports a node's effective configuration as the source
+// states it. Extension selections are not acquired or admitted, so it needs no
+// target KatlOS image and cannot say which artifact a reference resolves to.
+// An empty nodeName selects the only node.
+func InspectSourceNode(request BuildRequest, nodeName string) (NodeResolution, []CompilationWarning, error) {
+	compiled, err := compileSource(request, true)
+	if err != nil {
+		return NodeResolution{}, nil, err
+	}
+	source, err := DecodeSource(bytes.NewReader(compiled.normalized))
+	if err != nil {
+		return NodeResolution{}, nil, fmt.Errorf("decode normalized source config: %w", err)
+	}
+	records := make([]NodeRecord, 0, len(compiled.plan.Nodes))
+	for _, node := range compiled.plan.Nodes {
+		records = append(records, NodeRecord{Name: node.Name})
+	}
+	if strings.TrimSpace(nodeName) == "" && len(records) == 1 {
+		nodeName = records[0].Name
+	}
+	record, err := selectNode(records, nodeName)
+	if err != nil {
+		return NodeResolution{}, nil, err
+	}
+	material := compiled.plan.Nodes[slices.IndexFunc(compiled.plan.Nodes, func(node clusterplan.NodeMaterial) bool { return node.Name == record.Name })]
+	report, err := InspectSelectedNode(SelectedNodeMaterial{
+		Source:          source,
+		Node:            record,
+		NodeMaterial:    material,
+		InstallManifest: material.InstallManifest,
+		KubeadmConfigs:  compiled.kubeadmConfigs,
+	})
+	return report, compiled.warnings, err
 }
 
 func InspectSelectedNode(selected SelectedNodeMaterial) (NodeResolution, error) {

@@ -99,7 +99,9 @@ changes name the required workflow; `staged-only` changes activate through a
 node generation; storage changes call out live discovery and destructive
 authorization; `target-only` means workstation targeting changes without a
 node generation. Use `--output yaml` or `--output json` to retain before and
-after values in review or automation.
+after values in review or automation. The comparison does not fetch system
+extensions, so it does not check that a selected bundle exists or that the target
+KatlOS release accepts it; `katlctl cluster apply --plan` does.
 
 ## Apply the cluster
 
