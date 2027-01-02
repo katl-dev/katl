@@ -12,9 +12,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/katl-dev/katl/internal/apiproxy"
 	"github.com/katl-dev/katl/internal/installer/operation"
+	"github.com/katl-dev/katl/internal/retry"
 	"gopkg.in/yaml.v3"
 )
 
@@ -46,6 +48,28 @@ func configureLocalAPIAccess(ctx context.Context, root string, request operation
 	result := run(ctx, []string{"/usr/bin/systemctl", "restart", "kubelet.service"}, func(int) {})
 	if result.Err != nil || result.ExitStatus != 0 {
 		return fmt.Errorf("restart kubelet after configuring node-local API access: %s", toolFailure(result))
+	}
+	return nil
+}
+
+// waitLocalAPIAccess waits until the node-local API proxy serves the
+// administrator, which configuring local access relies on.
+func waitLocalAPIAccess(ctx context.Context, root string, request operation.BootstrapRequest, run ToolRunner) error {
+	tlsName, err := endpointHost(request.ControlPlaneEndpoint)
+	if err != nil {
+		return err
+	}
+	argv := []string{"/usr/bin/kubectl", "--kubeconfig", rootedRuntimePath(root, "/etc/kubernetes/admin.conf"), "--server", localAPIProxyServer, "--tls-server-name", tlsName, "--request-timeout", "10s", "get", "--raw=/readyz"}
+	ctx, cancel := context.WithTimeout(ctx, postKubeadmHealthTimeout)
+	defer cancel()
+	backoff := retry.NewBackoff(time.Second, 5*time.Second)
+	var last ToolResult
+	_, err = retry.Await(ctx, &backoff, func(ctx context.Context) (struct{}, bool, error) {
+		last = run(ctx, argv, func(int) {})
+		return struct{}{}, last.Err == nil && last.ExitStatus == 0, nil
+	}, nil)
+	if err != nil {
+		return fmt.Errorf("wait for the node-local Kubernetes API: %w: %s", err, toolFailure(last))
 	}
 	return nil
 }

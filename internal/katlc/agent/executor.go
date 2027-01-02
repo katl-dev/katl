@@ -168,7 +168,7 @@ func AuditStartup(store operation.Store, now time.Time, deferred ...string) (ope
 			// recoverInterruptedOperations ends, the candidate generation must
 			// survive for that retry.
 			_, err := store.Update(record.OperationID, "bootstrap-wait-interrupted", "bootstrap-wait-interrupted", func(next operation.OperationRecord) (operation.OperationRecord, error) {
-				next.Fail(now, "the agent stopped after kubeadm finished and before the bootstrap completed", "rerun the unchanged cluster bootstrap or node join command to finish without rerunning kubeadm; if the node has rebooted and the command refuses it, reset it with 'katlctl cluster wipe'")
+				next.Fail(now, "the agent stopped after kubeadm finished and before the bootstrap completed", "rerun the unchanged cluster bootstrap or node join command to finish without rerunning kubeadm")
 				return next, nil
 			})
 			if err != nil {
@@ -560,21 +560,13 @@ func (e *Executor) Execute(ctx context.Context, record operation.OperationRecord
 }
 
 func (e *Executor) finishBootstrap(ctx context.Context, record operation.OperationRecord) error {
-	if record.BootstrapRequest != nil && record.BootstrapRequest.ExternalWorker {
-		if record.BootstrapRequest.ResumeOperationID != "" {
-			// A reboot may have selected the pre-enrollment generation. Restore the
-			// prepared runtime without rewriting kubelet's persisted identity.
-			var resumeErr error
-			if result := e.readinessRunner()(ctx, bootstrapReadinessArgs(record, *record.ExecutorPlan), nil); result.Err != nil || result.ExitStatus != 0 {
-				resumeErr = fmt.Errorf("restore external worker runtime: %s", toolFailure(result))
-			} else {
-				resumeErr = e.refreshExternalBootstrap(ctx, record)
-			}
-			if resumeErr != nil {
-				_, markErr := e.failRecordPhase(record.OperationID, "external-worker-resume-failed", "configure-local-api-access", "configure-local-api-access", "inspect kubelet and runtime readiness, then retry node join with valid bootstrap credentials for the same cluster", resumeErr)
-				return errors.Join(resumeErr, markErr)
-			}
+	if record.BootstrapRequest != nil && record.BootstrapRequest.ResumeOperationID != "" {
+		if err := e.restoreBootstrapRuntime(ctx, record); err != nil {
+			_, markErr := e.failRecordPhase(record.OperationID, "bootstrap-resume-failed", "configure-local-api-access", "configure-local-api-access", "correct the failure, then rerun the unchanged cluster bootstrap or node join command to finish without rerunning kubeadm", err)
+			return errors.Join(err, markErr)
 		}
+	}
+	if record.BootstrapRequest != nil && record.BootstrapRequest.ExternalWorker {
 		if err := e.waitExternalWorkerCertificate(ctx, record); err != nil {
 			return err
 		}
@@ -597,6 +589,29 @@ func (e *Executor) finishBootstrap(ctx context.Context, record operation.Operati
 	}
 	if err := e.finalizeSuccessfulOperation(ctx, record.OperationID); err != nil {
 		return err
+	}
+	return nil
+}
+
+// restoreBootstrapRuntime brings the prepared runtime back for a resumed
+// bootstrap. A reboot before the candidate was committed boots the previous
+// generation, which runs neither the kubelet nor the API that finishing needs.
+// It writes nothing kubeadm or the kubelet own.
+func (e *Executor) restoreBootstrapRuntime(ctx context.Context, record operation.OperationRecord) error {
+	readyCtx, cancel := context.WithTimeout(ctx, readinessTimeout)
+	defer cancel()
+	// kubeadm does not run again, so its config, which may not have survived
+	// the reboot, is not required.
+	result := e.readinessRunner()(readyCtx, []string{record.CandidateGenerationID, ""}, func(int) {})
+	if result.Err != nil || result.ExitStatus != 0 {
+		return fmt.Errorf("restore bootstrap runtime: %s", toolFailure(result))
+	}
+	switch {
+	case record.BootstrapRequest.ExternalWorker:
+		return e.refreshExternalBootstrap(ctx, record)
+	case requiresLocalControlPlaneHealth(record.OperationKind):
+		// The static pods have only just been started.
+		return waitLocalAPIAccess(ctx, e.Root, *record.BootstrapRequest, e.toolRunner())
 	}
 	return nil
 }

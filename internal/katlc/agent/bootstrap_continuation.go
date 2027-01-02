@@ -174,12 +174,14 @@ func (s *Server) validateBootstrapContinuation(previous operation.OperationRecor
 		return fmt.Errorf("original bootstrap receipt is invalid")
 	}
 	for _, invocation := range original.Invocations {
-		if invocation.InvocationID == original.ExecutorPlan.MarkerID && invocation.Result == "exit-0" && invocation.CompletedAt != nil && (invocation.BootID == currentBootID() || want.ExternalWorker) {
+		// A successful invocation stays proof after a reboot: kubeadm's state is
+		// persistent, and resuming restores the runtime before using it.
+		if invocation.InvocationID == original.ExecutorPlan.MarkerID && invocation.Result == "exit-0" && invocation.CompletedAt != nil {
 			proved = true
 		}
 	}
 	if !proved {
-		return fmt.Errorf("successful bootstrap execution is not recorded for the current boot or durable external enrollment; preserve node state for repair")
+		return fmt.Errorf("successful bootstrap execution is not recorded; preserve node state for repair")
 	}
 	if want.ExternalWorker {
 		// A native kubelet enrollment survives a boot only when its durable
