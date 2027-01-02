@@ -35,7 +35,8 @@ success, the command prints the file path, the node, the etcd cluster and
 member IDs, and the snapshot revision, key count, size, and SHA-256 digest.
 
 An etcd `NOSPACE` alarm, raised when the database exceeds its quota, does not
-stop the snapshot, so take one before you start to recover. A member counts as
+stop the snapshot, so take one before you start to
+[recover](defragment-etcd.md#recover-from-a-nospace-alarm). A member counts as
 healthy when `NOSPACE` is the only reason it does not. Any other alarm, such as
 `CORRUPT`, refuses the snapshot.
 

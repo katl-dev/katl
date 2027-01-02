@@ -339,6 +339,9 @@ message DefragmentEtcdRequest {
   string expected_cluster_id = 1;
   string member_id = 2;
   string member_name = 3;
+  // The client reports EtcdDefragAlarm events and accepts that recovering
+  // from a NOSPACE alarm discards etcd history.
+  bool recover_nospace = 4;
 }
 
 message EtcdDefragEvent {
@@ -369,6 +372,8 @@ message EtcdDefragMember {
 message EtcdDefragAlarm {
   bool disarmed = 1;
   string reason = 2;
+  // The revision whose older history was discarded.
+  int64 compacted_revision = 3;
 }
 
 message EtcdSnapshotChunk {

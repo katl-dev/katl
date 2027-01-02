@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,7 +32,7 @@ func (s *Server) DefragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 	return s.defragmentEtcd(req, stream, etcdDefragSettleTimeout)
 }
 
-func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc.ServerStreamingServer[agentapi.EtcdDefragEvent], settleTimeout time.Duration) error {
+func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc.ServerStreamingServer[agentapi.EtcdDefragEvent], settleTimeout time.Duration) (err error) {
 	// A snapshot and a defragment can both put sustained load on the local
 	// backend. Keep the lock until the stream finishes, including settling.
 	if !s.etcdMaintenanceMu.TryLock() {
@@ -43,12 +46,18 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 	if err != nil {
 		return status.Errorf(codes.FailedPrecondition, "inspect local stacked etcd: %s", inventory.Redact(err.Error()))
 	}
+	// A run that starts under NOSPACE recovers from it. An alarm raised later
+	// in a normal run stops that run.
+	allowNoSpace := req.GetRecoverNospace()
+	var alarms []string
 	observe := func(ctx context.Context) (*agentapi.EtcdStatus, error) {
 		report, err := collectEtcdContainerStatus(ctx, run, containerID, false)
 		if err != nil {
 			return nil, status.Errorf(codes.Unavailable, "inspect local stacked etcd: %s", inventory.Redact(err.Error()))
 		}
-		return report, s.etcdDefragGate(ctx, req.GetExpectedClusterId(), report, run, containerID)
+		active, gateErr := s.etcdDefragGate(ctx, req.GetExpectedClusterId(), report, run, containerID, allowNoSpace)
+		alarms = active
+		return report, gateErr
 	}
 
 	report, err := observe(ctx)
@@ -58,8 +67,13 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 	if err != nil {
 		return err
 	}
+	recovering := len(alarms) != 0
+	allowNoSpace = recovering
 	remaining := make(map[string]*agentapi.EtcdMember)
 	if req.GetMemberId() != "" || req.GetMemberName() != "" {
+		if recovering {
+			return status.Errorf(codes.InvalidArgument, "etcd reports active alarms: %s; recovery compacts history and clears the alarm for the whole cluster, so it cannot be limited to one member", strings.Join(alarms, ", "))
+		}
 		member := findEtcdMember(report, req.GetMemberId())
 		if member == nil || req.GetMemberName() == "" || member.GetName() != req.GetMemberName() {
 			return status.Errorf(codes.FailedPrecondition, "etcd member ID %q and node %q do not identify the same current member", req.GetMemberId(), req.GetMemberName())
@@ -71,7 +85,7 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 		}
 	}
 
-	plan := &agentapi.EtcdDefragPlan{LeaderId: report.GetLeaderId()}
+	plan := &agentapi.EtcdDefragPlan{LeaderId: report.GetLeaderId(), Alarms: alarms}
 	for planned := maps.Clone(remaining); len(planned) != 0; {
 		member := nextEtcdDefragMember(report, planned)
 		plan.Members = append(plan.Members, member)
@@ -82,8 +96,41 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 	}
 
 	initial := report
+	if recovering {
+		// kube-apiserver cannot compact while etcd rejects writes, so
+		// defragmentation alone would not free enough space.
+		revision, err := compactEtcdHistory(ctx, run, containerID)
+		if err != nil {
+			return err
+		}
+		if err := stream.Send(&agentapi.EtcdDefragEvent{Event: &agentapi.EtcdDefragEvent_Alarm{Alarm: &agentapi.EtcdDefragAlarm{CompactedRevision: revision}}}); err != nil {
+			return err
+		}
+		// The health check reads through every member, so each has applied the
+		// compaction once this succeeds.
+		settleCtx, cancel := context.WithTimeout(ctx, settleTimeout)
+		report, err = awaitEtcdDefragHealth(settleCtx, observe)
+		cancel()
+		if err != nil {
+			return err
+		}
+		defer func() {
+			if err != nil {
+				err = status.Errorf(status.Code(err), "%s; the NOSPACE alarm was not cleared", status.Convert(err).Message())
+			}
+		}()
+	}
+	var overQuota []string
 	for len(remaining) != 0 {
 		member := nextEtcdDefragMember(report, remaining)
+		if recovering {
+			settleCtx, cancel := context.WithTimeout(ctx, settleTimeout)
+			err := awaitEtcdCompaction(settleCtx, run, containerID, initial.GetClusterId(), member)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
 		before, err := readEtcdMemberStatus(ctx, run, containerID, initial.GetClusterId(), member)
 		if err != nil || before.DBSize == nil {
 			return etcdDefragSizeError(ctx, run, containerID, member, "before", err)
@@ -121,13 +168,90 @@ func (s *Server) defragmentEtcd(req *agentapi.DefragmentEtcdRequest, stream grpc
 			return err
 		}
 		delete(remaining, member.GetId())
+		if recovering && after.DBSizeQuota > 0 && *after.DBSize >= after.DBSizeQuota {
+			overQuota = append(overQuota, fmt.Sprintf("%s (%d of %d bytes)", etcdMemberLabel(member), *after.DBSize, after.DBSizeQuota))
+		}
 		// The plan binds the target endpoints. Stop rather than expanding
 		// maintenance to a new member or sending a request to a moved endpoint.
 		if len(remaining) != 0 && !sameEtcdDefragMembership(initial, report) {
 			return status.Error(codes.FailedPrecondition, "etcd membership changed during defragmentation")
 		}
 	}
+	if !recovering {
+		return nil
+	}
+	if len(overQuota) != 0 {
+		return status.Errorf(codes.FailedPrecondition, "etcd is still at its space quota after compaction and defragmentation: %s; the data it holds does not fit the quota", strings.Join(overQuota, ", "))
+	}
+	if err := disarmEtcdAlarms(ctx, run, containerID); err != nil {
+		return err
+	}
+	return stream.Send(&agentapi.EtcdDefragEvent{Event: &agentapi.EtcdDefragEvent_Alarm{Alarm: &agentapi.EtcdDefragAlarm{Disarmed: true}}})
+}
+
+// compactEtcdHistory discards every revision older than the current one and
+// returns that revision. Writes are rejected under NOSPACE, so a run that
+// repeats an interrupted one finds the revision already compacted.
+func compactEtcdHistory(ctx context.Context, run ToolRunner, containerID string) (int64, error) {
+	local, err := readEtcdEndpointStatus(ctx, run, containerID, LocalEtcdEndpoint)
+	if err != nil || local.Revision <= 0 {
+		return 0, status.Errorf(codes.Unavailable, "read the current etcd revision: %s", etcdctlFailureSummary(cmp.Or(err, errors.New("no revision reported"))))
+	}
+	commandCtx, cancel := context.WithTimeout(ctx, etcdDefragCommandTimeout+15*time.Second)
+	defer cancel()
+	_, err = RunEtcdctl(commandCtx, run, containerID, LocalEtcdEndpoint, "compact", strconv.FormatInt(local.Revision, 10), "--physical", "--command-timeout="+etcdDefragCommandTimeout.String())
+	if err != nil && !strings.Contains(err.Error(), "required revision has been compacted") {
+		return 0, status.Errorf(codes.Unavailable, "compact etcd history at revision %d: %s", local.Revision, etcdctlFailureSummary(err))
+	}
+	return local.Revision, nil
+}
+
+// awaitEtcdCompaction waits for a member to stop freeing space. Compaction
+// returns once the member that took the request has removed the old revisions;
+// the others are still removing theirs, and defragmenting early keeps them.
+func awaitEtcdCompaction(ctx context.Context, run ToolRunner, containerID, clusterID string, member *agentapi.EtcdMember) error {
+	backoff := retry.NewBackoff(time.Second, 5*time.Second)
+	var previous uint64
+	_, err := retry.Await(ctx, &backoff, func(ctx context.Context) (struct{}, bool, error) {
+		current, err := readEtcdMemberStatus(ctx, run, containerID, clusterID, member)
+		if err != nil {
+			return struct{}{}, false, err
+		}
+		settled := current.DBSizeInUse == previous
+		previous = current.DBSizeInUse
+		return struct{}{}, settled, nil
+	}, nil)
+	if err != nil {
+		return etcdMemberFailure(ctx, run, containerID, member, "waiting for compaction", err.Error())
+	}
 	return nil
+}
+
+// disarmEtcdAlarms clears every active alarm, so it refuses when one other than
+// NOSPACE was raised since the run started.
+func disarmEtcdAlarms(ctx context.Context, run ToolRunner, containerID string) error {
+	alarms, err := readEtcdAlarms(ctx, run, containerID)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "inspect etcd alarms: %s", inventory.Redact(err.Error()))
+	}
+	if !onlyNoSpaceAlarms(alarms) {
+		return status.Errorf(codes.FailedPrecondition, "etcd reports active alarms: %s", strings.Join(alarms, ", "))
+	}
+	if _, err := RunEtcdctl(ctx, run, containerID, LocalEtcdEndpoint, "alarm", "disarm"); err != nil {
+		return status.Errorf(codes.Unavailable, "disarm etcd NOSPACE alarm: %s", etcdctlFailureSummary(err))
+	}
+	alarms, err = readEtcdAlarms(ctx, run, containerID)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "inspect etcd alarms: %s", inventory.Redact(err.Error()))
+	}
+	if len(alarms) != 0 {
+		return status.Errorf(codes.FailedPrecondition, "etcd raised its alarms again: %s", strings.Join(alarms, ", "))
+	}
+	return nil
+}
+
+func onlyNoSpaceAlarms(alarms []string) bool {
+	return !slices.ContainsFunc(alarms, func(alarm string) bool { return !strings.HasPrefix(alarm, "NOSPACE ") })
 }
 
 func nextEtcdDefragMember(report *agentapi.EtcdStatus, remaining map[string]*agentapi.EtcdMember) *agentapi.EtcdMember {
@@ -146,50 +270,52 @@ func nextEtcdDefragMember(report *agentapi.EtcdStatus, remaining map[string]*age
 	return next
 }
 
-func (s *Server) etcdDefragGate(ctx context.Context, expectedClusterID string, report *agentapi.EtcdStatus, run ToolRunner, containerID string) error {
+// etcdDefragGate returns the alarms it let through, which are only ever NOSPACE
+// ones when allowNoSpace is set.
+func (s *Server) etcdDefragGate(ctx context.Context, expectedClusterID string, report *agentapi.EtcdStatus, run ToolRunner, containerID string, allowNoSpace bool) ([]string, error) {
 	if report.GetClusterId() == "0" || report.GetClusterId() != expectedClusterID {
-		return status.Errorf(codes.FailedPrecondition, "etcd cluster ID %s does not match expected %s; check the cluster config and coordinator", report.GetClusterId(), expectedClusterID)
+		return nil, status.Errorf(codes.FailedPrecondition, "etcd cluster ID %s does not match expected %s; check the cluster config and coordinator", report.GetClusterId(), expectedClusterID)
 	}
 	for _, member := range report.GetMembers() {
 		if member.GetLearner() {
-			return status.Errorf(codes.FailedPrecondition, "etcd member %s is a learner; finish the control-plane join or resolve the incomplete membership before retrying", etcdMemberLabel(member))
+			return nil, status.Errorf(codes.FailedPrecondition, "etcd member %s is a learner; finish the control-plane join or resolve the incomplete membership before retrying", etcdMemberLabel(member))
 		}
 	}
 
 	alarms, err := readEtcdAlarms(ctx, run, containerID)
 	if err != nil {
-		return status.Errorf(codes.Unavailable, "inspect etcd alarms: %s", inventory.Redact(err.Error()))
+		return nil, status.Errorf(codes.Unavailable, "inspect etcd alarms: %s", inventory.Redact(err.Error()))
 	}
-	if len(alarms) > 0 {
-		return status.Errorf(codes.FailedPrecondition, "etcd reports active alarms: %s; resolve the alarms before retrying defragmentation", strings.Join(alarms, ", "))
+	if len(alarms) > 0 && (!allowNoSpace || !onlyNoSpaceAlarms(alarms)) {
+		return nil, status.Errorf(codes.FailedPrecondition, "etcd reports active alarms: %s; resolve the alarms before retrying defragmentation", strings.Join(alarms, ", "))
 	}
 
 	for _, member := range report.GetMembers() {
-		if !member.GetHealthy() {
+		if !member.GetHealthy() && !(allowNoSpace && etcdMemberHealthyExceptNoSpace(member)) {
 			reason := member.GetHealthError()
 			if reason == "" {
 				reason = "endpoint health check failed"
 			}
 			if classifyEtcdFailure(reason).unanswered {
-				return etcdMemberFailure(ctx, run, containerID, member, "checking its health", reason)
+				return nil, etcdMemberFailure(ctx, run, containerID, member, "checking its health", reason)
 			}
-			return status.Errorf(codes.Unavailable, "etcd member %s is not healthy: %s; restore %s before retrying", etcdMemberLabel(member), reason, etcdMemberLabel(member))
+			return nil, status.Errorf(codes.Unavailable, "etcd member %s is not healthy: %s; restore %s before retrying", etcdMemberLabel(member), reason, etcdMemberLabel(member))
 		}
 	}
 	if report.GetLeaderId() == "0" || findEtcdMember(report, report.GetLeaderId()) == nil {
-		return status.Error(codes.Unavailable, "etcd has no current leader; restore quorum before retrying")
+		return nil, status.Error(codes.Unavailable, "etcd has no current leader; restore quorum before retrying")
 	}
 	if err := s.requireNoObstruction(); err != nil {
-		return err
+		return nil, err
 	}
 	active, err := s.activeOperationIDs()
 	if err != nil {
-		return status.Errorf(codes.Internal, "read operation locks: %v", err)
+		return nil, status.Errorf(codes.Internal, "read operation locks: %v", err)
 	}
 	if len(active) != 0 {
-		return status.Errorf(codes.FailedPrecondition, "cannot defragment etcd while another agent operation is active (%s); retry after it finishes", strings.Join(active, ", "))
+		return nil, status.Errorf(codes.FailedPrecondition, "cannot defragment etcd while another agent operation is active (%s); retry after it finishes", strings.Join(active, ", "))
 	}
-	return nil
+	return alarms, nil
 }
 
 func readEtcdAlarms(ctx context.Context, run ToolRunner, containerID string) ([]string, error) {

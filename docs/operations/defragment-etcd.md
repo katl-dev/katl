@@ -47,12 +47,44 @@ By default, the command uses the first configured control-plane node in
 name order. Use `--coordinator cp-2` to choose a different control plane.
 `--timeout` defaults to 45 minutes.
 
+## Recover from a `NOSPACE` alarm
+
+etcd raises `NOSPACE` when its database reaches its space quota, and then
+rejects writes until the alarm is cleared. kube-apiserver cannot compact old
+revisions in that state, so defragmentation alone does not free enough space.
+
+1. Take a snapshot first. Recovery permanently discards etcd's history of
+   earlier revisions, and the snapshot keeps it. See
+   [Back up etcd](back-up-etcd.md).
+
+   ```sh
+   katlctl cluster etcd snapshot --config ./cluster.yaml
+   ```
+
+2. Defragment all members. A node name cannot be given.
+
+   ```sh
+   katlctl cluster etcd defrag --config ./cluster.yaml
+   ```
+
+   The command compacts history up to the current revision, defragments every
+   member, and then clears the alarm. Current Kubernetes objects are kept.
+   Watches and paginated lists in progress start again, as they do after
+   routine compaction. Progress on stderr names the compacted revision, and the
+   summary ends with `compacted-revision=N cleared-alarm=NOSPACE`.
+
+The coordinator must run a KatlOS release with this recovery; an earlier one
+refuses and reports the alarm. The alarm stays set if a step fails, and the
+same command can be rerun. It also stays set if a member is still at its quota
+after defragmentation, which means that the data etcd holds does not fit the
+quota. Katl does not yet have a command for that case.
+
 ## Recover from a refusal or interruption
 
-The command refuses while any etcd alarm is active, a learner is still
-joining, a member is unhealthy, or another agent operation is active on the
-coordinator. Follow the error's recovery guidance and inspect the members
-before retrying.
+The command refuses while a `CORRUPT` or unrecognised etcd alarm is active, a
+learner is still joining, a member is unhealthy for a reason other than
+`NOSPACE`, or another agent operation is active on the coordinator. Follow the
+error's recovery guidance and inspect the members before retrying.
 
 If a run stops partway through, the error lists completed and untouched
 members based on the progress the workstation received. If the connection

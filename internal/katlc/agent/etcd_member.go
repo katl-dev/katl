@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -148,6 +149,19 @@ func collectEtcdContainerStatus(ctx context.Context, run ToolRunner, containerID
 		report.Members = append(report.Members, member)
 	}
 	return report, nil
+}
+
+// etcdctl reports a member unhealthy while any alarm is active, and names the
+// alarms only after a linearizable read through that member succeeded. NOSPACE
+// rejects writes and leaves the data readable, so such a member can still be
+// backed up and recovered. Any other alarm does not count.
+func etcdMemberHealthyExceptNoSpace(member *agentapi.EtcdMember) bool {
+	if member.GetHealthy() {
+		return true
+	}
+	report, ok := strings.CutPrefix(member.GetHealthError(), "Active Alarm(s): ")
+	alarms := strings.Fields(report)
+	return ok && len(alarms) > 0 && !slices.ContainsFunc(alarms, func(alarm string) bool { return alarm != "NOSPACE" })
 }
 
 type etcdEndpointStatus struct {

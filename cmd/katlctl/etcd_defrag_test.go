@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -141,6 +142,48 @@ func TestEtcdDefragBindsNode(t *testing.T) {
 	}
 }
 
+func TestEtcdDefragNoSpaceRecovery(t *testing.T) {
+	client := readyWipeClusterClient("machine-cp-1")
+	client.etcdStatus = healthyThreeMemberEtcdStatus()
+	member := client.etcdStatus.GetMembers()[0]
+	plan := defragTestPlan(member)
+	plan.GetPlan().Alarms = []string{"NOSPACE (member 2)"}
+	alarm := func(alarm *agentapi.EtcdDefragAlarm) *agentapi.EtcdDefragEvent {
+		return &agentapi.EtcdDefragEvent{Event: &agentapi.EtcdDefragEvent_Alarm{Alarm: alarm}}
+	}
+	recovery := []*agentapi.EtcdDefragEvent{
+		plan, alarm(&agentapi.EtcdDefragAlarm{CompactedRevision: 900}),
+		defragTestProgress("1", false, 512, 0), defragTestProgress("1", true, 512, 128),
+	}
+
+	for _, tc := range []struct {
+		name    string
+		events  []*agentapi.EtcdDefragEvent
+		stdout  string
+		wantErr string
+	}{
+		{name: "cleared", events: append(slices.Clone(recovery), alarm(&agentapi.EtcdDefragAlarm{Disarmed: true})), stdout: "etcd defrag complete members=1 reclaimed=384 compacted-revision=900 cleared-alarm=NOSPACE\n"},
+		{name: "not cleared", events: recovery, wantErr: "before clearing the NOSPACE alarm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := &testDefragAgent{fakeKatlcAgentClient: client, stream: defragClientStream{events: slices.Clone(tc.events)}}
+			useDefragAgent(t, agent)
+
+			var stdout, stderr bytes.Buffer
+			err := run(context.Background(), []string{"cluster", "etcd", "defrag", "--config", writeDefragConfig(t)}, &stdout, &stderr)
+			if tc.wantErr == "" && err != nil || tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("defrag = %v, want %q", err, tc.wantErr)
+			}
+			if got := stdout.String(); got != tc.stdout {
+				t.Fatalf("stdout = %q, want %q", got, tc.stdout)
+			}
+			if !agent.request.GetRecoverNospace() || !strings.Contains(stderr.String(), "compacted revision=900") {
+				t.Fatalf("request = %v, stderr = %q", agent.request, stderr.String())
+			}
+		})
+	}
+}
+
 func TestEtcdDefragFollowsAgentProgress(t *testing.T) {
 	client := readyWipeClusterClient("machine-cp-1")
 	client.etcdStatus = healthyThreeMemberEtcdStatus()
@@ -171,6 +214,7 @@ func TestEtcdDefragPreflightError(t *testing.T) {
 	}{
 		{name: "agent version", err: status.Error(codes.Unimplemented, "unknown method"), want: "node cp-1 agent does not support etcd defragment; upgrade KatlOS on that node or pass --coordinator"},
 		{name: "alarm", err: status.Error(codes.FailedPrecondition, "etcd reports active alarms: NOSPACE (member 2)"), want: "etcd reports active alarms: NOSPACE (member 2). No member was defragmented."},
+		{name: "one member under alarm", err: status.Error(codes.InvalidArgument, "cannot be limited to one member"), want: "cannot be limited to one member. No member was defragmented. Run katlctl cluster etcd defrag --config "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := readyWipeClusterClient("machine-cp-1")
